@@ -2,6 +2,18 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-11-28 - The consumer answers or refuses
+
+**Why.** Two reviews of the Part 3 draft found requests the reference consumer answered with no value or with 0, and nothing in the answer said that the level was wrong or the change withheld. A silent empty answer reads as a fact.
+
+- `consumers/measure-sql/compile.py`: the kind of a C area and the levels of the two overlapping totals come from the layer; a breakdown reads a `suppressed: include` measure as stored; an over-the-year measure applies its own predicate and reports its own companion; a request with no published cell raises `Refusal` with the reason, among them a quarter after `records_through`.
+- `semantic/employment-wages/layer.yaml`: concepts `disclosed_oty`, `suppressed_oty` and `cbsa_kind`; measure `suppressed_oty_cells`; `level_matrix` rows for the levels 94, 95 and 96; `ownership` names the codes 8 and 9.
+- Corpus: 43 items. New: `micro-total-covered-2025q1`, `de-total-government-2025q1`, `de-counties-health-care-establishments-2025q1`, `de-private-unclassified-oty-2025q1`, `us-total-covered-2025q1`. `msa-private-2025q3` is a refusal and a known gap now. The accepted run was accepted again for that reason.
+- `scripts/check_corpus.py` and `measurements/corpus-published.txt`: every item against the cell in the raw slice, read with the csv module.
+- F-0002 resolved (`-` is documented on the BLS Questions and Answers page, question 13, and is in the value domain; 48 of 49 probes in range). F-0008 gives 11,352 and 11,344 and says which is which. F-0013 is new: a disclosed cell can carry a withheld over-the-year change. F-0001, F-0006, F-0007, F-0009 and F-0012 say what was measured or changed here.
+- The grain line of `qtrly` and `annual`: one published cell at one aggregation level. `area_titles.in-msa` and `in-csa`: the crosswalk is a code list in the example, not an entity.
+- `measurements/` holds 55 queries; eleven are new.
+
 ## 2026-11-28 - Records, and 2025 for the article
 
 **Why.** Two reports gave different counts for the same rollups, because the rollup probes count padding rows and the measurements do not; and the article uses 2025 only.

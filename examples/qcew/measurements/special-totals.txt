@@ -1,0 +1,5 @@
+agglvl_code | agglvl_title               | own_code | areas | row_count | disclosed | equal_to_sum_of_parts
+------------+----------------------------+----------+-------+-----------+-----------+----------------------
+94          | Total U.I. Covered (U.S.)  | 9        |     1 |         8 |         8 |                     8
+95          | Total Government (U.S.)    | 8        |     1 |         8 |         8 |                     8
+96          | Total Government, by State | 8        |     2 |        16 |        16 |                    16

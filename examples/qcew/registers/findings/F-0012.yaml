@@ -16,9 +16,11 @@ description: >-
   BLS announced the change: by its notice an MSA is published for its total only from third quarter
   2025 data on (ev-doc-msa-totals-only). The QCEW overview page names the second quarter of 2025 instead
   (ev-doc-msa-totals-overview); the rows agree with the notice. What it touches in the model. The
-  level_matrix concept lists the eight levels; it now says that their records end at 2025q2. A request
-  by MSA and ownership or industry for a later quarter still compiles to one of these levels, finds
-  padding or nothing, and returns no value and no withheld cell (corpus item msa-private-2025q3).
+  level_matrix concept lists the eight levels; it now says that their records end at 2025q2. Until 0.3.2 the consumer
+  did not read that: a request by MSA and ownership or industry for a later quarter compiled to one
+  of these levels, found padding or nothing, and returned no value and no withheld cell, with no
+  reason. It now refuses the request and names the level, its last quarter and this finding (corpus
+  item msa-private-2025q3).
   The detail must be summed from counties with the BLS crosswalk, which the model cannot do yet (known
   gap msa-detail-from-counties-2025q3, F-0009). 22,318 of the 27,924 padding rows are these rows (F-0002,
   F-0006), which lowers the withheld share of the MSA rows from 86.6 percent of the records to 64.7

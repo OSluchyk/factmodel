@@ -6,6 +6,6 @@ request:
   ownership: '0'
   year: '2025'
   qtr: '3'
-reference: WITH sel AS (SELECT * FROM qtrly WHERE area_fips = '10005' AND industry_code = '10' AND own_code = '0' AND year = '2025' AND qtr = '3' AND agglvl_code = '70') SELECT SUM(CASE WHEN disclosure_code IS NULL THEN oty_month3_emplvl_chg END) AS value, SUM(CASE WHEN disclosure_code = 'N' THEN 1 ELSE 0 END) AS suppressed_cells FROM sel
+reference: WITH sel AS (SELECT * FROM qtrly WHERE area_fips = '10005' AND industry_code = '10' AND own_code = '0' AND year = '2025' AND qtr = '3' AND agglvl_code = '70') SELECT SUM(CASE WHEN disclosure_code IS NULL AND oty_disclosure_code IS NULL THEN oty_month3_emplvl_chg END) AS value, SUM(CASE WHEN oty_disclosure_code = 'N' AND (disclosure_code IS NULL OR disclosure_code = 'N') THEN 1 ELSE 0 END) AS suppressed_oty_cells FROM sel
 mode: same_rows
-note: "Published BLS row: slice 2025/3/area/10005.csv, own_code 0, industry_code 10, agglvl_code 70, disclosure_code blank; oty_month3_emplvl_chg 1476."
+note: "Published BLS row: slice 2025/3/area/10005.csv, own_code 0, industry_code 10, agglvl_code 70, disclosure_code blank, oty_disclosure_code blank; oty_month3_emplvl_chg 1476."

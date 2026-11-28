@@ -15,8 +15,11 @@ description: >-
   rows use 2,159 industry codes; 18 are not NAICS codes (the total 10, the domains 101 and 102, 12
   supersectors and the 3 sector ranges), and 44 have no prefix parent (measurements/industry-code-shapes.txt):
   44 of the 53 codes of the list, the other 9 being in no row (measurements/codes-without-parent.txt).
-  Reading the level from the length of the code alone misreads 11,344 of the 486,100 quarterly rows,
-  among them every row of those 18 codes (measurements/two-ways-summary.txt, measurements/industry-level-by-length.txt).
+  Reading the level from the length of the code alone misreads 11,352 of the 486,100 quarterly rows,
+  among them every row of those 18 codes (measurements/industry-level-three-ways.txt, checked against
+  the title of the row's aggregation level). Against the second digit of agglvl_code the same reading
+  differs on 11,344 rows (measurements/two-ways-summary.txt): 8 fewer, the rows at level 94, where
+  the length 2 and the digit 4 both read as sector and both are wrong.
   A rule that knows the shapes agrees with the second digit of agglvl_code on 486,068 rows; the other
   32 are the special totals at levels 94, 95 and 96 (measurements/industry-level-two-ways.txt). The
   level is given by the second digit of agglvl_code, recorded as the discriminator of annual.to-industry
@@ -29,6 +32,7 @@ evidence:
 - ev-join-match-industry-titles-parent-2026-11-28
 - ev-measure-industry-codes-2026-11-28
 - ev-measure-codes-without-parent-2026-11-28
+- ev-measure-industry-level-three-ways-2026-11-28
 extensions:
   probe: join-match-industry-titles-parent
   discriminator: agglvl_code

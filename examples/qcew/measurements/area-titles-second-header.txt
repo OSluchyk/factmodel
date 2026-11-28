@@ -1,0 +1,3 @@
+second_header_line | row_count | distinct_codes | rows_before_it | rows_after_it | area_codes_in_qtrly | of_them_with_two_equal_title_rows | of_them_not_in_the_list
+-------------------+-----------+----------------+----------------+---------------+---------------------+-----------------------------------+------------------------
+              4810 |      9458 |           4808 |           4808 |          4649 |                  44 |                                44 |                       0

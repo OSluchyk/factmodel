@@ -12,7 +12,9 @@ description: >-
   key_duplicates on the committed area_titles.csv, loaded unchanged, measured 4,649 codes that occur
   twice (9,458 rows, 4,809 distinct codes, identical titles; profile.md R1, Q22). The file is two
   lists one after the other, the second starting with its own header line, which loads as one row
-  whose code is the text area_fips. On the published rows a plain join from qtrly to the list returns
+  whose code is the text area_fips. That header is line 4,810 of the file; without it the list has
+  4,808 codes, and every one of the 44 area codes the quarterly rows use has two rows with the same
+  title (measurements/area-titles-second-header.txt). On the published rows a plain join from qtrly to the list returns
   972,200 rows for 486,100, exactly double, and a join to distinct codes returns 486,100 (measurements/cardinality-area-titles.txt).
   So the relationships to the list are many_to_many as published, and fact propose joins does not
   propose them, because the target column is not unique. Open until BLS answers which copy is meant
@@ -23,5 +25,6 @@ evidence:
 - ev-doc-r1
 - ev-key-duplicates-area-titles-2026-11-28
 - ev-measure-area-titles-join-2026-11-28
+- ev-measure-area-titles-file-2026-11-28
 extensions:
   probe: key-duplicates-area-titles

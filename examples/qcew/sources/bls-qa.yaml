@@ -1,0 +1,12 @@
+kind: source
+id: bls-qa
+title: BLS QCEW Questions and Answers, and the CSV slice layout as the agent read it
+source_kind: document
+access_mode: agent_read
+location: https://www.bls.gov/cew/questions-and-answers.htm
+access: >-
+  Pages of www.bls.gov read by the agent through web search and web fetch on 2026-11-28, not
+  opened by the owner: the QCEW Questions and Answers page (the location above, last modified
+  November 5, 2026), question 13, and the field table of the CSV slice layout page
+  https://www.bls.gov/cew/additional-resources/open-data/csv-data-slices.htm.
+current_pin: BLS QCEW Questions and Answers@2026-11-28

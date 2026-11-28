@@ -56,15 +56,28 @@ def _committed(source: str) -> Snapshot:
 # The prior-year joins changed on 2026-11-28: they compare rows with a blank
 # oty_disclosure_code and leave out the first year. The seeded run of 2026-10-27 measured the
 # earlier joins, so for these two probes the seeded counts are the ones below.
+# The value domain of qtrly.disclosure_code changed on 2026-11-28 as well: '-' is a documented
+# value (F-0002), so the seeded rows hold nothing outside it; the run of 2026-10-27 measured 1
+# value outside on 2 rows.
 SEEDED_SINCE = {
     "join-match-annual-prior-year": {"source_rows": 138, "orphans_left": 0, "orphans_right": 144},
     "join-match-qtrly-prior-year": {"source_rows": 556, "orphans_left": 0, "orphans_right": 580},
+    "value-set-qtrly-disclosure-code": {
+        "distinct_values": 2,
+        "outside_values": 0,
+        "outside_rows": 0,
+    },
 }
 
 
 def _results() -> dict[str, Any]:
     rows = [json.loads(line) for line in RESULTS.read_text(encoding="utf-8").splitlines()]
     return {r["probe"]: r["measurement"] for r in rows[1:]} | SEEDED_SINCE
+
+
+def model_values(entity: str, field: str) -> list[object]:
+    found = next(f for f in load_model(QCEW).entities[entity].fields if f.name == field)
+    return list(found.values or [])
 
 
 def _queries(dialect: str) -> list[tuple[str, str]]:
@@ -99,9 +112,9 @@ def test_expected_shape() -> None:
         assert labels[ref] == "unresolved"
 
 
-def test_eleven_findings_and_two_hazards_have_evidence() -> None:
+def test_thirteen_findings_and_two_hazards_have_evidence() -> None:
     model = load_model(QCEW)
-    assert sorted(model.findings) == [f"F-{n:04d}" for n in range(1, 13)]
+    assert sorted(model.findings) == [f"F-{n:04d}" for n in range(1, 14)]
     for finding in model.findings.values():
         assert finding.evidence, finding.id
         assert all(ref in model.evidence for ref in finding.evidence), finding.id
@@ -129,7 +142,8 @@ def test_area_duplicates_and_industry_ranges_are_measured() -> None:
     assert results["key-duplicates-area-titles"] == {"duplicate_keys": 4649}
     assert results["row-count-area-titles"] == {"row_count": 9458}
     assert results["join-match-industry-titles-parent"]["orphans_left"] == 53
-    assert results["value-set-qtrly-disclosure-code"]["outside_values"] == 1
+    assert results["value-set-qtrly-disclosure-code"]["outside_values"] == 0  # '-' documented
+    assert model_values("qtrly", "disclosure_code") == ["N", "-"]
     assert results["join-match-area-titles-in-state"]["orphans_left"] == 0
 
 

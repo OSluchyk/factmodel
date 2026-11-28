@@ -1,21 +1,35 @@
 kind: finding
 id: F-0002
-title: disclosure_code holds an undocumented '-'
-status: open
+title: disclosure_code holds '-', which the file layouts leave out
+status: resolved
 opened_on: '2026-10-27'
+closed_on: '2026-11-28'
 about:
 - qtrly
 description: >-
-  The layouts document two values of disclosure_code, blank and N. value_set on the published quarterly
-  rows found one value outside that domain, '-', on 27,924 of 486,100 rows; the annual rows hold none
+  The file layouts give disclosure_code two values, blank and N (ev-doc-disclosure). value_set on the
+  published quarterly rows found a third, '-', on 27,924 of 486,100 rows; the annual rows hold none
   (110,366 rows). 22,318 of the 27,924 are the MSA rows of 2025 Q3 and Q4, which BLS no longer publishes
   below the total (F-0012). Every measure on a '-' row is 0, the establishment count included (measurements/suppressed-zero.txt).
-  The seeded fixture reproduces it on 2 rows (profile.md V1, Q07). Open until BLS documents the value;
-  a consumer must treat '-' as "no record in this quarter" (F-0006), not as disclosed.
+  The seeded fixture reproduces it on 2 rows (profile.md V1, Q07). Until 2026-11-28 the finding called
+  the value undocumented. It is documented, on another page: the QCEW Questions and Answers page,
+  question 13, says that in the CSV files of 2004 and later a dash marks a cell that does not exist
+  for that quarter and year, a placeholder because the cell may exist in another quarter of the year
+  (ev-doc-dash-qa). That is the meaning the model had inferred from the rows (F-0006). The layout
+  pages still list two values.
+resolution: >-
+  '-' joined the value domain of qtrly.disclosure_code as a documented value with its meaning, no record
+  in this quarter. The value_set probe is in range on the published rows, 0 values outside the domain,
+  and the field cites it. Nothing changes for a consumer: the concept disclosed keeps blank rows only,
+  so a '-' row is still no record and never a disclosed zero. The probe evidence of 2026-11-28 is
+  the run after the change; the run before it measured 1 value outside the domain on the 27,924 rows
+  that measurements/suppressed-zero.txt still counts. The gap that remains is on the BLS layout pages,
+  which leave the value out; ev-doc-dash-qa records both pages.
 evidence:
 - ev-value-set-qtrly-disclosure-code-2026-10-27
 - ev-doc-dash
 - ev-doc-disclosure
+- ev-doc-dash-qa
 - ev-value-set-qtrly-disclosure-code-2026-11-28
 - ev-measure-suppressed-zero-2026-11-28
 - ev-measure-padding-2026-11-28

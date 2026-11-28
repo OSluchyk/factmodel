@@ -77,10 +77,10 @@ Output:
 
 ```text
 49 probes run, 0 failed: probes/results/qcew-duckdb-real@2026-11-28.jsonl
-47 in range, 2 out of range, 0 failed, 0 rejected; 0 files written
+48 in range, 1 out of range, 0 failed, 0 rejected; 0 files written
 ```
 
-The two results out of range are not failures of the run. Each is a finding in `examples/qcew/registers/findings/`: the area list repeats its codes (F-0001) and `disclosure_code` holds an undocumented `-` (F-0002). One probe is in range at a bound that is not zero: 53 industry codes have no parent code, the list is built that way, and the relationship says so with its reason (D-025, F-0008).
+The result out of range is not a failure of the run. It is a finding in `examples/qcew/registers/findings/`: the area list repeats its codes (F-0001). `disclosure_code` holds a third value, `-`, which BLS defines on its Questions and Answers page and not in the file layouts; it is in the value domain, so its probe is in range (F-0002). One probe is in range at a bound that is not zero: 53 industry codes have no parent code, the list is built that way, and the relationship says so with its reason (D-025, F-0008).
 
 ## 5. Check
 
@@ -112,7 +112,20 @@ reference: [(405199, 0)]
 same:      yes
 ```
 
-The row it reads is the one BLS publishes: slice `2025/1/area/10000.csv`, `own_code` 5, `industry_code` 10, `agglvl_code` 51. Without the level filter the same question returns 2,999,697, because the slice states the same workers at eight levels:
+A request the published rows cannot answer is refused, with the reason. BLS publishes an MSA for its total only from third quarter 2025 data on, so private employment of an MSA in 2025 Q3 has no row:
+
+```bash
+uv run python examples/qcew/scripts/ask.py msa-private-2025q3
+```
+
+Output:
+
+```text
+request:   measure employment_month3, area C3798, industry 10, ownership 5, year 2025, qtr 3
+refused:   level 41 (msa, total, by_ownership) holds records through 2025q2 and the request is for 2025q3: level_matrix in the layer, F-0012
+```
+
+The row the first request reads is the one BLS publishes: slice `2025/1/area/10000.csv`, `own_code` 5, `industry_code` 10, `agglvl_code` 51. Without the level filter the same question returns 2,999,697, because the slice states the same workers at eight levels:
 
 ```bash
 uv run python examples/qcew/scripts/measure.py grain-mixed-level

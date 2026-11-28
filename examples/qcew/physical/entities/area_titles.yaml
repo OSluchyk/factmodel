@@ -45,7 +45,7 @@ relationships:
   mechanism: inferred_join
   cardinality: many_to_one
   status: unresolved
-  missing: The BLS County-MSA-CSA crosswalk, which is not in the example; area codes do not encode MSA membership.
+  missing: The BLS County-MSA-CSA crosswalk as an entity of the model. The spreadsheet is in the example as a code list (sources/codelists/, read by scripts/crosswalk.py), and no entity holds its rows, so no join condition can name them; area codes do not encode MSA membership.
   evidence:
   - ev-doc-h1
   - ev-doc-msa-codes
@@ -55,7 +55,7 @@ relationships:
   mechanism: inferred_join
   cardinality: many_to_one
   status: unresolved
-  missing: The BLS County-MSA-CSA crosswalk, which is not in the example.
+  missing: The BLS County-MSA-CSA crosswalk as an entity of the model. The spreadsheet is in the example as a code list (sources/codelists/), and no entity holds its rows.
   evidence:
   - ev-doc-h1
 - key: in-nation

@@ -4,9 +4,9 @@
       "consumer": "measure-sql",
       "counts": {
         "all": {
-          "error": 2,
+          "error": 3,
           "fail": 0,
-          "pass": 36
+          "pass": 40
         },
         "same_count": {
           "error": 0,
@@ -19,17 +19,18 @@
           "pass": 2
         },
         "same_rows": {
-          "error": 2,
+          "error": 3,
           "fail": 0,
-          "pass": 34
+          "pass": 38
         }
       },
       "coverage": {
-        "elements": 27,
-        "exercised": 21,
+        "elements": 30,
+        "exercised": 23,
         "no_passing_item": [],
         "not_evaluated": [
           "concept level_matrix (values_table)",
+          "concept cbsa_kind (values_table)",
           "concept distinct_areas (distinct)"
         ],
         "not_exercised": [
@@ -38,6 +39,7 @@
           "join annual.to-area"
         ],
         "not_found_as_written": [
+          "concept suppressed_oty (as written)",
           "concept area_kind_county (as written)",
           "concept area_kind_state (as written)",
           "concept area_kind_msa (as written)"
@@ -51,6 +53,7 @@
           "concept disclosed_annual (as written)",
           "concept suppressed (as written)",
           "concept suppressed_annual (as written)",
+          "concept disclosed_oty (as written)",
           "concept level",
           "concept level_annual",
           "concept ownership",
@@ -62,6 +65,7 @@
           "measure (weak) establishments",
           "measure (weak) oty_employment_change",
           "measure (weak) suppressed_cells",
+          "measure (weak) suppressed_oty_cells",
           "measure (weak) annual_employment",
           "measure (weak) suppressed_cells_annual"
         ],
@@ -78,6 +82,10 @@
           "outcome": "pass"
         },
         "de-counties-construction-2025q1": {
+          "mode": "same_rows",
+          "outcome": "pass"
+        },
+        "de-counties-health-care-establishments-2025q1": {
           "mode": "same_rows",
           "outcome": "pass"
         },
@@ -113,6 +121,10 @@
           "mode": "same_rows",
           "outcome": "pass"
         },
+        "de-private-unclassified-oty-2025q1": {
+          "mode": "same_rows",
+          "outcome": "pass"
+        },
         "de-private-wages-2025q1": {
           "mode": "same_rows",
           "outcome": "pass"
@@ -122,6 +134,10 @@
           "outcome": "pass"
         },
         "de-total-covered-2025q1": {
+          "mode": "same_rows",
+          "outcome": "pass"
+        },
+        "de-total-government-2025q1": {
           "mode": "same_rows",
           "outcome": "pass"
         },
@@ -165,6 +181,10 @@
           "mode": "same_rows",
           "outcome": "pass"
         },
+        "micro-total-covered-2025q1": {
+          "mode": "same_rows",
+          "outcome": "pass"
+        },
         "montgomery-retail-2025q4": {
           "mode": "same_rows",
           "outcome": "pass"
@@ -187,7 +207,7 @@
         },
         "msa-private-2025q3": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "error"
         },
         "msa-total-covered-2025q1": {
           "mode": "same_rows",
@@ -218,6 +238,10 @@
           "outcome": "pass"
         },
         "sussex-total-oty-2025q3": {
+          "mode": "same_rows",
+          "outcome": "pass"
+        },
+        "us-total-covered-2025q1": {
           "mode": "same_rows",
           "outcome": "pass"
         }

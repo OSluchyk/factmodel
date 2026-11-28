@@ -119,8 +119,10 @@ COVERAGE = {
             "join qtrly.to-industry",
             "join annual.to-area",
         ],
-        # the references write the area kinds with LIKE, not with the concept's substr form
+        # the references count withheld changes in a CASE, where the trace does not look, and
+        # write the area kinds with LIKE, not with the concept's substr form
         "not_found_as_written": [
+            "concept suppressed_oty (as written)",
             "concept area_kind_county (as written)",
             "concept area_kind_state (as written)",
             "concept area_kind_msa (as written)",
@@ -128,6 +130,7 @@ COVERAGE = {
         "no_passing_item": [],
         "not_evaluated": [
             "concept level_matrix (values_table)",
+            "concept cbsa_kind (values_table)",
             "concept distinct_areas (distinct)",
         ],
     },
@@ -161,7 +164,7 @@ def test_coverage_vectors(example: str) -> None:
             "(industry_titles.parent); reason recorded under untested)" in report
         )
         # the area join goes through a de-duplicated subquery (F-0001): weak class only
-        assert "| join qtrly.to-area | 4 | 4 | 0 | 4 |" in report
+        assert "| join qtrly.to-area | 5 | 5 | 0 | 5 |" in report
 
 
 def _literals(sql: str) -> set[str]:

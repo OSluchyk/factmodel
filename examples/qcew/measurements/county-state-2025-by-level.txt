@@ -1,0 +1,11 @@
+agglvl_code | agglvl_title                                 | parents | exact | mismatch | differ_pct | gap_pct_median
+------------+----------------------------------------------+---------+-------+----------+------------+---------------
+50          | State, Total Covered                         |       8 |     8 |        0 |          0 |           NULL
+51          | State, Total -- by ownership sector          |      32 |    12 |       20 |       62.5 |             14
+52          | State, by Domain -- by ownership sector      |      52 |    24 |       28 |       53.8 |            100
+53          | State, by Supersector -- by ownership sector |     203 |   110 |       93 |       45.8 |           43.2
+54          | State, NAICS Sector -- by ownership sector   |     307 |   147 |      160 |       52.1 |           27.8
+55          | State, NAICS 3-digit -- by ownership sector  |     978 |   399 |      579 |       59.2 |           23.3
+56          | State, NAICS 4-digit -- by ownership sector  |    2378 |   601 |     1777 |       74.7 |           31.6
+57          | State, NAICS 5-digit -- by ownership sector  |    4346 |   774 |     3572 |       82.2 |             44
+58          | State, NAICS 6-digit -- by ownership sector  |    5409 |   779 |     4630 |       85.6 |             51

@@ -46,5 +46,5 @@
 {"probe": "row-count-size-titles", "measurement": {"row_count": 10}}
 {"probe": "value-set-annual-disclosure-code", "measurement": {"distinct_values": 1, "outside_values": 0, "outside_rows": 0}}
 {"probe": "value-set-annual-own-code", "measurement": {"distinct_values": 7, "outside_values": 0, "outside_rows": 0}}
-{"probe": "value-set-qtrly-disclosure-code", "measurement": {"distinct_values": 2, "outside_values": 1, "outside_rows": 27924}}
+{"probe": "value-set-qtrly-disclosure-code", "measurement": {"distinct_values": 2, "outside_values": 0, "outside_rows": 0}}
 {"probe": "value-set-qtrly-own-code", "measurement": {"distinct_values": 7, "outside_values": 0, "outside_rows": 0}}

@@ -1,0 +1,9 @@
+source_table | disclosure_code | oty_disclosure_code | row_count | employment_change_not_zero | wage_change_not_zero | establishment_change_not_zero | change_is_null
+-------------+-----------------+---------------------+-----------+----------------------------+----------------------+-------------------------------+---------------
+qtrly        | -               | N                   |     27924 |                          0 |                    0 |                         24497 |              0
+qtrly        | N               | N                   |    250155 |                          0 |                    0 |                        112414 |              0
+qtrly        | blank           | N                   |     18149 |                          0 |                    0 |                         13287 |              0
+qtrly        | blank           | blank               |    189872 |                     181477 |               189458 |                        136798 |              0
+annual       | N               | N                   |     62767 |                          0 |                    0 |                         27423 |              0
+annual       | blank           | N                   |      2893 |                          0 |                    0 |                          2029 |              0
+annual       | blank           | blank               |     44706 |                      42451 |                44646 |                         31911 |              0

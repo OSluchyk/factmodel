@@ -5,7 +5,8 @@
 #   uv run examples/qcew/scripts/reproduce.sh            (from the framework root)
 #
 # Steps: load qcew.duckdb -> check the load against the slices -> snapshot -> propose keys and joins -> generate and run the probes
-# -> intake -> gate -> the corpus on the published rows -> the measurement queries. Every
+# -> intake -> gate -> the corpus on the published rows -> the corpus against the raw slices
+# -> six requests through the consumer -> the measurement queries. Every
 # command is one the tutorial and the article support page show. The run is repeatable: on
 # the same slices it rewrites every file with the same bytes.
 #
@@ -42,6 +43,13 @@ run fact check --root $M
 run fact equivalence run --root $M --layer $L --date "$DAY"
 run cp "$M/generated/equivalence-$L.md" "$M/equivalence/$S@$DAY.md"
 run cp "$M/equivalence/last-run.json" "$M/equivalence/$S@$DAY.json"
+run python3 $M/scripts/check_corpus.py
+run python3 $M/scripts/ask.py de-private-total-2025q1
+run python3 $M/scripts/ask.py micro-total-covered-2025q1
+run python3 $M/scripts/ask.py de-total-government-2025q1
+run python3 $M/scripts/ask.py de-counties-health-care-establishments-2025q1
+run python3 $M/scripts/ask.py de-private-unclassified-oty-2025q1
+run python3 $M/scripts/ask.py msa-private-2025q3
 run python3 $M/scripts/measure.py --write
 run python3 $M/scripts/measurement_evidence.py
 

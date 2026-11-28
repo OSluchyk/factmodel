@@ -1,0 +1,14 @@
+area_fips | area_title                                       | kind_from_title | levels                     | row_count
+----------+--------------------------------------------------+-----------------+----------------------------+----------
+C1258     | Baltimore-Columbia-Towson, MD MSA                | msa             | 40 41 42 43 44 45 46 47 48 |     15624
+C1570     | Cambridge, MD MicroSA                            | micro           | 80                         |         8
+C1906     | Cumberland, MD-WV MicroSA                        | micro           | 80                         |         8
+C2010     | Dover, DE MSA                                    | msa             | 40 41 42 43 44 45 46 47 48 |     10272
+C2066     | Easton, MD MicroSA                               | micro           | 80                         |         8
+C2518     | Hagerstown-Martinsburg, MD-WV MSA                | msa             | 40 41 42 43 44 45 46 47 48 |     12140
+C3050     | Lexington Park, MD MSA                           | msa             | 40 41 42 43 44 45 46 47 48 |      9844
+C3618     | Ocean Pines, MD MicroSA                          | micro           | 80                         |         8
+C3798     | Philadelphia-Camden-Wilmington, PA-NJ-DE-MD MSA  | msa             | 40 41 42 43 44 45 46 47 48 |     16004
+C4154     | Salisbury, MD MSA                                | msa             | 40 41 42 43 44 45 46 47 48 |      9748
+C4258     | Seaford, DE MicroSA                              | micro           | 80                         |         8
+C4790     | Washington-Arlington-Alexandria, DC-VA-MD-WV MSA | msa             | 40 41 42 43 44 45 46 47 48 |     15692

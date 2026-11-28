@@ -1,0 +1,6 @@
+kind                              | parents | parents_with_withheld_county | withheld_counties | withheld_establishments | parent_is_zero | gap_pct_min | gap_pct_max
+----------------------------------+---------+------------------------------+-------------------+-------------------------+----------------+-------------+------------
+1 exact, no county withheld       |    2847 |                            0 |                 0 |                       0 |            107 |           0 |           0
+2 exact, a county withheld        |       7 |                            7 |                14 |                      17 |              0 |           0 |           0
+3 mismatch, some county disclosed |    7973 |                         7973 |             62882 |                  534223 |              0 |           0 |         100
+4 mismatch, no county disclosed   |    2886 |                         2886 |             13116 |                   80951 |              0 |         100 |         100

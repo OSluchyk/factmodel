@@ -5,8 +5,8 @@ records:
   pin: duckdb:qcew@2026-11-28
   measurement:
     distinct_values: 2
-    outside_values: 1
-    outside_rows: 27924
+    outside_values: 0
+    outside_rows: 0
   status: confirmed
   read_on: '2026-11-28'
   probe: value-set-qtrly-disclosure-code

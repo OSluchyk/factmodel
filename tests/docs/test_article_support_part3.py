@@ -81,9 +81,9 @@ def _commands() -> list[str]:
     ]
 
 
-def test_page_has_the_nine_sections() -> None:
+def test_page_has_the_ten_sections() -> None:
     headings = [h for h, _, _ in _sections()]
-    assert [h.split(".")[0] for h in headings] == [str(n) for n in range(1, 10)]
+    assert [h.split(".")[0] for h in headings] == [str(n) for n in range(1, 11)]
     text = PAGE.read_text(encoding="utf-8")
     assert "\u2014" not in text
     assert f"belongs to tag `v{factmodel.__version__}`" in text

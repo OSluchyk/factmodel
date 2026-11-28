@@ -439,3 +439,120 @@ records:
   environment: local
   data_quality: representative
   note: 'Measured with scripts/measure.py, not by a generated probe: measurements/codes-without-parent.sql; each output is the .txt file beside its query.'
+- id: ev-measure-oty-flags-2026-11-28
+  source: qcew-duckdb-real
+  pin: duckdb:qcew@2026-11-28
+  measurement:
+    rows_cell_and_change_disclosed: 189872
+    rows_cell_disclosed_change_withheld: 18149
+    rows_cell_withheld: 250155
+    padding_rows: 27924
+    withheld_changes_not_zero: 0
+    annual_rows_cell_disclosed_change_withheld: 2893
+    cell_disclosed_change_withheld_2024_year_earlier_not_loaded: 10150
+    cell_disclosed_change_withheld_2025: 7999
+    cell_disclosed_change_withheld_2025_no_row_a_year_earlier: 224
+    cell_disclosed_change_withheld_2025_withheld_a_year_earlier: 7775
+  status: inferred
+  read_on: '2026-11-28'
+  environment: local
+  data_quality: representative
+  note: 'Measured with scripts/measure.py, not by a generated probe: measurements/oty-flags.sql and measurements/oty-withheld-on-disclosed.sql; each output is the .txt file beside its query.'
+- id: ev-measure-special-totals-2026-11-28
+  source: qcew-duckdb-real
+  pin: duckdb:qcew@2026-11-28
+  measurement:
+    rows_level_94_own_code_9: 8
+    rows_level_95_own_code_8: 8
+    rows_level_96_own_code_8: 16
+    row_count: 32
+    disclosed: 32
+    equal_to_sum_of_parts: 32
+  status: inferred
+  read_on: '2026-11-28'
+  environment: local
+  data_quality: representative
+  note: 'Measured with scripts/measure.py, not by a generated probe: measurements/special-totals.sql; each output is the .txt file beside its query.'
+- id: ev-measure-cbsa-kind-2026-11-28
+  source: qcew-duckdb-real
+  pin: duckdb:qcew@2026-11-28
+  measurement:
+    c_areas: 12
+    msa_by_title: 7
+    micro_by_title: 5
+    msa_with_levels_40_to_48: 7
+    micro_with_level_80_only: 5
+    micro_rows: 40
+  status: inferred
+  read_on: '2026-11-28'
+  environment: local
+  data_quality: representative
+  note: 'Measured with scripts/measure.py, not by a generated probe: measurements/cbsa-kind.sql; each output is the .txt file beside its query.'
+- id: ev-measure-county-state-2025-split-2026-11-28
+  source: qcew-duckdb-real
+  pin: duckdb:qcew@2026-11-28
+  measurement:
+    delaware_parents: 5326
+    delaware_mismatch: 3694
+    maryland_parents: 8387
+    maryland_mismatch: 7165
+    level_50_parents: 8
+    level_50_mismatch: 0
+    level_51_parents: 32
+    level_51_mismatch: 20
+    level_52_parents: 52
+    level_52_mismatch: 28
+    level_53_parents: 203
+    level_53_mismatch: 93
+    level_54_parents: 307
+    level_54_mismatch: 160
+    level_55_parents: 978
+    level_55_mismatch: 579
+    level_56_parents: 2378
+    level_56_mismatch: 1777
+    level_57_parents: 4346
+    level_57_mismatch: 3572
+    level_58_parents: 5409
+    level_58_mismatch: 4630
+    exact_no_county_withheld: 2847
+    exact_with_a_county_withheld: 7
+    mismatch_some_county_disclosed: 7973
+    mismatch_no_county_disclosed: 2886
+    disclosed_state_rows: 13721
+    state_rows_left_out: 8
+  status: inferred
+  read_on: '2026-11-28'
+  environment: local
+  data_quality: representative
+  note: 'Measured with scripts/measure.py, not by a generated probe: measurements/county-state-2025-by-state.sql and measurements/county-state-2025-by-level.sql and measurements/county-state-2025-kinds.sql and measurements/county-state-2025-left-out.sql; each output is the .txt file beside its query.'
+- id: ev-measure-area-titles-file-2026-11-28
+  source: qcew-duckdb-real
+  pin: duckdb:qcew@2026-11-28
+  measurement:
+    second_header_line: 4810
+    row_count: 9458
+    distinct_codes: 4808
+    rows_before_it: 4808
+    rows_after_it: 4649
+    area_codes_in_qtrly: 44
+    of_them_with_two_equal_title_rows: 44
+    of_them_not_in_the_list: 0
+  status: inferred
+  read_on: '2026-11-28'
+  environment: local
+  data_quality: representative
+  note: 'Measured with scripts/measure.py, not by a generated probe: measurements/area-titles-second-header.sql; each output is the .txt file beside its query.'
+- id: ev-measure-corpus-published-2026-11-28
+  source: qcew-duckdb-real
+  pin: duckdb:qcew@2026-11-28
+  measurement:
+    items: 43
+    verdict_equal: 40
+    verdict_refused_no_record: 1
+    verdict_refused_not_read: 1
+    verdict_refused_published: 1
+  status: inferred
+  read_on: '2026-11-28'
+  environment: local
+  data_quality: representative
+  note: 'Measured with scripts/check_corpus.py: the published cells of every corpus item read from the slices under data/raw with the csv module, against the answer of the consumer on the loaded tables; the output is measurements/corpus-published.txt.'

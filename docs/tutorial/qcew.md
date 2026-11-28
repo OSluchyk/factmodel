@@ -2,7 +2,7 @@
 
 This tutorial takes the QCEW example from nothing on disk to a checked model and one answered question, on the rows BLS publishes. It needs a clone of the repository, [uv](https://docs.astral.sh/uv/), `bash`, `curl` and a route to `data.bls.gov`. The outputs below are from the read and the run of 2026-11-28; `examples/qcew/sources/SOURCES.md` lists what was read.
 
-Measured: the download is 440 files, 92,691,103 bytes, and took 252 seconds from the first request to the last. Everything after it took 57 seconds on 4 cores. That is about five minutes in all.
+Measured: the download is 440 files, 92,691,103 bytes, and took 252 seconds from the first request to the last. Everything after it took 56 seconds on 4 cores. That is about five minutes in all.
 
 Run the blocks in one shell session, in order, from the root of the clone.
 
@@ -45,7 +45,7 @@ area_titles          9,458
 industry_titles      2,678
 ownership_titles         8
 size_titles             10
-load: 1.6 s
+load: 1.7 s
 ```
 
 ## 3. Snapshot

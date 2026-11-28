@@ -101,3 +101,4 @@ Coverage target for `src/factmodel/core` and the gate: 90 % lines. Adapters and 
 | --- | --- |
 | Format of facts: YAML only, or YAML plus a generated graph file (for example JSON-LD) for graph consumers | open |
 | Ossie: move to 0.2.0 when it is released, or when a JSON Schema is published | open |
+| Rollup probes count padding rows as exact parents (QCEW F-0007). A probe knows withheld rows only, so a row that is no record, with the value 0 and children that sum to 0, is a parent with nothing withheld. The fix: a measure's `rollups` entry names the concept that marks a record, and the generator leaves every other row out, as a parent and as a child. It needs a decision record, because it changes what `parents_compared` and `exact` count; an optional key (schemas minor); and new seeded results on the three engines | open; not before Part 3 of the article is out |

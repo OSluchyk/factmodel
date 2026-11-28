@@ -2,13 +2,15 @@
 
 Newest first. Every entry says what changed and why.
 
-## Unreleased
+## 0.3.1 - 2026-11-28
 
-After the 0.3.0 tag. The QCEW example, its documentation and its tests only; the framework and the schemas are unchanged.
+The QCEW example, its documentation and its tests only; the framework and the schemas are unchanged, so a patch version.
 
 - QCEW finding F-0012: the MSA levels 41 to 48 hold no record after 2025 Q2. BLS publishes an MSA for its total only from third quarter 2025 data on; the quarterly rows at these levels are padding in 2025 Q3 and Q4 and the annual file of 2025 has none (`measurements/msa-levels-by-quarter.txt`). The `level_matrix` concept of the layer gains the column `records_through`, and F-0002, F-0003, F-0006 and F-0007 say how much of their counts are these rows. Found on the way and recorded in F-0007: the rollup probes know withheld rows only and count a padding row as a parent with the value 0 (15,233 of the 116,277 NAICS parents with nothing withheld). No verdict changes; a way to name the rows that are records in a rollup declaration is open for the core.
-- `examples/qcew/measurements/` holds 41 queries: `msa-levels-by-quarter`, `rollup-padding-parents` and `parent-child-msa-by-quarter` are new; `suppression-by-geography` gains the withheld share of the rows that are not padding (86.6 percent for the MSA rows, against 64.7 percent of all rows), and `padding-by-quarter` the rows that are not padding per quarter.
+- `examples/qcew/measurements/` holds 44 queries: `msa-levels-by-quarter`, `rollup-padding-parents`, `parent-child-msa-by-quarter`, `rollup-records`, `county-state-2025` and `codes-without-parent` are new; `suppression-by-geography` gains the withheld share of the rows that are not padding (86.6 percent for the MSA rows, against 64.7 percent of all rows), and `padding-by-quarter` the rows that are not padding per quarter.
 - `docs/article-support-part3.md`: section 5 shows the MSA levels per quarter, rows and records, with the annual file beside them.
+- A record is defined once, in `examples/qcew/README.md` and on the support page: a row that is not padding. Every rollup number for a reader counts records only, and `measurements/rollup-records.txt` holds them per year and for both years. The reader numbers of 0.3.0 (27,698, 13,985 and 13,713 parents and what follows from them) already left padding out and are unchanged. F-0007 now keeps them apart from the counts of the rollup probes, which include padding rows; the probe fix is an open question in `spec/ROADMAP.md` and needs a decision record.
+- `docs/article-support-part3.md` states the tag it belongs to. Section 6 leads with county to state in 2025 and keeps both years below it, labelled; section 9 says in one sentence that 53 codes of the list have no parent and 44 of them occur in the rows.
 
 ## 0.3.0 - 2026-11-28
 

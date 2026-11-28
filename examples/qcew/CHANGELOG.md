@@ -2,6 +2,13 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-11-28 - Records, and 2025 for the article
+
+**Why.** Two reports gave different counts for the same rollups, because the rollup probes count padding rows and the measurements do not; and the article uses 2025 only.
+
+- A record is a row that is not padding; every rollup number for a reader counts records only (README, `measurements/rollup-records.txt`). F-0007 is rewritten on that rule and names the probe counts as probe counts (`measurements/rollup-padding-parents.txt`).
+- `measurements/county-state-2025.txt`: county to state in 2025 alone. `measurements/codes-without-parent.txt`: 53 codes of the list have no parent, 44 of them occur in the rows. `measurements/` holds 44 queries.
+
 ## 2026-11-28 - The MSA levels after 2025 Q2
 
 **Why.** BLS publishes an MSA for its total only from third quarter 2025 data on, and the model listed the eight levels below the total as if they held records in every quarter.

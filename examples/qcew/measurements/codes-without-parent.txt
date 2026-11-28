@@ -1,0 +1,5 @@
+n | codes_without_a_parent        | codes | sector_ranges | three_digit_codes
+--+-------------------------------+-------+---------------+------------------
+1 | in the code list              |    53 |             3 |                50
+2 | of them in the quarterly rows |    44 |             3 |                41
+3 | of them in no quarterly row   |     9 |             0 |                 9

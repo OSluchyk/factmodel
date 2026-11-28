@@ -242,7 +242,14 @@ recs["rollup-padding"] = (
     {
         f"{h}_{key}": rp[h][key]
         for h in ("county_state", "naics_parent")
-        for key in ("parents_compared", "records", "padding_rows", "msa_padding_2025_q3_q4")
+        for key in (
+            "parents_compared",
+            "records",
+            "padding_rows",
+            "msa_padding_2025_q3_q4",
+            "exact_with_withheld_child",
+            "exact_records",
+        )
     },
 )
 pm = rows("parent-child-msa-by-quarter")
@@ -254,6 +261,31 @@ recs["parent-child-msa"] = (
         "parents_2025": S(pm, "parents", lambda r: r["year"] == 2025),
         "mismatch_2025": S(pm, "mismatch", lambda r: r["year"] == 2025),
         "quarters_of_2025_with_a_pair": sum(r["year"] == 2025 for r in pm),
+    },
+)
+recs["rollup-records"] = (
+    ["rollup-records"],
+    {
+        f"{slug[r['hierarchy']]}_{r['period']}_{key}": float(r[key]) if "pct" in key else r[key]
+        for r in rows("rollup-records")
+        for key in (
+            "parents",
+            "exact",
+            "mismatch",
+            "mismatch_withheld_child",
+            "differ_pct",
+            "gap_pct_median",
+            "gap_pct_p90",
+        )
+    },
+)
+cw = rows("codes-without-parent")
+recs["codes-without-parent"] = (
+    ["codes-without-parent"],
+    {
+        "in_the_code_list": cw[0]["codes"],
+        "of_them_in_the_rows": cw[1]["codes"],
+        "of_them_in_no_row": cw[2]["codes"],
     },
 )
 NOTES = {

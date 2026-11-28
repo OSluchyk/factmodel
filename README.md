@@ -5,7 +5,7 @@ FactModel builds a model of a data platform in which every fact carries its evid
 ## Start here
 
 ```bash
-pip install "factmodel[sql,duckdb] @ git+https://github.com/OSluchyk/factmodel@v0.3.0"
+pip install "factmodel[sql,duckdb] @ git+https://github.com/OSluchyk/factmodel@v0.3.1"
 fact init tpch --profile statistics
 fact check --root tpch
 ```
@@ -20,7 +20,7 @@ After the release on PyPI the first line becomes `pip install "factmodel[sql,duc
 - **Semantic layers** are proven by a consumer against a corpus, then released and exported to dbt and Apache Ossie ([exporters](docs/exporters/round-trip-notes.md), [decisions](decisions/README.md)).
 - **Three example models**: [Chinook](examples/chinook) (retail, SQLite and PostgreSQL), [QCEW](examples/qcew) (BLS employment and wages on the published rows: no subject, code hierarchies, suppressed cells) and [TPC-H](examples/tpch) (DuckDB: keys proposed from the rows, then declared and confirmed).
 
-## What 0.3.0 contains
+## What 0.3.1 contains
 
 - **An engine-neutral core.** A loader, projection and scope, and a gate with twelve stages, all reading model files and metadata snapshots only.
 - **Adapters.** `export` (you run the export SQL, the model reads the files), `sql` (SQLAlchemy; tested on SQLite, PostgreSQL and DuckDB) and `git` (DDL at a commit). Third parties can add their own through an entry-point registry.

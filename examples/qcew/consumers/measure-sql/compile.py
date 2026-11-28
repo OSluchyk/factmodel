@@ -1,18 +1,38 @@
 """Reference consumer for the QCEW layer employment-wages: a structured request
-becomes SQL in the neutral dialect. No model, no network.
+becomes SQL in the neutral dialect, or a refusal with its reason. No model, no network.
 
 Request keys: ``measure`` (a layer measure id), ``area`` (one code) or ``areas`` (``{kind:
 county, state: "10"}``: one row per county of a state), ``industry``, ``ownership``, ``year``,
 ``qtr`` (quarterly measures) and optional ``level`` (agglvl_code; derived when absent).
 
-What it takes from the layer: every measure expression and its companion, the predicates of
-the required concepts ``disclosed`` / ``disclosed_annual``, the area-kind predicates and the
-distinct rule for area titles. What it had to look up elsewhere (what the model-lookup
-skill now answers): the A4 aggregation-level matrix, which turns (geography, industry,
-ownership) into agglvl_code, and the join condition behind ``qtrly.to-area``.
+A request the published rows cannot answer is refused: ``compile`` raises ``Refusal`` and the
+message is the reason. Refused are a cell BLS publishes at no aggregation level, a quarter
+after the last one in which the level holds records (``records_through`` in the level matrix),
+a C area the layer does not list as an MSA or a MicroSA, and a breakdown other than the
+counties of a state. A cell that has no record for another reason still comes back as no
+value and no withheld cell: the consumer sees the request, not the rows.
+
+What it takes from the layer: every measure expression and its companion, the predicate
+concepts among the default filters of the measure's entity, the level matrix with its
+``records_through``, the kind of every C area, the area-kind predicates and the distinct rule
+for area titles. What it keeps itself: the shapes of the area and industry codes, the two
+ownership codes that are overlapping totals, the predicate an over-the-year measure adds
+(the layer names a measure's companion and has no key for that predicate), and the join
+condition behind ``qtrly.to-area``.
 """
 
 from typing import Any
+
+# own_code 8 and 9 are totals over other ownership codes (the ownership title file); the level
+# matrix has a row for each level they are published at
+OWNERSHIP_TOTALS = {"8": "total_government", "9": "total_ui_covered"}
+# a measure that excludes withheld cells applies the predicates among its entity's default
+# filters; a measure with this companion applies one more
+EXTRA_PREDICATE = {"suppressed_oty_cells": "disclosed_oty"}
+
+
+class Refusal(ValueError):
+    """A request the consumer does not answer. The message is the reason."""
 
 
 def _get(items: Any, key: str) -> Any:
@@ -26,11 +46,22 @@ def _quote(value: str) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
-def _geography(area: str) -> str:
+def _rows(layer: Any, concept: str) -> list[dict[str, str]]:
+    table = _get(layer.concepts, concept).values_table
+    return [dict(zip(table.columns, map(str, row), strict=True)) for row in table.rows]
+
+
+def _geography(layer: Any, area: str) -> str:
     if area.startswith("CS"):
         return "csa"
     if area.startswith("C"):
-        return "msa"
+        kinds = {row["area_fips"]: row["kind"] for row in _rows(layer, "cbsa_kind")}
+        if area not in kinds:
+            raise Refusal(
+                f"area {area}: the code does not tell an MSA from a MicroSA (F-0009), and "
+                "cbsa_kind in the layer does not list it"
+            )
+        return kinds[area]
     if area.startswith("US"):
         return "nation"
     return "state" if area[2:] == "000" else "county"
@@ -48,25 +79,65 @@ def _industry_level(industry: str) -> str:
     return f"naics{len(industry)}"
 
 
+def _ownership(industry_level: str, ownership: str) -> str:
+    if ownership in OWNERSHIP_TOTALS:
+        return OWNERSHIP_TOTALS[ownership]
+    return "total" if industry_level == "total" and ownership == "0" else "by_ownership"
+
+
+def _matrix_row(layer: Any, geography: str, industry: str, ownership: str) -> dict[str, str]:
+    industry_level = _industry_level(industry)
+    wanted = {
+        "geography": geography,
+        "industry_level": industry_level,
+        "ownership": _ownership(industry_level, ownership),
+    }
+    for row in _rows(layer, "level_matrix"):
+        if all(row[k] == v for k, v in wanted.items()):
+            return row
+    cell = ", ".join(wanted.values())
+    raise Refusal(
+        f"level_matrix in the layer has no level for ({cell}): BLS publishes no such cell"
+    )
+
+
 def level(layer: Any, area: str, industry: str, ownership: str) -> str:
     """agglvl_code looked up in the layer's level matrix (the A4 table)."""
-    table = _get(layer.concepts, "level_matrix").values_table
-    industry_level = _industry_level(industry)
-    owner = "total" if industry_level == "total" and ownership == "0" else "by_ownership"
-    wanted = {"geography": _geography(area), "industry_level": industry_level, "ownership": owner}
-    columns = table.columns
-    for row in table.rows:
-        cells = dict(zip(columns, row, strict=True))
-        if all(cells[k] == v for k, v in wanted.items()):
-            return str(cells["agglvl_code"])
-    raise ValueError(f"no aggregation level for {wanted}")
+    return _matrix_row(layer, _geography(layer, area), industry, ownership)["agglvl_code"]
+
+
+def _checked_level(request: dict[str, Any], layer: Any, geography: str, annual: bool) -> str:
+    """The level of the request, or a refusal when the level holds no records in its period."""
+    row = _matrix_row(layer, geography, request["industry"], request["ownership"])
+    through = row["records_through"]
+    if through != "open":
+        # an annual row needs every quarter of its year
+        asked = f"{request['year']}q{4 if annual else request['qtr']}"
+        if asked > through:
+            period = request["year"] if annual else asked
+            cell = f"{row['geography']}, {row['industry_level']}, {row['ownership']}"
+            raise Refusal(
+                f"level {row['agglvl_code']} ({cell}) holds records through {through} and the "
+                f"request is for {period}: level_matrix in the layer, F-0012"
+            )
+    return row["agglvl_code"]
+
+
+def _predicates(layer: Any, entity: str, companion: Any) -> list[str]:
+    """What leaves withheld cells out: the predicate concepts among the entity's default
+    filters, and the predicate that goes with the measure's companion, when it has one."""
+    filters = next(e for e in layer.entities if e.entity == entity).default_filters or []
+    ids = [f for f in filters if _get(layer.concepts, f).predicate is not None]
+    if companion is not None and companion.id in EXTRA_PREDICATE:
+        ids.append(EXTRA_PREDICATE[companion.id])
+    return [_get(layer.concepts, i).predicate for i in ids]
 
 
 def compile(request: dict[str, Any], layer: Any) -> str:
     measure = _get(layer.measures, request["measure"])
     entity = measure.grain.entity
-    disclosed = _get(layer.concepts, "disclosed" if entity == "qtrly" else "disclosed_annual")
     companion = _get(layer.measures, measure.companion) if measure.companion else None
+    excluded = _predicates(layer, entity, companion) if measure.suppressed == "exclude" else []
     filters = [
         f"{entity}.industry_code = {_quote(request['industry'])}",
         f"{entity}.own_code = {_quote(request['ownership'])}",
@@ -75,21 +146,20 @@ def compile(request: dict[str, Any], layer: Any) -> str:
     if entity == "qtrly":
         filters.append(f"{entity}.qtr = {_quote(request['qtr'])}")
     if "areas" in request:
-        return _by_area(request, layer, measure, disclosed, companion, entity, filters)
+        return _by_area(request, layer, measure, excluded, companion, entity, filters)
     area = request["area"]
-    lvl = request.get("level") or level(layer, area, request["industry"], request["ownership"])
+    lvl = request.get("level") or _checked_level(
+        request, layer, _geography(layer, area), entity == "annual"
+    )
     where = " AND ".join(
         [f"{entity}.area_fips = {_quote(area)}", *filters, f"{entity}.agglvl_code = {_quote(lvl)}"]
     )
     # aggregation none: already an aggregate (a formula), or read at its grain (one row)
     value = measure.expression if measure.aggregation == "none" else f"SUM({measure.expression})"
-    sql = f"SELECT (SELECT {value} FROM {entity} WHERE {where}"
-    if measure.suppressed == "exclude":
-        sql += f" AND {disclosed.predicate}"
-    sql += ") AS value"
+    sql = f"SELECT (SELECT {value} FROM {entity} WHERE {' AND '.join([where, *excluded])}) AS value"
     if companion is not None:
         count = f"SELECT SUM({companion.expression}) FROM {entity} WHERE {where}"
-        sql += f", ({count}) AS suppressed_cells"
+        sql += f", ({count}) AS {companion.id}"
     return sql
 
 
@@ -97,18 +167,21 @@ def _by_area(
     request: dict[str, Any],
     layer: Any,
     measure: Any,
-    disclosed: Any,
+    excluded: list[str],
     companion: Any,
     entity: str,
     filters: list[str],
 ) -> str:
     areas = request["areas"]
     if areas.get("kind") != "county" or measure.aggregation != "sum":
-        raise ValueError("only county breakdowns of summed measures are supported")
+        raise Refusal(
+            "the consumer answers one area code or the counties of one state, for summed "
+            f"measures; it has no breakdown of kind {areas.get('kind')!r} (F-0009)"
+        )
     kind = _get(layer.concepts, "area_kind_county")
     distinct = _get(layer.concepts, "distinct_areas")
     fields = ", ".join(distinct.distinct)
-    lvl = request.get("level") or level(layer, "00001", request["industry"], request["ownership"])
+    lvl = request.get("level") or _checked_level(request, layer, "county", entity == "annual")
     where = " AND ".join(
         [
             kind.predicate.replace("qtrly.", f"{entity}."),
@@ -117,10 +190,13 @@ def _by_area(
             f"{entity}.agglvl_code = {_quote(lvl)}",
         ]
     )
-    value = f"SUM(CASE WHEN {disclosed.predicate} THEN {measure.expression} END)"
+    # suppressed: include reads every cell as stored; exclude leaves the withheld cells out
+    value = f"SUM({measure.expression})"
+    if excluded:
+        value = f"SUM(CASE WHEN {' AND '.join(excluded)} THEN {measure.expression} END)"
     columns = ["area_titles.area_fips", "area_titles.area_title", f"{value} AS value"]
     if companion is not None:
-        columns.append(f"SUM({companion.expression}) AS suppressed_cells")
+        columns.append(f"SUM({companion.expression}) AS {companion.id}")
     return (
         f"SELECT {', '.join(columns)} FROM {entity} "
         f"JOIN (SELECT DISTINCT {fields} FROM area_titles) AS area_titles "

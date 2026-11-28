@@ -4,7 +4,9 @@
 
 Prints the item's request, the SQL the consumer measure-sql compiles from the request and the
 layer employment-wages, the rows that SQL returns, and the rows of the item's reference SQL.
-The database is the file FACT_DSN_QCEW_REAL names (duckdb:///<path>), or ``--db <path>``.
+When the consumer refuses the request, prints the request and the reason it gives, and runs
+nothing. The database is the file FACT_DSN_QCEW_REAL names (duckdb:///<path>), or ``--db
+<path>``.
 """
 
 import os
@@ -42,14 +44,21 @@ def main(argv: list[str]) -> int:
     if item is None:
         raise SystemExit(f"ask: no corpus item {argv[0]!r}")
     compile_request = harness.load_compile(HERE, setup.consumer)
-    sql = sqlglot.transpile(compile_request(item.request, setup.layer), write="duckdb")[0]
+    asked = ", ".join(f"{k} {v}" for k, v in item.request.items())
+    try:
+        neutral = compile_request(item.request, setup.layer)
+    except ValueError as reason:  # the consumer's Refusal: no SQL, and the reason
+        print("request:  ", asked)
+        print("refused:  ", reason)
+        return 0
+    sql = sqlglot.transpile(neutral, write="duckdb")[0]
     conn = duckdb.connect(db, read_only=True)
     try:
         answer = conn.execute(sql).fetchall()
         reference = conn.execute(sqlglot.transpile(item.reference, write="duckdb")[0]).fetchall()
     finally:
         conn.close()
-    print("request:  ", ", ".join(f"{k} {v}" for k, v in item.request.items()))
+    print("request:  ", asked)
     print("sql:      ", sql)
     print("answer:   ", sorted(answer, key=repr))
     print("reference:", sorted(reference, key=repr))

@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from factmodel.adapters.sql import SqlAdapter, measure
+from factmodel.equivalence.corpus import read_corpus
 from factmodel.io.yaml_strict import load
 from factmodel.model.loader import load_model
 from factmodel.model.types import Snapshot
@@ -141,10 +142,10 @@ def test_published_results_confirm_and_seeded_results_do_not() -> None:
     header, results = _results()
     assert header["source"] == SOURCE and header["data_quality"] == "representative"
     assert sorted(results) == sorted(model.probes)
-    out_of_range = {
-        "key-duplicates-area-titles",  # F-0001
-        "value-set-qtrly-disclosure-code",  # F-0002
-    }
+    # F-0001; value-set-qtrly-disclosure-code is in range since '-' is documented (F-0002)
+    out_of_range = {"key-duplicates-area-titles"}
+    assert results["value-set-qtrly-disclosure-code"]["outside_values"] == 0
+    assert model.findings["F-0002"].status == "resolved"
     for probe in model.probes:
         real = model.evidence[f"ev-{probe}-{DAY}"] if len(probe) < 50 else None
         if real is None:
@@ -265,7 +266,7 @@ def test_measurement_queries_run_on_the_seeded_tables(tmp_path: Path) -> None:
     ).is_file()
     try:
         names = tool.names()
-        assert len(names) == 44
+        assert len(names) == 55
         for name in names:
             if tool.needs_crosswalk(name) and not has_crosswalk:
                 continue
@@ -346,6 +347,31 @@ def test_published_rows_reproduce_the_committed_results() -> None:
             assert tool.run(conn, name) == committed, name
     finally:
         conn.close()
+    if (QCEW / "data" / "raw").is_dir():  # the corpus against the slices needs them
+        check = _module("qcew_check_corpus", QCEW / "scripts" / "check_corpus.py")
+        text, verdicts = check.report(url.removeprefix("duckdb:///"))
+        assert text == (MEASUREMENTS / "corpus-published.txt").read_text(encoding="utf-8")
+        assert "DIFFERENT" not in verdicts
+
+
+def test_corpus_check_names_every_item_and_none_differs() -> None:
+    """measurements/corpus-published.txt: every corpus item against the cell BLS published,
+    read from the raw slices. An item is equal or, when it is a known gap, refused."""
+    lines = (MEASUREMENTS / "corpus-published.txt").read_text(encoding="utf-8").splitlines()
+    rows = [[c.strip() for c in line.split("|")] for line in lines[2:]]
+    items = read_corpus(QCEW / "semantic" / "employment-wages" / "corpus")
+    assert [r[0] for r in rows] == [i.id for i in items]
+    verdicts = {r[0]: r[-1] for r in rows}
+    assert set(verdicts.values()) == {
+        "equal",
+        "refused, no record",
+        "refused, published",
+        "refused, not read",
+    }
+    refused = {item for item, verdict in verdicts.items() if verdict.startswith("refused")}
+    assert refused == {i.id for i in items if i.known_gap is not None}
+    stated = [r[6] for r in rows if r[6]]
+    assert stated and all("DIFFER" not in s for s in stated)
 
 
 def test_crosswalk_reader_reads_a_workbook_with_the_standard_library(tmp_path: Path) -> None:

@@ -1,0 +1,8 @@
+year | year_earlier                  | row_count
+-----+-------------------------------+----------
+2024 | 0 year earlier not loaded     |     10150
+2024 | all                           |     10150
+2025 | 1 no row a year earlier       |       224
+2025 | 2 withheld a year earlier (N) |      7775
+2025 | all                           |      7999
+both | all                           |     18149

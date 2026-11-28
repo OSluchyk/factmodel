@@ -21,7 +21,13 @@ description: >-
   county rows rebuild it: the seven counties of Baltimore-Columbia-Towson sum to the published MSA
   row in 2025 Q1 and Q2 (measurements/msa-from-counties.txt). The shape of the area code tells neither
   an MSA from a MicroSA nor a special total from its area: 72 quarterly rows read differently from
-  area_fips and from agglvl_code (measurements/area-kind-two-ways.txt). US000 excludes PR and VI while
+  area_fips and from agglvl_code (measurements/area-kind-two-ways.txt). Until 0.3.2 the reference consumer
+  read the kind from the code, so a request for the total of a MicroSA or for total government in a
+  state compiled to a level with no row and returned no value. The layer now holds what the code
+  does not: cbsa_kind lists the kind of every C area of the loaded rows, read from its title (measurements/cbsa-kind.txt),
+  and level_matrix has the levels 94, 95 and 96 of the two overlapping totals, each equal to the
+  sum of its ownership rows (measurements/special-totals.txt); the consumer refuses a C area that
+  is not listed. US000 excludes PR and VI while
   state and county rows include them, and USMSA and USCMS exclude PR (H2, Q11); the slices here hold
   neither territory, so this part rests on the profiling notes. The area codes encode only the county
   to state link (area_titles.in-state). The other links stay unresolved until the BLS County-MSA-CSA
@@ -34,3 +40,5 @@ evidence:
 - ev-measure-msa-double-count-2026-11-28
 - ev-measure-msa-from-counties-2026-11-28
 - ev-measure-area-kind-2026-11-28
+- ev-measure-cbsa-kind-2026-11-28
+- ev-measure-special-totals-2026-11-28

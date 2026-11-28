@@ -7,6 +7,7 @@ the .txt files that scripts/measure.py --write wrote. Status inferred: a query a
 agent ran, not a generated probe.
 """
 
+import re
 from pathlib import Path
 
 M = Path("examples/qcew/measurements")
@@ -288,9 +289,107 @@ recs["codes-without-parent"] = (
         "of_them_in_no_row": cw[2]["codes"],
     },
 )
+oa = {
+    (r["source_table"], r["disclosure_code"], r["oty_disclosure_code"]): r
+    for r in rows("oty-flags")
+}
+of = {k[1:]: r for k, r in oa.items() if k[0] == "qtrly"}
+ow = {
+    (r["year"], str(r["year_earlier"])[:1]): r["row_count"]
+    for r in rows("oty-withheld-on-disclosed")
+}
+recs["oty-flags"] = (
+    ["oty-flags", "oty-withheld-on-disclosed"],
+    {
+        "rows_cell_and_change_disclosed": of[("blank", "blank")]["row_count"],
+        "rows_cell_disclosed_change_withheld": of[("blank", "N")]["row_count"],
+        "rows_cell_withheld": of[("N", "N")]["row_count"],
+        "padding_rows": of[("-", "N")]["row_count"],
+        "withheld_changes_not_zero": S(
+            [r for k, r in of.items() if k[1] == "N"], "employment_change_not_zero"
+        )
+        + S([r for k, r in of.items() if k[1] == "N"], "wage_change_not_zero"),
+        "annual_rows_cell_disclosed_change_withheld": oa[("annual", "blank", "N")]["row_count"],
+        "cell_disclosed_change_withheld_2024_year_earlier_not_loaded": ow[(2024, "0")],
+        "cell_disclosed_change_withheld_2025": ow[(2025, "a")],
+        "cell_disclosed_change_withheld_2025_no_row_a_year_earlier": ow[(2025, "1")],
+        "cell_disclosed_change_withheld_2025_withheld_a_year_earlier": ow[(2025, "2")],
+    },
+)
+st = rows("special-totals")
+recs["special-totals"] = (
+    ["special-totals"],
+    {
+        **{f"rows_level_{r['agglvl_code']}_own_code_{r['own_code']}": r["row_count"] for r in st},
+        "row_count": S(st, "row_count"),
+        "disclosed": S(st, "disclosed"),
+        "equal_to_sum_of_parts": S(st, "equal_to_sum_of_parts"),
+    },
+)
+ck = rows("cbsa-kind")
+recs["cbsa-kind"] = (
+    ["cbsa-kind"],
+    {
+        "c_areas": len(ck),
+        "msa_by_title": sum(r["kind_from_title"] == "msa" for r in ck),
+        "micro_by_title": sum(r["kind_from_title"] == "micro" for r in ck),
+        "msa_with_levels_40_to_48": sum(
+            r["kind_from_title"] == "msa" and r["levels"] == "40 41 42 43 44 45 46 47 48"
+            for r in ck
+        ),
+        "micro_with_level_80_only": sum(
+            r["kind_from_title"] == "micro" and r["levels"] == 80 for r in ck
+        ),
+        "micro_rows": S(ck, "row_count", lambda r: r["kind_from_title"] == "micro"),
+    },
+)
+bs = {r["state"]: r for r in rows("county-state-2025-by-state")}
+bl = {r["agglvl_code"]: r for r in rows("county-state-2025-by-level")}
+kd = {r["kind"][:1]: r for r in rows("county-state-2025-kinds")}
+lo = rows("county-state-2025-left-out")[-1]
+recs["county-state-2025-split"] = (
+    [
+        "county-state-2025-by-state",
+        "county-state-2025-by-level",
+        "county-state-2025-kinds",
+        "county-state-2025-left-out",
+    ],
+    {
+        "delaware_parents": bs[10000]["parents"],
+        "delaware_mismatch": bs[10000]["mismatch"],
+        "maryland_parents": bs[24000]["parents"],
+        "maryland_mismatch": bs[24000]["mismatch"],
+        **{
+            f"level_{level}_{key}": bl[level][key]
+            for level in sorted(bl)
+            for key in ("parents", "mismatch")
+        },
+        "exact_no_county_withheld": kd["1"]["parents"],
+        "exact_with_a_county_withheld": kd["2"]["parents"],
+        "mismatch_some_county_disclosed": kd["3"]["parents"],
+        "mismatch_no_county_disclosed": kd["4"]["parents"],
+        "disclosed_state_rows": lo["disclosed_state_rows"],
+        "state_rows_left_out": lo["left_out"],
+    },
+)
+recs["area-titles-file"] = (["area-titles-second-header"], rows("area-titles-second-header")[0])
+cp = rows("corpus-published")
+recs["corpus-published"] = (
+    ["corpus-published"],
+    {
+        "items": len(cp),
+        **{
+            "verdict_" + re.sub(r"[^a-z0-9]+", "_", v.lower()): sum(r["verdict"] == v for r in cp)
+            for v in sorted({r["verdict"] for r in cp})
+        },
+    },
+)
 NOTES = {
+    "corpus-published": "Measured with scripts/check_corpus.py: the published cells of every "
+    "corpus item read from the slices under data/raw with the csv module, against the answer "
+    "of the consumer on the loaded tables; the output is measurements/corpus-published.txt.",
     "load-check": "Measured with scripts/check_load.py: every slice under data/raw counted with "
-    "the csv module, against the loaded tables; the output is measurements/load-check.txt."
+    "the csv module, against the loaded tables; the output is measurements/load-check.txt.",
 }
 out = ["kind: evidence", "records:"]
 for key, (queries, m) in recs.items():

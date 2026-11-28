@@ -1,0 +1,13 @@
+agglvl_code | agglvl_title                                 | disclosed_state_rows | with_a_county_record | left_out | own_codes_left_out
+------------+----------------------------------------------+----------------------+----------------------+----------+-------------------
+50          | State, Total Covered                         |                    8 |                    8 |        0 |
+51          | State, Total -- by ownership sector          |                   32 |                   32 |        0 |
+52          | State, by Domain -- by ownership sector      |                   52 |                   52 |        0 |
+53          | State, by Supersector -- by ownership sector |                  203 |                  203 |        0 |
+54          | State, NAICS Sector -- by ownership sector   |                  307 |                  307 |        0 |
+55          | State, NAICS 3-digit -- by ownership sector  |                  978 |                  978 |        0 |
+56          | State, NAICS 4-digit -- by ownership sector  |                 2378 |                 2378 |        0 |
+57          | State, NAICS 5-digit -- by ownership sector  |                 4346 |                 4346 |        0 |
+58          | State, NAICS 6-digit -- by ownership sector  |                 5409 |                 5409 |        0 |
+96          | Total Government, by State                   |                    8 |                    0 |        8 | 8
+NULL        | NULL                                         |                13721 |                13713 |        8 | 8

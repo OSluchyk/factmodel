@@ -2,7 +2,7 @@ kind: entity
 id: qtrly
 physical_name: qtrly
 source: qcew-duckdb-real
-grain: One row per area, ownership, industry, size class, year and quarter.
+grain: One published cell at one aggregation level. The key is area, ownership, industry, size class, year and quarter; the level (agglvl_code) follows from the key and says which total the cell is. Cells of different levels overlap, so rows add up within one level only.
 class: data
 status: draft
 meaning: QCEW quarterly counts, monthly employment and wages per key (BLS quarterly singlefile layout).
@@ -71,11 +71,14 @@ fields:
 - name: disclosure_code
   type: VARCHAR
   nullable: true
-  meaning: Blank (NULL when loaded) when disclosed, N when not disclosed; the quarterly file also holds an undocumented '-' (F-0002).
+  meaning: Blank (NULL when loaded) when disclosed, N when not disclosed, '-' when the cell does not exist in this quarter (a placeholder row, no record). The file layouts list blank and N; the BLS Questions and Answers page, question 13, defines the dash (F-0002).
   values:
   - N
+  - '-'
   evidence:
   - ev-doc-disclosure
+  - ev-doc-dash-qa
+  - ev-value-set-qtrly-disclosure-code-2026-11-28
 - name: qtrly_estabs
   type: BIGINT
   nullable: true
@@ -157,7 +160,7 @@ fields:
 - name: oty_disclosure_code
   type: VARCHAR
   nullable: true
-  meaning: 'Disclosure code of the over-the-year fields: blank or N; varies independently of disclosure_code.'
+  meaning: 'Disclosure code of the over-the-year fields: blank or N. N on every withheld and every padding row, and also on rows whose own cell is disclosed (F-0013); the employment and wage changes then hold 0.'
 - name: oty_qtrly_estabs_chg
   type: BIGINT
   nullable: true

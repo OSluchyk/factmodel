@@ -1,0 +1,30 @@
+kind: finding
+id: F-0013
+title: A disclosed cell can carry a withheld over-the-year change
+status: open
+opened_on: '2026-11-28'
+about:
+- qtrly
+- annual
+description: >-
+  A row has a disclosure flag for the levels of its period, disclosure_code, and another for the
+  changes against the same period a year earlier, oty_disclosure_code (ev-doc-oty-flag). On the
+  published rows 18,149 of the 486,100 quarterly rows have a blank disclosure_code and N in oty_disclosure_code:
+  the cell is disclosed and its change is withheld. The annual rows have 2,893 such rows of 110,366.
+  On every row with N in oty_disclosure_code the employment and wage changes hold 0, not NULL; the
+  change of the establishment count stays filled (measurements/oty-flags.txt). Of the 18,149 rows,
+  10,150 are rows of 2024, whose year earlier is not loaded. Of the 7,999 rows of 2025, 7,775 have
+  a withheld row a year earlier and 224 have no row a year earlier (measurements/oty-withheld-on-disclosed.txt):
+  the change would give away a withheld cell, or there is nothing to compare with. No BLS page read
+  on 2026-11-28 states the rule; the layout names the flag and its two values. What it touched in
+  the model. Until 0.3.2 the measure oty_employment_change applied the concept disclosed only, so
+  for such a row the consumer returned a change of 0 with 0 suppressed cells: a withheld change shown
+  as a measured zero (corpus item de-private-unclassified-oty-2025q1). The layer now has the concepts
+  disclosed_oty and suppressed_oty and the companion suppressed_oty_cells; the measure returns no
+  value and counts the withheld change. The layer names a measure's companion and has no key for the
+  predicate the measure applies, so the reference consumer keeps the pairing of companion and predicate.
+  Open until a layer can name that predicate itself, which is a contract change and needs a decision
+  record.
+evidence:
+- ev-doc-oty-flag
+- ev-measure-oty-flags-2026-11-28

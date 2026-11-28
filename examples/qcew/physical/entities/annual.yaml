@@ -2,7 +2,7 @@ kind: entity
 id: annual
 physical_name: annual
 source: qcew-duckdb-real
-grain: One row per area, ownership, industry, size class and year (qtr is A).
+grain: One published cell at one aggregation level. The key is area, ownership, industry, size class and year (qtr is A); the level (agglvl_code) follows from the key and says which total the cell is. Cells of different levels overlap, so rows add up within one level only.
 class: data
 status: draft
 meaning: QCEW annual averages and totals per key, for every year in one table (BLS annual singlefile layout).
@@ -71,7 +71,7 @@ fields:
 - name: disclosure_code
   type: VARCHAR
   nullable: true
-  meaning: Blank (NULL when loaded) when disclosed, N when not disclosed; the quarterly file also holds an undocumented '-' (F-0002).
+  meaning: Blank (NULL when loaded) when disclosed, N when not disclosed. The annual file holds no '-'; the quarterly file does (F-0002).
   values:
   - N
   evidence:
@@ -153,7 +153,7 @@ fields:
 - name: oty_disclosure_code
   type: VARCHAR
   nullable: true
-  meaning: 'Disclosure code of the over-the-year fields: blank or N; varies independently of disclosure_code.'
+  meaning: 'Disclosure code of the over-the-year fields: blank or N. N on every withheld row, and also on rows whose own cell is disclosed (F-0013); the employment and wage changes then hold 0.'
 - name: oty_annual_avg_estabs_chg
   type: BIGINT
   nullable: true

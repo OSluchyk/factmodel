@@ -1,6 +1,6 @@
 [project]
 name = "factmodel"
-version = "0.3.1"
+version = "0.3.2"
 description = "Evidence-grounded semantic models of data platforms, built and checked by AI agents."
 readme = "README.md"
 requires-python = ">=3.12"

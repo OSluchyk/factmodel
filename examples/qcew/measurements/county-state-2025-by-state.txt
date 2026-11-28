@@ -1,0 +1,4 @@
+state | area_title            | parents | exact | mismatch | differ_pct | gap_pct_median
+------+-----------------------+---------+-------+----------+------------+---------------
+10000 | Delaware -- Statewide |    5326 |  1632 |     3694 |       69.4 |           58.5
+24000 | Maryland -- Statewide |    8387 |  1222 |     7165 |       85.4 |             34

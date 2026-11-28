@@ -205,3 +205,17 @@ records:
   status: inferred
   read_on: '2026-11-28'
   note: 'From the QCEW overview page, section Data Available, last modified January 28, 2026. The sentence opens with the second quarter of 2025 as the start and links to the notice, which names the third quarter (ev-doc-msa-totals-only). The rows agree with the notice: the levels 41 to 48 hold records in 2025 Q2 and none in 2025 Q3 (measurements/msa-levels-by-quarter.txt). Inferred: read by the agent, not opened by the owner.'
+- id: ev-doc-dash-qa
+  source: bls-qa
+  pin: BLS QCEW Questions and Answers@2026-11-28
+  quote: does not exist for that specific quarter and year
+  status: inferred
+  read_on: '2026-11-28'
+  note: 'From the QCEW Questions and Answers page, question 13, "Why are some data unavailable, or marked as ND, NA, or with a dash (-)?", last modified November 5, 2026. The answer defines the dash for the CSV files of 2004 and later: the data cell does not exist for that quarter and year, and the row is a placeholder, since the cell may exist in another quarter of the same year. The same answer says that a suppressed field carries N in the disclosure code field, keeps its establishment count and is zero-filled otherwise (F-0003). The file layout pages give the field two values only, blank and N (ev-doc-disclosure), so the dash is documented on the Q&A page and left out of the layouts. Inferred: read by the agent, not opened by the owner.'
+- id: ev-doc-oty-flag
+  source: bls-qa
+  pin: BLS QCEW Questions and Answers@2026-11-28
+  quote: 1-character over-the-year disclosure code
+  status: inferred
+  read_on: '2026-11-28'
+  note: 'From the field table of the CSV slice layout page, quarterly files, field 26, oty_disclosure_code: blank, or N for not disclosed. The page describes disclosure_code (field 8) and lq_disclosure_code (field 17) in the same words; it does not say when the over-the-year flag is N on a row whose disclosure_code is blank. Inferred: read by the agent, not opened by the owner.'

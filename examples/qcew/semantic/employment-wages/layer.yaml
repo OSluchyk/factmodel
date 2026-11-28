@@ -1,6 +1,7 @@
 # Employment and wages from QCEW, for a consumer that turns structured requests into SQL.
 # Every measure applies the disclosure filter and a fixed aggregation level; area names come
 # from distinct codes only; measures come from monthly levels, never sums of annual averages.
+# An over-the-year measure has its own disclosure flag, so its own predicate and companion.
 kind: layer
 id: employment-wages
 purpose: Employment, wages and establishments by area, industry, ownership and period, as QCEW publishes them.
@@ -41,13 +42,30 @@ concepts:
 - id: suppressed_annual
   meaning: Annual cells withheld by BLS; counted by suppressed_cells_annual.
   predicate: annual.disclosure_code = 'N'
+- id: disclosed_oty
+  meaning: >-
+    Over-the-year changes that BLS discloses. The change has its own flag: oty_disclosure_code
+    is N on every withheld cell and also on cells whose own value is disclosed (F-0013), and a
+    withheld change holds 0, not NULL. An over-the-year measure applies this predicate on top
+    of disclosed.
+  predicate: qtrly.oty_disclosure_code IS NULL
+  evidence: [ev-doc-oty-flag, ev-measure-oty-flags-2026-11-28]
+- id: suppressed_oty
+  meaning: >-
+    Quarterly records whose over-the-year change BLS withheld; counted by
+    suppressed_oty_cells, never summed. A '-' row is no record (F-0002), so it does not count.
+  predicate: >-
+    qtrly.oty_disclosure_code = 'N' AND (qtrly.disclosure_code IS NULL OR
+    qtrly.disclosure_code = 'N')
+  evidence: [ev-doc-oty-flag, ev-measure-oty-flags-2026-11-28]
 - id: level
   meaning: >-
     Every query fixes the aggregation level. For levels 10 to 80 the first digit of agglvl_code
     is the geography and the second the industry and ownership level. Levels 94, 95 and 96 are
     special totals (all government, all UI covered); their digits mean neither, and their rows
     sit on a national or state area code. The industry code alone does not give the level
-    (F-0008), so mixing levels double counts.
+    (F-0008), and the area code does not tell an MSA (level 40) from a MicroSA (level 80)
+    (F-0009), so mixing levels double counts and a wrong level finds no row.
   field: qtrly.agglvl_code
   required: true
   evidence: [ev-doc-agglvl, ev-doc-v3]
@@ -60,11 +78,15 @@ concepts:
   meaning: >-
     The A4 aggregation-level matrix: geography (nation, CSA, MSA, state, county, MicroSA),
     industry level and ownership give agglvl_code. A consumer looks the level up here
-    instead of deriving it. The special codes 91 to 96 are not in the matrix. records_through
-    is the last quarter in which a level holds records: BLS publishes an MSA for its total
-    only from third quarter 2025 data on, so the MSA levels 41 to 48 end at 2025q2 and a
-    request for a later quarter finds padding rows or no row (F-0012). MSA detail after that
-    is a sum over counties (F-0009).
+    instead of deriving it, and refuses a request that has no row here. Ownership is total
+    (own_code 0 for all industries), by_ownership (one of 1, 2, 3, 5), or one of the two
+    overlapping totals, which have their own levels: total_ui_covered (own_code 9, level 94,
+    the nation) and total_government (own_code 8, level 95 for the nation and 96 for a
+    state). The codes 91 to 93 are not in the matrix; the loaded rows hold none. A MicroSA
+    has a total and nothing below it. records_through is the last quarter in which a level
+    holds records: BLS publishes an MSA for its total only from third quarter 2025 data on,
+    so the MSA levels 41 to 48 end at 2025q2 and a request for a later quarter finds padding
+    rows or no row (F-0012). MSA detail after that is a sum over counties (F-0009).
   values_table:
     columns: [geography, industry_level, ownership, agglvl_code, records_through]
     rows:
@@ -106,11 +128,39 @@ concepts:
     - [county, naics6, by_ownership, '78', open]
     - [csa, total, total, '30', open]
     - [micro, total, total, '80', open]
-  evidence: [ev-doc-agglvl, ev-doc-msa-totals-only, ev-measure-msa-levels-2026-11-28]
+    - [nation, total, total_ui_covered, '94', open]
+    - [nation, total, total_government, '95', open]
+    - [state, total, total_government, '96', open]
+  evidence: [ev-doc-agglvl, ev-doc-msa-totals-only, ev-measure-msa-levels-2026-11-28, ev-measure-special-totals-2026-11-28]
+- id: cbsa_kind
+  meaning: >-
+    The kind of every C area in the loaded rows, read from its title in the area list. The
+    code does not tell an MSA from a MicroSA (F-0009) and the level depends on it: 40 to 48
+    for an MSA, 80 for a MicroSA. A consumer refuses a C area that is not listed here.
+  values_table:
+    columns: [area_fips, kind]
+    rows:
+    - [C1258, msa]
+    - [C1570, micro]
+    - [C1906, micro]
+    - [C2010, msa]
+    - [C2066, micro]
+    - [C2518, msa]
+    - [C3050, msa]
+    - [C3618, micro]
+    - [C3798, msa]
+    - [C4154, msa]
+    - [C4258, micro]
+    - [C4790, msa]
+  evidence: [ev-doc-msa-codes, ev-measure-cbsa-kind-2026-11-28]
 - id: ownership
-  meaning: Ownership; 0 is the total of 1, 2, 3 and 5, so never add 0 to the others.
+  meaning: >-
+    Ownership. 0 is the total of 1, 2, 3 and 5. 8 (total government) is the total of 1, 2 and
+    3, and 9 (total U.I. covered) the total of 2, 3 and 5; both exist for all industries only,
+    at their own levels (level_matrix). Never add a total to its parts.
   field: qtrly.own_code
-  values: ['0', '1', '2', '3', '5']
+  values: ['0', '1', '2', '3', '5', '8', '9']
+  evidence: [ev-doc-own4, ev-measure-special-totals-2026-11-28]
 - id: area_kind_county
   meaning: Counties (and the unknown-location code ss999) by code shape.
   predicate: substr(qtrly.area_fips, 3, 3) <> '000' AND substr(qtrly.area_fips, 1, 1) <= '9'
@@ -174,23 +224,38 @@ measures:
   suppressed: exclude
   companion: suppressed_cells
 - id: establishments
-  meaning: Establishments in the quarter; filled even on suppressed rows (F-0003).
+  meaning: >-
+    Establishments in the quarter; filled even on suppressed rows (F-0003), so every cell
+    counts as stored, in a single cell and in a breakdown alike.
   expression: qtrly.qtrly_estabs
   aggregation: sum
   grain: {entity: qtrly, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
   time: {field: qtrly.qtr, granularity: quarter}
   suppressed: include
 - id: oty_employment_change
-  meaning: Change in third-month employment against the same quarter a year earlier.
+  meaning: >-
+    Change in third-month employment against the same quarter a year earlier. BLS withholds
+    the change on more cells than the level (F-0013), so the measure applies disclosed_oty
+    and reports suppressed_oty_cells; a withheld change is no value, never 0.
   expression: qtrly.oty_month3_emplvl_chg
   aggregation: sum
   grain: {entity: qtrly, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
   time: {field: qtrly.qtr, granularity: quarter}
   suppressed: exclude
-  companion: suppressed_cells
+  companion: suppressed_oty_cells
 - id: suppressed_cells
   meaning: Quarterly cells in the selection that BLS withheld; reported next to every measure.
   expression: CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END
+  aggregation: sum
+  grain: {entity: qtrly, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
+  suppressed: include
+- id: suppressed_oty_cells
+  meaning: >-
+    Quarterly records in the selection whose over-the-year change BLS withheld; reported
+    next to every over-the-year measure.
+  expression: >-
+    CASE WHEN qtrly.oty_disclosure_code = 'N' AND (qtrly.disclosure_code IS NULL OR
+    qtrly.disclosure_code = 'N') THEN 1 ELSE 0 END
   aggregation: sum
   grain: {entity: qtrly, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
   suppressed: include

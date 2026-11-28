@@ -1,0 +1,11 @@
+id: de-private-unclassified-oty-2025q1
+request:
+  measure: oty_employment_change
+  area: '10000'
+  industry: '99'
+  ownership: '5'
+  year: '2025'
+  qtr: '1'
+reference: WITH sel AS (SELECT * FROM qtrly WHERE area_fips = '10000' AND industry_code = '99' AND own_code = '5' AND year = '2025' AND qtr = '1' AND agglvl_code = '54') SELECT SUM(CASE WHEN disclosure_code IS NULL AND oty_disclosure_code IS NULL THEN oty_month3_emplvl_chg END) AS value, SUM(CASE WHEN oty_disclosure_code = 'N' AND (disclosure_code IS NULL OR disclosure_code = 'N') THEN 1 ELSE 0 END) AS suppressed_oty_cells FROM sel
+mode: same_rows
+note: "The cell is disclosed and its over-the-year change is withheld (F-0013): the file holds 0 in the change, so the answer is no value and 1 withheld change. Before 0.3.2 the consumer read disclosure_code only and returned a change of 0 with 0 suppressed cells. Published BLS row: slice 2025/1/area/10000.csv, own_code 5, industry_code 99, agglvl_code 54, disclosure_code blank, oty_disclosure_code N; oty_month3_emplvl_chg 0."

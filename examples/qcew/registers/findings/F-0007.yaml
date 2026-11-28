@@ -15,7 +15,14 @@ description: >-
   at least one child record, and a parent or child that is padding is left out (measurements/rollup-records.txt,
   third-month employment). County to state in 2025: 13,713 parents, 2,854 equal the sum of their disclosed
   counties and 10,859 do not, every one with a withheld county; the median gap is 43.1 percent of
-  the parent. In 2024: 13,985 parents, 3,064 equal, 10,921 not, median 34.9. Both years: 27,698, 5,918,
+  the parent. 2,886 of the 10,859 have no disclosed county at all, so the whole state row is the gap,
+  and 7 parents equal the sum although a county is withheld: the state row leaves no employment for
+  those counties, so if a state row is the sum of its county rows, those withheld cells hold 0 (measurements/county-state-2025-kinds.txt,
+  measurements/county-state-2025-exact-withheld.txt). By state
+  the 10,859 are 3,694 of 5,326 parents in Delaware and 7,165 of 8,387 in Maryland; by level they
+  run from 0 of 8 at level 50 to 4,630 of 5,409 at level 58 (measurements/county-state-2025-by-state.txt,
+  measurements/county-state-2025-by-level.txt). The comparison leaves out 8 of the 13,721 disclosed
+  state rows of 2025, the rows of total government at level 96, which have no county row (measurements/county-state-2025-left-out.txt). In 2024: 13,985 parents, 3,064 equal, 10,921 not, median 34.9. Both years: 27,698, 5,918,
   21,780, median 38.7. NAICS child to parent in 2025: 63,606 parents, 49,422 equal, 14,184 not, median
   96.9. In 2024: 67,393, 51,651, 15,742, median 97.3. Both years: 130,999, 101,073, 29,926, median
   97.2. Establishments add up in every pair (measurements/parent-child-gaps.txt). One case of each
@@ -45,3 +52,4 @@ evidence:
 - ev-measure-parent-child-by-year-2026-11-28
 - ev-measure-rollup-padding-2026-11-28
 - ev-measure-rollup-records-2026-11-28
+- ev-measure-county-state-2025-split-2026-11-28

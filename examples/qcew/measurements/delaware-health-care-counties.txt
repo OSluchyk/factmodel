@@ -1,0 +1,7 @@
+area_fips | area_title                     | agglvl_code | cell         | month3_emplvl | qtrly_estabs
+----------+--------------------------------+-------------+--------------+---------------+-------------
+10000     | Delaware -- Statewide          | 54          | disclosed    |         81306 |         6468
+10001     | Kent County, Delaware          | 74          | withheld (N) |             0 |         1151
+10003     | New Castle County, Delaware    | 74          | disclosed    |         54098 |         3942
+10005     | Sussex County, Delaware        | 74          | disclosed    |         15281 |         1321
+10999     | Unknown Or Undefined, Delaware | 74          | withheld (N) |             0 |           54

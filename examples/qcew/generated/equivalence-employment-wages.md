@@ -6,10 +6,10 @@ Consumer `measure-sql`, source `qcew-sqlite` (sqlite), 2026-11-22.
 
 | Mode | pass | fail | error |
 | --- | --- | --- | --- |
-| same_rows | 34 | 0 | 2 |
+| same_rows | 38 | 0 | 3 |
 | same_count | 0 | 0 | 0 |
 | same_predicate | 2 | 0 | 0 |
-| all | 36 | 0 | 2 |
+| all | 40 | 0 | 3 |
 
 Share passing in same_rows or same_predicate: 1.000; threshold 0.9 (D-021): proven.
 Unexplained failures: none
@@ -19,6 +19,7 @@ Unexplained failures: none
 | cecil-manufacturing-avg-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | cecil-wholesale-2024q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-counties-construction-2025q1 | same_rows | pass | 3 vs 3 rows |  |
+| de-counties-health-care-establishments-2025q1 | same_rows | pass | 0 vs 0 rows |  |
 | de-counties-private-2025q1 | same_rows | pass | 3 vs 3 rows |  |
 | de-counties-wages-2025q4 | same_rows | pass | 3 vs 3 rows |  |
 | de-federal-2025q1 | same_rows | pass | 1 vs 1 rows |  |
@@ -27,9 +28,11 @@ Unexplained failures: none
 | de-private-establishments-2025q2 | same_rows | pass | 1 vs 1 rows |  |
 | de-private-oty-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-private-total-2025q1 | same_rows | pass | 1 vs 1 rows |  |
+| de-private-unclassified-oty-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-private-wages-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-private-weekly-wage-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-total-covered-2025q1 | same_rows | pass | 1 vs 1 rows |  |
+| de-total-government-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | kent-construction-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | kent-construction-annual-2025 | same_rows | pass | 1 vs 1 rows |  |
 | kent-construction-buildings-2025q1 | same_rows | pass | 1 vs 1 rows |  |
@@ -40,12 +43,13 @@ Unexplained failures: none
 | md-private-total-2025q2 | same_rows | pass | 1 vs 1 rows |  |
 | md-total-annual-2024 | same_rows | pass | 1 vs 1 rows |  |
 | md-trade-transport-2025q2 | same_rows | pass | 1 vs 1 rows |  |
+| micro-total-covered-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | montgomery-retail-2025q4 | same_rows | pass | 1 vs 1 rows |  |
 | montgomery-supermarkets-2025q4 | same_rows | pass | 1 vs 1 rows |  |
 | montgomery-total-weekly-wage-2025q4 | same_rows | pass | 1 vs 1 rows |  |
 | msa-detail-from-counties-2025q3 | same_rows | error | the consumer gave no SQL | known gap |
 | msa-private-2025q2 | same_rows | pass | 1 vs 1 rows |  |
-| msa-private-2025q3 | same_rows | pass | 1 vs 1 rows |  |
+| msa-private-2025q3 | same_rows | error | the consumer gave no SQL | known gap |
 | msa-total-covered-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | nation-from-states-2025q1 | same_rows | error | the consumer gave no SQL | known gap |
 | new-castle-retail-2025q3 | same_rows | pass | 1 vs 1 rows |  |
@@ -54,12 +58,14 @@ Unexplained failures: none
 | predicate-kent-construction | same_predicate | pass | predicate |  |
 | sussex-bakeries-2025q2 | same_rows | pass | 1 vs 1 rows |  |
 | sussex-total-oty-2025q3 | same_rows | pass | 1 vs 1 rows |  |
+| us-total-covered-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 
 Regressions against the accepted run: none
 
 ## Items that do not pass
 
 - msa-detail-from-counties-2025q3: differs from the reference in: the consumer gave no SQL
+- msa-private-2025q3: differs from the reference in: the consumer gave no SQL
 - nation-from-states-2025q1: differs from the reference in: the consumer gave no SQL
 
 ## Coverage
@@ -68,35 +74,38 @@ Elements of the layer that the reference SQL of the corpus items uses. Weak matc
 
 | Element | Items | Passing | Join as declared | Join otherwise (weak) |
 | --- | --- | --- | --- | --- |
-| entity qtrly | 35 | 33 |  |  |
+| entity qtrly | 40 | 37 |  |  |
 | entity annual | 3 | 3 |  |  |
-| entity area_titles | 4 | 4 |  |  |
+| entity area_titles | 5 | 5 |  |  |
 | entity industry_titles | 0 | 0 |  |  |
-| join qtrly.to-area | 4 | 4 | 0 | 4 |
+| join qtrly.to-area | 5 | 5 | 0 | 5 |
 | join qtrly.to-industry | 0 | 0 | 0 | 0 |
 | join annual.to-area | 0 | 0 | 0 | 0 |
-| concept disclosed (as written) | 32 | 30 |  |  |
+| concept disclosed (as written) | 36 | 33 |  |  |
 | concept disclosed_annual (as written) | 3 | 3 |  |  |
-| concept suppressed (as written) | 30 | 30 |  |  |
+| concept suppressed (as written) | 34 | 33 |  |  |
 | concept suppressed_annual (as written) | 3 | 3 |  |  |
-| concept level | 35 | 33 |  |  |
+| concept disclosed_oty (as written) | 3 | 3 |  |  |
+| concept suppressed_oty (as written) | 0 | 0 |  |  |
+| concept level | 40 | 37 |  |  |
 | concept level_annual | 3 | 3 |  |  |
-| concept ownership | 35 | 33 |  |  |
+| concept ownership | 40 | 37 |  |  |
 | concept area_kind_county (as written) | 0 | 0 |  |  |
 | concept area_kind_state (as written) | 0 | 0 |  |  |
 | concept area_kind_msa (as written) | 0 | 0 |  |  |
-| concept period | 35 | 33 |  |  |
-| measure (weak) employment_month3 | 26 | 24 |  |  |
+| concept period | 40 | 37 |  |  |
+| measure (weak) employment_month3 | 29 | 26 |  |  |
 | measure (weak) employment_avg | 4 | 4 |  |  |
 | measure (weak) total_wages | 6 | 6 |  |  |
 | measure (weak) avg_weekly_wage | 2 | 2 |  |  |
-| measure (weak) establishments | 3 | 3 |  |  |
-| measure (weak) oty_employment_change | 2 | 2 |  |  |
-| measure (weak) suppressed_cells | 32 | 30 |  |  |
+| measure (weak) establishments | 4 | 4 |  |  |
+| measure (weak) oty_employment_change | 3 | 3 |  |  |
+| measure (weak) suppressed_cells | 36 | 33 |  |  |
+| measure (weak) suppressed_oty_cells | 3 | 3 |  |  |
 | measure (weak) annual_employment | 3 | 3 |  |  |
 | measure (weak) suppressed_cells_annual | 3 | 3 |  |  |
 
-21 of 27 elements exercised; items whose reference the trace cannot fully attribute: 0.
+23 of 30 elements exercised; items whose reference the trace cannot fully attribute: 0.
 
 ### Not exercised
 
@@ -110,6 +119,7 @@ None.
 
 ### Not found as written
 
+- concept suppressed_oty (as written)
 - concept area_kind_county (as written)
 - concept area_kind_state (as written)
 - concept area_kind_msa (as written)
@@ -117,4 +127,5 @@ None.
 ### Not evaluated
 
 - concept level_matrix: form values_table
+- concept cbsa_kind: form values_table
 - concept distinct_areas: form distinct

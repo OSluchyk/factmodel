@@ -15,11 +15,13 @@ description: >-
   BLS announced this: from third quarter 2025 data on, an MSA is published for the area total only
   (ev-doc-msa-totals-only, F-0012). The row count of a quarter does not show it, because of the padding;
   the records do: 60,314 rows are not padding in 2025 Q2 and 49,140 in 2025 Q3. Counting keys or averaging
-  over quarters without filtering these rows is wrong. The meaning of '-' is inferred, not documented
-  (F-0002).
+  over quarters without filtering these rows is wrong. BLS gives the meaning of '-' on its Questions
+  and Answers page, question 13, not in the file layouts: the cell does not exist for that quarter
+  and year (ev-doc-dash-qa, F-0002).
 evidence:
 - ev-doc-padding
 - ev-doc-dash
+- ev-doc-dash-qa
 - ev-value-set-qtrly-disclosure-code-2026-10-27
 - ev-value-set-qtrly-disclosure-code-2026-11-28
 - ev-measure-padding-2026-11-28

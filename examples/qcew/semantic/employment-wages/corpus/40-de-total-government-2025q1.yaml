@@ -1,0 +1,11 @@
+id: de-total-government-2025q1
+request:
+  measure: employment_month3
+  area: '10000'
+  industry: '10'
+  ownership: '8'
+  year: '2025'
+  qtr: '1'
+reference: WITH sel AS (SELECT * FROM qtrly WHERE area_fips = '10000' AND industry_code = '10' AND own_code = '8' AND year = '2025' AND qtr = '1' AND agglvl_code = '96') SELECT SUM(CASE WHEN disclosure_code IS NULL THEN month3_emplvl END) AS value, SUM(CASE WHEN disclosure_code = 'N' THEN 1 ELSE 0 END) AS suppressed_cells FROM sel
+mode: same_rows
+note: "Total government (own_code 8) is one of the two overlapping totals: its state row is at level 96, not 51 (level_matrix). Before 0.3.2 the consumer compiled this request to level 51 and returned no value. Published BLS row: slice 2025/1/area/10000.csv, own_code 8, industry_code 10, agglvl_code 96, disclosure_code blank; month3_emplvl 69609."

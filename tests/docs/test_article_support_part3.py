@@ -12,6 +12,7 @@ from types import ModuleType
 
 import pytest
 
+import factmodel
 from tests.docs.blocks import FENCE
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -83,7 +84,9 @@ def _commands() -> list[str]:
 def test_page_has_the_nine_sections() -> None:
     headings = [h for h, _, _ in _sections()]
     assert [h.split(".")[0] for h in headings] == [str(n) for n in range(1, 10)]
-    assert "\u2014" not in PAGE.read_text(encoding="utf-8")
+    text = PAGE.read_text(encoding="utf-8")
+    assert "\u2014" not in text
+    assert f"belongs to tag `v{factmodel.__version__}`" in text
 
 
 def test_every_command_is_a_script_line_a_setup_line_or_a_measurement() -> None:
@@ -141,7 +144,7 @@ def test_measurement_commands_run_on_the_seeded_tables(tmp_path: Path) -> None:
     tool = _module("qcew_measure_page", EXAMPLE / "scripts" / "measure.py")
     seed.load_duckdb(tmp_path / "seeded.duckdb")
     names = [c.removeprefix(MEASURE) for c in _commands() if c.startswith(MEASURE)]
-    assert len(names) == len(set(names)) >= 19
+    assert len(names) == len(set(names)) >= 21
     conn = tool.connect(str(tmp_path / "seeded.duckdb"))
     try:
         for name in names:

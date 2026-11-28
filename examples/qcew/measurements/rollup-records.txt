@@ -1,0 +1,8 @@
+hierarchy             | period | parents |  exact | mismatch | mismatch_withheld_child | differ_pct | gap_pct_median | gap_pct_p90
+----------------------+--------+---------+--------+----------+-------------------------+------------+----------------+------------
+county to state       | 2024   |   13985 |   3064 |    10921 |                   10921 |       78.1 |           34.9 |         100
+county to state       | 2025   |   13713 |   2854 |    10859 |                   10859 |       79.2 |           43.1 |         100
+county to state       | both   |   27698 |   5918 |    21780 |                   21780 |       78.6 |           38.7 |         100
+NAICS child to parent | 2024   |   67393 |  51651 |    15742 |                   15742 |       23.4 |           97.3 |         100
+NAICS child to parent | 2025   |   63606 |  49422 |    14184 |                   14184 |       22.3 |           96.9 |         100
+NAICS child to parent | both   |  130999 | 101073 |    29926 |                   29926 |       22.8 |           97.2 |         100

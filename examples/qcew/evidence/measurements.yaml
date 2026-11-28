@@ -349,10 +349,14 @@ records:
     county_state_records: 5901
     county_state_padding_rows: 180
     county_state_msa_padding_2025_q3_q4: 0
+    county_state_exact_with_withheld_child: 17
+    county_state_exact_records: 5918
     naics_parent_parents_compared: 116277
     naics_parent_records: 101044
     naics_parent_padding_rows: 15233
     naics_parent_msa_padding_2025_q3_q4: 12278
+    naics_parent_exact_with_withheld_child: 29
+    naics_parent_exact_records: 101073
   status: inferred
   read_on: '2026-11-28'
   environment: local
@@ -372,3 +376,66 @@ records:
   environment: local
   data_quality: representative
   note: 'Measured with scripts/measure.py, not by a generated probe: measurements/parent-child-msa-by-quarter.sql; each output is the .txt file beside its query.'
+- id: ev-measure-rollup-records-2026-11-28
+  source: qcew-duckdb-real
+  pin: duckdb:qcew@2026-11-28
+  measurement:
+    county_state_2024_parents: 13985
+    county_state_2024_exact: 3064
+    county_state_2024_mismatch: 10921
+    county_state_2024_mismatch_withheld_child: 10921
+    county_state_2024_differ_pct: 78.1
+    county_state_2024_gap_pct_median: 34.9
+    county_state_2024_gap_pct_p90: 100.0
+    county_state_2025_parents: 13713
+    county_state_2025_exact: 2854
+    county_state_2025_mismatch: 10859
+    county_state_2025_mismatch_withheld_child: 10859
+    county_state_2025_differ_pct: 79.2
+    county_state_2025_gap_pct_median: 43.1
+    county_state_2025_gap_pct_p90: 100.0
+    county_state_both_parents: 27698
+    county_state_both_exact: 5918
+    county_state_both_mismatch: 21780
+    county_state_both_mismatch_withheld_child: 21780
+    county_state_both_differ_pct: 78.6
+    county_state_both_gap_pct_median: 38.7
+    county_state_both_gap_pct_p90: 100.0
+    naics_parent_2024_parents: 67393
+    naics_parent_2024_exact: 51651
+    naics_parent_2024_mismatch: 15742
+    naics_parent_2024_mismatch_withheld_child: 15742
+    naics_parent_2024_differ_pct: 23.4
+    naics_parent_2024_gap_pct_median: 97.3
+    naics_parent_2024_gap_pct_p90: 100.0
+    naics_parent_2025_parents: 63606
+    naics_parent_2025_exact: 49422
+    naics_parent_2025_mismatch: 14184
+    naics_parent_2025_mismatch_withheld_child: 14184
+    naics_parent_2025_differ_pct: 22.3
+    naics_parent_2025_gap_pct_median: 96.9
+    naics_parent_2025_gap_pct_p90: 100.0
+    naics_parent_both_parents: 130999
+    naics_parent_both_exact: 101073
+    naics_parent_both_mismatch: 29926
+    naics_parent_both_mismatch_withheld_child: 29926
+    naics_parent_both_differ_pct: 22.8
+    naics_parent_both_gap_pct_median: 97.2
+    naics_parent_both_gap_pct_p90: 100.0
+  status: inferred
+  read_on: '2026-11-28'
+  environment: local
+  data_quality: representative
+  note: 'Measured with scripts/measure.py, not by a generated probe: measurements/rollup-records.sql; each output is the .txt file beside its query.'
+- id: ev-measure-codes-without-parent-2026-11-28
+  source: qcew-duckdb-real
+  pin: duckdb:qcew@2026-11-28
+  measurement:
+    in_the_code_list: 53
+    of_them_in_the_rows: 44
+    of_them_in_no_row: 9
+  status: inferred
+  read_on: '2026-11-28'
+  environment: local
+  data_quality: representative
+  note: 'Measured with scripts/measure.py, not by a generated probe: measurements/codes-without-parent.sql; each output is the .txt file beside its query.'

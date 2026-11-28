@@ -10,28 +10,29 @@ about:
 - area_titles.in-state
 description: >-
   A parent can be disclosed while its children are withheld, and the reverse (profile.md H5, Q16):
-  summing children never rebuilds a parent where any cell is N. Measured with rollup probes (D-020)
-  on the published rows, third-month employment. County to state: 6,081 parents with nothing withheld,
-  all exact (M5); 32,831 parents with a withheld child; 1,698 withheld parents with disclosed children.
-  NAICS child to parent: 116,277 parents with nothing withheld, all exact; 165,451 parents with a
-  withheld child; 7,203 withheld parents with disclosed children. The rollup probes know withheld
-  rows only, so a padding row counts as a parent with the value 0. Of the 116,277 NAICS parents with
-  nothing withheld, 101,044 are records and 15,233 are padding rows, 12,278 of them the MSA rows of
-  2025 Q3 and Q4 (F-0012); of the 6,081 county to state parents, 5,901 are records (measurements/rollup-padding-parents.txt).
-  No verdict changes, since no parent is beyond rounding, but the counts of exact parents include
-  rows that are not records. The rollup declaration has no way to name the rows that are records;
-  that is open for the core. One case of each (measurements/rollup-county-state.txt, measurements/rollup-naics-parent.txt),
-  Delaware, private, March 2025: health care and social assistance is 81,306 for the state and 69,379
-  over the disclosed counties, a gap of 11,927 with 2 of 4 county rows withheld; finance and insurance
-  is 43,773 for the sector and 43,675 over its disclosed 3-digit industries, a gap of 98 with 2 of
-  5 withheld. The size of the gap depends on the year (measurements/parent-child-gaps-by-year.txt,
-  measurements/parent-child-gaps.txt). County to state: 10,921 of 13,985 disclosed parents differ
-  from the sum of their disclosed counties in 2024, with a median gap of 34.9 percent of the parent,
-  and 10,859 of 13,713 in 2025, with a median of 43.1; over both years 21,780 of 27,698, median 38.7.
-  NAICS child to parent: 15,742 of 67,393 in 2024, median 97.3, and 14,184 of 63,606 in 2025, median
-  96.9; over both years 29,926 of 130,999, median 97.2. The employment-wages layer excludes withheld
-  cells and reports them in suppressed_cells; the finding stays open because the platform publishes
-  this way by design.
+  summing children never rebuilds a parent where any cell is N. The numbers here count records only.
+  A record is a row that is not padding (disclosure_code '-'); a parent is a disclosed record with
+  at least one child record, and a parent or child that is padding is left out (measurements/rollup-records.txt,
+  third-month employment). County to state in 2025: 13,713 parents, 2,854 equal the sum of their disclosed
+  counties and 10,859 do not, every one with a withheld county; the median gap is 43.1 percent of
+  the parent. In 2024: 13,985 parents, 3,064 equal, 10,921 not, median 34.9. Both years: 27,698, 5,918,
+  21,780, median 38.7. NAICS child to parent in 2025: 63,606 parents, 49,422 equal, 14,184 not, median
+  96.9. In 2024: 67,393, 51,651, 15,742, median 97.3. Both years: 130,999, 101,073, 29,926, median
+  97.2. Establishments add up in every pair (measurements/parent-child-gaps.txt). One case of each
+  (measurements/rollup-county-state.txt, measurements/rollup-naics-parent.txt), Delaware, private,
+  March 2025: health care and social assistance is 81,306 for the state and 69,379 over the disclosed
+  counties, a gap of 11,927 with 2 of 4 county rows withheld; finance and insurance is 43,773 for
+  the sector and 43,675 over its disclosed 3-digit industries, a gap of 98 with 2 of 5 withheld. The
+  rollup probes (D-020) count rows, not records, and know withheld rows only, so a padding row is
+  a parent with the value 0. Their counts are probe counts, not numbers for a reader (measurements/rollup-padding-parents.txt).
+  County to state: the probe compares 6,081 parents with nothing withheld; 5,901 are records and 180
+  are padding state rows. NAICS child to parent: 116,277, of which 101,044 are records and 15,233
+  padding rows, 12,278 of them the MSA rows of 2025 Q3 and Q4 (F-0012). The reader's exact parents
+  are the probe's records plus the parents that equal the sum although a child is withheld: 5,918
+  is 5,901 plus 17, and 101,073 is 101,044 plus 29. No verdict changes, since no parent is beyond
+  rounding. The probe fix is an open question in spec/ROADMAP.md and needs a decision record. The
+  employment-wages layer excludes withheld cells and reports them in suppressed_cells; the finding
+  stays open because the platform publishes this way by design.
 evidence:
 - ev-doc-h5
 - ev-rollup-employment-month3-area-titles-in-state-2026-10-27
@@ -43,3 +44,4 @@ evidence:
 - ev-measure-parent-child-2026-11-28
 - ev-measure-parent-child-by-year-2026-11-28
 - ev-measure-rollup-padding-2026-11-28
+- ev-measure-rollup-records-2026-11-28

@@ -93,6 +93,7 @@ Schema version 0.1.0 covers the specification as first written and every change 
 | 2.4.0 | `expected` on a relationship (`orphans_left`, `reason`) and on `keys` (`duplicate_keys`, `reason`); `fact probe generate` writes the number as the probe's `max` instead of 0 | additive (optional keys; without them every probe is as before) | D-025 | QCEW |
 | 2.4.0 | `first_period` on a relationship: for a self-reference, the probe generator leaves out the source rows of the first period, read from the data | additive (an optional key; the join grammar of D-017 is unchanged) | D-026 | QCEW |
 | 2.4.0 | Framework version 0.3.0 | version | - | none |
+| 2.4.0 | Framework version 0.3.1: the QCEW example, its documentation and its tests only | version | - | QCEW |
 
 ## Defect fixes (D-018: CHANGELOG entry only)
 

@@ -14,7 +14,8 @@ Every measurement is a query file under `examples/qcew/measurements/` with its o
 it. `tests/docs/test_article_support_part3.py` checks every block against its file and runs
 every measurement command of this page on the seeded tables.
 
-This page is not in the site navigation and nothing links to it.
+This page belongs to tag `v0.3.1` of the repository. It is not in the site navigation and
+nothing links to it.
 
 ## 1. Setup: install, fetch, load, snapshot
 
@@ -50,7 +51,7 @@ area_titles          9,458
 industry_titles      2,678
 ownership_titles         8
 size_titles             10
-load: 1.6 s
+load: 1.7 s
 unchanged sources/snapshots/qcew-duckdb-real@2026-11-28.yaml (7 objects)
 ```
 
@@ -149,7 +150,7 @@ python3 examples/qcew/scripts/summary.py examples/qcew
 ```
 
 ```text
-7 tables, 8 key candidates, 307 queries, 6.4 s: unchanged drafts/qcew-duckdb-real/keys.yaml
+7 tables, 8 key candidates, 307 queries, 6.9 s: unchanged drafts/qcew-duckdb-real/keys.yaml
   named key annual (area_fips, own_code, industry_code, size_code, year, qtr): unique, 0 duplicate rows, 110366 rows
   named key qtrly (area_fips, own_code, industry_code, size_code, year, qtr): unique, 0 duplicate rows, 486100 rows
 keys: 8 candidates over 7 tables, 307 queries,
@@ -236,7 +237,7 @@ fact propose joins --root examples/qcew --source qcew-duckdb-real --environment 
 ```
 
 ```text
-7 tables, 15 join candidates, 163 queries, 2.8 s: unchanged drafts/qcew-duckdb-real/joins.yaml
+7 tables, 15 join candidates, 163 queries, 2.9 s: unchanged drafts/qcew-duckdb-real/joins.yaml
   skipped target area_titles.area_fips: not unique, 4649 duplicate rows of 9458; no join to it is proposed
   skipped target area_titles.area_title: not unique, 4653 duplicate rows of 9458; no join to it is proposed
 joins: 15 candidates at threshold 0.999, 163 queries
@@ -432,6 +433,71 @@ From: `examples/qcew/measurements/industry-code-shapes.txt`, `examples/qcew/meas
 ## 6. Two representations of one thing
 
 Candidate A: a published parent and the sum of its children state the same quantity twice.
+A record is a row that is not padding (`disclosure_code` `-`). Every number of this section
+counts records only: a parent is a disclosed record with at least one child record, and a
+parent or child that is padding is left out.
+
+County to state in 2025, third-month employment:
+
+```bash
+uv run python examples/qcew/scripts/measure.py county-state-2025
+```
+
+```sql
+-- County to state in 2025, records only: third-month employment of a disclosed state row
+-- against the sum of its disclosed county rows, the four quarters of 2025. A record is a row
+-- that is not padding (disclosure_code '-'); a parent needs at least one county record.
+-- gap is the state row less the sum, in percent of the state row, over the parents that
+-- differ.
+WITH parents AS (
+  SELECT p.area_fips, p.own_code, p.industry_code, p.qtr, max(p.month3_emplvl) AS parent,
+    sum(CASE WHEN c.disclosure_code IS NULL THEN c.month3_emplvl ELSE 0 END) AS children
+  FROM qtrly AS p
+  JOIN qtrly AS c
+    ON substr(c.area_fips, 1, 2) || '000' = p.area_fips AND substr(c.area_fips, 3, 3) <> '000'
+    AND substr(c.area_fips, 1, 1) <= '9' AND c.own_code = p.own_code
+    AND c.industry_code = p.industry_code AND c.size_code = p.size_code
+    AND c.year = p.year AND c.qtr = p.qtr
+  WHERE p.disclosure_code IS NULL AND (c.disclosure_code IS NULL OR c.disclosure_code = 'N')
+    AND p.year = '2025'
+  GROUP BY p.area_fips, p.own_code, p.industry_code, p.qtr
+)
+SELECT '2025' AS year, count(*) AS parents,
+  sum(CASE WHEN parent = children THEN 1 ELSE 0 END) AS exact,
+  sum(CASE WHEN parent <> children THEN 1 ELSE 0 END) AS mismatch,
+  round(100.0 * sum(CASE WHEN parent <> children THEN 1 ELSE 0 END) / count(*), 1)
+    AS differ_pct,
+  round(median(CASE WHEN parent <> children AND parent > 0
+    THEN 100.0 * (parent - children) / parent END), 1) AS gap_pct_median,
+  round(quantile_cont(CASE WHEN parent <> children AND parent > 0
+    THEN 100.0 * (parent - children) / parent END, 0.9), 1) AS gap_pct_p90
+FROM parents
+```
+
+```text
+year | parents | exact | mismatch | differ_pct | gap_pct_median | gap_pct_p90
+-----+---------+-------+----------+------------+----------------+------------
+2025 |   13713 |  2854 |    10859 |       79.2 |           43.1 |         100
+```
+
+Six of those parents: private, NAICS sectors, March 2025, for each state the three largest that differ.
+
+```bash
+uv run python examples/qcew/scripts/measure.py parent-child-examples
+```
+
+```text
+area_fips | industry_title                                            | published_parent | sum_disclosed_children |   gap | gap_pct | children | withheld_children
+----------+-----------------------------------------------------------+------------------+------------------------+-------+---------+----------+------------------
+10000     | NAICS 62 Health care and social assistance                |            81306 |                  69379 | 11927 |    14.7 |        4 |                 2
+10000     | NAICS 72 Accommodation and food services                  |            40458 |                  28288 | 12170 |    30.1 |        4 |                 2
+10000     | NAICS 31-33 Manufacturing                                 |            26595 |                  11502 | 15093 |    56.8 |        4 |                 3
+24000     | NAICS 62 Health care and social assistance                |           413009 |                 409057 |  3952 |       1 |       25 |                 4
+24000     | NAICS 54 Professional, scientific, and technical services |           276138 |                 275326 |   812 |     0.3 |       25 |                 4
+24000     | NAICS 72 Accommodation and food services                  |           217241 |                 214979 |  2262 |       1 |       25 |                 4
+```
+
+Both years together, 2024 and 2025: the two hierarchies and three measures.
 
 ```bash
 uv run python examples/qcew/scripts/measure.py parent-child-gaps
@@ -509,23 +575,6 @@ NAICS child to parent | establishments          |  130999 | 130999 |            
 county to state       | employment, third month |   27698 |   5918 |                   21780 |                          0 |           38.7 |         100 |         100
 county to state       | total wages             |   27698 |   5913 |                   21785 |                          0 |           37.1 |         100 |         100
 county to state       | establishments          |   27698 |  27698 |                       0 |                          0 |           NULL |        NULL |        NULL
-```
-
-Six of those rows:
-
-```bash
-uv run python examples/qcew/scripts/measure.py parent-child-examples
-```
-
-```text
-area_fips | industry_title                                            | published_parent | sum_disclosed_children |   gap | gap_pct | children | withheld_children
-----------+-----------------------------------------------------------+------------------+------------------------+-------+---------+----------+------------------
-10000     | NAICS 62 Health care and social assistance                |            81306 |                  69379 | 11927 |    14.7 |        4 |                 2
-10000     | NAICS 72 Accommodation and food services                  |            40458 |                  28288 | 12170 |    30.1 |        4 |                 2
-10000     | NAICS 31-33 Manufacturing                                 |            26595 |                  11502 | 15093 |    56.8 |        4 |                 3
-24000     | NAICS 62 Health care and social assistance                |           413009 |                 409057 |  3952 |       1 |       25 |                 4
-24000     | NAICS 54 Professional, scientific, and technical services |           276138 |                 275326 |   812 |     0.3 |       25 |                 4
-24000     | NAICS 72 Accommodation and food services                  |           217241 |                 214979 |  2262 |       1 |       25 |                 4
 ```
 
 The same pairs, one line per year:
@@ -739,7 +788,7 @@ US000     | 8        | 10            | 95          | Total Government (U.S.)    
 US000     | 9        | 10            | 94          | Total U.I. Covered (U.S.)  | 1               | 4                 |     151702540
 ```
 
-From: `examples/qcew/measurements/parent-child-gaps.sql`, `examples/qcew/measurements/parent-child-gaps.txt`, `examples/qcew/measurements/parent-child-examples.txt`, `examples/qcew/measurements/parent-child-gaps-by-year.txt`, `examples/qcew/measurements/withheld-by-quarter.txt`, `examples/qcew/measurements/withheld-by-ownership-year.txt`, `examples/qcew/scripts/reproduce.sh` (command), `examples/qcew/measurements/load-check.txt`, `examples/qcew/measurements/industry-level-three-ways.sql`, `examples/qcew/measurements/industry-level-three-ways.txt`, `examples/qcew/measurements/industry-level-disagreements.txt`.
+From: `examples/qcew/measurements/county-state-2025.sql`, `examples/qcew/measurements/county-state-2025.txt`, `examples/qcew/measurements/parent-child-gaps.sql`, `examples/qcew/measurements/parent-child-gaps.txt`, `examples/qcew/measurements/parent-child-examples.txt`, `examples/qcew/measurements/parent-child-gaps-by-year.txt`, `examples/qcew/measurements/withheld-by-quarter.txt`, `examples/qcew/measurements/withheld-by-ownership-year.txt`, `examples/qcew/scripts/reproduce.sh` (command), `examples/qcew/measurements/load-check.txt`, `examples/qcew/measurements/industry-level-three-ways.sql`, `examples/qcew/measurements/industry-level-three-ways.txt`, `examples/qcew/measurements/industry-level-disagreements.txt`.
 
 ## 7. The layer: the model files that encode each of the above
 
@@ -901,6 +950,21 @@ that way. The relationship says so:
     reason: The three sector ranges 31-33, 44-45 and 48-49 and the 50 three-digit codes under them have no code one character shorter; the list is built that way (F-0008).
 ```
 
+The code list holds 53 codes without a parent, and 44 of them occur in the published rows: the
+bound is the 53 of the list, and 44 is what a query over the rows meets.
+
+```bash
+uv run python examples/qcew/scripts/measure.py codes-without-parent
+```
+
+```text
+n | codes_without_a_parent        | codes | sector_ranges | three_digit_codes
+--+-------------------------------+-------+---------------+------------------
+1 | in the code list              |    53 |             3 |                50
+2 | of them in the quarterly rows |    44 |             3 |                41
+3 | of them in no quarterly row   |     9 |             0 |                 9
+```
+
 `fact probe generate` writes the bound into the probe:
 
 ```yaml
@@ -973,4 +1037,4 @@ The two results out of range are findings, not failures: the area list repeats i
 (F-0001) and `disclosure_code` holds an undocumented `-` (F-0002). A 54th code without a parent
 would be the third.
 
-From: `examples/qcew/physical/entities/industry_titles.yaml`, `examples/qcew/probes/join-match-industry-titles-parent.yaml`, `examples/qcew/evidence/probes/join-match-industry-titles-parent@2026-11-28.yaml`, `examples/qcew/probes/join-match-qtrly-to-industry.yaml`, `examples/qcew/evidence/probes/join-match-qtrly-to-industry@2026-11-28.yaml`, `examples/qcew/scripts/reproduce.sh` (commands), `examples/qcew/measurements/run-reproduce.log` (output lines).
+From: `examples/qcew/physical/entities/industry_titles.yaml`, `examples/qcew/probes/join-match-industry-titles-parent.yaml`, `examples/qcew/evidence/probes/join-match-industry-titles-parent@2026-11-28.yaml`, `examples/qcew/probes/join-match-qtrly-to-industry.yaml`, `examples/qcew/evidence/probes/join-match-qtrly-to-industry@2026-11-28.yaml`, `examples/qcew/measurements/codes-without-parent.txt`, `examples/qcew/scripts/reproduce.sh` (commands), `examples/qcew/measurements/run-reproduce.log` (output lines).

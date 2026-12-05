@@ -270,7 +270,9 @@ def snapshot_command(
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
     rel = path.relative_to(root).as_posix()
-    typer.echo(f"{'wrote' if changed else 'unchanged'} {rel} ({len(snap.objects)} objects)")
+    count = len(snap.objects)
+    objects = f"{count} object" if count == 1 else f"{count} objects"
+    typer.echo(f"{'wrote' if changed else 'unchanged'} {rel} ({objects})")
     extensions = snap.extensions or {}
     kept = extensions.get(PARSER_TYPES) or []
     if kept:

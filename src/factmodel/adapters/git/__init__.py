@@ -12,9 +12,15 @@ derives from it, a line that holds only ``GO`` (any case, with or without a coun
 it is read as a semicolon of the same length, so every place in the file stays, and a ``GO``
 line inside a string, a quoted name or a comment stays what it is.
 
+Files are listed as git stores their names, whatever characters a name holds; ``include``
+matches the name, a letter composed or decomposed alike (macOS may store either).
+
 ``CREATE TABLE`` and ``CREATE VIEW`` statements become snapshot objects. Each object is pinned
 ``<source-id>@<sha>:<path>:<line>``, where the sha is the commit, or the file's blob hash for a
-working-tree read (the blob hash names the same content in any later commit). A column's
+working-tree read (the blob hash names the same content in any later commit). In the path a
+percent sign, a space and a tab are written ``%25``, ``%20`` and ``%09``, so the pin holds no
+space; ``read_pin`` decodes it, and ``extensions.files`` keeps the path as it is. A name that
+holds another space character, such as a line end, stops the snapshot with one line. A column's
 ``type`` is the text the file writes, with runs of whitespace between tokens made one space and
 the case kept (D-013: the engine's own text); whitespace inside a string or a quoted name stays.
 Each column is paired with its tokens by position (the n-th item of the statement's column list;
@@ -41,6 +47,7 @@ hashes under ``extensions.files``; it never stores the repository.
 
 import re
 import subprocess
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +100,46 @@ def _decode(path: str, data: bytes) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _names(repo: Path, *args: str) -> list[str]:
+    """The file names git lists with ``-z``, split at the NUL byte: each name as it is, never
+    quoted. A name that is not UTF-8 keeps its bytes as surrogates, and ``_pin_path`` refuses it."""
+    listed = _git_bytes(repo, *args, "-z").decode("utf-8", errors="surrogateescape")
+    return [name for name in listed.split("\0") if name]
+
+
+# the characters of a path that a pin writes as percent escapes; ``%`` comes first
+_PIN_ESCAPES = {"%": "%25", " ": "%20", "\t": "%09"}
+
+
+def _pin_path(path: str) -> str:
+    """The path as a pin writes it: a percent sign, a space and a tab are ``%25``, ``%20`` and
+    ``%09``. A name that still holds a space character (a line end, for one) or is not UTF-8
+    cannot be in a pin, and stops with one line that names the file."""
+    encoded = "".join(_PIN_ESCAPES.get(c, c) for c in path)
+    utf8 = not any("\udc80" <= c <= "\udcff" for c in path)
+    if re.search(r"\s", encoded) or not utf8:
+        raise AdapterError(
+            f"{path!r}: the file name holds a line end or another space character than a space "
+            "or a tab, or is not UTF-8, so it cannot be in a pin; rename the file"
+        )
+    return encoded
+
+
+def read_pin(pin: str) -> tuple[str, str, str, int]:
+    """The source ID, version, path and line of an object pin of a ``git`` source, with the path
+    decoded. A pin written before paths were encoded holds no ``%``, and reads as it is."""
+    source_id, rest = pin.split("@", 1)
+    version, rest = rest.split(":", 1)
+    path, line = rest.rsplit(":", 1)
+    return source_id, version, re.sub("%(25|20|09)", lambda m: chr(int(m[1], 16)), path), int(line)
+
+
+def _matches(pattern: str, path: str) -> bool:
+    """``include`` matches the name as composed Unicode, so a letter matches whether the name
+    is stored composed or decomposed (macOS may write either)."""
+    return glob_match(unicodedata.normalize("NFC", pattern), unicodedata.normalize("NFC", path))
+
+
 def repository(source: Source, model_root: Path) -> Path:
     if not source.location:
         raise AdapterError(f"git source {source.id!r} names no location")
@@ -108,13 +155,11 @@ class _Files:
         self.revision = revision
         if revision == WORKTREE:
             self.commit: str | None = None
-            listed = _git(repo, "ls-files", "--cached", "--others", "--exclude-standard")
-            self.paths = sorted(p for p in listed.splitlines() if (repo / p).is_file())
+            listed = _names(repo, "ls-files", "--cached", "--others", "--exclude-standard")
+            self.paths = sorted({p for p in listed if (repo / p).is_file()})
         else:
             self.commit = _git(repo, "rev-parse", "--verify", f"{revision}^{{commit}}").strip()
-            self.paths = sorted(
-                _git(repo, "ls-tree", "-r", "--name-only", self.commit).splitlines()
-            )
+            self.paths = sorted(_names(repo, "ls-tree", "-r", "--name-only", self.commit))
 
     def blob(self, path: str) -> str:
         if self.commit is None:
@@ -704,8 +749,9 @@ class GitAdapter:
         parser_types: list[str] = []
         unread: list[str] = []
         for path in files.paths:
-            if not any(glob_match(p, path) for p in patterns):
+            if not any(_matches(p, path) for p in patterns):
                 continue
+            pinned = _pin_path(path)
             text = files.text(path)
             version = files.version(path)
             listed.append({"path": path, "blob": files.blob(path)})
@@ -716,7 +762,7 @@ class GitAdapter:
                 raise AdapterError(f"{path}:{error}") from error
             unread += [f"{path}:{n}" for n in lines]
             for obj in found:
-                obj["pin"] = f"{source.id}@{version}:{path}:{_line(text, obj['name'])}"
+                obj["pin"] = f"{source.id}@{version}:{pinned}:{_line(text, obj['name'])}"
                 objects.append(obj)
             parser_types += fallback
         if not listed:
@@ -750,7 +796,7 @@ class GitAdapter:
         words = " ".join(" ".join(text).split()[:40])
         return {
             "source": source.id,
-            "pin": f"{source.id}@{files.version(path)}:{path}:{line}",
+            "pin": f"{source.id}@{files.version(path)}:{_pin_path(path)}:{line}",
             "quote": words,
             "status": "inferred",
             "read_on": today(),

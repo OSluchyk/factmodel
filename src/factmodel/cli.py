@@ -34,6 +34,12 @@ from factmodel.release import build as release_build
 from factmodel.release.check import check as release_check
 from factmodel.schemas.build import SCHEMA_VERSION
 
+
+def _n(count: int, one: str, many: str | None = None) -> str:
+    """A count with its noun, singular for one: ``1 draft``, ``2 drafts``."""
+    return f"{count} {one if count == 1 else many or one + 's'}"
+
+
 app = typer.Typer(
     name="fact",
     help="Build, check and keep current an evidence-grounded model of a data platform.",
@@ -135,7 +141,7 @@ def init(
     except repo.RepoError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
-    typer.echo(f"created {target} with {len(written)} files (profile {profile})")
+    typer.echo(f"created {target} with {_n(len(written), 'file')} (profile {profile})")
 
 
 source_app = typer.Typer(help="Manage the source registry.", no_args_is_help=True)
@@ -282,9 +288,11 @@ def snapshot_command(
         )
     unread = extensions.get(NOT_READ) or []
     if unread:
+        # a table or view that gave no object, a change to a table's columns, or a key the
+        # snapshot cannot hold
         typer.echo(
-            f"{len(unread)} table or view {'statement' if len(unread) == 1 else 'statements'} "
-            f"gave no object (extensions.{NOT_READ})"
+            f"{len(unread)} {'statement' if len(unread) == 1 else 'statements'} the snapshot "
+            f"does not hold (extensions.{NOT_READ})"
         )
 
 
@@ -306,7 +314,7 @@ def draft_command(
     except (ValueError, repo.RepoError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
-    typer.echo(f"{len(drafts)} drafts, {len(changed)} written")
+    typer.echo(f"{_n(len(drafts), 'draft')}, {len(changed)} written")
 
 
 @app.command("quote")
@@ -343,7 +351,7 @@ def sync_command(
     for item in result.items:
         counts[item.drift_class] = counts.get(item.drift_class, 0) + 1
     summary = ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "no drift"
-    typer.echo(f"{summary}; {len(result.written)} files written")
+    typer.echo(f"{summary}; {_n(len(result.written), 'file')} written")
     for path in result.written:
         typer.echo(f"  {path.relative_to(root.resolve()).as_posix()}")
 
@@ -393,7 +401,7 @@ def probe_generate(
             root / "probes" / f"{doc['id']}.yaml",
             probes_module.GENERATED_HEADER + "\n" + repo.dump_yaml(doc),
         )
-    typer.echo(f"{len(docs)} probes, {changed} written, {len(skipped)} facts skipped")
+    typer.echo(f"{_n(len(docs), 'probe')}, {changed} written, {_n(len(skipped), 'fact')} skipped")
     for item in skipped:
         typer.echo(f"  skipped {item.fact}: {item.reason}")
 
@@ -422,7 +430,7 @@ def probe_render(
         repo.write_text_if_changed(path, text)
         path.chmod(0o755)
         note = f", {len(skipped)} not rendered" if skipped else ""
-        typer.echo(f"{path.relative_to(root).as_posix()}: {len(probes)} probes{note}")
+        typer.echo(f"{path.relative_to(root).as_posix()}: {_n(len(probes), 'probe')}{note}")
 
 
 @probe_app.command("run")
@@ -456,7 +464,9 @@ def probe_run(
     path = root / "probes" / "results" / f"{source.id}@{day}.jsonl"
     repo.write_text_if_changed(path, "".join(json.dumps(r, sort_keys=False) + "\n" for r in rows))
     failed = sum(1 for r in rows[1:] if "error" in r)
-    typer.echo(f"{len(queries)} probes run, {failed} failed: {path.relative_to(root).as_posix()}")
+    typer.echo(
+        f"{_n(len(queries), 'probe')} run, {failed} failed: {path.relative_to(root).as_posix()}"
+    )
 
 
 @probe_app.command("intake")
@@ -472,7 +482,8 @@ def probe_intake(
         raise typer.Exit(1) from error
     typer.echo(
         f"{len(out.confirmed)} in range, {len(out.out_of_range)} out of range, "
-        f"{len(out.failed)} failed, {len(out.rejected)} rejected; {len(out.written)} files written"
+        f"{len(out.failed)} failed, {len(out.rejected)} rejected; "
+        f"{_n(len(out.written), 'file')} written"
     )
     for reason in out.rejected:
         typer.echo(f"  rejected {reason}")
@@ -764,7 +775,8 @@ def propose_keys_command(
     tables = len([o for o in snap.objects if o.object_type == "table"])
     note = _write_proposal(root, source_id, propose_module.KEYS_FILE, doc)
     typer.echo(
-        f"{tables} tables, {len(candidates)} key candidates, {session.queries} queries, "
+        f"{_n(tables, 'table')}, {_n(len(candidates), 'key candidate')}, "
+        f"{_n(session.queries, 'query', 'queries')}, "
         f"{time.perf_counter() - start:.1f} s: {note}"
     )
     for item in skipped:
@@ -774,8 +786,8 @@ def propose_keys_command(
         nulls = key.row_count - key.non_null
         typer.echo(
             f"  named key {key.object} ({', '.join(key.fields)}): {verdict}, "
-            f"{key.duplicate_rows} duplicate rows, {key.row_count} rows"
-            + (f", {nulls} rows with a null" if nulls else "")
+            f"{_n(key.duplicate_rows, 'duplicate row')}, {_n(key.row_count, 'row')}"
+            + (f", {_n(nulls, 'row')} with a null" if nulls else "")
         )
 
 
@@ -810,13 +822,14 @@ def propose_joins_command(
     tables = len([o for o in snap.objects if o.object_type == "table"])
     note = _write_proposal(root, source_id, propose_module.JOINS_FILE, doc)
     typer.echo(
-        f"{tables} tables, {len(candidates)} join candidates, {session.queries} queries, "
+        f"{_n(tables, 'table')}, {_n(len(candidates), 'join candidate')}, "
+        f"{_n(session.queries, 'query', 'queries')}, "
         f"{time.perf_counter() - start:.1f} s: {note}"
     )
     for item in skipped:
         typer.echo(f"  skipped {item}")
     for table, column, non_null, distinct in session.not_unique:
         typer.echo(
-            f"  skipped target {table}.{column}: not unique, {non_null - distinct} duplicate "
-            f"rows of {non_null}; no join to it is proposed"
+            f"  skipped target {table}.{column}: not unique, "
+            f"{_n(non_null - distinct, 'duplicate row')} of {non_null}; no join to it is proposed"
         )

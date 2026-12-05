@@ -22,7 +22,12 @@ from factmodel.adapters.base import (
     today,
     warehouse_pin,
 )
-from factmodel.adapters.export import STANDARD_VIEWS, standard_constraints, standard_fields
+from factmodel.adapters.export import (
+    STANDARD_VIEWS,
+    one_schema_each,
+    standard_constraints,
+    standard_fields,
+)
 from factmodel.adapters.types import type_class
 from factmodel.model.types import Snapshot, Source
 
@@ -135,6 +140,7 @@ def _standard_objects(engine: Any, enforced: bool) -> list[dict[str, Any]]:
                 continue
             items = [{str(k).lower(): v for k, v in r.items()} for r in result.mappings()]
             rows[view] = [r for r in items if r.get("table_schema") not in SYSTEM_SCHEMAS]
+    one_schema_each(rows["TABLES"], "connect as a user that sees one of them")
     objects = []
     for table in rows["TABLES"]:
         name = table["table_name"]

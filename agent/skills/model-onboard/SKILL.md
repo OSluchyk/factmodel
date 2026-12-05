@@ -25,7 +25,7 @@ The owner wants a first model of a platform, or of one more source of it. You en
 3. **Take a snapshot** of each source, by the path its adapter allows:
    - The owner exports metadata: `fact export-sql --root <dir> --source <id>` prints the SQL; the owner runs it and gives you the folder; then `fact snapshot --root <dir> --source <id> --from-export <folder>`.
    - Live reflection, only where the owner has set the environment variable the source names: `fact snapshot --root <dir> --source <id>`.
-   - DDL in a repository: `fact snapshot --root <dir> --source <id>`.
+   - DDL in a repository: `fact snapshot --root <dir> --source <id>`. It reads tables, views and their keys, also keys added later by `ALTER TABLE ... ADD`, as pg_dump and SSMS write them. A source reads one schema: when the snapshot stops because two statements create one name, narrow the source's `include` to the files of one schema. Read the lines it lists under `extensions.statements_not_read` (a table that gave no object, a column change, a key for a table it does not hold) and say in a finding what they leave out.
    Add `--date <YYYY-MM-DD>` when the date read must be fixed.
 4. **Draft entities**: `fact draft --root <dir> --source <id>`. Drafts go to `drafts/<source>/entities/`.
 5. **Propose keys and joins from the rows**, only where the source has a `dsn_env` and the owner allows measuring it (counts only):

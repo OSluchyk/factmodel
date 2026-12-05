@@ -17,7 +17,8 @@ matches the name, a letter composed or decomposed alike (macOS may store either)
 
 ``CREATE TABLE`` and ``CREATE VIEW`` statements become snapshot objects. Each object is pinned
 ``<source-id>@<sha>:<path>:<line>``, where the sha is the commit, or the file's blob hash for a
-working-tree read (the blob hash names the same content in any later commit). In the path a
+working-tree read (the blob hash names the same content in any later commit), and the line is
+the one of the statement's own ``CREATE`` word. In the path a
 percent sign, a space and a tab are written ``%25``, ``%20`` and ``%09``, so the pin holds no
 space; ``read_pin`` decodes it, and ``extensions.files`` keeps the path as it is. A name that
 holds another space character, such as a line end, stops the snapshot with one line. A column's
@@ -35,19 +36,38 @@ class of the text decides only when sqlglot's type has none (T-SQL ``timestamp``
 version, so ``binary``). A column without a type is a field of type ``UNKNOWN``, class
 ``other``.
 
+Keys come from the table and from ``ALTER TABLE <t> ADD [CONSTRAINT <n>] PRIMARY KEY | UNIQUE |
+FOREIGN KEY``, as pg_dump and SSMS write them, in the table's file or another file of the
+snapshot, in any order. A key the table holds already is not added twice, and a primary key
+column is not nullable. ``REFERENCES <t>`` with no column is the primary key of ``<t>`` when the
+snapshot holds one with as many columns; otherwise the snapshot stops with one line. A check
+constraint, a unique index (``CREATE UNIQUE INDEX``) and a default are not read.
+
 Nothing is dropped in silence. A column whose text is not found keeps sqlglot's spelling and is
-listed under ``extensions.types_from_parser``; a ``CREATE TABLE`` or ``CREATE VIEW`` statement
-that gives no object is listed under ``extensions.statements_not_read`` as ``<path>:<line>``.
+listed under ``extensions.types_from_parser``. Under ``extensions.statements_not_read``, as
+``<path>:<line>``, are listed: a ``CREATE TABLE`` or ``CREATE VIEW`` statement that gives no
+object; an ``ALTER TABLE`` that adds, drops, renames or retypes a column, sets or drops ``NOT
+NULL`` or renames the table, since the snapshot holds a table as its ``CREATE TABLE`` wrote it;
+a key in a form sqlglot reads as a command (T-SQL ``WITH NOCHECK``, Oracle ``ENABLE``); and a
+key for a table the snapshot does not hold. Another ``ALTER`` (an owner, a default, a check
+constraint, a partition, row level security, ``CHECK CONSTRAINT``, a sequence) holds nothing a
+snapshot keeps and is passed over without a word; sqlglot's own warnings stay off the terminal.
 Each key is written only when its list is not empty, and the core never reads either. A statement
 sqlglot cannot read stops the snapshot with one line: ``<path>:<line>:<column>``, the dialect and
-sqlglot's reason. A table is named without its schema, so two tables of one name give one
-object, the last, with its own types. The snapshot keeps the list of files read with their blob
-hashes under ``extensions.files``; it never stores the repository.
+sqlglot's reason. A table is named without its schema, so a source reads one schema: two
+statements that create an object of one name, in one file or in two, stop the snapshot with one
+line that gives both places. The snapshot keeps the list of files read with their blob hashes
+under ``extensions.files``; it never stores the repository. git runs with English messages, so
+an error line reads the same everywhere.
 """
 
+import logging
+import os
 import re
 import subprocess
 import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -69,9 +89,15 @@ PARSER_TYPES = "types_from_parser"
 NOT_READ = "statements_not_read"
 
 
+# git speaks English, so an error line reads the same on every machine
+_GIT_ENV = {**os.environ, "LC_ALL": "C", "LANGUAGE": "C"}
+
+
 def _git_bytes(repo: Path, *args: str) -> bytes:
     try:
-        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True)
+        done = subprocess.run(
+            ["git", "-C", str(repo), *args], capture_output=True, check=True, env=_GIT_ENV
+        )
     except FileNotFoundError as error:
         raise AdapterError("git is not installed") from error
     except subprocess.CalledProcessError as error:
@@ -131,7 +157,12 @@ def read_pin(pin: str) -> tuple[str, str, str, int]:
     source_id, rest = pin.split("@", 1)
     version, rest = rest.split(":", 1)
     path, line = rest.rsplit(":", 1)
-    return source_id, version, re.sub("%(25|20|09)", lambda m: chr(int(m[1], 16)), path), int(line)
+    return source_id, version, _unpin(path), int(line)
+
+
+def _unpin(path: str) -> str:
+    """A path as a pin writes it, decoded: ``%25``, ``%20`` and ``%09`` in one pass."""
+    return re.sub("%(25|20|09)", lambda m: chr(int(m[1], 16)), path)
 
 
 def _matches(pattern: str, path: str) -> bool:
@@ -300,6 +331,19 @@ def _batches(text: str, dialect: str) -> str:
             at = m.end()
     out.append(text[at:])
     return "".join(out)
+
+
+@contextmanager
+def _quiet() -> Iterator[None]:
+    """sqlglot's warnings stay off the terminal while a file is read: a statement it reads as a
+    command is named by the snapshot (``statements_not_read``) or has nothing to hold."""
+    logger = logging.getLogger("sqlglot")
+    level = logger.level
+    logger.setLevel(logging.ERROR)
+    try:
+        yield
+    finally:
+        logger.setLevel(level)
 
 
 def _statements(text: str, dialect: str) -> list[tuple[exp.Expr | None, list[Token]]]:
@@ -613,28 +657,7 @@ def _table(
                 {"name": node.name, "type": "UNKNOWN", "type_class": "other", "nullable": True}
             )
             continue
-        cname = _name(node.this) if isinstance(node, exp.Constraint) and node.this else None
-        inner = node.expressions if isinstance(node, exp.Constraint) else [node]
-        # T-SQL: PRIMARY KEY, then CLUSTERED or NONCLUSTERED beside it with the columns;
-        # UNIQUE holds CLUSTERED or NONCLUSTERED with the columns inside it
-        tsql = (exp.ClusteredColumnConstraint, exp.NonClusteredColumnConstraint)
-        if any(isinstance(i, exp.PrimaryKeyColumnConstraint) for i in inner):
-            for item in inner:
-                if isinstance(item, tsql) and isinstance(item.this, list):
-                    add("primary_key", _columns(item.this), cname)
-        for item in inner:
-            nested = item.this if isinstance(item, exp.UniqueColumnConstraint) else None
-            if isinstance(nested, tsql) and isinstance(nested.this, list):
-                add("unique", _columns(nested.this), cname)
-        for item in inner:
-            if isinstance(item, exp.PrimaryKey):
-                add("primary_key", _columns(item.expressions), cname)
-            elif isinstance(item, exp.UniqueColumnConstraint) and isinstance(item.this, exp.Schema):
-                add("unique", _columns(item.this.expressions), cname)
-            elif isinstance(item, exp.ForeignKey):
-                ref = item.args.get("reference")
-                if isinstance(ref, exp.Reference):
-                    add("foreign_key", _columns(item.expressions), cname, _reference(ref))
+        _keys(node, add)
     primary = {c for k in constraints if k["constraint_type"] == "primary_key" for c in k["fields"]}
     for field in fields:
         if field["name"] in primary:
@@ -656,14 +679,92 @@ def _view(create: exp.Create) -> dict[str, Any]:
     return {"name": _name(create.this), "object_type": "view", "fields": fields}
 
 
-def _line(text: str, name: str) -> int:
-    pattern = re.compile(
-        rf"create\s+(?:or\s+replace\s+)?(?:temp\w*\s+)?(?:table|view)\s+(?:if\s+not\s+exists\s+)?"
-        rf"(?:[\w\"`\[\].]*\.)?[\"`\[]?{re.escape(name)}[\"`\]]?",
-        re.IGNORECASE,
-    )
-    match = pattern.search(text)
-    return text.count("\n", 0, match.start()) + 1 if match else 1
+def _keys(node: exp.Expression, add: Any) -> None:
+    """The keys one table-level item declares, in a CREATE TABLE or after ALTER TABLE ... ADD:
+    a primary key, a unique key or a foreign key, named or not."""
+    cname = _name(node.this) if isinstance(node, exp.Constraint) and node.this else None
+    inner = node.expressions if isinstance(node, exp.Constraint) else [node]
+    # T-SQL: PRIMARY KEY, then CLUSTERED or NONCLUSTERED beside it with the columns;
+    # UNIQUE holds CLUSTERED or NONCLUSTERED with the columns inside it
+    tsql = (exp.ClusteredColumnConstraint, exp.NonClusteredColumnConstraint)
+    if any(isinstance(i, exp.PrimaryKeyColumnConstraint) for i in inner):
+        for item in inner:
+            if isinstance(item, tsql) and isinstance(item.this, list):
+                add("primary_key", _columns(item.this), cname)
+    for item in inner:
+        nested = item.this if isinstance(item, exp.UniqueColumnConstraint) else None
+        if isinstance(nested, tsql) and isinstance(nested.this, list):
+            add("unique", _columns(nested.this), cname)
+    for item in inner:
+        if isinstance(item, exp.PrimaryKey):
+            add("primary_key", _columns(item.expressions), cname)
+        elif isinstance(item, exp.UniqueColumnConstraint) and isinstance(item.this, exp.Schema):
+            add("unique", _columns(item.this.expressions), cname)
+        elif isinstance(item, exp.ForeignKey):
+            ref = item.args.get("reference")
+            if isinstance(ref, exp.Reference):
+                add("foreign_key", _columns(item.expressions), cname, _reference(ref))
+
+
+def _constraint(
+    table: str, enforced: bool, kind: str, cols: list[str], cname: str | None, ref: Any = None
+) -> dict[str, Any]:
+    item: dict[str, Any] = {
+        "constraint_type": kind,
+        "name": cname or f"{kind}_{table}_{'_'.join(cols)}",
+        "fields": cols,
+    }
+    if ref is not None:
+        item["references"] = ref
+    item["enforced"] = enforced
+    return item
+
+
+# what an ALTER TABLE action does to the columns of a table: the snapshot holds the table as
+# its CREATE TABLE wrote it, so such a statement is named, not applied
+def _reshapes(action: exp.Expression) -> bool:
+    if isinstance(action, exp.ColumnDef | exp.RenameColumn | exp.AlterRename):
+        return True
+    if isinstance(action, exp.Drop):
+        return str(action.args.get("kind") or "").upper() == "COLUMN"
+    if isinstance(action, exp.AlterColumn):
+        return action.args.get("dtype") is not None or action.args.get("allow_null") is not None
+    return False
+
+
+_KEY_WORDS = re.compile(r"\b(PRIMARY\s+KEY|FOREIGN\s+KEY|UNIQUE)\b", re.IGNORECASE)
+_ADDS = re.compile(r"\bADD\b", re.IGNORECASE)
+
+
+def _alter(
+    statement: exp.Expr | None, tokens: list[Token], text: str, enforced: bool
+) -> tuple[str | None, list[dict[str, Any]], bool]:
+    """What an ALTER TABLE statement means for a snapshot: the table it names, the keys it
+    adds, and whether the snapshot cannot hold it (it changes the columns, or it adds a key
+    in a form sqlglot reads as a command)."""
+    kind = str(statement.args.get("kind") or "").upper() if statement is not None else ""
+    if isinstance(statement, exp.Alter) and kind == "TABLE":
+        table = _name(statement.this)
+        keys: list[dict[str, Any]] = []
+
+        def add(kind: str, cols: list[str], cname: str | None, ref: Any = None) -> None:
+            keys.append(_constraint(table, enforced, kind, cols, cname, ref))
+
+        lost = False
+        for action in statement.args.get("actions") or []:
+            if isinstance(action, exp.AddConstraint):
+                for item in action.expressions:
+                    _keys(item, add)
+            elif _reshapes(action):
+                lost = True
+        return table, keys, lost
+    if isinstance(statement, exp.Command) and str(statement.this).upper() == "ALTER" and tokens:
+        words = [t.text.upper() for t in tokens[:2]]
+        # the words before the first parenthesis: ADD and a key word there add a key
+        head = text[tokens[0].start : tokens[-1].end + 1].split("(")[0]
+        if words == ["ALTER", "TABLE"] and _ADDS.search(head) and _KEY_WORDS.search(head):
+            return None, [], True
+    return None, [], False
 
 
 def _apply_comment(objects: dict[str, dict[str, Any]], statement: exp.Comment) -> None:
@@ -680,26 +781,97 @@ def _apply_comment(objects: dict[str, dict[str, Any]], statement: exp.Comment) -
         objects[target.name]["description"] = text
 
 
+_STATEMENT_WORDS = (TokenType.CREATE, TokenType.ALTER)
+
+
+def _written(statement: exp.Create, dialect: str) -> str:
+    """The name of the table or view as the statement writes it, with its schema."""
+    node = statement.this.this if isinstance(statement.this, exp.Schema) else statement.this
+    return node.sql(dialect=dialect) if isinstance(node, exp.Expression) else ""
+
+
+def _add_keys(obj: dict[str, Any], keys: list[dict[str, Any]]) -> None:
+    """Keys declared after the table (ALTER TABLE ... ADD) join the ones it was created with;
+    a key the table already holds is not added twice, and a primary key column is not nullable."""
+    held = obj.get("constraints") or []
+    seen = {(c["constraint_type"], tuple(c["fields"]), str(c.get("references"))) for c in held}
+    for key in keys:
+        mark = (key["constraint_type"], tuple(key["fields"]), str(key.get("references")))
+        if mark not in seen:
+            seen.add(mark)
+            held.append(key)
+    if held:
+        obj["constraints"] = sorted(held, key=lambda c: (c["constraint_type"], c["name"]))
+    primary = {c for k in held if k["constraint_type"] == "primary_key" for c in k["fields"]}
+    for field in obj.get("fields") or []:
+        if field["name"] in primary:
+            field["nullable"] = False
+
+
 def read_ddl(
-    text: str, dialect: str, enforced: bool, not_read: list[int] | None = None
+    text: str,
+    dialect: str,
+    enforced: bool,
+    not_read: list[int] | None = None,
+    later: list[tuple[str, list[dict[str, Any]], int]] | None = None,
+    lines: dict[str, int] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Snapshot objects for every CREATE TABLE and CREATE VIEW in ``text``, and the columns
     (``<object>.<field>``) whose type text the file writes was not found, so they hold
-    sqlglot's spelling. An object named twice (two schemas) is the last one, with its own
-    types. A CREATE TABLE or CREATE VIEW statement that gives no object (``AS SELECT``,
-    ``LIKE``, ``CLONE``, one sqlglot reads as a command) adds the line of its first word to
-    ``not_read``. A statement sqlglot cannot parse raises AdapterError with its place.
+    sqlglot's spelling. ``lines`` gets the line of each object's CREATE word. Two statements
+    that create an object of one name (the same table in two schemas) stop with one line that
+    gives both: a source reads one schema. A CREATE TABLE or CREATE VIEW statement that gives
+    no object (``AS SELECT``, ``LIKE``, ``CLONE``, one sqlglot reads as a command) adds the line
+    of its first word to ``not_read``. A statement sqlglot cannot parse raises AdapterError with
+    its place.
+
+    Keys declared after the table, ``ALTER TABLE ... ADD [CONSTRAINT n] PRIMARY KEY | UNIQUE |
+    FOREIGN KEY`` (what pg_dump and SSMS write), join the table's constraints, before or after
+    its CREATE TABLE; a key the table holds already is not added twice, and a primary key
+    column is not nullable. Keys for a table this text does not create go to ``later`` as
+    (table, keys, line), for a table of another file; without ``later`` their line goes to
+    ``not_read``. An ALTER TABLE that adds, drops, renames or retypes a column, sets or drops
+    NOT NULL or renames the table, or that adds a key in a form sqlglot reads as a command
+    (T-SQL ``WITH NOCHECK``, Oracle ``ENABLE``), is not applied: its line goes to ``not_read``.
+    Any other ALTER (an owner, a default, a check constraint, a partition) holds nothing a
+    snapshot keeps and is passed over without a word. A check constraint, a unique index and a
+    default are not read.
 
     Descriptions come from ``COMMENT ON`` statements, inline column comments and description
     properties, where the dialect has them.
     """
+    with _quiet():
+        return _read_ddl(text, dialect, enforced, not_read, later, lines)
+
+
+def _read_ddl(
+    text: str,
+    dialect: str,
+    enforced: bool,
+    not_read: list[int] | None,
+    later: list[tuple[str, list[dict[str, Any]], int]] | None,
+    lines: dict[str, int] | None,
+) -> tuple[list[dict[str, Any]], list[str]]:
     objects: dict[str, dict[str, Any]] = {}
     fallbacks: dict[str, list[str]] = {}
+    places: dict[str, tuple[int, str]] = {}
     comments = []
+    alters: list[tuple[str, list[dict[str, Any]], int]] = []
     memo: dict[str, str | None] = {}
     for statement, tokens in _statements(text, dialect):
         if isinstance(statement, exp.Comment):
             comments.append(statement)
+            continue
+        # the line of the statement's own CREATE or ALTER word, never a search of the text
+        word = next((t for t in tokens if t.token_type in _STATEMENT_WORDS), None)
+        at = word.start if word is not None else tokens[0].start if tokens else 0
+        line = text.count("\n", 0, at) + 1
+        table, keys, lost = _alter(statement, tokens, text, enforced)
+        if lost and not_read is not None:
+            not_read.append(line)
+        if table is not None and keys:
+            alters.append((table, keys, line))
+        if table is not None or lost:
             continue
         kind = str(statement.args.get("kind") or "").upper() if statement is not None else ""
         fallback: list[str] = []
@@ -717,16 +889,53 @@ def read_ddl(
             if not_read is not None and first is not None:
                 not_read.append(text.count("\n", 0, first.start) + 1)
             continue
-        objects[obj["name"]] = obj
-        fallbacks[obj["name"]] = fallback
+        name, written = obj["name"], _written(statement, dialect)
+        if name in objects:
+            raise AdapterError(
+                f"{line}: a second statement creates an object named {name!r} ({written}; the "
+                f"first, {places[name][1]}, is at line {places[name][0]}); a source reads one "
+                "schema, so keep one of them"
+            )
+        places[name] = (line, written)
+        if lines is not None:
+            lines[name] = line
+        objects[name] = obj
+        fallbacks[name] = fallback
     for comment in comments:
         _apply_comment(objects, comment)
+    for table, keys, line in alters:
+        if table in objects:
+            _add_keys(objects[table], keys)
+        elif later is not None:
+            later.append((table, keys, line))
+        elif not_read is not None:
+            not_read.append(line)
+    if not_read is not None:
+        not_read.sort()
     return list(objects.values()), [c for name in objects for c in fallbacks[name]]
 
 
 def parse_ddl(text: str, dialect: str, enforced: bool) -> list[dict[str, Any]]:
     """Snapshot objects for every CREATE TABLE and CREATE VIEW in ``text`` (see read_ddl)."""
     return read_ddl(text, dialect, enforced)[0]
+
+
+def _place_key(place: str) -> tuple[str, int]:
+    path, line = place.rsplit(":", 1)
+    return path, int(line)
+
+
+def _find(files: _Files, path: str) -> str | None:
+    """The file ``path`` names: the name as given, then the same name with its letters
+    composed or decomposed otherwise, then the name a pin writes (``Order%20Details.sql``)."""
+    for name in (path, _unpin(path)):
+        if name in files.paths:
+            return name
+        composed = unicodedata.normalize("NFC", name)
+        found = [p for p in files.paths if unicodedata.normalize("NFC", p) == composed]
+        if len(found) == 1:
+            return found[0]
+    return None
 
 
 class GitAdapter:
@@ -748,6 +957,8 @@ class GitAdapter:
         listed = []
         parser_types: list[str] = []
         unread: list[str] = []
+        pending: list[tuple[str, list[dict[str, Any]], str]] = []
+        places: dict[str, str] = {}
         for path in files.paths:
             if not any(_matches(p, path) for p in patterns):
                 continue
@@ -756,15 +967,50 @@ class GitAdapter:
             version = files.version(path)
             listed.append({"path": path, "blob": files.blob(path)})
             lines: list[int] = []
+            waiting: list[tuple[str, list[dict[str, Any]], int]] = []
+            at: dict[str, int] = {}
             try:
-                found, fallback = read_ddl(text, dialect, enforced, lines)
+                found, fallback = read_ddl(text, dialect, enforced, lines, waiting, at)
             except AdapterError as error:
                 raise AdapterError(f"{path}:{error}") from error
             unread += [f"{path}:{n}" for n in lines]
+            pending += [(table, keys, f"{path}:{n}") for table, keys, n in waiting]
             for obj in found:
-                obj["pin"] = f"{source.id}@{version}:{pinned}:{_line(text, obj['name'])}"
+                place = f"{path}:{at[obj['name']]}"
+                if obj["name"] in places:
+                    raise AdapterError(
+                        f"{place}: a second statement creates an object named {obj['name']!r} "
+                        f"(the first is at {places[obj['name']]}); a source reads one schema, "
+                        "so narrow include to the files of one"
+                    )
+                places[obj["name"]] = place
+                obj["pin"] = f"{source.id}@{version}:{pinned}:{place.rsplit(':', 1)[1]}"
                 objects.append(obj)
             parser_types += fallback
+        by_name = {o["name"]: o for o in objects}
+        for table, keys, place in pending:
+            if table in by_name:
+                _add_keys(by_name[table], keys)
+            else:
+                unread.append(place)
+        for obj in objects:
+            for key in obj.get("constraints") or []:
+                ref = key.get("references")
+                if ref is None or ref.get("fields"):
+                    continue
+                # REFERENCES t with no column: the primary key of t, when the snapshot holds it
+                held = by_name.get(ref["object"], {}).get("constraints") or []
+                primary = next(
+                    (k["fields"] for k in held if k["constraint_type"] == "primary_key"), None
+                )
+                if primary is None or len(primary) != len(key["fields"]):
+                    raise AdapterError(
+                        f"{places[obj['name']]}: {obj['name']} ({', '.join(key['fields'])}) "
+                        f"references {ref['object']} without a column, and the snapshot holds "
+                        f"no primary key of {ref['object']} with as many columns; write the "
+                        "column in the file"
+                    )
+                ref["fields"] = list(primary)
         if not listed:
             raise AdapterError(f"no file in {repo} matches {patterns}")
         document: dict[str, Any] = {
@@ -782,7 +1028,8 @@ class GitAdapter:
             # columns whose declared type text was not found: their `type` is sqlglot's
             document["extensions"][PARSER_TYPES] = sorted(set(parser_types))
         if unread:
-            document["extensions"][NOT_READ] = unread
+            # in the order of the files and their lines; keys for a table no file holds too
+            document["extensions"][NOT_READ] = sorted(unread, key=_place_key)
         return Snapshot.model_validate(document)
 
     def quote(
@@ -790,8 +1037,10 @@ class GitAdapter:
     ) -> dict[str, Any]:
         """An evidence record quoting ``lines`` lines of a text file, pinned to its version."""
         files = _Files(repository(source, model_root), source.revision or "HEAD")
-        if path not in files.paths:
+        found = _find(files, path)
+        if found is None:
             raise AdapterError(f"{path} is not in {source.id} at {files.revision}")
+        path = found
         text = files.text(path).splitlines()[line - 1 : line - 1 + lines]
         words = " ".join(" ".join(text).split()[:40])
         return {

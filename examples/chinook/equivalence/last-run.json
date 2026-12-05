@@ -2,6 +2,9 @@
   "layers": {
     "customer-purchases": {
       "consumer": "filter-sql",
+      "consumer_files": {
+        "consumers/filter-sql/compile.py": "eb89c6e66e4c2cf35bf4dbf1d65052bd99b261de2865b23b768d0198f276ae9a"
+      },
       "counts": {
         "all": {
           "error": 0,
@@ -49,6 +52,13 @@
         "unresolved_items": 0
       },
       "dialect": "sqlite",
+      "fingerprint": {
+        "consumer": "d37fbb0410cbb2080a7bc9ea78b621b5881e36ea6a29a8300d91ea38acb9d518",
+        "corpus": "563d95e635a28b4bf1def6a425bd2b46f31a97b99e6eb2c88016c3519ecaeeb7",
+        "layer": "702a58806a61953cd1e820f90a11a1c505e611bf1c4037677c27743b84cd7f21",
+        "physical": "b12088971981e74da5c17dc0dd3921502b0f3eb4990f079568a0c8994914072a",
+        "scheme": 1
+      },
       "items": {
         "customers-active-by-country-2024": {
           "mode": "same_rows",

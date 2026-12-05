@@ -17,6 +17,7 @@ Small model repositories for what public datasets do not show. Each folder holds
 | [`retraction`](retraction/README.md) | retraction | pass |
 | [`retraction-without-error`](retraction-without-error/README.md) | retraction | schema |
 | [`retracted-still-cited`](retracted-still-cited/README.md) | retraction | evidence |
+| [`evidence-not-finite`](evidence-not-finite/README.md) | - | evidence |
 | [`deleted-finding`](deleted-finding/README.md) | - | registers |
 | [`authored-scope`](authored-scope/README.md) | - | derived-not-authored |
 | [`polymorphic-missing-target`](polymorphic-missing-target/README.md) | polymorphic | references |
@@ -36,3 +37,5 @@ Small model repositories for what public datasets do not show. Each folder holds
 | [`layer-untested-no-coverage`](layer-untested-no-coverage/README.md) | - (D-023) | layers |
 | [`layer-untested-missing-reason`](layer-untested-missing-reason/README.md) | - (D-023) | layers |
 | [`layer-untested-stale`](layer-untested-stale/README.md) | - (D-023) | layers |
+| [`layer-accepted-no-fingerprint`](layer-accepted-no-fingerprint/README.md) | - (D-027) | layers |
+| [`layer-accepted-stale`](layer-accepted-stale/README.md) | - (D-027) | layers |

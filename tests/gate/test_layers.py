@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from factmodel.equivalence.fingerprint import fingerprint
 from factmodel.gate.runner import run_gate
+from factmodel.model.loader import load_model
 
 CASE = Path(__file__).resolve().parents[1] / "fixtures" / "hard-cases" / "layer-minimal"
 LAYER = "semantic/employment/layer.yaml"
@@ -30,6 +32,21 @@ def _edit(root: Path, old: str, new: str, rel: str = LAYER) -> None:
     text = path.read_text(encoding="utf-8")
     assert old in text, old
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def _stamp(root: Path, run: dict[str, object], layer: str = "employment") -> None:
+    """Write an accepted run with the fingerprint of the files as they are now (D-027)."""
+    run = {**run, "fingerprint": fingerprint(root, load_model(root), layer)}
+    path = root / "equivalence" / "accepted.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"layers": {layer: run}}), encoding="utf-8")
+
+
+def _restamp(root: Path) -> None:
+    """Refresh the fingerprint of an accepted run after an edit the test makes on purpose."""
+    path = root / "equivalence" / "accepted.json"
+    run = json.loads(path.read_text(encoding="utf-8"))["layers"]["employment"]
+    _stamp(root, run)
 
 
 def test_the_minimal_layer_passes(tmp_path: Path) -> None:
@@ -82,14 +99,14 @@ def test_reviewed_with_an_accepted_run_passes(tmp_path: Path) -> None:
     (root / "equivalence" / "accepted.json").write_text(
         json.dumps({"layers": {"employment": {"proven": True}}}), encoding="utf-8"
     )
+    # D-027: an accepted run without a fingerprint no longer proves a reviewed layer
+    assert _codes(root) == ["no_fingerprint"]
+    _stamp(root, {"proven": True})
     # D-023: an accepted run without coverage no longer proves a reviewed layer
     assert _codes(root) == ["no_coverage"]
     tested = ["entity employment", "entity areas", "join employment.in-area", "concept area"]
     coverage = {"tested": [*tested, "measure (weak) employment"]}
-    (root / "equivalence" / "accepted.json").write_text(
-        json.dumps({"layers": {"employment": {"proven": True, "coverage": coverage}}}),
-        encoding="utf-8",
-    )
+    _stamp(root, {"proven": True, "coverage": coverage})
     assert _codes(root) == []
     (root / "equivalence" / "accepted.json").write_text(
         json.dumps({"layers": {"employment": {"proven": False}}}), encoding="utf-8"
@@ -103,11 +120,13 @@ D023 = {
     "layer-untested-no-coverage": ["no_coverage"],
     "layer-untested-missing-reason": ["missing_reason"],
     "layer-untested-stale": ["stale_untested"],
+    "layer-accepted-no-fingerprint": ["no_fingerprint"],
+    "layer-accepted-stale": ["stale_accepted"],
 }
 
 
 @pytest.mark.parametrize("case", sorted(D023))
-def test_each_d023_code_fails_on_its_hard_case(case: str) -> None:
+def test_each_d023_and_d027_code_fails_on_its_hard_case(case: str) -> None:
     root = CASE.parent / case
     assert _codes(root) == D023[case]
 
@@ -120,6 +139,7 @@ def test_a_predicate_concept_needs_no_reason_and_its_entry_is_never_stale(tmp_pa
         "concepts:\n",
         "concepts:\n- id: recent\n  meaning: After 2000.\n  predicate: employment.year > 2000\n",
     )
+    _restamp(root)
     assert _codes(root) == []  # not tested, not enforced
     _edit(
         root,

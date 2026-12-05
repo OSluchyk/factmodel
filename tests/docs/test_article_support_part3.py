@@ -12,7 +12,6 @@ from types import ModuleType
 
 import pytest
 
-import factmodel
 from tests.docs.blocks import FENCE
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -86,7 +85,8 @@ def test_page_has_the_ten_sections() -> None:
     assert [h.split(".")[0] for h in headings] == [str(n) for n in range(1, 11)]
     text = PAGE.read_text(encoding="utf-8")
     assert "\u2014" not in text
-    assert f"belongs to tag `v{factmodel.__version__}`" in text
+    # the page describes the files of that tag; a later version does not move it
+    assert "belongs to tag `v0.3.2`" in text
 
 
 def test_every_command_is_a_script_line_a_setup_line_or_a_measurement() -> None:

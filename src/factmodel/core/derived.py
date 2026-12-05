@@ -104,19 +104,28 @@ def layer_files(model: Model) -> dict[str, str]:
     for f in model.files:
         if not isinstance(f.obj, Layer):
             continue
-        rows = []
-        for ref in f.obj.joins or []:
-            pair = model.relationships.get(ref)
-            if pair is None:
-                continue
-            source, rel = pair
-            join = rel.join if isinstance(rel.join, str) else _cell(None)
-            rows.append(
-                [ref, source.id, ", ".join(rel.targets), join, rel.cardinality, _cell(rel.status)]
-            )
-        columns = ["relationship", "source", "target", "join", "cardinality", "status"]
-        out[(Path(f.path).parent / LAYER_JOINS).as_posix()] = _table(columns, rows)
+        out[(Path(f.path).parent / LAYER_JOINS).as_posix()] = _table(
+            list(LAYER_JOIN_COLUMNS), layer_join_rows(model, f.obj)
+        )
     return out
+
+
+LAYER_JOIN_COLUMNS = ("relationship", "source", "target", "join", "cardinality", "status")
+
+
+def layer_join_rows(model: Model, layer: Layer) -> list[list[str]]:
+    """The rows of a layer's join table, one per relationship key the layer lists."""
+    rows = []
+    for ref in layer.joins or []:
+        pair = model.relationships.get(ref)
+        if pair is None:
+            continue
+        source, rel = pair
+        join = rel.join if isinstance(rel.join, str) else _cell(None)
+        rows.append(
+            [ref, source.id, ", ".join(rel.targets), join, rel.cardinality, _cell(rel.status)]
+        )
+    return rows
 
 
 def write_files(root: Path, files: Mapping[str, str]) -> list[Path]:

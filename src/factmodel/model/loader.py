@@ -69,7 +69,10 @@ class LoadIssue:
     hint: str
 
     def __str__(self) -> str:
-        return f"{self.file}:{self.line}:{self.column}: {self.message} (fix: {self.hint})"
+        return (
+            f"{self.file}:{self.line}:{self.column}: {self.message} [{self.code}] "
+            f"(fix: {self.hint})"
+        )
 
 
 class ModelLoadError(ValueError):

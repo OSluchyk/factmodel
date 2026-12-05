@@ -10,7 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from factmodel.cli import app
-from factmodel.gate.runner import stage_specs
+from factmodel.gate.runner import run_gate, stage_specs
 
 CASES_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "hard-cases"
 CASES = sorted(p.name for p in CASES_DIR.iterdir() if p.is_dir())
@@ -120,3 +120,38 @@ def test_expression_join_probes_count_on_sqlite(tmp_path: Path) -> None:
         "join-match-areas-in-state": {"source_rows": 4, "orphans_left": 1, "orphans_right": 4},
         "fan-out-areas-in-state": {"max_fan_out": 1},
     }
+
+
+# The issue codes each case gives, by name; a case that passes gives none.
+CODES = {
+    "authored-scope": ["derived_key"],
+    "deleted-finding": ["missing_register_id"],
+    "duplicate-key": ["yaml"],
+    "evidence-not-finite": ["non_finite_measurement"],
+    "key-not-unique-unique-basis": ["residue", "non_unique_target"],
+    "layer-accepted-no-fingerprint": ["no_fingerprint"],
+    "layer-accepted-stale": ["stale_accepted"],
+    "layer-free-sql-join": ["schema", "missing_relationship"],
+    "layer-missing-hazard": ["missing_hazard"],
+    "layer-unresolved-join": ["unresolved_join"],
+    "layer-untested-missing-reason": ["missing_reason"],
+    "layer-untested-no-coverage": ["no_coverage"],
+    "layer-untested-stale": ["stale_untested"],
+    "layer-untested-unknown": ["unknown_untested", "unknown_untested"],
+    "polymorphic-missing-target": ["missing_entity"],
+    "probe-error-with-row": ["email"],
+    "reference-chain": ["residue", "reference_end"],
+    "retracted-still-cited": ["retracted_only"],
+    "retraction-without-error": ["schema"],
+    "soft-delete-without-rule": ["residue", "no_current_row_rule"],
+    "stale-generated": ["stale"],
+    "subject-profile-without-anchor": ["missing_anchor"],
+    "trigger-without-follow-up": ["no_follow_up"],
+}
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_each_case_gives_exactly_its_codes(case: str) -> None:
+    report = run_gate(CASES_DIR / case)
+    codes = [i.code for stage in report.stages for i in stage.issues]
+    assert codes == CODES.get(case, []), list(report.lines())

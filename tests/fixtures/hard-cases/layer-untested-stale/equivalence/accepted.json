@@ -18,6 +18,13 @@
         ],
         "unresolved_items": 0
       },
+      "fingerprint": {
+        "consumer": "914e950888095b31144d0b03d56943a0b01b06e93b175b952ae818290a6004f2",
+        "corpus": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "layer": "5ab3b8b0c68cf2ccd9252914804dd09a20a30d6ed1ac259aee8aecdc267bed27",
+        "physical": "155b5f4496fab993eb7eaf3cf120b239516861a5e92eabde727581f8b7652b2e",
+        "scheme": 1
+      },
       "proven": true
     }
   }

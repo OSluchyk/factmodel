@@ -2,6 +2,9 @@
   "layers": {
     "employment-wages": {
       "consumer": "measure-sql",
+      "consumer_files": {
+        "consumers/measure-sql/compile.py": "6a975569381f1e325de6754ff728cb5fa87f0efffd9f378b21a287f6c08240f5"
+      },
       "counts": {
         "all": {
           "error": 3,
@@ -72,6 +75,13 @@
         "unresolved_items": 0
       },
       "dialect": "sqlite",
+      "fingerprint": {
+        "consumer": "dd689d1bd06ddeb274654078b016981aef90ccc67bb2d304e2b32bef68acfacd",
+        "corpus": "f3904d7a12a19c4f606dc86187a3270215b3bcc72e3d942f99b60d95a7efaa64",
+        "layer": "302452cf7037e43b16b091f74f7ec6b7fbcc954dd82fdf232c1ed236cc705129",
+        "physical": "47f2eba90deaf4671f137aec38a54aac58e0cbafeec325f0f8c362dc39711b82",
+        "scheme": 1
+      },
       "items": {
         "cecil-manufacturing-avg-2025q1": {
           "mode": "same_rows",

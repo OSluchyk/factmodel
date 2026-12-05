@@ -63,11 +63,15 @@ Output:
 
 ```text
 FAIL  projection (4)
+      physical/entities/invoice.yaml:32:3: no rule labels invoice.to-customer for target 'customer' (residue) [residue] (fix: add a profile rule that matches it, or fix the facts it is projected from)
+      physical/entities/invoice_line.yaml:36:3: no rule labels invoice_line.to-invoice for target 'invoice' (residue) [residue] (fix: add a profile rule that matches it, or fix the facts it is projected from)
+      physical/entities/invoice_line.yaml:44:3: no rule labels invoice_line.to-track for target 'track' (residue) [residue] (fix: add a profile rule that matches it, or fix the facts it is projected from)
+      physical/entities/track.yaml:28:3: no rule labels track.to-genre for target 'genre' (residue) [residue] (fix: add a profile rule that matches it, or fix the facts it is projected from)
 gate: fail
 the gate failed, as expected
 ```
 
-`fact project` labels every relationship with the profile's rules. Four relationships match no rule: they are the **residue**. A draft calls every table `data`, and nothing yet says which rows belong to a customer, so the profile cannot tell customer data from catalog data. The gate fails until the residue is 0.
+Each issue line gives the file and position, the message, the issue code in brackets and the fix. `fact project` labels every relationship with the profile's rules. Four relationships match no rule: they are the **residue**. A draft calls every table `data`, and nothing yet says which rows belong to a customer, so the profile cannot tell customer data from catalog data. The gate fails until the residue is 0.
 
 ## 4. Review the entities
 
@@ -241,7 +245,7 @@ purchases: accepted
 gate: pass
 ```
 
-`fact equivalence run` runs the consumer on every corpus question and compares its rows with the reference rows. The layer is proven when the share of passing questions meets the threshold, with no regression against the accepted run. Only then may the layer be `reviewed`: the gate refuses a reviewed layer that no accepted run proves. The run also reports coverage: which entities, joins, concepts and measures the corpus questions use. Every element of a reviewed layer that no passing question uses needs an `untested` entry with the reason (D-023); here the three questions use all of them, so the layer needs none.
+`fact equivalence run` runs the consumer on every corpus question and compares its rows with the reference rows. The layer is proven when the share of passing questions meets the threshold, with no regression against the accepted run. Only then may the layer be `reviewed`: the gate refuses a reviewed layer that no accepted run proves. The run also reports coverage: which entities, joins, concepts and measures the corpus questions use. Every element of a reviewed layer that no passing question uses needs an `untested` entry with the reason (D-023); here the three questions use all of them, so the layer needs none. The accepted run also keeps a fingerprint of the files it read: the layer, its entities and joins, the consumer's folder and the corpus. Setting `status: reviewed` after the accept leaves it unchanged; any other change to those files makes the gate fail until you run and accept again (D-027).
 
 ## 8. Release
 

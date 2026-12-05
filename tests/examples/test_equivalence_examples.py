@@ -3,20 +3,27 @@ QCEW corpus keeps at least five naive-versus-correct pairs whose answers really 
 
 import importlib.util
 import json
+import os
 import re
+import shutil
 import sqlite3
+import subprocess
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 import sqlglot
+from typer.testing import CliRunner
 
+from factmodel.cli import app
 from factmodel.equivalence import harness
 from factmodel.equivalence.compare import same_rows
 from factmodel.equivalence.corpus import read_corpus
+from factmodel.gate.runner import run_gate
 from factmodel.model.loader import load_model
 
 ROOT = Path(__file__).resolve().parents[2]
+runner = CliRunner()
 DAY = "2026-11-22"
 CASES = {
     "qcew": ("employment-wages", "qcew-sqlite", "qcew-duckdb"),
@@ -194,3 +201,84 @@ def test_no_corpus_literal_in_any_output(example: str) -> None:
         for item in sorted(items, key=lambda i: -len(i.id)):
             text = text.replace(item.id, "")
         assert not [lit for lit in literals if lit in text], path
+
+
+def test_a_corpus_kept_outside_the_repository_backs_a_reviewed_layer(tmp_path: Path) -> None:
+    """D-027: the corpus is named by a pin in consumer.yaml; the run reads it from a folder
+    given at run time, accept takes the run, and the gate passes on a copy without the corpus."""
+    url = _seed("chinook").load_sqlite(tmp_path / "db.sqlite")
+    root = tmp_path / "chinook"
+    shutil.copytree(ROOT / "examples" / "chinook", root)
+    corpus = tmp_path / "corpus"
+    shutil.move(root / "semantic" / "customer-purchases" / "corpus", corpus)
+    consumer = root / "semantic" / "customer-purchases" / "consumer.yaml"
+    text = consumer.read_text(encoding="utf-8")
+    assert "  location: corpus\n" in text
+    consumer.write_text(
+        text.replace("  location: corpus\n", "  location: corpus\n  pin: questions@2026-11-30\n"),
+        encoding="utf-8",
+    )
+    layer = ["--root", str(root), "--layer", "customer-purchases"]
+    os.environ["FACT_DSN_CHINOOK_SQLITE"] = url
+    try:
+        ran = runner.invoke(
+            app, ["equivalence", "run", *layer, "--corpus", str(corpus), "--date", DAY]
+        )
+    finally:
+        del os.environ["FACT_DSN_CHINOOK_SQLITE"]
+    assert ran.exit_code == 0, ran.output
+    accepted = runner.invoke(app, ["equivalence", "accept", *layer])
+    assert accepted.exit_code == 0, accepted.output
+    assert accepted.output.strip() == "customer-purchases: accepted"
+    report = run_gate(root)
+    assert report.passed, list(report.lines())
+
+
+@pytest.mark.skipif(shutil.which("sqlite3") is None, reason="sqlite3 CLI not installed")
+def test_a_corpus_kept_outside_is_proven_through_the_owner_run_script(tmp_path: Path) -> None:
+    """D-027: the script and its results read the outside corpus given by --corpus, the run is
+    accepted, and the gate passes on a copy without the corpus."""
+    db = tmp_path / "db.sqlite"
+    _seed("chinook").load_sqlite(db)
+    root = tmp_path / "chinook"
+    shutil.copytree(ROOT / "examples" / "chinook", root)
+    corpus = tmp_path / "corpus"
+    shutil.move(root / "semantic" / "customer-purchases" / "corpus", corpus)
+    consumer = root / "semantic" / "customer-purchases" / "consumer.yaml"
+    consumer.write_text(
+        consumer.read_text(encoding="utf-8").replace(
+            "  location: corpus\n", "  location: corpus\n  pin: questions@2026-11-30\n"
+        ),
+        encoding="utf-8",
+    )
+    layer = ["--root", str(root), "--layer", "customer-purchases"]
+    wrote = runner.invoke(
+        app, ["equivalence", "script", *layer, "--dialect", "sqlite", "--corpus", str(corpus)]
+    )
+    assert wrote.exit_code == 0, wrote.output
+    script = root / wrote.output.strip()
+    done = subprocess.run(
+        ["bash", str(script)],
+        env={**os.environ, "SQLITE_DB": str(db)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    results = tmp_path / "results.jsonl"
+    results.write_text(done.stdout, encoding="utf-8")
+    run = ["equivalence", "run", *layer, "--results", str(results), "--date", DAY]
+    ran = runner.invoke(app, [*run, "--corpus", str(corpus)])
+    assert ran.exit_code == 0, ran.output
+    assert "share 1.000, threshold 0.9: proven" in ran.output
+    accepted = runner.invoke(app, ["equivalence", "accept", *layer])
+    assert accepted.exit_code == 0, accepted.output
+    report = run_gate(root)
+    assert report.passed, list(report.lines())
+    # the script read that folder: results compared without it, or after it changed, are refused
+    refused = runner.invoke(app, run)
+    assert refused.exit_code == 1
+    item = next(p for p in sorted(corpus.glob("*.yaml")) if "mode: same_rows" in p.read_text())
+    item.write_text(item.read_text(encoding="utf-8").replace("mode: same_rows", "mode: same_count"))
+    changed = runner.invoke(app, [*run, "--corpus", str(corpus)])
+    assert changed.exit_code == 1
+    assert "written from other files (corpus)" in changed.output

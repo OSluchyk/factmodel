@@ -114,3 +114,33 @@ def test_a_2_2_0_model_is_compatible_and_its_reviewed_layers_are_named(tmp_path:
     assert "compatible: every model file validates" in result.output
     assert "accept again (D-023): layer customer-purchases is reviewed" in result.output
     assert report(ROOT / "examples" / "chinook").reaccept == ()
+
+
+def test_a_0_3_model_names_its_reviewed_layers_without_a_fingerprint(tmp_path: Path) -> None:
+    root = tmp_path / "model"
+    shutil.copytree(ROOT / "examples" / "chinook", root)
+    accepted = root / "equivalence" / "accepted.json"
+    data = json.loads(accepted.read_text(encoding="utf-8"))
+    del data["layers"]["customer-purchases"]["fingerprint"]  # an accept from before D-027
+    accepted.write_text(json.dumps(data), encoding="utf-8")
+    result = runner.invoke(app, ["migrate", "--root", str(root)])
+    assert result.exit_code == 0, result.output
+    assert (
+        "accept again (D-027): layer customer-purchases is reviewed and its accepted run holds "
+        "no fingerprint of the installed scheme" in result.output
+    )
+    assert "accept again (D-023)" not in result.output
+    assert report(ROOT / "examples" / "chinook").refingerprint == ()
+    assert report(ROOT / "examples" / "qcew").refingerprint == ()
+
+
+def test_a_fingerprint_of_another_scheme_is_named_like_none(tmp_path: Path) -> None:
+    root = tmp_path / "model"
+    shutil.copytree(ROOT / "examples" / "chinook", root)
+    accepted = root / "equivalence" / "accepted.json"
+    data = json.loads(accepted.read_text(encoding="utf-8"))
+    data["layers"]["customer-purchases"]["fingerprint"]["scheme"] = 0
+    accepted.write_text(json.dumps(data), encoding="utf-8")
+    assert report(root).refingerprint == ("customer-purchases",)
+    result = runner.invoke(app, ["migrate", "--root", str(root)])
+    assert "fingerprint of the installed scheme" in result.output

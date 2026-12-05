@@ -3,9 +3,13 @@ name: ci
 on:
   push:
   pull_request:
+  schedule:
+    - cron: "17 5 * * 1"  # Mondays, for the job on fresh dependencies
 
 jobs:
   check:
+    # the schedule is for the job on fresh dependencies only
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     services:
       # Reference engine for the PostgreSQL tests (D-011): synthetic rows only, no password.
@@ -43,6 +47,8 @@ jobs:
         env:
           DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
           DO_NOT_TRACK: "1"
+          # fails the run when an issue code the source can produce was made by no test
+          FACT_ALL_CODES: "1"
       - name: Build and check the package
         run: uv build && uv run twine check dist/*
       - name: Documentation site
@@ -57,3 +63,31 @@ jobs:
         run: uv run fact check --root examples/tpch
       - name: Examples on PostgreSQL and DuckDB (same snapshot parts and probe counts as SQLite)
         run: uv run pytest -q tests/examples
+
+  # What a user installs: dependencies resolved fresh, without uv.lock, on a newer Python.
+  # It reports and never blocks; it also runs weekly, so a new release of a dependency shows.
+  fresh:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    env:
+      FACT_TPCH_SF: "0.01"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          python-version: "3.13"
+      - name: Install the newest dependencies
+        run: uv sync --upgrade --python 3.13
+      - name: Versions
+        run: uv pip list
+      - name: Tests
+        run: uv run --no-sync pytest -q
+        env:
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+          DO_NOT_TRACK: "1"
+      - name: Chinook gate
+        run: uv run --no-sync fact check --root examples/chinook
+      - name: QCEW gate
+        run: uv run --no-sync fact check --root examples/qcew
+      - name: TPC-H gate
+        run: uv run --no-sync fact check --root examples/tpch

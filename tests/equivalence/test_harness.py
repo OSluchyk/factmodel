@@ -361,3 +361,113 @@ def test_report_says_where_a_failing_item_differs(tmp_path: Path) -> None:
     coverage = result.summary()["coverage"]
     assert coverage["not_exercised"] == []
     assert coverage["unresolved_items"] == 0
+
+
+def _stamp_line(text: str) -> str:
+    """The fingerprint line the script prints first (D-027)."""
+    line = next(line for line in text.splitlines() if line.startswith("printf '%s\\n' '"))
+    return line.removeprefix("printf '%s\\n' '").removesuffix("'")
+
+
+def test_results_of_a_script_written_before_a_change_are_refused(tmp_path: Path) -> None:
+    root, url = _model(tmp_path, "partial")
+    text = harness.script(root, load_model(root), "employment", "sqlite")
+    stamp = _stamp_line(text)
+    assert json.loads(stamp)["fingerprint"] == harness.prints.fingerprint(
+        root, load_model(root), "employment"
+    )
+    results = tmp_path / "results.jsonl"
+    results.write_text(stamp + "\n", encoding="utf-8")
+    args = ["equivalence", "run", "--root", str(root), "--layer", "employment"]
+    args += ["--results", str(results), "--date", DAY]
+    os.environ["FACT_TEST_STATS_DSN"] = url
+    try:
+        # the stamp matches: the run is read (and fails, since no item was measured)
+        assert "of 4" in runner.invoke(app, args).output
+        (root / harness.LAST_RUN).unlink()
+        (root / "generated" / "equivalence-employment.md").unlink()
+        layer = root / "semantic" / "employment" / "layer.yaml"
+        layer.write_text(
+            layer.read_text().replace(
+                "expression: employment.employment", "expression: employment.prior_year"
+            ),
+            "utf-8",
+        )
+        refused = runner.invoke(app, args)
+        assert refused.exit_code == 1
+        assert "written from other files (layer)" in refused.output
+        assert "write the script again" in refused.output
+        results.write_text('{"item": "total-2024", "measurement": {}}\n', encoding="utf-8")
+        missing = runner.invoke(app, args)
+        assert missing.exit_code == 1
+        assert "no fingerprint line" in missing.output
+        other = json.loads(stamp)
+        other["fingerprint"]["scheme"] = 0
+        results.write_text(json.dumps(other) + "\n", encoding="utf-8")
+        scheme = runner.invoke(app, args)
+        assert scheme.exit_code == 1
+        assert "holds a fingerprint made by scheme 0, not scheme 1" in scheme.output
+    finally:
+        del os.environ["FACT_TEST_STATS_DSN"]
+    assert not (root / harness.LAST_RUN).exists()
+    assert not (root / "generated" / "equivalence-employment.md").exists()
+
+
+def test_a_second_run_writes_no_file(tmp_path: Path) -> None:
+    root, url = _model(tmp_path)
+    assert harness.write(root, _run(root, url))
+    stamps = {p: p.stat().st_mtime_ns for p in root.rglob("*") if p.is_file()}
+    assert harness.write(root, _run(root, url)) == []
+    assert {p: p.stat().st_mtime_ns for p in root.rglob("*") if p.is_file()} == stamps
+    assert (
+        "fingerprint" in json.loads((root / harness.LAST_RUN).read_text())["layers"]["employment"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("item", "measurement", "outcome"),
+    [
+        ("total-2024", {}, "error"),
+        ("total-2024", {"consumer_rows": 2, "only_consumer": 0, "only_reference": 0}, "error"),
+        ("total-2024", {"consumer_rows": 2, "reference_rows": 2, "only_consumer": 0}, "error"),
+        (
+            "total-2024",
+            {"consumer_rows": 2, "reference_rows": 2, "only_consumer": 0, "only_reference": -1},
+            "error",
+        ),
+        (
+            "total-2024",
+            {"consumer_rows": 2, "reference_rows": 2, "only_consumer": 0, "only_reference": 0},
+            "pass",
+        ),
+        ("count-2025", {}, "error"),
+        ("count-2025", {"consumer_rows": 2}, "error"),
+        ("count-2025", {"consumer_rows": float("nan"), "reference_rows": 2}, "error"),
+        ("count-2025", {"consumer_rows": float("inf"), "reference_rows": 2}, "error"),
+        ("count-2025", {"consumer_rows": -1, "reference_rows": -1}, "error"),
+        ("count-2025", {"consumer_rows": 2.5, "reference_rows": 2.5}, "error"),
+        ("count-2025", {"consumer_rows": 2, "reference_rows": 2}, "pass"),
+        ("count-2025", {"consumer_rows": 2.0, "reference_rows": 2}, "pass"),
+    ],
+)
+def test_a_row_count_that_is_missing_or_not_a_count_is_an_error(
+    tmp_path: Path, item: str, measurement: dict[str, float], outcome: str
+) -> None:
+    root, _ = _model(tmp_path)
+    stamp = _stamp_line(harness.script(root, load_model(root), "employment", "sqlite"))
+    results = tmp_path / "results.jsonl"
+    row = json.dumps({"item": item, "measurement": measurement})
+    results.write_text(f"{stamp}\n{row}\n", encoding="utf-8")
+    owner = harness.from_results(
+        root,
+        load_model(root),
+        "employment",
+        results,
+        source="stats-db",
+        dialect="sqlite",
+        ran_on=DAY,
+    )
+    found = next(i for i in owner.items if i.id == item)
+    assert found.outcome == outcome
+    if outcome == "error":
+        assert found.detail == "no result"

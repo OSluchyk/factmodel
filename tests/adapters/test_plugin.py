@@ -51,6 +51,6 @@ def test_fact_snapshot_runs_through_the_package(tmp_path: Path) -> None:
         app, ["snapshot", "--root", str(root), "--source", "codes", "--date", "2026-10-27"]
     )
     assert taken.exit_code == 0, taken.output
-    assert "sources/snapshots/codes@2026-10-27.yaml (1 objects)" in taken.output
+    assert "sources/snapshots/codes@2026-10-27.yaml (1 object)" in taken.output
     text = (root / "sources/snapshots/codes@2026-10-27.yaml").read_text(encoding="utf-8")
     assert "colour_title" in text and "red" not in text

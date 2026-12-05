@@ -2,6 +2,17 @@
 
 Newest first. Every entry says what changed and why.
 
+## 0.4.1 - 2026-12-05
+
+Defects of the `git` adapter about the name of a DDL file are fixed. The schemas are unchanged (2.4.0).
+
+- The `git` adapter lists files with `-z`, at a commit and in the working tree, and takes each name as it is. Why: git writes a name that is not plain ASCII, or that holds a double quote, a backslash or a control character, in double quotes with escapes, and the adapter took that text for the path. Such a name ended in `.sql"`, so `*.sql` did not match it, and a file named `таблиці.sql` or `quo"te.sql` was left out of the snapshot with nothing to say so.
+- In the pin of a DDL object, a percent sign, a space and a tab in the path are written `%25`, `%20` and `%09`; `extensions.files` keeps the path as it is, and `read_pin` in the adapter decodes a pin. `fact quote` writes its pin the same way. Why: the pin pattern of the snapshot schema allows no space after the `@`, so a file named `Order Details.sql`, as SSMS names a script after its table, or one in a folder with a space, gave a Python traceback. The pattern is unchanged; a pin with none of the three characters reads as before.
+- A file whose name still cannot be in a pin, because it holds a line end or another space character, or is not UTF-8, stops `fact snapshot` with one line that names it, and exit code 1. Why: such a name gave a Python traceback.
+- An `include` pattern matches a name with a letter written composed or decomposed alike. Why: macOS may store a name decomposed, and git lists it so in a repository with `core.precomposeunicode` off or in a commit made there, so `café.sql` typed in a pattern did not match that file.
+- `fact snapshot` says `(1 object)` for one object. Why: it said `(1 objects)`.
+- Tests cover six cases the code already read right: a quote mark in a line comment, in a block comment, in a string with a doubled quote and a line end, and in a double-quoted name before a `GO` line; a file with old Mac line ends; and a revision that does not exist, which gives one line with git's own words. A test builds T-SQL scripts from known pieces with fixed seeds. Why: each of these readings could break and no test would fail.
+
 ## 0.4.0 - 2026-12-05
 
 An accepted equivalence run is tied to the files it proved (D-027), and defects in measurements, tests and installs are fixed. The schemas are unchanged (2.4.0); the gate gains rules, so a minor version.

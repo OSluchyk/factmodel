@@ -95,9 +95,14 @@ Schema version 0.1.0 covers the specification as first written and every change 
 | 2.4.0 | Framework version 0.3.0 | version | - | none |
 | 2.4.0 | Framework version 0.3.1: the QCEW example, its documentation and its tests only | version | - | QCEW |
 | 2.4.0 | Framework version 0.3.2: the QCEW example, its reference consumer, its documentation and its tests only | version | - | QCEW |
+| 2.4.0 | An equivalence run records the `fingerprint` of the files it read, with a scheme number, and the consumer's files with their hashes (`last-run.json`, `accepted.json`); the gate's `layers` stage fails a reviewed layer whose accepted run holds none of the installed scheme (`no_fingerprint`) or another one (`stale_accepted`); a corpus kept outside the repository is named by its pin and its hash is not compared; `fact equivalence accept` and `fact equivalence run --results` refuse a run or results made on other files; `fact migrate` names reviewed layers without a fingerprint of the installed scheme | contract (a gate rule and a file a command writes) | D-027 | Chinook |
+| 2.4.0 | Framework version 0.4.0 | version | - | none |
 
 ## Defect fixes (D-018: CHANGELOG entry only)
 
 - `fact init` copied every file under the shipped `agent/skills/`, and a Finder `.DS_Store` there made it fail with `UnicodeDecodeError`. Walks over shipped templates, skills and profiles now skip dot files and any file that is not UTF-8.
 - `fact probe intake` wrote a field reference into a finding's `about` when a probe on a field was out of range; the schema allows an entity or a relationship there. Intake now names the entity and keeps the field in `extensions.fact`.
 - `fact equivalence script` wrote `EXCEPT WITH ...` when a reference starts with a CTE; each side of the `EXCEPT` is now a plain `SELECT * FROM (...)`.
+- `fact probe intake` took a measurement of NaN, an infinity or a negative number as a result, and NaN passed every bound, so it confirmed the fact. A measurement that holds a number that is not finite, or a negative number, is now rejected with the probe id and the reason, and no file is written.
+- A committed evidence record whose measurement holds NaN or an infinity passed the gate, though the schema asks for a number and neither is a JSON number. The `evidence` stage now fails it (`non_finite_measurement`).
+- `fact equivalence run --results` read a missing row count as -1 on both sides, so an empty measurement passed a `same_count` item. A row count that is missing or not a non-negative integer, and in `same_rows` mode the same for `only_consumer` and `only_reference`, now gives `error` with detail `no result`.

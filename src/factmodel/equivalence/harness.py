@@ -8,6 +8,7 @@ layer; ``equivalence/accepted.json`` changes only through ``fact equivalence acc
 
 import importlib.util
 import json
+import math
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -16,9 +17,10 @@ from typing import Any
 
 from factmodel import vocabulary
 from factmodel.equivalence import compare
+from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import CorpusItem, read_corpus
-from factmodel.model.loader import Model
+from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import Consumer, Layer
 from factmodel.probes import WRAPS
 
@@ -61,6 +63,10 @@ class RunResult:
     differences: dict[str, str] = field(default_factory=dict)
     # (kind, id) of the layer's untested entries (D-023), to mark them in the report
     reasons: set[tuple[str, str]] = field(default_factory=set)
+    # the scheme and the four hashes of the files the run read (D-027)
+    fingerprint: dict[str, Any] | None = None
+    # the consumer's files with their hashes, to name the one that changed (D-027)
+    consumer_files: dict[str, str] | None = None
 
     def share(self) -> float:
         """Items passing in same_rows or same_predicate, over items not marked known_gap (D-021)."""
@@ -103,6 +109,10 @@ class RunResult:
         }
         if self.coverage is not None:
             out["coverage"] = self.coverage.summary()
+        if self.fingerprint is not None:
+            out["fingerprint"] = self.fingerprint
+        if self.consumer_files is not None:
+            out["consumer_files"] = self.consumer_files
         return out
 
 
@@ -113,6 +123,7 @@ class Setup:
     consumer: Consumer
     items: list[CorpusItem]
     tables: dict[str, str]
+    corpus: Path
 
 
 def setup(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -> Setup:
@@ -129,7 +140,7 @@ def setup(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -
             raise EquivalenceError(f"consumer {consumer.id!r} names no corpus; pass --corpus")
         corpus = layer_dir / consumer.corpus.location
     tables = {e.entity: model.entities[e.entity].physical_name for e in layer.entities}
-    return Setup(layer, layer_dir, consumer, read_corpus(corpus), tables)
+    return Setup(layer, layer_dir, consumer, read_corpus(corpus), tables, corpus)
 
 
 def load_compile(root: Path, consumer: Consumer) -> Compile:
@@ -187,6 +198,8 @@ def run(
         result.items.append(_explained(item, _one(fn, item, s, url, dialect)))
     result.regressions = regressions(root, result)
     _cover(result, s, fn, model)
+    result.fingerprint = prints.fingerprint(root, model, layer_id, s.corpus)
+    result.consumer_files = prints.consumer_files(root, model, layer_id)
     return result
 
 
@@ -269,14 +282,24 @@ def _measured(fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | Non
         same = sql is not None and compare.normalise(sql) == compare.normalise(item.reference)
         return ItemResult(item.id, item.mode, "pass" if same else "fail", "predicate")
     m = (row or {}).get("measurement")
-    if not isinstance(m, dict):
+    keys = ["consumer_rows", "reference_rows"]
+    if item.mode == "same_rows":
+        keys += ["only_consumer", "only_reference"]
+    if not isinstance(m, dict) or not all(_count(m.get(k)) for k in keys):
         return ItemResult(item.id, item.mode, "error", "no result")
-    counts = Counter({k: int(m.get(k, -1)) for k in ("consumer_rows", "reference_rows")})
+    counts = Counter({k: int(m[k]) for k in keys})
     same = counts["consumer_rows"] == counts["reference_rows"]
     if item.mode == "same_rows":
-        same = same and m.get("only_consumer") == 0 and m.get("only_reference") == 0
+        same = same and counts["only_consumer"] == 0 and counts["only_reference"] == 0
     detail = f"{counts['consumer_rows']} vs {counts['reference_rows']} rows"
     return ItemResult(item.id, item.mode, "pass" if same else "fail", detail)
+
+
+def _count(value: object) -> bool:
+    """A row count: a non-negative integer (an integral float from a JSON engine counts)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    return math.isfinite(value) and value >= 0 and float(value).is_integer()
 
 
 def regressions(root: Path, result: RunResult) -> list[str]:
@@ -410,11 +433,37 @@ def write(root: Path, result: RunResult) -> list[Path]:
     return written
 
 
-def accept(root: Path, layer_id: str) -> bool:
-    """Copy the layer's last run into accepted.json (an owner step). True when it changed."""
+def accept(root: Path, layer_id: str, model: Model | None = None) -> bool:
+    """Copy the layer's last run into accepted.json (an owner step). True when it changed.
+    A last run made on other files than the model holds now is refused (D-027)."""
     last = _read(root, LAST_RUN)["layers"].get(layer_id)
     if last is None:
         raise EquivalenceError(f"no run of layer {layer_id!r} in {LAST_RUN}")
+    model = model if model is not None else inspect_model(root).model
+    layer = model.layers.get(layer_id)
+    if layer is None:
+        raise EquivalenceError(f"layer {layer_id!r} not found")
+    if not prints.names_corpus(model, layer):
+        raise EquivalenceError(
+            f"consumer {layer.consumer!r} names no corpus, so no run of {layer_id!r} can be "
+            "accepted; name it in consumer.yaml under corpus: by location, or by location and "
+            "pin for a corpus kept outside the repository"
+        )
+    recorded = last.get("fingerprint")
+    why = prints.unusable(recorded)
+    if why is not None:
+        raise EquivalenceError(
+            f"the last run of {layer_id!r} {why}; run fact equivalence run again, then accept"
+        )
+    assert isinstance(recorded, dict)
+    current = prints.fingerprint(root, model, layer_id)
+    parts = prints.differing(recorded, current, prints.skipped(model, layer_id))
+    if parts:
+        raise EquivalenceError(
+            f"the last run of {layer_id!r} was made on other files "
+            f"({prints.named(root, model, layer_id, last, parts)}); "
+            "run fact equivalence run again, then accept"
+        )
     data = _read(root, ACCEPTED)
     data["layers"][layer_id] = last
     return _write_json(root, ACCEPTED, data)
@@ -434,12 +483,15 @@ def script(
         if default
         else 'RUN_SQL="${RUN_SQL:?set RUN_SQL to a command that prints one JSON object per query}"'
     )
+    stamp = json.dumps({"fingerprint": prints.fingerprint(root, model, layer_id, s.corpus)})
     lines = [
         "#!/usr/bin/env bash",
         "# generated by fact equivalence script - do not edit",
         f"# Equivalence for layer {layer_id} in dialect {dialect}: counts only, never rows.",
         "# Save the output and run: fact equivalence run --layer <id> --results <file>",
+        "# The first output line is the fingerprint of the files this script was written from.",
         "set -uo pipefail",
+        f"printf '%s\\n' '{stamp}'",
         run_sql,
         "run_item() {",
         '  local id="$1" out',
@@ -480,16 +532,35 @@ def from_results(
     source: str,
     dialect: str,
     ran_on: str,
+    corpus: Path | None = None,
 ) -> RunResult:
     """Outcomes from the output of the script: counts decide same_rows and same_count; a
-    same_predicate item needs no data and is compared here."""
-    s = setup(root, model, layer_id)
+    same_predicate item needs no data and is compared here. ``corpus`` is the folder the
+    script was written from; the fingerprint line and the files now are compared in all four
+    parts, since both read that folder."""
+    s = setup(root, model, layer_id, corpus)
     fn = load_compile(root, s.consumer)
     rows = [json.loads(line) for line in results.read_text(encoding="utf-8").splitlines() if line]
+    current = prints.fingerprint(root, model, layer_id, s.corpus)
+    first = rows[0] if rows and isinstance(rows[0], dict) else {}
+    again = "write the script again with fact equivalence script and run it"
+    if "fingerprint" not in first:
+        raise EquivalenceError(f"{results.name} has no fingerprint line; {again}")
+    why = prints.unusable(first["fingerprint"])
+    if why is not None:
+        raise EquivalenceError(f"the fingerprint line of {results.name} {why}; {again}")
+    parts = prints.differing(first["fingerprint"], current)
+    if parts:
+        raise EquivalenceError(
+            f"{results.name} was made by a script written from other files ({', '.join(parts)}); "
+            f"{again}"
+        )
     measured = {r["item"]: r for r in rows if isinstance(r, dict) and "item" in r}
     result = _result(s, source, dialect, ran_on)
     for item in s.items:
         result.items.append(_explained(item, _measured(fn, item, s, measured.get(item.id))))
     result.regressions = regressions(root, result)
     _cover(result, s, fn, model)
+    result.fingerprint = current
+    result.consumer_files = prints.consumer_files(root, model, layer_id)
     return result

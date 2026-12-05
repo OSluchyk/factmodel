@@ -9,6 +9,7 @@ import pytest
 from typer.testing import CliRunner
 
 from factmodel.cli import app
+from factmodel.gate.runner import run_gate
 from factmodel.io.yaml_strict import load
 from factmodel.release.build import ReleaseError, build, strip_internal
 from factmodel.release.check import check
@@ -81,6 +82,23 @@ def test_a_failing_gate_refuses_the_release(tmp_path: Path) -> None:
         build(root, tmp_path / "out", "0.1.0", DAY)
 
 
+def test_a_layer_changed_after_its_accepted_run_refuses_the_release(tmp_path: Path) -> None:
+    # D-027: the measure revenue loses its quantity; the accepted run proved the old layer
+    root = _copy(tmp_path)
+    layer = root / "semantic" / "customer-purchases" / "layer.yaml"
+    old = "expression: invoice_line.UnitPrice * invoice_line.Quantity"
+    text = layer.read_text(encoding="utf-8")
+    assert old in text
+    layer.write_text(text.replace(old, "expression: invoice_line.UnitPrice"), "utf-8")
+    with pytest.raises(ReleaseError, match="layers"):
+        build(root, tmp_path / "out", "9.9.9", DAY)
+    assert not (tmp_path / "out").exists()
+    layers = next(s for s in run_gate(root).stages if s.name == "layers")
+    assert [(i.code, i.message.rsplit(": ", 1)[1]) for i in layers.issues] == [
+        ("stale_accepted", "layer changed")
+    ]
+
+
 def test_an_equivalence_drop_refuses_the_release(tmp_path: Path) -> None:
     root = _copy(tmp_path)
     path = root / "equivalence" / "last-run.json"
@@ -125,6 +143,7 @@ def test_release_notes_are_append_only(tmp_path: Path) -> None:
     (out / "RELEASE_NOTES.md").write_text(edited, encoding="utf-8")
     failed = check(out, previous=before)
     assert failed.failed == ["release"]
+    assert [i.code for i in failed.stages[-1].issues] == ["notes_edited"]
     cli = runner.invoke(app, ["check", "--release", str(out), "--previous", str(before)])
     assert cli.exit_code == 1 and "an earlier section of RELEASE_NOTES.md changed" in cli.output
 
@@ -177,3 +196,50 @@ def test_untested_entries_travel_with_the_layer_and_count_as_a_key(tmp_path: Pat
         build(root, tmp_path / "out2", "0.1.0", DAY)
     allowlist.write_text(text + f"  layer:\n    keep: [{keys}, untested]\n", "utf-8")
     build(root, tmp_path / "out3", "0.1.0", DAY)
+
+
+def test_a_version_key_missing_or_a_derived_key_fails_the_release_check(tmp_path: Path) -> None:
+    root, out = _copy(tmp_path), tmp_path / "out"
+    build(root, out, "0.1.0", DAY)
+    assert check(out).passed
+    version = out / "VERSION"
+    kept = version.read_text(encoding="utf-8")
+    version.write_text(
+        "".join(line for line in kept.splitlines(keepends=True) if not line.startswith("release:")),
+        encoding="utf-8",
+    )
+    report = check(out)
+    assert report.failed == ["release"]
+    assert [(i.code, i.message) for i in report.stages[-1].issues] == [
+        ("version_key", "VERSION has no release")
+    ]
+    version.write_text(kept, encoding="utf-8")
+    entity = next((out / "physical" / "entities").glob("*.yaml"))
+    entity.write_text(
+        entity.read_text(encoding="utf-8") + "extensions:\n  subject_scope: direct\n", "utf-8"
+    )
+    report = check(out)
+    assert report.failed == ["release"]
+    assert [i.code for i in report.stages[-1].issues] == ["derived_leak"]
+
+
+def test_a_release_without_version_or_release_notes_fails_the_release_check(
+    tmp_path: Path,
+) -> None:
+    root, out = _copy(tmp_path), tmp_path / "out"
+    build(root, out, "0.1.0", DAY)
+    assert check(out).passed
+    (out / "VERSION").unlink()
+    report = check(out)
+    assert report.failed == ["release"]
+    assert [(i.code, i.message) for i in report.stages[-1].issues] == [
+        ("missing", "VERSION is missing")
+    ]
+    out = tmp_path / "out2"
+    build(root, out, "0.1.0", DAY)
+    (out / "RELEASE_NOTES.md").unlink()
+    report = check(out)
+    assert report.failed == ["release"]
+    assert [(i.code, i.message) for i in report.stages[-1].issues] == [
+        ("missing", "RELEASE_NOTES.md is missing")
+    ]

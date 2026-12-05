@@ -7,12 +7,15 @@ per probe: ``evidence/probes/<probe-id>@<date>.yaml``. A result in its expected 
 by the fact it tests; a result out of range opens a finding. Only a result on representative
 data is ``confirmed`` and so confirms the fact (D-014); on synthetic or unknown data the record is
 ``inferred`` and the fact stays ``inferred``, unless the model sets
-``treat_synthetic_as_representative``. Running intake twice on the same file changes nothing.
+``treat_synthetic_as_representative``. A measurement that holds a number that is not finite,
+or a negative number, is rejected like one with no number at all. Running intake twice on the
+same file changes nothing.
 """
 
 import hashlib
 import io
 import json
+import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,6 +70,20 @@ def clean_measurement(raw: Any) -> dict[str, float | int] | None:
         if isinstance(value, int | float):
             out[key] = value
     return out or None
+
+
+def unusable_keys(raw: Any) -> list[str]:
+    """Keys whose value is a number that is not finite, or negative. Every probe counts rows,
+    so such a value is a broken measurement, never a result (NaN would pass every bound)."""
+    if not isinstance(raw, dict):
+        return []
+    return sorted(
+        str(key)
+        for key, value in raw.items()
+        if isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and (not math.isfinite(value) or value < 0)
+    )
 
 
 def derived(kind: str, measurement: dict[str, float | int]) -> dict[str, float | int]:
@@ -211,6 +228,12 @@ def intake(root: Path, results: Path) -> IntakeResult:
             continue
         if "error" in row:
             out.failed.append(probe.id)
+            continue
+        broken = unusable_keys(row.get("measurement"))
+        if broken:
+            out.rejected.append(
+                f"{probe.id}: not a finite non-negative number under {', '.join(broken)}"
+            )
             continue
         measurement = clean_measurement(row.get("measurement"))
         if measurement is None:

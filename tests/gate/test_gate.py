@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from factmodel.core import derived
-from factmodel.gate.runner import FAIL, PASS, SKIP, run_gate, stage_specs
+from factmodel.gate.runner import FAIL, PASS, SKIP, GateReport, run_gate, stage_specs
 from factmodel.model.loader import load_model
 from tests.model.helpers import dump
 
@@ -63,6 +63,29 @@ def test_fixture_fails_its_stage_and_only_it(stage: str) -> None:
     assert all(s.verdict in (PASS, SKIP) for s in report.stages if s.name != stage)
     failed = next(s for s in report.stages if s.name == stage)
     assert all(i.hint and i.line >= 1 for i in failed.issues)
+
+
+STAGE_CODES = {
+    "yaml": ["yaml"],
+    "schema": ["schema"],
+    "references": ["missing_entity"],
+    "evidence": ["retracted_only"],
+    "derived-not-authored": ["derived_key"],
+    "projection": ["residue"],
+    "scope": ["wrong_mechanism"],
+    "layers": ["current_row_rule"],
+    "registers": ["missing_register_id"],
+    "triggers": ["no_follow_up"],
+    "generated-fresh": ["stale"],
+    "privacy": ["email"],
+}
+
+
+@pytest.mark.parametrize("stage", PLAN_STAGES)
+def test_each_stage_fixture_fails_with_its_code(stage: str) -> None:
+    report = run_gate(FIXTURES / stage / "fail")
+    failed = next(s for s in report.stages if s.name == stage)
+    assert [i.code for i in failed.issues] == STAGE_CODES[stage]
 
 
 def test_single_stage(tmp_path: Path) -> None:
@@ -165,6 +188,7 @@ def test_reused_register_id_fails_registers(tmp_path: Path) -> None:
     _write(root, "registers/findings/b.yaml", copy.deepcopy(finding))
     report = run_gate(root)
     assert report.failed == ["registers"]
+    assert _codes(report, "registers") == ["duplicate_id"]
 
 
 def test_answer_with_retracted_evidence_fails_registers(tmp_path: Path) -> None:
@@ -185,6 +209,34 @@ def test_answer_with_retracted_evidence_fails_registers(tmp_path: Path) -> None:
     _write(root, "registers/escalations/E-0001.yaml", escalation)
     report = run_gate(root)
     assert set(report.failed) == {"registers", "evidence"}
+    assert _codes(report, "registers") == ["weak_answer"]
+    assert _codes(report, "evidence") == ["retracted_only"]
+
+
+def test_a_resolution_with_retracted_evidence_fails_registers(tmp_path: Path) -> None:
+    root = _copy_clean(tmp_path)
+    finding = {
+        "kind": "finding",
+        "id": "F-0001",
+        "title": "Orders without a user",
+        "status": "resolved",
+        "opened_on": "2026-11-01",
+        "description": "Some orders name no user.",
+        "resolution": "Every order names a user now.",
+        "closed_on": "2026-11-02",
+        "evidence": ["ev-retracted"],
+    }
+    _write(root, "registers/findings/F-0001.yaml", finding)
+    report = run_gate(root)
+    assert set(report.failed) == {"registers", "evidence"}
+    assert _codes(report, "registers") == ["weak_resolution"]
+    finding["evidence"] = ["ev-confirmed"]
+    _write(root, "registers/findings/F-0001.yaml", finding)
+    assert run_gate(root).passed
+
+
+def _codes(report: GateReport, stage: str) -> list[str]:
+    return [i.code for i in next(s for s in report.stages if s.name == stage).issues]
 
 
 def test_hazards_are_not_issues(tmp_path: Path) -> None:
@@ -205,4 +257,6 @@ def test_hazards_are_not_issues(tmp_path: Path) -> None:
 def test_extra_generated_file_fails_generated_fresh(tmp_path: Path) -> None:
     root = _copy_clean(tmp_path)
     (root / "generated" / "notes.tsv").write_text("x\n", encoding="utf-8")
-    assert run_gate(root).failed == ["generated-fresh"]
+    report = run_gate(root)
+    assert report.failed == ["generated-fresh"]
+    assert _codes(report, "generated-fresh") == ["unexpected"]

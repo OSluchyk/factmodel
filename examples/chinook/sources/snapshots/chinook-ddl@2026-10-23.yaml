@@ -10,15 +10,15 @@ objects:
     chinook-ddl@623241482b1319eebd37dbdc0a961be553ae2196:examples/chinook/sources/ddl/sqlite.sql:10
   fields:
   - name: AlbumId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: Title
-    type: VARCHAR(160)
+    type: NVARCHAR(160)
     type_class: text
     nullable: false
   - name: ArtistId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   constraints:
@@ -42,11 +42,11 @@ objects:
     chinook-ddl@623241482b1319eebd37dbdc0a961be553ae2196:examples/chinook/sources/ddl/sqlite.sql:4
   fields:
   - name: ArtistId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: Name
-    type: VARCHAR(120)
+    type: NVARCHAR(120)
     type_class: text
     nullable: true
   constraints:
@@ -61,55 +61,55 @@ objects:
     chinook-ddl@623241482b1319eebd37dbdc0a961be553ae2196:examples/chinook/sources/ddl/sqlite.sql:80
   fields:
   - name: CustomerId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: FirstName
-    type: VARCHAR(40)
+    type: NVARCHAR(40)
     type_class: text
     nullable: false
   - name: LastName
-    type: VARCHAR(20)
+    type: NVARCHAR(20)
     type_class: text
     nullable: false
   - name: Company
-    type: VARCHAR(80)
+    type: NVARCHAR(80)
     type_class: text
     nullable: true
   - name: Address
-    type: VARCHAR(70)
+    type: NVARCHAR(70)
     type_class: text
     nullable: true
   - name: City
-    type: VARCHAR(40)
+    type: NVARCHAR(40)
     type_class: text
     nullable: true
   - name: State
-    type: VARCHAR(40)
+    type: NVARCHAR(40)
     type_class: text
     nullable: true
   - name: Country
-    type: VARCHAR(40)
+    type: NVARCHAR(40)
     type_class: text
     nullable: true
   - name: PostalCode
-    type: VARCHAR(10)
+    type: NVARCHAR(10)
     type_class: text
     nullable: true
   - name: Phone
-    type: VARCHAR(24)
+    type: NVARCHAR(24)
     type_class: text
     nullable: true
   - name: Fax
-    type: VARCHAR(24)
+    type: NVARCHAR(24)
     type_class: text
     nullable: true
   - name: Email
-    type: VARCHAR(60)
+    type: NVARCHAR(60)
     type_class: text
     nullable: false
   - name: SupportRepId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: true
   constraints:
@@ -133,23 +133,23 @@ objects:
     chinook-ddl@623241482b1319eebd37dbdc0a961be553ae2196:examples/chinook/sources/ddl/sqlite.sql:60
   fields:
   - name: EmployeeId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: LastName
-    type: VARCHAR(20)
+    type: NVARCHAR(20)
     type_class: text
     nullable: false
   - name: FirstName
-    type: VARCHAR(20)
+    type: NVARCHAR(20)
     type_class: text
     nullable: false
   - name: Title
-    type: VARCHAR(30)
+    type: NVARCHAR(30)
     type_class: text
     nullable: true
   - name: ReportsTo
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: true
   - name: BirthDate
@@ -161,35 +161,35 @@ objects:
     type_class: timestamp
     nullable: true
   - name: Address
-    type: VARCHAR(70)
+    type: NVARCHAR(70)
     type_class: text
     nullable: true
   - name: City
-    type: VARCHAR(40)
+    type: NVARCHAR(40)
     type_class: text
     nullable: true
   - name: State
-    type: VARCHAR(40)
+    type: NVARCHAR(40)
     type_class: text
     nullable: true
   - name: Country
-    type: VARCHAR(40)
+    type: NVARCHAR(40)
     type_class: text
     nullable: true
   - name: PostalCode
-    type: VARCHAR(10)
+    type: NVARCHAR(10)
     type_class: text
     nullable: true
   - name: Phone
-    type: VARCHAR(24)
+    type: NVARCHAR(24)
     type_class: text
     nullable: true
   - name: Fax
-    type: VARCHAR(24)
+    type: NVARCHAR(24)
     type_class: text
     nullable: true
   - name: Email
-    type: VARCHAR(60)
+    type: NVARCHAR(60)
     type_class: text
     nullable: true
   constraints:
@@ -213,11 +213,11 @@ objects:
     chinook-ddl@623241482b1319eebd37dbdc0a961be553ae2196:examples/chinook/sources/ddl/sqlite.sql:18
   fields:
   - name: GenreId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: Name
-    type: VARCHAR(120)
+    type: NVARCHAR(120)
     type_class: text
     nullable: true
   constraints:
@@ -232,11 +232,11 @@ objects:
     chinook-ddl@623241482b1319eebd37dbdc0a961be553ae2196:examples/chinook/sources/ddl/sqlite.sql:98
   fields:
   - name: InvoiceId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: CustomerId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: InvoiceDate
@@ -244,27 +244,27 @@ objects:
     type_class: timestamp
     nullable: false
   - name: BillingAddress
-    type: VARCHAR(70)
+    type: NVARCHAR(70)
     type_class: text
     nullable: true
   - name: BillingCity
-    type: VARCHAR(40)
+    type: NVARCHAR(40)
     type_class: text
     nullable: true
   - name: BillingState
-    type: VARCHAR(40)
+    type: NVARCHAR(40)
     type_class: text
     nullable: true
   - name: BillingCountry
-    type: VARCHAR(40)
+    type: NVARCHAR(40)
     type_class: text
     nullable: true
   - name: BillingPostalCode
-    type: VARCHAR(10)
+    type: NVARCHAR(10)
     type_class: text
     nullable: true
   - name: Total
-    type: DECIMAL(10, 2)
+    type: NUMERIC(10,2)
     type_class: decimal
     nullable: false
   constraints:
@@ -288,23 +288,23 @@ objects:
     chinook-ddl@623241482b1319eebd37dbdc0a961be553ae2196:examples/chinook/sources/ddl/sqlite.sql:112
   fields:
   - name: InvoiceLineId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: InvoiceId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: TrackId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: UnitPrice
-    type: DECIMAL(10, 2)
+    type: NUMERIC(10,2)
     type_class: decimal
     nullable: false
   - name: Quantity
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   constraints:
@@ -337,11 +337,11 @@ objects:
     chinook-ddl@623241482b1319eebd37dbdc0a961be553ae2196:examples/chinook/sources/ddl/sqlite.sql:24
   fields:
   - name: MediaTypeId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: Name
-    type: VARCHAR(120)
+    type: NVARCHAR(120)
     type_class: text
     nullable: true
   constraints:
@@ -356,11 +356,11 @@ objects:
     chinook-ddl@623241482b1319eebd37dbdc0a961be553ae2196:examples/chinook/sources/ddl/sqlite.sql:46
   fields:
   - name: PlaylistId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: Name
-    type: VARCHAR(120)
+    type: NVARCHAR(120)
     type_class: text
     nullable: true
   constraints:
@@ -375,11 +375,11 @@ objects:
     chinook-ddl@623241482b1319eebd37dbdc0a961be553ae2196:examples/chinook/sources/ddl/sqlite.sql:52
   fields:
   - name: PlaylistId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: TrackId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   constraints:
@@ -413,39 +413,39 @@ objects:
     chinook-ddl@623241482b1319eebd37dbdc0a961be553ae2196:examples/chinook/sources/ddl/sqlite.sql:30
   fields:
   - name: TrackId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: Name
-    type: VARCHAR(200)
+    type: NVARCHAR(200)
     type_class: text
     nullable: false
   - name: AlbumId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: true
   - name: MediaTypeId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: GenreId
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: true
   - name: Composer
-    type: VARCHAR(220)
+    type: NVARCHAR(220)
     type_class: text
     nullable: true
   - name: Milliseconds
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: false
   - name: Bytes
-    type: INT
+    type: INTEGER
     type_class: integer
     nullable: true
   - name: UnitPrice
-    type: DECIMAL(10, 2)
+    type: NUMERIC(10,2)
     type_class: decimal
     nullable: false
   constraints:

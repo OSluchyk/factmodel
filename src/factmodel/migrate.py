@@ -7,7 +7,9 @@ when every file parses and validates against the installed schemas, whatever the
 There are no migrations yet: they come with the first major schema change.
 
 Since schemas 2.3.0 (D-023) a reviewed layer needs coverage in its accepted equivalence run; a
-model from before validates, and the report names the layers to run and accept again.
+model from before validates, and the report names the layers to run and accept again. Since
+framework 0.4.0 (D-027) the accepted run also holds a fingerprint; the report names the
+reviewed layers whose accepted run holds none, or one of another scheme.
 """
 
 from collections.abc import Callable
@@ -16,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from factmodel import __version__
-from factmodel.gate.stages.layers import accepted_tested
+from factmodel.gate.stages.layers import accepted_fingerprint, accepted_tested
 from factmodel.model.loader import CONFIG_FILE, inspect_model
 from factmodel.schemas.build import SCHEMA_VERSION
 
@@ -65,6 +67,8 @@ class MigrateReport:
     failing: tuple[str, ...]
     # reviewed layers whose accepted run holds no coverage (D-023): run and accept again
     reaccept: tuple[str, ...] = ()
+    # reviewed layers whose accepted run holds no fingerprint (D-027): run and accept again
+    refingerprint: tuple[str, ...] = ()
 
     @property
     def compatible(self) -> bool:
@@ -110,6 +114,12 @@ class MigrateReport:
                 f"accept again (D-023): layer {layer} is reviewed and its accepted run holds no "
                 "coverage; run fact equivalence run and fact equivalence accept"
             )
+        for layer in self.refingerprint:
+            out.append(
+                f"accept again (D-027): layer {layer} is reviewed and its accepted run holds no "
+                "fingerprint of the installed scheme; run fact equivalence run and fact "
+                "equivalence accept"
+            )
         return out
 
 
@@ -131,4 +141,13 @@ def report(root: Path) -> MigrateReport:
             if layer.status == "reviewed" and accepted_tested(root, layer.id) is None
         )
     )
-    return MigrateReport(framework, schema, __version__, SCHEMA_VERSION, tuple(failing), reaccept)
+    refingerprint = tuple(
+        sorted(
+            layer.id
+            for layer in result.model.layers.values()
+            if layer.status == "reviewed" and not accepted_fingerprint(root, layer.id)
+        )
+    )
+    return MigrateReport(
+        framework, schema, __version__, SCHEMA_VERSION, tuple(failing), reaccept, refingerprint
+    )

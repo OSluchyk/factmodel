@@ -134,6 +134,7 @@ def test_tutorial_runs_on_the_installed_package(installed: Installed, tmp_path: 
     outputs = run(text, tmp_path, installed.env)
     joined = "\n".join(outputs)
     assert "gate: fail" in outputs[2] and "residue: 0" in outputs[3]
+    assert outputs[2].count("[residue] (fix: ") == 4  # each issue line prints its code
     assert "share 1.000, threshold 0.9: proven" in joined
     assert joined.count("gate: pass") >= 5
     assert (tmp_path / "chinook-export" / "ossie" / "purchases.ossie.yaml").is_file()

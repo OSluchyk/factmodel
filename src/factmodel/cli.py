@@ -16,7 +16,7 @@ from factmodel.adapters import registry
 from factmodel.adapters import sql as sql_adapter
 from factmodel.adapters.base import AdapterError, dialect_for, today, warehouse_pin, with_date
 from factmodel.adapters.export import ExportAdapter
-from factmodel.adapters.git import GitAdapter
+from factmodel.adapters.git import NOT_READ, PARSER_TYPES, GitAdapter
 from factmodel.core import derived
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import harness
@@ -271,6 +271,19 @@ def snapshot_command(
         raise typer.Exit(1) from error
     rel = path.relative_to(root).as_posix()
     typer.echo(f"{'wrote' if changed else 'unchanged'} {rel} ({len(snap.objects)} objects)")
+    extensions = snap.extensions or {}
+    kept = extensions.get(PARSER_TYPES) or []
+    if kept:
+        typer.echo(
+            f"{len(kept)} {'column keeps' if len(kept) == 1 else 'columns keep'} the parser's "
+            f"type text (extensions.{PARSER_TYPES})"
+        )
+    unread = extensions.get(NOT_READ) or []
+    if unread:
+        typer.echo(
+            f"{len(unread)} table or view {'statement' if len(unread) == 1 else 'statements'} "
+            f"gave no object (extensions.{NOT_READ})"
+        )
 
 
 @app.command("draft")
@@ -512,6 +525,7 @@ def equivalence_run(
                 source=source.id,
                 dialect=dialect,
                 ran_on=day,
+                corpus=corpus,
             )
         else:
             result = harness.run(
@@ -560,12 +574,13 @@ def equivalence_accept(layer_id: LayerOption, root: RootOption = Path(".")) -> N
 def equivalence_script(
     layer_id: LayerOption,
     dialect: Annotated[str, typer.Option("--dialect", help="sqlglot dialect, e.g. postgres.")],
+    corpus: Annotated[Path | None, typer.Option("--corpus", help="Another corpus folder.")] = None,
     root: RootOption = Path("."),
 ) -> None:
     """Write equivalence/scripts/<layer>.<dialect>.sh for an owner-run live comparison."""
     model = inspect_model(root).model
     try:
-        text = harness.script(root.resolve(), model, layer_id, dialect)
+        text = harness.script(root.resolve(), model, layer_id, dialect, corpus)
     except (harness.EquivalenceError, CorpusError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error

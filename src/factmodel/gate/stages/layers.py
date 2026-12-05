@@ -10,13 +10,19 @@ D-023: every ``untested`` entry names an element of the layer, once. A reviewed 
 accepted run holds coverage; every enforced element (entities, evaluated joins, field concepts,
 measures) that no passing item uses has an ``untested`` entry; and no entry names an enforced
 element that a passing item uses.
+
+D-027: a reviewed layer's accepted run holds the fingerprint of the files it read, and the
+fingerprint of the files now is the same. When it is not, the run no longer describes the
+layer and the D-023 checks against it are skipped.
 """
 
 import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import trace as tracing
+from factmodel.equivalence.corpus import CorpusError
 from factmodel.gate.runner import GateContext
 from factmodel.model import joins
 from factmodel.model.loader import LoadIssue, Model
@@ -46,6 +52,15 @@ HINTS = {
         "untested entry with the reason (D-023)"
     ),
     "stale_untested": "a passing item uses the element now: remove its untested entry (D-023)",
+    "no_fingerprint": (
+        "run fact equivalence run and fact equivalence accept again: the accepted run predates "
+        "fingerprints, or this framework fingerprints by another scheme (D-027)"
+    ),
+    "stale_accepted": (
+        "the files changed since the accepted run: run fact equivalence run and fact "
+        "equivalence accept again. Every file in the folder of the consumer's interface counts, "
+        "tracked by git or not (D-027)"
+    ),
     "bad_values_table": "give every row one value per column, or name a layer entity's fields",
     "bad_rollup": (
         "name a resolved single-target hierarchy, a grain field and a predicate concept (D-020)"
@@ -78,6 +93,11 @@ def accepted_tested(root: Path, layer_id: str) -> set[tuple[str, str]] | None:
     return {tracing.parse_label(str(label)) for label in coverage["tested"]}
 
 
+def accepted_fingerprint(root: Path, layer_id: str) -> bool:
+    """Whether the layer's accepted run holds a fingerprint of the installed scheme (D-027)."""
+    return prints.unusable(_runs(root).get(layer_id, {}).get("fingerprint")) is None
+
+
 def _untested(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
     """D-023 checks: entries name elements of the layer; a reviewed layer explains every
     enforced element that its accepted run does not test."""
@@ -99,6 +119,10 @@ def _untested(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssu
         seen.add(key)
     if layer.status != "reviewed" or layer.id not in _accepted(ctx.root):
         return
+    stale = list(_fingerprint(ctx, layer, issue))
+    if stale:
+        yield from stale
+        return
     tested = accepted_tested(ctx.root, layer.id)
     if tested is None:
         message = f"the accepted run of {layer.id!r} holds no coverage (D-023)"
@@ -119,6 +143,29 @@ def _untested(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssu
         if key in enforced and key in tested:
             message = f"a passing corpus item uses {entry.kind} {entry.id!r}"
             yield issue("stale_untested", ["untested", i], message)
+
+
+def _fingerprint(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
+    """D-027: the accepted run proves the files as they were when it was made."""
+    run = _runs(ctx.root).get(layer.id, {})
+    recorded = run.get("fingerprint")
+    why = prints.unusable(recorded)
+    if why is not None:
+        message = f"the accepted run of {layer.id!r} {why} (D-027)"
+        yield issue("no_fingerprint", ["status"], message)
+        return
+    assert isinstance(recorded, dict)
+    try:
+        current = prints.fingerprint(ctx.root, ctx.model, layer.id)
+        parts = prints.differing(recorded, current, prints.skipped(ctx.model, layer.id))
+        named = prints.named(ctx.root, ctx.model, layer.id, run, parts) if parts else ""
+    except CorpusError:
+        message = f"the corpus of {layer.id!r} does not read, so the accepted run cannot match it"
+        yield issue("stale_accepted", ["status"], message)
+        return
+    if parts:
+        message = f"the accepted run of {layer.id!r} was made on other files: {named} changed"
+        yield issue("stale_accepted", ["status"], message)
 
 
 def _columns(text: str) -> list[tuple[str, str]]:

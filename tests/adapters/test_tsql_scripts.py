@@ -1,0 +1,217 @@
+"""T-SQL scripts as tools write them: a line that holds only ``GO`` ends a batch, in T-SQL and
+the dialects sqlglot derives from it. A DDL file is read as UTF-8, with or without a byte order
+mark, or as UTF-16 with one; another encoding stops the snapshot with one line."""
+
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from factmodel.adapters.base import AdapterError
+from factmodel.adapters.git import NOT_READ, GitAdapter, read_ddl
+from factmodel.cli import app
+from tests.adapters.helpers import source
+from tests.model.helpers import dump
+
+SCRIPTS = [
+    "CREATE TABLE dbo.a (x INT);\nGO\nCREATE TABLE dbo.b (y INT);\nGO\n",
+    "CREATE TABLE dbo.a (x INT)\nGO\nCREATE TABLE dbo.b (y INT)\nGO\n",
+    "CREATE TABLE dbo.a (x INT);\nGO\n-- next table\nCREATE TABLE dbo.b (y INT);\nGO\n",
+    "CREATE TABLE dbo.a (x INT)\nGO\n"
+    "/****** Object:  Table [dbo].[b]    Script Date: 12/3/2026 10:00:00 AM ******/\n"
+    "CREATE TABLE dbo.b (y INT)\nGO\n",
+    "CREATE TABLE dbo.a (x INT)\nGO 2\nCREATE TABLE dbo.b (y INT)\n",
+    "CREATE TABLE dbo.a (x INT)\nGO\nSET ANSI_NULLS ON\nGO\nSET QUOTED_IDENTIFIER ON\nGO\n"
+    "CREATE TABLE dbo.b (y INT)\nGO\n",
+    "CREATE TABLE dbo.a (x INT);\nGO;\nCREATE TABLE dbo.b (y INT);\nGO;\n",
+    "CREATE TABLE dbo.a (x INT)\n  go\nCREATE TABLE dbo.b (y INT)\n\tGo 10 -- done\n",
+]
+
+
+@pytest.mark.parametrize("dialect", ["tsql", "fabric"])
+@pytest.mark.parametrize("script", SCRIPTS)
+def test_go_ends_a_batch(dialect: str, script: str) -> None:
+    lines: list[int] = []
+    objects, fallback = read_ddl(script, dialect, False, lines)
+    assert [(o["name"], o["fields"][0]["type"]) for o in objects] == [("a", "INT"), ("b", "INT")]
+    assert (fallback, lines) == ([], [])
+
+
+def test_a_view_after_go_and_blank_lines_is_an_object() -> None:
+    ddl = "CREATE TABLE dbo.a (x INT)\nGO\n\n\nCREATE VIEW dbo.v AS SELECT x FROM dbo.a\nGO\n"
+    objects, _ = read_ddl(ddl, "tsql", False)
+    assert [(o["name"], o["object_type"]) for o in objects] == [("a", "table"), ("v", "view")]
+
+
+def test_go_in_a_string_a_comment_or_a_name_stays_what_it_is() -> None:
+    ddl = (
+        "CREATE TABLE dbo.a (x NVARCHAR(10) DEFAULT 'a\nGO\nb', go INT, [GO] INT)\nGO\n"
+        "/* outer /* inner */\nGO\n*/\n"
+        "CREATE TABLE dbo.[GO] (y INT)\nGO\n"
+    )
+    objects, _ = read_ddl(ddl, "tsql", False)
+    assert {o["name"]: [f["name"] for f in o["fields"]] for o in objects} == {
+        "a": ["x", "go", "GO"],
+        "GO": ["y"],
+    }
+    # a description holding a GO line is the file's text
+    ddl = "CREATE TABLE a (x INT);\nCOMMENT ON TABLE a IS 'one\nGO\ntwo';\n"
+    (obj,), _ = read_ddl(ddl, "tsql", False)
+    assert obj["description"] == "one\nGO\ntwo"
+
+
+def test_go_is_no_separator_in_another_dialect() -> None:
+    lines: list[int] = []
+    objects, _ = read_ddl(
+        "CREATE TABLE a (x int)\nGO\nCREATE TABLE b (y int)\n", "postgres", False, lines
+    )
+    assert (objects, lines) == ([], [1])
+
+
+def test_an_error_after_go_lines_keeps_its_place_in_the_file() -> None:
+    ddl = (
+        "CREATE TABLE dbo.a (x INT)\nGO 12\n\nCREATE TABLE dbo.b (\n"
+        "  y INT, z INT PRIMARY KEY CLUSTERED)\nGO\n"
+    )
+    with pytest.raises(AdapterError) as raised:
+        read_ddl(ddl, "tsql", False)
+    assert str(raised.value).startswith("5:37: sqlglot cannot read this statement (dialect tsql)")
+
+
+def test_a_script_as_ssms_writes_it() -> None:
+    ddl = (
+        "USE [db]\nGO\n"
+        "/****** Object:  Table [dbo].[t]    Script Date: 12/3/2026 10:00:00 AM ******/\n"
+        "SET ANSI_NULLS ON\nGO\nSET QUOTED_IDENTIFIER ON\nGO\n"
+        "CREATE TABLE [dbo].[t](\n\t[Id] [int] IDENTITY(1,1) NOT NULL,\n"
+        " CONSTRAINT [PK_t] PRIMARY KEY CLUSTERED \n(\n\t[Id] ASC\n)WITH (PAD_INDEX = OFF, "
+        "STATISTICS_NORECOMPUTE = OFF) ON [PRIMARY]\n) ON [PRIMARY] TEXTIMAGE_ON [PRIMARY]\nGO\n"
+        "CREATE TABLE [dbo].[o](\n\t[Id] [int] NOT NULL,\n\t[Code] [varchar](10) NOT NULL,\n"
+        " CONSTRAINT [PK_o] PRIMARY KEY CLUSTERED ([Id] ASC)\n) ON [PRIMARY]\nGO\n"
+    )
+    lines: list[int] = []
+    objects, fallback = read_ddl(ddl, "tsql", True, lines)
+    (o,) = objects
+    assert [(f["name"], f["type"]) for f in o["fields"]] == [("Id", "int"), ("Code", "varchar(10)")]
+    assert [c["fields"] for c in o["constraints"]] == [["Id"]]
+    # sqlglot reads the index options of t as a command: t is named at its CREATE line
+    assert (fallback, lines) == ([], [8])
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
+        check=True,
+        capture_output=True,
+    )
+
+
+SCRIPT = (
+    "CREATE TABLE dbo.a (x NVARCHAR(10), y INT)\nGO\n"
+    "COMMENT ON TABLE dbo.a IS 'first line\nsecond line'\nGO\n"
+    "CREATE TABLE dbo.b (z DATETIME2(7))\nGO\n"
+)
+
+
+def _repo(path: Path, files: dict[str, bytes], commit: bool) -> Path:
+    path.mkdir(parents=True)
+    for name, data in files.items():
+        (path / name).write_bytes(data)
+    _git(path, "init", "-q")
+    if commit:
+        # no line-end conversion: the bytes are read as written
+        _git(path, "config", "core.autocrlf", "false")
+        _git(path, "add", ".")
+        _git(path, "commit", "-q", "-m", "schema")
+    return path
+
+
+def _source(repo: Path, commit: bool) -> Any:
+    more = {} if commit else {"revision": "worktree"}
+    return source(
+        id="ddl",
+        source_kind="git",
+        access_mode="agent_read",
+        adapter="git",
+        engine="sqlserver",
+        dialect="tsql",
+        location=str(repo),
+        include=["*.sql"],
+        **more,
+    )
+
+
+def _objects(repo: Path, commit: bool) -> list[dict[str, Any]]:
+    snap = GitAdapter().snapshot(_source(repo, commit), repo)
+    assert NOT_READ not in (snap.extensions or {})
+    return [o.model_dump(mode="json", exclude_none=True, exclude={"pin"}) for o in snap.objects]
+
+
+ENCODINGS = {
+    "utf-8": SCRIPT.encode("utf-8"),
+    "utf-8 with a mark": b"\xef\xbb\xbf" + SCRIPT.encode("utf-8"),
+    "utf-16 little endian with a mark, crlf": SCRIPT.replace("\n", "\r\n").encode("utf-16"),
+    "utf-16 big endian with a mark": b"\xfe\xff" + SCRIPT.encode("utf-16-be"),
+    "utf-8, crlf": SCRIPT.replace("\n", "\r\n").encode("utf-8"),
+}
+
+
+@pytest.mark.parametrize("commit", [False, True], ids=["worktree", "commit"])
+@pytest.mark.parametrize("encoding", sorted(ENCODINGS))
+def test_a_file_reads_the_same_in_every_encoding_it_may_have(
+    tmp_path: Path, encoding: str, commit: bool
+) -> None:
+    plain = _objects(_repo(tmp_path / "plain", {"a.sql": ENCODINGS["utf-8"]}, commit), commit)
+    assert [(o["name"], o["fields"][0]["type"]) for o in plain] == [
+        ("a", "NVARCHAR(10)"),
+        ("b", "DATETIME2(7)"),
+    ]
+    assert plain[0]["description"] == "first line\nsecond line"
+    other = _objects(_repo(tmp_path / "other", {"a.sql": ENCODINGS[encoding]}, commit), commit)
+    assert other == plain
+
+
+@pytest.mark.parametrize("commit", [False, True], ids=["worktree", "commit"])
+def test_another_encoding_stops_with_one_line(tmp_path: Path, commit: bool) -> None:
+    data = "CREATE TABLE café (x INT)\n".encode("latin-1")
+    repo = _repo(tmp_path / "schema", {"ok.sql": SCRIPT.encode(), "b.sql": data}, commit)
+    with pytest.raises(AdapterError) as raised:
+        GitAdapter().snapshot(_source(repo, commit), repo)
+    assert str(raised.value).startswith("b.sql: the file is not UTF-8 text")
+
+
+def test_quote_reads_a_utf16_file(tmp_path: Path) -> None:
+    data = "-- été schema\r\nCREATE TABLE a (x INT)\r\n".encode("utf-16")
+    repo = _repo(tmp_path / "schema", {"a.sql": data}, True)
+    quoted = GitAdapter().quote(_source(repo, True), repo, "a.sql", 1)
+    assert "été schema" in str(quoted)
+
+
+def test_fact_snapshot_stops_with_one_line_for_a_file_in_another_encoding(
+    tmp_path: Path,
+) -> None:
+    _repo(tmp_path / "schema", {"a.sql": "CREATE TABLE café (x INT)\n".encode("latin-1")}, True)
+    root = tmp_path / "model"
+    runner = CliRunner()
+    assert runner.invoke(app, ["init", str(root), "--profile", "retail"]).exit_code == 0
+    doc = {
+        "kind": "source",
+        "id": "ddl",
+        "title": "Schema repository",
+        "source_kind": "git",
+        "access_mode": "agent_read",
+        "adapter": "git",
+        "engine": "sqlserver",
+        "dialect": "tsql",
+        "location": "../schema",
+        "include": ["*.sql"],
+    }
+    (root / "sources" / "ddl.yaml").write_text(dump(doc), encoding="utf-8")
+    result = runner.invoke(app, ["snapshot", "--root", str(root), "--source", "ddl"])
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    (line,) = result.stderr.splitlines()
+    assert line.startswith("a.sql: the file is not UTF-8 text")
+    assert "Traceback" not in result.output

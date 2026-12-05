@@ -122,23 +122,58 @@ def standard_fields(columns: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _schema(row: dict[str, Any], *keys: str) -> str | None:
+    """The schema a row names under the first of ``keys`` it holds; None when an export has
+    no schema column."""
+    return next((str(row[k]) for k in keys if row.get(k) not in (None, "")), None)
+
+
+def one_schema_each(tables: list[dict[str, Any]], hint: str) -> None:
+    """A snapshot names an object without its schema: one name in two schemas stops with one
+    line, so columns and keys are never mixed."""
+    seen: dict[str, str | None] = {}
+    for table in tables:
+        name, schema = str(table["table_name"]), _schema(table, "table_schema")
+        if name in seen and seen[name] != schema:
+            raise AdapterError(
+                f"{name!r} is in two schemas ({seen[name]}, {schema}); a snapshot names an object "
+                f"without its schema, so a source reads one schema: {hint}"
+            )
+        seen[name] = schema
+
+
 def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[str, Any]]:
-    """Constraints from TABLE_CONSTRAINTS, KEY_COLUMN_USAGE and REFERENTIAL_CONSTRAINTS."""
+    """Constraints from TABLE_CONSTRAINTS, KEY_COLUMN_USAGE and REFERENTIAL_CONSTRAINTS. A key's
+    columns are paired by schema and name, as two schemas may hold a constraint of one name."""
     usage = rows.get("KEY_COLUMN_USAGE", [])
-    referential = {
-        r["constraint_name"]: r["unique_constraint_name"]
-        for r in rows.get("REFERENTIAL_CONSTRAINTS", [])
-    }
-    columns_of = {
-        name: _ordered([u for u in usage if u["constraint_name"] == name])
-        for name in {u["constraint_name"] for u in usage}
-    }
+    columns_of: dict[tuple[str | None, str], list[dict[str, Any]]] = {}
+    for u in usage:
+        where = _schema(u, "constraint_schema", "table_schema")
+        columns_of.setdefault((where, str(u["constraint_name"])), []).append(u)
+    columns_of = {k: _ordered(v) for k, v in columns_of.items()}
+
+    def columns(schema: str | None, name: str) -> list[dict[str, Any]]:
+        found = columns_of.get((schema, name)) or columns_of.get((None, name))
+        if found is None and schema is None:
+            # an export without schema columns: the name alone, when it is one constraint
+            named = [v for (_, n), v in columns_of.items() if n == name]
+            found = named[0] if len(named) == 1 else None
+        return found or []
+
+    referential: dict[tuple[str | None, str], tuple[str | None, str]] = {}
+    for r in rows.get("REFERENTIAL_CONSTRAINTS", []):
+        where = _schema(r, "constraint_schema")
+        unique = (_schema(r, "unique_constraint_schema"), str(r["unique_constraint_name"]))
+        referential[(where, str(r["constraint_name"]))] = unique
+        referential.setdefault((None, str(r["constraint_name"])), unique)
     out = []
     for c in rows.get("TABLE_CONSTRAINTS", []):
         if c["table_name"] != table:
             continue
         kind = CONSTRAINT_TYPES.get(str(c["constraint_type"]).upper())
-        cols = columns_of.get(c["constraint_name"], [])
+        schema = _schema(c, "constraint_schema", "table_schema")
+        # a table's own key columns: a foreign key name may repeat on two tables of a schema
+        cols = [u for u in columns(schema, str(c["constraint_name"])) if u["table_name"] == table]
         if kind is None or not cols:
             continue
         item: dict[str, Any] = {
@@ -147,7 +182,9 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
             "fields": [u["column_name"] for u in cols],
         }
         if kind == "foreign_key":
-            target = columns_of.get(referential.get(c["constraint_name"], ""), [])
+            key = referential.get((schema, str(c["constraint_name"])))
+            key = key or referential.get((None, str(c["constraint_name"])))
+            target = columns(*key) if key else []
             if not target:
                 continue
             positions = [_int(u.get("position_in_unique_constraint")) for u in cols]
@@ -170,6 +207,7 @@ def build(
     schema = source.location.split(".")[-1] if source.location else None
     rows = _schema_filter(rows, schema)
     enforced = module.enforced(engine)
+    one_schema_each(rows["TABLES"], "set location to the schema to read")
     objects = []
     for table in rows["TABLES"]:
         name = table["table_name"]
@@ -254,8 +292,8 @@ def standard_queries(prefix: str, schema: str | None) -> dict[str, str]:
             f"position_in_unique_constraint FROM {prefix}KEY_COLUMN_USAGE{where}"
         ),
         "REFERENTIAL_CONSTRAINTS": (
-            "SELECT constraint_name, unique_constraint_name "
-            f"FROM {prefix}REFERENTIAL_CONSTRAINTS{cwhere}"
+            "SELECT constraint_schema, constraint_name, unique_constraint_schema, "
+            f"unique_constraint_name FROM {prefix}REFERENTIAL_CONSTRAINTS{cwhere}"
         ),
     }
 

@@ -45,6 +45,15 @@ class Status:
         return out
 
 
+def _same_version(pin: str, current: str, source_kind: str) -> bool:
+    """Whether evidence pinned ``pin`` was read at the version the source is at now. A pin of
+    a ``git`` source names a place in a version (``<repo>@<sha>:<path>[:<line>]``), and the
+    source's current pin names the version alone (``<repo>@<sha>``)."""
+    if pin == current:
+        return True
+    return source_kind == "git" and pin.startswith(current + ":")
+
+
 def status(root: Path) -> Status:
     result = inspect_model(root)
     model = result.model
@@ -66,7 +75,7 @@ def status(root: Path) -> Status:
         for record in model.evidence.values()
         if (source := model.sources.get(record.source)) is not None
         and source.current_pin is not None
-        and record.pin != source.current_pin
+        and not _same_version(record.pin, source.current_pin, source.source_kind)
         and record.status != "retracted"
     )
     out.active_hazards = sorted(

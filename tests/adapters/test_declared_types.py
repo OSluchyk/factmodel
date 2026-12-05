@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from sqlglot import exp
 
+from factmodel.adapters.base import AdapterError
 from factmodel.adapters.git import PARSER_TYPES, GitAdapter, parse_ddl, read_ddl
 from factmodel.adapters.types import OTHER, type_class
 from factmodel.io.yaml_strict import load
@@ -285,23 +286,36 @@ def test_a_bigquery_path_in_any_quoting_keeps_the_declared_types(ddl: str) -> No
     }
 
 
-def test_two_tables_of_one_name_never_share_types() -> None:
-    """The adapter names a table without its schema, so the second statement gives the one
-    object; it carries its own types, never those of the first."""
-    ddl = (
-        "CREATE TABLE raw.member (id STRING, born STRING);\n"
-        "CREATE TABLE core.member (id INT64, born DATETIME);"
-    )
-    assert _types(ddl, "bigquery") == {
-        "member": [("id", "INT64", "integer"), ("born", "DATETIME", "timestamp")]
-    }
-    ddl = "CREATE TABLE a.t (x INTEGER); CREATE TABLE b.t (x TEXT, y REAL);"
-    assert _types(ddl, "sqlite") == {"t": [("x", "TEXT", "text"), ("y", "REAL", "float")]}
-    # the fallback of the first table goes with it
-    ddl = "CREATE TABLE IDENTIFIER('t') (a INT, b STRING); CREATE TABLE t (x INT);"
-    assert read_ddl(ddl, "snowflake", False)[1] == []
-    ddl = "CREATE TABLE t (x INT); CREATE TABLE IDENTIFIER('t') (a INT, b STRING);"
-    assert read_ddl(ddl, "snowflake", False)[1] == ["t.a", "t.b"]
+@pytest.mark.parametrize(
+    ("ddl", "dialect", "line"),
+    [
+        (
+            "CREATE TABLE raw.member (id STRING, born STRING);\n"
+            "CREATE TABLE core.member (id INT64, born DATETIME);",
+            "bigquery",
+            "2: a second statement creates an object named 'member' (core.member; the first, "
+            "raw.member, is at line 1)",
+        ),
+        (
+            "CREATE TABLE a.t (x INTEGER); CREATE TABLE b.t (x TEXT, y REAL);",
+            "sqlite",
+            "1: a second statement creates an object named 't' (b.t; the first, a.t, is at line 1)",
+        ),
+        (
+            "CREATE TABLE IDENTIFIER('t') (a INT, b STRING); CREATE TABLE t (x INT);",
+            "snowflake",
+            "1: a second statement creates an object named 't' (t; the first, IDENTIFIER('t'), "
+            "is at line 1)",
+        ),
+    ],
+    ids=["bigquery", "sqlite", "snowflake"],
+)
+def test_two_tables_of_one_name_never_share_types(ddl: str, dialect: str, line: str) -> None:
+    """The adapter names a table without its schema, so two statements of one name would be
+    one object: they stop with one line that gives both."""
+    with pytest.raises(AdapterError) as raised:
+        read_ddl(ddl, dialect, False)
+    assert str(raised.value) == f"{line}; a source reads one schema, so keep one of them"
 
 
 def test_keyword_names_and_table_constraints_pair_by_position() -> None:

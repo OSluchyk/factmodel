@@ -65,7 +65,7 @@ NOT_NAMED = [
     ("snowflake", "CREATE STREAM s ON TABLE t"),
     ("tsql", "CREATE TYPE dbo.tt AS TABLE (a INT)"),
     ("postgres", "COMMENT ON TABLE ok IS 'x'"),
-    ("postgres", "ALTER TABLE ok ADD COLUMN b int"),
+    ("postgres", "ALTER TABLE ok OWNER TO app"),
     ("postgres", "DROP TABLE ok"),
     ("postgres", "INSERT INTO ok VALUES (1)"),
     ("postgres", "CREATE SCHEMA s"),
@@ -213,7 +213,7 @@ def test_fact_snapshot_says_when_the_snapshot_names_columns_or_statements(tmp_pa
     assert code == 0
     assert out.splitlines()[1:] == [
         "2 columns keep the parser's type text (extensions.types_from_parser)",
-        "2 table or view statements gave no object (extensions.statements_not_read)",
+        "2 statements the snapshot does not hold (extensions.statements_not_read)",
     ]
     plain = _model(tmp_path / "plain", {"a.sql": "CREATE TABLE u (x INT);\n"})
     code, out, _ = _snapshot(plain)
@@ -227,5 +227,5 @@ def test_fact_snapshot_says_one_column_and_one_statement_in_the_singular(tmp_pat
     assert code == 0
     assert out.splitlines()[1:] == [
         "1 column keeps the parser's type text (extensions.types_from_parser)",
-        "1 table or view statement gave no object (extensions.statements_not_read)",
+        "1 statement the snapshot does not hold (extensions.statements_not_read)",
     ]

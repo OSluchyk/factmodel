@@ -2,6 +2,7 @@
 a name; a pin writes a percent sign, a space and a tab in the path as ``%25``, ``%20`` and
 ``%09``; a name that still cannot be in a pin stops the snapshot with one line."""
 
+import os
 import subprocess
 import unicodedata
 from pathlib import Path
@@ -194,3 +195,130 @@ def test_fact_snapshot_stops_with_one_line_for_a_name_with_a_line_end(tmp_path: 
     assert "Traceback" not in result.output
     (line,) = result.stderr.splitlines()
     assert line.startswith("'two\\nlines.sql': the file name holds a line end")
+
+
+def test_a_tab_in_a_name_is_written_09_and_reads_back(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "schema", {"tab\there.sql": "tabbed"}, True)
+    (obj,) = GitAdapter().snapshot(_source(repo, True), repo).objects
+    assert (obj.pin or "").endswith(":tab%09here.sql:1")
+    assert read_pin(obj.pin or "")[2] == "tab\there.sql"
+
+
+def test_a_name_that_holds_an_escape_is_escaped_once_and_reads_back(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "schema", {"a%20b.sql": "escaped"}, True)
+    (obj,) = GitAdapter().snapshot(_source(repo, True), repo).objects
+    assert (obj.pin or "").endswith(":a%2520b.sql:1")
+    assert read_pin(obj.pin or "")[2] == "a%20b.sql"
+
+
+def test_the_pin_form_of_a_name_alone_matches_no_file(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "schema", {n: t for n, (t, _) in NAMES.items()}, True)
+    with pytest.raises(AdapterError) as raised:
+        GitAdapter().snapshot(_source(repo, True, ["Order%20Details.sql"]), repo)
+    assert str(raised.value).startswith("no file in ")
+
+
+def test_a_name_that_is_not_utf8_stops_with_one_line(tmp_path: Path) -> None:
+    # committed through the index, so no file system has to store the name
+    repo = _repo(tmp_path / "schema", {"ok.sql": "ok"}, False)
+    blob = (
+        subprocess.run(
+            ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+            input=b"CREATE TABLE bad (id INT);\n",
+            capture_output=True,
+            check=True,
+        )
+        .stdout.decode()
+        .strip()
+    )
+    name = b"caf\xe9.sql"
+    subprocess.run(
+        [
+            b"git",
+            b"-C",
+            str(repo).encode(),
+            b"update-index",
+            b"--add",
+            b"--cacheinfo",
+            b"100644," + blob.encode() + b"," + name,
+        ],
+        check=True,
+        capture_output=True,
+    )
+    _git(repo, "add", "ok.sql")
+    _git(repo, "commit", "-q", "-m", "schema")
+    with pytest.raises(AdapterError) as raised:
+        GitAdapter().snapshot(_source(repo, True), repo)
+    (line,) = str(raised.value).splitlines()
+    assert line.startswith("'caf\\udce9.sql': the file name holds a line end")
+    assert "is not UTF-8" in line
+
+
+def test_a_name_that_is_not_utf8_in_the_working_tree(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "schema", {"ok.sql": "ok"}, False)
+    try:
+        fd = os.open(bytes(repo) + b"/caf\xe9.sql", os.O_CREAT | os.O_WRONLY)
+    except OSError:
+        pytest.skip("the file system refuses a name that is not UTF-8")
+    os.write(fd, b"CREATE TABLE bad (id INT);\n")
+    os.close(fd)
+    with pytest.raises(AdapterError) as raised:
+        GitAdapter().snapshot(_source(repo, False), repo)
+    (line,) = str(raised.value).splitlines()
+    assert "is not UTF-8" in line
+
+
+def test_a_merge_resolved_by_hand_and_not_added_is_read_once(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "schema", {"a.sql": "base"}, True)
+    _git(repo, "checkout", "-q", "-b", "other")
+    (repo / "a.sql").write_text("CREATE TABLE other (id INT);\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "other")
+    _git(repo, "checkout", "-q", "-")
+    (repo / "a.sql").write_text("CREATE TABLE mine (id INT);\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "mine")
+    merge = subprocess.run(["git", "-C", str(repo), "merge", "-q", "other"], capture_output=True)
+    assert merge.returncode != 0
+    # three stages of a.sql in the index; the file on disk is resolved by hand, not added
+    (repo / "a.sql").write_text("CREATE TABLE merged (id INT);\n", encoding="utf-8")
+    snap = GitAdapter().snapshot(_source(repo, False), repo)
+    assert [o.name for o in snap.objects] == ["merged"]
+    assert [f["path"] for f in (snap.extensions or {})["files"]] == ["a.sql"]
+
+
+@pytest.mark.parametrize("stored", ["NFD", "NFC"])
+def test_quote_finds_a_name_composed_or_decomposed(tmp_path: Path, stored: str) -> None:
+    name = unicodedata.normalize(stored, "café.sql")
+    repo = _repo(tmp_path / "schema", {name: "cafe"}, False)
+    _git(repo, "config", "core.precomposeunicode", "false")
+    other = unicodedata.normalize("NFC" if stored == "NFD" else "NFD", "café.sql")
+    quoted = GitAdapter().quote(_source(repo, False), repo, other, 1)
+    assert quoted["quote"] == "CREATE TABLE cafe (id INT);"
+
+
+def test_quote_finds_a_name_given_in_its_pin_form(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "schema", {n: t for n, (t, _) in NAMES.items()}, True)
+    quoted = GitAdapter().quote(_source(repo, True), repo, "Order%20Details.sql", 1)
+    assert quoted["quote"] == "CREATE TABLE order_details (id INT);"
+    assert quoted["pin"].endswith(":Order%20Details.sql:1")
+    # a name as it is comes first: a file named as a pin writes another file is that file
+    both = _repo(tmp_path / "both", {"a b.sql": "spaced", "a%20b.sql": "escaped"}, True)
+    assert GitAdapter().quote(_source(both, True), both, "a%20b.sql", 1)["quote"] == (
+        "CREATE TABLE escaped (id INT);"
+    )
+    with pytest.raises(AdapterError):
+        GitAdapter().quote(_source(repo, True), repo, "Order%2520Details.sql", 1)
+
+
+def test_git_runs_with_english_messages(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "schema", {"a.sql": "a"}, True)
+    seen: list[dict[str, str]] = []
+    run = subprocess.run
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("env") or {})
+        return run(*args, **kwargs)
+
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    monkeypatch.setattr(subprocess, "run", spy)
+    GitAdapter().snapshot(_source(repo, True), repo)
+    assert seen and all(env.get("LC_ALL") == "C" for env in seen)

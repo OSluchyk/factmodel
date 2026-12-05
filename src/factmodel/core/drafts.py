@@ -91,11 +91,28 @@ def _comment(
     return record_id
 
 
+def _one_id_each(snap: Snapshot) -> None:
+    """Two objects whose draft IDs are one, or differ only in a hyphen for an underscore
+    (``Orders`` and ``orders``, ``Order Items`` and ``order-items``), stop before anything is
+    written: one would overwrite the other, or a reader would take the two for one."""
+    seen: dict[str, str] = {}
+    for obj in sorted(snap.objects, key=lambda o: o.name):
+        entity_id = slug(obj.name)
+        key = entity_id.replace("-", "_")
+        if key in seen:
+            raise ValueError(
+                f"{snap.source}: the objects {seen[key]!r} and {obj.name!r} would get one draft "
+                f"ID ({slug(seen[key])}, {entity_id}); nothing is written"
+            )
+        seen[key] = obj.name
+
+
 def to_facts(snap: Snapshot) -> list[EntityDraft]:
     """One entity draft per snapshot object, sorted by object name."""
     if snap.source is None:
         raise ValueError("a snapshot needs its source ID to produce drafts")
     by_name = {obj.name: obj for obj in snap.objects}
+    _one_id_each(snap)
     drafts = []
     for obj in sorted(snap.objects, key=lambda o: o.name):
         pin = obj.pin or snap.pin

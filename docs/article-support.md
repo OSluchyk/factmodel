@@ -140,7 +140,7 @@ fact sync --root examples/tpch --source tpch-duckdb
 
 ```text
 wrote sources/snapshots/tpch-duckdb@2026-11-02_2.yaml (8 objects)
-changed_fact 8; 1 files written
+changed_fact 8; 1 file written
   generated/drift-tpch-duckdb.md
 ```
 

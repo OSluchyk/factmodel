@@ -98,6 +98,7 @@ Schema version 0.1.0 covers the specification as first written and every change 
 | 2.4.0 | An equivalence run records the `fingerprint` of the files it read, with a scheme number, and the consumer's files with their hashes (`last-run.json`, `accepted.json`); the gate's `layers` stage fails a reviewed layer whose accepted run holds none of the installed scheme (`no_fingerprint`) or another one (`stale_accepted`); a corpus kept outside the repository is named by its pin and its hash is not compared; `fact equivalence accept` and `fact equivalence run --results` refuse a run or results made on other files; `fact migrate` names reviewed layers without a fingerprint of the installed scheme | contract (a gate rule and a file a command writes) | D-027 | Chinook |
 | 2.4.0 | Framework version 0.4.0 | version | - | none |
 | 2.4.0 | Framework version 0.4.1 | version | - | none |
+| 2.4.0 | Framework version 0.4.2 | version | - | none |
 
 ## Defect fixes (D-018: CHANGELOG entry only)
 

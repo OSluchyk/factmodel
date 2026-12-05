@@ -89,7 +89,7 @@ def _run_lines() -> list[str]:
         f"[('FOREIGN KEY', {kinds['foreign_key']}), ('NOT NULL', {not_null}),"
         f" ('PRIMARY KEY', {kinds['primary_key']})]",
         f"wrote sources/snapshots/{SOURCE}@{DAY}_2.yaml ({len(b['objects'])} objects)",
-        f"changed_fact {drift.count('| changed_fact |')}; 1 files written",
+        f"changed_fact {drift.count('| changed_fact |')}; 1 file written",
         f"  generated/drift-{SOURCE}.md",
         f"{len(probes)} probes, {len(probes)} written, 0 facts skipped",
         f"{len(measured)} probes run, 0 failed: probes/results/{SOURCE}@{DAY}.jsonl",

@@ -322,5 +322,5 @@ def test_joins_leave_alone_a_table_that_a_pair_can_reference(
     assert [t["object"] for t in doc["targets_not_unique"]] == ["orphan"]
     # without the key proposals no pair is known, and the column is named
     keys.unlink()
-    line = "  skipped target stock.k_note: not unique, 1 duplicate rows of 6; "
+    line = "  skipped target stock.k_note: not unique, 1 duplicate row of 6; "
     assert line + "no join to it is proposed" in _propose(root, "joins").output.splitlines()

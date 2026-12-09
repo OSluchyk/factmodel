@@ -58,6 +58,11 @@ def test_keys_added_after_the_table_join_its_constraints() -> None:
     assert not_read == []
 
 
+def test_a_key_added_with_no_name_is_named_for_its_type_table_and_columns() -> None:
+    objects, _ = _read(TABLES + "ALTER TABLE orders ADD PRIMARY KEY (id);\n")
+    assert _keys(objects["orders"]) == [("primary_key", "primary_key_orders_id", ["id"], None)]
+
+
 def test_a_key_before_its_table_and_a_key_held_already() -> None:
     objects, _ = _read(
         "ALTER TABLE t ADD CONSTRAINT t_pk PRIMARY KEY (id);\nCREATE TABLE t (id INT);"
@@ -138,6 +143,8 @@ NOT_NAMED = {
     "replica identity": "ALTER TABLE ONLY orders REPLICA IDENTITY FULL;",
     "sequence": "ALTER SEQUENCE public.orders_id_seq OWNED BY public.orders.id;",
     "unique index": "CREATE UNIQUE INDEX o_code ON public.orders USING btree (code);",
+    # a dropped constraint: the snapshot holds the table as its CREATE TABLE wrote it
+    "drop constraint": "ALTER TABLE orders DROP CONSTRAINT o_ck;",
 }
 
 
@@ -155,6 +162,9 @@ def test_an_alter_with_nothing_to_hold_is_not_named(statement: str) -> None:
         "ALTER TABLE [dbo].[o] NOCHECK CONSTRAINT [FK]",
         "ALTER TABLE [dbo].[o] ADD  CONSTRAINT [DF_o_Qty]  DEFAULT ((0)) FOR [Qty]",
         "ALTER TABLE [dbo].[o] SET (LOCK_ESCALATION = TABLE)",
+        # a key word and no ADD; a key word inside a string
+        "ALTER TABLE [dbo].[o] NOCHECK CONSTRAINT [UNIQUE]",
+        "ALTER TABLE [dbo].[o] ADD  CONSTRAINT [DF]  DEFAULT ('UNIQUE') FOR [Qty]",
     ],
 )
 def test_a_tsql_alter_with_nothing_to_hold_is_not_named(statement: str) -> None:
@@ -249,6 +259,12 @@ def test_a_key_from_another_file_joins_the_table(tmp_path: Path, files: dict[str
     ]
     assert [f.nullable for f in orders.fields] == [False, True, True]
     assert NOT_READ not in (snap.extensions or {})
+
+
+def test_named_lines_come_in_the_order_of_their_numbers(tmp_path: Path) -> None:
+    columns = "ALTER TABLE orders ADD COLUMN a text;\nALTER TABLE orders ADD COLUMN b text;\n"
+    snap = _snapshot(tmp_path, {"a.sql": TABLES + "\n" * 6 + columns})
+    assert (snap.extensions or {})[NOT_READ] == ["a.sql:9", "a.sql:10"]
 
 
 def test_a_key_for_a_table_no_file_holds_is_named_in_its_place(tmp_path: Path) -> None:

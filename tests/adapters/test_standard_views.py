@@ -73,7 +73,7 @@ def _fallback(url: str) -> list[dict[str, Any]]:
 
     engine = create_engine(url)
     try:
-        return _standard_objects(engine, True)
+        return _standard_objects(engine, True)[0]
     finally:
         engine.dispose()
 

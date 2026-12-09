@@ -5,7 +5,7 @@ from factmodel.cli import app
 
 
 def test_package_imports() -> None:
-    assert factmodel.__version__ == "0.4.2"
+    assert factmodel.__version__ == "0.4.3"
 
 
 def test_cli_version() -> None:

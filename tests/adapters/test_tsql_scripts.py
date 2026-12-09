@@ -120,21 +120,25 @@ def test_a_script_built_from_known_pieces_gives_every_table(seed: int) -> None:
 
 
 def test_go_is_no_separator_in_another_dialect() -> None:
+    # one part, which sqlglot does not read as a table: both tables are found in it, each at
+    # the line of its own CREATE word
     lines: list[int] = []
+    at: dict[str, int] = {}
     objects, _ = read_ddl(
-        "CREATE TABLE a (x int)\nGO\nCREATE TABLE b (y int)\n", "postgres", False, lines
+        "CREATE TABLE a (x int)\nGO\nCREATE TABLE b (y int)\n", "postgres", False, lines, None, at
     )
-    assert (objects, lines) == ([], [1])
+    assert ([o["name"] for o in objects], lines, at) == (["a", "b"], [], {"a": 1, "b": 3})
 
 
 def test_an_error_after_go_lines_keeps_its_place_in_the_file() -> None:
     ddl = (
         "CREATE TABLE dbo.a (x INT)\nGO 12\n\nCREATE TABLE dbo.b (\n"
-        "  y INT, z INT PRIMARY KEY CLUSTERED)\nGO\n"
+        "  y INT, z INT PRIMARY KEY CLUSTERED\nGO\n"
     )
+    # no closing parenthesis: the table gives nothing even by its items, and the snapshot stops
     with pytest.raises(AdapterError) as raised:
         read_ddl(ddl, "tsql", False)
-    assert str(raised.value).startswith("5:37: sqlglot cannot read this statement (dialect tsql)")
+    assert str(raised.value).startswith("5:28: sqlglot cannot read this statement (dialect tsql)")
 
 
 def test_a_script_as_ssms_writes_it() -> None:
@@ -149,12 +153,16 @@ def test_a_script_as_ssms_writes_it() -> None:
         " CONSTRAINT [PK_o] PRIMARY KEY CLUSTERED ([Id] ASC)\n) ON [PRIMARY]\nGO\n"
     )
     lines: list[int] = []
-    objects, fallback = read_ddl(ddl, "tsql", True, lines)
-    (o,) = objects
+    in_part: list[str] = []
+    at: dict[str, int] = {}
+    objects, fallback = read_ddl(ddl, "tsql", True, lines, None, at, in_part)
+    t, o = objects
+    assert [(f["name"], f["type"]) for f in t["fields"]] == [("Id", "int")]
     assert [(f["name"], f["type"]) for f in o["fields"]] == [("Id", "int"), ("Code", "varchar(10)")]
+    assert [c["name"] for c in t["constraints"]] == ["PK_t"]
     assert [c["fields"] for c in o["constraints"]] == [["Id"]]
-    # sqlglot reads the index options of t as a command: t is named at its CREATE line
-    assert (fallback, lines) == ([], [8])
+    # TEXTIMAGE_ON after the column list is dropped: t reads whole, at its CREATE line
+    assert (fallback, lines, in_part, at) == ([], [], [], {"t": 8, "o": 16})
 
 
 def _git(repo: Path, *args: str) -> None:

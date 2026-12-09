@@ -319,6 +319,9 @@ def test_git_runs_with_english_messages(monkeypatch: pytest.MonkeyPatch, tmp_pat
         return run(*args, **kwargs)
 
     monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    # a variable set after the module is loaded reaches git: the environment is built per call
+    monkeypatch.setenv("FACT_TEST_LATER", "seen")
     monkeypatch.setattr(subprocess, "run", spy)
     GitAdapter().snapshot(_source(repo, True), repo)
     assert seen and all(env.get("LC_ALL") == "C" for env in seen)
+    assert all(env.get("FACT_TEST_LATER") == "seen" for env in seen)

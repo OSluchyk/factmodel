@@ -123,16 +123,16 @@ def test_a_warehouse_pin_is_compared_whole(tmp_path: Path, pin: str, stale: bool
     [
         (
             'CREATE TABLE "Orders" (id INT);\nCREATE TABLE orders (id INT);\n',
-            "ddl: the objects 'Orders' and 'orders' would get one draft ID (orders, orders); "
+            "ddl: the objects 'Orders' and 'orders' would get one draft ID (orders); "
             "nothing is written",
         ),
         (
-            'CREATE TABLE "Order Items" (id INT);\nCREATE TABLE "order-items" (id INT);\n',
-            "ddl: the objects 'Order Items' and 'order-items' would get one draft ID "
-            "(order_items, order-items); nothing is written",
+            'CREATE TABLE "Order Items" (id INT);\nCREATE TABLE order_items (id INT);\n',
+            "ddl: the objects 'Order Items' and 'order_items' would get one draft ID "
+            "(order_items); nothing is written",
         ),
     ],
-    ids=["case", "space and hyphen"],
+    ids=["case", "space and underscore"],
 )
 def test_two_objects_of_one_draft_id_stop_and_nothing_is_written(
     tmp_path: Path, ddl: str, line: str
@@ -146,6 +146,17 @@ def test_two_objects_of_one_draft_id_stop_and_nothing_is_written(
     assert result.stdout == ""
     assert result.stderr.splitlines() == [line]
     assert sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file()) == before
+
+
+def test_ids_that_differ_in_a_hyphen_are_two_drafts(tmp_path: Path) -> None:
+    ddl = 'CREATE TABLE "order-items" (id INT);\nCREATE TABLE order_items (id INT);\n'
+    root = _model(tmp_path, {"a.sql": ddl})
+    _snapshot(root, "2026-12-01")
+    result = runner.invoke(app, ["draft", "--root", str(root), "--source", "ddl"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "2 drafts, 2 written\n"
+    written = sorted(p.stem for p in (root / "drafts").rglob("*.yaml"))
+    assert "order-items" in written and "order_items" in written
 
 
 def test_a_count_line_reads_right_for_one() -> None:

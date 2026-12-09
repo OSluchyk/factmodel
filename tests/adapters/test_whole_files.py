@@ -3,7 +3,6 @@ Each case has the form pg_dump, mysqldump or a SQL Server sample script writes, 
 written for the test."""
 
 import subprocess
-import time
 from pathlib import Path
 from typing import Any
 
@@ -111,20 +110,37 @@ def _rows(n: int) -> str:
     return "CREATE TABLE a (x INT, s TEXT, t TEXT);\n" + row * n
 
 
-def _seconds(text: str) -> float:
-    best = float("inf")
-    for _ in range(3):
-        start = time.perf_counter()
+def _work(text: str, monkeypatch: pytest.MonkeyPatch) -> tuple[int, int]:
+    """The characters the reader gives the tokenizer and the parser for ``text``: a measure of
+    its work that does not move with the load of the machine."""
+    import factmodel.adapters.git as git
+
+    tokenized, parsed = [0], [0]
+    tokens, parse = git._tokens, git.sqlglot.parse
+
+    def counted_tokens(sql: str, *args: Any, **kwargs: Any) -> Any:
+        tokenized[0] += len(sql)
+        return tokens(sql, *args, **kwargs)
+
+    def counted_parse(sql: str, *args: Any, **kwargs: Any) -> Any:
+        parsed[0] += len(sql)
+        return parse(sql, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git, "_tokens", counted_tokens)
+        patch.setattr(git.sqlglot, "parse", counted_parse)
         read_ddl(text, "postgres", True)
-        best = min(best, time.perf_counter() - start)
-    return best
+    return tokenized[0], parsed[0]
 
 
-def test_rows_as_insert_are_not_parsed_and_time_grows_with_the_rows() -> None:
-    # four times the rows take about four times as long; parsing each row in a growing
-    # remainder of the file took about sixteen times as long
-    small, large = _seconds(_rows(1000)), _seconds(_rows(4000))
-    assert large < small * 8
+def test_rows_as_insert_are_not_parsed_and_the_work_grows_with_the_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # four times the rows: the text is tokenized about four times as long, and what is parsed
+    # stays the table alone; parsing each row in a growing remainder of the file gave sixteen
+    small, large = _work(_rows(1000), monkeypatch), _work(_rows(4000), monkeypatch)
+    assert small[0] > 0 and large[0] < small[0] * 5
+    assert large[1] == small[1]
 
 
 def test_rows_as_insert_are_not_given_to_sqlglot(monkeypatch: pytest.MonkeyPatch) -> None:

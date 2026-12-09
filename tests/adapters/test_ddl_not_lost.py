@@ -1,6 +1,7 @@
 """Nothing in a DDL file is lost in silence: a column without a type is a field, a table or view
-statement that gives no object is named in the snapshot, and a statement sqlglot cannot read
-stops the snapshot with one line that says where."""
+statement that gives no object is named in the snapshot, a table sqlglot does not read whole is
+read by its items and listed, and a statement that gives nothing even so stops the snapshot with
+one line that says where."""
 
 import subprocess
 from pathlib import Path
@@ -9,7 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from factmodel.adapters.base import AdapterError
-from factmodel.adapters.git import NOT_READ, PARSER_TYPES, GitAdapter, read_ddl
+from factmodel.adapters.git import IN_PART, NOT_READ, PARSER_TYPES, GitAdapter, read_ddl
 from factmodel.cli import app
 from tests.adapters.helpers import source
 from tests.model.helpers import dump
@@ -38,16 +39,10 @@ NAMED = [
     ("mysql", "CREATE TABLE t LIKE o"),
     ("postgres", "CREATE TABLE part PARTITION OF p FOR VALUES FROM (1) TO (10)"),
     ("snowflake", "CREATE TABLE t CLONE o"),
-    ("postgres", "CREATE FOREIGN TABLE ft (a int) SERVER s"),
     ("sqlite", "CREATE VIRTUAL TABLE docs USING fts5(title, body)"),
     (
         "snowflake",
         "CREATE OR REPLACE DYNAMIC TABLE t TARGET_LAG = '1 minute' WAREHOUSE = w AS SELECT 1 AS a",
-    ),
-    # sqlglot reads a T-SQL table with the index options SSMS writes as a command
-    (
-        "tsql",
-        "CREATE TABLE [dbo].[t]([Id] [int] NOT NULL) ON [PRIMARY] TEXTIMAGE_ON [PRIMARY]\nGO",
     ),
     # a view sqlglot reads as a command
     ("oracle", "CREATE OR REPLACE FORCE EDITIONABLE VIEW v AS SELECT a FROM t"),
@@ -93,22 +88,35 @@ def test_another_statement_is_not_named(dialect: str, statement: str) -> None:
 @pytest.mark.parametrize(
     ("ddl", "place", "why"),
     [
-        (
-            "CREATE TABLE a (x int);\n\nCREATE TABLE b (\n  y int,\n  z bit varying(8));\n",
-            "5:9",
-            "Expecting )",
-        ),
+        # no closing parenthesis: reading the table by its items gives nothing
+        ("CREATE TABLE u (x INT);\n\nCREATE TABLE v (\n  y INT,\n  z INT;\n", "5:5", "Expecting )"),
         ("CREATE TABLE a (x int);\n  CREATE TABLE b (y text DEFAULT 'abc\n);\n", "2:34", "'"),
-        ("CREATE TABLE a (id INT,\n  PRIMARY KEY CLUSTERED (id ASC));\n", "2:15", "Expecting )"),
+        # a table begins in it after a statement of another kind (T-SQL needs no separator)
+        ("CREATE TABLE a (x INT);\nSELECT 1 CREATE TABLE b (y INT,;\n", "2:10", "Invalid"),
     ],
 )
 def test_a_statement_sqlglot_cannot_read_gives_its_place(ddl: str, place: str, why: str) -> None:
-    dialect = "tsql" if "CLUSTERED" in ddl else "postgres"
+    dialect = "postgres"
     with pytest.raises(AdapterError) as raised:
         read_ddl(ddl, dialect, False)
     message = str(raised.value)
     assert message.startswith(f"{place}: sqlglot cannot read this statement (dialect {dialect}): ")
     assert why in message
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SELEC 1 FROM ((",
+        "INSERT INTO a VALUES ('CREATE TABLE', ((",
+        "GRANT CREATE TABLE TO some_role",
+        "DO $$ BEGIN PERFORM ((; END $$",
+    ],
+)
+def test_a_part_with_no_table_that_does_not_parse_is_passed_over(statement: str) -> None:
+    lines: list[int] = []
+    objects, _ = read_ddl(f"CREATE TABLE a (x INT);\n{statement};\n", "postgres", False, lines)
+    assert ([o["name"] for o in objects], lines) == (["a"], [])
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -190,7 +198,7 @@ def _snapshot(root: Path) -> tuple[int, str, str]:
 @pytest.mark.parametrize(
     ("text", "place"),
     [
-        ("CREATE TABLE u (x INT);\n\nCREATE TABLE v (\n  y INT,\n  z INT DEFAULT);\n", "5:16"),
+        ("CREATE TABLE u (x INT);\n\nCREATE TABLE v (\n  y INT,\n  z INT;\n", "5:5"),
         ("CREATE TABLE u (x INT);\nCREATE TABLE v (y STRING DEFAULT 'open\n);\n", "2:34"),
     ],
 )
@@ -229,3 +237,60 @@ def test_fact_snapshot_says_one_column_and_one_statement_in_the_singular(tmp_pat
         "1 column keeps the parser's type text (extensions.types_from_parser)",
         "1 statement the snapshot does not hold (extensions.statements_not_read)",
     ]
+
+
+READ_IN_PART = [
+    # what follows the column list is dropped, and the table reads whole: nothing is listed
+    (
+        "tsql",
+        "CREATE TABLE [dbo].[t]([Id] [int] NOT NULL) ON [PRIMARY] TEXTIMAGE_ON [PRIMARY]\nGO",
+        [],
+    ),
+    ("sqlite", "CREATE TABLE t (id INTEGER PRIMARY KEY) WITHOUT ROWID", []),
+    # a column cut to what sqlglot reads keeps its name and its type
+    ("postgres", "CREATE TABLE t (id int,\n  z bit varying(8))", ["t", "t.z"]),
+    ("postgres", "CREATE TABLE t (id int,\n  z INT DEFAULT)", ["t", "t.z"]),
+    # a key in a form sqlglot does not know is dropped, never cut down to a column
+    ("tsql", "CREATE TABLE t (id INT,\n  PRIMARY KEY CLUSTERED (id ASC))", ["t"]),
+]
+
+
+@pytest.mark.parametrize(("dialect", "statement", "listed"), READ_IN_PART)
+def test_a_table_sqlglot_does_not_read_whole_is_read_by_its_items(
+    dialect: str, statement: str, listed: list[str]
+) -> None:
+    lines: list[int] = []
+    in_part: list[str] = []
+    ddl = f"CREATE TABLE ok (id INT);\n\n{statement};\n"
+    objects, _ = read_ddl(ddl, dialect, False, lines, None, None, in_part)
+    assert sorted(o["name"] for o in objects) == ["ok", "t"]
+    assert lines == []
+    assert in_part == listed
+
+
+def test_a_foreign_table_is_an_external_object() -> None:
+    objects, _ = read_ddl("CREATE FOREIGN TABLE ft (a int) SERVER s;\n", "postgres", False)
+    assert [(o["name"], o["object_type"]) for o in objects] == [("ft", "external")]
+
+
+def test_the_snapshot_lists_and_fact_snapshot_says_what_was_read_in_part(tmp_path: Path) -> None:
+    text = "CREATE TABLE u (x INT);\n\nCREATE TABLE v (\n  y INT,\n  z INT DEFAULT);\n"
+    root = _model(tmp_path, {"a.sql": text})
+    code, out, _ = _snapshot(root)
+    assert code == 0
+    assert out.splitlines()[1:] == ["2 tables and columns read in part (extensions.read_in_part)"]
+    src = source(
+        id="ddl",
+        source_kind="git",
+        access_mode="agent_read",
+        adapter="git",
+        engine="snowflake",
+        location=str(tmp_path / "schema"),
+        include=["*.sql"],
+    )
+    snap = GitAdapter().snapshot(src, tmp_path / "schema")
+    assert (snap.extensions or {})[IN_PART] == ["v", "v.z"]
+    files = {"a.sql": "CREATE TABLE t (id INT,\n  PRIMARY KEY BAD (id));\n"}
+    code, out, _ = _snapshot(_model(tmp_path / "one", files))
+    assert code == 0
+    assert out.splitlines()[1:] == ["1 table or column read in part (extensions.read_in_part)"]

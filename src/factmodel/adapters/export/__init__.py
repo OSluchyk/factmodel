@@ -8,6 +8,11 @@ is ``sources/exports/<source-id>/``; ``fact snapshot --from-export`` names anoth
 Standard views read by every flavour: ``TABLES``, ``COLUMNS`` (required), ``TABLE_CONSTRAINTS``,
 ``KEY_COLUMN_USAGE``, ``REFERENTIAL_CONSTRAINTS``. A flavour (``flavours/<engine>.py``) reads
 extra files its engine has; engines without a flavour use ``generic``.
+
+A foreign key the views list that a table does not hold is listed under
+``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
+found, and both keys of a name used twice in one schema with two targets (the views do not say
+which target belongs to which table, so neither is held).
 """
 
 import csv
@@ -36,6 +41,8 @@ STANDARD_VIEWS = (
     "REFERENTIAL_CONSTRAINTS",
 )
 REQUIRED_VIEWS = ("TABLES", "COLUMNS")
+# extensions: the foreign keys the views list that the snapshot does not hold
+KEYS_NOT_READ = "keys_not_read"
 OBJECT_TYPES = {
     "BASE TABLE": "table",
     "TABLE": "table",
@@ -160,12 +167,16 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
             found = named[0] if len(named) == 1 else None
         return found or []
 
-    referential: dict[tuple[str | None, str], tuple[str | None, str]] = {}
+    # A foreign key name may repeat on two tables of a schema; the view does not say which
+    # table each row belongs to, so a name with two targets resolves to neither.
+    targets: dict[tuple[str | None, str], set[tuple[str | None, str]]] = {}
     for r in rows.get("REFERENTIAL_CONSTRAINTS", []):
         where = _schema(r, "constraint_schema")
         unique = (_schema(r, "unique_constraint_schema"), str(r["unique_constraint_name"]))
-        referential[(where, str(r["constraint_name"]))] = unique
-        referential.setdefault((None, str(r["constraint_name"])), unique)
+        targets.setdefault((where, str(r["constraint_name"])), set()).add(unique)
+        targets.setdefault((None, str(r["constraint_name"])), set()).add(unique)
+    referential = {k: next(iter(v)) for k, v in targets.items() if len(v) == 1}
+    two = {k for k, v in targets.items() if len(v) > 1}
     out = []
     for c in rows.get("TABLE_CONSTRAINTS", []):
         if c["table_name"] != table:
@@ -182,8 +193,11 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
             "fields": [u["column_name"] for u in cols],
         }
         if kind == "foreign_key":
-            key = referential.get((schema, str(c["constraint_name"])))
-            key = key or referential.get((None, str(c["constraint_name"])))
+            name = str(c["constraint_name"])
+            own = (schema, name) if (schema, name) in targets else (None, name)
+            if own in two:
+                continue
+            key = referential.get((schema, name)) or referential.get((None, name))
             target = columns(*key) if key else []
             if not target:
                 continue
@@ -196,6 +210,28 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
         item["enforced"] = enforced
         out.append(item)
     return sorted(out, key=lambda i: (i["constraint_type"], i["name"]))
+
+
+def keys_not_held(rows: Rows, objects: list[dict[str, Any]]) -> list[str]:
+    """The foreign keys the views list for a table that the table does not hold, as
+    ``<table>.<constraint>``: a name used twice in one schema with two targets, or a key whose
+    target columns are not found. Sorted, each once."""
+    held = {
+        (o["name"], k["name"])
+        for o in objects
+        for k in o.get("constraints") or []
+        if k["constraint_type"] == "foreign_key"
+    }
+    tables = {o["name"] for o in objects if o["object_type"] != "view"}
+    return sorted(
+        {
+            f"{c['table_name']}.{c['constraint_name']}"
+            for c in rows.get("TABLE_CONSTRAINTS", [])
+            if CONSTRAINT_TYPES.get(str(c["constraint_type"]).upper()) == "foreign_key"
+            and c["table_name"] in tables
+            and (c["table_name"], str(c["constraint_name"])) not in held
+        }
+    )
 
 
 def build(
@@ -226,17 +262,19 @@ def build(
         module.extras(name, columns, rows, obj)
         objects.append(obj)
     target = source.location or source.id
-    return Snapshot.model_validate(
-        {
-            "kind": "snapshot",
-            "source": source.id,
-            "engine": engine,
-            "target": target,
-            "taken_on": taken_on,
-            "pin": warehouse_pin(engine, target, taken_on),
-            "objects": sorted(objects, key=lambda o: o["name"]),
-        }
-    )
+    document: dict[str, Any] = {
+        "kind": "snapshot",
+        "source": source.id,
+        "engine": engine,
+        "target": target,
+        "taken_on": taken_on,
+        "pin": warehouse_pin(engine, target, taken_on),
+        "objects": sorted(objects, key=lambda o: o["name"]),
+    }
+    lost = keys_not_held(rows, objects)
+    if lost:
+        document["extensions"] = {KEYS_NOT_READ: lost}
+    return Snapshot.model_validate(document)
 
 
 class ExportAdapter:

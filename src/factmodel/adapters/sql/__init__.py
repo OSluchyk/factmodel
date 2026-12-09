@@ -23,7 +23,9 @@ from factmodel.adapters.base import (
     warehouse_pin,
 )
 from factmodel.adapters.export import (
+    KEYS_NOT_READ,
     STANDARD_VIEWS,
+    keys_not_held,
     one_schema_each,
     standard_constraints,
     standard_fields,
@@ -124,8 +126,9 @@ def _object(insp: Any, name: str, object_type: str, enforced: bool) -> dict[str,
 SYSTEM_SCHEMAS = ("information_schema", "pg_catalog")
 
 
-def _standard_objects(engine: Any, enforced: bool) -> list[dict[str, Any]]:
-    """Objects from the standard ``INFORMATION_SCHEMA`` views, read through a plain connection."""
+def _standard_objects(engine: Any, enforced: bool) -> tuple[list[dict[str, Any]], list[str]]:
+    """Objects from the standard ``INFORMATION_SCHEMA`` views, read through a plain connection,
+    and the foreign keys the views list that the objects do not hold."""
     from sqlalchemy import text
 
     rows: dict[str, list[dict[str, Any]]] = {}
@@ -156,7 +159,7 @@ def _standard_objects(engine: Any, enforced: bool) -> list[dict[str, Any]]:
             if constraints:
                 obj["constraints"] = constraints
         objects.append(obj)
-    return objects
+    return objects, keys_not_held(rows, objects)
 
 
 class SqlAdapter:
@@ -188,24 +191,26 @@ class SqlAdapter:
                 tables, views = insp.get_table_names(), insp.get_view_names()
                 objects = [_object(insp, t, "table", enforced) for t in sorted(tables)]
                 objects += [_object(insp, v, "view", enforced) for v in sorted(views)]
+                lost: list[str] = []
             except (SQLAlchemyError, NotImplementedError):
-                objects = _standard_objects(engine, enforced)
+                objects, lost = _standard_objects(engine, enforced)
             database = engine.url.database
         finally:
             engine.dispose()
         target = _target(source, database)
         day = taken_on or today()
-        return Snapshot.model_validate(
-            {
-                "kind": "snapshot",
-                "source": source.id,
-                "engine": engine_name,
-                "target": target,
-                "taken_on": day,
-                "pin": warehouse_pin(engine_name, target, day),
-                "objects": sorted(objects, key=lambda o: o["name"]),
-            }
-        )
+        document: dict[str, Any] = {
+            "kind": "snapshot",
+            "source": source.id,
+            "engine": engine_name,
+            "target": target,
+            "taken_on": day,
+            "pin": warehouse_pin(engine_name, target, day),
+            "objects": sorted(objects, key=lambda o: o["name"]),
+        }
+        if lost:
+            document["extensions"] = {KEYS_NOT_READ: lost}
+        return Snapshot.model_validate(document)
 
 
 def target_of(source: Source, url: str) -> str:

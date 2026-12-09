@@ -5,7 +5,7 @@ FactModel builds a model of a data platform in which every fact carries its evid
 ## Start here
 
 ```bash
-pip install "factmodel[sql,duckdb] @ git+https://github.com/OSluchyk/factmodel@v0.4.2"
+pip install "factmodel[sql,duckdb] @ git+https://github.com/OSluchyk/factmodel@v0.4.3"
 fact init tpch --profile statistics
 fact check --root tpch
 ```
@@ -20,10 +20,10 @@ After the release on PyPI the first line becomes `pip install "factmodel[sql,duc
 - **Semantic layers** are proven by a consumer against a corpus, then released and exported to dbt and Apache Ossie ([exporters](docs/exporters/round-trip-notes.md), [decisions](decisions/README.md)).
 - **Three example models**: [Chinook](examples/chinook) (retail, SQLite and PostgreSQL), [QCEW](examples/qcew) (BLS employment and wages on the published rows: no subject, code hierarchies, suppressed cells) and [TPC-H](examples/tpch) (DuckDB: keys proposed from the rows, then declared and confirmed).
 
-## What 0.4.2 contains
+## What 0.4.3 contains
 
 - **An engine-neutral core.** A loader, projection and scope, and a gate with twelve stages, all reading model files and metadata snapshots only.
-- **Adapters.** `export` (you run the export SQL, the model reads the files), `sql` (SQLAlchemy; tested on SQLite, PostgreSQL and DuckDB) and `git` (DDL at a commit or in the working tree: tables, views and their keys, also keys added by `ALTER TABLE` as pg_dump and SSMS write them). Third parties can add their own through an entry-point registry.
+- **Adapters.** `export` (you run the export SQL, the model reads the files), `sql` (SQLAlchemy; tested on SQLite, PostgreSQL and DuckDB) and `git` (DDL at a commit or in the working tree: tables, views, materialized views, external tables and their keys, also keys added by `ALTER TABLE`, as pg_dump and SSMS write them; a whole file of pg_dump, mysqldump or a SQL Server script is read to its end, its rows, client commands and routines passed over; a table sqlglot does not read whole is read as far as it reads and listed under `extensions.read_in_part`). Third parties can add their own through an entry-point registry.
 - **Probes.** Data checks generated from the model and rendered per SQL dialect, returning counts only. Intake turns results into evidence and opens findings for results out of range. A known exception is stated as a bound with its reason (D-025).
 - **Sync and drift.** New snapshots are compared with earlier ones and with the model. Each change is classified; new facts become drafts and lost ones become findings; triggers keep follow-ups from being forgotten.
 - **Semantic layers and the equivalence harness.** A layer contract the gate checks, and a harness that proves a layer by running its consumer against reference SQL.

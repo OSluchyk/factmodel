@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Annotated, Any, cast
 
 import typer
+from pydantic import ValidationError
 
 from factmodel import __version__, lookup, migrate, repo, vocabulary
 from factmodel import probes as probes_module
@@ -15,8 +16,8 @@ from factmodel import sync as sync_module
 from factmodel.adapters import registry
 from factmodel.adapters import sql as sql_adapter
 from factmodel.adapters.base import AdapterError, dialect_for, today, warehouse_pin, with_date
-from factmodel.adapters.export import ExportAdapter
-from factmodel.adapters.git import NOT_READ, PARSER_TYPES, GitAdapter
+from factmodel.adapters.export import KEYS_NOT_READ, ExportAdapter
+from factmodel.adapters.git import IN_PART, NOT_READ, PARSER_TYPES, GitAdapter
 from factmodel.core import derived
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import harness
@@ -275,6 +276,12 @@ def snapshot_command(
     except (AdapterError, repo.RepoError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
+    except ValidationError as error:
+        # what the source holds does not fit the snapshot schema: one line per error
+        for e in error.errors():
+            where = ".".join(str(k) for k in e["loc"])
+            typer.echo(f"snapshot {where}: {e['msg']}", err=True)
+        raise typer.Exit(1) from error
     rel = path.relative_to(root).as_posix()
     count = len(snap.objects)
     objects = f"{count} object" if count == 1 else f"{count} objects"
@@ -293,6 +300,21 @@ def snapshot_command(
         typer.echo(
             f"{len(unread)} {'statement' if len(unread) == 1 else 'statements'} the snapshot "
             f"does not hold (extensions.{NOT_READ})"
+        )
+    lost = extensions.get(KEYS_NOT_READ) or []
+    if lost:
+        # a foreign key name used twice in one schema with two targets, or a key whose target
+        # columns are not found
+        typer.echo(
+            f"{len(lost)} foreign {'key' if len(lost) == 1 else 'keys'} the snapshot does not "
+            f"hold (extensions.{KEYS_NOT_READ})"
+        )
+    partly = extensions.get(IN_PART) or []
+    if partly:
+        # a column cut to what sqlglot reads, or a table that lost an item or was read by items
+        typer.echo(
+            f"{len(partly)} {'table or column' if len(partly) == 1 else 'tables and columns'} "
+            f"read in part (extensions.{IN_PART})"
         )
 
 

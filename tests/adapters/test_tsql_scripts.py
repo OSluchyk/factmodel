@@ -291,3 +291,21 @@ def test_fact_snapshot_stops_with_one_line_for_a_file_in_another_encoding(
     (line,) = result.stderr.splitlines()
     assert line.startswith("a.sql: the file is not UTF-8 text")
     assert "Traceback" not in result.output
+
+
+def test_a_property_on_another_kind_of_object_named_like_a_table_sets_no_description() -> None:
+    def prop(said: str, *levels: str) -> str:
+        names = ", ".join(f"N'{level}'" for level in levels)
+        return f"EXEC sp_addextendedproperty N'MS_Description', N'{said}', {names}\nGO\n"
+
+    ddl = (
+        "CREATE TABLE t (id INT)\nGO\n"
+        + prop("On a procedure", "SCHEMA", "dbo", "PROCEDURE", "t")
+        + prop("On a function", "SCHEMA", "dbo", "FUNCTION", "t")
+        + prop("On a trigger", "SCHEMA", "dbo", "TABLE", "t", "TRIGGER", "id")
+        + prop("On an index", "SCHEMA", "dbo", "TABLE", "t", "INDEX", "id")
+        + prop("On a constraint", "SCHEMA", "dbo", "TABLE", "t", "CONSTRAINT", "id")
+    )
+    (table,), _ = read_ddl(ddl, "tsql", True)
+    assert "description" not in table
+    assert "description" not in table["fields"][0]

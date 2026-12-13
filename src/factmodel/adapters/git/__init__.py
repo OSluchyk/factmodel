@@ -21,45 +21,50 @@ is passed over; up to the next such line a statement ends at ``x`` written at th
 and its semicolons end nothing. mysqldump writes each view first as ``/*!50001 CREATE VIEW v AS
 SELECT 1 AS a, 1 AS b*/``: that comment is read as the view it holds, its name and columns; the
 query written later in such comments stays a comment. The placeholder table an older mysqldump
-(5.6 and before) wrote inside a comment is not read.
+(5.6 and before) wrote inside a comment is not read. In Oracle, a line that holds a slash alone
+ends a statement, as in SQL*Plus, outside parentheses (where it divides), a string, a quoted
+name and a comment.
 
 Files are listed as git stores their names, whatever characters a name holds; ``include``
 matches the name, a letter composed or decomposed alike (macOS may store either).
 
-``CREATE TABLE`` and ``CREATE VIEW`` statements become snapshot objects: a ``table``, a
-``view``, a ``materialized_view`` (PostgreSQL ``WITH [NO] DATA`` at its end is read) or an
-``external`` object (an external table, or a PostgreSQL foreign table). A temporary table or
-view (``TEMP``, ``TEMPORARY``, Oracle ``PRIVATE TEMPORARY``, T-SQL ``#name`` and ``##name``) is
-no object: it is not held and not named; Oracle ``GLOBAL TEMPORARY`` is a catalog table and is
-held. A MySQL view is read without ``ALGORITHM``, ``DEFINER`` and ``SQL SECURITY``. Each object
-is pinned ``<source-id>@<sha>:<path>:<line>``, where the sha is the commit, or the file's blob
-hash for a working-tree read (the blob hash names the same content in any later commit), and the
-line is the one of the statement's own ``CREATE`` word. In the path a percent sign, a space and
-a tab are written ``%25``, ``%20`` and ``%09``, so the pin holds no space; ``read_pin`` decodes
-it, and ``extensions.files`` keeps the path as it is. A name that holds another space character,
-such as a line end, stops the snapshot with one line. A column's ``type`` is the text the file
-writes, with runs of whitespace between tokens made one space and the case kept (D-013: the
-engine's own text); whitespace inside a string or a quoted name stays. Each column is paired
-with its tokens by position (the n-th item of the statement's column list; a trailing comma
-makes no item), and its type is the longest run of tokens after the name that sqlglot reads, as
-the whole definition of one column, to the type the statement gave and no constraint; it ends
-before the word ``CONSTRAINT``. The parser decides, never a list of words, and a type sqlglot
-knows only as a name is read like any other. The text is put together from those tokens' source
-text, so a comment never reaches it and sqlglot's writer never shapes it; square brackets around
-a type name are dropped. An array keeps its element's text only when sqlglot reads that text to
-the element type the statement gave. The ``type_class`` is the class sqlglot's reading has in
-the dialect; the class of the text decides only when sqlglot's type has none (T-SQL
-``timestamp`` is a row version, so ``binary``). A column without a type is a field of type
-``UNKNOWN``, class ``other``. A column whose name holds a space or a dot does not fit the
-schemas' ``field_name``: it is left out, with every key that uses it on either side, and listed
-under ``extensions.read_in_part`` as ``<table>.<column>`` and ``<table>``.
+``CREATE TABLE`` and ``CREATE VIEW`` statements become snapshot objects: a ``table``, a ``view``, a
+``materialized_view`` (PostgreSQL ``WITH [NO] DATA`` at its end is read) or an ``external`` object
+(an external table, or a PostgreSQL foreign table). A temporary table or view (``TEMP``,
+``TEMPORARY``, Oracle ``PRIVATE TEMPORARY``, T-SQL ``#name`` and ``##name``) is no object: it is not
+held and not named; Oracle ``GLOBAL TEMPORARY`` is a catalog table and is held. A MySQL view is read
+without ``ALGORITHM``, ``DEFINER`` and ``SQL SECURITY``. Each object is pinned
+``<source-id>@<sha>:<path>:<line>``, where the sha is the commit, or the file's blob hash for a
+working-tree read (the blob hash names the same content in any later commit), and the line is the
+one of the statement's own ``CREATE`` word. In the path a percent sign, a space and a tab are
+written ``%25``, ``%20`` and ``%09``, so the pin holds no space; ``read_pin`` decodes it, and
+``extensions.files`` keeps the path as it is. A name that holds another space character, such as a
+line end, stops the snapshot with one line. A column's ``type`` is the text the file writes, with
+runs of whitespace between tokens made one space and the case kept (D-013: the engine's own text);
+whitespace inside a string or a quoted name stays. Each column is paired with its tokens by position
+(the n-th item of the statement's column list; a trailing comma makes no item), and its type is the
+longest run of tokens after the name that sqlglot reads, as the whole definition of one column, to
+the type the statement gave and no constraint; it ends before the word ``CONSTRAINT``. The parser
+decides, never a list of words, and a type sqlglot knows only as a name is read like any other. The
+text is put together from those tokens' source text, so a comment never reaches it and sqlglot's
+writer never shapes it; square brackets around a type name are dropped. An array keeps its element's
+text only when sqlglot reads that text to the element type the statement gave. The ``type_class`` is
+the class sqlglot's reading has in the dialect; the class of the text decides only when sqlglot's
+type has none (T-SQL ``timestamp`` is a row version, so ``binary``). A column without a type is a
+field of type ``UNKNOWN``, class ``other``. Two items sqlglot reads as a column are none and are not
+held: in T-SQL an item that begins with the unquoted word ``INDEX`` (an inline index; a column of
+that name is written ``[INDEX]``), and in Oracle an item that begins ``SUPPLEMENTAL LOG``. A column
+whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left out, with
+every key that uses it on either side, and listed under ``extensions.read_in_part`` as
+``<table>.<column>`` and ``<table>``.
 
 Keys come from the table and from ``ALTER TABLE <t> ADD [CONSTRAINT <n>] PRIMARY KEY | UNIQUE |
-FOREIGN KEY``, as pg_dump and SSMS write them, in the table's file or another file of the
-snapshot, in any order. A key the table holds already is not added twice, and a primary key
-column is not nullable. ``REFERENCES <t>`` with no column is the primary key of ``<t>`` when the
-snapshot holds one with as many columns; otherwise the snapshot stops with one line. A check
-constraint, a unique index (``CREATE UNIQUE INDEX``) and a default are not read.
+FOREIGN KEY``, as pg_dump and SSMS write them, in the table's file or another file of the snapshot,
+in any order. A key written on its column after ``CONSTRAINT <n>`` keeps the name ``<n>``; a key
+with no name is named ``<kind>_<table>_<columns>``. A key the table holds already is not added
+twice, and a primary key column is not nullable. ``REFERENCES <t>`` with no column is the primary
+key of ``<t>`` when the snapshot holds one with as many columns; otherwise the snapshot stops with
+one line. A check constraint, a unique index (``CREATE UNIQUE INDEX``) and a default are not read.
 
 A table statement sqlglot does not read whole is read as far as it reads. First without what
 follows its column list (a T-SQL ``TEXTIMAGE_ON``, SQLite ``WITHOUT ROWID``, a ``TABLESPACE``,
@@ -77,7 +82,44 @@ TABLE`` found so is read whole, or up to a word that begins the next statement o
 begins ``GRANT``, ``DENY`` or ``REVOKE``; the body of a routine (in T-SQL a batch that begins
 ``CREATE``, ``ALTER`` or ``CREATE OR ALTER``, then ``PROCEDURE``, ``PROC``, ``FUNCTION`` or
 ``TRIGGER``, is one statement to the end of the batch, and its semicolons end nothing; in MySQL,
-a statement inside a ``DELIMITER`` block); and a string.
+a statement inside a ``DELIMITER`` block; in every other case, a routine written ``BEGIN ...
+END``, see below); and a string.
+
+A statement that creates a routine, one with ``PROCEDURE``, ``FUNCTION``, ``TRIGGER``, ``EVENT``,
+``TASK`` or ``PACKAGE`` among the eight words after ``CREATE`` (before a parenthesis, ``TABLE``
+or ``VIEW``), goes on to the ``END`` that closes its first block, and the semicolons before it
+end nothing; the routine with its body is not parsed. The count of blocks follows the statements
+of the body. A statement begins after a semicolon, after ``BEGIN``, after a label (``name:``,
+Oracle ``<<name>>``), after the conditions of ``DECLARE ... HANDLER FOR``, after the ``THEN`` of
+``IF``, ``ELSEIF``, ``ELSIF``, ``CASE``, ``WHEN`` and ``EXCEPTION``, after the ``DO`` and the
+``LOOP`` of ``WHILE`` and ``FOR``, and after ``ELSE``, ``LOOP``, ``REPEAT`` and ``ATOMIC`` that
+begin a statement. ``BEGIN`` opens a block only where a statement begins; the routine's own first
+``BEGIN`` opens wherever it stands, but not inside parentheses or next to an operator (a
+parameter so named). ``CASE`` where a statement begins opens a CASE statement, and anywhere else a
+CASE expression. ``END`` closes a block or a CASE statement only where a statement begins, and a
+CASE expression anywhere; a semicolon closes every CASE expression still open. ``END IF``, ``END
+LOOP``, ``END WHILE``, ``END FOR`` and ``END REPEAT`` close nothing; the ``CASE`` of ``END CASE``
+opens nothing; ``BEGIN TRANSACTION``, ``BEGIN TRAN``, ``BEGIN WORK`` and ``BEGIN;`` open
+nothing; after ``DECLARE`` in the head, the semicolons before ``BEGIN`` end nothing. A word
+inside a string or a quoted name, or after a dot, does not count. So ``begin`` and ``end`` used
+as values (MySQL lets a column be so named) count nowhere inside a statement, whatever stands
+next to them. A tokenizer keeps what follows a command word that begins a statement (``CALL``,
+``EXECUTE``, ``FETCH`` and a few more; in BigQuery also ``BEGIN``, ``WHILE``, ``LOOP``,
+``REPEAT``, ``ELSEIF`` and ``EXCEPTION``) up to the semicolon as one string: inside a routine
+its words are counted as words. Such a string is told from a string the file writes by its span,
+which is never longer than its text. A statement that ends before a block begins reads as before,
+and so does a block that is never closed, or in which a ``DELIMITER`` mark or another routine's
+``CREATE`` comes first: the text is cut at its semicolons. Limits, each with what happens: a
+body whose last statement has no semicolon before ``END`` is never closed and reads as before; a
+body that creates a routine of its own (BigQuery ``CREATE TEMP FUNCTION``) reads as before, so a
+table it creates is an object; in each, the statements after the routine are read, unless one
+of them is ``END`` alone before the next routine (PostgreSQL's ``END`` that commits): that
+``END`` closes the block. sqlglot's BigQuery tokenizer keeps a ``BEGIN`` that begins a
+statement, and all after it up to the semicolon, as one string, so in a script block that is no
+routine the first statement of the block is not seen, as before. A table or view created inside
+a T-SQL ``IF`` block with ``AS SELECT``, or a view there that does not read, is passed over
+without a word. An Oracle routine declared with ``IS`` or ``AS`` and no ``DECLARE`` ends at its
+first semicolon, and its pieces are passed over.
 
 Descriptions come from ``COMMENT ON TABLE | VIEW | MATERIALIZED VIEW | FOREIGN TABLE | COLUMN``,
 from inline column comments and, in SQL Server, from ``EXEC | EXECUTE
@@ -127,7 +169,7 @@ import sys
 import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
-from itertools import pairwise
+from itertools import chain, pairwise
 from pathlib import Path
 from typing import Any
 
@@ -135,23 +177,28 @@ import sqlglot
 from sqlglot import Token, TokenType, exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.dialects.mysql import MySQL
+from sqlglot.dialects.oracle import Oracle
 from sqlglot.dialects.postgres import Postgres
 from sqlglot.dialects.tsql import TSQL
 from sqlglot.errors import ParseError, TokenError
 
-from factmodel.adapters.base import AdapterError, dialect_for, enforces_foreign_keys, today
+from factmodel.adapters.base import (
+    IN_PART,
+    AdapterError,
+    dialect_for,
+    enforces_foreign_keys,
+    today,
+    unheld,
+)
 from factmodel.adapters.types import type_class
 from factmodel.core.release import glob_match
 from factmodel.model.types import Snapshot, Source
-from factmodel.schemas.build import pattern
 
 WORKTREE = "worktree"
 # the snapshot key that lists the columns whose type text the file writes was not found
 PARSER_TYPES = "types_from_parser"
 # the snapshot key that lists the statements the snapshot does not hold
 NOT_READ = "statements_not_read"
-# the snapshot key that lists the tables and columns sqlglot did not read whole
-IN_PART = "read_in_part"
 
 
 def _git_env() -> dict[str, str]:
@@ -482,6 +529,238 @@ _BODY_KINDS = ("PROCEDURE", "PROC", "FUNCTION", "TRIGGER")
 _READ_WORDS = ("CREATE", "ALTER", "COMMENT", "EXEC", "EXECUTE")
 
 
+_ROUTINE_KINDS = frozenset({"PROCEDURE", "FUNCTION", "TRIGGER", "EVENT", "TASK", "PACKAGE"})
+# END IF, END LOOP ...: the end of a statement whose beginning is not counted as a block
+_ENDS_NO_BLOCK = frozenset({"IF", "LOOP", "WHILE", "FOR", "REPEAT"})
+# BEGIN TRANSACTION, BEGIN WORK: a transaction, not a block
+_BEGINS_NO_BLOCK = frozenset({"TRANSACTION", "TRAN", "WORK"})
+# a string or a quoted name: no word of it counts
+_NO_WORD = frozenset({t for t in TokenType if t.name.endswith("STRING")} | {TokenType.IDENTIFIER})
+# operators: in a routine's head, a word next to one is a value
+_OPERATORS = frozenset(
+    {
+        TokenType.COMMA,
+        TokenType.DOT,
+        TokenType.EQ,
+        TokenType.NEQ,
+        TokenType.LT,
+        TokenType.GT,
+        TokenType.LTE,
+        TokenType.GTE,
+        TokenType.PLUS,
+        TokenType.DASH,
+        TokenType.STAR,
+        TokenType.SLASH,
+        TokenType.DPIPE,
+    }
+)
+# In a routine's head BEGIN next to one of these is a value, a parameter so named: ``(begin INT``
+_HEAD_BEFORE = _OPERATORS | {TokenType.L_PAREN}
+# (not before ``<``: an Oracle label ``<<name>>`` may follow the routine's BEGIN)
+_HEAD_AFTER = (_OPERATORS - {TokenType.LT}) | {TokenType.R_PAREN}
+# the words after which a statement of a body begins (as after a semicolon and a label), each
+# with the first words of the statements in which it does: THEN in IF ... THEN, not in a
+# SELECT that holds a CASE; ELSE, LOOP and REPEAT that begin a statement themselves
+_OPENS_STATEMENT = {
+    "THEN": frozenset({"IF", "ELSEIF", "ELSIF", "CASE", "WHEN", "EXCEPTION"}),
+    "DO": frozenset({"WHILE", "FOR"}),
+    "LOOP": frozenset({"LOOP", "WHILE", "FOR"}),
+    "ELSE": frozenset({"ELSE"}),
+    "REPEAT": frozenset({"REPEAT"}),
+    "ATOMIC": frozenset({"ATOMIC", "NOT"}),
+}
+
+
+def _routine(tokens: list[Token]) -> bool:
+    """Whether a statement begins by creating a routine: one of ``_ROUTINE_KINDS`` among the
+    eight words after CREATE, before any parenthesis and before TABLE or VIEW."""
+    if not tokens or tokens[0].token_type != TokenType.CREATE:
+        return False
+    for tok in tokens[1:9]:
+        word = tok.text.upper()
+        if tok.token_type == TokenType.L_PAREN or word in ("TABLE", "VIEW"):
+            return False
+        if tok.token_type not in _NO_WORD and word in _ROUTINE_KINDS:
+            return True
+    return False
+
+
+def _flat(
+    tokens: list[Token], start: int, dialect: str, commands: frozenset[TokenType] | None = None
+) -> Iterator[tuple[int, Token]]:
+    """The tokens from ``start`` on, each with its index. A tokenizer keeps what follows a
+    command word that begins a statement (the tokenizer's ``COMMANDS``: CALL, EXECUTE, FETCH
+    and a few more; in BigQuery also BEGIN, WHILE, LOOP, REPEAT, ELSEIF and EXCEPTION) up to the
+    semicolon as one string. That string is given as its own tokens, each with the string's
+    index, so its words count. It is told from a string the file writes by its span, which is
+    no longer than its text (the tokenizer gives it the span of its last word; a written string
+    is longer by its quotes)."""
+    if commands is None:
+        commands = frozenset(Dialect.get_or_raise(dialect).tokenizer_class.COMMANDS)
+    for k in range(start, len(tokens)):
+        tok = tokens[k]
+        if (
+            tok.token_type == TokenType.STRING
+            and k
+            and tokens[k - 1].token_type in commands
+            and tok.end - tok.start + 1 <= len(tok.text)
+        ):
+            try:
+                inner = _tokens(tok.text, dialect)
+            except AdapterError:
+                yield k, tok
+                continue
+            for _, word in _flat(inner, 0, dialect, commands):
+                yield k, word
+            continue
+        yield k, tok
+
+
+def _body_end(tokens: list[Token], start: int, dialect: str, hard: set[int]) -> int | None:
+    """The index of the token that holds the END closing the first block of the routine that
+    begins at ``tokens[start]``; None when the statement ends before a block begins, or the
+    block is never closed (the text then reads as if there were no block).
+
+    The count follows the statements of the body. A statement begins after a semicolon, after
+    BEGIN, after a label's colon or an Oracle label ``<<name>>``, after the conditions of a
+    ``DECLARE ... HANDLER FOR`` statement, and after the words of ``_OPENS_STATEMENT`` in the
+    statements they belong to (the THEN of IF, the DO of WHILE; never inside a CASE
+    expression). BEGIN opens a block only where a statement begins; the routine's own first
+    BEGIN opens wherever it stands in the head, but not inside parentheses or next to an
+    operator (a parameter so named). CASE opens a CASE statement where a statement begins, and
+    a CASE expression anywhere else. END closes a block or a CASE statement only where a
+    statement begins, and a CASE expression anywhere; a semicolon closes every CASE expression
+    still open, since no expression holds one. ``END IF``, ``END LOOP``, ``END WHILE``, ``END
+    FOR`` and ``END REPEAT`` close nothing; the CASE of ``END CASE`` opens nothing. ``BEGIN
+    TRANSACTION``, ``BEGIN TRAN``, ``BEGIN WORK`` and ``BEGIN;`` open nothing. After DECLARE in
+    the head, the semicolons before BEGIN end nothing. A word inside a string or a quoted name,
+    or after a dot, does not count.
+
+    So ``begin`` or ``end`` used as a value (a column so named) counts nowhere inside a
+    statement, whatever stands next to it. A count that meets a hard end (a ``DELIMITER``
+    mark) or another routine's CREATE takes the block as never closed."""
+    blocks: list[str] = []  # BEGIN, CASE (a CASE statement), case (a CASE expression)
+    declaring = False
+    after_end = False  # the CASE of END CASE
+    opens = False  # whether the next token begins a statement
+    first = ""  # the first word of the statement being read
+    handler = ""  # in DECLARE ... HANDLER: "for", then "item" or "next" in its conditions
+    angle = False  # inside an Oracle label <<name>>
+    depth = 0  # parentheses in the head
+    before: Token | None = None
+    stream = chain(_flat(tokens, start, dialect), [None])
+    for here, there in pairwise(stream):
+        assert here is not None
+        k, tok = here
+        own = tok is tokens[k]  # not a word of a command string
+        after = there[1] if there is not None else None
+        word = tok.text.upper() if tok.token_type not in _NO_WORD else ""
+        previous, before = before, tok
+        begins, opens = opens, False
+        if tok.token_type == TokenType.SEMICOLON:
+            if own and tok.start in hard:
+                return None
+            if not blocks and not declaring:
+                return None
+            while blocks and blocks[-1] == "case":
+                blocks.pop()
+            opens, first, handler, angle = True, "", "", False
+            continue
+        if own and k > start and word == "CREATE" and _routine(tokens[k : k + 9]):
+            return None
+        if angle:
+            if tok.token_type == TokenType.GT and previous is not None:
+                angle = previous.token_type != TokenType.GT
+                opens = not angle
+            continue
+        if handler == "for":
+            handler = "item" if word == "FOR" else ""
+            continue
+        if handler == "item":
+            # NOT FOUND, SQLSTATE [VALUE] 'x', SQLEXCEPTION, a number, a condition's name
+            if word not in ("NOT", "SQLSTATE", "VALUE"):
+                handler = "next"
+            continue
+        if handler == "next":
+            handler = "item" if tok.token_type == TokenType.COMMA else ""
+            if handler:
+                continue
+            begins = True  # the statement the handler runs begins here
+        if begins:
+            if (
+                tok.token_type == TokenType.LT
+                and after is not None
+                and after.token_type == TokenType.LT
+            ):
+                angle = True  # an Oracle label: the statement begins after it
+                continue
+            if tok.token_type == TokenType.COLON or (
+                after is not None and after.token_type == TokenType.COLON
+            ):
+                # a label: the statement begins after its colon
+                opens = True
+                continue
+            first = word
+        if not blocks:
+            if tok.token_type == TokenType.L_PAREN:
+                depth += 1
+            elif tok.token_type == TokenType.R_PAREN:
+                depth -= 1
+        if not word or (previous is not None and previous.token_type == TokenType.DOT):
+            after_end = False
+            continue
+        if after_end and word == "CASE":
+            after_end = False
+            continue
+        after_end = False
+        top = blocks[-1] if blocks else ""
+        # in the head a parameter may be named declare or begin: ``(begin INT, declare INT)``
+        named = (
+            depth > 0
+            or (previous is not None and previous.token_type in _HEAD_BEFORE)
+            or (after is not None and after.token_type in _HEAD_AFTER)
+        )
+        if word == "DECLARE" and not blocks:
+            declaring = declaring or not named
+        elif word == "BEGIN":
+            if (
+                after is None
+                or after.token_type == TokenType.SEMICOLON
+                or after.text.upper() in _BEGINS_NO_BLOCK
+            ):
+                continue
+            if named if not blocks else top == "case" or not begins:
+                continue  # a value: a block begins where a statement does
+            blocks.append("BEGIN")
+            declaring = False
+            opens = True
+        elif word == "CASE" and blocks:
+            blocks.append("CASE" if begins and top != "case" else "case")
+        elif word == "END" and blocks:
+            following = after.text.upper() if after is not None else ""
+            if following in _ENDS_NO_BLOCK:
+                continue
+            if top != "case" and not begins:
+                continue  # a value: a block ends where a statement begins
+            blocks.pop()
+            after_end = following == "CASE"
+            if not blocks:
+                return k
+        elif word == "HANDLER" and first == "DECLARE" and blocks:
+            handler = "for"
+        elif blocks and top != "case" and first in _OPENS_STATEMENT.get(word, ()):
+            opens = True
+    return None
+
+
+def _alone_on_its_line(text: str, tok: Token) -> bool:
+    """Whether ``tok`` is the only thing on its line, but for blanks."""
+    begin = text.rfind("\n", 0, tok.start) + 1
+    stop = text.find("\n", tok.end)
+    stop = len(text) if stop == -1 else stop
+    return not text[begin : tok.start].strip() and not text[tok.end + 1 : stop].strip()
+
+
 def _opens_body(part: list[Token]) -> bool:
     """T-SQL: a batch that begins by creating or altering a procedure, a function or a trigger
     is that object's body to its end."""
@@ -625,8 +904,11 @@ def _statements(
     text: str, dialect: str
 ) -> list[tuple[exp.Expr | None, list[Token], AdapterError | None]]:
     """Each statement of ``text`` with its tokens. The file is cut into statements at the
-    tokenizer's semicolons (a semicolon of a routine body ends nothing) and each part is parsed
-    alone, so a statement and its tokens always belong together. A part that does not begin
+    tokenizer's semicolons, and in Oracle at a line that holds a slash alone outside
+    parentheses. A semicolon of a routine body ends nothing: in T-SQL to the end of the batch,
+    in MySQL inside a ``DELIMITER`` block, elsewhere up to the END that closes the routine's
+    first block (``_body_end``). Each part is parsed alone, so a statement and its tokens always
+    belong together; a part that holds a routine body is not parsed. A part that does not begin
     with a word of ``_READ_WORDS`` and holds no table statement is not parsed. A part sqlglot
     cannot parse comes with no statement; when a table begins in it, it comes with the error
     too, which the reader raises when reading the table by its items gives nothing."""
@@ -635,25 +917,53 @@ def _statements(
     hard |= ends
     scan = _placeholder_views(scan, dialect)
     bodies = isinstance(Dialect.get_or_raise(dialect), TSQL)
+    slashes = isinstance(Dialect.get_or_raise(dialect), Oracle)
     tokens = _tokens(scan, dialect)
     parts: list[list[Token]] = [[]]
     whole: set[int] = set()  # the parts that hold the semicolons of a routine body
     body, span = False, 0
-    for tok in tokens:
+    until = -1  # the token that closes the block of a routine written BEGIN ... END
+    level = 0  # parentheses
+    for number, tok in enumerate(tokens):
+        if tok.token_type == TokenType.L_PAREN:
+            level += 1
+        elif tok.token_type == TokenType.R_PAREN:
+            level = max(0, level - 1)
         if tok.token_type == TokenType.SEMICOLON:
             while span < len(spans) and spans[span][1] <= tok.start:
                 span += 1
             inside = span < len(spans) and spans[span][0] <= tok.start
-            if (body or inside) and tok.start not in hard:
+            if ((body or inside) and tok.start not in hard) or number < until:
                 # a semicolon of a routine body ends no statement of the file
                 whole.add(len(parts) - 1)
                 continue
             parts.append([])
             body = False
+            level = 0
+        elif (
+            slashes
+            and tok.token_type == TokenType.SLASH
+            and level == 0
+            and number > until
+            and _alone_on_its_line(scan, tok)
+        ):
+            # Oracle: a line that holds a slash alone ends a statement (SQL*Plus)
+            parts.append([])
         else:
             parts[-1].append(tok)
             if bodies and not body and len(parts[-1]) <= 4:
                 body = _opens_body(parts[-1])
+            if (
+                not bodies
+                and len(parts[-1]) == 1
+                and number > until
+                and not _inside(spans, tok.start)
+                and _routine(tokens[number : number + 9])
+            ):
+                # a routine written BEGIN ... END, outside a DELIMITER block (T-SQL has its
+                # batch rule): its semicolons up to the END of its first block end nothing
+                end = _body_end(tokens, number, dialect, hard)
+                until = -1 if end is None else end
     out: list[tuple[exp.Expr | None, list[Token], AdapterError | None]] = []
     for number, part in enumerate(parts):
         if not part:
@@ -961,6 +1271,10 @@ def _by_items(
     for position in cut_at:
         node = statement.this.expressions[position]
         named = isinstance(node, exp.ColumnDef)
+        if named and _no_column(node, dialect):
+            # an inline index or supplemental logging cut to read: no column is listed, the
+            # table is, as for any table-level item cut
+            named = False
         cut.append(f"{obj['name']}.{_name(node.this)}" if named else obj["name"])
     cut += [obj["name"]] * dropped
     return obj, fallback, sorted(set(cut))
@@ -1176,6 +1490,26 @@ def _table_description(create: exp.Create) -> str | None:
     return _description(props) if isinstance(props, exp.Properties) else None
 
 
+def _no_column(node: exp.ColumnDef, dialect: str) -> bool:
+    """An item of a column list that sqlglot reads as a column and that is none: T-SQL
+    ``INDEX ix (a)`` (INDEX is a reserved word there, so a column of that name is written
+    ``[INDEX]``), and Oracle ``SUPPLEMENTAL LOG ...``."""
+    name = node.this
+    if not isinstance(name, exp.Identifier) or name.args.get("quoted"):
+        return False
+    family = Dialect.get_or_raise(dialect) if dialect else None
+    if isinstance(family, TSQL):
+        return name.name.upper() == "INDEX"
+    if isinstance(family, Oracle):
+        kind = node.args.get("kind")
+        return (
+            name.name.upper() == "SUPPLEMENTAL"
+            and kind is not None
+            and kind.sql().upper().startswith("LOG")
+        )
+    return False
+
+
 def _table(
     create: exp.Create,
     enforced: bool,
@@ -1204,6 +1538,9 @@ def _table(
         constraints.append(item)
 
     for position, node in enumerate(schema.expressions):
+        if isinstance(node, exp.ColumnDef) and _no_column(node, dialect):
+            # an inline index, or supplemental logging: sqlglot reads it as a column
+            continue
         if isinstance(node, exp.ColumnDef):
             type_text, type_cls, repeated, found = _type(
                 node.args.get("kind"), declared.get(position), dialect
@@ -1214,17 +1551,20 @@ def _table(
             described: str | None = None
             for constraint in node.args.get("constraints", []):
                 kind = constraint.args.get("kind")
+                # the name the file gives the key: id INT CONSTRAINT pk_a PRIMARY KEY
+                written = constraint.args.get("this")
+                cname = _name(written) if isinstance(written, exp.Identifier) else None
                 if isinstance(kind, exp.NotNullColumnConstraint) and not kind.args.get(
                     "allow_null"
                 ):
                     nullable = False
                 elif isinstance(kind, exp.PrimaryKeyColumnConstraint):
                     nullable = False
-                    add("primary_key", [node.name], None)
+                    add("primary_key", [node.name], cname)
                 elif isinstance(kind, exp.UniqueColumnConstraint):
-                    add("unique", [node.name], None)
+                    add("unique", [node.name], cname)
                 elif isinstance(kind, exp.Reference):
-                    add("foreign_key", [node.name], None, _reference(kind))
+                    add("foreign_key", [node.name], cname, _reference(kind))
                 elif _description(kind):
                     described = _description(kind)
             field: dict[str, Any] = {
@@ -1478,40 +1818,6 @@ def _written(statement: exp.Create, dialect: str) -> str:
     return node.sql(dialect=dialect) if isinstance(node, exp.Expression) else ""
 
 
-# A snapshot holds no column whose name the schemas' ``field_name`` refuses (a space or a dot).
-_FIELD_NAME = re.compile(pattern("field_name"))
-
-
-def _unheld(objects: list[dict[str, Any]], in_part: list[str] | None) -> None:
-    """A column whose name holds a space or a dot is one the model cannot hold (schemas:
-    ``field_name``). It is left out with every key that uses it, on either side, and listed:
-    ``<table>.<column>`` and ``<table>``."""
-    for obj in objects:
-        bad = [
-            f["name"]
-            for f in obj["fields"]
-            if "path" not in f and _FIELD_NAME.match(f["name"]) is None
-        ]
-        keys = obj.get("constraints") or []
-        lost = [
-            k
-            for k in keys
-            if any(
-                _FIELD_NAME.match(c) is None
-                for c in [*k["fields"], *((k.get("references") or {}).get("fields") or [])]
-            )
-        ]
-        if not bad and not lost:
-            continue
-        obj["fields"] = [f for f in obj["fields"] if f["name"] not in bad]
-        if lost:
-            obj["constraints"] = [k for k in keys if k not in lost]
-            if not obj["constraints"]:
-                del obj["constraints"]
-        if in_part is not None:
-            in_part += [obj["name"], *(f"{obj['name']}.{c}" for c in bad)]
-
-
 def _add_keys(obj: dict[str, Any], keys: list[dict[str, Any]]) -> None:
     """Keys declared after the table (ALTER TABLE ... ADD) join the ones it was created with;
     a key the table already holds is not added twice, and a primary key column is not nullable."""
@@ -1734,7 +2040,9 @@ def _read_ddl(
             not_read.append(line)
     if not_read is not None:
         not_read.sort()
-    _unheld(list(objects.values()), in_part)
+    left_out = unheld(list(objects.values()))
+    if in_part is not None:
+        in_part += left_out
     return list(objects.values()), [c for name in objects for c in fallbacks[name]]
 
 
@@ -1838,7 +2146,7 @@ class GitAdapter:
         if not listed:
             raise AdapterError(f"no file in {repo} matches {patterns}")
         # a key of another file may use a column the model cannot hold
-        _unheld(objects, in_part)
+        in_part += unheld(objects)
         document: dict[str, Any] = {
             "kind": "snapshot",
             "source": source.id,

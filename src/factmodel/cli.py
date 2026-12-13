@@ -15,9 +15,16 @@ from factmodel import status as status_module
 from factmodel import sync as sync_module
 from factmodel.adapters import registry
 from factmodel.adapters import sql as sql_adapter
-from factmodel.adapters.base import AdapterError, dialect_for, today, warehouse_pin, with_date
+from factmodel.adapters.base import (
+    IN_PART,
+    AdapterError,
+    dialect_for,
+    today,
+    warehouse_pin,
+    with_date,
+)
 from factmodel.adapters.export import KEYS_NOT_READ, ExportAdapter
-from factmodel.adapters.git import IN_PART, NOT_READ, PARSER_TYPES, GitAdapter
+from factmodel.adapters.git import NOT_READ, PARSER_TYPES, GitAdapter
 from factmodel.core import derived
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import harness
@@ -277,10 +284,13 @@ def snapshot_command(
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
     except ValidationError as error:
-        # what the source holds does not fit the snapshot schema: one line per error
+        # what the source holds does not fit the snapshot schema: one line per error, with the
+        # value refused (not for a missing key, whose input is the object that lacks it)
         for e in error.errors():
             where = ".".join(str(k) for k in e["loc"])
-            typer.echo(f"snapshot {where}: {e['msg']}", err=True)
+            value = e.get("input")
+            said = f"{value!r}: " if isinstance(value, str | int | float | bool) else ""
+            typer.echo(f"snapshot {where}: {said}{e['msg']}", err=True)
         raise typer.Exit(1) from error
     rel = path.relative_to(root).as_posix()
     count = len(snap.objects)
@@ -337,6 +347,14 @@ def draft_command(
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
     typer.echo(f"{_n(len(drafts), 'draft')}, {len(changed)} written")
+    # a table every column of which was left out (a name with a space or a dot): its draft has
+    # no field, which the entity schema refuses once the draft is copied into the model
+    empty = [d.path for d in drafts if not d.document.get("fields")]
+    if empty:
+        typer.echo(
+            f"{_n(len(empty), 'draft holds', 'drafts hold')} no field, every column left out "
+            f"(extensions.{IN_PART}): {', '.join(empty)}"
+        )
 
 
 @app.command("quote")

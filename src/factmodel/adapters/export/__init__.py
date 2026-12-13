@@ -13,6 +13,11 @@ A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
 found, and both keys of a name used twice in one schema with two targets (the views do not say
 which target belongs to which table, so neither is held).
+
+A column whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left
+out, with every key that uses it on either side, and listed under ``extensions.read_in_part`` as
+``<table>.<column>`` and ``<table>``, as the ``git`` and ``sql`` adapters do. The keys the
+snapshot does not hold are found first, so a key lost with such a column is listed only there.
 """
 
 import csv
@@ -24,10 +29,12 @@ from types import ModuleType
 from typing import Any
 
 from factmodel.adapters.base import (
+    IN_PART,
     AdapterError,
     dialect_for,
     enforces_foreign_keys,
     today,
+    unheld,
     warehouse_pin,
 )
 from factmodel.adapters.types import type_class
@@ -261,6 +268,9 @@ def build(
             obj["constraints"] = constraints
         module.extras(name, columns, rows, obj)
         objects.append(obj)
+    # the keys first: a key lost with a column the model cannot hold is told by read_in_part
+    lost = keys_not_held(rows, objects)
+    partly = sorted(set(unheld(objects)))
     target = source.location or source.id
     document: dict[str, Any] = {
         "kind": "snapshot",
@@ -271,9 +281,9 @@ def build(
         "pin": warehouse_pin(engine, target, taken_on),
         "objects": sorted(objects, key=lambda o: o["name"]),
     }
-    lost = keys_not_held(rows, objects)
-    if lost:
-        document["extensions"] = {KEYS_NOT_READ: lost}
+    extensions = {KEYS_NOT_READ: lost, IN_PART: partly}
+    if lost or partly:
+        document["extensions"] = {key: value for key, value in extensions.items() if value}
     return Snapshot.model_validate(document)
 
 

@@ -42,5 +42,6 @@ nav:
   - Skills: skills/index.md
   - Guides:
       - BigQuery adopters: docs/adopters/bigquery.md
+      - Reading DDL: docs/adapters/reading-ddl.md
       - Adapter packaging: docs/adapters/packaging.md
       - Exporters: docs/exporters/round-trip-notes.md

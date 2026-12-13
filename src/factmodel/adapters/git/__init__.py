@@ -118,8 +118,9 @@ of them is ``END`` alone before the next routine (PostgreSQL's ``END`` that comm
 statement, and all after it up to the semicolon, as one string, so in a script block that is no
 routine the first statement of the block is not seen, as before. A table or view created inside
 a T-SQL ``IF`` block with ``AS SELECT``, or a view there that does not read, is passed over
-without a word. An Oracle routine declared with ``IS`` or ``AS`` and no ``DECLARE`` ends at its
-first semicolon, and its pieces are passed over.
+without a word. An Oracle routine that declares something between ``IS`` or ``AS`` and ``BEGIN``
+ends at its first semicolon, and the rest is read as statements of the file (PL/SQL holds no
+plain ``CREATE TABLE``, so a valid routine adds nothing).
 
 Descriptions come from ``COMMENT ON TABLE | VIEW | MATERIALIZED VIEW | FOREIGN TABLE | COLUMN``,
 from inline column comments and, in SQL Server, from ``EXEC | EXECUTE

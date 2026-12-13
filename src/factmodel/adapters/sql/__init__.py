@@ -6,7 +6,8 @@ third-party dialects send catalog queries the engine does not answer), the adapt
 standard ``INFORMATION_SCHEMA`` views instead, the same rows the ``export`` adapter reads.
 The connection string comes only from the environment variable the source names in
 ``dsn_env``; it is never written to a file or a log. Whether constraints are enforced follows
-``vocabulary:engine_enforces_foreign_keys``. Needs the extra ``[sql]`` and a driver extra for
+``vocabulary:engine_enforces_foreign_keys``: the adapter does not read from the catalog whether a
+key was switched off or never validated (D-028). Needs the extra ``[sql]`` and a driver extra for
 the engine (for example ``[postgres]`` or ``[duckdb]``).
 
 A column whose name holds a space or a dot is left out, with every key that uses it, and listed

@@ -109,27 +109,26 @@ def test_a_change_the_snapshot_cannot_hold_is_named(statement: str) -> None:
     assert [f["name"] for f in objects["orders"]["fields"]] == ["id", "customer_id", "code"]
 
 
-@pytest.mark.parametrize(
-    ("dialect", "ddl"),
-    [
-        (
-            "tsql",
-            "CREATE TABLE dbo.c (Id INT)\nGO\nCREATE TABLE dbo.o (Id INT, CId INT)\nGO\n"
-            "ALTER TABLE [dbo].[o]  WITH NOCHECK ADD  CONSTRAINT [FK] FOREIGN KEY([CId])\n"
-            "REFERENCES [dbo].[c] ([Id])\nGO\n",
-        ),
-        (
-            "tsql",
-            "CREATE TABLE dbo.c (Id INT)\nGO\nCREATE TABLE dbo.o (Id INT, CId INT)\nGO\n"
-            "ALTER TABLE dbo.o ADD Note NVARCHAR(50) NULL\nGO\n",
-        ),
-    ],
-    ids=["tsql with nocheck", "tsql add column"],
-)
-def test_a_key_or_a_column_sqlglot_reads_as_a_command_is_named(dialect: str, ddl: str) -> None:
-    objects, not_read = _read(ddl, dialect)
+def test_a_column_sqlglot_reads_as_a_command_is_named() -> None:
+    ddl = (
+        "CREATE TABLE dbo.c (Id INT)\nGO\nCREATE TABLE dbo.o (Id INT, CId INT)\nGO\n"
+        "ALTER TABLE dbo.o ADD Note NVARCHAR(50) NULL\nGO\n"
+    )
+    objects, not_read = _read(ddl, "tsql")
     assert not_read == [5]
     assert _keys(objects["o"]) == []
+
+
+def test_a_key_added_with_nocheck_is_held_and_not_enforced() -> None:
+    ddl = (
+        "CREATE TABLE dbo.c (Id INT)\nGO\nCREATE TABLE dbo.o (Id INT, CId INT)\nGO\n"
+        "ALTER TABLE [dbo].[o]  WITH NOCHECK ADD  CONSTRAINT [FK] FOREIGN KEY([CId])\n"
+        "REFERENCES [dbo].[c] ([Id])\nGO\n"
+    )
+    objects, not_read = _read(ddl, "tsql")
+    assert not_read == []
+    (key,) = objects["o"]["constraints"]
+    assert (key["name"], key["fields"], key["enforced"]) == ("FK", ["CId"], False)
 
 
 NOT_NAMED = {
@@ -142,8 +141,8 @@ NOT_NAMED = {
     "('2026-01-01') TO ('2027-01-01');",
     "replica identity": "ALTER TABLE ONLY orders REPLICA IDENTITY FULL;",
     "sequence": "ALTER SEQUENCE public.orders_id_seq OWNED BY public.orders.id;",
-    "unique index": "CREATE UNIQUE INDEX o_code ON public.orders USING btree (code);",
-    # a dropped constraint: the snapshot holds the table as its CREATE TABLE wrote it
+    "plain index": "CREATE INDEX o_code ON public.orders USING btree (code);",
+    # a check, which the snapshot does not hold
     "drop constraint": "ALTER TABLE orders DROP CONSTRAINT o_ck;",
 }
 

@@ -1,9 +1,9 @@
 """The page ``docs/adapters/reading-ddl.md``: what it says is what the code does.
 
 ``STATEMENTS`` pairs words of the page with the tests that hold them, here or in another file.
-Every list item and every table row of the page holds such words, every test named exists, and
-the messages of sections 2 and 3 are taken from the page and compared with what ``fact
-snapshot`` prints."""
+Every list item and every table row of the page holds such words, a limit of section 5 is bound
+whole, what happens included, every test named exists, and the messages of sections 2 and 3 are
+taken from the page and compared with what ``fact snapshot`` prints."""
 
 import re
 import subprocess
@@ -14,7 +14,8 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from factmodel.adapters.base import AdapterError
+from factmodel.adapters.base import AdapterError, enforces_foreign_keys
+from factmodel.adapters.export import standard_constraints
 from factmodel.adapters.git import read_ddl
 from factmodel.cli import app
 from factmodel.model.types import Snapshot
@@ -40,6 +41,7 @@ GIT = "adapters/test_git.py"
 NOTICES = "adapters/test_snapshot_notices.py"
 UNHELD = "adapters/test_unheld_columns.py"
 ROWS = "adapters/test_standard_rows.py"
+SAID = "adapters/test_held_or_said.py"
 
 # words of the page -> the tests that hold them
 STATEMENTS: dict[str, list[str]] = {
@@ -69,12 +71,31 @@ STATEMENTS: dict[str, list[str]] = {
         f"{GIT}::test_composite_and_table_level_constraints",
     ],
     "its inner fields are not listed": [f"{HERE}::test_an_array_and_a_struct_are_one_column_each"],
-    "The names its query gives, each of type `UNKNOWN` and nullable": [
-        f"{HERE}::test_a_view_holds_the_names_its_query_gives"
+    "by position; without a list, the names its query gives": [
+        f"{HERE}::test_a_view_holds_the_names_its_query_gives",
+        f"{SAID}::test_a_view_has_the_names_it_gives_its_columns",
     ],
     "when the file says `NOT NULL` or when it is in the primary key": [
         f"{HERE}::test_a_column_is_not_nullable_by_not_null_or_by_the_primary_key",
         f"{KEYS}::test_a_key_from_another_file_joins_the_table",
+    ],
+    "neither counts when it is written `DISABLE` or `NOVALIDATE`": [
+        f"{SAID}::test_oracle_keys_with_their_state_words"
+    ],
+    "A unique index on plain columns, over all rows, is a unique key": [
+        f"{SAID}::test_a_unique_index_on_plain_columns_is_a_unique_key"
+    ],
+    "Every key names only columns the snapshot holds": [
+        f"{SAID}::test_a_key_on_what_is_not_held_is_left_out_and_said"
+    ],
+    "(PostgreSQL, MySQL, SQL Server, Oracle and DuckDB) and the file does not say": [
+        f"{HERE}::test_enforced_comes_from_the_engine_and_the_file",
+        f"{SAID}::test_enforced_follows_the_words_of_the_key",
+    ],
+    "on the key or in a later `ALTER TABLE` of any file. MySQL `REFERENCES` "
+    "on a column is `false` too: before 9.0 the server ignores it. Nothing turns a key back on": [
+        f"{SAID}::test_a_later_statement_of_any_file_switches_a_key_off",
+        f"{SAID}::test_what_validates_a_key_is_named_only_for_one_held_as_not_enforced",
     ],
     "written in the table, on the column, or added by `ALTER TABLE`": [
         f"{GIT}::test_composite_and_table_level_constraints",
@@ -95,6 +116,12 @@ STATEMENTS: dict[str, list[str]] = {
     "named `<kind>_<table>_<columns>`, such as `primary_key_orders_id`": [
         f"{KEYS}::test_a_key_added_with_no_name_is_named_for_its_type_table_and_columns",
         f"{COLUMNS}::test_a_key_written_on_its_column_with_no_name_keeps_the_made_name",
+    ],
+    "a MySQL key has the name of its index, `UNIQUE KEY uq (b)`": [
+        f"{SAID}::test_a_mysql_key_has_the_name_of_its_index_and_whole_columns"
+    ],
+    "From any file, and a later one replaces an earlier one": [
+        f"{SAID}::test_a_description_joins_from_any_file_or_is_named"
     ],
     "`COMMENT ON` a table, a view or a column": [
         f"{HERE}::test_comment_on_a_table_a_view_and_a_column",
@@ -122,6 +149,9 @@ STATEMENTS: dict[str, list[str]] = {
     "| `types_from_parser` | `<table>.<column>` |": [
         f"{HERE}::test_the_notice_lines_are_the_ones_the_page_gives"
     ],
+    "| `schemas_read_as_one` | `<schema>`, of the objects held |": [
+        f"{HERE}::test_the_notice_lines_are_the_ones_the_page_gives"
+    ],
     "| `keys_not_read` | `<table>.<constraint>`, a foreign key |": [
         f"{NOTICES}::test_foreign_keys_the_snapshot_does_not_hold_give_one_notice",
         f"{UNHELD}::test_the_sql_adapter_reading_the_standard_views_writes_both_lists",
@@ -129,16 +159,34 @@ STATEMENTS: dict[str, list[str]] = {
     "`CREATE TABLE ... AS SELECT`, `LIKE o`, `CLONE` and `PARTITION OF` name no columns": [
         f"{LOST}::test_a_table_statement_that_gives_no_object_is_named"
     ],
+    "`SELECT ... INTO` makes a table in T-SQL and PostgreSQL, a T-SQL `EXEC` may create": [
+        f"{SAID}::test_what_creates_a_table_or_a_view_is_held_or_named"
+    ],
     "some views do not read": [f"{WHOLE}::test_a_view_that_does_not_read_is_named"],
-    "changes `NOT NULL` or renames the table is named, not applied": [
-        f"{KEYS}::test_a_change_the_snapshot_cannot_hold_is_named"
+    "changes `NOT NULL`, renames the table or sets a description is named, not applied": [
+        f"{KEYS}::test_a_change_the_snapshot_cannot_hold_is_named",
+        f"{SAID}::test_a_change_of_a_column_is_named_however_it_is_written",
+    ],
+    "a statement that drops or renames an object or a key the snapshot holds": [
+        f"{SAID}::test_what_drops_or_renames_a_held_object_is_named",
+        f"{SAID}::test_what_drops_a_held_key_is_named",
+    ],
+    "One that stands before the `CREATE` in the same file, as a dump writes it, is not named": [
+        f"{SAID}::test_what_drops_or_renames_a_held_object_is_named",
+        f"{SAID}::test_what_drops_a_held_key_is_named",
     ],
     "The key is for a table no file creates": [
         f"{KEYS}::test_a_key_for_a_table_no_file_holds_is_named_in_its_place"
     ],
-    "(T-SQL `WITH NOCHECK`, Oracle `ENABLE`)": [
-        f"{KEYS}::test_a_key_or_a_column_sqlglot_reads_as_a_command_is_named",
-        f"{WHOLE}::test_an_alter_table_is_read_up_to_the_next_statement_and_never_cut_at_its_own_end",
+    "names a column or a table that is not held as written": [
+        f"{SAID}::test_a_key_on_what_is_not_held_is_left_out_and_said"
+    ],
+    "on a key that is held as not enforced. The key stays `enforced: false`": [
+        f"{SAID}::test_what_validates_a_key_is_named_only_for_one_held_as_not_enforced",
+        f"{SAID}::test_t_sql_with_check_check_constraint_is_named_and_not_applied",
+    ],
+    "The snapshot holds its table or its column in another case only": [
+        f"{SAID}::test_a_description_joins_from_any_file_or_is_named"
     ],
     "`bit varying(8)` gives `bit`": [
         f"{ITEMS}::test_a_type_pg_dump_writes_is_cut_to_what_sqlglot_reads"
@@ -149,6 +197,21 @@ STATEMENTS: dict[str, list[str]] = {
     "A key written in it is lost too": [
         f"{LOST}::test_a_table_sqlglot_does_not_read_whole_is_read_by_its_items",
         f"{ITEMS}::test_a_memory_optimized_table_loses_its_hash_key_and_is_listed",
+    ],
+    "A MySQL key on the first characters of a column, `n(10)`, is held on the column": [
+        f"{SAID}::test_a_mysql_key_has_the_name_of_its_index_and_whole_columns"
+    ],
+    "on a column the table does not hold, or to a column its target does not hold": [
+        f"{SAID}::test_a_key_on_what_is_not_held_is_left_out_and_said"
+    ],
+    "A table with `LIKE a` in its list or with `INHERITS` keeps only the columns it writes": [
+        f"{SAID}::test_columns_taken_from_another_table_are_named"
+    ],
+    "A view loses a star and every expression with no name of its own": [
+        f"{SAID}::test_a_view_has_the_names_it_gives_its_columns"
+    ],
+    "A name stands without its schema. Use one source for each schema": [
+        f"{SAID}::test_the_schemas_of_the_objects_are_said_when_there_are_two"
     ],
     "is left out, with every key that uses it": [
         f"{WHOLE}::test_a_column_named_with_a_space_or_a_dot_is_left_out_with_its_keys",
@@ -178,11 +241,12 @@ STATEMENTS: dict[str, list[str]] = {
             "Two objects of one name in a file",
             "Two objects of one name in two files",
             "`REFERENCES t` with no column, and no primary key of `t` to take",
-            "A MySQL key on the first characters of a column, `PRIMARY KEY (n(10))`",
-            "A file that is not UTF-8",
+            "A file that is not UTF-8, or holds a NUL character, as UTF-16 without its mark does",
             "A file name that holds a line end",
             "No file matches `include`",
             "An engine with no default dialect",
+            "A dialect sqlglot does not know",
+            "`location` is a folder inside the repository, at a commit",
             "A revision that does not exist",
         )
     },
@@ -213,6 +277,10 @@ STATEMENTS: dict[str, list[str]] = {
         f"{COUNT}::test_begin_and_end_as_values_in_every_place_of_a_body",
         f"{WHOLE}::test_a_tsql_routine_body_is_one_statement_and_is_not_searched",
     ],
+    "unless that string begins with `CREATE TABLE` or `CREATE VIEW`": [
+        f"{HERE}::test_what_the_page_says_is_passed_over_is_not_named",
+        f"{SAID}::test_what_creates_a_table_or_a_view_is_held_or_named",
+    ],
     "`GRANT`, `DENY` and `REVOKE`": [f"{WHOLE}::test_a_grant_is_not_searched_for_tables"],
     "`TEMP`, `TEMPORARY`, T-SQL `#name`": [
         f"{WHOLE}::test_a_temporary_table_or_view_is_no_object_and_is_not_named"
@@ -220,72 +288,30 @@ STATEMENTS: dict[str, list[str]] = {
     "An Oracle `GLOBAL TEMPORARY` table is held": [
         f"{WHOLE}::test_an_oracle_global_temporary_table_is_held"
     ],
-    "Checks, defaults, indexes (a unique index too), owners, attached partitions": [
+    "An index that is not unique, and a unique index on an expression or with a `WHERE`": [
+        f"{SAID}::test_a_unique_index_on_plain_columns_is_a_unique_key"
+    ],
+    "Checks, defaults, owners, a move to another schema, attached partitions": [
         f"{KEYS}::test_an_alter_with_nothing_to_hold_is_not_named",
         f"{HERE}::test_what_the_page_says_is_passed_over_is_not_named",
     ],
-    "Schemas, types, sequences and streams": [
+    "It validates no row, so a key that was switched off stays not trusted": [
+        f"{SAID}::test_a_later_statement_of_any_file_switches_a_key_off"
+    ],
+    "Schemas, types, sequences and streams, and `DROP SCHEMA` or `DROP DATABASE`": [
         f"{LOST}::test_another_statement_is_not_named",
         f"{HERE}::test_what_the_page_says_is_passed_over_is_not_named",
     ],
-    "A comment on a trigger, a comment set to `NULL`": [
-        f"{WHOLE}::test_a_comment_that_does_not_read_is_named_unless_it_ends_is_null"
-    ],
-    "another extended property, and a description of an object the snapshot does not hold": [
+    "a description of a table no file creates or of a column its table does not hold": [
         f"{WHOLE}::test_a_property_on_another_thing_is_passed_over",
-        f"{HERE}::test_what_the_page_says_is_passed_over_is_not_named",
+        f"{SAID}::test_a_description_joins_from_any_file_or_is_named",
     ],
-    "`DROP TABLE`, MySQL `RENAME TABLE` and `sp_rename`: the table stays": [
-        f"{HERE}::test_a_table_dropped_or_renamed_outside_alter_table_stays"
+    "A comment set to `NULL` removes the one before it": [
+        f"{SAID}::test_a_description_joins_from_any_file_or_is_named"
     ],
-    # 5. limits
-    "tables of different names are read together and nothing says so": [
-        f"{HERE}::test_tables_of_two_schemas_are_read_together"
-    ],
-    "such as `CREATE OR REPLACE VIEW` twice for one view": [
-        f"{HERE}::test_a_view_replaced_later_stops_the_snapshot"
-    ],
-    "Names are compared as written": [f"{HERE}::test_names_are_compared_as_written"],
-    "The description is not set and nothing says so. A key joins its table from any file": [
-        f"{HERE}::test_a_description_in_another_file_is_lost",
-        f"{KEYS}::test_a_key_from_another_file_joins_the_table",
-    ],
-    "`true` for PostgreSQL, MySQL, SQL Server, Oracle and DuckDB, `false` for any other": [
-        f"{HERE}::test_enforced_comes_from_the_engine"
-    ],
-    "`NOT ENFORCED` in the file is not read": [f"{HERE}::test_enforced_comes_from_the_engine"],
-    "| A column named with a space or a dot | It is left out": [
-        f"{WHOLE}::test_a_column_named_with_a_space_or_a_dot_is_left_out_with_its_keys"
-    ],
-    "A table of only such columns stays, with no column; `fact draft` names its draft": [
-        f"{HERE}::test_a_table_of_only_unheld_columns_gives_a_draft_the_gate_refuses"
-    ],
-    "The columns taken from the other table are not held and nothing says so": [
-        f"{HERE}::test_columns_taken_from_another_table_are_not_held"
-    ],
-    "The view has one column named `*`": [f"{HERE}::test_a_view_holds_the_names_its_query_gives"],
-    "it is named `unique_<table>_b`": [f"{HERE}::test_a_mysql_unique_key_loses_its_name"],
-    "T-SQL: `CREATE TABLE ... AS SELECT`, or a view, inside an `IF` block": [
-        f"{HERE}::test_a_t_sql_if_block"
-    ],
-    "The first statement of the block is not seen": [
-        f"{HERE}::test_a_bigquery_script_block_hides_its_first_statement"
-    ],
-    "It ends at its first semicolon, and the rest is read as statements of the file": [
-        f"{HERE}::test_an_oracle_routine_with_declarations_ends_at_its_first_semicolon"
-    ],
-    "It ends the statement, as in SQL*Plus. A view loses what follows it": [
-        f"{HERE}::test_an_oracle_division_sign_alone_on_its_line_ends_the_statement"
-    ],
-    "so a table after the first semicolon of the body is an object": [
-        f"{HERE}::test_a_body_with_no_semicolon_before_its_end"
-    ],
-    "all between the routine and that `END` is not read": [
-        f"{HERE}::test_a_body_with_no_semicolon_before_its_end",
-        f"{COUNT}::test_limit_an_end_alone_after_a_block_never_closed_closes_it",
-    ],
-    "so a table the body creates is an object": [
-        f"{COUNT}::test_limit_a_body_that_creates_a_routine_of_its_own_reads_as_before"
+    "A temporary table, a check, a default, and a key dropped by a name the engine made": [
+        f"{SAID}::test_what_drops_or_renames_a_held_object_is_named",
+        f"{SAID}::test_what_drops_a_held_key_is_named",
     ],
     # 6. dialect, encodings and file names
     "the `engine` gives the default one (`mssql` gives `tsql`)": [
@@ -294,14 +320,16 @@ STATEMENTS: dict[str, list[str]] = {
     "UTF-8, with or without a byte order mark, and UTF-16 with one": [
         f"{SCRIPTS}::test_a_file_reads_the_same_in_every_encoding_it_may_have"
     ],
-    "UTF-16 without the mark is not recognised": [
-        f"{HERE}::test_utf_16_without_a_mark_gives_no_table"
+    "UTF-16 without the mark stops the snapshot": [
+        f"{HERE}::test_utf_16_without_a_mark_stops",
+        f"{SAID}::test_a_file_that_holds_a_nul_character_is_not_text",
     ],
-    "at a commit, a folder inside it stops the snapshot": [
-        f"{HERE}::test_a_location_inside_the_repository_stops"
+    "at a commit, a folder inside it stops the snapshot, and with `revision: worktree`": [
+        f"{HERE}::test_a_location_inside_the_repository_stops_at_a_commit"
     ],
-    "every file that ends in `.sql` is read, and one that ends in `.SQL` is not": [
-        f"{HERE}::test_the_files_read_with_no_include"
+    "it is matched as written, case included. Without it, every file that ends in `.sql`": [
+        f"{HERE}::test_the_files_read_with_no_include",
+        f"{SAID}::test_the_ending_counts_in_any_case_only_without_include",
     ],
     "reads the files on disk, also those not committed": [
         f"{GIT}::test_worktree_read_pins_the_blob",
@@ -313,9 +341,142 @@ STATEMENTS: dict[str, list[str]] = {
     ],
 }
 
+# 5. the limits, each row whole: what is in the file, and what happens
+TAKEN = f"{SAID}::test_columns_taken_from_another_table_are_named"
+CREATES = f"{LOST}::test_a_table_statement_that_gives_no_object_is_named"
+LIMITS: dict[tuple[str, str], list[str]] = {
+    (
+        (
+            "Columns from another table or query: `LIKE a`, `INHERITS`, `CREATE TABLE ... AS "
+            "SELECT`, `CLONE`, `PARTITION OF`, a star"
+        ),
+        (
+            "They are not copied. The table or view is listed under `read_in_part`, or the "
+            "statement under `statements_not_read` when it gives no object."
+        ),
+    ): [TAKEN, f"{SAID}::test_a_view_has_the_names_it_gives_its_columns", CREATES],
+    (
+        (
+            "A change after the table: a column added, dropped, renamed or retyped, `NOT NULL` "
+            "changed, a table or a key dropped or renamed"
+        ),
+        (
+            "The statement is listed under `statements_not_read`; the table stays as its `CREATE "
+            "TABLE` wrote it."
+        ),
+    ): [
+        f"{KEYS}::test_a_change_the_snapshot_cannot_hold_is_named",
+        f"{SAID}::test_what_drops_or_renames_a_held_object_is_named",
+        f"{SAID}::test_what_drops_a_held_key_is_named",
+    ],
+    (
+        ("A name written in two cases: `Orders`, then `ALTER TABLE orders`"),
+        (
+            "Names are compared as written, whatever the engine does. The key, the description or"
+            " the drop that misses by case only is not applied; it is listed under "
+            "`statements_not_read`, or its table under `read_in_part` for a key written in "
+            "`CREATE TABLE`."
+        ),
+    ): [
+        f"{HERE}::test_names_are_compared_as_written",
+        f"{SAID}::test_a_key_on_what_is_not_held_is_left_out_and_said",
+        f"{SAID}::test_a_description_joins_from_any_file_or_is_named",
+        f"{SAID}::test_what_drops_or_renames_a_held_object_is_named",
+    ],
+    (
+        ("Objects of several schemas"),
+        (
+            "They are read together, each name without its schema, and the schemas are listed "
+            "under `schemas_read_as_one`. Two objects of one name stop the snapshot."
+        ),
+    ): [
+        f"{HERE}::test_tables_of_two_schemas_are_read_together",
+        f"{SAID}::test_the_schemas_of_the_objects_are_said_when_there_are_two",
+    ],
+    (
+        ("A column named with a space or a dot"),
+        (
+            "It is left out and listed under `read_in_part`. A table of only such columns stays, "
+            "with no column; `fact draft` names its draft, and the gate refuses that draft in a "
+            "model."
+        ),
+    ): [
+        f"{WHOLE}::test_a_column_named_with_a_space_or_a_dot_is_left_out_with_its_keys",
+        f"{HERE}::test_a_table_of_only_unheld_columns_gives_a_draft_the_gate_refuses",
+    ],
+    (
+        (
+            "A statement that replaces an earlier one, such as `CREATE OR REPLACE VIEW` twice for"
+            " one view"
+        ),
+        (
+            "The snapshot stops: two objects of one name. Point `include` at the final schema, "
+            "not at migrations."
+        ),
+    ): [f"{HERE}::test_a_view_replaced_later_stops_the_snapshot"],
+    (
+        ("A key dropped by a name the engine made, such as `t_pkey`"),
+        (
+            "It is not seen: the reader does not know the names an engine gives. The key stays in"
+            " the snapshot."
+        ),
+    ): [f"{SAID}::test_what_drops_a_held_key_is_named"],
+    (
+        (
+            "A MySQL key on the first characters of a column that sqlglot does not read, `PRIMARY"
+            " KEY (i, n(10) DESC)`"
+        ),
+        ("The key is lost and its table is listed under `read_in_part`."),
+    ): [f"{SAID}::test_a_mysql_key_has_the_name_of_its_index_and_whole_columns"],
+    (
+        ("`enforced` in a snapshot of the `sql` or the `export` adapter"),
+        (
+            "It is the engine's value: these adapters do not read from the catalog whether a key "
+            "was switched off."
+        ),
+    ): [f"{HERE}::test_the_standard_views_give_the_engine_s_value"],
+    (
+        ("Oracle: a routine that declares something between `IS` or `AS` and `BEGIN`"),
+        (
+            "It ends at its first semicolon, and the rest is read as statements of the file. "
+            "PL/SQL holds no plain `CREATE TABLE`, so a valid routine adds nothing."
+        ),
+    ): [f"{HERE}::test_an_oracle_routine_with_declarations_ends_at_its_first_semicolon"],
+    (
+        ("Oracle: a division sign alone on its line, outside parentheses"),
+        ("It ends the statement, as in SQL*Plus. A view loses what follows it."),
+    ): [f"{HERE}::test_an_oracle_division_sign_alone_on_its_line_ends_the_statement"],
+    (
+        ("A routine whose last statement has no semicolon before `END`"),
+        (
+            "Its body is not recognised, so a table after the first semicolon of the body is an "
+            "object. If a later statement is `END` alone, all between the routine and that `END` "
+            "is not read."
+        ),
+    ): [
+        f"{HERE}::test_a_body_with_no_semicolon_before_its_end",
+        f"{COUNT}::test_limit_an_end_alone_after_a_block_never_closed_closes_it",
+    ],
+    (
+        ("A routine that creates a routine of its own"),
+        ("Its body is not recognised, so a table the body creates is an object."),
+    ): [f"{COUNT}::test_limit_a_body_that_creates_a_routine_of_its_own_reads_as_before"],
+}
+
+
+def _limit_rows() -> list[tuple[str, str]]:
+    rows = PAGE.split("## 5. ")[1].split("## 6. ")[0].splitlines()
+    cells = [row[2:-2].split(" | ") for row in rows if row.startswith("| ")][2:]
+    return [(cell, happens) for cell, happens in cells]
+
+
+def test_every_limit_of_the_page_is_bound_whole() -> None:
+    assert _limit_rows() == list(LIMITS)
+
 
 def test_every_item_and_row_of_the_page_names_a_test_that_exists() -> None:
-    for words, tests in STATEMENTS.items():
+    limits = {f"| {cell} | {happens} |": tests for (cell, happens), tests in LIMITS.items()}
+    for words, tests in {**STATEMENTS, **limits}.items():
         assert PAGE.count(words) >= 1, f"not on the page: {words}"
         for test in tests:
             path, name = test.split("::")
@@ -328,9 +489,9 @@ def test_every_item_and_row_of_the_page_names_a_test_that_exists() -> None:
         if line.startswith("- ")
         or (line.startswith("| ") and not line.startswith(("| ---", "| List", "| Cause", "| In ")))
     ]
-    assert len(lines) == 8 + 4 + 8 + 12 + 9 + 15 + 4
+    assert len(lines) == 9 + 5 + 13 + 13 + 12 + 13 + 4
     for line in lines:
-        assert any(words in line for words in STATEMENTS), f"no test for: {line}"
+        assert line in limits or any(words in line for words in STATEMENTS), f"no test for: {line}"
 
 
 def test_the_page_is_in_the_navigation_and_linked_from_the_adapter_line() -> None:
@@ -408,7 +569,7 @@ def test_an_array_and_a_struct_are_one_column_each() -> None:
 
 
 def test_a_view_holds_the_names_its_query_gives() -> None:
-    objects, lines, _ = _read(
+    objects, lines, in_part = _read(
         "CREATE TABLE a (id int NOT NULL);\n"
         "CREATE VIEW v AS SELECT id, id + 1 AS next FROM a;\n"
         "CREATE VIEW star AS SELECT * FROM a;\n"
@@ -418,9 +579,9 @@ def test_a_view_holds_the_names_its_query_gives() -> None:
         ("id", "UNKNOWN", True),
         ("next", "UNKNOWN", True),
     ]
-    assert _columns(objects["star"]) == ["*"]
-    assert _columns(objects["named"]) == ["id", "again"]
-    assert lines == []
+    assert _columns(objects["star"]) == []
+    assert _columns(objects["named"]) == ["p", "q"]
+    assert (lines, in_part) == ([], ["star"])
 
 
 def test_a_column_is_not_nullable_by_not_null_or_by_the_primary_key() -> None:
@@ -455,6 +616,11 @@ LOSSES: dict[str, tuple[str, str, list[str]]] = {
         "snowflake",
         "CREATE TABLE IDENTIFIER('t') (a INT, b STRING);\n",
         ["t.a", "t.b"],
+    ),
+    "schemas_read_as_one": (
+        "postgres",
+        "CREATE TABLE sales.a (id int);\nCREATE TABLE hr.b (id int);\n",
+        ["hr", "sales"],
     ),
 }
 
@@ -498,14 +664,12 @@ STOPS: list[tuple[dict[str, str | bytes], dict[str, Any]]] = [
         {},
     ),
     ({"ddl/shop.sql": "CREATE TABLE b (a_id int REFERENCES a);\n"}, {}),
-    (
-        {"ddl/shop.sql": "CREATE TABLE a (n varchar(50), PRIMARY KEY (n(10)));\n"},
-        {"engine": "mysql"},
-    ),
     ({"ddl/shop.sql": "CREATE TABLE a (id int); -- caf\xe9\n".encode("latin-1")}, {}),
     ({"ddl/a\nb.sql": A}, {}),
     ({"other/shop.sql": A}, {}),
     ({"ddl/shop.sql": A}, {"engine": "teradata"}),
+    ({"ddl/shop.sql": A}, {"dialect": "nope"}),
+    ({"ddl/shop.sql": A}, {"location": "../shop-schema/ddl"}),
     ({"ddl/shop.sql": A}, {"revision": "nope"}),
 ]
 
@@ -530,10 +694,7 @@ def test_each_message_that_stops_a_snapshot_is_the_one_the_page_gives(
     printed = result.stderr.rstrip("\n").replace(
         str((root / ".." / "shop-schema").resolve()), "<repository>"
     )
-    if said.endswith("then more lines"):
-        assert printed.splitlines()[0] == message and len(printed.splitlines()) > 1
-    else:
-        assert printed == message
+    assert printed == message
     assert list((root / "sources" / "snapshots").glob("shop-ddl@*")) == []
     assert "current_pin" not in (root / "sources" / "shop-ddl.yaml").read_text(encoding="utf-8")
 
@@ -568,7 +729,13 @@ def test_a_quoted_name_or_a_comment_that_is_never_closed_stops(dialect: str, tex
             "    NULL;\n  END q;\nEND p;\n/",
         ),
         ("postgres", "CREATE SEQUENCE s;"),
-        ("postgres", "CREATE UNIQUE INDEX ix ON a (id);"),
+        ("postgres", "CREATE INDEX ix ON a (id);"),
+        ("postgres", "CREATE UNIQUE INDEX ix ON a (id) WHERE id > 1;"),
+        ("postgres", "DROP SCHEMA s CASCADE;\nDROP DATABASE d;"),
+        ("postgres", "ALTER TABLE a SET SCHEMA s;\nALTER TABLE a DISABLE TRIGGER ALL;"),
+        ("postgres", "DO $$ BEGIN EXECUTE 'DROP TABLE a'; END $$;"),
+        ("tsql", "GO\nALTER SCHEMA s TRANSFER dbo.a;\nGO\nEXEC('DROP TABLE a');\nGO"),
+        ("oracle", "BEGIN\n  EXECUTE IMMEDIATE 'CREATE TABLE c (id NUMBER)';\nEND;\n/"),
         ("postgres", "COMMENT ON COLUMN gone.id IS 'x';\nCOMMENT ON TABLE gone IS 'x';"),
     ],
 )
@@ -584,25 +751,20 @@ def test_what_the_page_says_is_passed_over_is_not_named(dialect: str, statement:
     assert "constraints" not in objects["a"] and "description" not in objects["a"]
 
 
-@pytest.mark.parametrize(
-    ("dialect", "statement"),
-    [
-        ("postgres", "DROP TABLE a;"),
-        ("mysql", "RENAME TABLE a TO b;"),
-        ("tsql", "EXEC sp_rename 'a', 'b';"),
-    ],
-)
-def test_a_table_dropped_or_renamed_outside_alter_table_stays(dialect: str, statement: str) -> None:
-    objects, lines, in_part = _read(A + statement, dialect)
-    assert (list(objects), lines, in_part) == (["a"], [], [])
-
-
 # --- 5. limits ---------------------------------------------------------------------------
 
 
-def test_tables_of_two_schemas_are_read_together() -> None:
-    objects, lines, in_part = _read("CREATE TABLE s1.t (id int);\nCREATE TABLE s2.u (id int);")
-    assert (list(objects), lines, in_part) == (["t", "u"], [], [])
+def test_tables_of_two_schemas_are_read_together(tmp_path: Path) -> None:
+    root = _model(
+        tmp_path, {"ddl/a.sql": "CREATE TABLE s1.t (id int);\nCREATE TABLE s2.u (id int);\n"}
+    )
+    result = _snapshot(root)
+    assert result.output.splitlines()[1:] == [
+        "2 schemas read as one (extensions.schemas_read_as_one)"
+    ]
+    snap = _written(root)
+    assert [o.name for o in snap.objects] == ["t", "u"]
+    assert (snap.extensions or {})["schemas_read_as_one"] == ["s1", "s2"]
 
 
 def test_a_view_replaced_later_stops_the_snapshot() -> None:
@@ -621,31 +783,7 @@ def test_names_are_compared_as_written(tmp_path: Path) -> None:
     snap = _written(root)
     (orders,) = snap.objects
     assert (orders.name, orders.description, orders.constraints) == ("Orders", None, None)
-    assert (snap.extensions or {})["statements_not_read"] == ["ddl/shop.sql:3"]
-
-
-@pytest.mark.parametrize(
-    ("engine", "said"),
-    [
-        ("postgres", "COMMENT ON TABLE a IS 'x';\nCOMMENT ON COLUMN a.id IS 'y';\n"),
-        (
-            "mssql",
-            "EXEC sys.sp_addextendedproperty @name=N'MS_Description', @value=N'x', "
-            "@level0type=N'SCHEMA', @level0name=N'dbo', @level1type=N'TABLE', @level1name=N'a';\n",
-        ),
-    ],
-)
-def test_a_description_in_another_file_is_lost(tmp_path: Path, engine: str, said: str) -> None:
-    apart = _model(tmp_path / "apart", {"ddl/a.sql": A, "ddl/b.sql": said}, engine=engine)
-    assert _snapshot(apart).exit_code == 0
-    snap = _written(apart)
-    (table,) = snap.objects
-    assert (table.description, table.fields[0].description) == (None, None)
-    assert set(snap.extensions or {}) == {"files", "revision"}
-    # the same words in the table's own file set it
-    together = _model(tmp_path / "together", {"ddl/a.sql": A + said}, engine=engine)
-    assert _snapshot(together).exit_code == 0
-    assert _written(together).objects[0].description == "x"
+    assert (snap.extensions or {})["statements_not_read"] == ["ddl/shop.sql:2", "ddl/shop.sql:3"]
 
 
 @pytest.mark.parametrize(
@@ -661,7 +799,9 @@ def test_a_description_in_another_file_is_lost(tmp_path: Path, engine: str, said
         ("snowflake", False),
     ],
 )
-def test_enforced_comes_from_the_engine(tmp_path: Path, engine: str, enforced: bool) -> None:
+def test_enforced_comes_from_the_engine_and_the_file(
+    tmp_path: Path, engine: str, enforced: bool
+) -> None:
     assert set(load()["engine_enforces_foreign_keys"]) == {
         "postgres",
         "mysql",
@@ -669,13 +809,30 @@ def test_enforced_comes_from_the_engine(tmp_path: Path, engine: str, enforced: b
         "oracle",
         "duckdb",
     }
-    # the words NOT ENFORCED, where the dialect has them, change nothing
-    words = " NOT ENFORCED" if engine in ("mysql", "bigquery", "snowflake") else ""
-    text = f"CREATE TABLE a (id INT, PRIMARY KEY (id){words});\n"
-    root = _model(tmp_path, {"ddl/shop.sql": text}, engine=engine)
-    assert _snapshot(root).exit_code == 0
-    (key,) = _written(root).objects[0].constraints or []
-    assert key.enforced is enforced
+    # the words NOT ENFORCED turn it off, and never on
+    for words, want in (("", enforced), (" NOT ENFORCED", False)):
+        text = f"CREATE TABLE a (id INT, PRIMARY KEY (id){words});\n"
+        root = _model(tmp_path / (words.strip() or "plain"), {"ddl/shop.sql": text}, engine=engine)
+        assert _snapshot(root).exit_code == 0
+        (key,) = _written(root).objects[0].constraints or []
+        assert key.enforced is want
+
+
+def test_the_standard_views_give_the_engine_s_value() -> None:
+    # the standard has a column ENFORCED; a key it says is switched off reads as any other
+    key = {
+        "constraint_schema": "s",
+        "table_schema": "s",
+        "table_name": "a",
+        "constraint_name": "pk",
+    }
+    rows: dict[str, list[dict[str, Any]]] = {
+        "TABLE_CONSTRAINTS": [{**key, "constraint_type": "PRIMARY KEY", "enforced": "NO"}],
+        "KEY_COLUMN_USAGE": [{**key, "column_name": "id", "ordinal_position": 1}],
+    }
+    for engine, value in (("postgres", True), ("bigquery", False)):
+        (held,) = standard_constraints("a", rows, enforces_foreign_keys(engine))
+        assert held["enforced"] is value
 
 
 def test_a_table_of_only_unheld_columns_gives_a_draft_the_gate_refuses(tmp_path: Path) -> None:
@@ -687,54 +844,13 @@ def test_a_table_of_only_unheld_columns_gives_a_draft_the_gate_refuses(tmp_path:
     runner = CliRunner()
     drafted = runner.invoke(app, ["draft", "--root", str(root), "--source", "shop-ddl"])
     assert drafted.output.splitlines()[1] == (
-        "1 draft holds no field, every column left out (extensions.read_in_part): "
-        "drafts/shop-ddl/entities/tags.yaml"
+        "1 draft holds no field (extensions.read_in_part): drafts/shop-ddl/entities/tags.yaml"
     )
     draft = (root / "drafts" / "shop-ddl" / "entities" / "tags.yaml").read_text(encoding="utf-8")
     (root / "physical" / "entities" / "tags.yaml").write_text(draft, encoding="utf-8")
     checked = runner.invoke(app, ["check", "--root", str(root)])
     assert checked.exit_code == 1
     assert "FAIL  schema" in checked.output and "tags.yaml" in checked.output
-
-
-def test_columns_taken_from_another_table_are_not_held() -> None:
-    objects, lines, in_part = _read(
-        A + "CREATE TABLE b (LIKE a INCLUDING ALL);\nCREATE TABLE c (x int, LIKE a);\n"
-        "CREATE TABLE d (x int) INHERITS (a);\n"
-    )
-    assert {n: _columns(o) for n, o in objects.items()} == {
-        "a": ["id"],
-        "b": [],
-        "c": ["x"],
-        "d": ["x"],
-    }
-    assert (lines, in_part) == ([], [])
-
-
-def test_a_mysql_unique_key_loses_its_name() -> None:
-    objects, _, _ = _read("CREATE TABLE a (b INT, UNIQUE KEY uq (b));", "mysql")
-    assert [(k["name"], k["fields"]) for k in objects["a"]["constraints"]] == [
-        ("unique_a_b", ["b"])
-    ]
-
-
-def test_a_t_sql_if_block() -> None:
-    def block(inner: str) -> str:
-        return f"IF 1 = 1\nBEGIN\n{inner}\nEND\nGO\nCREATE TABLE c (id INT)\nGO\n"
-
-    for inner in ("CREATE TABLE b AS SELECT 1 AS x", "CREATE VIEW b AS SELECT 1 AS x"):
-        objects, lines, in_part = _read(block(inner), "tsql")
-        assert (list(objects), lines, in_part) == (["c"], [], []), inner
-    assert list(_read(block("CREATE TABLE b (id INT)"), "tsql")[0]) == ["b", "c"]
-
-
-def test_a_bigquery_script_block_hides_its_first_statement() -> None:
-    text = (
-        "BEGIN\nCREATE TABLE ds.a (id INT64);\nCREATE TABLE ds.b (id INT64);\nEND;\n"
-        "CREATE TABLE ds.c (id INT64);\n"
-    )
-    objects, lines, _ = _read(text, "bigquery")
-    assert (list(objects), lines) == (["b", "c"], [])
 
 
 def test_an_oracle_routine_with_declarations_ends_at_its_first_semicolon() -> None:
@@ -790,19 +906,24 @@ def test_the_dialect_is_the_source_s_or_the_engine_s(tmp_path: Path) -> None:
         assert [o.name for o in _written(root).objects] == ["a", "b"]
 
 
-def test_utf_16_without_a_mark_gives_no_table(tmp_path: Path) -> None:
+def test_utf_16_without_a_mark_stops(tmp_path: Path) -> None:
     root = _model(tmp_path, {"ddl/shop.sql": A.encode("utf-16-le")})
     result = _snapshot(root)
-    assert (result.exit_code, len(result.output.splitlines())) == (0, 1)
-    assert _written(root).objects == []
+    assert (result.exit_code, len(result.output.splitlines())) == (1, 1)
+    assert result.stderr.startswith("ddl/shop.sql: the file is not UTF-8 text")
 
 
-def test_a_location_inside_the_repository_stops(tmp_path: Path) -> None:
+def test_a_location_inside_the_repository_stops_at_a_commit(tmp_path: Path) -> None:
     files: dict[str, str | bytes] = {"db/ddl/shop.sql": A}
-    root = _model(tmp_path, files, location="../shop-schema/db")
+    root = _model(tmp_path / "at", files, location="../shop-schema/db")
     result = _snapshot(root)
     assert result.exit_code == 1
-    assert result.stderr.startswith("git show ")
+    assert result.stderr.startswith("location is a folder inside the repository ")
+    assert len(result.stderr.splitlines()) == 1
+    over = {"location": "../shop-schema/db", "revision": "worktree"}
+    root = _model(tmp_path / "disk", files, **over)
+    assert _snapshot(root).exit_code == 0
+    assert [o.name for o in _written(root).objects] == ["a"]
 
 
 def test_the_files_read_with_no_include(tmp_path: Path) -> None:
@@ -812,6 +933,9 @@ def test_the_files_read_with_no_include(tmp_path: Path) -> None:
         "c.SQL": "CREATE TABLE c (id int);\n",
         "d.ddl": "CREATE TABLE d (id int);\n",
     }
-    root = _model(tmp_path, files, include=None)
+    root = _model(tmp_path / "none", files, include=None)
     assert _snapshot(root).exit_code == 0
-    assert [o.name for o in _written(root).objects] == ["a", "b"]
+    assert sorted(o.name for o in _written(root).objects) == ["a", "b", "c"]
+    root = _model(tmp_path / "written", files, include=["*.sql"])
+    assert _snapshot(root).exit_code == 0
+    assert "c" not in [o.name for o in _written(root).objects]

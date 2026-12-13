@@ -2,6 +2,45 @@
 
 Newest first. Every entry says what changed and why.
 
+## 0.5.0 - 2026-12-13
+
+The reader of DDL files is closed: what a file says about a table, a view, a column, a key or a description is held as the engine holds it, is named in a list under `extensions`, or stops the snapshot with one line. `enforced` on a key follows the file (D-028). The schemas are unchanged (2.4.0).
+
+**Wrong values corrected**
+
+- **A key is `enforced: true` only when the files give no reason to think a row escaped the check** (D-028). `NOT ENFORCED`, PostgreSQL `NOT VALID`, T-SQL `WITH NOCHECK` and `NOCHECK CONSTRAINT`, Oracle `DISABLE` and `NOVALIDATE`, on the key or in a later `ALTER TABLE` of any file, make it `false`; nothing makes it `true` again, and a statement that validates such a key is named. In Oracle a primary key or a `NOT NULL` so written leaves its column nullable. MySQL `REFERENCES` on a column is held as `false`, since MySQL before 9.0 makes no key of it. The `sql` and `export` adapters give the engine's value, as before. Why: a draft from an enforced foreign key carries `confirmed` evidence, and the file itself said the rows were not checked.
+- **A view has the names it gives its columns.** The list after its name, `v (p, q)`, names them by position, with the descriptions Snowflake and BigQuery write there. A star is no column, and an expression with no name of its own gives none: the view is listed under `read_in_part`. Why: a view with a list had its query's names, and `SELECT *` gave a column named `*`.
+- **A key names only columns that are held.** A key on a column its table does not hold (written in another case, taken by `INHERITS` or `LIKE`, added later), a foreign key to a column its target does not hold, or to a table held only in another case, is left out and said. Why: each was held on a column the table does not have.
+- **A MySQL key has the name of its index**, `UNIQUE KEY uq (b)`, also after `CONSTRAINT c`, as MySQL names it. **A MySQL key on the first characters of a column**, `n(10)`, is held on the column and its table listed; it stopped the snapshot. A key on an expression is left out and its table listed.
+- **No message spans lines or shows the parser's tree**, and `fact draft` names `extensions.read_in_part` only for a draft whose object is on that list.
+
+**Silent losses, now said or held**
+
+- A table with `LIKE a` inside its column list, or with `INHERITS`, is listed under `read_in_part`: the columns it takes are not copied.
+- **Descriptions join from any file**, as keys do; a later one, in the order of the file names, replaces an earlier one. One that misses its table or column only by case is named.
+- **What drops or renames an object or a key the snapshot holds is named, not applied**: `DROP TABLE`, `DROP VIEW`, `DROP INDEX`, `ALTER TABLE ... DROP CONSTRAINT` and the MySQL forms, `RENAME TABLE`, `sp_rename`. One that stands before the `CREATE` in the same file, as dumps write it, is not.
+- **Objects of several schemas are said**: a new list, `extensions.schemas_read_as_one`, and one line of `fact snapshot`.
+- `SELECT ... INTO` a table, in T-SQL and PostgreSQL, and a T-SQL `EXEC` of a string that begins `CREATE TABLE` or `CREATE VIEW` are named, and so are `CREATE TABLE ... AS SELECT` and a view that does not read inside a T-SQL `IF` block. In BigQuery the first statement of a script block is read.
+- **A column whose type sqlglot does not know is held**, with the type as the file writes it: a MySQL `POINT` column was lost, and only its table was listed.
+- A file that holds a NUL character, as UTF-16 without its byte order mark does, stops the snapshot; it gave no table and no word. Without `include`, a file named `.SQL` is read. A dialect sqlglot does not know, and a `location` inside a repository at a commit, are one line each.
+
+**Said before, now held**
+
+- **A unique index on plain columns, over all rows, is a unique key** named as the index, from any file. One with a `WHERE` or on an expression is no key. Why: the engine keeps those rows unique; Microsoft's AdventureWorks script writes all 59 of its alternate keys this way, and the snapshot held none.
+- Oracle keys written with `ENABLE`, `USING INDEX` and the other state words, T-SQL keys added `WITH NOCHECK`, and Oracle views written `FORCE EDITIONABLE`, as `DBMS_METADATA` writes them.
+
+**What changes for a model that exists**, at its next `fact snapshot`, with no change in the files:
+
+- A view with its own list of names, or with a column `*`, changes its fields: `fact sync` reports fields removed and added.
+- Keys appear: a unique key for a unique index, Oracle keys written with `ENABLE`, T-SQL keys added `WITH NOCHECK`. Keys disappear: a key on a column its object does not hold, and a foreign key to a table held only in another case; they were wrong. `fact sync` reports both.
+- `enforced` turns `false` for a key the files declare unchecked, and a MySQL key changes its name. `fact sync` compares the kind, the columns and the target of a key, so it reports neither. A relationship drafted earlier from such a key carries `confirmed` evidence that the files no longer support: look for it, and confirm it with a probe.
+- Files named `.SQL` are read when the source has no `include`: new objects, or a stop for two objects of one name. In BigQuery the first table of a script block appears.
+- New entries under `extensions.statements_not_read` and `extensions.read_in_part`, and the new list. A UTF-16 file without its mark, read as nothing before, stops the snapshot.
+
+**Texts**
+
+- `docs/adapters/reading-ddl.md` says all of this; its section 5 holds the limits that stay, and its test binds each of them whole, what happens included. The skill `model-onboard` says what to do with the new entries. The vocabulary said the core never reads `extensions`; it now says that the commands print lines from its lists and that drafting and sync decide nothing by them. Why: a limit a reader learns of only from a wrong model is found too late.
+
 ## 0.4.5 - 2026-12-13
 
 A guide page for the reader of a DDL snapshot, and tests. No command does anything else than in 0.4.4; the schemas are unchanged (2.4.0).

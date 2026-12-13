@@ -10,6 +10,8 @@ import re
 from pathlib import Path
 from typing import Any, Protocol
 
+from sqlglot.dialects.dialect import Dialect
+
 from factmodel import vocabulary
 from factmodel.model.types import Snapshot, Source
 from factmodel.schemas.build import pattern
@@ -25,6 +27,11 @@ class AdapterError(ValueError):
     """A source cannot be read by its adapter as configured."""
 
 
+class UnknownDialect(AdapterError):
+    """A source names a dialect sqlglot does not know. Never passed over: a source with no
+    dialect at all may be skipped, one with a wrong dialect is a mistake to say."""
+
+
 class Adapter(Protocol):
     name: str
 
@@ -36,8 +43,16 @@ class Adapter(Protocol):
 
 
 def dialect_for(engine: str | None, explicit: str | None = None) -> str:
-    """The sqlglot dialect: the source's own, else the vocabulary's default for the engine."""
+    """The sqlglot dialect: the source's own, else the vocabulary's default for the engine. A
+    dialect sqlglot does not know is an ``UnknownDialect``, so every command says it in one line."""
     if explicit:
+        try:
+            Dialect.get_or_raise(explicit)
+        except ValueError as error:
+            raise UnknownDialect(
+                f"dialect {explicit!r} is not one sqlglot knows; "
+                "set dialect on the source to one it does"
+            ) from error
         return explicit
     known = vocabulary.text_map("engine_dialect")
     if engine is None or engine not in known:

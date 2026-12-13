@@ -184,10 +184,11 @@ def test_an_alter_table_is_read_up_to_the_next_statement_and_never_cut_at_its_ow
     objects, lines, _ = _read(ddl, "tsql")
     assert _keys(objects["b"]) == [("foreign_key", ["y"])]
     assert lines == []
-    # Oracle: a key sqlglot reads as a command because of its last word stays named
+    # Oracle: the state word after a key, which sqlglot does not read, does not hide the key
     ddl = "CREATE TABLE a (x INT);\nALTER TABLE a ADD CONSTRAINT pk PRIMARY KEY (x) ENABLE;\n"
-    _, lines, _ = _read(ddl, "oracle")
-    assert lines == [2]
+    objects, lines, _ = _read(ddl, "oracle")
+    assert _keys(objects["a"]) == [("primary_key", ["x"])]
+    assert lines == []
 
 
 # --- not searched: grants and routine bodies (decision 5, A2, B3) -------------------------

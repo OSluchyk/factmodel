@@ -33,7 +33,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError
 
-from factmodel.adapters.base import dialect_for
+from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.export import Export, ExportError, layer_of, status_of
 from factmodel.model import joins
 from factmodel.model.loader import Model
@@ -155,7 +155,9 @@ def _source_dialect(model: Model, entity_id: str) -> str | None:
         return None
     try:
         return dialect_for(source.engine, source.dialect)
-    except ValueError:
+    except UnknownDialect as error:
+        raise ExportError(str(error)) from error
+    except AdapterError:
         return None
 
 

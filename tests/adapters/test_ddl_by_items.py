@@ -154,7 +154,8 @@ def test_the_body_of_another_object_and_a_string_are_not_searched() -> None:
         "GO\n"
     )
     objects, lines, in_part = _read(ddl)
-    assert (list(objects), lines, in_part) == (["real_one"], [], [])
+    # the string is data, so its table is no object; that it creates one is said
+    assert (list(objects), lines, in_part) == (["real_one"], [7], [])
 
 
 def test_a_procedure_sqlglot_cannot_parse_is_passed_over_and_its_temp_table_is_not_read() -> None:

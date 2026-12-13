@@ -45,7 +45,6 @@ NAMED = [
         "CREATE OR REPLACE DYNAMIC TABLE t TARGET_LAG = '1 minute' WAREHOUSE = w AS SELECT 1 AS a",
     ),
     # a view sqlglot reads as a command
-    ("oracle", "CREATE OR REPLACE FORCE EDITIONABLE VIEW v AS SELECT a FROM t"),
     ("postgres", "CREATE RECURSIVE VIEW v (n) AS SELECT 1"),
 ]
 
@@ -61,7 +60,7 @@ NOT_NAMED = [
     ("tsql", "CREATE TYPE dbo.tt AS TABLE (a INT)"),
     ("postgres", "COMMENT ON TABLE ok IS 'x'"),
     ("postgres", "ALTER TABLE ok OWNER TO app"),
-    ("postgres", "DROP TABLE ok"),
+    ("postgres", "DROP TABLE other"),
     ("postgres", "INSERT INTO ok VALUES (1)"),
     ("postgres", "CREATE SCHEMA s"),
     ("postgres", "CREATE TYPE mood AS ENUM ('a', 'b')"),

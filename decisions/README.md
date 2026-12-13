@@ -51,5 +51,6 @@ The records were curated once, for the first public release; the development his
 | [D-025](D-025-probe-bounds.md) | A bound that is not zero carries its reason | accepted | 2026-11-28 |
 | [D-026](D-026-first-period.md) | A self-reference by period names its period field | accepted | 2026-11-28 |
 | [D-027](D-027-accepted-run-fingerprint.md) | An accepted run is tied to what it proved | accepted | 2026-11-30 |
+| [D-028](D-028-enforced-follows-the-file.md) | `enforced` follows the file | accepted | 2026-12-13 |
 
 D-003 and D-008 were withdrawn before the first release.

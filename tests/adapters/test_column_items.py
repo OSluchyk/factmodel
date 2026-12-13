@@ -31,7 +31,6 @@ INLINE_INDEX = [
     # read whole: sqlglot takes the item for a column named INDEX
     ("INDEX ix (id)", []),
     ("index ix NONCLUSTERED (id, x)", []),
-    ("INDEX ix UNIQUE (id) ON [PRIMARY]", []),
     ("INDEX ix (id DESC) WITH (DATA_COMPRESSION = PAGE)", []),
     # read by its items: the item is dropped, and the table listed as for any table-level item
     ("INDEX ix (id) INCLUDE (x)", ["t"]),
@@ -43,6 +42,16 @@ INLINE_INDEX = [
 def test_t_sql_an_inline_index_is_no_column(item: str, listed: list[str]) -> None:
     ddl = f"CREATE TABLE t (id INT NOT NULL, x INT, {item})\nGO\n"
     assert _read(ddl, "tsql") == ([("t", ["id", "x"], [])], [], listed)
+
+
+def test_t_sql_an_inline_unique_index_is_a_key_and_no_column() -> None:
+    ddl = "CREATE TABLE t (id INT NOT NULL, x INT, INDEX ix UNIQUE (id) ON [PRIMARY])\nGO\n"
+    objects, _ = read_ddl(ddl, "tsql", True)
+    (table,) = objects
+    assert [f["name"] for f in table["fields"]] == ["id", "x"]
+    assert [(k["constraint_type"], k["name"], k["fields"]) for k in table["constraints"]] == [
+        ("unique", "ix", ["id"])
+    ]
 
 
 def test_t_sql_a_column_written_index_in_brackets_is_a_column() -> None:
@@ -206,3 +215,52 @@ def test_a_named_key_on_a_column_of_a_table_read_by_its_items() -> None:
     # the name the file gives it
     ddl = "CREATE TABLE a (id INT ROWGUIDCOL, code CHAR(2) CONSTRAINT uq_code UNIQUE)\nGO\n"
     assert _read(ddl, "tsql") == ([("a", ["id", "code"], ["uq_code"])], [], ["a", "a.id"])
+
+
+# --- a type sqlglot does not know ---------------------------------------------------------
+
+# sqlglot refuses the whole statement, so the table is listed, with nothing lost too
+UNKNOWN_TYPES = [
+    ("g point NOT NULL", ("g", "point", "geography", False), ["t"]),
+    ("`g h` int, `g` Polygon NULL", ("g", "Polygon", "geography", True), ["t", "t.g h"]),
+    ("g MULTIPOINT COMMENT 'where'", ("g", "MULTIPOINT", "other", True), ["t"]),
+    # words after the type that do not read either are cut, and the column is listed
+    ("g POINT NOT NULL SRID 4326", ("g", "POINT", "geography", False), ["t", "t.g"]),
+    ("g POINT SRID 4326 NOT NULL", ("g", "POINT", "geography", False), ["t", "t.g"]),
+    # NOT NULL inside a check is not the column's
+    ("g POINT SRID 4326 CHECK (g IS NOT NULL)", ("g", "POINT", "geography", True), ["t", "t.g"]),
+]
+
+
+@pytest.mark.parametrize(("item", "field", "listed"), UNKNOWN_TYPES)
+def test_a_column_whose_type_the_parser_does_not_know_is_held(
+    item: str, field: tuple[str, str, str, bool], listed: list[str]
+) -> None:
+    in_part: list[str] = []
+    ddl = f"CREATE TABLE t (id INT PRIMARY KEY, {item}, n INT, SPATIAL INDEX sp (g));"
+    objects, parser_types = read_ddl(ddl, "mysql", True, None, None, None, in_part)
+    (table,) = objects
+    held = {
+        f["name"]: (f["name"], f["type"], f["type_class"], f["nullable"]) for f in table["fields"]
+    }
+    assert list(held) == ["id", "g", "n"]
+    assert held["g"] == field
+    assert [k["fields"] for k in table["constraints"]] == [["id"]]
+    assert (sorted(set(in_part)), parser_types) == (listed, [])
+
+
+def test_a_table_level_item_is_not_taken_for_a_column_of_an_unknown_type() -> None:
+    for item in ("EXCLUDE USING gist (x WITH &&)", "PERIOD FOR p (a, b)", "FOO (x)"):
+        in_part: list[str] = []
+        ddl = f"CREATE TABLE t (id int, g bit varying(8), {item});"
+        (table,) = read_ddl(ddl, "postgres", True, None, None, None, in_part)[0]
+        assert [f["name"] for f in table["fields"]] == ["id", "g"], item
+        assert "t" in in_part
+
+
+def test_oracle_a_scope_clause_is_no_column() -> None:
+    in_part: list[str] = []
+    ddl = "CREATE TABLE t (id int, SCOPE FOR (a) IS b);"
+    (table,) = read_ddl(ddl, "oracle", True, None, None, None, in_part)[0]
+    assert [f["name"] for f in table["fields"]] == ["id"]
+    assert "t" in in_part

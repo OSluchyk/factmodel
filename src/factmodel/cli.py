@@ -18,13 +18,14 @@ from factmodel.adapters import sql as sql_adapter
 from factmodel.adapters.base import (
     IN_PART,
     AdapterError,
+    UnknownDialect,
     dialect_for,
     today,
     warehouse_pin,
     with_date,
 )
 from factmodel.adapters.export import KEYS_NOT_READ, ExportAdapter
-from factmodel.adapters.git import NOT_READ, PARSER_TYPES, GitAdapter
+from factmodel.adapters.git import NOT_READ, PARSER_TYPES, SCHEMAS, GitAdapter
 from factmodel.core import derived
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import harness
@@ -326,6 +327,10 @@ def snapshot_command(
             f"{len(partly)} {'table or column' if len(partly) == 1 else 'tables and columns'} "
             f"read in part (extensions.{IN_PART})"
         )
+    schemas = extensions.get(SCHEMAS) or []
+    if schemas:
+        # a name stands without its schema, so the objects of all of them are read as of one
+        typer.echo(f"{len(schemas)} schemas read as one (extensions.{SCHEMAS})")
 
 
 @app.command("draft")
@@ -347,14 +352,18 @@ def draft_command(
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
     typer.echo(f"{_n(len(drafts), 'draft')}, {len(changed)} written")
-    # a table every column of which was left out (a name with a space or a dot): its draft has
-    # no field, which the entity schema refuses once the draft is copied into the model
-    empty = [d.path for d in drafts if not d.document.get("fields")]
-    if empty:
-        typer.echo(
-            f"{_n(len(empty), 'draft holds', 'drafts hold')} no field, every column left out "
-            f"(extensions.{IN_PART}): {', '.join(empty)}"
-        )
+    # a draft with no field, which the entity schema refuses once the draft is copied into the
+    # model: the snapshot says why when it lists the object (a view of a star, a table every
+    # column of which was left out), and a table may have no column at all
+    listed = set((snap.extensions or {}).get(IN_PART) or [])
+    empty = [d for d in drafts if not d.document.get("fields")]
+    for said in (True, False):
+        paths = [d.path for d in empty if (d.document["physical_name"] in listed) is said]
+        if paths:
+            why = f" (extensions.{IN_PART})" if said else ""
+            typer.echo(
+                f"{_n(len(paths), 'draft holds', 'drafts hold')} no field{why}: {', '.join(paths)}"
+            )
 
 
 @app.command("quote")
@@ -405,6 +414,9 @@ def _dialects(model: Any) -> dict[str, str]:
     for source in model.sources.values():
         try:
             out[source.id] = dialect_for(source.engine, source.dialect)
+        except UnknownDialect as error:
+            typer.echo(str(error), err=True)
+            raise typer.Exit(1) from error
         except AdapterError:
             continue
     return out

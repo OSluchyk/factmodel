@@ -238,10 +238,10 @@ def test_bigquery_a_nested_block_after_a_statement_is_counted() -> None:
     assert _read(_file(HEADS["bigquery"][0][0], body), "bigquery") == (["a", "b"], [], [])
 
 
-def test_bigquery_a_script_block_that_begins_the_file_hides_its_first_statement() -> None:
-    # a limit of sqlglot's tokenizer, not of the count: no routine here
+def test_bigquery_a_script_block_that_begins_the_file_is_read_from_its_first_statement() -> None:
+    # sqlglot keeps BEGIN and what follows it as one string; no routine here
     ddl = "BEGIN\n  CREATE TABLE ds.x (id INT64);\nEND;\nCREATE TABLE ds.b (id INT64);\n"
-    assert _read(ddl, "bigquery")[0] == ["b"]
+    assert _read(ddl, "bigquery")[0] == ["x", "b"]
 
 
 def _counted(monkeypatch: pytest.MonkeyPatch) -> list[int]:

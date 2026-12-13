@@ -7,7 +7,8 @@ is ``sources/exports/<source-id>/``; ``fact snapshot --from-export`` names anoth
 
 Standard views read by every flavour: ``TABLES``, ``COLUMNS`` (required), ``TABLE_CONSTRAINTS``,
 ``KEY_COLUMN_USAGE``, ``REFERENTIAL_CONSTRAINTS``. A flavour (``flavours/<engine>.py``) reads
-extra files its engine has; engines without a flavour use ``generic``.
+extra files its engine has; engines without a flavour use ``generic``. Whether a key is enforced
+is the engine's value: the views do not say whether it was switched off (D-028).
 
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not

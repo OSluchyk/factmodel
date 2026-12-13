@@ -4,6 +4,7 @@ error, with the value, and exit 1, never a traceback; foreign keys the snapshot 
 give one notice line."""
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -202,7 +203,7 @@ def test_draft_names_the_drafts_that_hold_no_field(tmp_path: Path) -> None:
     assert result.exit_code == 0, result.output
     assert result.output.splitlines() == [
         "3 drafts, 3 written",
-        "2 drafts hold no field, every column left out (extensions.read_in_part): "
+        "2 drafts hold no field (extensions.read_in_part): "
         "drafts/shop/entities/t.yaml, drafts/shop/entities/w.yaml",
     ]
     # the drafts are still written, and the snapshot does not change
@@ -221,6 +222,33 @@ def test_draft_says_nothing_more_when_every_draft_holds_a_field(tmp_path: Path) 
     args = ["snapshot", "--root", str(root), "--source", "shop", "--date", "2026-01-02"]
     assert runner.invoke(app, [*args, "--from-export", str(one)]).exit_code == 0
     assert _draft(root).output.splitlines()[1] == (
-        "1 draft holds no field, every column left out (extensions.read_in_part): "
-        "drafts/shop/entities/t.yaml"
+        "1 draft holds no field (extensions.read_in_part): drafts/shop/entities/t.yaml"
     )
+
+
+def test_draft_names_the_list_only_for_the_objects_on_it(tmp_path: Path) -> None:
+    root = _model(tmp_path)
+    repo = tmp_path / "ddl"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    text = "CREATE TABLE bare ();\nCREATE VIEW star AS SELECT * FROM t;\nCREATE TABLE t (id int);\n"
+    (repo / "shop.sql").write_text(text, encoding="utf-8")
+    source = {
+        "kind": "source",
+        "id": "shop",
+        "title": "Shop",
+        "source_kind": "git",
+        "access_mode": "agent_read",
+        "adapter": "git",
+        "engine": "postgres",
+        "location": str(repo),
+        "revision": "worktree",
+    }
+    (root / "sources" / "shop.yaml").write_text(dump(source), encoding="utf-8")
+    taken = runner.invoke(app, ["snapshot", "--root", str(root), "--source", "shop"])
+    assert taken.exit_code == 0, taken.output
+    assert _draft(root).output.splitlines() == [
+        "3 drafts, 3 written",
+        "1 draft holds no field (extensions.read_in_part): drafts/shop/entities/star.yaml",
+        "1 draft holds no field: drafts/shop/entities/bare.yaml",
+    ]

@@ -7,7 +7,8 @@ files as they are on disk.
 
 A file is read as UTF-8, with or without a byte order mark, or as UTF-16 with one (what SSMS
 saves as "Unicode"); the mark is dropped and line ends are made ``\\n``. A file in another
-encoding stops the snapshot with one line that names it. In T-SQL and the dialects sqlglot
+encoding, or one that holds a NUL character (UTF-16 without its mark), stops the snapshot with one
+line that names it. In T-SQL and the dialects sqlglot
 derives from it, a line that holds only ``GO`` (any case, with or without a count) ends a batch:
 it is read as a semicolon of the same length, so every place in the file stays, and a ``GO``
 line inside a string, a quoted name or a comment stays what it is. In the PostgreSQL dialects,
@@ -26,14 +27,19 @@ ends a statement, as in SQL*Plus, outside parentheses (where it divides), a stri
 name and a comment.
 
 Files are listed as git stores their names, whatever characters a name holds; ``include``
-matches the name, a letter composed or decomposed alike (macOS may store either).
+matches the name, a letter composed or decomposed alike (macOS may store either). Without
+``include``, a name that ends in ``.sql`` in any case is read. ``location`` is the root of the
+repository; at a commit, a folder inside it stops the snapshot with one line.
 
 ``CREATE TABLE`` and ``CREATE VIEW`` statements become snapshot objects: a ``table``, a ``view``, a
 ``materialized_view`` (PostgreSQL ``WITH [NO] DATA`` at its end is read) or an ``external`` object
 (an external table, or a PostgreSQL foreign table). A temporary table or view (``TEMP``,
 ``TEMPORARY``, Oracle ``PRIVATE TEMPORARY``, T-SQL ``#name`` and ``##name``) is no object: it is not
 held and not named; Oracle ``GLOBAL TEMPORARY`` is a catalog table and is held. A MySQL view is read
-without ``ALGORITHM``, ``DEFINER`` and ``SQL SECURITY``. Each object is pinned
+without ``ALGORITHM``, ``DEFINER`` and ``SQL SECURITY``, and an Oracle view without ``FORCE`` and
+``EDITIONABLE``. A view has the names of the list after its name, by position, and those its query
+gives to the columns after them; a star, and an expression with no name of its own, gives no
+column, and the view is listed under ``extensions.read_in_part``. Each object is pinned
 ``<source-id>@<sha>:<path>:<line>``, where the sha is the commit, or the file's blob hash for a
 working-tree read (the blob hash names the same content in any later commit), and the line is the
 one of the statement's own ``CREATE`` word. In the path a percent sign, a space and a tab are
@@ -58,13 +64,23 @@ whose name holds a space or a dot does not fit the schemas' ``field_name``: it i
 every key that uses it on either side, and listed under ``extensions.read_in_part`` as
 ``<table>.<column>`` and ``<table>``.
 
-Keys come from the table and from ``ALTER TABLE <t> ADD [CONSTRAINT <n>] PRIMARY KEY | UNIQUE |
-FOREIGN KEY``, as pg_dump and SSMS write them, in the table's file or another file of the snapshot,
-in any order. A key written on its column after ``CONSTRAINT <n>`` keeps the name ``<n>``; a key
-with no name is named ``<kind>_<table>_<columns>``. A key the table holds already is not added
-twice, and a primary key column is not nullable. ``REFERENCES <t>`` with no column is the primary
-key of ``<t>`` when the snapshot holds one with as many columns; otherwise the snapshot stops with
-one line. A check constraint, a unique index (``CREATE UNIQUE INDEX``) and a default are not read.
+Keys come from the table, from ``ALTER TABLE <t> ADD [CONSTRAINT <n>] PRIMARY KEY | UNIQUE |
+FOREIGN KEY``, as pg_dump and SSMS write them, and from ``CREATE UNIQUE INDEX`` when every part is
+a plain column and there is no ``WHERE``, in the table's file or another file of the snapshot, in
+any order. A key written on its column after ``CONSTRAINT <n>`` keeps the name ``<n>``, a MySQL key
+and a key of an index have the name of the index, and a key with no name is named
+``<kind>_<table>_<columns>``. A key the table holds already is not added twice, and a primary key
+column is not nullable. A MySQL key on the first characters of a column, ``n(10)``, is held on the
+column, and the table is listed; a key on an expression is not held, and the table is listed. Once
+every file is read, a key that names a column its table does not hold, or a column or a table its
+target holds only otherwise written, is not held and is said. ``REFERENCES <t>`` with no column is
+the primary key of ``<t>`` when the snapshot holds one with as many columns; otherwise the snapshot
+stops with one line. A key is ``enforced`` when the engine enforces keys and the files do not say
+that a row may have escaped the check (D-028): ``NOT ENFORCED``, ``NOT VALID``, ``WITH NOCHECK``,
+``DISABLE`` and ``NOVALIDATE`` on the key, or an ``ALTER TABLE`` of any file that switches it off.
+In MySQL ``REFERENCES`` on a column is held and not ``enforced``: before 9.0 the server ignores it.
+Nothing switches it back on: a statement that validates such a key is named. A check constraint, a
+default and an index that is no key are not read.
 
 A table statement sqlglot does not read whole is read as far as it reads. First without what
 follows its column list (a T-SQL ``TEXTIMAGE_ON``, SQLite ``WITHOUT ROWID``, a ``TABLESPACE``,
@@ -114,38 +130,45 @@ body whose last statement has no semicolon before ``END`` is never closed and re
 body that creates a routine of its own (BigQuery ``CREATE TEMP FUNCTION``) reads as before, so a
 table it creates is an object; in each, the statements after the routine are read, unless one
 of them is ``END`` alone before the next routine (PostgreSQL's ``END`` that commits): that
-``END`` closes the block. sqlglot's BigQuery tokenizer keeps a ``BEGIN`` that begins a
-statement, and all after it up to the semicolon, as one string, so in a script block that is no
-routine the first statement of the block is not seen, as before. A table or view created inside
-a T-SQL ``IF`` block with ``AS SELECT``, or a view there that does not read, is passed over
-without a word. An Oracle routine that declares something between ``IS`` or ``AS`` and ``BEGIN``
-ends at its first semicolon, and the rest is read as statements of the file (PL/SQL holds no
-plain ``CREATE TABLE``, so a valid routine adds nothing).
+``END`` closes the block. An Oracle routine that declares something between ``IS`` or ``AS`` and
+``BEGIN`` ends at its first semicolon, and the rest is read as statements of the file (PL/SQL
+holds no plain ``CREATE TABLE``, so a valid routine adds nothing).
+
+In BigQuery and Snowflake, a script block that is no routine is read through: the statement after
+``BEGIN``, ``THEN``, ``ELSE``, ``LOOP``, ``DO``, ``REPEAT`` and ``EXCEPTION WHEN ... THEN`` is a
+statement of the file, as those after it are.
 
 Descriptions come from ``COMMENT ON TABLE | VIEW | MATERIALIZED VIEW | FOREIGN TABLE | COLUMN``,
 from inline column comments and, in SQL Server, from ``EXEC | EXECUTE
 [sys.]sp_addextendedproperty`` with the name ``MS_Description`` on a ``TABLE`` or a ``VIEW`` or
 on a ``COLUMN`` of one, its arguments by name or by place and its level names as strings or
-bracketed identifiers. A property on an index, a constraint or a trigger, another property, and
-an object the snapshot does not hold are passed over.
+bracketed identifiers. They join their table from any file, in the order of the file names; a
+later one replaces an earlier one, and an empty one removes it. A property on an index, a
+constraint or a trigger, another property, and an object no file creates are passed over.
 
-Nothing is dropped in silence. A column whose text is not found keeps sqlglot's spelling and is
-listed under ``extensions.types_from_parser``. Under ``extensions.statements_not_read``, as
-``<path>:<line>``, are listed: a ``CREATE TABLE`` or ``CREATE VIEW`` statement that gives no
-object; an ``ALTER TABLE`` that adds, drops, renames or retypes a column, sets or drops ``NOT
-NULL`` or renames the table, since the snapshot holds a table as its ``CREATE TABLE`` wrote it;
-a key in a form sqlglot reads as a command (T-SQL ``WITH NOCHECK``, Oracle ``ENABLE``); a
-key for a table the snapshot does not hold; an ``ALTER TABLE`` sqlglot cannot parse at all, when
-its words add a key or change the columns; a ``CREATE ... VIEW`` that does not read; and a
-``COMMENT ON`` a table, column, view or foreign table that does not read (not one that ends ``IS
-NULL``). Under ``extensions.read_in_part`` are listed what was not read whole:
-``<table>.<column>`` for a column that was cut, ``<table>`` for a table that lost a table-level
-item, and ``<table>`` for every table of a part sqlglot could not parse at all, and the columns
-the model cannot hold; a table read whole once its tail was dropped is not listed. Another
-``ALTER`` (an owner, a default, a check constraint, a partition, row level security, ``CHECK
-CONSTRAINT``, a sequence) holds nothing a snapshot keeps and is passed over without a word;
-sqlglot's own warnings stay off the terminal. Each key is written only when its list is not
-empty, and the core never reads any of them.
+What a file says about a table, a view, a column, a key or a description is held, named in a list
+under ``extensions``, or stops the snapshot; what is passed over is listed in section 4 of
+``docs/adapters/reading-ddl.md``. A column whose text is not found keeps sqlglot's spelling and is
+listed under ``types_from_parser``. Under ``statements_not_read``, as ``<path>:<line>``, are
+listed: a statement that creates a table or a view and gives no object (``AS SELECT``, ``LIKE``,
+``CLONE``, ``SELECT ... INTO`` in T-SQL and PostgreSQL, a T-SQL ``EXEC`` of a string that begins
+``CREATE TABLE`` or ``CREATE VIEW``, a view that does not read); an ``ALTER TABLE`` that adds,
+drops, renames or retypes a column, sets or drops ``NOT NULL``, renames the table or sets a
+description, since the snapshot holds a table as its ``CREATE TABLE`` wrote it; a statement that
+drops or renames an object or a key the snapshot holds, unless it stands before the ``CREATE`` in
+the same file, as dumps write it; a key in a form sqlglot does not read, for a table no file
+creates, or that names what is not held; a description, a drop or a key that misses its object
+only by the case of a letter; a statement that validates a key held as not enforced; and a
+``COMMENT ON`` a table, column, view or foreign table that does not read. Under ``read_in_part``
+are listed what was not read whole: ``<table>.<column>`` for a column that was cut, ``<table>``
+for a table that lost a table-level item or a key, that takes columns from another table
+(``LIKE``, ``INHERITS``), or that stood in a part sqlglot could not parse at all, and the columns
+the model cannot hold; a table read whole once its tail was dropped is not listed. Under
+``schemas_read_as_one`` are listed the schemas of the objects held, when there are two or more.
+Another ``ALTER`` (an owner, a default, a check constraint, a partition, row level security,
+``CHECK CONSTRAINT``, a sequence) holds nothing a snapshot keeps and is passed over without a
+word; sqlglot's own warnings stay off the terminal. Each list is written only when it is not
+empty.
 
 Every other part is passed over without a word and is not parsed at all: ``INSERT``, ``SET``,
 ``GRANT``, ``DENY``, a trigger, a procedure, ``COMMENT ON TRIGGER``, a client command. Only a
@@ -170,16 +193,19 @@ import sys
 import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from itertools import chain, pairwise
 from pathlib import Path
 from typing import Any
 
 import sqlglot
 from sqlglot import Token, TokenType, exp
+from sqlglot.dialects.bigquery import BigQuery
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.dialects.mysql import MySQL
 from sqlglot.dialects.oracle import Oracle
 from sqlglot.dialects.postgres import Postgres
+from sqlglot.dialects.snowflake import Snowflake
 from sqlglot.dialects.tsql import TSQL
 from sqlglot.errors import ParseError, TokenError
 
@@ -191,6 +217,24 @@ from factmodel.adapters.base import (
     today,
     unheld,
 )
+from factmodel.adapters.git.join import Joined
+from factmodel.adapters.git.words import (
+    KEY_KINDS,
+    NEXT_STATEMENT,
+    NOT_A_COLUMN,
+    Constraint,
+    Said,
+    alter_table,
+    closing,
+    constraints,
+    inline_unique,
+    is_a,
+    on_line,
+    statements,
+    table_word,
+    view_words,
+    word,
+)
 from factmodel.adapters.types import type_class
 from factmodel.core.release import glob_match
 from factmodel.model.types import Snapshot, Source
@@ -200,6 +244,8 @@ WORKTREE = "worktree"
 PARSER_TYPES = "types_from_parser"
 # the snapshot key that lists the statements the snapshot does not hold
 NOT_READ = "statements_not_read"
+# the snapshot key that lists the schemas of the objects held, when there are two or more
+SCHEMAS = "schemas_read_as_one"
 
 
 def _git_env() -> dict[str, str]:
@@ -229,10 +275,13 @@ def _git(repo: Path, *args: str) -> str:
 def _decode(path: str, data: bytes) -> str:
     """The text of a file: UTF-8, with or without a byte order mark, or UTF-16 with one (what
     SSMS saves as "Unicode"). The mark is dropped and line ends are made ``\\n``, as a text
-    read made them before. Another encoding stops with one line."""
+    read made them before. Another encoding stops with one line, and so does a NUL character,
+    which no SQL text holds: UTF-16 without a mark reads as UTF-8 full of them."""
     try:
         utf16 = data[:2] in (b"\xff\xfe", b"\xfe\xff")
         text = data.decode("utf-16" if utf16 else "utf-8-sig")
+        if "\0" in text:
+            raise UnicodeDecodeError("utf-8", data, 0, 1, "a NUL character")
     except UnicodeDecodeError as error:
         raise AdapterError(
             f"{path}: the file is not UTF-8 text (or UTF-16 with a byte order mark); "
@@ -305,6 +354,13 @@ class _Files:
             self.paths = sorted({p for p in listed if (repo / p).is_file()})
         else:
             self.commit = _git(repo, "rev-parse", "--verify", f"{revision}^{{commit}}").strip()
+            if _git(repo, "rev-parse", "--show-prefix").strip():
+                # git lists the files of a commit from the folder and shows them from the root
+                top = _git(repo, "rev-parse", "--show-toplevel").strip()
+                raise AdapterError(
+                    f"location is a folder inside the repository {top}; set location to {top} "
+                    "and put the folder in include"
+                )
             self.paths = sorted(_names(repo, "ls-tree", "-r", "--name-only", self.commit))
 
     def blob(self, path: str) -> str:
@@ -321,6 +377,10 @@ class _Files:
         return self.commit or self.blob(path)
 
 
+class _NoName(Exception):
+    """An item that should be a name and is none. ``_read_ddl`` gives it its line."""
+
+
 def _name(node: exp.Expression | None) -> str:
     if isinstance(node, exp.Schema):
         node = node.this
@@ -328,23 +388,29 @@ def _name(node: exp.Expression | None) -> str:
         return node.name
     if isinstance(node, exp.Identifier):
         return str(node.this)
-    raise AdapterError(f"cannot read a name from {node!r}")
+    raise _NoName(" ".join(node.sql().split()) if isinstance(node, exp.Expression) else "nothing")
 
 
-def _columns(names: list[exp.Expression]) -> list[str]:
-    """Column names of a key; an ordered name (T-SQL ``id ASC``) gives its column."""
-    out = []
+def _columns(names: list[exp.Expression]) -> tuple[list[str] | None, bool]:
+    """Column names of a key, and whether one is named by its first characters only (MySQL
+    ``n(10)``). An ordered name (T-SQL ``id ASC``) gives its column; an expression names no
+    column, and there is no list."""
+    out, partly = [], False
     for n in names:
         if isinstance(n, exp.Ordered):
             n = n.this
-        out.append(n.name if isinstance(n, exp.Column) else _name(n))
-    return out
+        if isinstance(n, exp.ColumnPrefix):
+            n, partly = n.this, True
+        if not isinstance(n, exp.Column | exp.Identifier):
+            return None, partly
+        out.append(n.name)
+    return out, partly
 
 
 def _reference(ref: exp.Reference) -> dict[str, Any]:
     schema = ref.this
-    fields = _columns(schema.expressions) if isinstance(schema, exp.Schema) else []
-    return {"object": _name(schema), "fields": fields}
+    fields = _columns(schema.expressions)[0] if isinstance(schema, exp.Schema) else []
+    return {"object": _name(schema), "fields": fields or []}
 
 
 def _place(text: str, offset: int) -> str:
@@ -615,6 +681,65 @@ def _flat(
                 yield k, word
             continue
         yield k, tok
+
+
+def _expanded(text: str, tokens: list[Token], k: int, dialect: str) -> list[Token] | None:
+    """The tokens of the string at ``k`` that a tokenizer keeps after a command word, each at its
+    own place in ``text``; None when the string is one the file writes."""
+    tok = tokens[k]
+    before = tokens[k - 1] if k else None
+    if (
+        before is None
+        or tok.token_type != TokenType.STRING
+        or before.token_type not in Dialect.get_or_raise(dialect).tokenizer_class.COMMANDS
+        or tok.end - tok.start + 1 > len(tok.text)
+    ):
+        return None
+    base = text.find(tok.text, before.end + 1)
+    if base == -1:
+        return None
+    try:
+        inner = _tokens(tok.text, dialect)
+    except AdapterError:
+        return None
+    return [
+        Token(i.token_type, i.text, i.line, i.col, base + i.start, base + i.end, i.comments)
+        for i in inner
+    ]
+
+
+# after one of these words BEGIN opens a transaction
+_TRANSACTION = _BEGINS_NO_BLOCK | {"ISOLATION", "READ"}
+_BLOCK_WORDS = frozenset(
+    {"BEGIN", "IF", "ELSEIF", "ELSE", "WHILE", "LOOP", "FOR", "REPEAT", "CASE", "WHEN", "EXCEPTION"}
+)
+
+
+def _block_head(tokens: list[Token], k: int) -> int | None:
+    """In a script that is no routine: the index of the statement that follows the words of a
+    block at ``k`` (BEGIN, IF ... THEN, ELSE, LOOP, WHILE ... DO, EXCEPTION WHEN ERROR THEN, a
+    label). None when no block begins there."""
+    first = word(tokens[k])
+    if k + 1 < len(tokens) and tokens[k + 1].token_type == TokenType.COLON:
+        return k + 2
+    if first not in _BLOCK_WORDS:
+        return None
+    if first in ("BEGIN", "ELSE", "LOOP", "REPEAT"):
+        after = tokens[k + 1] if k + 1 < len(tokens) else None
+        none = after is None or after.token_type == TokenType.SEMICOLON
+        return None if none or (after and word(after) in _TRANSACTION) else k + 1
+    cases = -1 if first == "CASE" else 0  # the CASE expressions open in the condition
+    for j in range(k, len(tokens)):
+        said = word(tokens[j])
+        if tokens[j].token_type == TokenType.SEMICOLON:
+            return None
+        if said == "CASE":
+            cases += 1
+        elif said == "END" and cases:
+            cases -= 1
+        elif said in ("THEN", "DO") and not cases:
+            return j + 1
+    return None
 
 
 def _body_end(tokens: list[Token], start: int, dialect: str, hard: set[int]) -> int | None:
@@ -901,31 +1026,84 @@ def _no_rows(text: str, dialect: str) -> str:
     return "".join(out) + text[done:]
 
 
-def _statements(
-    text: str, dialect: str
-) -> list[tuple[exp.Expr | None, list[Token], AdapterError | None]]:
+@dataclass
+class _Parts:
+    """A file cut into its statements."""
+
+    text: str  # the text sqlglot reads: every place in it is the file's
+    read: list[tuple[exp.Expr | None, list[Token], AdapterError | None]]
+    said: list[Said]  # what the statements say outside CREATE TABLE and ALTER TABLE
+
+
+def _blank(text: str, spans: list[tuple[int, int]]) -> str:
+    """``text`` with each span made blank, so every place stays."""
+    out, at = [], 0
+    for start, end in sorted(set(spans)):
+        if start < at:
+            continue
+        out += [text[at:start], re.sub(r"[^\n]", " ", text[start : end + 1])]
+        at = end + 1
+    return "".join(out) + text[at:]
+
+
+def _state_words(part: list[Token], dialect: str) -> list[tuple[int, int]]:
+    """The words of the tables and keys of a part that say whether a key is checked: they are
+    read from the tokens, and sqlglot need not know them."""
+    gone: list[tuple[int, int]] = []
+    for what, piece in _pieces(part):
+        if what == "table":
+            for item in _items(piece):
+                gone += constraints(item)[1]
+        elif what == "alter":
+            altered = alter_table(piece, dialect)
+            gone += altered.gone if altered is not None else []
+    return gone
+
+
+def _statements(text: str, dialect: str) -> _Parts:
     """Each statement of ``text`` with its tokens. The file is cut into statements at the
     tokenizer's semicolons, and in Oracle at a line that holds a slash alone outside
-    parentheses. A semicolon of a routine body ends nothing: in T-SQL to the end of the batch,
-    in MySQL inside a ``DELIMITER`` block, elsewhere up to the END that closes the routine's
-    first block (``_body_end``). Each part is parsed alone, so a statement and its tokens always
-    belong together; a part that holds a routine body is not parsed. A part that does not begin
-    with a word of ``_READ_WORDS`` and holds no table statement is not parsed. A part sqlglot
-    cannot parse comes with no statement; when a table begins in it, it comes with the error
-    too, which the reader raises when reading the table by its items gives nothing."""
+    parentheses. In BigQuery and Snowflake the words of a script block that is no routine
+    (``BEGIN``, ``IF ... THEN``, ``ELSE``) end a part too, so the statement after them is one of
+    the file. A semicolon of a routine body ends nothing: in T-SQL to the end of the batch, in
+    MySQL inside a ``DELIMITER`` block, elsewhere up to the END that closes the routine's first
+    block (``_body_end``). Each part is parsed alone, so a statement and its tokens always belong
+    together; a part that holds a routine body is not parsed. A part that does not begin with a
+    word of ``_READ_WORDS`` and holds no table statement is not parsed. A part sqlglot cannot
+    parse comes with no statement; when a table begins in it, it comes with the error too, which
+    the reader raises when reading the table by its items gives nothing."""
     scan, hard = _batches(text, dialect)
     scan, ends, spans = _delimited(_no_rows(scan, dialect), dialect)
     hard |= ends
     scan = _placeholder_views(scan, dialect)
-    bodies = isinstance(Dialect.get_or_raise(dialect), TSQL)
-    slashes = isinstance(Dialect.get_or_raise(dialect), Oracle)
+    bodies = is_a(dialect, TSQL)
+    slashes = is_a(dialect, Oracle)
+    blocks = is_a(dialect, BigQuery, Snowflake)
     tokens = _tokens(scan, dialect)
     parts: list[list[Token]] = [[]]
-    whole: set[int] = set()  # the parts that hold the semicolons of a routine body
+    whole: set[int] = set()  # the parts that hold a routine body
     body, span = False, 0
     until = -1  # the token that closes the block of a routine written BEGIN ... END
     level = 0  # parentheses
-    for number, tok in enumerate(tokens):
+    number = -1
+    while (number := number + 1) < len(tokens):
+        tok = tokens[number]
+        if bodies and not body and number > until and tok.token_type == TokenType.STRING:
+            # T-SQL: the tokenizer keeps what follows END as one string
+            inner = _expanded(scan, tokens, number, dialect)
+            if inner is not None:
+                tokens[number : number + 1] = inner
+                number -= 1
+                continue
+        if blocks and not parts[-1] and number > until:
+            if number + 1 < len(tokens) and word(tok) in _BLOCK_WORDS:
+                inner = _expanded(scan, tokens, number + 1, dialect)
+                if inner is not None:
+                    tokens[number + 1 : number + 2] = inner
+            head = _block_head(tokens, number)
+            if head is not None:
+                number = head - 1
+                continue
         if tok.token_type == TokenType.L_PAREN:
             level += 1
         elif tok.token_type == TokenType.R_PAREN:
@@ -965,6 +1143,13 @@ def _statements(
                 # batch rule): its semicolons up to the END of its first block end nothing
                 end = _body_end(tokens, number, dialect, hard)
                 until = -1 if end is None else end
+    said: list[Said] = []
+    gone: list[tuple[int, int]] = []
+    for number, part in enumerate(parts):
+        if part and number not in whole and not _opens_body(part) and not _routine(part):
+            said += statements(part, dialect, lambda p: _command(scan, p, dialect))
+            gone += _state_words(part, dialect) + view_words(part, dialect)
+    scan = _blank(scan, gone)
     out: list[tuple[exp.Expr | None, list[Token], AdapterError | None]] = []
     for number, part in enumerate(parts):
         if not part:
@@ -1003,7 +1188,14 @@ def _statements(
             continue
         for statement in parsed:
             out.append((statement, part, None))
-    return out
+    return _Parts(scan, out, said)
+
+
+def _command(text: str, part: list[Token], dialect: str) -> list[Token]:
+    """The tokens after the first word of a statement whose words the tokenizer keeps as one
+    string (MySQL ``RENAME TABLE a TO b``)."""
+    inner = _expanded(text, part, 1, dialect) if len(part) == 2 else None
+    return part[1:] if inner is None else inner
 
 
 def _view_with_data(text: str, tokens: list[Token], dialect: str) -> exp.Create | None:
@@ -1031,11 +1223,13 @@ _NOT_SEARCHED = ("GRANT", "DENY", "REVOKE")
 
 def _pieces(tokens: list[Token]) -> list[tuple[str, list[Token]]]:
     """The table statements of a part: ("table", tokens) from each CREATE ... TABLE word and
-    ("alter", tokens) from each ALTER TABLE word, outside parentheses, each up to the next.
-    Nothing for a part that begins another CREATE or ALTER (the body of a procedure or a
-    trigger may create a temp table) and for a permission statement (GRANT CREATE TABLE TO
-    ...)."""
+    ("alter", tokens) from each ALTER TABLE word, outside parentheses, each up to the next; a
+    table with no column list (``AS SELECT``) that is not the part's first statement is
+    ("query", tokens). Nothing for a routine (its body may create a temp table) and for a
+    permission statement (GRANT CREATE TABLE TO ...)."""
     if not tokens or tokens[0].text.upper() in _NOT_SEARCHED:
+        return []
+    if _opens_body(tokens) or _routine(tokens):
         return []
     marks: list[tuple[int, str]] = []
     depth = 0
@@ -1047,20 +1241,20 @@ def _pieces(tokens: list[Token]) -> list[tuple[str, list[Token]]]:
         elif depth == 0 and tok.token_type in (TokenType.CREATE, TokenType.ALTER):
             words = []
             for nxt in tokens[k + 1 : k + 6]:
-                if nxt.token_type == TokenType.L_PAREN:
-                    break
+                if nxt.token_type in (TokenType.L_PAREN, TokenType.CREATE):
+                    break  # CREATE SCHEMA s CREATE TABLE t: the second word begins the table
                 words.append(nxt.text.upper())
             what = None
-            if tok.token_type == TokenType.ALTER and words[:1] == ["TABLE"]:
+            if tok.token_type == TokenType.ALTER and table_word(tokens[k : k + 4]) is not None:
                 what = "alter"
+            elif k and tok.token_type == TokenType.CREATE and _made_by_query(tokens, k):
+                what = "query"
             elif (
                 tok.token_type == TokenType.CREATE
                 and "TABLE" in words
                 and not {"AS", "ON", "FOR", "VIEW", "FUNCTION", "TYPE"} & set(words)
             ):
                 what = "table"
-            if what is None and not marks and k == 0:
-                return []
             if what is not None:
                 marks.append((k, what))
     if not marks:
@@ -1069,22 +1263,23 @@ def _pieces(tokens: list[Token]) -> list[tuple[str, list[Token]]]:
     return [(what, tokens[k:end]) for (k, what), end in zip(marks, ends, strict=True)]
 
 
-# words that begin a T-SQL statement or end a block: where a statement with no separator ends
-_NEXT_STATEMENT = frozenset(
-    {
-        *("END", "BEGIN", "IF", "ELSE", "WHILE", "SELECT", "INSERT", "UPDATE", "DELETE"),
-        *("MERGE", "EXEC", "EXECUTE", "SET", "DECLARE", "PRINT", "RETURN", "RAISERROR"),
-        *("THROW", "USE", "GRANT", "DENY", "REVOKE", "DROP", "CREATE", "ALTER", "TRUNCATE"),
-        *("COMMIT", "ROLLBACK", "GOTO", "WAITFOR", "DBCC", "CHECKPOINT", "BULK"),
-    }
-)
+def _made_by_query(tokens: list[Token], k: int) -> bool:
+    """Whether ``CREATE TABLE <name> AS`` begins at ``k``, and the name is not temporary."""
+    if k + 2 >= len(tokens) or word(tokens[k + 1]) != "TABLE":
+        return False
+    j = k + 2
+    if tokens[j].token_type == TokenType.HASH:
+        return False
+    while j + 1 < len(tokens) and tokens[j + 1].token_type == TokenType.DOT:
+        j += 2
+    return j + 1 < len(tokens) and word(tokens[j + 1]) in ("AS", "WITH")
 
 
 def _alter_piece(text: str, piece: list[Token], dialect: str) -> exp.Expr | None:
     """An ALTER TABLE found inside a part, read on its own: whole, or up to a word that begins
     the next statement or ends a block (the END of an IF block, an INSERT after it in a batch
-    with no separator). Its own last words are never cut: a key written ``... ENABLE`` or
-    ``... NOT VALID`` that sqlglot does not read stays unread, and is named."""
+    with no separator). Its own last words are never cut: a key with words sqlglot does not
+    read stays unread, and is named."""
     depth = 0
     ends = [len(piece)]
     for k, tok in enumerate(piece):
@@ -1092,7 +1287,7 @@ def _alter_piece(text: str, piece: list[Token], dialect: str) -> exp.Expr | None
             depth += 1
         elif tok.token_type in (TokenType.R_PAREN, TokenType.R_BRACKET):
             depth -= 1
-        elif depth == 0 and k > 2 and tok.text.upper() in _NEXT_STATEMENT:
+        elif depth == 0 and k > 2 and tok.text.upper() in NEXT_STATEMENT:
             ends.append(k)
     for end in sorted(ends, reverse=True):
         try:
@@ -1170,16 +1365,62 @@ def _create_table(sql: str, dialect: str) -> exp.Create | None:
     return None
 
 
+def _type_end(item: list[Token]) -> int | None:
+    """The index after the type of a column the item writes: the word after its name, with the
+    parts joined by a dot and the parentheses that follow. None when the item is no column."""
+    if len(item) < 2 or item[0].token_type not in _NAME_TOKENS:
+        return None
+    if item[1].token_type not in (*_NAME_TOKENS, TokenType.ANY):
+        return None  # a word of the language (Oracle SCOPE FOR (a) IS t): no type
+    quoted = item[0].token_type == TokenType.IDENTIFIER
+    if not quoted and word(item[0]) in NOT_A_COLUMN | {"EXCLUDE", "LIKE"}:
+        return None
+    k = 2
+    while k + 1 < len(item) and item[k].token_type == TokenType.DOT:
+        k += 2
+    if k < len(item) and item[k].token_type == TokenType.L_PAREN:
+        k = closing(item, k) + 1
+    return min(k, len(item))
+
+
+def _unknown_type(
+    text: str, item: list[Token], head: str, dialect: str
+) -> tuple[str, str, bool] | None:
+    """A column whose type sqlglot does not know (MySQL ``POINT``): the column with another type
+    in its place, the type as the file writes it, and whether words after it were cut. A type is
+    no reason to lose a column."""
+    after = _type_end(item)
+    if after is None:
+        return None
+    name = text[item[0].start : item[0].end + 1]
+    for end in range(len(item), after - 1, -1):
+        rest = text[item[after].start : item[end - 1].end + 1] if end > after else ""
+        # NOT NULL of the column itself, not of a check in parentheses
+        depth, words = 0, []
+        for tok in item[end:]:
+            if tok.token_type in (TokenType.L_PAREN, TokenType.R_PAREN):
+                depth += 1 if tok.token_type == TokenType.L_PAREN else -1
+            words.append("" if depth else word(tok))
+        kept = " NOT NULL" if ("NOT", "NULL") in pairwise(words) else ""
+        column = f"{name} INT {rest}{kept}"
+        node = _create_table(f"{head}({column})", dialect)
+        if node is not None and len(node.this.expressions) == 1:
+            return column, _source(text, item[1:after]), end < len(item)
+    return None
+
+
 def _by_items(
     text: str, tokens: list[Token], dialect: str, enforced: bool, memo: dict[str, str | None]
-) -> tuple[dict[str, Any] | None, list[str], list[str]] | None:
+) -> tuple[dict[str, Any], list[str], list[str], exp.Create] | None:
     """A table sqlglot does not read whole, read as far as it reads. ``tokens`` begin at the
     CREATE word. First the statement without what follows its column list (a T-SQL
     ``TEXTIMAGE_ON``, the END of an IF block). Then item by item: an item that does not read
     is cut from its end until it does, so a column keeps its name and type and loses the
     words sqlglot does not know (``ROWGUIDCOL``, ``SPARSE``, ``MASKED WITH (...)``); NOT NULL
-    among the words cut is kept. Returns the object, the columns whose type text is sqlglot's,
-    and what was cut: ``<table>.<column>``, or ``<table>`` for a table-level item.
+    among the words cut is kept. A column whose type sqlglot does not know keeps the type the
+    file writes. Returns the object, the columns whose type text is sqlglot's,
+    what was cut (``<table>.<column>``, or ``<table>`` for a table-level item), and the
+    statement as it was read.
 
     The first step (the statement without its tail) is a shortcut: reading item by item gives
     the same object for such a table, more slowly, so the step changes no result."""
@@ -1203,17 +1444,18 @@ def _by_items(
     whole = text[own[0].start : own[-1].end + 1]
     foreign = _FOREIGN.match(whole) is not None
     statement = _create_table(_FOREIGN.sub(r"\1       \2", whole), dialect)
-    if statement is not None and _temporary(statement):
-        return None, [], []
     if statement is not None:
         declared = declared_types(text, statement, own, dialect, memo)
-        obj = _kind(statement, _table(statement, enforced, declared, fallback, dialect))
+        obj = _table(statement, enforced, declared, fallback, dialect, _items(own))
+        obj = _kind(statement, obj)
         if foreign:
             obj["object_type"] = "external"
-        return obj, fallback, []
+        return obj, fallback, [], statement
     head = _FOREIGN.sub(r"\1       \2", text[own[0].start : own[opening].start])
     kept: list[str] = []
+    whole_items: list[list[Token]] = []  # the items kept, with every word the file gives them
     cut_at: list[int] = []
+    unknown: dict[int, str] = {}  # the types sqlglot does not know, by the place of the column
     dropped = 0
     for item in _items(own):
         if not item:
@@ -1221,6 +1463,7 @@ def _by_items(
         full = text[item[0].start : item[-1].end + 1]
         if _create_table(f"{head}({full})", dialect) is not None:
             kept.append(full)
+            whole_items.append(item)
             continue
         level = [0]
         for tok in item:
@@ -1251,21 +1494,31 @@ def _by_items(
                     prefix += " NOT NULL"
             found = prefix
             break
+        other = _unknown_type(text, item, head, dialect) if found is None else None
+        if other is not None:
+            found, unknown[len(kept)], partly = other
+            if not partly:
+                kept.append(found)
+                whole_items.append(item)
+                continue
         if found is None:
             dropped += 1
         else:
             cut_at.append(len(kept))
             kept.append(found)
+            whole_items.append(item)
     if not kept:
         return None
     built = f"{head}(\n" + ",\n".join(kept) + "\n)"
     statement = _create_table(built, dialect)
     if statement is None:
         return None
-    if _temporary(statement):
-        return None, [], []
     declared = declared_types(built, statement, _tokens(built, dialect), dialect, memo)
-    obj = _kind(statement, _table(statement, enforced, declared, fallback, dialect))
+    for position, kind_text in unknown.items():
+        own_type = exp.DataType(this=exp.DataType.Type.USERDEFINED, kind=kind_text)
+        statement.this.expressions[position].set("kind", own_type)
+        declared[position] = kind_text
+    obj = _kind(statement, _table(statement, enforced, declared, fallback, dialect, whole_items))
     if foreign:
         obj["object_type"] = "external"
     cut = []
@@ -1278,7 +1531,7 @@ def _by_items(
             named = False
         cut.append(f"{obj['name']}.{_name(node.this)}" if named else obj["name"])
     cut += [obj["name"]] * dropped
-    return obj, fallback, sorted(set(cut))
+    return obj, fallback, sorted(set(cut)), statement
 
 
 def _table_statement(tokens: list[Token]) -> Token | None:
@@ -1511,74 +1764,72 @@ def _no_column(node: exp.ColumnDef, dialect: str) -> bool:
     return False
 
 
+@dataclass
+class _Key:
+    """A key one item declares. ``columns`` is None when a part of it is an expression."""
+
+    kind: str
+    columns: list[str] | None
+    name: str | None = None
+    references: dict[str, Any] | None = None
+    partly: bool = False  # on the first characters of a column
+
+
+def _held_key(table: str, key: _Key, enforced: bool, said: Constraint, dialect: str) -> Any:
+    """A key as the snapshot holds it: enforced when the engine enforces keys and the words of
+    the key do not say that a row may have escaped the check (D-028)."""
+    columns = key.columns or []
+    item: dict[str, Any] = {
+        "constraint_type": key.kind,
+        "name": key.name or f"{key.kind}_{table}_{'_'.join(columns)}",
+        "fields": columns,
+    }
+    if key.references is not None:
+        item["references"] = key.references
+    item["enforced"] = enforced and not said.off
+    if said.loose and is_a(dialect, Oracle):
+        item["_loose"] = True
+    return item
+
+
 def _table(
     create: exp.Create,
     enforced: bool,
     declared: dict[int, str],
     fallback: list[str],
-    dialect: str = "",
+    dialect: str,
+    items: list[list[Token]],
 ) -> dict[str, Any]:
     """A table object. ``declared`` gives the type text the file writes by column position; a
-    column without one keeps sqlglot's spelling and its name goes to ``fallback``."""
+    column without one keeps sqlglot's spelling and its name goes to ``fallback``. ``items`` are
+    the tokens of each item, with the words that say whether a key is checked. ``_partly`` marks
+    a table that lost a key, or holds one on the first characters of a column."""
     schema = create.this
     name = _name(schema)
     fields: list[dict[str, Any]] = []
-    constraints: list[dict[str, Any]] = []
-
-    def add(
-        kind: str, cols: list[str], cname: str | None, ref: dict[str, Any] | None = None
-    ) -> None:
-        item: dict[str, Any] = {
-            "constraint_type": kind,
-            "name": cname or f"{kind}_{name}_{'_'.join(cols)}",
-            "fields": cols,
-        }
-        if ref is not None:
-            item["references"] = ref
-        item["enforced"] = enforced
-        constraints.append(item)
+    keys: list[dict[str, Any]] = []
+    partly = False
+    paired = len(items) == len(schema.expressions)
 
     for position, node in enumerate(schema.expressions):
+        said = constraints(items[position])[0] if paired else []
         if isinstance(node, exp.ColumnDef) and _no_column(node, dialect):
             # an inline index, or supplemental logging: sqlglot reads it as a column
+            index = inline_unique(items[position], dialect) if paired else None
+            if index is not None:
+                key = _Key("unique", index[1], index[0])
+                keys.append(_held_key(name, key, enforced, Constraint("unique"), dialect))
             continue
         if isinstance(node, exp.ColumnDef):
-            type_text, type_cls, repeated, found = _type(
-                node.args.get("kind"), declared.get(position), dialect
-            )
-            if node.args.get("kind") is not None and not found:
+            column, found, declared_keys = _column(node, declared.get(position), dialect, said)
+            if not found:
                 fallback.append(f"{name}.{node.name}")
-            nullable = True
-            described: str | None = None
-            for constraint in node.args.get("constraints", []):
-                kind = constraint.args.get("kind")
-                # the name the file gives the key: id INT CONSTRAINT pk_a PRIMARY KEY
-                written = constraint.args.get("this")
-                cname = _name(written) if isinstance(written, exp.Identifier) else None
-                if isinstance(kind, exp.NotNullColumnConstraint) and not kind.args.get(
-                    "allow_null"
-                ):
-                    nullable = False
-                elif isinstance(kind, exp.PrimaryKeyColumnConstraint):
-                    nullable = False
-                    add("primary_key", [node.name], cname)
-                elif isinstance(kind, exp.UniqueColumnConstraint):
-                    add("unique", [node.name], cname)
-                elif isinstance(kind, exp.Reference):
-                    add("foreign_key", [node.name], cname, _reference(kind))
-                elif _description(kind):
-                    described = _description(kind)
-            field: dict[str, Any] = {
-                "name": node.name,
-                "type": type_text,
-                "type_class": type_cls,
-                "nullable": nullable,
-            }
-            if repeated:
-                field["repeated"] = True
-            if described:
-                field["description"] = described
-            fields.append(field)
+            for key, state in declared_keys:
+                if key.kind == "foreign_key" and is_a(dialect, MySQL):
+                    # MySQL before 9.0 reads REFERENCES on a column and makes no key of it
+                    state.off = True
+                keys.append(_held_key(name, key, enforced, state, dialect))
+            fields.append(column)
             continue
         if isinstance(node, exp.Identifier):
             # SQLite: a column without a type
@@ -1586,67 +1837,195 @@ def _table(
                 {"name": node.name, "type": "UNKNOWN", "type_class": "other", "nullable": True}
             )
             continue
-        _keys(node, add)
-    primary = {c for k in constraints if k["constraint_type"] == "primary_key" for c in k["fields"]}
-    for field in fields:
-        if field["name"] in primary:
-            field["nullable"] = False
+        found_keys = _keys(node)
+        for key in found_keys:
+            state = next((c for c in said if c.kind == key.kind), Constraint(key.kind))
+            partly = partly or key.partly or key.columns is None
+            if key.columns is not None:
+                keys.append(_held_key(name, key, enforced, state, dialect))
+        # a key sqlglot read as something else
+        partly = partly or (not found_keys and bool(said) and said[0].kind in KEY_KINDS)
     obj: dict[str, Any] = {"name": name, "object_type": "table", "fields": fields}
     if _table_description(create):
         obj["description"] = _table_description(create)
-    if constraints:
-        obj["constraints"] = sorted(constraints, key=lambda c: (c["constraint_type"], c["name"]))
+    if keys:
+        obj["constraints"] = keys
+    if partly:
+        obj["_partly"] = True
     return obj
 
 
-def _view(create: exp.Create) -> dict[str, Any]:
+def _column(
+    node: exp.ColumnDef, declared: str | None, dialect: str, said: list[Constraint]
+) -> tuple[dict[str, Any], bool, list[tuple[_Key, Constraint]]]:
+    """A column, whether its type text is the file's, and the keys written on it. ``said`` are
+    the constraints the words of the item declare, in order."""
+    type_text, type_cls, repeated, found = _type(node.args.get("kind"), declared, dialect)
+    nullable = True
+    described: str | None = None
+    keys: list[tuple[_Key, Constraint]] = []
+    left = list(said)
+
+    def state(kind: str) -> Constraint:
+        match = next((c for c in left if c.kind == kind), None)
+        if match is None:
+            return Constraint(kind)
+        left.remove(match)
+        return match
+
+    for constraint in node.args.get("constraints", []):
+        kind = constraint.args.get("kind")
+        # the name the file gives the key: id INT CONSTRAINT pk_a PRIMARY KEY
+        written = constraint.args.get("this")
+        cname = _name(written) if isinstance(written, exp.Identifier) else None
+        if isinstance(kind, exp.NotNullColumnConstraint) and not kind.args.get("allow_null"):
+            # Oracle: a NOT NULL that is disabled or not validated lets the column hold a null
+            loose = state("not_null").loose and is_a(dialect, Oracle)
+            nullable = nullable and loose
+        elif isinstance(kind, exp.PrimaryKeyColumnConstraint):
+            keys.append((_Key("primary_key", [node.name], cname), state("primary_key")))
+        elif isinstance(kind, exp.UniqueColumnConstraint):
+            keys.append((_Key("unique", [node.name], cname), state("unique")))
+        elif isinstance(kind, exp.Reference):
+            key = _Key("foreign_key", [node.name], cname, _reference(kind))
+            keys.append((key, state("foreign_key")))
+        elif _description(kind):
+            described = _description(kind)
+    column: dict[str, Any] = {
+        "name": node.name,
+        "type": type_text,
+        "type_class": type_cls,
+        "nullable": nullable,
+    }
+    if repeated:
+        column["repeated"] = True
+    if described:
+        column["description"] = described
+    return column, found or node.args.get("kind") is None, keys
+
+
+def _taken(tokens: list[Token], dialect: str) -> bool:
+    """Whether a table takes columns from another table or a query besides the ones it writes:
+    ``LIKE a`` among its items, ``INHERITS (a)`` after them, or a query after a list that gives
+    no types, or in MySQL after any list."""
+    opening = next((k for k, t in enumerate(tokens) if t.token_type == TokenType.L_PAREN), None)
+    if opening is None:
+        return False
+    items = _items(tokens)
+    if any(len(item) > 1 and word(item[0]) == "LIKE" for item in items):
+        return True
+    depth, query = 0, False
+    for tok in tokens[opening:]:
+        if tok.token_type in (TokenType.L_PAREN, TokenType.R_PAREN):
+            depth += 1 if tok.token_type == TokenType.L_PAREN else -1
+        elif depth == 0:
+            if word(tok) == "INHERITS":
+                return True
+            query = query or word(tok) == "SELECT"
+    if not query or is_a(dialect, TSQL):
+        return False
+    return is_a(dialect, MySQL) or any(len(item) == 1 for item in items)
+
+
+def _own_name(node: exp.Expr, dialect: str) -> str | None:
+    """The name the engine gives a column of a query without guessing: its alias, or the column
+    it is. PostgreSQL names ``a::text`` for the column too."""
+    while isinstance(node, exp.Paren) or (
+        isinstance(node, exp.Cast) and is_a(dialect, Postgres) and not isinstance(node, exp.TryCast)
+    ):
+        node = node.this
+    if isinstance(node, exp.Alias | exp.Column | exp.Dot | exp.Identifier):
+        return node.alias_or_name or None
+    return None
+
+
+def _star(node: exp.Expr) -> bool:
+    """``*`` or ``t.*`` in a query: the columns of another table (``count(*)`` is none)."""
+    return isinstance(node, exp.Star | exp.Column | exp.Dot) and bool(node.is_star)
+
+
+def _view(create: exp.Create, dialect: str) -> dict[str, Any]:
+    """A view object. A list of names after the view's name gives the columns by position, and
+    the query names the rest. A star, or an expression with no name, gives no column, and
+    ``_partly`` marks the view unless the list names it."""
     query = create.expression
-    names = [p.alias_or_name for p in query.selects] if isinstance(query, exp.Query) else []
-    fields = [
-        {"name": n, "type": "UNKNOWN", "type_class": "other", "nullable": True} for n in names if n
-    ]
-    return {"name": _name(create.this), "object_type": "view", "fields": fields}
+    names: list[str | None] = []
+    partly = False
+    if isinstance(query, exp.Query) and query.selects:
+        for node in query.selects:
+            if _star(node):
+                partly = True  # as many columns as the other table has
+                break
+            names.append(_own_name(node, dialect))
+        after = query.selects[len(names) + 1 :] if partly else []
+    elif isinstance(query, exp.Values) and query.expressions:
+        names = [None] * len(query.expressions[0].expressions or [None])
+        after = []
+    else:
+        partly, after = True, []
+    schema = create.this
+    listed = schema.expressions if isinstance(schema, exp.Schema) else []
+    fields: list[dict[str, Any]] = []
+    for node in listed:
+        if not isinstance(node, exp.Identifier | exp.ColumnDef):
+            partly = True  # a key written in the list
+            continue
+        item = {"name": node.name, "type": "UNKNOWN", "type_class": "other", "nullable": True}
+        for constraint in node.args.get("constraints") or []:
+            if described := _description(constraint.args.get("kind")):
+                item["description"] = described
+        fields.append(item)
+    rest = names[len(fields) :]
+    if not fields:
+        rest += [_own_name(n, dialect) for n in after if not _star(n)]
+    for own in rest:
+        if own is None:
+            partly = True
+            continue
+        fields.append({"name": own, "type": "UNKNOWN", "type_class": "other", "nullable": True})
+    obj: dict[str, Any] = {"name": _name(schema), "object_type": "view", "fields": fields}
+    if described := _table_description(create):
+        obj["description"] = described
+    if partly:
+        obj["_partly"] = True
+    return obj
 
 
-def _keys(node: exp.Expression, add: Any) -> None:
+def _keys(node: exp.Expression) -> list[_Key]:
     """The keys one table-level item declares, in a CREATE TABLE or after ALTER TABLE ... ADD:
-    a primary key, a unique key or a foreign key, named or not."""
+    a primary key, a unique key or a foreign key, named or not. MySQL names a unique key by its
+    index, ``UNIQUE KEY uq (b)``, and that name wins over the one after CONSTRAINT."""
+    out: list[_Key] = []
     cname = _name(node.this) if isinstance(node, exp.Constraint) and node.this else None
     inner = node.expressions if isinstance(node, exp.Constraint) else [node]
+
+    def add(kind: str, names: list[exp.Expression], name: str | None, ref: Any = None) -> None:
+        columns, partly = _columns(names)
+        out.append(_Key(kind, columns, name, ref, partly))
+
     # T-SQL: PRIMARY KEY, then CLUSTERED or NONCLUSTERED beside it with the columns;
     # UNIQUE holds CLUSTERED or NONCLUSTERED with the columns inside it
     tsql = (exp.ClusteredColumnConstraint, exp.NonClusteredColumnConstraint)
     if any(isinstance(i, exp.PrimaryKeyColumnConstraint) for i in inner):
         for item in inner:
             if isinstance(item, tsql) and isinstance(item.this, list):
-                add("primary_key", _columns(item.this), cname)
+                add("primary_key", item.this, cname)
     for item in inner:
         nested = item.this if isinstance(item, exp.UniqueColumnConstraint) else None
         if isinstance(nested, tsql) and isinstance(nested.this, list):
-            add("unique", _columns(nested.this), cname)
+            add("unique", nested.this, cname)
     for item in inner:
         if isinstance(item, exp.PrimaryKey):
-            add("primary_key", _columns(item.expressions), cname)
+            add("primary_key", item.expressions, cname)
         elif isinstance(item, exp.UniqueColumnConstraint) and isinstance(item.this, exp.Schema):
-            add("unique", _columns(item.this.expressions), cname)
+            index = item.this.this
+            own = index.name if isinstance(index, exp.Identifier) else None
+            add("unique", item.this.expressions, own or cname)
         elif isinstance(item, exp.ForeignKey):
             ref = item.args.get("reference")
             if isinstance(ref, exp.Reference):
-                add("foreign_key", _columns(item.expressions), cname, _reference(ref))
-
-
-def _constraint(
-    table: str, enforced: bool, kind: str, cols: list[str], cname: str | None, ref: Any = None
-) -> dict[str, Any]:
-    item: dict[str, Any] = {
-        "constraint_type": kind,
-        "name": cname or f"{kind}_{table}_{'_'.join(cols)}",
-        "fields": cols,
-    }
-    if ref is not None:
-        item["references"] = ref
-    item["enforced"] = enforced
-    return item
+                add("foreign_key", item.expressions, cname, _reference(ref))
+    return out
 
 
 # what an ALTER TABLE action does to the columns of a table: the snapshot holds the table as
@@ -1661,35 +2040,13 @@ def _reshapes(action: exp.Expression) -> bool:
     return False
 
 
-_KEY_WORDS = re.compile(r"\b(PRIMARY\s+KEY|FOREIGN\s+KEY|UNIQUE)\b", re.IGNORECASE)
-_ADDS = re.compile(r"\bADD\b", re.IGNORECASE)
-# after ADD, a word that begins something other than a column
-_NOT_A_COLUMN = frozenset(
-    {
-        "CONSTRAINT",
-        "PRIMARY",
-        "FOREIGN",
-        "UNIQUE",
-        "CHECK",
-        "INDEX",
-        "KEY",
-        "FULLTEXT",
-        "SPATIAL",
-        "PARTITION",
-        "PERIOD",
-        "DEFAULT",
-        "SYSTEM_VERSIONING",
-    }
-)
-
-
 def _reshapes_by_words(tokens: list[Token]) -> bool:
     """Whether an ALTER TABLE that sqlglot cannot parse changes the columns of the table or
     its name, read from its words: each action (split at commas outside parentheses) that
-    begins ``ADD [COLUMN] <name>``, ``DROP COLUMN``, ``RENAME``, ``MODIFY`` or ``CHANGE``, or
-    ``ALTER [COLUMN] <name>`` with a type or ``NOT NULL`` in it."""
-    words = [t.text.upper() if t.token_type not in _QUOTED else "" for t in tokens]
-    k = 2
+    begins ``DROP COLUMN``, ``RENAME``, ``MODIFY`` or ``CHANGE``, or ``ALTER [COLUMN] <name>``
+    with a type or ``NOT NULL`` in it. A constraint or an index after the word is no column."""
+    words = [word(t) for t in tokens]
+    k = (table_word(tokens) or 1) + 1
     while k < len(words) and words[k] in ("IF", "EXISTS", "ONLY"):
         k += 1
     # the table name: parts joined by dots
@@ -1698,7 +2055,7 @@ def _reshapes_by_words(tokens: list[Token]) -> bool:
         k += 2
     actions: list[list[str]] = [[]]
     depth = 0
-    for tok, word in zip(tokens[k:], words[k:], strict=True):
+    for tok, said in zip(tokens[k:], words[k:], strict=True):
         if tok.token_type == TokenType.L_PAREN:
             depth += 1
         elif tok.token_type == TokenType.R_PAREN:
@@ -1706,108 +2063,82 @@ def _reshapes_by_words(tokens: list[Token]) -> bool:
         elif tok.token_type == TokenType.COMMA and depth == 0:
             actions.append([])
             continue
-        actions[-1].append(word)
+        actions[-1].append(said)
     for a in actions:
         head = a[:2]
-        if head[:1] in (["RENAME"], ["MODIFY"], ["CHANGE"]) or head == ["DROP", "COLUMN"]:
+        if head == ["DROP", "COLUMN"]:
             return True
-        if head[:1] == ["ADD"] and (len(a) < 2 or a[1] not in _NOT_A_COLUMN):
+        if head[:1] in (["RENAME"], ["MODIFY"], ["CHANGE"]):
+            if a[1:2] and a[1] in ("CONSTRAINT", "INDEX", "KEY", "PRIMARY", "UNIQUE", "PARTITION"):
+                continue
             return True
-        if head[:1] == ["ALTER"] and (
-            "TYPE" in a
-            or "NOT" in a
-            or (len(a) > 3 and a[1] == "COLUMN" and a[3] not in ("SET", "DROP", "ADD"))
+        if (
+            head[:1] == ["ALTER"]
+            and head != ["ALTER", "CONSTRAINT"]
+            and (
+                "TYPE" in a
+                or "NOT" in a
+                or (
+                    len(a) > 3
+                    and a[1] == "COLUMN"
+                    and a[3] not in ("SET", "DROP", "ADD", "OPTIONS")
+                )
+            )
         ):
             return True
     return False
 
 
+def _key_alone(text: str, item: list[Token], dialect: str) -> list[_Key]:
+    """The key of one item after ADD, read on its own; none when sqlglot does not read it."""
+    sql = f"ALTER TABLE t ADD {text[item[0].start : item[-1].end + 1]}"
+    try:
+        one = sqlglot.parse_one(sql, read=dialect)
+    except (ParseError, TokenError):
+        return []
+    actions = one.args.get("actions") or [] if isinstance(one, exp.Alter) else []
+    added = [a for a in actions if isinstance(a, exp.AddConstraint)]
+    return [key for action in added for item in action.expressions for key in _keys(item)]
+
+
 def _alter(
-    statement: exp.Expr | None, tokens: list[Token], text: str, enforced: bool
-) -> tuple[str | None, list[dict[str, Any]], bool]:
-    """What an ALTER TABLE statement means for a snapshot: the table it names, the keys it
-    adds, and whether the snapshot cannot hold it (it changes the columns, or it adds a key
-    in a form sqlglot reads as a command)."""
-    kind = str(statement.args.get("kind") or "").upper() if statement is not None else ""
-    if isinstance(statement, exp.Alter) and kind == "TABLE":
-        table = _name(statement.this)
-        keys: list[dict[str, Any]] = []
-
-        def add(kind: str, cols: list[str], cname: str | None, ref: Any = None) -> None:
-            keys.append(_constraint(table, enforced, kind, cols, cname, ref))
-
-        lost = False
+    text: str, statement: exp.Expr | None, tokens: list[Token], enforced: bool, dialect: str
+) -> tuple[list[Said], bool]:
+    """What an ALTER TABLE statement means for a snapshot: what it says (the keys it adds, a key
+    it drops, switches off or validates), and whether the statement is one the snapshot does not
+    hold: it changes the columns, the name or the description of the table, or it adds a key
+    sqlglot does not read."""
+    altered = alter_table(tokens, dialect)
+    if altered is None:
+        return [], False
+    lost = altered.changes
+    found: list[_Key] = []
+    if isinstance(statement, exp.Alter):
         for action in statement.args.get("actions") or []:
-            if isinstance(action, exp.AddConstraint):
-                for item in action.expressions:
-                    _keys(item, add)
-            elif _reshapes(action):
-                lost = True
-        return table, keys, lost
-    command = isinstance(statement, exp.Command) and str(statement.this).upper() == "ALTER"
-    if (command or statement is None) and tokens:
-        words = [t.text.upper() for t in tokens[:2]]
-        # the words before the first parenthesis: ADD and a key word there add a key
-        head = text[tokens[0].start : tokens[-1].end + 1].split("(")[0]
-        if words == ["ALTER", "TABLE"] and (
-            (_ADDS.search(head) and _KEY_WORDS.search(head))
-            or (statement is None and _reshapes_by_words(tokens))
-        ):
-            return None, [], True
-    return None, [], False
-
-
-def _apply_comment(objects: dict[str, dict[str, Any]], statement: exp.Comment) -> None:
-    """``COMMENT ON TABLE|VIEW|COLUMN ... IS '...'`` sets a description."""
-    text = statement.expression.name if statement.expression is not None else ""
-    target = statement.this
-    if not text:
-        return
-    if isinstance(target, exp.Column) and target.table in objects:
-        for field in objects[target.table]["fields"]:
-            if field["name"] == target.name and "path" not in field:
-                field["description"] = text
-    elif isinstance(target, exp.Table) and target.name in objects:
-        objects[target.name]["description"] = text
-
-
-_PROPERTY_ARGS = (
-    "name", "value", "level0type", "level0name", "level1type", "level1name", "level2type",
-    "level2name",
-)  # fmt: skip
-
-
-def _extended_property(statement: exp.Execute) -> tuple[str, str | None, str] | None:
-    """(object, column or None, text) of ``EXEC sp_addextendedproperty`` that sets
-    ``MS_Description`` on a table, a view or one of its columns: where SQL Server keeps a
-    description. Arguments by name (SSMS) or by place."""
-    called = statement.this.name if isinstance(statement.this, exp.Table) else ""
-    if called.lower() != "sp_addextendedproperty":
-        return None
-    given: dict[str, exp.Expression] = {}
-    for position, arg in enumerate(statement.expressions):
-        if isinstance(arg, exp.EQ) and isinstance(arg.this, exp.Parameter):
-            given[arg.this.name.lower()] = arg.expression
-        elif position < len(_PROPERTY_ARGS):
-            given[_PROPERTY_ARGS[position]] = arg
-
-    def said(key: str) -> str:
-        node = given.get(key)
-        if isinstance(node, exp.Column) and key.endswith("name") and not node.table:
-            # a name written as a bracketed identifier: N'SCHEMA', [Person], N'TABLE', [Address]
-            return node.name
-        return node.name if isinstance(node, exp.Literal | exp.National) else ""
-
-    if said("name").lower() != "ms_description" or not said("value"):
-        return None
-    if said("level1type").upper() not in ("TABLE", "VIEW") or not said("level1name"):
-        return None
-    level2 = said("level2type").upper()
-    if level2 == "COLUMN" and said("level2name"):
-        return said("level1name"), said("level2name"), said("value")
-    if level2 or ("level2type" in given and not isinstance(given["level2type"], exp.Null)):
-        return None
-    return said("level1name"), None, said("value")
+            # Oracle: ADD (CONSTRAINT ..., CONSTRAINT ...) is a list in parentheses
+            listed = isinstance(action, exp.AddConstraint | exp.Schema)
+            for item in action.expressions if listed else [action]:
+                if _reshapes(item):
+                    lost = True
+                elif listed:
+                    found += _keys(item)
+    else:
+        lost = lost or _reshapes_by_words(tokens)
+    lost = lost and (altered.changes or not altered.keys_only)
+    said = list(altered.said)
+    if len(found) != len(altered.key_items):
+        # Oracle's ADD ... ADD ..., or a key beside a column: each key on its own
+        alone = [_key_alone(text, item, dialect) for item, _ in altered.key_items]
+        if any(len(keys) != 1 for keys in alone):
+            return said, True  # a key sqlglot does not read
+        found = [keys[0] for keys in alone]
+    held = Said("keys", tokens[0].start, table=altered.table)
+    for key, (_, state) in zip(found, altered.key_items, strict=True):
+        if key.columns is None or key.partly:
+            held.partly = True
+        if key.columns is not None:
+            held.keys.append(_held_key(altered.table, key, enforced, state, dialect))
+    return ([*said, held] if altered.key_items else said), lost
 
 
 _STATEMENT_WORDS = (TokenType.CREATE, TokenType.ALTER)
@@ -1819,22 +2150,24 @@ def _written(statement: exp.Create, dialect: str) -> str:
     return node.sql(dialect=dialect) if isinstance(node, exp.Expression) else ""
 
 
-def _add_keys(obj: dict[str, Any], keys: list[dict[str, Any]]) -> None:
-    """Keys declared after the table (ALTER TABLE ... ADD) join the ones it was created with;
-    a key the table already holds is not added twice, and a primary key column is not nullable."""
-    held = obj.get("constraints") or []
-    seen = {(c["constraint_type"], tuple(c["fields"]), str(c.get("references"))) for c in held}
-    for key in keys:
-        mark = (key["constraint_type"], tuple(key["fields"]), str(key.get("references")))
-        if mark not in seen:
-            seen.add(mark)
-            held.append(key)
-    if held:
-        obj["constraints"] = sorted(held, key=lambda c: (c["constraint_type"], c["name"]))
-    primary = {c for k in held if k["constraint_type"] == "primary_key" for c in k["fields"]}
-    for field in obj.get("fields") or []:
-        if field["name"] in primary:
-            field["nullable"] = False
+def _schema_of(statement: exp.Create) -> str:
+    """The parts of the name before the last, quotes off, joined by a dot; empty without one."""
+    node = statement.this.this if isinstance(statement.this, exp.Schema) else statement.this
+    if not isinstance(node, exp.Table):
+        return ""
+    return ".".join(p.name for p in node.parts[:-1] if p.name)
+
+
+@dataclass
+class _Reading:
+    """What one file, or one text, holds."""
+
+    objects: dict[str, dict[str, Any]] = field(default_factory=dict)
+    said: list[Said] = field(default_factory=list)  # in the order of the statements
+    lines: dict[str, int] = field(default_factory=dict)  # of each object's CREATE word
+    schemas: dict[str, str] = field(default_factory=dict)  # the schema part of each name
+    fallbacks: list[str] = field(default_factory=list)  # columns that keep sqlglot's type text
+    in_part: list[str] = field(default_factory=list)
 
 
 def read_ddl(
@@ -1856,205 +2189,248 @@ def read_ddl(
     What stops, what is named, what is passed over (see the module). AdapterError with the
     place is raised for: a table that begins in a part sqlglot cannot parse and gives nothing
     even by its items; a text the tokenizer cannot split; a ``COPY`` block with no end line;
-    two objects of one name. Named, by the line of its first word in ``not_read``: a CREATE
-    TABLE or CREATE VIEW statement that gives no object (``AS SELECT``, ``LIKE``, ``CLONE``, one
-    sqlglot reads as a command or cannot parse), a ``COMMENT ON`` a table, column, view or
-    foreign table that does not read, and the ALTER TABLE statements below. Passed over without
-    a word and not parsed: every other part (rows as ``INSERT``, ``SET``, ``GRANT``, a routine,
-    a trigger, a client command), and a part sqlglot cannot parse in which no table begins.
-    A table sqlglot does not read whole is read by its items (see the module): ``in_part`` gets
-    ``<table>.<column>`` for each column cut or that the model cannot hold (a name with a space
-    or a dot), and ``<table>`` for a table that lost a table-level item, a key on such a column,
-    or that stood in a part sqlglot could not parse. The snapshot lists them sorted, each once.
+    two objects of one name; a name that is none. ``not_read`` gets the line of each statement
+    the objects do not hold. A table sqlglot does not read whole is read by its items:
+    ``in_part`` gets ``<table>.<column>`` for each column cut or that the model cannot hold (a
+    name with a space or a dot), and ``<table>`` for a table that lost a table-level item or a
+    key, took columns from another table, or stood in a part sqlglot could not parse, and for a
+    view that lost a column. Each entry comes once.
 
-    Keys declared after the table, ``ALTER TABLE ... ADD [CONSTRAINT n] PRIMARY KEY | UNIQUE |
-    FOREIGN KEY`` (what pg_dump and SSMS write), join the table's constraints, before or after
-    its CREATE TABLE; a key the table holds already is not added twice, and a primary key
-    column is not nullable. Keys for a table this text does not create go to ``later`` as
-    (table, keys, line), for a table of another file; without ``later`` their line goes to
-    ``not_read``. An ALTER TABLE that adds, drops, renames or retypes a column, sets or drops
-    NOT NULL or renames the table, or that adds a key in a form sqlglot reads as a command
-    (T-SQL ``WITH NOCHECK``, Oracle ``ENABLE``), is not applied: its line goes to ``not_read``,
-    also when sqlglot cannot parse it and its words say so.
-    Any other ALTER (an owner, a default, a check constraint, a partition) holds nothing a
-    snapshot keeps and is passed over without a word. A check constraint, a unique index and a
-    default are not read.
-
-    Descriptions come from ``COMMENT ON`` statements (a foreign table's too), inline column
-    comments and, in SQL Server, ``sp_addextendedproperty`` with the name ``MS_Description``.
+    Keys and descriptions written after or before their CREATE join it, and so does what
+    switches a key off. Keys for a table this text does not create go to ``later`` as (table,
+    keys, line), for a table of another file; without ``later`` their line goes to
+    ``not_read``. A reference with no column whose target holds no primary key stays open here;
+    the adapter, which has read every file, stops on it. ``enforced`` says whether the engine
+    enforces keys: a key is enforced when it does and the text does not say otherwise.
     """
+    reading = _read_ddl(text, dialect, enforced)
+    joined = Joined(list(reading.objects.values()), reading.said, enforced)
+    joined.join(None)
+    unread = [n for _, n in joined.unread]
+    for said in joined.homeless:
+        if later is not None:
+            later.append((said.table or "", said.keys, said.line))
+        else:
+            unread.append(said.line)
+    if not_read is not None:
+        not_read += sorted(unread)
+    if lines is not None:
+        lines |= reading.lines
+    left_out = unheld(list(reading.objects.values()))
+    if in_part is not None:
+        found = [*reading.in_part, *sorted(set(joined.in_part)), *left_out]
+        in_part += dict.fromkeys(found)
+    return list(reading.objects.values()), reading.fallbacks
+
+
+def _comment(statement: exp.Comment, at: int) -> Said | None:
+    """``COMMENT ON TABLE|VIEW|COLUMN ... IS '...'``; None for another thing. An empty text
+    removes a description, as the engine does."""
+    text = statement.expression.name if statement.expression is not None else ""
+    target = statement.this
+    if isinstance(target, exp.Column):
+        return Said("comment", at, table=target.table, column=target.name, text=text)
+    kind = str(statement.args.get("kind") or "").upper()
+    if isinstance(target, exp.Table) and kind not in ("INDEX", "SEQUENCE", "SCHEMA"):
+        return Said("comment", at, table=target.name, text=text)
+    return None
+
+
+def _comment_by_words(
+    text: str, tokens: list[Token], dialect: str
+) -> tuple[exp.Comment | None, bool]:
+    """A ``COMMENT ON`` sqlglot does not read as one: the comment when it reads without the word
+    FOREIGN and with ``IS NULL`` as an empty text, and whether the statement is to be named."""
+    whole = text[tokens[0].start : tokens[-1].end + 1]
+    head = _COMMENT_HEAD.match(whole)
+    if head is None:
+        return None, False
+    removes = _IS_NULL.search(whole) is not None
+    if head.group(1) or removes:
+        plain = _IS_NULL.sub("IS ''", whole[: head.start(1)] + whole[head.end(1) :])
+        try:
+            again = sqlglot.parse_one(plain, read=dialect)
+        except (ParseError, TokenError):
+            again = None
+        if isinstance(again, exp.Comment):
+            return again, False
+    return None, not removes
+
+
+def _read_ddl(text: str, dialect: str, enforced: bool, path: str = "") -> _Reading:
+    """One text, with nothing joined yet (see ``read_ddl`` and ``Joined``)."""
     with _quiet():
-        return _read_ddl(text, dialect, enforced, not_read, later, lines, in_part)
+        return _Reader(text, dialect, enforced, path).read()
 
 
-def _read_ddl(
-    text: str,
-    dialect: str,
-    enforced: bool,
-    not_read: list[int] | None,
-    later: list[tuple[str, list[dict[str, Any]], int]] | None,
-    lines: dict[str, int] | None,
-    in_part: list[str] | None = None,
-) -> tuple[list[dict[str, Any]], list[str]]:
-    objects: dict[str, dict[str, Any]] = {}
-    fallbacks: dict[str, list[str]] = {}
-    places: dict[str, tuple[int, str]] = {}
-    comments = []
-    properties: list[tuple[str, str | None, str]] = []
-    alters: list[tuple[str, list[dict[str, Any]], int]] = []
-    memo: dict[str, str | None] = {}
-    for statement, tokens, failed in _statements(text, dialect):
+class _Reader:
+    """Reads one text, statement by statement."""
+
+    def __init__(self, text: str, dialect: str, enforced: bool, path: str) -> None:
+        self.text, self.dialect, self.enforced, self.path = text, dialect, enforced, path
+        self.out = _Reading()
+        self.written: dict[str, str] = {}  # each object's name as its statement writes it
+        self.temporary: set[str] = set()
+        self.memo: dict[str, str | None] = {}
+        self.clean = text
+
+    def _line(self, at: int) -> int:
+        return self.text.count("\n", 0, at) + 1
+
+    def _say(self, *said: Said) -> None:
+        self.out.said += [on_line(s, self.text, self.path) for s in said]
+
+    def read(self) -> _Reading:
+        parts = _statements(self.text, self.dialect)
+        self.clean = parts.text
+        for said in parts.said:
+            for key in said.keys:  # a unique index: the engine keeps its rows unique
+                key["enforced"] = self.enforced
+        self._say(*parts.said)
+        for statement, tokens, failed in parts.read:
+            try:
+                self._statement(statement, tokens, failed)
+            except _NoName as error:
+                at = tokens[0].start if tokens else 0
+                raise AdapterError(f"{self._line(at)}: cannot read a name from {error}") from error
+        # a key, a description or a drop of a temporary table is none of the catalog's
+        gone = self.temporary - set(self.out.objects)
+        self.out.said = sorted(
+            (
+                s
+                for s in self.out.said
+                if s.table not in gone and not (s.table or "").startswith("#")
+            ),
+            key=lambda s: s.at,
+        )
+        return self.out
+
+    def _hold(
+        self, obj: dict[str, Any], fallback: list[str], at: int, written: str, schema: str
+    ) -> None:
+        name, line = obj["name"], self._line(at)
+        if name in self.out.objects:
+            raise AdapterError(
+                f"{line}: a second statement creates an object named {name!r} ({written}; "
+                f"the first, {self.written[name]}, is at line {self.out.lines[name]}); a source "
+                "reads one schema, so keep one of them"
+            )
+        if obj.pop("_partly", False):
+            self.out.in_part.append(name)
+        obj["_at"] = (self.path, at)
+        self.written[name] = written
+        self.out.lines[name] = line
+        self.out.schemas[name] = schema
+        self.out.objects[name] = obj
+        self.out.fallbacks += fallback
+
+    def _made(
+        self, statement: exp.Create, obj: dict[str, Any], fallback: list[str], at: int
+    ) -> None:
+        written = _written(statement, self.dialect)
+        self._hold(_kind(statement, obj), fallback, at, written, _schema_of(statement))
+
+    def _alter(self, statement: exp.Expr | None, tokens: list[Token]) -> None:
+        said, lost = _alter(self.clean, statement, tokens, self.enforced, self.dialect)
+        self._say(*said)
+        if lost:
+            self._say(Said("unread", tokens[0].start))
+
+    def _statement(
+        self, statement: exp.Expr | None, tokens: list[Token], failed: AdapterError | None
+    ) -> None:
+        if not tokens:
+            return
+        first = tokens[0].start
         if isinstance(statement, exp.Comment):
-            comments.append(statement)
-            continue
-        if isinstance(statement, exp.Execute):
-            if (described := _extended_property(statement)) is not None:
-                properties.append(described)
-            continue
-        if not isinstance(statement, exp.Create | exp.Alter) and tokens:
-            whole = text[tokens[0].start : tokens[-1].end + 1]
-            head = _COMMENT_HEAD.match(whole)
-            if head is not None:
-                # a description sqlglot does not read: COMMENT ON FOREIGN TABLE is read
-                # without the word, any other is named
-                comment = None
-                if head.group(1):
-                    try:
-                        again = whole[: head.start(1)] + whole[head.end(1) :]
-                        comment = sqlglot.parse_one(again, read=dialect)
-                    except (ParseError, TokenError):
-                        comment = None
-                if isinstance(comment, exp.Comment):
-                    comments.append(comment)
-                elif _IS_NULL.search(whole) is None and not_read is not None:
-                    not_read.append(text.count("\n", 0, tokens[0].start) + 1)
-                continue
-        # the line of the statement's own CREATE or ALTER word, never a search of the text
-        word = next((t for t in tokens if t.token_type in _STATEMENT_WORDS), None)
-        at = word.start if word is not None else tokens[0].start if tokens else 0
-        line = text.count("\n", 0, at) + 1
+            if (said := _comment(statement, first)) is not None:
+                self._say(said)
+            return
+        if not isinstance(statement, exp.Create | exp.Alter):
+            comment, named = _comment_by_words(self.clean, tokens, self.dialect)
+            if comment is not None and (said := _comment(comment, first)) is not None:
+                self._say(said)
+            if named:
+                self._say(Said("unread", first))
+            if comment is not None or named:
+                return
+        # the place of the statement's own CREATE or ALTER word, never a search of the text
+        own = next((t for t in tokens if t.token_type in _STATEMENT_WORDS), tokens[0])
         pieces = _pieces(tokens)
+        if len(pieces) == 1 and pieces[0][0] == "alter" and own is tokens[0]:
+            self._alter(statement, tokens)
+            return
         if len(pieces) < 2 and isinstance(statement, exp.Create | exp.Alter):
             pieces = []
-        table, keys, lost = (
-            (None, [], False) if pieces else _alter(statement, tokens, text, enforced)
-        )
-        if lost and not_read is not None:
-            not_read.append(line)
-        if table is not None and keys:
-            alters.append((table, keys, line))
-        if table is not None or lost:
-            continue
         kind = str(statement.args.get("kind") or "").upper() if statement is not None else ""
         if pieces:
-            statement = None
-        if (
-            isinstance(statement, exp.Create)
-            and kind in ("TABLE", "VIEW")
-            and _temporary(statement)
-        ):
+            self._pieces(pieces, failed)
+        elif isinstance(statement, exp.Create) and kind in ("TABLE", "VIEW"):
+            self._create(statement, kind, tokens, own.start)
+        elif not isinstance(statement, exp.Create | exp.Alter):
+            view = _view_with_data(self.clean, tokens, self.dialect)
+            if view is not None:
+                # PostgreSQL: CREATE MATERIALIZED VIEW ... WITH NO DATA, as pg_dump writes it;
+                # MySQL: CREATE ALGORITHM=... DEFINER=... SQL SECURITY ... VIEW
+                self._create(view, "VIEW", tokens, own.start)
+            else:
+                self._no_object(tokens)
+
+    def _create(self, statement: exp.Create, kind: str, tokens: list[Token], at: int) -> None:
+        if _temporary(statement):
             # a temporary table is no object of the catalog
-            continue
-        fallback: list[str] = []
-        found: list[tuple[dict[str, Any], list[str], int, str]] = []
-        if (
-            isinstance(statement, exp.Create)
-            and kind == "TABLE"
-            and isinstance(statement.this, exp.Schema)
-        ):
-            declared = declared_types(text, statement, tokens, dialect, memo)
-            obj = _kind(statement, _table(statement, enforced, declared, fallback, dialect))
-            found.append((obj, fallback, line, _written(statement, dialect)))
-        elif isinstance(statement, exp.Create) and kind == "VIEW":
-            obj = _kind(statement, _view(statement))
-            found.append((obj, fallback, line, _written(statement, dialect)))
-        elif not isinstance(statement, exp.Create | exp.Alter) and (
-            view := _view_with_data(text, tokens, dialect)
-        ):
-            # PostgreSQL: CREATE MATERIALIZED VIEW ... WITH NO DATA, as pg_dump writes it;
-            # MySQL: CREATE ALGORITHM=... DEFINER=... SQL SECURITY ... VIEW
-            if not _temporary(view):
-                found.append((_kind(view, _view(view)), fallback, line, _written(view, dialect)))
-        elif pieces:
-            # sqlglot does not read this part as one statement: each table in it is read by
-            # its items, and each ALTER TABLE in it on its own
-            for what, piece in pieces:
-                here = text.count("\n", 0, piece[0].start) + 1
-                if what == "alter":
-                    table, keys, lost = _alter(
-                        _alter_piece(text, piece, dialect), piece, text, enforced
-                    )
-                    if lost and not_read is not None:
-                        not_read.append(here)
-                    if table is not None and keys:
-                        alters.append((table, keys, here))
-                    continue
-                got = _by_items(text, piece, dialect, enforced, memo)
-                if got is None and failed is not None:
-                    raise failed
-                if got is None:
-                    if not_read is not None:
-                        not_read.append(here)
-                    continue
-                if got[0] is None:
-                    continue
-                if in_part is not None:
-                    # a part sqlglot could not parse at all: the table is listed, cut or not
-                    in_part += sorted({*got[2], got[0]["name"]}) if failed is not None else got[2]
-                found.append((got[0], got[1], here, got[0]["name"]))
+            self.temporary.add(_name(statement.this))
+        elif kind == "VIEW":
+            self._made(statement, _view(statement, self.dialect), [], at)
+        elif isinstance(statement.this, exp.Schema):
+            fallback: list[str] = []
+            declared = declared_types(self.clean, statement, tokens, self.dialect, self.memo)
+            obj = _table(statement, self.enforced, declared, fallback, self.dialect, _items(tokens))
+            if _taken(tokens, self.dialect):
+                obj["_partly"] = True
+            self._made(statement, obj, fallback, at)
         else:
-            first = _table_statement(tokens)
-            if first is None and tokens and tokens[0].token_type == TokenType.CREATE:
-                options = _VIEW_OPTIONS.match(text[tokens[0].start : tokens[-1].end + 1])
-                first = tokens[0] if options is not None and options.group(2) else None
-            if not_read is not None and first is not None:
-                not_read.append(text.count("\n", 0, first.start) + 1)
-        for obj, fallback, line, written in found:
-            name = obj["name"]
-            if name in objects:
-                raise AdapterError(
-                    f"{line}: a second statement creates an object named {name!r} ({written}; "
-                    f"the first, {places[name][1]}, is at line {places[name][0]}); a source "
-                    "reads one schema, so keep one of them"
-                )
-            places[name] = (line, written)
-            if lines is not None:
-                lines[name] = line
-            objects[name] = obj
-            fallbacks[name] = fallback
-    for comment in comments:
-        _apply_comment(objects, comment)
-    for name, column, said in properties:
-        if name not in objects:
-            continue
-        if column is None:
-            objects[name]["description"] = said
-        for field in objects[name]["fields"] if column is not None else []:
-            if field["name"] == column and "path" not in field:
-                field["description"] = said
-    for table, keys, line in alters:
-        if table in objects:
-            _add_keys(objects[table], keys)
-        elif later is not None:
-            later.append((table, keys, line))
-        elif not_read is not None:
-            not_read.append(line)
-    if not_read is not None:
-        not_read.sort()
-    left_out = unheld(list(objects.values()))
-    if in_part is not None:
-        in_part += left_out
-    return list(objects.values()), [c for name in objects for c in fallbacks[name]]
+            self._no_object(tokens)
+
+    def _pieces(self, pieces: list[tuple[str, list[Token]]], failed: AdapterError | None) -> None:
+        """sqlglot does not read this part as one statement: each table in it is read by its
+        items, and each ALTER TABLE in it on its own."""
+        for what, piece in pieces:
+            if what == "alter":
+                self._alter(_alter_piece(self.clean, piece, self.dialect), piece)
+                continue
+            if what == "query":
+                self._say(Said("unread", piece[0].start))
+                continue
+            got = _by_items(self.clean, piece, self.dialect, self.enforced, self.memo)
+            if got is None and failed is not None:
+                raise failed
+            if got is None:
+                self._say(Said("unread", piece[0].start))
+                continue
+            obj, fallback, cut, statement = got
+            if _temporary(statement):
+                self.temporary.add(_name(statement.this))
+                continue
+            if _taken(piece, self.dialect):
+                obj["_partly"] = True
+            # a part sqlglot could not parse at all: the table is listed, cut or not
+            self.out.in_part += sorted({*cut, obj["name"]}) if failed is not None else cut
+            self._hold(obj, fallback, piece[0].start, obj["name"], _schema_of(statement))
+
+    def _no_object(self, tokens: list[Token]) -> None:
+        """A CREATE TABLE or CREATE VIEW statement that gives no object is named."""
+        first = _table_statement(tokens)
+        if first is None and tokens[0].token_type == TokenType.CREATE:
+            options = _VIEW_OPTIONS.match(self.clean[tokens[0].start : tokens[-1].end + 1])
+            first = tokens[0] if options is not None and options.group(2) else None
+        if first is not None:
+            self._say(Said("unread", first.start))
 
 
 def parse_ddl(text: str, dialect: str, enforced: bool) -> list[dict[str, Any]]:
     """Snapshot objects for every CREATE TABLE and CREATE VIEW in ``text`` (see read_ddl)."""
     return read_ddl(text, dialect, enforced)[0]
-
-
-def _place_key(place: str) -> tuple[str, int]:
-    path, line = place.rsplit(":", 1)
-    return path, int(line)
 
 
 def _find(files: _Files, path: str) -> str | None:
@@ -2088,64 +2464,45 @@ class GitAdapter:
         objects: list[dict[str, Any]] = []
         listed = []
         parser_types: list[str] = []
-        unread: list[str] = []
         in_part: list[str] = []
-        pending: list[tuple[str, list[dict[str, Any]], str]] = []
+        said: list[Said] = []
         places: dict[str, str] = {}
+        schemas: set[str] = set()
         for path in files.paths:
-            if not any(_matches(p, path) for p in patterns):
+            # with no include, a name that ends in .sql in any case (Windows tools write .SQL)
+            name = path if source.include else path.lower()
+            if not any(_matches(p, name) for p in patterns):
                 continue
             pinned = _pin_path(path)
             text = files.text(path)
             version = files.version(path)
             listed.append({"path": path, "blob": files.blob(path)})
-            lines: list[int] = []
-            waiting: list[tuple[str, list[dict[str, Any]], int]] = []
-            at: dict[str, int] = {}
             try:
-                found, fallback = read_ddl(text, dialect, enforced, lines, waiting, at, in_part)
+                found = _read_ddl(text, dialect, enforced, path)
             except AdapterError as error:
                 raise AdapterError(f"{path}:{error}") from error
-            unread += [f"{path}:{n}" for n in lines]
-            pending += [(table, keys, f"{path}:{n}") for table, keys, n in waiting]
-            for obj in found:
-                place = f"{path}:{at[obj['name']]}"
-                if obj["name"] in places:
+            said += found.said
+            in_part += found.in_part
+            parser_types += found.fallbacks
+            schemas |= set(found.schemas.values()) - {""}
+            for name, obj in found.objects.items():
+                place = f"{path}:{found.lines[name]}"
+                if name in places:
                     raise AdapterError(
-                        f"{place}: a second statement creates an object named {obj['name']!r} "
-                        f"(the first is at {places[obj['name']]}); a source reads one schema, "
+                        f"{place}: a second statement creates an object named {name!r} "
+                        f"(the first is at {places[name]}); a source reads one schema, "
                         "so narrow include to the files of one"
                     )
-                places[obj["name"]] = place
-                obj["pin"] = f"{source.id}@{version}:{pinned}:{place.rsplit(':', 1)[1]}"
+                places[name] = place
+                obj["pin"] = f"{source.id}@{version}:{pinned}:{found.lines[name]}"
                 objects.append(obj)
-            parser_types += fallback
-        by_name = {o["name"]: o for o in objects}
-        for table, keys, place in pending:
-            if table in by_name:
-                _add_keys(by_name[table], keys)
-            else:
-                unread.append(place)
-        for obj in objects:
-            for key in obj.get("constraints") or []:
-                ref = key.get("references")
-                if ref is None or ref.get("fields"):
-                    continue
-                # REFERENCES t with no column: the primary key of t, when the snapshot holds it
-                held = by_name.get(ref["object"], {}).get("constraints") or []
-                primary = next(
-                    (k["fields"] for k in held if k["constraint_type"] == "primary_key"), None
-                )
-                if primary is None or len(primary) != len(key["fields"]):
-                    raise AdapterError(
-                        f"{places[obj['name']]}: {obj['name']} ({', '.join(key['fields'])}) "
-                        f"references {ref['object']} without a column, and the snapshot holds "
-                        f"no primary key of {ref['object']} with as many columns; write the "
-                        "column in the file"
-                    )
-                ref["fields"] = list(primary)
         if not listed:
             raise AdapterError(f"no file in {repo} matches {patterns}")
+        joined = Joined(objects, said, enforced)
+        joined.in_part += in_part
+        joined.join(places)
+        unread = {*joined.unread, *((s.path, s.line) for s in joined.homeless)}
+        in_part = joined.in_part
         # a key of another file may use a column the model cannot hold
         in_part += unheld(objects)
         document: dict[str, Any] = {
@@ -2164,10 +2521,13 @@ class GitAdapter:
             document["extensions"][PARSER_TYPES] = sorted(set(parser_types))
         if unread:
             # in the order of the files and their lines; keys for a table no file holds too
-            document["extensions"][NOT_READ] = sorted(unread, key=_place_key)
+            document["extensions"][NOT_READ] = [f"{path}:{n}" for path, n in sorted(unread)]
         if in_part:
             # tables and columns sqlglot did not read whole: `<table>` or `<table>.<column>`
             document["extensions"][IN_PART] = sorted(set(in_part))
+        if len(schemas) > 1:
+            # a name stands without its schema: the objects of these are read as of one
+            document["extensions"][SCHEMAS] = sorted(schemas)
         return Snapshot.model_validate(document)
 
     def quote(

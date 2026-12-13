@@ -499,3 +499,105 @@ def test_a_word_after_a_dot_is_a_name() -> None:
         + "\nCREATE TABLE b (id INT);\n"
     )
     assert _read(text, "mysql")[0] == ["a", "b"]
+
+
+# each entry of _OPENS_STATEMENT, a word and the first word of the statement it belongs to, with a
+# dialect that writes it and a statement in which a block follows the word
+BLOCK_AFTER = [
+    ("THEN", "IF", "mysql", "IF x > 0 THEN {} END IF;"),
+    ("THEN", "ELSEIF", "mysql", "IF x > 0 THEN SELECT 1; ELSEIF x < 0 THEN {} END IF;"),
+    ("THEN", "ELSIF", "oracle", "IF x > 0 THEN NULL; ELSIF x < 0 THEN {} END IF;"),
+    ("THEN", "CASE", "mysql", "CASE WHEN x > 0 THEN {} END CASE;"),
+    ("THEN", "WHEN", "mysql", "CASE WHEN x > 0 THEN SELECT 1; WHEN x < 0 THEN {} END CASE;"),
+    ("THEN", "WHEN", "bigquery", "CASE WHEN x > 0 THEN SELECT 1; WHEN x < 0 THEN {} END CASE;"),
+    ("THEN", "WHEN", "oracle", "CASE x WHEN 1 THEN NULL; WHEN 2 THEN {} END CASE;"),
+    ("THEN", "EXCEPTION", "snowflake", "BEGIN\nSELECT 1;\nEXCEPTION WHEN OTHER THEN {} END;"),
+    ("DO", "WHILE", "mysql", "WHILE x < 3 DO {} END WHILE;"),
+    ("DO", "FOR", "bigquery", "FOR r IN (SELECT id FROM t0) DO {} END FOR;"),
+    ("DO", "FOR", "databricks", "FOR r AS SELECT id FROM t0 DO {} END FOR;"),
+    ("DO", "FOR", "snowflake", "FOR i IN 1 TO 3 DO {} END FOR;"),
+    ("LOOP", "LOOP", "mysql", "LOOP {} END LOOP;"),
+    ("LOOP", "FOR", "oracle", "FOR i IN 1..3 LOOP {} END LOOP;"),
+    ("LOOP", "WHILE", "oracle", "WHILE x < 3 LOOP {} END LOOP;"),
+    ("ELSE", "ELSE", "mysql", "IF x > 0 THEN SELECT 1; ELSE {} END IF;"),
+    ("REPEAT", "REPEAT", "mysql", "REPEAT {} UNTIL x > 3 END REPEAT;"),
+    ("ATOMIC", "ATOMIC", "databricks", "BEGIN ATOMIC {} END;"),
+    ("ATOMIC", "NOT", "mysql", "BEGIN NOT ATOMIC {} END;"),
+]
+ORACLE_HEAD = "CREATE OR REPLACE PROCEDURE p{n} IS\nBEGIN\n{b}\nEND;\n/"
+
+
+def test_every_word_that_begins_a_statement_has_a_row() -> None:
+    table = {(word, first) for word, firsts in git._OPENS_STATEMENT.items() for first in firsts}
+    assert {(word, first) for word, first, _, _ in BLOCK_AFTER} == table
+
+
+@pytest.mark.parametrize(
+    ("word", "first", "dialect", "statement"),
+    BLOCK_AFTER,
+    ids=[f"{word} of {first}-{dialect}" for word, first, dialect, _ in BLOCK_AFTER],
+)
+def test_a_block_after_each_word_that_begins_a_statement(
+    word: str, first: str, dialect: str, statement: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    int_ = INT.get(dialect, "NUMBER")
+    head = HEADS[dialect][0] if dialect in HEADS else ORACLE_HEAD
+    block = f"BEGIN\nCREATE TABLE in_0 (id {int_});\nEND;"
+    body = f"{statement.format(block)}\nCREATE TABLE in_1 (id {int_});"
+    text = (
+        f"CREATE TABLE a (id {int_});\n"
+        + head.format(n=0, b=body)
+        + f"\nCREATE TABLE b (id {int_});\n"
+    )
+    assert _read(text, dialect)[0] == ["a", "b"]
+    # without the entry the block opens nothing, so its END closes the routine too early
+    kept = git._OPENS_STATEMENT[word] - {first}
+    monkeypatch.setitem(git._OPENS_STATEMENT, word, kept)
+    assert _read(text, dialect)[0] == ["a", "b", "in_1"]
+
+
+def test_an_empty_atomic_body_ends_at_its_end() -> None:
+    # PostgreSQL takes a body with no statement: the word after ATOMIC closes the block, and the
+    # END of a later transaction closes nothing
+    text = (
+        "CREATE TABLE a (id int);\n"
+        "CREATE FUNCTION f() RETURNS void LANGUAGE sql\nBEGIN ATOMIC END;\n"
+        "CREATE TABLE b (id int);\n"
+        "BEGIN;\nCREATE TABLE c (id int);\nEND;\n"
+        "CREATE TABLE d (id int);\n"
+    )
+    assert _read(text, "postgres")[0] == ["a", "b", "c", "d"]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        # only in a DECLARE statement does HANDLER begin a list of conditions: here it is a column,
+        # and the END after it closes the CASE expression
+        "IF CASE WHEN x THEN handler END > 0 THEN BEGIN\nSELECT 1;\nEND; END IF;",
+        # a column at the end of a cursor's query: the semicolon ends the DECLARE statement, and
+        # the block after it is a block
+        "DECLARE c CURSOR FOR SELECT id FROM r ORDER BY handler;\nBEGIN\nSELECT 1;\nEND;",
+    ],
+    ids=["outside declare", "before a semicolon"],
+)
+def test_a_column_named_handler_begins_no_conditions(statement: str) -> None:
+    text = (
+        "CREATE TABLE a (id INT);\n"
+        + HEADS["mysql"][0].format(n=0, b=f"{statement}\nCREATE TABLE in_0 (id INT);")
+        + "\nCREATE TABLE b (id INT);\n"
+    )
+    assert _read(text, "mysql")[0] == ["a", "b"]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb", "redshift"])
+def test_a_command_whose_text_does_not_split_into_tokens_stops_nothing(dialect: str) -> None:
+    # the tokenizer keeps what follows EXECUTE as one string and takes a ``$`` before the
+    # semicolon; the string alone ends at the ``$``, which it cannot split, so it stays one string
+    text = (
+        "CREATE TABLE a (id int);\n"
+        "CREATE FUNCTION f() RETURNS int LANGUAGE sql\nBEGIN ATOMIC\n"
+        "  SELECT 1;\n  EXECUTE stmt $;\n  CREATE TABLE in_0 (id int);\nEND;\n"
+        "CREATE TABLE b (id int);\n"
+    )
+    assert _read(text, dialect)[0] == ["a", "b"]

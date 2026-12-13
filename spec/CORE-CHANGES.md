@@ -101,6 +101,7 @@ Schema version 0.1.0 covers the specification as first written and every change 
 | 2.4.0 | Framework version 0.4.2 | version | - | none |
 | 2.4.0 | Framework version 0.4.3 | version | - | none |
 | 2.4.0 | Framework version 0.4.4 | version | - | none |
+| 2.4.0 | Framework version 0.4.5 | version | - | none |
 
 ## Defect fixes (D-018: CHANGELOG entry only)
 

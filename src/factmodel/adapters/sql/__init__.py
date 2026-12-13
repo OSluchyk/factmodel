@@ -8,6 +8,9 @@ The connection string comes only from the environment variable the source names 
 ``dsn_env``; it is never written to a file or a log. Whether constraints are enforced follows
 ``vocabulary:engine_enforces_foreign_keys``. Needs the extra ``[sql]`` and a driver extra for
 the engine (for example ``[postgres]`` or ``[duckdb]``).
+
+A column whose name holds a space or a dot is left out, with every key that uses it, and listed
+under ``extensions.read_in_part``, as the ``export`` adapter does.
 """
 
 import os
@@ -16,10 +19,12 @@ from pathlib import Path
 from typing import Any
 
 from factmodel.adapters.base import (
+    IN_PART,
     AdapterError,
     dialect_for,
     enforces_foreign_keys,
     today,
+    unheld,
     warehouse_pin,
 )
 from factmodel.adapters.export import (
@@ -197,6 +202,8 @@ class SqlAdapter:
             database = engine.url.database
         finally:
             engine.dispose()
+        # the keys first: a key lost with a column the model cannot hold is told by read_in_part
+        partly = sorted(set(unheld(objects)))
         target = _target(source, database)
         day = taken_on or today()
         document: dict[str, Any] = {
@@ -208,8 +215,9 @@ class SqlAdapter:
             "pin": warehouse_pin(engine_name, target, day),
             "objects": sorted(objects, key=lambda o: o["name"]),
         }
-        if lost:
-            document["extensions"] = {KEYS_NOT_READ: lost}
+        extensions = {KEYS_NOT_READ: lost, IN_PART: partly}
+        if lost or partly:
+            document["extensions"] = {key: value for key, value in extensions.items() if value}
         return Snapshot.model_validate(document)
 
 

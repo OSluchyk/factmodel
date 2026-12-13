@@ -122,3 +122,15 @@ def test_a_copy_head_inside_a_string_opens_no_block() -> None:
 def test_a_copy_block_with_no_end_still_stops() -> None:
     with pytest.raises(AdapterError, match=r"^2:1: COPY"):
         _no_rows("SELECT 1;\nCOPY t (a) FROM stdin;\n1\n", "postgres")
+
+
+@pytest.mark.parametrize(
+    "after",
+    ["\\connect shop\n", "COPY a (id, s) FROM stdin;\n1\tit's\n\\.\n"],
+    ids=["before a psql line", "before a COPY block"],
+)
+def test_a_comment_that_holds_a_quote_opens_no_string(after: str) -> None:
+    # the quote of "it's" is inside a comment: the line after it is still a line of its own
+    ddl = f"CREATE TABLE a (id int, s text);\n-- it's a note\n{after}CREATE TABLE b (id int);\n"
+    objects, _ = read_ddl(ddl, "postgres", True)
+    assert [o["name"] for o in objects] == ["a", "b"]

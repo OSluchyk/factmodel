@@ -296,3 +296,21 @@ def test_a_snapshot_of_an_ssms_script_holds_every_table_and_key(tmp_path: Path) 
     extensions = snap.extensions or {}
     assert extensions[IN_PART] == ["T", "T.G"]
     assert NOT_READ not in extensions
+
+
+TEMPORARY = [
+    # read whole once its tail is dropped
+    ("postgres", "CREATE TEMPORARY TABLE t (id int) ON COMMIT DROP;\nCREATE TABLE b (id int);\n"),
+    ("tsql", "CREATE TABLE #t (id INT) TEXTIMAGE_ON [PRIMARY]\nGO\nCREATE TABLE b (id INT)\nGO\n"),
+    # read item by item
+    ("tsql", "CREATE TABLE #t (id INT ROWGUIDCOL, x INT)\nGO\nCREATE TABLE b (id INT)\nGO\n"),
+]
+
+
+@pytest.mark.parametrize(("dialect", "ddl"), TEMPORARY)
+def test_a_temporary_table_read_without_its_tail_or_by_its_items_is_not_held(
+    dialect: str, ddl: str
+) -> None:
+    objects, not_read, in_part = _read(ddl, dialect)
+    assert list(objects) == ["b"]
+    assert (not_read, in_part) == ([], [])

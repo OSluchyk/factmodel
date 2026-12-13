@@ -294,3 +294,15 @@ def test_the_snapshot_lists_and_fact_snapshot_says_what_was_read_in_part(tmp_pat
     code, out, _ = _snapshot(_model(tmp_path / "one", files))
     assert code == 0
     assert out.splitlines()[1:] == ["1 table or column read in part (extensions.read_in_part)"]
+
+
+def test_a_mysql_view_with_words_before_view_that_does_not_read_is_named() -> None:
+    not_read: list[int] = []
+    ddl = (
+        "CREATE TABLE a (id INT);\n"
+        "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER\n"
+        "VIEW v AS SELECT FROM WHERE;\n"
+    )
+    objects, _ = read_ddl(ddl, "mysql", True, not_read)
+    assert [o["name"] for o in objects] == ["a"]
+    assert not_read == [2]

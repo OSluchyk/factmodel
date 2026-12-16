@@ -28,7 +28,9 @@ fields:
 - name: o_totalprice
   type: DECIMAL(15,2)
   nullable: false
-  meaning: Not written yet.
+  meaning: 'Order total after discount and tax: the sum of l_extendedprice * (1 - l_discount) * (1 + l_tax) over the line items of the order.'
+  evidence:
+  - ev-doc-o-totalprice
 - name: o_orderdate
   type: DATE
   nullable: false
@@ -73,6 +75,13 @@ records:
   quote: foreign key o_custkey to customer (enforced)
   status: confirmed
   read_on: '2026-11-02'
+- id: ev-doc-o-totalprice
+  source: tpch-spec
+  pin: TPC-H Standard Specification@3.0.1
+  quote: 'O_TOTALPRICE computed as: sum (L_EXTENDEDPRICE * (1+L_TAX) * (1-L_DISCOUNT)) for all LINEITEM of this order.'
+  status: confirmed
+  read_on: '2026-12-16'
+  note: Clause 4.2.3, page 87. Read by the owner and by the agent.
 extensions:
   draft:
     from: duckdb:tpch@2026-11-02_2
@@ -82,7 +91,6 @@ extensions:
     - fields.o_orderkey.meaning
     - fields.o_custkey.meaning
     - fields.o_orderstatus.meaning
-    - fields.o_totalprice.meaning
     - fields.o_orderdate.meaning
     - fields.o_orderpriority.meaning
     - fields.o_clerk.meaning

@@ -1,0 +1,10 @@
+kind: source
+id: tpch-spec
+title: TPC Benchmark H Standard Specification, Revision 3.0.1
+source_kind: document
+access_mode: agent_read
+location: https://www.tpc.org/tpc_documents_current_versions/pdf/tpc-h_v3.0.1.pdf
+access: >-
+  The public PDF of the Transaction Processing Performance Council, read by the agent on
+  2026-12-16; the owner read clause 4.2.3. The file is not committed.
+current_pin: TPC-H Standard Specification@3.0.1

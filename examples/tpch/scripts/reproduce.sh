@@ -7,6 +7,8 @@
 # accept the entities -> gate -> apply the kit's constraints -> snapshot B -> sync (the drift)
 # -> draft and accept again -> probes on B -> intake -> gate. Both snapshots are read on one
 # day: A is <source>@<day>.yaml, B the day's second read, <source>@<day>_2.yaml.
+# The two meanings written by hand (orders.o_totalprice, lineitem.to-orders) are not rebuilt:
+# the drafts replace them, so restore orders.yaml and lineitem.yaml from git after a run.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"

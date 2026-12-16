@@ -9,7 +9,8 @@ Source: TPC Benchmark H, Transaction Processing Performance Council, specificati
 | Path | What |
 | --- | --- |
 | `factmodel.yaml` | Profile `statistics`, no `anchor_entity` (D-015); `treat_synthetic_as_representative: true` (the data is generated, D-014). |
-| `sources/tpch-duckdb.yaml` | The one source (adapter `sql`, engine `duckdb`); the connection string lives in `FACT_DSN_TPCH_DUCKDB`. |
+| `sources/tpch-duckdb.yaml` | The database (adapter `sql`, engine `duckdb`); the connection string lives in `FACT_DSN_TPCH_DUCKDB`. |
+| `sources/tpch-spec.yaml` | The TPC-H specification, the document that the meaning of `orders.o_totalprice` cites. |
 | `scripts/generate.sh` | Builds `tpch.duckdb` with the extension (`CALL dbgen`), or from the kit's `.tbl` files with `--from-tbl` and `scripts/schema.sql`, the extension's own table definitions. |
 | `scripts/apply-constraints.sql` | The kit's 8 primary and 8 foreign keys, each `dss.ri` statement quoted above its DuckDB translation. |
 | `scripts/reproduce.sh` | Rebuilds every artifact below in one run; `scripts/summary.py` prints the counts of this page. |
@@ -17,7 +18,7 @@ Source: TPC Benchmark H, Transaction Processing Performance Council, specificati
 | `drafts/tpch-duckdb/keys.yaml`, `joins.yaml` | What `fact propose keys` and `fact propose joins` measured on A: candidates with their counts, `status: inferred`. |
 | `sources/snapshots/tpch-duckdb@2026-11-02_2.yaml` | Snapshot B: the second read of the same day, after `apply-constraints.sql`; its pin is `duckdb:tpch@2026-11-02_2`. |
 | `generated/drift-tpch-duckdb.md` | What `fact sync` saw between A and B: eight `constraint_change` items, all `changed_fact`. |
-| `drafts/tpch-duckdb/entities/`, `physical/entities/` | The drafts from B (declared keys and `declared_fk` relationships, `confirmed` because DuckDB enforces them) and the same files accepted as they are. |
+| `drafts/tpch-duckdb/entities/`, `physical/entities/` | The drafts from B (declared keys and `declared_fk` relationships, `confirmed` because DuckDB enforces them) and the same files accepted, with two meanings written by hand since: `orders.o_totalprice` and `lineitem.to-orders`. |
 | `probes/`, `probes/results/`, `evidence/probes/` | The probes generated from B, their run on the data, and the evidence intake wrote: every foreign key confirmed by a `join_match` with no orphan. |
 | `generated/` | Labels, scope and residue from `fact project`. |
 
@@ -52,4 +53,4 @@ From the framework root, with the `duckdb` extra and a route to DuckDB's extensi
 uv run examples/tpch/scripts/reproduce.sh 1
 ```
 
-The run builds the database (gitignored), takes snapshot A, proposes keys and joins, drafts and accepts the entities, passes the gate, applies the kit's constraints, takes snapshot B (the same day's second read, `_2`), syncs, drafts and accepts again, generates and runs the probes, takes their results in and passes the gate again. It ends with the counts above. `uv run pytest -q tests/examples/test_tpch.py` does the same at scale factor 0.01 (`FACT_TPCH_SF=1` for the example's scale; `FACT_TPCH_DB` points at a database built earlier) and checks the proposals against the kit, including the 21 coincidences, each with its reason.
+The run builds the database (gitignored), takes snapshot A, proposes keys and joins, drafts and accepts the entities, passes the gate, applies the kit's constraints, takes snapshot B (the same day's second read, `_2`), syncs, drafts and accepts again, generates and runs the probes, takes their results in and passes the gate again. It ends with the counts above. It copies the drafts over `physical/entities/`, so the two meanings written by hand are placeholders again after a run; restore `orders.yaml` and `lineitem.yaml` from git. `uv run pytest -q tests/examples/test_tpch.py` does the same at scale factor 0.01 (`FACT_TPCH_SF=1` for the example's scale; `FACT_TPCH_DB` points at a database built earlier) and checks the proposals against the kit, including the 21 coincidences, each with its reason.

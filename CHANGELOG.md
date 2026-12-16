@@ -2,6 +2,40 @@
 
 Newest first. Every entry says what changed and why.
 
+## 0.5.1 - 2026-12-14
+
+Defects of the DDL reader, most of them one kind: a table, a key or an index whose name is a word of the language, not quoted, lost something without a word. PostgreSQL and MySQL take most such words as names. The schemas are unchanged (2.4.0).
+
+**Silent losses corrected**
+
+- **A unique index is a key again when its table, or the index, is named `event`, `task`, `package`, `trigger`, `procedure` or `function`**, in every dialect. `CREATE UNIQUE INDEX event_code_ux ON event (code)` was taken for a routine. So were the tables of `CREATE SCHEMA package CREATE TABLE ...`. Why: the kind of an object stands before its name, and the search for a routine went past it.
+- **`IF EXISTS`, `IF NOT EXISTS`, `ONLY` and `CONCURRENTLY` are skipped as phrases**, only before a name, and the last two only in PostgreSQL. Each word was skipped alone, so a table named `if` or `exists`, or `only` in MySQL, lost the keys `ALTER TABLE` adds (0.4.5 held them), a drop of a key so named was not named, and an index so named lost its name. `ALTER TABLE ONLY (a)` and an index named `async` are read too.
+- **A PostgreSQL column named `key` or `index`** that is dropped, renamed or, for `index`, added is named in `statements_not_read`, as any other column is. `SELECT ... INTO temp`, a table of that name, is named too, and so is a `SELECT ... INTO` after a column called by such a word (`AS update`).
+- **A description of a table named `describe` is held.** `COMMENT ON` a table, a view or a column is now read from its words, so the name may be any word.
+
+**Wrong values corrected**
+
+- **A name after `REFERENCES` is read before any word is taken for syntax.** `REFERENCES add NOT VALID` gave a key with `enforced: true`.
+- **A MySQL key keeps its name when that is `deferrable` or `initially`.** It had a made name.
+
+**Said before, now held**
+
+- **A PostgreSQL foreign key with a column list after its action**, `ON DELETE SET NULL (b)` (PostgreSQL 15): the list is of the action, not of the key. A foreign key to a table named `describe`, which stopped the snapshot, and a view over one. A table named `type` or `view` with a column sqlglot does not read whole.
+
+**Also**
+
+- A message that stops a snapshot gives the text of a token where it showed sqlglot's own form of it: `Expected table name but got drop`.
+- A statement that holds nothing is gone over once: its line was counted from the top of the file each time, its tables were looked for twice, and a `COMMENT ON` went to sqlglot as well. Why: rows and comments are most of a large dump.
+- Tests hold nine things that no test held, the first of them that the index of a key, as `DBMS_METADATA` writes it beside every Oracle key, gives no second key.
+- `docs/adapters/reading-ddl.md` states the limit that stays: a name sqlglot takes for the beginning of a statement (`drop`, `values`) must be quoted.
+
+**The TPC-H example**
+
+- **`orders.o_totalprice` has its meaning**, the order total after discount and tax, with evidence from clause 4.2.3 of the TPC-H specification (new source `tpch-spec`). Why: the anti-patterns article quotes the line, and it was a placeholder.
+- **The relationship `lineitem.to-orders` has its meaning**, the order this line item belongs to. Why: the same article quotes this line too, and it was a placeholder.
+
+**What changes for a model that exists**, at its next `fact snapshot`, with no change in the files: only where a name is such a word, or a foreign key has such a list. Keys, descriptions and names of keys appear, and a drop or a rename is named. A key whose target is named `add` may turn to `enforced: false`; `fact sync` does not report that.
+
 ## 0.5.0 - 2026-12-13
 
 The reader of DDL files is closed: what a file says about a table, a view, a column, a key or a description is held as the engine holds it, is named in a list under `extensions`, or stops the snapshot with one line. `enforced` on a key follows the file (D-028). The schemas are unchanged (2.4.0).

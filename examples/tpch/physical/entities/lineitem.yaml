@@ -82,7 +82,7 @@ relationships:
 - key: to-orders
   to: orders
   join: lineitem.l_orderkey = orders.o_orderkey
-  meaning: Declared foreign key to orders; meaning not written yet.
+  meaning: The order this line item belongs to.
   mechanism: declared_fk
   cardinality: many_to_one
   evidence:
@@ -140,7 +140,6 @@ extensions:
     - fields.l_shipinstruct.meaning
     - fields.l_shipmode.meaning
     - fields.l_comment.meaning
-    - relationships.to-orders.meaning
     - relationships.to-partsupp.meaning
     constraint_name:
       to-orders: lineitem_l_orderkey_o_orderkey_fkey

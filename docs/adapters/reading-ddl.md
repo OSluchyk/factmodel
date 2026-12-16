@@ -116,6 +116,7 @@ The files are read as a description of the tables, not run as a history. Only ke
 | Oracle: a division sign alone on its line, outside parentheses | It ends the statement, as in SQL*Plus. A view loses what follows it. |
 | A routine whose last statement has no semicolon before `END` | Its body is not recognised, so a table after the first semicolon of the body is an object. If a later statement is `END` alone, all between the routine and that `END` is not read. |
 | A routine that creates a routine of its own | Its body is not recognised, so a table the body creates is an object. |
+| A name, not quoted, that sqlglot takes for the beginning of a statement: a table, a view or a column of a query named `drop`, `alter`, `insert`, `values`, `revoke` or `rollback`, a table named `function`; in MySQL a table named `concurrently` (with some versions of sqlglot), or a key named with the word of an option, such as `comment` or `path` | The snapshot stops with the place of the name, the statement is listed under `statements_not_read`, or its table under `read_in_part`. Quote the name in the file. |
 
 ## 6. Dialect, encodings and file names
 

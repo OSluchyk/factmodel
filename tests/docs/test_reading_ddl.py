@@ -466,9 +466,10 @@ LIMITS: dict[tuple[str, str], list[str]] = {
         (
             "A name, not quoted, that sqlglot takes for the beginning of a statement: a table, a "
             "view or a column of a query named `drop`, `alter`, `insert`, `values`, `revoke` or "
-            "`rollback`, a table named `function`; in MySQL a table named `concurrently` (with "
-            "some versions of sqlglot), or a key named with the word of an option, such as "
-            "`comment` or `path`"
+            "`rollback`, a table named `function`; in PostgreSQL a table or a view named after "
+            "its schema with a word PostgreSQL reserves, such as `ss.where` or `ss.select`; in "
+            "MySQL a table named `concurrently` (with some versions of sqlglot), or a key named "
+            "with the word of an option, such as `comment` or `path`"
         ),
         (
             "The snapshot stops with the place of the name, the statement is listed under "
@@ -476,6 +477,17 @@ LIMITS: dict[tuple[str, str], list[str]] = {
             "file."
         ),
     ): [f"{WORDS}::test_a_name_that_begins_a_statement_stops_or_is_named_and_reads_when_quoted"],
+    (
+        (
+            "A column, not quoted, whose name sqlglot takes for a value or for syntax: in SQLite "
+            "`true`, `false`, `current_user`, `current_date` or `like`, in PostgreSQL `exclude`"
+        ),
+        (
+            "It is left out, and its table is listed under `read_in_part`. A view with no list of "
+            "names, whose query has an item that sqlglot does not read, is listed there too. "
+            "Quote the name in the file."
+        ),
+    ): [f"{WORDS}::test_a_column_sqlglot_takes_for_a_value_is_said_and_reads_when_quoted"],
 }
 
 
@@ -504,7 +516,7 @@ def test_every_item_and_row_of_the_page_names_a_test_that_exists() -> None:
         if line.startswith("- ")
         or (line.startswith("| ") and not line.startswith(("| ---", "| List", "| Cause", "| In ")))
     ]
-    assert len(lines) == 9 + 5 + 13 + 13 + 12 + 14 + 4
+    assert len(lines) == 9 + 5 + 13 + 13 + 12 + 15 + 4
     for line in lines:
         assert line in limits or any(words in line for words in STATEMENTS), f"no test for: {line}"
 

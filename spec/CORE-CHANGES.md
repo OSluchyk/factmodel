@@ -105,6 +105,7 @@ Schema version 0.1.0 covers the specification as first written and every change 
 | 2.4.0 | In a snapshot of a `git` source `enforced` on a key follows the file: `false` when the file says a row may have escaped the check | meaning of `enforced` (no schema change) | D-028 | PostgreSQL, SQL Server, Oracle |
 | 2.4.0 | Framework version 0.5.0 | version | - | none |
 | 2.4.0 | Framework version 0.5.1 | version | - | none |
+| 2.4.0 | Framework version 0.5.2 | version | - | none |
 
 ## Defect fixes (D-018: CHANGELOG entry only)
 

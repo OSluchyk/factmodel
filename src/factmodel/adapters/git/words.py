@@ -5,11 +5,17 @@ by structure (items, parentheses, statements), so the answer is the same on ever
 sqlglot: the words that say whether a key is checked, the index a unique key comes from, and the
 statements that change a table after its CREATE. Nothing here changes an object: each statement
 gives a ``Said``, and the adapter joins them once every file is read.
+
+Most words of the language are names too, and engines take them without quotes: a table named
+``event`` or ``exists``. So a word is taken for syntax only by where it stands: the kind of an
+object before its name, a phrase whole and before a name (``phrase``), a word of one family in
+that family, and after ``REFERENCES`` or ``CONSTRAINT`` a name before anything else.
 """
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 from sqlglot import Token, TokenType
@@ -38,7 +44,9 @@ NEXT_STATEMENT = frozenset(
 KEY_KINDS = ("primary_key", "unique", "foreign_key")
 
 
+@lru_cache(maxsize=64)
 def is_a(dialect: str, *families: type[Dialect]) -> bool:
+    """Whether a dialect is one of ``families`` or is derived from one."""
     return isinstance(Dialect.get_or_raise(dialect), families)
 
 
@@ -78,10 +86,18 @@ def _named(tok: Token) -> bool:
 
 
 def skip(tokens: list[Token], k: int, *wanted: str) -> int:
-    """``k`` after any of the words ``wanted`` that stand there."""
+    """``k`` after any of the words ``wanted`` that stand there. Only where no name can stand:
+    most words of the language are names too (see ``phrase``)."""
     while k < len(tokens) and word(tokens[k]) in wanted:
         k += 1
     return k
+
+
+def phrase(tokens: list[Token], k: int, *wanted: str) -> int:
+    """``k`` after the phrase ``wanted`` (``IF EXISTS``) before a name: only when every word of
+    it stands there and a name can still follow. Else ``k``: a table may be named ``if``."""
+    end = k + len(wanted)
+    return end if words_at(tokens, k, *wanted) and _may_name(tokens, end) else k
 
 
 def read_name(tokens: list[Token], k: int, dialect: str) -> tuple[tuple[str, ...], int]:
@@ -117,6 +133,22 @@ def read_name(tokens: list[Token], k: int, dialect: str) -> tuple[tuple[str, ...
             continue
         break
     return tuple(parts), k
+
+
+def _may_name(tokens: list[Token], k: int) -> bool:
+    """Whether a name may begin at ``k``."""
+    return k < len(tokens) and (tokens[k].token_type == TokenType.HASH or _named(tokens[k]))
+
+
+def read_table(tokens: list[Token], k: int, dialect: str) -> tuple[tuple[str, ...], int]:
+    """``read_name`` for the table of a statement: ``[IF EXISTS] [ONLY] name``. ``ONLY``, also
+    with the name in parentheses, is PostgreSQL's, where no table can be named so."""
+    k = phrase(tokens, k, "IF", "EXISTS")
+    if is_a(dialect, Postgres) and words_at(tokens, k, "ONLY"):
+        k += 1
+        if k < len(tokens) and tokens[k].token_type == TokenType.L_PAREN:
+            return read_name(tokens, k + 1, dialect)[0], closing(tokens, k) + 1
+    return read_name(tokens, k, dialect)
 
 
 def closing(tokens: list[Token], k: int) -> int:
@@ -185,6 +217,7 @@ def constraints(item: list[Token]) -> tuple[list[Constraint], list[tuple[int, in
     )
     depth = 0
     k = 0
+    named = -1  # the index of the last word that is a name or a value
     said: set[str] = set()  # the states said of the last constraint
 
     def state(*names: str) -> None:
@@ -205,14 +238,20 @@ def constraints(item: list[Token]) -> tuple[list[Constraint], list[tuple[int, in
         a_name = (
             before is None
             or before.token_type == TokenType.DOT
-            or (word(before) in _NAME_FOLLOWS and not _set_default(item, k))
+            or (
+                word(before) in _NAME_FOLLOWS
+                and named != k - 1  # REFERENCES add NOT VALID: add is the table
+                and not _set_default(item, k)
+            )
             or (after is not None and after.token_type == TokenType.DOT)
+            or (table_level and _index_name(item, k))
         )
         begins_key = (k == 0 and table_level) or (
             # MySQL: CONSTRAINT FOREIGN KEY (...), with no name
             before is not None and word(before) == "CONSTRAINT" and _key_at(item, k)
         )
         if not said_word or (a_name and not begins_key):
+            named = k if a_name else named
             k += 1
             continue
         opens_list = after is not None and after.token_type == TokenType.L_PAREN
@@ -231,6 +270,19 @@ def constraints(item: list[Token]) -> tuple[list[Constraint], list[tuple[int, in
             state(f"NOT {word(after)}")
             gone.append((tok.start, after.end))
             k += 1
+        elif (
+            said_word == "SET"
+            and found
+            and found[-1].kind == "foreign_key"
+            and word(before or tok) == "DELETE"
+            and word(after or tok) in ("NULL", "DEFAULT")
+            and item[k + 2 : k + 3]
+            and item[k + 2].token_type == TokenType.L_PAREN
+        ):
+            # PostgreSQL: ON DELETE SET NULL (b): which columns the action sets, not the key's
+            end = closing(item, k + 2)
+            gone.append((item[k + 2].start, item[end].end))
+            k = end
         elif found and said_word == "DEFERRABLE":
             gone.append((tok.start, tok.end))
         elif found and said_word == "INITIALLY" and after is not None:
@@ -274,6 +326,14 @@ def _key_at(item: list[Token], k: int) -> bool:
         following is not None
         and (following.token_type == TokenType.L_PAREN or word(following) in ("KEY", "INDEX"))
     )
+
+
+def _index_name(item: list[Token], k: int) -> bool:
+    """Whether the name of the index stands at ``k`` in a key of its own item, after the words
+    that begin the key: MySQL ``UNIQUE KEY uq (a)``, ``UNIQUE uq (a)``, ``FOREIGN KEY fk (a)``."""
+    if k and word(item[k - 1]) in ("KEY", "INDEX"):
+        return k > 1 and word(item[k - 2]) in ("PRIMARY", "UNIQUE", "FOREIGN")
+    return k > 0 and word(item[k - 1]) == "UNIQUE" and word(item[k]) not in ("KEY", "INDEX")
 
 
 def _set_default(item: list[Token], k: int) -> bool:
@@ -365,7 +425,7 @@ def alter_table(tokens: list[Token], dialect: str) -> Altered | None:
     start = table_word(tokens)
     if start is None:
         return None
-    parts, k = read_name(tokens, skip(tokens, start + 1, "IF", "EXISTS", "ONLY"), dialect)
+    parts, k = read_table(tokens, start + 1, dialect)
     if not parts:
         return None
     if k < len(tokens) and tokens[k].token_type == TokenType.STAR:
@@ -419,6 +479,10 @@ def _statement_end(tokens: list[Token], k: int) -> int:
     return len(tokens)
 
 
+# after one of these a name must stand, whatever word it is
+_BEFORE_NAME = frozenset({"REFERENCES", "CONSTRAINT", "COLUMN"})
+
+
 def _actions(body: list[Token]) -> list[list[Token]]:
     out = []
     for part in split(body):
@@ -428,7 +492,14 @@ def _actions(body: list[Token]) -> list[list[Token]]:
                 depth += 1
             elif tok.token_type in CLOSE:
                 depth -= 1
-            elif depth == 0 and k > begin and word(tok) == "ADD" and word(part[begin]) == "ADD":
+            elif (
+                depth == 0
+                and k > begin + 1
+                and word(tok) == "ADD"
+                and word(part[begin]) == "ADD"
+                and word(part[k - 1]) not in _BEFORE_NAME
+                and part[k - 1].token_type != TokenType.DOT
+            ):
                 # Oracle: ADD CONSTRAINT a ... ADD CONSTRAINT b ..., with no comma
                 out.append(part[begin:k])
                 begin = k
@@ -436,20 +507,24 @@ def _actions(body: list[Token]) -> list[list[Token]]:
     return [a for a in out if a]
 
 
-def _key_kind(item: list[Token]) -> str:
+def _key_kind(item: list[Token], dialect: str) -> str:
     """What an item after ADD adds: a kind of key, ``not_null``, ``other`` or ``column``."""
     k = 0
     first = word(item[0]) if item else ""
     if first == "CONSTRAINT":
-        k = skip(item, 1, "IF", "NOT", "EXISTS")
+        k = phrase(item, 1, "IF", "NOT", "EXISTS")
         if k < len(item) and word(item[k]) not in ("PRIMARY", "UNIQUE", "FOREIGN", "CHECK"):
             k += 1
         first = word(item[k]) if k < len(item) else ""
         if first == "NOT" and words_at(item, k, "NOT", "NULL"):
             return "not_null"
     kinds = {"PRIMARY": "primary_key", "UNIQUE": "unique", "FOREIGN": "foreign_key"}
-    return kinds.get(first, "other" if k or first in NOT_A_COLUMN else "column")
+    no_column = _RESERVED if is_a(dialect, Postgres) else NOT_A_COLUMN
+    return kinds.get(first, "other" if k or first in no_column else "column")
 
+
+# the same in PostgreSQL, where the rest are names: ADD index int adds a column
+_RESERVED = frozenset({"CONSTRAINT", "PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "DEFAULT"})
 
 # after ADD, a word that begins something other than a column
 NOT_A_COLUMN = frozenset(
@@ -487,7 +562,7 @@ def _action(
         if rest and rest[0].token_type == TokenType.L_PAREN:
             items = split(rest[1 : closing(rest, 0)])
         for item in items:
-            kind = _key_kind(item)
+            kind = _key_kind(item, dialect)
             found, gone = constraints(item)
             out.gone += gone
             if kind in KEY_KINDS:
@@ -502,25 +577,26 @@ def _action(
         return
     first = word(rest[0])
     if verb == "DROP":
-        k = skip(rest, 1, "IF", "EXISTS")
+        k = phrase(rest, 1, "IF", "EXISTS")
         if words_at(rest, 0, "FOREIGN", "KEY"):
-            say("drop_key", name=_last(read_name(rest, skip(rest, 2, "IF", "EXISTS"), dialect)[0]))
+            k = phrase(rest, 2, "IF", "EXISTS")
+            say("drop_key", name=_last(read_name(rest, k, dialect)[0]))
         elif words_at(rest, 0, "PRIMARY", "KEY"):
             say("drop_key", primary=True)
         elif first == "UNIQUE" and len(rest) > 1 and rest[1].token_type == TokenType.L_PAREN:
             say("drop_key", columns=tuple(t.text for t in rest[2 : closing(rest, 1)] if _named(t)))
-        elif first in ("CONSTRAINT", "INDEX", "KEY"):
+        elif _of_a_key(rest, dialect):
             say("drop_key", name=_last(read_name(rest, k, dialect)[0]))
         elif first == "COLUMN" or rest[0].token_type == TokenType.L_PAREN:
             out.changes = True  # Oracle drops columns as DROP (a, b)
         elif not is_a(dialect, TSQL):
             # DROP a, with no COLUMN: a name that ends the action
-            _, end = read_name(rest, skip(rest, 0, "IF", "EXISTS"), dialect)
+            _, end = read_name(rest, phrase(rest, 0, "IF", "EXISTS"), dialect)
             end = skip(rest, end, "CASCADE", "RESTRICT", "CONSTRAINTS")
-            out.changes = out.changes or (first not in NOT_A_COLUMN and end == len(rest))
+            out.changes = out.changes or end == len(rest)
         else:
             # T-SQL: DROP c, or the second name of DROP CONSTRAINT a, b
-            k = skip(rest, 0, "IF", "EXISTS")
+            k = phrase(rest, 0, "IF", "EXISTS")
             say("drop_key", name=_last(read_name(rest, k, dialect)[0]))
         return
     if verb in ("CHECK", "NOCHECK"):
@@ -533,7 +609,10 @@ def _action(
                 say(what, name=names[0].text, foreign_only=True)
         return
     if verb == "RENAME" and first in ("CONSTRAINT", "INDEX", "KEY"):
-        say("drop_key", name=_last(read_name(rest, 1, dialect)[0]))
+        if _of_a_key(rest, dialect):
+            say("drop_key", name=_last(read_name(rest, 1, dialect)[0]))
+        else:
+            out.changes = True
         return
     if verb == "VALIDATE" and first == "CONSTRAINT":
         say("check", name=_last(read_name(rest, 1, dialect)[0]))
@@ -561,6 +640,21 @@ def _action(
         out.changes = True
     if verb in ("", "SET", "COMMENT", "ALTER", "ENGINE") and _describes(verb, rest):
         out.changes = True
+
+
+def _of_a_key(rest: list[Token], dialect: str) -> bool:
+    """Whether DROP or RENAME means a key by the word it begins with. ``INDEX`` and ``KEY`` are
+    such words only before a name, and never in PostgreSQL, where a column may be named so and
+    ``ALTER TABLE`` drops and renames no index."""
+    if words_at(rest, 0, "CONSTRAINT"):
+        return True
+    a_kind = words_at(rest, 0, "INDEX") or words_at(rest, 0, "KEY")
+    return (
+        a_kind
+        and not is_a(dialect, Postgres)
+        and _may_name(rest, 1)
+        and not words_at(rest, 1, "TO")
+    )
 
 
 def _key_target(rest: list[Token], k: int, dialect: str) -> dict[str, Any] | None:
@@ -678,7 +772,12 @@ def _unique_index(tokens: list[Token], k: int, dialect: str) -> Said | None:
         return None
     at = tokens[k].start
     k += heads.index("INDEX") + 2
-    k = skip(tokens, k, "CONCURRENTLY", "ASYNC", "IF", "NOT", "EXISTS")
+    if is_a(dialect, Postgres):
+        if words_at(tokens, k, "CONCURRENTLY"):
+            k += 1
+        elif words_at(tokens, k, "ASYNC") and not words_at(tokens, k + 1, "ON"):
+            k += 1  # Aurora DSQL; before ON it is the name
+    k = phrase(tokens, k, "IF", "NOT", "EXISTS")
     name: tuple[str, ...] = ()
     if not words_at(tokens, k, "ON"):
         name, k = read_name(tokens, k, dialect)
@@ -686,7 +785,7 @@ def _unique_index(tokens: list[Token], k: int, dialect: str) -> Said | None:
         k += 2
     if not words_at(tokens, k, "ON"):
         return Said("unread", at)
-    table, k = read_name(tokens, skip(tokens, k + 1, "ONLY"), dialect)
+    table, k = read_table(tokens, k + 1, dialect)
     if words_at(tokens, k, "USING"):
         k += 2
     if not table or k >= len(tokens) or tokens[k].token_type != TokenType.L_PAREN:
@@ -812,7 +911,10 @@ def _dropped(tokens: list[Token], k: int, dialect: str) -> list[Said]:
     kind = next((w for w in kinds if w in ("TABLE", "VIEW", "INDEX")), None)
     if kind is None or not {*kinds[: kinds.index(kind)]} <= _DROP_WORDS:
         return []
-    k = skip(tokens, k + kinds.index(kind) + 2, "CONCURRENTLY", "IF", "EXISTS")
+    k += kinds.index(kind) + 2
+    if kind == "INDEX" and is_a(dialect, Postgres) and words_at(tokens, k, "CONCURRENTLY"):
+        k += 1
+    k = phrase(tokens, k, "IF", "EXISTS")
     out: list[Said] = []
     while True:
         parts, k = read_name(tokens, k, dialect)
@@ -843,7 +945,7 @@ def _altered_otherwise(tokens: list[Token], k: int, dialect: str) -> Said | None
     for j in range(k + 1, min(k + 24, stop)):
         said = word(tokens[j])
         if said == "VIEW":
-            view, after = read_name(tokens, skip(tokens, j + 1, "IF", "EXISTS"), dialect)
+            view, after = read_name(tokens, phrase(tokens, j + 1, "IF", "EXISTS"), dialect)
             depth = 0
             for tok in tokens[after:stop]:
                 depth += (tok.token_type in OPEN) - (tok.token_type in CLOSE)
@@ -853,7 +955,7 @@ def _altered_otherwise(tokens: list[Token], k: int, dialect: str) -> Said | None
                     return Said("unread", at)
             return None
         if said == "INDEX":
-            name, after = read_name(tokens, skip(tokens, j + 1, "IF", "EXISTS"), dialect)
+            name, after = read_name(tokens, phrase(tokens, j + 1, "IF", "EXISTS"), dialect)
             table: tuple[str, ...] = ()
             if words_at(tokens, after, "ON"):
                 table, after = read_name(tokens, after + 1, dialect)
@@ -865,11 +967,37 @@ def _altered_otherwise(tokens: list[Token], k: int, dialect: str) -> Said | None
     return None
 
 
+def _comment_on(tokens: list[Token], dialect: str) -> Said | None:
+    """``COMMENT ON TABLE|VIEW|COLUMN <name> IS '<text>'``: a description, whatever word the name
+    is. ``IS NULL`` and an empty text remove one, as the engine does. None for a comment on
+    something else, and for a text that is no single string."""
+    k = 2
+    if words_at(tokens, k, "FOREIGN", "TABLE") or words_at(tokens, k, "MATERIALIZED", "VIEW"):
+        k += 1
+    if not words_at(tokens, 0, "COMMENT", "ON") or not (
+        k < len(tokens) and word(tokens[k]) in ("TABLE", "VIEW", "COLUMN")
+    ):
+        return None
+    on_column = words_at(tokens, k, "COLUMN")
+    parts, k = read_name(tokens, k + 1, dialect)
+    if len(parts) < (2 if on_column else 1) or not words_at(tokens, k, "IS"):
+        return None
+    text = tokens[k + 1 :]
+    if len(text) != 1 or not (text[0].token_type in _STRINGS or word(text[0]) == "NULL"):
+        return None
+    table, column = (parts[-2], parts[-1]) if on_column else (parts[-1], None)
+    return Said("comment", tokens[0].start, table=table, column=column, text=_text(text[0]))
+
+
 def _renames(tokens: list[Token], at: int, dialect: str) -> list[Said]:
     """MySQL ``RENAME TABLE a TO b, c TO d`` and Oracle ``RENAME a TO b``."""
     if tokens and word(tokens[0]) in ("COLUMN", "USER", "INDEX"):
         return []
-    k = skip(tokens, 0, "TABLE", "TABLES", "OBJECT", "IF", "EXISTS", ":")
+    k = 0
+    if not words_at(tokens, 1, "TO"):  # else the word is the name: RENAME object TO b
+        k = 1 if word(tokens[0]) in ("TABLE", "TABLES", "OBJECT") else 0
+        k = skip(tokens, k, ":")
+    k = phrase(tokens, k, "IF", "EXISTS")
     out = []
     for pair in split(tokens[k:]):
         parts, _ = read_name(pair, 0, dialect)
@@ -881,13 +1009,30 @@ def _renames(tokens: list[Token], at: int, dialect: str) -> list[Said]:
 def _selected_into(tokens: list[Token], k: int, dialect: str) -> bool:
     """Whether the words after INTO at ``k`` name a table of the catalog: not a variable, a
     temporary table or a ``#name``."""
-    if k < len(tokens) and word(tokens[k]) in ("TEMP", "TEMPORARY", "LOCAL", "GLOBAL"):
-        return False
-    parts, _ = read_name(tokens, skip(tokens, k, "UNLOGGED", "TABLE"), dialect)
+    if (
+        is_a(dialect, Postgres)
+        and k < len(tokens)
+        and word(tokens[k]) in ("TEMP", "TEMPORARY", "LOCAL", "GLOBAL")
+        and _may_name(tokens, k + 1)
+        and word(tokens[k + 1]) not in _AFTER_INTO
+    ):
+        return False  # else a table named temp: SELECT a INTO temp FROM t
+    parts, _ = read_name(tokens, k, dialect)
     return bool(parts) and not parts[-1].startswith("#")
 
 
+# PostgreSQL: the words that may follow the table of INTO; none of them is a name
+_AFTER_INTO = frozenset(
+    {
+        *("FROM", "WHERE", "GROUP", "HAVING", "WINDOW", "UNION", "INTERSECT", "EXCEPT"),
+        *("ORDER", "LIMIT", "OFFSET", "FETCH", "FOR"),
+    }
+)
+
+
 _PERMITS = ("GRANT", "DENY", "REVOKE")
+# outside T-SQL, where a part is one statement: the first words of those read here
+_SPEAKS = frozenset({"DROP", "CREATE", "ALTER", "RENAME", "COMMENT", "IMPORT", "SELECT", "WITH"})
 
 
 def statements(tokens: list[Token], dialect: str, command: Any) -> Iterator[Said]:
@@ -898,10 +1043,15 @@ def statements(tokens: list[Token], dialect: str, command: Any) -> Iterator[Said
     another dialect a part is one statement. ``command`` gives the tokens of the string a
     tokenizer keeps after a command word."""
     first = word(tokens[0])
-    if first in _PERMITS:
+    tsql = is_a(dialect, TSQL)
+    if first in _PERMITS or (not tsql and first not in _SPEAKS):
         return
     tokens = single(tokens)
-    tsql = is_a(dialect, TSQL)
+    if first == "COMMENT":
+        comment = _comment_on(tokens, dialect)
+        if comment is not None:
+            yield comment
+        return
     if not tsql:
         at = tokens[0].start
         if first == "DROP":
@@ -1006,10 +1156,5 @@ def _into(tokens: list[Token], dialect: str) -> Iterator[Said]:
             if _selected_into(tokens, k + 1, dialect):
                 yield Said("unread", begins)
             begins = None
-        elif said in _ENDS_SELECT:
+        elif said in _ENDS_SELECT and not (k and word(tokens[k - 1]) == "AS"):
             begins = with_at = None
-
-
-def on_line(said: Said, text: str, path: str = "") -> Said:
-    """``said`` with the line of its place in ``text``."""
-    return replace(said, line=text.count("\n", 0, said.at) + 1, path=path)

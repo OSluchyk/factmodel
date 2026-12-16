@@ -42,6 +42,7 @@ NOTICES = "adapters/test_snapshot_notices.py"
 UNHELD = "adapters/test_unheld_columns.py"
 ROWS = "adapters/test_standard_rows.py"
 SAID = "adapters/test_held_or_said.py"
+WORDS = "adapters/test_names_that_are_words.py"
 
 # words of the page -> the tests that hold them
 STATEMENTS: dict[str, list[str]] = {
@@ -461,6 +462,20 @@ LIMITS: dict[tuple[str, str], list[str]] = {
         ("A routine that creates a routine of its own"),
         ("Its body is not recognised, so a table the body creates is an object."),
     ): [f"{COUNT}::test_limit_a_body_that_creates_a_routine_of_its_own_reads_as_before"],
+    (
+        (
+            "A name, not quoted, that sqlglot takes for the beginning of a statement: a table, a "
+            "view or a column of a query named `drop`, `alter`, `insert`, `values`, `revoke` or "
+            "`rollback`, a table named `function`; in MySQL a table named `concurrently` (with "
+            "some versions of sqlglot), or a key named with the word of an option, such as "
+            "`comment` or `path`"
+        ),
+        (
+            "The snapshot stops with the place of the name, the statement is listed under "
+            "`statements_not_read`, or its table under `read_in_part`. Quote the name in the "
+            "file."
+        ),
+    ): [f"{WORDS}::test_a_name_that_begins_a_statement_stops_or_is_named_and_reads_when_quoted"],
 }
 
 
@@ -489,7 +504,7 @@ def test_every_item_and_row_of_the_page_names_a_test_that_exists() -> None:
         if line.startswith("- ")
         or (line.startswith("| ") and not line.startswith(("| ---", "| List", "| Cause", "| In ")))
     ]
-    assert len(lines) == 9 + 5 + 13 + 13 + 12 + 13 + 4
+    assert len(lines) == 9 + 5 + 13 + 13 + 12 + 14 + 4
     for line in lines:
         assert line in limits or any(words in line for words in STATEMENTS), f"no test for: {line}"
 

@@ -171,17 +171,17 @@ word; sqlglot's own warnings stay off the terminal. Each list is written only wh
 empty.
 
 Every other part is passed over without a word and is not parsed at all: ``INSERT``, ``SET``,
-``GRANT``, ``DENY``, a trigger, a procedure, ``COMMENT ON TRIGGER``, a client command. Only a
-part that begins ``CREATE``, ``ALTER``, ``COMMENT``, ``EXEC`` or ``EXECUTE``, or in which a
-table statement begins, goes to sqlglot; a part it cannot parse in which no table begins is
-passed over too. What stops the snapshot with one line: a table statement that gives nothing
-even by its items (no closing parenthesis), as ``<path>:<line>:<column>``, the dialect and
-sqlglot's reason; a text the tokenizer cannot split; a ``COPY`` block with no end line; and two
-objects of one name. A table is named without its schema, so a source reads one schema: two
-statements that create an object of one name, in one file or in two, stop the snapshot with one
-line that gives both places. The snapshot keeps the list of files read with their blob hashes
-under ``extensions.files``; it never stores the repository. git runs with English messages, so
-an error line reads the same everywhere.
+``GRANT``, ``DENY``, a trigger, a procedure, ``COMMENT ON TRIGGER``, a client command. Only a part
+that begins ``CREATE``, ``ALTER``, ``COMMENT``, ``EXEC`` or ``EXECUTE``, or in which a table
+statement begins, goes to sqlglot, but for a ``COMMENT ON`` read from its words; a part sqlglot
+cannot parse in which no table begins is passed over too. What stops the snapshot with one line: a
+table statement that gives nothing even by its items (no closing parenthesis), as
+``<path>:<line>:<column>``, the dialect and sqlglot's reason; a text the tokenizer cannot split; a
+``COPY`` block with no end line; and two objects of one name. A table is named without its schema,
+so a source reads one schema: two statements that create an object of one name, in one file or in
+two, stop the snapshot with one line that gives both places. The snapshot keeps the list of files
+read with their blob hashes under ``extensions.files``; it never stores the repository. git runs
+with English messages, so an error line reads the same everywhere.
 """
 
 import bisect
@@ -193,7 +193,7 @@ import sys
 import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import chain, pairwise
 from pathlib import Path
 from typing import Any
@@ -229,7 +229,7 @@ from factmodel.adapters.git.words import (
     constraints,
     inline_unique,
     is_a,
-    on_line,
+    read_table,
     statements,
     table_word,
     view_words,
@@ -421,8 +421,31 @@ def _place(text: str, offset: int) -> str:
     return f"{line}:{offset - line_start + 1}"
 
 
+_DESCRIBE = re.compile(r"\b(?:describe|explain)\b", re.IGNORECASE)
+
+
+def _parse(text: str, dialect: str) -> list[exp.Expr | None]:
+    """``sqlglot.parse``, with a table or a column named ``describe`` read as one: sqlglot takes
+    the word for a statement of its own wherever a table may stand, and it is one only as the
+    first word."""
+    if _DESCRIBE.search(text) is None:
+        return list(sqlglot.parse(text, read=dialect))
+    tokens = [
+        Token(TokenType.VAR, t.text, t.line, t.col, t.start, t.end, t.comments)
+        if k and t.token_type == TokenType.DESCRIBE
+        else t
+        for k, t in enumerate(sqlglot.tokenize(text, read=dialect))
+    ]
+    return list(Dialect.get_or_raise(dialect).parser().parse(tokens, text))
+
+
+_SHOWN_TOKEN = re.compile(r"<Token token_type: \S+, text: (.*?), line: \d+, [^>]*>", re.DOTALL)
+
+
 def _unreadable(text: str, offset: int, dialect: str, why: str) -> AdapterError:
-    """The one line that stops a snapshot: where in the file, the dialect, and why."""
+    """The one line that stops a snapshot: where in the file, the dialect, and why, with a
+    token sqlglot shows in its own form given by its text alone."""
+    why = _SHOWN_TOKEN.sub(r"\1", why)
     return AdapterError(
         f"{_place(text, offset)}: sqlglot cannot read this statement (dialect {dialect}): {why}"
     )
@@ -640,14 +663,15 @@ _OPENS_STATEMENT = {
 
 def _routine(tokens: list[Token]) -> bool:
     """Whether a statement begins by creating a routine: one of ``_ROUTINE_KINDS`` among the
-    eight words after CREATE, before any parenthesis and before TABLE or VIEW."""
+    eight words after CREATE, before any parenthesis. The kind of an object stands before its
+    name, so the kind of another object ends the search: a table may be named ``event``."""
     if not tokens or tokens[0].token_type != TokenType.CREATE:
         return False
     for tok in tokens[1:9]:
-        word = tok.text.upper()
-        if tok.token_type == TokenType.L_PAREN or word in ("TABLE", "VIEW"):
+        said = word(tok)
+        if tok.token_type == TokenType.L_PAREN or said in ("TABLE", "VIEW", "INDEX", "SCHEMA"):
             return False
-        if tok.token_type not in _NO_WORD and word in _ROUTINE_KINDS:
+        if said in _ROUTINE_KINDS:
             return True
     return False
 
@@ -1027,11 +1051,22 @@ def _no_rows(text: str, dialect: str) -> str:
 
 
 @dataclass
+class _Part:
+    """A statement of a file: what sqlglot made of it, its tokens, the table statements in it
+    (``_pieces``), and why sqlglot could not parse it when a table begins in it."""
+
+    statement: exp.Expr | None
+    tokens: list[Token]
+    pieces: list[tuple[str, list[Token]]]
+    failed: AdapterError | None = None
+
+
+@dataclass
 class _Parts:
     """A file cut into its statements."""
 
     text: str  # the text sqlglot reads: every place in it is the file's
-    read: list[tuple[exp.Expr | None, list[Token], AdapterError | None]]
+    read: list[_Part]
     said: list[Said]  # what the statements say outside CREATE TABLE and ALTER TABLE
 
 
@@ -1046,11 +1081,11 @@ def _blank(text: str, spans: list[tuple[int, int]]) -> str:
     return "".join(out) + text[at:]
 
 
-def _state_words(part: list[Token], dialect: str) -> list[tuple[int, int]]:
+def _state_words(pieces: list[tuple[str, list[Token]]], dialect: str) -> list[tuple[int, int]]:
     """The words of the tables and keys of a part that say whether a key is checked: they are
     read from the tokens, and sqlglot need not know them."""
     gone: list[tuple[int, int]] = []
-    for what, piece in _pieces(part):
+    for what, piece in pieces:
         if what == "table":
             for item in _items(piece):
                 gone += constraints(item)[1]
@@ -1145,27 +1180,35 @@ def _statements(text: str, dialect: str) -> _Parts:
                 until = -1 if end is None else end
     said: list[Said] = []
     gone: list[tuple[int, int]] = []
-    for number, part in enumerate(parts):
-        if part and number not in whole and not _opens_body(part) and not _routine(part):
-            said += statements(part, dialect, lambda p: _command(scan, p, dialect))
-            gone += _state_words(part, dialect) + view_words(part, dialect)
-    scan = _blank(scan, gone)
-    out: list[tuple[exp.Expr | None, list[Token], AdapterError | None]] = []
+    pieces: dict[int, list[tuple[str, list[Token]]]] = {}  # of each part, looked for once
+    described: set[int] = set()  # the parts read whole from their words: COMMENT ON
     for number, part in enumerate(parts):
         if not part:
+            continue
+        pieces[number] = _pieces(part)
+        if number not in whole and not _opens_body(part) and not _routine(part):
+            says = list(statements(part, dialect, lambda p: _command(scan, p, dialect)))
+            said += says
+            if word(part[0]) == "COMMENT" and says:
+                described.add(number)
+            gone += _state_words(pieces[number], dialect) + view_words(part, dialect)
+    scan = _blank(scan, gone)
+    out: list[_Part] = []
+    for number, part in enumerate(parts):
+        if not part or number in described:
             continue
         if number in whole:
             # a routine with its body: sqlglot would read the statements of the body one by
             # one, and they are not statements of the file
-            out.append((None, part, None))
+            out.append(_Part(None, part, pieces[number]))
             continue
-        if part[0].text.upper() not in _READ_WORDS and not _pieces(part):
+        if part[0].text.upper() not in _READ_WORDS and not pieces[number]:
             # INSERT, SET, GRANT, a client command: nothing a snapshot keeps, so it is not
             # parsed at all (a file of rows written as INSERT is mostly this)
             continue
         chunk = scan[part[0].start : part[-1].end + 1]
         try:
-            parsed = sqlglot.parse(chunk, read=dialect)
+            parsed = _parse(chunk, dialect)
         except ParseError as error:
             first = error.errors[0] if error.errors else {}
             # sqlglot counts within the statement: line, and the column where the token it
@@ -1177,17 +1220,17 @@ def _statements(text: str, dialect: str) -> _Parts:
             at = max(0, at + col - len(str(first.get("highlight") or "x")))
             why = str(first.get("description") or error)
             stop = _unreadable(text, part[0].start + at, dialect, why)
-            if not any(what == "table" for what, _ in _pieces(part)):
+            if not any(what == "table" for what, _ in pieces[number]):
                 # no table begins here (a trigger, DENY, DROP TRIGGER IF EXISTS, INSERT): the
                 # part holds nothing a snapshot keeps, or it is named below as a view or a key
-                out.append((None, part, None))
+                out.append(_Part(None, part, pieces[number]))
                 continue
             # a table sqlglot cannot parse: the reader takes it item by item, and stops with
             # this error when that gives no table
-            out.append((None, part, stop))
+            out.append(_Part(None, part, pieces[number], stop))
             continue
         for statement in parsed:
-            out.append((statement, part, None))
+            out.append(_Part(statement, part, pieces[number]))
     return _Parts(scan, out, said)
 
 
@@ -1209,7 +1252,7 @@ def _view_with_data(text: str, tokens: list[Token], dialect: str) -> exp.Create 
     if options is not None:
         whole = options.group(1) + whole[options.end() :]
     try:
-        parsed = sqlglot.parse(_WITH_DATA.sub("", whole), read=dialect)
+        parsed = _parse(_WITH_DATA.sub("", whole), dialect)
     except (ParseError, TokenError):
         return None
     node = parsed[0] if len(parsed) == 1 else None
@@ -1252,7 +1295,10 @@ def _pieces(tokens: list[Token]) -> list[tuple[str, list[Token]]]:
             elif (
                 tok.token_type == TokenType.CREATE
                 and "TABLE" in words
-                and not {"AS", "ON", "FOR", "VIEW", "FUNCTION", "TYPE"} & set(words)
+                # sqlglot reads no table named function: such a statement is named
+                and not {"AS", "ON", "FOR", "FUNCTION"} & set(words)
+                # before TABLE the kind of another object; after it, a name
+                and not {"VIEW", "TYPE"} & set(words[: words.index("TABLE")])
             ):
                 what = "table"
             if what is not None:
@@ -1291,7 +1337,7 @@ def _alter_piece(text: str, piece: list[Token], dialect: str) -> exp.Expr | None
             ends.append(k)
     for end in sorted(ends, reverse=True):
         try:
-            one = sqlglot.parse(text[piece[0].start : piece[end - 1].end + 1], read=dialect)
+            one = _parse(text[piece[0].start : piece[end - 1].end + 1], dialect)
         except (ParseError, TokenError):
             continue
         if len(one) == 1 and isinstance(one[0], exp.Alter):
@@ -1342,17 +1388,16 @@ _VIEW_OPTIONS = re.compile(
     re.IGNORECASE,
 )
 _COMMENT_HEAD = re.compile(
-    r"^\s*COMMENT\s+ON\s+((?:FOREIGN\s+)?)(?:TABLE|COLUMN|VIEW|MATERIALIZED\s+VIEW)\b",
+    r"^\s*COMMENT\s+ON\s+(?:FOREIGN\s+)?(?:TABLE|COLUMN|VIEW|MATERIALIZED\s+VIEW)\b",
     re.IGNORECASE,
 )
-_IS_NULL = re.compile(r"\bIS\s+NULL\s*$", re.IGNORECASE)
 _WITH_DATA = re.compile(r"\s+WITH\s+(NO\s+)?DATA\s*$", re.IGNORECASE)
 _FOREIGN = re.compile(r"^(\s*CREATE\s+)FOREIGN(\s+TABLE\b)", re.IGNORECASE)
 
 
 def _create_table(sql: str, dialect: str) -> exp.Create | None:
     try:
-        parsed = sqlglot.parse(sql, read=dialect)
+        parsed = _parse(sql, dialect)
     except (ParseError, TokenError):
         return None
     node = parsed[0] if len(parsed) == 1 else None
@@ -1537,7 +1582,7 @@ def _by_items(
 def _table_statement(tokens: list[Token]) -> Token | None:
     """The first word of a statement that begins as CREATE ... TABLE or CREATE ... VIEW, else
     None: ``TABLE`` or ``VIEW`` among its first six words, before any parenthesis and not
-    after ``ON`` or ``AS``."""
+    after ``ON`` or ``AS``, nor after the kind of another object, whose name it is then."""
     words: list[str] = []
     for tok in tokens[:6]:
         if tok.token_type == TokenType.L_PAREN:
@@ -1547,7 +1592,8 @@ def _table_statement(tokens: list[Token]) -> Token | None:
         return None
     # CREATE STREAM s ON TABLE t and CREATE TYPE t AS TABLE make no table
     if any(
-        word in ("TABLE", "VIEW") and not {"ON", "AS", "FOR"} & set(words[1 : k + 1])
+        word in ("TABLE", "VIEW")
+        and not {"ON", "AS", "FOR", "INDEX", "SEQUENCE"} & set(words[1 : k + 1])
         for k, word in enumerate(words[1:])
     ):
         return tokens[0]
@@ -2040,19 +2086,13 @@ def _reshapes(action: exp.Expression) -> bool:
     return False
 
 
-def _reshapes_by_words(tokens: list[Token]) -> bool:
+def _reshapes_by_words(tokens: list[Token], dialect: str) -> bool:
     """Whether an ALTER TABLE that sqlglot cannot parse changes the columns of the table or
     its name, read from its words: each action (split at commas outside parentheses) that
     begins ``DROP COLUMN``, ``RENAME``, ``MODIFY`` or ``CHANGE``, or ``ALTER [COLUMN] <name>``
     with a type or ``NOT NULL`` in it. A constraint or an index after the word is no column."""
     words = [word(t) for t in tokens]
-    k = (table_word(tokens) or 1) + 1
-    while k < len(words) and words[k] in ("IF", "EXISTS", "ONLY"):
-        k += 1
-    # the table name: parts joined by dots
-    k += 1
-    while k + 1 < len(words) and tokens[k].token_type == TokenType.DOT:
-        k += 2
+    _, k = read_table(tokens, (table_word(tokens) or 1) + 1, dialect)
     actions: list[list[str]] = [[]]
     depth = 0
     for tok, said in zip(tokens[k:], words[k:], strict=True):
@@ -2093,7 +2133,7 @@ def _key_alone(text: str, item: list[Token], dialect: str) -> list[_Key]:
     """The key of one item after ADD, read on its own; none when sqlglot does not read it."""
     sql = f"ALTER TABLE t ADD {text[item[0].start : item[-1].end + 1]}"
     try:
-        one = sqlglot.parse_one(sql, read=dialect)
+        one = _parse(sql, dialect)[0]
     except (ParseError, TokenError):
         return []
     actions = one.args.get("actions") or [] if isinstance(one, exp.Alter) else []
@@ -2123,7 +2163,7 @@ def _alter(
                 elif listed:
                     found += _keys(item)
     else:
-        lost = lost or _reshapes_by_words(tokens)
+        lost = lost or _reshapes_by_words(tokens, dialect)
     lost = lost and (altered.changes or not altered.keys_only)
     said = list(altered.said)
     if len(found) != len(altered.key_items):
@@ -2236,27 +2276,6 @@ def _comment(statement: exp.Comment, at: int) -> Said | None:
     return None
 
 
-def _comment_by_words(
-    text: str, tokens: list[Token], dialect: str
-) -> tuple[exp.Comment | None, bool]:
-    """A ``COMMENT ON`` sqlglot does not read as one: the comment when it reads without the word
-    FOREIGN and with ``IS NULL`` as an empty text, and whether the statement is to be named."""
-    whole = text[tokens[0].start : tokens[-1].end + 1]
-    head = _COMMENT_HEAD.match(whole)
-    if head is None:
-        return None, False
-    removes = _IS_NULL.search(whole) is not None
-    if head.group(1) or removes:
-        plain = _IS_NULL.sub("IS ''", whole[: head.start(1)] + whole[head.end(1) :])
-        try:
-            again = sqlglot.parse_one(plain, read=dialect)
-        except (ParseError, TokenError):
-            again = None
-        if isinstance(again, exp.Comment):
-            return again, False
-    return None, not removes
-
-
 def _read_ddl(text: str, dialect: str, enforced: bool, path: str = "") -> _Reading:
     """One text, with nothing joined yet (see ``read_ddl`` and ``Joined``)."""
     with _quiet():
@@ -2273,12 +2292,13 @@ class _Reader:
         self.temporary: set[str] = set()
         self.memo: dict[str, str | None] = {}
         self.clean = text
+        self.ends = [m.start() for m in re.finditer("\n", text)]  # the line ends, found once
 
     def _line(self, at: int) -> int:
-        return self.text.count("\n", 0, at) + 1
+        return bisect.bisect_left(self.ends, at) + 1
 
     def _say(self, *said: Said) -> None:
-        self.out.said += [on_line(s, self.text, self.path) for s in said]
+        self.out.said += [replace(s, line=self._line(s.at), path=self.path) for s in said]
 
     def read(self) -> _Reading:
         parts = _statements(self.text, self.dialect)
@@ -2287,11 +2307,11 @@ class _Reader:
             for key in said.keys:  # a unique index: the engine keeps its rows unique
                 key["enforced"] = self.enforced
         self._say(*parts.said)
-        for statement, tokens, failed in parts.read:
+        for part in parts.read:
             try:
-                self._statement(statement, tokens, failed)
+                self._statement(part)
             except _NoName as error:
-                at = tokens[0].start if tokens else 0
+                at = part.tokens[0].start
                 raise AdapterError(f"{self._line(at)}: cannot read a name from {error}") from error
         # a key, a description or a drop of a temporary table is none of the catalog's
         gone = self.temporary - set(self.out.objects)
@@ -2336,27 +2356,19 @@ class _Reader:
         if lost:
             self._say(Said("unread", tokens[0].start))
 
-    def _statement(
-        self, statement: exp.Expr | None, tokens: list[Token], failed: AdapterError | None
-    ) -> None:
-        if not tokens:
-            return
+    def _statement(self, part: _Part) -> None:
+        statement, tokens, pieces = part.statement, part.tokens, part.pieces
         first = tokens[0].start
         if isinstance(statement, exp.Comment):
             if (said := _comment(statement, first)) is not None:
                 self._say(said)
             return
-        if not isinstance(statement, exp.Create | exp.Alter):
-            comment, named = _comment_by_words(self.clean, tokens, self.dialect)
-            if comment is not None and (said := _comment(comment, first)) is not None:
-                self._say(said)
-            if named:
-                self._say(Said("unread", first))
-            if comment is not None or named:
-                return
+        whole = self.clean[first : tokens[-1].end + 1]
+        if not isinstance(statement, exp.Create | exp.Alter) and _COMMENT_HEAD.match(whole):
+            self._say(Said("unread", first))
+            return
         # the place of the statement's own CREATE or ALTER word, never a search of the text
         own = next((t for t in tokens if t.token_type in _STATEMENT_WORDS), tokens[0])
-        pieces = _pieces(tokens)
         if len(pieces) == 1 and pieces[0][0] == "alter" and own is tokens[0]:
             self._alter(statement, tokens)
             return
@@ -2364,7 +2376,7 @@ class _Reader:
             pieces = []
         kind = str(statement.args.get("kind") or "").upper() if statement is not None else ""
         if pieces:
-            self._pieces(pieces, failed)
+            self._pieces(pieces, part.failed)
         elif isinstance(statement, exp.Create) and kind in ("TABLE", "VIEW"):
             self._create(statement, kind, tokens, own.start)
         elif not isinstance(statement, exp.Create | exp.Alter):

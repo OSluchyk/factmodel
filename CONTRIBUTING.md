@@ -22,7 +22,7 @@ uv run fact check --root examples/qcew
 uv run fact check --root examples/tpch
 ```
 
-`compose.yaml` starts a local PostgreSQL that holds only synthetic rows; without `FACT_PG_DSN`, the PostgreSQL tests are skipped. For the documentation site, run `uv run mkdocs build --strict`.
+`compose.yaml` starts a local PostgreSQL that holds only synthetic rows; without `FACT_PG_DSN`, the PostgreSQL tests are skipped. With `FACT_NAME_GRID=1` the suite also tries every word of the language as a name, which takes minutes; set it after a change to the DDL reader. CI always sets it. For the documentation site, run `uv run mkdocs build --strict`.
 
 Optional: `uv run pre-commit install` runs ruff and the file hygiene hooks on every commit.
 

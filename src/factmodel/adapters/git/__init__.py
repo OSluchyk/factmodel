@@ -39,7 +39,8 @@ held and not named; Oracle ``GLOBAL TEMPORARY`` is a catalog table and is held. 
 without ``ALGORITHM``, ``DEFINER`` and ``SQL SECURITY``, and an Oracle view without ``FORCE`` and
 ``EDITIONABLE``. A view has the names of the list after its name, by position, and those its query
 gives to the columns after them; a star, and an expression with no name of its own, gives no
-column, and the view is listed under ``extensions.read_in_part``. Each object is pinned
+column, and the view is listed under ``extensions.read_in_part``, as is one with no list whose
+query has more or fewer items than sqlglot reads. Each object is pinned
 ``<source-id>@<sha>:<path>:<line>``, where the sha is the commit, or the file's blob hash for a
 working-tree read (the blob hash names the same content in any later commit), and the line is the
 one of the statement's own ``CREATE`` word. In the path a percent sign, a space and a tab are
@@ -62,7 +63,8 @@ held: in T-SQL an item that begins with the unquoted word ``INDEX`` (an inline i
 that name is written ``[INDEX]``), and in Oracle an item that begins ``SUPPLEMENTAL LOG``. A column
 whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left out, with
 every key that uses it on either side, and listed under ``extensions.read_in_part`` as
-``<table>.<column>`` and ``<table>``.
+``<table>.<column>`` and ``<table>``. An item sqlglot reads as no column, no key and nothing else a
+column list holds (SQLite ``true integer``) is not held, and its table is listed.
 
 Keys come from the table, from ``ALTER TABLE <t> ADD [CONSTRAINT <n>] PRIMARY KEY | UNIQUE |
 FOREIGN KEY``, as pg_dump and SSMS write them, and from ``CREATE UNIQUE INDEX`` when every part is
@@ -219,9 +221,11 @@ from factmodel.adapters.base import (
 )
 from factmodel.adapters.git.join import Joined
 from factmodel.adapters.git.words import (
+    CLOSE,
     KEY_KINDS,
     NEXT_STATEMENT,
     NOT_A_COLUMN,
+    OPEN,
     Constraint,
     Said,
     alter_table,
@@ -421,22 +425,76 @@ def _place(text: str, offset: int) -> str:
     return f"{line}:{offset - line_start + 1}"
 
 
-_DESCRIBE = re.compile(r"\b(?:describe|explain)\b", re.IGNORECASE)
+@contextmanager
+def _sqlglot_reads() -> Iterator[None]:
+    """What sqlglot raises that is no error of its own kind (a ``TypeError`` from inside its
+    parser) is a statement it cannot read, as a ``ParseError`` is, and is said on one line."""
+    try:
+        yield
+    except (ParseError, TokenError):
+        raise
+    except Exception as error:
+        raise ParseError(_failure(error)) from error
+
+
+def _failure(error: Exception) -> str:
+    return " ".join(f"sqlglot failed ({type(error).__name__}: {error})".split())
+
+
+_MAY_BE_NAMES = re.compile(r"\b(?:describe|explain|any|lateral)\b", re.IGNORECASE)
+# what stands before and after an item of a list that is one name
+_BEFORE_AN_ITEM = (TokenType.COMMA, TokenType.L_PAREN, TokenType.SELECT, TokenType.DISTINCT)
+_AFTER_AN_ITEM = (TokenType.COMMA, TokenType.R_PAREN, TokenType.FROM, TokenType.ALIAS)
+
+
+def _words_as_names(tokens: list[Token]) -> set[int]:
+    """The places of the words sqlglot takes for syntax wherever they stand, where they are
+    names: ``describe`` anywhere but as the first word, and ``any`` and ``lateral`` (names in
+    SQLite, ``any`` in MySQL too) at the head of an item of a column list, or as a whole item of
+    a list. After a name ``ANY`` is a type of SQLite, and after an operator it is one itself."""
+    out = {k for k, t in enumerate(tokens) if k and t.token_type == TokenType.DESCRIBE}
+    heads = set()
+    if tokens and tokens[0].token_type == TokenType.CREATE and _made_of_columns(tokens):
+        heads = {item[0].start for item in _items(tokens) if item}
+    for k, tok in enumerate(tokens[:-1]):
+        if tok.token_type not in (TokenType.ANY, TokenType.LATERAL):
+            continue
+        before, after = tokens[k - 1].token_type if k else None, tokens[k + 1].token_type
+        item = before in _BEFORE_AN_ITEM and after in _AFTER_AN_ITEM
+        if tok.start in heads or item:
+            out.add(k)
+    return out
+
+
+def _made_of_columns(tokens: list[Token]) -> bool:
+    """Whether the first list in parentheses of a CREATE statement is a list of columns."""
+    for tok in tokens[1:]:
+        if tok.token_type == TokenType.L_PAREN:
+            return False
+        if word(tok) == "TABLE":
+            return True
+    return False
 
 
 def _parse(text: str, dialect: str) -> list[exp.Expr | None]:
-    """``sqlglot.parse``, with a table or a column named ``describe`` read as one: sqlglot takes
-    the word for a statement of its own wherever a table may stand, and it is one only as the
-    first word."""
-    if _DESCRIBE.search(text) is None:
-        return list(sqlglot.parse(text, read=dialect))
-    tokens = [
-        Token(TokenType.VAR, t.text, t.line, t.col, t.start, t.end, t.comments)
-        if k and t.token_type == TokenType.DESCRIBE
-        else t
-        for k, t in enumerate(sqlglot.tokenize(text, read=dialect))
-    ]
-    return list(Dialect.get_or_raise(dialect).parser().parse(tokens, text))
+    """``sqlglot.parse``, with the words of ``_words_as_names`` read as names. Raises
+    only a ``ParseError`` or a ``TokenError``, whatever fails inside sqlglot."""
+    with _sqlglot_reads():
+        if _MAY_BE_NAMES.search(text) is None:
+            return list(sqlglot.parse(text, read=dialect))
+        tokens = sqlglot.tokenize(text, read=dialect)
+        names = _words_as_names(tokens)
+        read = [
+            # ``any`` and ``lateral`` as quoted names: sqlglot knows them by their text too
+            Token(
+                TokenType.VAR if t.token_type == TokenType.DESCRIBE else TokenType.IDENTIFIER,
+                *(t.text, t.line, t.col, t.start, t.end, t.comments),
+            )
+            if k in names
+            else t
+            for k, t in enumerate(tokens)
+        ]
+        return list(Dialect.get_or_raise(dialect).parser().parse(read, text))
 
 
 _SHOWN_TOKEN = re.compile(r"<Token token_type: \S+, text: (.*?), line: \d+, [^>]*>", re.DOTALL)
@@ -458,7 +516,7 @@ def _tokens(text: str, dialect: str) -> list[Token]:
     tokenizer = dialect_class.tokenizer_class(dialect=dialect_class)
     try:
         return tokenizer.tokenize(text)
-    except TokenError as error:
+    except Exception as error:  # a TokenError, or an error from inside sqlglot
         core = getattr(tokenizer, "_core", None)
         offset = getattr(core, "_start", None)
         if not isinstance(offset, int):
@@ -466,6 +524,8 @@ def _tokens(text: str, dialect: str) -> list[Token]:
             offset = done[-1].end + 1 if done else 0
         cause = error.__cause__
         why = re.sub(r" from \d+:\d+$", "", str(cause)) if isinstance(cause, TokenError) else ""
+        if not isinstance(error, TokenError):
+            why = _failure(error)
         raise _unreadable(
             text, offset, dialect, why or "the text cannot be split into tokens"
         ) from error
@@ -1346,6 +1406,7 @@ def _alter_piece(text: str, piece: list[Token], dialect: str) -> exp.Expr | None
 
 
 _NAME_TOKENS = (TokenType.VAR, TokenType.IDENTIFIER)
+_BEGINS_COLUMN = (*_NAME_TOKENS, TokenType.ANY)  # ``any`` begins no other item
 
 
 def _kind(statement: exp.Create, obj: dict[str, Any]) -> dict[str, Any]:
@@ -1413,7 +1474,7 @@ def _create_table(sql: str, dialect: str) -> exp.Create | None:
 def _type_end(item: list[Token]) -> int | None:
     """The index after the type of a column the item writes: the word after its name, with the
     parts joined by a dot and the parentheses that follow. None when the item is no column."""
-    if len(item) < 2 or item[0].token_type not in _NAME_TOKENS:
+    if len(item) < 2 or item[0].token_type not in _BEGINS_COLUMN:
         return None
     if item[1].token_type not in (*_NAME_TOKENS, TokenType.ANY):
         return None  # a word of the language (Oracle SCOPE FOR (a) IS t): no type
@@ -1528,7 +1589,7 @@ def _by_items(
             if node is None or len(node.this.expressions) != 1:
                 continue
             column = isinstance(node.this.expressions[0], exp.ColumnDef)
-            if column and item[0].token_type not in _NAME_TOKENS:
+            if column and item[0].token_type not in _BEGINS_COLUMN:
                 # INDEX ix CLUSTERED COLUMNSTORE, PERIOD FOR ...: a table-level item, not a column
                 continue
             if column:
@@ -1605,15 +1666,19 @@ def _items(tokens: list[Token]) -> list[list[Token]]:
     list of a CREATE TABLE. Commas inside parentheses, brackets or type angle brackets do not
     split."""
     start = next((k for k, tok in enumerate(tokens) if tok.token_type == TokenType.L_PAREN), None)
-    if start is None:
-        return []
+    return [] if start is None else _listed(tokens[start + 1 :])
+
+
+def _listed(tokens: list[Token]) -> list[list[Token]]:
+    """The comma-separated items of the list that begins with ``tokens``, up to the parenthesis
+    that closes it or the last token. An empty item at the end is none."""
     items: list[list[Token]] = [[]]
     depth = angle = 0
-    for tok in tokens[start + 1 :]:
+    for tok in tokens:
         kind = tok.token_type
-        if kind in (TokenType.L_PAREN, TokenType.L_BRACKET):
+        if kind in (TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.L_BRACE):
             depth += 1
-        elif kind in (TokenType.R_PAREN, TokenType.R_BRACKET):
+        elif kind in (TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.R_BRACE):
             if depth == 0:
                 return items if items[-1] or len(items) == 1 else items[:-1]
             depth -= 1
@@ -1626,7 +1691,56 @@ def _items(tokens: list[Token]) -> list[list[Token]]:
             items.append([])
             continue
         items[-1].append(tok)
-    return items
+    return items if items[-1] or len(items) == 1 else items[:-1]
+
+
+# what ends the list of a SELECT outside parentheses
+_AFTER_SELECTED = (
+    *(TokenType.FROM, TokenType.INTO, TokenType.WHERE, TokenType.GROUP_BY, TokenType.HAVING),
+    *(TokenType.QUALIFY, TokenType.WINDOW, TokenType.ORDER_BY, TokenType.LIMIT),
+    *(TokenType.UNION, TokenType.EXCEPT, TokenType.INTERSECT, TokenType.SELECT),
+)
+
+
+def _ends_selected(tokens: list[Token], first: int, k: int) -> bool:
+    """Whether the token at ``k`` ends the list of a SELECT that begins at ``first``."""
+    kind = tokens[k].token_type
+    if kind not in _AFTER_SELECTED or tokens[k - 1].token_type == TokenType.DOT:
+        return False  # t.limit
+    if word(tokens[k - 1]) in ("DISTINCT", "AS"):
+        return False  # a IS DISTINCT FROM b; a AS limit
+    if kind == TokenType.FROM:
+        return True  # also after a comma: BigQuery takes ``a, FROM t``
+    # beside a comma it is a name: ``a, window``, ``a window, b``
+    beside = [tokens[k - 1], *tokens[k + 1 : k + 2]]
+    return k > first and all(t.token_type != TokenType.COMMA for t in beside)
+
+
+def _selected(tokens: list[Token]) -> int | None:
+    """How many items the first SELECT of a view's query lists, counted by the commas outside
+    parentheses; None when the query begins with another word (``FROM t``, ``VALUES``)."""
+    k = next((k for k, tok in enumerate(tokens) if word(tok) == "VIEW"), len(tokens))
+    depth = 0
+    while k < len(tokens) and (depth or word(tokens[k]) != "AS"):
+        depth += (tokens[k].token_type in OPEN) - (tokens[k].token_type in CLOSE)
+        k += 1
+    k += 1
+    while k < len(tokens) and tokens[k].token_type == TokenType.L_PAREN:
+        k += 1
+    if k < len(tokens) and tokens[k].token_type == TokenType.WITH:
+        while k < len(tokens) and (depth or tokens[k].token_type != TokenType.SELECT):
+            depth += (tokens[k].token_type in OPEN) - (tokens[k].token_type in CLOSE)
+            k += 1
+    if k >= len(tokens) or tokens[k].token_type != TokenType.SELECT:
+        return None
+    k += 1
+    end = k
+    while end < len(tokens) and (depth or not _ends_selected(tokens, k, end)):
+        depth += (tokens[end].token_type in OPEN) - (tokens[end].token_type in CLOSE)
+        if depth < 0:
+            break
+        end += 1
+    return sum(bool(item) for item in _listed(tokens[k:end]))
 
 
 _QUOTED = (TokenType.STRING, TokenType.NATIONAL_STRING, TokenType.RAW_STRING, TokenType.IDENTIFIER)
@@ -1653,8 +1767,9 @@ def _reads_as(candidate: str, kind: exp.DataType, dialect: str) -> bool:
     """Whether ``candidate`` is a type, and that type, where it stood: as the whole definition
     of one column after its name. A user-defined type reads there and nowhere else."""
     try:
-        made = sqlglot.parse_one(f"CREATE TABLE t (c {candidate})", read=dialect)
-    except (ParseError, TokenError, ValueError):
+        with _sqlglot_reads():
+            made = sqlglot.parse_one(f"CREATE TABLE t (c {candidate})", read=dialect)
+    except (ParseError, TokenError):
         return False
     schema = made.this if isinstance(made, exp.Create) else None
     if not isinstance(schema, exp.Schema) or len(schema.expressions) != 1:
@@ -1866,7 +1981,7 @@ def _table(
                 key = _Key("unique", index[1], index[0])
                 keys.append(_held_key(name, key, enforced, Constraint("unique"), dialect))
             continue
-        if isinstance(node, exp.ColumnDef):
+        if isinstance(node, exp.ColumnDef) and isinstance(node.this, exp.Identifier):
             column, found, declared_keys = _column(node, declared.get(position), dialect, said)
             if not found:
                 fallback.append(f"{name}.{node.name}")
@@ -1891,6 +2006,9 @@ def _table(
                 keys.append(_held_key(name, key, enforced, state, dialect))
         # a key sqlglot read as something else
         partly = partly or (not found_keys and bool(said) and said[0].kind in KEY_KINDS)
+        # an item sqlglot read as none of the things a column list holds, or a column whose
+        # name it read as a value (``true int``)
+        partly = partly or (not found_keys and not isinstance(node, _TABLE_ITEMS))
     obj: dict[str, Any] = {"name": name, "object_type": "table", "fields": fields}
     if _table_description(create):
         obj["description"] = _table_description(create)
@@ -1899,6 +2017,21 @@ def _table(
     if partly:
         obj["_partly"] = True
     return obj
+
+
+# what sqlglot reads in a column list that is no column; anything else is said
+_TABLE_ITEMS = (
+    exp.PrimaryKey,
+    exp.ForeignKey,
+    exp.Constraint,
+    exp.UniqueColumnConstraint,
+    exp.CheckColumnConstraint,
+    exp.IndexColumnConstraint,
+    exp.ExcludeColumnConstraint,
+    exp.LikeProperty,
+    exp.PeriodForSystemTimeConstraint,
+    exp.ProjectionDef,
+)
 
 
 def _column(
@@ -1990,10 +2123,11 @@ def _star(node: exp.Expr) -> bool:
     return isinstance(node, exp.Star | exp.Column | exp.Dot) and bool(node.is_star)
 
 
-def _view(create: exp.Create, dialect: str) -> dict[str, Any]:
+def _view(create: exp.Create, dialect: str, tokens: list[Token]) -> dict[str, Any]:
     """A view object. A list of names after the view's name gives the columns by position, and
     the query names the rest. A star, or an expression with no name, gives no column, and
-    ``_partly`` marks the view unless the list names it."""
+    ``_partly`` marks the view unless the list names it. It marks a view with no list, too,
+    whose query lists more or fewer items in ``tokens`` than sqlglot read."""
     query = create.expression
     names: list[str | None] = []
     partly = False
@@ -2022,6 +2156,9 @@ def _view(create: exp.Create, dialect: str) -> dict[str, Any]:
                 item["description"] = described
         fields.append(item)
     rest = names[len(fields) :]
+    if not listed and not partly and isinstance(query, exp.Query):
+        items = _selected(tokens)
+        partly = items is not None and items != len(query.selects)
     if not fields:
         rest += [_own_name(n, dialect) for n in after if not _star(n)]
     for own in rest:
@@ -2393,7 +2530,7 @@ class _Reader:
             # a temporary table is no object of the catalog
             self.temporary.add(_name(statement.this))
         elif kind == "VIEW":
-            self._made(statement, _view(statement, self.dialect), [], at)
+            self._made(statement, _view(statement, self.dialect, tokens), [], at)
         elif isinstance(statement.this, exp.Schema):
             fallback: list[str] = []
             declared = declared_types(self.clean, statement, tokens, self.dialect, self.memo)

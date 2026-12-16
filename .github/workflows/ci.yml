@@ -49,6 +49,8 @@ jobs:
           DO_NOT_TRACK: "1"
           # fails the run when an issue code the source can produce was made by no test
           FACT_ALL_CODES: "1"
+          # every word of the language as a name, not only those read wrong once
+          FACT_NAME_GRID: "1"
       - name: Build and check the package
         run: uv build && uv run twine check dist/*
       - name: Documentation site
@@ -85,6 +87,7 @@ jobs:
         env:
           DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
           DO_NOT_TRACK: "1"
+          FACT_NAME_GRID: "1"
       - name: Chinook gate
         run: uv run --no-sync fact check --root examples/chinook
       - name: QCEW gate

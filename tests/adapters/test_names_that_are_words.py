@@ -260,6 +260,14 @@ def test_a_name_that_begins_a_statement_stops_or_is_named_and_reads_when_quoted(
     )
     assert _read("CREATE TABLE function (a int);", "postgres") == ([], [1], [])
     assert _read("CREATE VIEW values AS SELECT 1 AS a;", "postgres") == ([], [1], [])
+    # PostgreSQL takes any word after the dot of a schema, also one it reserves
+    for text in ("CREATE TABLE ss.where (a int);", "CREATE TABLE ss.select (a int);"):
+        with pytest.raises(AdapterError, match=r"^1:17: sqlglot cannot read this statement"):
+            read_ddl(text, "postgres", True)
+    reserved = "CREATE TABLE a (b int);\nCREATE VIEW v AS SELECT b FROM ss.where;\n"
+    reserved += "ALTER TABLE a ADD CONSTRAINT k FOREIGN KEY (b) REFERENCES ss.where (b);"
+    assert _read(reserved, "postgres")[1:] == ([2, 3], [])
+    assert _read('CREATE TABLE ss."where" (a int);', "postgres")[1:] == ([], [])
     # a view whose query names such a column is named, and its name stops nothing
     view = "CREATE TABLE a (drop int);\nCREATE VIEW v AS SELECT drop FROM a;"
     assert _read(view, "postgres")[1:] == ([2], [])
@@ -282,6 +290,247 @@ def test_a_name_that_begins_a_statement_stops_or_is_named_and_reads_when_quoted(
         text = f"CREATE TABLE `{name}` (b int);\nALTER TABLE `{name}` ADD UNIQUE KEY `{name}` (b);"
         objects, unread, in_part = _read(text, "mysql")
         assert ([o["constraints"][0]["name"] for o in objects], unread, in_part) == ([name], [], [])
+
+
+# --- a word where a column, a name or a list stands ----------------------------------------
+
+WIDER: list[Row] = [
+    # ``any`` and ``lateral`` are names in SQLite, and ``any`` in MySQL
+    (
+        "sqlite",
+        "CREATE TABLE yy (e1 integer, any integer PRIMARY KEY, e3 integer, UNIQUE (any, e1));",
+        "yy(e1, any!, e3) [primary_key primary_key_yy_any(any) off] "
+        "[unique unique_yy_any_e1(any, e1) off]",
+        "",
+        "",
+    ),
+    ("sqlite", "CREATE TABLE yy (e1, any);", "yy(e1, any)", "", ""),
+    (
+        "mysql",
+        "CREATE TABLE yy (e1 int, any int, UNIQUE KEY k (any));",
+        "yy(e1, any) [unique k(any)]",
+        "",
+        "",
+    ),
+    # and where the table is read by its items
+    ("mysql", "CREATE TABLE yy (e1 int, any POINT, e3 int);", "yy(e1, any, e3)", "yy", ""),
+    (
+        "mysql",
+        "CREATE TABLE yy (any int, e2 int COLUMN_FORMAT FIXED);",
+        "yy(any, e2)",
+        "yy, yy.e2",
+        "",
+    ),
+    (
+        "sqlite",
+        "CREATE TABLE tt (c1 int, lateral int, any int);\n"
+        "CREATE VIEW v1 AS SELECT c1 AS w1, lateral FROM tt;\n"
+        "CREATE VIEW v2 AS SELECT lateral, any, any AS b FROM tt;",
+        "tt(c1, lateral, any); v1(w1, lateral); v2(lateral, any, b)",
+        "",
+        "",
+    ),
+    # the operator ANY and the word LATERAL stay what they are
+    (
+        "postgres",
+        "CREATE VIEW v AS SELECT a = ANY (ARRAY[1, 2]) AS f, b FROM t, LATERAL (SELECT 1) x;",
+        "v(f, b)",
+        "",
+        "",
+    ),
+    (
+        "snowflake",
+        "CREATE VIEW v AS SELECT a, b FROM t PIVOT (SUM(x) FOR q IN (ANY));",
+        "v(a, b)",
+        "",
+        "",
+    ),
+    # a list of names after the view's name gives them all
+    (
+        "sqlite",
+        "CREATE TABLE a (b int, any int);\nCREATE VIEW v (p, q) AS SELECT b, any x FROM a;",
+        "a(b, any); v(p, q)",
+        "",
+        "",
+    ),
+    # outside T-SQL only FROM ends the list of a SELECT
+    *(
+        (
+            "postgres",
+            f"CREATE TABLE tt (c1 int, {word} text);\nSELECT {word} INTO nn FROM tt;\n"
+            f"SELECT {word} FROM tt;",
+            f"tt(c1, {word})",
+            "",
+            "a.sql:2",
+        )
+        for word in ("update", "set", "delete", "merge", "exec", "execute")
+    ),
+    # DuckDB has the grammar of PostgreSQL: INDEX is a column
+    (
+        "duckdb",
+        "CREATE TABLE a (id int);\nALTER TABLE a ADD index integer;",
+        "a(id)",
+        "",
+        "a.sql:2",
+    ),
+    (
+        "duckdb",
+        "CREATE TABLE a (id int, index int);\nALTER TABLE a RENAME index TO b;\n"
+        "CREATE TABLE c (id int, index int);\nALTER TABLE c DROP index CASCADE;",
+        "a(id, index); c(id, index)",
+        "",
+        "a.sql:2, a.sql:4",
+    ),
+    (
+        "sqlite",
+        "CREATE TABLE a (id int, key int);\nALTER TABLE a RENAME key TO b;",
+        "a(id, key)",
+        "",
+        "a.sql:2",
+    ),
+    (
+        "duckdb",
+        "CREATE TABLE a (id int, partition int);\nALTER TABLE a DROP partition;",
+        "a(id, partition)",
+        "",
+        "a.sql:2",
+    ),
+    # a table named add after its schema begins no action
+    (
+        "postgres",
+        "CREATE TABLE s.add (id int PRIMARY KEY);\nCREATE TABLE a (id int, b int);\n"
+        "ALTER TABLE a ADD CONSTRAINT k FOREIGN KEY (b) REFERENCES s.add (id);",
+        "a(id, b) [foreign_key k(b) -> add(id)]; add(id!) [primary_key primary_key_add_id(id)]",
+        "",
+        "",
+    ),
+    # MySQL has no CONCURRENTLY
+    (
+        "mysql",
+        "CREATE TABLE `concurrently` (id int);\nDROP TABLE concurrently;",
+        "concurrently(id)",
+        "",
+        "a.sql:2",
+    ),
+    (
+        "mysql",
+        "CREATE VIEW `concurrently` AS SELECT 1 AS a;\nDROP VIEW concurrently;",
+        "concurrently(a)",
+        "",
+        "a.sql:2",
+    ),
+]
+
+
+@pytest.mark.parametrize("row", WIDER)
+def test_a_word_where_a_column_a_name_or_a_list_stands(tmp_path: Path, row: Row) -> None:
+    _check(tmp_path, row)
+
+
+def test_a_column_sqlglot_takes_for_a_value_is_said_and_reads_when_quoted() -> None:
+    words = {"sqlite": ("true", "false", "current_user", "current_date", "like")}
+    for dialect, names in {**words, "postgres": ("exclude",)}.items():
+        for name in names:
+            for written, held, said in ((name, ["b"], ["a"]), (f'"{name}"', ["b", name], [])):
+                text = f"CREATE TABLE a (b int, {written} int);"
+                objects, unread, in_part = _read(text, dialect)
+                got = [f["name"] for f in objects[0]["fields"]]
+                assert (got, unread, in_part) == (held, [], said), (dialect, written)
+    # an item of a view's query that sqlglot does not read
+    for item, held, said in (
+        ("b, any x", ["b"], ["v"]),
+        ('b, "any" x', ["b", "x"], []),
+        ("fetch, b", ["b"], ["v"]),
+        ('"fetch", b', ["fetch", "b"], []),
+    ):
+        objects, unread, in_part = _read(f"CREATE VIEW v AS SELECT {item} FROM a;", "sqlite")
+        got = [f["name"] for f in objects[0]["fields"]]
+        assert (got, unread, in_part) == (held, [], said), item
+
+
+def test_any_after_the_name_of_a_column_is_its_type() -> None:
+    text = "CREATE TABLE t (a INTEGER, any ANY NOT NULL, b ANY, c ANY) STRICT;"
+    objects, fallback = read_ddl(text, "sqlite", False)[:2]
+    got = [(f["name"], f["type"], f["nullable"]) for f in objects[0]["fields"]]
+    assert got[1:] == [("any", "ANY", False), ("b", "ANY", True), ("c", "ANY", True)]
+    assert fallback == []
+
+
+def test_the_items_of_a_view_s_query_are_counted_as_the_engine_counts_them() -> None:
+    for dialect, query in (
+        ("postgres", "SELECT a IS DISTINCT FROM b AS p, q FROM t"),
+        ("postgres", "SELECT DISTINCT ON (a, b) p, coalesce(q, r) AS q FROM t WHERE a IN (1, 2)"),
+        ("postgres", "SELECT a < t.from AS p, t.limit > 1 AS q FROM t"),
+        ("postgres", "(SELECT p, q FROM t) UNION ALL (SELECT a, b FROM t)"),
+        ("postgres", "SELECT 1 AS p, 2 AS q EXCEPT SELECT 1, 2"),
+        ("postgres", "WITH w (a, b, c) AS (SELECT 1, 2, 3) SELECT a AS p, b AS q FROM w"),
+        ("bigquery", "SELECT ARRAY<STRUCT<a INT64, b INT64>>[] AS p, q, FROM t"),
+        ("duckdb", "SELECT {'a': 1, 'b': 2} AS p, [1, 2] AS q FROM t"),
+        ("duckdb", "FROM t SELECT p, q"),
+        ("sqlite", "SELECT a AS p, window AS q FROM t WINDOW w AS (PARTITION BY a, b)"),
+        ("oracle", "SELECT /*+ INDEX(a ix), FULL(b) */ p, q FROM t"),
+        ("tsql", "SELECT TOP 10 p, q = b FROM t ORDER BY a, b"),
+    ):
+        objects, unread, in_part = _read(f"CREATE VIEW v AS {query};", dialect)
+        names = [f["name"] for f in objects[0]["fields"]]
+        assert (names, unread, in_part) == (["p", "q"], [], []), (dialect, query)
+    for item in ("window", "window AS p, a", "a window, b"):  # a name, not the clause
+        assert _read(f"CREATE VIEW v AS SELECT {item} FROM t;", "sqlite")[1:] == ([], []), item
+
+
+# --- whatever sqlglot raises --------------------------------------------------------------
+
+UU = "CREATE TABLE uu (a int);\n"
+
+
+def test_any_error_of_sqlglot_goes_the_way_of_a_parse_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # sqlglot 30.24 raises a TypeError on this one
+    rename = "ALTER TABLE uu RENAME CONSTRAINT default TO r1;"
+    assert [o["name"] for o in _read(UU + rename, "postgres")[0]] == ["uu"]
+
+    parse = git.sqlglot.parse
+
+    def failing(text: str, **options: Any) -> Any:
+        if "broken" in text:
+            raise KeyError("no\nsuch word")
+        return parse(text, **options)
+
+    monkeypatch.setattr(git.sqlglot, "parse", failing)
+    view = UU + "CREATE VIEW broken AS SELECT a FROM uu;"
+    assert _read(view, "postgres")[1:] == ([2], [])  # named, as a view that does not parse
+    with pytest.raises(AdapterError) as raised:
+        _read(UU + "CREATE TABLE broken (a int);", "postgres")
+    assert str(raised.value) == (
+        "2:1: sqlglot cannot read this statement (dialect postgres): "
+        "sqlglot failed (KeyError: 'no\\nsuch word')"
+    )
+
+
+def test_any_error_of_sqlglot_on_one_type_costs_the_text_of_the_type_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def failing(text: str, **options: Any) -> Any:
+        raise KeyError(text)
+
+    monkeypatch.setattr(git.sqlglot, "parse_one", failing)
+    objects, unread, in_part = _read("CREATE TABLE a (b varchar(20), c int);", "postgres")
+    assert ([f["name"] for f in objects[0]["fields"]], unread, in_part) == (["b", "c"], [], [])
+
+
+def test_any_error_of_the_tokenizer_stops_with_one_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing(self: Any, text: str) -> Any:
+        raise RuntimeError("out of\nwords")
+
+    tokenizer = git.Dialect.get_or_raise("postgres").tokenizer_class
+    monkeypatch.setattr(tokenizer, "tokenize", failing)
+    with pytest.raises(AdapterError) as raised:
+        _read(UU, "postgres")
+    assert str(raised.value) == (
+        "1:1: sqlglot cannot read this statement (dialect postgres): "
+        "sqlglot failed (RuntimeError: out of words)"
+    )
 
 
 # --- the column list of an action ---------------------------------------------------------

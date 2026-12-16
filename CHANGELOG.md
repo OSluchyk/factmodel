@@ -2,6 +2,28 @@
 
 Newest first. Every entry says what changed and why.
 
+## 0.5.2 - 2026-12-16
+
+Defects of the DDL reader, of the same kind as in 0.5.1: a name that is a word of the language, not quoted. They were found by trying every word the reader and sqlglot know as each name of a schema, on four engines, and that trial is now a test. The schemas are unchanged (2.4.0).
+
+**Silent losses corrected**
+
+- **A column named `any` is held** (SQLite, MySQL). `CREATE TABLE t (a integer, any integer, b integer)` gave a table of two columns and no word. A view of SQLite that selects `any` or `lateral` has those columns too.
+- **No item of a column list is dropped without a word.** An item sqlglot reads as something that is no column, no key and nothing else a column list holds puts its table under `read_in_part`. Why: the reader passed over what it did not expect.
+- **A view whose query has more or fewer items than sqlglot read is listed under `read_in_part`**, unless the view has its own list of names. Why: sqlglot can take an item for syntax, and the view had a column less.
+- **PostgreSQL `SELECT update INTO t FROM a` is named** in `statements_not_read`, and so is a column named `set`, `delete`, `merge`, `exec` or `execute` there. Why: such a word was taken for the next statement, as T-SQL writes one with no semicolon.
+- **DuckDB `ALTER TABLE t ADD index integer` is named**, and so is `DROP index CASCADE`. Why: DuckDB takes the grammar of PostgreSQL, where `index` is a name.
+
+**Also**
+
+- **An error from inside sqlglot that is no parse error is one line, or a named statement**, as a parse error is. `ALTER TABLE t RENAME CONSTRAINT default TO r` ended `fact snapshot` with a traceback.
+- A column whose name sqlglot reads as a value (SQLite `true`, `current_user`) lists its table once; there was an entry `t.` with no column too.
+- The grid of names is a test: one schema text per engine, each name in turn each word, the words read from the code, and the engine asked about every text that reads otherwise without a word. CI runs all of it (`FACT_NAME_GRID=1`); without the switch the suite tries the words that were read wrong once. Why: each release corrected the words someone had thought of.
+- Tests hold four more things that no test held, among them a foreign key to a table named `add` written with its schema.
+- `docs/adapters/reading-ddl.md` states two limits: a PostgreSQL table named after its schema with a reserved word (`ss.where`), and a column whose name sqlglot takes for a value or for syntax.
+
+**What changes for a model that exists**, at its next `fact snapshot`, with no change in the files: only where a name is such a word. A column or an entry of a list appears.
+
 ## 0.5.1 - 2026-12-14
 
 Defects of the DDL reader, most of them one kind: a table, a key or an index whose name is a word of the language, not quoted, lost something without a word. PostgreSQL and MySQL take most such words as names. The schemas are unchanged (2.4.0).

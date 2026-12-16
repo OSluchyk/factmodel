@@ -21,6 +21,7 @@ from typing import Any
 from sqlglot import Token, TokenType
 from sqlglot.dialects.bigquery import BigQuery
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.dialects.duckdb import DuckDB
 from sqlglot.dialects.mysql import MySQL
 from sqlglot.dialects.oracle import Oracle
 from sqlglot.dialects.postgres import Postgres
@@ -519,11 +520,11 @@ def _key_kind(item: list[Token], dialect: str) -> str:
         if first == "NOT" and words_at(item, k, "NOT", "NULL"):
             return "not_null"
     kinds = {"PRIMARY": "primary_key", "UNIQUE": "unique", "FOREIGN": "foreign_key"}
-    no_column = _RESERVED if is_a(dialect, Postgres) else NOT_A_COLUMN
+    no_column = _RESERVED if is_a(dialect, Postgres, DuckDB) else NOT_A_COLUMN
     return kinds.get(first, "other" if k or first in no_column else "column")
 
 
-# the same in PostgreSQL, where the rest are names: ADD index int adds a column
+# the same in PostgreSQL and DuckDB, where the rest are names: ADD index int adds a column
 _RESERVED = frozenset({"CONSTRAINT", "PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "DEFAULT"})
 
 # after ADD, a word that begins something other than a column
@@ -654,6 +655,8 @@ def _of_a_key(rest: list[Token], dialect: str) -> bool:
         and not is_a(dialect, Postgres)
         and _may_name(rest, 1)
         and not words_at(rest, 1, "TO")
+        # DuckDB: DROP index CASCADE drops a column so named
+        and not (is_a(dialect, DuckDB) and word(rest[1]) in ("CASCADE", "RESTRICT"))
     )
 
 
@@ -1156,5 +1159,10 @@ def _into(tokens: list[Token], dialect: str) -> Iterator[Said]:
             if _selected_into(tokens, k + 1, dialect):
                 yield Said("unread", begins)
             begins = None
-        elif said in _ENDS_SELECT and not (k and word(tokens[k - 1]) == "AS"):
+        elif (
+            said in _ENDS_SELECT
+            # in another dialect a part is one statement: any word but FROM is a column
+            and (said == "FROM" or is_a(dialect, TSQL))
+            and not (k and word(tokens[k - 1]) == "AS")
+        ):
             begins = with_at = None

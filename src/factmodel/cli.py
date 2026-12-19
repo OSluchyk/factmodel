@@ -444,6 +444,7 @@ def probe_generate(
         for k, layer in model.layers.items()
         if source_id is None or any(entities.get(e.entity) for e in layer.entities)
     }
+    kept: list[probes_module.Kept] = []
     docs, skipped = probes_module.generate(
         entities,
         model.sources,
@@ -451,6 +452,8 @@ def probe_generate(
         layers=layers,
         known=model.entities,
         by_hand=probes_module.written_by_hand(root / "probes"),
+        existing=model.probes,
+        kept=kept,
     )
     if probe_set == "volatile":
         docs = [d for d in docs if d.get("volatile")]
@@ -463,6 +466,11 @@ def probe_generate(
     typer.echo(f"{_n(len(docs), 'probe')}, {changed} written, {_n(len(skipped), 'fact')} skipped")
     for item in skipped:
         typer.echo(f"  skipped {item.fact}: {item.reason}")
+    for one in kept:
+        if one.by == one.id:
+            typer.echo(f"  kept probes/{one.id}.yaml: {one.reason}")
+        else:
+            typer.echo(f"  kept probes/{one.by}.yaml: it {one.reason}; {one.id} is not written")
 
 
 def _probes_by_source(model: Any, source_id: str | None) -> dict[str, list[Probe]]:

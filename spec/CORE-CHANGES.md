@@ -109,6 +109,10 @@ Schema version 0.1.0 covers the specification as first written and every change 
 | 2.4.0 | Framework version 0.5.3 | version | - | none |
 | 2.4.0 | `fact probe generate` writes a `null_rate` for every field a layer reads, once per field, as well as for an anchor field; a probe file written by hand with the same ID is kept | contract (a file a command writes: new probe files; no key, value or probe kind changes, and no probe that exists changes) | ledger | Chinook, QCEW |
 | 2.4.0 | Framework version 0.6.0 | version | - | none |
+| 2.4.0 | `fact probe generate` writes over no probe file without the generated header, of any kind, and says which it kept; it writes no probe of a kind and fact that a probe of the model already tests under another ID. `fact status` counts every probe of the model by its kind and fact, whatever its ID, and rollups and current-row rules are elements of a layer | contract (a file a command writes: fewer probe files; no key, value or probe kind changes) | ledger | Chinook, QCEW |
+| 2.4.0 | An equivalence item whose reference aggregates a measure where a join of the layer repeats the rows of its grain is an `error` in every mode; gate codes `repeated_reference` (a reviewed layer's accepted run counts such an item as passed) and `second_path` (a join reaches an entity the joins before it reach, every layer) in stage `layers`; a report section, a `fact lookup --layer` line and an Ossie note name the measures the joins of a layer repeat; `fact migrate` names the layers the two codes stop | algorithm (the outcome of an item) and contract (two gate rules) | D-029 | Chinook |
+| 2.4.0 | `same_rows` compares a number below 1 to 7 significant digits, counts one below 1e-12 as 0, compares a whole number exactly, and takes NaN as the same as NaN; a number of size 1 or more keeps its six decimal places | algorithm (when two rows are the same) | D-030 | none |
+| 2.4.0 | Framework version 0.7.0 | version | - | none |
 
 ## Defect fixes (D-018: CHANGELOG entry only)
 

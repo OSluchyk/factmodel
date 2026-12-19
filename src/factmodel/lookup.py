@@ -3,6 +3,7 @@ hazard, in plain text, with every relationship key resolved to its join (the mod
 found when the reference consumers were written: the join behind each relationship key, and
 the value tables a request needs)."""
 
+from factmodel.core import fan_out
 from factmodel.model.loader import Model
 
 
@@ -53,6 +54,7 @@ def layer(model: Model, layer_id: str) -> list[str]:
             form = f"field {concept.field}{values}"
         out.append(f"  {concept.id}{required}: {form}")
     out.append("measures:")
+    repeated = fan_out.measures(model, found)
     for measure in found.measures or []:
         grain = f"{measure.grain.entity}({', '.join(measure.grain.fields)})"
         extra = []
@@ -66,6 +68,11 @@ def layer(model: Model, layer_id: str) -> list[str]:
             record = model.evidence.get(measure.formula_source)
             quote = f': "{record.quote}"' if record is not None and record.quote else ""
             extra.append(f"formula {measure.formula_source}{quote}")
+        if measure.id in repeated:
+            extra.append(
+                f"repeated by {', '.join(repeated[measure.id])}: make the rows of "
+                f"{measure.grain.entity} distinct before this aggregate"
+            )
         out.append(
             f"  {measure.id}: {measure.aggregation}({measure.expression.strip()}) at {grain}"
         )

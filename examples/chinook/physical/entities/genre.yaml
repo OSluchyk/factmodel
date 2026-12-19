@@ -18,10 +18,14 @@ fields:
   type: INTEGER
   nullable: false
   meaning: Genre identifier.
+  evidence:
+  - ev-null-rate-genre-genre-id-2026-10-23
 - name: Name
   type: NVARCHAR(120)
   nullable: true
   meaning: Display name.
+  evidence:
+  - ev-null-rate-genre-name-2026-10-23
 records:
 - id: ev-genre-catalog
   source: chinook-sqlite

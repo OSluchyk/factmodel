@@ -86,33 +86,107 @@ def test_each_rule_fails_alone(tmp_path: Path, old: str, new: str, code: str) ->
     assert _codes(root) == code.split()
 
 
+INDUSTRIES = "physical/entities/industries.yaml"
+EMPLOYMENT = "physical/entities/employment.yaml"
+
+
+def _hazard_h2(root: Path) -> None:
+    """An active hazard H-0002 that applies to a relationship outside the layer."""
+    hazard = {
+        **{"kind": "hazard", "id": "H-0002", "title": "Codes", "status": "active"},
+        **{"description": "A code is reused.", "evidence": ["ev-confirmed"]},
+        "applies_to": ["industries.parent"],
+    }
+    (root / "registers" / "hazards" / "H-0002.yaml").write_text(json.dumps(hazard))
+
+
+def _with_industries(root: Path) -> None:
+    """The layer joins industries too: one path to each entity, so second_path accepts it."""
+    _edit(
+        root,
+        "- entity: areas\n",
+        "- entity: industries\n  current_row_rule: null\n- entity: areas\n",
+    )
+    _edit(root, "- employment.in-area\n", "- employment.in-area\n- employment.in-industry\n")
+
+
+def _field_hazard(root: Path, rel: str, meaning: str) -> None:
+    _edit(root, f"  meaning: {meaning}\n", f"  meaning: {meaning}\n  hazards: [H-0002]\n", rel)
+
+
+def _inherited(root: Path) -> dict[str, str]:
+    from factmodel.gate.stages.layers import inherited_hazards
+
+    model = load_model(root)
+    return inherited_hazards(model, model.layers["employment"])
+
+
 def test_a_hazard_of_a_field_only_a_join_reads_is_not_inherited(tmp_path: Path) -> None:
     """The hazards of the fields a concept or a measure reads pass to the layer; those of a
-    field read only by a join condition do not."""
+    field read only by a join condition do not. The join is no self-reference and no second
+    path (round 62 used the self-reference, which second_path now stops)."""
     from tests.gate.test_gate import _project
 
     root = _model(tmp_path)
-    hazard = {
-        **{"kind": "hazard", "id": "H-0002", "title": "Prior year", "status": "active"},
-        **{
-            "description": "The prior year is empty in the first year.",
-            "evidence": ["ev-confirmed"],
-        },
-        "applies_to": ["industries"],  # an entity outside the layer
-    }
-    (root / "registers" / "hazards" / "H-0002.yaml").write_text(json.dumps(hazard))
-    entity = "physical/entities/employment.yaml"
+    _hazard_h2(root)
+    (root / INDUSTRIES).write_text(
+        (root / INDUSTRIES)
+        .read_text()
+        .replace(
+            "- name: industry_code\n  type: TEXT\n  nullable: false\n",
+            "- name: industry_code\n  type: TEXT\n  nullable: false\n  hazards: [H-0002]\n",
+        )
+    )
+    _with_industries(root)
+    _project(root)
+    assert "H-0002" not in _inherited(root)
+    assert _codes(root) == []
+    _field_hazard(root, EMPLOYMENT, "Year.")
+    assert _inherited(root)["H-0002"] == "employment.year"
+    assert _codes(root) == ["missing_hazard"]
+
+
+def test_a_hazard_of_a_field_only_a_rollup_reads_is_not_inherited(tmp_path: Path) -> None:
+    """A rollup's field is a grain field (bad_rollup otherwise), so the grain passes its hazard
+    on; read by the rollup alone, it does not."""
+    root = _model(tmp_path)
+    _hazard_h2(root)
+    _field_hazard(root, EMPLOYMENT, "The year before, for the change over the year.")
     _edit(
         root,
-        "  meaning: The year before, for the change over the year.\n",
-        "  meaning: The year before, for the change over the year.\n  hazards: [H-0002]\n",
-        entity,
+        "  suppressed: not_applicable\n",
+        "  suppressed: not_applicable\n  rollups:\n  - {hierarchy: industries.parent, "
+        "field: prior_year}\n",
     )
-    _edit(root, "- employment.in-area\n", "- employment.in-area\n- employment.from-prior-year\n")
-    _project(root)
-    assert _codes(root) == []
-    _edit(root, "  meaning: Year.\n", "  meaning: Year.\n  hazards: [H-0002]\n", entity)
-    assert _codes(root) == ["missing_hazard"]
+    assert "H-0002" not in _inherited(root)
+    _edit(
+        root,
+        "fields: [area_code, industry_code, year]",
+        "fields: [area_code, industry_code, year, prior_year]",
+    )
+    assert _inherited(root)["H-0002"] == "employment.prior_year"
+
+
+def test_a_hazard_of_a_values_table_column_is_not_inherited(tmp_path: Path) -> None:
+    root = _model(tmp_path)
+    _hazard_h2(root)
+    _field_hazard(root, "physical/entities/areas.yaml", "Area title.")
+    table = "  values_table: {entity: areas, columns: [area_code, area_title]}\n"
+    _edit(root, "  field: areas.area_code\n", table)
+    assert "H-0002" not in _inherited(root)
+    _edit(root, table, "  distinct: [areas.area_title]\n")
+    assert _inherited(root)["H-0002"] == "areas.area_title"
+
+
+def test_a_hazard_of_a_current_row_rule_field_is_not_inherited(tmp_path: Path) -> None:
+    root = _model(tmp_path)
+    _hazard_h2(root)
+    _field_hazard(root, EMPLOYMENT, "The year before, for the change over the year.")
+    rule = "current_row_rule: prior_year IS NULL"
+    _edit(root, "- entity: employment\n  current_row_rule: null", f"- entity: employment\n  {rule}")
+    _edit(root, "  current_row_rule: null\nevidence:", f"  {rule}\nevidence:", EMPLOYMENT)
+    assert "H-0002" not in _inherited(root)
+    assert "missing_hazard" not in _codes(root)
 
 
 def test_a_measure_hazard_must_be_listed_by_the_layer(tmp_path: Path) -> None:

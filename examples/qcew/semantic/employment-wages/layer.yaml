@@ -283,8 +283,9 @@ untested:
   id: industry_titles
   reason: >-
     The rollup of employment_month3 over industry_titles.parent needs it (D-020); the probe
-    rollup-employment-month3-industry-titles-parent tests that hierarchy (run on the synthetic
-    seed, so it confirms nothing about BLS data, D-014). No corpus
+    rollup-employment-month3-industry-titles-parent tests that hierarchy, and on the published
+    rows it is confirmed where nothing is suppressed
+    (ev-rollup-employment-month3-industry-titles-parent-2026-11-28, D-014). No corpus
     item reports by industry title, and the consumer answers no breakdown by industry; an item
     that does would test it.
 - kind: join

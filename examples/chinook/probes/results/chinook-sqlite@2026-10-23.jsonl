@@ -32,7 +32,19 @@
 {"probe": "key-duplicates-playlist", "measurement": {"duplicate_keys": 0}}
 {"probe": "key-duplicates-playlist-track", "measurement": {"duplicate_keys": 0}}
 {"probe": "key-duplicates-track", "measurement": {"duplicate_keys": 0}}
+{"probe": "null-rate-genre-genre-id", "measurement": {"row_count": 8, "non_null": 8}}
+{"probe": "null-rate-genre-name", "measurement": {"row_count": 8, "non_null": 8}}
+{"probe": "null-rate-invoice-billing-country", "measurement": {"row_count": 630, "non_null": 630}}
 {"probe": "null-rate-invoice-customer-id", "measurement": {"row_count": 630, "non_null": 630}}
+{"probe": "null-rate-invoice-invoice-date", "measurement": {"row_count": 630, "non_null": 630}}
+{"probe": "null-rate-invoice-invoice-id", "measurement": {"row_count": 630, "non_null": 630}}
+{"probe": "null-rate-invoice-line-invoice-id", "measurement": {"row_count": 1893, "non_null": 1893}}
+{"probe": "null-rate-invoice-line-invoice-line-id", "measurement": {"row_count": 1893, "non_null": 1893}}
+{"probe": "null-rate-invoice-line-quantity", "measurement": {"row_count": 1893, "non_null": 1893}}
+{"probe": "null-rate-invoice-line-track-id", "measurement": {"row_count": 1893, "non_null": 1893}}
+{"probe": "null-rate-invoice-line-unit-price", "measurement": {"row_count": 1893, "non_null": 1893}}
+{"probe": "null-rate-track-genre-id", "measurement": {"row_count": 300, "non_null": 296}}
+{"probe": "null-rate-track-track-id", "measurement": {"row_count": 300, "non_null": 300}}
 {"probe": "row-count-album", "measurement": {"row_count": 60}}
 {"probe": "row-count-artist", "measurement": {"row_count": 25}}
 {"probe": "row-count-customer", "measurement": {"row_count": 300}}

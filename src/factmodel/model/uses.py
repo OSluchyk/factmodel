@@ -56,20 +56,24 @@ def split(ref: str) -> tuple[str, str]:
     return entity, address
 
 
-def columns(text: str) -> list[tuple[str, str]]:
+def columns(text: str, what: str = "expression") -> list[tuple[str, str]]:
     """(entity, field address) of every column of a layer expression; JoinError when the text
-    does not read as an expression whose columns are all ``<entity>.<field>``."""
-    return list(joins.parse(text).columns)
+    does not read as an expression whose columns are all ``<entity>.<field>``. ``what`` names
+    the text in the message (a join, a predicate, an expression)."""
+    return list(joins.parse(text, what).columns)
 
 
 def _rule_columns(text: str, entity: str) -> list[tuple[str, str]]:
     try:
         tree = sqlglot.parse_one(text)
     except sqlglot.errors.ParseError as error:
-        raise joins.JoinError(f"cannot parse: {error.errors[0]['description']}") from error
+        why = error.errors[0]["description"] if error.errors else str(error)
+        raise joins.JoinError(f"cannot parse current-row rule: {why}") from error
+    except sqlglot.errors.TokenError as error:
+        raise joins.JoinError(f"cannot parse current-row rule: {error}") from error
     found = [(col.table or entity, col.name) for col in tree.find_all(exp.Column)]
     if not found:
-        raise joins.JoinError("the rule names no column")
+        raise joins.JoinError("the current-row rule names no column")
     return found
 
 
@@ -83,7 +87,7 @@ def read(layer: Layer, entities: Mapping[str, Entity]) -> Read:
 
     def expression(kind: str, part: str, text: str) -> None:
         try:
-            add(kind, part, columns(text))
+            add(kind, part, columns(text, kind.rpartition(" ")[2]))
         except joins.JoinError as error:
             unread.append(Unread(part, str(error)))
 

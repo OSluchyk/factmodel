@@ -76,11 +76,9 @@ A probe is a count the model predicts: no duplicate of a key, no row without its
 Output:
 
 ```text
-49 probes run, 0 failed: probes/results/qcew-duckdb-real@2026-11-28.jsonl
-48 in range, 1 out of range, 0 failed, 0 rejected; 0 files written
+74 probes run, 0 failed: probes/results/qcew-duckdb-real@2026-11-28.jsonl
+73 in range, 1 out of range, 0 failed, 0 rejected; 0 files written
 ```
-
-This run is older than the `null_rate` probes that `fact probe generate` now writes for every field a layer reads. The example holds those probes without results, so a run today lists more probes than this one.
 
 The result out of range is not a failure of the run. It is a finding in `examples/qcew/registers/findings/`: the area list repeats its codes (F-0001). `disclosure_code` holds a third value, `-`, which BLS defines on its Questions and Answers page and not in the file layouts; it is in the value domain, so its probe is in range (F-0002). One probe is in range at a bound that is not zero: 53 industry codes have no parent code, the list is built that way, and the relationship says so with its reason (D-025, F-0008).
 

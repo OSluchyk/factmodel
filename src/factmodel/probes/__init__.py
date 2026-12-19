@@ -31,6 +31,15 @@ class Skipped:
     reason: str
 
 
+@dataclass(frozen=True)
+class Kept:
+    """A probe ``generate`` does not write, because the probe ``by`` stands for it."""
+
+    id: str
+    by: str
+    reason: str
+
+
 def nested_dialects() -> frozenset[str]:
     """Dialects that can read a nested path (``vocabulary-map:dialect_nested_paths``)."""
     return vocabulary.flag_map("dialect_nested_paths")
@@ -134,6 +143,18 @@ def _doc(
     return doc
 
 
+def _rule(rule: str, dialect: str) -> exp.Expr | str:
+    """A current-row rule as a condition, or why it does not read (it does not tokenize or
+    does not parse in the source's dialect)."""
+    try:
+        return sqlglot.condition(rule, dialect=dialect)
+    except sqlglot.errors.ParseError as error:
+        why = error.errors[0]["description"] if error.errors else str(error)
+        return f"cannot parse current-row rule: {why}"
+    except sqlglot.errors.TokenError as error:
+        return f"cannot parse current-row rule: {error}"
+
+
 def generate(
     entities: Mapping[str, Entity],
     sources: Mapping[str, Source],
@@ -142,14 +163,22 @@ def generate(
     layers: Mapping[str, Layer] | None = None,
     known: Mapping[str, Entity] | None = None,
     by_hand: frozenset[str] = frozenset(),
+    existing: Mapping[str, Probe] | None = None,
+    kept: list[Kept] | None = None,
 ) -> tuple[list[dict[str, Any]], list[Skipped]]:
     """Probe documents for every entity of a source with a known dialect, sorted by ID.
 
     ``dialect_of`` maps a source ID to its sqlglot dialect; ``default_dialect`` serves entities
     that name no source. Every field a layer reads gets a ``null_rate``, once, when its entity
     is among ``entities``; ``known`` holds every entity of the model, to read the joins of a
-    layer (``entities`` by default). A field whose ``null_rate`` ID is in ``by_hand``, a probe a
-    person wrote, keeps that probe.
+    layer (``entities`` by default).
+
+    A probe a person wrote is kept, whatever its kind (``by_hand``, the IDs of files that do
+    not begin with the generated header): no document is returned for its ID. A probe of the
+    model (``existing``) that names the same kind and fact under another ID tests that fact,
+    and no second probe is returned for it; a rollup probe names its hierarchy and not its
+    measure, so it is matched by ID only. What is not returned for these reasons is added to
+    ``kept``.
     """
     probes: list[dict[str, Any]] = []
     skipped: list[Skipped] = []
@@ -193,8 +222,10 @@ def generate(
             )
         rule = entity.keys.current_row_rule
         keys = (entity.keys.unique or [entity.keys.primary])[0]
-        if rule and keys:
-            condition = sqlglot.condition(rule, dialect=dialect)
+        condition = _rule(rule, dialect) if rule and keys else None
+        if isinstance(condition, str):
+            skipped.append(Skipped(f"{entity_id} current_row_rule", condition))
+        elif condition is not None:
             probes.append(
                 _doc(
                     "current_row_ties",
@@ -257,7 +288,11 @@ def generate(
             if target is None:
                 skipped.append(Skipped(ref, "the target entity is not in the model"))
                 continue
-            parsed = joins.parse(rel.join)
+            try:
+                parsed = joins.parse(rel.join)
+            except joins.JoinError as error:
+                skipped.append(Skipped(ref, str(error)))
+                continue
             if parsed.expression:
                 try:
                     match, fan = _expression_queries(
@@ -303,7 +338,7 @@ def generate(
                         nested,
                     )
                 )
-    fields = (layers or {}, entities, known or entities, by_hand)
+    fields = (layers or {}, entities, known or entities)
     _layer_fields(*fields, dialect_of, default_dialect, probes, skipped)
     for layer_id in sorted(layers or {}):
         _rollups(
@@ -315,22 +350,46 @@ def generate(
             probes,
             skipped,
         )
-    return sorted(probes, key=lambda p: p["id"]), skipped
+    docs = _not_kept(probes, by_hand, existing or {}, kept if kept is not None else [])
+    return sorted(docs, key=lambda p: p["id"]), skipped
+
+
+def _not_kept(
+    docs: list[dict[str, Any]],
+    by_hand: frozenset[str],
+    existing: Mapping[str, Probe],
+    kept: list[Kept],
+) -> list[dict[str, Any]]:
+    """The documents to write: none over a file written by hand, and none for a fact a probe
+    of the model already tests under another ID."""
+    held = {
+        (p.probe_kind, p.fact): p.id
+        for p in sorted(existing.values(), key=lambda p: p.id)
+        if p.probe_kind != "rollup" and p.id not in {d["id"] for d in docs}
+    }
+    out = []
+    for doc in docs:
+        other = held.get((doc["probe_kind"], doc["fact"]))
+        if doc["id"] in by_hand:
+            kept.append(Kept(doc["id"], doc["id"], "written by hand"))
+        elif other is not None:
+            kept.append(Kept(doc["id"], other, f"tests {doc['probe_kind']} of {doc['fact']}"))
+        else:
+            out.append(doc)
+    return out
 
 
 def _layer_fields(
     layers: Mapping[str, Layer],
     entities: Mapping[str, Entity],
     known: Mapping[str, Entity],
-    by_hand: frozenset[str],
     dialect_of: Mapping[str, str],
     default_dialect: str | None,
     probes: list[dict[str, Any]],
     skipped: list[Skipped],
 ) -> None:
-    """A ``null_rate`` for each field a layer reads, unless one exists for it already (an
-    anchor field's or one a person wrote)."""
-    have = {p["id"] for p in probes} | by_hand
+    """A ``null_rate`` for each field a layer reads, unless the anchor field's is the same."""
+    have = {p["id"] for p in probes}
     told = {(s.fact, s.reason) for s in skipped}
     for layer_id in sorted(layers):
         for ref in layer_uses.fields(layers[layer_id], known):
@@ -387,21 +446,22 @@ def _rollups(
             if rel.status is not None or rel.is_target_set or not isinstance(rel.join, str):
                 skipped.append(Skipped(fact, "a rollup needs a resolved single-target hierarchy"))
                 continue
-            hierarchy = joins.condition(rel.join, owner_id, rel.targets[0], "c", "p")
+            concept = concepts.get(rollup.suppressed) if rollup.suppressed else None
+            try:
+                hierarchy = joins.condition(rel.join, owner_id, rel.targets[0], "c", "p")
+                suppressed = (
+                    sqlglot.condition(concept.predicate) if concept and concept.predicate else None
+                )
+                value = sqlglot.parse_one(measure.expression)
+            except (joins.JoinError, sqlglot.errors.ParseError, sqlglot.errors.TokenError) as error:
+                why = str(error).splitlines()[0]
+                skipped.append(Skipped(fact, f"measure {measure.id}: a text does not read: {why}"))
+                continue
             for col in hierarchy.find_all(exp.Column):
                 col.set("this", exp.to_identifier(rollup.field))
-            concept = concepts.get(rollup.suppressed) if rollup.suppressed else None
-            suppressed = (
-                sqlglot.condition(concept.predicate) if concept and concept.predicate else None
-            )
             equal = [f for f in measure.grain.fields if f != rollup.field]
             query = build.rollup(
-                entity.physical_name,
-                hierarchy,
-                rollup.field,
-                equal,
-                sqlglot.parse_one(measure.expression),
-                suppressed,
+                entity.physical_name, hierarchy, rollup.field, equal, value, suppressed
             )
             pid = probe_id("rollup", measure.id, fact.replace(".", "-"))
             probes.append(

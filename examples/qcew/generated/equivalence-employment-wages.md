@@ -129,3 +129,19 @@ None.
 - concept level_matrix: form values_table
 - concept cbsa_kind: form values_table
 - concept distinct_areas: form distinct
+
+## Measures a join of the layer repeats (D-029)
+
+A query that aggregates the measure over the join counts rows of its grain more than once, unless it makes them distinct first.
+
+| Measure | Aggregation | Grain | Joins that repeat its rows | Hazards it names |
+| --- | --- | --- | --- | --- |
+| avg_weekly_wage | none | qtrly | annual.to-area, qtrly.to-area | H-0002 |
+| employment_avg | sum | qtrly | annual.to-area, qtrly.to-area | none |
+| employment_month3 | sum | qtrly | annual.to-area, qtrly.to-area | none |
+| establishments | sum | qtrly | annual.to-area, qtrly.to-area | none |
+| oty_employment_change | sum | qtrly | annual.to-area, qtrly.to-area | none |
+| suppressed_cells | sum | qtrly | annual.to-area, qtrly.to-area | none |
+| suppressed_cells_annual | sum | annual | annual.to-area, qtrly.to-area | none |
+| suppressed_oty_cells | sum | qtrly | annual.to-area, qtrly.to-area | none |
+| total_wages | sum | qtrly | annual.to-area, qtrly.to-area | none |

@@ -1,0 +1,14 @@
+kind: evidence
+records:
+- id: ev-null-rate-track-genre-id-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    row_count: 300
+    non_null: 296
+    null_rate: 0.013333
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: null-rate-track-genre-id
+  environment: local
+  data_quality: synthetic

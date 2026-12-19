@@ -16,6 +16,11 @@ aggregation is ``none`` (a formula over aggregates, or a value read at its grain
 expression join; a distinct rule; a required concept on a field with no fixed value (the
 consumer fixes it per query, for example QCEW ``level``); concept value vocabularies; the
 layer's ``untested`` entries (D-023).
+
+No note says that a join repeats the rows of a measure's grain (D-029), as the Ossie export does:
+MetricFlow joins only from a foreign entity to a primary one, never from a primary to a foreign
+one, so it does not take the join that would repeat them
+(https://docs.getdbt.com/docs/build/join-logic, read 2026-12-19).
 """
 
 import re

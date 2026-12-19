@@ -28,6 +28,7 @@ from sqlglot import exp
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
+from factmodel.core import fan_out
 from factmodel.model.loader import Model
 from factmodel.model.types import Concept, Layer, Measure
 
@@ -58,6 +59,8 @@ class Trace:
     concepts: tuple[str, ...] = ()
     concepts_not_evaluated: tuple[str, ...] = ()
     measures_weak: tuple[str, ...] = ()
+    # '<measure> over <join>, ...': a measure aggregated where a join repeats its grain (D-029)
+    repeated: tuple[str, ...] = ()
     outside_layer: tuple[str, ...] = ()
     unknown_tables: int = 0
     unresolved: int = 0
@@ -308,7 +311,7 @@ def _model_columns(node: exp.Expr, names: _Names) -> dict[int, Column] | None:
 def _layer_condition(text: str, names: _Names) -> list[str] | None:
     try:
         tree = sqlglot.parse_one(text)
-    except sqlglot.errors.ParseError:
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return None
     parts = []
     for part in _conjuncts(tree):
@@ -336,13 +339,102 @@ def _conditions(scope: Scope) -> Iterable[exp.Expr]:
 def _measure_used(measure: Measure, fields: set[Column], aggs: set[Any], names: _Names) -> bool:
     try:
         tree = sqlglot.parse_one(measure.expression)
-    except sqlglot.errors.ParseError:
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return False
     columns = _model_columns(tree, names)
     if not columns or not set(columns.values()) <= fields:
         return False
     wanted = AGGREGATES.get(measure.aggregation)
     return wanted is None or wanted in aggs
+
+
+def _aggregates(measure: Measure, names: _Names) -> list[tuple[Any, frozenset[Column]]]:
+    """(aggregate, columns) for each aggregate a row-sensitive measure computes: the declared
+    one over the whole expression, or, for a formula, each aggregate written in it."""
+    try:
+        tree = sqlglot.parse_one(measure.expression)
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+        return []
+    if measure.aggregation != "none":
+        columns = _model_columns(tree, names)
+        wanted = AGGREGATES.get(measure.aggregation)
+        return [(wanted, frozenset(columns.values()))] if columns and wanted else []
+    out = []
+    for node in tree.find_all(exp.AggFunc):
+        columns = _model_columns(node, names)
+        if columns:
+            kind = (type(node), isinstance(node.this, exp.Distinct))
+            out.append((kind, frozenset(columns.values())))
+    return out
+
+
+def _repeated(
+    scopes: list[Scope], resolver: _Resolver, names: _Names, layer: Layer, model: Model
+) -> tuple[str, ...]:
+    """Measures the query aggregates in a SELECT whose own joins, written as declared, repeat
+    the rows of the measure's grain (D-029). Read scope by scope: the aggregate, both ends of
+    the join and its condition stand in one SELECT, on base tables. Anything else (a derived
+    table, a table of an outer query, COUNT(*), one entity named twice) is not evaluated and
+    never reported."""
+    wanted = [(m, _aggregates(m, names)) for m in layer.measures or [] if fan_out.row_sensitive(m)]
+    candidates, _ = fan_out.edges(model, layer.joins or [])
+    conditions = {
+        e.ref: _layer_condition(str(model.relationships[e.ref][1].join), names)
+        for e in candidates
+        if join_form(e.ref, model) == "condition"
+    }
+    found: set[str] = set()
+    for scope in scopes:
+        select = scope.expression
+        if not isinstance(select, exp.Select):
+            continue
+        own: dict[str, str] = {}
+        for alias, (_, source) in scope.selected_sources.items():
+            if isinstance(source, exp.Table):
+                entity = names.entities.get(source.name.lower())
+                if entity is not None:
+                    own[alias] = entity
+        if len(set(own.values())) != len(own):
+            continue  # one entity named twice: which row a column means is not known here
+
+        def here(node: exp.Expr, scope: Scope = scope, own: dict[str, str] = own) -> bool:
+            """Every column of the node is a column of a base table this SELECT names."""
+            for col in node.find_all(exp.Column):
+                resolver.column(scope, col)
+                if col.table not in own or id(col) not in resolver.direct:
+                    return False
+            return True
+
+        parts: set[str] = set()
+        for condition in _conditions(scope):
+            for part in _conjuncts(condition):
+                if here(part):
+                    canonical = _canonical(part, resolver.direct)
+                    if canonical is not None:
+                        parts.add(canonical)
+        entities = set(own.values())
+        declared = [
+            e
+            for e in candidates
+            if e.source in entities
+            and e.target in entities
+            and conditions.get(e.ref) is not None
+            and set(conditions[e.ref] or []) <= parts
+        ]
+        if not declared:
+            continue
+        for node in scope.find_all(exp.AggFunc):
+            if not here(node):
+                continue
+            kind = (type(node), isinstance(node.this, exp.Distinct))
+            columns = frozenset(resolver.direct[id(c)] for c in node.find_all(exp.Column))
+            for measure, aggregates in wanted:
+                if (kind, columns) not in aggregates or measure.grain.entity not in entities:
+                    continue
+                refs = fan_out.repeating(measure.grain.entity, declared)
+                if refs:
+                    found.add(f"{measure.id} over {', '.join(refs)}")
+    return tuple(sorted(found))
 
 
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
@@ -448,6 +540,7 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
         for node in scope.find_all(exp.AggFunc):
             aggs.add((type(node), isinstance(node.this, exp.Distinct)))
     measures = [m.id for m in layer.measures or [] if _measure_used(m, used, aggs, names)]
+    repeated = _repeated(scopes, resolver, names, layer, model)
     return Trace(
         parsed=True,
         entities=tuple(sorted(tables & layer_entities)),
@@ -457,6 +550,7 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
         concepts=tuple(sorted(concepts)),
         concepts_not_evaluated=tuple(sorted(not_evaluated)),
         measures_weak=tuple(sorted(measures)),
+        repeated=repeated,
         outside_layer=tuple(sorted(tables - layer_entities)),
         unknown_tables=len(unknown),
         unresolved=unresolved,

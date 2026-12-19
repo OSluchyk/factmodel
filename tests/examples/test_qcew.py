@@ -16,10 +16,12 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
 from factmodel.adapters.base import with_date
 from factmodel.adapters.git import GitAdapter
 from factmodel.adapters.sql import SqlAdapter, measure
+from factmodel.cli import app
 from factmodel.core.derived import derive_model
 from factmodel.core.status import effective_status
 from factmodel.gate.runner import run_gate
@@ -29,7 +31,6 @@ from factmodel.model.types import Snapshot
 from factmodel.probes import GENERATED_HEADER, generate, render, written_by_hand
 from factmodel.repo import dump_yaml
 from tests.adapters.helpers import PG_DSN, needs_pg, neutral
-from tests.examples.unrun import committed_part
 
 ROOT = Path(__file__).resolve().parents[2]
 QCEW = ROOT / "examples" / "qcew"
@@ -189,8 +190,7 @@ def test_sqlite_snapshot_and_probes_reproduce(tmp_path: Path) -> None:
     model = load_model(QCEW)
     fresh = with_date(SqlAdapter().reflect(model.sources["qcew-sqlite"], url), DAY)
     assert fresh == _committed("qcew-sqlite")
-    got = {r["probe"]: r["measurement"] for r in measure(url, _queries("sqlite"))}
-    assert committed_part(got, model) == _results()
+    assert {r["probe"]: r["measurement"] for r in measure(url, _queries("sqlite"))} == _results()
 
 
 def test_generated_probes_are_committed_unchanged() -> None:
@@ -221,8 +221,7 @@ def test_duckdb_gives_the_same_answers(tmp_path: Path) -> None:
     model = load_model(QCEW)
     snap = SqlAdapter().reflect(model.sources["qcew-duckdb"], url, DAY)
     assert neutral(snap) == neutral(_committed("qcew-sqlite"))
-    got = {r["probe"]: r["measurement"] for r in measure(url, _queries("duckdb"))}
-    assert committed_part(got, model) == _results()
+    assert {r["probe"]: r["measurement"] for r in measure(url, _queries("duckdb"))} == _results()
 
 
 @needs_pg
@@ -240,8 +239,9 @@ def test_postgres_gives_the_same_answers() -> None:
         model = load_model(QCEW)
         snap = SqlAdapter().reflect(model.sources["qcew-pg"], url, DAY)
         assert neutral(snap) == neutral(_committed("qcew-sqlite"))
-        got = {r["probe"]: r["measurement"] for r in measure(url, _queries("postgres"))}
-        assert committed_part(got, model) == _results()
+        assert {
+            r["probe"]: r["measurement"] for r in measure(url, _queries("postgres"))
+        } == _results()
     finally:
         with engine.begin() as conn:
             conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
@@ -267,3 +267,12 @@ def test_layer_lists_required_concepts_and_hazards() -> None:
     assert layer.hazards == ["H-0001", "H-0002"]
     sums = [m for m in layer.measures or [] if m.expression.startswith("annual.")]
     assert all(m.aggregation != "sum" for m in sums)  # never a sum of annual averages
+
+
+def test_status_reads_as_kept() -> None:
+    """The whole of ``fact status`` as a reader sees it, with what each layer rests on and
+    the next actions, against a kept text (round 62 residue, part E)."""
+    kept = Path(__file__).parent / "status" / "qcew.txt"
+    result = CliRunner().invoke(app, ["status", "--root", str(QCEW)])
+    assert result.exit_code == 0, result.output
+    assert result.output == kept.read_text(encoding="utf-8")

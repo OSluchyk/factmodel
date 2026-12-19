@@ -28,6 +28,9 @@ fields:
   type: VARCHAR
   nullable: false
   meaning: 'Area code: a county (state FIPS + county FIPS), a state (state FIPS + 000), an MSA, CSA or MicroSA (C, CS), or a national code (US).'
+  evidence:
+  - ev-null-rate-annual-area-fips-2026-11-28
+  - ev-null-rate-annual-area-fips-2026-10-27
 - name: own_code
   type: VARCHAR
   nullable: false
@@ -45,10 +48,15 @@ fields:
   - ev-doc-own4
   - ev-value-set-annual-own-code-2026-10-27
   - ev-value-set-annual-own-code-2026-11-28
+  - ev-null-rate-annual-own-code-2026-11-28
+  - ev-null-rate-annual-own-code-2026-10-27
 - name: industry_code
   type: VARCHAR
   nullable: false
   meaning: 'Industry code: NAICS 2 to 6 digits, a sector range such as 31-33, a BLS domain (101, 102), supersector (1011 to 1029) or the total 10.'
+  evidence:
+  - ev-null-rate-annual-industry-code-2026-11-28
+  - ev-null-rate-annual-industry-code-2026-10-27
 - name: agglvl_code
   type: VARCHAR
   nullable: false
@@ -56,18 +64,29 @@ fields:
   evidence:
   - ev-doc-grain
   - ev-doc-agglvl
+  - ev-null-rate-annual-agglvl-code-2026-11-28
+  - ev-null-rate-annual-agglvl-code-2026-10-27
 - name: size_code
   type: VARCHAR
   nullable: false
   meaning: Establishment size class; always 0 (all sizes) in the singlefiles.
+  evidence:
+  - ev-null-rate-annual-size-code-2026-11-28
+  - ev-null-rate-annual-size-code-2026-10-27
 - name: year
   type: VARCHAR
   nullable: false
   meaning: Reference year.
+  evidence:
+  - ev-null-rate-annual-year-2026-11-28
+  - ev-null-rate-annual-year-2026-10-27
 - name: qtr
   type: VARCHAR
   nullable: false
   meaning: Quarter 1 to 4, or A for an annual row.
+  evidence:
+  - ev-null-rate-annual-qtr-2026-11-28
+  - ev-null-rate-annual-qtr-2026-10-27
 - name: disclosure_code
   type: VARCHAR
   nullable: true
@@ -78,6 +97,8 @@ fields:
   - ev-doc-disclosure
   - ev-value-set-annual-disclosure-code-2026-10-27
   - ev-value-set-annual-disclosure-code-2026-11-28
+  - ev-null-rate-annual-disclosure-code-2026-11-28
+  - ev-null-rate-annual-disclosure-code-2026-10-27
 - name: annual_avg_estabs
   type: BIGINT
   nullable: true

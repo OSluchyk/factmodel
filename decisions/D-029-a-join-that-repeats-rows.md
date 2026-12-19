@@ -1,0 +1,35 @@
+# D-029 A reference that repeats rows is no answer of the platform
+
+Date: 2026-12-19 · Status: accepted
+Platform that forced it: Chinook
+
+## Context
+
+The reference SQL of a corpus item stands for the platform's own answer, and the harness compares the consumer with it. When both make one mistake, the item passes. One mistake is common to both sides: a measure at the grain of one entity, summed over a join that gives more than one row for each row of that grain. Add to the Chinook layer `invoice_total`, the sum of `invoice.Total` at the grain of invoice, and two corpus items whose references join `invoice_line` as the other 31 do. On the seeded rows the invoices of 2024 total 2156.07 over 630 invoices; the reference and the consumer both give 7849.17 over 1867 joined rows, 3.64 times as much. 0.5.3 proved the layer at 33 of 33, accepted the run and passed the gate. The export to Ossie wrote the metric beside the relationship from `invoice_line` to `invoice` and said nothing of it.
+
+A layer may also join one entity twice: the representative of a customer and the manager the representative reports to are both `employee`. A layer names a field as `<entity>.<field>`, so it cannot say which of the two roles it means, and the gate passed.
+
+## Decision
+
+1. **Which joins repeat rows.** Read from the files: a join repeats the rows of the entity on its one side, the target of a `many_to_one`, the source of a `one_to_many`, both ends of a `many_to_many` or an `unknown`. An entity is also repeated when an entity reached from it through the joins is repeated further on. A self-reference and a target set are not evaluated, never counted as safe. `factmodel.core.fan_out` holds the rule.
+2. **Which measures a repeated row changes:** aggregation `sum`, `count` or `avg`, and a formula (`none`) that holds an aggregate other than `MIN`, `MAX` or a distinct count.
+3. **The harness.** When the reference of an item aggregates such a measure in a query whose joins repeat the rows of the measure's grain, the item is an `error`, detail `the reference repeats rows: <measure> over <join>`, in every mode, on `fact equivalence run` and on `--results`, whatever the consumer gives. The trace reads the SQL text: the aggregate of the measure, in the query that reads it, over the joins of that query.
+4. **The gate, code `repeated_reference`** (stage `layers`): the accepted run of a `reviewed` layer counts as passed an item whose reference repeats rows. Files only: it runs when the fingerprint holds, reads the corpus and the outcomes of the accepted run, and does not open a corpus named by a pin.
+5. **The gate, code `second_path`** (stage `layers`), for every layer, `draft` too: a join reaches an entity the joins before it already reach, or an entity reaches itself. A hierarchy named under `rollups` is not a join of the layer.
+6. **Three places say what the joins of a layer repeat:** a section of the equivalence report, "Measures a join of the layer repeats", with the measure, its aggregation, its grain, the joins and the hazards it names; a line `repeated by <joins>` under the measure in `fact lookup --layer`; a note of the Ossie export and a line of its `ai_context`. The dbt export needs none: MetricFlow joins only from a foreign entity to a primary one.
+7. `fact migrate` names the layers each code stops, in a list of its own.
+
+## Consequences
+
+- An accepted run made before this record on a reference that repeats rows fails the gate after it, with `repeated_reference` alone. Such a model corrects the reference (makes the rows of the grain distinct before the aggregate) or records a finding on the item, then runs and accepts again.
+- A layer whose joins reach one entity twice fails, `draft` too. The examples have none.
+- The check reads text, so it misses five forms, which `docs/guarantees.md` names: an `OR` in the join condition, the many side through a derived table not made distinct, a sum made in a CTE and then joined, `COUNT(*)` for a count measure, and the grain entity named twice. A grid of 215 built texts and 3,000 random ones, judged by SQLite on the Chinook rows, holds it in the suite: no flag on a text the engine calls right, and every miss is one of the five forms.
+- No rule asks a layer to answer a join that repeats a measure; the QCEW layer has nine such measures and passes. `spec/ROADMAP.md` keeps the question open.
+- The schemas do not change: no key is added. The outcomes of the three examples and their accepted runs are the same.
+
+## Evidence
+
+- Chinook copy with `invoice_total` on the seeded SQLite file: 2156.07 over 630 invoices; the reference and the consumer give 7849.17 over 1867 joined rows. 0.5.3: proven, 33 of 33, gate pass. Now: 31 pass, 2 error, not proven; the run 0.5.3 accepted fails the gate with `repeated_reference` alone.
+- The grid, judged by SQLite: 215 built texts, 84 that repeat are flagged, 15 that repeat are missed (the five forms), 54 right and 62 safe aggregates are not flagged; 3,000 random FROM clauses (seed 63), 1779 flagged, 797 right and 424 safe not flagged, no miss. No false flag in either.
+- dbt: https://docs.getdbt.com/docs/build/join-logic, read 2026-12-19.
+- Maintainer decision, 2026-12-19.

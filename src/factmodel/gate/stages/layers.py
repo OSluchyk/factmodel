@@ -20,9 +20,10 @@ import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from factmodel.core import fan_out
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import trace as tracing
-from factmodel.equivalence.corpus import CorpusError
+from factmodel.equivalence.corpus import CorpusError, read_corpus
 from factmodel.gate.runner import GateContext
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
@@ -36,6 +37,14 @@ HINTS = {
     "unknown_concept": "name a concept of this layer",
     "unresolved_join": "resolve the relationship first; a layer never joins an unresolved link",
     "join_outside_layer": "list both ends of the join under entities",
+    "repeated_reference": (
+        "make the rows of the grain distinct in the reference before the aggregate, or record a "
+        "finding on the item; then run fact equivalence run and fact equivalence accept (D-029)"
+    ),
+    "second_path": (
+        "keep one path to the entity: a layer names a field as <entity>.<field> and cannot say "
+        "which of two roles it means (D-029)"
+    ),
     "outside_layer": "read only entities the layer lists under entities",
     "bad_expression": "write <entity>.<field> columns of the layer's entities (D-017 form)",
     "missing_hazard": "list the hazard under hazards; the layer inherits it",
@@ -124,6 +133,7 @@ def _untested(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssu
     if stale:
         yield from stale
         return
+    yield from _repeated_references(ctx, layer, issue)
     tested = accepted_tested(ctx.root, layer.id)
     if tested is None:
         message = f"the accepted run of {layer.id!r} holds no coverage (D-023)"
@@ -144,6 +154,33 @@ def _untested(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssu
         if key in enforced and key in tested:
             message = f"a passing corpus item uses {entry.kind} {entry.id!r}"
             yield issue("stale_untested", ["untested", i], message)
+
+
+def _repeated_references(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
+    """D-029: the accepted run may not count as passed an item whose reference aggregates a
+    measure where a join repeats the rows of its grain. Files only: the corpus text and the
+    outcomes of the accepted run. A corpus named by a pin is not opened."""
+    folder = prints.corpus_folder(ctx.root, ctx.model, layer)
+    if prints.pinned(ctx.model, layer) or folder is None or not folder.is_dir():
+        return
+    items = _runs(ctx.root).get(layer.id, {}).get("items")
+    passed = (
+        {k for k, v in items.items() if isinstance(v, dict) and v.get("outcome") == "pass"}
+        if isinstance(items, dict)
+        else set()
+    )
+    try:
+        corpus = read_corpus(folder)
+    except CorpusError:
+        return  # the fingerprint check has said that the corpus does not read
+    for item in corpus:
+        found = tracing.trace(item.reference, layer, ctx.model).repeated
+        if item.id in passed and found:
+            message = (
+                f"the accepted run counts {item.id!r} as passed, and its reference repeats "
+                f"rows: {'; '.join(found)}"
+            )
+            yield issue("repeated_reference", ["status"], message)
 
 
 def _fingerprint(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
@@ -261,9 +298,15 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
             missing = ", ".join(sorted(ends - entities))
             yield issue("join_outside_layer", ["joins", i], f"{ref!r} reaches {missing}")
 
+    for ref, entity_id in fan_out.second_paths(model, layer):
+        i = (layer.joins or []).index(ref)
+        again = "itself" if model.relationships[ref][0].id == entity_id else "a second time"
+        message = f"{ref!r} reaches {entity_id!r} {again}: the layer reads it in two roles"
+        yield issue("second_path", ["joins", i], message)
+
     def expression(loc: list[str | int], text: str) -> Iterator[LoadIssue]:
         try:
-            columns = layer_uses.columns(text)
+            columns = layer_uses.columns(text, str(loc[-1]))
         except joins.JoinError as error:
             yield issue("bad_expression", loc, f"{text!r}: {error}")
             return

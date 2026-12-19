@@ -2,6 +2,45 @@
 
 Newest first. Every entry says what changed and why.
 
+## 0.7.0 - 2026-12-19
+
+A measure a join multiplies: a reference that sums it over a join that repeats the rows of its grain is an error, not a proof, and a layer may not join one entity twice (D-029). Two small numbers are no longer both 0 (D-030). Before that, what was left of 0.6.0: a text that does not tokenize is an issue, never a traceback; a probe written by hand is kept and counted; rollups and current-row rules are elements of a layer; the 37 probes of 0.6.0 have their results. The schemas are unchanged (2.4.0).
+
+**What was left of 0.6.0**
+
+- **A text that does not tokenize is an issue or `not read`, never a traceback.** A join, a predicate, an expression or a current-row rule with an unterminated string, comment or quoted name raised sqlglot's `TokenError`, which no reader caught: `fact check`, `fact status`, `fact probe generate`, `fact lookup --layer`, `fact equivalence run` and `fact export` stopped with a traceback. Each reader now says which part does not read (`cannot parse join: ...`, `cannot parse current-row rule: ...`). A grid in the suite holds it: six places of a model, four forms of text and seven commands, and a test that the grid fails a traceback. The gate does not read a current-row rule, and the page says so. A defect fix (D-018).
+- **`fact probe generate` skips what does not read, with a reason**: a relationship whose join does not read, an entity whose current-row rule does not read, and a rollup whose texts do not read. `fact status` then classifies the rest of the layer and ends with exit 0. A defect fix (D-018).
+- **A probe written by hand.** `fact probe generate` writes over no file without the generated header, of any kind, and says which files it kept (`kept probes/<id>.yaml: written by hand`). A probe of the model with the same kind and fact tests that fact whatever its ID: `fact status` counts it, and `generate` writes no second probe and says so. `spec/VOCABULARY.md` section 10 says both, and `spec/CORE-CHANGES.md` has the line (D-018: a file a command writes; no key, value or probe kind changes; no decision record).
+- **Rollups and current-row rules are elements of a layer.** `fact status` lists `rollup <measure> over <hierarchy>`, tested by the `rollup` probe of that measure and hierarchy, and `current row rule of <entity>`, tested by `current_row_ties`. It now lists the fields, keys, joins, rollups and current-row rules of each `reviewed` layer that rest on no measurement. A join whose condition does not read is `not read` and no element. `spec/VOCABULARY.md` section 10 holds the element kinds, the five classes and the order of their rules, and what "newest" means; the docstring of `factmodel.status` points there.
+- **The 37 probes of 0.6.0 have their results.** Chinook's 12 ran on the seeded SQLite file, QCEW's 25 on the published rows and on the seeded SQLite file; their records are in the models and the tests of the examples hold all probes again. Chinook: 19 elements of 19 measured. QCEW: 34 of 35 measured, the key `area_titles(area_fips)` out of range (F-0001). The QCEW tutorial shows the run of 74 probes. The reason QCEW gives for `industry_titles` untested now cites the rollup measured on the published rows.
+- `docs/guarantees.md`: three lines more, each with a test in which the gate passes: that `measured` follows the model's setting (Chinook's elements are measured on generated rows), that `fact status` lists as `not read` what it does not read, and that the gate does not read a current-row rule. The lines on what `fact status` lists say "fields, keys, joins, rollups and current-row rules".
+
+**A reference that repeats rows (D-029)**
+
+- **The harness.** When the reference of a corpus item aggregates a measure (`sum`, `count`, `avg`, or a formula with such an aggregate) in a query whose joins repeat the rows of the measure's grain, the item is an `error` with the detail `the reference repeats rows: <measure> over <join>`, in every mode and on both paths, whatever the consumer gives. Why: the reference stands for the platform's answer, and on the Chinook copy with `invoice_total` the reference and the consumer both gave 3.64 times the invoice total, and 0.5.3 proved the layer. `factmodel.core.fan_out` says which joins repeat which entity, from the cardinalities in the files. The check reads text and misses five forms, which the page names; a grid of 215 built texts and 3,000 random ones, judged by SQLite, holds the check in the suite with no flag on a right text.
+- **Gate code `repeated_reference`** (stage `layers`): the accepted run of a `reviewed` layer counts such an item as passed. It reads files only, when the fingerprint holds, and does not open a corpus named by a pin.
+- **Gate code `second_path`** (stage `layers`), for every layer, `draft` too: a join reaches an entity the joins before it reach, or an entity reaches itself. A layer names a field as `<entity>.<field>` and cannot say which of two roles it means. A hierarchy under `rollups` is not a join of the layer.
+- **What the joins of a layer repeat** is said in three places: a section "Measures a join of the layer repeats" of the equivalence report (QCEW: nine measures over the two area joins; Chinook: none), a line `repeated by <joins>` under the measure in `fact lookup --layer`, and a note and an `ai_context` line of the Ossie export. The dbt exporter's docstring says why dbt needs none.
+- `fact migrate` names the layers each code stops, in lists of their own.
+- `spec/ROADMAP.md` section 6: the open question of how a layer answers a join that repeats a measure.
+
+**Two small numbers (D-030)**
+
+- `same_rows` compares a whole number exactly, another number of size 1 or more to six decimal places as before, a number below 1 to 7 significant digits, and takes one below 1e-12 as 0. NaN is the same as NaN, as `EXCEPT` has it on DuckDB, SQLite and PostgreSQL. Why: any two numbers below 5e-7 were the same, and so was such a number and 0. A number of size 1 or more keeps its form, and the examples run equal to their accepted runs. `1.0` and `true` stay the same.
+
+**Texts**
+
+- `docs/guarantees.md`: lines in the first list for `second_path` and `repeated_reference`; the line on reference SQL names the forms the check misses; new lines on a corpus named by a pin, on a measure under every join of its layer, on the consumer's own SQL, and on two numbers called the same.
+- `spec/VOCABULARY.md` section 9: the comparison of numbers, the `error` of a reference that repeats rows, the two codes, the section of the report. D-029 and D-030; `spec/VERSIONING.md` and `spec/CORE-CHANGES.md`.
+- Version 0.7.0, a minor version as for D-027 (0.4.0) and D-028 (0.5.0): two gate rules may fail a model that passed. The schemas stay 2.4.0: no key is added.
+
+**What changes for a model that exists**
+
+- A `reviewed` layer whose accepted run counts a reference that repeats rows as passed fails the gate until the reference is corrected, or the item carries a finding, and the run is made and accepted again. `fact migrate` names it.
+- A layer whose joins reach an entity twice fails the gate, `draft` too. `fact migrate` names it.
+- At the next run, an item whose two sides differ only in a number below 1, past the sixth decimal place, may fail where it passed. An accepted run is not read again for this.
+- At its next `fact probe generate`, a model with a probe of the same kind and fact under another ID gets no second one, and a file without the generated header is kept, whatever its kind. `fact status` lists rollups and current-row rules among the elements of each layer.
+
 ## 0.6.0 - 2026-12-19
 
 What of a layer rests on no measurement: `fact status` names it, and `fact probe generate` writes a null rate for every field a layer reads. No gate stage changes; the schemas are unchanged (2.4.0).

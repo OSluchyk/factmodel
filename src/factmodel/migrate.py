@@ -9,7 +9,10 @@ There are no migrations yet: they come with the first major schema change.
 Since schemas 2.3.0 (D-023) a reviewed layer needs coverage in its accepted equivalence run; a
 model from before validates, and the report names the layers to run and accept again. Since
 framework 0.4.0 (D-027) the accepted run also holds a fingerprint; the report names the
-reviewed layers whose accepted run holds none, or one of another scheme.
+reviewed layers whose accepted run holds none, or one of another scheme. Since framework 0.7.0
+(D-029) the report also names the layers the gate now stops: a reviewed layer whose accepted run
+counts as passed an item whose reference repeats rows, and a layer whose joins reach one entity
+twice.
 """
 
 from collections.abc import Callable
@@ -18,8 +21,10 @@ from pathlib import Path
 from typing import Any
 
 from factmodel import __version__
+from factmodel.gate.runner import run_gate
 from factmodel.gate.stages.layers import accepted_fingerprint, accepted_tested
 from factmodel.model.loader import CONFIG_FILE, inspect_model
+from factmodel.model.types import Layer
 from factmodel.schemas.build import SCHEMA_VERSION
 
 READ_STAGES = ("yaml", "schema")
@@ -69,6 +74,10 @@ class MigrateReport:
     reaccept: tuple[str, ...] = ()
     # reviewed layers whose accepted run holds no fingerprint (D-027): run and accept again
     refingerprint: tuple[str, ...] = ()
+    # reviewed layers whose accepted run passed a reference that repeats rows (D-029)
+    repeated: tuple[str, ...] = ()
+    # layers whose joins reach one entity twice (D-029)
+    second_path: tuple[str, ...] = ()
 
     @property
     def compatible(self) -> bool:
@@ -120,6 +129,18 @@ class MigrateReport:
                 "fingerprint of the installed scheme; run fact equivalence run and fact "
                 "equivalence accept"
             )
+        for layer in self.repeated:
+            out.append(
+                f"correct the corpus (D-029): layer {layer} is reviewed and its accepted run "
+                "counts as passed an item whose reference repeats rows; make the rows of the "
+                "grain distinct in the reference or record a finding, then run fact equivalence "
+                "run and fact equivalence accept"
+            )
+        for layer in self.second_path:
+            out.append(
+                f"keep one path (D-029): layer {layer} has joins that reach one entity twice; "
+                "take out the join that reaches it a second time"
+            )
         return out
 
 
@@ -148,6 +169,26 @@ def report(root: Path) -> MigrateReport:
             if layer.status == "reviewed" and not accepted_fingerprint(root, layer.id)
         )
     )
+    stopped = _stopped(root, result.model.files) if not failing else {}
     return MigrateReport(
-        framework, schema, __version__, SCHEMA_VERSION, tuple(failing), reaccept, refingerprint
+        framework,
+        schema,
+        __version__,
+        SCHEMA_VERSION,
+        tuple(failing),
+        reaccept,
+        refingerprint,
+        stopped.get("repeated_reference", ()),
+        stopped.get("second_path", ()),
     )
+
+
+def _stopped(root: Path, files: Any) -> dict[str, tuple[str, ...]]:
+    """Code -> the layers the ``layers`` stage stops with it, for the two codes of D-029."""
+    layers = {f.path: f.obj.id for f in files if isinstance(f.obj, Layer)}
+    found: dict[str, set[str]] = {}
+    for stage in run_gate(root, only="layers").stages:
+        for issue in stage.issues:
+            if issue.code in ("repeated_reference", "second_path") and issue.file in layers:
+                found.setdefault(issue.code, set()).add(layers[issue.file])
+    return {code: tuple(sorted(ids)) for code, ids in found.items()}

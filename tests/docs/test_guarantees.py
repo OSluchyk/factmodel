@@ -26,9 +26,13 @@ from typer.testing import CliRunner
 import factmodel
 from factmodel.adapters.git import GitAdapter
 from factmodel.cli import app
+from factmodel.core import fan_out
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import harness
+from factmodel.equivalence import trace as tracing
+from factmodel.equivalence.corpus import read_corpus
+from factmodel.equivalence.harness import load_compile, setup
 from factmodel.gate.runner import run_gate
 from factmodel.gate.stages import evidence as evidence_stage
 from factmodel.gate.stages import layers as layers_stage
@@ -40,6 +44,7 @@ from factmodel.status import status
 from factmodel.sync import sync
 from tests import test_status_measurement as measured
 from tests.equivalence import test_harness as toy
+from tests.equivalence.test_repeated_reference import chinook
 from tests.gate.test_gate import _copy_clean, _project, _write
 from tests.gate.test_layers import _edit
 
@@ -49,13 +54,15 @@ CASES = ROOT / "tests" / "fixtures" / "hard-cases"
 
 HERE = "docs/test_guarantees.py"
 STATUS_LISTS = (
-    "`fact status` lists the fields, keys and joins of each `reviewed` layer that rest on no "
-    "measurement, and counts them for a draft."
+    "`fact status` lists the fields, keys, joins, rollups and current-row rules of each "
+    "`reviewed` layer that rest on no measurement, and counts them for a draft."
 )
 MEASURED = [
     f"{HERE}::test_a_reviewed_layer_on_a_field_no_probe_tests_passes_and_status_names_it",
     "test_status_measurement.py::test_every_element_is_listed_once_and_in_one_class",
     "test_status_measurement.py::test_a_draft_layer_is_counted_and_its_items_are_not_listed",
+    "test_status_measurement.py::test_a_rollup_is_an_element_tested_by_the_rollup_probe_of_its_measure",
+    "test_status_measurement.py::test_a_current_row_rule_is_an_element_tested_by_current_row_ties",
 ]
 LACKS = f"{HERE}::test_a_model_that_lacks_it_fails"
 GATE = "gate/test_gate.py"
@@ -66,6 +73,8 @@ RULE = f"{LAYERS}::test_each_rule_fails_alone"
 D023 = f"{LAYERS}::test_each_d023_and_d027_code_fails_on_its_hard_case"
 HARD = "hard_cases/test_hard_cases.py::test_each_case_gives_exactly_its_codes"
 PRINTS = "equivalence/test_fingerprint.py"
+SECOND = "gate/test_second_path.py"
+REPEATED = "equivalence/test_repeated_reference.py"
 CORPUS_GATE = "equivalence/test_corpus_in_the_gate.py"
 LOADER = "model/test_loader.py"
 
@@ -274,6 +283,18 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
+        "Joins that reach each entity of a layer once: none to an entity the joins before it "
+        "reach, and none from an entity to itself, in a `draft` layer too.",
+        "layers",
+    ): (
+        "second_path",
+        [
+            f"{SECOND}::test_a_self_reference",
+            f"{SECOND}::test_a_triangle_in_any_order[straight join last]",
+            f"{SECOND}::test_the_same_hierarchy_under_joins_fails",
+        ],
+    ),
+    (
         "For each `reviewed` layer an accepted equivalence run that proved it, made on the same "
         "layer, entities, joins, consumer and corpus files as now.",
         "layers",
@@ -284,6 +305,17 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             f"{LAYERS}::test_reviewed_with_an_accepted_run_passes",
             f"{D023}[layer-accepted-no-fingerprint]",
             f"{PRINTS}::test_a_change_that_matters_names_its_part",
+        ],
+    ),
+    (
+        "For each `reviewed` layer an accepted run that counts as passed no item whose reference "
+        "aggregates a measure where a join repeats the rows of its grain.",
+        "layers",
+    ): (
+        "repeated_reference",
+        [
+            f"{REPEATED}::test_a_proof_of_0_5_3_fails_the_gate_with_repeated_reference_alone",
+            f"{REPEATED}::test_a_corpus_named_by_a_pin_is_not_opened[not pinned]",
         ],
     ),
     (
@@ -400,6 +432,12 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "probes/test_d014.py::test_intake_golden",
     ],
     (
+        "That an element `fact status` calls `measured` was measured on the platform.",
+        "It says what the model's setting says: with `treat_synthetic_as_representative: true` "
+        "a result on generated rows makes an element `measured`, as in Chinook.",
+        "Read `data_quality` on the evidence the element rests on.",
+    ): [f"{HERE}::test_an_element_measured_on_generated_rows_is_measured_and_passes"],
+    (
         "That the model holds all that the database has.",
         "A snapshot lists what it left out, and the gate does not read snapshots.",
         "Read `extensions` of the snapshot: [what it says it did not hold]"
@@ -436,10 +474,17 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     (
         "That the reference SQL of a corpus item is right.",
         "The harness compares the consumer with the reference. When both make one mistake, the "
-        "item passes and the layer is proven.",
+        "item passes and the layer is proven. A reference that sums a measure where a join "
+        "repeats the rows of its grain is an `error`, but not when the join condition holds an "
+        "`OR`, the many side comes through a derived table not made distinct, the sum is made in "
+        "a CTE and then joined, a count is written `COUNT(*)`, or the entity is named twice.",
         "Have the reference written by someone who knows the platform and has not seen the "
         "consumer's SQL.",
-    ): [f"{HERE}::test_a_mistake_the_reference_shares_is_proven"],
+    ): [
+        f"{HERE}::test_a_mistake_the_reference_shares_is_proven",
+        f"{HERE}::test_a_reference_in_a_form_the_check_misses_is_proven",
+        "equivalence/test_fan_out_grid.py::test_the_built_grid",
+    ],
     (
         "That an accepted run still holds on the data of today.",
         "It is tied to four groups of files: the layer, its entities and joins, the consumer, "
@@ -463,6 +508,53 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{PRINTS}::test_a_corpus_kept_outside_is_named_by_its_pin",
         f"{CORPUS_GATE}::test_the_gate_does_not_open_a_corpus_named_by_a_pin",
     ],
+    (
+        "That a corpus named by a pin holds no reference that repeats rows.",
+        "The gate does not open such a corpus, so it does not read its references for a join "
+        "that repeats rows.",
+        "Run `fact equivalence run` before you accept: the harness reads every reference.",
+    ): [f"{REPEATED}::test_a_corpus_named_by_a_pin_is_not_opened[pinned]"],
+    (
+        "That a measure is right under every join of its layer.",
+        "The equivalence report and `fact lookup --layer` list the joins that repeat the rows of "
+        "its grain; no rule asks the layer to answer them.",
+        'Read the section "Measures a join of the layer repeats" of the report, the `repeated by` '
+        "line of `fact lookup --layer` or the note of the Ossie export, and say in the layer how "
+        "a query answers each join.",
+    ): [f"{HERE}::test_a_layer_whose_joins_repeat_a_measure_passes"],
+    (
+        "That the consumer's own SQL repeats no rows.",
+        "It is compared with the reference only: the harness reads the reference for a join that "
+        "repeats rows, not the consumer's query. In `same_count` a sum over repeated rows passes.",
+        "Read the consumer's SQL for an item as you review code.",
+    ): [f"{HERE}::test_a_consumer_whose_sql_repeats_rows_passes"],
+    (
+        "That two numbers called the same are equal.",
+        "`same_rows` takes two numbers of size 1 or more as the same to six decimal places, "
+        "smaller ones to 7 significant digits, one below 1e-12 as 0, and NaN as NaN (D-030). The "
+        "script the owner runs compares in the engine, with `EXCEPT`.",
+        "Read the numbers of an item where a small difference matters.",
+    ): [
+        f"{HERE}::test_numbers_the_rule_calls_the_same_pass",
+        "equivalence/test_small_numbers.py::test_which_numbers_are_the_same",
+    ],
+    (
+        "That `fact status` reads every part of a layer.",
+        "The target key of a join whose target side is not bare columns, and a join, predicate, "
+        "expression or current-row rule that does not tokenize or parse, is listed as `not read` "
+        "and is in no class.",
+        "Read the `not read` lines of the layer.",
+    ): [
+        f"{HERE}::test_a_reviewed_layer_with_a_key_status_does_not_read_passes",
+        "test_status_measurement.py::test_a_current_row_rule_that_does_not_read_is_not_read",
+    ],
+    (
+        "That a current-row rule reads.",
+        "The `layers` stage compares the rule of a layer with its entity's and does not parse "
+        "it: a rule that does not tokenize passes.",
+        "`fact status` lists it as `not read`, and `fact probe generate` writes no "
+        "`current_row_ties` probe for it and says why.",
+    ): [f"{HERE}::test_a_current_row_rule_that_does_not_tokenize_passes"],
     (
         "That nothing is open.",
         "An open finding, also one that a probe out of range opened, and an unanswered question "
@@ -766,6 +858,52 @@ def test_a_reviewed_layer_on_a_field_no_probe_tests_passes_and_status_names_it(
     assert "    not run: field employment.employment\n" in out
 
 
+def test_an_element_measured_on_generated_rows_is_measured_and_passes() -> None:
+    """Chinook treats its seeded rows as representative: every element is measured on them."""
+    chinook = ROOT / "examples" / "chinook"
+    model = load_model(chinook)
+    assert model.config is not None and model.config.treat_synthetic_as_representative
+    assert run_gate(chinook).passed
+    (layer,) = status(chinook).layers
+    assert {e.measure for e in layer.elements} == {"measured"}
+    records = [r for r in model.evidence.values() if r.probe]
+    newest = {r.probe: r for r in sorted(records, key=lambda r: (str(r.read_on), r.id))}
+    rests = {p for e in layer.elements for p in e.probes}
+    assert {newest[p].data_quality for p in rests} == {"synthetic"}
+
+
+def test_a_reviewed_layer_with_a_key_status_does_not_read_passes(tmp_path: Path) -> None:
+    """The join compares an expression of the target: its key is not bare columns."""
+    root, url = toy._model(tmp_path)
+    upper = "join: employment.area_code = CAST(areas.area_code AS TEXT)"
+    _edit(root, "join: employment.area_code = areas.area_code", upper, measured.ENTITY)
+    _project(root)
+    _proven(root, url)
+    assert run_gate(root).passed
+    (layer,) = status(root).layers
+    assert layer.status == "reviewed"
+    assert [(u.part, u.reason) for u in layer.unread] == [
+        ("target key of join employment.in-area", "not bare columns")
+    ]
+    assert not [e for e in layer.elements if e.kind == "key"]
+    out = CliRunner().invoke(app, ["status", "--root", str(root)]).output
+    assert "    not read: target key of join employment.in-area: not bare columns\n" in out
+
+
+def test_a_current_row_rule_that_does_not_tokenize_passes(tmp_path: Path) -> None:
+    root = tmp_path / "model"
+    shutil.copytree(CASES / "layer-minimal", root, ignore=shutil.ignore_patterns("expected"))
+    rule = 'current_row_rule: "prior_year = \'x"'
+    _edit(root, "- entity: employment\n  current_row_rule: null", f"- entity: employment\n  {rule}")
+    _edit(root, "  current_row_rule: null\nevidence:", f"  {rule}\nevidence:", measured.ENTITY)
+    assert run_gate(root).passed
+    (layer,) = status(root).layers
+    assert [u.part for u in layer.unread] == ["current row rule of employment"]
+    out = CliRunner().invoke(app, ["probe", "generate", "--root", str(root)]).output
+    assert "  skipped employment current_row_rule: cannot parse current-row rule: " in out
+    assert not (root / "probes" / "current-row-ties-employment.yaml").exists()
+
+
 def test_confirmed_and_reviewed_pass_whoever_wrote_them(tmp_path: Path) -> None:
     root = _copy_clean(tmp_path)
     _edit(root, "status: inferred", "status: confirmed\n  note: An agent guessed it.", SHARED)
@@ -836,6 +974,73 @@ def test_a_mistake_the_reference_shares_is_proven(tmp_path: Path) -> None:
     _edit(root, SUM, NOT_A_SUM, "consumers/right/compile.py")
     for path in (root / "semantic" / "employment" / "corpus").glob("total-*.yaml"):
         _edit(root, SUM, NOT_A_SUM, path.relative_to(root).as_posix())
+    assert set(toy._outcomes(_proven(root, url)).values()) == {"pass"}
+    assert run_gate(root).passed
+
+
+SUMMED = "WITH s AS (SELECT InvoiceId AS id, SUM(Total) AS v FROM invoice GROUP BY InvoiceId)"
+
+
+def test_a_reference_in_a_form_the_check_misses_is_proven(tmp_path: Path) -> None:
+    """The Chinook copy with ``invoice_total``: its two references sum the invoice total in a
+    CTE and then join the lines. Reference and consumer agree on the seeded rows, both wrong."""
+    root, url = chinook(tmp_path)
+    corpus = root / "semantic" / "customer-purchases" / "corpus"
+    for path in corpus.glob("3[23]-*.yaml"):
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        body = doc["reference"].replace("SUM(i.Total)", "SUM(s.v)")
+        body = body.replace("FROM invoice AS i", "FROM s JOIN invoice AS i ON i.InvoiceId = s.id")
+        doc["reference"] = f"{SUMMED} {body}"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+    run = {"url": url, "source": "chinook-sqlite", "dialect": "sqlite", "ran_on": "2026-12-19"}
+    result = harness.run(root, load_model(root), "customer-purchases", **run)
+    assert {i.outcome for i in result.items} == {"pass"}
+    harness.write(root, result)
+    assert harness.accept(root, "customer-purchases")
+    assert run_gate(root).passed
+
+
+def test_a_layer_whose_joins_repeat_a_measure_passes() -> None:
+    qcew = ROOT / "examples" / "qcew"
+    layer = load_model(qcew).layers["employment-wages"]
+    assert layer.status == "reviewed"
+    assert len(fan_out.measures(load_model(qcew), layer)) == 9
+    assert run_gate(qcew).passed
+
+
+def test_a_consumer_whose_sql_repeats_rows_passes(tmp_path: Path) -> None:
+    """The Chinook copy with ``invoice_total``: the references are right, with no join, and in
+    ``same_count``. The consumer sums the invoice total over the joined lines, 3.64 times too
+    much, and the item passes."""
+    root, url = chinook(tmp_path)
+    corpus = root / "semantic" / "customer-purchases" / "corpus"
+    for path in corpus.glob("3[23]-*.yaml"):
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["reference"] = re.sub(
+            r"FROM invoice AS i .* WHERE", "FROM invoice AS i WHERE", doc["reference"]
+        )
+        doc["mode"] = "same_count"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+    run = {"url": url, "source": "chinook-sqlite", "dialect": "sqlite", "ran_on": "2026-12-19"}
+    model = load_model(root)
+    result = harness.run(root, model, "customer-purchases", **run)
+    assert {i.outcome for i in result.items} == {"pass"}
+    compiled = load_compile(root, setup(root, model, "customer-purchases").consumer)
+    item = next(i for i in read_corpus(corpus) if i.id == "invoice-total-2024")
+    assert tracing.trace(
+        compiled(item.request, model.layers["customer-purchases"]),
+        model.layers["customer-purchases"],
+        model,
+    ).repeated
+    harness.write(root, result)
+    assert harness.accept(root, "customer-purchases")
+    assert run_gate(root).passed
+
+
+def test_numbers_the_rule_calls_the_same_pass(tmp_path: Path) -> None:
+    """The consumer adds 1e-7 to every sum: past the sixth decimal place, so the same."""
+    root, url = toy._model(tmp_path)
+    _edit(root, SUM, f"({SUM} + 0.0000001)", "consumers/right/compile.py")
     assert set(toy._outcomes(_proven(root, url)).values()) == {"pass"}
     assert run_gate(root).passed
 

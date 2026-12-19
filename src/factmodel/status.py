@@ -1,14 +1,9 @@
 """What needs attention in a model (``fact status``). Read-only; never fails a model.
 
-For every layer it also lists what the layer uses of the data, each element in one class by
-the probe evidence that tests it (``CLASSES``): a field (``null_rate``, ``value_set``), the
-target key of a join (``key_duplicates``) and a join (``join_match``, ``fan_out``). The probes
-are the ones ``fact probe generate`` writes for the model now; for each, the newest record that
-names it and is not retracted counts. An element is ``out of range`` when the newest record of
-any of its probes is out of the probe's range; else ``not run`` when a probe has no record;
-else ``inferred only`` when a record is not ``confirmed`` or confirms on data that is not
-representative while the model does not treat synthetic data as representative (D-014); else
-``measured``. An element no generated probe tests is ``no probe applies``.
+For every layer it also lists what the layer uses of the data: each element (``TESTED_BY``) in
+one class (``CLASSES``) by the probe evidence that tests it, and the parts it cannot read. The
+elements, the classes, the order of their rules and what "newest" means are the contract of
+``spec/VOCABULARY.md``, section 10, "What a layer rests on".
 """
 
 from collections.abc import Mapping
@@ -33,15 +28,24 @@ TESTED_BY = {
     "field": ("null_rate", "value_set"),
     "key": ("key_duplicates",),
     "join": ("join_match", "fan_out"),
+    "rollup": ("rollup",),
+    "current row rule": ("current_row_ties",),
 }
 
 
 @dataclass(frozen=True)
 class Element:
-    kind: str  # field, key or join
+    kind: str  # one of TESTED_BY
     id: str
     measure: str  # one of CLASSES
     probes: tuple[str, ...] = ()
+
+    @property
+    def name(self) -> str:
+        """As a person names it: ``field invoice.Total``, ``current row rule of invoice``."""
+        if self.kind == "current row rule":
+            return f"current row rule of {self.id}"
+        return f"{self.kind} {self.id}"
 
 
 @dataclass(frozen=True)
@@ -110,11 +114,7 @@ class Status:
             out.append(f"  {layer.line()}")
             if layer.status != "reviewed":
                 continue
-            out += [
-                f"    {e.measure}: {e.kind} {e.id}"
-                for e in layer.elements
-                if e.measure != "measured"
-            ]
+            out += [f"    {e.measure}: {e.name}" for e in layer.elements if e.measure != "measured"]
             out += [f"    not read: {u.part}: {u.reason}" for u in layer.unread]
         out.append(f"hazards (permanent, not issues): {len(self.active_hazards)}")
         out += [f"  {item}" for item in self.active_hazards]
@@ -224,31 +224,61 @@ def _measure(probes: list[Probe], newest: Mapping[str, EvidenceRecord], treat: b
     return "measured"
 
 
-def _probes(model: Model) -> dict[tuple[str, str], list[Probe]]:
-    """The probes ``fact probe generate`` writes for the model now, by (kind, fact)."""
+def _probes(model: Model) -> dict[str, Probe]:
+    """The probes that test the model's facts, by ID: those ``fact probe generate`` writes for
+    the model now, each as the model holds it when it does, and every other probe of the model
+    (one written by hand under another ID tests its fact too)."""
     docs: list[dict[str, Any]]
     docs, _ = probes_module.generate(
-        model.entities, model.sources, _dialects(model), layers=model.layers
+        model.entities, model.sources, _dialects(model), layers=model.layers, existing=model.probes
     )
-    out: dict[tuple[str, str], list[Probe]] = {}
+    found: dict[str, Probe] = {}
     for doc in docs:
         probe = model.probes.get(doc["id"]) or Probe.model_validate(doc)
-        out.setdefault((doc["probe_kind"], doc["fact"]), []).append(probe)
-    return out
+        found[doc["id"]] = probe
+    for probe in model.probes.values():
+        found.setdefault(probe.id, probe)
+    return found
+
+
+def _tests(probes: Mapping[str, Probe], kind: str, fact: str | None) -> list[Probe]:
+    """The probes that test an element. A rollup probe names its hierarchy and not its measure,
+    so a rollup is tested by the probe with the ID ``fact probe generate`` gives it."""
+    if fact is None:
+        return []
+    if kind == "rollup":
+        measure, _, hierarchy = fact.partition(" over ")
+        found = probes.get(probes_module.probe_id("rollup", measure, hierarchy.replace(".", "-")))
+        return [found] if found is not None else []
+    return sorted(
+        (p for p in probes.values() if p.probe_kind in TESTED_BY[kind] and p.fact == fact),
+        key=lambda p: (TESTED_BY[kind].index(p.probe_kind), p.id),
+    )
 
 
 def _elements(model: Model, layer: Layer) -> tuple[list[tuple[str, str]], list[layer_uses.Unread]]:
-    """(kind, id) of each field, key and join the layer uses, once, and the parts not read."""
+    """(kind, id) of each field, key, join, rollup and current-row rule the layer uses, once,
+    and the parts not read."""
     read = layer_uses.read(layer, model.entities)
     found = [("field", ref) for ref in dict.fromkeys(u.field for u in read.uses)]
     unread = list(read.unread)
-    for ref in layer.joins or []:
+    not_read = {u.part for u in unread}
+    # a join the reader cannot read is not read, and neither is its target key
+    readable = [ref for ref in layer.joins or [] if f"join {ref}" not in {u.part for u in unread}]
+    for ref in readable:
         key = _target_key(model, ref)
         if key is None:
             unread.append(layer_uses.Unread(f"target key of join {ref}", "not bare columns"))
         else:
             found.append(("key", f"{key[0]}({', '.join(key[1])})"))
-    found += [("join", ref) for ref in layer.joins or []]
+    found += [("join", ref) for ref in readable]
+    for measure in layer.measures or []:
+        found += [("rollup", f"{measure.id} over {r.hierarchy}") for r in measure.rollups or []]
+    for item in layer.entities:
+        entity = model.entities.get(item.entity)
+        rule = item.current_row_rule or (entity.keys.current_row_rule if entity else None)
+        if rule and f"current row rule of {item.entity}" not in not_read:
+            found.append(("current row rule", item.entity))
     return list(dict.fromkeys(found)), unread
 
 
@@ -281,8 +311,7 @@ def measurement(model: Model) -> list[LayerMeasure]:
         found, unread = _elements(model, layer)
         elements = []
         for kind, element in found:
-            fact = _fact(model, kind, element)
-            tests = [p for k in TESTED_BY[kind] for p in probes.get((k, fact or ""), [])]
+            tests = _tests(probes, kind, _fact(model, kind, element))
             measure = _measure(tests, newest, treat)
             elements.append(Element(kind, element, measure, tuple(p.id for p in tests)))
         out.append(LayerMeasure(layer_id, layer.status, tuple(elements), tuple(unread)))

@@ -7,9 +7,12 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from typer.testing import CliRunner
+
 from factmodel.adapters.base import with_date
 from factmodel.adapters.git import GitAdapter
 from factmodel.adapters.sql import SqlAdapter, measure
+from factmodel.cli import app
 from factmodel.core.derived import derive_model
 from factmodel.core.status import effective_status
 from factmodel.gate.runner import run_gate
@@ -18,7 +21,6 @@ from factmodel.model.loader import load_model
 from factmodel.model.types import Snapshot
 from factmodel.probes import render
 from tests.adapters.helpers import PG_DSN, needs_pg, neutral
-from tests.examples.unrun import committed_part
 
 ROOT = Path(__file__).resolve().parents[2]
 CHINOOK = ROOT / "examples" / "chinook"
@@ -95,8 +97,7 @@ def test_sqlite_snapshot_and_probes_reproduce(tmp_path: Path) -> None:
     fresh = with_date(SqlAdapter().reflect(model.sources["chinook-sqlite"], url), DAY)
     assert fresh == _committed("chinook-sqlite")
     queries = [(pid, render(p, "sqlite") or "") for pid, p in model.probes.items()]
-    got = {r["probe"]: r["measurement"] for r in measure(url, queries)}
-    assert committed_part(got, model) == _results()
+    assert {r["probe"]: r["measurement"] for r in measure(url, queries)} == _results()
 
 
 def test_ddl_agrees_with_the_catalog() -> None:
@@ -123,9 +124,17 @@ def test_postgres_gives_the_same_answers() -> None:
         assert neutral(snap) == neutral(_committed("chinook-sqlite"))
         assert all(c.enforced for o in snap.objects for c in o.constraints or [])
         queries = [(pid, render(p, "postgres") or "") for pid, p in model.probes.items()]
-        got = {r["probe"]: r["measurement"] for r in measure(url, queries)}
-        assert committed_part(got, model) == _results()
+        assert {r["probe"]: r["measurement"] for r in measure(url, queries)} == _results()
     finally:
         with engine.begin() as conn:
             conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
         engine.dispose()
+
+
+def test_status_reads_as_kept() -> None:
+    """The whole of ``fact status`` as a reader sees it, with what each layer rests on and
+    the next actions, against a kept text (round 62 residue, part E)."""
+    kept = Path(__file__).parent / "status" / "chinook.txt"
+    result = CliRunner().invoke(app, ["status", "--root", str(CHINOOK)])
+    assert result.exit_code == 0, result.output
+    assert result.output == kept.read_text(encoding="utf-8")

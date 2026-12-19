@@ -606,7 +606,9 @@ The gate stage `layers` checks every rule in this section; a layer at `status: r
 
 **Threshold (D-021).** A consumer proves its layer when the share of items that pass in `same_rows` or `same_predicate`, over items not marked `known_gap`, is at least its `threshold` (0.9 by default); no item regresses against `equivalence/accepted.json`; and every item that does not pass has a `known_gap` or a `finding`. A layer may be `status: reviewed` only when its accepted run proved it.
 
-`same_rows`: equal result sets as multisets (order ignored, duplicates kept). `same_count`: equal row counts. `same_predicate`: equal normalised ASTs (lower-case identifiers, no quoting, sorted conjunctions, literals kept); nothing runs.
+`same_rows`: equal result sets as multisets (order ignored, duplicates kept). Two numbers are the same when a whole number is equal, when numbers of size 1 or more are equal to six decimal places, and when smaller numbers are equal to 7 significant digits; a number below 1e-12 is 0, and NaN is the same as NaN, as `EXCEPT` has it on DuckDB, SQLite and PostgreSQL (D-030). A number and a text are never the same; `1.0` and `true` are. `same_count`: equal row counts. `same_predicate`: equal normalised ASTs (lower-case identifiers, no quoting, sorted conjunctions, literals kept); nothing runs.
+
+**A reference that repeats rows (D-029).** A join **repeats** the rows of the entity on its one side: the target of a `many_to_one`, the source of a `one_to_many`, both ends of a `many_to_many` or an `unknown`; an entity is also repeated when an entity reached from it through the joins is repeated further on. A self-reference and a target set are not evaluated. A measure a repeated row changes is one with aggregation `sum`, `count` or `avg`, or a formula (`none`) that holds an aggregate other than `MIN`, `MAX` or a distinct count. When the reference of an item aggregates such a measure in a query whose joins repeat the rows of its grain, the item is an `error` with the detail `the reference repeats rows: <measure> over <join>`, in every mode, on `fact equivalence run` and on `--results`, whatever the consumer gives. The check reads the SQL text and misses five forms: an `OR` in the join condition, the many side through a derived table not made distinct, a sum in a CTE that is then joined, `COUNT(*)` for a count measure, and the grain entity named twice. Two gate codes of the `layers` stage follow: `repeated_reference`, when the accepted run of a `reviewed` layer counts as passed an item whose reference repeats rows (read from the files when the fingerprint holds; a corpus named by a pin is not opened), and `second_path`, for every layer, `draft` too, when a join reaches an entity the joins before it already reach, or an entity reaches itself: a field is named `<entity>.<field>` and cannot say which of two roles it means. A hierarchy named under `rollups` is not a join of the layer. The equivalence report has a section **Measures a join of the layer repeats**, with each such measure, its aggregation, its grain, the joins and the hazards it names; `fact lookup --layer` says `repeated by <joins>` under the measure, and the Ossie export a note and a line of `ai_context`. `fact migrate` names the layers each code stops.
 
 **Release.** The readable copy of a model for consumers. Every file in the model repository gets exactly one disposition; a projected file keeps only allowlisted keys, and an undeclared key fails the release.
 
@@ -681,6 +683,30 @@ duckdb: 'duckdb -noheader -list "${DUCKDB_DB:?set DUCKDB_DB to the database file
 ```
 
 **Running probes.** `fact probe generate` writes `probes/<probe-id>.yaml`. The owner runs them from `fact probe render --dialect <d>` (a plain shell script per source), or `fact probe run --source <id>` runs them through the `sql` adapter where the source names a `dsn_env`; a local engine seeded with synthetic rows is a test fixture, not a platform (D-011). Both write JSON lines: a header `{source, pin, environment, data_quality, ran_on}`, then `{probe, measurement}` or `{probe, error}` per probe. `fact probe intake <file>` keeps numbers only, writes `evidence/probes/<probe-id>@<date>.yaml`, cites an in-range result from the fact it tests and opens a finding for an out-of-range one. The record is `confirmed`, and so the fact, only on representative data; on synthetic or unknown data it is `inferred` (D-014). Rates (`match_rate`, `null_rate`) are computed at intake, never in SQL.
+
+**Probes written by hand.** `fact probe generate` never writes over a file under `probes/` that does not begin with the generated header, whatever its kind, and says which files it kept. A probe of the model that names the same kind and fact as a probe the command would write tests that fact, whatever its ID: the command writes no second probe for it, and `fact status` counts it. A `rollup` probe names its hierarchy and not its measure, so it is matched by its ID only.
+
+**What a layer rests on.** `fact status` lists, for every layer, `draft` and `reviewed`, the elements it uses of the data, each in exactly one class by the probe evidence that tests it. It is read-only; no gate stage reads it.
+
+| Element | Written as | Tested by |
+| --- | --- | --- |
+| field | `field <entity>.<field>`: every field a concept, a measure (expression, grain, time, rollup), a join condition, a values table bound to an entity or a current-row rule of the layer reads, once | `null_rate`, `value_set` |
+| key | `key <entity>(<fields>)`: the target side of a join of the layer, when it is bare columns; only a primary key has a probe | `key_duplicates` |
+| join | `join <entity>.<key>` | `join_match`, `fan_out` |
+| rollup | `rollup <measure> over <hierarchy>` | the `rollup` probe of that measure and hierarchy |
+| current row rule | `current row rule of <entity>`: the rule of a layer entity, the layer's or the entity's | `current_row_ties` |
+
+The probes that test an element are the ones `fact probe generate` writes for the model now, each as the model's file holds it, and every other probe of the model that names the same kind and fact. For each probe the **newest** record counts: of the records that name the probe and are not `retracted`, the one with the latest `read_on`, then the greatest ID. The classes, by rules applied in this order:
+
+| Class | Rule |
+| --- | --- |
+| `no probe applies` | No probe tests the element. |
+| `out of range` | The newest record of one of its probes is out of that probe's range. |
+| `not run` | One of its probes has no record. |
+| `inferred only` | The newest record of one of its probes is not `confirmed`, or it is on data that is not `representative` and the model does not treat synthetic data as representative (D-014). |
+| `measured` | Every probe has a newest record, `confirmed`, in range, and on data the model counts as representative. |
+
+A part of the layer that the reader cannot read is no element; it is listed as `not read` with its reason: a join, a predicate, an expression or a current-row rule that does not tokenize or parse, a join that is not in the model or has no condition, and the target key of a join whose target side is not bare columns. When `fact probe generate` itself stops, each layer has one `not read` line and no elements. A `reviewed` layer lists every element that is not `measured` and every part not read; a `draft` layer is counted only. The next action of a layer counts its `not run` and `inferred only` elements, the ones a run and an intake can move.
 
 ```yaml vocabulary:probe_kind
 - key_duplicates

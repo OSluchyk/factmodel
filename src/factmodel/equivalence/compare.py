@@ -1,5 +1,6 @@
 """Bind layer SQL to physical names, normalise it, and compare result sets."""
 
+import math
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal
@@ -76,12 +77,46 @@ def normalise(sql: str) -> str:
     return tree.sql(pretty=False)
 
 
+# How two numbers are the same (D-030). A whole number is compared exactly. Another number of
+# size 1 or more is compared to six decimal places. A smaller one is compared to SMALL_DIGITS
+# significant digits, so that two different small numbers are not both 0; below ZERO a number is
+# what float arithmetic leaves of 0. NaN is the same as NaN, as EXCEPT has it on DuckDB, SQLite
+# (which stores NaN as NULL) and PostgreSQL.
+SMALL_DIGITS = 7
+ZERO = 1e-12
+
+
+class _NaN:
+    """The one value every NaN becomes: equal to itself only."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "NaN"
+
+
+NAN = _NaN()
+
+
+def _number(number: float) -> int | float | _NaN:
+    if math.isnan(number):
+        return NAN
+    if math.isinf(number):
+        return number
+    if number.is_integer():
+        return int(number)
+    if abs(number) >= 1:
+        return round(number, 6)
+    if abs(number) < ZERO:
+        return 0
+    return float(f"{number:.{SMALL_DIGITS}g}")
+
+
 def _cell(value: Any) -> Any:
     if isinstance(value, bool) or value is None:
         return value
     if isinstance(value, int | float | Decimal):
-        number = float(value)
-        return round(number, 6) if not number.is_integer() else int(number)
+        return _number(float(value))
     return str(value)
 
 

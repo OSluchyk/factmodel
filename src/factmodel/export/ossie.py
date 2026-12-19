@@ -34,6 +34,7 @@ from sqlglot import exp
 from sqlglot.errors import ParseError
 
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
+from factmodel.core import fan_out
 from factmodel.export import Export, ExportError, layer_of, status_of
 from factmodel.model import joins
 from factmodel.model.loader import Model
@@ -197,7 +198,9 @@ def _relationship(model: Model, ref: str, members: set[str]) -> dict[str, Any] |
     }
 
 
-def _instructions(model: Model, layer: Any, unheld: list[str]) -> str:
+def _instructions(
+    model: Model, layer: Any, unheld: list[str], repeated: dict[str, list[str]]
+) -> str:
     lines = [f"Layer {layer.id} ({layer.status}). {layer.purpose}"]
     required = [c for c in layer.concepts or [] if c.required]
     if required:
@@ -215,6 +218,13 @@ def _instructions(model: Model, layer: Any, unheld: list[str]) -> str:
             pair = model.relationships.get(ref)
             if pair is not None:
                 lines.append(f"- {ref}: {pair[1].join} ({pair[1].cardinality})")
+    if repeated:
+        lines.append("Aggregate over each row of the grain once (a relationship repeats them):")
+        measures = {m.id: m for m in layer.measures or []}
+        for measure_id, refs in sorted(repeated.items()):
+            names = ", ".join(ref.replace(".", "__") for ref in refs)
+            grain = measures[measure_id].grain.entity
+            lines.append(f"- {measure_id}, at the grain of {grain}: {names}")
     if layer.untested:
         lines.append("Untested by the equivalence corpus (D-023):")
         lines += [f"- {u.kind} {u.id}: {u.reason.strip()}" for u in layer.untested]
@@ -280,13 +290,21 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
                 ),
             }
         )
-    relationships, unheld = [], []
+    relationships, unheld, held = [], [], []
     for ref in layer.joins or []:
         found = _relationship(model, ref, set(members))
         if found is None:
             unheld.append(ref)
         else:
             relationships.append(found)
+            held.append(ref)
+    # what a tool that joins by the exported relationships would count twice (D-029)
+    exported = fan_out.edges(model, held)[0]
+    repeated = {
+        m.id: refs
+        for m in layer.measures or []
+        if fan_out.row_sensitive(m) and (refs := fan_out.repeating(m.grain.entity, exported))
+    }
     metrics = []
     for measure in layer.measures or []:
         expression = AGGREGATE[measure.aggregation].format(measure.expression.strip())
@@ -310,7 +328,7 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
     document |= {
         "name": layer.id,
         "description": layer.purpose,
-        "ai_context": {"instructions": _instructions(model, layer, unheld)},
+        "ai_context": {"instructions": _instructions(model, layer, unheld, repeated)},
         "datasets": datasets,
     }
     if relationships:
@@ -351,6 +369,13 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
         f"join {ref}: not an equality join to the one side between two layer entities; "
         "kept as text in ai_context"
         for ref in unheld
+    ]
+    out.warnings += [
+        f"metric {measure_id}: the relationship {', '.join(r.replace('.', '__') for r in refs)} "
+        "repeats the rows of its grain, and an Ossie metric has no grain: a tool that joins "
+        "before it aggregates counts them more than once. The grain is in custom_extensions "
+        "and the rule in ai_context"
+        for measure_id, refs in sorted(repeated.items())
     ]
     filtered = [m.id for m in layer.measures or [] if m.suppressed]
     if filtered:

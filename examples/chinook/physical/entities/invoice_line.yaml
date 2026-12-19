@@ -18,22 +18,32 @@ fields:
   type: INTEGER
   nullable: false
   meaning: Invoice line identifier.
+  evidence:
+  - ev-null-rate-invoice-line-invoice-line-id-2026-10-23
 - name: InvoiceId
   type: INTEGER
   nullable: false
   meaning: Invoice identifier.
+  evidence:
+  - ev-null-rate-invoice-line-invoice-id-2026-10-23
 - name: TrackId
   type: INTEGER
   nullable: false
   meaning: Track identifier.
+  evidence:
+  - ev-null-rate-invoice-line-track-id-2026-10-23
 - name: UnitPrice
   type: NUMERIC(10, 2)
   nullable: false
   meaning: Price of one unit.
+  evidence:
+  - ev-null-rate-invoice-line-unit-price-2026-10-23
 - name: Quantity
   type: INTEGER
   nullable: false
   meaning: Units bought on the line.
+  evidence:
+  - ev-null-rate-invoice-line-quantity-2026-10-23
 relationships:
 - key: to-invoice
   to: invoice

@@ -12,7 +12,6 @@ from factmodel.model.loader import load_model
 from factmodel.probes import render
 from tests.adapters.helpers import PG_DDL, PG_DSN, needs_pg, neutral, source, sqlite_db
 from tests.examples import test_chinook as chinook
-from tests.examples.unrun import committed_part
 
 needs_duckdb = pytest.mark.skipif(
     importlib.util.find_spec("duckdb_engine") is None, reason="extra [duckdb] not installed"
@@ -94,5 +93,4 @@ def test_chinook_on_duckdb_gives_the_same_answers(tmp_path: Path) -> None:
     snap = SqlAdapter().reflect(src, url, chinook.DAY)
     assert neutral(snap) == neutral(chinook._committed("chinook-sqlite"))
     queries = [(pid, render(p, "duckdb") or "") for pid, p in model.probes.items()]
-    got = {r["probe"]: r["measurement"] for r in measure(url, queries)}
-    assert committed_part(got, model) == chinook._results()
+    assert {r["probe"]: r["measurement"] for r in measure(url, queries)} == chinook._results()

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.errors import ParseError
+from sqlglot.errors import ParseError, TokenError
 
 _SIDE = r"[^\s=]+\.[^\s=]+"
 EQUALITY = re.compile(rf"^{_SIDE} = {_SIDE}( AND {_SIDE} = {_SIDE})*$")
@@ -34,8 +34,9 @@ class Join:
         return {entity for entity, _ in self.columns}
 
 
-def parse(text: str) -> Join:
-    """Read a join; raise JoinError when it is neither form."""
+def parse(text: str, what: str = "join") -> Join:
+    """Read a join; raise JoinError when it is neither form. ``what`` names the text in the
+    message: a join, a predicate or an expression, all read the same way."""
     if EQUALITY.match(text):
         columns = []
         for condition in text.split(" AND "):
@@ -43,24 +44,28 @@ def parse(text: str) -> Join:
                 entity, _, address = side.partition(".")
                 columns.append((entity, address))
         return Join(text, False, tuple(columns))
-    tree = _tree(text)
+    tree = _tree(text, what)
     columns = []
     for col in tree.find_all(exp.Column):
         if not col.table or col.args.get("db") is not None:
             raise JoinError(f"column {col.sql()!r} must be <entity>.<field>")
         columns.append((col.table, col.name))
     if not columns:
-        raise JoinError("the join names no column")
+        raise JoinError(f"the {what} names no column")
     return Join(text, True, tuple(columns))
 
 
-def _tree(text: str) -> exp.Expr:
+def _tree(text: str, what: str = "join") -> exp.Expr:
+    """The tree of a text; JoinError when it does not tokenize or does not parse."""
     try:
         tree = sqlglot.parse_one(text)
     except ParseError as error:
-        raise JoinError(f"cannot parse join: {error.errors[0]['description']}") from error
+        raise JoinError(f"cannot parse {what}: {error.errors[0]['description']}") from error
+    except TokenError as error:
+        raise JoinError(f"cannot parse {what}: {error}") from error
     if isinstance(tree, exp.Select | exp.Subquery) or tree.find(exp.Select):
-        raise JoinError("a join is a condition, not a query")
+        what_it_is = "a condition" if what in ("join", "predicate") else "an expression"
+        raise JoinError(f"a {what} is {what_it_is}, not a query")
     return tree
 
 

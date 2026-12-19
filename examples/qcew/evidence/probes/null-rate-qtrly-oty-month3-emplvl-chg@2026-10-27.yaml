@@ -1,0 +1,14 @@
+kind: evidence
+records:
+- id: ev-null-rate-qtrly-oty-month3-emplvl-chg-2026-10-27
+  source: qcew-sqlite
+  pin: sqlite:qcew@2026-10-27
+  measurement:
+    row_count: 1136
+    non_null: 568
+    null_rate: 0.5
+  status: inferred
+  read_on: '2026-10-27'
+  probe: null-rate-qtrly-oty-month3-emplvl-chg
+  environment: local
+  data_quality: synthetic

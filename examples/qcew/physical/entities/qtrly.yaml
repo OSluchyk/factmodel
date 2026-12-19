@@ -28,6 +28,9 @@ fields:
   type: VARCHAR
   nullable: false
   meaning: 'Area code: a county (state FIPS + county FIPS), a state (state FIPS + 000), an MSA, CSA or MicroSA (C, CS), or a national code (US).'
+  evidence:
+  - ev-null-rate-qtrly-area-fips-2026-11-28
+  - ev-null-rate-qtrly-area-fips-2026-10-27
 - name: own_code
   type: VARCHAR
   nullable: false
@@ -45,10 +48,15 @@ fields:
   - ev-doc-own4
   - ev-value-set-qtrly-own-code-2026-10-27
   - ev-value-set-qtrly-own-code-2026-11-28
+  - ev-null-rate-qtrly-own-code-2026-11-28
+  - ev-null-rate-qtrly-own-code-2026-10-27
 - name: industry_code
   type: VARCHAR
   nullable: false
   meaning: 'Industry code: NAICS 2 to 6 digits, a sector range such as 31-33, a BLS domain (101, 102), supersector (1011 to 1029) or the total 10.'
+  evidence:
+  - ev-null-rate-qtrly-industry-code-2026-11-28
+  - ev-null-rate-qtrly-industry-code-2026-10-27
 - name: agglvl_code
   type: VARCHAR
   nullable: false
@@ -56,18 +64,29 @@ fields:
   evidence:
   - ev-doc-grain
   - ev-doc-agglvl
+  - ev-null-rate-qtrly-agglvl-code-2026-11-28
+  - ev-null-rate-qtrly-agglvl-code-2026-10-27
 - name: size_code
   type: VARCHAR
   nullable: false
   meaning: Establishment size class; always 0 (all sizes) in the singlefiles.
+  evidence:
+  - ev-null-rate-qtrly-size-code-2026-11-28
+  - ev-null-rate-qtrly-size-code-2026-10-27
 - name: year
   type: VARCHAR
   nullable: false
   meaning: Reference year.
+  evidence:
+  - ev-null-rate-qtrly-year-2026-11-28
+  - ev-null-rate-qtrly-year-2026-10-27
 - name: qtr
   type: VARCHAR
   nullable: false
   meaning: Quarter 1 to 4, or A for an annual row.
+  evidence:
+  - ev-null-rate-qtrly-qtr-2026-11-28
+  - ev-null-rate-qtrly-qtr-2026-10-27
 - name: disclosure_code
   type: VARCHAR
   nullable: true
@@ -79,10 +98,15 @@ fields:
   - ev-doc-disclosure
   - ev-doc-dash-qa
   - ev-value-set-qtrly-disclosure-code-2026-11-28
+  - ev-null-rate-qtrly-disclosure-code-2026-11-28
+  - ev-null-rate-qtrly-disclosure-code-2026-10-27
 - name: qtrly_estabs
   type: BIGINT
   nullable: true
   meaning: Establishment count for the quarter; filled even when the row is suppressed.
+  evidence:
+  - ev-null-rate-qtrly-qtrly-estabs-2026-11-28
+  - ev-null-rate-qtrly-qtrly-estabs-2026-10-27
 - name: month1_emplvl
   type: BIGINT
   nullable: true
@@ -95,14 +119,23 @@ fields:
   type: BIGINT
   nullable: true
   meaning: Employment level for the second month of the quarter; 0, not NULL, when suppressed.
+  evidence:
+  - ev-null-rate-qtrly-month2-emplvl-2026-11-28
+  - ev-null-rate-qtrly-month2-emplvl-2026-10-27
 - name: month3_emplvl
   type: BIGINT
   nullable: true
   meaning: Employment level for the third month of the quarter; 0, not NULL, when suppressed.
+  evidence:
+  - ev-null-rate-qtrly-month3-emplvl-2026-11-28
+  - ev-null-rate-qtrly-month3-emplvl-2026-10-27
 - name: total_qtrly_wages
   type: BIGINT
   nullable: true
   meaning: Total wages for the quarter; 0, not NULL, when suppressed.
+  evidence:
+  - ev-null-rate-qtrly-total-qtrly-wages-2026-11-28
+  - ev-null-rate-qtrly-total-qtrly-wages-2026-10-27
 - name: taxable_qtrly_wages
   type: BIGINT
   nullable: true
@@ -161,6 +194,9 @@ fields:
   type: VARCHAR
   nullable: true
   meaning: 'Disclosure code of the over-the-year fields: blank or N. N on every withheld and every padding row, and also on rows whose own cell is disclosed (F-0013); the employment and wage changes then hold 0.'
+  evidence:
+  - ev-null-rate-qtrly-oty-disclosure-code-2026-11-28
+  - ev-null-rate-qtrly-oty-disclosure-code-2026-10-27
 - name: oty_qtrly_estabs_chg
   type: BIGINT
   nullable: true
@@ -189,6 +225,9 @@ fields:
   type: BIGINT
   nullable: true
   meaning: Over-the-year change in month3_emplvl.
+  evidence:
+  - ev-null-rate-qtrly-oty-month3-emplvl-chg-2026-11-28
+  - ev-null-rate-qtrly-oty-month3-emplvl-chg-2026-10-27
 - name: oty_month3_emplvl_pct_chg
   type: DOUBLE
   nullable: true

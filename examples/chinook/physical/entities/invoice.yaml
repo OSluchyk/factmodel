@@ -22,6 +22,8 @@ fields:
   type: INTEGER
   nullable: false
   meaning: Invoice identifier.
+  evidence:
+  - ev-null-rate-invoice-invoice-id-2026-10-23
 - name: CustomerId
   type: INTEGER
   nullable: false
@@ -32,6 +34,8 @@ fields:
   type: DATETIME
   nullable: false
   meaning: When the purchase was made.
+  evidence:
+  - ev-null-rate-invoice-invoice-date-2026-10-23
 - name: BillingAddress
   type: NVARCHAR(70)
   nullable: true
@@ -48,6 +52,8 @@ fields:
   type: NVARCHAR(40)
   nullable: true
   meaning: Billing country.
+  evidence:
+  - ev-null-rate-invoice-billing-country-2026-10-23
 - name: BillingPostalCode
   type: NVARCHAR(10)
   nullable: true

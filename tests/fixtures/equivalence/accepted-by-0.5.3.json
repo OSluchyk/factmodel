@@ -1,0 +1,201 @@
+{
+  "consumer": "filter-sql",
+  "consumer_files": {
+    "consumers/filter-sql/compile.py": "eb89c6e66e4c2cf35bf4dbf1d65052bd99b261de2865b23b768d0198f276ae9a"
+  },
+  "counts": {
+    "all": {
+      "error": 0,
+      "fail": 0,
+      "pass": 33
+    },
+    "same_count": {
+      "error": 0,
+      "fail": 0,
+      "pass": 0
+    },
+    "same_predicate": {
+      "error": 0,
+      "fail": 0,
+      "pass": 2
+    },
+    "same_rows": {
+      "error": 0,
+      "fail": 0,
+      "pass": 31
+    }
+  },
+  "coverage": {
+    "elements": 14,
+    "exercised": 14,
+    "no_passing_item": [],
+    "not_evaluated": [],
+    "not_exercised": [],
+    "not_found_as_written": [],
+    "tested": [
+      "entity invoice_line",
+      "entity invoice",
+      "entity track",
+      "entity genre",
+      "join invoice_line.to-invoice",
+      "join invoice_line.to-track",
+      "join track.to-genre",
+      "concept genre",
+      "concept country",
+      "concept period",
+      "measure (weak) revenue",
+      "measure (weak) tracks_bought",
+      "measure (weak) customers_active",
+      "measure (weak) invoice_total"
+    ],
+    "unresolved_items": 0
+  },
+  "dialect": "sqlite",
+  "fingerprint": {
+    "consumer": "d37fbb0410cbb2080a7bc9ea78b621b5881e36ea6a29a8300d91ea38acb9d518",
+    "corpus": "3886ba75fbc83431428ec4b32002c263857b7b1f9502b9e0e4ce53404a5958d7",
+    "layer": "997d76e3778245f3799a64e7996d61b0650b4aa3a957946b0e1c0e6aadc7ec55",
+    "physical": "b12088971981e74da5c17dc0dd3921502b0f3eb4990f079568a0c8994914072a",
+    "scheme": 1
+  },
+  "items": {
+    "customers-active-by-country-2024": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-active-by-genre-2024h1": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-active-country-a-2024q1": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-active-country-a-2024q2": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-active-country-a-2024q3": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-active-country-a-2024q4": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-genre-1-2024q1": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-genre-1-country-a-2024h2": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-genre-2-2024q1": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-genre-2-country-b-2024h2": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-genre-3-2024q1": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-genre-3-country-c-2024h2": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-genre-4-2024q1": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-genre-4-country-d-2024h2": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-genre-5-2024q1": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-genre-6-2024q1": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-genre-7-2024q1": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "customers-genre-8-2024q1": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "invoice-total-2024": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "invoice-total-by-country-2024": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "predicate-customers-genre-2-2024q2": {
+      "mode": "same_predicate",
+      "outcome": "pass"
+    },
+    "predicate-revenue-country-b-2024": {
+      "mode": "same_predicate",
+      "outcome": "pass"
+    },
+    "revenue-by-country-2024q1": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "revenue-by-country-2024q2": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "revenue-by-country-2024q3": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "revenue-by-country-2024q4": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "revenue-by-genre-2024": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "revenue-genre-5-2024": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "revenue-genre-6-2024": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "revenue-genre-7-2024": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "revenue-genre-8-2024": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "tracks-by-country-2024q3": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    },
+    "tracks-by-genre-2024": {
+      "mode": "same_rows",
+      "outcome": "pass"
+    }
+  },
+  "proven": true,
+  "ran_on": "2026-12-19",
+  "share": 1.0,
+  "source": "chinook-sqlite",
+  "threshold": 0.9,
+  "unexplained": []
+}

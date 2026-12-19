@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from factmodel import vocabulary
+from factmodel.core import fan_out
 from factmodel.equivalence import compare
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import trace as tracing
@@ -63,6 +64,9 @@ class RunResult:
     differences: dict[str, str] = field(default_factory=dict)
     # (kind, id) of the layer's untested entries (D-023), to mark them in the report
     reasons: set[tuple[str, str]] = field(default_factory=set)
+    # measure id -> (aggregation, grain entity, the layer's joins that repeat its rows, the
+    # hazards it names): what a consumer must not aggregate plainly (D-029; report only)
+    repeating: dict[str, tuple[str, str, list[str], list[str]]] = field(default_factory=dict)
     # the scheme and the four hashes of the files the run read (D-027)
     fingerprint: dict[str, Any] | None = None
     # the consumer's files with their hashes, to name the one that changed (D-027)
@@ -194,10 +198,12 @@ def run(
     s = setup(root, model, layer_id, corpus)
     fn = load_compile(root, s.consumer)
     result = _result(s, source, dialect, ran_on)
+    traced = {i.id: tracing.trace(i.reference, s.layer, model) for i in s.items}
     for item in s.items:
-        result.items.append(_explained(item, _one(fn, item, s, url, dialect)))
+        found = _repeats(item, traced[item.id]) or _one(fn, item, s, url, dialect)
+        result.items.append(_explained(item, found))
     result.regressions = regressions(root, result)
-    _cover(result, s, fn, model)
+    _cover(result, s, fn, model, traced)
     result.fingerprint = prints.fingerprint(root, model, layer_id, s.corpus)
     result.consumer_files = prints.consumer_files(root, model, layer_id)
     return result
@@ -208,11 +214,26 @@ def _result(s: Setup, source: str, dialect: str, ran_on: str) -> RunResult:
     return RunResult(s.layer.id, s.consumer.id, source, dialect, ran_on, threshold=threshold)
 
 
-def _cover(result: RunResult, s: Setup, fn: Compile, model: Model) -> None:
+def _repeats(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
+    """A reference that aggregates a measure where a join repeats the rows of its grain is no
+    answer of the platform: the item is an error, whatever the consumer gives (D-029)."""
+    if not traced.repeated:
+        return None
+    detail = "the reference repeats rows: " + "; ".join(traced.repeated)
+    return ItemResult(item.id, item.mode, "error", detail)
+
+
+def _cover(
+    result: RunResult, s: Setup, fn: Compile, model: Model, traced: dict[str, tracing.Trace]
+) -> None:
     """Coverage of the layer by the references, and the difference for every item that does
     not pass. Reads SQL text only, so both the local and the owner-run path give it."""
     outcomes = {i.id: i.outcome for i in result.items}
-    traced = {i.id: tracing.trace(i.reference, s.layer, model) for i in s.items}
+    result.repeating = {
+        m.id: (m.aggregation, m.grain.entity, refs, sorted(m.hazards or []))
+        for m in s.layer.measures or []
+        if (refs := fan_out.measures(model, s.layer).get(m.id))
+    }
     result.reasons = {(u.kind, u.id) for u in s.layer.untested or []}
     result.coverage = tracing.coverage(
         s.layer, model, [(outcomes[item_id], t) for item_id, t in traced.items()]
@@ -370,6 +391,21 @@ def report(result: RunResult) -> str:
             lines.append(f"- {i.id}: differs from the reference in: {result.differences[i.id]}")
     if result.coverage is not None:
         lines += _coverage_lines(result.coverage, result.reasons)
+    if result.repeating:
+        lines += [
+            "",
+            "## Measures a join of the layer repeats (D-029)",
+            "",
+            "A query that aggregates the measure over the join counts rows of its grain more "
+            "than once, unless it makes them distinct first.",
+            "",
+            "| Measure | Aggregation | Grain | Joins that repeat its rows | Hazards it names |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for measure_id, (aggregation, grain, refs, hazards) in sorted(result.repeating.items()):
+            named = ", ".join(hazards) or "none"
+            joined = ", ".join(refs)
+            lines.append(f"| {measure_id} | {aggregation} | {grain} | {joined} | {named} |")
     return "\n".join(lines) + "\n"
 
 
@@ -557,10 +593,12 @@ def from_results(
         )
     measured = {r["item"]: r for r in rows if isinstance(r, dict) and "item" in r}
     result = _result(s, source, dialect, ran_on)
+    traced = {i.id: tracing.trace(i.reference, s.layer, model) for i in s.items}
     for item in s.items:
-        result.items.append(_explained(item, _measured(fn, item, s, measured.get(item.id))))
+        found = _repeats(item, traced[item.id]) or _measured(fn, item, s, measured.get(item.id))
+        result.items.append(_explained(item, found))
     result.regressions = regressions(root, result)
-    _cover(result, s, fn, model)
+    _cover(result, s, fn, model, traced)
     result.fingerprint = current
     result.consumer_files = prints.consumer_files(root, model, layer_id)
     return result

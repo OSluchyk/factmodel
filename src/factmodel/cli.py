@@ -207,6 +207,24 @@ def source_add(
     typer.echo(f"wrote {path.relative_to(root).as_posix()}")
 
 
+@app.command()
+def demo(
+    out: Annotated[
+        Path, typer.Option("--out", help="Folder to write the example and its database into.")
+    ] = Path("factmodel-demo"),
+) -> None:
+    """Three questions on the Chinook example: the SQL the schema allows, and the layer's."""
+    from factmodel import demo as demo_module
+
+    try:
+        lines = demo_module.run(out)
+    except demo_module.DemoError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from error
+    for line in lines:
+        typer.echo(line)
+
+
 @app.command("migrate")
 def migrate_command(root: RootOption = Path(".")) -> None:
     """Report the model's framework version, the installed schema version, and compatibility."""

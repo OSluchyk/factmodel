@@ -1,0 +1,38 @@
+name: publish
+
+# Uploads the package to PyPI when a GitHub release is published. PyPI Trusted Publishing:
+# PyPI trusts this workflow file in this repository, in the environment "pypi", and gives the
+# job a short-lived token through OpenID Connect. No token is kept in the repository or in its
+# secrets. The trust is set once on pypi.org by the owner.
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  pypi:
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/factmodel/
+    permissions:
+      contents: read
+      id-token: write  # the OpenID Connect token that Trusted Publishing exchanges
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          python-version: "3.12"
+      - name: The tag names the version of the package
+        run: |
+          version=$(uv version --short)
+          test "$GITHUB_REF_NAME" = "v$version" || {
+            echo "tag $GITHUB_REF_NAME does not name version $version" >&2
+            exit 1
+          }
+      - name: Build
+        run: uv build
+      - name: Check the wheel and the sdist
+        run: uvx twine check --strict dist/*
+      - name: Upload
+        run: uv publish --trusted-publishing always

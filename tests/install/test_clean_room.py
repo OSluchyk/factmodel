@@ -5,6 +5,8 @@ its shipped files resolve from."""
 
 import json
 import shutil
+import subprocess
+import zipfile
 from pathlib import Path
 
 from tests.install.wheel import ROOT, Installed, needs_uv, run
@@ -105,10 +107,47 @@ def test_wheel_runs_the_chinook_loop_without_the_source_tree(
         ).stdout.strip()
     )
     text = "\n".join(log)
-    assert log[0].startswith("fact 0.7.0 (schemas ")
+    assert log[0].startswith("fact 0.7.1 (schemas ")
     assert "gate: pass" in log[1]
     assert "customer-purchases: 31 pass, 0 fail, 0 error of 31" in text
     assert "proven" in text and "release 0.1.0:" in text
     assert text.count("gate: pass") >= 2
     assert (work / "dbt" / "customer-purchases.yml").is_file()
     print(text)  # the clean-room log the round report quotes (pytest -s)
+
+
+def test_the_wheel_holds_the_example_and_nothing_it_made(installed: Installed) -> None:
+    """``fact demo`` copies the Chinook example from the package; the wheel holds the files of
+    the repository and no cache or release output."""
+    names = zipfile.ZipFile(installed.wheel).namelist()
+    example = [n for n in names if n.startswith("factmodel/examples/chinook/")]
+    assert example, "the wheel holds no Chinook example"
+    if (ROOT / ".git").exists():  # a plain copy of the tree has no history to list files by
+        tracked = subprocess.run(
+            ["git", "ls-files", "examples/chinook"], cwd=ROOT, capture_output=True, text=True
+        ).stdout.split()
+        assert sorted(n.removeprefix("factmodel/") for n in example) == sorted(tracked)
+    else:
+        assert "factmodel/examples/chinook/seed/seed.py" in example
+    assert not [n for n in names if "__pycache__" in n or "/release/out/" in n]
+
+
+def test_fact_demo_runs_from_the_wheel_with_no_extra(bare: Installed, tmp_path: Path) -> None:
+    """What ``pip install factmodel`` gives: no SQLAlchemy, then ``fact demo`` and the two
+    commands it prints, as printed."""
+    work = tmp_path / "work"
+    work.mkdir()
+    probe = subprocess.run(
+        [str(bare.python), "-c", "import sqlalchemy"], cwd=work, env=bare.env, capture_output=True
+    )
+    assert probe.returncode != 0, "the bare environment holds SQLAlchemy"
+    demo = run([bare.fact, "demo"], work, bare.env).stdout
+    assert demo == (ROOT / "tests" / "fixtures" / "demo" / "output.txt").read_text("utf-8")
+    log = [demo]
+    for line in demo.split("Next:\n", 1)[1].splitlines():
+        command = line.split()
+        assert command[0] == "fact"
+        log.append(run([bare.fact, *command[1:]], work, bare.env).stdout)
+    assert log[1].strip().splitlines()[-1] == "gate: pass"
+    assert "layer customer-purchases (reviewed)" in log[2]
+    print("\n".join(log))  # the three outputs the round report quotes (pytest -s)

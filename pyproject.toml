@@ -1,18 +1,36 @@
 [project]
 name = "factmodel"
-version = "0.7.0"
-description = "Evidence-grounded semantic models of data platforms, built and checked by AI agents."
+version = "0.7.1"
+description = "A model of your data platform that says which SQL is right, keeps the evidence for every fact, and fails a check when the two disagree."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Oleksandr Sluchyk" }]
+keywords = [
+    "semantic layer",
+    "semantic model",
+    "data modeling",
+    "text-to-SQL",
+    "AI agents",
+    "data quality",
+    "dbt",
+    "Apache Ossie",
+]
 classifiers = [
     "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: SQL",
     "Topic :: Database",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Quality Assurance",
     "Typing :: Typed",
 ]
 dependencies = [
@@ -24,7 +42,7 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/OSluchyk/factmodel"
+Homepage = "https://osluchyk.github.io/factmodel/"
 Repository = "https://github.com/OSluchyk/factmodel"
 Documentation = "https://osluchyk.github.io/factmodel/"
 Changelog = "https://github.com/OSluchyk/factmodel/blob/main/CHANGELOG.md"
@@ -95,6 +113,7 @@ exclude = [
 "spec/VOCABULARY.md" = "factmodel/VOCABULARY.md"
 "profiles" = "factmodel/profiles"
 "agent" = "factmodel/agent"
+"examples/chinook" = "factmodel/examples/chinook"
 
 [tool.ruff]
 line-length = 100

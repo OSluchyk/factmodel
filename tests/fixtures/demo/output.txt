@@ -1,0 +1,57 @@
+The Chinook example on seeded rows (synthetic), in factmodel-demo
+
+1. What did customers pay in 2024?
+
+   SQL the schema allows  7,952.21
+     SELECT SUM(invoice.Total)
+     FROM invoice_line
+     JOIN invoice ON invoice_line.InvoiceId = invoice.InvoiceId
+     WHERE invoice.InvoiceDate >= '2024-01-01' AND invoice.InvoiceDate < '2025-01-01'
+
+   SQL from the layer     2,156.07
+     SELECT SUM(invoice_line.UnitPrice * invoice_line.Quantity)
+     FROM invoice_line
+     JOIN invoice ON invoice_line.InvoiceId = invoice.InvoiceId
+     WHERE invoice.InvoiceDate >= '2024-01-01' AND invoice.InvoiceDate < '2025-01-01'
+
+   What the model holds: invoice_line.to-invoice is many_to_one: an invoice comes once for each of
+     its lines. The measure revenue is sum at the grain of invoice_line.
+
+2. How many customers bought in 2024?
+
+   SQL the schema allows  630
+     SELECT COUNT(invoice.CustomerId)
+     FROM invoice
+     WHERE invoice.InvoiceDate >= '2024-01-01' AND invoice.InvoiceDate < '2025-01-01'
+
+   SQL from the layer     252
+     SELECT COUNT(DISTINCT invoice.CustomerId)
+     FROM invoice
+     WHERE invoice.InvoiceDate >= '2024-01-01' AND invoice.InvoiceDate < '2025-01-01'
+
+   What the model holds: the measure customers_active is count_distinct of invoice.CustomerId:
+     Customers with at least one invoice in the selection.
+
+3. Do the genres add up to what customers paid in 2024?
+
+   SQL the schema allows  2,130.33
+     SELECT SUM(invoice_line.UnitPrice * invoice_line.Quantity)
+     FROM invoice_line
+     JOIN invoice ON invoice_line.InvoiceId = invoice.InvoiceId
+     JOIN track ON invoice_line.TrackId = track.TrackId
+     JOIN genre ON track.GenreId = genre.GenreId
+     WHERE invoice.InvoiceDate >= '2024-01-01' AND invoice.InvoiceDate < '2025-01-01'
+
+   SQL from the layer     2,156.07
+     SELECT SUM(invoice_line.UnitPrice * invoice_line.Quantity)
+     FROM invoice_line
+     JOIN invoice ON invoice_line.InvoiceId = invoice.InvoiceId
+     WHERE invoice.InvoiceDate >= '2024-01-01' AND invoice.InvoiceDate < '2025-01-01'
+
+   What the model holds: the concept genre. The genre of a track bought; a track without a genre
+     matches no genre. On these rows 4 tracks have no genre; 26 lines of 2024 are lines of such
+     tracks.
+
+Next:
+  fact check --root factmodel-demo/chinook
+  fact lookup --layer customer-purchases --root factmodel-demo/chinook

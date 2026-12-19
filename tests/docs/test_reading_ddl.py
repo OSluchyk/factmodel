@@ -546,8 +546,8 @@ def test_the_page_is_in_the_navigation_and_linked_from_the_adapter_line() -> Non
     nav = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
     assert "      - Reading DDL: docs/adapters/reading-ddl.md\n" in nav.split("- Guides:")[1]
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    (line,) = [row for row in readme.splitlines() if row.startswith("- **Adapters.**")]
-    assert "(docs/adapters/reading-ddl.md)" in line
+    (line,) = [row for row in readme.splitlines() if row.startswith("- **Adapters**")]
+    assert "(https://osluchyk.github.io/factmodel/docs/adapters/reading-ddl/)" in line
 
 
 # --- helpers -----------------------------------------------------------------------------

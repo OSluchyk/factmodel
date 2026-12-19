@@ -17,6 +17,7 @@ needs_uv = pytest.mark.skipif(shutil.which("uv") is None, reason="uv not install
 class Installed:
     venv: Path
     env: dict[str, str]  # PATH starts with the venv; no PYTHONPATH, no project environment
+    wheel: Path
 
     @property
     def python(self) -> Path:
@@ -33,13 +34,18 @@ def run(args: list[str], cwd: Path, env: dict[str, str]) -> subprocess.Completed
     return done
 
 
-def install(folder: Path) -> Installed:
-    base_env = {
+def _base_env() -> dict[str, str]:
+    return {
         k: v
         for k, v in os.environ.items()
         if k not in ("PYTHONPATH", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "PYTHONHOME")
         and not k.startswith("FACT_")
     }
+
+
+def install(folder: Path) -> Installed:
+    """The wheel built from the tree, installed with the ``sql`` extra."""
+    base_env = _base_env()
     dist = folder / "dist"
     run(["uv", "build", "--wheel", "--out-dir", str(dist)], ROOT, base_env)
     (wheel,) = dist.glob("factmodel-*.whl")
@@ -48,9 +54,23 @@ def install(folder: Path) -> Installed:
     python = venv / "bin" / "python"
     pip = ["uv", "pip", "install", "--python", str(python), "--quiet"]
     run([*pip, f"{wheel}[sql]"], folder, base_env)
-    env = {
+    return Installed(venv, _env(base_env, venv), wheel)
+
+
+def install_bare(folder: Path, wheel: Path) -> Installed:
+    """The same wheel in a second environment, with no extra: what ``pip install factmodel``
+    gives."""
+    base_env = _base_env()
+    venv = folder / "venv"
+    run(["uv", "venv", str(venv), "--python", "3.12", "--quiet"], folder, base_env)
+    python = venv / "bin" / "python"
+    run(["uv", "pip", "install", "--python", str(python), "--quiet", str(wheel)], folder, base_env)
+    return Installed(venv, _env(base_env, venv), wheel)
+
+
+def _env(base_env: dict[str, str], venv: Path) -> dict[str, str]:
+    return {
         **base_env,
         "PATH": f"{venv / 'bin'}{os.pathsep}{base_env.get('PATH', '')}",
         "VIRTUAL_ENV": str(venv),
     }
-    return Installed(venv, env)

@@ -647,7 +647,8 @@ def test_the_first_list_covers_every_stage_and_every_code() -> None:
 def test_the_page_is_in_the_navigation_and_linked() -> None:
     nav = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
     assert "docs/guarantees.md\n" in nav
-    assert "(docs/guarantees.md)" in (ROOT / "README.md").read_text(encoding="utf-8")
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "(https://osluchyk.github.io/factmodel/docs/guarantees/)" in readme
     assert "(guarantees.md)" in (ROOT / "docs" / "faq.md").read_text(encoding="utf-8")
 
 

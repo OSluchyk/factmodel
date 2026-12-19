@@ -5,7 +5,9 @@ navigation, one page per record at `/decisions/D-NNN/`), `docs/`, one page per
 skill (from `agent/skills/*/SKILL.md`), a CLI reference generated from the Typer app and a
 schema reference generated from `schemas/*.schema.json`. A link to a repository file that is
 not a page of the site becomes a link to the file on GitHub, so `mkdocs build --strict` checks
-every link between pages.
+every link between pages. The README links to the site by absolute addresses, which PyPI and
+GitHub can follow; in the site those links become links between pages again, so the build
+checks them too.
 """
 
 import json
@@ -17,12 +19,14 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "docs" / "_site" / "pages"
 GITHUB = "https://github.com/OSluchyk/factmodel/blob/main/"
+SITE_URL = "https://osluchyk.github.io/factmodel/"
 LINK = re.compile(r"(\]\()([^)\s]+)(\))")
 
 # One example per command; the build fails when a command has none.
 EXAMPLES = {
     "adapters": "fact adapters",
     "check": "fact check --root examples/chinook",
+    "demo": "fact demo --out factmodel-demo",
     "draft": "fact draft --root model --source shop-db",
     "equivalence accept": "fact equivalence accept --root examples/qcew --layer employment-wages",
     "equivalence run": "fact equivalence run --root examples/qcew --layer employment-wages",
@@ -98,6 +102,34 @@ def _rewrite(text: str, repo: str, site: str) -> str:
         if (ROOT / resolved).exists():
             return f"{match.group(1)}{GITHUB}{resolved}{suffix}{match.group(3)}"
         return match.group(0)
+
+    return LINK.sub(fix, text)
+
+
+def page_of(url: str) -> str | None:
+    """The page of the assembled site an absolute address of the site names, or None."""
+    if not url.startswith(SITE_URL):
+        return None
+    path, _, _ = url.removeprefix(SITE_URL).partition("#")
+    path = path.strip("/")
+    names = [f"{path}.md", f"{path}/index.md", f"{path}/README.md"] if path else ["index.md"]
+    for name in names:
+        if (SITE / name).is_file():
+            return name
+    return None
+
+
+def _local(text: str, site: str) -> str:
+    """Absolute addresses of the site in ``text`` as links between pages."""
+
+    def fix(match: re.Match[str]) -> str:
+        target = match.group(2)
+        page = page_of(target)
+        if page is None:
+            return match.group(0)
+        _, _, anchor = target.partition("#")
+        suffix = f"#{anchor}" if anchor else ""
+        return f"{match.group(1)}{_relative(site, page)}{suffix}{match.group(3)}"
 
     return LINK.sub(fix, text)
 
@@ -243,6 +275,12 @@ def assemble() -> None:
         target = SITE / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
+    for page in sorted(SITE.rglob("*.md")):
+        site = page.relative_to(SITE).as_posix()
+        text = page.read_text(encoding="utf-8")
+        local = _local(text, site)
+        if local != text:
+            page.write_text(local, encoding="utf-8")
 
 
 def on_pre_build(config: Any) -> None:

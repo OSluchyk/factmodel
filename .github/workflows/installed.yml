@@ -1,0 +1,60 @@
+name: installed
+
+# What a reader gets from `pip install factmodel`: the published package, with no extra, runs
+# `fact demo` and then the two commands it prints, as printed. After each upload to PyPI and
+# once a week. Ubuntu and macOS must pass. Windows runs too and does not block: what fails there
+# is reported, not yet corrected (the README says "tested on Linux and macOS").
+
+on:
+  workflow_run:
+    workflows: [publish]
+    types: [completed]
+  schedule:
+    - cron: "41 6 * * 2"  # Tuesdays
+  workflow_dispatch:
+
+jobs:
+  demo:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          python-version: "3.12"
+      - name: Install the published package, with no extra
+        env:
+          # after an upload, the tag of the release that ran it; on a schedule, the newest
+          TAG: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          spec=factmodel
+          if [ -n "$TAG" ]; then spec="factmodel==${TAG#v}"; fi
+          uv venv --quiet "$RUNNER_TEMP/venv"
+          # an upload takes a little while to reach the index
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if uv pip install --quiet --refresh --python "$RUNNER_TEMP/venv" "$spec"; then
+              exit 0
+            fi
+            sleep 30
+          done
+          exit 1
+      - name: fact demo, then the two commands it prints
+        working-directory: ${{ runner.temp }}
+        run: |
+          if [ -d venv/Scripts ]; then . venv/Scripts/activate; else . venv/bin/activate; fi
+          fact --version
+          python -c "import sqlalchemy" 2>/dev/null && { echo "SQLAlchemy is installed" >&2; exit 1; }
+          fact demo | tee demo.txt
+          sed -n '/^Next:$/,$p' demo.txt | tail -n +2 > next.txt
+          test "$(wc -l < next.txt)" -eq 2
+          while read -r command; do
+            echo "\$ $command"
+            $command
+          done < next.txt

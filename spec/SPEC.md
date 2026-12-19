@@ -219,7 +219,7 @@ One command, `fact`, with a few verbs. It is a small Python package run through 
 | `fact lookup --layer\|--entity\|--hazard <id>` | Print a layer with its joins resolved, an entity or a hazard, from a model or a release |
 | `fact equivalence run\|accept\|script` | Run a layer's consumer on its corpus and compare with the references (counts and outcomes only); accept a run (owner); write an owner-run live comparison script |
 | `fact export --target ossie\|dbt --layer <id> --out <dir>` | Export a semantic layer to another tool, with `EXPORT_NOTES.md` listing what the target cannot hold (`docs/exporters/round-trip-notes.md`) |
-| `fact status` | Open findings, fired triggers, stale evidence, next actions |
+| `fact status` | Open findings, fired triggers, stale evidence, what each layer uses of the data by the evidence that measures it, next actions |
 
 Probe scripts are plain shell with SQL inside, so the owner can read them before running.
 
@@ -257,7 +257,7 @@ The framework version is pinned in `factmodel.yaml`. A model repository upgrades
 
 ## Security and privacy
 
-- **No data, no secrets.** Probes print counts, rates and lengths, never values or identifiers. The gate scans evidence files for patterns that look like personal data and fails on a match.
+- **No data, no secrets.** Probes print counts and rates, never values or identifiers. The gate scans evidence files for patterns that look like personal data and fails on a match.
 - **No credentials in the repository.** Sources record how access is obtained, not the secret.
 - **People are not named in the model.** Probe output may contain user emails from job history; intake strips them before anything is written.
 - **Release is fail-closed.** Only allowlisted keys and files leave the model repository. Internal notes use explicit markers, never pattern matching on prose.

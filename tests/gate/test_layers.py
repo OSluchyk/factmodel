@@ -86,6 +86,35 @@ def test_each_rule_fails_alone(tmp_path: Path, old: str, new: str, code: str) ->
     assert _codes(root) == code.split()
 
 
+def test_a_hazard_of_a_field_only_a_join_reads_is_not_inherited(tmp_path: Path) -> None:
+    """The hazards of the fields a concept or a measure reads pass to the layer; those of a
+    field read only by a join condition do not."""
+    from tests.gate.test_gate import _project
+
+    root = _model(tmp_path)
+    hazard = {
+        **{"kind": "hazard", "id": "H-0002", "title": "Prior year", "status": "active"},
+        **{
+            "description": "The prior year is empty in the first year.",
+            "evidence": ["ev-confirmed"],
+        },
+        "applies_to": ["industries"],  # an entity outside the layer
+    }
+    (root / "registers" / "hazards" / "H-0002.yaml").write_text(json.dumps(hazard))
+    entity = "physical/entities/employment.yaml"
+    _edit(
+        root,
+        "  meaning: The year before, for the change over the year.\n",
+        "  meaning: The year before, for the change over the year.\n  hazards: [H-0002]\n",
+        entity,
+    )
+    _edit(root, "- employment.in-area\n", "- employment.in-area\n- employment.from-prior-year\n")
+    _project(root)
+    assert _codes(root) == []
+    _edit(root, "  meaning: Year.\n", "  meaning: Year.\n  hazards: [H-0002]\n", entity)
+    assert _codes(root) == ["missing_hazard"]
+
+
 def test_a_measure_hazard_must_be_listed_by_the_layer(tmp_path: Path) -> None:
     root = _model(tmp_path)
     _edit(root, "hazards: [H-0001]\n", "", rel=LAYER)  # the layer-level list (last line)

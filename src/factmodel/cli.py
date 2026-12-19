@@ -219,7 +219,7 @@ def migrate_command(root: RootOption = Path(".")) -> None:
 
 @app.command("status")
 def status_command(root: RootOption = Path(".")) -> None:
-    """Open findings, open escalations, fired triggers, stale evidence, next actions."""
+    """Open findings and escalations, fired triggers, stale evidence, layers, next actions."""
     for line in status_module.status(root).lines():
         typer.echo(line)
 
@@ -444,7 +444,14 @@ def probe_generate(
         for k, layer in model.layers.items()
         if source_id is None or any(entities.get(e.entity) for e in layer.entities)
     }
-    docs, skipped = probes_module.generate(entities, model.sources, _dialects(model), layers=layers)
+    docs, skipped = probes_module.generate(
+        entities,
+        model.sources,
+        _dialects(model),
+        layers=layers,
+        known=model.entities,
+        by_hand=probes_module.written_by_hand(root / "probes"),
+    )
     if probe_set == "volatile":
         docs = [d for d in docs if d.get("volatile")]
     changed = 0

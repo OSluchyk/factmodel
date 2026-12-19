@@ -107,6 +107,8 @@ Schema version 0.1.0 covers the specification as first written and every change 
 | 2.4.0 | Framework version 0.5.1 | version | - | none |
 | 2.4.0 | Framework version 0.5.2 | version | - | none |
 | 2.4.0 | Framework version 0.5.3 | version | - | none |
+| 2.4.0 | `fact probe generate` writes a `null_rate` for every field a layer reads, once per field, as well as for an anchor field; a probe file written by hand with the same ID is kept | contract (a file a command writes: new probe files; no key, value or probe kind changes, and no probe that exists changes) | ledger | Chinook, QCEW |
+| 2.4.0 | Framework version 0.6.0 | version | - | none |
 
 ## Defect fixes (D-018: CHANGELOG entry only)
 

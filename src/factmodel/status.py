@@ -1,9 +1,70 @@
-"""What needs attention in a model (``fact status``). Read-only; never fails a model."""
+"""What needs attention in a model (``fact status``). Read-only; never fails a model.
 
+For every layer it also lists what the layer uses of the data, each element in one class by
+the probe evidence that tests it (``CLASSES``): a field (``null_rate``, ``value_set``), the
+target key of a join (``key_duplicates``) and a join (``join_match``, ``fan_out``). The probes
+are the ones ``fact probe generate`` writes for the model now; for each, the newest record that
+names it and is not retracted counts. An element is ``out of range`` when the newest record of
+any of its probes is out of the probe's range; else ``not run`` when a probe has no record;
+else ``inferred only`` when a record is not ``confirmed`` or confirms on data that is not
+representative while the model does not treat synthetic data as representative (D-014); else
+``measured``. An element no generated probe tests is ``no probe applies``.
+"""
+
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-from factmodel.model.loader import inspect_model
+import sqlglot
+from sqlglot import exp
+
+from factmodel import probes as probes_module
+from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
+from factmodel.model import joins
+from factmodel.model import uses as layer_uses
+from factmodel.model.loader import Model, inspect_model
+from factmodel.model.types import EvidenceRecord, Layer, Probe
+from factmodel.probes.intake import in_range
+
+CLASSES = ("measured", "inferred only", "out of range", "not run", "no probe applies")
+# the probe kinds that test each kind of element
+TESTED_BY = {
+    "field": ("null_rate", "value_set"),
+    "key": ("key_duplicates",),
+    "join": ("join_match", "fan_out"),
+}
+
+
+@dataclass(frozen=True)
+class Element:
+    kind: str  # field, key or join
+    id: str
+    measure: str  # one of CLASSES
+    probes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class LayerMeasure:
+    id: str
+    status: str
+    elements: tuple[Element, ...]
+    unread: tuple[layer_uses.Unread, ...] = ()
+
+    def count(self, measure: str) -> int:
+        return sum(1 for e in self.elements if e.measure == measure)
+
+    @property
+    def to_take_in(self) -> int:
+        """Elements whose probe has no record yet, or only records that do not confirm."""
+        return self.count("not run") + self.count("inferred only")
+
+    def line(self) -> str:
+        counts = ", ".join(f"{m} {self.count(m)}" for m in CLASSES)
+        return (
+            f"{self.id} ({self.status}): {len(self.elements)} elements; {counts}; "
+            f"not read {len(self.unread)}"
+        )
 
 
 @dataclass
@@ -14,6 +75,7 @@ class Status:
     unfollowed_triggers: list[str] = field(default_factory=list)
     stale_evidence: list[str] = field(default_factory=list)
     active_hazards: list[str] = field(default_factory=list)
+    layers: list[LayerMeasure] = field(default_factory=list)
 
     @property
     def next_actions(self) -> list[str]:
@@ -25,6 +87,12 @@ class Status:
         actions += [f"record the follow-up for trigger {item}" for item in self.unfollowed_triggers]
         if self.stale_evidence:
             actions.append("re-read the sources of stale evidence and renew it")
+        actions += [
+            f"run fact probe generate and take in the results for {layer.to_take_in} elements "
+            f"of layer {layer.id}"
+            for layer in self.layers
+            if layer.to_take_in
+        ]
         return actions
 
     def lines(self) -> list[str]:
@@ -37,6 +105,17 @@ class Status:
         ):
             out.append(f"{title}: {len(items)}")
             out += [f"  {item}" for item in items]
+        out.append(f"what of each layer rests on measurement: {len(self.layers)}")
+        for layer in self.layers:
+            out.append(f"  {layer.line()}")
+            if layer.status != "reviewed":
+                continue
+            out += [
+                f"    {e.measure}: {e.kind} {e.id}"
+                for e in layer.elements
+                if e.measure != "measured"
+            ]
+            out += [f"    not read: {u.part}: {u.reason}" for u in layer.unread]
         out.append(f"hazards (permanent, not issues): {len(self.active_hazards)}")
         out += [f"  {item}" for item in self.active_hazards]
         actions = self.next_actions
@@ -81,4 +160,130 @@ def status(root: Path) -> Status:
     out.active_hazards = sorted(
         f"{h.id} {h.title}" for h in model.hazards.values() if h.status == "active"
     )
+    out.layers = measurement(model)
+    return out
+
+
+def _dialects(model: Model) -> dict[str, str]:
+    out = {}
+    for source in model.sources.values():
+        try:
+            out[source.id] = dialect_for(source.engine, source.dialect)
+        except (UnknownDialect, AdapterError):
+            continue  # fact probe generate writes no probe for its entities either
+    return out
+
+
+def _target_key(model: Model, ref: str) -> tuple[str, tuple[str, ...]] | None:
+    """(target entity, target fields) of a join whose target side is bare columns."""
+    pair = model.relationships.get(ref)
+    if pair is None or pair[1].is_target_set:
+        return None
+    source, rel = pair
+    text, target = rel.join, rel.targets[0]
+    if not isinstance(text, str):
+        return None
+    try:
+        if not joins.parse(text).expression:
+            found = probes_module.pairs(text, source.id, target)
+            return (target, tuple(b for _, b in found)) if found else None
+        split = joins.parts(text, source.id, target)
+    except (joins.JoinError, sqlglot.errors.SqlglotError):
+        return None
+    if not split.pairs or split.other or not all(isinstance(r, exp.Column) for _, r in split.pairs):
+        return None
+    return target, tuple(r.name for _, r in split.pairs)
+
+
+def _newest(model: Model) -> dict[str, EvidenceRecord]:
+    """The newest record of each probe that is not retracted."""
+    out: dict[str, EvidenceRecord] = {}
+    for record in sorted(model.evidence.values(), key=lambda r: (str(r.read_on), r.id)):
+        if record.probe is not None and record.status != "retracted":
+            out[record.probe] = record
+    return out
+
+
+def _measure(probes: list[Probe], newest: Mapping[str, EvidenceRecord], treat: bool) -> str:
+    if not probes:
+        return "no probe applies"
+    records = [newest.get(p.id) for p in probes]
+    if any(
+        r is not None and r.measurement is not None and in_range(p, dict(r.measurement)) is False
+        for p, r in zip(probes, records, strict=True)
+    ):
+        return "out of range"
+    if any(r is None for r in records):
+        return "not run"
+    if any(
+        r is not None
+        and (r.status != "confirmed" or (r.data_quality != "representative" and not treat))
+        for r in records
+    ):
+        return "inferred only"
+    return "measured"
+
+
+def _probes(model: Model) -> dict[tuple[str, str], list[Probe]]:
+    """The probes ``fact probe generate`` writes for the model now, by (kind, fact)."""
+    docs: list[dict[str, Any]]
+    docs, _ = probes_module.generate(
+        model.entities, model.sources, _dialects(model), layers=model.layers
+    )
+    out: dict[tuple[str, str], list[Probe]] = {}
+    for doc in docs:
+        probe = model.probes.get(doc["id"]) or Probe.model_validate(doc)
+        out.setdefault((doc["probe_kind"], doc["fact"]), []).append(probe)
+    return out
+
+
+def _elements(model: Model, layer: Layer) -> tuple[list[tuple[str, str]], list[layer_uses.Unread]]:
+    """(kind, id) of each field, key and join the layer uses, once, and the parts not read."""
+    read = layer_uses.read(layer, model.entities)
+    found = [("field", ref) for ref in dict.fromkeys(u.field for u in read.uses)]
+    unread = list(read.unread)
+    for ref in layer.joins or []:
+        key = _target_key(model, ref)
+        if key is None:
+            unread.append(layer_uses.Unread(f"target key of join {ref}", "not bare columns"))
+        else:
+            found.append(("key", f"{key[0]}({', '.join(key[1])})"))
+    found += [("join", ref) for ref in layer.joins or []]
+    return list(dict.fromkeys(found)), unread
+
+
+def _fact(model: Model, kind: str, element: str) -> str | None:
+    """The fact the probes of an element name, or None when no probe can test it."""
+    if kind != "key":
+        return element
+    entity_id, _, rest = element.partition("(")
+    entity = model.entities.get(entity_id)
+    fields = rest.rstrip(")").split(", ")
+    if entity is None or set(fields) != set(entity.keys.primary or []):
+        return None  # key_duplicates tests the primary key only
+    return entity_id
+
+
+def measurement(model: Model) -> list[LayerMeasure]:
+    """Each layer, ``draft`` and ``reviewed``, with what it uses of the data in one class each."""
+    try:
+        probes = _probes(model)
+    except (joins.JoinError, sqlglot.errors.SqlglotError, ValueError) as error:
+        stop = layer_uses.Unread("fact probe generate", f"stops: {error}")
+        return [
+            LayerMeasure(lid, layer.status, (), (stop,))
+            for lid, layer in sorted(model.layers.items())
+        ]
+    newest = _newest(model)
+    treat = bool(model.config and model.config.treat_synthetic_as_representative)
+    out = []
+    for layer_id, layer in sorted(model.layers.items()):
+        found, unread = _elements(model, layer)
+        elements = []
+        for kind, element in found:
+            fact = _fact(model, kind, element)
+            tests = [p for k in TESTED_BY[kind] for p in probes.get((k, fact or ""), [])]
+            measure = _measure(tests, newest, treat)
+            elements.append(Element(kind, element, measure, tuple(p.id for p in tests)))
+        out.append(LayerMeasure(layer_id, layer.status, tuple(elements), tuple(unread)))
     return out

@@ -26,9 +26,10 @@ from factmodel.gate.runner import run_gate
 from factmodel.io.yaml_strict import load
 from factmodel.model.loader import load_model
 from factmodel.model.types import Snapshot
-from factmodel.probes import GENERATED_HEADER, generate, render
+from factmodel.probes import GENERATED_HEADER, generate, render, written_by_hand
 from factmodel.repo import dump_yaml
 from tests.adapters.helpers import PG_DSN, needs_pg, neutral
+from tests.examples.unrun import committed_part
 
 ROOT = Path(__file__).resolve().parents[2]
 QCEW = ROOT / "examples" / "qcew"
@@ -188,13 +189,19 @@ def test_sqlite_snapshot_and_probes_reproduce(tmp_path: Path) -> None:
     model = load_model(QCEW)
     fresh = with_date(SqlAdapter().reflect(model.sources["qcew-sqlite"], url), DAY)
     assert fresh == _committed("qcew-sqlite")
-    assert {r["probe"]: r["measurement"] for r in measure(url, _queries("sqlite"))} == _results()
+    got = {r["probe"]: r["measurement"] for r in measure(url, _queries("sqlite"))}
+    assert committed_part(got, model) == _results()
 
 
 def test_generated_probes_are_committed_unchanged() -> None:
     model = load_model(QCEW)
     dialects = {"qcew-duckdb-real": "duckdb"}
-    docs, _ = generate(model.entities, model.sources, dialects, layers=model.layers)
+    by_hand = written_by_hand(QCEW / "probes")
+    assert by_hand == {"null-rate-annual-annual-avg-emplvl", "null-rate-qtrly-month1-emplvl"}
+    docs, _ = generate(
+        model.entities, model.sources, dialects, layers=model.layers, by_hand=by_hand
+    )
+    assert not by_hand & {d["id"] for d in docs}
     for doc in docs:
         path = QCEW / "probes" / f"{doc['id']}.yaml"
         assert path.read_text(encoding="utf-8") == GENERATED_HEADER + "\n" + dump_yaml(doc)
@@ -214,7 +221,8 @@ def test_duckdb_gives_the_same_answers(tmp_path: Path) -> None:
     model = load_model(QCEW)
     snap = SqlAdapter().reflect(model.sources["qcew-duckdb"], url, DAY)
     assert neutral(snap) == neutral(_committed("qcew-sqlite"))
-    assert {r["probe"]: r["measurement"] for r in measure(url, _queries("duckdb"))} == _results()
+    got = {r["probe"]: r["measurement"] for r in measure(url, _queries("duckdb"))}
+    assert committed_part(got, model) == _results()
 
 
 @needs_pg
@@ -233,7 +241,7 @@ def test_postgres_gives_the_same_answers() -> None:
         snap = SqlAdapter().reflect(model.sources["qcew-pg"], url, DAY)
         assert neutral(snap) == neutral(_committed("qcew-sqlite"))
         got = {r["probe"]: r["measurement"] for r in measure(url, _queries("postgres"))}
-        assert got == _results()
+        assert committed_part(got, model) == _results()
     finally:
         with engine.begin() as conn:
             conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))

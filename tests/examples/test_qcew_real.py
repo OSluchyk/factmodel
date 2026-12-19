@@ -31,6 +31,7 @@ from factmodel.model.loader import load_model
 from factmodel.model.types import Snapshot
 from factmodel.probes import render
 from tests.adapters.helpers import neutral
+from tests.examples.unrun import committed_part, not_run
 
 ROOT = Path(__file__).resolve().parents[2]
 QCEW = ROOT / "examples" / "qcew"
@@ -141,12 +142,12 @@ def test_published_results_confirm_and_seeded_results_do_not() -> None:
     assert model.config is not None and not model.config.treat_synthetic_as_representative
     header, results = _results()
     assert header["source"] == SOURCE and header["data_quality"] == "representative"
-    assert sorted(results) == sorted(model.probes)
+    assert sorted(results) == sorted(set(model.probes) - not_run(model))
     # F-0001; value-set-qtrly-disclosure-code is in range since '-' is documented (F-0002)
     out_of_range = {"key-duplicates-area-titles"}
     assert results["value-set-qtrly-disclosure-code"]["outside_values"] == 0
     assert model.findings["F-0002"].status == "resolved"
-    for probe in model.probes:
+    for probe in sorted(set(model.probes) - not_run(model)):
         real = model.evidence[f"ev-{probe}-{DAY}"] if len(probe) < 50 else None
         if real is None:
             continue
@@ -336,7 +337,8 @@ def test_published_rows_reproduce_the_committed_results() -> None:
     model = load_model(QCEW)
     queries = [(pid, render(p, "duckdb") or "") for pid, p in model.probes.items()]
     _, results = _results()
-    assert {r["probe"]: r["measurement"] for r in measure(url, queries)} == results
+    got = {r["probe"]: r["measurement"] for r in measure(url, queries)}
+    assert committed_part(got, model) == results
     tool = _measure()
     conn = tool.connect(url.removeprefix("duckdb:///"))
     try:

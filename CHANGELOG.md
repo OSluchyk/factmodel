@@ -2,6 +2,28 @@
 
 Newest first. Every entry says what changed and why.
 
+## 0.6.0 - 2026-12-19
+
+What of a layer rests on no measurement: `fact status` names it, and `fact probe generate` writes a null rate for every field a layer reads. No gate stage changes; the schemas are unchanged (2.4.0).
+
+**What a layer uses of the data, by its evidence**
+
+- **`fact status` has a section for every layer, `draft` and `reviewed`.** It lists what the layer uses of the data: every field (of a measure, a grain, the time field, each concept form, a current-row rule, the condition of a join, a rollup), the target key of each join, and each join. Each element is in one class, by the newest probe evidence of the probes that test it: `measured`, `inferred only` (evidence on synthetic or unknown data, D-014), `out of range`, `not run` (`fact probe generate` writes a probe for it, no evidence yet) or `no probe applies`. One line per layer gives the counts; a `reviewed` layer lists every element that is not `measured`, and a part of the layer that does not read is listed as `not read`, never guessed. The next actions name each layer with elements to run. `fact status` stays read-only and ends with exit 0. Why: probes confirm the facts a model already holds, and nothing showed which parts of a layer rest on no measurement at all.
+- The list of fields comes from one reader, `factmodel.model.uses`, the code the `layers` stage used to find the hazards a layer inherits. That stage reads the same parts as before, so no verdict of the gate changes.
+
+**A null rate for every field a layer reads**
+
+- **`fact probe generate` writes a `null_rate` for every field a layer reads**, once per field, with the ID rule as before; a field that is an anchor field keeps its one probe. A nested field on a dialect without nested paths is skipped as before. No probe that exists changes. A probe file written by hand (one that does not begin with the generated header) is kept when the new probe would have its ID, as the two `null_rate` probes of QCEW are. Why: a field a measure sums, a concept filters or a grain names had no probe of its own. `spec/VOCABULARY.md` says which fields get one, and `spec/CORE-CHANGES.md` has the line (D-018: a file a command writes, no key, value or probe kind changes; no decision record).
+- The Chinook example holds 12 new probes and QCEW 25, with no evidence: their committed results and records are as before, and the tests of the examples hold the new probes to that one kind. The QCEW tutorial says that a run today lists more probes than the one it shows.
+
+**Texts**
+
+- `docs/guarantees.md`: the lines "That a `meaning` is true" and "That a fact is proven" say that `fact status` lists the fields, keys and joins of each `reviewed` layer that rest on no measurement, and counts them for a draft. A test holds it: the gate passes on a `reviewed` layer with a field no probe can test, and `fact status` names that field.
+- `spec/VOCABULARY.md` said "All seven are built in" under eight probe kinds; it now says "Every kind is built in". `spec/SPEC.md` said that probes print lengths; no probe returns one, and it now says counts and rates.
+- `spec/ROADMAP.md` has milestone M5, Discovery, planned after 1.0: field profiling in `fact propose`, the sensitivity of a field, and a probe kind `assertion`, each with its decision record before code.
+
+**What changes for a model that exists**: at its next `fact probe generate`, new probe files, one `null_rate` for each field its layers read that has none; nothing else is written differently. `fact status` prints the new section and, for a layer with elements not run, a next action.
+
 ## 0.5.3 - 2026-12-19
 
 One page, what `gate: pass` means and what it does not, two defects of the gate with a corpus, and small things left of the DDL reader. The schemas are unchanged (2.4.0).

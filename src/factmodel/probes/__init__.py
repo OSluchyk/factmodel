@@ -9,6 +9,7 @@ a construct the probe needs (``unsupported_on_dialect``); a probe is never rende
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import sqlglot
@@ -17,6 +18,7 @@ from sqlglot import exp
 from factmodel import vocabulary
 from factmodel.core.drafts import slug
 from factmodel.model import joins
+from factmodel.model import uses as layer_uses
 from factmodel.model.types import Entity, Layer, Probe, Source
 from factmodel.probes import build
 
@@ -42,7 +44,7 @@ def probe_id(kind: str, *parts: str) -> str:
     return slug("-".join([kind, *parts])).replace("_", "-")
 
 
-def _pairs(join: str, source: str, target: str) -> list[tuple[str, str]] | None:
+def pairs(join: str, source: str, target: str) -> list[tuple[str, str]] | None:
     """(source field, target field) pairs of a join, or None when it is not that shape."""
     pairs = []
     for condition in join.split(" AND "):
@@ -138,11 +140,16 @@ def generate(
     dialect_of: Mapping[str, str],
     default_dialect: str | None = None,
     layers: Mapping[str, Layer] | None = None,
+    known: Mapping[str, Entity] | None = None,
+    by_hand: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], list[Skipped]]:
     """Probe documents for every entity of a source with a known dialect, sorted by ID.
 
     ``dialect_of`` maps a source ID to its sqlglot dialect; ``default_dialect`` serves entities
-    that name no source.
+    that name no source. Every field a layer reads gets a ``null_rate``, once, when its entity
+    is among ``entities``; ``known`` holds every entity of the model, to read the joins of a
+    layer (``entities`` by default). A field whose ``null_rate`` ID is in ``by_hand``, a probe a
+    person wrote, keeps that probe.
     """
     probes: list[dict[str, Any]] = []
     skipped: list[Skipped] = []
@@ -261,16 +268,16 @@ def generate(
                     continue
                 nested = False
             else:
-                pairs = _pairs(rel.join, entity_id, rel.targets[0])
-                if pairs is None:
+                ends = pairs(rel.join, entity_id, rel.targets[0])
+                if ends is None:
                     skipped.append(Skipped(ref, "the join is not an equality between the two ends"))
                     continue
-                nested = any("." in a or "." in b for a, b in pairs)
+                nested = any("." in a or "." in b for a, b in ends)
                 if nested and dialect not in nested_dialects():
                     skipped.append(Skipped(ref, "nested field on this dialect"))
                     continue
-                match = build.join_match(name, target.physical_name, pairs)
-                fan = build.fan_out(target.physical_name, [b for _, b in pairs])
+                match = build.join_match(name, target.physical_name, ends)
+                fan = build.fan_out(target.physical_name, [b for _, b in ends])
             probes.append(
                 _doc(
                     "join_match",
@@ -296,6 +303,8 @@ def generate(
                         nested,
                     )
                 )
+    fields = (layers or {}, entities, known or entities, by_hand)
+    _layer_fields(*fields, dialect_of, default_dialect, probes, skipped)
     for layer_id in sorted(layers or {}):
         _rollups(
             (layers or {})[layer_id],
@@ -307,6 +316,46 @@ def generate(
             skipped,
         )
     return sorted(probes, key=lambda p: p["id"]), skipped
+
+
+def _layer_fields(
+    layers: Mapping[str, Layer],
+    entities: Mapping[str, Entity],
+    known: Mapping[str, Entity],
+    by_hand: frozenset[str],
+    dialect_of: Mapping[str, str],
+    default_dialect: str | None,
+    probes: list[dict[str, Any]],
+    skipped: list[Skipped],
+) -> None:
+    """A ``null_rate`` for each field a layer reads, unless one exists for it already (an
+    anchor field's or one a person wrote)."""
+    have = {p["id"] for p in probes} | by_hand
+    told = {(s.fact, s.reason) for s in skipped}
+    for layer_id in sorted(layers):
+        for ref in layer_uses.fields(layers[layer_id], known):
+            entity_id, address = layer_uses.split(ref)
+            entity = entities.get(entity_id)
+            if entity is None:
+                continue  # the entity of another source, or not in the model
+            dialect = dialect_of.get(entity.source) if entity.source else default_dialect
+            pid = probe_id("null_rate", entity_id, address)
+            if dialect is None or pid in have:
+                continue  # an entity with no dialect is skipped above, once
+            if address not in {f.address for f in entity.fields}:
+                reason = "not a field of the entity"
+            elif "." in address and dialect not in nested_dialects():
+                reason = "nested field on this dialect"
+            else:
+                have.add(pid)
+                query = build.null_rate(entity.physical_name, address)
+                probes.append(
+                    _doc("null_rate", pid, entity_id, ref, query, dialect, None, "." in address)
+                )
+                continue
+            if (ref, reason) not in told:
+                told.add((ref, reason))
+                skipped.append(Skipped(ref, reason))
 
 
 def _rollups(
@@ -358,6 +407,17 @@ def _rollups(
             probes.append(
                 _doc("rollup", pid, entity.id, fact, query, dialect, {"beyond": {"max": 0}}, False)
             )
+
+
+def written_by_hand(folder: Path) -> frozenset[str]:
+    """IDs of the probe files in ``folder`` that do not start with the generated header."""
+    if not folder.is_dir():
+        return frozenset()
+    return frozenset(
+        path.stem
+        for path in folder.glob("*.yaml")
+        if not path.read_text(encoding="utf-8").startswith(GENERATED_HEADER)
+    )
 
 
 def render(probe: Probe, dialect: str) -> str | None:

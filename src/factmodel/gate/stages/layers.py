@@ -25,6 +25,7 @@ from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import CorpusError
 from factmodel.gate.runner import GateContext
 from factmodel.model import joins
+from factmodel.model import uses as layer_uses
 from factmodel.model.loader import LoadIssue, Model
 from factmodel.model.types import Hazard, Layer
 
@@ -173,30 +174,33 @@ def _fingerprint(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadI
         yield issue("stale_accepted", ["status"], message)
 
 
-def _columns(text: str) -> list[tuple[str, str]]:
-    return list(joins.parse(text).columns)
-
-
 def _fields(model: Model, entity: str) -> set[str]:
     found = model.entities.get(entity)
     return {f.path or f.name for f in found.fields} if found is not None else set()
 
 
+# the parts of a layer whose fields pass on their hazards to it; join, rollup, current-row and
+# values-table fields do not
+HAZARD_KINDS = frozenset(
+    {
+        "concept field",
+        "concept distinct",
+        "concept predicate",
+        "measure expression",
+        "measure grain",
+        "measure time",
+    }
+)
+
+
 def inherited_hazards(model: Model, layer: Layer) -> dict[str, str]:
     """Active hazards the layer inherits, with the fact each comes from."""
     entities = {e.entity for e in layer.entities}
-    used: set[tuple[str, str]] = set()
-    for concept in layer.concepts or []:
-        if concept.field:
-            used.add(_split(concept.field))
-        used |= {_split(ref) for ref in concept.distinct or []}
-        if concept.predicate:
-            used |= set(_safe_columns(concept.predicate))
-    for measure in layer.measures or []:
-        used |= set(_safe_columns(measure.expression))
-        used |= {(measure.grain.entity, f) for f in measure.grain.fields}
-        if measure.time:
-            used.add(_split(measure.time.field))
+    used = {
+        (use.entity, use.address)
+        for use in layer_uses.read(layer, model.entities).uses
+        if use.kind in HAZARD_KINDS
+    }
     found: dict[str, str] = {}
     for entity_id in sorted(entities):
         entity = model.entities.get(entity_id)
@@ -223,18 +227,6 @@ def inherited_hazards(model: Model, layer: Layer) -> dict[str, str]:
 
 def _active(hazard: Hazard) -> bool:
     return hazard.status == "active"
-
-
-def _split(ref: str) -> tuple[str, str]:
-    entity, _, address = ref.partition(".")
-    return entity, address
-
-
-def _safe_columns(text: str) -> list[tuple[str, str]]:
-    try:
-        return _columns(text)
-    except joins.JoinError:
-        return []
 
 
 def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
@@ -271,7 +263,7 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
 
     def expression(loc: list[str | int], text: str) -> Iterator[LoadIssue]:
         try:
-            columns = _columns(text)
+            columns = layer_uses.columns(text)
         except joins.JoinError as error:
             yield issue("bad_expression", loc, f"{text!r}: {error}")
             return
@@ -282,7 +274,7 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
                 yield issue("bad_expression", loc, f"{entity}.{address} is not a field")
 
     def within(loc: list[str | int], ref: str) -> Iterator[LoadIssue]:
-        entity = _split(ref)[0]
+        entity = layer_uses.split(ref)[0]
         if entity not in entities:
             yield issue("outside_layer", loc, f"{entity!r} is not among the layer's entities")
 

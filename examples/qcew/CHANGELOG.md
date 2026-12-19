@@ -2,6 +2,12 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-19 - A null rate for every field the layer reads
+
+**Why.** FactModel 0.6.0 writes a `null_rate` probe for every field a layer reads, and `fact status` names what of a layer rests on no measurement.
+
+- `probes/`: 25 new `null_rate` probes from `fact probe generate`, none run yet: no result and no evidence is added. The two `null_rate` probes written by hand are kept.
+
 ## 2026-11-28 - The consumer answers or refuses
 
 **Why.** Two reviews of the Part 3 draft found requests the reference consumer answered with no value or with 0, and nothing in the answer said that the level was wrong or the change withheld. A silent empty answer reads as a fact.

@@ -43,6 +43,7 @@ Companion to `spec/SPEC.md`. Where the two disagree, the spec wins and this road
 | M2 - Cloud engines and a second domain | BigQuery `export` and `sql` paths, adapter packaging guide, DuckDB, the `statistics` profile and the QCEW example; schemas frozen at 1.0.0 | Every core change in the ledger with its record (D-018) | done; BigQuery verified by an adopter on their own project: not yet |
 | M3 - Semantic layers | Layer contract, equivalence harness, reference consumers, release projection, dbt and Ossie exports | One consumer meets its threshold on a corpus | done on synthetic corpora; a consumer proven on a real corpus: not yet |
 | M4 - Release 1.0 | Packaging, documentation site, tutorial, upgrade policy | Someone outside the project sets up a model from the docs alone | in progress |
+| M5 - Discovery | What the data says beyond the facts a model holds: field profiles in `fact propose`, the sensitivity of a field, a probe kind for rules over several fields of a row | Each part has its decision record before its code | planned, after 1.0 |
 
 **M4 in detail.** Packaging (wheel, sdist, a clean-room install test), the documentation site and the Chinook tutorial are done. Not yet: the QCEW model run on the real BLS files with a real corpus, and a model set up from the docs alone by someone outside the project. Version 1.0.0 follows them.
 
@@ -65,6 +66,15 @@ The semantic layer contract (D-019), the rollup probe (D-020), the equivalence h
 ### M4 - Release 1.0
 
 The package builds and installs alone; a documentation site is generated from the repository with a CLI and a schema reference; a quickstart and a tutorial are tested on the installed package. What remains is listed above.
+
+### M5 - Discovery
+
+Probes confirm the facts a model already holds; `fact status` names what of a layer rests on no measurement. Discovery measures what the model does not say yet. Each part below needs its decision record before any code.
+
+- **Field profiling in `fact propose`.** String patterns as masks, values that do not fit the field's `type_class` (a date kept as text), candidates for a sentinel value, and the count of distinct values. Counts only. The results go to `drafts/` as candidate facts, as proposed keys do today.
+- **The sensitivity of a field.** An optional key, a policy of which statistics each level allows, and a threshold under which a count is not shown. The levels and the policy come from a domain profile, never from the core. It comes before any statistic that returns a value (a minimum, a maximum, a quantile).
+- **Probe kind `assertion`.** A rule over several fields of one row (`end_date >= start_date`), returning the count of rows that break it, with a bound by D-025. The rule is a predicate limited to a list of allowed constructs.
+- **Not planned:** freshness and volume over time, column lineage, approximate counts. They come from data-quality and lineage tools through adapters, as the dbt manifest adapter under "Later, not in 1.0" in the specification would.
 
 ## 4. Testing strategy
 

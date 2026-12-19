@@ -18,6 +18,7 @@ from factmodel.model.loader import load_model
 from factmodel.model.types import Snapshot
 from factmodel.probes import render
 from tests.adapters.helpers import PG_DSN, needs_pg, neutral
+from tests.examples.unrun import committed_part
 
 ROOT = Path(__file__).resolve().parents[2]
 CHINOOK = ROOT / "examples" / "chinook"
@@ -94,7 +95,8 @@ def test_sqlite_snapshot_and_probes_reproduce(tmp_path: Path) -> None:
     fresh = with_date(SqlAdapter().reflect(model.sources["chinook-sqlite"], url), DAY)
     assert fresh == _committed("chinook-sqlite")
     queries = [(pid, render(p, "sqlite") or "") for pid, p in model.probes.items()]
-    assert {r["probe"]: r["measurement"] for r in measure(url, queries)} == _results()
+    got = {r["probe"]: r["measurement"] for r in measure(url, queries)}
+    assert committed_part(got, model) == _results()
 
 
 def test_ddl_agrees_with_the_catalog() -> None:
@@ -121,7 +123,8 @@ def test_postgres_gives_the_same_answers() -> None:
         assert neutral(snap) == neutral(_committed("chinook-sqlite"))
         assert all(c.enforced for o in snap.objects for c in o.constraints or [])
         queries = [(pid, render(p, "postgres") or "") for pid, p in model.probes.items()]
-        assert {r["probe"]: r["measurement"] for r in measure(url, queries)} == _results()
+        got = {r["probe"]: r["measurement"] for r in measure(url, queries)}
+        assert committed_part(got, model) == _results()
     finally:
         with engine.begin() as conn:
             conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))

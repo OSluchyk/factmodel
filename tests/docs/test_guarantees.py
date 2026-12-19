@@ -38,6 +38,7 @@ from factmodel.model.loader import inspect_model, load_model
 from factmodel.model.types import Snapshot, Source
 from factmodel.status import status
 from factmodel.sync import sync
+from tests import test_status_measurement as measured
 from tests.equivalence import test_harness as toy
 from tests.gate.test_gate import _copy_clean, _project, _write
 from tests.gate.test_layers import _edit
@@ -47,6 +48,15 @@ PAGE = (ROOT / "docs" / "guarantees.md").read_text(encoding="utf-8")
 CASES = ROOT / "tests" / "fixtures" / "hard-cases"
 
 HERE = "docs/test_guarantees.py"
+STATUS_LISTS = (
+    "`fact status` lists the fields, keys and joins of each `reviewed` layer that rest on no "
+    "measurement, and counts them for a draft."
+)
+MEASURED = [
+    f"{HERE}::test_a_reviewed_layer_on_a_field_no_probe_tests_passes_and_status_names_it",
+    "test_status_measurement.py::test_every_element_is_listed_once_and_in_one_class",
+    "test_status_measurement.py::test_a_draft_layer_is_counted_and_its_items_are_not_listed",
+]
 LACKS = f"{HERE}::test_a_model_that_lacks_it_fails"
 GATE = "gate/test_gate.py"
 STAGE = f"{GATE}::test_each_stage_fixture_fails_with_its_code"
@@ -340,14 +350,16 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "That a `meaning` is true, or even written.",
         'It is text. "Not written yet." passes, and so does a wrong sentence. A field needs no '
         "evidence of its own.",
-        "Read it. A draft lists what is still open under `extensions.draft.placeholders`.",
-    ): [f"{HERE}::test_a_wrong_or_a_missing_meaning_passes"],
+        "Read it. A draft lists what is still open under `extensions.draft.placeholders`. "
+        + STATUS_LISTS,
+    ): [f"{HERE}::test_a_wrong_or_a_missing_meaning_passes", *MEASURED],
     (
         "That a fact is proven.",
         "Evidence marked `inferred` passes as `confirmed` does, and a key or a join needs no "
         "probe.",
-        "Look at the `status` of the evidence. Run `fact probe generate` and take the results in.",
-    ): [f"{HERE}::test_a_model_that_proves_nothing_passes"],
+        "Look at the `status` of the evidence. Run `fact probe generate` and take the results "
+        "in. " + STATUS_LISTS,
+    ): [f"{HERE}::test_a_model_that_proves_nothing_passes", *MEASURED],
     (
         "Who wrote `confirmed` or `reviewed`.",
         "Both are words in a file. An adapter that read engine metadata, a probe on "
@@ -732,6 +744,26 @@ def test_a_model_that_proves_nothing_passes(tmp_path: Path) -> None:
     cited = {ref for e in model.entities.values() for ref in e.evidence}
     assert cited == {"ev-inferred"} and not model.probes and not model.probe_results
     assert run_gate(root).passed
+
+
+def test_a_reviewed_layer_on_a_field_no_probe_tests_passes_and_status_names_it(
+    tmp_path: Path,
+) -> None:
+    """A nested field on SQLite: no probe kind can test it there. The layer is reviewed and
+    proven by its corpus, the gate passes, and ``fact status`` lists the field."""
+    root, url = toy._model(tmp_path)
+    measured._nested(root)
+    untested = "untested:\n- kind: concept\n  id: detail\n  reason: No request asks for it.\n"
+    _edit(root, "hazards: [H-0001]\nhazards", f"hazards: [H-0001]\n{untested}hazards")
+    _proven(root, url)
+    assert run_gate(root).passed
+    (layer,) = status(root).layers
+    assert layer.status == "reviewed"
+    found = [e for e in layer.elements if e.id == "employment.detail.code"]
+    assert [(e.kind, e.measure) for e in found] == [("field", "no probe applies")]
+    out = CliRunner().invoke(app, ["status", "--root", str(root)]).output
+    assert "    no probe applies: field employment.detail.code\n" in out
+    assert "    not run: field employment.employment\n" in out
 
 
 def test_confirmed_and_reviewed_pass_whoever_wrote_them(tmp_path: Path) -> None:

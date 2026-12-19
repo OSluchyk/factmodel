@@ -1,7 +1,7 @@
 [project]
 name = "factmodel"
-version = "0.7.1"
-description = "A model of your data platform that says which SQL is right, keeps the evidence for every fact, and fails a check when the two disagree."
+version = "0.7.2"
+description = "An evidence-backed semantic layer for text-to-SQL and AI agents: every join and measure is measured on your data, tested against known answers, and checked in CI."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"

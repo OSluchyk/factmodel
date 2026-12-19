@@ -2,6 +2,15 @@
 
 Newest first. Every entry says what changed and why.
 
+## 0.7.2 - 2026-12-19
+
+The words a reader meets first say what FactModel is among other semantic layers. No code, gate stage, schema or decision record changes; the schemas are unchanged (2.4.0).
+
+- **The summary on PyPI and the first paragraph of the README.** "A model of your data platform that says which SQL is right" named no category a reader searches for and nothing that sets FactModel apart. The summary is now "An evidence-backed semantic layer for text-to-SQL and AI agents: every join and measure is measured on your data, tested against known answers, and checked in CI." The README says the same in a sentence that names its parts: AI agents draft the keys, joins and measures, probes measure each one, a layer counts only when it reproduces known answers, and `fact check` fails in CI. It also names the exports, dbt and Apache Ossie. The site's description is the summary. A test holds the words of both.
+- The links of the README point at `v0.7.2`.
+
+**What changes for a model that exists**: nothing.
+
 ## 0.7.1 - 2026-12-19
 
 The first ten minutes of a reader: `pip install factmodel` and `fact demo` show what the model holds that SQL the schema allows does not, on rows that need no database of the reader's own. The first release published on PyPI. No gate stage, schema or decision record changes; the schemas are unchanged (2.4.0).

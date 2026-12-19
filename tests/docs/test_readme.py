@@ -143,10 +143,15 @@ def test_the_pypi_text_is_this_file() -> None:
 
 def test_the_package_says_what_a_reader_gets() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    assert project["description"].startswith("A model of your data platform that says which SQL")
-    assert "is a model of your data platform that says which SQL is right" in " ".join(
-        _first_screen().split()
-    )
+    summary = project["description"]
+    assert summary.startswith("An evidence-backed semantic layer for text-to-SQL and AI agents:")
+    assert len(summary) <= 200
+    screen = " ".join(_first_screen().split())
+    assert "is an evidence-backed semantic layer for text-to-SQL:" in screen
+    for words in ("measured on your data", "known answers", "in CI"):
+        assert words in summary
+    for words in ("probes measure each one on your data", "reproduces known answers", "in CI"):
+        assert words in screen
     for words in (
         "semantic layer",
         "semantic model",

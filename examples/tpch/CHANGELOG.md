@@ -2,6 +2,13 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-17 - A rebuild keeps the two meanings
+
+**Why.** `scripts/reproduce.sh` copied the drafts over the entities, so each run put the two placeholders back and the files had to be restored by hand.
+
+- `scripts/accept.py` (new): accepts the drafts and keeps the text written by hand, with the evidence it cites.
+- `scripts/reproduce.sh`: uses it, and puts the entities back when a run fails.
+
 ## 2026-12-16 - Two meanings written
 
 **Why.** The anti-patterns article quotes both lines, and both were placeholders.

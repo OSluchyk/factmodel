@@ -18,9 +18,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
 from factmodel import propose
 from factmodel.adapters.sql import SqlAdapter, measure
+from factmodel.cli import app
 from factmodel.gate.runner import run_gate
 from factmodel.io.yaml_strict import load
 from factmodel.model.loader import load_model
@@ -107,10 +109,7 @@ def tpch_url(tmp_path_factory: pytest.TempPathFactory) -> str:
         return f"duckdb:///{out}"
     done = subprocess.run(
         ["bash", str(SCRIPTS / "generate.sh"), str(SF), str(out)],
-        env={
-            **os.environ,
-            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
-        },
+        env=_on_path(),
         capture_output=True,
         text=True,
     )
@@ -119,6 +118,61 @@ def tpch_url(tmp_path_factory: pytest.TempPathFactory) -> str:
             pytest.skip("the DuckDB tpch extension cannot be installed here")
         raise AssertionError(done.stdout + done.stderr)
     return f"duckdb:///{out}"
+
+
+def _entities(example: Path) -> dict[str, str]:
+    files = (example / "physical" / "entities").glob("*.yaml")
+    return {f.name: f.read_text(encoding="utf-8") for f in sorted(files)}
+
+
+def _copy(tmp_path: Path) -> Path:
+    """The example where its scripts look for it: ``<root>/examples/tpch``."""
+    example = tmp_path / "examples" / "tpch"
+    shutil.copytree(TPCH, example, ignore=shutil.ignore_patterns("*.duckdb", "*.wal"))
+    return example
+
+
+def _on_path() -> dict[str, str]:
+    path = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
+    return {**os.environ, "PATH": path}
+
+
+def test_accepting_the_drafts_keeps_what_was_written_by_hand(tmp_path: Path) -> None:
+    """The last steps of reproduce.sh on the committed drafts and probe results, no engine
+    needed: accept, then take the results in. The entities are the committed ones, byte for
+    byte, with both meanings."""
+    example = _copy(tmp_path)
+    committed = _entities(TPCH)
+    entities, kept = example / "physical" / "entities", tmp_path / "kept"
+    kept.mkdir()
+    for path in list(entities.glob("*.yaml")):
+        path.rename(kept / path.name)
+    drafts = example / "drafts" / SOURCE / "entities"
+    accept = [sys.executable, str(SCRIPTS / "accept.py"), str(drafts), str(entities), str(kept)]
+    assert subprocess.run(accept, check=True, capture_output=True, text=True).stdout == (
+        "lineitem.yaml: text written by hand kept\norders.yaml: text written by hand kept\n"
+    )
+    results = example / "probes" / "results" / f"{SOURCE}@{DAY}.jsonl"
+    done = CliRunner().invoke(app, ["probe", "intake", "--root", str(example), str(results)])
+    assert done.exit_code == 0, done.output
+    assert _entities(example) == committed
+    assert "Order total after discount and tax" in committed["orders.yaml"]
+    assert "The order this line item belongs to." in committed["lineitem.yaml"]
+
+
+def test_a_rebuild_ends_with_the_committed_entities(tpch_url: str, tmp_path: Path) -> None:
+    """The whole script, at a small scale: an entity holds no count, so it is the same at every
+    scale. (``tpch_url`` skips the test where the extension cannot be installed.)"""
+    example = _copy(tmp_path)
+    done = subprocess.run(
+        ["bash", str(example / "scripts" / "reproduce.sh"), "0.01"],
+        env={k: v for k, v in _on_path().items() if not k.startswith("FACT_")},
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
+    assert _entities(example) == _entities(TPCH)
+    assert run_gate(example).passed
 
 
 def _session(url: str) -> propose.Session:

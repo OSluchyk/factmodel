@@ -27,6 +27,7 @@ nav:
   - Quickstart on SQLite: docs/quickstart-sqlite.md
   - Tutorial: docs/tutorial/chinook.md
   - Tutorial on QCEW: docs/tutorial/qcew.md
+  - What the gate tells you: docs/guarantees.md
   - FAQ: docs/faq.md
   - Specification:
       - Spec: spec/SPEC.md

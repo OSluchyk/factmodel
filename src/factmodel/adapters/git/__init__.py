@@ -204,10 +204,12 @@ import sqlglot
 from sqlglot import Token, TokenType, exp
 from sqlglot.dialects.bigquery import BigQuery
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.dialects.duckdb import DuckDB
 from sqlglot.dialects.mysql import MySQL
 from sqlglot.dialects.oracle import Oracle
 from sqlglot.dialects.postgres import Postgres
 from sqlglot.dialects.snowflake import Snowflake
+from sqlglot.dialects.sqlite import SQLite
 from sqlglot.dialects.tsql import TSQL
 from sqlglot.errors import ParseError, TokenError
 
@@ -1696,9 +1698,8 @@ def _listed(tokens: list[Token]) -> list[list[Token]]:
 
 # what ends the list of a SELECT outside parentheses
 _AFTER_SELECTED = (
-    *(TokenType.FROM, TokenType.INTO, TokenType.WHERE, TokenType.GROUP_BY, TokenType.HAVING),
-    *(TokenType.QUALIFY, TokenType.WINDOW, TokenType.ORDER_BY, TokenType.LIMIT),
-    *(TokenType.UNION, TokenType.EXCEPT, TokenType.INTERSECT, TokenType.SELECT),
+    *(TokenType.FROM, TokenType.GROUP_BY, TokenType.WINDOW, TokenType.ORDER_BY, TokenType.LIMIT),
+    *(TokenType.UNION, TokenType.EXCEPT, TokenType.INTERSECT),
 )
 
 
@@ -1740,7 +1741,7 @@ def _selected(tokens: list[Token]) -> int | None:
         if depth < 0:
             break
         end += 1
-    return sum(bool(item) for item in _listed(tokens[k:end]))
+    return len(_listed(tokens[k:end]))
 
 
 _QUOTED = (TokenType.STRING, TokenType.NATIONAL_STRING, TokenType.RAW_STRING, TokenType.IDENTIFIER)
@@ -2127,7 +2128,9 @@ def _view(create: exp.Create, dialect: str, tokens: list[Token]) -> dict[str, An
     """A view object. A list of names after the view's name gives the columns by position, and
     the query names the rest. A star, or an expression with no name, gives no column, and
     ``_partly`` marks the view unless the list names it. It marks a view with no list, too,
-    whose query lists more or fewer items in ``tokens`` than sqlglot read."""
+    whose query lists more or fewer items in ``tokens`` than sqlglot read. In SQLite a list
+    names every column, whatever the query is, so only a name of the list that does not read
+    marks the view."""
     query = create.expression
     names: list[str | None] = []
     partly = False
@@ -2161,6 +2164,8 @@ def _view(create: exp.Create, dialect: str, tokens: list[Token]) -> dict[str, An
         partly = items is not None and items != len(query.selects)
     if not fields:
         rest += [_own_name(n, dialect) for n in after if not _star(n)]
+    if listed and is_a(dialect, SQLite):
+        partly, rest = len(fields) < len(listed), []
     for own in rest:
         if own is None:
             partly = True
@@ -2172,6 +2177,24 @@ def _view(create: exp.Create, dialect: str, tokens: list[Token]) -> dict[str, An
     if partly:
         obj["_partly"] = True
     return obj
+
+
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _one_of_a_name(obj: dict[str, Any], dialect: str) -> bool:
+    """Keep the first of the fields of one name, and say whether one was left out. A view may
+    select a column twice; the engine then makes a name of its own for the second (DuckDB
+    ``a_1``, SQLite ``a:1``). Both engines compare the names without the case of the ASCII
+    letters only: ``"É"`` and ``"é"`` are two names there."""
+    held: dict[str, dict[str, Any]] = {}
+    for item in obj["fields"]:
+        name = item["name"]
+        folded = name.translate(_ASCII_LOWER) if is_a(dialect, DuckDB, SQLite) else name
+        held.setdefault(folded, item)
+    cut = len(held) < len(obj["fields"])
+    obj["fields"] = list(held.values())
+    return cut
 
 
 def _keys(node: exp.Expression) -> list[_Key]:
@@ -2472,7 +2495,8 @@ class _Reader:
                 f"the first, {self.written[name]}, is at line {self.out.lines[name]}); a source "
                 "reads one schema, so keep one of them"
             )
-        if obj.pop("_partly", False):
+        cut = _one_of_a_name(obj, self.dialect)
+        if obj.pop("_partly", False) or cut:
             self.out.in_part.append(name)
         obj["_at"] = (self.path, at)
         self.written[name] = written

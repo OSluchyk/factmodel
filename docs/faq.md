@@ -1,5 +1,9 @@
 # FAQ
 
+## The gate
+
+**What does `gate: pass` mean?** That the files agree with each other and with the rules, not that they agree with the platform. [What `fact check` tells you, and what it does not](guarantees.md) lists both, line by line.
+
 ## Platforms and access
 
 **Does the agent need credentials for a cloud warehouse?** No. The core reads model files and snapshots only. Cloud engines are reached through the `export` adapter (the owner runs the export SQL) or the `sql` adapter with the owner's own login (D-011, `docs/adopters/bigquery.md`).

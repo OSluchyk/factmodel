@@ -7,8 +7,9 @@
 # accept the entities -> gate -> apply the kit's constraints -> snapshot B -> sync (the drift)
 # -> draft and accept again -> probes on B -> intake -> gate. Both snapshots are read on one
 # day: A is <source>@<day>.yaml, B the day's second read, <source>@<day>_2.yaml.
-# The two meanings written by hand (orders.o_totalprice, lineitem.to-orders) are not rebuilt:
-# the drafts replace them, so restore orders.yaml and lineitem.yaml from git after a run.
+# What was written by hand in the entities (the meanings of orders.o_totalprice and
+# lineitem.to-orders) is read before the run and kept by accept.py, so a run at scale factor 1
+# ends with the committed files. A run that fails puts the entities back.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -21,6 +22,9 @@ M=examples/tpch
 S=tpch-duckdb
 run() { echo; echo "\$ $*"; "$@"; }
 
+KEPT="$(mktemp -d)"
+cp "$M"/physical/entities/*.yaml "$KEPT"/
+trap '[ $? -eq 0 ] || cp "$KEPT"/*.yaml "$M"/physical/entities/; rm -rf "$KEPT"' EXIT
 rm -rf "$M/drafts/$S" "$M/probes/results" "$M/evidence/probes" "$M/generated/drift-$S.md"
 rm -f "$M"/physical/entities/*.yaml "$M"/probes/*.yaml "$M"/sources/snapshots/*.yaml
 started=$(date +%s)
@@ -30,7 +34,7 @@ run fact snapshot --root $M --source $S --date "$DAY"
 run fact propose keys --root $M --source $S --environment local --data-quality synthetic --date "$DAY"
 run fact propose joins --root $M --source $S --environment local --data-quality synthetic --date "$DAY"
 run fact draft --root $M --source $S
-run cp "$M"/drafts/$S/entities/*.yaml "$M"/physical/entities/
+run python3 "$HERE/accept.py" "$M/drafts/$S/entities" "$M/physical/entities" "$KEPT"
 run fact project --root $M
 run fact check --root $M
 
@@ -47,7 +51,7 @@ PY
 run fact snapshot --root $M --source $S --date "$DAY"
 run fact sync --root $M --source $S
 run fact draft --root $M --source $S
-run cp "$M"/drafts/$S/entities/*.yaml "$M"/physical/entities/
+run python3 "$HERE/accept.py" "$M/drafts/$S/entities" "$M/physical/entities" "$KEPT"
 run fact project --root $M
 run fact probe generate --root $M --source $S
 run fact probe run --root $M --source $S --environment local --data-quality synthetic --date "$DAY"

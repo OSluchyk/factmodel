@@ -6,7 +6,7 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from factmodel import vocabulary
-from factmodel.io.yaml_strict import load
+from factmodel.io.yaml_strict import YamlLoadError, load
 from factmodel.model.types import FindingId, Slug, Strict, Text
 
 
@@ -33,7 +33,10 @@ def read_corpus(folder: Path) -> list[CorpusItem]:
     modes = vocabulary.load()["equivalence_mode"]
     items: list[CorpusItem] = []
     for path in sorted(folder.glob("*.yaml")):
-        data = load(path).data
+        try:
+            data = load(path).data
+        except YamlLoadError as error:
+            raise CorpusError(str(error)) from error
         try:
             item = CorpusItem.model_validate(data)
         except ValueError as error:

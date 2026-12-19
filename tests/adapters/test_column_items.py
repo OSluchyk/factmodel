@@ -86,6 +86,9 @@ def test_oracle_a_column_named_supplemental_or_log_is_a_column() -> None:
 @pytest.mark.parametrize(("dialect", "quote"), [("postgres", '"'), ("mysql", "`"), ("sqlite", '"')])
 def test_a_column_named_index_is_a_column_outside_t_sql(dialect: str, quote: str) -> None:
     ddl = f"CREATE TABLE t (id int, {quote}index{quote} int, {quote}INDEX{quote} int);\n"
+    if dialect == "sqlite":  # one name to SQLite, which refuses the text
+        assert _read(ddl, dialect) == ([("t", ["id", "index"], [])], [], ["t"])
+        return
     assert _read(ddl, dialect)[0] == [("t", ["id", "index", "INDEX"], [])]
     if dialect == "postgres":
         # not reserved in PostgreSQL: an unquoted column named index

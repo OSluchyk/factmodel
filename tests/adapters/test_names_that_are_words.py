@@ -382,6 +382,32 @@ WIDER: list[Row] = [
         "a.sql:2, a.sql:4",
     ),
     (
+        "duckdb",
+        "CREATE TABLE a (id integer, index integer);\nALTER TABLE a DROP index RESTRICT;",
+        "a(id, index)",
+        "",
+        "a.sql:2",
+    ),
+    (
+        "sqlite",
+        "CREATE TABLE tt (c1 integer, any integer, b integer);\n"
+        "CREATE VIEW vv AS SELECT DISTINCT any FROM tt;",
+        "tt(c1, any, b); vv(any)",
+        "",
+        "",
+    ),
+    # Oracle does not reserve fetch; sqlglot loses it, in a query in parentheses too. A list of
+    # names after the view's name gives the columns whatever the query has
+    ("oracle", "CREATE VIEW v AS (SELECT fetch, a FROM t);", "v(a)", "v", ""),
+    ("oracle", "CREATE VIEW v (p, q) AS SELECT fetch, a FROM t;", "v(p, q)", "", ""),
+    (
+        "sqlite",
+        "CREATE VIEW v (p) AS SELECT fetch FROM t;\nCREATE VIEW w (p, q) AS SELECT * FROM t;",
+        "v(p); w(p, q)",
+        "",
+        "",
+    ),
+    (
         "sqlite",
         "CREATE TABLE a (id int, key int);\nALTER TABLE a RENAME key TO b;",
         "a(id, key)",
@@ -446,6 +472,56 @@ def test_a_column_sqlglot_takes_for_a_value_is_said_and_reads_when_quoted() -> N
         objects, unread, in_part = _read(f"CREATE VIEW v AS SELECT {item} FROM a;", "sqlite")
         got = [f["name"] for f in objects[0]["fields"]]
         assert (got, unread, in_part) == (held, [], said), item
+    # and a name of a view's own list
+    for names, held, said in (
+        ("a, current_date", ["a"], ["v"]),
+        ("true, a", ["a"], ["v"]),
+        ('a, "current_date"', ["a", "current_date"], []),
+    ):
+        objects, unread, in_part = _read(
+            f"CREATE VIEW v ({names}) AS SELECT b, c FROM t;", "sqlite"
+        )
+        got = [f["name"] for f in objects[0]["fields"]]
+        assert (got, unread, in_part) == (held, [], said), names
+
+
+def test_a_type_of_the_files_named_as_a_type_sqlglot_knows_is_read_as_that_type() -> None:
+    for name, read in (
+        ("mood", ("mood", "other")),
+        ("uint", ("uint", "integer")),
+        ("number", ("number", "decimal")),
+        ("autoincrement", ("UNKNOWN", "other")),
+    ):
+        text = f"CREATE TYPE {name} AS ENUM ('a', 'b');\nCREATE TABLE t (a {name});"
+        objects, _, in_part = _read(text, "duckdb")
+        assert [(f["type"], f["type_class"]) for f in objects[0]["fields"]] == [read], name
+        assert in_part == []
+    for dialect, text, read in (
+        (
+            "postgres",
+            "CREATE TYPE number AS ENUM ('a');\nCREATE TABLE t (a number);",
+            [("number", "decimal")],
+        ),
+        (
+            "postgres",
+            "CREATE TYPE uint AS ENUM ('a');\nCREATE TABLE t (a uint);",
+            [("uint", "integer")],
+        ),
+        (
+            "oracle",
+            "CREATE TYPE money AS OBJECT (n NUMBER);\n/\nCREATE TABLE t (a money);",
+            [("money", "decimal")],
+        ),
+        (
+            "tsql",
+            "CREATE TYPE [dbo].[Name] FROM nvarchar(50)\nGO\n"
+            "CREATE TABLE t ([c] [Name], [a] [dbo].[Name])\nGO\n",
+            [("Name", "text"), ("dbo.Name", "other")],
+        ),
+    ):
+        objects, unread, in_part = _read(text, dialect)
+        assert [(f["type"], f["type_class"]) for f in objects[0]["fields"]] == read, dialect
+        assert (unread, in_part) == ([], []), dialect
 
 
 def test_any_after_the_name_of_a_column_is_its_type() -> None:
@@ -470,12 +546,62 @@ def test_the_items_of_a_view_s_query_are_counted_as_the_engine_counts_them() -> 
         ("sqlite", "SELECT a AS p, window AS q FROM t WINDOW w AS (PARTITION BY a, b)"),
         ("oracle", "SELECT /*+ INDEX(a ix), FULL(b) */ p, q FROM t"),
         ("tsql", "SELECT TOP 10 p, q = b FROM t ORDER BY a, b"),
+        # with no FROM the clause after the list holds no comma outside parentheses
+        ("duckdb", "SELECT 1 AS p, 2 AS q WHERE 1 IN (1, 2)"),
+        ("duckdb", "SELECT 1 AS p, count(*) AS q HAVING count(*) IN (1, 2)"),
+        ("duckdb", "SELECT 1 AS p, 2 AS q QUALIFY row_number() OVER (ORDER BY 1, 2) = 1"),
+        ("sqlite", "SELECT 1 AS p, 2 AS q WHERE 1 IN (1, 2)"),
     ):
         objects, unread, in_part = _read(f"CREATE VIEW v AS {query};", dialect)
         names = [f["name"] for f in objects[0]["fields"]]
         assert (names, unread, in_part) == (["p", "q"], [], []), (dialect, query)
     for item in ("window", "window AS p, a", "a window, b"):  # a name, not the clause
         assert _read(f"CREATE VIEW v AS SELECT {item} FROM t;", "sqlite")[1:] == ([], []), item
+
+
+@pytest.mark.parametrize(
+    ("dialect", "query", "held", "said"),
+    [
+        # DuckDB 2.0.0 makes a, a_1 and SQLite 3.53.1 a, a:1 of them
+        ("duckdb", "v AS SELECT a, t.a FROM t", ["a"], ["v"]),
+        ("sqlite", "v AS SELECT a, t.a FROM t", ["a"], ["v"]),
+        ("duckdb", "v AS SELECT a, b AS A, b FROM t", ["a", "b"], ["v"]),
+        ("sqlite", 'v AS SELECT a, b AS "A", b FROM t', ["a", "b"], ["v"]),
+        ("sqlite", "v (p, q) AS SELECT a, t.a FROM t", ["p", "q"], []),
+        ("duckdb", "v (p) AS SELECT b, a, t.a FROM t", ["p", "a"], ["v"]),
+        # PostgreSQL 16 refuses the first, and takes the second for two names
+        ("postgres", "v AS SELECT a, t.a FROM t", ["a"], ["v"]),
+        ("postgres", 'v AS SELECT a, b AS "A" FROM t', ["a", "A"], []),
+        # both engines fold the ASCII letters only: É and é are two names, x and X one
+        ("duckdb", 'v AS SELECT a AS "É", b AS "é" FROM t', ["É", "é"], []),
+        ("sqlite", 'v AS SELECT a AS "É", b AS "é" FROM t', ["É", "é"], []),
+        ("duckdb", "v AS SELECT a AS x, b AS X FROM t", ["x"], ["v"]),
+        ("sqlite", "v AS SELECT a AS x, b AS X FROM t", ["x"], ["v"]),
+    ],
+)
+def test_an_object_holds_one_field_of_a_name(
+    dialect: str, query: str, held: list[str], said: list[str]
+) -> None:
+    objects, unread, in_part = _read(f"CREATE VIEW {query};", dialect)
+    assert ([f["name"] for f in objects[0]["fields"]], unread, in_part) == (held, [], said)
+    # a table made by such a query gives no object: it is named, as every such table is
+    if "(" not in query:
+        assert _read(f"CREATE TABLE {query};", dialect) == ([], [1], [])
+
+
+@pytest.mark.parametrize("dialect", ["duckdb", "sqlite"])
+def test_a_table_holds_two_names_that_differ_beyond_ascii(dialect: str) -> None:
+    objects, unread, in_part = _read('CREATE TABLE x ("É" int, "é" int, a int, "A" int);', dialect)
+    assert [f["name"] for f in objects[0]["fields"]] == ["É", "é", "a"]
+    assert (unread, in_part) == ([], ["x"])
+    objects, unread, in_part = _read('CREATE TABLE x ("É" int, "é" int);', dialect)
+    assert ([f["name"] for f in objects[0]["fields"]], unread, in_part) == (["É", "é"], [], [])
+
+
+def test_a_table_with_one_column_twice_holds_it_once() -> None:
+    objects, unread, in_part = _read("CREATE TABLE t (a int, b int, a text);", "sqlite")
+    assert [(f["name"], f["type"]) for f in objects[0]["fields"]] == [("a", "int"), ("b", "int")]
+    assert (unread, in_part) == ([], ["t"])
 
 
 # --- whatever sqlglot raises --------------------------------------------------------------

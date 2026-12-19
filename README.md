@@ -5,7 +5,7 @@ FactModel builds a model of a data platform in which every fact carries its evid
 ## Start here
 
 ```bash
-pip install "factmodel[sql,duckdb] @ git+https://github.com/OSluchyk/factmodel@v0.5.2"
+pip install "factmodel[sql,duckdb] @ git+https://github.com/OSluchyk/factmodel@v0.5.3"
 fact init tpch --profile statistics
 fact check --root tpch
 ```
@@ -20,7 +20,7 @@ After the release on PyPI the first line becomes `pip install "factmodel[sql,duc
 - **Semantic layers** are proven by a consumer against a corpus, then released and exported to dbt and Apache Ossie ([exporters](docs/exporters/round-trip-notes.md), [decisions](decisions/README.md)).
 - **Three example models**: [Chinook](examples/chinook) (retail, SQLite and PostgreSQL), [QCEW](examples/qcew) (BLS employment and wages on the published rows: no subject, code hierarchies, suppressed cells) and [TPC-H](examples/tpch) (DuckDB: keys proposed from the rows, then declared and confirmed).
 
-## What 0.5.2 contains
+## What 0.5.3 contains
 
 - **An engine-neutral core.** A loader, projection and scope, and a gate with twelve stages, all reading model files and metadata snapshots only.
 - **Adapters.** `export` (you run the export SQL, the model reads the files), `sql` (SQLAlchemy; tested on SQLite, PostgreSQL and DuckDB) and `git` (DDL at a commit or in the working tree: tables, views, materialized views, external tables and their keys, also keys added by `ALTER TABLE` or by a unique index, as pg_dump, SSMS and Oracle write them, each `enforced` only when the files do not declare it unchecked (D-028); a whole file of pg_dump, mysqldump or a SQL Server script is read to its end, its rows, client commands and routines passed over; a table sqlglot does not read whole is read as far as it reads and listed under `extensions.read_in_part`; the body of a routine written `BEGIN ... END` creates no object: its blocks are counted by its statements, so a column named `begin` or `end` counts nowhere; what the snapshot does not hold is listed). [Reading DDL](docs/adapters/reading-ddl.md) says what such a snapshot holds and what it does not. In every adapter a column whose name holds a space or a dot is left out and listed. Third parties can add their own through an entry-point registry.
@@ -39,6 +39,7 @@ After the release on PyPI the first line becomes `pip install "factmodel[sql,duc
 ## Documentation
 
 - [Quickstart](docs/quickstart.md) (TPC-H) and [quickstart on SQLite](docs/quickstart-sqlite.md); [tutorial](docs/tutorial/chinook.md) and [tutorial on QCEW](docs/tutorial/qcew.md); [FAQ](docs/faq.md)
+- [What `fact check` tells you, and what it does not](docs/guarantees.md)
 - [Specification](spec/SPEC.md) and [vocabulary](spec/VOCABULARY.md)
 - [Algorithms](spec/ALGORITHMS.md), [versioning](spec/VERSIONING.md) and the [core-change ledger](spec/CORE-CHANGES.md)
 - [Roadmap](spec/ROADMAP.md)

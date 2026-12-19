@@ -2,6 +2,39 @@
 
 Newest first. Every entry says what changed and why.
 
+## 0.5.3 - 2026-12-19
+
+One page, what `gate: pass` means and what it does not, two defects of the gate with a corpus, and small things left of the DDL reader. The schemas are unchanged (2.4.0).
+
+**The page**
+
+- **`docs/guarantees.md`: what `fact check` tells you, and what it does not.** Two lists: what a model that passes has, each line with its stage, and what a reader may take the gate to mean though it does not, each line with why and what to do. Why: the gate reads files and no platform, and no page said so. A test binds each line whole to the tests that hold it: a model that lacks the thing fails, and a model wrong in the way the line names passes. An issue code added to the gate with no line on the page fails that test, and with `FACT_ALL_CODES=1` so does a line that stands for a code none of its named tests produced.
+- The page says what the gate reads: no file outside the model root but those of Python and FactModel and a corpus named by a path without a `pin`, and in the model no file of the folders the loader skips (named one by one, a test compares them with the loader) but the tables of a `generated` folder and the corpus of a `reviewed` layer. A test watches what the gate opens on the three examples, and that it makes no socket and starts no process. It says that `fact check --stage` ends with `gate: pass` when its one stage passes. Each sentence above the lists is bound to tests too.
+- Six lines more in the second list, now under four headings: what share of its corpus a proven layer needs (D-021); that an ID written in a sentence is not looked up; that a text read from a source becomes a `meaning` word for word and is not read for instructions; that a consumer which calls a model or a service may answer otherwise with the same files; that an entry taken off the end of a register passes; that a file in `generated/` other than a table is not compared. Two lines of the first list say what they hold: no register ID missing below the highest, and no other table in `generated/`.
+- `spec/VOCABULARY.md` says that `fact snapshot` sets `current_pin`, and that a person does for a source no adapter reads. It said `fact sync` would.
+
+**The gate and a corpus**
+
+- **A corpus item that is not YAML is an issue, not a crash.** `fact check` stopped with a traceback; it now gives `stale_accepted` in `layers`, with the file and the place, as for the three other forms of an item that does not read, and `fact equivalence run` ends with a short message and exit 1. Why: a broken file must be told, not end the gate.
+- **The gate does not open a corpus named by a `pin`.** It hashed the folder though it never compared the hash, so a corpus outside the root was read, and a broken one there stopped the gate. With a pin the verdict is now the same whether the folder is there, changed, broken or gone. `fact equivalence run` and `accept` read it as before. Why: the pin is what the gate holds for such a corpus (D-027), and a gate that reads outside the model is not reproducible.
+- Both are defects: no decision record (D-018).
+
+**The reader**
+
+- **An object holds no two columns of one name.** `CREATE VIEW v AS SELECT a, t.a FROM t` gave two columns `a`; the engine names the second one `a_1` (DuckDB) or `a:1` (SQLite). The first is held, and the view is listed under `read_in_part`. DuckDB and SQLite compare such names without the case of the ASCII letters only, so `"É"` and `"é"` are two columns there, and both are held.
+- **A SQLite view with its own list of names has the columns of that list**, whatever its query is, and is listed under `read_in_part` only when a name of the list does not read. Why: it was listed though it was read right, and a name that did not read let a name of the query in.
+- The columns of views are judged by the engine in the suite: views built from 77 items in 9 shapes of a query, and constants in 7 more with no `FROM`, DuckDB, SQLite and PostgreSQL asked which columns each has. CI runs all of it (`FACT_NAME_GRID=1`). Why: the count of the items of a query was held by hand-written cases only.
+- The grid of names has a second text for DuckDB and one for SQLite, with statement forms the first ones lack, and is tested itself: a reader made wrong must be reported. Why: five edits made the grid pass whatever the reader did.
+- `docs/adapters/reading-ddl.md` states one more limit: a type the files create with a name sqlglot knows as a type, in every dialect, with one tested example of each (DuckDB `uint`, PostgreSQL `number`, Oracle `money AS OBJECT`, T-SQL `[Name] FROM nvarchar(50)`).
+- The words that end the list of a `SELECT` are those a test needs: `WHERE`, `HAVING`, `QUALIFY` and a second `SELECT` are gone from it, as `INTO` was. A comma after any of them stands in parentheses, a string or brackets, so none ends a list; four rows of views with no `FROM` hold it.
+- The grids test more of their own verdict: a reader that renames a column of a view, or swaps two, is reported; a reader that gives another type for a column is reported in the slots that are not exempt; and every slot of a text is tried, the last too.
+
+**The TPC-H example**
+
+- **`scripts/reproduce.sh` ends with the committed files.** It copied the drafts over the entities, so each run lost the two meanings written by hand; `scripts/accept.py` keeps them. Why: an example that says it rebuilds itself has to.
+
+**What changes for a model that exists**, at its next `fact snapshot`, with no change in the files: only a view that selects one name twice, and a SQLite view with its own list of names, as above.
+
 ## 0.5.2 - 2026-12-16
 
 Defects of the DDL reader, of the same kind as in 0.5.1: a name that is a word of the language, not quoted. They were found by trying every word the reader and sqlglot know as each name of a schema, on four engines, and that trial is now a test. The schemas are unchanged (2.4.0).

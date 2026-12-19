@@ -156,11 +156,16 @@ def _fingerprint(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadI
         return
     assert isinstance(recorded, dict)
     try:
-        current = prints.fingerprint(ctx.root, ctx.model, layer.id)
-        parts = prints.differing(recorded, current, prints.skipped(ctx.model, layer.id))
+        skip = prints.skipped(ctx.model, layer.id)
+        # a corpus named by a pin is held by its pin only, and the gate does not open it
+        current = prints.fingerprint(ctx.root, ctx.model, layer.id, read="corpus" not in skip)
+        parts = prints.differing(recorded, current, skip)
         named = prints.named(ctx.root, ctx.model, layer.id, run, parts) if parts else ""
-    except CorpusError:
-        message = f"the corpus of {layer.id!r} does not read, so the accepted run cannot match it"
+    except CorpusError as error:
+        message = (
+            f"the corpus of {layer.id!r} does not read, so the accepted run cannot match it: "
+            f"{error}"
+        )
         yield issue("stale_accepted", ["status"], message)
         return
     if parts:

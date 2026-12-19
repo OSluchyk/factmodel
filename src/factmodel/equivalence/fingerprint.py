@@ -15,7 +15,8 @@ The fingerprint carries ``scheme``: a change to what a part covers raises it, an
 of another scheme is read as no fingerprint, never as a change. A run also lists the consumer's
 files with their hashes, so a message can name the file that changed; the verdict reads the four
 hashes only. A corpus kept outside the repository is named by its ``pin`` in ``consumer.yaml``,
-which the ``consumer`` part covers; its ``corpus`` hash is recorded and never compared.
+which the ``consumer`` part covers; its ``corpus`` hash is recorded by a run and never compared,
+and the gate does not open the corpus.
 """
 
 import contextlib
@@ -137,10 +138,11 @@ def corpus_items(folder: Path | None) -> list[dict[str, Any]]:
 
 
 def fingerprint(
-    root: Path, model: Model, layer_id: str, corpus: Path | None = None
+    root: Path, model: Model, layer_id: str, corpus: Path | None = None, read: bool = True
 ) -> dict[str, Any]:
     """The scheme and the four hashes of a layer as the files hold it now. ``corpus`` is the
-    folder a run read; by default the one the consumer names."""
+    folder a run read; by default the one the consumer names. With ``read`` false no corpus is
+    opened and its hash is None: the gate's way with a corpus named by a pin."""
     layer = model.layers[layer_id]
     data = _data(model, layer)
     layer_data = (
@@ -170,7 +172,7 @@ def fingerprint(
         "layer": _hash(layer_data),
         "physical": _hash(physical),
         "consumer": _consumer_hash(consumer_data, _consumer_files(root, consumer)),
-        "corpus": _hash(corpus_items(folder)),
+        "corpus": _hash(corpus_items(folder)) if read else None,
     }
 
 

@@ -134,6 +134,12 @@ STATEMENTS: dict[str, list[str]] = {
         f"{WHOLE}::test_a_description_property_sets_the_description"
     ],
     # 2. what it says it did not hold
+    "An object holds one field of a name. A view that selects one column twice": [
+        f"{WORDS}::test_an_object_holds_one_field_of_a_name",
+        f"{WORDS}::test_a_table_with_one_column_twice_holds_it_once",
+        "adapters/test_views_grid.py::"
+        "test_the_columns_of_a_view_are_read_right_or_the_view_is_said",
+    ],
     "still ends with exit code 0": [f"{HERE}::test_the_notice_lines_are_the_ones_the_page_gives"],
     "A list that would be empty is not written": [
         f"{LOST}::test_the_snapshot_names_fallbacks_and_unread_statements_of_every_file",
@@ -488,6 +494,21 @@ LIMITS: dict[tuple[str, str], list[str]] = {
             "Quote the name in the file."
         ),
     ): [f"{WORDS}::test_a_column_sqlglot_takes_for_a_value_is_said_and_reads_when_quoted"],
+    (
+        (
+            "A type the files create with a name that sqlglot knows as a type or as syntax, in "
+            "any dialect: DuckDB `CREATE TYPE uint AS ENUM (...)`, PostgreSQL `CREATE TYPE "
+            "number AS ENUM (...)`, Oracle `CREATE TYPE money AS OBJECT (...)`, T-SQL `CREATE "
+            "TYPE [Name] FROM nvarchar(50)`, or DuckDB `autoincrement`"
+        ),
+        (
+            "A column of it has the class sqlglot gives the name (`uint` is an `integer`, "
+            "`number` and `money` a `decimal`, `Name` a `text`), or the type `UNKNOWN`, and "
+            "nothing is listed. A T-SQL column that writes the type with its schema, "
+            "`[dbo].[Name]`, is `other`. Give the type another name, or correct the `type` in "
+            "the draft."
+        ),
+    ): [f"{WORDS}::test_a_type_of_the_files_named_as_a_type_sqlglot_knows_is_read_as_that_type"],
 }
 
 
@@ -516,7 +537,7 @@ def test_every_item_and_row_of_the_page_names_a_test_that_exists() -> None:
         if line.startswith("- ")
         or (line.startswith("| ") and not line.startswith(("| ---", "| List", "| Cause", "| In ")))
     ]
-    assert len(lines) == 9 + 5 + 13 + 13 + 12 + 15 + 4
+    assert len(lines) == 9 + 5 + 14 + 13 + 12 + 16 + 4
     for line in lines:
         assert line in limits or any(words in line for words in STATEMENTS), f"no test for: {line}"
 

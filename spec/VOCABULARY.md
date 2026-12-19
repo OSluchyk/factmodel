@@ -225,7 +225,7 @@ oracle: oracle
 
 DuckDB is in the list because it was measured, not assumed: `tests/adapters/test_duckdb.py::test_duckdb_enforces_foreign_keys` inserts a row that violates a declared foreign key and the engine rejects it.
 
-**Current pin.** A source may record `current_pin`, the version of the source as last read (`fact sync` will update it). Evidence from that source pinned to another version is stale: `fact status` lists it, and the gate does not fail on it.
+**Current pin.** A source may record `current_pin`, the version of the source as last read (`fact snapshot` sets it; for a source no adapter reads, such as a document, a person does). Evidence from that source pinned to another version is stale: `fact status` lists it, and the gate does not fail on it.
 
 ```yaml vocabulary:access_mode
 - agent_read

@@ -1,6 +1,8 @@
-"""The two workflows of the release: the upload to PyPI with Trusted Publishing, and the job
-that installs the published package and runs ``fact demo``."""
+"""The workflows: CI, the upload to PyPI with Trusted Publishing and an attestation, the job
+that installs the published package and runs ``fact demo``, and how every action is pinned."""
 
+import os
+import re
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -9,6 +11,37 @@ from ruamel.yaml import YAML
 
 ROOT = Path(__file__).resolve().parents[1]
 FLOWS = ROOT / ".github" / "workflows"
+TEMPLATE = ROOT / "agent" / "templates" / "fact-check.yml"
+
+# `uses: owner/action@<commit> # v1.2.3`: a commit, never a tag alone, and its version beside it
+PINNED = re.compile(r"^[\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d+(\.\d+){0,2}$")
+USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(.+?)\s*$")
+# folders that hold no file of the repository: tools, builds, the site
+SKIPPED = {".git", ".venv", "venv", "node_modules", "site", "_site", "dist", "_work", "build"}
+
+
+def uses_lines(path: Path) -> list[str]:
+    """Every ``uses:`` value of a workflow file, as written (comment included)."""
+    found = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        match = USES.match(line)
+        if match:
+            found.append(match.group(1))
+    return found
+
+
+def pins(path: Path) -> dict[str, str]:
+    """The actions a workflow file names: ``owner/action`` to ``<commit> # <version>``."""
+    return dict(value.split("@", 1) for value in uses_lines(path))
+
+
+def workflow_files() -> list[Path]:
+    """Every YAML file of the repository that could hold a ``uses:`` line."""
+    found = []
+    for folder, dirs, files in os.walk(ROOT):
+        dirs[:] = [d for d in dirs if d == ".github" or not (d in SKIPPED or d.startswith("."))]
+        found += [Path(folder) / f for f in files if f.endswith((".yml", ".yaml"))]
+    return found
 
 
 def _flow(name: str) -> Any:
@@ -26,8 +59,66 @@ def test_the_upload_runs_on_a_published_release_with_trusted_publishing() -> Non
     assert job["environment"]["name"] == "pypi"
     assert job["permissions"]["id-token"] == "write"
     runs = _runs(job)
-    assert "uv publish --trusted-publishing always" in runs
     assert "twine check" in runs and '"v$version"' in runs
+    # `uv publish` makes no attestation; the PyPA action makes one of each file (PEP 740)
+    assert "uv publish" not in runs and "password" not in str(job)
+    (upload,) = [s for s in job["steps"] if "gh-action-pypi-publish" in s.get("uses", "")]
+    assert upload["uses"].startswith("pypa/gh-action-pypi-publish@")
+    assert upload["with"]["attestations"] is True
+    assert job["steps"][-1] is upload
+
+
+def test_the_release_block_names_and_runs_the_attestation_check() -> None:
+    text = (ROOT / "scripts" / "release" / "release.sh").read_text(encoding="utf-8")
+    command = 'pypi-attestations verify pypi --repository "$REPOSITORY" "pypi:$file"'
+    assert command in text and 'for file in "$WHEEL" "$SDIST"' in text
+    # the release notes carry the command for each file
+    notes = "uvx pypi-attestations verify pypi --repository $REPOSITORY pypi:$"
+    assert f"{notes}WHEEL" in text and f"{notes}SDIST" in text
+    assert 'REPOSITORY="https://github.com/OSluchyk/factmodel"' in text
+    faq = (ROOT / "docs" / "faq.md").read_text(encoding="utf-8")
+    repository = "--repository https://github.com/OSluchyk/factmodel pypi:factmodel-"
+    assert f"uvx pypi-attestations verify pypi {repository}" in faq
+
+
+def test_no_uses_line_names_a_tag_alone() -> None:
+    files = workflow_files()
+    assert TEMPLATE in files and FLOWS / "publish.yml" in files
+    seen = 0
+    for path in files:
+        for value in uses_lines(path):
+            seen += 1
+            assert PINNED.match(value), f"{path.relative_to(ROOT)}: {value}"
+    assert seen >= 16
+
+
+def test_an_action_named_twice_names_one_commit() -> None:
+    named: dict[str, set[str]] = {}
+    for path in workflow_files():
+        for action, pin in pins(path).items():
+            named.setdefault(action, set()).add(pin)
+    for action, found in named.items():
+        assert len(found) == 1, f"{action}: {sorted(found)}"
+
+
+def test_the_workflow_fact_init_writes_names_the_actions_of_ci() -> None:
+    ci, template = pins(FLOWS / "ci.yml"), pins(TEMPLATE)
+    assert set(template) == {"actions/checkout", "astral-sh/setup-uv"}
+    for action, pin in template.items():
+        assert pin == ci[action], action
+    # the examples hold the file `fact init` wrote, kept current with it
+    for example in ("chinook", "qcew", "tpch"):
+        copy = ROOT / "examples" / example / ".github" / "workflows" / "fact-check.yml"
+        assert pins(copy) == template, example
+
+
+def test_dependabot_keeps_the_pins_current() -> None:
+    config = YAML(typ="safe").load((ROOT / ".github" / "dependabot.yml").read_text("utf-8"))
+    assert config["version"] == 2
+    (update,) = config["updates"]
+    assert update["package-ecosystem"] == "github-actions" and update["directory"] == "/"
+    assert update["schedule"]["interval"] in {"weekly", "monthly"}
+    assert update["cooldown"]["default-days"] >= 7
 
 
 def test_no_workflow_reads_a_secret() -> None:

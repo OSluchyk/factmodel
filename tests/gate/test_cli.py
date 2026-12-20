@@ -9,6 +9,7 @@ from factmodel.cli import app
 from factmodel.io.yaml_strict import load
 from factmodel.model.loader import load_model
 from tests.model.helpers import dump
+from tests.test_workflows import ROOT, pins
 
 runner = CliRunner()
 
@@ -74,6 +75,10 @@ def test_init_writes_the_layout(tmp_path: Path) -> None:
         assert (root / rel).is_file(), rel
     workflow = (root / ".github/workflows/fact-check.yml").read_text(encoding="utf-8")
     assert f"factmodel=={__version__}" in workflow and "{version}" not in workflow
+    # the actions of FactModel's own CI, pinned by the same commits
+    ci = pins(ROOT / ".github" / "workflows" / "ci.yml")
+    written = pins(root / ".github/workflows/fact-check.yml")
+    assert written and all(ci[action] == pin for action, pin in written.items())
     assert "retail" in (root / "CHANGELOG.md").read_text(encoding="utf-8")
 
 

@@ -131,6 +131,8 @@ def test_the_installed_package_runs_the_demo_on_three_systems() -> None:
     flow = _flow("installed.yml")
     assert flow["on"]["workflow_run"] == {"workflows": ["publish"], "types": ["completed"]}
     assert "schedule" in flow["on"]
+    # a change to the job runs on its pull request; no other pull request runs it
+    assert flow["on"]["pull_request"] == {"paths": [".github/workflows/installed.yml"]}
     (job,) = flow["jobs"].values()
     assert job["strategy"]["matrix"]["os"] == ["ubuntu-latest", "macos-latest", "windows-latest"]
     # Windows runs and is reported; it does not block

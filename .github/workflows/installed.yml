@@ -15,6 +15,9 @@ on:
   schedule:
     - cron: "41 6 * * 2"  # Tuesdays
   workflow_dispatch:
+  # a change to this job is run on its own pull request, with the newest published package
+  pull_request:
+    paths: [.github/workflows/installed.yml]
 
 jobs:
   demo:

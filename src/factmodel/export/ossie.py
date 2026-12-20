@@ -10,11 +10,12 @@ keys it names. Neither publishes a JSON Schema, so the tests are structural.
   ``ANSI_SQL`` (``SNOWFLAKE`` or ``DATABRICKS`` for those engines) and the extensions use vendor
   ``COMMON`` with the framework's keys under ``factmodel`` in the JSON. Keys and
   relationship columns name source columns.
-- **0.2.0.dev0** (``--spec-version 0.2.0.dev0``, a draft): the document on ``main``,
-  https://github.com/apache/ossie/blob/main/core-spec/spec.md, read 2026-10-27. One
-  model at the root with ``version``; field ``datatype``; keys, relationship columns and metric
-  references name dataset fields; dialect names are free-form (sqlglot names are written,
-  ``OSSIE_SQL_2026`` is not) and the vendor name is ``factmodel``.
+- **0.2.0.dev0** (``--spec-version 0.2.0.dev0``, a draft): the document as it stood on
+  ``main`` when read, at commit ``a498fce``,
+  https://github.com/apache/ossie/blob/a498fce5455dcc209605cdbb30b21e47068ff15e/core-spec/spec.md,
+  read 2026-10-27. One model at the root with ``version``; field ``datatype``; keys,
+  relationship columns and metric references name dataset fields; dialect names are free-form
+  (sqlglot names are written, ``OSSIE_SQL_2026`` is not) and the vendor name is ``factmodel``.
 
 In both, each entity is a dataset (``name``, ``source``, ``primary_key``, ``description``,
 ``fields``), each field has ``expression.dialects``, ``description`` and ``dimension.is_time``
@@ -66,9 +67,9 @@ SPECS = {
     ),
     "0.2.0.dev0": Spec(
         "0.2.0.dev0",
-        "https://github.com/apache/ossie/blob/main/core-spec/spec.md",
+        "https://github.com/apache/ossie/blob/a498fce5455dcc209605cdbb30b21e47068ff15e/core-spec/spec.md",
         "2026-10-27",
-        "a draft, on main",
+        "a draft, on main at commit a498fce",
         flat=True,
         datatype=True,
         vendor="factmodel",

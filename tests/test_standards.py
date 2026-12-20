@@ -155,6 +155,51 @@ def test_the_dbt_version_is_the_one_the_code_holds() -> None:
     assert re.search(rf'"dbt-core>={re.escape(version)}\.\d+"', pyproject)
 
 
+# The narrower join rule the dbt exporter and D-029 once stated (#52); the dbt join-logic page
+# also blocks a primary- or unique-to-foreign join and allows a join to a unique entity.
+NARROW_JOIN_RULE = "joins only from a foreign entity to a primary one"
+
+
+def test_the_dbt_join_rule_is_the_one_the_page_states() -> None:
+    docstring = " ".join((dbt.__doc__ or "").split())
+    assert (
+        "MetricFlow never joins to a foreign entity: it blocks a primary-, unique- or "
+        "foreign-to-foreign join as a fan-out, and joins to a primary or unique entity from any "
+        "of the three"
+    ) in docstring
+    assert NARROW_JOIN_RULE not in docstring
+
+
+def test_no_file_states_the_narrower_dbt_join_rule() -> None:
+    """Only D-029 keeps it, as a record is not rewritten, with a dated correction under it."""
+    found = []
+    for folder in ("src", "docs", "spec", "decisions", "agent", "examples", "tests"):
+        for path in sorted((ROOT / folder).rglob("*")):
+            if path.suffix not in {".py", ".md", ".yaml", ".yml"} or path == Path(__file__):
+                continue
+            text = " ".join(path.read_text(encoding="utf-8").split())
+            for at in re.finditer(re.escape(NARROW_JOIN_RULE), text):
+                if not text.startswith(". Corrected on ", at.end()):
+                    found.append(str(path.relative_to(ROOT)))
+    assert found == []
+
+
+def test_the_ossie_draft_is_read_at_a_commit() -> None:
+    """main moved to 0.3.0.dev0, so the draft's address names the commit it was read at (#52)."""
+    draft = next(v for v in entry(load(), "apache-ossie")["versions"] if not v["default"])
+    assert re.fullmatch(
+        r"https://github\.com/apache/ossie/blob/[0-9a-f]{40}/core-spec/spec\.md", draft["source"]
+    )
+    on_main = [
+        str(path.relative_to(ROOT))
+        for folder in ("src", "docs", "spec")
+        for path in sorted((ROOT / folder).rglob("*"))
+        if path.suffix in {".py", ".md", ".yaml"}
+        and "github.com/apache/ossie/blob/main/" in path.read_text(encoding="utf-8")
+    ]
+    assert on_main == []
+
+
 def test_the_json_schema_version_is_the_one_the_code_holds() -> None:
     item = entry(load(), "json-schema")
     version = default(item)["version"]

@@ -295,4 +295,4 @@ The reference dataset is Chinook, schema only, with synthetic rows generated at 
 ## Sources
 
 - [Thoughtworks Technology Radar: Semantic layer (Apr 2026)](https://www.thoughtworks.com/en-ec/radar/techniques/semantic-layer)
-- [Apache Ossie (formerly Open Semantic Interchange)](https://ossie.apache.org/); core specification 0.1.1: https://github.com/apache/ossie/blob/osi-0.1.1-rc1/core-spec/spec.md and 0.2.0.dev0: https://github.com/apache/ossie/blob/main/core-spec/spec.md (both read 2026-10-27)
+- [Apache Ossie (formerly Open Semantic Interchange)](https://ossie.apache.org/); core specification 0.1.1: https://github.com/apache/ossie/blob/osi-0.1.1-rc1/core-spec/spec.md and 0.2.0.dev0: https://github.com/apache/ossie/blob/a498fce5455dcc209605cdbb30b21e47068ff15e/core-spec/spec.md (both read 2026-10-27)

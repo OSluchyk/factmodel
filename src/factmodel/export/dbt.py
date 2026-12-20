@@ -18,8 +18,9 @@ consumer fixes it per query, for example QCEW ``level``); concept value vocabula
 layer's ``untested`` entries (D-023).
 
 No note says that a join repeats the rows of a measure's grain (D-029), as the Ossie export does:
-MetricFlow joins only from a foreign entity to a primary one, never from a primary to a foreign
-one, so it does not take the join that would repeat them
+MetricFlow never joins to a foreign entity: it blocks a primary-, unique- or foreign-to-foreign
+join as a fan-out, and joins to a primary or unique entity from any of the three, so it does
+not take the join that would repeat them
 (https://docs.getdbt.com/docs/build/join-logic, read 2026-12-19).
 """
 

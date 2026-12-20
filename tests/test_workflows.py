@@ -165,6 +165,7 @@ def test_the_installed_package_runs_the_gate_the_fingerprint_and_the_ddl_reader(
     assert "fact init new-model --profile retail" in init and "fact check --root new-model" in init
     gate = _step(job, "The gate on the three examples")["run"]
     assert "for example in chinook qcew tpch" in gate
+    assert 'echo "line ends: CRLF"' in gate
     assert 'fact check --root "factmodel/examples/$example"' in gate
     prints = _step(job, "The fingerprint of each accepted run is the one recorded on Linux")["run"]
     assert "fingerprint(root, model, layer)" in prints and 'run["fingerprint"]' in prints

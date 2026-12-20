@@ -84,6 +84,9 @@ jobs:
       - name: The gate on the three examples
         run: |
           if [ -d "$RUNNER_TEMP/venv/Scripts" ]; then . "$RUNNER_TEMP/venv/Scripts/activate"; else . "$RUNNER_TEMP/venv/bin/activate"; fi
+          # which line ends git wrote here: CRLF on Windows, where the fingerprint must not change
+          compile=factmodel/examples/chinook/consumers/filter-sql/compile.py
+          if grep -q $'\r' "$compile"; then echo "line ends: CRLF"; else echo "line ends: LF"; fi
           for example in chinook qcew tpch; do
             echo "\$ fact check --root factmodel/examples/$example"
             fact check --root "factmodel/examples/$example"

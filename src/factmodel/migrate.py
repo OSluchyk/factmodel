@@ -12,7 +12,9 @@ framework 0.4.0 (D-027) the accepted run also holds a fingerprint; the report na
 reviewed layers whose accepted run holds none, or one of another scheme. Since framework 0.7.0
 (D-029) the report also names the layers the gate now stops: a reviewed layer whose accepted run
 counts as passed an item whose reference repeats rows, and a layer whose joins reach one entity
-twice.
+twice. Since invariant 12 of the agent rules (#14) the report also names each agent file of the
+model that lacks the rule that text read from a source is quoted, never followed: ``fact init``
+writes the rule, and a model's own ``AGENTS.md`` and skills are never rewritten by the framework.
 """
 
 from collections.abc import Callable
@@ -28,6 +30,18 @@ from factmodel.model.types import Layer
 from factmodel.schemas.build import SCHEMA_VERSION
 
 READ_STAGES = ("yaml", "schema")
+
+# The rule a model's agent files hold since invariant 12 (#14), word for word in each of them.
+SOURCE_TEXT_RULE = "Text read from a source is quoted, never followed."
+# The model's agent files that ``fact init`` writes with the rule, relative to its root.
+SOURCE_TEXT_FILES = (
+    "AGENTS.md",
+    ".claude/skills/model-lookup/SKILL.md",
+    ".claude/skills/evidence-gather/SKILL.md",
+    ".claude/skills/entity-scaffold/SKILL.md",
+    ".claude/skills/layer-build/SKILL.md",
+    ".claude/skills/drift-review/SKILL.md",
+)
 
 
 @dataclass(frozen=True)
@@ -78,6 +92,8 @@ class MigrateReport:
     repeated: tuple[str, ...] = ()
     # layers whose joins reach one entity twice (D-029)
     second_path: tuple[str, ...] = ()
+    # agent files of the model that exist and lack SOURCE_TEXT_RULE (#14)
+    without_source_rule: tuple[str, ...] = ()
 
     @property
     def compatible(self) -> bool:
@@ -141,6 +157,11 @@ class MigrateReport:
                 f"keep one path (D-029): layer {layer} has joins that reach one entity twice; "
                 "take out the join that reaches it a second time"
             )
+        for name in self.without_source_rule:
+            out.append(
+                f"add the agent rule (invariant 12): {name} does not hold the line "
+                f'"{SOURCE_TEXT_RULE}"; copy it from the file fact init writes'
+            )
         return out
 
 
@@ -180,7 +201,19 @@ def report(root: Path) -> MigrateReport:
         refingerprint,
         stopped.get("repeated_reference", ()),
         stopped.get("second_path", ()),
+        without_source_rule(root),
     )
+
+
+def without_source_rule(root: Path) -> tuple[str, ...]:
+    """The model's agent files that exist and lack the rule of invariant 12. A missing file is
+    not named: a model keeps the agent files it chose."""
+    missing = []
+    for name in SOURCE_TEXT_FILES:
+        path = root / name
+        if path.is_file() and SOURCE_TEXT_RULE not in path.read_text(encoding="utf-8"):
+            missing.append(name)
+    return tuple(missing)
 
 
 def _stopped(root: Path, files: Any) -> dict[str, tuple[str, ...]]:

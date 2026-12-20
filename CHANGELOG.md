@@ -2,6 +2,22 @@
 
 Newest first. Every entry says what changed and why.
 
+## 0.8.0 - 2026-12-20
+
+A query keeps every row of the grain of its measure (D-031). The Chinook layer's consumer and 8 of its corpus references dropped the lines of tracks with no genre, so the layer was proven 31 of 31 on one shared mistake, and `fact demo` showed the opposite number as what the layer gives. A decision record, because it changes which answer counts as right for a corpus; the schemas are unchanged (2.4.0).
+
+- **The rule (D-031).** A row of the grain is removed only by a filter the request asks for, or by a concept the layer marks `required: true` (QCEW's `disclosed` or `distinct_areas`, for example). A join, a filter or a grouping the request did not ask for removes no row. It holds for the consumer and for the references alike. `spec/VOCABULARY.md` says it under semantic layers and consumers, and the `layer-build` skill under its corpus step. Why: a revenue by country that silently drops lines with no genre is the error FactModel exists to show, and a corpus that makes it with the consumer proves it right.
+- **The gate does not check it.** It runs no consumer, and the harness passes an item when both sides drop the same rows. `docs/guarantees.md` says so, and a test proves such a layer on a copy of the Chinook example as 0.7.4 had it.
+- **Chinook.** The consumer joins `track` and `genre` only when the request names a genre or asks by genre. The 11 references whose request names no genre no longer join them; 8 of them give other rows than before. The layer was run and accepted again (D-027): 31 of 31. What customers paid in 2024 is 2,156.07, overall and by country; revenue by genre still sums to 2,130.33, since a track with no genre belongs to no genre, as the concept `genre` says. The coverage counts of `track` and `genre` fall from 31 to 20 items. The Chinook copy of D-029 now joins 1893 lines of 2024, not 1867; D-029 says so under its evidence, and the outcomes there are unchanged.
+- **One answer.** A test asks the layer's consumer each question of `fact demo` and compares with what the demo prints as "SQL from the layer"; revenue by country adds up to it.
+- **A guard in the suite.** Every corpus item of the examples, its reference and the consumer's SQL, runs again with the joins the request does not ask rows by made `LEFT JOIN`, and the rows must not change. QCEW: its 5 items that join `area_titles` give the same rows, on the seeded rows and, with `FACT_DSN_QCEW_REAL` set, on the published BLS rows; its consumer and references remove no row by a join.
+
+**What changes for a model that exists**
+
+- The gate gives the same verdict as before: no file changes its result. An accepted run stays valid until a file it read changes.
+- A consumer or a reference that drops rows by a join, a filter or a grouping the request did not ask for is now wrong by the rule. To find one: run each reference and the consumer's SQL with the joins the request does not ask rows by made `LEFT JOIN`; where the rows change, correct the consumer and the reference so that they join only what the request needs, or keep every row of the grain. Then `fact equivalence run`, `fact equivalence accept` and `fact check`.
+- The Chinook example's accepted run changed (consumer, corpus, date); QCEW and TPC-H are unchanged.
+
 ## 0.7.4 - 2026-12-20
 
 Two defect fixes (D-018) and a line of the roadmap. A sum of groups made by the line key and summed again is caught again, as up to 0.7.2; a register ID named in a model file must be an entry, and a release check compares the registers with the previous release. No schema or decision changes; the schemas are unchanged (2.4.0).

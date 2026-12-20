@@ -16,7 +16,7 @@ import sqlglot
 from typer.testing import CliRunner
 
 from factmodel.cli import app
-from factmodel.equivalence import harness
+from factmodel.equivalence import compare, harness
 from factmodel.equivalence.compare import same_rows
 from factmodel.equivalence.corpus import read_corpus
 from factmodel.gate.runner import run_gate
@@ -25,6 +25,8 @@ from factmodel.model.loader import load_model
 ROOT = Path(__file__).resolve().parents[2]
 runner = CliRunner()
 DAY = "2026-11-22"
+# the day each accepted run was made (Chinook again in 0.8.0, D-031)
+RAN_ON = {"qcew": DAY, "chinook": "2026-12-20"}
 CASES = {
     "qcew": ("employment-wages", "qcew-sqlite", "qcew-duckdb"),
     "chinook": ("customer-purchases", "chinook-sqlite", "chinook-pg"),
@@ -53,7 +55,13 @@ def _run(example: str, url: str, source: str, dialect: str) -> harness.RunResult
     root = ROOT / "examples" / example
     layer = CASES[example][0]
     return harness.run(
-        root, load_model(root), layer, url=url, source=source, dialect=dialect, ran_on=DAY
+        root,
+        load_model(root),
+        layer,
+        url=url,
+        source=source,
+        dialect=dialect,
+        ran_on=RAN_ON[example],
     )
 
 
@@ -172,6 +180,68 @@ def test_coverage_vectors(example: str) -> None:
         )
         # the area join goes through a de-duplicated subquery (F-0001): weak class only
         assert "| join qtrly.to-area | 5 | 5 | 0 | 5 |" in report
+
+
+# D-031: the entities a request needs as an inner join, because it asks rows by their concept
+GROUPED_BY = {"chinook": {"genre": {"track", "genre"}}, "qcew": {}}
+
+
+def _kept_rows(sql: str, inner: set[str]) -> str:
+    """The SQL with every join made a LEFT JOIN, but those to ``inner``."""
+    tree = sqlglot.parse_one(sql)
+    for join in tree.find_all(sqlglot.exp.Join):
+        if not (isinstance(join.this, sqlglot.exp.Table) and join.this.name in inner):
+            join.set("side", "LEFT")
+            join.set("kind", None)
+    return tree.sql()
+
+
+REAL = os.environ.get("FACT_DSN_QCEW_REAL", "")
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("case", ["chinook", "qcew", "qcew on the published rows"])
+def test_no_join_the_request_did_not_ask_for_removes_a_row(case: str, tmp_path: Path) -> None:
+    """D-031: each reference, and the consumer's SQL for its request, gives the same rows with
+    its joins made LEFT JOIN, but the joins to an entity the request asks rows by. A row with no
+    genre is kept unless the request asks by genre or names one. QCEW on the published rows
+    runs with ``FACT_DSN_QCEW_REAL`` set to the database ``scripts/load.sh`` built."""
+    example, _, real = case.partition(" ")
+    if real and not REAL.startswith("duckdb:///"):
+        pytest.skip("set FACT_DSN_QCEW_REAL to a database built by examples/qcew/scripts/load.sh")
+    root = ROOT / "examples" / example
+    model = load_model(root)
+    setup = harness.setup(root, model, CASES[example][0])
+    compile_ = harness.load_compile(root, setup.consumer)
+    if real:
+        duckdb = pytest.importorskip("duckdb")
+        conn, dialect = duckdb.connect(REAL.removeprefix("duckdb:///"), read_only=True), "duckdb"
+    else:
+        url = _seed(example).load_sqlite(tmp_path / "db.sqlite")
+        conn, dialect = sqlite3.connect(url.removeprefix("sqlite:///")), "sqlite"
+
+    def rows(sql: str) -> list[tuple[object, ...]]:
+        bound = compare.render(compare.bind(sql, setup.tables), dialect)
+        return sorted(conn.execute(bound).fetchall(), key=repr)
+
+    checked, joined = 0, 0
+    try:
+        for item in setup.items:
+            inner: set[str] = set()
+            for concept, entities in GROUPED_BY[example].items():
+                if item.request.get("by") == concept:
+                    inner |= entities
+            for sql in (item.reference, harness._compile(compile_, item, setup.layer)):
+                if sql is None:
+                    continue
+                checked += 1
+                kept = _kept_rows(sql, inner)
+                if kept != sqlglot.parse_one(sql).sql():
+                    joined += 1
+                    assert rows(kept) == rows(sql), (item.id, sql)
+    finally:
+        conn.close()
+    assert checked >= len(setup.items) and joined > 0
 
 
 def _literals(sql: str) -> set[str]:

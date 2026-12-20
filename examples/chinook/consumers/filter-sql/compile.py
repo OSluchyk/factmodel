@@ -10,13 +10,16 @@ Requests:
 What it takes from the layer: measure expressions and aggregations, and the concept fields
 for genre, country and period. What it had to look up elsewhere (what the model-lookup
 skill now answers): the join conditions behind the relationship keys the layer lists.
+
+It joins only what the request needs (D-031): ``track`` and ``genre`` only when the request
+names a genre or asks by genre, so a line of a track with no genre is kept otherwise.
 """
 
 from typing import Any
 
 # the join conditions of the layer's relationship keys, looked up in the physical model
-JOINS = (
-    "JOIN invoice ON invoice_line.InvoiceId = invoice.InvoiceId",
+INVOICE = "JOIN invoice ON invoice_line.InvoiceId = invoice.InvoiceId"
+GENRE = (
     "JOIN track ON invoice_line.TrackId = track.TrackId",
     "JOIN genre ON track.GenreId = genre.GenreId",
 )
@@ -44,7 +47,10 @@ def _where(request: dict[str, Any], layer: Any) -> list[str]:
 
 def compile(request: dict[str, Any], layer: Any) -> str:
     where = " AND ".join(_where(request, layer))
-    source = "FROM invoice_line " + " ".join(JOINS)
+    joins = [INVOICE]
+    if "genre" in request or request.get("by") == "genre":
+        joins += GENRE
+    source = "FROM invoice_line " + " ".join(joins)
     if request["ask"] == "customers":
         return f"SELECT DISTINCT invoice.CustomerId {source} WHERE {where}"
     measure = _get(layer.measures, request["measure"])

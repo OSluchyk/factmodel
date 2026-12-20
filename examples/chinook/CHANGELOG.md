@@ -2,6 +2,14 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-20 - Every line is kept unless the request asks for a genre
+
+**Why.** FactModel 0.8.0 holds that a query keeps every row of the grain of its measure (D-031). The consumer and 8 references dropped the 26 lines of 2024 of tracks with no genre from answers that named no genre.
+
+- `consumers/filter-sql/compile.py`: joins `track` and `genre` only when the request names a genre or asks by genre.
+- `semantic/customer-purchases/corpus/`: the 11 references whose request names no genre no longer join `track` and `genre`.
+- `equivalence/`, `generated/`: the layer run and accepted again, 31 of 31.
+
 ## 2026-12-19 - Results for the null rates of the layer's fields
 
 **Why.** The 12 `null_rate` probes of 0.6.0 had no result, so `fact status` listed the fields as `not run`. Each now rests on a measurement.

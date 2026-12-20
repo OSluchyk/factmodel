@@ -5,5 +5,5 @@ request:
   country: Country A
   from: '2024-10-01'
   to: '2025-01-01'
-reference: SELECT COUNT(DISTINCT i.CustomerId) AS value FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId JOIN track AS t ON t.TrackId = l.TrackId JOIN genre AS g ON g.GenreId = t.GenreId WHERE i.InvoiceDate >= '2024-10-01' AND i.InvoiceDate < '2025-01-01' AND i.BillingCountry = 'Country A'
+reference: SELECT COUNT(DISTINCT i.CustomerId) AS value FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId WHERE i.InvoiceDate >= '2024-10-01' AND i.InvoiceDate < '2025-01-01' AND i.BillingCountry = 'Country A'
 mode: same_rows

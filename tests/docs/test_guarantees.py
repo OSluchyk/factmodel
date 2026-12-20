@@ -28,8 +28,8 @@ from factmodel.adapters.git import GitAdapter
 from factmodel.cli import app
 from factmodel.core import fan_out
 from factmodel.core.drafts import to_facts
+from factmodel.equivalence import compare, harness
 from factmodel.equivalence import fingerprint as prints
-from factmodel.equivalence import harness
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import read_corpus
 from factmodel.equivalence.harness import load_compile, setup
@@ -542,6 +542,15 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "repeats rows, not the consumer's query. In `same_count` a sum over repeated rows passes.",
         "Read the consumer's SQL for an item as you review code.",
     ): [f"{HERE}::test_a_consumer_whose_sql_repeats_rows_passes"],
+    (
+        "That a query keeps every row of the grain of its measure.",
+        "The rule says a row is removed only by a filter the request asks for or a concept the "
+        "layer marks `required: true` (D-031). The gate runs no consumer, and the harness "
+        "compares the consumer with the reference: when both drop the same rows, the item passes.",
+        "Run each reference and the consumer's SQL with the joins the request does not ask rows "
+        "by made `LEFT JOIN`: the rows must not change. The suite of FactModel does this for the "
+        "examples.",
+    ): [f"{HERE}::test_a_consumer_and_references_that_drop_the_same_rows_are_proven"],
     (
         "That two numbers called the same are equal.",
         "`same_rows` takes two numbers of size 1 or more as the same to six decimal places, "
@@ -1103,6 +1112,66 @@ def test_a_consumer_whose_sql_repeats_rows_passes(tmp_path: Path) -> None:
     harness.write(root, result)
     assert harness.accept(root, "customer-purchases")
     assert run_gate(root).passed
+
+
+def test_a_consumer_and_references_that_drop_the_same_rows_are_proven(tmp_path: Path) -> None:
+    """The Chinook example as 0.7.4 had it: the consumer and every reference join ``track`` and
+    ``genre``, also where the request names no genre, and drop the lines of tracks with no
+    genre (D-031). Every item passes, the run is accepted and the gate passes, while the
+    consumer gives 2,130.33 for revenue of 2024 where the lines add up to 2,156.07."""
+    root = tmp_path / "chinook"
+    shutil.copytree(ROOT / "examples" / "chinook", root, ignore=shutil.ignore_patterns("out"))
+    db = tmp_path / "chinook.db"
+    subprocess.run(
+        [sys.executable, str(root / "seed" / "seed.py"), "sqlite", str(db)],
+        check=True,
+        capture_output=True,
+    )
+    compile_py = root / "consumers" / "filter-sql" / "compile.py"
+    text = compile_py.read_text(encoding="utf-8")
+    needed = 'if "genre" in request or request.get("by") == "genre":'
+    assert text.count(needed) == 1
+    compile_py.write_text(text.replace(needed, "if True:"), encoding="utf-8")
+    genres = {
+        "l.InvoiceId = i.InvoiceId WHERE": "l.InvoiceId = i.InvoiceId JOIN track AS t ON "
+        "t.TrackId = l.TrackId JOIN genre AS g ON g.GenreId = t.GenreId WHERE",
+        "invoice.InvoiceId WHERE": "invoice.InvoiceId JOIN track ON invoice_line.TrackId = "
+        "track.TrackId JOIN genre ON track.GenreId = genre.GenreId WHERE",
+    }
+    joined = 0
+    for path in (root / "semantic" / "customer-purchases" / "corpus").glob("*.yaml"):
+        item = path.read_text(encoding="utf-8")
+        for plain, inner in genres.items():
+            if plain in item:
+                path.write_text(item.replace(plain, inner), encoding="utf-8")
+                joined += 1
+    assert joined == 11
+    run = {"url": f"sqlite:///{db}", "source": "chinook-sqlite", "dialect": "sqlite"}
+    model = load_model(root)
+    result = harness.run(root, model, "customer-purchases", ran_on="2026-12-20", **run)
+    assert {i.outcome for i in result.items} == {"pass"}
+    harness.write(root, result)
+    assert harness.accept(root, "customer-purchases")
+    assert run_gate(root).passed
+    layer = model.layers["customer-purchases"]
+    ready = setup(root, model, "customer-purchases")
+    compiled = load_compile(root, ready.consumer)
+    request = {"ask": "measure", "measure": "revenue", "from": "2024-01-01", "to": "2025-01-01"}
+    sql = compare.render(compare.bind(compiled(request, layer), ready.tables), "sqlite")
+    conn = sqlite3.connect(db)
+    try:
+        dropped = conn.execute(sql).fetchone()[0]
+        lines = conn.execute(
+            "SELECT SUM(UnitPrice * Quantity) FROM InvoiceLine l JOIN Invoice i ON "
+            "l.InvoiceId = i.InvoiceId WHERE i.InvoiceDate >= '2024-01-01' AND "
+            "i.InvoiceDate < '2025-01-01'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert (round(dropped, 2), round(lines, 2)) == (2130.33, 2156.07)
+    rule = (ROOT / "spec" / "VOCABULARY.md").read_text(encoding="utf-8")
+    assert "**Rows a query keeps (D-031).** A query keeps every row of the grain" in rule
+    assert "The gate does not check it, since it runs no consumer" in rule
 
 
 def test_numbers_the_rule_calls_the_same_pass(tmp_path: Path) -> None:

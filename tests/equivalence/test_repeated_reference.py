@@ -35,8 +35,7 @@ DAY = "2026-12-19"
 REPEATS = "the reference repeats rows: invoice_total over invoice_line.to-invoice"
 TWO = ["invoice-total-2024", "invoice-total-by-country-2024"]
 JOINED = (
-    "FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId JOIN track AS t "
-    "ON t.TrackId = l.TrackId JOIN genre AS g ON g.GenreId = t.GenreId "
+    "FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId "
     "WHERE i.InvoiceDate >= '2024-01-01' AND i.InvoiceDate < '2025-01-01'"
 )
 MEASURE = """- id: invoice_total

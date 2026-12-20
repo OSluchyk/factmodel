@@ -3,6 +3,7 @@ here on the physical tables, the refusal of a folder that holds a demo, the widt
 with SQLAlchemy out of reach. The run from the wheel with no extra is in
 ``tests/install/test_clean_room.py``."""
 
+import importlib.util
 import os
 import re
 import sqlite3
@@ -13,7 +14,10 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from factmodel import demo
 from factmodel.cli import app
+from factmodel.equivalence import compare
+from factmodel.model.loader import load_model
 
 ROOT = Path(__file__).resolve().parents[1]
 KEPT = ROOT / "tests" / "fixtures" / "demo" / "output.txt"
@@ -111,6 +115,46 @@ def test_each_number_is_the_query_run_here(tmp_path: Path) -> None:
     assert f"On these rows {tracks} tracks have no genre; {lines} lines of 2024" in " ".join(
         kept.split()
     )
+
+
+# the request the layer's consumer gets for each question, and for the first one by country
+REQUESTS = [
+    {"ask": "measure", "measure": "revenue"},
+    {"ask": "measure", "measure": "customers_active"},
+    {"ask": "measure", "measure": "revenue"},
+]
+
+
+def test_the_layer_consumer_gives_the_number_from_the_layer(tmp_path: Path) -> None:
+    """The layer's own consumer, asked each question, gives what the demo prints as "SQL from
+    the layer"; revenue by country adds up to it, and by genre to the other number (D-031)."""
+    root, db = demo.build(tmp_path / "out")
+    model = load_model(root)
+    layer = model.layers[demo.LAYER]
+    tables = {e.entity: model.entities[e.entity].physical_name for e in layer.entities}
+    path = root / "consumers" / "filter-sql" / "compile.py"
+    spec = importlib.util.spec_from_file_location("demo_filter_sql", path)
+    assert spec and spec.loader
+    consumer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(consumer)
+    conn = sqlite3.connect(db)
+
+    def ask(**request: str) -> list[tuple[object, ...]]:
+        period = {"from": "2024-01-01", "to": "2025-01-01"}
+        sql = consumer.compile({**request, **period}, layer)
+        return conn.execute(compare.render(compare.bind(sql, tables), "sqlite")).fetchall()
+
+    try:
+        kept = _numbers(KEPT.read_text(encoding="utf-8"))
+        for (_, layered), request in zip(kept, REQUESTS, strict=True):
+            assert round(ask(**request)[0][0], 2) == layered
+        revenue = REQUESTS[0]
+        by_country = sum(float(v) for _, v in ask(**revenue, by="country"))
+        by_genre = sum(float(v) for _, v in ask(**revenue, by="genre"))
+    finally:
+        conn.close()
+    assert round(by_country, 2) == kept[0][1]
+    assert round(by_genre, 2) == kept[2][0]  # a line of a track with no genre is in no genre
 
 
 def test_the_numbers_tell_the_two_apart(output: str) -> None:

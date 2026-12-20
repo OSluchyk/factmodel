@@ -54,5 +54,6 @@ The records were curated once, for the first public release; the development his
 | [D-028](D-028-enforced-follows-the-file.md) | `enforced` follows the file | accepted | 2026-12-13 |
 | [D-029](D-029-a-join-that-repeats-rows.md) | A reference that repeats rows is no answer of the platform | accepted | 2026-12-19 |
 | [D-030](D-030-small-numbers.md) | Two small numbers are not both 0 | accepted | 2026-12-19 |
+| [D-031](D-031-a-query-keeps-the-rows-of-its-grain.md) | A query keeps every row of its measure's grain | accepted | 2026-12-20 |
 
 D-003 and D-008 were withdrawn before the first release.

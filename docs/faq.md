@@ -50,6 +50,14 @@
 
 ## Releases and exports
 
+**How do I check that a release of FactModel was built from this repository?** Each file on PyPI, from the release after 0.8.0 on, carries an attestation (PEP 740) that the workflow `publish.yml` of `OSluchyk/factmodel` built it, signed with Sigstore. One command checks a file and prints `OK`:
+
+```bash
+uvx pypi-attestations verify pypi --repository https://github.com/OSluchyk/factmodel pypi:factmodel-<version>-py3-none-any.whl
+```
+
+Use `pypi:factmodel-<version>.tar.gz` for the source archive. The release notes on GitHub carry the same commands with the version filled in. Releases up to 0.8.0 have no attestation, and the command fails on them.
+
 **Where do release notes live?** In the model repository (`release/RELEASE_NOTES.md`), append-only. `fact release` adds a section per new version and copies the file into the release.
 
 **What does dbt not hold?** Measures read at their grain, distinct rules, value tables and value vocabularies, listed in each export's `EXPORT_NOTES.md`. A formula over exported metrics becomes a derived metric (`docs/exporters/round-trip-notes.md`).

@@ -15,6 +15,9 @@ VERSION="${VERSION:?the version, as in 0.8.0}"
 # -----------------------------------------------------------------------------------------------
 
 TAG="v$VERSION"
+REPOSITORY="https://github.com/OSluchyk/factmodel"
+WHEEL="factmodel-$VERSION-py3-none-any.whl"
+SDIST="factmodel-$VERSION.tar.gz"
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 START=$SECONDS
@@ -99,6 +102,18 @@ else
   # the section of the version, without its heading
   awk -v v="## $VERSION - " 'index($0, v) == 1 {on = 1; next} /^## / {on = 0} on' \
     CHANGELOG.md > "$NOTES"
+  # how to check that the files on PyPI were built here (publish.yml, docs/faq.md)
+  cat >> "$NOTES" <<NOTES
+
+### Verify the files on PyPI
+
+Each file on PyPI carries an attestation that publish.yml built it from this repository:
+
+\`\`\`bash
+uvx pypi-attestations verify pypi --repository $REPOSITORY pypi:$WHEEL
+uvx pypi-attestations verify pypi --repository $REPOSITORY pypi:$SDIST
+\`\`\`
+NOTES
   gh release create "$TAG" --verify-tag --title "factmodel $VERSION" --notes-file "$NOTES"
 fi
 
@@ -125,6 +140,12 @@ for _ in $(seq 1 10); do
   sleep 30
 done
 test -n "$ok" || fail "fact demo of factmodel==$VERSION from PyPI"
+
+step "11. the attestation of each file on PyPI"
+for file in "$WHEEL" "$SDIST"; do
+  uvx pypi-attestations verify pypi --repository "$REPOSITORY" "pypi:$file" ||
+    fail "$file on PyPI has no attestation from $REPOSITORY"
+done
 
 step "done: $TAG released from $SHA"
 echo "installed.yml now runs the demo on three systems: gh run list --workflow installed.yml"

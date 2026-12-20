@@ -4,6 +4,13 @@ name: publish
 # PyPI trusts this workflow file in this repository, in the environment "pypi", and gives the
 # job a short-lived token through OpenID Connect. No token is kept in the repository or in its
 # secrets. The trust is set once on pypi.org by the owner.
+#
+# The upload also gives each file an attestation (PEP 740): a statement, signed with Sigstore
+# through the same OpenID Connect token, that this workflow built it from this repository.
+# `uv publish` uploads attestations but does not make them, so the upload is the PyPA action,
+# which makes them by default. Anyone checks a file with one command (docs/faq.md):
+#   uvx pypi-attestations verify pypi --repository https://github.com/OSluchyk/factmodel \
+#     pypi:factmodel-<version>-py3-none-any.whl
 
 on:
   release:
@@ -19,8 +26,8 @@ jobs:
       contents: read
       id-token: write  # the OpenID Connect token that Trusted Publishing exchanges
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.3.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           python-version: "3.12"
       - name: The tag names the version of the package
@@ -34,5 +41,7 @@ jobs:
         run: uv build
       - name: Check the wheel and the sdist
         run: uvx twine check --strict dist/*
-      - name: Upload
-        run: uv publish --trusted-publishing always
+      - name: Upload, with an attestation of each file
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          attestations: true

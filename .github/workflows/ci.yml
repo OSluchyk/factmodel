@@ -42,9 +42,9 @@ jobs:
       # reproduced locally with examples/tpch/scripts/reproduce.sh.
       FACT_TPCH_SF: "0.01"
     steps:
-      - uses: actions/checkout@v7
-      # setup-uv publishes no major tag since v8; the full version is the only pin
-      - uses: astral-sh/setup-uv@v10.3.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # every action is pinned by commit, its version in the comment (Dependabot keeps them current)
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           python-version: "3.12"
       - name: Install
@@ -93,8 +93,8 @@ jobs:
       FACT_PG_DSN: postgresql://postgres@localhost:5432/postgres
       FACT_TPCH_SF: "0.01"
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.3.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           python-version: "3.12"
       - name: Install
@@ -124,8 +124,8 @@ jobs:
     env:
       FACT_TPCH_SF: "0.01"
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.3.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           python-version: "3.13"
       - name: Install the newest dependencies

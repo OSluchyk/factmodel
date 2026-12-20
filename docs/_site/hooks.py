@@ -2,8 +2,9 @@
 
 The site is generated, never written by hand: the spec, the decisions (the index in the
 navigation, one page per record at `/decisions/D-NNN/`), `docs/`, one page per
-skill (from `agent/skills/*/SKILL.md`), a CLI reference generated from the Typer app and a
-schema reference generated from `schemas/*.schema.json`. A link to a repository file that is
+skill (from `agent/skills/*/SKILL.md`), a CLI reference generated from the Typer app, a
+schema reference generated from `schemas/*.schema.json` and a page of the standards from
+`spec/STANDARDS.yaml`. A link to a repository file that is
 not a page of the site becomes a link to the file on GitHub, so `mkdocs build --strict` checks
 every link between pages. The README links to the site by absolute addresses, which PyPI and
 GitHub can follow; in the site those links become links between pages again, so the build
@@ -254,6 +255,71 @@ def schema_pages() -> dict[str, str]:
     return pages
 
 
+def _cell(value: Any) -> str:
+    return " ".join(str(value).split()).replace("|", "\\|")
+
+
+def _link(target: str) -> str:
+    """A web address as a link; a repository path as a link the rewrite turns into a page."""
+    if re.match(r"^[a-z]+:", target):
+        return f"[{target}]({target})"
+    if target == "not checked":
+        return target
+    return f"[`{target}`](../{target})"
+
+
+def standards_page() -> str:
+    """The page of `spec/STANDARDS.yaml`: one section per standard, then the examples."""
+    from ruamel.yaml import YAML
+
+    data = YAML(typ="safe").load((ROOT / "spec" / "STANDARDS.yaml").read_text(encoding="utf-8"))
+    lines = [
+        "# Standards",
+        "",
+        "Generated from [`spec/STANDARDS.yaml`](STANDARDS.yaml): the external standards and"
+        " specifications the framework follows, the version the code holds, and the files that"
+        " depend on each. `tests/test_standards.py` fails when a version here is not the one the"
+        ' code holds. "not checked" marks a value no one has read at its source.',
+        "",
+    ]
+    for entry in data["standards"]:
+        licence = entry["licence"]
+        lines += [
+            f"## {entry['name']}",
+            "",
+            f"- Id: `{entry['id']}`",
+            f"- Maintainer: {_cell(entry['maintainer'])}",
+            f"- Licence: {licence['name']}"
+            + (
+                ""
+                if licence["source"] == "not checked"
+                else f" (source: {_link(licence['source'])}, read {licence['read_on']})"
+            ),
+            "",
+            "| Version | Default | Source | Read on | Note |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for version in entry["versions"]:
+            lines.append(
+                f"| `{version['version']}` | {'yes' if version['default'] else ''}"
+                f" | {_link(version['source'])} | {version['read_on']}"
+                f" | {_cell(version.get('note', ''))} |"
+            )
+        lines += ["", "Used by:", ""]
+        lines += [f"- {_link(path)}" for path in entry["used_by"]]
+        if entry.get("note"):
+            lines += ["", _cell(entry["note"])]
+        lines.append("")
+    lines += [
+        "## Examples",
+        "",
+        "Each example keeps its own record of the documents it follows:",
+        "",
+    ]
+    lines += [f"- {item['example']}: {_link(item['sources'])}" for item in data["examples"]]
+    return "\n".join(lines) + "\n"
+
+
 def assemble() -> None:
     if SITE.exists():
         shutil.rmtree(SITE)
@@ -269,6 +335,9 @@ def assemble() -> None:
     for repo in sources:
         if _site_path(repo) is not None:
             _copy(repo)
+    (SITE / "spec" / "STANDARDS.md").write_text(
+        _rewrite(standards_page(), "spec/STANDARDS.md", "spec/STANDARDS.md"), encoding="utf-8"
+    )
     (SITE / "reference").mkdir(exist_ok=True)
     (SITE / "reference" / "cli.md").write_text(cli_reference(), encoding="utf-8")
     for name, text in schema_pages().items():

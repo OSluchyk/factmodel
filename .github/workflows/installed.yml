@@ -69,7 +69,11 @@ jobs:
         run: |
           if [ -d "$RUNNER_TEMP/venv/Scripts" ]; then python="$RUNNER_TEMP/venv/Scripts/python"; else python="$RUNNER_TEMP/venv/bin/python"; fi
           echo "tag=v$("$python" -c 'import factmodel; print(factmodel.__version__)')" >> "$GITHUB_OUTPUT"
-      # the examples as git writes them on this system: on Windows, text files with CRLF
+      # Git for Windows installs with core.autocrlf true (text files written with CRLF); the
+      # runner's git does not, so a checkout there would hold LF and prove nothing
+      - name: On Windows, git writes text files with CRLF, as Git for Windows sets it up
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then git config --global core.autocrlf true; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.installed.outputs.tag }}
@@ -84,9 +88,11 @@ jobs:
       - name: The gate on the three examples
         run: |
           if [ -d "$RUNNER_TEMP/venv/Scripts" ]; then . "$RUNNER_TEMP/venv/Scripts/activate"; else . "$RUNNER_TEMP/venv/bin/activate"; fi
-          # which line ends git wrote here: CRLF on Windows, where the fingerprint must not change
+          # which line ends git wrote: CRLF on Windows, where the fingerprint must not change
           compile=factmodel/examples/chinook/consumers/filter-sql/compile.py
-          if grep -q $'\r' "$compile"; then echo "line ends: CRLF"; else echo "line ends: LF"; fi
+          if grep -q $'\r' "$compile"; then ends=CRLF; else ends=LF; fi
+          echo "line ends: $ends"
+          if [ "$RUNNER_OS" = Windows ] && [ "$ends" != CRLF ]; then exit 1; fi
           for example in chinook qcew tpch; do
             echo "\$ fact check --root factmodel/examples/$example"
             fact check --root "factmodel/examples/$example"

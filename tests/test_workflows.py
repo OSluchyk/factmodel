@@ -165,7 +165,11 @@ def test_the_installed_package_runs_the_gate_the_fingerprint_and_the_ddl_reader(
     assert "fact init new-model --profile retail" in init and "fact check --root new-model" in init
     gate = _step(job, "The gate on the three examples")["run"]
     assert "for example in chinook qcew tpch" in gate
-    assert 'echo "line ends: CRLF"' in gate
+    assert 'echo "line ends: $ends"' in gate
+    assert 'if [ "$RUNNER_OS" = Windows ] && [ "$ends" != CRLF ]; then exit 1; fi' in gate
+    crlf = _step(job, "On Windows, git writes text files with CRLF, as Git for Windows sets it up")
+    assert "git config --global core.autocrlf true" in crlf["run"]
+    assert names.index(crlf["name"]) < job["steps"].index(checkout)
     assert 'fact check --root "factmodel/examples/$example"' in gate
     prints = _step(job, "The fingerprint of each accepted run is the one recorded on Linux")["run"]
     assert "fingerprint(root, model, layer)" in prints and 'run["fingerprint"]' in prints

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from factmodel.core.projection import ProjectionResult, project_labels
 from factmodel.core.scope import ScopeResult, compute_scope
+from factmodel.model import joins
 from factmodel.model.loader import Model
 from factmodel.model.types import Entity, EvidenceRecord, Layer, Profile
 
@@ -94,27 +95,34 @@ def write(root: Path, files: Mapping[str, str]) -> list[Path]:
 
 
 LAYER_JOINS = "generated/joins.tsv"
+NOT_MEASURED = "not measured"
 
 
 def layer_files(model: Model) -> dict[str, str]:
     """Per layer, ``semantic/<layer>/generated/joins.tsv``: every relationship key the layer
-    lists with its source, targets, resolved join, cardinality and status. Derived, never
+    lists with its source, targets, resolved join, cardinality and status, and the rows of each
+    side that find no row on the other, from the newest probe evidence. Derived, never
     authored; a release carries it so a consumer never needs the physical model."""
     out: dict[str, str] = {}
     for f in model.files:
         if not isinstance(f.obj, Layer):
             continue
+        rows = [[*row, *unmatched(model, row[0]).cells()] for row in layer_join_rows(model, f.obj)]
         out[(Path(f.path).parent / LAYER_JOINS).as_posix()] = _table(
-            list(LAYER_JOIN_COLUMNS), layer_join_rows(model, f.obj)
+            [*LAYER_JOIN_COLUMNS, *UNMATCHED_COLUMNS], rows
         )
     return out
 
 
+# The columns an equivalence run's fingerprint covers (D-027); the counts are not among them,
+# since a new read of the data changes no answer of the layer.
 LAYER_JOIN_COLUMNS = ("relationship", "source", "target", "join", "cardinality", "status")
+UNMATCHED_COLUMNS = ("source_rows_without_target", "target_rows_without_source", "measured_on")
 
 
 def layer_join_rows(model: Model, layer: Layer) -> list[list[str]]:
-    """The rows of a layer's join table, one per relationship key the layer lists."""
+    """The rows of a layer's join table, one per relationship key the layer lists, in the
+    columns of ``LAYER_JOIN_COLUMNS``."""
     rows = []
     for ref in layer.joins or []:
         pair = model.relationships.get(ref)
@@ -126,6 +134,94 @@ def layer_join_rows(model: Model, layer: Layer) -> list[list[str]]:
             [ref, source.id, ", ".join(rel.targets), join, rel.cardinality, _cell(rel.status)]
         )
     return rows
+
+
+@dataclass(frozen=True)
+class Unmatched:
+    """The rows of each side of a join that find no row on the other side: the rows an inner
+    join drops. None where the evidence does not hold the number."""
+
+    source: int | None = None
+    target: int | None = None
+    pin: str | None = None
+
+    def cells(self) -> list[str]:
+        def count(value: int | None) -> str:
+            return NOT_MEASURED if value is None else str(value)
+
+        return [count(self.source), count(self.target), self.pin or NOT_MEASURED]
+
+
+def _newest(records: list[EvidenceRecord]) -> EvidenceRecord | None:
+    """Of records with a measurement that are not retracted, the latest ``read_on``, then the
+    greatest ID (spec/VOCABULARY.md section 10)."""
+    found = [r for r in records if r.status != "retracted" and r.measurement is not None]
+    return max(found, key=lambda r: (str(r.read_on), r.id), default=None)
+
+
+def _records(model: Model, kind: str, entity: str, fact: str) -> list[EvidenceRecord]:
+    """The probe evidence of every probe of the model of this kind on this fact."""
+    ids = {
+        p.id
+        for p in model.probes.values()
+        if p.probe_kind == kind and p.fact == fact and (p.entity in (None, entity))
+    }
+    return [r for r in model.evidence.values() if r.probe in ids]
+
+
+def _number(measurement: dict[str, float], key: str) -> int | None:
+    value = measurement.get(key)
+    if value is None or value != int(value):
+        return None
+    return int(value)
+
+
+def _target_filtered(join: str, source: str, target: str) -> bool:
+    """Whether a conjunct of an expression join reads the target alone (D-017). The probe
+    counts only the target rows it keeps, so the target side is not measured."""
+    try:
+        if not joins.parse(join).expression:
+            return False
+        return bool(joins.parts(join, source, target).target_filters)
+    except (joins.JoinError, ValueError):
+        return True
+
+
+def unmatched(model: Model, ref: str) -> Unmatched:
+    """The rows of a join's two sides that find no partner, from the newest ``join_match``
+    record of the relationship. A source row finds none when its key is null, when a filter of
+    the join leaves it out, or when no target row matches (``orphans_left``): the source's
+    rows less the probe's ``source_rows``, plus ``orphans_left``, with the rows read from the
+    newest ``row_count`` record of the source on the same pin. A target row finds none when no
+    source row points to it (``orphans_right``)."""
+    pair = model.relationships.get(ref)
+    if pair is None:
+        return Unmatched()
+    source, rel = pair
+    match = _newest(_records(model, "join_match", source.id, ref))
+    if match is None or match.measurement is None:
+        return Unmatched()
+    measured = dict(match.measurement)
+    rows = _newest(
+        [
+            r
+            for r in _records(model, "row_count", source.id, source.id)
+            if (r.source, r.pin) == (match.source, match.pin)
+        ]
+    )
+    total = _number(dict(rows.measurement), "row_count") if rows and rows.measurement else None
+    keyed = _number(measured, "source_rows")
+    left = _number(measured, "orphans_left")
+    without_target = (
+        total - keyed + left
+        if total is not None and keyed is not None and left is not None and total >= keyed
+        else None
+    )
+    filtered = not isinstance(rel.join, str) or _target_filtered(
+        rel.join, source.id, rel.targets[0]
+    )
+    without_source = None if filtered else _number(measured, "orphans_right")
+    return Unmatched(without_target, without_source, match.pin)
 
 
 def write_files(root: Path, files: Mapping[str, str]) -> list[Path]:

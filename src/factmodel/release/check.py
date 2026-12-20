@@ -2,13 +2,14 @@
 
 A release is read, not computed from: yaml, schema, references and privacy run as in the full
 gate, plus a ``release`` stage: VERSION and RELEASE_NOTES.md are present, no derived key leaked
-into a released file, and the notes keep every section of the previous release byte for byte.
+into a released file, and, against the previous release, the notes keep every section of it
+byte for byte and every register ID it holds is still held.
 """
 
 from pathlib import Path
 
 from factmodel.gate.runner import FAIL, PASS, GateContext, GateReport, StageResult, run_gate
-from factmodel.gate.stages import derived_not_authored
+from factmodel.gate.stages import derived_not_authored, registers
 from factmodel.model.loader import LoadIssue
 from factmodel.release.build import NOTES, VERSION_FILE
 
@@ -48,6 +49,13 @@ def release_issues(root: Path, previous: Path | None = None) -> list[LoadIssue]:
             message = "an earlier section of RELEASE_NOTES.md changed"
             hint = "release notes are append-only; restore the earlier sections"
             issues.append(_issue(NOTES, "notes_edited", message, hint))
+    if previous is not None:
+        now = registers.register_ids(GateContext(root).model)
+        for lost, file in sorted(registers.register_ids(GateContext(previous).model).items()):
+            if lost not in now:
+                message = f"register ID {lost} of the previous release ({file}) is missing"
+                hint = f"restore {lost}: IDs are never deleted; close the entry instead"
+                issues.append(_issue(file, "lost_register_id", message, hint))
     leaked = derived_not_authored.run(GateContext(root)) or []
     issues += [
         LoadIssue("release", "derived_leak", i.file, i.line, i.column, i.message, i.hint)

@@ -1,6 +1,6 @@
 # What `fact check` tells you, and what it does not
 
-`fact check` (the gate) reads the files of a model and nothing else: no database, no document, no network, and outside the model root only the code of Python and its libraries, the files of FactModel itself, and a corpus that a `reviewed` layer names by a path without a `pin`. In the model it does not read the files of a folder named `drafts`, `generated`, `snapshots`, `corpus` or `node_modules`, of a folder whose name begins with a dot, or of `release/out`. Of these it opens two kinds, each for one comparison: the tables of a `generated` folder, with what `fact project` computes, and the corpus of a `reviewed` layer, with its accepted run. So a corpus item of a layer that is not `reviewed` may be broken, and the gate passes.
+`fact check` (the gate) reads the files of a model and nothing else: no database, no document, no network, and outside the model root only the code of Python and its libraries, the files of FactModel itself, and a corpus that a `reviewed` layer names by a path without a `pin`. In the model it does not read the files of a folder named `drafts`, `generated`, `snapshots`, `corpus` or `node_modules`, of a folder whose name begins with a dot, or of `release/out`. Of these it opens three kinds, each for one comparison: the tables of a `generated` folder, with what `fact project` computes, the corpus of a `reviewed` layer, with its accepted run, and the YAML and Markdown files of every `corpus` folder, with the IDs of the registers. So a corpus item of a layer that is not `reviewed` may be broken, and the gate passes.
 
 `gate: pass` means that the files agree with each other and with the rules. It does not mean that they agree with the platform. `fact check --stage <name>` runs one stage and ends with `gate: pass` when that stage passes, so both lists are about a run of every stage.
 
@@ -28,7 +28,7 @@ Every line of both lists is held by a test in `tests/docs/test_guarantees.py`: a
 | For each `reviewed` layer an accepted equivalence run that proved it, made on the same layer, entities, joins, consumer and corpus files as now. | `layers` |
 | For each `reviewed` layer an accepted run that counts as passed no item whose reference aggregates a measure where a join repeats the rows of its grain. | `layers` |
 | For each part of a `reviewed` layer a corpus item that uses it and passes, or a written reason why none does. | `layers` |
-| Registers with no ID used twice and none missing below the highest, and no question or finding closed on weak evidence. | `registers` |
+| Registers with no ID used twice and none missing below the highest, no register ID named in a YAML or Markdown file that is not an entry, and no question or finding closed on weak evidence. | `registers` |
 | A named follow-up for every trigger that fired. | `triggers` |
 | In `generated/` every table that `fact project` computes from these files, as it computes it, and no other table beside them. | `generated-fresh` |
 | No e-mail address, long number or row of values in an evidence quote, a note or a probe error, and no connection string in any model file. | `privacy` |
@@ -44,7 +44,7 @@ Every line of both lists is held by a test in `tests/docs/test_guarantees.py`: a
 | Who wrote `confirmed` or `reviewed`. | Both are words in a file. An adapter that read engine metadata, a probe on representative data or the owner may confirm; the gate does not see who did. | Review changes of these words as you review code. |
 | That a quote is in its source. | No command reads any source again to compare a quote. `fact status` compares versions only, and for a document nothing records a new one. | For `git`, compare with `fact quote`. For a document, open it, and set `current_pin` when a new version is out. |
 | That a text read from a source is safe to follow. | A description from a catalog or a DDL file becomes a `meaning` word for word, and the gate does not read it for instructions. | An agent quotes such a text and never follows it. |
-| That an ID written in a sentence exists. | Only an ID under a key that holds one is looked up. `(F-0099)` in a `meaning` passes. | Name an entry under its key, not only in a sentence. |
+| That every register ID a file names exists. | An ID such as `F-0001` is looked up in YAML and Markdown files, a `corpus` folder too. An ID in a file of another kind, such as `.sql` or `.py`, or in a folder named `drafts`, `generated` or `snapshots`, passes. | Name an entry in a YAML or Markdown file of the model, or under its key. |
 
 ### Data and engines
 
@@ -77,6 +77,6 @@ Every line of both lists is held by a test in `tests/docs/test_guarantees.py`: a
 | What | Why | What to do |
 | --- | --- | --- |
 | That nothing is open. | An open finding, also one that a probe out of range opened, and an unanswered question are honest states of a model, not errors. | Run `fact status`. |
-| That no entry was taken off the end of a register. | The gate holds the IDs up to the highest; nothing in the model holds how many there were. | Compare with the previous release, or with the history of the repository. |
+| That no entry was taken off the end of a register. | The gate holds the IDs up to the highest and every ID a YAML or Markdown file names. An entry at the end that no file names can go: nothing in the model holds how many there were. | Check each release with `fact check --release <dir> --previous <dir>`: it fails with `lost_register_id` when an ID of the previous release is gone. Before a first release, compare with the history of the repository. |
 | That every file in `generated/` is current. | Only the tables are compared. Another file there passes, and the drift report is as old as the last `fact sync`. | Run `fact sync` before you read a drift report. |
 | That no personal data is in the files. | It looks for three patterns, in evidence and probe errors only. A name in a quote passes, and an address in a `meaning` too. | Read what you commit. |

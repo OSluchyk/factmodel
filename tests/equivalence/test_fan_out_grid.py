@@ -18,6 +18,8 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+import sqlglot
+from sqlglot.optimizer.scope import traverse_scope
 
 from factmodel.equivalence import compare
 from factmodel.equivalence import trace as tracing
@@ -224,7 +226,7 @@ ONCE = (
     "SELECT SUM(z.Total) FROM invoice AS z WHERE z.InvoiceId IN (SELECT InvoiceId FROM "
     "invoice_line)"
 )
-# forms an analyst writes, found by a review of 0.7.1: name, measure, text, truth. Each is
+# forms an analyst writes, found by reviews of 0.7.1 and 0.7.3: name, measure, text, truth. Each is
 # caught, a form the page names (FORMS), or right and not flagged.
 WRITTEN = [
     (
@@ -373,6 +375,48 @@ WRITTEN = [
         "SELECT y.InvoiceLineId AS k, (SELECT SUM(z.Total) FROM invoice AS z WHERE z.InvoiceId = "
         "y.InvoiceId) AS v FROM invoice_line AS y",
     ),
+    (
+        "grouped by the line key, summed again",
+        "inv_total",
+        f"SELECT SUM(v) FROM (SELECT l.InvoiceLineId, SUM(i.Total) AS v FROM invoice AS i JOIN "
+        f"invoice_line AS l ON {IL} GROUP BY l.InvoiceLineId)",
+        ONCE,
+    ),
+    (
+        "grouped by the line key, summed again by a bare name",
+        "inv_total",
+        f"SELECT SUM(v) FROM (SELECT l.InvoiceLineId, SUM(i.Total) AS v FROM invoice AS i JOIN "
+        f"invoice_line AS l ON {IL} GROUP BY l.InvoiceLineId) AS g",
+        ONCE,
+    ),
+    (
+        "grouped by the line key, passed on, then summed",
+        "inv_total",
+        f"SELECT SUM(w) FROM (SELECT v AS w FROM (SELECT l.InvoiceLineId, SUM(i.Total) AS v FROM "
+        f"invoice AS i JOIN invoice_line AS l ON {IL} GROUP BY l.InvoiceLineId) AS g) AS h",
+        ONCE,
+    ),
+    (
+        "grouped by the line key, another output summed",
+        "inv_total",
+        f"SELECT SUM(n) FROM (SELECT l.InvoiceLineId, COUNT(*) AS n, SUM(i.Total) AS v FROM "
+        f"invoice AS i JOIN invoice_line AS l ON {IL} GROUP BY l.InvoiceLineId)",
+        "SELECT COUNT(*) FROM invoice_line AS y JOIN invoice AS z ON z.InvoiceId = y.InvoiceId",
+    ),
+    (
+        "lines grouped by their own key in a derived table",
+        "inv_total",
+        "SELECT SUM(i.Total) FROM invoice AS i JOIN (SELECT InvoiceLineId, InvoiceId FROM "
+        "invoice_line GROUP BY InvoiceLineId) AS q ON q.InvoiceId = i.InvoiceId",
+        ONCE,
+    ),
+    (
+        "a UNION ALL of the lines in a CTE",
+        "inv_total",
+        "WITH q AS (SELECT InvoiceId FROM invoice_line UNION ALL SELECT InvoiceId FROM "
+        "invoice_line) SELECT SUM(i.Total) FROM invoice AS i JOIN q ON q.InvoiceId = i.InvoiceId",
+        ONCE,
+    ),
 ]
 
 Text = tuple[str, str, bool, str, str]  # name, measure, safe, text, truth
@@ -474,11 +518,11 @@ def random_texts(count, seed):
 # what the check gives for a text: the measures it names as repeated
 Check = Callable[[str], set[str]]
 
-# the six numbers of the built grid: the 215 texts of round 63 and the 19 written forms
+# the six numbers of the built grid: the 215 texts of round 63 and the 25 written forms
 BUILT = {
-    "repeats, flagged": 100,
-    "missed": 12,
-    "right": 59,
+    "repeats, flagged": 103,
+    "missed": 14,
+    "right": 60,
     "safe": 62,
     "false flag": 1,
     "safe flagged": 0,
@@ -495,6 +539,10 @@ RANDOM = {
 FORMS = {
     "a join by an inequality too": "the join condition holds an OR",
     "lines grouped in a derived table": "the many side comes through a derived table or CTE that "
+    "does more than read one table row for row",
+    "lines grouped by their own key in a derived table": "the many side comes through a derived "
+    "table or CTE that does more than read one table row for row",
+    "a UNION ALL of the lines in a CTE": "the many side comes through a derived table or CTE that "
     "does more than read one table row for row",
     "summed first, then joined and summed again": "summed in a CTE, then joined and summed again",
     "COUNT(*) for a count measure": "COUNT(*) for a count measure",
@@ -586,7 +634,7 @@ def test_the_built_grid(grid: tuple[Model, Layer, sqlite3.Connection]) -> None:
     model, layer, conn = grid
     seen, names = judge(model, layer, conn, texts(), _trace(model, layer))
     assert verdict(seen, names, BUILT) == []
-    assert sum(seen.values()) == 234
+    assert sum(seen.values()) == 240
     assert {name.split(", by ")[0] for name in names["missed"]} == set(FORMS)
     assert set(names["false flag"]) == set(FALSE_FLAGS)
 
@@ -612,6 +660,12 @@ VERDICTS = {
     "one line of each track": "repeats, flagged",
     "the first line of each track, correlated": "repeats, flagged",
     "grouped by the line key": "right",
+    "grouped by the line key, summed again": "repeats, flagged",
+    "grouped by the line key, summed again by a bare name": "repeats, flagged",
+    "grouped by the line key, passed on, then summed": "repeats, flagged",
+    "grouped by the line key, another output summed": "right",
+    "lines grouped by their own key in a derived table": "missed",
+    "a UNION ALL of the lines in a CTE": "missed",
 }
 
 
@@ -699,3 +753,23 @@ def test_the_page_d029_and_the_vocabulary_name_the_forms_and_numbers_of_the_grid
     )
     assert numbers in d029
     assert f"A grid of {sum(BUILT.values())} built texts" in d029
+    # a GROUP BY of a key counts only while no outer query sums its groups again
+    vocabulary = " ".join((ROOT / "spec" / "VOCABULARY.md").read_text(encoding="utf-8").split())
+    assert "a key of that side whose aggregates no outer query adds up again" in vocabulary
+
+
+def test_an_outer_sum_by_a_bare_name_is_read_on_sql_that_is_not_qualified() -> None:
+    """When qualify fails the trace reads the SQL as written: a bare name in the outer query is a
+    column of its one source, and with two sources it is not taken."""
+    groups = (
+        "(SELECT l.InvoiceLineId, SUM(i.Total) AS v FROM invoice AS i JOIN invoice_line AS l "
+        f"ON {IL} GROUP BY l.InvoiceLineId) AS g"
+    )
+    for outer, summed in (
+        (f"SELECT SUM(v) FROM {groups}", True),
+        (f"SELECT SUM(g.v) FROM {groups} JOIN customer AS c ON c.CustomerId = 1", True),
+        (f"SELECT SUM(v) FROM {groups} JOIN customer AS c ON c.CustomerId = 1", False),
+    ):
+        scopes = traverse_scope(sqlglot.parse_one(outer))
+        inner = next(s for s in scopes if s.expression.args.get("group") is not None)
+        assert tracing._summed_again(inner, scopes, frozenset({"v"})) is summed, outer

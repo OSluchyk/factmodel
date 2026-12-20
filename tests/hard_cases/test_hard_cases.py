@@ -126,6 +126,7 @@ def test_expression_join_probes_count_on_sqlite(tmp_path: Path) -> None:
 CODES = {
     "authored-scope": ["derived_key"],
     "deleted-finding": ["missing_register_id"],
+    "named-finding-missing": ["unknown_register_id"],
     "duplicate-key": ["yaml"],
     "evidence-not-finite": ["non_finite_measurement"],
     "key-not-unique-unique-basis": ["residue", "non_unique_target"],

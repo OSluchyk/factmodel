@@ -464,14 +464,16 @@ def _one_row(
     base: dict[int, Column],
     names: _Names,
     model: Model,
+    summed_again: bool = False,
 ) -> dict[str, list[frozenset[str]]]:
     """Entity -> the sets of its columns for each value of which this SELECT keeps at most one
     of its rows. An empty set: at most one row in all, or in each group. Two forms are read:
     a GROUP BY that holds a key of the entity, and its key compared in WHERE or ON with the
-    MIN or MAX of the key per group (``_one_per_group``)."""
+    MIN or MAX of the key per group (``_one_per_group``). A GROUP BY keeps the rows, it only
+    parts them: it counts only when no outer query adds up the groups' aggregates again."""
     out: dict[str, list[frozenset[str]]] = {}
     group = select.args.get("group")
-    if group is not None:
+    if group is not None and not summed_again:
         grouped: dict[str, set[str]] = {}
         for node in group.expressions:
             if isinstance(node, exp.Column) and id(node) in base:
@@ -540,6 +542,44 @@ def _one_per_group(
             return None
         fields.add(found[1].lower())
     return entity, frozenset(fields)
+
+
+ADDING = (exp.Sum, exp.Avg, exp.Count)
+
+
+def _summed_again(scope: Scope, scopes: list[Scope], carried: frozenset[str]) -> bool:
+    """An outer query reads an output of this scope named in ``carried`` (one that holds the
+    aggregate of a measure) into a SUM, AVG or COUNT of its own, directly or through outer
+    queries that pass it on: the groups of this scope are added up again, so each row its joins
+    repeat counts once per group."""
+    if not carried or not isinstance(scope.expression, exp.Select):
+        return False
+    for outer in scopes:
+        for alias, (_, source) in outer.selected_sources.items():
+            if source is not scope:
+                continue
+            alone = len(outer.selected_sources) == 1
+
+            def mine(col: exp.Column, alias: str = alias, alone: bool = alone) -> bool:
+                taken = col.table == alias or (col.table == "" and alone)
+                return taken and col.name.lower() in carried
+
+            for node in _aggregate_nodes(outer):
+                kind = _kind(node)
+                if kind is None or kind[0] not in ADDING or kind[1]:
+                    continue
+                if any(mine(col) for col in _value_columns(node)):
+                    return True
+            if not isinstance(outer.expression, exp.Select):
+                continue
+            passed = frozenset(
+                select.alias_or_name.lower()
+                for select in outer.expression.selects
+                if any(mine(col) for col in select.find_all(exp.Column))
+            )
+            if _summed_again(outer, scopes, passed):
+                return True
+    return False
 
 
 def _many_side(edge: fan_out.Edge) -> str | None:
@@ -638,24 +678,35 @@ def _repeated(
             continue
         for col in select.find_all(exp.Column):
             here(col)  # a GROUP BY or IN column: its base, where it has one
-        one_row = _one_row(select, own, base, names, model)
-        declared = [
-            e
-            for e in declared
-            if not any(
-                group <= many_columns.get(e.ref, frozenset())
-                for group in one_row.get(_many_side(e) or "", [])
-            )
-        ]
+
+        def kept(
+            rows: dict[str, list[frozenset[str]]], declared: list[fan_out.Edge] = declared
+        ) -> list[fan_out.Edge]:
+            """The joins whose many side these rows do not keep to one row per join key."""
+            return [
+                e
+                for e in declared
+                if not any(
+                    group <= many_columns.get(e.ref, frozenset())
+                    for group in rows.get(_many_side(e) or "", [])
+                )
+            ]
+
+        alone = kept(_one_row(select, own, base, names, model))
+        again = kept(_one_row(select, own, base, names, model, summed_again=True))
         for node in _aggregate_nodes(scope):
             kind = _kind(node)
             if kind is None or not here(node):
                 continue
             columns = frozenset(base[id(c)] for c in _value_columns(node))
+            outputs = frozenset(
+                s.alias_or_name.lower() for s in select.selects if any(n is node for n in s.walk())
+            )
+            joins = again if _summed_again(scope, scopes, outputs) else alone
             for measure, aggregates in wanted:
                 if (kind, columns) not in aggregates or measure.grain.entity not in entities:
                     continue
-                refs = fan_out.repeating(measure.grain.entity, declared)
+                refs = fan_out.repeating(measure.grain.entity, joins)
                 if refs:
                     found.add(f"{measure.id} over {', '.join(refs)}")
     return tuple(sorted(found))

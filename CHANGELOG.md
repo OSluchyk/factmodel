@@ -2,6 +2,23 @@
 
 Newest first. Every entry says what changed and why.
 
+## 0.7.4 - 2026-12-20
+
+Two defect fixes (D-018) and a line of the roadmap. A sum of groups made by the line key and summed again is caught again, as up to 0.7.2; a register ID named in a model file must be an entry, and a release check compares the registers with the previous release. No schema or decision changes; the schemas are unchanged (2.4.0).
+
+- **Caught again (D-029).** 0.7.3 took a `GROUP BY` of a key of the many side as keeping one row per key, also when an outer query added up the groups again: `SELECT SUM(v) FROM (SELECT l.InvoiceLineId, SUM(i.Total) AS v ... GROUP BY l.InvoiceLineId)` counts each invoice once per line and was not flagged. Why: a `GROUP BY` parts the rows and drops none; it keeps the sum of each group right, not a sum of the groups. Such a `GROUP BY` now counts only when no outer query reads an aggregate it outputs into a `SUM`, `AVG` or `COUNT`.
+- **The grid** holds that form and two more of the named form "a derived table or CTE that does more than read one table row for row" (lines grouped by their own key, a `UNION ALL` of the lines): 240 built texts, 103 that repeat are flagged, 14 missed (each one of the five named forms), 60 right and not flagged, among them a sum of another output of those groups. D-029 says so under each changed bullet; its decision is unchanged.
+- **A register ID named in a file must exist** (gate code `unknown_register_id`, stage `registers`). The vocabulary says register IDs are never deleted, but the gate held that only for an ID below the highest: the last finding could be deleted while six files still named it, and `(F-0099)` written in a `meaning` passed. Now every `F-`, `E-`, `H-` or `D-` ID with four digits in a YAML or Markdown file of the model, a `corpus` folder too, must be an entry of its register. Not read: files of another kind (`.sql`, `.py`), and folders named `drafts`, `generated` or `snapshots`. A decision of the framework (`D-021`) has three digits and is not taken. An ID below the highest is still reported once, as `missing_register_id`.
+- **A release keeps the register IDs of the one before** (code `lost_register_id`, stage `release` of `fact check --release <dir> --previous <dir>`). It closes the case no file names: the last entry of a register, deleted. Before a first release such an entry can still go; `docs/guarantees.md` says so.
+- **Roadmap.** M4 "the QCEW model run on the real BLS files" is marked done since 0.3.0: 440 published area slices, 43 corpus items checked against the raw slices by `examples/qcew/scripts/check_corpus.py`, the run kept as `examples/qcew/equivalence/qcew-duckdb-real@2026-11-28.md`. The accepted run stays on seeded SQLite rows so that CI can reproduce it, and the corpus was written by the project. What is left of M4 is a model set up from the docs alone by someone outside the project; a consumer proven on a real corpus stays under M3.
+
+**What changes for a model that exists**
+
+- A reference of the form above (a `GROUP BY` of a key of the many side, its sums summed again by an outer query) is an `error` again, as in 0.7.0 to 0.7.2; if a `reviewed` layer's accepted run counts it as passed, `fact check` fails with `repeated_reference`. To get green again: correct the reference so the rows of the grain are distinct before the aggregate, or record a finding on the item (with an `untested` reason when no other item passes for the measure), then `fact equivalence run`, `fact equivalence accept` and `fact check`.
+- A model that names a register ID that is no entry fails `fact check` with `unknown_register_id`, at the file, line and column of each name. To get green again: if the entry was deleted, restore its file from the history of the repository (IDs are never deleted; close the entry instead), or correct the ID where it is named. Then run `fact check`.
+- A release built from a model that lost a register ID fails `fact check --release <new> --previous <old>` with `lost_register_id`. Restore the entry in the model and build the release again.
+- The three examples are unchanged and pass.
+
 ## 0.7.3 - 2026-12-20
 
 The check of a reference that repeats rows (D-029) reads the forms an analyst writes. A review of 0.7.1 found seven forms it missed and two right references it flagged. No schema, gate code or decision changes; the schemas are unchanged (2.4.0).

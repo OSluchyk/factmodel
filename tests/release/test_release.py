@@ -243,3 +243,18 @@ def test_a_release_without_version_or_release_notes_fails_the_release_check(
     assert [(i.code, i.message) for i in report.stages[-1].issues] == [
         ("missing", "RELEASE_NOTES.md is missing")
     ]
+
+
+def test_a_release_that_lost_a_register_id_fails(tmp_path: Path) -> None:
+    root = _copy(tmp_path, "qcew")
+    before, out = tmp_path / "v1", tmp_path / "v2"
+    build(root, before, "0.1.0", DAY)
+    shutil.copytree(before, out)
+    assert check(out, previous=before).passed
+    (out / "registers" / "findings" / "F-0013.yaml").unlink()  # the last finding, gone
+    failed = check(out, previous=before)
+    assert failed.failed == ["release"]
+    assert [i.code for i in failed.stages[-1].issues] == ["lost_register_id"]
+    assert check(out).passed  # without the previous release nothing holds how many there were
+    cli = runner.invoke(app, ["check", "--release", str(out), "--previous", str(before)])
+    assert cli.exit_code == 1 and "register ID F-0013 of the previous release" in cli.output

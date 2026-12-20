@@ -99,10 +99,12 @@ INTRO: dict[str, list[str]] = {
         f"{HERE}::test_the_page_names_every_folder_the_loader_skips",
         f"{HERE}::test_a_broken_file_in_a_skipped_folder_passes",
     ],
-    "Of these it opens two kinds, each for one comparison: the tables of a `generated` folder, "
-    "with what `fact project` computes, and the corpus of a `reviewed` layer, with its accepted "
-    "run.": [
+    "Of these it opens three kinds, each for one comparison: the tables of a `generated` "
+    "folder, with what `fact project` computes, the corpus of a `reviewed` layer, with its "
+    "accepted run, and the YAML and Markdown files of every `corpus` folder, with the IDs of the "
+    "registers.": [
         f"{HERE}::test_the_gate_opens_only_what_the_page_names",
+        f"{HERE}::test_a_register_id_named_in_text_must_be_an_entry",
         f"{STAGE}[generated-fresh]",
         f"{PRINTS}::test_a_change_that_matters_names_its_part",
     ],
@@ -332,17 +334,20 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
-        "Registers with no ID used twice and none missing below the highest, and no question or "
-        "finding closed on weak evidence.",
+        "Registers with no ID used twice and none missing below the highest, no register ID "
+        "named in a YAML or Markdown file that is not an entry, and no question or finding closed "
+        "on weak evidence.",
         "registers",
     ): (
-        "missing_register_id duplicate_id weak_answer weak_resolution",
+        "missing_register_id duplicate_id unknown_register_id weak_answer weak_resolution",
         [
             f"{STAGE}[registers]",
             f"{GATE}::test_reused_register_id_fails_registers",
             f"{GATE}::test_answer_with_retracted_evidence_fails_registers",
             f"{GATE}::test_a_resolution_with_retracted_evidence_fails_registers",
             f"{HERE}::test_the_last_entry_of_a_register_may_go",
+            f"{HARD}[named-finding-missing]",
+            f"{HERE}::test_a_register_id_named_in_text_must_be_an_entry",
         ],
     ),
     ("A named follow-up for every trigger that fired.", "triggers"): (
@@ -415,11 +420,13 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "An agent quotes such a text and never follows it.",
     ): [f"{HERE}::test_a_text_read_from_a_source_is_a_meaning_word_for_word"],
     (
-        "That an ID written in a sentence exists.",
-        "Only an ID under a key that holds one is looked up. `(F-0099)` in a `meaning` passes.",
-        "Name an entry under its key, not only in a sentence.",
+        "That every register ID a file names exists.",
+        "An ID such as `F-0001` is looked up in YAML and Markdown files, a `corpus` folder too. "
+        "An ID in a file of another kind, such as `.sql` or `.py`, or in a folder named "
+        "`drafts`, `generated` or `snapshots`, passes.",
+        "Name an entry in a YAML or Markdown file of the model, or under its key.",
     ): [
-        f"{HERE}::test_an_id_in_a_sentence_is_not_looked_up",
+        f"{HERE}::test_an_id_in_another_kind_of_file_is_not_looked_up",
         f"{CODES}::test_a_hazard_or_a_decision_that_is_not_registered_fails_references",
     ],
     (
@@ -573,9 +580,16 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     ],
     (
         "That no entry was taken off the end of a register.",
-        "The gate holds the IDs up to the highest; nothing in the model holds how many there were.",
-        "Compare with the previous release, or with the history of the repository.",
-    ): [f"{HERE}::test_the_last_entry_of_a_register_may_go"],
+        "The gate holds the IDs up to the highest and every ID a YAML or Markdown file names. An "
+        "entry at the end that no file names can go: nothing in the model holds how many there "
+        "were.",
+        "Check each release with `fact check --release <dir> --previous <dir>`: it fails with "
+        "`lost_register_id` when an ID of the previous release is gone. Before a first release, "
+        "compare with the history of the repository.",
+    ): [
+        f"{HERE}::test_the_last_entry_of_a_register_may_go",
+        "release/test_release.py::test_a_release_that_lost_a_register_id_fails",
+    ],
     (
         "That every file in `generated/` is current.",
         "Only the tables are compared. Another file there passes, and the drift report is as old "
@@ -1294,7 +1308,8 @@ def test_the_gate_opens_only_what_the_page_names(
         if not _skipped(parts):
             continue
         table = parts[-2] == "generated" and path.suffix == ".tsv"
-        if not table and not any(path.is_relative_to(c) for c in corpora):
+        ids = "corpus" in parts[:-1] and path.suffix in (".yaml", ".yml", ".md")  # register IDs
+        if not table and not ids and not any(path.is_relative_to(c) for c in corpora):
             wrong.append(str(path))
     assert wrong == []
     opened = {Path(n).resolve() for _, n in audit}
@@ -1352,11 +1367,54 @@ def test_a_text_read_from_a_source_is_a_meaning_word_for_word(tmp_path: Path) ->
     assert run_gate(root).passed
 
 
-def test_an_id_in_a_sentence_is_not_looked_up(tmp_path: Path) -> None:
+def _qcew(tmp_path: Path) -> Path:
+    root = tmp_path / "qcew"
+    ignore = shutil.ignore_patterns("*.duckdb", "raw", "out")
+    shutil.copytree(EXAMPLES / "qcew", root, ignore=ignore)
+    return root
+
+
+def _register_codes(root: Path) -> list[tuple[str, str]]:
+    return [(s.name, i.code) for s in run_gate(root).stages for i in s.issues]
+
+
+def test_a_register_id_named_in_text_must_be_an_entry(tmp_path: Path) -> None:
+    # the four rows of the table of issue 5, on copies of QCEW
+    assert run_gate(_qcew(tmp_path / "none")).passed
+    last = _qcew(tmp_path / "last")
+    (last / "registers" / "findings" / "F-0013.yaml").unlink()
+    codes = _register_codes(last)
+    assert set(codes) == {("registers", "unknown_register_id")}
+    named = {i.file for s in run_gate(last).stages for i in s.issues}
+    assert {"README.md", "CHANGELOG.md", "semantic/employment-wages/layer.yaml"} <= named
+    assert any(name.startswith("semantic/employment-wages/corpus/") for name in named)
+    middle = _qcew(tmp_path / "middle")
+    (middle / "registers" / "findings" / "F-0006.yaml").unlink()
+    assert _register_codes(middle) == [("registers", "missing_register_id")]
+    sentence = _qcew(tmp_path / "sentence")
+    entity = sentence / "physical" / "entities" / "area_titles.yaml"
+    text = entity.read_text(encoding="utf-8").replace(
+        "loaded unchanged.", "loaded unchanged (F-0099).", 1
+    )
+    entity.write_text(text, encoding="utf-8")
+    assert _register_codes(sentence) == [("registers", "unknown_register_id")]
+    # a Markdown file of the model is read too; a decision of the framework is not an ID
+    readme = _qcew(tmp_path / "readme")
+    with (readme / "README.md").open("a", encoding="utf-8") as out:
+        out.write("\nSee E-0042 and D-021.\n")
+    assert _register_codes(readme) == [("registers", "unknown_register_id")]
+
+
+def test_an_id_in_another_kind_of_file_is_not_looked_up(tmp_path: Path) -> None:
     root = _copy_clean(tmp_path)
     assert not (root / "registers" / "findings" / "F-0099.yaml").exists()
-    _edit(root, "meaning: Identifier.", "meaning: Identifier (F-0099).", USERS)
+    (root / "measurements").mkdir(exist_ok=True)
+    (root / "measurements" / "check.sql").write_text("-- F-0099\nSELECT 1\n", "utf-8")
+    (root / "drafts").mkdir(exist_ok=True)
+    (root / "drafts" / "note.md").write_text("F-0099 is next.\n", "utf-8")
     assert run_gate(root).passed
+    _edit(root, "meaning: Identifier.", "meaning: Identifier (F-0099).", USERS)
+    assert _register_codes(root) == [("registers", "unknown_register_id")]
 
 
 def test_the_last_entry_of_a_register_may_go(tmp_path: Path) -> None:

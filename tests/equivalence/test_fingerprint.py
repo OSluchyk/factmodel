@@ -151,16 +151,22 @@ CHANGES = {
         "corpus",
         lambda r: _edit(r, f"{CORPUS}/total-2024.yaml", "mode: same_rows", "mode: same_count"),
     ),
-    "corpus finding": (
-        "corpus",
-        lambda r: _edit(
-            r,
-            f"{CORPUS}/total-2024.yaml",
-            "mode: same_rows\n",
-            "mode: same_rows\nfinding: F-0001\n",
-        ),
-    ),
+    "corpus finding": ("corpus", lambda r: _name_a_finding(r)),
 }
+
+
+def _name_a_finding(root: Path) -> None:
+    """The item names a finding the model holds: a finding that is no entry fails registers."""
+    finding = root / "registers" / "findings" / "F-0001.yaml"
+    finding.parent.mkdir(parents=True, exist_ok=True)
+    finding.write_text(
+        "kind: finding\nid: F-0001\ntitle: The total of 2024 is not yet right\nstatus: open\n"
+        "opened_on: '2026-12-20'\ndescription: The consumer gives another total.\n",
+        encoding="utf-8",
+    )
+    _edit(
+        root, f"{CORPUS}/total-2024.yaml", "mode: same_rows\n", "mode: same_rows\nfinding: F-0001\n"
+    )
 
 
 @pytest.mark.parametrize("change", sorted(CHANGES))

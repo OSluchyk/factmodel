@@ -16,17 +16,33 @@ uv run ruff check .
 uv run ruff format --check .
 uv run mypy src
 docker compose up -d --wait
-FACT_PG_DSN=postgresql://postgres@localhost:55432/postgres uv run pytest -q
+FACT_PG_DSN=postgresql://postgres@localhost:55432/postgres uv run pytest -q -n auto
 uv run fact check --root examples/chinook
 uv run fact check --root examples/qcew
 uv run fact check --root examples/tpch
 ```
 
-`compose.yaml` starts a local PostgreSQL that holds only synthetic rows; without `FACT_PG_DSN`, the PostgreSQL tests are skipped. With `FACT_NAME_GRID=1` the suite also tries every word of the language as a name, which takes minutes; set it after a change to the DDL reader. CI always sets it. For the documentation site, run `uv run mkdocs build --strict`.
+`compose.yaml` starts a local PostgreSQL that holds only synthetic rows; without `FACT_PG_DSN`, the PostgreSQL tests are skipped. With `FACT_NAME_GRID=1` the suite also tries every word of the language as a name, which takes minutes; set it after a change to the DDL reader. The night run of CI sets it. `-n auto` (pytest-xdist) runs the tests on every core; tests that write the same files of the tree carry the same `xdist_group` mark and run on one worker (`--dist=loadgroup` is in `pyproject.toml`). For the documentation site, run `uv run mkdocs build --strict`.
 
 Optional: `uv run pre-commit install` runs ruff and the file hygiene hooks on every commit.
 
-CI (`.github/workflows/ci.yml`) runs the same steps on every push and pull request.
+CI (`.github/workflows/ci.yml`) runs once per commit:
+
+- **Pull request** (job `check`): the locked dependencies, the whole suite with PostgreSQL on every core (`pytest -q -n auto`), the package, the site and the three gates. A new push to the branch cancels the run before it.
+- **Push to `main`** (job `check`): the same, on the merge commit. That is the commit a release tags.
+- **Each night and on demand** (Actions, ci, Run workflow; jobs `heavy` and `fresh`): the suite with `FACT_NAME_GRID=1` and `FACT_ALL_CODES=1`, and the suite on the newest dependencies and Python 3.13. Nightly, not weekly, so a merge of the day is checked by the grids before the next release; the release block reads the last of these runs.
+- A pushed branch without a pull request, and a tag, run nothing.
+
+## From a change to a release
+
+A change does not need a release. Each change ends in a merge; a release is made when the owner asks for one.
+
+1. **The change.** A branch, the change with its tests, and a `CHANGELOG.md` entry under `## Unreleased` (at the top, made by the first change after a release). The version in `pyproject.toml` does not change.
+2. **The merge block**, `scripts/release/merge.sh` (copied to `_work/merge-<issue>.sh`, the messages in `_work/merge-<issue>/`): the checks above once (locked, PostgreSQL, `-n auto`), commit, push, pull request, CI of the pull request watched, `gh pr merge --merge`, CI of `main` on the merge commit watched. A merge commit, not a fast-forward: `gh` has no fast-forward merge, and the merge commit is the commit CI of `main` checks and a release tags. Each step prints its name; a step whose work is done is skipped when the block runs again.
+3. **A release, when asked.** A pull request turns `## Unreleased` into `## <version> - <date>` and sets the version in `pyproject.toml` and the README links; it is merged with the merge block. Then **the release block**, `scripts/release/release.sh` (copied to `_work/release-<version>.sh`), checks that the head of `main` is that commit and that its `ci` run passed, and reads the last night run. It does not run the suite again. Then the version, the three gates, `uv build`, `twine check --strict`, the tag, the GitHub release, the `publish` run watched, and `fact demo` from PyPI. It takes under 15 minutes when CI is green.
+4. **A regression of a published release** may get a patch release of its own right after its merge; the issue says so.
+
+An agent that makes the change runs the checks once (locked dependencies, PostgreSQL, `FACT_NAME_GRID=1`, `-n auto`) and its breaks. The other combinations (newest dependencies, without PostgreSQL) are CI's.
 
 ## Rules
 

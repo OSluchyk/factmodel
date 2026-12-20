@@ -42,6 +42,8 @@ def test_schema_reference_has_a_page_per_file_kind() -> None:
 
 
 @pytest.mark.skipif(shutil.which("mkdocs") is None, reason="mkdocs not installed")
+# writes docs/_site/pages, as test_readme.py does: one worker of pytest-xdist runs both
+@pytest.mark.xdist_group("site_pages")
 def test_site_builds_strictly(tmp_path: Path) -> None:
     env = {**os.environ, "NO_MKDOCS_2_WARNING": "1"}
     done = subprocess.run(

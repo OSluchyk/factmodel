@@ -84,6 +84,7 @@ dev = [
     "dbt-duckdb>=1.11.1",
     "twine>=7.0.0",
     "mkdocs-material>=9.8.0",
+    "pytest-xdist>=3.6",
 ]
 
 [tool.uv.sources]
@@ -133,3 +134,6 @@ strict = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# With -n (pytest-xdist), tests marked with the same xdist_group run on one worker: they write
+# the same files of the tree (docs/_site/pages).
+addopts = "--dist=loadgroup"

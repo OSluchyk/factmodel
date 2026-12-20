@@ -10,6 +10,10 @@ on the order the tests run in. Issues made in a subprocess (the installed wheel)
 The plugin also keeps the codes by the test that made them. With ``FACT_ALL_CODES=1`` the session
 fails when a line of the first list of ``docs/guarantees.md`` stands for a code that none of the
 tests it names produced (``HAS`` in ``tests/docs/test_guarantees.py``).
+
+Under pytest-xdist (``-n``) each worker keeps the codes of its own tests and sends them to the
+controller when it ends (``workeroutput``); the controller adds them up and judges the whole
+run. A worker never judges: it holds a part of the suite.
 """
 
 import os
@@ -71,9 +75,36 @@ def unbound() -> list[str]:
     return out
 
 
+def export() -> dict[str, Any]:
+    """The codes of this process, as plain lists a worker can send."""
+    return {
+        "produced": sorted(PRODUCED),
+        "by_test": {test: sorted(codes) for test, codes in BY_TEST.items()},
+    }
+
+
+def absorb(output: dict[str, Any] | None) -> None:
+    """Add the codes a worker sent to those of this process."""
+    if not output:
+        return
+    PRODUCED.update(output["produced"])
+    for test, codes in output["by_test"].items():
+        BY_TEST.setdefault(test, set()).update(codes)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: Any, error: Any) -> None:
+    absorb(getattr(node, "workeroutput", {}).get("fact_codes"))
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if os.environ.get("FACT_ALL_CODES") != "1":
+        return
+    workeroutput = getattr(session.config, "workeroutput", None)
+    if workeroutput is not None:
+        # an xdist worker: send the codes, the controller judges the whole run
+        workeroutput["fact_codes"] = export()
         return
     missing = unproduced()
     loose = unbound()

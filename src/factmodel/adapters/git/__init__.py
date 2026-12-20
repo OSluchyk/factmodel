@@ -64,7 +64,9 @@ found by its name without its schema; its ``type`` stays the file's text. An ali
 the class of its base type, an enum ``text`` (as the live engine's ``ENUM`` is), any other created
 type (a composite, an object type, a collection, a range) ``other``, and the created type wins
 over a name sqlglot knows, but in PostgreSQL, where a type of ``pg_catalog`` written without its
-schema wins, as the server decides.
+schema wins, as the server decides. In PostgreSQL a built-in type written with the schema
+``pg_catalog`` (``pg_catalog.int4``, ``pg_catalog.money``) is read as the name without it;
+``pg_catalog.char`` is the one-byte ``"char"``. No other dialect reads a schema on a built-in type.
 A column of class ``other`` whose type no file creates and sqlglot does not know is listed under
 ``extensions.types_not_known``. Two items sqlglot reads as a column are none and are not
 held: in T-SQL an item that begins with the unquoted word ``INDEX`` (an inline index; a column of
@@ -1929,6 +1931,14 @@ POSTGRES_TYPE_WORDS = frozenset(
         *("nchar", "real", "smallint"),
     }
 )
+# PostgreSQL: a type written with the schema pg_catalog (``pg_catalog.int4``,
+# ``"pg_catalog"."timestamptz"(3)``): the name, and the modifiers. The schema is pg_catalog
+# unquoted in any case, or quoted as is; the name is one of POSTGRES_TYPES, unquoted in any case
+# or quoted as is. A word of the grammar (``integer``) names no type of pg_catalog.
+_CATALOG_TYPE = re.compile(
+    r'(?:(?i:pg_catalog)|"pg_catalog")\s*\.\s*("[^"]+"|[^\W\d][\w$]*)(\s*\(.*\))?',
+    re.DOTALL,
+)
 # the base an enum has in ``created_types``: its labels are text, as the live engine's ENUM is
 ENUM = "\0enum"
 _NAME_PART = r'"(?:[^"]|"")+"|`[^`]+`|[^\W\d][\w$#@]*'
@@ -2028,6 +2038,22 @@ class _Made:
         key = name.casefold()
         return key if key in self.made else None
 
+    def built_in(self, text: str) -> str | None:
+        """The type text without its schema when it names a built-in type with the dialect's
+        catalog schema (PostgreSQL ``pg_catalog.money`` is ``money``); None otherwise. Only
+        PostgreSQL: DuckDB, T-SQL and the other dialects keep sqlglot's reading."""
+        if not is_a(self.dialect, Postgres):
+            return None
+        match = _CATALOG_TYPE.fullmatch(text.strip())
+        if match is None:
+            return None
+        name, modifiers = match.group(1), match.group(2) or ""
+        plain = name[1:-1] if name.startswith('"') else name.lower()
+        if plain not in POSTGRES_TYPES:
+            return None
+        # the word char of the grammar is bpchar; pg_catalog.char is the one-byte type "char"
+        return ('"char"' if plain == "char" else plain) + modifiers
+
     def class_of(self, text: str, seen: frozenset[str] = frozenset()) -> str | None:
         """The class of a column whose type text names a created type; None when it names none."""
         key = self.created(text)
@@ -2046,7 +2072,8 @@ class _Made:
 
     def _read(self, text: str) -> tuple[str, bool]:
         """The class sqlglot's reading of a type text has, and whether sqlglot reads it as a type
-        it does not know."""
+        it does not know. A built-in type written with the catalog schema is read without it."""
+        text = self.built_in(text) or text
         try:
             with _sqlglot_reads():
                 made = sqlglot.parse_one(f"CREATE TABLE t (c {text})", read=self.dialect)
@@ -2079,7 +2106,10 @@ class _Made:
                 cls = self.class_of(text)
                 if cls is not None:
                     column["type_class"] = cls
-                elif column.get("type_class") == "other" and self.unknown(text):
+                    continue
+                if self.built_in(text) is not None:
+                    column["type_class"] = self._read(text)[0]
+                if column.get("type_class") == "other" and self.unknown(text):
                     unknown.append(f"{obj['name']}.{column['name']}")
         return unknown
 

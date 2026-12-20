@@ -44,6 +44,7 @@ ROWS = "adapters/test_standard_rows.py"
 SAID = "adapters/test_held_or_said.py"
 WORDS = "adapters/test_names_that_are_words.py"
 MADE = "adapters/test_created_types.py"
+CATALOG = "adapters/test_catalog_types.py"
 
 # words of the page -> the tests that hold them
 STATEMENTS: dict[str, list[str]] = {
@@ -82,6 +83,18 @@ STATEMENTS: dict[str, list[str]] = {
     "In PostgreSQL a type of `pg_catalog` wins, as the server decides": [
         f"{MADE}::test_postgresql_gives_the_columns_the_classes_the_reader_gives",
         f"{MADE}::test_the_built_in_types_of_postgresql_are_the_server_s",
+    ],
+    "A built-in type written with the schema `pg_catalog` is read as the name without it": [
+        f"{CATALOG}::test_a_built_in_type_with_pg_catalog_has_the_class_of_its_name",
+        f"{CATALOG}::test_every_type_of_pg_catalog_reads_as_its_name",
+        f"{CATALOG}::test_postgresql_judges_the_types_written_with_pg_catalog",
+    ],
+    "A name that is no type of `pg_catalog`": [
+        f"{CATALOG}::test_a_name_that_is_no_type_of_pg_catalog_stays_unknown",
+        f"{CATALOG}::test_postgresql_judges_the_types_written_with_pg_catalog",
+    ],
+    "Only PostgreSQL reads a schema on a built-in type this way": [
+        f"{CATALOG}::test_duckdb_refuses_pg_catalog_and_the_reader_lists_it",
     ],
     "A column with no type is `UNKNOWN`": [f"{LOST}::test_a_column_without_a_type_is_a_field"],
     "An array holds its element's type and `repeated: true`": [

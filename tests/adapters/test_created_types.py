@@ -349,7 +349,9 @@ def test_postgresql_gives_the_columns_the_classes_the_reader_gives() -> None:
     (rows,) = _postgres(PG_DDL, PG_CLASSES)
     objects, not_known = _read(PG_DDL, "postgres")
     got = [(f["name"], f["type_class"]) for f in objects["t"]["fields"]]
-    want = [(n, "other" if kind in ("c", "r") else type_class(text)) for n, kind, text in rows]
+    # an enum (`e`) is text; a composite (`c`) and a range (`r`) are other
+    by_kind = {"e": "text", "c": "other", "r": "other"}
+    want = [(n, by_kind.get(kind) or type_class(text)) for n, kind, text in rows]
     assert got == want
     assert not_known == []
 

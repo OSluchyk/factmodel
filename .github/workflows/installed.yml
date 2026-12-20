@@ -90,7 +90,9 @@ jobs:
           if [ -d "$RUNNER_TEMP/venv/Scripts" ]; then . "$RUNNER_TEMP/venv/Scripts/activate"; else . "$RUNNER_TEMP/venv/bin/activate"; fi
           # which line ends git wrote: CRLF on Windows, where the fingerprint must not change
           compile=factmodel/examples/chinook/consumers/filter-sql/compile.py
-          if grep -q $'\r' "$compile"; then ends=CRLF; else ends=LF; fi
+          # read as bytes: grep in Git Bash may drop the CR before it looks
+          ends=$(python -c "import sys; print('CRLF' if b'\r\n' in open(sys.argv[1], 'rb').read() else 'LF')" "$compile")
+          echo "core.autocrlf: $(git -C factmodel config --get core.autocrlf || echo unset)"
           echo "line ends: $ends"
           if [ "$RUNNER_OS" = Windows ] && [ "$ends" != CRLF ]; then exit 1; fi
           for example in chinook qcew tpch; do

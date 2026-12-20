@@ -67,7 +67,9 @@ esac
 FAKE_UV = """#!/usr/bin/env bash
 echo "uv $*" >> "$CALLS"
 case "$1" in
-  version) echo "0.0.1" ;;
+  version) echo "${UV_VERSION:-0.0.1}" ;;
+  # the gates fail, so a run that reaches them stops there
+  run) [ "$2" = fact ] && exit 1 ;;
 esac
 """
 
@@ -84,13 +86,17 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def _release(
-    tmp_path: Path, conclusion: str, night: str = "success"
+    tmp_path: Path,
+    conclusion: str,
+    night: str = "success",
+    version: str = "0.0.1",
+    changelog: str = "# Changelog\n\n## 9.9.9 - 2026-01-01\n",
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     origin = tmp_path / "origin.git"
     work = tmp_path / "work"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     _git(tmp_path, "clone", "-q", str(origin), str(work))
-    (work / "CHANGELOG.md").write_text("# Changelog\n\n## 9.9.9 - 2026-01-01\n", encoding="utf-8")
+    (work / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
     _git(work, "add", ".")
     _git(work, "commit", "-q", "-m", "one")
     _git(work, "push", "-q", "origin", "HEAD:main")
@@ -107,6 +113,7 @@ def _release(
         "VERSION": "9.9.9",
         "CONCLUSION": conclusion,
         "NIGHT": night,
+        "UV_VERSION": version,
         "CALLS": str(calls),
     }
     done = subprocess.run(
@@ -139,3 +146,22 @@ def test_the_release_block_stops_when_the_last_night_run_failed(tmp_path: Path) 
     done, calls = _release(tmp_path, "success", night="failure")
     assert "the last night run failed" in done.stderr
     assert "uv " not in calls
+
+
+@needs_bash_and_git
+def test_the_release_block_stops_on_entries_left_under_unreleased(tmp_path: Path) -> None:
+    changelog = "# Changelog\n\n## Unreleased\n\n- a change\n\n## 9.9.9 - 2026-01-01\n"
+    done, calls = _release(tmp_path, "success", version="9.9.9", changelog=changelog)
+    assert "CHANGELOG.md still has '## Unreleased'" in done.stderr
+    # it stopped before the gates, the tag and the release
+    assert "fact check" not in calls and "gh release" not in calls
+
+
+@needs_bash_and_git
+def test_the_release_block_reaches_the_gates_when_the_version_is_ready(tmp_path: Path) -> None:
+    done, calls = _release(tmp_path, "success", version="9.9.9")
+    assert "factmodel 9.9.9" in done.stdout
+    # the stand-in gate fails, so the block stops at the first gate, before tag and release
+    assert done.returncode != 0
+    assert calls.splitlines()[-1] == "uv run fact check --root examples/chinook"
+    assert "gh release" not in calls

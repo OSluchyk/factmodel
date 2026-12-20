@@ -2,6 +2,12 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-20 - The join table counts the rows with no partner
+
+**Why.** FactModel's `fact project` now writes, for each join of a layer, the rows of each side that find no row on the other side (#18). `track.to-genre` shows the 4 tracks with no genre, which `orphans_left` (0) does not count because their key is null.
+
+- `semantic/customer-purchases/generated/joins.tsv`: written again by `fact project`; no authored file changes.
+
 ## 2026-12-20 - Every line is kept unless the request asks for a genre
 
 **Why.** FactModel 0.8.0 holds that a query keeps every row of the grain of its measure (D-031). The consumer and 8 references dropped the 26 lines of 2024 of tracks with no genre from answers that named no genre.

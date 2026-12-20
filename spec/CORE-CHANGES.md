@@ -115,6 +115,7 @@ Schema version 0.1.0 covers the specification as first written and every change 
 | 2.4.0 | Framework version 0.7.0 | version | - | none |
 | 2.4.0 | A query keeps every row of the grain of its measure: a row is removed only by a filter the request asks for or a concept marked `required: true`, for the consumer and the references alike; the gate does not check it. The Chinook consumer joins `track` and `genre` only when the request needs them, and 11 references no longer join them | meaning (which answer is right for a corpus item) | D-031 | Chinook |
 | 2.4.0 | Framework version 0.8.0 | version | - | none |
+| 2.4.0 | A layer's `generated/joins.tsv` gains three columns after `status`: `source_rows_without_target`, `target_rows_without_source` and `measured_on`, from the newest `join_match` and `row_count` evidence, `not measured` where it holds none; `fact lookup --layer` prints them under each join. The fingerprint of an equivalence run covers the first six columns only, as before | additive (columns appended to a derived file; no key, no schema) | ledger | Chinook, QCEW |
 
 ## Defect fixes (D-018: CHANGELOG entry only)
 

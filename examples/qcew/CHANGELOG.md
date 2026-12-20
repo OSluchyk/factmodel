@@ -2,6 +2,12 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-20 - The join table counts the rows with no partner
+
+**Why.** FactModel's `fact project` now writes, for each join of a layer, the rows of each side that find no row on the other side (#18), read on the published BLS rows (`duckdb:qcew@2026-11-28`). No row of `qtrly` or `annual` lacks an area or an industry.
+
+- `semantic/employment-wages/generated/joins.tsv`: written again by `fact project`; no authored file changes.
+
 ## 2026-12-19 - Results for the null rates of the layer's fields
 
 **Why.** The 25 `null_rate` probes of 0.6.0 had no result, so `fact status` listed the fields as `not run`. Each now rests on a measurement.

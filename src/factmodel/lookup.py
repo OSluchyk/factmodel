@@ -3,7 +3,10 @@ hazard, in plain text, with every relationship key resolved to its join (the mod
 found when the reference consumers were written: the join behind each relationship key, and
 the value tables a request needs)."""
 
+from collections.abc import Sequence
+
 from factmodel.core import fan_out
+from factmodel.core.derived import unmatched
 from factmodel.model.loader import Model
 
 
@@ -18,6 +21,18 @@ def _hazard_lines(model: Model, ids: list[str]) -> list[str]:
         if hazard is not None:
             out.append(f"  {hazard.id} {hazard.title} ({hazard.status}): {hazard.description}")
     return out
+
+
+def _unmatched_line(model: Model, ref: str, source: str, targets: Sequence[str]) -> str:
+    """The rows of each side that find no row on the other, as ``joins.tsv`` holds them."""
+    found = unmatched(model, ref)
+    if found.pin is None:
+        return "rows with no partner: not measured (no join_match evidence)"
+    sides = [
+        f"{source} {'not measured' if found.source is None else found.source}",
+        f"{', '.join(targets)} {'not measured' if found.target is None else found.target}",
+    ]
+    return f"rows with no partner (an inner join drops them): {', '.join(sides)}; on {found.pin}"
 
 
 def layer(model: Model, layer_id: str) -> list[str]:
@@ -38,6 +53,7 @@ def layer(model: Model, layer_id: str) -> list[str]:
         if pair is not None:
             rel = pair[1]
             out.append(f"  {ref}: {rel.join} ({rel.cardinality}, {rel.mechanism})")
+            out.append(f"    {_unmatched_line(model, ref, pair[0].id, rel.targets)}")
     out.append("concepts:")
     for concept in found.concepts or []:
         required = " [required]" if concept.required else ""

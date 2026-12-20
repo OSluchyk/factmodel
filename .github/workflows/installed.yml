@@ -1,9 +1,12 @@
 name: installed
 
 # What a reader gets from `pip install factmodel`: the published package, with no extra, runs
-# `fact demo` and then the two commands it prints, as printed. After each upload to PyPI and
-# once a week. Ubuntu and macOS must pass. Windows runs too and does not block: what fails there
-# is reported, not yet corrected (the README says "tested on Linux and macOS").
+# `fact demo` and then the two commands it prints, as printed. Then, on the files of the release
+# it installed: `fact init` and the gate on what it writes, the gate on the three examples, the
+# fingerprint of each accepted run against the one recorded on Linux (D-027), and the DDL reader
+# on a UTF-16 file with a byte order mark and CRLF line ends. After each upload to PyPI and once
+# a week. Ubuntu and macOS must pass. Windows runs too and does not block yet (#22): it becomes
+# required after a green run, and until then the README says "tested on Linux and macOS".
 
 on:
   workflow_run:
@@ -58,3 +61,87 @@ jobs:
             echo "\$ $command"
             $command
           done < next.txt
+      - name: The tag of the version installed
+        id: installed
+        run: |
+          if [ -d "$RUNNER_TEMP/venv/Scripts" ]; then python="$RUNNER_TEMP/venv/Scripts/python"; else python="$RUNNER_TEMP/venv/bin/python"; fi
+          echo "tag=v$("$python" -c 'import factmodel; print(factmodel.__version__)')" >> "$GITHUB_OUTPUT"
+      # the examples as git writes them on this system: on Windows, text files with CRLF
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.installed.outputs.tag }}
+          path: factmodel
+          persist-credentials: false
+      - name: fact init, then the gate on what it writes
+        working-directory: ${{ runner.temp }}
+        run: |
+          if [ -d venv/Scripts ]; then . venv/Scripts/activate; else . venv/bin/activate; fi
+          fact init new-model --profile retail
+          fact check --root new-model
+      - name: The gate on the three examples
+        run: |
+          if [ -d "$RUNNER_TEMP/venv/Scripts" ]; then . "$RUNNER_TEMP/venv/Scripts/activate"; else . "$RUNNER_TEMP/venv/bin/activate"; fi
+          for example in chinook qcew tpch; do
+            echo "\$ fact check --root factmodel/examples/$example"
+            fact check --root "factmodel/examples/$example"
+          done
+      - name: The fingerprint of each accepted run is the one recorded on Linux
+        run: |
+          if [ -d "$RUNNER_TEMP/venv/Scripts" ]; then . "$RUNNER_TEMP/venv/Scripts/activate"; else . "$RUNNER_TEMP/venv/bin/activate"; fi
+          python - <<'EOF'
+          import json
+          import sys
+          from pathlib import Path
+
+          from factmodel.equivalence.fingerprint import fingerprint
+          from factmodel.model.loader import load_model
+
+          compared, differ = 0, 0
+          for root in sorted(Path("factmodel/examples").iterdir()):
+              path = root / "equivalence" / "accepted.json"
+              if not path.is_file():
+                  continue
+              model = load_model(root)
+              for layer, run in json.loads(path.read_text(encoding="utf-8"))["layers"].items():
+                  compared += 1
+                  recorded, now = run["fingerprint"], fingerprint(root, model, layer)
+                  for part in sorted(recorded):
+                      same = "same" if now.get(part) == recorded[part] else "DIFFERS"
+                      differ += same == "DIFFERS"
+                      print(f"{root.name} {layer} {part}: {now.get(part)} {same}")
+          sys.exit(1 if differ or compared < 2 else 0)
+          EOF
+      - name: The DDL reader on a UTF-16 file with a byte order mark and CRLF line ends
+        working-directory: ${{ runner.temp }}
+        run: |
+          if [ -d venv/Scripts ]; then . venv/Scripts/activate; else . venv/bin/activate; fi
+          mkdir -p ddl-check/shop-schema/ddl
+          cd ddl-check
+          # what SSMS saves as "Unicode": UTF-16 little endian, a byte order mark, CRLF
+          python - <<'EOF'
+          from pathlib import Path
+
+          text = (
+              "CREATE TABLE [dbo].[customer] (\n"
+              "  [id] [int] NOT NULL PRIMARY KEY,\n"
+              "  [name] [nvarchar](40) NULL\n"
+              ")\nGO\n"
+              "CREATE TABLE [dbo].[sale] (\n"
+              "  [id] [int] NOT NULL,\n"
+              "  [customer_id] [int] NULL REFERENCES [dbo].[customer] ([id])\n"
+              ")\nGO\n"
+          )
+          data = text.replace("\n", "\r\n").encode("utf-16-le")
+          Path("shop-schema/ddl/shop.sql").write_bytes(b"\xff\xfe" + data)
+          EOF
+          git -C shop-schema init -q
+          git -C shop-schema add .
+          git -C shop-schema -c user.name=ci -c user.email=ci@example.invalid commit -q -m schema
+          fact init model --profile retail
+          printf '%s\n' 'kind: source' 'id: shop-ddl' 'title: Shop schema' 'source_kind: git' \
+            'access_mode: agent_read' 'adapter: git' 'engine: mssql' 'location: ../shop-schema' \
+            'include: [ddl/*.sql]' > model/sources/shop-ddl.yaml
+          fact snapshot --root model --source shop-ddl --date 2026-01-01 | tee snapshot.txt
+          grep -qx 'wrote sources/snapshots/shop-ddl@2026-01-01.yaml (2 objects)' snapshot.txt
+          grep -q 'name: customer_id' model/sources/snapshots/shop-ddl@2026-01-01.yaml
+          fact check --root model

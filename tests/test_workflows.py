@@ -143,6 +143,40 @@ def test_the_installed_package_runs_the_demo_on_three_systems() -> None:
     assert "while read -r command" in runs
 
 
+def test_the_installed_package_runs_the_gate_the_fingerprint_and_the_ddl_reader() -> None:
+    """#22: past `fact demo`, on the files of the release installed, as git writes them on each
+    system (CRLF on Windows)."""
+    (job,) = _flow("installed.yml")["jobs"].values()
+    names = [s.get("name") for s in job["steps"]]
+    assert names.index("fact demo, then the two commands it prints") < names.index(
+        "The tag of the version installed"
+    )
+    # the examples of the version installed, not of the branch the workflow runs from
+    (checkout,) = [s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@")]
+    assert checkout["with"]["ref"] == "${{ steps.installed.outputs.tag }}"
+    assert checkout["with"]["persist-credentials"] is False
+    assert (
+        "import factmodel; print(factmodel.__version__)"
+        in _step(job, "The tag of the version installed")["run"]
+    )
+    init = _step(job, "fact init, then the gate on what it writes")["run"]
+    assert "fact init new-model --profile retail" in init and "fact check --root new-model" in init
+    gate = _step(job, "The gate on the three examples")["run"]
+    assert "for example in chinook qcew tpch" in gate
+    assert 'fact check --root "factmodel/examples/$example"' in gate
+    prints = _step(job, "The fingerprint of each accepted run is the one recorded on Linux")["run"]
+    assert "fingerprint(root, model, layer)" in prints and 'run["fingerprint"]' in prints
+    assert "sys.exit(1 if differ or compared < 2 else 0)" in prints
+    ddl = _step(job, "The DDL reader on a UTF-16 file with a byte order mark and CRLF line ends")
+    assert 'replace("\\n", "\\r\\n").encode("utf-16-le")' in ddl["run"]
+    assert 'write_bytes(b"\\xff\\xfe" + data)' in ddl["run"]
+    assert "'engine: mssql'" in ddl["run"]
+    assert "(2 objects)' snapshot.txt" in ddl["run"] and "fact check --root model" in ddl["run"]
+    # every step runs on the three systems; Windows does not block until a green run (#22)
+    assert all("if" not in s for s in job["steps"])
+    assert job["defaults"]["run"]["shell"] == "bash"  # -eo pipefail: a piped `fact` that fails
+
+
 def test_ci_checks_the_wheel_and_the_sdist() -> None:
     (step,) = [s for s in _flow("ci.yml")["jobs"]["check"]["steps"] if "twine" in s.get("run", "")]
     assert step["run"] == "uv build && uv run twine check dist/*"

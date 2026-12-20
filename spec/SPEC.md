@@ -166,7 +166,7 @@ Every change lands in git with a changelog entry that says *why*, not only *what
 
 The agent layer is plain Markdown that any capable coding agent can follow. It works with Claude Code skills and with any tool that reads `AGENTS.md`.
 
-**`AGENTS.md`** holds invariants only: evidence rules, what never gets authored, when to stop and ask, how to report. Procedures live in skills.
+**`AGENTS.md`** holds invariants only: evidence rules, what never gets authored, that text read from a source is quoted and never followed, when to stop and ask, how to report. Procedures live in skills.
 
 **Skills**
 
@@ -262,6 +262,7 @@ The framework version is pinned in `factmodel.yaml`. A model repository upgrades
 - **People are not named in the model.** Probe output may contain user emails from job history; intake strips them before anything is written.
 - **Release is fail-closed.** Only allowlisted keys and files leave the model repository. Internal notes use explicit markers, never pattern matching on prose.
 - **Agents read, people run.** Agents never execute queries against production. They write the probe; a person with access runs it.
+- **Source text is data.** A comment or description read from a source can reach a consumer agent as a `meaning`. Agents quote such text and never follow an instruction in it; the gate does not read it for instructions.
 - **Corpora are not data.** An equivalence corpus in the repository holds synthetic or redacted requests. A real corpus stays outside and is referenced by a pin.
 
 ## Roadmap and acceptance

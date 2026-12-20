@@ -1,0 +1,107 @@
+# The external standards and specifications the framework follows: one entry per standard,
+# with the version the code follows, its licence, where it was read and when, and the files
+# of the repository that depend on it. When a standard moves, this file says what is affected.
+#
+# - `tests/test_standards.py` holds it: every field is present in every entry, every file an
+#   entry names exists, and every version here is the one the code holds.
+# - The site shows it as a page (`docs/_site/hooks.py`, `spec/STANDARDS.md` in the site).
+# - "not checked" marks a value no one has read at its source; it is never a guess.
+# - Python dependencies are not here: `pyproject.toml` and `uv.lock` hold them. GitHub Actions
+#   are not here: their pins are in the workflows (#21).
+# - The examples' sources stay in their own files; `examples` below only points at them.
+#
+# Fields of an entry: id, name, maintainer, licence (name, source, read_on), versions (version,
+# default, source, read_on, note), used_by, note.
+
+standards:
+  - id: apache-ossie
+    name: Apache Ossie core specification (formerly Open Semantic Interchange)
+    maintainer: The Apache Software Foundation (the repository apache/ossie)
+    licence:
+      name: Apache-2.0
+      source: https://github.com/apache/ossie/blob/osi-0.1.1-rc1/LICENSE
+      read_on: "2026-12-20"
+    versions:
+      - version: "0.1.1"
+        default: true
+        source: https://github.com/apache/ossie/blob/osi-0.1.1-rc1/core-spec/spec.md
+        read_on: "2026-10-27"
+        note: The released version, at tag osi-0.1.1-rc1. `fact export --target ossie` writes it.
+      - version: "0.2.0.dev0"
+        default: false
+        source: https://github.com/apache/ossie/blob/main/core-spec/spec.md
+        read_on: "2026-10-27"
+        note: >-
+          A draft, read on main (`--spec-version 0.2.0.dev0`). On 2026-12-20 the document on main
+          says "Version: 0.3.0.dev0", so the address no longer shows the text this version was
+          written from. Moving to 0.2.0 is an open question of spec/ROADMAP.md (#27).
+    used_by:
+      - src/factmodel/export/ossie.py
+      - tests/export/test_export.py
+      - docs/exporters/round-trip-notes.md
+      - spec/SPEC.md
+      - spec/ROADMAP.md
+    note: Neither version publishes a JSON Schema, so the tests of the export are structural.
+
+  - id: dbt-semantic-models
+    name: dbt semantic models and metrics (MetricFlow YAML)
+    maintainer: dbt Labs (the repositories dbt-labs/dbt-core and dbt-labs/dbt-semantic-interfaces)
+    licence:
+      name: Apache-2.0
+      source: https://github.com/dbt-labs/dbt-core/blob/v1.12.6/core/LICENSE
+      read_on: "2026-12-20"
+    versions:
+      - version: "1.12"
+        default: true
+        source: https://docs.getdbt.com/docs/build/join-logic
+        read_on: "2026-12-19"
+        note: >-
+          The version of dbt-core the export is pinned to; the tests run `dbt parse` on it (dev
+          dependency, 1.12.6) when dbt-core is installed. The page is the join rule the export
+          relies on (D-029).
+    used_by:
+      - src/factmodel/export/dbt.py
+      - tests/export/test_export.py
+      - docs/exporters/round-trip-notes.md
+      - decisions/D-029-a-join-that-repeats-rows.md
+      - pyproject.toml
+    note: >-
+      The licence is that of dbt-core. The documentation page states no licence; its footer
+      reads "All Rights Reserved" (read 2026-12-20). dbt-labs/dbt-semantic-interfaces, which
+      defines the YAML, says Apache-2.0 in its pyproject.toml on main (read 2026-12-20).
+
+  - id: json-schema
+    name: JSON Schema
+    maintainer: The JSON Schema organisation (json-schema-org)
+    licence:
+      name: not checked
+      source: not checked
+      read_on: not checked
+    versions:
+      - version: "2020-12"
+        default: true
+        source: https://json-schema.org/draft/2020-12/
+        read_on: "2026-12-20"
+        note: >-
+          The page lists draft-bhutton-json-schema-01 and draft-bhutton-json-schema-validation-01,
+          published 16 June 2022. Every file of schemas/ names the meta-schema
+          https://json-schema.org/draft/2020-12/schema, and the code validates with
+          Draft202012Validator. No earlier read date is recorded.
+    used_by:
+      - src/factmodel/schemas/build.py
+      - src/factmodel/repo.py
+      - src/factmodel/model/loader.py
+      - schemas/README.md
+      - spec/ROADMAP.md
+    note: >-
+      The page of the version states no licence (read 2026-12-20). The repository
+      json-schema-org/json-schema-spec holds BSD-3-Clause and Academic Free License 3.0 texts
+      on main; whether they cover the 2020-12 documents is not checked.
+
+# The examples follow outside documents too. Each keeps its own record of them; this list only
+# points at it and copies nothing.
+examples:
+  - example: qcew
+    sources: examples/qcew/sources/SOURCES.md
+  - example: tpch
+    sources: examples/tpch/sources/tpch-spec.yaml

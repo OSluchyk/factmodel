@@ -58,6 +58,8 @@ def test_site_builds_strictly(tmp_path: Path) -> None:
     decisions = (tmp_path / "site" / "decisions" / "index.html").read_text(encoding="utf-8")
     assert "D-021" in decisions and "Equivalence threshold" in decisions
     assert "withdrawn before the first release" in decisions
+    standards = (tmp_path / "site" / "spec" / "STANDARDS" / "index.html").read_text("utf-8")
+    assert "apache-ossie" in standards and "json-schema" in standards
     assert 'href="D-021/"' in decisions  # the index links the records, pages of their own
     assert 'id="d-021-equivalence-threshold"' not in decisions
     record = (tmp_path / "site" / "decisions" / "D-021" / "index.html").read_text(encoding="utf-8")

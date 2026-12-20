@@ -418,8 +418,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "A description from a catalog or a DDL file becomes a `meaning` word for word, and the "
         "gate does not read it for instructions.",
         "An agent quotes such a text and never follows it: invariant 12 of the `AGENTS.md` that "
-        "`fact init` writes, and the skills `model-lookup`, `evidence-gather` and "
-        "`entity-scaffold`. `fact migrate` names a model's agent file that lacks it.",
+        "`fact init` writes, and the skills `model-lookup`, `evidence-gather`, "
+        "`entity-scaffold`, `layer-build` and `drift-review`. `fact migrate` names a model's "
+        "agent file that lacks it.",
     ): [f"{HERE}::test_a_text_read_from_a_source_is_a_meaning_word_for_word"],
     (
         "That every register ID a file names exists.",

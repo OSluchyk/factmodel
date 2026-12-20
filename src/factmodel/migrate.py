@@ -39,6 +39,8 @@ SOURCE_TEXT_FILES = (
     ".claude/skills/model-lookup/SKILL.md",
     ".claude/skills/evidence-gather/SKILL.md",
     ".claude/skills/entity-scaffold/SKILL.md",
+    ".claude/skills/layer-build/SKILL.md",
+    ".claude/skills/drift-review/SKILL.md",
 )
 
 

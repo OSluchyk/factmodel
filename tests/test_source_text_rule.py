@@ -1,5 +1,5 @@
 """Text read from a source is quoted, never followed (#14): invariant 12 of the ``AGENTS.md``
-that ``fact init`` writes, the same line in three skills, and ``fact migrate`` naming a model's
+that ``fact init`` writes, the same line in five skills, and ``fact migrate`` naming a model's
 agent file that lacks it. The gate does not scan text for instructions; these tests hold the
 rule in the files an agent reads, so an edit cannot drop it."""
 
@@ -22,6 +22,8 @@ SHIPPED = {
     ".claude/skills/model-lookup/SKILL.md": ROOT / "agent/skills/model-lookup/SKILL.md",
     ".claude/skills/evidence-gather/SKILL.md": ROOT / "agent/skills/evidence-gather/SKILL.md",
     ".claude/skills/entity-scaffold/SKILL.md": ROOT / "agent/skills/entity-scaffold/SKILL.md",
+    ".claude/skills/layer-build/SKILL.md": ROOT / "agent/skills/layer-build/SKILL.md",
+    ".claude/skills/drift-review/SKILL.md": ROOT / "agent/skills/drift-review/SKILL.md",
 }
 
 
@@ -58,7 +60,11 @@ def test_migrate_names_each_agent_file_without_the_rule(tmp_path: Path) -> None:
     root = tmp_path / "model"
     shutil.copytree(ROOT / "examples" / "qcew", root)
     assert report(root).without_source_rule == ()
-    for name in ("AGENTS.md", ".claude/skills/evidence-gather/SKILL.md"):
+    for name in (
+        "AGENTS.md",
+        ".claude/skills/evidence-gather/SKILL.md",
+        ".claude/skills/drift-review/SKILL.md",
+    ):
         path = root / name
         lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
         path.write_text("".join(x for x in lines if SOURCE_TEXT_RULE not in x), encoding="utf-8")
@@ -68,7 +74,11 @@ def test_migrate_names_each_agent_file_without_the_rule(tmp_path: Path) -> None:
     assert named == [
         f'add the agent rule (invariant 12): {name} does not hold the line "{SOURCE_TEXT_RULE}"; '
         "copy it from the file fact init writes"
-        for name in ("AGENTS.md", ".claude/skills/evidence-gather/SKILL.md")
+        for name in (
+            "AGENTS.md",
+            ".claude/skills/evidence-gather/SKILL.md",
+            ".claude/skills/drift-review/SKILL.md",
+        )
     ]
 
 

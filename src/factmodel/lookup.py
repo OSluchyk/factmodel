@@ -6,7 +6,7 @@ the value tables a request needs)."""
 from collections.abc import Sequence
 
 from factmodel.core import fan_out
-from factmodel.core.derived import unmatched
+from factmodel.core.derived import LAYER_JOINS, shipped_unmatched, unmatched
 from factmodel.model.loader import Model
 
 
@@ -23,11 +23,19 @@ def _hazard_lines(model: Model, ids: list[str]) -> list[str]:
     return out
 
 
-def _unmatched_line(model: Model, ref: str, source: str, targets: Sequence[str]) -> str:
-    """The rows of each side that find no row on the other, as ``joins.tsv`` holds them."""
-    found = unmatched(model, ref)
+def _unmatched_line(
+    model: Model, layer_path: str, ref: str, source: str, targets: Sequence[str]
+) -> str:
+    """The rows of each side that find no row on the other, as ``joins.tsv`` holds them: from
+    the evidence where the folder has ``evidence/``, else from the layer's shipped
+    ``generated/joins.tsv`` (a release that does not export the evidence, issue #49)."""
+    if (model.root / "evidence").is_dir():
+        found, missing = unmatched(model, ref), "no join_match evidence"
+    else:
+        found = shipped_unmatched(model.root, layer_path, ref)
+        missing = f"no evidence/ and no count in {LAYER_JOINS}"
     if found.pin is None:
-        return "rows with no partner: not measured (no join_match evidence)"
+        return f"rows with no partner: not measured ({missing})"
     sides = [
         f"{source} {'not measured' if found.source is None else found.source}",
         f"{', '.join(targets)} {'not measured' if found.target is None else found.target}",
@@ -48,12 +56,13 @@ def layer(model: Model, layer_id: str) -> list[str]:
         rule = item.current_row_rule or "none"
         out.append(f"  {item.entity} = {physical}; current row: {rule}; default filters: {filters}")
     out.append("joins:")
+    layer_path = next((f.path for f in model.files if f.obj is found), "")
     for ref in found.joins or []:
         pair = model.relationships.get(ref)
         if pair is not None:
             rel = pair[1]
             out.append(f"  {ref}: {rel.join} ({rel.cardinality}, {rel.mechanism})")
-            out.append(f"    {_unmatched_line(model, ref, pair[0].id, rel.targets)}")
+            out.append(f"    {_unmatched_line(model, layer_path, ref, pair[0].id, rel.targets)}")
     out.append("concepts:")
     for concept in found.concepts or []:
         required = " [required]" if concept.required else ""

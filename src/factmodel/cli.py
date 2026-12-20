@@ -25,7 +25,7 @@ from factmodel.adapters.base import (
     with_date,
 )
 from factmodel.adapters.export import KEYS_NOT_READ, ExportAdapter
-from factmodel.adapters.git import NOT_READ, PARSER_TYPES, SCHEMAS, GitAdapter
+from factmodel.adapters.git import NOT_KNOWN, NOT_READ, PARSER_TYPES, SCHEMAS, GitAdapter
 from factmodel.core import derived
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import harness
@@ -344,6 +344,13 @@ def snapshot_command(
         typer.echo(
             f"{len(partly)} {'table or column' if len(partly) == 1 else 'tables and columns'} "
             f"read in part (extensions.{IN_PART})"
+        )
+    unknown = extensions.get(NOT_KNOWN) or []
+    if unknown:
+        # a type no file creates and sqlglot does not know: the class `other` says nothing
+        typer.echo(
+            f"{len(unknown)} {'column' if len(unknown) == 1 else 'columns'} of a type no file "
+            f"creates and sqlglot does not know (extensions.{NOT_KNOWN})"
         )
     schemas = extensions.get(SCHEMAS) or []
     if schemas:

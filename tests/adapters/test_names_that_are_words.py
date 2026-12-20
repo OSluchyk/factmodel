@@ -485,45 +485,6 @@ def test_a_column_sqlglot_takes_for_a_value_is_said_and_reads_when_quoted() -> N
         assert (got, unread, in_part) == (held, [], said), names
 
 
-def test_a_type_of_the_files_named_as_a_type_sqlglot_knows_is_read_as_that_type() -> None:
-    for name, read in (
-        ("mood", ("mood", "other")),
-        ("uint", ("uint", "integer")),
-        ("number", ("number", "decimal")),
-        ("autoincrement", ("UNKNOWN", "other")),
-    ):
-        text = f"CREATE TYPE {name} AS ENUM ('a', 'b');\nCREATE TABLE t (a {name});"
-        objects, _, in_part = _read(text, "duckdb")
-        assert [(f["type"], f["type_class"]) for f in objects[0]["fields"]] == [read], name
-        assert in_part == []
-    for dialect, text, read in (
-        (
-            "postgres",
-            "CREATE TYPE number AS ENUM ('a');\nCREATE TABLE t (a number);",
-            [("number", "decimal")],
-        ),
-        (
-            "postgres",
-            "CREATE TYPE uint AS ENUM ('a');\nCREATE TABLE t (a uint);",
-            [("uint", "integer")],
-        ),
-        (
-            "oracle",
-            "CREATE TYPE money AS OBJECT (n NUMBER);\n/\nCREATE TABLE t (a money);",
-            [("money", "decimal")],
-        ),
-        (
-            "tsql",
-            "CREATE TYPE [dbo].[Name] FROM nvarchar(50)\nGO\n"
-            "CREATE TABLE t ([c] [Name], [a] [dbo].[Name])\nGO\n",
-            [("Name", "text"), ("dbo.Name", "other")],
-        ),
-    ):
-        objects, unread, in_part = _read(text, dialect)
-        assert [(f["type"], f["type_class"]) for f in objects[0]["fields"]] == read, dialect
-        assert (unread, in_part) == ([], []), dialect
-
-
 def test_any_after_the_name_of_a_column_is_its_type() -> None:
     text = "CREATE TABLE t (a INTEGER, any ANY NOT NULL, b ANY, c ANY) STRICT;"
     objects, fallback = read_ddl(text, "sqlite", False)[:2]

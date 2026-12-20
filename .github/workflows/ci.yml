@@ -1,15 +1,28 @@
 name: ci
 
+# One run per commit (CONTRIBUTING.md, "From a change to a release"):
+# - a pull request runs `check` on each push to its branch; a pushed branch runs nothing more;
+# - a push to main runs `check` on the merge commit, the commit a release tags;
+# - a tag runs nothing: the release block tags a commit of main whose run passed.
+# The heavy runs (every word as a name, every issue code, the newest dependencies) run each
+# night and on demand (Actions, ci, Run workflow), not on each pull request.
 on:
   push:
+    branches: [main]
   pull_request:
   schedule:
-    - cron: "17 5 * * 1"  # Mondays, for the job on fresh dependencies
+    - cron: "17 2 * * *"  # each night, so a merge of the day is checked before the next release
+  workflow_dispatch:
+
+# A new push to a pull request (or to main) cancels the run of the commit before it. The event is
+# in the group, so the night's run never cancels the run of a push to main, nor the reverse.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
-    # the schedule is for the job on fresh dependencies only
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     services:
       # Reference engine for the PostgreSQL tests (D-011): synthetic rows only, no password.
@@ -24,7 +37,7 @@ jobs:
           --health-retries 30
     env:
       FACT_PG_DSN: postgresql://postgres@localhost:5432/postgres
-      # tests/examples/test_tpch.py builds TPC-H at scale factor 0.01 here (both pytest steps).
+      # tests/examples/test_tpch.py builds TPC-H at scale factor 0.01 here.
       # Scale factor 1 is the example's documented run (examples/tpch/README.md) and is
       # reproduced locally with examples/tpch/scripts/reproduce.sh.
       FACT_TPCH_SF: "0.01"
@@ -42,15 +55,12 @@ jobs:
         run: uv run ruff format --check .
       - name: Types
         run: uv run mypy src
+      # the whole suite, examples on PostgreSQL and DuckDB included, on every core of the runner
       - name: Tests
-        run: uv run pytest -q
+        run: uv run pytest -q -n auto
         env:
           DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
           DO_NOT_TRACK: "1"
-          # fails the run when an issue code the source can produce was made by no test
-          FACT_ALL_CODES: "1"
-          # every word of the language as a name, not only those read wrong once
-          FACT_NAME_GRID: "1"
       - name: Build and check the package
         run: uv build && uv run twine check dist/*
       - name: Documentation site
@@ -63,12 +73,52 @@ jobs:
         run: uv run fact check --root examples/qcew
       - name: TPC-H gate
         run: uv run fact check --root examples/tpch
-      - name: Examples on PostgreSQL and DuckDB (same snapshot parts and probe counts as SQLite)
-        run: uv run pytest -q tests/examples
+
+  # The locked suite with PostgreSQL and the grids: every word of the language as a name
+  # (FACT_NAME_GRID) and every issue code produced by a test (FACT_ALL_CODES).
+  heavy:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s
+          --health-retries 30
+    env:
+      FACT_PG_DSN: postgresql://postgres@localhost:5432/postgres
+      FACT_TPCH_SF: "0.01"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: uv sync --locked
+      - name: Tests with the grids
+        run: uv run pytest -q -n auto
+        env:
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+          DO_NOT_TRACK: "1"
+          # fails the run when an issue code the source can produce was made by no test
+          FACT_ALL_CODES: "1"
+          # every word of the language as a name, not only those read wrong once
+          FACT_NAME_GRID: "1"
+      - name: Chinook gate
+        run: uv run fact check --root examples/chinook
+      - name: QCEW gate
+        run: uv run fact check --root examples/qcew
+      - name: TPC-H gate
+        run: uv run fact check --root examples/tpch
 
   # What a user installs: dependencies resolved fresh, without uv.lock, on a newer Python.
-  # It reports and never blocks; it also runs weekly, so a new release of a dependency shows.
+  # It reports and never blocks; it runs each night, so a new release of a dependency shows.
   fresh:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     continue-on-error: true
     env:
@@ -83,7 +133,7 @@ jobs:
       - name: Versions
         run: uv pip list
       - name: Tests
-        run: uv run --no-sync pytest -q
+        run: uv run --no-sync pytest -q -n auto
         env:
           DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
           DO_NOT_TRACK: "1"

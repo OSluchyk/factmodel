@@ -8,6 +8,8 @@ import tomllib
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 import factmodel
 from tests.docs.blocks import FENCE
 
@@ -80,6 +82,8 @@ def test_every_github_link_names_this_release_and_a_file_it_holds() -> None:
         assert target.is_file() if kind == "blob" else target.is_dir(), link
 
 
+# writes docs/_site/pages, as test_docs.py does: one worker of pytest-xdist runs both
+@pytest.mark.xdist_group("site_pages")
 def test_every_site_link_is_a_page_of_the_site() -> None:
     hooks = _hooks()
     hooks.assemble()

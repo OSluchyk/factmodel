@@ -1,7 +1,8 @@
 """A type the files create gives its columns the class of that type (issue 24).
 
-An alias or a domain has the class of its base type; an enum, a composite, an object type, a
-collection or a range is ``other``; a type the files create wins over a name sqlglot knows; in
+An alias or a domain has the class of its base type; an enum is ``text``, the class the live
+engine's ``ENUM`` has in the ``sql`` adapter; a composite, an object type, a collection or a range
+is ``other``; a type the files create wins over a name sqlglot knows; in
 PostgreSQL a built-in type of that name wins, as the server decides. ``type`` stays the text
 the file writes (D-013). DuckDB judges in process, PostgreSQL when ``FACT_PG_DSN`` is set."""
 
@@ -39,13 +40,13 @@ CASES: dict[str, tuple[str, str, list[tuple[str, str]]]] = {
     "a DuckDB enum named after an integer type": (
         "duckdb",
         "CREATE TYPE uint AS ENUM ('a', 'b');\nCREATE TABLE t (a uint);",
-        [("uint", "other")],
+        [("uint", "text")],
     ),
     "DuckDB enums named after other types sqlglot knows": (
         "duckdb",
         "CREATE TYPE number AS ENUM ('a');\nCREATE TYPE money AS ENUM ('a');\n"
         "CREATE TYPE name AS ENUM ('a');\nCREATE TABLE t (a number, b money, c name);",
-        [("number", "other"), ("money", "other"), ("name", "other")],
+        [("number", "text"), ("money", "text"), ("name", "text")],
     ),
     "DuckDB aliases": (
         "duckdb",
@@ -57,7 +58,7 @@ CASES: dict[str, tuple[str, str, list[tuple[str, str]]]] = {
     "a type created after the table that uses it": (
         "duckdb",
         "CREATE TABLE t (a uint, b m);\nCREATE TYPE uint AS ENUM ('a');\nCREATE TYPE m AS DATE;",
-        [("uint", "other"), ("m", "date")],
+        [("uint", "text"), ("m", "date")],
     ),
     "a PostgreSQL domain over each class": (
         "postgres",
@@ -90,7 +91,7 @@ CASES: dict[str, tuple[str, str, list[tuple[str, str]]]] = {
         "CREATE TYPE uint AS ENUM ('a');\nCREATE TYPE number AS (x int);\n"
         "CREATE TYPE r AS RANGE (subtype = float8);\n"
         "CREATE TABLE t (a uint, b number, c r, d public.uint);",
-        [("uint", "other"), ("number", "other"), ("r", "other"), ("public.uint", "other")],
+        [("uint", "text"), ("number", "other"), ("r", "other"), ("public.uint", "text")],
     ),
     "PostgreSQL: a built-in type of that name wins unless the schema is written": (
         "postgres",
@@ -99,9 +100,9 @@ CASES: dict[str, tuple[str, str, list[tuple[str, str]]]] = {
         "CREATE TABLE t (a money, b public.money, c name, d public.name, e integer);",
         [
             ("money", "decimal"),
-            ("public.money", "other"),
+            ("public.money", "text"),
             ("name", "text"),
-            ("public.name", "other"),
+            ("public.name", "text"),
             ("integer", "integer"),
         ],
     ),
@@ -109,7 +110,7 @@ CASES: dict[str, tuple[str, str, list[tuple[str, str]]]] = {
         "postgres",
         "CREATE TYPE s.uint AS ENUM ('a');\nCREATE DOMAIN s.d AS bigint;\n"
         "CREATE TABLE t (a uint, b s.d);",
-        [("uint", "other"), ("s.d", "integer")],
+        [("uint", "text"), ("s.d", "integer")],
     ),
     "T-SQL alias types": (
         "tsql",
@@ -157,7 +158,8 @@ def test_a_type_the_files_create_wins_over_a_name_sqlglot_knows() -> None:
         assert (objects["t"]["fields"][0]["type_class"], not_known) == (alone, []), dialect
         objects, _ = _read(f"{made}\n{text}", dialect)
         field = objects["t"]["fields"][0]
-        assert field["type_class"] == ("integer" if dialect == "tsql" else "other"), dialect
+        want = {"tsql": "integer", "oracle": "other"}.get(dialect, "text")
+        assert field["type_class"] == want, dialect
         assert field["type"] == text.split("(a ")[1].split(")")[0].strip("[]"), dialect
 
 
@@ -168,7 +170,7 @@ def test_an_array_of_a_created_type_has_the_class_of_its_element() -> None:
         "postgres",
     )
     got = [(f["type"], f["type_class"], f.get("repeated")) for f in objects["t"]["fields"]]
-    assert got == [("uint", "other", True), ("d", "decimal", True)]
+    assert got == [("uint", "text", True), ("d", "decimal", True)]
 
 
 def test_a_type_named_after_a_word_of_syntax_stays_unknown() -> None:
@@ -217,10 +219,10 @@ def test_a_snapshot_takes_the_types_of_every_file_and_lists_the_unknown(tmp_path
     snap = GitAdapter().snapshot(src, tmp_path)
     fields = {(o.name, f.name): (f.type, f.type_class) for o in snap.objects for f in o.fields}
     assert fields == {
-        ("t", "a"): ("uint", "other"),
+        ("t", "a"): ("uint", "text"),
         ("t", "b"): ("d", "decimal"),
         ("t", "c"): ("ltree", "other"),
-        ("u", "a"): ("uint", "other"),
+        ("u", "a"): ("uint", "text"),
     }
     assert (snap.extensions or {})[NOT_KNOWN] == ["t.c"]
     (repo / "b.sql").unlink()
@@ -251,8 +253,8 @@ CREATE TABLE t (a uint, b number, c money, d name, e m, f m2, g st, h l, i u, j 
 
 
 def _engine_class(text: str) -> str:
-    """The class of the engine's own type text, as the rule says: an enum is ``other``."""
-    return "other" if text.upper().startswith("ENUM") else type_class(text)
+    """The class of the engine's own type text: an enum is ``text``, as the sql adapter has it."""
+    return type_class(text)
 
 
 def test_duckdb_gives_the_columns_the_classes_the_reader_gives() -> None:
@@ -296,7 +298,8 @@ CREATE TABLE t (a uint, b number, c money, d public.money, e name, f public.name
 """
 
 # the class a PostgreSQL column has, from the catalog: a domain by its base type, at any depth;
-# an enum, a composite and a range are `other`; an array by its element, as the reader holds it
+# an enum is `text`, a composite and a range are `other`; an array by its element, as the reader
+# holds it
 PG_CLASSES = """
 WITH RECURSIVE col AS (
   SELECT a.attnum, a.attname, CASE WHEN ty.typcategory = 'A' THEN ty.typelem ELSE ty.oid END AS t
@@ -346,7 +349,7 @@ def test_postgresql_gives_the_columns_the_classes_the_reader_gives() -> None:
     (rows,) = _postgres(PG_DDL, PG_CLASSES)
     objects, not_known = _read(PG_DDL, "postgres")
     got = [(f["name"], f["type_class"]) for f in objects["t"]["fields"]]
-    want = [(n, "other" if kind in ("e", "c", "r") else type_class(text)) for n, kind, text in rows]
+    want = [(n, "other" if kind in ("c", "r") else type_class(text)) for n, kind, text in rows]
     assert got == want
     assert not_known == []
 

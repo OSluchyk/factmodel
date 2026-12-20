@@ -61,9 +61,10 @@ type has none (T-SQL ``timestamp`` is a row version, so ``binary``). A column wi
 field of type ``UNKNOWN``, class ``other``. A column of a type the files create (``CREATE TYPE``,
 ``CREATE DOMAIN``, a T-SQL alias type), in any file and in any order, has the class of that type,
 found by its name without its schema; its ``type`` stays the file's text. An alias or a domain has
-the class of its base type, any other created type (an enum, a composite, an object type, a
-collection, a range) is ``other``, and the created type wins over a name sqlglot knows, but in
-PostgreSQL, where a type of ``pg_catalog`` written without its schema wins, as the server decides.
+the class of its base type, an enum ``text`` (as the live engine's ``ENUM`` is), any other created
+type (a composite, an object type, a collection, a range) ``other``, and the created type wins
+over a name sqlglot knows, but in PostgreSQL, where a type of ``pg_catalog`` written without its
+schema wins, as the server decides.
 A column of class ``other`` whose type no file creates and sqlglot does not know is listed under
 ``extensions.types_not_known``. Two items sqlglot reads as a column are none and are not
 held: in T-SQL an item that begins with the unquoted word ``INDEX`` (an inline index; a column of
@@ -1928,14 +1929,17 @@ POSTGRES_TYPE_WORDS = frozenset(
         *("nchar", "real", "smallint"),
     }
 )
+# the base an enum has in ``created_types``: its labels are text, as the live engine's ENUM is
+ENUM = "\0enum"
 _NAME_PART = r'"(?:[^"]|"")+"|`[^`]+`|[^\W\d][\w$#@]*'
 _TYPE_NAME = re.compile(rf"(?:{_NAME_PART})(?:\s*\.\s*(?:{_NAME_PART}))*")
 
 
 def created_types(text: str, tokens: list[Token], dialect: str) -> dict[str, str | None]:
     """The types a statement creates, by name (the last part, any case): the text of the base
-    type of an alias or a domain, as the file writes it, or None for any other type (an enum, a
-    composite, an object type, a collection, a range, a base type). Read from the words:
+    type of an alias or a domain, as the file writes it, ``ENUM`` for an enum (``AS ENUM``), or
+    None for any other type (a composite, an object type, a collection, a range, a base type).
+    Read from the words:
     ``CREATE [OR REPLACE] TYPE <name> FROM <base>`` (T-SQL), ``CREATE TYPE <name> AS <base>``
     (DuckDB, but ``AS ENUM``), ``CREATE DOMAIN <name> [AS] <base>`` (PostgreSQL). The base ends
     at a constraint, a collation or a default; ``CREATE TYPE BODY`` creates no type."""
@@ -1969,6 +1973,9 @@ def created_types(text: str, tokens: list[Token], dialect: str) -> dict[str, str
             head == "AS" and is_a(dialect, DuckDB) and len(rest) > 1 and word(rest[1]) != "ENUM"
         ):
             base = rest[1:]
+        elif head == "AS" and len(rest) > 1 and word(rest[1]) == "ENUM":
+            out[name.text.casefold()] = ENUM
+            continue
         else:
             base = []
         end, level = 0, 0
@@ -1996,7 +2003,8 @@ def _type_name(text: str) -> tuple[str, str, bool] | None:
 
 class _Made:
     """The types the files of a snapshot create, and the class a column of one has: the class
-    of the base type for an alias or a domain, ``other`` for any other type. A type made from
+    of the base type for an alias or a domain, ``text`` for an enum (the class the live engine's
+    ENUM has), ``other`` for any other type. A type made from
     another one the files create takes its class."""
 
     def __init__(self, made: dict[str, str | None], dialect: str) -> None:
@@ -2027,7 +2035,9 @@ class _Made:
             return None
         if key not in self.classes:
             base = self.made[key]
-            if base is None or key in seen:
+            if base == ENUM:
+                self.classes[key] = "text"
+            elif base is None or key in seen:
                 self.classes[key] = "other"
             else:
                 within = self.class_of(base, seen | {key})

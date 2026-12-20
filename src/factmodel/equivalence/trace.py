@@ -46,6 +46,10 @@ AGGREGATES: dict[str, tuple[type[exp.Expr], bool]] = {
     "max": (exp.Max, False),
 }
 
+# an aggregate a dialect spells with a name of its own, read as the one it computes: SQLite's
+# TOTAL is a sum that gives 0.0 over no rows
+DIALECT_AGGREGATES: dict[str, tuple[type[exp.Expr], bool]] = {"total": (exp.Sum, False)}
+
 Column = tuple[str, str]  # (entity id, field name) as the model spells them
 
 
@@ -259,9 +263,10 @@ def _derived(scope: Scope) -> bool:
     return scope.is_derived_table or scope.is_cte
 
 
-def _canonical(node: exp.Expr, columns: dict[int, Column]) -> str | None:
+def _canonical(node: exp.Expr, columns: dict[int, Column], bare: bool = False) -> str | None:
     """The node with every column written as entity.field, lower case; None when a column has
-    no entry. Equalities and inequalities are written with their sides sorted."""
+    no entry. Equalities and inequalities are written with their sides sorted. ``bare`` also
+    takes off what leaves a value as it is: a cast, ``+ 0``, ``- 0``, ``* 1`` and ``/ 1``."""
     originals = list(node.find_all(exp.Column))
     if any(id(c) not in columns for c in originals):
         return None
@@ -269,7 +274,40 @@ def _canonical(node: exp.Expr, columns: dict[int, Column]) -> str | None:
     for original, target in zip(originals, list(copy.find_all(exp.Column)), strict=True):
         entity, name = columns[id(original)]
         target.replace(exp.column(name.lower(), table=entity.lower()))
-    return _sql(copy)
+    return _sql(_bare(copy) if bare else copy)
+
+
+def _bare(node: exp.Expr) -> exp.Expr:
+    def strip(n: exp.Expr) -> exp.Expr:
+        while True:
+            kept = _kept(n)
+            if kept is None:
+                return n
+            n = kept
+
+    return node.transform(strip)
+
+
+def _kept(n: exp.Expr) -> exp.Expr | None:
+    """The part of ``n`` that has its value, when ``n`` only leaves a value as it is."""
+    left, right = n.args.get("this"), n.args.get("expression")
+    if isinstance(n, exp.Cast | exp.TryCast):
+        return left if isinstance(left, exp.Expr) else None
+    unit = 0 if isinstance(n, exp.Add | exp.Sub) else 1
+    if isinstance(n, exp.Add | exp.Sub | exp.Mul | exp.Div) and _literal(right, unit):
+        return left if isinstance(left, exp.Expr) else None
+    if isinstance(n, exp.Add | exp.Mul) and _literal(left, unit):
+        return right if isinstance(right, exp.Expr) else None
+    return None
+
+
+def _literal(node: object, value: int) -> bool:
+    if not isinstance(node, exp.Literal) or node.is_string:
+        return False
+    try:
+        return float(node.this) == value
+    except ValueError:
+        return False
 
 
 def _sql(node: exp.Expr) -> str:
@@ -308,7 +346,7 @@ def _model_columns(node: exp.Expr, names: _Names) -> dict[int, Column] | None:
     return out
 
 
-def _layer_condition(text: str, names: _Names) -> list[str] | None:
+def _layer_condition(text: str, names: _Names, bare: bool = False) -> list[str] | None:
     try:
         tree = sqlglot.parse_one(text)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
@@ -316,7 +354,7 @@ def _layer_condition(text: str, names: _Names) -> list[str] | None:
     parts = []
     for part in _conjuncts(tree):
         columns = _model_columns(part, names)
-        canonical = _canonical(part, columns) if columns is not None else None
+        canonical = _canonical(part, columns, bare) if columns is not None else None
         if canonical is None:
             return None
         parts.append(canonical)
@@ -349,8 +387,8 @@ def _measure_used(measure: Measure, fields: set[Column], aggs: set[Any], names: 
 
 
 def _aggregates(measure: Measure, names: _Names) -> list[tuple[Any, frozenset[Column]]]:
-    """(aggregate, columns) for each aggregate a row-sensitive measure computes: the declared
-    one over the whole expression, or, for a formula, each aggregate written in it."""
+    """(aggregate, value columns) for each aggregate a row-sensitive measure computes: the
+    declared one over the whole expression, or, for a formula, each aggregate written in it."""
     try:
         tree = sqlglot.parse_one(measure.expression)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
@@ -358,14 +396,158 @@ def _aggregates(measure: Measure, names: _Names) -> list[tuple[Any, frozenset[Co
     if measure.aggregation != "none":
         columns = _model_columns(tree, names)
         wanted = AGGREGATES.get(measure.aggregation)
-        return [(wanted, frozenset(columns.values()))] if columns and wanted else []
+        if not columns or not wanted:
+            return []
+        return [(wanted, frozenset(columns[id(c)] for c in _value_columns(tree)))]
     out = []
-    for node in tree.find_all(exp.AggFunc):
+    for node in _aggregate_nodes(tree):
         columns = _model_columns(node, names)
-        if columns:
-            kind = (type(node), isinstance(node.this, exp.Distinct))
-            out.append((kind, frozenset(columns.values())))
+        kind = _kind(node)
+        if columns and kind is not None:
+            out.append((kind, frozenset(columns[id(c)] for c in _value_columns(node))))
     return out
+
+
+def _aggregate_nodes(node: exp.Expr | Scope) -> Iterator[exp.Expr]:
+    """The aggregates under a node or in a scope, a dialect's own name for one too."""
+    for found in node.find_all(exp.AggFunc, exp.Anonymous):
+        if _kind(found) is not None:
+            yield found
+
+
+def _kind(node: exp.Expr) -> tuple[type[exp.Expr], bool] | None:
+    if isinstance(node, exp.AggFunc):
+        return (type(node), isinstance(node.this, exp.Distinct))
+    if isinstance(node, exp.Anonymous):
+        return DIALECT_AGGREGATES.get(str(node.this).lower())
+    return None
+
+
+def _value_columns(node: exp.Expr) -> list[exp.Column]:
+    """The columns whose values an aggregate adds up: not those a CASE or IF only tests."""
+    tested = {
+        id(c)
+        for test in node.find_all(exp.If, exp.Case)
+        if test.this is not None
+        for c in test.this.find_all(exp.Column)
+    }
+    return [c for c in node.find_all(exp.Column) if id(c) not in tested]
+
+
+def _plain(source: Scope, names: _Names) -> str | None:
+    """The entity a derived table or CTE passes on row for row: it reads one base table and
+    does nothing that merges, drops by group, numbers or limits rows (no join, GROUP BY,
+    DISTINCT, aggregate, window, LIMIT or subquery). Anything else is not followed (D-029)."""
+    select = source.expression
+    if not isinstance(select, exp.Select) or select.args.get("joins"):
+        return None
+    if any(select.args.get(k) for k in ("group", "having", "distinct", "limit", "offset")):
+        return None
+    if select.args.get("qualify") or next(select.find_all(exp.AggFunc, exp.Window), None):
+        return None
+    if next(select.find_all(exp.Subquery, exp.Exists), None) is not None:
+        return None
+    tables = [s for _, s in source.selected_sources.values()]
+    if len(tables) != 1 or not isinstance(tables[0], exp.Table):
+        return None
+    return names.entities.get(tables[0].name.lower())
+
+
+def _keys(model: Model, entity: str) -> list[frozenset[str]]:
+    keys = model.entities[entity].keys
+    return [frozenset(f.lower() for f in key) for key in [keys.primary, *(keys.unique or [])]]
+
+
+def _one_row(
+    select: exp.Select,
+    own: dict[str, str],
+    base: dict[int, Column],
+    names: _Names,
+    model: Model,
+) -> dict[str, list[frozenset[str]]]:
+    """Entity -> the sets of its columns for each value of which this SELECT keeps at most one
+    of its rows. An empty set: at most one row in all, or in each group. Two forms are read:
+    a GROUP BY that holds a key of the entity, and its key compared in WHERE or ON with the
+    MIN or MAX of the key per group (``_one_per_group``)."""
+    out: dict[str, list[frozenset[str]]] = {}
+    group = select.args.get("group")
+    if group is not None:
+        grouped: dict[str, set[str]] = {}
+        for node in group.expressions:
+            if isinstance(node, exp.Column) and id(node) in base:
+                entity, name = base[id(node)]
+                grouped.setdefault(entity, set()).add(name.lower())
+        for entity, fields in grouped.items():
+            if any(key <= fields for key in _keys(model, entity)):
+                out.setdefault(entity, []).append(frozenset())
+    conditions = [select.args["where"].this] if select.args.get("where") else []
+    conditions += [j.args["on"] for j in select.args.get("joins") or [] if j.args.get("on")]
+    for condition in conditions:
+        for part in _conjuncts(condition):
+            found = _one_per_group(part, own, base, names, model)
+            if found is not None:
+                out.setdefault(found[0], []).append(found[1])
+    return out
+
+
+def _one_per_group(
+    part: exp.Expr, own: dict[str, str], base: dict[int, Column], names: _Names, model: Model
+) -> tuple[str, frozenset[str]] | None:
+    """``<key> IN (SELECT MIN|MAX(<key>) ...)`` or ``<key> = (SELECT MIN|MAX(<key>) ...)``
+    over the same entity: at most one row of it for each value of the subquery's GROUP BY
+    columns and of the columns its WHERE ties to an outer query by ``=``."""
+    if isinstance(part, exp.In):
+        column, query = part.this, part.args.get("query")
+    elif isinstance(part, exp.EQ):
+        column, query = part.this, part.expression
+        if isinstance(column, exp.Subquery):
+            column, query = query, column
+    else:
+        return None
+    if not isinstance(column, exp.Column) or column.table not in own or id(column) not in base:
+        return None
+    entity, name = base[id(column)]
+    inner = query.this if isinstance(query, exp.Subquery) else query
+    if not isinstance(inner, exp.Select) or inner.args.get("joins") or len(inner.selects) != 1:
+        return None
+    table = inner.args.get("from_") or inner.args.get("from")
+    source = table.this if table is not None else None
+    if not isinstance(source, exp.Table) or names.entities.get(source.name.lower()) != entity:
+        return None
+    agg = inner.selects[0].unalias()
+    if not isinstance(agg, exp.Min | exp.Max) or not isinstance(agg.this, exp.Column):
+        return None
+    if agg.this.name.lower() != name.lower() or frozenset({name.lower()}) not in _keys(
+        model, entity
+    ):
+        return None
+    alias = source.alias_or_name
+    group = inner.args.get("group")
+    columns = list(group.expressions) if group is not None else []
+    if not all(isinstance(c, exp.Column) and c.table in (alias, "") for c in columns):
+        return None
+    where = inner.args.get("where")
+    for tie in _conjuncts(where.this) if where is not None else []:
+        sides = (tie.this, tie.expression) if isinstance(tie, exp.EQ) else ()
+        if len(sides) == 2 and all(isinstance(side, exp.Column) for side in sides):
+            mine = [c for c in sides if c.table == alias]
+            if len(mine) == 1:
+                columns.append(mine[0])  # tied to a value of the outer query
+    fields = set()
+    for c in columns:
+        found = names.column(source.name, c.name)
+        if found is None:
+            return None
+        fields.add(found[1].lower())
+    return entity, frozenset(fields)
+
+
+def _many_side(edge: fan_out.Edge) -> str | None:
+    if edge.cardinality == "many_to_one":
+        return edge.source
+    if edge.cardinality == "one_to_many":
+        return edge.target
+    return None
 
 
 def _repeated(
@@ -373,43 +555,74 @@ def _repeated(
 ) -> tuple[str, ...]:
     """Measures the query aggregates in a SELECT whose own joins, written as declared, repeat
     the rows of the measure's grain (D-029). Read scope by scope: the aggregate, both ends of
-    the join and its condition stand in one SELECT, on base tables. Anything else (a derived
-    table, a table of an outer query, COUNT(*), one entity named twice) is not evaluated and
-    never reported."""
+    the join and its condition stand in one SELECT, on base tables or on derived tables and
+    CTEs that pass one base table on row for row. A join condition is compared with casts and
+    ``+ 0`` taken off, an aggregate by the columns whose values it adds (not those a CASE
+    tests). A join whose many side this SELECT keeps to one row per join key, or per group,
+    repeats nothing. Anything else (another derived table, a table of an outer query,
+    COUNT(*), one entity named twice) is not evaluated and never reported."""
     wanted = [(m, _aggregates(m, names)) for m in layer.measures or [] if fan_out.row_sensitive(m)]
     candidates, _ = fan_out.edges(model, layer.joins or [])
-    conditions = {
-        e.ref: _layer_condition(str(model.relationships[e.ref][1].join), names)
-        for e in candidates
-        if join_form(e.ref, model) == "condition"
-    }
+    conditions: dict[str, list[str] | None] = {}
+    many_columns: dict[str, frozenset[str]] = {}
+    for e in candidates:
+        if join_form(e.ref, model) != "condition":
+            continue
+        text = str(model.relationships[e.ref][1].join)
+        conditions[e.ref] = _layer_condition(text, names, bare=True)
+        many = _many_side(e)
+        tree = sqlglot.parse_one(text)
+        many_columns[e.ref] = frozenset(
+            col.name.lower()
+            for col in tree.find_all(exp.Column)
+            if many is not None and names.entities.get(col.table.lower()) == many
+        )
     found: set[str] = set()
     for scope in scopes:
         select = scope.expression
         if not isinstance(select, exp.Select):
             continue
         own: dict[str, str] = {}
+        plain: set[str] = set()
         for alias, (_, source) in scope.selected_sources.items():
+            entity = None
             if isinstance(source, exp.Table):
                 entity = names.entities.get(source.name.lower())
-                if entity is not None:
-                    own[alias] = entity
+            elif isinstance(source, Scope):
+                entity = _plain(source, names)
+                plain.add(alias)
+            if entity is not None:
+                own[alias] = entity
         if len(set(own.values())) != len(own):
             continue  # one entity named twice: which row a column means is not known here
+        base: dict[int, Column] = {}
 
-        def here(node: exp.Expr, scope: Scope = scope, own: dict[str, str] = own) -> bool:
-            """Every column of the node is a column of a base table this SELECT names."""
+        def here(
+            node: exp.Expr,
+            scope: Scope = scope,
+            own: dict[str, str] = own,
+            plain: set[str] = plain,
+            base: dict[int, Column] = base,
+        ) -> bool:
+            """Every column of the node is a column of a table this SELECT names, read from
+            the table or passed on unchanged by a plain derived table or CTE."""
             for col in node.find_all(exp.Column):
                 resolver.column(scope, col)
-                if col.table not in own or id(col) not in resolver.direct:
+                if col.table not in own:
                     return False
+                mapped = (resolver.passthrough if col.table in plain else resolver.direct).get(
+                    id(col)
+                )
+                if mapped is None:
+                    return False
+                base[id(col)] = mapped
             return True
 
         parts: set[str] = set()
         for condition in _conditions(scope):
             for part in _conjuncts(condition):
                 if here(part):
-                    canonical = _canonical(part, resolver.direct)
+                    canonical = _canonical(part, base, bare=True)
                     if canonical is not None:
                         parts.add(canonical)
         entities = set(own.values())
@@ -423,11 +636,22 @@ def _repeated(
         ]
         if not declared:
             continue
-        for node in scope.find_all(exp.AggFunc):
-            if not here(node):
+        for col in select.find_all(exp.Column):
+            here(col)  # a GROUP BY or IN column: its base, where it has one
+        one_row = _one_row(select, own, base, names, model)
+        declared = [
+            e
+            for e in declared
+            if not any(
+                group <= many_columns.get(e.ref, frozenset())
+                for group in one_row.get(_many_side(e) or "", [])
+            )
+        ]
+        for node in _aggregate_nodes(scope):
+            kind = _kind(node)
+            if kind is None or not here(node):
                 continue
-            kind = (type(node), isinstance(node.this, exp.Distinct))
-            columns = frozenset(resolver.direct[id(c)] for c in node.find_all(exp.Column))
+            columns = frozenset(base[id(c)] for c in _value_columns(node))
             for measure, aggregates in wanted:
                 if (kind, columns) not in aggregates or measure.grain.entity not in entities:
                     continue

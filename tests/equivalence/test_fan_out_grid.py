@@ -3,9 +3,10 @@
 Every text is built from one measure and one FROM clause of the Chinook store, on its seeded
 rows in an in-process SQLite file. The engine judges it: a text repeats when its answer differs
 from the same aggregate over the rows of the grain, each once. The check is held to that
-verdict: no flag on a text the engine calls right, and the texts it misses are the five forms
-the page names (docs/guarantees.md). The grid has a test of its own verdict: a check that flags
-every text and one that flags none both fail it.
+verdict: no flag on a text the engine calls right, and the texts it misses are the forms the
+page names (docs/guarantees.md). Besides the built shapes, the grid holds the forms an
+analyst writes that a review found (``WRITTEN``), each with its verdict. The grid has a test of
+its own verdict: a check that flags every text and one that flags none both fail it.
 """
 
 import importlib.util
@@ -219,6 +220,161 @@ WHOLE = [
 ]
 
 
+ONCE = (
+    "SELECT SUM(z.Total) FROM invoice AS z WHERE z.InvoiceId IN (SELECT InvoiceId FROM "
+    "invoice_line)"
+)
+# forms an analyst writes, found by a review of 0.7.1: name, measure, text, truth. Each is
+# caught, a form the page names (FORMS), or right and not flagged.
+WRITTEN = [
+    (
+        "CASE inside the sum",
+        "inv_total",
+        f"SELECT SUM(CASE WHEN i.Total > 1 THEN i.Total ELSE 0 END) FROM invoice AS i JOIN "
+        f"invoice_line AS l ON {IL}",
+        "SELECT SUM(CASE WHEN z.Total > 1 THEN z.Total ELSE 0 END) FROM invoice AS z WHERE "
+        "z.InvoiceId IN (SELECT InvoiceId FROM invoice_line)",
+    ),
+    (
+        "CASE on another column",
+        "inv_total",
+        f"SELECT SUM(CASE WHEN i.CustomerId > 10 THEN i.Total ELSE 0 END) FROM invoice AS i JOIN "
+        f"invoice_line AS l ON {IL}",
+        "SELECT SUM(CASE WHEN z.CustomerId > 10 THEN z.Total ELSE 0 END) FROM invoice AS z WHERE "
+        "z.InvoiceId IN (SELECT InvoiceId FROM invoice_line)",
+    ),
+    (
+        "IIF inside the sum",
+        "inv_total",
+        f"SELECT SUM(IIF(i.CustomerId > 10, i.Total, 0)) FROM invoice AS i JOIN invoice_line AS l "
+        f"ON {IL}",
+        "SELECT SUM(IIF(z.CustomerId > 10, z.Total, 0)) FROM invoice AS z WHERE z.InvoiceId IN "
+        "(SELECT InvoiceId FROM invoice_line)",
+    ),
+    (
+        "TOTAL, SQLite's sum",
+        "inv_total",
+        f"SELECT TOTAL(i.Total) FROM invoice AS i JOIN invoice_line AS l ON {IL}",
+        ONCE,
+    ),
+    (
+        "a CTE of the lines",
+        "inv_total",
+        "WITH x AS (SELECT InvoiceId FROM invoice_line) SELECT SUM(i.Total) FROM invoice AS i "
+        "JOIN x ON x.InvoiceId = i.InvoiceId",
+        ONCE,
+    ),
+    (
+        "a CTE of the invoices",
+        "inv_total",
+        "WITH x AS (SELECT * FROM invoice) SELECT SUM(x.Total) FROM x JOIN invoice_line AS l ON "
+        "l.InvoiceId = x.InvoiceId",
+        ONCE,
+    ),
+    (
+        "a cast in the join condition",
+        "inv_total",
+        "SELECT SUM(i.Total) FROM invoice AS i JOIN invoice_line AS l ON CAST(l.InvoiceId AS "
+        "INTEGER) = i.InvoiceId",
+        ONCE,
+    ),
+    (
+        "+ 0 in the join condition",
+        "inv_total",
+        "SELECT SUM(i.Total) FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId = "
+        "i.InvoiceId + 0",
+        ONCE,
+    ),
+    (
+        "a MIN of a column that is no key",
+        "inv_total",
+        f"SELECT SUM(i.Total) FROM invoice AS i JOIN invoice_line AS l ON {IL} WHERE l.TrackId IN "
+        "(SELECT MIN(TrackId) FROM invoice_line GROUP BY InvoiceId)",
+        "SELECT SUM(z.Total) FROM invoice AS z WHERE z.InvoiceId IN (SELECT y.InvoiceId FROM "
+        "invoice_line AS y WHERE y.TrackId IN (SELECT MIN(TrackId) FROM invoice_line GROUP BY "
+        "InvoiceId))",
+    ),
+    (
+        "lines grouped in a derived table",
+        "inv_total",
+        "SELECT SUM(i.Total) FROM invoice AS i JOIN (SELECT InvoiceId, TrackId FROM invoice_line "
+        "GROUP BY InvoiceId, TrackId) AS q ON q.InvoiceId = i.InvoiceId",
+        ONCE,
+    ),
+    (
+        "one line of each invoice",
+        "inv_total",
+        f"SELECT SUM(i.Total) FROM invoice AS i JOIN invoice_line AS l ON {IL} WHERE "
+        "l.InvoiceLineId IN (SELECT MIN(InvoiceLineId) FROM invoice_line GROUP BY InvoiceId)",
+        ONCE,
+    ),
+    (
+        "the last line of each invoice, in ON",
+        "inv_total",
+        f"SELECT SUM(i.Total) FROM invoice AS i JOIN invoice_line AS l ON {IL} AND "
+        "l.InvoiceLineId IN (SELECT MAX(InvoiceLineId) FROM invoice_line GROUP BY InvoiceId)",
+        ONCE,
+    ),
+    (
+        "the first line of each invoice, correlated",
+        "inv_total",
+        f"SELECT SUM(i.Total) FROM invoice AS i JOIN invoice_line AS l ON {IL} WHERE "
+        "l.InvoiceLineId = (SELECT MIN(y.InvoiceLineId) FROM invoice_line AS y WHERE y.InvoiceId "
+        "= i.InvoiceId)",
+        ONCE,
+    ),
+    (
+        "a correlated MIN of a column that is no key",
+        "inv_total",
+        f"SELECT SUM(i.Total) FROM invoice AS i JOIN invoice_line AS l ON {IL} WHERE l.TrackId = "
+        "(SELECT MIN(y.TrackId) FROM invoice_line AS y WHERE y.InvoiceId = i.InvoiceId)",
+        ONCE,
+    ),
+    (
+        "lines numbered in a derived table",
+        "inv_total",
+        "SELECT SUM(i.Total) FROM invoice AS i JOIN (SELECT InvoiceId, ROW_NUMBER() OVER "
+        "(PARTITION BY InvoiceId ORDER BY InvoiceLineId) AS n FROM invoice_line) AS q ON "
+        "q.InvoiceId = i.InvoiceId WHERE q.n = 1",
+        ONCE,
+    ),
+    (
+        "the first line of each invoice, NOT EXISTS",
+        "inv_total",
+        f"SELECT SUM(i.Total) FROM invoice AS i JOIN invoice_line AS l ON {IL} WHERE NOT EXISTS "
+        "(SELECT 1 FROM invoice_line AS y WHERE y.InvoiceId = l.InvoiceId AND y.InvoiceLineId < "
+        "l.InvoiceLineId)",
+        ONCE,
+    ),
+    (
+        "one line of each track",
+        "inv_total",
+        f"SELECT SUM(i.Total) FROM invoice AS i JOIN invoice_line AS l ON {IL} WHERE "
+        "l.InvoiceLineId IN (SELECT MIN(InvoiceLineId) FROM invoice_line GROUP BY TrackId)",
+        "SELECT SUM(z.Total) FROM invoice AS z WHERE z.InvoiceId IN (SELECT y.InvoiceId FROM "
+        "invoice_line AS y WHERE y.InvoiceLineId IN (SELECT MIN(InvoiceLineId) FROM "
+        "invoice_line GROUP BY TrackId))",
+    ),
+    (
+        "the first line of each track, correlated",
+        "inv_total",
+        f"SELECT SUM(i.Total) FROM invoice AS i JOIN invoice_line AS l ON {IL} WHERE "
+        "l.InvoiceLineId = (SELECT MIN(y.InvoiceLineId) FROM invoice_line AS y WHERE y.TrackId = "
+        "l.TrackId)",
+        "SELECT SUM(z.Total) FROM invoice AS z WHERE z.InvoiceId IN (SELECT x.InvoiceId FROM "
+        "invoice_line AS x WHERE x.InvoiceLineId = (SELECT MIN(y.InvoiceLineId) FROM "
+        "invoice_line AS y WHERE y.TrackId = x.TrackId))",
+    ),
+    (
+        "grouped by the line key",
+        "inv_total",
+        f"SELECT l.InvoiceLineId AS k, SUM(i.Total) AS v FROM invoice AS i JOIN invoice_line AS l "
+        f"ON {IL} GROUP BY l.InvoiceLineId",
+        "SELECT y.InvoiceLineId AS k, (SELECT SUM(z.Total) FROM invoice AS z WHERE z.InvoiceId = "
+        "y.InvoiceId) AS v FROM invoice_line AS y",
+    ),
+]
+
 Text = tuple[str, str, bool, str, str]  # name, measure, safe, text, truth
 
 
@@ -248,7 +404,7 @@ def texts():
                         f"({pairs}) AS q ON q.pk = z.{KEY[x]} GROUP BY q.k",
                     )
     safe = {m: s for m, _, _, _, _, s in MEASURES}
-    for name, measure, text, truth in WHOLE:
+    for name, measure, text, truth in WHOLE + WRITTEN:
         yield name, measure, safe[measure], text, truth
 
 
@@ -318,13 +474,13 @@ def random_texts(count, seed):
 # what the check gives for a text: the measures it names as repeated
 Check = Callable[[str], set[str]]
 
-# the six numbers of each row (brief of round 63, section 3), with no forms held beyond them
+# the six numbers of the built grid: the 215 texts of round 63 and the 19 written forms
 BUILT = {
-    "repeats, flagged": 84,
-    "missed": 15,
-    "right": 54,
+    "repeats, flagged": 100,
+    "missed": 12,
+    "right": 59,
     "safe": 62,
-    "false flag": 0,
+    "false flag": 1,
     "safe flagged": 0,
 }
 RANDOM = {
@@ -335,14 +491,19 @@ RANDOM = {
     "false flag": 0,
     "safe flagged": 0,
 }
-# the five forms the check does not flag: each missed text is one of them (the page names them)
+# the forms the check does not flag: each missed text is one of them (the page names them)
 FORMS = {
     "a join by an inequality too": "the join condition holds an OR",
-    "lines through a derived table": "the many side comes through a derived table not made "
-    "distinct",
+    "lines grouped in a derived table": "the many side comes through a derived table or CTE that "
+    "does more than read one table row for row",
     "summed first, then joined and summed again": "summed in a CTE, then joined and summed again",
     "COUNT(*) for a count measure": "COUNT(*) for a count measure",
     "the invoice named twice": "the entity named twice in one SELECT",
+}
+# the right texts the check flags: each is a form the page names, answered by a finding
+FALSE_FLAGS = {
+    "the first line of each invoice, NOT EXISTS": "the many side kept to one row per key in "
+    "another way than the two the check reads",
 }
 
 
@@ -381,15 +542,17 @@ def _trace(model: Model, layer: Layer) -> Check:
 
 def judge(
     model: Model, layer: Layer, conn: sqlite3.Connection, texts: Iterator[Text], check: Check
-) -> tuple[Counter[str], list[str]]:
-    """The six numbers, and the names of the texts the check misses."""
+) -> tuple[Counter[str], dict[str, list[str]]]:
+    """The six numbers, and the names of the texts under each."""
     tables = {e.entity: model.entities[e.entity].physical_name for e in layer.entities}
     seen: Counter[str] = Counter()
-    missed = []
+    names: dict[str, list[str]] = {}
     for name, measure, safe, text, truth in texts:
         flagged = measure in check(text)
         if safe:
-            seen["safe flagged" if flagged else "safe"] += 1
+            key = "safe flagged" if flagged else "safe"
+            seen[key] += 1
+            names.setdefault(key, []).append(name)
             continue
         wrong = _rows(conn, tables, text) != _rows(conn, tables, truth)
         key = {
@@ -399,18 +562,21 @@ def judge(
             (False, False): "right",
         }[(wrong, flagged)]
         seen[key] += 1
-        if key == "missed":
-            missed.append(name)
-    return seen, missed
+        names.setdefault(key, []).append(name)
+    return seen, names
 
 
-def verdict(seen: Counter[str], missed: list[str], want: dict[str, int]) -> list[str]:
-    """What fails the grid: a number that is not the one held, a flag on a right text or on a
-    safe aggregate, or a missed text that is none of the five forms."""
+def verdict(seen: Counter[str], names: dict[str, list[str]], want: dict[str, int]) -> list[str]:
+    """What fails the grid: a number that is not the one held, a flag on a safe aggregate or
+    on a right text that is no form the page names, or a missed text that is none of the forms
+    the page names."""
     problems = [f"{k}: {seen[k]}, not {n}" for k, n in want.items() if seen[k] != n]
-    if seen["false flag"] or seen["safe flagged"]:
-        problems.append("a flag on a text the engine calls right")
-    forms = [name for name in missed if name.split(", by ")[0] not in FORMS]
+    if seen["safe flagged"]:
+        problems.append("a flag on a safe aggregate")
+    named = [name for name in names.get("false flag", []) if name not in FALSE_FLAGS]
+    if named:
+        problems.append(f"flagged and right, and not a form the page names: {sorted(named)}")
+    forms = [name for name in names.get("missed", []) if name.split(", by ")[0] not in FORMS]
     if forms:
         problems.append(f"missed, and not a form the page names: {sorted(set(forms))}")
     return problems
@@ -418,16 +584,54 @@ def verdict(seen: Counter[str], missed: list[str], want: dict[str, int]) -> list
 
 def test_the_built_grid(grid: tuple[Model, Layer, sqlite3.Connection]) -> None:
     model, layer, conn = grid
-    seen, missed = judge(model, layer, conn, texts(), _trace(model, layer))
-    assert verdict(seen, missed, BUILT) == []
-    assert sum(seen.values()) == 215
-    assert {name.split(", by ")[0] for name in missed} == set(FORMS)
+    seen, names = judge(model, layer, conn, texts(), _trace(model, layer))
+    assert verdict(seen, names, BUILT) == []
+    assert sum(seen.values()) == 234
+    assert {name.split(", by ")[0] for name in names["missed"]} == set(FORMS)
+    assert set(names["false flag"]) == set(FALSE_FLAGS)
+
+
+# the verdict of each written form: caught, right and not flagged, or a form the page names
+VERDICTS = {
+    "CASE inside the sum": "repeats, flagged",
+    "CASE on another column": "repeats, flagged",
+    "IIF inside the sum": "repeats, flagged",
+    "TOTAL, SQLite's sum": "repeats, flagged",
+    "a CTE of the lines": "repeats, flagged",
+    "a CTE of the invoices": "repeats, flagged",
+    "a cast in the join condition": "repeats, flagged",
+    "+ 0 in the join condition": "repeats, flagged",
+    "a MIN of a column that is no key": "repeats, flagged",
+    "lines grouped in a derived table": "missed",
+    "one line of each invoice": "right",
+    "the last line of each invoice, in ON": "right",
+    "the first line of each invoice, correlated": "right",
+    "a correlated MIN of a column that is no key": "repeats, flagged",
+    "lines numbered in a derived table": "right",
+    "the first line of each invoice, NOT EXISTS": "false flag",
+    "one line of each track": "repeats, flagged",
+    "the first line of each track, correlated": "repeats, flagged",
+    "grouped by the line key": "right",
+}
+
+
+def test_each_written_form_has_its_verdict(grid: tuple[Model, Layer, sqlite3.Connection]) -> None:
+    model, layer, conn = grid
+    check = _trace(model, layer)
+    assert list(VERDICTS) == [name for name, *_ in WRITTEN]
+    for name, measure, text, truth in WRITTEN:
+        seen, _ = judge(model, layer, conn, iter([(name, measure, False, text, truth)]), check)
+        assert list(seen) == [VERDICTS[name]], name
+        if VERDICTS[name] == "missed":
+            assert name in FORMS
+        if VERDICTS[name] == "false flag":
+            assert name in FALSE_FLAGS
 
 
 def test_three_thousand_random_from_clauses(grid: tuple[Model, Layer, sqlite3.Connection]) -> None:
     model, layer, conn = grid
-    seen, missed = judge(model, layer, conn, random_texts(3000, 63), _trace(model, layer))
-    assert verdict(seen, missed, RANDOM) == []
+    seen, names = judge(model, layer, conn, random_texts(3000, 63), _trace(model, layer))
+    assert verdict(seen, names, RANDOM) == []
 
 
 @pytest.mark.parametrize("flags", ["every text", "no text"])
@@ -437,5 +641,61 @@ def test_the_grid_fails_a_check_that_flags_every_text_or_none(
     model, layer, conn = grid
     names = {m for m, *_ in MEASURES}
     check: Check = (lambda _: names) if flags == "every text" else (lambda _: set())
-    seen, missed = judge(model, layer, conn, texts(), check)
-    assert verdict(seen, missed, BUILT) != []
+    seen, names = judge(model, layer, conn, texts(), check)
+    assert verdict(seen, names, BUILT) != []
+
+
+# where the forms are said, in the words of each text
+SAID = {
+    "docs/guarantees.md": [
+        "the join condition holds an `OR`",
+        "the many side comes through a derived table or CTE that does more than read one table "
+        "row for row",
+        "the sum is made in a CTE and then joined",
+        "a count is written `COUNT(*)`",
+        "the entity is named twice",
+        "for example with `NOT EXISTS`",
+    ],
+    "decisions/D-029-a-join-that-repeats-rows.md": [
+        "an `OR` in the join condition",
+        "the many side through a derived table or CTE that does more than read one table row "
+        "for row",
+        "a sum made in a CTE and then joined",
+        "`COUNT(*)` for a count measure",
+        "the grain entity named twice",
+        "for example with `NOT EXISTS`",
+    ],
+    "spec/VOCABULARY.md": [
+        "an `OR` in the join condition",
+        "the many side through a derived table or CTE that does more than read one table row "
+        "for row",
+        "a sum in a CTE that is then joined",
+        "`COUNT(*)` for a count measure",
+        "the grain entity named twice",
+        "for example with `NOT EXISTS`",
+    ],
+}
+
+
+def test_the_page_d029_and_the_vocabulary_name_the_forms_and_numbers_of_the_grid() -> None:
+    """Each text names five missed forms and one flagged right form, as many as the grid
+    holds, and D-029 gives the grid's numbers."""
+    assert len(set(FORMS.values())) == 5 and len(FALSE_FLAGS) == 1
+    for path, phrases in SAID.items():
+        text = " ".join((ROOT / path).read_text(encoding="utf-8").split())
+        assert len(phrases) == len(set(FORMS.values())) + len(FALSE_FLAGS)
+        for phrase in phrases:
+            assert phrase in text, (path, phrase)
+    d029 = " ".join(
+        (ROOT / "decisions" / "D-029-a-join-that-repeats-rows.md")
+        .read_text(encoding="utf-8")
+        .split()
+    )
+    numbers = (
+        f"{sum(BUILT.values())} built texts, {BUILT['repeats, flagged']} that repeat are flagged, "
+        f"{BUILT['missed']} that repeat are missed (the five forms), {BUILT['right']} right and "
+        f"{BUILT['safe']} safe aggregates are not flagged, {BUILT['false flag']} right text is "
+        "flagged"
+    )
+    assert numbers in d029
+    assert f"A grid of {sum(BUILT.values())} built texts" in d029

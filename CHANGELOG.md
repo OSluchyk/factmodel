@@ -2,6 +2,24 @@
 
 Newest first. Every entry says what changed and why.
 
+## 0.7.3 - 2026-12-20
+
+The check of a reference that repeats rows (D-029) reads the forms an analyst writes. A review of 0.7.1 found seven forms it missed and two right references it flagged. No schema, gate code or decision changes; the schemas are unchanged (2.4.0).
+
+- **Caught now.** An aggregate is matched by the columns whose values it adds, not those a `CASE` or `IIF` only tests, so `SUM(CASE WHEN ... THEN i.Total ELSE 0 END)` is the sum of `invoice.Total`. SQLite's `TOTAL` is a sum. A derived table or CTE that reads one table row for row (no join, `GROUP BY`, `DISTINCT`, aggregate, window, `LIMIT` or subquery) stands for that table, so a CTE of the lines or of the invoices no longer hides the join. A join condition is compared with casts and `+ 0`, `- 0`, `* 1` and `/ 1` taken off. Why: each of these is a sum over a join that repeats the invoice, which SQLite judged 3.69 times too large, and the item passed. A defect fix (D-018).
+- **No longer flagged.** A join whose many side the query keeps to one row per join key: a `GROUP BY` of a key of that side, or its key compared (`IN` or `=`) with the `MIN` or `MAX` of the key per group, the group named by `GROUP BY` or tied to the outer query. Why: such a reference is right, and the check made it an `error` that would stop an accepted run with `repeated_reference`. A defect fix (D-018).
+- **Said.** `docs/guarantees.md`, D-029 and `spec/VOCABULARY.md` name the forms the check still misses (the many side through a derived table or CTE that does more than read one table row for row replaces "a derived table not made distinct") and the one right form it flags: the many side kept to one row per key in another way, for example `NOT EXISTS`. Such an item is an `error`, answered with a finding on the item and a reason why the measure is untested; a test runs that answer to a passing gate. D-029 said there was no flag on a right text; that was not so.
+- **The grid** holds 19 written forms beside its 215 built texts, each with its verdict: 100 that repeat are flagged, 12 missed (the five forms), 59 right and 62 safe not flagged, 1 right text flagged (the form named). The 3,000 random texts are unchanged.
+
+**What changes for a model that exists**
+
+- A corpus item whose reference uses one of the forms now caught (a `CASE` or `IIF` in the sum, `TOTAL`, a CTE or derived table that reads one table row for row, a cast or `+ 0` in the join condition) over a join that repeats the rows of the measure's grain is now an `error`: `the reference repeats rows: <measure> over <join>`. If the accepted run of a `reviewed` layer counts such an item as passed, `fact check` fails with `repeated_reference` (stage `layers`).
+- **To get green again**, do one of the two, then `fact equivalence run`, `fact equivalence accept` and `fact check`:
+  - Correct the reference: make the rows of the grain distinct before the aggregate. For example, sum the invoices and keep only those with a line through `EXISTS` or `IN`, not through a join.
+  - Or, if the reference is right, which is the case for the one form still flagged (the many side kept to one row per key with `NOT EXISTS`), record a finding on the item. If no other item passes for the measure, also give it an `untested` entry with a reason (D-023).
+- An item whose reference keeps the many side to one row per key with a `GROUP BY` of its key, or with its key compared with the `MIN` or `MAX` of the key per group, is no longer an `error`.
+- The three examples are unchanged.
+
 ## 0.7.2 - 2026-12-19
 
 The words a reader meets first say what FactModel is among other semantic layers. No code, gate stage, schema or decision record changes; the schemas are unchanged (2.4.0).

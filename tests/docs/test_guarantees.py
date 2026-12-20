@@ -476,14 +476,21 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "The harness compares the consumer with the reference. When both make one mistake, the "
         "item passes and the layer is proven. A reference that sums a measure where a join "
         "repeats the rows of its grain is an `error`, but not when the join condition holds an "
-        "`OR`, the many side comes through a derived table not made distinct, the sum is made in "
-        "a CTE and then joined, a count is written `COUNT(*)`, or the entity is named twice.",
+        "`OR`, the many side comes through a derived table or CTE that does more than read one "
+        "table row for row, the sum is made in a CTE and then joined, a count is written "
+        "`COUNT(*)`, or the entity is named twice. A right reference is an `error` too when it "
+        "keeps the many side to one row per key in another way than a `GROUP BY` of that key or "
+        "the key compared with the `MIN` or `MAX` of the key per group, for example with `NOT "
+        "EXISTS`.",
         "Have the reference written by someone who knows the platform and has not seen the "
-        "consumer's SQL.",
+        "consumer's SQL. Answer a right reference that is an `error` with a finding on the item, "
+        "and say why the measure is untested.",
     ): [
         f"{HERE}::test_a_mistake_the_reference_shares_is_proven",
         f"{HERE}::test_a_reference_in_a_form_the_check_misses_is_proven",
+        f"{HERE}::test_a_right_reference_the_check_flags_is_answered_with_a_finding",
         "equivalence/test_fan_out_grid.py::test_the_built_grid",
+        "equivalence/test_fan_out_grid.py::test_each_written_form_has_its_verdict",
     ],
     (
         "That an accepted run still holds on the data of today.",
@@ -999,6 +1006,52 @@ def test_a_reference_in_a_form_the_check_misses_is_proven(tmp_path: Path) -> Non
     harness.write(root, result)
     assert harness.accept(root, "customer-purchases")
     assert run_gate(root).passed
+
+
+ONE_LINE = (
+    "NOT EXISTS (SELECT 1 FROM invoice_line AS y WHERE y.InvoiceId = l.InvoiceId AND "
+    "y.InvoiceLineId < l.InvoiceLineId) AND "
+)
+
+
+def test_a_right_reference_the_check_flags_is_answered_with_a_finding(tmp_path: Path) -> None:
+    """The Chinook copy with ``invoice_total``: its two references keep the first line of
+    each invoice with NOT EXISTS, so each invoice counts once and the text is right. The check
+    reads only two other ways of keeping one row per key and flags them: both items are an
+    ``error``. A finding on each item answers it, and a reason why the measure is untested
+    (D-023); the layer is then proven and passes."""
+    root, url = chinook(tmp_path)
+    corpus = root / "semantic" / "customer-purchases" / "corpus"
+    for path in corpus.glob("3[23]-*.yaml"):
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["reference"] = doc["reference"].replace("WHERE ", f"WHERE {ONE_LINE}", 1)
+        path.write_text(json.dumps(doc), encoding="utf-8")
+    run = {"url": url, "source": "chinook-sqlite", "dialect": "sqlite", "ran_on": "2026-12-20"}
+    result = harness.run(root, load_model(root), "customer-purchases", **run)
+    errors = {i.id: i.detail for i in result.items if i.outcome != "pass"}
+    assert set(errors) == {"invoice-total-2024", "invoice-total-by-country-2024"}
+    assert set(errors.values()) == {
+        "the reference repeats rows: invoice_total over invoice_line.to-invoice"
+    }
+    assert not result.proven()
+    _write(root, "registers/findings/F-0001.yaml", {**FINDING, "title": "A right reference"})
+    for path in corpus.glob("3[23]-*.yaml"):
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**doc, "finding": "F-0001"}), encoding="utf-8")
+    result = harness.run(root, load_model(root), "customer-purchases", **run)
+    assert {i.id for i in result.items if i.outcome == "error"} == set(errors)
+    assert result.proven()
+    harness.write(root, result)
+    assert harness.accept(root, "customer-purchases")
+    assert _codes(root) == [("layers", "missing_reason")]
+    layer = root / "semantic" / "customer-purchases" / "layer.yaml"
+    untested = "untested:\n- kind: measure\n  id: invoice_total\n  reason: F-0001.\n"
+    layer.write_text(layer.read_text(encoding="utf-8") + untested, encoding="utf-8")
+    assert run_gate(root).passed
+
+
+def _codes(root: Path) -> list[tuple[str, str]]:
+    return [(s.name, i.code) for s in run_gate(root).stages for i in s.issues]
 
 
 def test_a_layer_whose_joins_repeat_a_measure_passes() -> None:

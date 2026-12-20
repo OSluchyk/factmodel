@@ -183,3 +183,27 @@ def test_new_evidence_needs_fact_project_and_leaves_the_fingerprint(tmp_path: Pa
     assert second.exit_code == 0 and "generated/ is up to date" in second.output
     stage = next(s for s in run_gate(root).stages if s.name == "derived-not-authored")
     assert not stage.issues
+
+
+def test_a_row_count_below_the_probes_source_rows_is_not_measured(tmp_path: Path) -> None:
+    # evidence that does not add up gives no count, never a wrong or negative one
+    root = _copy(tmp_path)
+    pin = "sqlite:chinook@2026-12-01"
+    _evidence(
+        root,
+        "join-match-track-to-genre@2026-12-01.yaml",
+        "join-match-track-to-genre",
+        "{source_rows: 290, orphans_left: 2, orphans_right: 5}",
+        "2026-12-01",
+        pin,
+    )
+    _evidence(
+        root,
+        "row-count-track@2026-12-01.yaml",
+        "row-count-track",
+        "{row_count: 289}",
+        "2026-12-01",
+        pin,
+    )
+    cells = derived.unmatched(load_model(root), "track.to-genre").cells()
+    assert cells == ["not measured", "5", pin]

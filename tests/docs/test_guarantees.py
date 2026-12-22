@@ -78,6 +78,7 @@ SECOND = "gate/test_second_path.py"
 REPEATED = "equivalence/test_repeated_reference.py"
 DROPPED = "equivalence/test_dropped_reference.py"
 DROPPED_GRID = "equivalence/test_dropped_grid.py"
+NO_ROW = "equivalence/test_reference_read_no_row.py"
 CORPUS_GATE = "equivalence/test_corpus_in_the_gate.py"
 CONSISTENT = "gate/test_accepted_consistency.py"
 LOADER = "model/test_loader.py"
@@ -536,6 +537,26 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{HERE}::test_a_right_reference_the_check_flags_is_answered_with_a_finding",
         "equivalence/test_fan_out_grid.py::test_the_built_grid",
         "equivalence/test_fan_out_grid.py::test_each_written_form_has_its_verdict",
+    ],
+    (
+        "That a corpus item compared rows.",
+        "An item passes when the consumer and the reference return the same rows, and no rows"
+        " are the same rows: a question about a period the source holds no data for passes, "
+        "and its elements count as tested. Each run records whether the reference of an item "
+        "read a row, and the gate does not read the record. The record says that the "
+        "reference returned no value: a reference that read rows and returned only NULLs is "
+        "named too. A reference over no row that still returns a value is not named: a "
+        "`COUNT` inside an expression, `COALESCE(SUM(...), 0)`, a literal column beside the "
+        "aggregate, a `COUNT` in a set operation or behind `SELECT *`.",
+        'Read the line `Items whose reference read no row` and the section "Tested only by '
+        'items whose reference read no row" of the report before you accept, and the block '
+        "`accepted equivalence runs` of `fact status` after. Ask about data the source holds,"
+        " or run the corpus where it holds rows.",
+    ): [
+        f"{NO_ROW}::test_every_reference_of_the_moved_corpus_read_no_row_and_the_verdict_is_as_before",
+        f"{NO_ROW}::test_the_gate_passes_the_moved_corpus_as_before_and_status_names_it",
+        f"{NO_ROW}::test_the_count_columns_of_a_query",
+        f"{NO_ROW}::test_the_count_of_rows_that_hold_a_value_on_sqlite",
     ],
     (
         "That an accepted run still holds on the data of today.",

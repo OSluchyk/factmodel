@@ -11,7 +11,7 @@ import json
 import math
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +46,8 @@ class ItemResult:
     detail: str = ""
     known_gap: bool = False
     finding: str | None = None
+    # whether the reference read a row; None when the run could not tell (report only)
+    reference_read: bool | None = None
 
 
 @dataclass
@@ -89,6 +91,16 @@ class RunResult:
     def proven(self) -> bool:
         return self.share() >= self.threshold and not self.regressions and not self.unexplained()
 
+    def no_row(self) -> list[str]:
+        """Items whose reference read no row: it returned none, or the one row an aggregate
+        over no row returns, or only NULLs. Such an item compared no value. No verdict reads
+        this."""
+        return [i.id for i in self.items if i.reference_read is False]
+
+    def read_not_known(self) -> list[str]:
+        """Items for which the run could not tell whether the reference read a row."""
+        return [i.id for i in self.items if i.reference_read is None]
+
     def counts(self) -> dict[str, dict[str, int]]:
         """Outcome counts per mode, and over all modes under ``all``."""
         modes = vocabulary.load()["equivalence_mode"]
@@ -109,7 +121,7 @@ class RunResult:
             "share": self.share(),
             "proven": self.proven(),
             "unexplained": self.unexplained(),
-            "items": {i.id: {"mode": i.mode, "outcome": i.outcome} for i in self.items},
+            "items": {i.id: _item_record(i) for i in self.items},
         }
         if self.coverage is not None:
             out["coverage"] = self.coverage.summary()
@@ -118,6 +130,27 @@ class RunResult:
         if self.consumer_files is not None:
             out["consumer_files"] = self.consumer_files
         return out
+
+
+def _item_record(item: ItemResult) -> dict[str, Any]:
+    """An item in last-run.json: its mode and outcome, and whether its reference read a row,
+    when the run could tell. Never a row and never a count."""
+    out: dict[str, Any] = {"mode": item.mode, "outcome": item.outcome}
+    if item.reference_read is not None:
+        out["reference_read"] = item.reference_read
+    return out
+
+
+def no_row_of(run: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Of a recorded run: the items whose reference read no row, and the items that do not
+    say whether it did (a run made before the record, or an item the run could not tell)."""
+    items = run.get("items")
+    rows = items if isinstance(items, dict) else {}
+    read = {k: v.get("reference_read") if isinstance(v, dict) else None for k, v in rows.items()}
+    return (
+        sorted(k for k, v in read.items() if v is False),
+        sorted(k for k, v in read.items() if not isinstance(v, bool)),
+    )
 
 
 def threshold_of(consumer: Consumer | None) -> float:
@@ -284,8 +317,15 @@ def run(
     fn = load_compile(root, s.consumer)
     result = _result(s, source, dialect, ran_on)
     traced = {i.id: tracing.trace(i.reference, s.layer, model) for i in s.items}
+    reached: bool | None = None  # whether the engine answers; asked once, when first needed
     for item in s.items:
         found = _unsound(item, traced[item.id]) or _one(fn, item, s, url, dialect)
+        if found.reference_read is None:
+            # no comparison ran the reference: run it alone, to tell whether it read a row.
+            # It is for the record only, so an engine that does not answer costs one try.
+            reached = _connects(url) if reached is None else reached
+            if reached:
+                found = replace(found, reference_read=_reference_read(item, s, url, dialect))
         result.items.append(_explained(item, found))
     result.regressions = regressions(root, result)
     _cover(result, s, fn, model, traced)
@@ -336,8 +376,12 @@ def _cover(
         if (refs := fan_out.measures(model, s.layer).get(m.id))
     }
     result.reasons = {(u.kind, u.id) for u in s.layer.untested or []}
+    none_read = set(result.no_row())
     result.coverage = tracing.coverage(
-        s.layer, model, [(outcomes[item_id], t) for item_id, t in traced.items()]
+        s.layer,
+        model,
+        [(outcomes[item_id], t) for item_id, t in traced.items()],
+        [item_id in none_read for item_id in traced],
     )
     for item in s.items:
         if outcomes[item.id] == "pass":
@@ -355,7 +399,35 @@ def _explained(item: CorpusItem, result: ItemResult) -> ItemResult:
         result.detail,
         known_gap=item.known_gap is not None,
         finding=item.finding,
+        reference_read=result.reference_read,
     )
+
+
+def _connects(url: str) -> bool:
+    """Whether the engine at ``url`` answers. Never raises: an address no driver loads, or a
+    host that does not answer, is False."""
+    try:
+        from sqlalchemy import create_engine
+
+        engine = create_engine(url)
+        try:
+            with engine.connect():
+                return True
+        finally:
+            engine.dispose()
+    except Exception:  # the error text may quote the address; never keep it
+        return False
+
+
+def _reference_read(item: CorpusItem, s: Setup, url: str, dialect: str) -> bool | None:
+    """Run the reference alone, to learn whether it read a row. None when it does not run,
+    for any reason: this is for the record, and no run fails on it."""
+    try:
+        tree = compare.bind(item.reference, s.tables)
+        rows = _fetch(url, compare.render(tree, dialect))
+        return None if rows is None else compare.holds_a_value(rows, compare.count_columns(tree))
+    except Exception:  # SQL that does not parse, an address no driver loads
+        return None
 
 
 def _one(fn: Compile, item: CorpusItem, s: Setup, url: str, dialect: str) -> ItemResult:
@@ -367,16 +439,18 @@ def _one(fn: Compile, item: CorpusItem, s: Setup, url: str, dialect: str) -> Ite
             same = compare.normalise(sql) == compare.normalise(item.reference)
             return ItemResult(item.id, item.mode, "pass" if same else "fail", "predicate")
         mine = compare.render(compare.bind(sql, s.tables), dialect)
-        theirs = compare.render(compare.bind(item.reference, s.tables), dialect)
+        tree = compare.bind(item.reference, s.tables)
+        theirs = compare.render(tree, dialect)
     except Exception:  # SQL sqlglot cannot parse
         return ItemResult(item.id, item.mode, "error", "SQL does not parse")
     left, right = _fetch(url, mine), _fetch(url, theirs)
+    read = None if right is None else compare.holds_a_value(right, compare.count_columns(tree))
     if left is None or right is None:
         side = "consumer" if left is None else "reference"
-        return ItemResult(item.id, item.mode, "error", f"{side} query failed")
+        return ItemResult(item.id, item.mode, "error", f"{side} query failed", reference_read=read)
     rows = f"{len(left)} vs {len(right)} rows"
     same = len(left) == len(right) if item.mode == "same_count" else compare.same_rows(left, right)
-    return ItemResult(item.id, item.mode, "pass" if same else "fail", rows)
+    return ItemResult(item.id, item.mode, "pass" if same else "fail", rows, reference_read=read)
 
 
 def _read(root: Path, rel: Path) -> dict[str, Any]:
@@ -396,6 +470,21 @@ def _write_json(root: Path, rel: Path, data: dict[str, Any]) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
     return True
+
+
+def _measured_read(
+    item: CorpusItem, row: dict[str, Any] | None, values: dict[str, Any] | None
+) -> bool | None:
+    """Whether the reference read a row, from the output of the script: the count of its rows
+    that hold a value. The output of a script written before that count still tells a
+    reference that returned no row at all."""
+    m = (values or {}).get("measurement")
+    if isinstance(m, dict) and _count(m.get("reference_values")):
+        return int(m["reference_values"]) > 0
+    m = (row or {}).get("measurement")
+    if item.mode != "same_predicate" and isinstance(m, dict) and _count(m.get("reference_rows")):
+        return False if int(m["reference_rows"]) == 0 else None
+    return None
 
 
 def _measured(fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | None) -> ItemResult:
@@ -472,6 +561,12 @@ def report(result: RunResult) -> str:
         f"Share passing in same_rows or same_predicate: {result.share():.3f}; "
         f"threshold {result.threshold} (D-021): {verdict}.",
         "Unexplained failures: " + (", ".join(result.unexplained()) or "none"),
+        f"Items whose reference read no row: {len(result.no_row())} of {len(result.items)}"
+        + (f" ({', '.join(result.no_row())})" if result.no_row() else "")
+        + ". The reference returned no row, or no value in any row (NULL, or a COUNT of 0): "
+        "the item compared no value. The verdict does not read this count.",
+        "Items for which the run could not tell whether the reference read a row: "
+        + (", ".join(result.read_not_known()) or "none"),
     ]
     lines += [
         "",
@@ -548,6 +643,7 @@ def _coverage_lines(cov: tracing.Coverage, reasons: set[tuple[str, str]]) -> lis
 
     lines += listed("Not exercised", cov.not_exercised)
     lines += listed("No passing item", cov.no_passing_item)
+    lines += listed("Tested only by items whose reference read no row", cov.tested_by_no_row_only)
     lines += listed("Not found as written", cov.not_found_as_written)
     lines += ["", "### Not evaluated", ""]
     lines += [f"- {e.label}: form {e.form}" for e in cov.not_evaluated] or ["None."]
@@ -638,9 +734,31 @@ def script(
         '    printf \'{"item": "%s", "error": "QUERY FAILED"}\\n\' "$id"',
         "  fi",
         "}",
+        "# whether a reference read a row: the count of its rows that hold a value",
+        "run_reference() {",
+        '  local id="$1" out',
+        '  if out=$(printf "%s" "$2" | bash -c "$RUN_SQL" 2>/dev/null) && [ -n "$out" ]; then',
+        '    printf \'{"reference": "%s", "measurement": %s}\\n\' "$id" "$out"',
+        "  else",
+        '    printf \'{"reference": "%s", "error": "QUERY FAILED"}\\n\' "$id"',
+        "  fi",
+        "}",
     ]
     keys = ["consumer_rows", "reference_rows", "only_consumer", "only_reference"]
+
+    def quote(query: str, names: list[str]) -> str:
+        if strategy is not None:
+            query = WRAPS[strategy](query, names)
+        return "'" + query.replace("'", "'\"'\"'") + "'"
+
     for item in s.items:
+        try:
+            values = compare.value_query(compare.bind(item.reference, s.tables))
+        except Exception:  # SQL sqlglot cannot parse
+            lines.append(f"# {item.id}: the reference does not parse")
+        else:
+            counted = quote(compare.render(values, dialect), ["reference_values"])
+            lines.append(f"run_reference {item.id} {counted}")
         if item.mode == "same_predicate":
             continue
         sql = _compile(fn, item, s.layer)
@@ -653,10 +771,7 @@ def script(
             ),
             dialect,
         )
-        if strategy is not None:
-            query = WRAPS[strategy](query, keys)
-        quoted = "'" + query.replace("'", "'\"'\"'") + "'"
-        lines.append(f"run_item {item.id} {quoted}")
+        lines.append(f"run_item {item.id} {quote(query, keys)}")
     return "\n".join(lines) + "\n"
 
 
@@ -693,10 +808,13 @@ def from_results(
             f"{again}"
         )
     measured = {r["item"]: r for r in rows if isinstance(r, dict) and "item" in r}
+    values = {r["reference"]: r for r in rows if isinstance(r, dict) and "reference" in r}
     result = _result(s, source, dialect, ran_on)
     traced = {i.id: tracing.trace(i.reference, s.layer, model) for i in s.items}
     for item in s.items:
         found = _unsound(item, traced[item.id]) or _measured(fn, item, s, measured.get(item.id))
+        read = _measured_read(item, measured.get(item.id), values.get(item.id))
+        found = replace(found, reference_read=read)
         result.items.append(_explained(item, found))
     result.regressions = regressions(root, result)
     _cover(result, s, fn, model, traced)

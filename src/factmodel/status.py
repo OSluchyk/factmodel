@@ -6,6 +6,7 @@ elements, the classes, the order of their rules and what "newest" means are the 
 ``spec/VOCABULARY.md``, section 10, "What a layer rests on".
 """
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +17,7 @@ from sqlglot import exp
 
 from factmodel import probes as probes_module
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
+from factmodel.equivalence import harness
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
 from factmodel.model.loader import Model, inspect_model
@@ -85,6 +87,32 @@ class LayerMeasure:
         )
 
 
+@dataclass(frozen=True)
+class AcceptedRun:
+    """What the accepted equivalence run of a layer says of the rows its references read.
+    Read from ``equivalence/accepted.json`` as it is; nothing is run and no verdict is made."""
+
+    layer: str
+    items: int
+    no_row: tuple[str, ...]  # items whose reference read no row
+    not_recorded: tuple[str, ...]  # items that do not say whether it did
+    # elements every passing item of which read no row; None when the run does not hold the list
+    elements: tuple[str, ...] | None
+
+    @property
+    def older(self) -> bool:
+        """A run made before runs recorded whether a reference read a row."""
+        return self.items > 0 and len(self.not_recorded) == self.items
+
+    def line(self) -> str:
+        elements = "not recorded" if self.elements is None else str(len(self.elements))
+        return (
+            f"{self.layer}: {self.items} items; reference read no row {len(self.no_row)}; "
+            f"not recorded {len(self.not_recorded)}; "
+            f"elements tested only by items whose reference read no row: {elements}"
+        )
+
+
 @dataclass
 class Status:
     issues: int = 0
@@ -96,6 +124,7 @@ class Status:
     no_row_count: list[str] = field(default_factory=list)
     no_fingerprint: list[str] = field(default_factory=list)
     layers: list[LayerMeasure] = field(default_factory=list)
+    accepted_runs: list[AcceptedRun] = field(default_factory=list)
 
     @property
     def next_actions(self) -> list[str]:
@@ -118,6 +147,19 @@ class Status:
             "environment that holds rows, and take in the results"
             for layer in self.layers
             if layer.to_run_elsewhere
+        ]
+        actions += [
+            f"look at the {len(run.no_row)} corpus items of layer {run.layer} whose reference "
+            "read no row (it returned no row, or no value in any row): each compared no value; "
+            "ask about data the source holds, or run the corpus where it holds rows"
+            for run in self.accepted_runs
+            if run.no_row
+        ]
+        actions += [
+            f"run fact equivalence run and fact equivalence accept for layer {run.layer} "
+            "again, to record whether each reference read a row"
+            for run in self.accepted_runs
+            if run.older
         ]
         if self.no_row_count:
             actions.append(
@@ -153,6 +195,12 @@ class Status:
                 if e.measure != "measured"
             ]
             out += [f"    not read: {u.part}: {u.reason}" for u in layer.unread]
+        out.append(f"accepted equivalence runs: {len(self.accepted_runs)}")
+        for run in self.accepted_runs:
+            out.append(f"  {run.line()}")
+            if run.no_row:
+                out.append(f"    reference read no row: {', '.join(run.no_row)}")
+            out += [f"    tested only by such items: {name}" for name in run.elements or ()]
         out.append(f"confirmed probe records without a row count: {len(self.no_row_count)}")
         out.append(f"probe records without a probe fingerprint: {len(self.no_fingerprint)}")
         out.append(f"hazards (permanent, not issues): {len(self.active_hazards)}")
@@ -202,6 +250,36 @@ def status(root: Path) -> Status:
     out.no_row_count = no_row_count(model)
     out.no_fingerprint = no_fingerprint(model)
     out.layers = measurement(model)
+    out.accepted_runs = accepted_runs(root, model)
+    return out
+
+
+def accepted_runs(root: Path, model: Model) -> list[AcceptedRun]:
+    """The accepted run of every layer that has one, with the items whose reference read no
+    row. A file that does not read as JSON gives none: the gate says so, not this command."""
+    try:
+        data = json.loads((root / harness.ACCEPTED).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    runs = data.get("layers") if isinstance(data, dict) else None
+    out = []
+    for layer_id in sorted(model.layers):
+        run = runs.get(layer_id) if isinstance(runs, dict) else None
+        if not isinstance(run, dict):
+            continue
+        items = run.get("items")
+        no_row, not_recorded = harness.no_row_of(run)
+        coverage = run.get("coverage")
+        listed = coverage.get("tested_by_no_row_only") if isinstance(coverage, dict) else None
+        out.append(
+            AcceptedRun(
+                layer_id,
+                len(items) if isinstance(items, dict) else 0,
+                tuple(no_row),
+                tuple(not_recorded),
+                tuple(map(str, listed)) if isinstance(listed, list) else None,
+            )
+        )
     return out
 
 

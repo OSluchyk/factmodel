@@ -158,7 +158,12 @@ def test_the_kept_run_is_what_the_harness_without_the_check_writes(
     root, url = chinook(tmp_path)
     kept = json.loads(OLD_RUN.read_text(encoding="utf-8"))
     summary = _run(root, url).summary()
-    assert summary["items"] == kept["items"]
+    # the kept run is older than the record of whether a reference read a row
+    outcomes = {
+        item: {"mode": row["mode"], "outcome": row["outcome"]}
+        for item, row in summary["items"].items()
+    }
+    assert outcomes == kept["items"]
     assert summary["fingerprint"] == kept["fingerprint"]
 
 

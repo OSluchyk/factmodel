@@ -254,7 +254,10 @@ def test_a_regression_is_not_computed_again(root: Path) -> None:
     run = _change(root, lambda run: None)
     result = harness.RunResult(LAYER, "", "", "", "", threshold=run["threshold"])
     result.items = [
-        harness.ItemResult(item, row["mode"], row["outcome"]) for item, row in run["items"].items()
+        harness.ItemResult(
+            item, row["mode"], row["outcome"], reference_read=row.get("reference_read")
+        )
+        for item, row in run["items"].items()
     ]
     assert result.proven()
     result.regressions = [_first(run)]

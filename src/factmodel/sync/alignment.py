@@ -19,9 +19,9 @@ from factmodel import vocabulary
 from factmodel.io.yaml_strict import YamlLoadError
 from factmodel.model import uses
 from factmodel.model.loader import Model, inspect_model
-from factmodel.model.types import Entity, Finding, Snapshot, SnapshotField, SnapshotObject
+from factmodel.model.types import Entity, Finding, Snapshot, SnapshotObject
 from factmodel.sync import DRIFT_HEADER, _dump, _next_finding, _snapshot, _write, snapshots
-from factmodel.sync.drift import _constraints, _fields, object_name
+from factmodel.sync.drift import _constraints, _fields, object_name, same_class, says
 
 FAIL_ON = ("none", "used", "any")
 UNMATCHED = "unmatched"
@@ -81,11 +81,6 @@ class Alignment:
         if fail_on == "none":
             return []
         return [i for i in self.open_items() if fail_on == "any" or i.used]
-
-
-def _says(fld: SnapshotField) -> str:
-    cls = fld.type_class or "unknown"
-    return f"array of {cls}" if fld.repeated else cls
 
 
 def _constraint_text(found: set[tuple[str, tuple[str, ...], str]]) -> str:
@@ -165,11 +160,11 @@ def _object(name: str, a: SnapshotObject, b: SnapshotObject, add: Add) -> None:
         add(name, address, "only_in_b", ABSENT, PRESENT, [address])
     for address in sorted(set(fields_a) & set(fields_b)):
         one, other = fields_a[address], fields_b[address]
-        if _says(one) != _says(other):
-            add(name, address, "type_class_differs", _says(one), _says(other), [address])
+        if not same_class(one, other):
+            add(name, address, "type_class_differs", says(one), says(other), [address])
         if one.nullable != other.nullable:
-            says = ["nullable" if f.nullable else "required" for f in (one, other)]
-            add(name, address, "nullability_differs", says[0], says[1], [address])
+            null = ["nullable" if f.nullable else "required" for f in (one, other)]
+            add(name, address, "nullability_differs", null[0], null[1], [address])
     only_a = _constraints(a) - _constraints(b)
     only_b = _constraints(b) - _constraints(a)
     if only_a or only_b:

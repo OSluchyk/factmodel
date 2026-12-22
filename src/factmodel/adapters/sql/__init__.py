@@ -36,7 +36,7 @@ from factmodel.adapters.export import (
     standard_constraints,
     standard_fields,
 )
-from factmodel.adapters.types import type_class
+from factmodel.adapters.types import element, type_class
 from factmodel.model.types import Snapshot, Source
 
 
@@ -62,6 +62,18 @@ def _type_text(sql_type: Any) -> str:
         return str(sql_type)
     except Exception:  # some reflected types cannot compile without a dialect
         return type(sql_type).__name__.upper()
+
+
+def _type(sql_type: Any) -> tuple[str, bool]:
+    """Type text and whether the column holds a list. An array is written as its element with
+    ``repeated: true``, as every adapter writes it; a catalog that keeps no element type
+    leaves the array's own text."""
+    inner = getattr(sql_type, "item_type", None)
+    if inner is not None:
+        return _type_text(inner), True
+    text = _type_text(sql_type)
+    listed = element(text)
+    return (listed, True) if listed else (text, False)
 
 
 def _constraints(insp: Any, table: str, enforced: bool) -> list[dict[str, Any]]:
@@ -105,13 +117,15 @@ def _constraints(insp: Any, table: str, enforced: bool) -> list[dict[str, Any]]:
 def _object(insp: Any, name: str, object_type: str, enforced: bool) -> dict[str, Any]:
     fields = []
     for column in insp.get_columns(name):
-        text = _type_text(column["type"])
+        text, repeated = _type(column["type"])
         item: dict[str, Any] = {
             "name": column["name"],
             "type": text,
             "type_class": type_class(text),
             "nullable": bool(column.get("nullable", True)),
         }
+        if repeated:
+            item["repeated"] = True
         if column.get("comment"):
             item["description"] = str(column["comment"])
         fields.append(item)

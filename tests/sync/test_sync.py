@@ -4,13 +4,14 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import pytest
 from typer.testing import CliRunner
 
 from factmodel.cli import app
 from factmodel.gate.runner import run_gate
 from factmodel.io.yaml_strict import load
 from factmodel.model.types import Entity, Snapshot
-from factmodel.sync.drift import drift
+from factmodel.sync.drift import DriftError, drift, object_name
 from tests.model.helpers import dump
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "sync"
@@ -67,6 +68,7 @@ def test_every_drift_kind_is_classified() -> None:
         ("legacy_carts", "", "dropped_object", "lost_fact"),
         ("orders", "", "constraint_change", "changed_fact"),
         ("orders", "note", "dropped_field", "lost_fact"),
+        ("orders", "tags", "type_class_change", "changed_fact"),
         ("orders", "total", "nullability_change", "changed_fact"),
         ("refunds", "", "new_object", "new_fact"),
         ("tmp_import", "", "dropped_object", "no_effect"),
@@ -121,7 +123,7 @@ def test_sync_writes_drafts_findings_trigger_and_report(tmp_path: Path) -> None:
     root = _model(tmp_path)
     result = runner.invoke(app, ["sync", "--root", str(root), "--source", "shop"])
     assert result.exit_code == 0, result.output
-    assert result.output.startswith("changed_fact 3, lost_fact 2, new_fact 2, no_effect 2;")
+    assert result.output.startswith("changed_fact 4, lost_fact 2, new_fact 2, no_effect 2;")
     drafts = sorted(p.name for p in (root / "drafts" / "shop" / "entities").glob("*.yaml"))
     assert drafts == ["customers.yaml", "refunds.yaml"]
     assert not (root / "physical" / "entities" / "refunds.yaml").exists()
@@ -162,3 +164,105 @@ def test_follow_up_clears_the_triggers_stage(tmp_path: Path) -> None:
     doc["fired"][0]["follow_up_ref"] = "F-0001"
     path.write_text(dump(doc), encoding="utf-8")
     assert "triggers" not in run_gate(root).failed
+
+
+def _field(type_class: str, repeated: bool = False, type_text: str = "T") -> dict[str, Any]:
+    out = {"name": "tags", "type": type_text, "type_class": type_class, "nullable": True}
+    return {**out, "repeated": True} if repeated else out
+
+
+def _one(field: dict[str, Any], name: str = "t") -> Snapshot:
+    doc = {
+        "kind": "snapshot",
+        "source": "shop",
+        "engine": "postgres",
+        "target": "shop",
+        "taken_on": "2026-11-01",
+        "objects": [{"name": name, "object_type": "table", "fields": [field]}],
+    }
+    return Snapshot.model_validate(doc)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "detail"),
+    [
+        (_field("text"), _field("text", True), "text -> array of text"),
+        (_field("text", True), _field("text"), "array of text -> text"),
+        (_field("text", True), _field("integer", True), "array of text -> array of integer"),
+        (_field("text"), _field("array"), "text -> array"),
+        (_field("array"), _field("integer"), "array -> integer"),
+    ],
+)
+def test_a_field_that_becomes_a_list_or_one_value_is_a_change(
+    old: dict[str, Any], new: dict[str, Any], detail: str
+) -> None:
+    """#87: `repeated` is part of what a field's class says."""
+    entity = Entity.model_validate({**_entity("t", ["tags"]), "physical_name": "sales.t"})
+    for entities, cls, name in (({}, "no_effect", None), ({"t": entity}, "changed_fact", "t")):
+        items = drift(_one(old), _one(new), entities)
+        assert [(i.field, i.kind, i.drift_class, i.detail, i.entity) for i in items] == [
+            ("tags", "type_class_change", cls, detail, name)
+        ]
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # a read that knows a list and not its element, and a read that knows both
+        (_field("array", type_text="ARRAY"), _field("text", True, "TEXT")),
+        (_field("text", True, "TEXT"), _field("array", type_text="ARRAY")),
+        (_field("array", True, "INT[]"), _field("integer", True, "INTEGER")),
+    ],
+)
+def test_a_list_read_without_its_element_class_is_no_change_of_class(
+    old: dict[str, Any], new: dict[str, Any]
+) -> None:
+    items = drift(_one(old), _one(new), {})
+    assert [(i.kind, i.drift_class) for i in items] == [("type_text_change", "no_effect")]
+
+
+def test_an_entity_is_paired_by_its_name_without_the_schema() -> None:
+    """#90: a snapshot names an object without its schema, `physical_name` may hold one."""
+    assert object_name("sales.orders") == "orders"
+    assert object_name("db.sales.orders") == "orders"
+    assert object_name("orders") == "orders"
+    assert object_name("sales.orders", {"sales.orders", "orders"}) == "sales.orders"
+    model = {k: {**v, "physical_name": f"shop_db.sales.{k}"} for k, v in MODEL.items()}
+    entities = {k: Entity.model_validate(v) for k, v in model.items()}
+    before, after = _snap("shop@2026-10-01.yaml"), _snap("shop@2026-11-01.yaml")
+    plain = {k: Entity.model_validate(v) for k, v in MODEL.items()}
+    assert drift(before, after, entities) == drift(before, after, plain)
+    assert drift(None, after, entities) == drift(None, after, plain)
+    # an entity of another source is not paired, whatever its name
+    other = Entity.model_validate({**MODEL["orders"], "source": "elsewhere"})
+    assert [i.entity for i in drift(None, after, {"orders": other})] == [None, None, None]
+
+
+def test_a_snapshot_object_whose_name_holds_the_dot_keeps_its_entity() -> None:
+    entity = Entity.model_validate({**_entity("t", ["tags"]), "physical_name": "a.t"})
+    items = drift(_one(_field("text"), "a.t"), _one(_field("date"), "a.t"), {"t": entity})
+    assert [(i.object, i.drift_class, i.entity) for i in items] == [("a.t", "changed_fact", "t")]
+
+
+def test_two_entities_of_one_source_on_one_object_name_are_refused(tmp_path: Path) -> None:
+    root = _model(tmp_path)
+    for schema in ("sales", "archive"):
+        doc = {**MODEL["orders"], "id": f"{schema}_orders", "physical_name": f"{schema}.orders"}
+        doc["evidence"] = [f"ev-{schema}-orders"]
+        doc["records"] = [{**doc["records"][0], "id": f"ev-{schema}-orders"}]
+        path = root / "physical" / "entities" / f"{schema}_orders.yaml"
+        path.write_text(dump(doc), encoding="utf-8")
+    (root / "physical" / "entities" / "orders.yaml").unlink()
+    entities = {
+        f"{s}_orders": Entity.model_validate({**MODEL["orders"], "physical_name": f"{s}.orders"})
+        for s in ("sales", "archive")
+    }
+    with pytest.raises(DriftError, match="both name the object 'orders'"):
+        drift(None, _snap("shop@2026-11-01.yaml"), entities)
+    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    result = runner.invoke(app, ["sync", "--root", str(root), "--source", "shop"])
+    assert result.exit_code == 1
+    assert "archive_orders, sales_orders of source 'shop' both name the object 'orders'" in (
+        result.output
+    )
+    assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before

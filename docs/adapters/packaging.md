@@ -21,6 +21,7 @@ Rules for `snapshot`:
 
 - Read metadata, never data rows. A snapshot holds names, types, nullability, constraints and descriptions.
 - Fill `type_class` on every field with `factmodel.adapters.types.type_class(type_text)` (D-013), unless your engine needs a mapping of its own.
+- Write a list of values as the type and the class of its element, with `repeated: true`: `tags TEXT[]` is `type: TEXT`, `type_class: text`, `repeated: true`. Keep the class `array` for a list whose element the engine does not tell.
 - Set `enforced` on constraints from `factmodel.adapters.base.enforces_foreign_keys(engine)`, which reads the vocabulary. Do not decide it in code. An adapter whose source says that a key was not checked writes `false` for that key (D-028).
 - Give the snapshot a pin. Warehouses use `warehouse_pin(engine, target, taken_on)`, which is `<engine>:<target>@<YYYY-MM-DD>`.
 - Take secrets only from the environment variable the source names in `dsn_env`. Never write them to the snapshot, a log or an error message.

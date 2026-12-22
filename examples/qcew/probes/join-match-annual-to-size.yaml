@@ -13,4 +13,5 @@ sql: SELECT (SELECT COUNT(*) FROM "annual" AS "s" WHERE NOT "s"."size_code" IS
   "s"."size_code" IS NULL AND NOT EXISTS(SELECT 1 FROM "size_titles" AS "t" 
   WHERE "s"."size_code" = "t"."size_code")) AS "orphans_left", (SELECT COUNT(*) 
   FROM "size_titles" AS "t" WHERE NOT EXISTS(SELECT 1 FROM "annual" AS "s" WHERE
-  "s"."size_code" = "t"."size_code")) AS "orphans_right"
+  "s"."size_code" = "t"."size_code")) AS "orphans_right", (SELECT COUNT(*) FROM 
+  "size_titles" AS "t") AS "target_rows"

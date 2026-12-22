@@ -5,6 +5,7 @@ records:
   pin: sqlite:shop@2026-10-23
   measurement:
     max_fan_out: 1
+    rows_read: 5
   status: inferred
   read_on: '2026-10-23'
   probe: fan-out-order-to-customer

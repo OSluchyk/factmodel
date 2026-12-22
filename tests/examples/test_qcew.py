@@ -72,6 +72,18 @@ SEEDED_SINCE = {
 }
 
 
+# The committed runs of 2026-10-27 and 2026-11-28 are older than the row counts a probe returns
+# (D-032), so a run of today is compared with them on the keys they hold.
+ROW_COUNTS = ("rows_read", "target_rows")
+
+
+def before_row_counts(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The measurements of a run by probe, without the row counts of D-032."""
+    return {
+        r["probe"]: {k: v for k, v in r["measurement"].items() if k not in ROW_COUNTS} for r in rows
+    }
+
+
 def _results() -> dict[str, Any]:
     rows = [json.loads(line) for line in RESULTS.read_text(encoding="utf-8").splitlines()]
     return {r["probe"]: r["measurement"] for r in rows[1:]} | SEEDED_SINCE
@@ -190,7 +202,15 @@ def test_sqlite_snapshot_and_probes_reproduce(tmp_path: Path) -> None:
     model = load_model(QCEW)
     fresh = with_date(SqlAdapter().reflect(model.sources["qcew-sqlite"], url), DAY)
     assert fresh == _committed("qcew-sqlite")
-    assert {r["probe"]: r["measurement"] for r in measure(url, _queries("sqlite"))} == _results()
+    measured = measure(url, _queries("sqlite"))
+    assert before_row_counts(measured) == _results()
+    # D-032: no seeded table is empty, so every probe that counts its rows read at least one
+    counted = {
+        r["probe"]: r["measurement"]["rows_read"]
+        for r in measured
+        if "rows_read" in r["measurement"]
+    }
+    assert len(counted) > 20 and all(n > 0 for n in counted.values()), counted
 
 
 def test_generated_probes_are_committed_unchanged() -> None:
@@ -221,7 +241,7 @@ def test_duckdb_gives_the_same_answers(tmp_path: Path) -> None:
     model = load_model(QCEW)
     snap = SqlAdapter().reflect(model.sources["qcew-duckdb"], url, DAY)
     assert neutral(snap) == neutral(_committed("qcew-sqlite"))
-    assert {r["probe"]: r["measurement"] for r in measure(url, _queries("duckdb"))} == _results()
+    assert before_row_counts(measure(url, _queries("duckdb"))) == _results()
 
 
 @needs_pg
@@ -239,9 +259,7 @@ def test_postgres_gives_the_same_answers() -> None:
         model = load_model(QCEW)
         snap = SqlAdapter().reflect(model.sources["qcew-pg"], url, DAY)
         assert neutral(snap) == neutral(_committed("qcew-sqlite"))
-        assert {
-            r["probe"]: r["measurement"] for r in measure(url, _queries("postgres"))
-        } == _results()
+        assert before_row_counts(measure(url, _queries("postgres"))) == _results()
     finally:
         with engine.begin() as conn:
             conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))

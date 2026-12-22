@@ -19,4 +19,5 @@ sql: SELECT (SELECT COUNT(*) FROM "area_titles" AS "s" WHERE NOT "s"."area_fips"
   <= '9')) AS "orphans_left", (SELECT COUNT(*) FROM "area_titles" AS "t" WHERE 
   NOT EXISTS(SELECT 1 FROM "area_titles" AS "s" WHERE SUBSTRING("s"."area_fips",
   1, 2) || '000' = "t"."area_fips" AND SUBSTRING("s"."area_fips", 3, 3) <> '000'
-  AND SUBSTRING("s"."area_fips", 1, 1) <= '9')) AS "orphans_right"
+  AND SUBSTRING("s"."area_fips", 1, 1) <= '9')) AS "orphans_right", (SELECT 
+  COUNT(*) FROM "area_titles" AS "t") AS "target_rows"

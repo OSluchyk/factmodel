@@ -18,4 +18,5 @@ sql: SELECT (SELECT COUNT(*) FROM "industry_titles" AS "s" WHERE NOT
   (SELECT COUNT(*) FROM "industry_titles" AS "t" WHERE NOT EXISTS(SELECT 1 FROM 
   "industry_titles" AS "s" WHERE SUBSTRING("s"."industry_code", 1, 
   LENGTH("s"."industry_code") - 1) = "t"."industry_code" AND 
-  LENGTH("s"."industry_code") > 2)) AS "orphans_right"
+  LENGTH("s"."industry_code") > 2)) AS "orphans_right", (SELECT COUNT(*) FROM 
+  "industry_titles" AS "t") AS "target_rows"

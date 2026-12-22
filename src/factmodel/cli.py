@@ -566,7 +566,8 @@ def probe_intake(
     results: Annotated[Path, typer.Argument(help="A results file (JSON lines).")],
     root: RootOption = Path("."),
 ) -> None:
-    """Turn probe results into evidence; cite in-range results, open findings for the rest."""
+    """Turn probe results into evidence; cite in-range results, open findings for results out
+    of range. A probe that read no row confirms nothing."""
     try:
         out = probe_intake_module.intake(root.resolve(), results)
     except probe_intake_module.IntakeError as error:
@@ -577,6 +578,12 @@ def probe_intake(
         f"{len(out.failed)} failed, {len(out.rejected)} rejected; "
         f"{_n(len(out.written), 'file')} written"
     )
+    if out.read_no_row:
+        typer.echo(
+            f"{len(out.read_no_row)} read no row: each record is inferred and confirms nothing"
+        )
+    for probe_id in out.read_no_row:
+        typer.echo(f"  read no row {probe_id}")
     for reason in out.rejected:
         typer.echo(f"  rejected {reason}")
 

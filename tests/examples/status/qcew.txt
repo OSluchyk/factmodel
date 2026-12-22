@@ -13,8 +13,9 @@ open escalations: 0
 fired triggers without follow-up: 0
 stale evidence: 0
 what of each layer rests on measurement: 1
-  employment-wages (reviewed): 35 elements; measured 34, inferred only 0, out of range 1, not run 0, no probe applies 0; not read 0
+  employment-wages (reviewed): 35 elements; measured 34, inferred only 0, read no row 0, out of range 1, not run 0, no probe applies 0; not read 0
     out of range: key area_titles(area_fips)
+confirmed probe records without a row count: 22
 hazards (permanent, not issues): 2
   H-0001 Annual averages are not additive
   H-0002 avg_wkly_wage has a documented formula over unrounded values
@@ -29,3 +30,4 @@ next actions:
   - work on finding F-0009 Geography is a lattice, and US000 excludes Puerto Rico and the Virgin Islands
   - work on finding F-0012 The MSA levels 41 to 48 hold no record after 2025 Q2
   - work on finding F-0013 A disclosed cell can carry a withheld over-the-year change
+  - run the probes of 22 confirmed records again, with the SQL fact probe generate writes now, to record how many rows each read

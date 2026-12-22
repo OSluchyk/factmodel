@@ -31,6 +31,7 @@ from factmodel.model.loader import load_model
 from factmodel.model.types import Snapshot
 from factmodel.probes import render
 from tests.adapters.helpers import neutral
+from tests.examples.test_qcew import before_row_counts
 
 ROOT = Path(__file__).resolve().parents[2]
 QCEW = ROOT / "examples" / "qcew"
@@ -336,7 +337,7 @@ def test_published_rows_reproduce_the_committed_results() -> None:
     model = load_model(QCEW)
     queries = [(pid, render(p, "duckdb") or "") for pid, p in model.probes.items()]
     _, results = _results()
-    assert {r["probe"]: r["measurement"] for r in measure(url, queries)} == results
+    assert before_row_counts(measure(url, queries)) == results
     tool = _measure()
     conn = tool.connect(url.removeprefix("duckdb:///"))
     try:

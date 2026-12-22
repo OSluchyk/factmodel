@@ -152,8 +152,8 @@ def test_the_line_and_the_next_action_of_a_layer(tmp_path: Path) -> None:
     out = _cli("status", "--root", str(root))
     assert "what of each layer rests on measurement: 1\n" in out
     line = (
-        "  employment (reviewed): 8 elements; measured 1, inferred only 1, out of range 1, "
-        "not run 4, no probe applies 1; not read 0\n"
+        "  employment (reviewed): 8 elements; measured 1, inferred only 1, read no row 0, "
+        "out of range 1, not run 4, no probe applies 1; not read 0\n"
     )
     assert line in out
     action = "run fact probe generate and take in the results for 5 elements of layer employment"
@@ -274,7 +274,8 @@ def test_a_nested_field_has_a_probe_where_the_dialect_reads_paths(tmp_path: Path
 def test_a_draft_layer_is_counted_and_its_items_are_not_listed(tmp_path: Path) -> None:
     root = _model(tmp_path, reviewed=False)
     out = _cli("status", "--root", str(root))
-    assert "  employment (draft): 7 elements; measured 0, inferred only 0, out of range 0, " in out
+    line = "  employment (draft): 7 elements; measured 0, inferred only 0, read no row 0, "
+    assert line in out
     assert not [line for line in out.splitlines() if line.startswith("    ")]
     action = "run fact probe generate and take in the results for 7 elements of layer employment"
     assert action in out
@@ -753,4 +754,11 @@ def test_the_vocabulary_holds_the_elements_and_the_classes_the_code_uses() -> No
     classes = [re.findall(r"^\| `([a-z ]+)` \|", r)[0] for r in rows if r.startswith("| `")]
     assert sorted(classes) == sorted(CLASSES)
     # the rules apply in the order of the table
-    assert classes == ["no probe applies", "out of range", "not run", "inferred only", "measured"]
+    assert classes == [
+        "no probe applies",
+        "out of range",
+        "not run",
+        "read no row",
+        "inferred only",
+        "measured",
+    ]

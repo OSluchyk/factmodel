@@ -88,8 +88,10 @@ HINTS = {
         "tracked by git or not (D-027)"
     ),
     "inconsistent_accepted": (
-        "run fact equivalence run and fact equivalence accept again; equivalence/accepted.json "
-        "is written by fact equivalence accept only, never by hand (D-021)"
+        "run fact equivalence run and fact equivalence accept again. A run accepted with "
+        "another version of FactModel can differ this way with no edit, since a newer version "
+        "may read a reference another way; so can a file edited by hand: "
+        "equivalence/accepted.json is written by fact equivalence accept only (D-021)"
     ),
     "bad_values_table": "give every row one value per column, or name a layer entity's fields",
     "bad_rollup": (

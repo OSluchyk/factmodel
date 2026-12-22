@@ -428,3 +428,81 @@ def test_under_a_pin_coverage_is_taken_as_written(root: Path) -> None:
     stamp = fingerprint(root, load_model(root), LAYER)
     _change(root, lambda run: run.update(fingerprint=stamp))
     assert _codes(root) == [CODE]
+
+
+# --- the message names what differs, and both causes --------------------------------------------
+
+
+def _said(root: Path) -> str:
+    (message,) = _messages(root)
+    return message
+
+
+def test_one_label_added_to_tested_prints_that_label_only(root: Path) -> None:
+    before = _change(root, _coverage(lambda cov: cov["tested"].append("concept nothing")))
+    assert len(before["coverage"]["tested"]) > 10
+    assert _said(root) == (
+        f"the accepted run of {LAYER!r} contradicts itself: coverage.tested differs from what "
+        "its items give: the file holds concept nothing, which its items do not give"
+    )
+
+
+def test_one_label_removed_from_tested_prints_that_label_only(root: Path) -> None:
+    gone: list[str] = []
+    _change(root, _coverage(lambda cov: gone.append(cov["tested"].pop(0))))
+    assert _said(root) == (
+        f"the accepted run of {LAYER!r} contradicts itself: coverage.tested differs from what "
+        f"its items give: its items give {gone[0]}, which the file does not hold"
+    )
+
+
+def test_a_label_added_and_a_label_removed_are_both_named(root: Path) -> None:
+    gone: list[str] = []
+
+    def edit(cov: Run) -> None:
+        gone.append(cov["tested"].pop(0))
+        cov["tested"].append("concept nothing")
+
+    _change(root, _coverage(edit))
+    assert _said(root).endswith(
+        "coverage.tested differs from what its items give: the file holds concept nothing, "
+        f"which its items do not give; its items give {gone[0]}, which the file does not hold"
+    )
+
+
+def test_a_label_listed_twice_is_named_once(root: Path) -> None:
+    twice: list[str] = []
+    _change(
+        root,
+        _coverage(lambda cov: twice.append(cov["tested"][0]) or cov["tested"].append(twice[0])),
+    )
+    assert _said(root).endswith(f": the file holds {twice[0]}, which its items do not give")
+
+
+@pytest.mark.parametrize(
+    ("edit", "says"),
+    [
+        (lambda cov: cov.update(tested="all"), "the file holds 'all', which is no list"),
+        (lambda cov: cov.pop("tested"), "the file holds no such list"),
+        (
+            lambda cov: cov["not_evaluated"].append("concept genre (distinct)"),
+            "coverage.not_evaluated differs from what its items give: the file holds "
+            "concept genre (distinct), which its items do not give",
+        ),
+    ],
+)
+def test_a_list_that_is_none_or_holds_other_text_is_said(
+    root: Path, edit: Callable[[Run], None], says: str
+) -> None:
+    _change(root, _coverage(edit))
+    assert _said(root).endswith(says)
+
+
+def test_the_fix_names_a_run_accepted_with_another_version(root: Path) -> None:
+    """The same failure comes with no edit by hand, after an upgrade whose trace reads a
+    reference another way: the fix line names that cause before the edit by hand."""
+    _change(root, _coverage(lambda cov: cov["tested"].pop()))
+    (fix,) = [i.hint for s in run_gate(root).stages for i in s.issues]
+    assert "another version of FactModel" in fix
+    assert fix.index("another version") < fix.index("edited by hand")
+    assert fix.startswith("run fact equivalence run and fact equivalence accept again")

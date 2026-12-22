@@ -188,7 +188,7 @@ def test_documented_key_is_unique_and_proposals_stop_at_pairs() -> None:
 def test_load_sql_reads_slices_into_the_seeded_tables(tmp_path: Path) -> None:
     import duckdb
 
-    assert write_slices(tmp_path / "raw") == 80
+    assert write_slices(tmp_path / "raw") == 170  # 17 areas, 2 years, 5 periods
     load_slices(tmp_path / "raw", tmp_path / "loaded.duckdb")
     _seed().load_duckdb(tmp_path / "seeded.duckdb")
     loaded = duckdb.connect(str(tmp_path / "loaded.duckdb"), read_only=True)
@@ -301,7 +301,7 @@ def committed_numbers() -> str:
     parts += sorted((QCEW / "drafts" / SOURCE).glob("*.yaml"))
     parts += [QCEW / "evidence" / "measurements.yaml"]
     parts += sorted((QCEW / "sources" / "codelists").glob("SOURCES.md"))
-    parts += [QCEW / "probes" / "results" / "qcew-sqlite@2026-10-27.jsonl"]
+    parts += sorted((QCEW / "probes" / "results").glob("qcew-sqlite@*.jsonl"))
     return "\n".join(p.read_text(encoding="utf-8") for p in parts).replace(",", "")
 
 

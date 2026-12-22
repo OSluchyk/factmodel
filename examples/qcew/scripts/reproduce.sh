@@ -18,7 +18,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 cd "$ROOT/../.."
 DAY="${FACT_QCEW_DAY:-2026-11-28}"
-SEEDED_DAY="${FACT_QCEW_SEEDED_DAY:-2026-11-22}"
+SEEDED_DAY="${FACT_QCEW_SEEDED_DAY:-2026-12-22}"
 DB="${FACT_QCEW_DB:-examples/qcew/qcew.duckdb}"
 case "$DB" in /*) ;; *) DB="$PWD/$DB" ;; esac
 export FACT_DSN_QCEW_REAL="duckdb:///$DB"

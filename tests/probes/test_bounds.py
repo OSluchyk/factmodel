@@ -64,10 +64,10 @@ def test_first_period_is_read_from_the_data(tmp_path: Path) -> None:
         return result
 
     assert run() == {
-        "source_rows": 138,
+        "source_rows": 335,
         "orphans_left": 0,
-        "orphans_right": 144,
-        "target_rows": 282,
+        "orphans_right": 343,
+        "target_rows": 678,
     }
     # load an earlier year: 2024 stops being the first period, with no edit to the relationship
     with sqlite3.connect(tmp_path / "qcew.db") as conn:
@@ -75,4 +75,4 @@ def test_first_period_is_read_from_the_data(tmp_path: Path) -> None:
         conn.execute("UPDATE earlier SET year = '2023'")
         conn.execute("INSERT INTO annual SELECT * FROM earlier")
     after = run()
-    assert after["orphans_left"] == 0 and after["source_rows"] > 138
+    assert after["orphans_left"] == 0 and after["source_rows"] > 335

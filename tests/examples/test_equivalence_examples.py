@@ -25,8 +25,9 @@ from factmodel.model.loader import load_model
 ROOT = Path(__file__).resolve().parents[2]
 runner = CliRunner()
 DAY = "2026-11-22"
-# the day each accepted run was made (Chinook again in 0.8.0, D-031)
-RAN_ON = {"qcew": DAY, "chinook": "2026-12-20"}
+# the day each accepted run was made (Chinook again in 0.8.0, D-031; QCEW again when its seed
+# gained the rows seven references read)
+RAN_ON = {"qcew": "2026-12-22", "chinook": "2026-12-20"}
 CASES = {
     "qcew": ("employment-wages", "qcew-sqlite", "qcew-duckdb"),
     "chinook": ("customer-purchases", "chinook-sqlite", "chinook-pg"),
@@ -94,6 +95,19 @@ def test_duckdb_gives_the_same_outcomes(example: str, tmp_path: Path) -> None:
     accepted = _accepted(example, layer)
     assert result.proven()
     assert result.summary()["items"] == accepted["items"]
+
+
+@pytest.mark.parametrize("example", sorted(CASES))
+def test_every_reference_reads_a_row_on_the_seed(example: str) -> None:
+    """An item whose reference returns no value compares nothing, so an item that pins a
+    defect would still pass with the defect back. The seeds hold a row for every reference."""
+    layer = CASES[example][0]
+    accepted = _accepted(example, layer)
+    items = accepted["items"]
+    assert isinstance(items, dict)
+    assert [name for name, item in items.items() if item["reference_read"] is not True] == []
+    coverage = accepted["coverage"]
+    assert isinstance(coverage, dict) and coverage["tested_by_no_row_only"] == []
 
 
 @pytest.mark.parametrize("example", sorted(CASES))

@@ -1,0 +1,75 @@
+{"source": "qcew-sqlite", "data_quality": "synthetic", "ran_on": "2026-12-22"}
+{"probe": "fan-out-annual-prior-year", "measurement": {"max_fan_out": 1, "rows_read": 678}}
+{"probe": "fan-out-annual-to-agglevel", "measurement": {"max_fan_out": 1, "rows_read": 56}}
+{"probe": "fan-out-annual-to-industry", "measurement": {"max_fan_out": 1, "rows_read": 2678}}
+{"probe": "fan-out-annual-to-ownership", "measurement": {"max_fan_out": 1, "rows_read": 8}}
+{"probe": "fan-out-annual-to-size", "measurement": {"max_fan_out": 1, "rows_read": 10}}
+{"probe": "fan-out-industry-titles-parent", "measurement": {"max_fan_out": 1, "rows_read": 2678}}
+{"probe": "fan-out-qtrly-prior-year", "measurement": {"max_fan_out": 1, "rows_read": 2736}}
+{"probe": "fan-out-qtrly-to-agglevel", "measurement": {"max_fan_out": 1, "rows_read": 56}}
+{"probe": "fan-out-qtrly-to-industry", "measurement": {"max_fan_out": 1, "rows_read": 2678}}
+{"probe": "fan-out-qtrly-to-ownership", "measurement": {"max_fan_out": 1, "rows_read": 8}}
+{"probe": "fan-out-qtrly-to-size", "measurement": {"max_fan_out": 1, "rows_read": 10}}
+{"probe": "join-match-annual-prior-year", "measurement": {"source_rows": 335, "orphans_left": 0, "orphans_right": 343, "target_rows": 678}}
+{"probe": "join-match-annual-to-agglevel", "measurement": {"source_rows": 678, "orphans_left": 0, "orphans_right": 39, "target_rows": 56}}
+{"probe": "join-match-annual-to-area", "measurement": {"source_rows": 678, "orphans_left": 0, "orphans_right": 9424, "target_rows": 9458}}
+{"probe": "join-match-annual-to-industry", "measurement": {"source_rows": 678, "orphans_left": 0, "orphans_right": 2658, "target_rows": 2678}}
+{"probe": "join-match-annual-to-ownership", "measurement": {"source_rows": 678, "orphans_left": 0, "orphans_right": 3, "target_rows": 8}}
+{"probe": "join-match-annual-to-quarters", "measurement": {"source_rows": 678, "orphans_left": 0, "orphans_right": 24, "target_rows": 2736}}
+{"probe": "join-match-annual-to-size", "measurement": {"source_rows": 678, "orphans_left": 0, "orphans_right": 9, "target_rows": 10}}
+{"probe": "join-match-area-titles-in-state", "measurement": {"source_rows": 6785, "orphans_left": 0, "orphans_right": 9352, "target_rows": 9458}}
+{"probe": "join-match-industry-titles-parent", "measurement": {"source_rows": 2659, "orphans_left": 53, "orphans_right": 1409, "target_rows": 2678}}
+{"probe": "join-match-qtrly-prior-year", "measurement": {"source_rows": 1348, "orphans_left": 0, "orphans_right": 1388, "target_rows": 2736}}
+{"probe": "join-match-qtrly-to-agglevel", "measurement": {"source_rows": 2736, "orphans_left": 0, "orphans_right": 37, "target_rows": 56}}
+{"probe": "join-match-qtrly-to-area", "measurement": {"source_rows": 2736, "orphans_left": 0, "orphans_right": 9424, "target_rows": 9458}}
+{"probe": "join-match-qtrly-to-industry", "measurement": {"source_rows": 2736, "orphans_left": 0, "orphans_right": 2658, "target_rows": 2678}}
+{"probe": "join-match-qtrly-to-ownership", "measurement": {"source_rows": 2736, "orphans_left": 0, "orphans_right": 2, "target_rows": 8}}
+{"probe": "join-match-qtrly-to-size", "measurement": {"source_rows": 2736, "orphans_left": 0, "orphans_right": 9, "target_rows": 10}}
+{"probe": "key-duplicates-agglevel-titles", "measurement": {"duplicate_keys": 0, "rows_read": 56}}
+{"probe": "key-duplicates-annual", "measurement": {"duplicate_keys": 0, "rows_read": 678}}
+{"probe": "key-duplicates-area-titles", "measurement": {"duplicate_keys": 4649, "rows_read": 9458}}
+{"probe": "key-duplicates-industry-titles", "measurement": {"duplicate_keys": 0, "rows_read": 2678}}
+{"probe": "key-duplicates-ownership-titles", "measurement": {"duplicate_keys": 0, "rows_read": 8}}
+{"probe": "key-duplicates-qtrly", "measurement": {"duplicate_keys": 0, "rows_read": 2736}}
+{"probe": "key-duplicates-size-titles", "measurement": {"duplicate_keys": 0, "rows_read": 10}}
+{"probe": "null-rate-annual-agglvl-code", "measurement": {"row_count": 678, "non_null": 678}}
+{"probe": "null-rate-annual-annual-avg-emplvl", "measurement": {"row_count": 678, "non_null": 678}}
+{"probe": "null-rate-annual-area-fips", "measurement": {"row_count": 678, "non_null": 678}}
+{"probe": "null-rate-annual-disclosure-code", "measurement": {"row_count": 678, "non_null": 8}}
+{"probe": "null-rate-annual-industry-code", "measurement": {"row_count": 678, "non_null": 678}}
+{"probe": "null-rate-annual-own-code", "measurement": {"row_count": 678, "non_null": 678}}
+{"probe": "null-rate-annual-qtr", "measurement": {"row_count": 678, "non_null": 678}}
+{"probe": "null-rate-annual-size-code", "measurement": {"row_count": 678, "non_null": 678}}
+{"probe": "null-rate-annual-year", "measurement": {"row_count": 678, "non_null": 678}}
+{"probe": "null-rate-area-titles-area-fips", "measurement": {"row_count": 9458, "non_null": 9458}}
+{"probe": "null-rate-area-titles-area-title", "measurement": {"row_count": 9458, "non_null": 9458}}
+{"probe": "null-rate-industry-titles-industry-code", "measurement": {"row_count": 2678, "non_null": 2678}}
+{"probe": "null-rate-qtrly-agglvl-code", "measurement": {"row_count": 2736, "non_null": 2736}}
+{"probe": "null-rate-qtrly-area-fips", "measurement": {"row_count": 2736, "non_null": 2736}}
+{"probe": "null-rate-qtrly-disclosure-code", "measurement": {"row_count": 2736, "non_null": 34}}
+{"probe": "null-rate-qtrly-industry-code", "measurement": {"row_count": 2736, "non_null": 2736}}
+{"probe": "null-rate-qtrly-month1-emplvl", "measurement": {"row_count": 2736, "non_null": 2736}}
+{"probe": "null-rate-qtrly-month2-emplvl", "measurement": {"row_count": 2736, "non_null": 2736}}
+{"probe": "null-rate-qtrly-month3-emplvl", "measurement": {"row_count": 2736, "non_null": 2736}}
+{"probe": "null-rate-qtrly-oty-disclosure-code", "measurement": {"row_count": 2736, "non_null": 20}}
+{"probe": "null-rate-qtrly-oty-month3-emplvl-chg", "measurement": {"row_count": 2736, "non_null": 1368}}
+{"probe": "null-rate-qtrly-own-code", "measurement": {"row_count": 2736, "non_null": 2736}}
+{"probe": "null-rate-qtrly-qtr", "measurement": {"row_count": 2736, "non_null": 2736}}
+{"probe": "null-rate-qtrly-qtrly-estabs", "measurement": {"row_count": 2736, "non_null": 2736}}
+{"probe": "null-rate-qtrly-size-code", "measurement": {"row_count": 2736, "non_null": 2736}}
+{"probe": "null-rate-qtrly-total-qtrly-wages", "measurement": {"row_count": 2736, "non_null": 2736}}
+{"probe": "null-rate-qtrly-year", "measurement": {"row_count": 2736, "non_null": 2736}}
+{"probe": "rollup-annual-employment-area-titles-in-state", "measurement": {"parents_compared": 88, "exact": 41, "within_rounding": 47, "beyond": 0, "parents_with_suppressed_child": 8, "suppressed_parents_disclosed_children": 0}}
+{"probe": "rollup-employment-month3-area-titles-in-state", "measurement": {"parents_compared": 352, "exact": 352, "within_rounding": 0, "beyond": 0, "parents_with_suppressed_child": 32, "suppressed_parents_disclosed_children": 0}}
+{"probe": "rollup-employment-month3-industry-titles-parent", "measurement": {"parents_compared": 440, "exact": 440, "within_rounding": 0, "beyond": 0, "parents_with_suppressed_child": 0, "suppressed_parents_disclosed_children": 8}}
+{"probe": "row-count-agglevel-titles", "measurement": {"row_count": 56}}
+{"probe": "row-count-annual", "measurement": {"row_count": 678}}
+{"probe": "row-count-area-titles", "measurement": {"row_count": 9458}}
+{"probe": "row-count-industry-titles", "measurement": {"row_count": 2678}}
+{"probe": "row-count-ownership-titles", "measurement": {"row_count": 8}}
+{"probe": "row-count-qtrly", "measurement": {"row_count": 2736}}
+{"probe": "row-count-size-titles", "measurement": {"row_count": 10}}
+{"probe": "value-set-annual-disclosure-code", "measurement": {"distinct_values": 1, "outside_values": 0, "outside_rows": 0, "rows_read": 8}}
+{"probe": "value-set-annual-own-code", "measurement": {"distinct_values": 5, "outside_values": 0, "outside_rows": 0, "rows_read": 678}}
+{"probe": "value-set-qtrly-disclosure-code", "measurement": {"distinct_values": 2, "outside_values": 0, "outside_rows": 0, "rows_read": 34}}
+{"probe": "value-set-qtrly-own-code", "measurement": {"distinct_values": 6, "outside_values": 0, "outside_rows": 0, "rows_read": 2736}}

@@ -93,7 +93,8 @@ class RunResult:
 
     def no_row(self) -> list[str]:
         """Items whose reference read no row: it returned none, or the one row an aggregate
-        over no row returns. Such an item compares no row with no row. No verdict reads this."""
+        over no row returns, or only NULLs. Such an item compared no value. No verdict reads
+        this."""
         return [i.id for i in self.items if i.reference_read is False]
 
     def read_not_known(self) -> list[str]:
@@ -316,11 +317,15 @@ def run(
     fn = load_compile(root, s.consumer)
     result = _result(s, source, dialect, ran_on)
     traced = {i.id: tracing.trace(i.reference, s.layer, model) for i in s.items}
+    reached: bool | None = None  # whether the engine answers; asked once, when first needed
     for item in s.items:
         found = _unsound(item, traced[item.id]) or _one(fn, item, s, url, dialect)
         if found.reference_read is None:
-            # no comparison ran the reference: run it alone, to tell whether it read a row
-            found = replace(found, reference_read=_reference_read(item, s, url, dialect))
+            # no comparison ran the reference: run it alone, to tell whether it read a row.
+            # It is for the record only, so an engine that does not answer costs one try.
+            reached = _connects(url) if reached is None else reached
+            if reached:
+                found = replace(found, reference_read=_reference_read(item, s, url, dialect))
         result.items.append(_explained(item, found))
     result.regressions = regressions(root, result)
     _cover(result, s, fn, model, traced)
@@ -398,15 +403,31 @@ def _explained(item: CorpusItem, result: ItemResult) -> ItemResult:
     )
 
 
+def _connects(url: str) -> bool:
+    """Whether the engine at ``url`` answers. Never raises: an address no driver loads, or a
+    host that does not answer, is False."""
+    try:
+        from sqlalchemy import create_engine
+
+        engine = create_engine(url)
+        try:
+            with engine.connect():
+                return True
+        finally:
+            engine.dispose()
+    except Exception:  # the error text may quote the address; never keep it
+        return False
+
+
 def _reference_read(item: CorpusItem, s: Setup, url: str, dialect: str) -> bool | None:
-    """Run the reference alone, to learn whether it read a row. None when it does not run."""
+    """Run the reference alone, to learn whether it read a row. None when it does not run,
+    for any reason: this is for the record, and no run fails on it."""
     try:
         tree = compare.bind(item.reference, s.tables)
-        theirs = compare.render(tree, dialect)
-    except Exception:  # SQL sqlglot cannot parse
+        rows = _fetch(url, compare.render(tree, dialect))
+        return None if rows is None else compare.holds_a_value(rows, compare.count_columns(tree))
+    except Exception:  # SQL that does not parse, an address no driver loads
         return None
-    rows = _fetch(url, theirs)
-    return None if rows is None else compare.holds_a_value(rows, compare.count_columns(tree))
 
 
 def _one(fn: Compile, item: CorpusItem, s: Setup, url: str, dialect: str) -> ItemResult:
@@ -542,7 +563,8 @@ def report(result: RunResult) -> str:
         "Unexplained failures: " + (", ".join(result.unexplained()) or "none"),
         f"Items whose reference read no row: {len(result.no_row())} of {len(result.items)}"
         + (f" ({', '.join(result.no_row())})" if result.no_row() else "")
-        + ". Such an item compares no row with no row; the verdict does not read this count.",
+        + ". The reference returned no row, or no value in any row (NULL, or a COUNT of 0): "
+        "the item compared no value. The verdict does not read this count.",
         "Items for which the run could not tell whether the reference read a row: "
         + (", ".join(result.read_not_known()) or "none"),
     ]

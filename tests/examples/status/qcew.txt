@@ -34,6 +34,6 @@ next actions:
   - work on finding F-0009 Geography is a lattice, and US000 excludes Puerto Rico and the Virgin Islands
   - work on finding F-0012 The MSA levels 41 to 48 hold no record after 2025 Q2
   - work on finding F-0013 A disclosed cell can carry a withheld over-the-year change
-  - look at the 7 corpus items of layer employment-wages whose reference read no row: each compares no row with no row; ask about data the source holds, or run the corpus where it holds rows
+  - look at the 7 corpus items of layer employment-wages whose reference read no row (it returned no row, or no value in any row): each compared no value; ask about data the source holds, or run the corpus where it holds rows
   - run the probes of 22 confirmed records again, with the SQL fact probe generate writes now, to record how many rows each read
   - run the probes of 74 records again, or run fact migrate --stamp-probe-fingerprints to state that each was made by its probe as the probe is now

@@ -150,8 +150,8 @@ class Status:
         ]
         actions += [
             f"look at the {len(run.no_row)} corpus items of layer {run.layer} whose reference "
-            "read no row: each compares no row with no row; ask about data the source holds, "
-            "or run the corpus where it holds rows"
+            "read no row (it returned no row, or no value in any row): each compared no value; "
+            "ask about data the source holds, or run the corpus where it holds rows"
             for run in self.accepted_runs
             if run.no_row
         ]

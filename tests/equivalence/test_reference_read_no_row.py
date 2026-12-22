@@ -116,7 +116,9 @@ def test_a_result_holds_a_value(
         ("SELECT SUM(a) AS value, COUNT(a) AS n FROM t", {1}),
         ("WITH s AS (SELECT * FROM t) SELECT COUNT(*) AS n FROM s", {0}),
         ("SELECT SUM(a) FROM t", set()),
+        ("SELECT COUNT(*) FILTER (WHERE a > 1) AS n, SUM(a) FILTER (WHERE a > 1) FROM t", {0}),
         ("SELECT COUNT(*) + 1 FROM t", set()),  # not a plain count: 1 over no row
+        ("SELECT 'all' AS label, COUNT(*) AS n FROM t", {1}),
         ("SELECT COALESCE(COUNT(a), 0) FROM t", set()),
         ("SELECT a FROM t", set()),
         ("SELECT COUNT(*) FROM t UNION ALL SELECT COUNT(*) FROM u", set()),
@@ -138,6 +140,11 @@ VALUES = [
     ("SELECT SUM(a) AS value FROM t", 1),
     ("SELECT COUNT(*) AS n FROM t", 1),
     ("SELECT SUM(a) FROM t WHERE a > 100 UNION ALL SELECT SUM(a) FROM t", 1),
+    # over no row, and a value all the same: the check does not name these
+    ("SELECT COALESCE(SUM(a), 0) AS value FROM t WHERE a > 100", 1),
+    ("SELECT 'all' AS label, COUNT(*) AS n FROM t WHERE a > 100", 1),
+    # rows read and no value returned: named, though the engine read rows
+    ("SELECT b FROM t WHERE a = 3", 0),
     # a COUNT the check does not see as one: its 0 over no row is taken as a value
     ("SELECT COUNT(*) + 0 AS n FROM t WHERE a > 100", 1),
     ("SELECT COUNT(*) FROM t WHERE a > 100 UNION ALL SELECT COUNT(*) FROM t WHERE a > 200", 1),
@@ -258,7 +265,7 @@ def test_the_example_as_it_is_reads_rows_and_gives_the_same_verdict_parts(tmp_pa
     assert result.no_row() == [] and result.read_not_known() == []
     assert result.summary()["coverage"]["tested_by_no_row_only"] == []
     report = harness.report(result)
-    assert "Items whose reference read no row: 0 of 31. Such an item" in report
+    assert "Items whose reference read no row: 0 of 31. The reference returned" in report
     assert "could not tell whether the reference read a row: none" in report
     moved_root, moved_url = chinook(tmp_path / "moved")
     moved = _run(moved_root, moved_url).summary()
@@ -279,7 +286,10 @@ def test_the_gate_passes_the_moved_corpus_as_before_and_status_names_it(tmp_path
     assert lines[at + 2].startswith("    reference read no row: customers-active-by-country-2024,")
     assert lines[at + 3] == "    tested only by such items: entity invoice_line"
     assert any(
-        line.startswith(f"  - look at the 31 corpus items of layer {LAYER} whose reference")
+        line.startswith(
+            f"  - look at the 31 corpus items of layer {LAYER} whose reference read no row "
+            "(it returned no row, or no value in any row): each compared no value; "
+        )
         for line in lines
     )
 
@@ -356,6 +366,58 @@ def test_a_same_predicate_item_runs_its_reference_for_the_record_only(tmp_path: 
     assert all(i.outcome == "pass" and i.reference_read is None for i in predicates)
     assert "reference_read" not in gone.summary()["items"][predicates[0].id]
     assert len(gone.read_not_known()) == 31 and gone.no_row() == []
+
+
+@pytest.mark.parametrize("address", ["nosuchengine://h/db", "not a url", "sqlite:////no/such/x.db"])
+def test_a_run_on_an_address_that_cannot_be_loaded_goes_on_as_before(
+    tmp_path: Path, address: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A corpus of ``same_predicate`` items alone needs no engine for its verdict. The
+    reference of each is run for the record only: an address no driver loads, or an engine
+    that does not answer, leaves the record out, costs one try, and fails no run."""
+    root, _ = chinook(tmp_path, year=None)
+    corpus = root / "semantic" / LAYER / "corpus"
+    for path in corpus.iterdir():
+        if "mode: same_predicate" not in path.read_text(encoding="utf-8"):
+            path.unlink()
+    (root / harness.ACCEPTED).unlink()
+    tried: list[str] = []
+    connects = harness._connects
+    monkeypatch.setattr(harness, "_connects", lambda url: tried.append(url) or connects(url))
+    result = _run(root, address)
+    assert [(i.mode, i.outcome, i.reference_read) for i in result.items] == [
+        ("same_predicate", "pass", None)
+    ] * 2
+    assert result.proven() and tried == [address]
+    monkeypatch.setenv("FACT_DSN_CHINOOK_SQLITE", address)
+    args = ["equivalence", "run", "--root", str(root), "--layer", LAYER, "--date", DAY]
+    done = runner.invoke(app, args)
+    assert done.exit_code == 0, done.output
+    assert done.output.splitlines()[:2] == [
+        f"{LAYER}: 2 pass, 0 fail, 0 error of 2",
+        "share 1.000, threshold 0.9: proven",
+    ]
+
+
+def test_a_reference_that_read_rows_and_returned_no_value_is_named(tmp_path: Path) -> None:
+    """The record says that the reference returned no value, and the outputs say so: no
+    seeded customer has a company, so the reference reads every customer and returns NULLs."""
+    root, url = chinook(tmp_path, year=None)
+    item = {
+        "id": "companies",
+        "request": {"ask": "companies"},
+        "reference": "SELECT c.Company FROM customer AS c",
+        "mode": "same_rows",
+        "known_gap": "the consumer has no such request",
+    }
+    path = root / "semantic" / LAYER / "corpus" / "40-companies.yaml"
+    path.write_text(json.dumps(item), encoding="utf-8")
+    result = _run(root, url)
+    assert result.no_row() == ["companies"]
+    assert (
+        "Items whose reference read no row: 1 of 32 (companies). The reference returned no "
+        "row, or no value in any row (NULL, or a COUNT of 0): the item compared no value."
+    ) in harness.report(result)
 
 
 def test_an_item_the_consumer_does_not_answer_still_says_what_its_reference_read(

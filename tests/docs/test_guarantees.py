@@ -540,15 +540,18 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     ],
     (
         "That a corpus item compared rows.",
-        "An item passes when the consumer and the reference return the same rows, and no rows are"
-        " the same rows: a question about a period the source holds no data for passes, and its "
-        "elements count as tested. Each run records whether the reference of an item read a row, "
-        "and the gate does not read the record. A reference whose `COUNT` over no row is inside "
-        "an expression, in a set operation or behind `SELECT *` is not named.",
-        'Read the line `Items whose reference read no row` and the section "Tested only by items '
-        'whose reference read no row" of the report before you accept, and the block `accepted '
-        "equivalence runs` of `fact status` after. Ask about data the source holds, or run the "
-        "corpus where it holds rows.",
+        "An item passes when the consumer and the reference return the same rows, and no rows"
+        " are the same rows: a question about a period the source holds no data for passes, "
+        "and its elements count as tested. Each run records whether the reference of an item "
+        "read a row, and the gate does not read the record. The record says that the "
+        "reference returned no value: a reference that read rows and returned only NULLs is "
+        "named too. A reference over no row that still returns a value is not named: a "
+        "`COUNT` inside an expression, `COALESCE(SUM(...), 0)`, a literal column beside the "
+        "aggregate, a `COUNT` in a set operation or behind `SELECT *`.",
+        'Read the line `Items whose reference read no row` and the section "Tested only by '
+        'items whose reference read no row" of the report before you accept, and the block '
+        "`accepted equivalence runs` of `fact status` after. Ask about data the source holds,"
+        " or run the corpus where it holds rows.",
     ): [
         f"{NO_ROW}::test_every_reference_of_the_moved_corpus_read_no_row_and_the_verdict_is_as_before",
         f"{NO_ROW}::test_the_gate_passes_the_moved_corpus_as_before_and_status_names_it",

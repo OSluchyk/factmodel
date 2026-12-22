@@ -57,12 +57,15 @@ def count_query(mine: exp.Expr, theirs: exp.Expr) -> exp.Select:
 
 def count_columns(tree: exp.Expr) -> frozenset[int]:
     """The positions of the output columns of a query that are a plain ``COUNT``: over no row
-    such a column is 0, where another aggregate is NULL. A set operation has none here."""
+    such a column is 0, where another aggregate is NULL; ``COUNT(...) FILTER (...)`` is one too.
+    A set operation has none here."""
     if not isinstance(tree, exp.Select):
         return frozenset()
-    return frozenset(
-        i for i, column in enumerate(tree.selects) if isinstance(column.unalias(), exp.Count)
-    )
+
+    def plain(node: exp.Expr) -> bool:
+        return isinstance(node.this if isinstance(node, exp.Filter) else node, exp.Count)
+
+    return frozenset(i for i, column in enumerate(tree.selects) if plain(column.unalias()))
 
 
 def value_query(theirs: exp.Expr) -> exp.Select:

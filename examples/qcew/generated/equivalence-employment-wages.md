@@ -13,7 +13,7 @@ Consumer `measure-sql`, source `qcew-sqlite` (sqlite), 2026-11-22.
 
 Share passing in same_rows or same_predicate: 1.000; threshold 0.9 (D-021): proven.
 Unexplained failures: none
-Items whose reference read no row: 7 of 43 (de-counties-health-care-establishments-2025q1, de-private-unclassified-oty-2025q1, de-total-government-2025q1, micro-total-covered-2025q1, msa-detail-from-counties-2025q3, nation-from-states-2025q1, us-total-covered-2025q1). Such an item compares no row with no row; the verdict does not read this count.
+Items whose reference read no row: 7 of 43 (de-counties-health-care-establishments-2025q1, de-private-unclassified-oty-2025q1, de-total-government-2025q1, micro-total-covered-2025q1, msa-detail-from-counties-2025q3, nation-from-states-2025q1, us-total-covered-2025q1). The reference returned no row, or no value in any row (NULL, or a COUNT of 0): the item compared no value. The verdict does not read this count.
 Items for which the run could not tell whether the reference read a row: none
 
 | Item | Mode | Outcome | Detail | Explained by |

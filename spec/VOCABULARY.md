@@ -394,7 +394,7 @@ A nested field has both `name` (its last segment) and `path` (the full dotted pa
 
 ### Entity keys
 
-An entity file has `id`, `physical_name`, `grain`, `class`, `status`, `keys` (`primary`, optional `unique`, `current_row_rule`, optional `expected`), optional `anchor_reference`, `fields`, `relationships`, `evidence` (the IDs of the metadata evidence - the DDL or catalog read - for the entity itself and for every field without its own evidence) and optional inline `records`.
+An entity file has `id`, `physical_name`, `grain`, `class`, `status`, `keys` (`primary`, optional `unique`, `current_row_rule`, optional `versions` and `version_of`, optional `expected`), optional `anchor_reference`, `fields`, `relationships`, `evidence` (the IDs of the metadata evidence - the DDL or catalog read - for the entity itself and for every field without its own evidence) and optional inline `records`.
 
 Keys that hold a vocabulary kind are named after the block, because `kind` is the file kind: a source has `source_kind`, a service `service_kind`, a probe `probe_kind`.
 
@@ -403,6 +403,30 @@ Keys that hold a vocabulary kind are named after the block, because `kind` is th
 **Grain.** One sentence that says what one row is. Example: `one row per order`.
 
 **Current-row rule.** A condition that picks the one current row per key when an entity keeps history, versions or soft-deleted rows. It is required when the key repeats (history, soft delete) and the entity is a target of a transitive admission or is read by a consumer. Every consumer applies it; a layer lists it so nothing is applied from memory. Example: `deleted_at IS NULL`. When the key does not repeat, the rule is `null`.
+
+### Entity versions
+
+Whether the table holds more than one row for the same thing. `keys.versions` on an entity states it. It is optional: an entity without it does not say. It is an authored fact and needs evidence like any other: a documented load pattern, or a `key_duplicates` measurement on the key of the thing.
+
+| Value | The table holds | A reader must |
+| --- | --- | --- |
+| `none` | one row per thing | nothing |
+| `per_change` | a row for each change of a thing | apply the entity's current-row rule to read the state now |
+| `per_snapshot` | a copy of every thing for each load | apply the entity's current-row rule, which picks one load |
+
+Example: `versions: per_change` with `current_row_rule: valid_to IS NULL` on a price list that keeps every past price.
+
+```yaml vocabulary:entity_versions
+- none
+- per_change
+- per_snapshot
+```
+
+**The key of the thing.** `keys.version_of` lists the fields that name one thing, whatever its version. It is optional, names fields of the entity, and is allowed only with `versions` of `per_change` or `per_snapshot`. The primary key of such a table often holds the version field too (`product_id, valid_from`), so it can never tie after the rule. With `version_of: [product_id]`, `fact probe generate` groups the `current_row_ties` probe by these fields; without it, by the first `unique` key, or by the primary key when there is none.
+
+An entity with `versions` of `per_change` or `per_snapshot` needs a current-row rule. `fact status` lists, per layer, the entities that have none, and the entities that state `versions: none` and have a rule. The gate does not fail on either.
+
+The current-row rule is one fixed condition: it can pick the current version or the newest load, and it cannot pick the version as of a date.
 
 ### Service
 

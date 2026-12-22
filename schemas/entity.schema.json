@@ -87,6 +87,23 @@
             }
           ]
         },
+        "versions": {
+          "enum": [
+            "none",
+            "per_change",
+            "per_snapshot"
+          ],
+          "description": "Whether the table holds more than one row for the same thing. Not stated when the key is absent."
+        },
+        "version_of": {
+          "description": "The fields that name one thing, whatever its version; the current_row_ties probe groups by them. Only with versions other than none.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/field_name"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
         "expected": {
           "description": "A bound that is not zero for the key_duplicates probe: the number of keys known to occur more than once, and why (D-025).",
           "type": "object",
@@ -102,6 +119,23 @@
             },
             "reason": {
               "$ref": "#/$defs/text"
+            }
+          }
+        }
+      },
+      "if": {
+        "required": [
+          "version_of"
+        ]
+      },
+      "then": {
+        "required": [
+          "versions"
+        ],
+        "properties": {
+          "versions": {
+            "not": {
+              "const": "none"
             }
           }
         }

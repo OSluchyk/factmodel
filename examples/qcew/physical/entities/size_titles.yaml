@@ -10,6 +10,7 @@ keys:
   primary:
   - size_code
   current_row_rule:
+  versions: none
 evidence:
 - ev-size_titles-catalog
 - ev-doc-title-files

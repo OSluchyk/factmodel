@@ -419,6 +419,11 @@ class _Checker:
         anchor = data.get("anchor_reference")
         if isinstance(anchor, dict) and isinstance(anchor.get("field"), str):
             self._need_field(name, doc, ["anchor_reference", "field"], entity_id, anchor["field"])
+        keys = data.get("keys")
+        version_of = keys.get("version_of") if isinstance(keys, dict) else None
+        for i, addr in enumerate(version_of if isinstance(version_of, list) else []):
+            if isinstance(addr, str):
+                self._need_field(name, doc, ["keys", "version_of", i], entity_id, addr)
         if anchor is not None and self.has_subject is False:
             message = "anchor_reference in a model whose profile names no subject"
             self.add("no_subject", name, doc, ["anchor_reference"], message)

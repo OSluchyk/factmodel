@@ -9,6 +9,7 @@ meaning: Tracks bought on an invoice, with the price paid.
 keys:
   primary:
   - InvoiceLineId
+  versions: none
 evidence:
 - ev-invoice_line-catalog
 - ev-key-duplicates-invoice-line-2026-10-23

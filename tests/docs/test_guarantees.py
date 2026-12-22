@@ -689,6 +689,21 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "`current_row_ties` probe for it and says why.",
     ): [f"{HERE}::test_a_current_row_rule_that_does_not_tokenize_passes"],
     (
+        "That an entity that holds more than one row per thing has a rule that picks the "
+        "right rows.",
+        "`keys.versions` is an authored statement, and no stage reads it: an entity that "
+        "states `per_change` or `per_snapshot` and has no current-row rule passes, and so "
+        "does an entity that states `none` and has a rule. Where a rule exists, the gate does"
+        " not check that it leaves one row per thing.",
+        "Read the line `layer entities whose versions and current-row rule do not fit` of "
+        "`fact status`. Name the key of the thing in `keys.version_of` and run the "
+        "`current_row_ties` probe: it counts the keys with more than one row after the rule.",
+    ): [
+        "test_entity_versions.py::test_status_lists_a_versioned_entity_without_a_rule",
+        "test_entity_versions.py::test_status_lists_an_entity_with_a_rule_and_versions_none",
+        "test_entity_versions.py::test_the_ties_probe_groups_by_version_of",
+    ],
+    (
         "That nothing is open.",
         "An open finding, also one that a probe out of range opened, and an unanswered question "
         "are honest states of a model, not errors.",

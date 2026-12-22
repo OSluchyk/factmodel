@@ -445,6 +445,18 @@ class NamedKey:
         """Rows beyond the first of each combination, among the rows without a null."""
         return self.non_null - self.distinct
 
+    @property
+    def repeats(self) -> bool:
+        """Some combination occurs more than once: the table may keep versions of a thing."""
+        return self.duplicate_rows > 0
+
+
+VERSIONS_HINT = (
+    "; the combinations repeat: if these columns name one thing and the table keeps a row "
+    "for each change or each load, state keys.versions and keys.version_of on the entity, "
+    "with evidence of the load pattern; this count does not say which"
+)
+
 
 def parse_named_key(text: str) -> tuple[str, tuple[str, ...]]:
     """``<table>:<column>,<column>,...`` as (table, columns)."""
@@ -567,7 +579,7 @@ def keys_document(
                     "duplicate_rows": key.duplicate_rows,
                 },
                 f"fact propose keys --key: a named column list, {verdict} on this data; "
-                "measured, not found",
+                "measured, not found" + (VERSIONS_HINT if key.repeats else ""),
             )
         )
     for c in candidates:

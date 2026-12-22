@@ -10,6 +10,7 @@ keys:
   primary:
   - industry_code
   current_row_rule:
+  versions: none
 evidence:
 - ev-industry_titles-catalog
 - ev-doc-title-files

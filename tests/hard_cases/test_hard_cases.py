@@ -157,6 +157,7 @@ CODES = {
     "stale-generated": ["stale"],
     "subject-profile-without-anchor": ["missing_anchor"],
     "trigger-without-follow-up": ["no_follow_up"],
+    "versions-outside-vocabulary": ["schema"],
 }
 
 

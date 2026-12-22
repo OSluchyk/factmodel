@@ -135,6 +135,7 @@ CODES = {
     "duplicate-key": ["yaml"],
     "evidence-not-finite": ["non_finite_measurement"],
     "key-not-unique-unique-basis": ["residue", "non_unique_target"],
+    "layer-accepted-inconsistent": ["inconsistent_accepted"] * 2,
     "layer-accepted-no-fingerprint": ["no_fingerprint"],
     "layer-accepted-stale": ["stale_accepted"],
     "layer-free-sql-join": ["schema", "missing_relationship"],

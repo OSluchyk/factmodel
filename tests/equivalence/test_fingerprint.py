@@ -14,6 +14,7 @@ from factmodel.equivalence import harness
 from factmodel.equivalence.fingerprint import PARTS, SCHEME, consumer_files, fingerprint
 from factmodel.gate.runner import run_gate
 from factmodel.model.loader import load_model
+from tests.gate.test_layers import passing_run
 
 CASES = Path(__file__).resolve().parents[1] / "fixtures" / "hard-cases"
 LAYER = "semantic/employment/layer.yaml"
@@ -40,7 +41,7 @@ def _stamp(root: Path) -> None:
     path = root / "equivalence" / "accepted.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     run = data["layers"]["employment"]
-    run["items"] = {i: {"mode": "same_rows", "outcome": "pass"} for i in ITEMS}
+    run.update(passing_run(root))
     model = load_model(root)
     run["fingerprint"] = fingerprint(root, model, "employment")
     run["consumer_files"] = consumer_files(root, model, "employment")
@@ -57,11 +58,10 @@ def root(tmp_path: Path) -> Path:
     (out / Path(COMPILE).parent / "helpers.py").write_text("LIMIT = 10\n", "utf-8")
     consumer = out / CONSUMER
     consumer.write_text(
-        consumer.read_text(encoding="utf-8")
-        + f"corpus:\n  location: corpus\nthreshold: 0.9\ninterface: {COMPILE}:compile\n",
+        consumer.read_text(encoding="utf-8") + f"threshold: 0.9\ninterface: {COMPILE}:compile\n",
         encoding="utf-8",
     )
-    (out / CORPUS).mkdir()
+    (out / CORPUS / "total.yaml").unlink()
     for item_id, request in ITEMS.items():
         (out / CORPUS / f"{item_id}.yaml").write_text(_item(item_id, request), "utf-8")
     _stamp(out)
@@ -346,10 +346,10 @@ def _pin(root: Path, pin: str) -> None:
 
 def test_a_corpus_kept_outside_is_named_by_its_pin(root: Path, tmp_path: Path) -> None:
     _pin(root, "questions@2026-11-30")
+    _stamp(root)
     outside = tmp_path / "outside"
     shutil.move(root / CORPUS, outside)
     # a run on the outside folder records its corpus hash; nothing compares it
-    _stamp(root)
     _set_accepted(
         root,
         lambda run: run["fingerprint"].update(

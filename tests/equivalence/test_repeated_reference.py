@@ -239,6 +239,7 @@ def test_the_report_has_a_section_for_the_measure(tmp_path: Path) -> None:
     root, url = chinook(tmp_path)
     text = harness.report(_run(root, url))
     section = text.split("## Measures a join of the layer repeats (D-029)\n")[1]
+    section = section.split("### What the layer says about each join\n")[0]
     rows = [line for line in section.splitlines() if line.startswith("| ")][2:]
     assert rows == ["| invoice_total | sum | invoice | invoice_line.to-invoice | none |"]
 
@@ -248,7 +249,7 @@ def test_lookup_names_the_join(tmp_path: Path) -> None:
     out = runner.invoke(app, ["lookup", "--root", str(root), "--layer", LAYER]).output
     block = out.split("  invoice_total: sum(invoice.Total) at invoice(InvoiceId)\n")[1]
     block = block.split("hazards:")[0]
-    assert block.splitlines()[-1] == (
+    assert block.splitlines()[-2] == (
         "    repeated by invoice_line.to-invoice: make the rows of invoice distinct before this "
         "aggregate"
     )

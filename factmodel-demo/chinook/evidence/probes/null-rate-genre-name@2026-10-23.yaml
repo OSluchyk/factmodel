@@ -1,0 +1,15 @@
+kind: evidence
+records:
+- id: ev-null-rate-genre-name-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    row_count: 8
+    non_null: 8
+    null_rate: 0.0
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: null-rate-genre-name
+  probe_fingerprint: sha256:9a63f7f413bc91fc523522e5ef86d923743ad99df3201184c702015ada7fc72b
+  environment: local
+  data_quality: synthetic

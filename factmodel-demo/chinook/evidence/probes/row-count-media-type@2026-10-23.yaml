@@ -1,0 +1,13 @@
+kind: evidence
+records:
+- id: ev-row-count-media-type-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    row_count: 4
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: row-count-media-type
+  probe_fingerprint: sha256:1286931cb10e3a0e83d4ca037203610f47a8e2d445774bf41c50f8401795f7e5
+  environment: local
+  data_quality: synthetic

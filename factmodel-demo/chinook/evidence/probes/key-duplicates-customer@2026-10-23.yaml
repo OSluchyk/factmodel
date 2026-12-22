@@ -1,0 +1,14 @@
+kind: evidence
+records:
+- id: ev-key-duplicates-customer-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    duplicate_keys: 0
+    rows_read: 300
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: key-duplicates-customer
+  probe_fingerprint: sha256:3017530861925bb00309a6b6a5e9eae79e66a36a289763bcf2ed531a1d58153e
+  environment: local
+  data_quality: synthetic

@@ -1,0 +1,15 @@
+kind: evidence
+records:
+- id: ev-null-rate-track-track-id-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    row_count: 300
+    non_null: 300
+    null_rate: 0.0
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: null-rate-track-track-id
+  probe_fingerprint: sha256:4e182fbb399a2875832a624756c50bb0723bfad09f894b278552e2ebe5724f42
+  environment: local
+  data_quality: synthetic

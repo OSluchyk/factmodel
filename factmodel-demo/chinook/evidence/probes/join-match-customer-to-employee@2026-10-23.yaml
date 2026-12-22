@@ -1,0 +1,17 @@
+kind: evidence
+records:
+- id: ev-join-match-customer-to-employee-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    source_rows: 270
+    orphans_left: 0
+    orphans_right: 3
+    target_rows: 6
+    match_rate: 1.0
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: join-match-customer-to-employee
+  probe_fingerprint: sha256:c2ab8320a6b6d73ce794b1c390d9f62ad864b26e663518f9f17702c82354e813
+  environment: local
+  data_quality: synthetic

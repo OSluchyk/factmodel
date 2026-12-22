@@ -1,0 +1,15 @@
+kind: evidence
+records:
+- id: ev-null-rate-invoice-line-invoice-id-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    row_count: 1893
+    non_null: 1893
+    null_rate: 0.0
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: null-rate-invoice-line-invoice-id
+  probe_fingerprint: sha256:5f30b29434dbf388e9f36b4c7dcc15a0566c5cf31bdcacc30994e49ab9e61214
+  environment: local
+  data_quality: synthetic

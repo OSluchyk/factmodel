@@ -1,0 +1,13 @@
+kind: evidence
+records:
+- id: ev-row-count-invoice-line-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    row_count: 1893
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: row-count-invoice-line
+  probe_fingerprint: sha256:487dbc6d49b459e287435ea660597d1efb769d12a2bb5232db34fe3bd489fa95
+  environment: local
+  data_quality: synthetic

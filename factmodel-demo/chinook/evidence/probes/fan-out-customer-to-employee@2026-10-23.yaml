@@ -1,0 +1,14 @@
+kind: evidence
+records:
+- id: ev-fan-out-customer-to-employee-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    max_fan_out: 1
+    rows_read: 6
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: fan-out-customer-to-employee
+  probe_fingerprint: sha256:94d589033e4a8561a8debb6b077290687dc422b31f107d7a169e7cb425498008
+  environment: local
+  data_quality: synthetic

@@ -1,0 +1,14 @@
+kind: evidence
+records:
+- id: ev-fan-out-playlist-track-to-playlist-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    max_fan_out: 1
+    rows_read: 8
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: fan-out-playlist-track-to-playlist
+  probe_fingerprint: sha256:a80d7095c3fe846b419e170b6730c8e67e2de6e7c833463f1edf5705cc8cdc49
+  environment: local
+  data_quality: synthetic

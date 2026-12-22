@@ -1,0 +1,13 @@
+kind: evidence
+records:
+- id: ev-row-count-playlist-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    row_count: 8
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: row-count-playlist
+  probe_fingerprint: sha256:ccb52ca4df6b0c1259baa684af34a1c026634aab119c96dcbc5b8e51d7a1c02d
+  environment: local
+  data_quality: synthetic

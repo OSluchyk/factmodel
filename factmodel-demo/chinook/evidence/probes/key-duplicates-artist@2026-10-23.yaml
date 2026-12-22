@@ -1,0 +1,14 @@
+kind: evidence
+records:
+- id: ev-key-duplicates-artist-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    duplicate_keys: 0
+    rows_read: 25
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: key-duplicates-artist
+  probe_fingerprint: sha256:aa73a1ddeb88d557d1b65ba627047ac4e2bc414ba17f14b90a5f56a57f34b8b1
+  environment: local
+  data_quality: synthetic

@@ -1,0 +1,17 @@
+kind: evidence
+records:
+- id: ev-join-match-playlist-track-to-playlist-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    source_rows: 407
+    orphans_left: 0
+    orphans_right: 0
+    target_rows: 8
+    match_rate: 1.0
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: join-match-playlist-track-to-playlist
+  probe_fingerprint: sha256:39aa5b1c66dfa5b9b9b40b517b963b9875969fb54cca21a432fe777d26425dc7
+  environment: local
+  data_quality: synthetic

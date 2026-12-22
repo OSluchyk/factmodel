@@ -1,0 +1,17 @@
+kind: evidence
+records:
+- id: ev-join-match-invoice-line-to-invoice-2026-10-23
+  source: chinook-sqlite
+  pin: sqlite:chinook@2026-10-23
+  measurement:
+    source_rows: 1893
+    orphans_left: 0
+    orphans_right: 0
+    target_rows: 630
+    match_rate: 1.0
+  status: confirmed
+  read_on: '2026-10-23'
+  probe: join-match-invoice-line-to-invoice
+  probe_fingerprint: sha256:5efe1d3cff036ccdf892a438d8acbc448bfaf37213cd2f7c251c18ef5007ecbe
+  environment: local
+  data_quality: synthetic

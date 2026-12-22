@@ -34,9 +34,9 @@
 
 **When does a change need a decision record?** When it removes or renames a key, changes the meaning of a key or value, or changes an algorithm's result. Additive changes need a CHANGELOG entry and a ledger line; defect fixes a CHANGELOG entry (D-018).
 
-**Why are the schemas at 2.x after a 1.0.0 freeze?** The semantic layer contract v1 replaced the 1.0.0 placeholders (D-019, 2.0.0); rollups (2.1.0), value tables (2.2.0), the `untested` layer key (2.3.0, D-023) and a stated bound and first period on a relationship (2.4.0, D-025, D-026) were added later.
+**Why are the schemas at 2.x after a 1.0.0 freeze?** The semantic layer contract v1 replaced the 1.0.0 placeholders (D-019, 2.0.0); rollups (2.1.0), value tables (2.2.0), the `untested` layer key (2.3.0, D-023) a stated bound and first period on a relationship (2.4.0, D-025, D-026) and the fingerprint of the probe on a probe record (2.5.0, D-033) were added later.
 
-**How do I migrate a model?** `fact migrate` reports versions and compatibility. Its registry holds one documented slot (1.0.0 to 2.0.0, no automatic step); no model has needed a migration yet.
+**How do I migrate a model?** `fact migrate` reports versions and compatibility. Its registry holds one documented slot (1.0.0 to 2.0.0, no automatic step); no model has needed a migration yet. `fact migrate --stamp-probe-fingerprints` is the one step that writes: it gives each probe record from before schemas 2.5.0 the fingerprint of its probe as the probe is now (D-033).
 
 ## Semantic layers
 

@@ -8,5 +8,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: fan-out-qtrly-to-agglevel
+  probe_fingerprint: sha256:5aa70c2448ca7d14d1db11eb068333a777b2036c1a0309f916fa2cbff994c45b
   environment: local
   data_quality: representative

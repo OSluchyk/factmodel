@@ -15,4 +15,5 @@ sql: SELECT (SELECT COUNT(*) FROM "lineitem" AS "s" WHERE NOT "s"."l_partkey" IS
   = "t"."ps_partkey" AND "s"."l_suppkey" = "t"."ps_suppkey")) AS "orphans_left",
   (SELECT COUNT(*) FROM "partsupp" AS "t" WHERE NOT EXISTS(SELECT 1 FROM 
   "lineitem" AS "s" WHERE "s"."l_partkey" = "t"."ps_partkey" AND "s"."l_suppkey"
-  = "t"."ps_suppkey")) AS "orphans_right"
+  = "t"."ps_suppkey")) AS "orphans_right", (SELECT COUNT(*) FROM "partsupp" AS 
+  "t") AS "target_rows"

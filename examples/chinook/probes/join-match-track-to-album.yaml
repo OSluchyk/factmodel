@@ -13,4 +13,5 @@ sql: SELECT (SELECT COUNT(*) FROM "Track" AS "s" WHERE NOT "s"."AlbumId" IS
   "s"."AlbumId" IS NULL AND NOT EXISTS(SELECT 1 FROM "Album" AS "t" WHERE 
   "s"."AlbumId" = "t"."AlbumId")) AS "orphans_left", (SELECT COUNT(*) FROM 
   "Album" AS "t" WHERE NOT EXISTS(SELECT 1 FROM "Track" AS "s" WHERE 
-  "s"."AlbumId" = "t"."AlbumId")) AS "orphans_right"
+  "s"."AlbumId" = "t"."AlbumId")) AS "orphans_right", (SELECT COUNT(*) FROM 
+  "Album" AS "t") AS "target_rows"

@@ -8,5 +8,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: key-duplicates-ownership-titles
+  probe_fingerprint: sha256:99e48033d2202b2f2886b3bc78aff9f46b8bf98b45a5d249d22072da6530b0b6
   environment: local
   data_quality: representative

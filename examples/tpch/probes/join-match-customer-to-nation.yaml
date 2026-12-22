@@ -13,4 +13,5 @@ sql: SELECT (SELECT COUNT(*) FROM "customer" AS "s" WHERE NOT "s"."c_nationkey"
   "s"."c_nationkey" IS NULL AND NOT EXISTS(SELECT 1 FROM "nation" AS "t" WHERE 
   "s"."c_nationkey" = "t"."n_nationkey")) AS "orphans_left", (SELECT COUNT(*) 
   FROM "nation" AS "t" WHERE NOT EXISTS(SELECT 1 FROM "customer" AS "s" WHERE 
-  "s"."c_nationkey" = "t"."n_nationkey")) AS "orphans_right"
+  "s"."c_nationkey" = "t"."n_nationkey")) AS "orphans_right", (SELECT COUNT(*) 
+  FROM "nation" AS "t") AS "target_rows"

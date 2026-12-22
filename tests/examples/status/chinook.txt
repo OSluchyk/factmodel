@@ -4,7 +4,7 @@ fired triggers without follow-up: 0
 stale evidence: 0
 what of each layer rests on measurement: 1
   customer-purchases (reviewed): 19 elements; measured 19, inferred only 0, read no row 0, out of range 0, not run 0, no probe applies 0; not read 0
-confirmed probe records without a row count: 22
+confirmed probe records without a row count: 0
+probe records without a probe fingerprint: 0
 hazards (permanent, not issues): 0
-next actions:
-  - run the probes of 22 confirmed records again, with the SQL fact probe generate writes now, to record how many rows each read
+next actions: none

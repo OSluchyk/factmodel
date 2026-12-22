@@ -10,5 +10,6 @@ records:
   status: confirmed
   read_on: '2026-10-23'
   probe: null-rate-invoice-line-track-id
+  probe_fingerprint: sha256:4c77ee0c8a3feaba4b459e58d46482e9b8f137f7ef354207b3d34be9987fc83b
   environment: local
   data_quality: synthetic

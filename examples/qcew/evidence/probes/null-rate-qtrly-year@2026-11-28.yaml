@@ -10,5 +10,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: null-rate-qtrly-year
+  probe_fingerprint: sha256:c7f2f2114e6315636ee52dcf0e5787d78c4c33f1aa579cbb569ee19ef360ddaa
   environment: local
   data_quality: representative

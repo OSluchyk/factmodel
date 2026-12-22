@@ -10,5 +10,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: null-rate-qtrly-industry-code
+  probe_fingerprint: sha256:7be397eb7559f8919c5a8401e7c8d3d9895e6f2fbdd9c802d1378d05a35c3d1c
   environment: local
   data_quality: representative

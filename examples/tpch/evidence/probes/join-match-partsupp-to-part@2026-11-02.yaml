@@ -11,5 +11,6 @@ records:
   status: confirmed
   read_on: '2026-11-02'
   probe: join-match-partsupp-to-part
+  probe_fingerprint: sha256:1a338643fd1700e125e9c4f4733fe4213eba7c5fdc342f10a163c7e1b7f8da1c
   environment: local
   data_quality: synthetic

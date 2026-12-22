@@ -11,5 +11,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: join-match-qtrly-to-ownership
+  probe_fingerprint: sha256:3a1b327ae2c5469b6b03467a61bfa952e822aad173045d16aafa635ca3f433f1
   environment: local
   data_quality: representative

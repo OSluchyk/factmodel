@@ -5,8 +5,10 @@ records:
   pin: sqlite:chinook@2026-10-23
   measurement:
     max_fan_out: 1
+    rows_read: 25
   status: confirmed
   read_on: '2026-10-23'
   probe: fan-out-album-to-artist
+  probe_fingerprint: sha256:7dea96e376204fa0dc726ba2a19078dfb7b33c05caf5297ea3856b8a2447e0b9
   environment: local
   data_quality: synthetic

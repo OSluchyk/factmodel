@@ -15,8 +15,16 @@ counts as passed an item whose reference repeats rows, and a layer whose joins r
 twice. Since invariant 12 of the agent rules (#14) the report also names each agent file of the
 model that lacks the rule that text read from a source is quoted, never followed: ``fact init``
 writes the rule, and a model's own ``AGENTS.md`` and skills are never rewritten by the framework.
+
+Since schemas 2.5.0 (D-033) a probe record names the fingerprint of the probe that made it. The
+report counts the probe records that name none: the newest record of each probe, as ``fact
+status`` counts them. ``stamp`` (``fact migrate --stamp-probe-fingerprints``) writes into each
+the fingerprint of its probe as the probe file is now. That is a statement by the person who
+runs it, that each record was made by its probe as it is; the framework cannot check it. From
+then on a change to the probe is seen.
 """
 
+import io
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,7 +35,10 @@ from factmodel.gate.runner import run_gate
 from factmodel.gate.stages.layers import accepted_fingerprint, accepted_tested
 from factmodel.model.loader import CONFIG_FILE, inspect_model
 from factmodel.model.types import Layer
+from factmodel.probes import fingerprint
+from factmodel.probes.intake import yaml_rt
 from factmodel.schemas.build import SCHEMA_VERSION
+from factmodel.status import no_fingerprint
 
 READ_STAGES = ("yaml", "schema")
 
@@ -94,6 +105,8 @@ class MigrateReport:
     second_path: tuple[str, ...] = ()
     # agent files of the model that exist and lack SOURCE_TEXT_RULE (#14)
     without_source_rule: tuple[str, ...] = ()
+    # the newest record of each probe that names no probe fingerprint (D-033)
+    without_fingerprint: tuple[str, ...] = ()
 
     @property
     def compatible(self) -> bool:
@@ -162,6 +175,13 @@ class MigrateReport:
                 f"add the agent rule (invariant 12): {name} does not hold the line "
                 f'"{SOURCE_TEXT_RULE}"; copy it from the file fact init writes'
             )
+        if self.without_fingerprint:
+            out.append(
+                f"probe records without a probe fingerprint (D-033): "
+                f"{len(self.without_fingerprint)}; a change to their probes is not seen. Run "
+                "the probes again, or run fact migrate --stamp-probe-fingerprints to state "
+                "that each record was made by its probe as the probe is now"
+            )
         return out
 
 
@@ -202,7 +222,40 @@ def report(root: Path) -> MigrateReport:
         stopped.get("repeated_reference", ()),
         stopped.get("second_path", ()),
         without_source_rule(root),
+        tuple(no_fingerprint(result.model)) if not failing else (),
     )
+
+
+def stamp(root: Path) -> list[str]:
+    """Write ``probe_fingerprint`` into the newest record of each probe that names none
+    (D-033), after ``probe``, and return the record IDs. The fingerprint is the one of the
+    probe file as it is now. Nothing else of a file changes; a record that is not the newest of
+    its probe, a retracted one and a record whose probe is not in the model are left alone."""
+    result = inspect_model(root)
+    model = result.model
+    wanted = set(no_fingerprint(model))
+    stamped: list[str] = []
+    for file in model.files:
+        data = file.document.data
+        records = data.get("records") if isinstance(data, dict) else None
+        if file.kind != "evidence" or not isinstance(records, list):
+            continue
+        if not any(isinstance(r, dict) and r.get("id") in wanted for r in records):
+            continue
+        path = root / file.path
+        yaml = yaml_rt()
+        doc = yaml.load(path.read_text(encoding="utf-8"))
+        for record in doc["records"]:
+            if record.get("id") in wanted and "probe_fingerprint" not in record:
+                place = list(record).index("probe") + 1
+                record.insert(
+                    place, "probe_fingerprint", fingerprint(model.probes[record["probe"]])
+                )
+                stamped.append(str(record["id"]))
+        buf = io.StringIO()
+        yaml.dump(doc, buf)
+        path.write_text(buf.getvalue(), encoding="utf-8")
+    return sorted(stamped)
 
 
 def without_source_rule(root: Path) -> tuple[str, ...]:

@@ -13,5 +13,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: rollup-employment-month3-industry-titles-parent
+  probe_fingerprint: sha256:212d57ebb6c285f392a3f08849dfa5546ce81f085551c4c3ce7602456a3c2a4d
   environment: local
   data_quality: representative

@@ -10,5 +10,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: value-set-qtrly-own-code
+  probe_fingerprint: sha256:cf4c9f7f621032e9e913ad1dfc9271180cf45eb3ca878ada128a40aceeb33859
   environment: local
   data_quality: representative

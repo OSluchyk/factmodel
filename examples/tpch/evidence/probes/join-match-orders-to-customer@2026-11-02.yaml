@@ -11,5 +11,6 @@ records:
   status: confirmed
   read_on: '2026-11-02'
   probe: join-match-orders-to-customer
+  probe_fingerprint: sha256:6ea923131192fb40c8e2a664bed4e1d03afe1c44a2563daf7eb73ecded371860
   environment: local
   data_quality: synthetic

@@ -8,5 +8,6 @@ records:
   status: confirmed
   read_on: '2026-11-02'
   probe: fan-out-partsupp-to-supplier
+  probe_fingerprint: sha256:ebafdfd452a5c16d22833848eb8f55ede67d60276ea559713e96191f6e0e2476
   environment: local
   data_quality: synthetic

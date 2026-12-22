@@ -11,5 +11,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: join-match-annual-to-size
+  probe_fingerprint: sha256:12147dede20a408b0da927ab59f3811166f1224a043c61d360780d656eec63c4
   environment: local
   data_quality: representative

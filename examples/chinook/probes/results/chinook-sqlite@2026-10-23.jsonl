@@ -1,58 +1,58 @@
 {"source": "chinook-sqlite", "pin": "sqlite:chinook@2026-10-23", "environment": "local", "data_quality": "synthetic", "ran_on": "2026-10-23"}
-{"probe": "fan-out-album-to-artist", "measurement": {"max_fan_out": 1}}
-{"probe": "fan-out-customer-to-employee", "measurement": {"max_fan_out": 1}}
-{"probe": "fan-out-employee-to-employee", "measurement": {"max_fan_out": 1}}
-{"probe": "fan-out-invoice-line-to-invoice", "measurement": {"max_fan_out": 1}}
-{"probe": "fan-out-invoice-line-to-track", "measurement": {"max_fan_out": 1}}
-{"probe": "fan-out-invoice-to-customer", "measurement": {"max_fan_out": 1}}
-{"probe": "fan-out-playlist-track-to-playlist", "measurement": {"max_fan_out": 1}}
-{"probe": "fan-out-playlist-track-to-track", "measurement": {"max_fan_out": 1}}
-{"probe": "fan-out-track-to-album", "measurement": {"max_fan_out": 1}}
-{"probe": "fan-out-track-to-genre", "measurement": {"max_fan_out": 1}}
-{"probe": "fan-out-track-to-media-type", "measurement": {"max_fan_out": 1}}
-{"probe": "join-match-album-to-artist", "measurement": {"source_rows": 60, "orphans_left": 0, "orphans_right": 3}}
-{"probe": "join-match-customer-to-employee", "measurement": {"source_rows": 270, "orphans_left": 0, "orphans_right": 3}}
-{"probe": "join-match-employee-to-employee", "measurement": {"source_rows": 5, "orphans_left": 0, "orphans_right": 4}}
-{"probe": "join-match-invoice-line-to-invoice", "measurement": {"source_rows": 1893, "orphans_left": 0, "orphans_right": 0}}
-{"probe": "join-match-invoice-line-to-track", "measurement": {"source_rows": 1893, "orphans_left": 0, "orphans_right": 1}}
-{"probe": "join-match-invoice-to-customer", "measurement": {"source_rows": 630, "orphans_left": 0, "orphans_right": 48}}
-{"probe": "join-match-playlist-track-to-playlist", "measurement": {"source_rows": 407, "orphans_left": 0, "orphans_right": 0}}
-{"probe": "join-match-playlist-track-to-track", "measurement": {"source_rows": 407, "orphans_left": 0, "orphans_right": 60}}
-{"probe": "join-match-track-to-album", "measurement": {"source_rows": 297, "orphans_left": 0, "orphans_right": 0}}
-{"probe": "join-match-track-to-genre", "measurement": {"source_rows": 296, "orphans_left": 0, "orphans_right": 0}}
-{"probe": "join-match-track-to-media-type", "measurement": {"source_rows": 300, "orphans_left": 0, "orphans_right": 0}}
-{"probe": "key-duplicates-album", "measurement": {"duplicate_keys": 0}}
-{"probe": "key-duplicates-artist", "measurement": {"duplicate_keys": 0}}
-{"probe": "key-duplicates-customer", "measurement": {"duplicate_keys": 0}}
-{"probe": "key-duplicates-employee", "measurement": {"duplicate_keys": 0}}
-{"probe": "key-duplicates-genre", "measurement": {"duplicate_keys": 0}}
-{"probe": "key-duplicates-invoice", "measurement": {"duplicate_keys": 0}}
-{"probe": "key-duplicates-invoice-line", "measurement": {"duplicate_keys": 0}}
-{"probe": "key-duplicates-media-type", "measurement": {"duplicate_keys": 0}}
-{"probe": "key-duplicates-playlist", "measurement": {"duplicate_keys": 0}}
-{"probe": "key-duplicates-playlist-track", "measurement": {"duplicate_keys": 0}}
-{"probe": "key-duplicates-track", "measurement": {"duplicate_keys": 0}}
-{"probe": "null-rate-genre-genre-id", "measurement": {"row_count": 8, "non_null": 8}}
-{"probe": "null-rate-genre-name", "measurement": {"row_count": 8, "non_null": 8}}
-{"probe": "null-rate-invoice-billing-country", "measurement": {"row_count": 630, "non_null": 630}}
-{"probe": "null-rate-invoice-customer-id", "measurement": {"row_count": 630, "non_null": 630}}
-{"probe": "null-rate-invoice-invoice-date", "measurement": {"row_count": 630, "non_null": 630}}
-{"probe": "null-rate-invoice-invoice-id", "measurement": {"row_count": 630, "non_null": 630}}
-{"probe": "null-rate-invoice-line-invoice-id", "measurement": {"row_count": 1893, "non_null": 1893}}
-{"probe": "null-rate-invoice-line-invoice-line-id", "measurement": {"row_count": 1893, "non_null": 1893}}
-{"probe": "null-rate-invoice-line-quantity", "measurement": {"row_count": 1893, "non_null": 1893}}
-{"probe": "null-rate-invoice-line-track-id", "measurement": {"row_count": 1893, "non_null": 1893}}
-{"probe": "null-rate-invoice-line-unit-price", "measurement": {"row_count": 1893, "non_null": 1893}}
-{"probe": "null-rate-track-genre-id", "measurement": {"row_count": 300, "non_null": 296}}
-{"probe": "null-rate-track-track-id", "measurement": {"row_count": 300, "non_null": 300}}
-{"probe": "row-count-album", "measurement": {"row_count": 60}}
-{"probe": "row-count-artist", "measurement": {"row_count": 25}}
-{"probe": "row-count-customer", "measurement": {"row_count": 300}}
-{"probe": "row-count-employee", "measurement": {"row_count": 6}}
-{"probe": "row-count-genre", "measurement": {"row_count": 8}}
-{"probe": "row-count-invoice", "measurement": {"row_count": 630}}
-{"probe": "row-count-invoice-line", "measurement": {"row_count": 1893}}
-{"probe": "row-count-media-type", "measurement": {"row_count": 4}}
-{"probe": "row-count-playlist", "measurement": {"row_count": 8}}
-{"probe": "row-count-playlist-track", "measurement": {"row_count": 407}}
-{"probe": "row-count-track", "measurement": {"row_count": 300}}
+{"probe": "fan-out-album-to-artist", "probe_fingerprint": "sha256:7dea96e376204fa0dc726ba2a19078dfb7b33c05caf5297ea3856b8a2447e0b9", "measurement": {"max_fan_out": 1, "rows_read": 25}}
+{"probe": "fan-out-customer-to-employee", "probe_fingerprint": "sha256:94d589033e4a8561a8debb6b077290687dc422b31f107d7a169e7cb425498008", "measurement": {"max_fan_out": 1, "rows_read": 6}}
+{"probe": "fan-out-employee-to-employee", "probe_fingerprint": "sha256:94d589033e4a8561a8debb6b077290687dc422b31f107d7a169e7cb425498008", "measurement": {"max_fan_out": 1, "rows_read": 6}}
+{"probe": "fan-out-invoice-line-to-invoice", "probe_fingerprint": "sha256:9137d279aab0c6c33f3855d35d2f32a00a13516c2972e73dd05f048e71c6b022", "measurement": {"max_fan_out": 1, "rows_read": 630}}
+{"probe": "fan-out-invoice-line-to-track", "probe_fingerprint": "sha256:85ca3de91ae8a1777075c8769afbe67fba920bc72eecb43cd012a1de8e3157a4", "measurement": {"max_fan_out": 1, "rows_read": 300}}
+{"probe": "fan-out-invoice-to-customer", "probe_fingerprint": "sha256:2d1412d412a62664f0e87db3463139e137dc55515b5ef19581fb17d97b9c3101", "measurement": {"max_fan_out": 1, "rows_read": 300}}
+{"probe": "fan-out-playlist-track-to-playlist", "probe_fingerprint": "sha256:a80d7095c3fe846b419e170b6730c8e67e2de6e7c833463f1edf5705cc8cdc49", "measurement": {"max_fan_out": 1, "rows_read": 8}}
+{"probe": "fan-out-playlist-track-to-track", "probe_fingerprint": "sha256:85ca3de91ae8a1777075c8769afbe67fba920bc72eecb43cd012a1de8e3157a4", "measurement": {"max_fan_out": 1, "rows_read": 300}}
+{"probe": "fan-out-track-to-album", "probe_fingerprint": "sha256:37691fef3eac9197ae90008680add1ccdbeb82322edc30110521c37acafd08c3", "measurement": {"max_fan_out": 1, "rows_read": 60}}
+{"probe": "fan-out-track-to-genre", "probe_fingerprint": "sha256:d9dc4dbf0d647f6e8a331d24f0a558c7eed819397684cb7ebeda76331bdb85ee", "measurement": {"max_fan_out": 1, "rows_read": 8}}
+{"probe": "fan-out-track-to-media-type", "probe_fingerprint": "sha256:49161f9704b44cc76f729bf549703b30c439e84190c1339a17baac63e5f353b8", "measurement": {"max_fan_out": 1, "rows_read": 4}}
+{"probe": "join-match-album-to-artist", "probe_fingerprint": "sha256:db44cf2a42ac4a6979facb14b4a196e1de8c53c339da0b658f3e18b63e6d1e03", "measurement": {"source_rows": 60, "orphans_left": 0, "orphans_right": 3, "target_rows": 25}}
+{"probe": "join-match-customer-to-employee", "probe_fingerprint": "sha256:c2ab8320a6b6d73ce794b1c390d9f62ad864b26e663518f9f17702c82354e813", "measurement": {"source_rows": 270, "orphans_left": 0, "orphans_right": 3, "target_rows": 6}}
+{"probe": "join-match-employee-to-employee", "probe_fingerprint": "sha256:44dd1148915289421c88f9d67d96df56aa4078343c10f26c5d66b570a527666a", "measurement": {"source_rows": 5, "orphans_left": 0, "orphans_right": 4, "target_rows": 6}}
+{"probe": "join-match-invoice-line-to-invoice", "probe_fingerprint": "sha256:5efe1d3cff036ccdf892a438d8acbc448bfaf37213cd2f7c251c18ef5007ecbe", "measurement": {"source_rows": 1893, "orphans_left": 0, "orphans_right": 0, "target_rows": 630}}
+{"probe": "join-match-invoice-line-to-track", "probe_fingerprint": "sha256:926f4567d96122b01ea88908686d11fe804373f4090e4003b3c9773a2a6680c0", "measurement": {"source_rows": 1893, "orphans_left": 0, "orphans_right": 1, "target_rows": 300}}
+{"probe": "join-match-invoice-to-customer", "probe_fingerprint": "sha256:a177225bb0229e0b35978768551975c448cdb18481e19a5e8431dd952540b03d", "measurement": {"source_rows": 630, "orphans_left": 0, "orphans_right": 48, "target_rows": 300}}
+{"probe": "join-match-playlist-track-to-playlist", "probe_fingerprint": "sha256:39aa5b1c66dfa5b9b9b40b517b963b9875969fb54cca21a432fe777d26425dc7", "measurement": {"source_rows": 407, "orphans_left": 0, "orphans_right": 0, "target_rows": 8}}
+{"probe": "join-match-playlist-track-to-track", "probe_fingerprint": "sha256:e335bb38ab4b8bde82cd44be7f23d265effc43ad04ec564d6c65cac71e61ab3e", "measurement": {"source_rows": 407, "orphans_left": 0, "orphans_right": 60, "target_rows": 300}}
+{"probe": "join-match-track-to-album", "probe_fingerprint": "sha256:3bd09b2d5d98d98703f9699f48a70f8b0684b303e5196cf4f0d07a8cad42de8b", "measurement": {"source_rows": 297, "orphans_left": 0, "orphans_right": 0, "target_rows": 60}}
+{"probe": "join-match-track-to-genre", "probe_fingerprint": "sha256:132fd27ee6209f711d911ee20502162158f25e3b7dc562a7b8f5eb3fc7d604e8", "measurement": {"source_rows": 296, "orphans_left": 0, "orphans_right": 0, "target_rows": 8}}
+{"probe": "join-match-track-to-media-type", "probe_fingerprint": "sha256:6ec9e4524714168cd34754ce3c0364157dddea6798c8f5afadc5d8e4dbfae5dc", "measurement": {"source_rows": 300, "orphans_left": 0, "orphans_right": 0, "target_rows": 4}}
+{"probe": "key-duplicates-album", "probe_fingerprint": "sha256:7a9249eff9a4b53b4c1accfd7e6ed62de73e83a0ec3a6a2dcd676855456430f9", "measurement": {"duplicate_keys": 0, "rows_read": 60}}
+{"probe": "key-duplicates-artist", "probe_fingerprint": "sha256:aa73a1ddeb88d557d1b65ba627047ac4e2bc414ba17f14b90a5f56a57f34b8b1", "measurement": {"duplicate_keys": 0, "rows_read": 25}}
+{"probe": "key-duplicates-customer", "probe_fingerprint": "sha256:3017530861925bb00309a6b6a5e9eae79e66a36a289763bcf2ed531a1d58153e", "measurement": {"duplicate_keys": 0, "rows_read": 300}}
+{"probe": "key-duplicates-employee", "probe_fingerprint": "sha256:850ef0ce36dcfc03a12d9e50bdf3dc03c030b8defb510116383ab932bcece91c", "measurement": {"duplicate_keys": 0, "rows_read": 6}}
+{"probe": "key-duplicates-genre", "probe_fingerprint": "sha256:d5fb3a78545a187bfbafde3ef8a58ac44d475a47c3aade4ad150d8b204e71b68", "measurement": {"duplicate_keys": 0, "rows_read": 8}}
+{"probe": "key-duplicates-invoice", "probe_fingerprint": "sha256:bc4d06e56745717e5981bcf0dc67a50c9d72d34e852e971458622be8e21861bf", "measurement": {"duplicate_keys": 0, "rows_read": 630}}
+{"probe": "key-duplicates-invoice-line", "probe_fingerprint": "sha256:ec2253cd56030d278d34f17223c9e5a40c8238e3fc603371e4b6afa55770b514", "measurement": {"duplicate_keys": 0, "rows_read": 1893}}
+{"probe": "key-duplicates-media-type", "probe_fingerprint": "sha256:76d0ac8a67fd81564b5f759d5e0be8736d999fdd02fd0f8c5b768de77b1ac5fd", "measurement": {"duplicate_keys": 0, "rows_read": 4}}
+{"probe": "key-duplicates-playlist", "probe_fingerprint": "sha256:b4d2f4ee303f73112b088542e0cc49e0f32a7c2fbeb35102346df7df17f0a1d4", "measurement": {"duplicate_keys": 0, "rows_read": 8}}
+{"probe": "key-duplicates-playlist-track", "probe_fingerprint": "sha256:e40eb6508119fa6446c4da637d248ea405f6c3d6c7da7bfae54916767a640013", "measurement": {"duplicate_keys": 0, "rows_read": 407}}
+{"probe": "key-duplicates-track", "probe_fingerprint": "sha256:36773b8414d1ebfb5b67e13983ef265970879a7450881f33201bf2bb900e6203", "measurement": {"duplicate_keys": 0, "rows_read": 300}}
+{"probe": "null-rate-genre-genre-id", "probe_fingerprint": "sha256:249f3b32d22d55f5fa124402139fce49cb2b7fa488ac81aafc63f729923407af", "measurement": {"row_count": 8, "non_null": 8}}
+{"probe": "null-rate-genre-name", "probe_fingerprint": "sha256:9a63f7f413bc91fc523522e5ef86d923743ad99df3201184c702015ada7fc72b", "measurement": {"row_count": 8, "non_null": 8}}
+{"probe": "null-rate-invoice-billing-country", "probe_fingerprint": "sha256:ddb6aaf302ea72f853ab292b05fa0a615a12c9d792104a743244c2cc96489fb3", "measurement": {"row_count": 630, "non_null": 630}}
+{"probe": "null-rate-invoice-customer-id", "probe_fingerprint": "sha256:22ed0075ac650bc49bbe87f1815da450bee940077e9f3b88badb8b40572a2fde", "measurement": {"row_count": 630, "non_null": 630}}
+{"probe": "null-rate-invoice-invoice-date", "probe_fingerprint": "sha256:c1e75acece963ab3e65ec58549ff24b1c202becea0f5ffad8b5987d0eaf56c01", "measurement": {"row_count": 630, "non_null": 630}}
+{"probe": "null-rate-invoice-invoice-id", "probe_fingerprint": "sha256:da23b184ec98f149fcb9482ddded3c411a2a28904125716f66f163bbc85b43a1", "measurement": {"row_count": 630, "non_null": 630}}
+{"probe": "null-rate-invoice-line-invoice-id", "probe_fingerprint": "sha256:5f30b29434dbf388e9f36b4c7dcc15a0566c5cf31bdcacc30994e49ab9e61214", "measurement": {"row_count": 1893, "non_null": 1893}}
+{"probe": "null-rate-invoice-line-invoice-line-id", "probe_fingerprint": "sha256:c39d77bdabe38143ae10932a653ceacdb37ced6e4e7923b73617921b9810e7fa", "measurement": {"row_count": 1893, "non_null": 1893}}
+{"probe": "null-rate-invoice-line-quantity", "probe_fingerprint": "sha256:68934c85d241ce6ee006878396f73b621606f96a2a895b4b6f75206f96f2b806", "measurement": {"row_count": 1893, "non_null": 1893}}
+{"probe": "null-rate-invoice-line-track-id", "probe_fingerprint": "sha256:4c77ee0c8a3feaba4b459e58d46482e9b8f137f7ef354207b3d34be9987fc83b", "measurement": {"row_count": 1893, "non_null": 1893}}
+{"probe": "null-rate-invoice-line-unit-price", "probe_fingerprint": "sha256:59eeea2ea3a9076bdacfa1ec08a454481fd7bdb690282c45317ebee9f08ceea7", "measurement": {"row_count": 1893, "non_null": 1893}}
+{"probe": "null-rate-track-genre-id", "probe_fingerprint": "sha256:38d519b11b47bb093e9005f8fb2d04b17ba7cb608cdcb296f36a325a1208a05e", "measurement": {"row_count": 300, "non_null": 296}}
+{"probe": "null-rate-track-track-id", "probe_fingerprint": "sha256:4e182fbb399a2875832a624756c50bb0723bfad09f894b278552e2ebe5724f42", "measurement": {"row_count": 300, "non_null": 300}}
+{"probe": "row-count-album", "probe_fingerprint": "sha256:4464d5f1be858c4ab40ab2651a9b10fcd3c1551abc632be927fd69506707e016", "measurement": {"row_count": 60}}
+{"probe": "row-count-artist", "probe_fingerprint": "sha256:2a81992324c59fc0c515353c1cf1e7d7ef3d2e82af9c55fd4c9bce329d10fda4", "measurement": {"row_count": 25}}
+{"probe": "row-count-customer", "probe_fingerprint": "sha256:b2914be27d533e4359c66ef7c1898a14ddcebaa6f889dfcb3212b1ee9a5102e1", "measurement": {"row_count": 300}}
+{"probe": "row-count-employee", "probe_fingerprint": "sha256:ebdb9bcd118b0ad6a1e13adedaed9b469c11a751de290d0784b844c86bdbc945", "measurement": {"row_count": 6}}
+{"probe": "row-count-genre", "probe_fingerprint": "sha256:e7e18348b8ed42dc59a0a9dc17638ae3263c8146d4c305fc947152024d83a38e", "measurement": {"row_count": 8}}
+{"probe": "row-count-invoice", "probe_fingerprint": "sha256:c686906d45471c93a006b55b1efdd2629f9ec8c0de05779ef792fd6354c22281", "measurement": {"row_count": 630}}
+{"probe": "row-count-invoice-line", "probe_fingerprint": "sha256:487dbc6d49b459e287435ea660597d1efb769d12a2bb5232db34fe3bd489fa95", "measurement": {"row_count": 1893}}
+{"probe": "row-count-media-type", "probe_fingerprint": "sha256:1286931cb10e3a0e83d4ca037203610f47a8e2d445774bf41c50f8401795f7e5", "measurement": {"row_count": 4}}
+{"probe": "row-count-playlist", "probe_fingerprint": "sha256:ccb52ca4df6b0c1259baa684af34a1c026634aab119c96dcbc5b8e51d7a1c02d", "measurement": {"row_count": 8}}
+{"probe": "row-count-playlist-track", "probe_fingerprint": "sha256:0895274ab09b60a812dde0736907755e376e45651650c45bffaf31016f3dee42", "measurement": {"row_count": 407}}
+{"probe": "row-count-track", "probe_fingerprint": "sha256:84fe82020fd86559ad848f9ee4f64eb3147ed11fbbbaae108c2a8562c7ad09a5", "measurement": {"row_count": 300}}

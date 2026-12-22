@@ -10,5 +10,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: null-rate-qtrly-oty-disclosure-code
+  probe_fingerprint: sha256:aba36fcddc931d6d833af743bed761a468b1477a563c48582e09c379f4c01e53
   environment: local
   data_quality: representative

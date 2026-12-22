@@ -1,0 +1,16 @@
+kind: evidence
+records:
+- id: ev-value-set-order-items-state-2026-11-03
+  source: shop-db
+  pin: postgres:shop.public@2026-11-03
+  measurement:
+    distinct_values: 2
+    outside_values: 0
+    outside_rows: 0
+    rows_read: 40
+  status: confirmed
+  read_on: '2026-11-03'
+  probe: value-set-order-items-state
+  probe_fingerprint: sha256:c10c83699f4b7afd02623d90948e0d46c346ab309df6344ba2812254b08fb633
+  environment: prod
+  data_quality: representative

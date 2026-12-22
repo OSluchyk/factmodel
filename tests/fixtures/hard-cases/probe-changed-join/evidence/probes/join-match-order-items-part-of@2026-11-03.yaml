@@ -1,0 +1,17 @@
+kind: evidence
+records:
+- id: ev-join-match-order-items-part-of-2026-11-03
+  source: shop-db
+  pin: postgres:shop.public@2026-11-03
+  measurement:
+    source_rows: 40
+    orphans_left: 0
+    orphans_right: 2
+    target_rows: 12
+    match_rate: 1.0
+  status: confirmed
+  read_on: '2026-11-03'
+  probe: join-match-order-items-part-of
+  probe_fingerprint: sha256:52272db008217eb8237accc2530f24faef5ce160b7bb7d10173f4e980bbce88e
+  environment: prod
+  data_quality: representative

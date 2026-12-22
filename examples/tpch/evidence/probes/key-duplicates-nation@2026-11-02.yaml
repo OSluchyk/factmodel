@@ -8,5 +8,6 @@ records:
   status: confirmed
   read_on: '2026-11-02'
   probe: key-duplicates-nation
+  probe_fingerprint: sha256:edfd07cebbfb6cd975809fc49ee7d74d613177c3fd1b2dd73aac1cc34dc55048
   environment: local
   data_quality: synthetic

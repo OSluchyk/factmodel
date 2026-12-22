@@ -10,5 +10,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: null-rate-area-titles-area-title
+  probe_fingerprint: sha256:80f7f4a9b9c5c38654bc2b3bb72dbb8671e3f542dc9ffc66ba6330a96c411891
   environment: local
   data_quality: representative

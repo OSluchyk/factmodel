@@ -8,6 +8,7 @@ expected:
   max_fan_out:
     max: 1
 dialect: sqlite
-sql: SELECT COALESCE(MAX("f"."n"), 0) AS "max_fan_out" FROM (SELECT COUNT(*) AS 
-  "n" FROM "Customer" AS "t" WHERE NOT "t"."CustomerId" IS NULL GROUP BY 
-  "t"."CustomerId") AS "f"
+sql: SELECT COALESCE(MAX("f"."n"), 0) AS "max_fan_out", (SELECT COUNT(*) FROM 
+  "Customer" AS "t" WHERE NOT "t"."CustomerId" IS NULL) AS "rows_read" FROM 
+  (SELECT COUNT(*) AS "n" FROM "Customer" AS "t" WHERE NOT "t"."CustomerId" IS 
+  NULL GROUP BY "t"."CustomerId") AS "f"

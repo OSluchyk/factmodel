@@ -8,5 +8,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: row-count-ownership-titles
+  probe_fingerprint: sha256:7e48eb33dbff43b249bdbd3a6ea4570631ee973e5f9e3fef1b955dd162e2fe50
   environment: local
   data_quality: representative

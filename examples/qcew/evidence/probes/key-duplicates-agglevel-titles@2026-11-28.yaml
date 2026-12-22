@@ -8,5 +8,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: key-duplicates-agglevel-titles
+  probe_fingerprint: sha256:33a0895db69ebaa40c7f2af04195e6521731419797c50a4b567f7ddf7236d07f
   environment: local
   data_quality: representative

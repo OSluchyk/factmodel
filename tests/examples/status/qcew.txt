@@ -16,6 +16,7 @@ what of each layer rests on measurement: 1
   employment-wages (reviewed): 35 elements; measured 34, inferred only 0, read no row 0, out of range 1, not run 0, no probe applies 0; not read 0
     out of range: key area_titles(area_fips)
 confirmed probe records without a row count: 22
+probe records without a probe fingerprint: 0
 hazards (permanent, not issues): 2
   H-0001 Annual averages are not additive
   H-0002 avg_wkly_wage has a documented formula over unrounded values

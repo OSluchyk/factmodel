@@ -8,5 +8,6 @@ records:
   status: confirmed
   read_on: '2026-11-02'
   probe: fan-out-lineitem-to-orders
+  probe_fingerprint: sha256:16e480fc1f956e58f6b7d5f656f6fb2de9cbd50f7dc2b8879537fe2a7acfd28c
   environment: local
   data_quality: synthetic

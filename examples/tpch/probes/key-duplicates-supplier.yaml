@@ -9,6 +9,7 @@ expected:
     max: 0
 volatile: true
 dialect: duckdb
-sql: SELECT COUNT(*) AS "duplicate_keys" FROM (SELECT "t"."s_suppkey" FROM 
-  "supplier" AS "t" WHERE NOT "t"."s_suppkey" IS NULL GROUP BY "t"."s_suppkey" 
-  HAVING COUNT(*) > 1) AS "d"
+sql: SELECT COUNT(*) AS "duplicate_keys", (SELECT COUNT(*) FROM "supplier" AS 
+  "t" WHERE NOT "t"."s_suppkey" IS NULL) AS "rows_read" FROM (SELECT 
+  "t"."s_suppkey" FROM "supplier" AS "t" WHERE NOT "t"."s_suppkey" IS NULL GROUP
+  BY "t"."s_suppkey" HAVING COUNT(*) > 1) AS "d"

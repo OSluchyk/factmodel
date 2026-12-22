@@ -5,8 +5,10 @@ records:
   pin: sqlite:chinook@2026-10-23
   measurement:
     duplicate_keys: 0
+    rows_read: 8
   status: confirmed
   read_on: '2026-10-23'
   probe: key-duplicates-genre
+  probe_fingerprint: sha256:d5fb3a78545a187bfbafde3ef8a58ac44d475a47c3aade4ad150d8b204e71b68
   environment: local
   data_quality: synthetic

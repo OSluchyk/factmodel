@@ -8,5 +8,6 @@ records:
   status: confirmed
   read_on: '2026-11-02'
   probe: row-count-supplier
+  probe_fingerprint: sha256:aacdc5a58e094a418b33d7a134f9c829185e6d298d927ef6a89bc2998f668ff4
   environment: local
   data_quality: synthetic

@@ -11,5 +11,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: join-match-industry-titles-parent
+  probe_fingerprint: sha256:fe0b1e23007c71ca7669d3c23f3292611aad03317b1a1aa49ca7b33fdf4fc61c
   environment: local
   data_quality: representative

@@ -10,5 +10,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: value-set-annual-own-code
+  probe_fingerprint: sha256:63b21e8da26972fce1b87989794562f0f1aabbf873ffeb5c30d4486c6da2f513
   environment: local
   data_quality: representative

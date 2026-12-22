@@ -10,5 +10,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: null-rate-annual-own-code
+  probe_fingerprint: sha256:c3434330ed1aa2b0c409fc80c977e70a12cf456d230e6b8f74b589eac7b3a907
   environment: local
   data_quality: representative

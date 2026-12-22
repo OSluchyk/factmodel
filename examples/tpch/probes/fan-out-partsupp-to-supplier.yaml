@@ -8,6 +8,7 @@ expected:
   max_fan_out:
     max: 1
 dialect: duckdb
-sql: SELECT COALESCE(MAX("f"."n"), 0) AS "max_fan_out" FROM (SELECT COUNT(*) AS 
-  "n" FROM "supplier" AS "t" WHERE NOT "t"."s_suppkey" IS NULL GROUP BY 
-  "t"."s_suppkey") AS "f"
+sql: SELECT COALESCE(MAX("f"."n"), 0) AS "max_fan_out", (SELECT COUNT(*) FROM 
+  "supplier" AS "t" WHERE NOT "t"."s_suppkey" IS NULL) AS "rows_read" FROM 
+  (SELECT COUNT(*) AS "n" FROM "supplier" AS "t" WHERE NOT "t"."s_suppkey" IS 
+  NULL GROUP BY "t"."s_suppkey") AS "f"

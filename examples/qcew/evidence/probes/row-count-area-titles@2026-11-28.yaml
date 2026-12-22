@@ -8,5 +8,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: row-count-area-titles
+  probe_fingerprint: sha256:53cc2ce0b5d4d9d8848ffe544964577a4b292282f141e0c13fa5ee9e1bb80e9f
   environment: local
   data_quality: representative

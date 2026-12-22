@@ -8,5 +8,6 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: fan-out-annual-prior-year
+  probe_fingerprint: sha256:63c88ca4121307c69923282ed8e3a35c5dc6fc441f41483786a71aabda8d9668
   environment: local
   data_quality: representative

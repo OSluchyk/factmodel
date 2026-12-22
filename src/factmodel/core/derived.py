@@ -160,13 +160,16 @@ def _newest(records: list[EvidenceRecord]) -> EvidenceRecord | None:
 
 
 def _records(model: Model, kind: str, entity: str, fact: str) -> list[EvidenceRecord]:
-    """The probe evidence of every probe of the model of this kind on this fact."""
-    ids = {
-        p.id
+    """The probe evidence of every probe of the model of this kind on this fact. A record made
+    by the probe before its query or bounds changed is not among them (D-033)."""
+    from factmodel.probes import made_by  # the probes module reads this package
+
+    found = {
+        p.id: p
         for p in model.probes.values()
         if p.probe_kind == kind and p.fact == fact and (p.entity in (None, entity))
     }
-    return [r for r in model.evidence.values() if r.probe in ids]
+    return [r for r in model.evidence.values() if r.probe in found and made_by(found[r.probe], r)]
 
 
 def _number(measurement: dict[str, float], key: str) -> int | None:

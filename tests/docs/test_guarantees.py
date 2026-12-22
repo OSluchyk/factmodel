@@ -323,12 +323,18 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
     (
         "For each `reviewed` layer an accepted run that says what its items give: the "
         "counts, the share, the unexplained items and the verdict, computed again for the "
-        "items of the corpus and the threshold of the consumer.",
+        "items of the corpus and the threshold of the consumer, and the coverage, computed "
+        "again from the references of the corpus.",
         "layers",
     ): (
         "inconsistent_accepted",
         [
             f"{CONSISTENT}::test_a_run_that_contradicts_itself_proves_no_layer",
+            f"{CONSISTENT}::test_coverage_that_its_items_do_not_give_proves_no_layer",
+            f"{CONSISTENT}::"
+            "test_an_element_added_to_tested_by_hand_does_not_silence_missing_reason",
+            f"{CONSISTENT}::"
+            "test_an_element_taken_out_of_tested_by_hand_does_not_hide_stale_untested",
             f"{CONSISTENT}::test_under_a_pin_a_run_is_compared_with_its_own_items",
             f"{HARD}[layer-accepted-inconsistent]",
         ],
@@ -596,6 +602,15 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "Review a change to `equivalence/accepted.json` as you review code: only `fact "
         "equivalence accept` writes it.",
     ): [f"{CONSISTENT}::test_under_a_pin_a_failing_item_counted_as_a_known_gap_passes"],
+    (
+        "That the accepted run of a corpus named by a pin lists as tested only what a passing "
+        "item uses.",
+        "The coverage of a run is computed from the references, and the gate does not open "
+        "such a corpus. It takes `coverage` as written: an element added to `tested` there "
+        "counts as tested, and one taken out does not.",
+        "Review a change to `equivalence/accepted.json` as you review code: only `fact "
+        "equivalence accept` writes it.",
+    ): [f"{CONSISTENT}::test_under_a_pin_coverage_is_taken_as_written"],
     (
         "That an accepted run had no regression.",
         "The gate computes the verdict again from the items of the run. A regression "

@@ -9,6 +9,7 @@ import pytest
 
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import harness
+from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import read_corpus
 from factmodel.equivalence.fingerprint import fingerprint
 from factmodel.gate.runner import run_gate
@@ -38,9 +39,12 @@ def _edit(root: Path, old: str, new: str, rel: str = LAYER) -> None:
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
-ITEM = (
-    "id: total\nrequest:\n  kind: total\n"
-    "reference: SELECT SUM(employment.employment) FROM employment\nmode: same_rows\n"
+ITEM_REFERENCE = "SELECT SUM(employment.employment) FROM employment"
+ITEM = f"id: total\nrequest:\n  kind: total\nreference: {ITEM_REFERENCE}\nmode: same_rows\n"
+# a reference that uses every element of the layer
+BY_AREA = (
+    "SELECT areas.area_code, SUM(employment.employment) FROM employment "
+    "JOIN areas ON employment.area_code = areas.area_code GROUP BY areas.area_code"
 )
 
 
@@ -70,6 +74,17 @@ def passing_run(root: Path, layer: str = "employment") -> dict[str, Any]:
         )
     keys = ("counts", "threshold", "share", "proven", "unexplained", "items")
     return {k: v for k, v in result.summary().items() if k in keys}
+
+
+def coverage_of(root: Path, layer: str = "employment") -> dict[str, Any]:
+    """The coverage the harness records of a run in which every item of the corpus passes
+    (D-023)."""
+    model = load_model(root)
+    found = model.layers[layer]
+    folder = prints.corpus_folder(root, model, found)
+    items = read_corpus(folder) if folder is not None and folder.is_dir() else []
+    traced = [("pass", tracing.trace(item.reference, found, model)) for item in items]
+    return tracing.coverage(found, model, traced).summary()
 
 
 def _stamp(root: Path, run: dict[str, object], layer: str = "employment") -> None:
@@ -248,9 +263,16 @@ def test_reviewed_with_an_accepted_run_passes(tmp_path: Path) -> None:
     _stamp(root, {"proven": True})
     # D-023: an accepted run without coverage no longer proves a reviewed layer
     assert _codes(root) == ["no_coverage"]
+    # the one item reads employment alone: the coverage it gives leaves three elements
+    _stamp(root, {"proven": True, "coverage": coverage_of(root)})
+    assert _codes(root) == ["missing_reason"] * 3
+    # a list of tested elements written by hand is not what the item gives
     tested = ["entity employment", "entity areas", "join employment.in-area", "concept area"]
-    coverage = {"tested": [*tested, "measure (weak) employment"]}
-    _stamp(root, {"proven": True, "coverage": coverage})
+    forged = coverage_of(root) | {"tested": [*tested, "measure (weak) employment"]}
+    _stamp(root, {"proven": True, "coverage": forged})
+    assert set(_codes(root)) == {"inconsistent_accepted"}
+    _edit(root, ITEM_REFERENCE, BY_AREA, "semantic/employment/corpus/total.yaml")
+    _stamp(root, {"proven": True, "coverage": coverage_of(root)})
     assert _codes(root) == []
     (root / "equivalence" / "accepted.json").write_text(
         json.dumps({"layers": {"employment": {"proven": False}}}), encoding="utf-8"
@@ -283,17 +305,19 @@ def test_a_predicate_concept_needs_no_reason_and_its_entry_is_never_stale(tmp_pa
         "concepts:\n",
         "concepts:\n- id: recent\n  meaning: After 2000.\n  predicate: employment.year > 2000\n",
     )
-    _restamp(root)
+    _stamp(root, {"coverage": coverage_of(root)})
     assert _codes(root) == []  # not tested, not enforced
     _edit(
         root,
         "untested:\n",
         "untested:\n- kind: concept\n  id: recent\n  reason: Written with another form.\n",
     )
-    accepted = root / "equivalence" / "accepted.json"
-    data = json.loads(accepted.read_text(encoding="utf-8"))
-    data["layers"]["employment"]["coverage"]["tested"].append("concept recent (as written)")
-    accepted.write_text(json.dumps(data), encoding="utf-8")
+    # a passing item writes the predicate as the layer does: the concept is tested
+    reference = f"{ITEM_REFERENCE} WHERE employment.year > 2000"
+    _edit(root, ITEM_REFERENCE, reference, "semantic/employment/corpus/total.yaml")
+    coverage = coverage_of(root)
+    assert "concept recent (as written)" in coverage["tested"]
+    _stamp(root, {"coverage": coverage})
     assert _codes(root) == []
 
 

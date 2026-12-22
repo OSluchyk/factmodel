@@ -129,7 +129,9 @@ def test_declared_against_deployed_lists_each_difference_once(model: tuple[Path,
     # the two directions are apart, each with its own counts
     assert "## In `stats-db` and not in `ddl`\n\nObjects: 2. Fields: 1." in text
     assert "## In `ddl` and not in `stats-db`\n\nObjects: 0. Fields: 1." in text
-    assert "- Entity `employment` follows `stats-db`; `ddl` differs in 3 places" in text
+    assert (
+        "- Entity `employment` follows `stats-db`; `ddl` differs: 3 not recorded as meant." in text
+    )
     # the list of objects no entity models says what was read, and holds names only
     assert "Read: `../schema-ddl` for `ddl` and `stats` for `stats-db`." in text
     assert "| `stats-db` | unmatched | 2 | areas_backup_2024, tmp_load |" in text
@@ -264,12 +266,12 @@ def test_one_environment_against_another(tmp_path: Path) -> None:
     _snapshot(root, "ddl-prod")
     result = _sync(root, a="ddl-dev", b="ddl-prod")
     assert result.exit_code == 0, result.output
-    # no entity names either source, so nothing is modelled; the spelling of a type is no row
-    assert [row[:5] for row in _rows(root, "generated/alignment/ddl-dev--ddl-prod.tsv")] == [
-        ("areas", "-", "constraint_differs", "primary_key(area_code)", "none"),
-        ("areas", "area_code", "nullability_differs", "required", "nullable"),
-        ("employment", "added_in_dev", "only_in_a", "present", "absent"),
-        ("employment", "tags", "type_class_differs", "array of text", "text"),
+    # the spelling of a type is no row; the entities follow a third source and are named
+    assert [row[:6] for row in _rows(root, "generated/alignment/ddl-dev--ddl-prod.tsv")] == [
+        ("areas", "-", "constraint_differs", "primary_key(area_code)", "none", "areas"),
+        ("areas", "area_code", "nullability_differs", "required", "nullable", "areas"),
+        ("employment", "added_in_dev", "only_in_a", "present", "absent", "employment"),
+        ("employment", "tags", "type_class_differs", "array of text", "text", "employment"),
     ]
     before = _tree(root)
     assert "0 files written" in _sync(root, a="ddl-dev", b="ddl-prod").output
@@ -342,7 +344,7 @@ def test_status_shows_one_line_per_compared_pair(model: tuple[Path, str]) -> Non
     assert (
         f"  ddl against stats-db: snapshots of {DAY} and {DAY}; differences on fields a "
         "reviewed layer reads: 0 recorded as meant, 1 not; other differences on modelled "
-        "objects: 2; unmatched objects: 2\n"
+        "objects: 2; differences on objects no entity models: 2, of them unmatched objects: 2\n"
     ) in out
 
 
@@ -368,3 +370,166 @@ def test_every_kind_is_in_the_vocabulary(model: tuple[Path, str]) -> None:
     assert kinds == {
         "only_in_a", "only_in_b", "type_class_differs", "nullability_differs", "constraint_differs"
     }  # fmt: skip
+
+
+def _two_environments(tmp_path: Path, dev: str, prod: str) -> Path:
+    root, _ = toy._model(tmp_path)
+    _edit(root, "status: draft", "status: reviewed", LAYER)
+    _declare(tmp_path, root, "ddl-dev", dev)
+    _declare(tmp_path, root, "ddl-prod", prod)
+    _snapshot(root, "ddl-dev")
+    _snapshot(root, "ddl-prod")
+    return root
+
+
+def test_entities_that_follow_a_third_source_are_paired(tmp_path: Path) -> None:
+    """Two environments of a model whose entities follow the warehouse: the difference is
+    about the entity all the same, and a reviewed layer reads the column one side lacks."""
+    root = _two_environments(tmp_path, DECLARED.replace("employment INTEGER, ", ""), DECLARED)
+    result = _sync(root, "--fail-on", "used", a="ddl-dev", b="ddl-prod")
+    assert result.exit_code == 1, result.output
+    assert "ddl-dev|ddl-prod|employment|employment|only_in_b|absent|present" in result.output
+    (finding,) = _findings(root)
+    assert finding.about == ["employment"]
+    text = (root / "generated/alignment/ddl-dev--ddl-prod.md").read_text(encoding="utf-8")
+    assert (
+        "- Entity `employment` follows `stats-db`; `ddl-dev` and `ddl-prod` differ from each "
+        "other: 1 not recorded as meant."
+    ) in text
+    assert "differences on fields a reviewed layer reads: 0 recorded as meant, 1 not" in text
+
+
+def test_a_schema_in_the_physical_name_is_paired(model: tuple[Path, str]) -> None:
+    """``stats.employment`` is the object ``employment`` of a snapshot."""
+    root, _ = model
+    _edit(root, "status: draft", "status: reviewed", LAYER)
+    for name in ("employment", "areas", "industries"):
+        _edit(
+            root,
+            f"physical_name: {name}",
+            f"physical_name: stats.{name}",
+            f"physical/entities/{name}.yaml",
+        )
+    result = _sync(root, "--fail-on", "used")
+    assert result.exit_code == 1, result.output
+    assert [row[5] for row in _rows(root) if row[0] == "employment"] == ["employment"] * 3
+    assert [f.about for f in _findings(root)] == [["employment"]]
+
+
+def test_two_entities_of_one_source_on_one_object_are_refused(model: tuple[Path, str]) -> None:
+    root, _ = model
+    path = root / "physical" / "entities" / "areas.yaml"
+    text = path.read_text(encoding="utf-8")
+    other = text.replace("id: areas", "id: areas-old", 1).replace(
+        "physical_name: areas", "physical_name: old.areas", 1
+    )
+    (path.parent / "areas-old.yaml").write_text(other, encoding="utf-8")
+    assert runner.invoke(app, ["project", "--root", str(root)]).exit_code == 0
+    result = _sync(root)
+    assert result.exit_code == 2
+    assert "the entities areas, areas-old of one source all name the object 'areas'" in (
+        result.output
+    )
+
+
+def test_an_entity_of_a_wins_over_one_of_b(model: tuple[Path, str]) -> None:
+    root, _ = model
+    path = root / "physical" / "entities" / "employment.yaml"
+    text = path.read_text(encoding="utf-8")
+    declared = text.replace("id: employment", "id: employment-declared", 1).replace(
+        "source: stats-db", "source: ddl", 1
+    )
+    assert declared != text
+    (path.parent / "employment-declared.yaml").write_text(declared, encoding="utf-8")
+    assert _sync(root).exit_code in (0, 2)
+    found = alignment.compare(*_pair(root), inspect_model(root).model, "ddl", "stats-db")
+    assert {i.entity for i in found if i.object == "employment"} == {"employment-declared"}
+    back = alignment.compare(*_pair(root)[::-1], inspect_model(root).model, "stats-db", "ddl")
+    assert {i.entity for i in back if i.object == "employment"} == {"employment"}
+
+
+def _pair(root: Path) -> tuple[Snapshot, Snapshot]:
+    folder = root / "sources" / "snapshots"
+    a = Snapshot.model_validate(load(folder / f"ddl@{DAY}.yaml").data)
+    b = Snapshot.model_validate(load(folder / f"stats-db@{DAY}.yaml").data)
+    return a, b
+
+
+def test_a_whole_object_and_a_key_count_as_read(tmp_path: Path) -> None:
+    """A table one side lacks is read by the layers that read a field of its entity, and a
+    key by the layers that read one of its columns."""
+    with_key = DECLARED.replace("year INTEGER NOT NULL,", "year INTEGER NOT NULL UNIQUE,")
+    without_areas = "\n".join(x for x in DECLARED.splitlines() if "TABLE areas" not in x)
+    root = _two_environments(tmp_path, with_key, without_areas)
+    result = _sync(root, "--fail-on", "used", a="ddl-dev", b="ddl-prod")
+    assert result.exit_code == 1
+    rows = {(r[0], r[2]): r for r in _rows(root, "generated/alignment/ddl-dev--ddl-prod.tsv")}
+    assert rows[("areas", "only_in_a")][5:8] == ("areas", "employment", "yes")
+    assert rows[("employment", "constraint_differs")][3:8] == (
+        "unique(year)", "none", "employment", "employment", "yes",
+    )  # fmt: skip
+    assert len(_findings(root)) == 2
+    # a key on a column no layer reads is not read
+    other = DECLARED.replace("prior_year INTEGER,", "prior_year INTEGER UNIQUE,")
+    _declare(tmp_path, root, "ddl-dev", other)
+    _declare(tmp_path, root, "ddl-prod", DECLARED)
+    _snapshot(root, "ddl-dev", "2026-11-02")
+    _snapshot(root, "ddl-prod", "2026-11-02")
+    assert _sync(root, "--fail-on", "used", a="ddl-dev", b="ddl-prod").exit_code == 0
+
+
+def test_a_resolved_finding_does_not_record_a_difference_as_meant(
+    model: tuple[Path, str],
+) -> None:
+    root, _ = model
+    _edit(root, "status: draft", "status: reviewed", LAYER)
+    assert _sync(root, "--fail-on", "used").exit_code == 1
+    (finding,) = _findings(root)
+    path = root / "registers" / "findings" / f"{finding.id}.yaml"
+    doc = dict(load(path).data)
+    doc.update(
+        {
+            "status": "resolved",
+            "resolution": "The declaration was corrected.",
+            "evidence": ["ev-confirmed"],
+            "closed_on": "2026-11-02",
+        }
+    )
+    path.write_text(dump(doc), encoding="utf-8")
+    assert not inspect_model(root).issues
+    # the difference is still there: it counts, and no second finding opens
+    assert _sync(root, "--fail-on", "used").exit_code == 1
+    assert len(_findings(root)) == 1
+    assert "0 recorded as meant, 1 not" in (root / REPORT).read_text(encoding="utf-8")
+    # the difference goes: a resolved finding is not listed as answering nothing
+    _declare(root.parent, root, "ddl", DECLARED.replace("year INTEGER NOT NULL", "year INTEGER"))
+    _snapshot(root, "ddl", "2026-11-02")
+    assert _sync(root, "--fail-on", "used").exit_code == 0
+    assert "no longer exists" not in (root / REPORT).read_text(encoding="utf-8")
+
+
+def test_a_model_that_does_not_load_is_refused(model: tuple[Path, str]) -> None:
+    root, _ = model
+    _edit(root, "status: draft", "status: reviewed\nnot_a_key: 1", LAYER)
+    before = _tree(root)
+    result = _sync(root, "--fail-on", "used")
+    assert result.exit_code == 2 and "the model does not load" in result.output
+    assert _tree(root) == before
+
+
+def test_what_cannot_be_read_exits_2(model: tuple[Path, str]) -> None:
+    root, _ = model
+    assert _sync(root, "--fail-on", "").exit_code == 2
+    path = root / "sources" / "snapshots" / f"stats-db@{DAY}.yaml"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("name: tmp_load", "name: 'tmp|load'"), encoding="utf-8")
+    odd = _sync(root)
+    assert odd.exit_code == 2 and "'tmp|load'" in odd.output
+    path.write_text(text.replace("name: tmp_load", 'name: "tmp\\tload"'), encoding="utf-8")
+    assert _sync(root).exit_code == 2
+    path.write_text("kind: [snapshot\n", encoding="utf-8")
+    broken = _sync(root, "--fail-on", "any")
+    assert broken.exit_code == 2 and "does not read" in broken.output
+    path.write_text("kind: snapshot\n", encoding="utf-8")
+    assert _sync(root).exit_code == 2
+    assert not (root / "generated" / "alignment").exists()

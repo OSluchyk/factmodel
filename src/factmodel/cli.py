@@ -462,7 +462,7 @@ def sync_command(
     With --against, compare two sources that describe the same objects instead.
     """
     if against is not None:
-        _align(root, source_id, against, fail_on or "none")
+        _align(root, source_id, against, "none" if fail_on is None else fail_on)
         return
     if fail_on is not None:
         typer.echo("--fail-on applies with --against only", err=True)

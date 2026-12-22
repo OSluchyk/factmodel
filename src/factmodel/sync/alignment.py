@@ -13,12 +13,15 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from factmodel import vocabulary
+from factmodel.io.yaml_strict import YamlLoadError
 from factmodel.model import uses
 from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import Entity, Finding, Snapshot, SnapshotField, SnapshotObject
 from factmodel.sync import DRIFT_HEADER, _dump, _next_finding, _snapshot, _write, snapshots
-from factmodel.sync.drift import _constraints, _fields
+from factmodel.sync.drift import _constraints, _fields, object_name
 
 FAIL_ON = ("none", "used", "any")
 UNMATCHED = "unmatched"
@@ -39,9 +42,13 @@ class Difference:
     kind: str
     a: str  # what source A says
     b: str  # what source B says
-    entity: str | None = None
+    entities: tuple[str, ...] = ()  # the entities that model the object
     layers: tuple[str, ...] = ()  # the layers that read it, a draft layer marked
     used: bool = False  # a reviewed layer reads it
+
+    @property
+    def entity(self) -> str | None:
+        return ", ".join(self.entities) or None
 
     def key(self, a: str, b: str) -> str:
         """The identity of the difference: the two sources, the place, the kind and what each
@@ -95,13 +102,26 @@ def _readers(model: Model) -> dict[str, list[tuple[str, bool]]]:
     return out
 
 
-def _modelled(entities: Mapping[str, Entity], a: str, b: str) -> dict[str, Entity]:
-    """Entities of the two sources by the engine name of their object; A's first."""
-    found: dict[str, Entity] = {}
-    for source in (b, a):
-        for entity in entities.values():
-            if entity.source == source:
-                found[entity.physical_name] = entity
+def _modelled(entities: Mapping[str, Entity], a: str, b: str) -> dict[str, list[Entity]]:
+    """The entities that model each object, by the name a snapshot gives the object
+    (``drift.object_name``). Those that follow A; when none does, those that follow B; when
+    none does, those of every other source, since two environments of one platform declare
+    the objects that an entity of a third source models. Two entities of one source on one
+    object are refused: the comparison cannot tell which of them a difference is about."""
+    by_name: dict[str, list[Entity]] = {}
+    for entity in sorted(entities.values(), key=lambda item: item.id):
+        by_name.setdefault(object_name(entity.physical_name), []).append(entity)
+    found: dict[str, list[Entity]] = {}
+    for name, every in by_name.items():
+        chosen = [e for e in every if e.source == a] or [e for e in every if e.source == b] or every
+        sources = [e.source for e in chosen]
+        if len(set(sources)) < len(sources):
+            ids = ", ".join(e.id for e in chosen)
+            raise AlignmentError(
+                f"the entities {ids} of one source all name the object {name!r}; the snapshots "
+                "hold an object without its schema, so they cannot be told apart"
+            )
+        found[name] = chosen
     return found
 
 
@@ -114,17 +134,16 @@ def compare(a: Snapshot, b: Snapshot, model: Model, a_id: str, b_id: str) -> lis
     items: list[Difference] = []
 
     def add(obj: str, fld: str, kind: str, says_a: str, says_b: str, read: list[str]) -> None:
-        entity = known.get(obj)
         found: dict[str, bool] = {}
-        if entity is not None:
+        entities = known.get(obj, [])
+        for entity in entities:
             # an object as a whole is read by every layer that reads a field of its entity
             for address in read or [f.address for f in entity.fields]:
                 for layer, reviewed in readers.get(f"{entity.id}.{address}", []):
                     found[layer] = found.get(layer, False) or reviewed
         layers = tuple(name if reviewed else f"{name} (draft)" for name, reviewed in found.items())
-        used = any(found.values())
-        entity_id = entity.id if entity else None
-        items.append(Difference(obj, fld, kind, says_a, says_b, entity_id, layers, used))
+        ids = tuple(e.id for e in entities)
+        items.append(Difference(obj, fld, kind, says_a, says_b, ids, layers, any(found.values())))
 
     for name in sorted(set(objects_a) - set(objects_b)):
         add(name, "", "only_in_a", PRESENT, ABSENT, [])
@@ -165,6 +184,17 @@ def _object(name: str, a: SnapshotObject, b: SnapshotObject, add: Add) -> None:
         )
 
 
+def _names(snap: Snapshot, file: str) -> None:
+    """Refuse a name that would break a key, a row of the table or a row of the report."""
+    for obj in snap.objects:
+        for name in (obj.name, *_fields(obj)):
+            if any(char in name for char in "|\t\n\r"):
+                raise AlignmentError(
+                    f"the snapshot {file} holds the name {name!r}; a name with a tab, a line "
+                    "break or | cannot be compared"
+                )
+
+
 def group_of(name: str, patterns: Mapping[str, str]) -> str:
     """The group of the first pattern the name matches, in the order written."""
     for pattern, group in patterns.items():
@@ -187,7 +217,7 @@ def _open(root: Path, result: Alignment, day: str) -> None:
             "title": f"{result.a_id} and {result.b_id} differ on {what} of {item.object}",
             "status": "open",
             "opened_on": day,
-            "about": [item.entity],
+            "about": list(item.entities),
             "description": (
                 f"fact sync --against: {key}; a reviewed layer reads it "
                 f"({', '.join(item.layers)}). Correct the source, correct the model, or "
@@ -230,7 +260,11 @@ def align(root: Path, a_id: str, b_id: str, patterns: Mapping[str, str] | None =
         paths = snapshots(root, source_id)
         if not paths:
             raise AlignmentError(f"no snapshot for source {source_id!r}; run fact snapshot first")
-        snap = _snapshot(paths[-1])
+        try:
+            snap = _snapshot(paths[-1])
+        except (YamlLoadError, ValidationError) as error:
+            raise AlignmentError(f"the snapshot {paths[-1].name} does not read: {error}") from error
+        _names(snap, paths[-1].name)
         if snap.pin is None:
             raise AlignmentError(
                 f"the snapshot {paths[-1].name} has no pin, so what it read cannot be named; "
@@ -238,7 +272,14 @@ def align(root: Path, a_id: str, b_id: str, patterns: Mapping[str, str] | None =
             )
         pair.append(snap)
     a, b = pair
-    model = inspect_model(root).model
+    loaded = inspect_model(root)
+    if loaded.issues:
+        first = loaded.issues[0]
+        raise AlignmentError(
+            f"the model does not load ({len(loaded.issues)} issues, the first in {first.file}: "
+            f"{first.message}), so what a layer reads is not known; run fact check"
+        )
+    model = loaded.model
     if patterns is None:
         patterns = (model.config.unmodelled_objects if model.config else None) or {}
     result = Alignment(a, b, a_id, b_id, compare(a, b, model, a_id, b_id))
@@ -294,13 +335,15 @@ def table(result: Alignment) -> str:
 def summary(result: Alignment) -> str:
     used = [i for i in result.items if i.used]
     meant = sum(1 for i in used if result.key(i) in result.meant)
-    other = sum(1 for i in result.items if i.entity and not i.used)
+    other = sum(1 for i in result.items if i.entities and not i.used)
+    outside = sum(1 for i in result.items if not i.entities)
     unmatched = sum(1 for group in result.groups.values() if group == UNMATCHED)
     return (
         f"snapshots of {result.a.taken_on} and {result.b.taken_on}; "
         f"differences on fields a reviewed layer reads: {meant} recorded as meant, "
         f"{len(used) - meant} not; other differences on modelled objects: {other}; "
-        f"unmatched objects: {unmatched}"
+        f"differences on objects no entity models: {outside}, of them unmatched objects: "
+        f"{unmatched}"
     )
 
 
@@ -371,17 +414,20 @@ def _entities(result: Alignment, open_items: list[Difference]) -> list[str]:
     """One line per modelled object that differs: the source its entity names, and the count."""
     counts: dict[str, int] = {}
     for item in open_items:
-        if item.entity:
-            counts[item.entity] = counts.get(item.entity, 0) + 1
+        for entity in item.entities:
+            counts[entity] = counts.get(entity, 0) + 1
     if not counts:
         return []
     lines = ["## Modelled objects", ""]
     for entity in sorted(counts):
         own = result.follows.get(entity)
-        other = result.b_id if own == result.a_id else result.a_id
+        if own in (result.a_id, result.b_id):
+            other = result.b_id if own == result.a_id else result.a_id
+            says = f"`{other}` differs"
+        else:
+            says = f"`{result.a_id}` and `{result.b_id}` differ from each other"
         lines.append(
-            f"- Entity `{entity}` follows `{own}`; `{other}` differs in {counts[entity]} "
-            "places not recorded as meant."
+            f"- Entity `{entity}` follows `{own}`; {says}: {counts[entity]} not recorded as meant."
         )
     return [*lines, ""]
 

@@ -785,7 +785,7 @@ A change to an object nobody has modelled yet is `no_effect`; the object's draft
 - constraint_change
 ```
 
-**Alignment kind.** What differs between two sources that describe the same objects, for example the DDL in a repository (declared) and the catalog of the engine (deployed), or the declaration of one environment and of another. `fact sync --source <a> --against <b>` compares the latest snapshot of each, by object and field name, and writes `generated/alignment/<a>--<b>.md` and a `.tsv` with one row per difference. It runs only when called and never changes the model's facts.
+**Alignment kind.** What differs between two sources that describe the same objects, for example the DDL in a repository (declared) and the catalog of the engine (deployed), or the declaration of one environment and of another. `fact sync --source <a> --against <b>` compares the latest snapshot of each, by object and field name, and writes `generated/alignment/<a>--<b>.md` and a `.tsv` with one row per difference. It runs only when called and never changes the model's facts. An object that one side holds and no entity models is listed by name in a group: the optional key `unmodelled_objects` of `factmodel.yaml` maps a name pattern (`*` for any text, `?` for one character) to a group, for example `'*_backup_*': backup`; the first pattern that matches wins, and an object no pattern matches is `unmatched`.
 
 | Kind | Meaning |
 | --- | --- |

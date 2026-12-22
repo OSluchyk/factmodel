@@ -221,7 +221,8 @@ def _held(model: Model, result: Alignment) -> None:
 
 def align(root: Path, a_id: str, b_id: str, patterns: Mapping[str, str] | None = None) -> Alignment:
     """Compare the latest snapshots of two sources and write the report, its table and the
-    findings. Everything is written only when it changes."""
+    findings. Everything is written only when it changes. ``patterns`` group the objects no
+    entity models; by default the model's own, ``unmodelled_objects`` in its root file."""
     if a_id == b_id:
         raise AlignmentError(f"--against names the source itself, {a_id!r}")
     pair: list[Snapshot] = []
@@ -238,11 +239,13 @@ def align(root: Path, a_id: str, b_id: str, patterns: Mapping[str, str] | None =
         pair.append(snap)
     a, b = pair
     model = inspect_model(root).model
+    if patterns is None:
+        patterns = (model.config.unmodelled_objects if model.config else None) or {}
     result = Alignment(a, b, a_id, b_id, compare(a, b, model, a_id, b_id))
     result.follows = {e.id: e.source for e in model.entities.values() if e.source}
     for item in result.items:
         if item.entity is None and not item.field and item.kind in ("only_in_a", "only_in_b"):
-            result.groups[item.object] = group_of(item.object, patterns or {})
+            result.groups[item.object] = group_of(item.object, patterns)
     _held(model, result)
     _open(root, result, max(a.taken_on, b.taken_on))
     name = file_name(a_id, b_id)

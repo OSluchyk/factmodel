@@ -278,17 +278,31 @@ def test_one_environment_against_another(tmp_path: Path) -> None:
 
 def test_objects_no_entity_models_are_grouped_by_the_patterns(model: tuple[Path, str]) -> None:
     root, _ = model
-    result = alignment.align(root, "ddl", "stats-db", {"*_backup_*": "backup", "tmp_*": "scratch"})
-    assert result.groups == {"areas_backup_2024": "backup", "tmp_load": "scratch"}
+    assert _sync(root).exit_code == 0
+    text = (root / REPORT).read_text(encoding="utf-8")
+    assert "| `stats-db` | unmatched | 2 | areas_backup_2024, tmp_load |" in text
+    config = root / "factmodel.yaml"
+    patterns = "unmodelled_objects:\n  'tmp_*': scratch\n  '*_backup_*': backup\n"
+    config.write_text(config.read_text(encoding="utf-8") + patterns, encoding="utf-8")
+    assert not inspect_model(root).issues
+    assert _sync(root).exit_code == 0
     text = (root / REPORT).read_text(encoding="utf-8")
     assert "| `stats-db` | backup | 1 | areas_backup_2024 |" in text
+    assert "| `stats-db` | scratch | 1 | tmp_load |" in text
     assert "unmatched objects: 0" in text
+    assert [(row[0], row[10]) for row in _rows(root) if row[1] == "-"] == [
+        ("areas_backup_2024", "backup"),
+        ("tmp_load", "scratch"),
+    ]
     # the first pattern that matches wins, and a name no pattern matches is `unmatched`
-    assert (
-        alignment.group_of("tmp_backup_1", {"tmp_*": "scratch", "*_backup_*": "backup"})
-        == "scratch"
+    first = {"tmp_*": "scratch", "*_backup_*": "backup"}
+    assert alignment.group_of("tmp_backup_1", first) == "scratch"
+    assert alignment.group_of("orders_old", first) == "unmatched"
+    # a group is a slug
+    config.write_text(
+        config.read_text(encoding="utf-8") + "  'old_*': Not A Slug\n", encoding="utf-8"
     )
-    assert alignment.group_of("orders_old", {"tmp_*": "scratch"}) == "unmatched"
+    assert {i.stage for i in inspect_model(root).issues} == {"schema"}
 
 
 def test_a_snapshot_without_a_pin_is_refused(model: tuple[Path, str]) -> None:

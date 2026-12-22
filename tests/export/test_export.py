@@ -45,16 +45,21 @@ def test_dbt_export_shape(example: str) -> None:
         assert sm["config"]["meta"]["factmodel_evidence_status"] in ("confirmed", "inferred")
     metrics = {m["name"]: m for m in doc["metrics"]}
     if example == "qcew":
-        assert (
-            "{{ Dimension('qtrly__disclosure_code') }} IS NULL"
-            in metrics["employment_month3"]["filter"]
+        # the rules of a measure are its filter (D-038): no value on N and on '-'
+        code = "{{ Dimension('qtrly__disclosure_code') }}"
+        assert metrics["employment_month3"]["filter"] == (
+            f"CASE WHEN {code} = 'N' THEN 0 WHEN {code} = '-' THEN 0 ELSE 1 END = 1"
         )
-        assert "filter" not in metrics["establishments"]  # suppressed cells included
+        # an N row keeps its count of establishments, a '-' row has none
+        only_dash = f"CASE WHEN {code} = '-' THEN 0 ELSE 1 END = 1"
+        assert metrics["establishments"]["filter"] == only_dash
+        assert "filter" not in metrics["suppressed_cells"]  # a counter reads every row
         assert "annual_employment" not in metrics  # read at its grain: no metric
         derived = metrics["avg_weekly_wage"]  # a formula over exported metrics (M3 answer Q4)
         assert derived["type"] == "derived"
         assert derived["type_params"]["expr"] == "total_wages / employment_avg / 13"
-        assert not any("avg_weekly_wage" in w for w in result.warnings)
+        assert "filter" not in derived and "factmodel_no_value_when" in derived["config"]["meta"]
+        assert not any(w.startswith("measure avg_weekly_wage") for w in result.warnings)
         assert any("annual_employment: aggregation none" in w for w in result.warnings)
         assert any("level_matrix: a values table" in w for w in result.warnings)
         assert any("distinct_areas" in w for w in result.warnings)
@@ -261,3 +266,97 @@ def test_untested_entries_travel_in_ossie_and_are_named_in_dbt() -> None:
         f"untested {u.kind} {u.id}: MetricFlow has no place for the reason (D-023); not exported"
         for u in layer.untested
     )
+
+
+def _measure_rules(model):  # type: ignore[no-untyped-def]
+    layer = model.layers["employment-wages"]
+    rules = [(m.id, r.concept, r.companion) for m in layer.measures for r in m.no_value_when or []]
+    bans = [m.id for m in layer.measures if m.non_additive_over]
+    assert len(rules) == 13 and len(bans) == 4  # the QCEW layer of D-038
+    return rules, bans
+
+
+def test_the_rules_of_a_measure_travel_in_ossie_with_a_note_each() -> None:
+    # D-038: neither Ossie document names a rule of no value or a ban on a sum
+    model = load_model(ROOT / "examples" / "qcew")
+    rules, bans = _measure_rules(model)
+    for version in sorted(ossie.SPECS):
+        result = ossie.export(model, "employment-wages", version)
+        data = loads(result.files["employment-wages.ossie.yaml"], "x").data
+        doc = data["semantic_model"][0] if "semantic_model" in data else data
+        metrics = {m["name"]: _vendor(m, version) for m in doc["metrics"]}
+        assert metrics["employment_month3"]["non_additive_over"] == ["year", "qtr"]
+        assert metrics["employment_month3"]["no_value_when"] == [
+            {
+                "concept": "suppressed",
+                "companion": "suppressed_cells",
+                "predicate": "qtrly.disclosure_code = 'N'",
+            },
+            {
+                "concept": "no_record",
+                "companion": "no_record_cells",
+                "predicate": "qtrly.disclosure_code = '-'",
+            },
+        ]
+        assert "non_additive_over" not in metrics["total_wages"]  # a flow adds up
+        assert "no_value_when" not in metrics["suppressed_cells"]
+        instructions = doc["ai_context"]["instructions"]
+        assert "Rules of a measure (D-038):" in instructions
+        assert (
+            "- establishments: a row where qtrly.disclosure_code = '-' gives no value and is "
+            "counted by no_record_cells; such a row is not read as 0; not aggregated over rows "
+            "that differ in year, qtr: hold each to one value or group by it." in instructions
+        )
+        noted = [w for w in result.warnings if "(no_value_when)" in w]
+        assert sorted(noted) == sorted(
+            f"metric {measure}: no value on the rows of {concept}, counted by {companion} "
+            "(no_value_when): an Ossie metric has no such rule and no filter, so a tool that "
+            "reads the expression aggregates the stored value of those rows. The rule is in "
+            "custom_extensions and in ai_context"
+            for measure, concept, companion in rules
+        )
+        banned = [w for w in result.warnings if "(non_additive_over)" in w]
+        assert [w.split(":")[0] for w in banned] == [f"metric {m}" for m in bans]
+
+
+def test_the_rules_of_a_measure_travel_in_dbt_meta_and_no_ban_becomes_a_window() -> None:
+    # D-038: non_additive_dimension takes the first or last period, which is not a ban
+    model = load_model(ROOT / "examples" / "qcew")
+    rules, bans = _measure_rules(model)
+    result = dbt.export(model, "employment-wages")
+    text = result.files["employment-wages.yml"]
+    assert "non_additive_dimension" not in text and "window_choice" not in text
+    doc = loads(text, "x").data
+    measures = {m["name"]: m for sm in doc["semantic_models"] for m in sm["measures"]}
+    meta = measures["oty_employment_change"]["config"]["meta"]
+    assert meta["factmodel_non_additive_over"] == ["year", "qtr"]
+    assert [r["concept"] for r in meta["factmodel_no_value_when"]] == [
+        "suppressed",
+        "no_record",
+        "suppressed_oty",
+    ]
+    assert "factmodel_non_additive_over" not in measures["total_wages"]["config"]["meta"]
+    exported = set(measures) | {"avg_weekly_wage"}
+    # one note per rule: the filter of a simple metric, the meta of a derived one, or
+    # the measure that is not exported
+    for measure, concept, companion in rules:
+        notes = [w for w in result.warnings if f" {measure}: " in w and "no_value_when" in w]
+        mine = [w for w in notes if f"rows of {concept} " in w or f" {concept} is not" in w]
+        assert len(mine) == 1, (measure, concept)
+        if measure in exported:
+            assert mine[0].endswith(f"metric {companion} beside it")
+        else:
+            assert mine[0] == f"measure {measure}: no_value_when {concept} is not exported with it"
+    banned = [w for w in result.warnings if "non_additive_over (" in w]
+    assert sorted(w.split(":")[0] for w in banned) == sorted(f"measure {m}" for m in bans)
+    assert all("window_choice" in w and "is not written" in w for w in banned)
+
+
+def test_a_layer_without_measure_rules_exports_as_before() -> None:
+    for example, layer in LAYERS.items():
+        if example == "qcew":
+            continue
+        model = _model(example)
+        for result in (dbt.export(model, layer), ossie.export(model, layer)):
+            text = "".join(result.files.values()) + "".join(result.warnings)
+            assert "no_value_when" not in text and "non_additive_over" not in text

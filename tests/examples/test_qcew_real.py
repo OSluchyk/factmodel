@@ -301,7 +301,7 @@ def committed_numbers() -> str:
     parts += sorted((QCEW / "drafts" / SOURCE).glob("*.yaml"))
     parts += [QCEW / "evidence" / "measurements.yaml"]
     parts += sorted((QCEW / "sources" / "codelists").glob("SOURCES.md"))
-    parts += sorted((QCEW / "probes" / "results").glob("qcew-sqlite@*.jsonl"))
+    parts += [QCEW / "probes" / "results" / "qcew-sqlite@2026-10-27.jsonl"]
     return "\n".join(p.read_text(encoding="utf-8") for p in parts).replace(",", "")
 
 

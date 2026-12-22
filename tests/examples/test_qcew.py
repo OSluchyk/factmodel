@@ -35,9 +35,10 @@ from tests.adapters.helpers import PG_DSN, needs_pg, neutral
 ROOT = Path(__file__).resolve().parents[2]
 QCEW = ROOT / "examples" / "qcew"
 DAY = "2026-10-27"
-# The seeded counts, measured again after the seed grew (2026-12-22). They are a fixture, not
-# evidence: the records of 2026-10-27 stay as they were taken in, on the seed of that day.
-RESULTS = QCEW / "probes" / "results" / "qcew-sqlite@2026-12-22.jsonl"
+# The seeded counts, measured again after the seed grew (2026-12-22). They are a fixture of
+# the suite, kept outside the model so that they are never taken in as evidence: the records
+# of 2026-10-27 stay as they were taken in, on the seed of that day.
+RESULTS = Path(__file__).parent / "seeded" / "qcew-sqlite.jsonl"
 needs_duckdb = pytest.mark.skipif(
     importlib.util.find_spec("duckdb_engine") is None, reason="extra [duckdb] not installed"
 )

@@ -4,11 +4,11 @@ Newest first. Every entry says why, not only what.
 
 ## 2026-12-22 - The seed holds a row for every reference
 
-**Why.** Seven corpus items asked the seed for rows it did not hold, so their references returned no value and each item compared nothing. Five of them pin a defect of the consumer and would have passed with the defect back.
+**Why.** Seven corpus items asked the seed for rows it did not hold, so their references returned no value and each item compared nothing. Four of them pin a defect of the consumer and would have passed with the defect back.
 
 - `seed/seed.py`: the U.S. total (US000, level 10) and the Cambridge micropolitan area (C1570, level 80), a total row each; total government (own_code 8, level 96) on both states, in the quarterly table, the sum of ownerships 1, 2 and 3; the sectors 62 and 99 under the supersectors 1025 and 1029, with health care withheld in Kent County (F-0003) and the over-the-year change of Delaware's unclassified sector withheld on a disclosed cell (F-0013); the seven Maryland counties of Baltimore-Columbia-Towson. 678 annual and 2,736 quarterly rows, from 282 and 1,136. Parents are the sums of their children as before; the U.S. total is forty times the two states, not a sum of rows.
 - `equivalence/accepted.json`, `equivalence/last-run.json`, `generated/equivalence-employment-wages.md`: the run on the seed made and accepted again (2026-12-22). 40 pass, 3 error (the known gaps), as before; every reference read a row.
-- `probes/results/qcew-sqlite@2026-12-22.jsonl`: the probe counts on the seed as it is now, with the row counts of D-032. The tests compare every seeded engine with it. It is not taken in: the entities are bound to the published rows, and the records of `@2026-10-27` stay as measured on the seed of that day.
+- The probe counts on the seed as it is now, with the row counts of D-032, are a fixture of the suite (`tests/examples/seeded/qcew-sqlite.jsonl` of the framework), which compares every seeded engine with it. They are not in `probes/results/` and are not taken in: they count a test fixture, and the model rests on the published rows (D-014). The records of `@2026-10-27` stay as measured on the seed of that day.
 - `scripts/reproduce.sh`: the seeded run is dated 2026-12-22.
 
 ## 2026-12-22 - The records keep no fingerprint until the probes run again

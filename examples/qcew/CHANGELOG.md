@@ -2,6 +2,12 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-22 - The report says what the layer answers of the joins that repeat a measure
+
+**Why.** The report listed the nine measures the two area joins repeat and did not say whether the layer tells a consumer what to do about each join.
+
+- `generated/equivalence-employment-wages.md`: the part `What the layer says about each join`, written by the framework. 18 pairs of a measure and a join, 9 with no answer. `distinct_areas` answers the join from each table to the area list: on the seeded rows a row then meets one row of the list, where it met two. The other 9 are the path through the list to the other table (`qtrly` to `annual` and back), which holds many rows for an area; no corpus item and no query of the consumer takes it. The run and its outcomes are the same, and no file of the layer changes.
+
 ## 2026-12-22 - The seed holds a row for every reference
 
 **Why.** Seven corpus items asked the seed for rows it did not hold, so their references returned no value and each item compared nothing. Four of them pin a defect of the consumer and would have passed with the defect back.

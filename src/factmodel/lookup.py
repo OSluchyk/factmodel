@@ -80,6 +80,7 @@ def layer(model: Model, layer_id: str) -> list[str]:
         out.append(f"  {concept.id}{required}: {form}")
     out.append("measures:")
     repeated = fan_out.measures(model, found)
+    answers = fan_out.answers(model, found)
     for measure in found.measures or []:
         grain = f"{measure.grain.entity}({', '.join(measure.grain.fields)})"
         extra = []
@@ -98,6 +99,11 @@ def layer(model: Model, layer_id: str) -> list[str]:
                 f"repeated by {', '.join(repeated[measure.id])}: make the rows of "
                 f"{measure.grain.entity} distinct before this aggregate"
             )
+            extra += [
+                f"  {a.join} (rows multiplied by {a.multiplier}): {a.text}"
+                for a in answers
+                if a.measure == measure.id
+            ]
         out.append(
             f"  {measure.id}: {measure.aggregation}({measure.expression.strip()}) at {grain}"
         )

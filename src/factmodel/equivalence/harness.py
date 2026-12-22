@@ -283,24 +283,46 @@ def coverage_disagreements(
         held = recorded.get(key)
         if key == "tested_by_no_row_only" and held is None and not says_read:
             continue
-        if key in COVERAGE_LISTS:
-            same = isinstance(held, list) and _elements(held) == _elements(value)
-        elif isinstance(value, list):
-            same = isinstance(held, list) and sorted(map(str, held)) == sorted(value)
-        else:
-            same = _number(held) and held == value
-        if same:
-            continue
         if isinstance(value, list):
-            named = ", ".join(value) or "none"
-            found.append(f"coverage.{key} differs from what its items give: {named}")
-        else:
+            what = _list_difference(held, value, by_element=key in COVERAGE_LISTS)
+            if what is not None:
+                found.append(f"coverage.{key} differs from what its items give: {what}")
+        elif not (_number(held) and held == value):
             found.append(f"coverage.{key} is {held!r}, and its items give {value}")
     return found
 
 
-def _elements(labels: list[Any]) -> list[tuple[str, str]]:
-    return sorted(tracing.parse_label(str(label)) for label in labels)
+def _list_difference(held: object, computed: list[str], *, by_element: bool) -> str | None:
+    """How a list of the recorded coverage differs from the computed one, or None when they
+    hold the same: the entries only the file holds and the entries only the items give, never
+    the whole list. Element labels are compared by (kind, id); an entry listed twice counts
+    twice."""
+    if held is None:
+        return "the file holds no such list"
+    if not isinstance(held, list):
+        return f"the file holds {held!r}, which is no list"
+
+    def counted(labels: list[Any]) -> Counter[Any]:
+        return Counter(tracing.parse_label(str(x)) if by_element else str(x) for x in labels)
+
+    def named(labels: list[Any], only: Counter[Any]) -> str:
+        left = Counter(only)
+        out = []
+        for label in sorted(map(str, labels)):
+            key = tracing.parse_label(label) if by_element else label
+            if left[key] > 0:
+                left[key] -= 1
+                out.append(label)
+        return ", ".join(out)
+
+    file_only = counted(held) - counted(computed)
+    items_only = counted(computed) - counted(held)
+    parts = []
+    if file_only:
+        parts.append(f"the file holds {named(held, file_only)}, which its items do not give")
+    if items_only:
+        parts.append(f"its items give {named(computed, items_only)}, which the file does not hold")
+    return "; ".join(parts) or None
 
 
 @dataclass(frozen=True)
@@ -556,20 +578,36 @@ def _measured_read(
 def _measured(fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | None) -> ItemResult:
     if item.mode == "same_predicate":
         sql = _compile(fn, item, s.layer)
-        same = sql is not None and compare.normalise(sql) == compare.normalise(item.reference)
+        try:
+            same = sql is not None and compare.normalise(sql) == compare.normalise(item.reference)
+        except Exception:  # SQL sqlglot cannot parse
+            return ItemResult(item.id, item.mode, "error", "SQL does not parse")
         return ItemResult(item.id, item.mode, "pass" if same else "fail", "predicate")
     m = (row or {}).get("measurement")
     keys = ["consumer_rows", "reference_rows"]
     if item.mode == "same_rows":
         keys += ["only_consumer", "only_reference"]
     if not isinstance(m, dict) or not all(_count(m.get(k)) for k in keys):
-        return ItemResult(item.id, item.mode, "error", "no result")
+        return ItemResult(item.id, item.mode, "error", _no_result(fn, item, s))
     counts = Counter({k: int(m[k]) for k in keys})
     same = counts["consumer_rows"] == counts["reference_rows"]
     if item.mode == "same_rows":
         same = same and counts["only_consumer"] == 0 and counts["only_reference"] == 0
     detail = f"{counts['consumer_rows']} vs {counts['reference_rows']} rows"
     return ItemResult(item.id, item.mode, "pass" if same else "fail", detail)
+
+
+def _no_result(fn: Compile, item: CorpusItem, s: Setup) -> str:
+    """Why the output of the script holds no counts for an item: the script asks nothing for an
+    item whose SQL does not parse, and a local run calls that ``SQL does not parse``."""
+    try:
+        sql = _compile(fn, item, s.layer)
+        if sql is not None:
+            compare.bind(sql, s.tables)
+            compare.bind(item.reference, s.tables)
+    except Exception:  # SQL sqlglot cannot parse
+        return "SQL does not parse"
+    return "no result"
 
 
 def _count(value: object) -> bool:
@@ -844,9 +882,11 @@ def script(
         return "'" + query.replace("'", "'\"'\"'") + "'"
 
     for item in s.items:
+        parsed = True
         try:
             values = compare.value_query(compare.bind(item.reference, s.tables))
         except Exception:  # SQL sqlglot cannot parse
+            parsed = False
             lines.append(f"# {item.id}: the reference does not parse")
         else:
             counted = quote(compare.render(values, dialect), ["reference_values"])
@@ -857,12 +897,18 @@ def script(
         if sql is None:
             lines.append(f"# {item.id}: the consumer gave no SQL")
             continue
-        query = compare.render(
-            compare.count_query(
-                compare.bind(sql, s.tables), compare.bind(item.reference, s.tables)
-            ),
-            dialect,
-        )
+        if not parsed:
+            continue  # said above; fact equivalence run --results reads the item as an error
+        try:
+            query = compare.render(
+                compare.count_query(
+                    compare.bind(sql, s.tables), compare.bind(item.reference, s.tables)
+                ),
+                dialect,
+            )
+        except Exception:  # SQL sqlglot cannot parse
+            lines.append(f"# {item.id}: the consumer's SQL does not parse")
+            continue
         lines.append(f"run_item {item.id} {quote(query, keys)}")
     return "\n".join(lines) + "\n"
 

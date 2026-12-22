@@ -57,5 +57,6 @@ The records were curated once, for the first public release; the development his
 | [D-031](D-031-a-query-keeps-the-rows-of-its-grain.md) | A query keeps every row of its measure's grain | accepted | 2026-12-20 |
 | [D-032](D-032-a-probe-that-read-no-row.md) | A probe that read no row confirms nothing | accepted | 2026-12-22 |
 | [D-033](D-033-a-result-belongs-to-the-probe-that-made-it.md) | A result belongs to the probe that made it | accepted | 2026-12-22 |
+| [D-034](D-034-a-reference-that-may-drop-rows.md) | A reference that may drop rows is no answer of the platform | accepted | 2026-12-22 |
 
 D-003 and D-008 were withdrawn before the first release.

@@ -18,6 +18,9 @@ element that a passing item uses.
 D-027: a reviewed layer's accepted run holds the fingerprint of the files it read, and the
 fingerprint of the files now is the same. When it is not, the run no longer describes the
 layer and the D-023 checks against it are skipped.
+
+D-034: the accepted run of a reviewed layer may not count as passed an item whose reference may
+drop rows by a join to an entity it reads no field of (``dropped_reference``).
 """
 
 import json
@@ -45,6 +48,11 @@ HINTS = {
     "repeated_reference": (
         "make the rows of the grain distinct in the reference before the aggregate, or record a "
         "finding on the item; then run fact equivalence run and fact equivalence accept (D-029)"
+    ),
+    "dropped_reference": (
+        "take the join out of the reference, make it a LEFT JOIN, or run the join_match probe "
+        "of the relationship where every row finds a partner; or record a finding on the item; "
+        "then run fact equivalence run and fact equivalence accept (D-034)"
     ),
     "second_path": (
         "keep one path to the entity: a layer names a field as <entity>.<field> and cannot say "
@@ -190,8 +198,10 @@ def _consistent(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIs
 
 def _repeated_references(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
     """D-029: the accepted run may not count as passed an item whose reference aggregates a
-    measure where a join repeats the rows of its grain. Files only: the corpus text and the
-    outcomes of the accepted run. A corpus named by a pin is not opened."""
+    measure where a join repeats the rows of its grain. D-034: nor one whose reference joins an
+    entity it reads no field of by an inner join the model does not show to keep every row.
+    Files only: the corpus text, the outcomes of the accepted run and, for D-034, the newest
+    ``join_match`` results. A corpus named by a pin is not opened."""
     folder = prints.corpus_folder(ctx.root, ctx.model, layer)
     if prints.pinned(ctx.model, layer) or folder is None or not folder.is_dir():
         return
@@ -205,14 +215,24 @@ def _repeated_references(ctx: GateContext, layer: Layer, issue: Issue) -> Iterat
         corpus = read_corpus(folder)
     except CorpusError:
         return  # the fingerprint check has said that the corpus does not read
+    dropped = []
     for item in corpus:
-        found = tracing.trace(item.reference, layer, ctx.model).repeated
-        if item.id in passed and found:
+        if item.id not in passed:
+            continue
+        traced = tracing.trace(item.reference, layer, ctx.model)
+        if traced.repeated:
             message = (
                 f"the accepted run counts {item.id!r} as passed, and its reference repeats "
-                f"rows: {'; '.join(found)}"
+                f"rows: {'; '.join(traced.repeated)}"
             )
             yield issue("repeated_reference", ["status"], message)
+        if traced.dropped:
+            message = (
+                f"the accepted run counts {item.id!r} as passed, and its reference may drop "
+                f"rows: {'; '.join(traced.dropped)}"
+            )
+            dropped.append(issue("dropped_reference", ["status"], message))
+    yield from dropped
 
 
 def _fingerprint(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:

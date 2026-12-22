@@ -44,6 +44,7 @@ from factmodel.status import status
 from factmodel.sync import sync
 from tests import test_status_measurement as measured
 from tests.equivalence import test_harness as toy
+from tests.equivalence.test_dropped_reference import chinook_0_7_4
 from tests.equivalence.test_repeated_reference import chinook
 from tests.gate.test_gate import _copy_clean, _project, _write
 from tests.gate.test_layers import _edit
@@ -75,6 +76,8 @@ HARD = "hard_cases/test_hard_cases.py::test_each_case_gives_exactly_its_codes"
 PRINTS = "equivalence/test_fingerprint.py"
 SECOND = "gate/test_second_path.py"
 REPEATED = "equivalence/test_repeated_reference.py"
+DROPPED = "equivalence/test_dropped_reference.py"
+DROPPED_GRID = "equivalence/test_dropped_grid.py"
 CORPUS_GATE = "equivalence/test_corpus_in_the_gate.py"
 CONSISTENT = "gate/test_accepted_consistency.py"
 LOADER = "model/test_loader.py"
@@ -341,6 +344,18 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
+        "For each `reviewed` layer an accepted run that counts as passed no item whose "
+        "reference joins an entity it reads no field of, by an inner join that the model does "
+        "not show to keep every row.",
+        "layers",
+    ): (
+        "dropped_reference",
+        [
+            f"{DROPPED}::test_a_proof_made_before_fails_the_gate_with_dropped_reference_alone",
+            f"{DROPPED}::test_the_eleven_references_of_0_7_4_are_errors",
+        ],
+    ),
+    (
         "For each part of a `reviewed` layer a corpus item that uses it and passes, or a written "
         "reason why none does.",
         "layers",
@@ -583,13 +598,28 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     ): [f"{HERE}::test_a_consumer_whose_sql_repeats_rows_passes"],
     (
         "That a query keeps every row of the grain of its measure.",
-        "The rule says a row is removed only by a filter the request asks for or a concept the "
-        "layer marks `required: true` (D-031). The gate runs no consumer, and the harness "
-        "compares the consumer with the reference: when both drop the same rows, the item passes.",
-        "Run each reference and the consumer's SQL with the joins the request does not ask rows "
-        "by made `LEFT JOIN`: the rows must not change. The suite of FactModel does this for the "
-        "examples.",
-    ): [f"{HERE}::test_a_consumer_and_references_that_drop_the_same_rows_are_proven"],
+        "The rule says a row is removed only by a filter the request asks for or a concept "
+        "the layer marks `required: true` (D-031). The gate runs no consumer and reads no "
+        "request. It reads the reference: an inner join to an entity of which the reference "
+        "reads no field is an `error`, unless the newest `join_match` result of the join "
+        "counts no row without a partner (D-034). It does not see a reference that reads a "
+        "field of the joined entity in a filter or a grouping the request did not ask for, "
+        "nor the consumer's own SQL: when both drop the same rows so, the item passes. It "
+        "does not evaluate a `RIGHT` or `FULL` join, a join through a derived table or CTE "
+        "that does more than read one table row for row, a join not written as the layer "
+        "declares it, a SELECT where the entity is named twice, or one that holds an "
+        "aggregate over no column, such as `COUNT(*)`. The counts are of whole tables, so a "
+        "reference is an `error` too when the join leaves out rows and none of them is in its "
+        "answer.",
+        "Run each reference and the consumer's SQL with the joins the request does not ask "
+        "rows by made `LEFT JOIN`: the rows must not change. The suite of FactModel does this "
+        "for the examples. Take a join the request does not need out of the reference, or "
+        "answer a right reference that is an `error` with a finding on the item.",
+    ): [
+        f"{HERE}::test_a_consumer_and_references_that_drop_the_same_rows_are_proven",
+        f"{DROPPED_GRID}::test_the_built_grid",
+        f"{DROPPED_GRID}::test_each_written_form_has_its_verdict",
+    ],
     (
         "That two numbers called the same are equal.",
         "`same_rows` takes two numbers of size 1 or more as the same to six decimal places, "
@@ -1154,40 +1184,17 @@ def test_a_consumer_whose_sql_repeats_rows_passes(tmp_path: Path) -> None:
 
 
 def test_a_consumer_and_references_that_drop_the_same_rows_are_proven(tmp_path: Path) -> None:
-    """The Chinook example as 0.7.4 had it: the consumer and every reference join ``track`` and
-    ``genre``, also where the request names no genre, and drop the lines of tracks with no
+    """The Chinook example as 0.7.4 had it, in a form the check does not see: the consumer and
+    11 references join ``track`` and ``genre`` where the request names no genre, and both read
+    a field of ``genre`` in a filter no one asked for. They drop the lines of tracks with no
     genre (D-031). Every item passes, the run is accepted and the gate passes, while the
-    consumer gives 2,130.33 for revenue of 2024 where the lines add up to 2,156.07."""
-    root = tmp_path / "chinook"
-    shutil.copytree(ROOT / "examples" / "chinook", root, ignore=shutil.ignore_patterns("out"))
-    db = tmp_path / "chinook.db"
-    subprocess.run(
-        [sys.executable, str(root / "seed" / "seed.py"), "sqlite", str(db)],
-        check=True,
-        capture_output=True,
-    )
-    compile_py = root / "consumers" / "filter-sql" / "compile.py"
-    text = compile_py.read_text(encoding="utf-8")
-    needed = 'if "genre" in request or request.get("by") == "genre":'
-    assert text.count(needed) == 1
-    compile_py.write_text(text.replace(needed, "if True:"), encoding="utf-8")
-    genres = {
-        "l.InvoiceId = i.InvoiceId WHERE": "l.InvoiceId = i.InvoiceId JOIN track AS t ON "
-        "t.TrackId = l.TrackId JOIN genre AS g ON g.GenreId = t.GenreId WHERE",
-        "invoice.InvoiceId WHERE": "invoice.InvoiceId JOIN track ON invoice_line.TrackId = "
-        "track.TrackId JOIN genre ON track.GenreId = genre.GenreId WHERE",
-    }
-    joined = 0
-    for path in (root / "semantic" / "customer-purchases" / "corpus").glob("*.yaml"):
-        item = path.read_text(encoding="utf-8")
-        for plain, inner in genres.items():
-            if plain in item:
-                path.write_text(item.replace(plain, inner), encoding="utf-8")
-                joined += 1
-    assert joined == 11
-    run = {"url": f"sqlite:///{db}", "source": "chinook-sqlite", "dialect": "sqlite"}
+    consumer gives 2,130.33 for revenue of 2024 where the lines add up to 2,156.07. Without
+    that filter the 11 references are errors (D-034)."""
+    root, url = chinook_0_7_4(tmp_path, where="genre.Name IS NOT NULL")
+    db = url.removeprefix("sqlite:///")
+    run = {"url": url, "source": "chinook-sqlite", "dialect": "sqlite"}
     model = load_model(root)
-    result = harness.run(root, model, "customer-purchases", ran_on="2026-12-20", **run)
+    result = harness.run(root, model, "customer-purchases", ran_on="2026-12-22", **run)
     assert {i.outcome for i in result.items} == {"pass"}
     harness.write(root, result)
     assert harness.accept(root, "customer-purchases")
@@ -1210,7 +1217,7 @@ def test_a_consumer_and_references_that_drop_the_same_rows_are_proven(tmp_path: 
     assert (round(dropped, 2), round(lines, 2)) == (2130.33, 2156.07)
     rule = (ROOT / "spec" / "VOCABULARY.md").read_text(encoding="utf-8")
     assert "**Rows a query keeps (D-031).** A query keeps every row of the grain" in rule
-    assert "The gate does not check it, since it runs no consumer" in rule
+    assert "The gate runs no consumer and reads no request" in rule
 
 
 def test_numbers_the_rule_calls_the_same_pass(tmp_path: Path) -> None:
@@ -1222,11 +1229,12 @@ def test_numbers_the_rule_calls_the_same_pass(tmp_path: Path) -> None:
 
 
 def test_a_run_that_fails_on_the_rows_of_today_is_still_accepted(tmp_path: Path) -> None:
-    """The consumer forgets the join. While every area is known the answer is the same; after a
-    load with an area no one knows it is not."""
+    """The consumer leaves out cells below 5. While no cell is that small the answer is the
+    same; after a load with a smaller one it is not."""
     root, url = toy._model(tmp_path)
-    join = "JOIN areas ON employment.area_code = areas.area_code "
-    _edit(root, join, "", "consumers/right/compile.py")
+    year = "WHERE employment.year"
+    known = "WHERE employment.employment >= 5 AND employment.year"
+    _edit(root, year, known, "consumers/right/compile.py")
     assert set(toy._outcomes(_proven(root, url)).values()) == {"pass"}
     with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
         conn.execute("INSERT INTO employment VALUES ('A9', 'I1', 2025, 3, NULL)")

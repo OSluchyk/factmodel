@@ -28,7 +28,7 @@ from sqlglot import exp
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
-from factmodel.core import fan_out
+from factmodel.core import derived, fan_out
 from factmodel.model.loader import Model
 from factmodel.model.types import Concept, Layer, Measure
 
@@ -65,6 +65,9 @@ class Trace:
     measures_weak: tuple[str, ...] = ()
     # '<measure> over <join>, ...': a measure aggregated where a join repeats its grain (D-029)
     repeated: tuple[str, ...] = ()
+    # '<join>: <why>': an inner join to an entity the query reads no field of, where the model
+    # does not show that the join keeps every row (D-034)
+    dropped: tuple[str, ...] = ()
     outside_layer: tuple[str, ...] = ()
     unknown_tables: int = 0
     unresolved: int = 0
@@ -712,6 +715,200 @@ def _repeated(
     return tuple(sorted(found))
 
 
+def _rows_without(model: Model, edge: fan_out.Edge, near: str) -> int | None:
+    """The rows of ``near`` that find no row on the other side of the join, as the newest
+    ``join_match`` result of the relationship counts them; None when it holds no count."""
+    counts = derived.unmatched(model, edge.ref)
+    return counts.source if near == edge.source else counts.target
+
+
+def _dropped(
+    scopes: list[Scope], resolver: _Resolver, names: _Names, layer: Layer, model: Model
+) -> tuple[str, ...]:
+    """Inner joins of the query that can only remove rows (D-034). Read scope by scope: a join
+    written as the layer declares it, between base tables or derived tables and CTEs that pass
+    one base table on row for row, reaches an entity of which the query reads no field but in
+    the conditions of such joins, and no entity behind it is read either. The join is reported
+    when it is an inner join (``JOIN ... ON`` or a condition in ``WHERE``) and the model does
+    not show that it keeps every row of the side it is joined from: the newest ``join_match``
+    result counts rows without a partner, or there is no count. A ``LEFT JOIN`` to the entity
+    keeps the rows; an inner join behind a ``LEFT JOIN`` that left rows without a partner
+    drops them again, and so does a ``LEFT JOIN`` written from the entity that is not read.
+    The counts are of whole tables, so a join is reported also when the rows this query reads
+    lose nothing. Anything else (a ``RIGHT`` or ``FULL`` join, ``USING`` left as written,
+    another derived table, one entity named twice, a join not written as declared, a column
+    the trace cannot attribute, a SELECT that reads no field or holds an aggregate over no
+    column such as ``COUNT(*)``) is not evaluated and never reported."""
+    candidates, _ = fan_out.edges(model, layer.joins or [])
+    conditions = {
+        e.ref: _layer_condition(str(model.relationships[e.ref][1].join), names, bare=True)
+        for e in candidates
+        if join_form(e.ref, model) == "condition"
+    }
+    found: set[str] = set()
+    for scope in scopes:
+        select = scope.expression
+        if not isinstance(select, exp.Select) or not select.args.get("joins"):
+            continue
+        if any(isinstance(s, exp.Star) for s in select.selects):
+            continue  # every field is read
+        own: dict[str, str] = {}
+        plain: set[str] = set()
+        for alias, (_, source) in scope.selected_sources.items():
+            entity = None
+            if isinstance(source, exp.Table):
+                entity = names.entities.get(source.name.lower())
+            elif isinstance(source, Scope):
+                entity = _plain(source, names)
+                plain.add(alias)
+            if entity is not None:
+                own[alias] = entity
+        if len(set(own.values())) != len(own):
+            continue  # one entity named twice
+        joins = select.args["joins"]
+        if any(
+            (j.side or "").upper() in ("RIGHT", "FULL")
+            or j.args.get("using")
+            or j.args.get("method")
+            or not isinstance(j.this, exp.Table | exp.Subquery)
+            for j in joins
+        ):
+            continue
+        base: dict[int, Column] = {}
+
+        def here(
+            node: exp.Expr,
+            scope: Scope = scope,
+            own: dict[str, str] = own,
+            plain: set[str] = plain,
+            base: dict[int, Column] = base,
+        ) -> bool:
+            for col in node.find_all(exp.Column):
+                resolver.column(scope, col)
+                if col.table not in own:
+                    return False
+                mapped = (resolver.passthrough if col.table in plain else resolver.direct).get(
+                    id(col)
+                )
+                if mapped is None:
+                    return False
+                base[id(col)] = mapped
+            return True
+
+        # canonical conjunct -> where it stands ("" for an inner join or WHERE, else the alias
+        # a LEFT JOIN adds) and the column nodes it holds
+        placed: dict[str, list[tuple[str, list[exp.Column]]]] = {}
+        where = select.args.get("where")
+        spots = [("", where.this)] if where is not None else []
+        for j in joins:
+            on = j.args.get("on")
+            if on is not None:
+                left = (j.side or "").upper() == "LEFT"
+                spots.append((j.this.alias_or_name if left else "", on))
+        for spot, condition in spots:
+            for part in _conjuncts(condition):
+                if here(part):
+                    canonical = _canonical(part, base, bare=True)
+                    if canonical is not None:
+                        columns = list(part.find_all(exp.Column))
+                        placed.setdefault(canonical, []).append((spot, columns))
+        entities = set(own.values())
+        alias_of = {entity: alias for alias, entity in own.items()}
+        declared: dict[str, tuple[fan_out.Edge, str]] = {}
+        joining: set[int] = set()
+        mixed = False
+        for e in candidates:
+            parts = conditions.get(e.ref)
+            if e.source not in entities or e.target not in entities or not parts:
+                continue
+            if not all(p in placed for p in parts):
+                continue
+            spots_of = {spot for p in parts for spot, _ in placed[p]}
+            if len(spots_of) != 1:
+                mixed = True  # one condition partly in a LEFT JOIN: which rows it keeps
+                break
+            declared[e.ref] = (e, next(iter(spots_of)))
+            joining |= {id(c) for p in parts for _, columns in placed[p] for c in columns}
+        if mixed or not declared:
+            continue
+        used = _read_entities(scope, scopes, own, joining)
+        if used is None:
+            continue
+        if not used or any(
+            not next(node.find_all(exp.Column), None) for node in _aggregate_nodes(select)
+        ):
+            continue  # no field read, or COUNT(*): which entity's rows it counts is not known
+        # the joins that reach nothing the query reads: take off unread leaves until none is left
+        left_edges = dict(declared)
+        hanging: dict[str, list[tuple[str, fan_out.Edge, str]]] = {}
+        pairs = [frozenset((e.source, e.target)) for e, _ in declared.values()]
+        if len(set(pairs)) != len(pairs):
+            continue
+        while True:
+            degree: dict[str, list[str]] = {}
+            for ref, (e, _) in left_edges.items():
+                degree.setdefault(e.source, []).append(ref)
+                degree.setdefault(e.target, []).append(ref)
+            leaf = next(
+                (n for n, refs in sorted(degree.items()) if len(refs) == 1 and n not in used),
+                None,
+            )
+            if leaf is None:
+                break
+            e, spot = left_edges.pop(degree[leaf][0])
+            near = e.target if leaf == e.source else e.source
+            hanging.setdefault(near, []).append((leaf, e, spot))
+        removed = {far for children in hanging.values() for far, _, _ in children}
+        todo: list[tuple[str, str | None]] = [(n, None) for n in hanging if n not in removed]
+        seen: set[str] = set()
+        while todo:
+            near, behind = todo.pop()
+            if near in seen:
+                break  # joins that close a ring: not a tree, not evaluated further
+            seen.add(near)
+            for far, e, spot in hanging.get(near, []):
+                count = _rows_without(model, e, near)
+                if spot == alias_of[far]:
+                    lost = behind if count == 0 else (behind or e.ref)
+                    todo.append((far, lost))
+                    continue
+                # an inner join, or a LEFT JOIN that adds the near side and so keeps the far one:
+                # either leaves out the near rows without a partner
+                if behind is not None:
+                    found.add(f"{e.ref}: it follows the LEFT JOIN of {behind} and drops its rows")
+                elif count is None:
+                    found.add(f"{e.ref}: rows of {near} without a row of {far} are not measured")
+                elif count > 0:
+                    found.add(f"{e.ref}: {count} rows of {near} have no row of {far}")
+                todo.append((far, behind))
+    return tuple(sorted(found))
+
+
+def _read_entities(
+    scope: Scope, scopes: list[Scope], own: dict[str, str], joining: set[int]
+) -> set[str] | None:
+    """The entities of this SELECT of which the query reads a field outside the join conditions
+    in ``joining``, in the SELECT itself or in a subquery of it that names its alias. None when
+    a column names no table, so what it reads is not known."""
+    used: set[str] = set()
+    for inner in scopes:
+        chain = []
+        current: Scope | None = inner
+        while current is not None and current is not scope:
+            chain.append(current)
+            current = current.parent
+        if current is None:
+            continue  # not this SELECT, nor a query inside it
+        for col in inner.columns:
+            if not col.table:
+                return None
+            if any(col.table in s.sources for s in chain):
+                continue  # a table of the inner query
+            if col.table in own and id(col) not in joining:
+                used.add(own[col.table])
+    return used
+
+
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``. SQL that does not parse gives ``parsed=False``."""
     names = _Names.of(model)
@@ -816,6 +1013,7 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
             aggs.add((type(node), isinstance(node.this, exp.Distinct)))
     measures = [m.id for m in layer.measures or [] if _measure_used(m, used, aggs, names)]
     repeated = _repeated(scopes, resolver, names, layer, model)
+    dropped = _dropped(scopes, resolver, names, layer, model)
     return Trace(
         parsed=True,
         entities=tuple(sorted(tables & layer_entities)),
@@ -826,6 +1024,7 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
         concepts_not_evaluated=tuple(sorted(not_evaluated)),
         measures_weak=tuple(sorted(measures)),
         repeated=repeated,
+        dropped=dropped,
         outside_layer=tuple(sorted(tables - layer_entities)),
         unknown_tables=len(unknown),
         unresolved=unresolved,

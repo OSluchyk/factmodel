@@ -285,7 +285,7 @@ def run(
     result = _result(s, source, dialect, ran_on)
     traced = {i.id: tracing.trace(i.reference, s.layer, model) for i in s.items}
     for item in s.items:
-        found = _repeats(item, traced[item.id]) or _one(fn, item, s, url, dialect)
+        found = _unsound(item, traced[item.id]) or _one(fn, item, s, url, dialect)
         result.items.append(_explained(item, found))
     result.regressions = regressions(root, result)
     _cover(result, s, fn, model, traced)
@@ -307,6 +307,21 @@ def _repeats(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
         return None
     detail = "the reference repeats rows: " + "; ".join(traced.repeated)
     return ItemResult(item.id, item.mode, "error", detail)
+
+
+def _drops(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
+    """A reference that joins an entity it reads no field of, by an inner join the model does
+    not show to keep every row, may have lost rows the request did not ask to leave out: the
+    item is an error, whatever the consumer gives (D-034)."""
+    if not traced.dropped:
+        return None
+    detail = "the reference may drop rows: " + "; ".join(traced.dropped)
+    return ItemResult(item.id, item.mode, "error", detail)
+
+
+def _unsound(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
+    """The error of an item whose reference is no answer of the platform (D-029, D-034)."""
+    return _repeats(item, traced) or _drops(item, traced)
 
 
 def _cover(
@@ -681,7 +696,7 @@ def from_results(
     result = _result(s, source, dialect, ran_on)
     traced = {i.id: tracing.trace(i.reference, s.layer, model) for i in s.items}
     for item in s.items:
-        found = _repeats(item, traced[item.id]) or _measured(fn, item, s, measured.get(item.id))
+        found = _unsound(item, traced[item.id]) or _measured(fn, item, s, measured.get(item.id))
         result.items.append(_explained(item, found))
     result.regressions = regressions(root, result)
     _cover(result, s, fn, model, traced)

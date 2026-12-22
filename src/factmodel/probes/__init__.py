@@ -9,7 +9,7 @@ a construct the probe needs (``unsupported_on_dialect``); a probe is never rende
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -521,11 +521,26 @@ def _neutral(sql: str, dialect: str) -> str:
         return " ".join(sql.split())
 
 
-def made_by(probe: Probe, record: EvidenceRecord) -> bool:
-    """Whether the record is a result of the probe as it is now (D-033): it names the probe's
-    fingerprint, or none. A record without a fingerprint keeps its standing; ``fact status``
-    counts it."""
-    return record.probe_fingerprint in (None, fingerprint(probe))
+def made_by(probe: Probe, record: EvidenceRecord) -> bool | None:
+    """Whether the record names the fingerprint of the probe as it is now (D-033); None when
+    it names none."""
+    if record.probe_fingerprint is None:
+        return None
+    return record.probe_fingerprint == fingerprint(probe)
+
+
+def results_of(probe: Probe, records: Iterable[EvidenceRecord]) -> list[EvidenceRecord]:
+    """The records that stand as results of the probe as it is now (D-033), oldest first, by
+    ``read_on`` then ID. A retracted record is none. A record that names the probe's
+    fingerprint is one, and one that names another is none: it is the result of another query.
+    A record that names no fingerprint is one only while no record of the probe, not
+    retracted, names a fingerprint: once the probe has results that say which query made
+    them, a record that does not say cannot stand in for one of them that was set aside."""
+    live = sorted(
+        (r for r in records if r.status != "retracted"), key=lambda r: (str(r.read_on), r.id)
+    )
+    named = any(r.probe_fingerprint is not None for r in live)
+    return [r for r in live if made_by(probe, r) or (not named and made_by(probe, r) is None)]
 
 
 def metrics(probe: Probe) -> list[str]:

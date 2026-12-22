@@ -13,5 +13,4 @@ sql: SELECT (SELECT COUNT(*) FROM "partsupp" AS "s" WHERE NOT "s"."ps_partkey"
   "s"."ps_partkey" IS NULL AND NOT EXISTS(SELECT 1 FROM "part" AS "t" WHERE 
   "s"."ps_partkey" = "t"."p_partkey")) AS "orphans_left", (SELECT COUNT(*) FROM 
   "part" AS "t" WHERE NOT EXISTS(SELECT 1 FROM "partsupp" AS "s" WHERE 
-  "s"."ps_partkey" = "t"."p_partkey")) AS "orphans_right", (SELECT COUNT(*) FROM
-  "part" AS "t") AS "target_rows"
+  "s"."ps_partkey" = "t"."p_partkey")) AS "orphans_right"

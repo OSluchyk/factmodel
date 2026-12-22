@@ -226,19 +226,31 @@ def report(root: Path) -> MigrateReport:
     )
 
 
-def stamp(root: Path) -> list[str]:
+class StampRefused(ValueError):
+    """The model does not validate, so nothing is stamped."""
+
+
+def stamp(root: Path) -> tuple[list[str], list[str]]:
     """Write ``probe_fingerprint`` into the newest record of each probe that names none
-    (D-033), after ``probe``, and return the record IDs. The fingerprint is the one of the
-    probe file as it is now. Nothing else of a file changes; a record that is not the newest of
-    its probe, a retracted one and a record whose probe is not in the model are left alone."""
+    (D-033), after ``probe``, and return the IDs of the records stamped and of those left
+    (none, unless a record cannot be found in a file). A record is stamped where it sits: in
+    a file of kind ``evidence`` or inline under ``records`` of another file. The fingerprint
+    is the one of the probe file as it is now. Nothing else of a file changes; a record that
+    is not the newest of its probe, a retracted one and a record whose probe is not in the
+    model are left alone. A model with a file that does not validate is refused."""
     result = inspect_model(root)
+    failing = sorted({i.file for i in result.issues if i.stage in READ_STAGES})
+    if failing:
+        raise StampRefused(
+            f"nothing stamped: {len(failing)} file(s) do not validate, {', '.join(failing)}"
+        )
     model = result.model
     wanted = set(no_fingerprint(model))
     stamped: list[str] = []
     for file in model.files:
         data = file.document.data
         records = data.get("records") if isinstance(data, dict) else None
-        if file.kind != "evidence" or not isinstance(records, list):
+        if not isinstance(records, list):
             continue
         if not any(isinstance(r, dict) and r.get("id") in wanted for r in records):
             continue
@@ -248,14 +260,13 @@ def stamp(root: Path) -> list[str]:
         for record in doc["records"]:
             if record.get("id") in wanted and "probe_fingerprint" not in record:
                 place = list(record).index("probe") + 1
-                record.insert(
-                    place, "probe_fingerprint", fingerprint(model.probes[record["probe"]])
-                )
+                print_ = fingerprint(model.probes[record["probe"]])
+                record.insert(place, "probe_fingerprint", print_)
                 stamped.append(str(record["id"]))
         buf = io.StringIO()
         yaml.dump(doc, buf)
         path.write_text(buf.getvalue(), encoding="utf-8")
-    return sorted(stamped)
+    return sorted(stamped), sorted(wanted - set(stamped))
 
 
 def without_source_rule(root: Path) -> tuple[str, ...]:

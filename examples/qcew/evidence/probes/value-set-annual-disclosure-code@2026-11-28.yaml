@@ -10,6 +10,5 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: value-set-annual-disclosure-code
-  probe_fingerprint: sha256:54c545bc515ba58a24e659229441ef34e5273cbe78b9230ae014e33dd9b6a356
   environment: local
   data_quality: representative

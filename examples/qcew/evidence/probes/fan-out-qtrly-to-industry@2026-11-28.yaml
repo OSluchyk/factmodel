@@ -8,6 +8,5 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: fan-out-qtrly-to-industry
-  probe_fingerprint: sha256:47d30da2452269da726da6d4ae750c482c717e7927e469fc78d37c3eaca8b758
   environment: local
   data_quality: representative

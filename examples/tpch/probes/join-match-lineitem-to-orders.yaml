@@ -13,5 +13,4 @@ sql: SELECT (SELECT COUNT(*) FROM "lineitem" AS "s" WHERE NOT "s"."l_orderkey"
   "s"."l_orderkey" IS NULL AND NOT EXISTS(SELECT 1 FROM "orders" AS "t" WHERE 
   "s"."l_orderkey" = "t"."o_orderkey")) AS "orphans_left", (SELECT COUNT(*) FROM
   "orders" AS "t" WHERE NOT EXISTS(SELECT 1 FROM "lineitem" AS "s" WHERE 
-  "s"."l_orderkey" = "t"."o_orderkey")) AS "orphans_right", (SELECT COUNT(*) 
-  FROM "orders" AS "t") AS "target_rows"
+  "s"."l_orderkey" = "t"."o_orderkey")) AS "orphans_right"

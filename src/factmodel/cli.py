@@ -239,9 +239,20 @@ def migrate_command(
 ) -> None:
     """Report the model's framework version, the installed schema version, and compatibility."""
     if stamp:
-        stamped = migrate.stamp(root)
+        try:
+            stamped, left = migrate.stamp(root)
+        except migrate.StampRefused as error:
+            typer.echo(str(error), err=True)
+            raise typer.Exit(1) from error
         typer.echo(f"{_n(len(stamped), 'probe record')} stamped with the fingerprint of its probe")
         for record_id in stamped:
+            typer.echo(f"  {record_id}")
+        if left:
+            typer.echo(
+                f"{_n(len(left), 'probe record')} not stamped: not found under records of a "
+                "file; add probe_fingerprint to each by hand"
+            )
+        for record_id in left:
             typer.echo(f"  {record_id}")
     result = migrate.report(root)
     for line in result.lines():

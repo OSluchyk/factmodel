@@ -423,6 +423,7 @@ def test_intake_takes_a_result_without_a_fingerprint_and_says_so(tmp_path: Path)
     """An older script or a runner written by hand: the record holds no fingerprint. It is not
     given the fingerprint of the probe as it is now, for nothing says that probe made it."""
     root = _measured(tmp_path)
+    _strip(root)
     line = {"probe": KEY, "measurement": {"duplicate_keys": 0, "rows_read": 5}}
     results = _results(root, [line])
     text = _cli("probe", "intake", "--root", str(root), str(results))
@@ -432,9 +433,29 @@ def test_intake_takes_a_result_without_a_fingerprint_and_says_so(tmp_path: Path)
     assert text.splitlines()[1].startswith("1 without a probe fingerprint: ")
     record = load_model(root).evidence[f"ev-{KEY}-2026-10-24"]
     assert record.probe_fingerprint is None and record.status == "confirmed"
-    assert status(root).no_fingerprint == [f"ev-{KEY}-2026-10-24"]
+    assert f"ev-{KEY}-2026-10-24" in status(root).no_fingerprint
+    assert len(status(root).no_fingerprint) == 11
     # a second intake of the same file writes nothing
     assert intake(root, results).written == []
+
+
+def test_intake_rejects_a_result_without_a_fingerprint_once_the_probe_has_one(
+    tmp_path: Path,
+) -> None:
+    """An older script run after the model's records name fingerprints: its lines would
+    replace or outrank results that say which query made them."""
+    root = _measured(tmp_path)
+    kept = (root / "evidence" / "probes" / f"{KEY}@{DAY}.yaml").read_text(encoding="utf-8")
+    line = {"probe": KEY, "measurement": {"duplicate_keys": 0, "rows_read": 5}}
+    for day in (DAY, "2026-10-24"):
+        out = intake(root, _results(root, [line], day))
+        assert out.written == [] and out.confirmed == [] and out.no_fingerprint == []
+        assert out.rejected == [
+            f"{KEY}: the result names no probe fingerprint and the model holds one that does; "
+            "render or run the probe again with this version"
+        ]
+    assert (root / "evidence" / "probes" / f"{KEY}@{DAY}.yaml").read_text("utf-8") == kept
+    assert not (root / "evidence" / "probes" / f"{KEY}@2026-10-24.yaml").exists()
 
 
 def test_the_rendered_script_prints_the_fingerprint_of_each_probe(tmp_path: Path) -> None:
@@ -545,9 +566,9 @@ def test_migrate_counts_the_records_without_a_fingerprint_and_stamps_them(tmp_pa
     # each file is as intake wrote it: one line more, nothing else
     assert {p: p.read_text(encoding="utf-8") for p in kept} == kept
     assert status(root).no_fingerprint == []
-    assert _cli("migrate", "--root", str(root), "--stamp-probe-fingerprints").splitlines()[0] == (
-        "0 probe records stamped with the fingerprint of its probe"
-    )
+    again = _cli("migrate", "--root", str(root), "--stamp-probe-fingerprints")
+    assert again.splitlines()[0] == "0 probe records stamped with the fingerprint of its probe"
+    assert "not stamped" not in again
     # from now on a change to the probe is seen
     _edit(root, "order", _join)
     _cli("probe", "generate", "--root", str(root))
@@ -578,6 +599,128 @@ def test_an_unchanged_model_from_before_passes_until_it_is_stamped(tmp_path: Pat
     _cli("probe", "generate", "--root", str(root))
     assert ("evidence", "probe_changed") not in _codes(root)
     assert len(status(root).no_fingerprint) == 11
+
+
+def test_migrate_stamps_a_record_that_sits_in_an_entity_file(tmp_path: Path) -> None:
+    root = _measured(tmp_path)
+    path = root / "evidence" / "probes" / f"{KEY}@{DAY}.yaml"
+    record = load(path).data["records"][0]
+    del record["probe_fingerprint"]
+    path.unlink()
+
+    def inline(doc: dict[str, Any]) -> None:
+        doc["records"] = [record]
+
+    _edit(root, "customer", inline)
+    assert ("schema", "schema") not in _codes(root)
+    assert status(root).no_fingerprint == [record["id"]]
+    out = _cli("migrate", "--root", str(root), "--stamp-probe-fingerprints")
+    assert out.splitlines()[:2] == [
+        "1 probe record stamped with the fingerprint of its probe",
+        f"  {record['id']}",
+    ]
+    assert "not stamped" not in out
+    assert load_model(root).evidence[record["id"]].probe_fingerprint == _prints(root)[KEY]
+    assert status(root).no_fingerprint == []
+
+
+def test_migrate_stamps_nothing_in_a_model_that_does_not_validate(tmp_path: Path) -> None:
+    root = _measured(tmp_path)
+    _strip(root)
+    config = root / "factmodel.yaml"
+    config.write_text(config.read_text(encoding="utf-8") + "no_such_key: 1\n", encoding="utf-8")
+    kept = {p: p.read_text(encoding="utf-8") for p in (root / "evidence" / "probes").iterdir()}
+    result = runner.invoke(app, ["migrate", "--root", str(root), "--stamp-probe-fingerprints"])
+    assert result.exit_code == 1
+    assert "nothing stamped: 1 file(s) do not validate, factmodel.yaml" in result.output
+    assert {p: p.read_text(encoding="utf-8") for p in kept} == kept
+
+
+# --- a model with history: an older record without a fingerprint ---------------------------
+
+
+def _with_history(tmp_path: Path) -> Path:
+    """A model from before D-033 whose probes were then run again on another day: each probe
+    has a record without a fingerprint and a newer one with it, and the fact cites both."""
+    root = _measured(tmp_path)
+    for path in sorted((root / "evidence" / "probes").glob("*.yaml")):
+        doc = load(path).data
+        old = dict(doc["records"][0], id=doc["records"][0]["id"][:-10] + "2026-09-01")
+        old["read_on"] = "2026-09-01"
+        del old["probe_fingerprint"]
+        name = path.name.replace(DAY, "2026-09-01")
+        (path.parent / name).write_text(dump({"kind": "evidence", "records": [old]}), "utf-8")
+
+    def cite(doc: dict[str, Any]) -> None:
+        doc["relationships"][0]["evidence"].append(f"ev-{JOIN}-2026-09-01")
+
+    _edit(root, "order", cite)
+    return root
+
+
+def test_an_older_record_without_a_fingerprint_does_not_stand_in(tmp_path: Path) -> None:
+    root = _with_history(tmp_path)
+    old, new = f"ev-{JOIN}-2026-09-01", f"ev-{JOIN}-{DAY}"
+    assert status(root).no_fingerprint == [] and ("evidence", "probe_changed") not in _codes(root)
+    _edit(root, "order", _join)
+    _cli("probe", "generate", "--root", str(root))
+    model = load_model(root)
+    # neither record is a result of the probe as it is now
+    from factmodel.probes import results_of
+    from factmodel.status import _changed, _newest
+
+    mine = [r for r in model.evidence.values() if r.probe == JOIN]
+    assert {r.id for r in mine} == {old, new}
+    assert results_of(model.probes[JOIN], mine) == []
+    assert JOIN not in _newest(model) and JOIN in _changed(model, model.probes)
+    assert status(root).no_fingerprint == []
+    assert "0 probe records stamped" in _cli(
+        "migrate", "--root", str(root), "--stamp-probe-fingerprints"
+    )
+    # the gate names both, and taking the newer citation out does not end the failure
+    messages = [
+        i.message for s in run_gate(root).stages for i in s.issues if i.code == "probe_changed"
+    ]
+    assert any(
+        m.startswith(f"evidence {new} was measured by probe {JOIN} before") for m in messages
+    )
+    assert any(m.startswith(f"evidence {old} names no fingerprint and probe") for m in messages)
+
+    def uncite(doc: dict[str, Any]) -> None:
+        doc["relationships"][0]["evidence"].remove(new)
+
+    _edit(root, "order", uncite)
+    messages = [
+        i.message for s in run_gate(root).stages for i in s.issues if i.code == "probe_changed"
+    ]
+    assert [m.partition(" names ")[0] for m in messages if JOIN in m] == [f"evidence {old}"]
+
+
+def test_status_says_not_run_for_a_changed_probe_with_history(tmp_path: Path) -> None:
+    root = _layer_measured(tmp_path)
+    probe, key = "key-duplicates-areas", ("key", "areas(area_code)")
+    _record(root, probe, "2026-12-01")
+    assert layer_model._classes(root)[key] == "measured"
+    _record(root, probe, "2026-12-02", probe_fingerprint="sha256:" + "0" * 64)
+    assert layer_model._classes(root)[key] == "not run"
+    out = layer_model._cli("status", "--root", str(root))
+    assert f"    not run: key areas(area_code) ({PROBE_CHANGED})\n" in out
+    assert "probe records without a probe fingerprint: 0\n" in out
+    # a newer record without a fingerprint does not stand either, once one names one
+    _record(root, probe, "2026-12-03")
+    assert layer_model._classes(root)[key] == "not run"
+    assert status(root).no_fingerprint == []
+
+
+def test_a_record_without_a_fingerprint_stands_beside_a_newer_current_one(tmp_path: Path) -> None:
+    """History is kept: the old citation beside a result of the probe as it is passes."""
+    root = _with_history(tmp_path)
+    assert ("evidence", "probe_changed") not in _codes(root)
+    model = load_model(root)
+    from factmodel.probes import results_of
+
+    mine = [r for r in model.evidence.values() if r.probe == JOIN]
+    assert [r.id for r in results_of(model.probes[JOIN], mine)] == [f"ev-{JOIN}-{DAY}"]
 
 
 # --- the schema ------------------------------------------------------------------------------

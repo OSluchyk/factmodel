@@ -9,7 +9,6 @@ expected:
     max: 0
 volatile: true
 dialect: duckdb
-sql: SELECT COUNT(*) AS "duplicate_keys", (SELECT COUNT(*) FROM "nation" AS "t" 
-  WHERE NOT "t"."n_nationkey" IS NULL) AS "rows_read" FROM (SELECT 
-  "t"."n_nationkey" FROM "nation" AS "t" WHERE NOT "t"."n_nationkey" IS NULL 
-  GROUP BY "t"."n_nationkey" HAVING COUNT(*) > 1) AS "d"
+sql: SELECT COUNT(*) AS "duplicate_keys" FROM (SELECT "t"."n_nationkey" FROM 
+  "nation" AS "t" WHERE NOT "t"."n_nationkey" IS NULL GROUP BY "t"."n_nationkey"
+  HAVING COUNT(*) > 1) AS "d"

@@ -16,7 +16,9 @@ twice on the same file changes nothing.
 A result line names the version of the probe that made it (``probe_fingerprint``, D-033). A
 line whose fingerprint is not the one of the model's probe now was made by another query: it
 is rejected and no file is written. A line without one (an older script, a runner written by
-hand) is taken in as before, its record holds no fingerprint, and the command counts it.
+hand) is taken in as before, its record holds no fingerprint, and the command counts it;
+once the model holds a record of the probe that names a fingerprint, such a line is rejected
+too, for it would stand in for a result that says which query made it.
 """
 
 import hashlib
@@ -237,6 +239,12 @@ def intake(root: Path, results: Path) -> IntakeResult:
     # itself synthetic (an example or test model).
     treat = bool(model.config and model.config.treat_synthetic_as_representative)
     confirms = header["data_quality"] == "representative" or treat
+    # D-033: the probes that have a result, not retracted, that names a fingerprint
+    named = {
+        r.probe
+        for r in model.evidence.values()
+        if r.probe and r.probe_fingerprint is not None and r.status != "retracted"
+    }
     for row in rows:
         probe = probes.get(str(row.get("probe")))
         if probe is None:
@@ -263,6 +271,12 @@ def intake(root: Path, results: Path) -> IntakeResult:
         measurement = clean_measurement(row.get("measurement"))
         if measurement is None:
             out.rejected.append(f"{probe.id}: no usable measurement")
+            continue
+        if made_by is None and probe.id in named:
+            out.rejected.append(
+                f"{probe.id}: the result names no probe fingerprint and the model holds one "
+                "that does; render or run the probe again with this version"
+            )
             continue
         measurement = derived(probe.probe_kind, measurement)
         ev_id = evidence_id(probe.id, day)

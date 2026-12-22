@@ -11,6 +11,5 @@ records:
   status: confirmed
   read_on: '2026-11-02'
   probe: join-match-nation-to-region
-  probe_fingerprint: sha256:d099a3fb3c91ffcee47b23cdbfea96d4cfdf267ddc376b404bf5304ba8694b7f
   environment: local
   data_quality: synthetic

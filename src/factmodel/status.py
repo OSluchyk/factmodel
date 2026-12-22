@@ -241,23 +241,27 @@ PROBE_CHANGED = "the probe changed since its last result"
 
 
 def _newest(model: Model, probes: Mapping[str, Probe] | None = None) -> dict[str, EvidenceRecord]:
-    """The newest record of each probe that is not retracted and was made by the probe as it
-    is now (D-033): a record that names another fingerprint is the result of another query.
-    ``probes`` holds the probes to compare with, the model's own by default; a record of a
-    probe that is not among them is kept."""
+    """The newest record of each probe that stands as a result of the probe as it is now
+    (``probes.results_of``, D-033). ``probes`` holds the probes to compare with, the model's
+    own by default; of a probe that is not among them, the newest record that is not
+    retracted."""
     known = model.probes if probes is None else probes
-    out: dict[str, EvidenceRecord] = {}
+    by_probe: dict[str, list[EvidenceRecord]] = {}
     for record in sorted(model.evidence.values(), key=lambda r: (str(r.read_on), r.id)):
-        if record.probe is None or record.status == "retracted":
-            continue
-        probe = known.get(record.probe)
-        if probe is None or probes_module.made_by(probe, record):
-            out[record.probe] = record
+        if record.probe is not None and record.status != "retracted":
+            by_probe.setdefault(record.probe, []).append(record)
+    out: dict[str, EvidenceRecord] = {}
+    for probe_id, records in by_probe.items():
+        probe = known.get(probe_id)
+        standing = records if probe is None else probes_module.results_of(probe, records)
+        if standing:
+            out[probe_id] = standing[-1]
     return out
 
 
 def _changed(model: Model, probes: Mapping[str, Probe]) -> set[str]:
-    """The probes that have a record, not retracted, and none made by the probe as it is now."""
+    """The probes that have a record, not retracted, and none that stands as a result of the
+    probe as it is now."""
     have = {r.probe for r in model.evidence.values() if r.probe and r.status != "retracted"}
     return {pid for pid in have if pid in probes} - set(_newest(model, probes))
 

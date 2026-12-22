@@ -10,6 +10,5 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: null-rate-annual-agglvl-code
-  probe_fingerprint: sha256:7979b3042bb5b2d8f097b630adc977d1d5062599b872097838774093e2419d70
   environment: local
   data_quality: representative

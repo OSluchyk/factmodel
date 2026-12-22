@@ -10,6 +10,5 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: null-rate-annual-year
-  probe_fingerprint: sha256:525998c333f7daca11c88442da0c8a58be4327cbf52078821873b89e70a679f7
   environment: local
   data_quality: representative

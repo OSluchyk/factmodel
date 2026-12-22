@@ -11,6 +11,7 @@ from factmodel.core import derived
 from factmodel.equivalence.fingerprint import fingerprint
 from factmodel.gate.runner import run_gate
 from factmodel.model.loader import load_model
+from factmodel.probes import fingerprint as probe_fingerprint
 
 ROOT = Path(__file__).resolve().parents[2]
 LAYER = "customer-purchases"
@@ -35,6 +36,9 @@ def _rows(root: Path, table: Path = TABLE) -> dict[str, dict[str, str]]:
 
 
 def _evidence(root: Path, name: str, probe: str, measurement: str, day: str, pin: str) -> None:
+    """A record of the probe as the model holds it (D-033): the records of the example name
+    fingerprints, so one without would not stand beside them."""
+    made_by = probe_fingerprint(load_model(root).probes[probe])
     (root / "evidence" / "probes" / name).write_text(
         "kind: evidence\nrecords:\n"
         f"- id: ev-{name.removesuffix('.yaml').replace('@', '-')}\n"
@@ -44,6 +48,7 @@ def _evidence(root: Path, name: str, probe: str, measurement: str, day: str, pin
         "  status: inferred\n"
         f"  read_on: '{day}'\n"
         f"  probe: {probe}\n"
+        f"  probe_fingerprint: {made_by}\n"
         "  environment: local\n"
         "  data_quality: synthetic\n",
         encoding="utf-8",

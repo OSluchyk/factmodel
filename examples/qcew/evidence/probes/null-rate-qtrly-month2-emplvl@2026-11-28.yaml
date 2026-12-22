@@ -10,6 +10,5 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: null-rate-qtrly-month2-emplvl
-  probe_fingerprint: sha256:4f9005f35e413fa2acd432f32682260e5e5c971a20711c137b33a864c61361ac
   environment: local
   data_quality: representative

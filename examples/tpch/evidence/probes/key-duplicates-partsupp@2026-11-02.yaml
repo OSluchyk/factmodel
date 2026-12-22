@@ -8,6 +8,5 @@ records:
   status: confirmed
   read_on: '2026-11-02'
   probe: key-duplicates-partsupp
-  probe_fingerprint: sha256:3cbf8cfa21a3cd6c1fdf91940b1d1b3b649bd5fbe5c0355bc3033e5c187c5671
   environment: local
   data_quality: synthetic

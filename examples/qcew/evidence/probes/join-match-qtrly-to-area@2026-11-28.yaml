@@ -11,6 +11,5 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: join-match-qtrly-to-area
-  probe_fingerprint: sha256:c31b89e483f9759dfb6f4b29ef3a9c37f8220f37cf91c4d326278178d816946e
   environment: local
   data_quality: representative

@@ -13,5 +13,4 @@ sql: SELECT (SELECT COUNT(*) FROM "orders" AS "s" WHERE NOT "s"."o_custkey" IS
   "s"."o_custkey" IS NULL AND NOT EXISTS(SELECT 1 FROM "customer" AS "t" WHERE 
   "s"."o_custkey" = "t"."c_custkey")) AS "orphans_left", (SELECT COUNT(*) FROM 
   "customer" AS "t" WHERE NOT EXISTS(SELECT 1 FROM "orders" AS "s" WHERE 
-  "s"."o_custkey" = "t"."c_custkey")) AS "orphans_right", (SELECT COUNT(*) FROM 
-  "customer" AS "t") AS "target_rows"
+  "s"."o_custkey" = "t"."c_custkey")) AS "orphans_right"

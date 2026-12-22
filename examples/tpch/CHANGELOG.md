@@ -2,12 +2,11 @@
 
 Newest first. Every entry says why, not only what.
 
-## 2026-12-22 - The probes count the rows they read, and each record names its probe
+## 2026-12-22 - The records keep no fingerprint until the probes run again
 
-**Why.** FactModel's probes return how many rows they read (D-032), and a probe result is tied to the probe that made it (D-033). `fact probe generate` on a copy of this example wrote 24 probes with other SQL than their results were made by.
+**Why.** FactModel ties a probe result to the probe that made it (D-033). The records of this example were made before, and its data is not at hand to run the probes again; a stamp would name a query that did not make them.
 
-- `probes/`: 24 generated probes written again by `fact probe generate`.
-- `evidence/probes/`: `fact migrate --stamp-probe-fingerprints` wrote `probe_fingerprint` into the 32 records; nothing else of a file changed. The stamp states that the probe as it is now made the record; for the 24 probes written again it states more than is known, since their SQL gained a count after the run of 2026-11-02. `fact status` counts 16 `confirmed` records without a row count; `scripts/reproduce.sh` on the TPC-H tables replaces them.
+- `evidence/probes/`: not changed. `fact status` counts 32 probe records without a probe fingerprint; they keep their standing until the probes are run again.
 - `factmodel.yaml`: `schema_version` 2.5.0.
 
 ## 2026-12-17 - A rebuild keeps the two meanings

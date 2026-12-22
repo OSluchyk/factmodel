@@ -2,11 +2,11 @@
 
 Newest first. Every entry says why, not only what.
 
-## 2026-12-22 - Each probe record names the fingerprint of its probe
+## 2026-12-22 - The records keep no fingerprint until the probes run again
 
-**Why.** FactModel ties a probe result to the probe that made it (D-033). A record without a fingerprint keeps its standing, and a later change to its probe is not seen.
+**Why.** FactModel ties a probe result to the probe that made it (D-033). The records of this example were made before, and its data is not at hand to run the probes again; a stamp would name a query that did not make them.
 
-- `evidence/probes/`: `fact migrate --stamp-probe-fingerprints` wrote `probe_fingerprint` into the newest record of each probe, 74 records; nothing else of a file changed. The stamp states that the probe as it is now made the record. For the 37 probes written again for D-032 it states more than is known: their SQL gained a count after the runs of 2026-10-27 and 2026-11-28. `fact status` still counts 22 `confirmed` records without a row count; a run on the published rows replaces them.
+- `evidence/probes/`: not changed. `fact status` counts 74 probe records without a probe fingerprint; they keep their standing until the probes are run again.
 - `factmodel.yaml`: `schema_version` 2.5.0.
 
 ## 2026-12-22 - The probes count the rows they read

@@ -11,6 +11,5 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: join-match-qtrly-to-agglevel
-  probe_fingerprint: sha256:07925b0c038386403e3c18550e368d8cde57f52dad6e9d1d9163b39dbd6f3112
   environment: local
   data_quality: representative

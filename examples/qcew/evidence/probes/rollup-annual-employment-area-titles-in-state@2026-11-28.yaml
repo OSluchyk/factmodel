@@ -13,6 +13,5 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: rollup-annual-employment-area-titles-in-state
-  probe_fingerprint: sha256:9d98e468973be31b24d0e7ca77ed775f0ffb8b155dd2c7b397472b478ff53ad1
   environment: local
   data_quality: representative

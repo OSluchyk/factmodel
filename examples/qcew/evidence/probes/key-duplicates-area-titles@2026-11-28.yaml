@@ -8,6 +8,5 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: key-duplicates-area-titles
-  probe_fingerprint: sha256:f16c52bc24adea0f76a6975c875b0d0d06bb138a1cd352bc8ebee2417b6544f8
   environment: local
   data_quality: representative

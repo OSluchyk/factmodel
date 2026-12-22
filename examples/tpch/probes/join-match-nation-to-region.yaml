@@ -13,5 +13,4 @@ sql: SELECT (SELECT COUNT(*) FROM "nation" AS "s" WHERE NOT "s"."n_regionkey" IS
   "s"."n_regionkey" IS NULL AND NOT EXISTS(SELECT 1 FROM "region" AS "t" WHERE 
   "s"."n_regionkey" = "t"."r_regionkey")) AS "orphans_left", (SELECT COUNT(*) 
   FROM "region" AS "t" WHERE NOT EXISTS(SELECT 1 FROM "nation" AS "s" WHERE 
-  "s"."n_regionkey" = "t"."r_regionkey")) AS "orphans_right", (SELECT COUNT(*) 
-  FROM "region" AS "t") AS "target_rows"
+  "s"."n_regionkey" = "t"."r_regionkey")) AS "orphans_right"

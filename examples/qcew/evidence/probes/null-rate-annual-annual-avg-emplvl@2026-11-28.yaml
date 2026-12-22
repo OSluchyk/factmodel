@@ -10,6 +10,5 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: null-rate-annual-annual-avg-emplvl
-  probe_fingerprint: sha256:3516fa0eb7bab4781b87dadb8a963c2754b5fdc5b761666a2c18df62edac78a1
   environment: local
   data_quality: representative

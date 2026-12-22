@@ -9,6 +9,8 @@ from pathlib import Path
 import pytest
 
 from factmodel.gate.runner import run_gate
+from factmodel.model.loader import load_model
+from factmodel.probes import fingerprint
 from factmodel.probes.intake import intake
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -57,7 +59,15 @@ def test_zero_is_still_in_range(tmp_path: Path) -> None:
     root = tmp_path / "chinook"
     shutil.copytree(ROOT / "examples" / "chinook", root)
     results = tmp_path / "results.jsonl"
-    row = '{"probe": "key-duplicates-album", "measurement": {"duplicate_keys": 0}}'
+    # the records of the example name fingerprints, so the line names the probe's (D-033)
+    made_by = fingerprint(load_model(root).probes["key-duplicates-album"])
+    row = json.dumps(
+        {
+            "probe": "key-duplicates-album",
+            "probe_fingerprint": made_by,
+            "measurement": {"duplicate_keys": 0},
+        }
+    )
     results.write_text(json.dumps(HEADER) + "\n" + row + "\n", encoding="utf-8")
     assert intake(root, results).confirmed == ["key-duplicates-album"]
 

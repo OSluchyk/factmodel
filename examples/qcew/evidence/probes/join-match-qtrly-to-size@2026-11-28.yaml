@@ -11,6 +11,5 @@ records:
   status: confirmed
   read_on: '2026-11-28'
   probe: join-match-qtrly-to-size
-  probe_fingerprint: sha256:fc2ed3fc549d791e0b943f415b1781dcc5864b04310f030353be6cde487eda85
   environment: local
   data_quality: representative

@@ -209,7 +209,7 @@ One command, `fact`, with a few verbs. It is a small Python package run through 
 | `fact sync --source <a> --against <b> [--fail-on none\|used\|any]` | Compare the latest snapshots of two sources that describe the same objects (declared and deployed, or two environments) and write `generated/alignment/<a>--<b>.md`; exit 1 on a difference that is not recorded as meant, as `--fail-on` says |
 | `fact probe generate` | Write probe scripts for the facts that need data proof |
 | `fact probe render --dialect <d>` | Write a shell script per source that runs the probes for an owner (counts only) |
-| `fact probe run --source <id>` | Run probes through the `sql` adapter where the source names a `dsn_env` (counts only); exit 1 and no file when the source has no probe to run |
+| `fact probe run --source <id>` | Run probes through the `sql` adapter where the source names a `dsn_env` (counts only); exit 1 and no file when the source has no probe to run or every probe of the run failed; a run in which some probes failed writes the file, with an `error` line for each, and exits 0 |
 | `fact probe intake <file>` | Turn probe output into evidence and findings |
 | `fact check` | Run the gate; exit 0 only when every stage passes |
 | `fact migrate` | Report the schema version a model uses and whether the installed framework reads it (`spec/VERSIONING.md`); with `--stamp-probe-fingerprints`, write into each probe record without a fingerprint the fingerprint of its probe (D-033) |

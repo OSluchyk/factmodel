@@ -35,7 +35,7 @@ from ruamel.yaml import YAML
 from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import Probe
 from factmodel.probes import fingerprint
-from factmodel.probes.build import rows_read
+from factmodel.probes.build import ROWS_READ, rows_read
 from factmodel.schemas.build import pattern
 
 HEADER_KEYS = ("source", "pin", "environment", "data_quality", "ran_on")
@@ -99,6 +99,18 @@ def unusable_keys(raw: Any) -> list[str]:
         and not isinstance(value, bool)
         and (not math.isfinite(value) or value < 0)
     )
+
+
+def row_count_not_a_number(kind: str, raw: Any) -> str | None:
+    """The row count key of the kind (``ROWS_READ``) when the line holds it with a value that
+    is not a number: a null, a string, a boolean. ``clean_measurement`` would drop it, and a
+    record without its row count is not asked whether it read a row (D-032), so the line is
+    rejected. A line without the key is not named: item 5 of D-032 keeps it."""
+    key = ROWS_READ.get(kind)
+    if key is None or not isinstance(raw, dict) or key not in raw:
+        return None
+    value = raw[key]
+    return key if isinstance(value, bool) or not isinstance(value, int | float) else None
 
 
 def derived(kind: str, measurement: dict[str, float | int]) -> dict[str, float | int]:
@@ -266,6 +278,13 @@ def intake(root: Path, results: Path) -> IntakeResult:
         if broken:
             out.rejected.append(
                 f"{probe.id}: not a finite non-negative number under {', '.join(broken)}"
+            )
+            continue
+        no_count = row_count_not_a_number(probe.probe_kind, row.get("measurement"))
+        if no_count:
+            out.rejected.append(
+                f"{probe.id}: the row count under {no_count} is not a number, so the result "
+                "does not say whether the probe read a row"
             )
             continue
         measurement = clean_measurement(row.get("measurement"))

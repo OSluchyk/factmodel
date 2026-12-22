@@ -536,3 +536,83 @@ def test_an_element_a_passing_item_with_rows_uses_is_not_listed(tmp_path: Path) 
     # an item that does not pass tests nothing, with rows or without
     failing = [("fail", t) for _, t in traced]
     assert tracing.coverage(layer, model, failing, [True] * len(traced)).tested_by_no_row_only == []
+
+
+# --- SQL that does not parse, on the path the owner runs -----------------------------------------
+
+
+def _unparsed(root: Path, mode: str = "same_rows") -> None:
+    item = {
+        "id": "xe-noparse",
+        "request": {
+            "ask": "measure",
+            "measure": "revenue",
+            "from": "2024-01-01",
+            "to": "2024-04-01",
+        },
+        "reference": "SELEC nothing FRM",
+        "mode": mode,
+        "finding": "F-9999",
+    }
+    path = root / "semantic" / LAYER / "corpus" / "90-xe-noparse.yaml"
+    path.write_text(json.dumps(item), encoding="utf-8")
+
+
+def test_the_script_is_written_when_a_reference_does_not_parse(tmp_path: Path) -> None:
+    root, _ = chinook(tmp_path, year=None)
+    _unparsed(root)
+    lines = harness.script(root, load_model(root), LAYER, "sqlite").splitlines()
+    assert lines.count("# xe-noparse: the reference does not parse") == 1
+    assert not [line for line in lines if line.startswith(("run_item xe-", "run_reference xe-"))]
+    assert len([line for line in lines if line.startswith("run_item ")]) == 29
+    done = runner.invoke(
+        app, ["equivalence", "script", "--root", str(root), "--layer", LAYER, "--dialect", "sqlite"]
+    )
+    assert done.exit_code == 0 and done.exception is None
+    written = (root / done.output.strip()).read_text(encoding="utf-8")
+    assert "# xe-noparse: the reference does not parse" in written.splitlines()
+
+
+def test_the_script_names_an_item_whose_consumer_sql_does_not_parse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _ = chinook(tmp_path, year=None)
+    compiled = harness._compile
+    broken = "revenue-genre-5-2024"
+    monkeypatch.setattr(
+        harness,
+        "_compile",
+        lambda fn, item, layer: (
+            "SELEC nothing FRM" if item.id == broken else compiled(fn, item, layer)
+        ),
+    )
+    lines = harness.script(root, load_model(root), LAYER, "sqlite").splitlines()
+    assert f"# {broken}: the consumer's SQL does not parse" in lines
+    assert any(line.startswith(f"run_reference {broken} ") for line in lines)
+    assert not any(line.startswith(f"run_item {broken} ") for line in lines)
+
+
+@needs_sqlite3
+@pytest.mark.parametrize("mode", ["same_rows", "same_count", "same_predicate"])
+def test_sql_that_does_not_parse_reads_the_same_on_both_paths(tmp_path: Path, mode: str) -> None:
+    root, url = chinook(tmp_path, year=None)
+    _unparsed(root, mode)
+    owner = _owner(root, _script_results(root, url, tmp_path))
+    local = _run(root, url)
+    found = next(i for i in owner.items if i.id == "xe-noparse")
+    assert (found.outcome, found.detail) == ("error", "SQL does not parse")
+    assert owner.summary() == local.summary()
+
+
+def test_an_item_the_script_did_not_measure_is_still_no_result(tmp_path: Path) -> None:
+    """Only SQL that does not parse changes the detail: an item that parses and has no line in
+    the output is ``no result``, as before."""
+    root, _ = chinook(tmp_path, year=None)
+    _unparsed(root)
+    text = harness.script(root, load_model(root), LAYER, "sqlite")
+    stamp = next(line for line in text.splitlines() if line.startswith("printf '%s"))
+    results = tmp_path / "results.jsonl"
+    results.write_text(stamp.split("'")[3] + "\n", encoding="utf-8")
+    by_id = {i.id: i for i in _owner(root, results).items}
+    assert by_id["xe-noparse"].detail == "SQL does not parse"
+    assert by_id["revenue-genre-5-2024"].detail == "no result"

@@ -632,7 +632,7 @@ def probe_run(
     source = _source(root, source_id)
     model = inspect_model(root).model
     try:
-        url = sql_adapter.dsn(source)
+        url = sql_adapter.connection(source)
         dialect = dialect_for(source.engine, source.dialect)
     except AdapterError as error:
         typer.echo(str(error), err=True)
@@ -957,7 +957,7 @@ def _propose_setup(
     try:
         path = snapshot or repo.latest_snapshot(root, source_id)
         snap = Snapshot.model_validate(load(path).data)
-        url = sql_adapter.dsn(source)
+        url = sql_adapter.connection(source)
         dialect = dialect_for(source.engine, source.dialect)
     except (AdapterError, repo.RepoError, ValueError) as error:
         typer.echo(str(error), err=True)

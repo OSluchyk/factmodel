@@ -35,13 +35,25 @@ from ruamel.yaml import YAML
 from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import Probe
 from factmodel.probes import fingerprint
-from factmodel.probes.build import rows_read
+from factmodel.probes.build import ROLLUP_COMPARED, ROWS_READ, rollup_without_a_value, rows_read
 from factmodel.schemas.build import pattern
 
 HEADER_KEYS = ("source", "pin", "environment", "data_quality", "ran_on")
 SLUG = re.compile(pattern("slug"))
 # the note of a record whose probe read no row (D-032)
 READ_NO_ROW = "The probe read no row, so the result confirms nothing (D-032)."
+
+
+def not_compared_note(without: float | int, counted: float | int) -> str:
+    """The note of a rollup record some of whose parents had no value to compare (D-036)."""
+    return (
+        f"{_whole(without)} of {_whole(counted)} parents with nothing suppressed had no value "
+        "on one side and were not compared (D-036)."
+    )
+
+
+def _whole(count: float | int) -> str:
+    return str(int(count)) if float(count).is_integer() else str(count)
 
 
 class IntakeError(ValueError):
@@ -56,6 +68,8 @@ class IntakeResult:
     failed: list[str] = field(default_factory=list)
     rejected: list[str] = field(default_factory=list)
     no_fingerprint: list[str] = field(default_factory=list)
+    # rollup probes some of whose parents had no value to compare, with the count (D-036)
+    not_compared: list[str] = field(default_factory=list)
     written: list[Path] = field(default_factory=list)
 
 
@@ -99,6 +113,25 @@ def unusable_keys(raw: Any) -> list[str]:
         and not isinstance(value, bool)
         and (not math.isfinite(value) or value < 0)
     )
+
+
+def row_count_not_a_number(kind: str, raw: Any) -> str | None:
+    """The row count key of the kind (``ROWS_READ``) when the line holds it with a value that
+    is not a number: a null, a string, a boolean. ``clean_measurement`` would drop it, and a
+    record without its row count is not asked whether it read a row (D-032), so the line is
+    rejected. A line without the key is not named: item 5 of D-032 keeps it.
+
+    The row count of a ``rollup`` is read from four counts (D-036), so each of them is asked."""
+    key = ROWS_READ.get(kind)
+    if key is None or not isinstance(raw, dict):
+        return None
+    for name in (key, *ROLLUP_COMPARED) if kind == "rollup" else (key,):
+        if name not in raw:
+            continue
+        value = raw[name]
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return str(name)
+    return None
 
 
 def derived(kind: str, measurement: dict[str, float | int]) -> dict[str, float | int]:
@@ -268,6 +301,13 @@ def intake(root: Path, results: Path) -> IntakeResult:
                 f"{probe.id}: not a finite non-negative number under {', '.join(broken)}"
             )
             continue
+        no_count = row_count_not_a_number(probe.probe_kind, row.get("measurement"))
+        if no_count:
+            out.rejected.append(
+                f"{probe.id}: the row count under {no_count} is not a number, so the result "
+                "does not say whether the probe read a row"
+            )
+            continue
         measurement = clean_measurement(row.get("measurement"))
         if measurement is None:
             out.rejected.append(f"{probe.id}: no usable measurement")
@@ -294,8 +334,13 @@ def intake(root: Path, results: Path) -> IntakeResult:
             "environment": header["environment"],
             "data_quality": header["data_quality"],
         }
+        without = rollup_without_a_value(measurement) if probe.probe_kind == "rollup" else 0
         if empty:
             record["note"] = READ_NO_ROW
+        elif without:
+            counted = measurement[ROWS_READ["rollup"]]
+            record["note"] = not_compared_note(without, counted)
+            out.not_compared.append(f"{probe.id}: {_whole(without)} of {_whole(counted)} parents")
         if made_by is None:
             out.no_fingerprint.append(probe.id)
         doc = {"kind": "evidence", "records": [record]}

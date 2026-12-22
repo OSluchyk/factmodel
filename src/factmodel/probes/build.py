@@ -5,8 +5,8 @@ query selects a value or an identifier from the data. Identifiers are always quo
 rendered (``identify=True``), so mixed-case names survive on engines that fold case.
 
 A probe that tests a fact also returns how many rows it read: the rows its check could have
-failed on (``ROWS_READ``, D-032; the parents a ``rollup`` compared, D-035). A result over no
-row confirms nothing.
+failed on (``ROWS_READ``, D-032; the parents a ``rollup`` compared, D-035 and D-036). A result
+over no row confirms nothing.
 """
 
 from collections.abc import Mapping, Sequence
@@ -47,11 +47,41 @@ ROWS_READ: dict[str, str] = {
 }
 
 
+# The counts of a ``rollup`` that say a parent was compared (D-036). ``parents_compared`` counts
+# the parents with nothing suppressed, also one whose value, or the sum of its children, is
+# null; such a parent is in none of these three, and the check could not have failed on it.
+ROLLUP_COMPARED: tuple[str, ...] = ("exact", "within_rounding", "beyond")
+
+
+def _rollup_parts(measurement: Mapping[str, float | int]) -> float | int | None:
+    """``exact + within_rounding + beyond``, or None when the measurement lacks one of them."""
+    parts = [measurement[key] for key in ROLLUP_COMPARED if key in measurement]
+    return sum(parts) if len(parts) == len(ROLLUP_COMPARED) else None
+
+
 def rows_read(kind: str, measurement: Mapping[str, float | int]) -> float | int | None:
     """The rows the probe read, or None when its kind has no such key or the measurement does
-    not hold it (a record written before the key, or a probe whose SQL does not return it)."""
+    not hold it (a record written before the key, or a probe whose SQL does not return it).
+
+    For a ``rollup`` these are the parents it compared a value of (D-036): the parents that
+    are ``exact``, ``within_rounding`` or ``beyond``, and never more than ``parents_compared``.
+    A measurement that lacks one of the three is read by ``parents_compared`` alone.
+    """
     key = ROWS_READ.get(kind)
-    return measurement.get(key) if key is not None else None
+    count = measurement.get(key) if key is not None else None
+    if kind != "rollup" or count is None:
+        return count
+    parts = _rollup_parts(measurement)
+    return count if parts is None else min(count, parts)
+
+
+def rollup_without_a_value(measurement: Mapping[str, float | int]) -> float | int:
+    """The parents a ``rollup`` counts under ``parents_compared`` that are in none of
+    ``exact``, ``within_rounding`` and ``beyond``: no value on one side, so nothing was
+    compared (D-036). 0 when the measurement does not hold the four counts."""
+    count = measurement.get(ROWS_READ["rollup"])
+    parts = _rollup_parts(measurement)
+    return 0 if count is None or parts is None else max(count - parts, 0)
 
 
 def table(physical_name: str, alias: str) -> exp.Table:

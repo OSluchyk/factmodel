@@ -107,12 +107,13 @@ def _cited(root: Path) -> set[str]:
     return found
 
 
-def test_the_six_kinds_are_the_ones_that_count_rows() -> None:
-    assert set(PROBES) == set(build.ROWS_READ)
+def test_the_six_kinds_and_rollup_are_the_ones_that_count_rows() -> None:
+    # the shop model has no hierarchy; the rollup tests are at the end of this file (D-035)
+    assert {*PROBES, "rollup"} == set(build.ROWS_READ)
     for kind, key in build.ROWS_READ.items():
         assert key in build.METRICS[kind]
-    # row_count is its own count with its own bound; rollup compares parents
-    assert set(build.METRICS) - set(build.ROWS_READ) == {"row_count", "rollup"}
+    # row_count is its own count with its own bound
+    assert set(build.METRICS) - set(build.ROWS_READ) == {"row_count"}
 
 
 def test_every_kind_returns_zero_rows_on_empty_tables_on_sqlite(tmp_path: Path) -> None:
@@ -277,7 +278,8 @@ def test_rows_read_is_none_for_a_kind_or_a_record_without_the_key() -> None:
     assert build.rows_read("key_duplicates", {"duplicate_keys": 0}) is None  # an older record
     assert build.rows_read("key_duplicates", {"duplicate_keys": 0, "rows_read": 0}) == 0
     assert build.rows_read("row_count", {"row_count": 0}) is None
-    assert build.rows_read("rollup", {"parents_compared": 0}) is None
+    assert build.rows_read("rollup", {"parents_compared": 0}) == 0
+    assert build.rows_read("rollup", {"beyond": 0}) is None  # a probe written by hand
     assert build.rows_read("null_rate", {"row_count": 0, "non_null": 0}) == 0
     assert build.rows_read("join_match", {"source_rows": 0, "orphans_left": 0}) == 0
 
@@ -403,3 +405,141 @@ def test_an_inferred_record_without_a_row_count_is_not_counted(tmp_path: Path) -
     _by_hand(root, {"duplicate_keys": 0}, "inferred")
     assert layer_model._classes(root)[KEY] == "inferred only"
     assert status(root).no_row_count == []
+
+
+# D-035: a rollup that compared no parent, on the layer of tests/test_status_measurement.py
+
+ROLLUP = "rollup-employment-industries-parent"
+ELEMENT = ("rollup", "employment over industries.parent")
+NO_PARENT = dict.fromkeys(build.METRICS["rollup"], 0)
+# rows were read, and every parent has a suppressed child: nothing was compared
+ALL_SUPPRESSED = {**NO_PARENT, "parents_with_suppressed_child": 40}
+REVENUE = (
+    'CREATE TABLE "Revenue" ("Region" TEXT, "ParentRegion" TEXT, "Year" INTEGER, '
+    '"Amount" INTEGER, "Flag" TEXT)'
+)
+
+
+def _rollup_model(tmp_path: Path) -> Path:
+    root = layer_model._model(tmp_path)
+    layer_model._rollup(root)
+    layer_model._generate(root)
+    return root
+
+
+def _rollup_on(tmp_path: Path, rows: list[tuple[str, str | None, int, int, str]]) -> dict:
+    """The rollup query of ``build.rollup`` on a table of regions, on SQLite."""
+    path = tmp_path / "revenue.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute(REVENUE)
+        conn.executemany('INSERT INTO "Revenue" VALUES (?, ?, ?, ?, ?)', rows)
+    query = build.rollup(
+        "Revenue",
+        build.exp.EQ(
+            this=build.column("c", "ParentRegion"), expression=build.column("p", "Region")
+        ),
+        "Region",
+        ["Year"],
+        build.column("t", "Amount"),
+        build.exp.EQ(this=build.column("t", "Flag"), expression=build.exp.Literal.string("N")),
+    )
+    sql = query.sql(dialect="sqlite", identify=True)
+    (result,) = measure(f"sqlite:///{path}", [("rollup", sql)])
+    return dict(result["measurement"])
+
+
+def test_a_rollup_on_an_empty_table_compared_no_parent(tmp_path: Path) -> None:
+    got = _rollup_on(tmp_path, [])
+    assert got == NO_PARENT
+    assert build.rows_read("rollup", got) == 0
+
+
+def test_a_rollup_where_every_parent_has_a_suppressed_child_compared_no_parent(
+    tmp_path: Path,
+) -> None:
+    rows = [
+        ("east", None, 2025, 10, ""),
+        ("east-1", "east", 2025, 4, ""),
+        ("east-2", "east", 2025, 0, "N"),
+        ("west", None, 2025, 7, ""),
+        ("west-1", "west", 2025, 0, "N"),
+    ]
+    got = _rollup_on(tmp_path, rows)
+    assert got == {**NO_PARENT, "parents_with_suppressed_child": 2}
+    assert build.rows_read("rollup", got) == 0
+    # one parent with nothing suppressed, whose children do not add up: the check can fail
+    more = tmp_path / "more"
+    more.mkdir()
+    got = _rollup_on(more, [*rows, ("north", None, 2025, 9, ""), ("n-1", "north", 2025, 1, "")])
+    assert (got["parents_compared"], got["beyond"]) == (1, 1)
+
+
+@pytest.mark.parametrize("measurement", [NO_PARENT, ALL_SUPPRESSED])
+def test_a_rollup_that_compared_no_parent_confirms_nothing(
+    tmp_path: Path, measurement: dict[str, int]
+) -> None:
+    root = _rollup_model(tmp_path)
+    before = _cited(root)
+    day = "2026-12-01"
+    header = {
+        "source": "stats-db",
+        "pin": f"sqlite:stats@{day}",
+        "environment": "local",
+        "data_quality": "representative",
+        "ran_on": day,
+    }
+    results = tmp_path / "results.jsonl"
+    lines = [header, {"probe": ROLLUP, "measurement": measurement}]
+    results.write_text("\n".join(json.dumps(line) for line in lines) + "\n", encoding="utf-8")
+    result = runner.invoke(app, ["probe", "intake", str(results), "--root", str(root)])
+    assert result.exit_code == 0, result.output
+    assert "0 in range, 0 out of range, 0 failed, 0 rejected; " in result.output
+    assert "1 read no row: each record is inferred and confirms nothing\n" in result.output
+    assert f"  read no row {ROLLUP}\n" in result.output
+    (record,) = load(root / "evidence" / "probes" / f"{ROLLUP}@{day}.yaml").data["records"]
+    assert record["status"] == "inferred"
+    assert record["note"] == READ_NO_ROW
+    assert record["measurement"] == measurement
+    assert _cited(root) == before  # the hierarchy relationship does not cite it
+    assert not list((root / "registers" / "findings").glob("*.yaml"))
+    assert layer_model._classes(root)[ELEMENT] == "read no row"
+    assert "    read no row: rollup employment over industries.parent\n" in layer_model._cli(
+        "status", "--root", str(root)
+    )
+
+
+def test_a_rollup_that_compared_parents_confirms_as_before(tmp_path: Path) -> None:
+    root = _rollup_model(tmp_path)
+    layer_model._intake(root, {ROLLUP: layer_model.ROLLUP}, "representative", "2026-12-01")
+    (record,) = load(root / "evidence" / "probes" / f"{ROLLUP}@2026-12-01.yaml").data["records"]
+    assert record["status"] == "confirmed" and "note" not in record
+    assert record["id"] in _cited(root)
+    assert layer_model._classes(root)[ELEMENT] == "measured"
+    # a parent with a suppressed child beside parents compared changes nothing
+    some = {**layer_model.ROLLUP, "parents_with_suppressed_child": 40}
+    layer_model._intake(root, {ROLLUP: some}, "representative", "2026-12-02")
+    assert layer_model._classes(root)[ELEMENT] == "measured"
+
+
+@pytest.mark.parametrize("measurement", [NO_PARENT, ALL_SUPPRESSED])
+def test_status_reads_the_parents_compared_of_a_record_written_by_hand(
+    tmp_path: Path, measurement: dict[str, int]
+) -> None:
+    root = _rollup_model(tmp_path)
+    record = layer_model._record("ev-rollup-by-hand", ROLLUP, measurement, "2026-12-01")
+    assert record["status"] == "confirmed"
+    layer_model._records(root, "by-hand", [record])
+    assert layer_model._classes(root)[ELEMENT] == "read no row"
+
+
+def test_the_committed_qcew_rollup_records_compared_parents() -> None:
+    folder = Path(__file__).parents[2] / "examples" / "qcew" / "evidence" / "probes"
+    files = sorted(folder.glob("rollup-*.yaml"))
+    assert len(files) == 6
+    for path in files:
+        (record,) = load(path).data["records"]
+        # the seeded run of October is synthetic, the run of November is on the real files
+        real = path.name.endswith("@2026-11-28.yaml")
+        assert record["status"] == ("confirmed" if real else "inferred"), path.name
+        assert "note" not in record, path.name
+        assert build.rows_read("rollup", record["measurement"]) > 0, path.name

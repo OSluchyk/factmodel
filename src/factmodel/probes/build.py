@@ -5,7 +5,8 @@ query selects a value or an identifier from the data. Identifiers are always quo
 rendered (``identify=True``), so mixed-case names survive on engines that fold case.
 
 A probe that tests a fact also returns how many rows it read: the rows its check could have
-failed on (``ROWS_READ``, D-032). A result over no row confirms nothing.
+failed on (``ROWS_READ``, D-032; the parents a ``rollup`` compared, D-035). A result over no
+row confirms nothing.
 """
 
 from collections.abc import Mapping, Sequence
@@ -32,8 +33,9 @@ METRICS: dict[str, tuple[str, ...]] = {
 }
 
 # The measurement key that holds the rows a probe read, per probe kind (D-032): the rows its
-# check could have failed on. A kind that is not here has no such key: ``row_count`` is itself
-# the count and carries its own bound, and ``rollup`` compares parents, not rows.
+# check could have failed on. For ``rollup`` these are the parents it compared (D-035): the
+# parents with nothing suppressed, the only ones ``beyond`` is counted among. ``row_count`` is
+# not here: it is itself the count and carries its own bound.
 ROWS_READ: dict[str, str] = {
     "key_duplicates": "rows_read",
     "join_match": "source_rows",
@@ -41,6 +43,7 @@ ROWS_READ: dict[str, str] = {
     "null_rate": "row_count",
     "current_row_ties": "rows_read",
     "value_set": "rows_read",
+    "rollup": "parents_compared",
 }
 
 

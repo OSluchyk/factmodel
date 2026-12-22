@@ -17,6 +17,7 @@ from sqlglot import exp
 
 from factmodel import probes as probes_module
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
+from factmodel.core import fan_out
 from factmodel.equivalence import harness
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
@@ -114,6 +115,20 @@ class AcceptedRun:
         )
 
 
+@dataclass(frozen=True)
+class RepeatedMeasures:
+    """What a layer states about the joins that repeat its measures (``fan_out.answers``).
+    Read from the files; nothing is run and the gate does not fail on it."""
+
+    layer: str
+    status: str
+    pairs: int  # a measure and a join that repeats the rows of its grain
+    open: tuple[str, ...]  # the pairs with no answer, as ``<measure> over <join>``
+
+    def line(self) -> str:
+        return f"{self.layer} ({self.status}): {self.pairs} pairs; no answer {len(self.open)}"
+
+
 @dataclass
 class Status:
     issues: int = 0
@@ -127,6 +142,7 @@ class Status:
     layers: list[LayerMeasure] = field(default_factory=list)
     accepted_runs: list[AcceptedRun] = field(default_factory=list)
     versions: list[str] = field(default_factory=list)
+    repeated: list[RepeatedMeasures] = field(default_factory=list)
     alignments: list[str] = field(default_factory=list)
 
     @property
@@ -169,6 +185,13 @@ class Status:
                 f"settle the {len(self.versions)} layer entities whose versions and "
                 "current-row rule do not fit: write the rule, or correct keys.versions"
             )
+        actions += [
+            f"answer the {len(item.open)} pairs of a measure and a join of layer {item.layer} "
+            "that repeats it: a required distinct concept on the entity whose rows multiply, "
+            "or a hazard the measure names that applies to the join"
+            for item in self.repeated
+            if item.open
+        ]
         if self.no_row_count:
             actions.append(
                 f"run the probes of {len(self.no_row_count)} confirmed records again, with "
@@ -213,6 +236,13 @@ class Status:
             f"layer entities whose versions and current-row rule do not fit: {len(self.versions)}"
         )
         out += [f"  {item}" for item in self.versions]
+        out.append(
+            "measures a join of the layer repeats, with no answer in the layer: "
+            f"{sum(len(item.open) for item in self.repeated)}"
+        )
+        for item in self.repeated:
+            out.append(f"  {item.line()}")
+            out += [f"    no answer: {pair}" for pair in item.open]
         if self.alignments:  # only a model that compared two sources has the block
             out.append(f"sources compared (fact sync --against): {len(self.alignments)}")
             out += [f"  {line}" for line in self.alignments]
@@ -267,6 +297,7 @@ def status(root: Path) -> Status:
     out.layers = measurement(model)
     out.accepted_runs = accepted_runs(root, model)
     out.versions = versions(model)
+    out.repeated = repeated(model)
     out.alignments = alignment.summaries(root.resolve())
     return out
 
@@ -288,6 +319,19 @@ def versions(model: Model) -> list[str]:
                     f"{layer_id}: {item.entity} holds more than one row per thing "
                     f"(versions: {entity.keys.versions}) and has no current-row rule"
                 )
+    return out
+
+
+def repeated(model: Model) -> list[RepeatedMeasures]:
+    """Each layer with a measure that a join of the layer repeats, with the pairs of a measure
+    and a join the layer does not answer (D-029 says which joins; ``fan_out.answers`` what an
+    answer is). Report only: the gate does not fail on it."""
+    out = []
+    for layer_id, layer in sorted(model.layers.items()):
+        answers = fan_out.answers(model, layer)
+        if answers:
+            open_ = tuple(f"{a.measure} over {a.join}" for a in answers if not a.answered)
+            out.append(RepeatedMeasures(layer_id, layer.status, len(answers), open_))
     return out
 
 

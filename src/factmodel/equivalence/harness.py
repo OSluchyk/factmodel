@@ -69,6 +69,8 @@ class RunResult:
     # measure id -> (aggregation, grain entity, the layer's joins that repeat its rows, the
     # hazards it names): what a consumer must not aggregate plainly (D-029; report only)
     repeating: dict[str, tuple[str, str, list[str], list[str]]] = field(default_factory=dict)
+    # what the layer states about each such measure and join (report only)
+    answers: list[fan_out.Answer] = field(default_factory=list)
     # the scheme and the four hashes of the files the run read (D-027)
     fingerprint: dict[str, Any] | None = None
     # the consumer's files with their hashes, to name the one that changed (D-027)
@@ -438,6 +440,7 @@ def _cover(
         for m in s.layer.measures or []
         if (refs := fan_out.measures(model, s.layer).get(m.id))
     }
+    result.answers = fan_out.answers(model, s.layer)
     result.reasons = {(u.kind, u.id) for u in s.layer.untested or []}
     none_read = set(result.no_row())
     result.coverage = tracing.coverage(
@@ -665,7 +668,33 @@ def report(result: RunResult) -> str:
             named = ", ".join(hazards) or "none"
             joined = ", ".join(refs)
             lines.append(f"| {measure_id} | {aggregation} | {grain} | {joined} | {named} |")
+        lines += _answer_lines(result.answers)
     return "\n".join(lines) + "\n"
+
+
+def _answer_lines(answers: list[fan_out.Answer]) -> list[str]:
+    """What the layer states about each join that repeats a measure. Report only: no outcome,
+    share, verdict or gate code reads it."""
+    if not answers:
+        return []
+    open_ = sum(1 for a in answers if not a.answered)
+    lines = [
+        "",
+        "### What the layer says about each join",
+        "",
+        "An answer is a `distinct` concept on the entity whose rows multiply, marked "
+        "`required: true`, or else a hazard the measure names that applies to the join or to "
+        "that entity. The table reads what the layer states, not whether the answer removes the "
+        "repetition.",
+        "",
+        f"Pairs of a measure and a join with no answer: {open_} of {len(answers)}",
+        "",
+        "| Measure | Join | Rows multiplied by | Answer |",
+        "| --- | --- | --- | --- |",
+    ]
+    for a in sorted(answers, key=lambda a: (a.measure, a.join)):
+        lines.append(f"| {a.measure} | {a.join} | {a.multiplier} | {a.text} |")
+    return lines
 
 
 def _coverage_lines(cov: tracing.Coverage, reasons: set[tuple[str, str]]) -> list[str]:

@@ -58,10 +58,20 @@ def repeats(entity: str, edge: Edge) -> bool:
     return False
 
 
-def repeating(entity: str, found: Iterable[Edge]) -> list[str]:
-    """Refs of the joins that repeat the rows of ``entity``, directly or further on."""
+@dataclass(frozen=True)
+class Repeat:
+    """A join that repeats rows on the way from a grain: ``multiplier`` is the entity at the
+    far end of the join, the one that holds more than one row for a row of the near end."""
+
+    ref: str
+    multiplier: str
+
+
+def repeats_from(entity: str, found: Iterable[Edge]) -> list[Repeat]:
+    """The joins that repeat the rows of ``entity``, directly or further on, each with the
+    entity whose rows multiply them."""
     all_edges = list(found)
-    out: set[str] = set()
+    out: dict[str, Repeat] = {}
     seen = {entity}
     todo = [entity]
     while todo:
@@ -73,10 +83,15 @@ def repeating(entity: str, found: Iterable[Edge]) -> list[str]:
             if other in seen:
                 continue
             if repeats(current, edge):
-                out.add(edge.ref)
+                out.setdefault(edge.ref, Repeat(edge.ref, other))
             seen.add(other)
             todo.append(other)
-    return sorted(out)
+    return [out[ref] for ref in sorted(out)]
+
+
+def repeating(entity: str, found: Iterable[Edge]) -> list[str]:
+    """Refs of the joins that repeat the rows of ``entity``, directly or further on."""
+    return [r.ref for r in repeats_from(entity, found)]
 
 
 def row_sensitive(measure: Measure) -> bool:
@@ -109,6 +124,80 @@ def measures(model: Model, layer: Layer) -> dict[str, list[str]]:
         refs = repeating(measure.grain.entity, found)
         if refs:
             out[measure.id] = refs
+    return out
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What a layer states about one join that repeats one of its measures."""
+
+    measure: str
+    join: str
+    multiplier: str  # the entity whose rows multiply the rows of the measure's grain
+    concepts: tuple[str, ...] = ()  # required ``distinct`` concepts on the multiplier
+    hazards: tuple[str, ...] = ()  # hazards the measure names that apply to the join
+    not_required: tuple[str, ...] = ()  # ``distinct`` concepts on it that are not required
+
+    @property
+    def answered(self) -> bool:
+        return bool(self.concepts or self.hazards)
+
+    @property
+    def text(self) -> str:
+        """The answer in words: the concept first, the hazard where there is no concept."""
+        if self.concepts:
+            return f"required concept {', '.join(self.concepts)}"
+        if self.hazards:
+            return f"hazard {', '.join(self.hazards)}"
+        if self.not_required:
+            return f"no answer (concept {', '.join(self.not_required)} present, not required)"
+        return "no answer"
+
+
+def _distinct_on(layer: Layer, entity: str) -> tuple[list[str], list[str]]:
+    """Ids of the layer's ``distinct`` concepts whose every field belongs to ``entity``:
+    those marked ``required: true``, and the others."""
+    required: list[str] = []
+    others: list[str] = []
+    for concept in layer.concepts or []:
+        fields = concept.distinct or []
+        if fields and all(f.partition(".")[0] == entity for f in fields):
+            (required if concept.required else others).append(concept.id)
+    return sorted(required), sorted(others)
+
+
+def answers(model: Model, layer: Layer) -> list[Answer]:
+    """One entry for each measure a repeated row changes and each join of the layer that
+    repeats the rows of its grain, in the order of the measures and then of the join refs.
+
+    An answer is a concept of the layer with ``distinct`` on the entity whose rows multiply,
+    marked ``required: true``; where there is none, an active hazard the measure names whose
+    ``applies_to`` holds the join or that entity. Files only: it says that an answer is
+    stated, not that the answer removes the repetition."""
+    found, _ = edges(model, layer.joins or [])
+    out: list[Answer] = []
+    for measure in layer.measures or []:
+        if not row_sensitive(measure):
+            continue
+        for repeat in repeats_from(measure.grain.entity, found):
+            required, others = _distinct_on(layer, repeat.multiplier)
+            named = sorted(
+                hazard_id
+                for hazard_id in measure.hazards or []
+                if (hazard := model.hazards.get(hazard_id)) is not None
+                and hazard.status == "active"
+                and {repeat.ref, repeat.multiplier} & set(hazard.applies_to)
+            )
+            out.append(
+                Answer(
+                    measure.id,
+                    repeat.ref,
+                    repeat.multiplier,
+                    tuple(required),
+                    tuple(named),
+                    tuple(others),
+                )
+            )
     return out
 
 

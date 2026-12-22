@@ -620,11 +620,13 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     ): [f"{CONSISTENT}::test_a_regression_is_not_computed_again"],
     (
         "That a measure is right under every join of its layer.",
-        "The equivalence report and `fact lookup --layer` list the joins that repeat the rows of "
-        "its grain; no rule asks the layer to answer them.",
+        "The equivalence report, `fact lookup --layer` and `fact status` list the joins that "
+        "repeat the rows of its grain and say whether the layer states an answer for each; the "
+        "gate passes a layer that states none, and a stated answer is not tried on rows.",
         'Read the section "Measures a join of the layer repeats" of the report, the `repeated by` '
-        "line of `fact lookup --layer` or the note of the Ossie export, and say in the layer how "
-        "a query answers each join.",
+        "lines of `fact lookup --layer` or the line `measures a join of the layer repeats, with "
+        "no answer in the layer` of `fact status`, and answer each pair in the layer: a required "
+        "`distinct` concept on the entity whose rows multiply, or a hazard the measure names.",
     ): [f"{HERE}::test_a_layer_whose_joins_repeat_a_measure_passes"],
     (
         "That the consumer's own SQL repeats no rows.",
@@ -1224,6 +1226,8 @@ def test_a_layer_whose_joins_repeat_a_measure_passes() -> None:
     layer = load_model(qcew).layers["employment-wages"]
     assert layer.status == "reviewed"
     assert len(fan_out.measures(load_model(qcew), layer)) == 9
+    answers = fan_out.answers(load_model(qcew), layer)
+    assert sum(1 for a in answers if not a.answered) == 9
     assert run_gate(qcew).passed
 
 

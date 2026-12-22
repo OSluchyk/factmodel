@@ -151,3 +151,30 @@ A query that aggregates the measure over the join counts rows of its grain more 
 | suppressed_cells_annual | sum | annual | annual.to-area, qtrly.to-area | none |
 | suppressed_oty_cells | sum | qtrly | annual.to-area, qtrly.to-area | none |
 | total_wages | sum | qtrly | annual.to-area, qtrly.to-area | none |
+
+### What the layer says about each join
+
+An answer is a `distinct` concept on the entity whose rows multiply, marked `required: true`, or else a hazard the measure names that applies to the join or to that entity. The table reads what the layer states, not whether the answer removes the repetition.
+
+Pairs of a measure and a join with no answer: 9 of 18
+
+| Measure | Join | Rows multiplied by | Answer |
+| --- | --- | --- | --- |
+| avg_weekly_wage | annual.to-area | annual | no answer |
+| avg_weekly_wage | qtrly.to-area | area_titles | required concept distinct_areas |
+| employment_avg | annual.to-area | annual | no answer |
+| employment_avg | qtrly.to-area | area_titles | required concept distinct_areas |
+| employment_month3 | annual.to-area | annual | no answer |
+| employment_month3 | qtrly.to-area | area_titles | required concept distinct_areas |
+| establishments | annual.to-area | annual | no answer |
+| establishments | qtrly.to-area | area_titles | required concept distinct_areas |
+| oty_employment_change | annual.to-area | annual | no answer |
+| oty_employment_change | qtrly.to-area | area_titles | required concept distinct_areas |
+| suppressed_cells | annual.to-area | annual | no answer |
+| suppressed_cells | qtrly.to-area | area_titles | required concept distinct_areas |
+| suppressed_cells_annual | annual.to-area | area_titles | required concept distinct_areas |
+| suppressed_cells_annual | qtrly.to-area | qtrly | no answer |
+| suppressed_oty_cells | annual.to-area | annual | no answer |
+| suppressed_oty_cells | qtrly.to-area | area_titles | required concept distinct_areas |
+| total_wages | annual.to-area | annual | no answer |
+| total_wages | qtrly.to-area | area_titles | required concept distinct_areas |

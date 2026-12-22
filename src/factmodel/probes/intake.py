@@ -13,6 +13,11 @@ no finding, for an empty table is not a violation. A measurement that holds a nu
 not finite, or a negative number, is rejected like one with no number at all. Running intake
 twice on the same file changes nothing.
 
+A result on data the model does not count is taken in beside a record of its probe on data
+the model counts and does not speak for the probe (D-039): the command counts such results.
+It counts apart the results that do speak, because they name a fingerprint and the records
+on data the model counts name none and so stand no longer (D-033).
+
 A result line names the version of the probe that made it (``probe_fingerprint``, D-033). A
 line whose fingerprint is not the one of the model's probe now was made by another query: it
 is rejected and no file is written. A line without one (an older script, a runner written by
@@ -34,7 +39,7 @@ from ruamel.yaml import YAML
 
 from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import Probe
-from factmodel.probes import fingerprint
+from factmodel.probes import fingerprint, on_counted_data, results_of
 from factmodel.probes.build import ROLLUP_COMPARED, ROWS_READ, rollup_without_a_value, rows_read
 from factmodel.schemas.build import pattern
 
@@ -70,6 +75,12 @@ class IntakeResult:
     no_fingerprint: list[str] = field(default_factory=list)
     # rollup probes some of whose parents had no value to compare, with the count (D-036)
     not_compared: list[str] = field(default_factory=list)
+    # probes whose result on other data was taken in beside a record on data the model
+    # counts that still stands: the result does not speak for the probe (D-039)
+    beside: list[str] = field(default_factory=list)
+    # probes whose records on data the model counts stood before and stand no longer, for
+    # the result names a fingerprint and they name none (D-033): the result speaks
+    set_aside: list[str] = field(default_factory=list)
     written: list[Path] = field(default_factory=list)
 
 
@@ -278,6 +289,12 @@ def intake(root: Path, results: Path) -> IntakeResult:
         for r in model.evidence.values()
         if r.probe and r.probe_fingerprint is not None and r.status != "retracted"
     }
+    # D-039: the records on data the model counts, by probe, as the model held them before
+    on_counted: dict[str, list[str]] = {}
+    on_other: list[tuple[str, str]] = []
+    for known in probes.values():
+        mine = [r for r in model.evidence.values() if r.probe == known.id]
+        on_counted[known.id] = [r.id for r in results_of(known, mine) if on_counted_data(r, treat)]
     for row in rows:
         probe = probes.get(str(row.get("probe")))
         if probe is None:
@@ -343,6 +360,8 @@ def intake(root: Path, results: Path) -> IntakeResult:
             out.not_compared.append(f"{probe.id}: {_whole(without)} of {_whole(counted)} parents")
         if made_by is None:
             out.no_fingerprint.append(probe.id)
+        if not confirms and any(other != ev_id for other in on_counted[probe.id]):
+            on_other.append((probe.id, ev_id))
         doc = {"kind": "evidence", "records": [record]}
         _write(
             root / "evidence" / "probes" / f"{probe.id}@{day}.yaml",
@@ -360,4 +379,14 @@ def intake(root: Path, results: Path) -> IntakeResult:
         else:
             out.confirmed.append(probe.id)
             _cite(root, model, probe, ev_id, out.written)
+    # D-039: whether a record on data the model counts still stands beside each such result
+    after = inspect_model(root).model if on_other else model
+    for probe_id, ev_id in on_other:
+        mine = [r for r in after.evidence.values() if r.probe == probe_id]
+        stands = [
+            r
+            for r in results_of(after.probes[probe_id], mine)
+            if r.id != ev_id and on_counted_data(r, treat)
+        ]
+        (out.beside if stands else out.set_aside).append(probe_id)
     return out

@@ -9,6 +9,7 @@ meaning: Music genres used to classify tracks.
 keys:
   primary:
   - GenreId
+  versions: none
 evidence:
 - ev-genre-catalog
 - ev-key-duplicates-genre-2026-10-23

@@ -9,6 +9,7 @@ meaning: Tracks the store sells, with their album, genre, format and price.
 keys:
   primary:
   - TrackId
+  versions: none
 evidence:
 - ev-track-catalog
 - ev-key-duplicates-track-2026-10-23

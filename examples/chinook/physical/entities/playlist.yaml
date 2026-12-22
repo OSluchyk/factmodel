@@ -9,6 +9,7 @@ meaning: Curated playlists of tracks.
 keys:
   primary:
   - PlaylistId
+  versions: none
 evidence:
 - ev-playlist-catalog
 - ev-key-duplicates-playlist-2026-10-23

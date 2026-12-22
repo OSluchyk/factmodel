@@ -18,7 +18,7 @@ The owner names a use case ("employment by area and industry"), the consumer tha
 ## Steps
 
 1. Create `semantic/<layer-id>/layer.yaml` (D-019):
-   - `entities`, each with the entity's `current_row_rule` copied exactly and its `default_filters`;
+   - `entities`, each with the entity's `current_row_rule` copied exactly and its `default_filters`. An entity with `keys.versions` of `per_change` or `per_snapshot` holds more than one row per thing: do not read it in a layer before it has a `current_row_rule` (`fact status` lists such entities; go back to `entity-scaffold`);
    - `joins` by relationship key only; never an `unresolved` relationship;
    - `concepts`: every filter a correct answer needs is `required: true`. Use a predicate (D-017 form), a field with `values`, or a `distinct` rule for a code list that repeats rows;
    - `measures`: `expression`, `aggregation`, `grain`, `time`; `formula_source` for a documented formula; `suppressed` and its `companion`; `rollups` for hierarchies the measure must add up over (D-020);

@@ -1,0 +1,10 @@
+{
+  "failed": [],
+  "project": "written",
+  "status_contains": [
+    "layer entities whose versions and current-row rule do not fit: 2\n",
+    "  employment: employment holds more than one row per thing (versions: per_snapshot) and has no current-row rule\n",
+    "  employment: areas holds one row per thing (versions: none) and has a current-row rule\n",
+    "  - settle the 2 layer entities whose versions and current-row rule do not fit: write the rule, or correct keys.versions\n"
+  ]
+}

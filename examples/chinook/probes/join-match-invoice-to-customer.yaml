@@ -13,4 +13,5 @@ sql: SELECT (SELECT COUNT(*) FROM "Invoice" AS "s" WHERE NOT "s"."CustomerId" IS
   "s"."CustomerId" IS NULL AND NOT EXISTS(SELECT 1 FROM "Customer" AS "t" WHERE 
   "s"."CustomerId" = "t"."CustomerId")) AS "orphans_left", (SELECT COUNT(*) FROM
   "Customer" AS "t" WHERE NOT EXISTS(SELECT 1 FROM "Invoice" AS "s" WHERE 
-  "s"."CustomerId" = "t"."CustomerId")) AS "orphans_right"
+  "s"."CustomerId" = "t"."CustomerId")) AS "orphans_right", (SELECT COUNT(*) 
+  FROM "Customer" AS "t") AS "target_rows"

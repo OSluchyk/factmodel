@@ -62,6 +62,7 @@ RelationshipRef = Annotated[str, _matches("relationship_ref")]
 ModelRef = Annotated[str, _matches("model_ref")]
 Join = Annotated[str, _matches("join")]
 Pin = Annotated[str, _matches("pin")]
+ProbeFingerprint = Annotated[str, _matches("probe_fingerprint")]
 Quote = Annotated[str, _matches("quote")]
 FindingId = Annotated[str, _matches("finding_id")]
 EscalationId = Annotated[str, _matches("escalation_id")]
@@ -116,6 +117,7 @@ class EvidenceRecord(Strict):
     status: EvidenceStatus
     read_on: Date
     probe: Slug | None = None
+    probe_fingerprint: ProbeFingerprint | None = None
     environment: Slug | None = None
     data_quality: DataQuality | None = None
     named_error: Text | None = None
@@ -130,6 +132,8 @@ class EvidenceRecord(Strict):
             raise ValueError("a retracted record needs named_error and superseded_by")
         if self.probe is not None and (self.environment is None or self.data_quality is None):
             raise ValueError("probe evidence needs environment and data_quality")
+        if self.probe_fingerprint is not None and self.probe is None:
+            raise ValueError("a probe fingerprint needs the probe it names")
         return self
 
 
@@ -665,6 +669,7 @@ class ProbeResult(Strict):
     environment: Slug
     data_quality: DataQuality
     ran_on: Date
+    probe_fingerprint: ProbeFingerprint | None = None
     measurement: Measurement | None = None
     error: Text | None = None
     extensions: Extensions | None = None

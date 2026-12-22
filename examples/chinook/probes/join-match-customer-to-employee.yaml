@@ -13,4 +13,5 @@ sql: SELECT (SELECT COUNT(*) FROM "Customer" AS "s" WHERE NOT "s"."SupportRepId"
   "s"."SupportRepId" IS NULL AND NOT EXISTS(SELECT 1 FROM "Employee" AS "t" 
   WHERE "s"."SupportRepId" = "t"."EmployeeId")) AS "orphans_left", (SELECT 
   COUNT(*) FROM "Employee" AS "t" WHERE NOT EXISTS(SELECT 1 FROM "Customer" AS 
-  "s" WHERE "s"."SupportRepId" = "t"."EmployeeId")) AS "orphans_right"
+  "s" WHERE "s"."SupportRepId" = "t"."EmployeeId")) AS "orphans_right", (SELECT 
+  COUNT(*) FROM "Employee" AS "t") AS "target_rows"

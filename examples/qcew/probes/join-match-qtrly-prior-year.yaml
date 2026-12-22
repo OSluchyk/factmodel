@@ -27,4 +27,5 @@ sql: SELECT (SELECT COUNT(*) FROM "qtrly" AS "s" WHERE (NOT "s"."area_fips" IS
   = "t"."own_code" AND "s"."industry_code" = "t"."industry_code" AND 
   "s"."size_code" = "t"."size_code" AND CAST("s"."year" AS INT) - 1 = 
   CAST("t"."year" AS INT) AND "s"."qtr" = "t"."qtr" AND 
-  "s"."oty_disclosure_code" IS NULL)) AS "orphans_right"
+  "s"."oty_disclosure_code" IS NULL)) AS "orphans_right", (SELECT COUNT(*) FROM 
+  "qtrly" AS "t") AS "target_rows"

@@ -1,0 +1,405 @@
+"""D-032: a probe that read no row confirms nothing.
+
+The shop model of ``tests/probes/helpers.py`` on empty tables: every probe that tests a fact
+returns a row count of 0, intake writes the record as ``inferred`` with a note, cites it on no
+fact and opens no finding, and ``fact status`` puts the element in ``read no row``. On tables
+with rows the same probes confirm as before. A record written before the row count keeps its
+status and is counted by ``fact status``.
+"""
+
+import importlib.util
+import json
+import os
+import sqlite3
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from factmodel.adapters.sql import measure
+from factmodel.cli import app
+from factmodel.gate.runner import run_gate
+from factmodel.io.yaml_strict import load
+from factmodel.model.loader import load_model
+from factmodel.probes import build, render
+from factmodel.probes.intake import READ_NO_ROW, intake
+from factmodel.status import status
+from tests import test_status_measurement as layer_model
+from tests.adapters.helpers import PG_DSN, needs_pg
+from tests.model.helpers import dump
+from tests.probes.helpers import DDL, build_model, create_sqlite
+
+runner = CliRunner()
+DAY = "2026-10-23"
+# the six kinds that count the rows they read, one probe of the shop model each
+PROBES = {
+    "key_duplicates": "key-duplicates-customer",
+    "current_row_ties": "current-row-ties-customer-version",
+    "fan_out": "fan-out-order-to-customer",
+    "value_set": "value-set-customer-email-hash",
+    "null_rate": "null-rate-order-customer-id",
+    "join_match": "join-match-order-to-customer",
+}
+# what each of them returns on empty tables
+EMPTY = {
+    "key-duplicates-customer": {"duplicate_keys": 0, "rows_read": 0},
+    "current-row-ties-customer-version": {"tied_keys": 0, "rows_read": 0},
+    "fan-out-order-to-customer": {"max_fan_out": 0, "rows_read": 0},
+    "value-set-customer-email-hash": {
+        "distinct_values": 0,
+        "outside_values": 0,
+        "outside_rows": 0,
+        "rows_read": 0,
+    },
+    "null-rate-order-customer-id": {"row_count": 0, "non_null": 0},
+    "join-match-order-to-customer": {
+        "source_rows": 0,
+        "orphans_left": 0,
+        "orphans_right": 0,
+        "target_rows": 0,
+    },
+}
+
+
+def _shop(tmp_path: Path) -> Path:
+    """The shop model with a declared domain, so it has a probe of every kind."""
+    root = build_model(tmp_path)
+    path = root / "physical" / "entities" / "customer.yaml"
+    doc = load(path).data
+    next(f for f in doc["fields"] if f["name"] == "EmailHash")["values"] = ["h1", "h2", "h5"]
+    path.write_text(dump(doc), encoding="utf-8")
+    assert runner.invoke(app, ["probe", "generate", "--root", str(root)]).exit_code == 0
+    return root
+
+
+def _empty_sqlite(path: Path) -> str:
+    with sqlite3.connect(path) as conn:
+        conn.executescript(DDL)
+    return f"sqlite:///{path}"
+
+
+def _run(root: Path, url: str, quality: str = "representative") -> Path:
+    os.environ["FACT_TEST_SHOP_DSN"] = url
+    try:
+        args = ["probe", "run", "--root", str(root), "--source", "shop", "--date", DAY]
+        result = runner.invoke(app, [*args, "--data-quality", quality])
+    finally:
+        del os.environ["FACT_TEST_SHOP_DSN"]
+    assert result.exit_code == 0, result.output
+    return root / "probes" / "results" / f"shop@{DAY}.jsonl"
+
+
+def _record(root: Path, probe: str) -> dict[str, Any]:
+    data = load(root / "evidence" / "probes" / f"{probe}@{DAY}.yaml").data
+    (record,) = data["records"]
+    return dict(record)
+
+
+def _cited(root: Path) -> set[str]:
+    """Every evidence ID an entity, a field or a relationship of the model cites."""
+    found: set[str] = set()
+    for entity in load_model(root).entities.values():
+        found |= set(entity.evidence or [])
+        for item in [*entity.fields, *entity.relationships]:
+            found |= set(item.evidence or [])
+    return found
+
+
+def test_the_six_kinds_are_the_ones_that_count_rows() -> None:
+    assert set(PROBES) == set(build.ROWS_READ)
+    for kind, key in build.ROWS_READ.items():
+        assert key in build.METRICS[kind]
+    # row_count is its own count with its own bound; rollup compares parents
+    assert set(build.METRICS) - set(build.ROWS_READ) == {"row_count", "rollup"}
+
+
+def test_every_kind_returns_zero_rows_on_empty_tables_on_sqlite(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    probes = load_model(root).probes
+    url = _empty_sqlite(tmp_path / "shop.db")
+    queries = [(pid, render(probes[pid], "sqlite") or "") for pid in EMPTY]
+    assert {r["probe"]: r["measurement"] for r in measure(url, queries)} == EMPTY
+
+
+def test_every_kind_returns_zero_rows_on_empty_tables_on_duckdb(tmp_path: Path) -> None:
+    if importlib.util.find_spec("duckdb_engine") is None:
+        pytest.skip("extra [duckdb] not installed")
+    import duckdb
+
+    conn = duckdb.connect(str(tmp_path / "shop.duckdb"))
+    try:
+        for statement in filter(str.strip, DDL.split(";")):
+            conn.execute(statement)
+    finally:
+        conn.close()
+    root = _shop(tmp_path)
+    probes = load_model(root).probes
+    url = f"duckdb:///{tmp_path / 'shop.duckdb'}"
+    queries = [(pid, render(probes[pid], "duckdb") or "") for pid in EMPTY]
+    assert {r["probe"]: r["measurement"] for r in measure(url, queries)} == EMPTY
+
+
+@needs_pg
+def test_every_kind_returns_zero_rows_on_empty_tables_on_postgres(tmp_path: Path) -> None:
+    from sqlalchemy import create_engine, text
+
+    assert PG_DSN is not None
+    schema = f"e_{uuid.uuid4().hex[:8]}"
+    engine = create_engine(PG_DSN)
+    with engine.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        conn.execute(text(f'SET search_path TO "{schema}"'))
+        for statement in filter(str.strip, DDL.split(";")):
+            conn.execute(text(statement))
+    try:
+        root = _shop(tmp_path)
+        probes = load_model(root).probes
+        url = f"{PG_DSN}?options=-csearch_path%3D{schema}"
+        queries = [(pid, render(probes[pid], "postgres") or "") for pid in EMPTY]
+        assert {r["probe"]: r["measurement"] for r in measure(url, queries)} == EMPTY
+    finally:
+        with engine.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        engine.dispose()
+
+
+def test_an_empty_table_confirms_nothing_on_representative_data(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    results = _run(root, _empty_sqlite(tmp_path / "shop.db"))
+    before = _cited(root)
+    out = intake(root, results)
+    # the six, and the key_duplicates probes of the other two entities
+    assert sorted(out.read_no_row) == sorted(
+        [*PROBES.values(), "key-duplicates-order", "key-duplicates-customer-version"]
+    )
+    for probe in PROBES.values():
+        record = _record(root, probe)
+        assert record["status"] == "inferred", probe
+        assert record["note"] == READ_NO_ROW, probe
+        assert record["data_quality"] == "representative"
+        assert record["id"] not in _cited(root), probe
+        assert probe not in out.confirmed and probe not in out.out_of_range
+    assert _cited(root) == before  # no fact cites a record that read no row
+    # an empty table is not a violation: only the row_count probes, whose bound is one row,
+    # open a finding
+    findings = [load(p).data for p in sorted((root / "registers" / "findings").glob("*.yaml"))]
+    assert sorted(f["extensions"]["probe"] for f in findings) == [
+        "row-count-customer",
+        "row-count-customer-version",
+        "row-count-order",
+    ]
+    assert sorted(out.out_of_range) == sorted(f["extensions"]["probe"] for f in findings)
+    assert out.confirmed == [] and not out.failed and not out.rejected
+    # a second intake of the same file changes nothing
+    assert intake(root, results).written == []
+    assert runner.invoke(app, ["project", "--root", str(root)]).exit_code == 0
+    assert run_gate(root).passed, "\n".join(run_gate(root).lines())
+
+
+def test_an_empty_table_confirms_nothing_in_a_model_that_treats_synthetic_as_representative(
+    tmp_path: Path,
+) -> None:
+    root = _shop(tmp_path)
+    config = load(root / "factmodel.yaml").data
+    config["treat_synthetic_as_representative"] = True
+    (root / "factmodel.yaml").write_text(dump(config), encoding="utf-8")
+    intake(root, _run(root, _empty_sqlite(tmp_path / "shop.db"), "synthetic"))
+    for probe in PROBES.values():
+        assert _record(root, probe)["status"] == "inferred", probe
+
+
+def test_the_same_probes_on_rows_confirm_as_before(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    out = intake(root, _run(root, create_sqlite(tmp_path / "shop.db")))
+    assert out.read_no_row == []
+    # one order points to a missing customer, and one customer has two current versions
+    assert sorted(out.out_of_range) == [
+        "current-row-ties-customer-version",
+        "join-match-order-to-customer",
+    ]
+    for probe in PROBES.values():
+        record = _record(root, probe)
+        assert record["status"] == "confirmed", probe
+        assert "note" not in record, probe
+    for kind in ("key_duplicates", "fan_out", "value_set", "null_rate"):
+        assert _record(root, PROBES[kind])["id"] in _cited(root), kind
+    assert _record(root, PROBES["key_duplicates"])["measurement"] == {
+        "duplicate_keys": 0,
+        "rows_read": 5,
+    }
+
+
+def test_rows_without_a_key_are_not_rows_read(tmp_path: Path) -> None:
+    """A table with rows whose key is null in every row: the key check read no row."""
+    url = create_sqlite(tmp_path / "shop.db")
+    with sqlite3.connect(tmp_path / "shop.db") as conn:
+        conn.execute('UPDATE "Order" SET "CustomerId" = NULL')
+        conn.execute('UPDATE "Customer" SET "EmailHash" = NULL')
+    queries = {
+        "fan_out": build.fan_out("Order", ["CustomerId"]),
+        "key_duplicates": build.key_duplicates("Order", ["CustomerId"]),
+        "value_set": build.value_set("Customer", "EmailHash", ["h1"]),
+        "join_match": build.join_match("Order", "Customer", [("CustomerId", "CustomerId")]),
+    }
+    got = {
+        r["probe"]: r["measurement"]
+        for r in measure(
+            url, [(k, q.sql(dialect="sqlite", identify=True)) for k, q in queries.items()]
+        )
+    }
+    assert {k: build.rows_read(k, m) for k, m in got.items()} == dict.fromkeys(queries, 0)
+    assert got["join_match"]["target_rows"] == 5
+
+
+def test_the_cli_says_which_probes_read_no_row(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    results = _run(root, _empty_sqlite(tmp_path / "shop.db"))
+    result = runner.invoke(app, ["probe", "intake", str(results), "--root", str(root)])
+    assert result.exit_code == 0, result.output
+    assert "0 in range, 3 out of range, 0 failed, 0 rejected; " in result.output
+    line = "8 read no row: each record is inferred and confirms nothing\n"
+    assert line in result.output
+    assert "  read no row key-duplicates-customer\n" in result.output
+
+
+def test_the_cli_line_is_as_before_when_every_probe_read_rows(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    results = _run(root, create_sqlite(tmp_path / "shop.db"))
+    result = runner.invoke(app, ["probe", "intake", str(results), "--root", str(root)])
+    assert result.exit_code == 0, result.output
+    assert "9 in range, 2 out of range, 0 failed, 0 rejected; " in result.output
+    assert "read no row" not in result.output
+
+
+def test_rows_read_is_none_for_a_kind_or_a_record_without_the_key() -> None:
+    assert build.rows_read("key_duplicates", {"duplicate_keys": 0}) is None  # an older record
+    assert build.rows_read("key_duplicates", {"duplicate_keys": 0, "rows_read": 0}) == 0
+    assert build.rows_read("row_count", {"row_count": 0}) is None
+    assert build.rows_read("rollup", {"parents_compared": 0}) is None
+    assert build.rows_read("null_rate", {"row_count": 0, "non_null": 0}) == 0
+    assert build.rows_read("join_match", {"source_rows": 0, "orphans_left": 0}) == 0
+
+
+# fact status, on the layer of tests/test_status_measurement.py
+
+KEY = ("key", "areas(area_code)")
+JOIN = ("join", "employment.in-area")
+
+
+def test_status_puts_an_element_whose_probe_read_no_row_in_its_own_class(tmp_path: Path) -> None:
+    root = layer_model._model(tmp_path)
+    layer_model._generate(root)
+    empty = {
+        "key-duplicates-areas": {"duplicate_keys": 0, "rows_read": 0},
+        "join-match-employment-in-area": {
+            "source_rows": 0,
+            "orphans_left": 0,
+            "orphans_right": 0,
+            "target_rows": 0,
+        },
+        "fan-out-employment-in-area": {"max_fan_out": 0, "rows_read": 0},
+    }
+    layer_model._intake(root, empty, "representative", "2026-12-01")
+    classes = layer_model._classes(root)
+    assert classes[KEY] == classes[JOIN] == "read no row"
+    out = layer_model._cli("status", "--root", str(root))
+    assert "measured 0, inferred only 0, read no row 2, out of range 0, not run 5," in out
+    assert "    read no row: key areas(area_code)\n" in out
+    assert "    read no row: join employment.in-area\n" in out
+    action = (
+        "run the probes of 2 elements of layer employment on an environment that holds rows, "
+        "and take in the results"
+    )
+    assert f"  - {action}\n" in out
+    # a later run on rows moves the element to measured
+    rows = {
+        "key-duplicates-areas": {"duplicate_keys": 0, "rows_read": 4},
+        "join-match-employment-in-area": {
+            "source_rows": 5,
+            "orphans_left": 0,
+            "orphans_right": 0,
+            "target_rows": 4,
+        },
+        "fan-out-employment-in-area": {"max_fan_out": 1, "rows_read": 4},
+    }
+    layer_model._intake(root, rows, "representative", "2026-12-02")
+    classes = layer_model._classes(root)
+    assert classes[KEY] == classes[JOIN] == "measured"
+    assert "read no row 0," in layer_model._cli("status", "--root", str(root))
+
+
+def test_one_probe_that_read_no_row_is_enough(tmp_path: Path) -> None:
+    """A join has two probes; the join is not measured when one of them read no row."""
+    root = layer_model._model(tmp_path)
+    layer_model._generate(root)
+    mixed = {
+        "join-match-employment-in-area": {
+            "source_rows": 5,
+            "orphans_left": 0,
+            "orphans_right": 0,
+            "target_rows": 4,
+        },
+        "fan-out-employment-in-area": {"max_fan_out": 0, "rows_read": 0},
+    }
+    layer_model._intake(root, mixed, "representative", "2026-12-01")
+    assert layer_model._classes(root)[JOIN] == "read no row"
+
+
+def _by_hand(root: Path, measurement: dict[str, int], status_: str = "confirmed") -> None:
+    record = {
+        "id": "ev-by-hand",
+        "source": "stats-db",
+        "pin": "sqlite:stats@2026-12-01",
+        "measurement": measurement,
+        "status": status_,
+        "read_on": "2026-12-01",
+        "probe": "key-duplicates-areas",
+        "environment": "local",
+        "data_quality": "representative",
+    }
+    (root / "evidence" / "by-hand.yaml").write_text(
+        json.dumps({"kind": "evidence", "records": [record]}), encoding="utf-8"
+    )
+
+
+def test_a_record_without_a_row_count_keeps_its_status_and_is_counted(tmp_path: Path) -> None:
+    """A record written before the row count: confirmed stays confirmed, the element stays
+    measured, and fact status says how many such records there are."""
+    root = layer_model._model(tmp_path)
+    layer_model._generate(root)
+    _by_hand(root, {"duplicate_keys": 0})
+    assert load_model(root).evidence["ev-by-hand"].status == "confirmed"
+    assert layer_model._classes(root)[KEY] == "measured"
+    assert status(root).no_row_count == ["ev-by-hand"]
+    out = layer_model._cli("status", "--root", str(root))
+    assert "confirmed probe records without a row count: 1\n" in out
+    action = (
+        "run the probes of 1 confirmed records again, with the SQL fact probe generate writes "
+        "now, to record how many rows each read"
+    )
+    assert f"  - {action}\n" in out
+    # with the count the line is 0 and the action is gone
+    _by_hand(root, {"duplicate_keys": 0, "rows_read": 4})
+    assert status(root).no_row_count == []
+    out = layer_model._cli("status", "--root", str(root))
+    assert "confirmed probe records without a row count: 0\n" in out
+    assert "to record how many rows each read" not in out
+
+
+def test_a_confirmed_record_by_hand_that_read_no_row_is_not_measured(tmp_path: Path) -> None:
+    """Intake never writes it, but a person can: the class reads the count, not the status."""
+    root = layer_model._model(tmp_path)
+    layer_model._generate(root)
+    _by_hand(root, {"duplicate_keys": 0, "rows_read": 0})
+    assert layer_model._classes(root)[KEY] == "read no row"
+    assert status(root).no_row_count == []
+
+
+def test_an_inferred_record_without_a_row_count_is_not_counted(tmp_path: Path) -> None:
+    root = layer_model._model(tmp_path)
+    layer_model._generate(root)
+    _by_hand(root, {"duplicate_keys": 0}, "inferred")
+    assert layer_model._classes(root)[KEY] == "inferred only"
+    assert status(root).no_row_count == []

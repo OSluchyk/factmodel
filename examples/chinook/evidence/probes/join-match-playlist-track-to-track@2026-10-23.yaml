@@ -7,9 +7,11 @@ records:
     source_rows: 407
     orphans_left: 0
     orphans_right: 60
+    target_rows: 300
     match_rate: 1.0
   status: confirmed
   read_on: '2026-10-23'
   probe: join-match-playlist-track-to-track
+  probe_fingerprint: sha256:e335bb38ab4b8bde82cd44be7f23d265effc43ad04ec564d6c65cac71e61ab3e
   environment: local
   data_quality: synthetic

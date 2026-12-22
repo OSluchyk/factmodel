@@ -58,7 +58,17 @@ writer never shapes it; square brackets around a type name are dropped. An array
 text only when sqlglot reads that text to the element type the statement gave. The ``type_class`` is
 the class sqlglot's reading has in the dialect; the class of the text decides only when sqlglot's
 type has none (T-SQL ``timestamp`` is a row version, so ``binary``). A column without a type is a
-field of type ``UNKNOWN``, class ``other``. Two items sqlglot reads as a column are none and are not
+field of type ``UNKNOWN``, class ``other``. A column of a type the files create (``CREATE TYPE``,
+``CREATE DOMAIN``, a T-SQL alias type), in any file and in any order, has the class of that type,
+found by its name without its schema; its ``type`` stays the file's text. An alias or a domain has
+the class of its base type, an enum ``text`` (as the live engine's ``ENUM`` is), any other created
+type (a composite, an object type, a collection, a range) ``other``, and the created type wins
+over a name sqlglot knows, but in PostgreSQL, where a type of ``pg_catalog`` written without its
+schema wins, as the server decides. In PostgreSQL a built-in type written with the schema
+``pg_catalog`` (``pg_catalog.int4``, ``pg_catalog.money``) is read as the name without it;
+``pg_catalog.char`` is the one-byte ``"char"``. No other dialect reads a schema on a built-in type.
+A column of class ``other`` whose type no file creates and sqlglot does not know is listed under
+``extensions.types_not_known``. Two items sqlglot reads as a column are none and are not
 held: in T-SQL an item that begins with the unquoted word ``INDEX`` (an inline index; a column of
 that name is written ``[INDEX]``), and in Oracle an item that begins ``SUPPLEMENTAL LOG``. A column
 whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left out, with
@@ -236,6 +246,7 @@ from factmodel.adapters.git.words import (
     inline_unique,
     is_a,
     read_table,
+    single,
     statements,
     table_word,
     view_words,
@@ -252,6 +263,8 @@ PARSER_TYPES = "types_from_parser"
 NOT_READ = "statements_not_read"
 # the snapshot key that lists the schemas of the objects held, when there are two or more
 SCHEMAS = "schemas_read_as_one"
+# the snapshot key that lists the columns of a type that no file creates and sqlglot does not know
+NOT_KNOWN = "types_not_known"
 
 
 def _git_env() -> dict[str, str]:
@@ -1886,6 +1899,221 @@ def _type(
     return text, cls, repeated, found
 
 
+# --- types the files create ------------------------------------------------------------------
+
+# the words between CREATE and TYPE or DOMAIN
+_TYPE_HEAD = frozenset({"OR", "REPLACE", "ALTER", "EDITIONABLE", "NONEDITIONABLE"})
+# the words that end the base type of an alias or a domain: a constraint, a collation, a default
+_BASE_ENDS = NEXT_STATEMENT | {"NULL", "NOT", "COLLATE", "DEFAULT", "CONSTRAINT", "CHECK"}
+# PostgreSQL: the types of pg_catalog (base, range and multirange) and the words of its grammar
+# that name one. pg_catalog is searched first, so such a name, written without its schema, is
+# the built-in type whatever type of that name the files create. A test compares both lists
+# with a PostgreSQL server.
+POSTGRES_TYPES = frozenset(
+    {
+        *("aclitem", "bit", "bool", "box", "bpchar", "bytea", "char", "cid", "cidr", "circle"),
+        *("date", "datemultirange", "daterange", "float4", "float8", "gtsvector", "inet"),
+        *("int2", "int4", "int4multirange", "int4range", "int8", "int8multirange", "int8range"),
+        *("interval", "json", "jsonb", "jsonpath", "line", "lseg", "macaddr", "macaddr8"),
+        *("money", "name", "numeric", "nummultirange", "numrange", "oid", "path"),
+        *("pg_brin_bloom_summary", "pg_brin_minmax_multi_summary", "pg_dependencies"),
+        *("pg_lsn", "pg_mcv_list", "pg_ndistinct", "pg_node_tree", "pg_snapshot", "point"),
+        *("polygon", "refcursor", "regclass", "regcollation", "regconfig", "regdictionary"),
+        *("regnamespace", "regoper", "regoperator", "regproc", "regprocedure", "regrole"),
+        *("regtype", "text", "tid", "time", "timestamp", "timestamptz", "timetz"),
+        *("tsmultirange", "tsquery", "tsrange", "tstzmultirange", "tstzrange", "tsvector"),
+        *("txid_snapshot", "uuid", "varbit", "varchar", "xid", "xid8", "xml"),
+    }
+)
+POSTGRES_TYPE_WORDS = frozenset(
+    {
+        *("bigint", "boolean", "character", "dec", "decimal", "float", "int", "integer"),
+        *("nchar", "real", "smallint"),
+    }
+)
+# PostgreSQL: a type written with the schema pg_catalog (``pg_catalog.int4``,
+# ``"pg_catalog"."timestamptz"(3)``): the name, and the modifiers. The schema is pg_catalog
+# unquoted in any case, or quoted as is; the name is one of POSTGRES_TYPES, unquoted in any case
+# or quoted as is. A word of the grammar (``integer``) names no type of pg_catalog.
+_CATALOG_TYPE = re.compile(
+    r'(?:(?i:pg_catalog)|"pg_catalog")\s*\.\s*("[^"]+"|[^\W\d][\w$]*)(\s*\(.*\))?',
+    re.DOTALL,
+)
+# the base an enum has in ``created_types``: its labels are text, as the live engine's ENUM is
+ENUM = "\0enum"
+_NAME_PART = r'"(?:[^"]|"")+"|`[^`]+`|[^\W\d][\w$#@]*'
+_TYPE_NAME = re.compile(rf"(?:{_NAME_PART})(?:\s*\.\s*(?:{_NAME_PART}))*")
+
+
+def created_types(text: str, tokens: list[Token], dialect: str) -> dict[str, str | None]:
+    """The types a statement creates, by name (the last part, any case): the text of the base
+    type of an alias or a domain, as the file writes it, ``ENUM`` for an enum (``AS ENUM``), or
+    None for any other type (a composite, an object type, a collection, a range, a base type).
+    Read from the words:
+    ``CREATE [OR REPLACE] TYPE <name> FROM <base>`` (T-SQL), ``CREATE TYPE <name> AS <base>``
+    (DuckDB, but ``AS ENUM``), ``CREATE DOMAIN <name> [AS] <base>`` (PostgreSQL). The base ends
+    at a constraint, a collation or a default; ``CREATE TYPE BODY`` creates no type."""
+    tokens = single(tokens)
+    out: dict[str, str | None] = {}
+    depth = 0
+    for k, tok in enumerate(tokens):
+        depth += (tok.token_type in OPEN) - (tok.token_type in CLOSE)
+        if depth or tok.token_type != TokenType.CREATE:
+            continue
+        j = k + 1
+        while j < len(tokens) and word(tokens[j]) in _TYPE_HEAD:
+            j += 1
+        if j >= len(tokens) or word(tokens[j]) not in ("TYPE", "DOMAIN"):
+            continue
+        domain = word(tokens[j]) == "DOMAIN"
+        j += 1
+        if [word(t) for t in tokens[j : j + 3]] == ["IF", "NOT", "EXISTS"]:
+            j += 3
+        if j >= len(tokens) or word(tokens[j]) == "BODY":
+            continue
+        name = tokens[j]
+        j += 1
+        while j + 1 < len(tokens) and tokens[j].token_type == TokenType.DOT:
+            name, j = tokens[j + 1], j + 2
+        rest = tokens[j:]
+        head = word(rest[0]) if rest else ""
+        if domain:
+            base = rest[1:] if head == "AS" else rest
+        elif (head == "FROM" and is_a(dialect, TSQL)) or (
+            head == "AS" and is_a(dialect, DuckDB) and len(rest) > 1 and word(rest[1]) != "ENUM"
+        ):
+            base = rest[1:]
+        elif head == "AS" and len(rest) > 1 and word(rest[1]) == "ENUM":
+            out[name.text.casefold()] = ENUM
+            continue
+        else:
+            base = []
+        end, level = 0, 0
+        while end < len(base):
+            level += (base[end].token_type in OPEN) - (base[end].token_type in CLOSE)
+            if level <= 0 and end and word(base[end]) in _BASE_ENDS:
+                break
+            end += 1
+        out[name.text.casefold()] = _source(text, base[:end], brackets=True) or None
+    return out
+
+
+def _type_name(text: str) -> tuple[str, str, bool] | None:
+    """A type text that is a name alone, with or without its schema: (the schema part, the
+    last part without quotes, whether that part is quoted). None for anything else: a length,
+    an array, two words."""
+    if not _TYPE_NAME.fullmatch(text):
+        return None
+    parts = re.findall(_NAME_PART, text)
+    last = parts[-1]
+    quoted = last[0] in '"`'
+    schema = ".".join(p.strip('"`') for p in parts[:-1])
+    return schema, last[1:-1].replace('""', '"') if quoted else last, quoted
+
+
+class _Made:
+    """The types the files of a snapshot create, and the class a column of one has: the class
+    of the base type for an alias or a domain, ``text`` for an enum (the class the live engine's
+    ENUM has), ``other`` for any other type. A type made from
+    another one the files create takes its class."""
+
+    def __init__(self, made: dict[str, str | None], dialect: str) -> None:
+        self.made, self.dialect = made, dialect
+        self.classes: dict[str, str] = {}
+        self.known: dict[str, bool] = {}
+
+    def created(self, text: str) -> str | None:
+        """The key of the created type a type text names; None when it names none. In
+        PostgreSQL a built-in type of that name wins unless the text writes another schema."""
+        found = _type_name(text)
+        if found is None:
+            return None
+        schema, name, quoted = found
+        if is_a(self.dialect, Postgres):
+            if schema.lower() == "pg_catalog":
+                return None
+            built_in = name in POSTGRES_TYPES if quoted else name.lower() in POSTGRES_TYPES
+            if not schema and (built_in or (not quoted and name.lower() in POSTGRES_TYPE_WORDS)):
+                return None
+        key = name.casefold()
+        return key if key in self.made else None
+
+    def built_in(self, text: str) -> str | None:
+        """The type text without its schema when it names a built-in type with the dialect's
+        catalog schema (PostgreSQL ``pg_catalog.money`` is ``money``); None otherwise. Only
+        PostgreSQL: DuckDB, T-SQL and the other dialects keep sqlglot's reading."""
+        if not is_a(self.dialect, Postgres):
+            return None
+        match = _CATALOG_TYPE.fullmatch(text.strip())
+        if match is None:
+            return None
+        name, modifiers = match.group(1), match.group(2) or ""
+        plain = name[1:-1] if name.startswith('"') else name.lower()
+        if plain not in POSTGRES_TYPES:
+            return None
+        # the word char of the grammar is bpchar; pg_catalog.char is the one-byte type "char"
+        return ('"char"' if plain == "char" else plain) + modifiers
+
+    def class_of(self, text: str, seen: frozenset[str] = frozenset()) -> str | None:
+        """The class of a column whose type text names a created type; None when it names none."""
+        key = self.created(text)
+        if key is None:
+            return None
+        if key not in self.classes:
+            base = self.made[key]
+            if base == ENUM:
+                self.classes[key] = "text"
+            elif base is None or key in seen:
+                self.classes[key] = "other"
+            else:
+                within = self.class_of(base, seen | {key})
+                self.classes[key] = within if within is not None else self._read(base)[0]
+        return self.classes[key]
+
+    def _read(self, text: str) -> tuple[str, bool]:
+        """The class sqlglot's reading of a type text has, and whether sqlglot reads it as a type
+        it does not know. A built-in type written with the catalog schema is read without it."""
+        text = self.built_in(text) or text
+        try:
+            with _sqlglot_reads():
+                made = sqlglot.parse_one(f"CREATE TABLE t (c {text})", read=self.dialect)
+        except (ParseError, TokenError):
+            return "other", False
+        schema = made.this if isinstance(made, exp.Create) else None
+        column = schema.expressions[0] if isinstance(schema, exp.Schema) else None
+        kind = column.args.get("kind") if isinstance(column, exp.ColumnDef) else None
+        if not isinstance(kind, exp.DataType):
+            return type_class(text), False
+        _, cls, repeated, _ = _type(kind, text, self.dialect)
+        return ("array" if repeated else cls), kind.this == exp.DataType.Type.USERDEFINED
+
+    def unknown(self, text: str) -> bool:
+        """Whether sqlglot reads a type text as a type it does not know."""
+        if text not in self.known:
+            self.known[text] = self._read(text)[1]
+        return self.known[text]
+
+    def apply(self, objects: list[dict[str, Any]]) -> list[str]:
+        """Give each column of a created type its class; ``type`` stays the file's text. The
+        columns (``<table>.<column>``) of class ``other`` whose type no file creates and
+        sqlglot does not know."""
+        unknown: list[str] = []
+        for obj in objects:
+            for column in obj.get("fields") or []:
+                text = column.get("type") or "UNKNOWN"
+                if text == "UNKNOWN":
+                    continue
+                cls = self.class_of(text)
+                if cls is not None:
+                    column["type_class"] = cls
+                    continue
+                if self.built_in(text) is not None:
+                    column["type_class"] = self._read(text)[0]
+                if column.get("type_class") == "other" and self.unknown(text):
+                    unknown.append(f"{obj['name']}.{column['name']}")
+        return unknown
+
+
 def _description(node: exp.Expr | None) -> str | None:
     """A comment or description carried by a column constraint or a table property."""
     if isinstance(node, exp.CommentColumnConstraint | exp.SchemaCommentProperty):
@@ -2368,6 +2596,7 @@ class _Reading:
     schemas: dict[str, str] = field(default_factory=dict)  # the schema part of each name
     fallbacks: list[str] = field(default_factory=list)  # columns that keep sqlglot's type text
     in_part: list[str] = field(default_factory=list)
+    types: dict[str, str | None] = field(default_factory=dict)  # the types it creates
 
 
 def read_ddl(
@@ -2378,6 +2607,7 @@ def read_ddl(
     later: list[tuple[str, list[dict[str, Any]], int]] | None = None,
     lines: dict[str, int] | None = None,
     in_part: list[str] | None = None,
+    not_known: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Snapshot objects for every CREATE TABLE and CREATE VIEW in ``text``, and the columns
     (``<object>.<field>``) whose type text the file writes was not found, so they hold
@@ -2395,6 +2625,10 @@ def read_ddl(
     name with a space or a dot), and ``<table>`` for a table that lost a table-level item or a
     key, took columns from another table, or stood in a part sqlglot could not parse, and for a
     view that lost a column. Each entry comes once.
+
+    A column of a type the text creates has the class of that type (``_Made``); ``not_known``
+    gets ``<table>.<column>`` for a column of a type the text does not create and sqlglot does
+    not know.
 
     Keys and descriptions written after or before their CREATE join it, and so does what
     switches a key off. Keys for a table this text does not create go to ``later`` as (table,
@@ -2420,6 +2654,9 @@ def read_ddl(
     if in_part is not None:
         found = [*reading.in_part, *sorted(set(joined.in_part)), *left_out]
         in_part += dict.fromkeys(found)
+    unknown = _Made(reading.types, dialect).apply(list(reading.objects.values()))
+    if not_known is not None:
+        not_known += unknown
     return list(reading.objects.values()), reading.fallbacks
 
 
@@ -2520,6 +2757,9 @@ class _Reader:
     def _statement(self, part: _Part) -> None:
         statement, tokens, pieces = part.statement, part.tokens, part.pieces
         first = tokens[0].start
+        if statement is not None or not (_routine(tokens) or _opens_body(tokens)):
+            # a type the statement creates: its columns get their class once all is read
+            self.out.types |= created_types(self.clean, tokens, self.dialect)
         if isinstance(statement, exp.Comment):
             if (said := _comment(statement, first)) is not None:
                 self._say(said)
@@ -2641,6 +2881,7 @@ class GitAdapter:
         said: list[Said] = []
         places: dict[str, str] = {}
         schemas: set[str] = set()
+        made: dict[str, str | None] = {}
         for path in files.paths:
             # with no include, a name that ends in .sql in any case (Windows tools write .SQL)
             name = path if source.include else path.lower()
@@ -2658,6 +2899,7 @@ class GitAdapter:
             in_part += found.in_part
             parser_types += found.fallbacks
             schemas |= set(found.schemas.values()) - {""}
+            made |= found.types
             for name, obj in found.objects.items():
                 place = f"{path}:{found.lines[name]}"
                 if name in places:
@@ -2678,6 +2920,8 @@ class GitAdapter:
         in_part = joined.in_part
         # a key of another file may use a column the model cannot hold
         in_part += unheld(objects)
+        # a type created in any file, before or after the table that uses it
+        unknown = _Made(made, dialect).apply(objects)
         document: dict[str, Any] = {
             "kind": "snapshot",
             "source": source.id,
@@ -2701,6 +2945,9 @@ class GitAdapter:
         if len(schemas) > 1:
             # a name stands without its schema: the objects of these are read as of one
             document["extensions"][SCHEMAS] = sorted(schemas)
+        if unknown:
+            # columns of class `other` whose type no file creates and sqlglot does not know
+            document["extensions"][NOT_KNOWN] = sorted(set(unknown))
         return Snapshot.model_validate(document)
 
     def quote(

@@ -160,13 +160,19 @@ def _newest(records: list[EvidenceRecord]) -> EvidenceRecord | None:
 
 
 def _records(model: Model, kind: str, entity: str, fact: str) -> list[EvidenceRecord]:
-    """The probe evidence of every probe of the model of this kind on this fact."""
-    ids = {
-        p.id
+    """The probe evidence of every probe of the model of this kind on this fact: the records
+    that stand as results of the probe as it is now (D-033)."""
+    from factmodel.probes import results_of  # the probes module reads this package
+
+    found = {
+        p.id: p
         for p in model.probes.values()
         if p.probe_kind == kind and p.fact == fact and (p.entity in (None, entity))
     }
-    return [r for r in model.evidence.values() if r.probe in ids]
+    out: list[EvidenceRecord] = []
+    for probe in found.values():
+        out += results_of(probe, (r for r in model.evidence.values() if r.probe == probe.id))
+    return out
 
 
 def _number(measurement: dict[str, float], key: str) -> int | None:
@@ -222,6 +228,41 @@ def unmatched(model: Model, ref: str) -> Unmatched:
     )
     without_source = None if filtered else _number(measured, "orphans_right")
     return Unmatched(without_target, without_source, match.pin)
+
+
+def shipped_unmatched(root: Path, layer_path: str, ref: str) -> Unmatched:
+    """The counts of a join as the layer's shipped ``generated/joins.tsv`` holds them: what a
+    folder without ``evidence/`` (a release that does not export it) reads (issue #49). Nothing
+    is measured when the file, its columns or the row are missing, or a cell does not read."""
+    path = root / Path(layer_path).parent / LAYER_JOINS
+    if not path.is_file():
+        return Unmatched()
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if len(lines) < 2 or lines[0] != GENERATED_HEADER:
+        return Unmatched()
+    columns = lines[1].split("\t")
+    if any(c not in columns for c in ("relationship", *UNMATCHED_COLUMNS)):
+        return Unmatched()
+    for line in lines[2:]:
+        cells = line.split("\t")
+        if len(cells) != len(columns):
+            continue
+        row = dict(zip(columns, cells, strict=True))
+        if row["relationship"] != ref:
+            continue
+        pin = row["measured_on"]
+        if pin in (NOT_MEASURED, EMPTY, ""):
+            return Unmatched()
+
+        def count(cell: str) -> int | None:
+            return int(cell) if cell.isdigit() else None
+
+        return Unmatched(
+            count(row["source_rows_without_target"]),
+            count(row["target_rows_without_source"]),
+            pin,
+        )
+    return Unmatched()
 
 
 def write_files(root: Path, files: Mapping[str, str]) -> list[Path]:

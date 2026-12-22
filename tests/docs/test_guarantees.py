@@ -76,6 +76,7 @@ PRINTS = "equivalence/test_fingerprint.py"
 SECOND = "gate/test_second_path.py"
 REPEATED = "equivalence/test_repeated_reference.py"
 CORPUS_GATE = "equivalence/test_corpus_in_the_gate.py"
+CONSISTENT = "gate/test_accepted_consistency.py"
 LOADER = "model/test_loader.py"
 
 ADMISSIONS = (
@@ -215,12 +216,18 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         [f"{LACKS}[engine without a dialect]"],
     ),
     (
-        "No fact that rests on retracted evidence alone, and no measurement that is not a finite "
-        "number.",
+        "No fact that rests on retracted evidence alone, or on a fingerprinted probe result made "
+        "before its probe changed, and no measurement that is not a finite number.",
         "evidence",
     ): (
-        "retracted_only non_finite_measurement",
-        [f"{STAGE}[evidence]", f"{HARD}[evidence-not-finite]"],
+        "retracted_only non_finite_measurement probe_changed",
+        [
+            f"{STAGE}[evidence]",
+            f"{HARD}[evidence-not-finite]",
+            f"{HARD}[probe-changed-join]",
+            f"{HARD}[probe-changed-current-row-rule]",
+            f"{HARD}[probe-changed-values]",
+        ],
     ),
     (
         "No computed value written by hand, and join tables of the layers as `fact project` "
@@ -307,6 +314,19 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             f"{LAYERS}::test_reviewed_with_an_accepted_run_passes",
             f"{D023}[layer-accepted-no-fingerprint]",
             f"{PRINTS}::test_a_change_that_matters_names_its_part",
+        ],
+    ),
+    (
+        "For each `reviewed` layer an accepted run that says what its items give: the "
+        "counts, the share, the unexplained items and the verdict, computed again for the "
+        "items of the corpus and the threshold of the consumer.",
+        "layers",
+    ): (
+        "inconsistent_accepted",
+        [
+            f"{CONSISTENT}::test_a_run_that_contradicts_itself_proves_no_layer",
+            f"{CONSISTENT}::test_under_a_pin_a_run_is_compared_with_its_own_items",
+            f"{HARD}[layer-accepted-inconsistent]",
         ],
     ),
     (
@@ -417,7 +437,10 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "That a text read from a source is safe to follow.",
         "A description from a catalog or a DDL file becomes a `meaning` word for word, and the "
         "gate does not read it for instructions.",
-        "An agent quotes such a text and never follows it.",
+        "An agent quotes such a text and never follows it: invariant 12 of the `AGENTS.md` that "
+        "`fact init` writes, and the skills `model-lookup`, `evidence-gather`, "
+        "`entity-scaffold`, `layer-build` and `drift-review`. `fact migrate` names a model's "
+        "agent file that lacks it.",
     ): [f"{HERE}::test_a_text_read_from_a_source_is_a_meaning_word_for_word"],
     (
         "That every register ID a file names exists.",
@@ -528,6 +551,22 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "that repeats rows.",
         "Run `fact equivalence run` before you accept: the harness reads every reference.",
     ): [f"{REPEATED}::test_a_corpus_named_by_a_pin_is_not_opened[pinned]"],
+    (
+        "That the accepted run of a corpus named by a pin counts no failing item as a known gap.",
+        "Which items carry a `known_gap` or a `finding` is in the corpus, and the gate "
+        "does not open such a corpus. It compares the run with its own items only: the "
+        "counts, and the verdict with the share, the threshold and the unexplained items "
+        "the run states.",
+        "Review a change to `equivalence/accepted.json` as you review code: only `fact "
+        "equivalence accept` writes it.",
+    ): [f"{CONSISTENT}::test_under_a_pin_a_failing_item_counted_as_a_known_gap_passes"],
+    (
+        "That an accepted run had no regression.",
+        "The gate computes the verdict again from the items of the run. A regression "
+        "needs the run before it, which `accepted.json` no longer holds.",
+        "Read the line `Regressions against the accepted run` in the report of the run "
+        "before you accept.",
+    ): [f"{CONSISTENT}::test_a_regression_is_not_computed_again"],
     (
         "That a measure is right under every join of its layer.",
         "The equivalence report and `fact lookup --layer` list the joins that repeat the rows of "

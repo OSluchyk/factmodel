@@ -10,5 +10,6 @@ records:
   status: confirmed
   read_on: '2026-10-23'
   probe: null-rate-track-genre-id
+  probe_fingerprint: sha256:38d519b11b47bb093e9005f8fb2d04b17ba7cb608cdcb296f36a325a1208a05e
   environment: local
   data_quality: synthetic

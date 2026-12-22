@@ -6,6 +6,10 @@ joins are resolved relationships between entities the layer reads; concepts and 
 and use only the layer's fields; every inherited hazard is listed; a measure that excludes
 suppressed cells names its companion; a reviewed layer has an accepted equivalence run.
 
+D-021: the verdict of an accepted run follows from its items. The stage computes it again from
+the items, with the harness's own functions, and a run that says another thing than its items
+give proves nothing: the D-023 and D-029 checks against it are skipped.
+
 D-023: every ``untested`` entry names an element of the layer, once. A reviewed layer's
 accepted run holds coverage; every enforced element (entities, evaluated joins, field concepts,
 measures) that no passing item uses has an ``untested`` entry; and no entry names an enforced
@@ -22,6 +26,7 @@ from pathlib import Path
 
 from factmodel.core import fan_out
 from factmodel.equivalence import fingerprint as prints
+from factmodel.equivalence import harness
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import CorpusError, read_corpus
 from factmodel.gate.runner import GateContext
@@ -70,6 +75,10 @@ HINTS = {
         "the files changed since the accepted run: run fact equivalence run and fact "
         "equivalence accept again. Every file in the folder of the consumer's interface counts, "
         "tracked by git or not (D-027)"
+    ),
+    "inconsistent_accepted": (
+        "run fact equivalence run and fact equivalence accept again; equivalence/accepted.json "
+        "is written by fact equivalence accept only, never by hand (D-021)"
     ),
     "bad_values_table": "give every row one value per column, or name a layer entity's fields",
     "bad_rollup": (
@@ -133,6 +142,10 @@ def _untested(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssu
     if stale:
         yield from stale
         return
+    contradicted = list(_consistent(ctx, layer, issue))
+    if contradicted:
+        yield from contradicted
+        return
     yield from _repeated_references(ctx, layer, issue)
     tested = accepted_tested(ctx.root, layer.id)
     if tested is None:
@@ -154,6 +167,25 @@ def _untested(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssu
         if key in enforced and key in tested:
             message = f"a passing corpus item uses {entry.kind} {entry.id!r}"
             yield issue("stale_untested", ["untested", i], message)
+
+
+def _consistent(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
+    """D-021: the accepted run says what its items give. The corpus gives the item ids, the
+    modes and which items carry a known gap or a finding; a corpus named by a pin is not
+    opened, and then the run is compared with its own items only. Regressions are not
+    computed again: they need the run before this one."""
+    folder = prints.corpus_folder(ctx.root, ctx.model, layer)
+    corpus = None
+    if not prints.pinned(ctx.model, layer):
+        try:
+            corpus = read_corpus(folder) if folder is not None and folder.is_dir() else []
+        except CorpusError:
+            return  # the fingerprint check has said that the corpus does not read
+    run = _runs(ctx.root).get(layer.id, {})
+    threshold = harness.threshold_of(ctx.model.consumers.get(layer.consumer))
+    for found in harness.disagreements(run, layer.id, threshold, corpus):
+        message = f"the accepted run of {layer.id!r} contradicts itself: {found}"
+        yield issue("inconsistent_accepted", ["status"], message)
 
 
 def _repeated_references(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:

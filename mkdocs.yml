@@ -36,6 +36,7 @@ nav:
       - Versioning: spec/VERSIONING.md
       - Roadmap: spec/ROADMAP.md
       - Core changes: spec/CORE-CHANGES.md
+      - Standards: spec/STANDARDS.md
   - Decisions: decisions/README.md
   - Reference:
       - CLI: reference/cli.md

@@ -120,6 +120,91 @@ class RunResult:
         return out
 
 
+def threshold_of(consumer: Consumer | None) -> float:
+    """The share a layer of this consumer is proven at (D-021)."""
+    if consumer is None or consumer.threshold is None:
+        return DEFAULT_THRESHOLD
+    return consumer.threshold
+
+
+def _number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def disagreements(
+    run: dict[str, Any], layer_id: str, threshold: float, corpus: list[CorpusItem] | None
+) -> list[str]:
+    """Where a recorded run says another thing than its own items give (D-021): the verdict of
+    a run is computed here from its items, with the functions that wrote it, and compared with
+    what the run holds. ``corpus`` gives the item ids, the modes, and ``known_gap`` and
+    ``finding``; None for a corpus that is not opened, and then only what needs none of them is
+    compared. Regressions are not recomputed: they need the run before this one."""
+    modes = vocabulary.load()["equivalence_mode"]
+    items = run.get("items")
+    if not isinstance(items, dict) or not all(
+        isinstance(v, dict) and v.get("mode") in modes and v.get("outcome") in OUTCOMES
+        for v in items.values()
+    ):
+        return ["its items do not read as a mode and an outcome each"]
+    explained = {i.id: i for i in corpus or []}
+    result = RunResult(layer_id, "", "", "", "", threshold=threshold)
+    for item_id, row in items.items():
+        known = explained.get(item_id)
+        result.items.append(
+            ItemResult(
+                item_id,
+                row["mode"],
+                row["outcome"],
+                known_gap=known is not None and known.known_gap is not None,
+                finding=known.finding if known is not None else None,
+            )
+        )
+    found = []
+    if run.get("counts") != result.counts():
+        found.append("counts is not the count of its items by mode and outcome")
+    recorded = run.get("threshold")
+    if not _number(recorded) or recorded != threshold:
+        found.append(f"threshold is {recorded!r}, and the consumer gives {threshold}")
+    share: Any = run.get("share")
+    unexplained = run.get("unexplained")
+    proven = run.get("proven") is True
+    if corpus is None:
+        failing = {i.id for i in result.items if i.outcome != "pass"}
+        proving = any(i.outcome == "pass" and i.mode in PROVING_MODES for i in result.items)
+        if not _number(share) or (not proving and share != 0):
+            found.append(f"share is {share!r}, and no share of its items is that")
+        if not isinstance(unexplained, list) or not set(map(str, unexplained)) <= failing:
+            found.append("unexplained names an item that is not among its failing items")
+        elif _number(share) and proven != (float(share) >= threshold and not unexplained):
+            found.append(
+                f"proven is {str(proven).lower()}, and its share {share!r}, threshold "
+                f"{threshold} and {len(unexplained)} unexplained items give another verdict"
+            )
+        return found
+    ids = set(explained)
+    for what, changed in (
+        ("lack corpus items", ids - set(items)),
+        ("hold items the corpus lacks", set(items) - ids),
+        (
+            "give another mode than the corpus to",
+            {k for k in ids & set(items) if items[k]["mode"] != explained[k].mode},
+        ),
+    ):
+        if changed:
+            found.append(f"its items {what}: {', '.join(sorted(changed))}")
+    if not _number(share) or share != result.share():
+        found.append(f"share is {share!r}, and its items give {result.share()}")
+    if unexplained != result.unexplained():
+        named = ", ".join(result.unexplained()) or "none"
+        found.append(f"unexplained differs from what its items give: {named}")
+    if proven != result.proven():
+        found.append(
+            f"proven is {str(proven).lower()}, and its items give a share of {result.share()} "
+            f"at threshold {threshold} with {len(result.unexplained())} unexplained"
+        )
+    return found
+
+
 @dataclass(frozen=True)
 class Setup:
     layer: Layer
@@ -210,8 +295,9 @@ def run(
 
 
 def _result(s: Setup, source: str, dialect: str, ran_on: str) -> RunResult:
-    threshold = s.consumer.threshold if s.consumer.threshold is not None else DEFAULT_THRESHOLD
-    return RunResult(s.layer.id, s.consumer.id, source, dialect, ran_on, threshold=threshold)
+    return RunResult(
+        s.layer.id, s.consumer.id, source, dialect, ran_on, threshold=threshold_of(s.consumer)
+    )
 
 
 def _repeats(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:

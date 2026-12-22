@@ -13,4 +13,5 @@ sql: SELECT (SELECT COUNT(*) FROM "Track" AS "s" WHERE NOT "s"."MediaTypeId" IS
   "s"."MediaTypeId" IS NULL AND NOT EXISTS(SELECT 1 FROM "MediaType" AS "t" 
   WHERE "s"."MediaTypeId" = "t"."MediaTypeId")) AS "orphans_left", (SELECT 
   COUNT(*) FROM "MediaType" AS "t" WHERE NOT EXISTS(SELECT 1 FROM "Track" AS "s"
-  WHERE "s"."MediaTypeId" = "t"."MediaTypeId")) AS "orphans_right"
+  WHERE "s"."MediaTypeId" = "t"."MediaTypeId")) AS "orphans_right", (SELECT 
+  COUNT(*) FROM "MediaType" AS "t") AS "target_rows"

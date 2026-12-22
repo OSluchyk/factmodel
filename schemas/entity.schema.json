@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:factmodel:schema:entity:2.4.0",
+  "$id": "urn:factmodel:schema:entity:2.5.0",
   "title": "Entity",
   "description": "One table, view or object on the platform, with its fields and outgoing relationships.",
   "type": "object",
@@ -225,6 +225,9 @@
         "probe": {
           "$ref": "#/$defs/slug"
         },
+        "probe_fingerprint": {
+          "$ref": "#/$defs/probe_fingerprint"
+        },
         "environment": {
           "$ref": "#/$defs/slug"
         },
@@ -286,6 +289,18 @@
             "required": [
               "environment",
               "data_quality"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "probe_fingerprint"
+            ]
+          },
+          "then": {
+            "required": [
+              "probe"
             ]
           }
         }
@@ -411,6 +426,11 @@
       "description": "The exact version read; the format depends on the source kind.",
       "type": "string",
       "pattern": "^\\S.*@\\S+$"
+    },
+    "probe_fingerprint": {
+      "description": "What the probe tested when it gave this result, its query and expected bounds as one hash (D-033).",
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
     },
     "quote": {
       "description": "A verbatim quote, at most 40 words.",

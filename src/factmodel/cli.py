@@ -25,7 +25,7 @@ from factmodel.adapters.base import (
     with_date,
 )
 from factmodel.adapters.export import KEYS_NOT_READ, ExportAdapter
-from factmodel.adapters.git import NOT_READ, PARSER_TYPES, SCHEMAS, GitAdapter
+from factmodel.adapters.git import NOT_KNOWN, NOT_READ, PARSER_TYPES, SCHEMAS, GitAdapter
 from factmodel.core import derived
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import harness
@@ -226,8 +226,34 @@ def demo(
 
 
 @app.command("migrate")
-def migrate_command(root: RootOption = Path(".")) -> None:
+def migrate_command(
+    root: RootOption = Path("."),
+    stamp: Annotated[
+        bool,
+        typer.Option(
+            "--stamp-probe-fingerprints",
+            help="Write into each probe record without a fingerprint the fingerprint of its "
+            "probe as it is now: you state that the record was made by that probe (D-033).",
+        ),
+    ] = False,
+) -> None:
     """Report the model's framework version, the installed schema version, and compatibility."""
+    if stamp:
+        try:
+            stamped, left = migrate.stamp(root)
+        except migrate.StampRefused as error:
+            typer.echo(str(error), err=True)
+            raise typer.Exit(1) from error
+        typer.echo(f"{_n(len(stamped), 'probe record')} stamped with the fingerprint of its probe")
+        for record_id in stamped:
+            typer.echo(f"  {record_id}")
+        if left:
+            typer.echo(
+                f"{_n(len(left), 'probe record')} not stamped: not found under records of a "
+                "file; add probe_fingerprint to each by hand"
+            )
+        for record_id in left:
+            typer.echo(f"  {record_id}")
     result = migrate.report(root)
     for line in result.lines():
         typer.echo(line)
@@ -344,6 +370,13 @@ def snapshot_command(
         typer.echo(
             f"{len(partly)} {'table or column' if len(partly) == 1 else 'tables and columns'} "
             f"read in part (extensions.{IN_PART})"
+        )
+    unknown = extensions.get(NOT_KNOWN) or []
+    if unknown:
+        # a type no file creates and sqlglot does not know: the class `other` says nothing
+        typer.echo(
+            f"{len(unknown)} {'column' if len(unknown) == 1 else 'columns'} of a type no file "
+            f"creates and sqlglot does not know (extensions.{NOT_KNOWN})"
         )
     schemas = extensions.get(SCHEMAS) or []
     if schemas:
@@ -545,7 +578,15 @@ def probe_run(
         "data_quality": data_quality,
         "ran_on": day,
     }
-    rows = [header, *sql_adapter.measure(url, queries)]
+    prints = {p.id: probes_module.fingerprint(p) for p in probes}
+    measured = sql_adapter.measure(url, queries)
+    # D-033: each line says which version of the probe made it
+    results = [
+        {"probe": r["probe"], "probe_fingerprint": prints[r["probe"]]}
+        | {k: v for k, v in r.items() if k != "probe"}
+        for r in measured
+    ]
+    rows = [header, *results]
     path = root / "probes" / "results" / f"{source.id}@{day}.jsonl"
     repo.write_text_if_changed(path, "".join(json.dumps(r, sort_keys=False) + "\n" for r in rows))
     failed = sum(1 for r in rows[1:] if "error" in r)
@@ -559,7 +600,9 @@ def probe_intake(
     results: Annotated[Path, typer.Argument(help="A results file (JSON lines).")],
     root: RootOption = Path("."),
 ) -> None:
-    """Turn probe results into evidence; cite in-range results, open findings for the rest."""
+    """Turn probe results into evidence; cite in-range results, open findings for results out
+    of range. A probe that read no row confirms nothing, and a result made by another version
+    of the probe is rejected."""
     try:
         out = probe_intake_module.intake(root.resolve(), results)
     except probe_intake_module.IntakeError as error:
@@ -570,6 +613,17 @@ def probe_intake(
         f"{len(out.failed)} failed, {len(out.rejected)} rejected; "
         f"{_n(len(out.written), 'file')} written"
     )
+    if out.read_no_row:
+        typer.echo(
+            f"{len(out.read_no_row)} read no row: each record is inferred and confirms nothing"
+        )
+    for probe_id in out.read_no_row:
+        typer.echo(f"  read no row {probe_id}")
+    if out.no_fingerprint:
+        typer.echo(
+            f"{len(out.no_fingerprint)} without a probe fingerprint: a later change to the "
+            "probe is not seen for these records; render or run the probes with this version"
+        )
     for reason in out.rejected:
         typer.echo(f"  rejected {reason}")
 

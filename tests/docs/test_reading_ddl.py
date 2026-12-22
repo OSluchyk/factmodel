@@ -43,6 +43,8 @@ UNHELD = "adapters/test_unheld_columns.py"
 ROWS = "adapters/test_standard_rows.py"
 SAID = "adapters/test_held_or_said.py"
 WORDS = "adapters/test_names_that_are_words.py"
+MADE = "adapters/test_created_types.py"
+CATALOG = "adapters/test_catalog_types.py"
 
 # words of the page -> the tests that hold them
 STATEMENTS: dict[str, list[str]] = {
@@ -65,6 +67,34 @@ STATEMENTS: dict[str, list[str]] = {
     ],
     "`type` is the text the file writes, case kept": [
         f"{TYPES}::test_the_type_is_the_declared_text"
+    ],
+    "A column of a type that a file of the source creates has the class of that type": [
+        f"{MADE}::test_a_column_of_a_type_the_files_create_has_the_class_of_that_type",
+        f"{MADE}::test_duckdb_gives_the_columns_the_classes_the_reader_gives",
+        f"{MADE}::test_postgresql_gives_the_columns_the_classes_the_reader_gives",
+    ],
+    "The type counts in any file, before or after the table": [
+        f"{MADE}::test_a_snapshot_takes_the_types_of_every_file_and_lists_the_unknown",
+        f"{MADE}::test_a_column_of_a_type_the_files_create_has_the_class_of_that_type",
+    ],
+    "It wins over a type sqlglot knows by that name": [
+        f"{MADE}::test_a_type_the_files_create_wins_over_a_name_sqlglot_knows"
+    ],
+    "In PostgreSQL a type of `pg_catalog` wins, as the server decides": [
+        f"{MADE}::test_postgresql_gives_the_columns_the_classes_the_reader_gives",
+        f"{MADE}::test_the_built_in_types_of_postgresql_are_the_server_s",
+    ],
+    "A built-in type written with the schema `pg_catalog` is read as the name without it": [
+        f"{CATALOG}::test_a_built_in_type_with_pg_catalog_has_the_class_of_its_name",
+        f"{CATALOG}::test_every_type_of_pg_catalog_reads_as_its_name",
+        f"{CATALOG}::test_postgresql_judges_the_types_written_with_pg_catalog",
+    ],
+    "A name that is no type of `pg_catalog`": [
+        f"{CATALOG}::test_a_name_that_is_no_type_of_pg_catalog_stays_unknown",
+        f"{CATALOG}::test_postgresql_judges_the_types_written_with_pg_catalog",
+    ],
+    "Only PostgreSQL reads a schema on a built-in type this way": [
+        f"{CATALOG}::test_duckdb_refuses_pg_catalog_and_the_reader_lists_it",
     ],
     "A column with no type is `UNKNOWN`": [f"{LOST}::test_a_column_without_a_type_is_a_field"],
     "An array holds its element's type and `repeated: true`": [
@@ -155,6 +185,13 @@ STATEMENTS: dict[str, list[str]] = {
     ],
     "| `types_from_parser` | `<table>.<column>` |": [
         f"{HERE}::test_the_notice_lines_are_the_ones_the_page_gives"
+    ],
+    "| `types_not_known` | `<table>.<column>` |": [
+        f"{HERE}::test_the_notice_lines_are_the_ones_the_page_gives"
+    ],
+    "No file of the source creates the column's type, and sqlglot does not know it": [
+        f"{MADE}::test_a_type_no_file_creates_and_sqlglot_does_not_know_is_listed",
+        f"{MADE}::test_a_snapshot_takes_the_types_of_every_file_and_lists_the_unknown",
     ],
     "| `schemas_read_as_one` | `<schema>`, of the objects held |": [
         f"{HERE}::test_the_notice_lines_are_the_ones_the_page_gives"
@@ -305,7 +342,7 @@ STATEMENTS: dict[str, list[str]] = {
     "It validates no row, so a key that was switched off stays not trusted": [
         f"{SAID}::test_a_later_statement_of_any_file_switches_a_key_off"
     ],
-    "Schemas, types, sequences and streams, and `DROP SCHEMA` or `DROP DATABASE`": [
+    "Schemas, sequences and streams, and types but for the class of their columns": [
         f"{LOST}::test_another_statement_is_not_named",
         f"{HERE}::test_what_the_page_says_is_passed_over_is_not_named",
     ],
@@ -496,19 +533,39 @@ LIMITS: dict[tuple[str, str], list[str]] = {
     ): [f"{WORDS}::test_a_column_sqlglot_takes_for_a_value_is_said_and_reads_when_quoted"],
     (
         (
-            "A type the files create with a name that sqlglot knows as a type or as syntax, in "
-            "any dialect: DuckDB `CREATE TYPE uint AS ENUM (...)`, PostgreSQL `CREATE TYPE "
-            "number AS ENUM (...)`, Oracle `CREATE TYPE money AS OBJECT (...)`, T-SQL `CREATE "
-            "TYPE [Name] FROM nvarchar(50)`, or DuckDB `autoincrement`"
+            "A type no file creates with a name that sqlglot knows: T-SQL `[Name]`, Oracle "
+            "`money`, or DuckDB `uint` when the file of its `CREATE TYPE` is not read"
         ),
         (
-            "A column of it has the class sqlglot gives the name (`uint` is an `integer`, "
-            "`number` and `money` a `decimal`, `Name` a `text`), or the type `UNKNOWN`, and "
-            "nothing is listed. A T-SQL column that writes the type with its schema, "
-            "`[dbo].[Name]`, is `other`. Give the type another name, or correct the `type` in "
-            "the draft."
+            "A column of it has the class sqlglot gives the name (`Name` is a `text`, `money` a "
+            "`decimal`, `uint` an `integer`), and nothing is listed. Add the file that creates "
+            "the type to `include`."
         ),
-    ): [f"{WORDS}::test_a_type_of_the_files_named_as_a_type_sqlglot_knows_is_read_as_that_type"],
+    ): [
+        f"{MADE}::test_a_type_the_files_create_wins_over_a_name_sqlglot_knows",
+        f"{MADE}::test_a_snapshot_takes_the_types_of_every_file_and_lists_the_unknown",
+    ],
+    (
+        "A type the files create with the name of a type of the engine, in T-SQL or Oracle",
+        (
+            "The type the files create wins, as in DuckDB, where the engine refuses such a name "
+            "in one schema. No engine judged T-SQL or Oracle. In PostgreSQL the built-in type "
+            "wins unless the column writes the schema."
+        ),
+    ): [
+        f"{MADE}::test_a_column_of_a_type_the_files_create_has_the_class_of_that_type",
+        f"{MADE}::test_postgresql_gives_the_columns_the_classes_the_reader_gives",
+    ],
+    (
+        (
+            "A type the files create named with a word that sqlglot reads as syntax: DuckDB "
+            "`CREATE TYPE autoincrement AS ENUM (...)`"
+        ),
+        (
+            "A column of it has the type `UNKNOWN`, class `other`, and nothing is listed. Give "
+            "the type another name, or correct the `type` in the draft."
+        ),
+    ): [f"{MADE}::test_a_type_named_after_a_word_of_syntax_stays_unknown"],
 }
 
 
@@ -537,7 +594,7 @@ def test_every_item_and_row_of_the_page_names_a_test_that_exists() -> None:
         if line.startswith("- ")
         or (line.startswith("| ") and not line.startswith(("| ---", "| List", "| Cause", "| In ")))
     ]
-    assert len(lines) == 9 + 5 + 14 + 13 + 12 + 16 + 4
+    assert len(lines) == 10 + 6 + 15 + 13 + 12 + 18 + 4
     for line in lines:
         assert line in limits or any(words in line for words in STATEMENTS), f"no test for: {line}"
 
@@ -664,6 +721,11 @@ LOSSES: dict[str, tuple[str, str, list[str]]] = {
         "snowflake",
         "CREATE TABLE IDENTIFIER('t') (a INT, b STRING);\n",
         ["t.a", "t.b"],
+    ),
+    "types_not_known": (
+        "postgres",
+        "CREATE TABLE a (id int, path ltree, tags hstore2);\n",
+        ["a.path", "a.tags"],
     ),
     "schemas_read_as_one": (
         "postgres",

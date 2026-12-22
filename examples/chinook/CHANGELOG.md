@@ -2,6 +2,14 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-22 - The probes run again: row counts and the fingerprint of each probe
+
+**Why.** FactModel ties a probe result to the probe that made it (D-033), and its probes return how many rows they read (D-032). The records of this example were older than both, so `fact probe generate` on a copy left 33 probes with results of other SQL.
+
+- `probes/`: 33 generated probes written again by `fact probe generate`.
+- `probes/results/chinook-sqlite@2026-10-23.jsonl`, `evidence/probes/`: the probes run again on the seeded SQLite file under the date of the pin, as the README describes, and taken in again. Every count is as before; each result also holds the rows read and the fingerprint of its probe. `fact status` counts no record without a row count and none without a fingerprint.
+- `factmodel.yaml`: `schema_version` 2.5.0.
+
 ## 2026-12-20 - The join table counts the rows with no partner
 
 **Why.** FactModel's `fact project` now writes, for each join of a layer, the rows of each side that find no row on the other side (#18). `track.to-genre` shows the 4 tracks with no genre, which `orphans_left` (0) does not count because their key is null.

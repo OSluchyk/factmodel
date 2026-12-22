@@ -17,6 +17,7 @@ A layer may also join one entity twice: the representative of a customer and the
 4. **The gate, code `repeated_reference`** (stage `layers`): the accepted run of a `reviewed` layer counts as passed an item whose reference repeats rows. Files only: it runs when the fingerprint holds, reads the corpus and the outcomes of the accepted run, and does not open a corpus named by a pin.
 5. **The gate, code `second_path`** (stage `layers`), for every layer, `draft` too: a join reaches an entity the joins before it already reach, or an entity reaches itself. A hierarchy named under `rollups` is not a join of the layer.
 6. **Three places say what the joins of a layer repeat:** a section of the equivalence report, "Measures a join of the layer repeats", with the measure, its aggregation, its grain, the joins and the hazards it names; a line `repeated by <joins>` under the measure in `fact lookup --layer`; a note of the Ossie export and a line of its `ai_context`. The dbt export needs none: MetricFlow joins only from a foreign entity to a primary one.
+   Corrected on 2026-12-20 (#52): the rule above is narrower than the dbt join-logic page. MetricFlow never joins to a foreign entity: it blocks a primary-, unique- or foreign-to-foreign join as a fan-out, and joins to a primary or unique entity from any of the three. The conclusion holds: it does not take the join that would repeat a measure's rows. The Decision is unchanged.
 7. `fact migrate` names the layers each code stops, in a list of its own.
 
 ## Consequences

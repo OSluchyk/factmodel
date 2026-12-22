@@ -11,6 +11,7 @@ properties:
   environment: {$ref: "#/$defs/slug"}
   data_quality: {$vocab: data_quality}
   ran_on: {$ref: "#/$defs/date"}
+  probe_fingerprint: {$ref: "#/$defs/probe_fingerprint"}
   measurement: {$ref: "#/$defs/measurement"}
   error:
     description: Set when the query failed; then there is no measurement.

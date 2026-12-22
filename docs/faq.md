@@ -34,15 +34,15 @@
 
 **When does a change need a decision record?** When it removes or renames a key, changes the meaning of a key or value, or changes an algorithm's result. Additive changes need a CHANGELOG entry and a ledger line; defect fixes a CHANGELOG entry (D-018).
 
-**Why are the schemas at 2.x after a 1.0.0 freeze?** The semantic layer contract v1 replaced the 1.0.0 placeholders (D-019, 2.0.0); rollups (2.1.0), value tables (2.2.0), the `untested` layer key (2.3.0, D-023) and a stated bound and first period on a relationship (2.4.0, D-025, D-026) were added later.
+**Why are the schemas at 2.x after a 1.0.0 freeze?** The semantic layer contract v1 replaced the 1.0.0 placeholders (D-019, 2.0.0); rollups (2.1.0), value tables (2.2.0), the `untested` layer key (2.3.0, D-023) a stated bound and first period on a relationship (2.4.0, D-025, D-026) and the fingerprint of the probe on a probe record (2.5.0, D-033) were added later.
 
-**How do I migrate a model?** `fact migrate` reports versions and compatibility. Its registry holds one documented slot (1.0.0 to 2.0.0, no automatic step); no model has needed a migration yet.
+**How do I migrate a model?** `fact migrate` reports versions and compatibility. Its registry holds one documented slot (1.0.0 to 2.0.0, no automatic step); no model has needed a migration yet. `fact migrate --stamp-probe-fingerprints` is the one step that writes: it gives each probe record from before schemas 2.5.0 the fingerprint of its probe as the probe is now (D-033).
 
 ## Semantic layers
 
 **When is a layer proven?** When its consumer passes at least the threshold share (0.9 by default) in `same_rows` or `same_predicate`, nothing regresses, and every failure has a known gap or a finding (D-021). The proof holds for the files the run read: the accepted run keeps a fingerprint of the layer, its entities and joins, the consumer's files and the corpus, and the gate fails a reviewed layer when any of them changed since (D-027). Changing `status` or an `untested` entry, a comment or the layout of a file, or a corpus item's `note` or `tags` needs no new run. A corpus kept outside the repository is named by its `pin` in `consumer.yaml`: the gate cannot read it, so it checks the pin, and a new pin needs a new run.
 
-**How does a consumer get the join behind a relationship key?** From `semantic/<layer>/generated/joins.tsv`, which `fact project` derives and a release carries, or from `fact lookup`. Both also say how many rows of each side find no row on the other side, the rows an inner join drops, from the newest probe evidence.
+**How does a consumer get the join behind a relationship key?** From `semantic/<layer>/generated/joins.tsv`, which `fact project` derives and a release carries, or from `fact lookup`. Both also say how many rows of each side find no row on the other side, the rows an inner join drops, from the newest probe evidence. On a release that does not ship `evidence/`, `fact lookup` reads the counts from the shipped `joins.tsv`.
 
 **How does a consumer find a QCEW aggregation level?** From the layer's `level_matrix`, a table-valued concept.
 

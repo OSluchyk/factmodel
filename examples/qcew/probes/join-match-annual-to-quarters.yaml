@@ -21,4 +21,4 @@ sql: SELECT (SELECT COUNT(*) FROM "annual" AS "s" WHERE NOT "s"."area_fips" IS
   FROM "annual" AS "s" WHERE "s"."area_fips" = "t"."area_fips" AND 
   "s"."own_code" = "t"."own_code" AND "s"."industry_code" = "t"."industry_code" 
   AND "s"."size_code" = "t"."size_code" AND "s"."year" = "t"."year")) AS 
-  "orphans_right"
+  "orphans_right", (SELECT COUNT(*) FROM "qtrly" AS "t") AS "target_rows"

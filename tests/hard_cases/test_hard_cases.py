@@ -117,8 +117,13 @@ def test_expression_join_probes_count_on_sqlite(tmp_path: Path) -> None:
                 results[doc["id"]] = dict(zip(names, cursor.fetchone(), strict=True))
     # four counties, one without its state (03001); no county points to a county
     assert results == {
-        "join-match-areas-in-state": {"source_rows": 4, "orphans_left": 1, "orphans_right": 4},
-        "fan-out-areas-in-state": {"max_fan_out": 1},
+        "join-match-areas-in-state": {
+            "source_rows": 4,
+            "orphans_left": 1,
+            "orphans_right": 4,
+            "target_rows": 6,
+        },
+        "fan-out-areas-in-state": {"max_fan_out": 1, "rows_read": 6},
     }
 
 
@@ -130,6 +135,7 @@ CODES = {
     "duplicate-key": ["yaml"],
     "evidence-not-finite": ["non_finite_measurement"],
     "key-not-unique-unique-basis": ["residue", "non_unique_target"],
+    "layer-accepted-inconsistent": ["inconsistent_accepted"] * 2,
     "layer-accepted-no-fingerprint": ["no_fingerprint"],
     "layer-accepted-stale": ["stale_accepted"],
     "layer-free-sql-join": ["schema", "missing_relationship"],
@@ -140,6 +146,9 @@ CODES = {
     "layer-untested-stale": ["stale_untested"],
     "layer-untested-unknown": ["unknown_untested", "unknown_untested"],
     "polymorphic-missing-target": ["missing_entity"],
+    "probe-changed-current-row-rule": ["probe_changed"],
+    "probe-changed-join": ["probe_changed"],
+    "probe-changed-values": ["probe_changed"],
     "probe-error-with-row": ["email"],
     "reference-chain": ["residue", "reference_end"],
     "retracted-still-cited": ["retracted_only"],

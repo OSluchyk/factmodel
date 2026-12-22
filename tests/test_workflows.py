@@ -131,6 +131,8 @@ def test_the_installed_package_runs_the_demo_on_three_systems() -> None:
     flow = _flow("installed.yml")
     assert flow["on"]["workflow_run"] == {"workflows": ["publish"], "types": ["completed"]}
     assert "schedule" in flow["on"]
+    # a change to the job runs on its pull request; no other pull request runs it
+    assert flow["on"]["pull_request"] == {"paths": [".github/workflows/installed.yml"]}
     (job,) = flow["jobs"].values()
     assert job["strategy"]["matrix"]["os"] == ["ubuntu-latest", "macos-latest", "windows-latest"]
     # Windows runs and is reported; it does not block
@@ -141,6 +143,45 @@ def test_the_installed_package_runs_the_demo_on_three_systems() -> None:
     assert "factmodel[" not in runs
     assert "fact demo" in runs and "import sqlalchemy" in runs
     assert "while read -r command" in runs
+
+
+def test_the_installed_package_runs_the_gate_the_fingerprint_and_the_ddl_reader() -> None:
+    """#22: past `fact demo`, on the files of the release installed, as git writes them on each
+    system (CRLF on Windows)."""
+    (job,) = _flow("installed.yml")["jobs"].values()
+    names = [s.get("name") for s in job["steps"]]
+    assert names.index("fact demo, then the two commands it prints") < names.index(
+        "The tag of the version installed"
+    )
+    # the examples of the version installed, not of the branch the workflow runs from
+    (checkout,) = [s for s in job["steps"] if s.get("uses", "").startswith("actions/checkout@")]
+    assert checkout["with"]["ref"] == "${{ steps.installed.outputs.tag }}"
+    assert checkout["with"]["persist-credentials"] is False
+    assert (
+        "import factmodel; print(factmodel.__version__)"
+        in _step(job, "The tag of the version installed")["run"]
+    )
+    init = _step(job, "fact init, then the gate on what it writes")["run"]
+    assert "fact init new-model --profile retail" in init and "fact check --root new-model" in init
+    gate = _step(job, "The gate on the three examples")["run"]
+    assert "for example in chinook qcew tpch" in gate
+    assert 'echo "line ends: $ends"' in gate
+    assert 'if [ "$RUNNER_OS" = Windows ] && [ "$ends" != CRLF ]; then exit 1; fi' in gate
+    crlf = _step(job, "On Windows, git writes text files with CRLF, as Git for Windows sets it up")
+    assert "git config --global core.autocrlf true" in crlf["run"]
+    assert names.index(crlf["name"]) < job["steps"].index(checkout)
+    assert 'fact check --root "factmodel/examples/$example"' in gate
+    prints = _step(job, "The fingerprint of each accepted run is the one recorded on Linux")["run"]
+    assert "fingerprint(root, model, layer)" in prints and 'run["fingerprint"]' in prints
+    assert "sys.exit(1 if differ or compared < 2 else 0)" in prints
+    ddl = _step(job, "The DDL reader on a UTF-16 file with a byte order mark and CRLF line ends")
+    assert 'replace("\\n", "\\r\\n").encode("utf-16-le")' in ddl["run"]
+    assert 'write_bytes(b"\\xff\\xfe" + data)' in ddl["run"]
+    assert "'engine: mssql'" in ddl["run"]
+    assert "(2 objects)' snapshot.txt" in ddl["run"] and "fact check --root model" in ddl["run"]
+    # every step runs on the three systems; Windows does not block until a green run (#22)
+    assert all("if" not in s for s in job["steps"])
+    assert job["defaults"]["run"]["shell"] == "bash"  # -eo pipefail: a piped `fact` that fails
 
 
 def test_ci_checks_the_wheel_and_the_sdist() -> None:

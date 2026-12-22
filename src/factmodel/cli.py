@@ -619,6 +619,13 @@ def probe_intake(
         )
     for probe_id in out.read_no_row:
         typer.echo(f"  read no row {probe_id}")
+    if out.not_compared:
+        typer.echo(
+            f"{len(out.not_compared)} rollup with parents that had no value to compare: "
+            "the result says nothing of these parents"
+        )
+    for line in out.not_compared:
+        typer.echo(f"  not compared {line}")
     if out.no_fingerprint:
         typer.echo(
             f"{len(out.no_fingerprint)} without a probe fingerprint: a later change to the "

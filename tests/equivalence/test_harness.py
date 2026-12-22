@@ -21,7 +21,7 @@ DAY = "2026-10-27"
 
 TOTAL = (
     "SELECT employment.area_code, SUM(employment.employment) AS employment FROM employment "
-    "JOIN areas ON employment.area_code = areas.area_code "
+    "LEFT JOIN areas ON employment.area_code = areas.area_code "
     "WHERE employment.year = {year} GROUP BY employment.area_code"
 )
 CORPUS = {

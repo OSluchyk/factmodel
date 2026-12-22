@@ -5,7 +5,7 @@ spec/VOCABULARY.md section 6, so nobody mistakes it for an authored file.
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from factmodel.core.projection import ProjectionResult, project_labels
@@ -139,15 +139,12 @@ def layer_join_rows(model: Model, layer: Layer) -> list[list[str]]:
 @dataclass(frozen=True)
 class Unmatched:
     """The rows of each side of a join that find no row on the other side: the rows an inner
-    join drops. None where the evidence does not hold the number."""
+    join drops. None where the evidence does not hold the number, or read no row of that
+    side (D-037)."""
 
     source: int | None = None
     target: int | None = None
     pin: str | None = None
-    # whether the probe read a row of that side: a count of 0 over no rows shows nothing (D-032)
-    # (the shipped join table does not hold it, so two counts compare without it)
-    source_read: bool = field(default=False, compare=False)
-    target_read: bool = field(default=False, compare=False)
 
     def cells(self) -> list[str]:
         def count(value: int | None) -> str:
@@ -203,7 +200,8 @@ def unmatched(model: Model, ref: str) -> Unmatched:
     the join leaves it out, or when no target row matches (``orphans_left``): the source's
     rows less the probe's ``source_rows``, plus ``orphans_left``, with the rows read from the
     newest ``row_count`` record of the source on the same pin. A target row finds none when no
-    source row points to it (``orphans_right``)."""
+    source row points to it (``orphans_right``). A side of which the record read no row holds
+    no count (D-037)."""
     pair = model.relationships.get(ref)
     if pair is None:
         return Unmatched()
@@ -232,12 +230,12 @@ def unmatched(model: Model, ref: str) -> Unmatched:
     )
     without_source = None if filtered else _number(measured, "orphans_right")
     target_rows = _number(measured, "target_rows")
+    # a count of 0 over no rows shows nothing (D-032, D-037): a side of which the probe read
+    # no row holds no count, and neither does the target side of a record without target_rows
     return Unmatched(
-        without_target,
-        without_source,
+        without_target if total else None,
+        without_source if target_rows or without_source else None,
         match.pin,
-        source_read=bool(total),
-        target_read=bool(target_rows) or bool(without_source),
     )
 
 

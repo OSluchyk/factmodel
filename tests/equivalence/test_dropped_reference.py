@@ -214,7 +214,7 @@ def test_a_probe_that_read_no_row_shows_no_join_to_be_safe(tmp_path: Path) -> No
     rows.write_text(text.replace("row_count: 300\n", "row_count: 0\n"), encoding="utf-8")
     model = load_model(root)
     counts = derived.unmatched(model, "track.to-genre")
-    assert (counts.source, counts.source_read, counts.target_read) == (0, False, False)
+    assert (counts.source, counts.target) == (None, None)
     wrong = _wrong(_run(root, url))
     why = "track.to-genre: rows of track without a row of genre are not measured"
     assert wrong == dict.fromkeys(CHANGED | UNCHANGED, ("error", f"{DROPS.split(': ')[0]}: {why}"))

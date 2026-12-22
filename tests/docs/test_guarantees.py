@@ -296,6 +296,20 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
+        "For a measure that names fields it is not aggregated over, fields of its grain; and in "
+        "each of its rules of no value a predicate concept over its grain entity and another "
+        "measure at that entity as companion, each named once.",
+        "layers",
+    ): (
+        "bad_non_additive bad_no_value_rule",
+        [
+            f"{LAYERS}::test_each_d038_rule_fails_alone",
+            f"{HARD}[layer-bad-non-additive]",
+            f"{HARD}[layer-bad-no-value-rule]",
+            f"{HARD}[layer-no-value-other-companion]",
+        ],
+    ),
+    (
         "Joins that reach each entity of a layer once: none to an entity the joins before it "
         "reach, and none from an entity to itself, in a `draft` layer too.",
         "layers",
@@ -1191,7 +1205,7 @@ def test_a_layer_whose_joins_repeat_a_measure_passes() -> None:
     qcew = ROOT / "examples" / "qcew"
     layer = load_model(qcew).layers["employment-wages"]
     assert layer.status == "reviewed"
-    assert len(fan_out.measures(load_model(qcew), layer)) == 9
+    assert len(fan_out.measures(load_model(qcew), layer)) == 10
     assert run_gate(qcew).passed
 
 
@@ -1539,7 +1553,7 @@ def test_a_register_id_named_in_text_must_be_an_entry(tmp_path: Path) -> None:
     # the four rows of the table of issue 5, on copies of QCEW
     assert run_gate(_qcew(tmp_path / "none")).passed
     last = _qcew(tmp_path / "last")
-    (last / "registers" / "findings" / "F-0013.yaml").unlink()
+    (last / "registers" / "findings" / "F-0014.yaml").unlink()
     codes = _register_codes(last)
     assert set(codes) == {("registers", "unknown_register_id")}
     named = {i.file for s in run_gate(last).stages for i in s.issues}

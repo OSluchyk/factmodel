@@ -2,6 +2,12 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-22 - Schemas 2.6.0
+
+**Why.** FactModel adds two optional keys on a measure, `non_additive_over` and `no_value_when` (D-038). This example has no layer, so nothing else changes.
+
+- `factmodel.yaml`: `schema_version` 2.6.0.
+
 ## 2026-12-22 - The records keep no fingerprint until the probes run again
 
 **Why.** FactModel ties a probe result to the probe that made it (D-033). The records of this example were made before, and its data is not at hand to run the probes again; a stamp would name a query that did not make them.

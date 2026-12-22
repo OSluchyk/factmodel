@@ -382,3 +382,102 @@ def test_a_draft_layer_is_exempt_from_the_reviewed_checks(tmp_path: Path) -> Non
         "- kind: entity\n  id: industries\n  reason: Not in the layer.\n",
     )
     assert _codes(root) == ["unknown_untested"]  # never stale_untested for a draft
+
+
+# --- D-038: fields a measure is not aggregated over, and rules of no value ------------------
+
+RULES_CASE = CASE.parent / "layer-measure-rules"
+WITHHELD_ROWS = (
+    "  expression: CASE WHEN employment.status_code = 'N' THEN 1 ELSE 0 END\n"
+    "  aggregation: sum\n"
+    "  grain: {entity: employment, fields: [area_code, industry_code, year]}\n"
+)
+
+
+def _rules_model(tmp_path: Path) -> Path:
+    root = tmp_path / "model"
+    shutil.copytree(RULES_CASE, root, ignore=shutil.ignore_patterns("expected"))
+    return root
+
+
+def test_a_measure_with_the_d038_keys_passes(tmp_path: Path) -> None:
+    assert _codes(_rules_model(tmp_path)) == []
+
+
+def test_the_old_keys_beside_the_rules_pass_when_they_name_a_rule_companion(
+    tmp_path: Path,
+) -> None:
+    root = _rules_model(tmp_path)
+    _edit(
+        root,
+        "  non_additive_over: [year]\n",
+        "  suppressed: exclude\n  companion: withheld_rows\n  non_additive_over: [year]\n",
+    )
+    assert _codes(root) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "code"),
+    [
+        ("non_additive_over: [year]", "non_additive_over: [quarter]", "bad_non_additive"),
+        ("non_additive_over: [year]", "non_additive_over: [year, employment]", "bad_non_additive"),
+        ("{concept: withheld,", "{concept: nothing,", "bad_no_value_rule"),
+        ("{concept: withheld,", "{concept: area,", "bad_no_value_rule"),
+        ("{concept: no_record,", "{concept: withheld,", "bad_no_value_rule"),
+        ("companion: withheld_rows}", "companion: nothing}", "bad_no_value_rule"),
+        ("companion: withheld_rows}", "companion: employment}", "bad_no_value_rule"),
+        ("companion: withheld_rows}", "companion: rows_without_record}", "bad_no_value_rule"),
+        (
+            "predicate: employment.status_code = 'N'",
+            "predicate: areas.area_title = 'N'",
+            "bad_no_value_rule",
+        ),
+        (
+            WITHHELD_ROWS,
+            WITHHELD_ROWS.replace(
+                "{entity: employment, fields: [area_code, industry_code, year]}",
+                "{entity: areas, fields: [area_code]}",
+            ),
+            "bad_no_value_rule",
+        ),
+    ],
+    ids=[
+        "a field outside the grain",
+        "a field of the entity that is not a grain field",
+        "a concept the layer does not have",
+        "a field concept",
+        "one concept in two rules",
+        "a companion the layer does not have",
+        "the measure as its own companion",
+        "one companion in two rules",
+        "a predicate over another entity",
+        "a companion at another entity",
+    ],
+)
+def test_each_d038_rule_fails_alone(tmp_path: Path, old: str, new: str, code: str) -> None:
+    root = _rules_model(tmp_path)
+    _edit(root, old, new)
+    assert _codes(root) == [code]
+
+
+def test_fact_lookup_prints_the_d038_keys() -> None:
+    from typer.testing import CliRunner
+
+    from factmodel.cli import app
+
+    args = ["lookup", "--root", str(RULES_CASE), "--layer", "employment"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert "    not aggregated over year\n" in result.output
+    assert "    no value when withheld: counted by withheld_rows\n" in result.output
+    assert "    no value when no_record: counted by rows_without_record\n" in result.output
+
+
+def test_a_rule_of_no_value_is_a_reference_to_its_concept_and_its_companion() -> None:
+    layer = load_model(RULES_CASE).layers["employment"]
+    assert tracing.references(layer, "concept", "withheld") == (
+        "no_value_when of measure employment",
+    )
+    assert tracing.references(layer, "measure", "rows_without_record") == (
+        "companion of measure employment",
+    )

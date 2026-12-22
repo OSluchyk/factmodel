@@ -1198,8 +1198,19 @@ def references(layer: Layer, kind: str, element_id: str) -> tuple[str, ...]:
             for r in m.rollups or []
             if r.suppressed == element_id
         ]
+        out += [
+            f"no_value_when of measure {m.id}"
+            for m in measures
+            for r in m.no_value_when or []
+            if r.concept == element_id
+        ]
     else:
-        out += [f"companion of measure {m.id}" for m in measures if m.companion == element_id]
+        out += [
+            f"companion of measure {m.id}"
+            for m in measures
+            if m.companion == element_id
+            or any(r.companion == element_id for r in m.no_value_when or [])
+        ]
     return tuple(sorted(set(out)))
 
 

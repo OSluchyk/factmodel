@@ -556,6 +556,14 @@ class Rollup(Strict):
     suppressed: Slug | None = None
 
 
+class NoValueRule(Strict):
+    """A row that matches the concept gives the measure no value; the companion counts it
+    (D-038)."""
+
+    concept: Slug
+    companion: Slug
+
+
 class Measure(Strict):
     id: Slug
     meaning: Text
@@ -568,6 +576,8 @@ class Measure(Strict):
     suppressed: Annotated[str, _in("suppressed_handling")] | None = None
     companion: Slug | None = None
     rollups: Annotated[list[Rollup], Field(min_length=1)] | None = None
+    non_additive_over: Annotated[list[FieldName], Field(min_length=1), Unique] | None = None
+    no_value_when: Annotated[list[NoValueRule], Field(min_length=1)] | None = None
 
 
 class UntestedElement(Strict):

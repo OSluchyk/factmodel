@@ -89,6 +89,10 @@ def layer(model: Model, layer_id: str) -> list[str]:
             extra.append(f"suppressed {measure.suppressed}")
         if measure.companion:
             extra.append(f"companion {measure.companion}")
+        if measure.non_additive_over:
+            extra.append(f"not aggregated over {', '.join(measure.non_additive_over)}")
+        for when in measure.no_value_when or []:
+            extra.append(f"no value when {when.concept}: counted by {when.companion}")
         if measure.formula_source:
             record = model.evidence.get(measure.formula_source)
             quote = f': "{record.quote}"' if record is not None and record.quote else ""

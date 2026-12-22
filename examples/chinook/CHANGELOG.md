@@ -2,6 +2,12 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-22 - Schemas 2.6.0
+
+**Why.** FactModel adds two optional keys on a measure, `non_additive_over` and `no_value_when` (D-038). This example has no measure with a code or a level, so its layer does not use them.
+
+- `factmodel.yaml`: `schema_version` 2.6.0.
+
 ## 2026-12-22 - The probes run again: row counts and the fingerprint of each probe
 
 **Why.** FactModel ties a probe result to the probe that made it (D-033), and its probes return how many rows they read (D-032). The records of this example were older than both, so `fact probe generate` on a copy left 33 probes with results of other SQL.

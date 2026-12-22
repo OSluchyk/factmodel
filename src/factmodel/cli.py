@@ -42,6 +42,7 @@ from factmodel.probes import script as probe_script
 from factmodel.release import build as release_build
 from factmodel.release.check import check as release_check
 from factmodel.schemas.build import SCHEMA_VERSION
+from factmodel.sync import alignment
 
 
 def _n(count: int, one: str, many: str | None = None) -> str:
@@ -438,9 +439,34 @@ def quote_command(
 @app.command("sync")
 def sync_command(
     source_id: Annotated[str, typer.Option("--source", help="Source ID.")],
+    against: Annotated[
+        str | None,
+        typer.Option(
+            "--against",
+            help="A second source that describes the same objects: compare the latest "
+            "snapshot of each and write generated/alignment/<source>--<against>.md.",
+        ),
+    ] = None,
+    fail_on: Annotated[
+        str | None,
+        typer.Option(
+            "--fail-on",
+            help="With --against: exit 1 on a difference that is not recorded as meant. "
+            "none (default), used (a field a reviewed layer reads) or any.",
+        ),
+    ] = None,
     root: RootOption = Path("."),
 ) -> None:
-    """Compare the latest snapshot with the previous one and the model; draft, open, fire."""
+    """Compare the latest snapshot with the previous one and the model; draft, open, fire.
+
+    With --against, compare two sources that describe the same objects instead.
+    """
+    if against is not None:
+        _align(root, source_id, against, "none" if fail_on is None else fail_on)
+        return
+    if fail_on is not None:
+        typer.echo("--fail-on applies with --against only", err=True)
+        raise typer.Exit(2)
     _source(root, source_id)
     try:
         result = sync_module.sync(root.resolve(), source_id)
@@ -454,6 +480,34 @@ def sync_command(
     typer.echo(f"{summary}; {_n(len(result.written), 'file')} written")
     for path in result.written:
         typer.echo(f"  {path.relative_to(root.resolve()).as_posix()}")
+
+
+def _align(root: Path, a_id: str, b_id: str, fail_on: str) -> None:
+    """``fact sync --against``: exit 2 when the comparison cannot run, 1 when it fails."""
+    if fail_on not in alignment.FAIL_ON:
+        typer.echo(
+            f"unknown --fail-on {fail_on!r}; one of {', '.join(alignment.FAIL_ON)}", err=True
+        )
+        raise typer.Exit(2)
+    try:
+        for source_id in (a_id, b_id):
+            repo.source_of(root, source_id)
+        result = alignment.align(root.resolve(), a_id, b_id)
+    except (repo.RepoError, alignment.AlignmentError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from error
+    typer.echo(f"{alignment.summary(result)}; {_n(len(result.written), 'file')} written")
+    for path in result.written:
+        typer.echo(f"  {path.relative_to(root.resolve()).as_posix()}")
+    failing = result.failing(fail_on)
+    if failing:
+        typer.echo(
+            f"--fail-on {fail_on}: {_n(len(failing), 'difference')} not recorded as meant",
+            err=True,
+        )
+        for item in failing:
+            typer.echo(f"  {result.key(item)}", err=True)
+        raise typer.Exit(1)
 
 
 probe_app = typer.Typer(help="Generate, render, run and take in data probes.", no_args_is_help=True)

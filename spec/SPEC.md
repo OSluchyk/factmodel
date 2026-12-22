@@ -206,6 +206,7 @@ One command, `fact`, with a few verbs. It is a small Python package run through 
 | `fact draft --source <id>` | Turn the latest snapshot into entity drafts in `drafts/` |
 | `fact propose keys\|joins --source <id>` | Measure a live source (counts only) and write key and join candidates to `drafts/`, each with its measurement as `inferred` evidence (`ALGORITHMS.md`, section 4) |
 | `fact sync [--source <id>]` | Run adapters, write new facts, produce a drift report |
+| `fact sync --source <a> --against <b> [--fail-on none\|used\|any]` | Compare the latest snapshots of two sources that describe the same objects (declared and deployed, or two environments) and write `generated/alignment/<a>--<b>.md`; exit 1 on a difference that is not recorded as meant, as `--fail-on` says |
 | `fact probe generate` | Write probe scripts for the facts that need data proof |
 | `fact probe render --dialect <d>` | Write a shell script per source that runs the probes for an owner (counts only) |
 | `fact probe run --source <id>` | Run probes through the `sql` adapter where the source names a `dsn_env` (counts only) |

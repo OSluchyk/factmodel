@@ -24,6 +24,7 @@ from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import EvidenceRecord, Layer, Probe
 from factmodel.probes.build import ROWS_READ, rows_read
 from factmodel.probes.intake import in_range
+from factmodel.sync import alignment
 
 CLASSES = (
     "measured",
@@ -125,6 +126,7 @@ class Status:
     no_fingerprint: list[str] = field(default_factory=list)
     layers: list[LayerMeasure] = field(default_factory=list)
     accepted_runs: list[AcceptedRun] = field(default_factory=list)
+    alignments: list[str] = field(default_factory=list)
 
     @property
     def next_actions(self) -> list[str]:
@@ -201,6 +203,9 @@ class Status:
             if run.no_row:
                 out.append(f"    reference read no row: {', '.join(run.no_row)}")
             out += [f"    tested only by such items: {name}" for name in run.elements or ()]
+        if self.alignments:  # only a model that compared two sources has the block
+            out.append(f"sources compared (fact sync --against): {len(self.alignments)}")
+            out += [f"  {line}" for line in self.alignments]
         out.append(f"confirmed probe records without a row count: {len(self.no_row_count)}")
         out.append(f"probe records without a probe fingerprint: {len(self.no_fingerprint)}")
         out.append(f"hazards (permanent, not issues): {len(self.active_hazards)}")
@@ -251,6 +256,7 @@ def status(root: Path) -> Status:
     out.no_fingerprint = no_fingerprint(model)
     out.layers = measurement(model)
     out.accepted_runs = accepted_runs(root, model)
+    out.alignments = alignment.summaries(root.resolve())
     return out
 
 

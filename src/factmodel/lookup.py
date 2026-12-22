@@ -119,6 +119,8 @@ def entity(model: Model, entity_id: str) -> list[str]:
     out.append(
         f"keys: {', '.join(found.keys.primary) or '-'}; current row: {found.keys.current_row_rule}"
     )
+    of = f" of {', '.join(found.keys.version_of)}" if found.keys.version_of else ""
+    out.append(f"versions: {found.keys.versions or 'not stated'}{of}")
     out.append("fields:")
     for fld in found.fields:
         values = f" in {fld.values}" if fld.values else ""

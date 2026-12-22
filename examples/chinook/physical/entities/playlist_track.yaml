@@ -10,6 +10,7 @@ keys:
   primary:
   - PlaylistId
   - TrackId
+  versions: none
 evidence:
 - ev-playlist_track-catalog
 - ev-key-duplicates-playlist-track-2026-10-23

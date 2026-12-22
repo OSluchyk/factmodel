@@ -9,6 +9,7 @@ meaning: Performers whose albums the store sells. Shared catalog data.
 keys:
   primary:
   - ArtistId
+  versions: none
 evidence:
 - ev-artist-catalog
 - ev-key-duplicates-artist-2026-10-23

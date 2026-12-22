@@ -15,6 +15,7 @@ keys:
   - year
   - qtr
   current_row_rule:
+  versions: none
 evidence:
 - ev-qtrly-catalog
 - ev-doc-grain

@@ -84,6 +84,7 @@ ConstraintType = Annotated[str, _in("constraint_type")]
 DataQuality = Annotated[str, _in("data_quality")]
 DecisionStatus = Annotated[str, _in("decision_status")]
 EntityClass = Annotated[str, _in("entity_class")]
+EntityVersions = Annotated[str, _in("entity_versions")]
 EscalationStatus = Annotated[str, _in("escalation_status")]
 EvidenceStatus = Annotated[str, _in("evidence_status")]
 FileKind = Annotated[str, _in("file_kind")]
@@ -164,6 +165,7 @@ class ModelConfig(Strict):
     environments: Slugs | None = None
     treat_synthetic_as_representative: bool | None = None
     ranks: dict[SourceKind, Annotated[int, Field(ge=0)]] | None = None
+    unmodelled_objects: dict[Text, Slug] | None = None
     extensions: Extensions | None = None
 
 
@@ -214,7 +216,14 @@ class Keys(Strict):
     primary: Annotated[list[FieldName], Unique]
     unique: list[Annotated[list[FieldName], Field(min_length=1), Unique]] | None = None
     current_row_rule: Text | None = None
+    versions: EntityVersions | None = None
+    version_of: Annotated[list[FieldName], Field(min_length=1), Unique] | None = None
     expected: KeyBound | None = None
+
+    @property
+    def versioned(self) -> bool:
+        """Whether the entity states that its table holds more than one row per thing."""
+        return self.versions not in (None, "none")
 
 
 class AnchorReference(Strict):

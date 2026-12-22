@@ -24,6 +24,7 @@ from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import EvidenceRecord, Layer, Probe
 from factmodel.probes.build import ROWS_READ, rows_read
 from factmodel.probes.intake import in_range
+from factmodel.sync import alignment
 
 CLASSES = (
     "measured",
@@ -125,6 +126,8 @@ class Status:
     no_fingerprint: list[str] = field(default_factory=list)
     layers: list[LayerMeasure] = field(default_factory=list)
     accepted_runs: list[AcceptedRun] = field(default_factory=list)
+    versions: list[str] = field(default_factory=list)
+    alignments: list[str] = field(default_factory=list)
 
     @property
     def next_actions(self) -> list[str]:
@@ -161,6 +164,11 @@ class Status:
             for run in self.accepted_runs
             if run.older
         ]
+        if self.versions:
+            actions.append(
+                f"settle the {len(self.versions)} layer entities whose versions and "
+                "current-row rule do not fit: write the rule, or correct keys.versions"
+            )
         if self.no_row_count:
             actions.append(
                 f"run the probes of {len(self.no_row_count)} confirmed records again, with "
@@ -201,6 +209,13 @@ class Status:
             if run.no_row:
                 out.append(f"    reference read no row: {', '.join(run.no_row)}")
             out += [f"    tested only by such items: {name}" for name in run.elements or ()]
+        out.append(
+            f"layer entities whose versions and current-row rule do not fit: {len(self.versions)}"
+        )
+        out += [f"  {item}" for item in self.versions]
+        if self.alignments:  # only a model that compared two sources has the block
+            out.append(f"sources compared (fact sync --against): {len(self.alignments)}")
+            out += [f"  {line}" for line in self.alignments]
         out.append(f"confirmed probe records without a row count: {len(self.no_row_count)}")
         out.append(f"probe records without a probe fingerprint: {len(self.no_fingerprint)}")
         out.append(f"hazards (permanent, not issues): {len(self.active_hazards)}")
@@ -251,6 +266,33 @@ def status(root: Path) -> Status:
     out.no_fingerprint = no_fingerprint(model)
     out.layers = measurement(model)
     out.accepted_runs = accepted_runs(root, model)
+    out.versions = versions(model)
+    out.alignments = alignment.summaries(root.resolve())
+    return out
+
+
+def versions(model: Model) -> list[str]:
+    """Per layer, the entities whose ``keys.versions`` and current-row rule do not fit: more
+    than one row per thing and no rule, or one row per thing and a rule. An entity that does
+    not state ``versions`` is not listed. Report only: the gate fails on neither."""
+    out = []
+    for layer_id, layer in sorted(model.layers.items()):
+        for item in layer.entities:
+            entity = model.entities.get(item.entity)
+            if entity is None or entity.keys.versions is None:
+                continue
+            stated = entity.keys.versions
+            rule = item.current_row_rule or entity.keys.current_row_rule
+            if entity.keys.versioned and not rule:
+                out.append(
+                    f"{layer_id}: {item.entity} holds more than one row per thing "
+                    f"(versions: {stated}) and has no current-row rule"
+                )
+            elif not entity.keys.versioned and rule:
+                out.append(
+                    f"{layer_id}: {item.entity} holds one row per thing "
+                    f"(versions: {stated}) and has a current-row rule"
+                )
     return out
 
 

@@ -68,6 +68,17 @@
         "minimum": 0
       }
     },
+    "unmodelled_objects": {
+      "description": "Groups for the objects that no entity models, as fact sync --against lists them: a name pattern (* for any text, ? for one character) and the group of the objects it matches. The first pattern that matches wins; an object no pattern matches is unmatched. The gate does not read it.",
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/slug"
+      }
+    },
     "extensions": {
       "$ref": "#/$defs/extensions"
     }

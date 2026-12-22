@@ -74,7 +74,7 @@ The model is plain files (YAML and Markdown) in git. Six concepts carry it. Ever
 
 | Element | Key attributes |
 | --- | --- |
-| Entity | id, physical name, grain, keys, class (data, configuration, administrative, reference), anchor reference (the field that holds the anchor key, if any), current-row rule, status (draft, reviewed, deprecated). Subject scope (direct, transitive, none) is computed, not authored (D-007) |
+| Entity | id, physical name, grain, keys, class (data, configuration, administrative, reference), anchor reference (the field that holds the anchor key, if any), current-row rule, versions (whether the table holds more than one row per thing, when the entity says), status (draft, reviewed, deprecated). Subject scope (direct, transitive, none) is computed, not authored (D-007) |
 | Field | name, path for nested fields, type, nullable, repeated, meaning, known hazards |
 | Relationship | key, from, to (one target, or a target set with a discriminator or per-tenant choice), join, mechanism (declared foreign key, inferred join, derivation, representation), cardinality, meaning, scope admission (the basis that lets subject scope pass through it) |
 | Service | kind (pipeline, scheduled job, application, manual), what it reads and writes, when |
@@ -206,6 +206,7 @@ One command, `fact`, with a few verbs. It is a small Python package run through 
 | `fact draft --source <id>` | Turn the latest snapshot into entity drafts in `drafts/` |
 | `fact propose keys\|joins --source <id>` | Measure a live source (counts only) and write key and join candidates to `drafts/`, each with its measurement as `inferred` evidence (`ALGORITHMS.md`, section 4) |
 | `fact sync [--source <id>]` | Run adapters, write new facts, produce a drift report |
+| `fact sync --source <a> --against <b> [--fail-on none\|used\|any]` | Compare the latest snapshots of two sources that describe the same objects (declared and deployed, or two environments) and write `generated/alignment/<a>--<b>.md`; exit 1 on a difference that is not recorded as meant, as `--fail-on` says |
 | `fact probe generate` | Write probe scripts for the facts that need data proof |
 | `fact probe render --dialect <d>` | Write a shell script per source that runs the probes for an owner (counts only) |
 | `fact probe run --source <id>` | Run probes through the `sql` adapter where the source names a `dsn_env` (counts only) |

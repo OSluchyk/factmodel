@@ -394,7 +394,7 @@ A nested field has both `name` (its last segment) and `path` (the full dotted pa
 
 ### Entity keys
 
-An entity file has `id`, `physical_name`, `grain`, `class`, `status`, `keys` (`primary`, optional `unique`, `current_row_rule`, optional `expected`), optional `anchor_reference`, `fields`, `relationships`, `evidence` (the IDs of the metadata evidence - the DDL or catalog read - for the entity itself and for every field without its own evidence) and optional inline `records`.
+An entity file has `id`, `physical_name`, `grain`, `class`, `status`, `keys` (`primary`, optional `unique`, `current_row_rule`, optional `versions` and `version_of`, optional `expected`), optional `anchor_reference`, `fields`, `relationships`, `evidence` (the IDs of the metadata evidence - the DDL or catalog read - for the entity itself and for every field without its own evidence) and optional inline `records`.
 
 Keys that hold a vocabulary kind are named after the block, because `kind` is the file kind: a source has `source_kind`, a service `service_kind`, a probe `probe_kind`.
 
@@ -403,6 +403,30 @@ Keys that hold a vocabulary kind are named after the block, because `kind` is th
 **Grain.** One sentence that says what one row is. Example: `one row per order`.
 
 **Current-row rule.** A condition that picks the one current row per key when an entity keeps history, versions or soft-deleted rows. It is required when the key repeats (history, soft delete) and the entity is a target of a transitive admission or is read by a consumer. Every consumer applies it; a layer lists it so nothing is applied from memory. Example: `deleted_at IS NULL`. When the key does not repeat, the rule is `null`.
+
+### Entity versions
+
+Whether the table holds more than one row for the same thing. `keys.versions` on an entity states it. It is optional: an entity without it does not say. It is an authored fact and needs evidence like any other: a documented load pattern, or a `key_duplicates` measurement on the key of the thing.
+
+| Value | The table holds | A reader must |
+| --- | --- | --- |
+| `none` | one row per thing | nothing |
+| `per_change` | a row for each change of a thing | apply the entity's current-row rule to read the state now |
+| `per_snapshot` | a copy of every thing for each load | apply the entity's current-row rule, which picks one load |
+
+Example: `versions: per_change` with `current_row_rule: valid_to IS NULL` on a price list that keeps every past price.
+
+```yaml vocabulary:entity_versions
+- none
+- per_change
+- per_snapshot
+```
+
+**The key of the thing.** `keys.version_of` lists the fields that name one thing, whatever its version. It is optional, names fields of the entity, and is allowed only with `versions` of `per_change` or `per_snapshot`. The primary key of such a table often holds the version field too (`product_id, valid_from`), so it can never tie after the rule. With `version_of: [product_id]`, `fact probe generate` groups the `current_row_ties` probe by these fields; without it, by the first `unique` key, or by the primary key when there is none.
+
+An entity with `versions` of `per_change` or `per_snapshot` needs a current-row rule. `fact status` lists, per layer, the entities that have none, and the entities that state `versions: none` and have a rule. The gate does not fail on either.
+
+The current-row rule is one fixed condition: it can pick the current version or the newest load, and it cannot pick the version as of a date.
 
 ### Service
 
@@ -796,6 +820,26 @@ A change to an object nobody has modelled yet is `no_effect`; the object's draft
 - nullability_change
 - constraint_change
 ```
+
+**Alignment kind.** What differs between two sources that describe the same objects, for example the DDL in a repository (declared) and the catalog of the engine (deployed), or the declaration of one environment and of another. `fact sync --source <a> --against <b>` compares the latest snapshot of each, by object and field name, and writes `generated/alignment/<a>--<b>.md` and a `.tsv` with one row per difference. It runs only when called and never changes the model's facts. An object that one side holds and no entity models is listed by name in a group: the optional key `unmodelled_objects` of `factmodel.yaml` maps a name pattern (`*` for any text, `?` for one character) to a group, for example `'*_backup_*': backup`; the first pattern that matches wins, and an object no pattern matches is `unmatched`.
+
+| Kind | Meaning |
+| --- | --- |
+| `only_in_b` | An object, or a field of an object both hold, that B has and A does not. |
+| `only_in_a` | An object, or a field of an object both hold, that A has and B does not. |
+| `type_class_differs` | The same field with another `type_class` (D-013), or a list of values on one side and one value on the other (`repeated`). The text of the type is not compared. |
+| `nullability_differs` | The same field, required on one side and nullable on the other. |
+| `constraint_differs` | A declared key or foreign key that one side holds and the other does not. One item per object. |
+
+```yaml vocabulary:alignment_kind
+- only_in_b
+- only_in_a
+- type_class_differs
+- nullability_differs
+- constraint_differs
+```
+
+A difference is about the entities that model its object: those whose `physical_name`, without its schema, is the name of the object in the snapshot, taken from the entities that follow A, else from those that follow B, else from those of any other source. A difference has a key: the two source IDs, the object, the field, the kind and what each side says, joined by `|` (for example `ddl-prod|warehouse-prod|orders|status|nullability_differs|required|nullable`). A difference on a field that a `reviewed` layer reads opens a finding that holds the key under `extensions.alignment_key`, once. A difference whose key a `wont_fix` finding holds is **recorded as meant**: the finding names the decision that says why. When either side changes, the key changes and the difference counts again.
 
 **Trigger.** An event with the follow-up it requires, one `kind: trigger` file per trigger in `maintenance/`. When the event happens, a `fired` entry records the date; its `follow_up_ref` records where the follow-up is (a register ID, a commit, a file). The `triggers` gate stage fails on any fired entry without `follow_up_ref`. `fact sync` fires `source_pin_moved` triggers when a source's snapshot pin changes.
 

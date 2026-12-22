@@ -703,6 +703,21 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "`current_row_ties` probe for it and says why.",
     ): [f"{HERE}::test_a_current_row_rule_that_does_not_tokenize_passes"],
     (
+        "That an entity that holds more than one row per thing has a rule that picks the "
+        "right rows.",
+        "`keys.versions` is an authored statement, and no stage reads it: an entity that "
+        "states `per_change` or `per_snapshot` and has no current-row rule passes, and so "
+        "does an entity that states `none` and has a rule. Where a rule exists, the gate does"
+        " not check that it leaves one row per thing.",
+        "Read the line `layer entities whose versions and current-row rule do not fit` of "
+        "`fact status`. Name the key of the thing in `keys.version_of` and run the "
+        "`current_row_ties` probe: it counts the keys with more than one row after the rule.",
+    ): [
+        "test_entity_versions.py::test_status_lists_a_versioned_entity_without_a_rule",
+        "test_entity_versions.py::test_status_lists_an_entity_with_a_rule_and_versions_none",
+        "test_entity_versions.py::test_the_ties_probe_groups_by_version_of",
+    ],
+    (
         "That nothing is open.",
         "An open finding, also one that a probe out of range opened, and an unanswered question "
         "are honest states of a model, not errors.",
@@ -731,6 +746,22 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     ): [
         f"{HERE}::test_a_file_of_another_kind_in_generated_passes",
         f"{HERE}::test_a_drift_report_edited_by_hand_passes",
+    ],
+    (
+        "That two sources of the model agree.",
+        "The gate compares no two sources: the DDL of a repository and the catalog of the "
+        "engine, or two environments, may differ and it passes. `fact sync --source <a> "
+        "--against <b>` compares them only when it is called, and its report under "
+        "`generated/alignment/` is as old as that run. A finding it opens names the entity, "
+        "and the field is in its key: `about` holds no field. A difference on an object that "
+        "no entity models opens no finding.",
+        "Run `fact sync --source <a> --against <b> --fail-on used` where the model is "
+        "checked, after `fact snapshot` of both. Record a difference that is meant as a "
+        "`wont_fix` finding with its decision.",
+    ): [
+        "sync/test_alignment.py::test_the_gate_compares_no_two_sources",
+        "sync/test_alignment.py::test_a_finding_opens_for_a_field_a_reviewed_layer_reads",
+        "sync/test_alignment.py::test_one_environment_against_another",
     ],
     (
         "That no personal data is in the files.",

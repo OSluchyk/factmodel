@@ -35,6 +35,19 @@ properties:
         oneOf:
           - {$ref: "#/$defs/text"}
           - {type: "null"}
+      versions:
+        description: >-
+          Whether the table holds more than one row for the same thing. Not stated when the
+          key is absent.
+        $vocab: entity_versions
+      version_of:
+        description: >-
+          The fields that name one thing, whatever its version; the current_row_ties probe
+          groups by them. Only with versions other than none.
+        type: array
+        items: {$ref: "#/$defs/field_name"}
+        minItems: 1
+        uniqueItems: true
       expected:
         description: >-
           A bound that is not zero for the key_duplicates probe: the number of keys known to
@@ -45,6 +58,13 @@ properties:
         properties:
           duplicate_keys: {type: integer, minimum: 1}
           reason: {$ref: "#/$defs/text"}
+    if:
+      required: [version_of]
+    then:
+      required: [versions]
+      properties:
+        versions:
+          not: {$const: "entity_versions:none"}
   anchor_reference:
     description: The field that holds the anchor's key; makes the entity direct (D-007).
     type: object

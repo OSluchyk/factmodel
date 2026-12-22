@@ -361,11 +361,13 @@ PROBE_CHANGED = "the probe changed since its last result"
 
 
 def _newest(model: Model, probes: Mapping[str, Probe] | None = None) -> dict[str, EvidenceRecord]:
-    """The newest record of each probe that stands as a result of the probe as it is now
-    (``probes.results_of``, D-033). ``probes`` holds the probes to compare with, the model's
-    own by default; of a probe that is not among them, the newest record that is not
-    retracted."""
+    """The record that speaks for each probe (``probes.speaks``, D-039): of the records that
+    stand as results of the probe as it is now (``probes.results_of``, D-033), the newest on
+    data the model counts, and the newest of the others when there is none. ``probes`` holds
+    the probes to compare with, the model's own by default; of a probe that is not among
+    them, every record that is not retracted stands."""
     known = model.probes if probes is None else probes
+    treat = bool(model.config and model.config.treat_synthetic_as_representative)
     by_probe: dict[str, list[EvidenceRecord]] = {}
     for record in sorted(model.evidence.values(), key=lambda r: (str(r.read_on), r.id)):
         if record.probe is not None and record.status != "retracted":
@@ -374,8 +376,9 @@ def _newest(model: Model, probes: Mapping[str, Probe] | None = None) -> dict[str
     for probe_id, records in by_probe.items():
         probe = known.get(probe_id)
         standing = records if probe is None else probes_module.results_of(probe, records)
-        if standing:
-            out[probe_id] = standing[-1]
+        speaking = probes_module.speaks(standing, treat)
+        if speaking is not None:
+            out[probe_id] = speaking
     return out
 
 

@@ -153,11 +153,15 @@ class Unmatched:
         return [count(self.source), count(self.target), self.pin or NOT_MEASURED]
 
 
-def _newest(records: list[EvidenceRecord]) -> EvidenceRecord | None:
-    """Of records with a measurement that are not retracted, the latest ``read_on``, then the
-    greatest ID (spec/VOCABULARY.md section 10)."""
+def _newest(model: Model, records: list[EvidenceRecord]) -> EvidenceRecord | None:
+    """Of records with a measurement that are not retracted, the one that speaks (D-039): the
+    newest on data the model counts, and the newest of the others when there is none
+    (spec/VOCABULARY.md section 10)."""
+    from factmodel.probes import speaks  # the probes module reads this package
+
+    treat = bool(model.config and model.config.treat_synthetic_as_representative)
     found = [r for r in records if r.status != "retracted" and r.measurement is not None]
-    return max(found, key=lambda r: (str(r.read_on), r.id), default=None)
+    return speaks(found, treat)
 
 
 def _records(model: Model, kind: str, entity: str, fact: str) -> list[EvidenceRecord]:
@@ -195,10 +199,10 @@ def _target_filtered(join: str, source: str, target: str) -> bool:
 
 
 def unmatched(model: Model, ref: str) -> Unmatched:
-    """The rows of a join's two sides that find no partner, from the newest ``join_match``
-    record of the relationship. A source row finds none when its key is null, when a filter of
-    the join leaves it out, or when no target row matches (``orphans_left``): the source's
-    rows less the probe's ``source_rows``, plus ``orphans_left``, with the rows read from the
+    """The rows of a join's two sides that find no partner, from the ``join_match`` record
+    that speaks for the relationship (D-039). A source row finds none when its key is null,
+    when a filter of the join leaves it out, or when no target row matches (``orphans_left``):
+    the source's rows less the probe's ``source_rows``, plus ``orphans_left``, with the rows of the
     newest ``row_count`` record of the source on the same pin. A target row finds none when no
     source row points to it (``orphans_right``). A side of which the record read no row holds
     no count (D-037)."""
@@ -206,16 +210,17 @@ def unmatched(model: Model, ref: str) -> Unmatched:
     if pair is None:
         return Unmatched()
     source, rel = pair
-    match = _newest(_records(model, "join_match", source.id, ref))
+    match = _newest(model, _records(model, "join_match", source.id, ref))
     if match is None or match.measurement is None:
         return Unmatched()
     measured = dict(match.measurement)
     rows = _newest(
+        model,
         [
             r
             for r in _records(model, "row_count", source.id, source.id)
             if (r.source, r.pin) == (match.source, match.pin)
-        ]
+        ],
     )
     total = _number(dict(rows.measurement), "row_count") if rows and rows.measurement else None
     keyed = _number(measured, "source_rows")

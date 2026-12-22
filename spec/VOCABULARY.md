@@ -133,7 +133,7 @@ An evidence record has a `quote` or a `measurement`, not both.
 
 **Retraction.** A `retracted` record requires `named_error` (one sentence that says what was wrong) and `superseded_by` (the ID of the record that replaces it). Example: `named_error: The join used users.email, which is not unique.`, `superseded_by: ev-orders-users-match-2`.
 
-**Data quality.** What kind of data a probe ran on (D-006). Only a result on `representative` data confirms a fact (D-014); a result on `synthetic` or `unknown` data is recorded as `inferred` evidence and cited, so the probe stays attached and the fact stays `inferred`. Superseded by D-014: "a zero-violation result carries over to production". A model whose platform is itself synthetic (an example or test model) may set `treat_synthetic_as_representative: true` in `factmodel.yaml`; intake then treats its results as representative.
+**Data quality.** What kind of data a probe ran on (D-006). Only a result on `representative` data confirms a fact (D-014); a result on `synthetic` or `unknown` data is recorded as `inferred` evidence and cited, so the probe stays attached and the fact stays `inferred`. Such a record, whatever its date, does not speak for its probe while the probe has a record on `representative` data (D-039, section 10). Superseded by D-014: "a zero-violation result carries over to production". A model whose platform is itself synthetic (an example or test model) may set `treat_synthetic_as_representative: true` in `factmodel.yaml`; intake then treats its results as representative.
 
 | Value | Meaning |
 | --- | --- |
@@ -726,7 +726,7 @@ duckdb: 'duckdb -noheader -list "${DUCKDB_DB:?set DUCKDB_DB to the database file
 | rollup | `rollup <measure> over <hierarchy>` | the `rollup` probe of that measure and hierarchy |
 | current row rule | `current row rule of <entity>`: the rule of a layer entity, the layer's or the entity's | `current_row_ties` |
 
-The probes that test an element are the ones `fact probe generate` writes for the model now, each as the model's file holds it, and every other probe of the model that names the same kind and fact. For each probe the **newest** record counts: of the records that name the probe, are not `retracted` and stand as its results (D-033, below), the one with the latest `read_on`, then the greatest ID. The classes, by rules applied in this order:
+The probes that test an element are the ones `fact probe generate` writes for the model now, each as the model's file holds it, and every other probe of the model that names the same kind and fact. For each probe the **newest** record counts: of the records that name the probe, are not `retracted` and stand as its results (D-033, below), those on data the model counts come first (D-039), and of them the one with the latest `read_on`, then the greatest ID. A record is on data the model counts when its `data_quality` is `representative`, or when the model sets `treat_synthetic_as_representative`. A record on other data is the newest only when the probe has no record on data the model counts, so a later result on `synthetic` or `unknown` data never takes the place of a result on `representative` data. Only the data ranks, not the status: a later record on data the model counts that read no row is the newest before an older one that read rows. The classes, by rules applied in this order:
 
 | Class | Rule |
 | --- | --- |

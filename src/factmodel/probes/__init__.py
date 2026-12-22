@@ -545,6 +545,22 @@ def results_of(probe: Probe, records: Iterable[EvidenceRecord]) -> list[Evidence
     return [r for r in live if made_by(probe, r) or (not named and made_by(probe, r) is None)]
 
 
+def on_counted_data(record: EvidenceRecord, treat: bool) -> bool:
+    """Whether the record is on data the model counts (D-039): ``representative``, or any
+    data when the model sets ``treat_synthetic_as_representative`` (``treat``)."""
+    return treat or record.data_quality == "representative"
+
+
+def speaks(records: Iterable[EvidenceRecord], treat: bool) -> EvidenceRecord | None:
+    """The record that speaks for a probe (D-039): of the records given, the newest on data
+    the model counts; when there is none, the newest of the others. Newest is the latest
+    ``read_on``, then the greatest ID. Only the data ranks, never the status: a newer record
+    on data the model counts that read no row speaks before an older one that read rows."""
+    found = list(records)
+    counted = [r for r in found if on_counted_data(r, treat)]
+    return max(counted or found, key=lambda r: (str(r.read_on), r.id), default=None)
+
+
 def metrics(probe: Probe) -> list[str]:
     """The measurement keys the probe returns, from its outer select."""
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)

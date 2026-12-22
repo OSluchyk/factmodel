@@ -685,6 +685,11 @@ def probe_intake(
             f"{len(out.no_fingerprint)} without a probe fingerprint: a later change to the "
             "probe is not seen for these records; render or run the probes with this version"
         )
+    if out.beside:
+        typer.echo(
+            f"{len(out.beside)} on data the model does not count as representative, beside a "
+            "record on data it counts: these results do not speak for their probes (D-039)"
+        )
     for reason in out.rejected:
         typer.echo(f"  rejected {reason}")
 

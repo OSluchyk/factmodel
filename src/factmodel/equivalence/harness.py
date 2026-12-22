@@ -238,6 +238,69 @@ def disagreements(
     return found
 
 
+# keys of ``coverage`` that list elements by label, compared by (kind, id)
+COVERAGE_LISTS = (
+    "not_exercised",
+    "not_found_as_written",
+    "no_passing_item",
+    "tested",
+    "tested_by_no_row_only",
+)
+
+
+def coverage_disagreements(
+    run: dict[str, Any], layer: Layer, model: Model, corpus: list[CorpusItem]
+) -> list[str]:
+    """Where the coverage a recorded run holds is not the coverage its items give (D-023): it
+    is computed here again from the references of the corpus, the outcomes of the items and
+    whether each reference read a row, with the function that wrote it, and every key is
+    compared. A run without coverage gives none: ``no_coverage`` says that. Call it for a run
+    whose items are the items of the corpus (``disagreements`` gives none).
+
+    ``tested_by_no_row_only`` may be absent when no item says whether its reference read a row:
+    such a run predates the key."""
+    recorded = run.get("coverage")
+    items = run.get("items")
+    if not isinstance(recorded, dict) or not isinstance(items, dict):
+        return []
+    rows: list[dict[str, Any]] = [
+        row if isinstance(row := items.get(i.id), dict) else {} for i in corpus
+    ]
+    computed = tracing.coverage(
+        layer,
+        model,
+        [
+            (str(row.get("outcome")), tracing.trace(i.reference, layer, model))
+            for i, row in zip(corpus, rows, strict=True)
+        ],
+        [row.get("reference_read") is False for row in rows],
+    ).summary()
+    says_read = any(isinstance(row.get("reference_read"), bool) for row in rows)
+    found = []
+    for key, value in computed.items():
+        held = recorded.get(key)
+        if key == "tested_by_no_row_only" and held is None and not says_read:
+            continue
+        if key in COVERAGE_LISTS:
+            same = isinstance(held, list) and _elements(held) == _elements(value)
+        elif isinstance(value, list):
+            same = isinstance(held, list) and sorted(map(str, held)) == sorted(value)
+        else:
+            same = _number(held) and held == value
+        if same:
+            continue
+        if isinstance(value, list):
+            named = ", ".join(value) or "none"
+            found.append(f"coverage.{key} differs from what its items give: {named}")
+        else:
+            found.append(f"coverage.{key} is {held!r}, and its items give {value}")
+    return found
+
+
+def _elements(labels: list[Any]) -> list[tuple[str, str]]:
+    return sorted(tracing.parse_label(str(label)) for label in labels)
+
+
 @dataclass(frozen=True)
 class Setup:
     layer: Layer

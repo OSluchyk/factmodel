@@ -10,6 +10,7 @@ keys:
   primary:
   - agglvl_code
   current_row_rule:
+  versions: none
 evidence:
 - ev-agglevel_titles-catalog
 - ev-doc-title-files

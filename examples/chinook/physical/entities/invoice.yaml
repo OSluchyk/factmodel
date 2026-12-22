@@ -9,6 +9,7 @@ meaning: Purchases; each belongs to one customer.
 keys:
   primary:
   - InvoiceId
+  versions: none
 anchor_reference:
   field: CustomerId
   evidence:

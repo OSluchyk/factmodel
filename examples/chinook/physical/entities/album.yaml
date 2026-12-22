@@ -9,6 +9,7 @@ meaning: Albums in the catalog, each by one artist.
 keys:
   primary:
   - AlbumId
+  versions: none
 evidence:
 - ev-album-catalog
 - ev-key-duplicates-album-2026-10-23

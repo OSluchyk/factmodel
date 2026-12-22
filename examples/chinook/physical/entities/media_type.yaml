@@ -9,6 +9,7 @@ meaning: File formats a track is sold in.
 keys:
   primary:
   - MediaTypeId
+  versions: none
 evidence:
 - ev-media_type-catalog
 - ev-key-duplicates-media-type-2026-10-23

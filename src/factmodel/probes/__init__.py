@@ -224,7 +224,9 @@ def generate(
                 )
             )
         rule = entity.keys.current_row_rule
-        keys = (entity.keys.unique or [entity.keys.primary])[0]
+        # the key of the thing when the entity names it: a primary key that holds the
+        # version field can never tie after the rule
+        keys = entity.keys.version_of or (entity.keys.unique or [entity.keys.primary])[0]
         condition = _rule(rule, dialect) if rule and keys else None
         if isinstance(condition, str):
             skipped.append(Skipped(f"{entity_id} current_row_rule", condition))

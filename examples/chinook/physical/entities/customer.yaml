@@ -9,6 +9,7 @@ meaning: People who buy from the store; the subjects of the retail profile.
 keys:
   primary:
   - CustomerId
+  versions: none
 evidence:
 - ev-customer-catalog
 - ev-key-duplicates-customer-2026-10-23

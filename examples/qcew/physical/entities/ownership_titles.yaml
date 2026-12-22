@@ -10,6 +10,7 @@ keys:
   primary:
   - own_code
   current_row_rule:
+  versions: none
 evidence:
 - ev-ownership_titles-catalog
 - ev-doc-title-files

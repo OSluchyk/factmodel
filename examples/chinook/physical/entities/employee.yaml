@@ -9,6 +9,7 @@ meaning: Store staff; a customer's support representative is an employee.
 keys:
   primary:
   - EmployeeId
+  versions: none
 evidence:
 - ev-employee-catalog
 - ev-key-duplicates-employee-2026-10-23

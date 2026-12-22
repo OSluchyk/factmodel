@@ -32,6 +32,8 @@ Small model repositories for what public datasets do not show. Each folder holds
 | [`expression-join`](expression-join/README.md) | - (D-017) | pass |
 | [`subject-profile-without-anchor`](subject-profile-without-anchor/README.md) | - (D-015) | references |
 | [`layer-minimal`](layer-minimal/README.md) | - (D-019) | pass |
+| [`versions-without-rule`](versions-without-rule/README.md) | - | pass |
+| [`versions-outside-vocabulary`](versions-outside-vocabulary/README.md) | - | schema |
 | [`layer-free-sql-join`](layer-free-sql-join/README.md) | - (D-019) | schema, references |
 | [`layer-missing-hazard`](layer-missing-hazard/README.md) | - (D-019) | layers |
 | [`layer-unresolved-join`](layer-unresolved-join/README.md) | - (D-019) | layers |

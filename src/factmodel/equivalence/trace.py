@@ -717,13 +717,11 @@ def _repeated(
 
 def _rows_without(model: Model, edge: fan_out.Edge, near: str) -> int | None:
     """The rows of ``near`` that find no row on the other side of the join, as the newest
-    ``join_match`` result of the relationship counts them; None when it holds no count, or
-    read no row of ``near``: a count of 0 over no rows shows nothing (D-032). A record made
-    before the probe returned ``target_rows`` shows nothing of the target side."""
+    ``join_match`` result of the relationship counts them: the count of the layer's join
+    table. None where the table says ``not measured``: no count, or no row of ``near`` read
+    (D-037)."""
     counts = derived.unmatched(model, edge.ref)
-    if near == edge.source:
-        return counts.source if counts.source_read else None
-    return counts.target if counts.target_read else None
+    return counts.source if near == edge.source else counts.target
 
 
 def _dropped(

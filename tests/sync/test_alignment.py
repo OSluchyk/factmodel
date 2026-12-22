@@ -1,0 +1,356 @@
+"""fact sync --against: two sources that describe the same objects, compared by snapshot."""
+
+import sqlite3
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from factmodel import vocabulary
+from factmodel.cli import app
+from factmodel.gate.runner import run_gate
+from factmodel.io.yaml_strict import load
+from factmodel.model.loader import inspect_model
+from factmodel.model.types import Snapshot
+from factmodel.sync import alignment
+from tests.equivalence import test_harness as toy
+from tests.gate.test_layers import _edit
+from tests.model.helpers import dump
+
+runner = CliRunner()
+DAY = "2026-11-01"
+LAYER = "semantic/employment/layer.yaml"
+REPORT = "generated/alignment/ddl--stats-db.md"
+TABLE = "generated/alignment/ddl--stats-db.tsv"
+
+# what the repository declares: `planned` is not deployed, `year` is required here only
+DECLARED = """
+CREATE TABLE employment (area_code TEXT, industry_code TEXT, year INTEGER NOT NULL,
+  employment INTEGER, prior_year INTEGER, planned INTEGER);
+CREATE TABLE areas (area_code TEXT, area_title TEXT);
+CREATE TABLE industries (industry_code TEXT, industry_title TEXT, parent_code TEXT);
+"""
+# what a loader added to the deployed side, and two tables nobody declared
+DEPLOYED = """
+ALTER TABLE employment ADD COLUMN loaded_at TEXT;
+CREATE TABLE areas_backup_2024 (area_code TEXT);
+CREATE TABLE tmp_load (x INTEGER);
+"""
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _declare(tmp_path: Path, root: Path, source_id: str, ddl: str, dialect: str = "sqlite") -> None:
+    """A git source whose repository holds one DDL file, committed."""
+    repo = tmp_path / f"schema-{source_id}"
+    new = not repo.is_dir()
+    (repo / "ddl").mkdir(parents=True, exist_ok=True)
+    (repo / "ddl" / "schema.sql").write_text(ddl, encoding="utf-8")
+    if new:
+        _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "schema")
+    doc = {
+        "kind": "source",
+        "id": source_id,
+        "title": f"Schema repository {source_id}",
+        "source_kind": "git",
+        "access_mode": "agent_read",
+        "adapter": "git",
+        "engine": dialect,
+        "location": f"../schema-{source_id}",
+        "include": ["ddl/schema.sql"],
+    }
+    (root / "sources" / f"{source_id}.yaml").write_text(dump(doc), encoding="utf-8")
+
+
+def _snapshot(root: Path, source_id: str, day: str = DAY, url: str | None = None) -> None:
+    env = {"FACT_TEST_STATS_DSN": url} if url else None
+    args = ["snapshot", "--root", str(root), "--source", source_id, "--date", day]
+    result = runner.invoke(app, args, env=env)
+    assert result.exit_code == 0, result.output
+
+
+def _sync(root: Path, *more: str, a: str = "ddl", b: str = "stats-db") -> Any:
+    return runner.invoke(app, ["sync", "--root", str(root), "--source", a, "--against", b, *more])
+
+
+@pytest.fixture()
+def model(tmp_path: Path) -> tuple[Path, str]:
+    """The toy model on SQLite, a repository that declares its schema, and a deployed side
+    with one extra column, one missing column and two undeclared tables."""
+    root, url = toy._model(tmp_path)
+    _declare(tmp_path, root, "ddl", DECLARED)
+    with sqlite3.connect(tmp_path / "stats.db") as conn:
+        conn.executescript(DEPLOYED)
+    _snapshot(root, "ddl")
+    _snapshot(root, "stats-db", url=url)
+    return root, url
+
+
+def _rows(root: Path, name: str = TABLE) -> list[tuple[str, ...]]:
+    lines = (root / name).read_text(encoding="utf-8").splitlines()
+    assert tuple(lines[0].split("\t")) == alignment.COLUMNS
+    return [tuple(line.split("\t")) for line in lines[1:]]
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+def _findings(root: Path) -> list[Any]:
+    return sorted(inspect_model(root).model.findings.values(), key=lambda f: f.id)
+
+
+def test_declared_against_deployed_lists_each_difference_once(model: tuple[Path, str]) -> None:
+    root, _ = model
+    result = _sync(root)
+    assert result.exit_code == 0, result.output
+    assert [row[:6] for row in _rows(root)] == [
+        ("areas_backup_2024", "-", "only_in_b", "absent", "present", "-"),
+        ("employment", "loaded_at", "only_in_b", "absent", "present", "employment"),
+        ("employment", "planned", "only_in_a", "present", "absent", "employment"),
+        ("employment", "year", "nullability_differs", "required", "nullable", "employment"),
+        ("tmp_load", "-", "only_in_b", "absent", "present", "-"),
+    ]
+    text = (root / REPORT).read_text(encoding="utf-8")
+    # the two directions are apart, each with its own counts
+    assert "## In `stats-db` and not in `ddl`\n\nObjects: 2. Fields: 1." in text
+    assert "## In `ddl` and not in `stats-db`\n\nObjects: 0. Fields: 1." in text
+    assert "- Entity `employment` follows `stats-db`; `ddl` differs in 3 places" in text
+    # the list of objects no entity models says what was read, and holds names only
+    assert "Read: `../schema-ddl` for `ddl` and `stats` for `stats-db`." in text
+    assert "| `stats-db` | unmatched | 2 | areas_backup_2024, tmp_load |" in text
+
+
+def test_a_second_run_changes_no_byte_and_opens_no_finding(model: tuple[Path, str]) -> None:
+    root, _ = model
+    _edit(root, "status: draft", "status: reviewed", LAYER)
+    first = _sync(root)
+    assert "generated/alignment/ddl--stats-db.md" in first.output
+    assert [f.id for f in _findings(root)] == ["F-0001"]
+    before = _tree(root)
+    second = _sync(root)
+    assert second.exit_code == 0 and "0 files written" in second.output
+    assert _tree(root) == before
+
+
+def test_a_finding_opens_for_a_field_a_reviewed_layer_reads(model: tuple[Path, str]) -> None:
+    root, _ = model
+    assert _sync(root).exit_code == 0
+    assert _findings(root) == []  # the layer is a draft
+    _edit(root, "status: draft", "status: reviewed", LAYER)
+    assert _sync(root).exit_code == 0  # --fail-on none opens the finding and does not fail
+    (finding,) = [f for f in _findings(root) if f.extensions]
+    assert finding.status == "open" and finding.about == ["employment"]
+    key = "ddl|stats-db|employment|year|nullability_differs|required|nullable"
+    assert finding.extensions == {"alignment_key": key}
+    (row,) = [r for r in _rows(root) if r[1] == "year"]
+    assert row[6:9] == ("employment", "yes", finding.id)
+    # the model still loads with the finding in it
+    assert not inspect_model(root).issues
+
+
+def test_fail_on(model: tuple[Path, str]) -> None:
+    root, _ = model
+    # a draft layer does not count: only `any` fails
+    assert _sync(root, "--fail-on", "none").exit_code == 0
+    assert _sync(root, "--fail-on", "used").exit_code == 0
+    assert _sync(root, "--fail-on", "any").exit_code == 1
+    _edit(root, "status: draft", "status: reviewed", LAYER)
+    assert _sync(root, "--fail-on", "none").exit_code == 0
+    used = _sync(root, "--fail-on", "used")
+    assert used.exit_code == 1
+    assert "--fail-on used: 1 difference not recorded as meant" in used.output
+    assert "ddl|stats-db|employment|year|nullability_differs|required|nullable" in used.output
+    assert _sync(root, "--fail-on", "any").exit_code == 1
+
+
+def test_fail_on_used_passes_when_only_other_fields_differ(model: tuple[Path, str]) -> None:
+    root, _ = model
+    _edit(root, "status: draft", "status: reviewed", LAYER)
+    _declare(root.parent, root, "ddl", DECLARED.replace("year INTEGER NOT NULL", "year INTEGER"))
+    _snapshot(root, "ddl", "2026-11-02")
+    assert _sync(root, "--fail-on", "used").exit_code == 0
+    assert _sync(root, "--fail-on", "any").exit_code == 1
+
+
+def _mean(root: Path, finding_id: str) -> None:
+    """Answer a finding as meant: a decision that says why, and status wont_fix."""
+    decision = {
+        "kind": "decision",
+        "id": "D-0001",
+        "title": "The loader may relax a required column",
+        "status": "accepted",
+        "date": "2026-11-02",
+        "context": "The declaration says year is required; the loader creates it nullable.",
+        "decision": "The difference stays. Readers treat year as nullable.",
+    }
+    path = root / "registers" / "decisions" / "D-0001.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(dump(decision), encoding="utf-8")
+    path = root / "registers" / "findings" / f"{finding_id}.yaml"
+    doc = dict(load(path).data)
+    doc.update({"status": "wont_fix", "decision": "D-0001", "closed_on": "2026-11-02"})
+    path.write_text(dump(doc), encoding="utf-8")
+    assert not inspect_model(root).issues
+
+
+def test_a_difference_recorded_as_meant_does_not_fail_until_it_changes(
+    model: tuple[Path, str],
+) -> None:
+    root, _ = model
+    _edit(root, "status: draft", "status: reviewed", LAYER)
+    assert _sync(root, "--fail-on", "used").exit_code == 1
+    (finding,) = [f for f in _findings(root) if f.extensions]
+    _mean(root, finding.id)
+    assert _sync(root, "--fail-on", "used").exit_code == 0
+    text = (root / REPORT).read_text(encoding="utf-8")
+    meant = text[text.index("## Recorded as meant") :]
+    assert "| employment | year | nullability_differs | required | nullable |" in meant
+    assert "| D-0001 |" in meant
+    assert "1 recorded as meant, 0 not" in text
+    (row,) = [r for r in _rows(root) if r[1] == "year"]
+    assert row[8:10] == (finding.id, "D-0001")
+    # `any` still fails on the differences nobody answered
+    assert _sync(root, "--fail-on", "any").exit_code == 1
+
+    # one side changes: the field is now text in the declaration, so the key is another one
+    _declare(
+        root.parent, root, "ddl", DECLARED.replace("year INTEGER NOT NULL", "year TEXT NOT NULL")
+    )
+    _snapshot(root, "ddl", "2026-11-02")
+    again = _sync(root, "--fail-on", "used")
+    assert again.exit_code == 1
+    assert "ddl|stats-db|employment|year|type_class_differs|text|integer" in again.output
+    # the nullability did not change, so its record still stands
+    assert "nullability_differs" not in again.output.split("--fail-on used")[1]
+
+    # the declaration follows the deployed side: the answered difference is gone
+    _declare(root.parent, root, "ddl", DECLARED.replace("year INTEGER NOT NULL", "year INTEGER"))
+    _snapshot(root, "ddl", "2026-11-03")
+    assert _sync(root, "--fail-on", "used").exit_code == 0
+    text = (root / REPORT).read_text(encoding="utf-8")
+    stale = text[text.index("## Findings that answer a difference that no longer exists") :]
+    assert f"- {finding.id} (wont_fix)" in stale
+
+
+def test_one_environment_against_another(tmp_path: Path) -> None:
+    """Two folders that declare one schema and drifted; an array of text against text."""
+    root, _ = toy._model(tmp_path)
+    dev = (
+        "CREATE TABLE employment (area_code TEXT, tags TEXT[], year INT, added_in_dev INT);"
+        "CREATE TABLE areas (area_code VARCHAR(8) PRIMARY KEY, area_title TEXT);"
+    )
+    prod = (
+        "CREATE TABLE employment (area_code TEXT, tags TEXT, year INT);"
+        "CREATE TABLE areas (area_code CHARACTER VARYING(8), area_title TEXT);"
+    )
+    _declare(tmp_path, root, "ddl-dev", dev, "postgres")
+    _declare(tmp_path, root, "ddl-prod", prod, "postgres")
+    _snapshot(root, "ddl-dev")
+    _snapshot(root, "ddl-prod")
+    result = _sync(root, a="ddl-dev", b="ddl-prod")
+    assert result.exit_code == 0, result.output
+    # no entity names either source, so nothing is modelled; the spelling of a type is no row
+    assert [row[:5] for row in _rows(root, "generated/alignment/ddl-dev--ddl-prod.tsv")] == [
+        ("areas", "-", "constraint_differs", "primary_key(area_code)", "none"),
+        ("areas", "area_code", "nullability_differs", "required", "nullable"),
+        ("employment", "added_in_dev", "only_in_a", "present", "absent"),
+        ("employment", "tags", "type_class_differs", "array of text", "text"),
+    ]
+    before = _tree(root)
+    assert "0 files written" in _sync(root, a="ddl-dev", b="ddl-prod").output
+    assert _tree(root) == before
+
+
+def test_objects_no_entity_models_are_grouped_by_the_patterns(model: tuple[Path, str]) -> None:
+    root, _ = model
+    result = alignment.align(root, "ddl", "stats-db", {"*_backup_*": "backup", "tmp_*": "scratch"})
+    assert result.groups == {"areas_backup_2024": "backup", "tmp_load": "scratch"}
+    text = (root / REPORT).read_text(encoding="utf-8")
+    assert "| `stats-db` | backup | 1 | areas_backup_2024 |" in text
+    assert "unmatched objects: 0" in text
+    # the first pattern that matches wins, and a name no pattern matches is `unmatched`
+    assert (
+        alignment.group_of("tmp_backup_1", {"tmp_*": "scratch", "*_backup_*": "backup"})
+        == "scratch"
+    )
+    assert alignment.group_of("orders_old", {"tmp_*": "scratch"}) == "unmatched"
+
+
+def test_a_snapshot_without_a_pin_is_refused(model: tuple[Path, str]) -> None:
+    root, _ = model
+    path = root / "sources" / "snapshots" / f"stats-db@{DAY}.yaml"
+    doc = dict(load(path).data)
+    del doc["pin"]
+    path.write_text(dump(doc), encoding="utf-8")
+    before = _tree(root)
+    result = _sync(root, "--fail-on", "any")
+    assert result.exit_code == 2
+    assert f"stats-db@{DAY}.yaml has no pin" in result.output
+    assert _tree(root) == before
+
+
+def test_what_cannot_run_exits_2(model: tuple[Path, str]) -> None:
+    root, _ = model
+    assert _sync(root, b="nowhere").exit_code == 2
+    assert _sync(root, b="ddl").exit_code == 2
+    assert _sync(root, "--fail-on", "some").exit_code == 2
+    alone = runner.invoke(app, ["sync", "--root", str(root), "--source", "ddl", "--fail-on", "any"])
+    assert alone.exit_code == 2 and "--fail-on applies with --against only" in alone.output
+    for name in root.joinpath("sources", "snapshots").glob("ddl@*"):
+        name.unlink()
+    none = _sync(root)
+    assert none.exit_code == 2 and "no snapshot for source 'ddl'" in none.output
+
+
+def test_status_shows_one_line_per_compared_pair(model: tuple[Path, str]) -> None:
+    root, _ = model
+    before = runner.invoke(app, ["status", "--root", str(root)]).output
+    assert "sources compared" not in before
+    _edit(root, "status: draft", "status: reviewed", LAYER)
+    assert _sync(root).exit_code == 0
+    out = runner.invoke(app, ["status", "--root", str(root)]).output
+    assert "sources compared (fact sync --against): 1\n" in out
+    assert (
+        f"  ddl against stats-db: snapshots of {DAY} and {DAY}; differences on fields a "
+        "reviewed layer reads: 0 recorded as meant, 1 not; other differences on modelled "
+        "objects: 2; unmatched objects: 2\n"
+    ) in out
+
+
+def test_the_gate_compares_no_two_sources(model: tuple[Path, str]) -> None:
+    """The comparison runs only when called: the gate passes on two sources that differ and
+    on a report that was edited by hand."""
+    root, _ = model
+    assert run_gate(root).passed
+    assert _sync(root, "--fail-on", "any").exit_code == 1
+    assert run_gate(root).passed
+    (root / REPORT).write_text("# Alignment\n\nNo difference.\n", encoding="utf-8")
+    (root / TABLE).write_text("", encoding="utf-8")
+    assert run_gate(root).passed
+
+
+def test_every_kind_is_in_the_vocabulary(model: tuple[Path, str]) -> None:
+    root, _ = model
+    kinds = set(vocabulary.load()["alignment_kind"])
+    a = Snapshot.model_validate(load(root / "sources" / "snapshots" / f"ddl@{DAY}.yaml").data)
+    b = Snapshot.model_validate(load(root / "sources" / "snapshots" / f"stats-db@{DAY}.yaml").data)
+    found = alignment.compare(a, b, inspect_model(root).model, "ddl", "stats-db")
+    assert {item.kind for item in found} <= kinds
+    assert kinds == {
+        "only_in_a", "only_in_b", "type_class_differs", "nullability_differs", "constraint_differs"
+    }  # fmt: skip

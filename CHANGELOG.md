@@ -4,6 +4,15 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **Two sources that describe the same objects can be compared (`fact sync --against`).** `fact sync` compared two snapshots of one source, and a snapshot with the model. It could not compare the DDL of a repository with the catalog of the engine, or the declaration of one environment with that of another, and a model built from one of the two said nothing about the other: a column declared and never created, or one a loader added that the DDL never learned of. `fact sync --source <a> --against <b>` now compares the latest snapshot of each, by object and field name, on the neutral parts only (names, `type_class` with `repeated`, nullability, declared keys), and writes `generated/alignment/<a>--<b>.md` and a `.tsv`, one row per difference. The report keeps the two directions apart, each with its counts, names the entity and the layers that read a field, and lists the objects no entity models by name, with what was read in its first line. It reads snapshots only, and refuses a snapshot without a pin.
+
+  - `--fail-on none|used|any` sets the exit of this command only: `none` (the default) never fails, `used` fails on a difference on a field that a `reviewed` layer reads, `any` on every difference. Exit 1 is a failed comparison, exit 2 a comparison that could not run. `fact check` does not read the report.
+  - A difference on a field that a `reviewed` layer reads opens a finding, once, in every mode, with the key of the difference under `extensions.alignment_key`. Answer it as any finding: `resolved`, or `wont_fix` with the decision that says why the difference is meant. A difference whose key a `wont_fix` finding holds is listed as recorded as meant and does not fail the command. The key holds what each side says, so when a side changes the difference counts again and the old finding is listed as answering a difference that no longer exists.
+  - `fact status` shows one line per compared pair, when a report exists.
+  - The files are in the folder `generated/alignment/`, not in `generated/` itself: the gate fails on a table there that `fact project` did not write.
+
+  **What changes for a model that exists:** nothing until the command is called with `--against`. No schema changes; the new vocabulary block is `alignment_kind`.
+
 - **A join side of which the probe read no row is `not measured` in the join table (D-037).** The check of a reference that may drop rows (D-034) already read a `join_match` result that read no row of a side as no count. The layer's `generated/joins.tsv`, and `fact lookup --layer` that prints it, still showed `0` for the same record: a release told its consumer that an inner join drops no row, from a read of empty tables. Now the table shows `not measured` for such a side, the value a join without a record has, and the check reads the count of the table: one rule, not two. The same holds for the target side of a record made before the probe returned `target_rows`, when it counts no target row without a source. `measured_on` still names the pin of the record.
 
   **What changes for a model that exists**

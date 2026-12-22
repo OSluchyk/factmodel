@@ -785,6 +785,26 @@ A change to an object nobody has modelled yet is `no_effect`; the object's draft
 - constraint_change
 ```
 
+**Alignment kind.** What differs between two sources that describe the same objects, for example the DDL in a repository (declared) and the catalog of the engine (deployed), or the declaration of one environment and of another. `fact sync --source <a> --against <b>` compares the latest snapshot of each, by object and field name, and writes `generated/alignment/<a>--<b>.md` and a `.tsv` with one row per difference. It runs only when called and never changes the model's facts.
+
+| Kind | Meaning |
+| --- | --- |
+| `only_in_b` | An object, or a field of an object both hold, that B has and A does not. |
+| `only_in_a` | An object, or a field of an object both hold, that A has and B does not. |
+| `type_class_differs` | The same field with another `type_class` (D-013), or a list of values on one side and one value on the other (`repeated`). The text of the type is not compared. |
+| `nullability_differs` | The same field, required on one side and nullable on the other. |
+| `constraint_differs` | A declared key or foreign key that one side holds and the other does not. One item per object. |
+
+```yaml vocabulary:alignment_kind
+- only_in_b
+- only_in_a
+- type_class_differs
+- nullability_differs
+- constraint_differs
+```
+
+A difference has a key: the two source IDs, the object, the field, the kind and what each side says, joined by `|` (for example `ddl-prod|warehouse-prod|orders|status|nullability_differs|required|nullable`). A difference on a field that a `reviewed` layer reads opens a finding that holds the key under `extensions.alignment_key`, once. A difference whose key a `wont_fix` finding holds is **recorded as meant**: the finding names the decision that says why. When either side changes, the key changes and the difference counts again.
+
 **Trigger.** An event with the follow-up it requires, one `kind: trigger` file per trigger in `maintenance/`. When the event happens, a `fired` entry records the date; its `follow_up_ref` records where the follow-up is (a register ID, a commit, a file). The `triggers` gate stage fails on any fired entry without `follow_up_ref`. `fact sync` fires `source_pin_moved` triggers when a source's snapshot pin changes.
 
 ```yaml vocabulary:trigger_event

@@ -10,6 +10,9 @@ D-021: the verdict of an accepted run follows from its items. The stage computes
 the items, with the harness's own functions, and a run that says another thing than its items
 give proves nothing: the D-023 and D-029 checks against it are skipped.
 
+The coverage of the run follows from its items and the references of the corpus in the same
+way, and is computed again where the stage opens the corpus.
+
 D-023: every ``untested`` entry names an element of the layer, once. A reviewed layer's
 accepted run holds coverage; every enforced element (entities, evaluated joins, field concepts,
 measures) that no passing item uses has an ``untested`` entry; and no entry names an enforced
@@ -181,7 +184,10 @@ def _consistent(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIs
     """D-021: the accepted run says what its items give. The corpus gives the item ids, the
     modes and which items carry a known gap or a finding; a corpus named by a pin is not
     opened, and then the run is compared with its own items only. Regressions are not
-    computed again: they need the run before this one."""
+    computed again: they need the run before this one.
+
+    D-023: the coverage of the run is what its items give too. It is computed again from the
+    references of the corpus, so for a corpus named by a pin it is taken as written."""
     folder = prints.corpus_folder(ctx.root, ctx.model, layer)
     corpus = None
     if not prints.pinned(ctx.model, layer):
@@ -191,8 +197,11 @@ def _consistent(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIs
             return  # the fingerprint check has said that the corpus does not read
     run = _runs(ctx.root).get(layer.id, {})
     threshold = harness.threshold_of(ctx.model.consumers.get(layer.consumer))
-    for found in harness.disagreements(run, layer.id, threshold, corpus):
-        message = f"the accepted run of {layer.id!r} contradicts itself: {found}"
+    found = harness.disagreements(run, layer.id, threshold, corpus)
+    if not found and corpus is not None:
+        found = harness.coverage_disagreements(run, layer, ctx.model, corpus)
+    for what in found:
+        message = f"the accepted run of {layer.id!r} contradicts itself: {what}"
         yield issue("inconsistent_accepted", ["status"], message)
 
 

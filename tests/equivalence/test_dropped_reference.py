@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 
 from factmodel import migrate
 from factmodel.cli import app
+from factmodel.core import derived
 from factmodel.equivalence import harness
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import read_corpus
@@ -193,9 +194,47 @@ def test_a_join_that_is_measured_to_keep_every_row_is_not_an_error() -> None:
         and "l." not in i.reference.replace("l.InvoiceId = i.InvoiceId", "")
     ]
     assert len(unread) == 5
-    from factmodel.core import derived
-
     assert derived.unmatched(model, "invoice_line.to-invoice").target == 0
+
+
+def test_a_probe_that_read_no_row_shows_no_join_to_be_safe(tmp_path: Path) -> None:
+    """The probes ran where the tables hold no row: every count is 0 (D-032). A count of 0 over
+    no rows does not show that every track has a genre, so the join is not measured."""
+    root, url = chinook_0_7_4(tmp_path)
+    probes = root / "evidence" / "probes"
+    match = probes / "join-match-track-to-genre@2026-10-23.yaml"
+    text = match.read_text(encoding="utf-8")
+    for key, value in (("source_rows", 296), ("target_rows", 8)):
+        assert f"{key}: {value}\n" in text
+        text = text.replace(f"{key}: {value}\n", f"{key}: 0\n")
+    match.write_text(text.replace("status: confirmed", "status: inferred"), encoding="utf-8")
+    rows = probes / "row-count-track@2026-10-23.yaml"
+    text = rows.read_text(encoding="utf-8")
+    assert "row_count: 300\n" in text
+    rows.write_text(text.replace("row_count: 300\n", "row_count: 0\n"), encoding="utf-8")
+    model = load_model(root)
+    counts = derived.unmatched(model, "track.to-genre")
+    assert (counts.source, counts.source_read, counts.target_read) == (0, False, False)
+    wrong = _wrong(_run(root, url))
+    why = "track.to-genre: rows of track without a row of genre are not measured"
+    assert wrong == dict.fromkeys(CHANGED | UNCHANGED, ("error", f"{DROPS.split(': ')[0]}: {why}"))
+
+
+def test_a_record_without_target_rows_shows_nothing_of_the_target_side(tmp_path: Path) -> None:
+    """A ``join_match`` record made before the probe returned ``target_rows``: whether it read
+    a row of the target is not known, so the five references that join ``invoice_line`` from
+    ``invoice`` and read no field of it are errors until the probe is run again."""
+    root = tmp_path / "chinook"
+    shutil.copytree(ROOT / "examples" / "chinook", root, ignore=shutil.ignore_patterns("out"))
+    match = root / "evidence" / "probes" / "join-match-invoice-line-to-invoice@2026-10-23.yaml"
+    text = match.read_text(encoding="utf-8")
+    kept = [line for line in text.splitlines() if "target_rows" not in line]
+    assert len(kept) == len(text.splitlines()) - 1
+    match.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    model = load_model(root)
+    items = read_corpus(root / "semantic" / LAYER / "corpus")
+    found = [i.id for i in items if tracing.trace(i.reference, model.layers[LAYER], model).dropped]
+    assert len(found) == 5 and all(i.startswith("customers-active-") for i in found)
 
 
 # --- a join no probe measured ------------------------------------------------------------------

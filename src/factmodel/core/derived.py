@@ -5,7 +5,7 @@ spec/VOCABULARY.md section 6, so nobody mistakes it for an authored file.
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from factmodel.core.projection import ProjectionResult, project_labels
@@ -144,6 +144,10 @@ class Unmatched:
     source: int | None = None
     target: int | None = None
     pin: str | None = None
+    # whether the probe read a row of that side: a count of 0 over no rows shows nothing (D-032)
+    # (the shipped join table does not hold it, so two counts compare without it)
+    source_read: bool = field(default=False, compare=False)
+    target_read: bool = field(default=False, compare=False)
 
     def cells(self) -> list[str]:
         def count(value: int | None) -> str:
@@ -227,7 +231,14 @@ def unmatched(model: Model, ref: str) -> Unmatched:
         rel.join, source.id, rel.targets[0]
     )
     without_source = None if filtered else _number(measured, "orphans_right")
-    return Unmatched(without_target, without_source, match.pin)
+    target_rows = _number(measured, "target_rows")
+    return Unmatched(
+        without_target,
+        without_source,
+        match.pin,
+        source_read=bool(total),
+        target_read=bool(target_rows) or bool(without_source),
+    )
 
 
 def shipped_unmatched(root: Path, layer_path: str, ref: str) -> Unmatched:

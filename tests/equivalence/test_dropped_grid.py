@@ -216,7 +216,29 @@ WRITTEN: dict[str, tuple[str, str, bool]] = {
         TRACKS,
         True,
     ),
+    "the condition in a LEFT JOIN and again in WHERE": (
+        f"{TRACKS} LEFT JOIN genre AS g ON t.GenreId = g.GenreId WHERE t.GenreId = g.GenreId",
+        TRACKS,
+        True,
+    ),
+    "a field of the joined entity read in ORDER BY alone": (
+        f"{LINES} {TO_TRACK} JOIN genre AS g ON g.GenreId = t.GenreId ORDER BY g.Name",
+        LINES,
+        True,
+    ),
     # the forms the check does not evaluate
+    "SELECT * over the join, read by an outer query": (
+        f"WITH base AS (SELECT * FROM invoice_line AS l {TO_TRACK} JOIN genre AS g "
+        "ON g.GenreId = t.GenreId) SELECT DISTINCT base.InvoiceLineId FROM base",
+        LINES,
+        False,
+    ),
+    "a join in parentheses": (
+        f"{LINES} JOIN (track AS t JOIN genre AS g ON t.GenreId = g.GenreId) "
+        "ON l.TrackId = t.TrackId",
+        LINES,
+        False,
+    ),
     "a field of the joined entity read in a filter no one asked for": (
         f"{LINES} {TO_TRACK} JOIN genre AS g ON g.GenreId = t.GenreId WHERE g.Name IS NOT NULL",
         LINES,
@@ -274,10 +296,12 @@ def test_the_page_names_the_forms_and_numbers_of_the_grid() -> None:
             "a derived table or CTE that does more than read one table row for row",
             "not written as the layer declares it",
             "the entity is named twice",
+            "a join in parentheses",
+            "a SELECT that reads `*` over the join",
             "an aggregate over no column, such as `COUNT(*)`",
         ):
             assert form in text, form
-    assert len(MISSED) == 6
+    assert len(MISSED) == 8
     numbers = (
         f"{WANT['texts']:,} built texts",
         f"{WANT['drops, flagged']} that drop rows are flagged and none is missed",
@@ -285,3 +309,7 @@ def test_the_page_names_the_forms_and_numbers_of_the_grid() -> None:
     )
     for number in numbers:
         assert number in record, number
+    flagged = len(WRITTEN) - len(MISSED)
+    written = f"{len(WRITTEN)} forms written by hand"
+    assert f"{written}, each of which the engine says drops rows: {flagged} are flagged" in record
+    assert f"and {len(MISSED)} are missed" in record

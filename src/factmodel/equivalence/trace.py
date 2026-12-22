@@ -717,9 +717,13 @@ def _repeated(
 
 def _rows_without(model: Model, edge: fan_out.Edge, near: str) -> int | None:
     """The rows of ``near`` that find no row on the other side of the join, as the newest
-    ``join_match`` result of the relationship counts them; None when it holds no count."""
+    ``join_match`` result of the relationship counts them; None when it holds no count, or
+    read no row of ``near``: a count of 0 over no rows shows nothing (D-032). A record made
+    before the probe returned ``target_rows`` shows nothing of the target side."""
     counts = derived.unmatched(model, edge.ref)
-    return counts.source if near == edge.source else counts.target
+    if near == edge.source:
+        return counts.source if counts.source_read else None
+    return counts.target if counts.target_read else None
 
 
 def _dropped(
@@ -735,10 +739,11 @@ def _dropped(
     keeps the rows; an inner join behind a ``LEFT JOIN`` that left rows without a partner
     drops them again, and so does a ``LEFT JOIN`` written from the entity that is not read.
     The counts are of whole tables, so a join is reported also when the rows this query reads
-    lose nothing. Anything else (a ``RIGHT`` or ``FULL`` join, ``USING`` left as written,
-    another derived table, one entity named twice, a join not written as declared, a column
-    the trace cannot attribute, a SELECT that reads no field or holds an aggregate over no
-    column such as ``COUNT(*)``) is not evaluated and never reported."""
+    lose nothing. A field read only in ORDER BY is not read. Anything else (a ``RIGHT`` or
+    ``FULL`` join, ``USING`` left as written, a join in parentheses, another derived table,
+    one entity named twice, a join not written as declared, a column the trace cannot
+    attribute, a SELECT that reads ``*``, reads no field or holds an aggregate over no column
+    such as ``COUNT(*)``) is not evaluated and never reported."""
     candidates, _ = fan_out.edges(model, layer.joins or [])
     conditions = {
         e.ref: _layer_condition(str(model.relationships[e.ref][1].join), names, bare=True)
@@ -824,6 +829,8 @@ def _dropped(
             if not all(p in placed for p in parts):
                 continue
             spots_of = {spot for p in parts for spot, _ in placed[p]}
+            if "" in spots_of and all(any(not spot for spot, _ in placed[p]) for p in parts):
+                spots_of = {""}  # the whole condition also stands in WHERE: an inner join
             if len(spots_of) != 1:
                 mixed = True  # one condition partly in a LEFT JOIN: which rows it keeps
                 break
@@ -831,7 +838,9 @@ def _dropped(
             joining |= {id(c) for p in parts for _, columns in placed[p] for c in columns}
         if mixed or not declared:
             continue
-        used = _read_entities(scope, scopes, own, joining)
+        order = select.args.get("order")
+        ordering = {id(c) for c in order.find_all(exp.Column)} if order is not None else set()
+        used = _read_entities(scope, scopes, own, joining | ordering)
         if used is None:
             continue
         if not used or any(
@@ -887,8 +896,9 @@ def _dropped(
 def _read_entities(
     scope: Scope, scopes: list[Scope], own: dict[str, str], joining: set[int]
 ) -> set[str] | None:
-    """The entities of this SELECT of which the query reads a field outside the join conditions
-    in ``joining``, in the SELECT itself or in a subquery of it that names its alias. None when
+    """The entities of this SELECT of which the query reads a field outside the columns in
+    ``joining`` (its join conditions and its ORDER BY, which gives the answer no row), in the
+    SELECT itself or in a subquery of it that names its alias. None when
     a column names no table, so what it reads is not known."""
     used: set[str] = set()
     for inner in scopes:

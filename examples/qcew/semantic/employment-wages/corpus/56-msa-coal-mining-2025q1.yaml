@@ -1,0 +1,11 @@
+id: msa-coal-mining-2025q1
+request:
+  measure: employment_month3
+  area: C3798
+  industry: '2121'
+  ownership: '5'
+  year: '2025'
+  qtr: '1'
+reference: WITH sel AS (SELECT * FROM qtrly WHERE area_fips = 'C3798' AND industry_code = '2121' AND own_code = '5' AND year = '2025' AND qtr = '1' AND agglvl_code = '46') SELECT SUM(CASE WHEN disclosure_code IS NULL THEN month3_emplvl END) AS value, SUM(CASE WHEN disclosure_code = 'N' THEN 1 ELSE 0 END) AS suppressed_cells, SUM(CASE WHEN disclosure_code = '-' THEN 1 ELSE 0 END) AS no_record_cells FROM sel
+mode: same_rows
+note: "One of the 30 rows of F-0014: every number on it is 0, the count of establishments too, as on a '-' row, and the code is blank. The layer names the '-' rows as no record, as the BLS documentation does, so the answer is the value 0 with both counters 0: a published 0 for a cell that is withheld in the next quarter and a '-' row in the two after it. The item records what the consumer returns. No rule of the layer tells this row from a published 0. Published BLS row: slice 2025/1/area/C3798.csv, own_code 5, industry_code 2121, agglvl_code 46, disclosure_code blank; month3_emplvl 0, qtrly_estabs 0, total_qtrly_wages 0."

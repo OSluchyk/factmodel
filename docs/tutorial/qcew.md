@@ -100,15 +100,16 @@ gate: pass
 uv run python examples/qcew/scripts/ask.py de-private-total-2025q1
 ```
 
-The corpus item asks for private employment in Delaware in March 2025. The consumer compiles the request with the layer: it looks up the aggregation level, adds the disclosure filter and counts withheld cells beside the value.
+The corpus item asks for private employment in Delaware in March 2025. The consumer compiles the request with the layer: it looks up the aggregation level, gives no value to a row the measure names as withheld or as no record, and counts those rows beside the value.
 
 Output:
 
 ```text
 request:   measure employment_month3, area 10000, industry 10, ownership 5, year 2025, qtr 1
-sql:       SELECT (SELECT SUM(qtrly.month3_emplvl) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '51' AND qtrly.disclosure_code IS NULL) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '51') AS suppressed_cells
-answer:    [(405199, 0)]
-reference: [(405199, 0)]
+sql:       SELECT (SELECT SUM(qtrly.month3_emplvl) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '51' AND CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '51') AS suppressed_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '51') AS no_record_cells
+columns:   value, suppressed_cells, no_record_cells
+answer:    [(405199, 0, 0)]
+reference: [(405199, 0, 0)]
 same:      yes
 ```
 

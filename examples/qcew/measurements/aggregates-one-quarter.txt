@@ -1,0 +1,6 @@
+n | rows_read             | row_count | sum_employment | avg_employment | min_employment
+--+-----------------------+-----------+----------------+----------------+---------------
+1 | every row as stored   |       567 |        2470484 |         4357.1 |              0
+2 | blank disclosure_code |       404 |        2470484 |         6115.1 |              0
+3 | withheld (N)          |       156 |              0 |              0 |              0
+4 | no record (-)         |         7 |              0 |              0 |              0

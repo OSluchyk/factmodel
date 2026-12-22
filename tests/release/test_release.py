@@ -167,7 +167,10 @@ def test_cli_release_and_lookup(tmp_path: Path) -> None:
     looked = runner.invoke(app, ["lookup", "--root", str(out), "--layer", "employment-wages"])
     assert looked.exit_code == 0, looked.output
     assert "qtrly.to-area: qtrly.area_fips = area_titles.area_fips" in looked.output
-    assert "disclosed [required]: predicate qtrly.disclosure_code IS NULL" in looked.output
+    assert "level [required]: " in looked.output
+    assert "disclosed: predicate qtrly.disclosure_code IS NULL" in looked.output
+    assert "    no value when no_record: counted by no_record_cells" in looked.output
+    assert "    not aggregated over year, qtr" in looked.output
     hazard = runner.invoke(app, ["lookup", "--root", str(out), "--hazard", "H-0002"])
     assert "avg_wkly_wage has a documented formula" in hazard.output
 
@@ -251,10 +254,10 @@ def test_a_release_that_lost_a_register_id_fails(tmp_path: Path) -> None:
     build(root, before, "0.1.0", DAY)
     shutil.copytree(before, out)
     assert check(out, previous=before).passed
-    (out / "registers" / "findings" / "F-0013.yaml").unlink()  # the last finding, gone
+    (out / "registers" / "findings" / "F-0014.yaml").unlink()  # the last finding, gone
     failed = check(out, previous=before)
     assert failed.failed == ["release"]
     assert [i.code for i in failed.stages[-1].issues] == ["lost_register_id"]
     assert check(out).passed  # without the previous release nothing holds how many there were
     cli = runner.invoke(app, ["check", "--release", str(out), "--previous", str(before)])
-    assert cli.exit_code == 1 and "register ID F-0013 of the previous release" in cli.output
+    assert cli.exit_code == 1 and "register ID F-0014 of the previous release" in cli.output

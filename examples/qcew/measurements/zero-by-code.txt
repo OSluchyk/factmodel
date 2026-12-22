@@ -1,0 +1,6 @@
+disclosure_code | establishments     | row_count | establishments_min | establishments_max
+----------------+--------------------+-----------+--------------------+-------------------
+-               | establishments = 0 |     27924 |                  0 |                  0
+N               | establishments > 0 |    250155 |                  1 |              51867
+blank           | establishments = 0 |        30 |                  0 |                  0
+blank           | establishments > 0 |       860 |                  1 |                 14

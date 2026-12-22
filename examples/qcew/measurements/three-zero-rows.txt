@@ -1,0 +1,5 @@
+area_fips | own_code | industry_code | agglvl_code | year | qtr | disclosure_code | qtrly_estabs | month1_emplvl | month2_emplvl | month3_emplvl | total_qtrly_wages | the_zero_is
+----------+----------+---------------+-------------+------+-----+-----------------+--------------+---------------+---------------+---------------+-------------------+--------------------------
+10003     | 5        | 99            | 74          | 2025 | 1   | -               |            0 |             0 |             0 |             0 |                 0 | no record for the quarter
+10003     | 5        | 99            | 74          | 2025 | 2   | blank           |            1 |             0 |             0 |             0 |                 0 | a published 0
+10003     | 5        | 99            | 74          | 2025 | 4   | N               |            4 |             0 |             0 |             0 |                 0 | withheld

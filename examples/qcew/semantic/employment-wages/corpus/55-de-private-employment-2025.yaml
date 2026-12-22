@@ -1,0 +1,12 @@
+id: de-private-employment-2025
+request:
+  measure: employment_month3
+  area: '10000'
+  industry: '10'
+  ownership: '5'
+  year: '2025'
+  qtrs: ['1', '2', '3', '4']
+reference: SELECT MAX(CASE WHEN disclosure_code IS NULL THEN annual_avg_emplvl END) AS value, SUM(CASE WHEN disclosure_code = 'N' THEN 1 ELSE 0 END) AS suppressed_cells_annual FROM annual WHERE area_fips = '10000' AND industry_code = '10' AND own_code = '5' AND year = '2025' AND agglvl_code = '51'
+mode: same_rows
+note: "The consumer refuses this request and names the rule: employment_month3 is not aggregated over qtr (non_additive_over in the layer, D-038), and annual_employment holds the level of the year. A sum of the four third-month levels is 1650890, four times a level; BLS publishes the annual average 412488 (de-private-annual-2025), which is what the reference reads. Published BLS rows: slices 2025/1 to 2025/4, area/10000.csv, own_code 5, industry_code 10, agglvl_code 51, disclosure_code blank in each; month3_emplvl 405199, 420210, 412890, 412591."
+known_gap: A refusal, not an answer. The measure is a level, and the layer says it is not summed over quarters (non_additive_over, D-038), so the consumer gives no SQL and states the rule; the level of a year is another measure, annual_employment (de-private-annual-2025). A mode for an expected refusal is open in spec/ROADMAP.md.

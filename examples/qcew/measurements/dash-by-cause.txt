@@ -1,0 +1,4 @@
+cause                                 | row_count | with_establishments | levels | areas
+--------------------------------------+-----------+---------------------+--------+------
+1 MSA levels 41 to 48, 2025 Q3 and Q4 |     22318 |                   0 |      8 |     7
+2 every other level and quarter       |      5606 |                   0 |     22 |    39

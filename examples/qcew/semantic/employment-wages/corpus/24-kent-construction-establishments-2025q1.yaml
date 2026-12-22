@@ -6,6 +6,6 @@ request:
   ownership: '5'
   year: '2025'
   qtr: '1'
-reference: WITH sel AS (SELECT * FROM qtrly WHERE area_fips = '10001' AND industry_code = '23' AND own_code = '5' AND year = '2025' AND qtr = '1' AND agglvl_code = '74') SELECT SUM(qtrly_estabs) AS value FROM sel
+reference: WITH sel AS (SELECT * FROM qtrly WHERE area_fips = '10001' AND industry_code = '23' AND own_code = '5' AND year = '2025' AND qtr = '1' AND agglvl_code = '74') SELECT SUM(CASE WHEN disclosure_code IS NULL OR disclosure_code = 'N' THEN qtrly_estabs END) AS value, SUM(CASE WHEN disclosure_code = '-' THEN 1 ELSE 0 END) AS no_record_cells FROM sel
 mode: same_rows
-note: "Establishments stay filled on a suppressed row (F-0003), so this cell has a value. Published BLS row: slice 2025/1/area/10001.csv, own_code 5, industry_code 23, agglvl_code 74, disclosure_code N (the establishment count stays filled); qtrly_estabs 511."
+note: "Establishments stay filled on a suppressed row (F-0003) and no rule of the measure names N (D-038), so this cell has a value. Published BLS row: slice 2025/1/area/10001.csv, own_code 5, industry_code 23, agglvl_code 74, disclosure_code N (the establishment count stays filled); qtrly_estabs 511."

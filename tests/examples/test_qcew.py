@@ -126,9 +126,9 @@ def test_expected_shape() -> None:
         assert labels[ref] == "unresolved"
 
 
-def test_thirteen_findings_and_two_hazards_have_evidence() -> None:
+def test_fourteen_findings_and_two_hazards_have_evidence() -> None:
     model = load_model(QCEW)
-    assert sorted(model.findings) == [f"F-{n:04d}" for n in range(1, 14)]
+    assert sorted(model.findings) == [f"F-{n:04d}" for n in range(1, 15)]
     for finding in model.findings.values():
         assert finding.evidence, finding.id
         assert all(ref in model.evidence for ref in finding.evidence), finding.id
@@ -281,7 +281,12 @@ def test_rollups_confirm_m5_and_measure_h5_and_h0001() -> None:
 def test_layer_lists_required_concepts_and_hazards() -> None:
     layer = load_model(QCEW).layers["employment-wages"]
     required = {c.id for c in layer.concepts or [] if c.required}
-    assert {"disclosed", "level", "distinct_areas"} <= required
+    assert {"level", "distinct_areas"} <= required
+    # a code means another thing for each measure, so no concept removes rows by code for
+    # every query: each measure names its rules of no value (D-038)
+    assert not {"disclosed", "disclosed_annual", "suppressed", "no_record"} & required
+    filters = [f for e in layer.entities for f in e.default_filters or []]
+    assert "disclosed" not in filters and "disclosed_annual" not in filters
     assert layer.hazards == ["H-0001", "H-0002"]
     sums = [m for m in layer.measures or [] if m.expression.startswith("annual.")]
     assert all(m.aggregation != "sum" for m in sums)  # never a sum of annual averages

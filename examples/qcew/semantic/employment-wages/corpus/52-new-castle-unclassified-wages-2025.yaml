@@ -1,0 +1,11 @@
+id: new-castle-unclassified-wages-2025
+request:
+  measure: total_wages
+  area: '10003'
+  industry: '99'
+  ownership: '5'
+  year: '2025'
+  qtrs: ['1', '2', '3', '4']
+reference: WITH sel AS (SELECT * FROM qtrly WHERE area_fips = '10003' AND industry_code = '99' AND own_code = '5' AND year = '2025' AND agglvl_code = '74') SELECT SUM(CASE WHEN disclosure_code IS NULL THEN total_qtrly_wages END) AS value, SUM(CASE WHEN disclosure_code = 'N' THEN 1 ELSE 0 END) AS suppressed_cells, SUM(CASE WHEN disclosure_code = '-' THEN 1 ELSE 0 END) AS no_record_cells FROM sel
+mode: same_rows
+note: "One aggregate over rows with three codes: Q1 is no record (-), Q2 a published 0, Q3 47500 and Q4 withheld (N). The value is the sum of the rows that have one, and the two counters say that it is not the wages of the year: 1 suppressed cell and 1 row without a record. Published BLS rows: slices 2025/1 to 2025/4, area/10003.csv, own_code 5, industry_code 99, agglvl_code 74; disclosure_code -, blank, blank, N; total_qtrly_wages 0, 0, 47500, 0."

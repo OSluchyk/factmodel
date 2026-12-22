@@ -8,7 +8,7 @@ open findings: 10
   F-0008 industry_code mixes NAICS codes, ranges, domains and supersectors
   F-0009 Geography is a lattice, and US000 excludes Puerto Rico and the Virgin Islands
   F-0012 The MSA levels 41 to 48 hold no record after 2025 Q2
-  F-0013 A disclosed cell can carry a withheld over-the-year change
+  F-0014 30 rows without a record carry a blank disclosure_code
 open escalations: 0
 fired triggers without follow-up: 0
 stale evidence: 0
@@ -16,8 +16,8 @@ what of each layer rests on measurement: 1
   employment-wages (reviewed): 35 elements; measured 34, inferred only 0, read no row 0, out of range 1, not run 0, no probe applies 0; not read 0
     out of range: key area_titles(area_fips)
 accepted equivalence runs: 1
-  employment-wages: 43 items; reference read no row 7; not recorded 0; elements tested only by items whose reference read no row: 0
-    reference read no row: de-counties-health-care-establishments-2025q1, de-private-unclassified-oty-2025q1, de-total-government-2025q1, micro-total-covered-2025q1, msa-detail-from-counties-2025q3, nation-from-states-2025q1, us-total-covered-2025q1
+  employment-wages: 57 items; reference read no row 17; not recorded 0; elements tested only by items whose reference read no row: 0
+    reference read no row: de-counties-health-care-establishments-2025q1, de-counties-petroleum-2025q3, de-counties-petroleum-establishments-2025q3, de-private-unclassified-oty-2025q1, de-total-government-2025q1, kent-coal-mining-2025q1, micro-total-covered-2025q1, msa-coal-mining-2025q1, msa-detail-from-counties-2025q3, nation-from-states-2025q1, new-castle-unclassified-2025q1, new-castle-unclassified-2025q2, new-castle-unclassified-2025q4, new-castle-unclassified-establishments-2025q1, new-castle-unclassified-establishments-2025q4, new-castle-unclassified-wages-2025, us-total-covered-2025q1
 confirmed probe records without a row count: 22
 probe records without a probe fingerprint: 74
 hazards (permanent, not issues): 2
@@ -33,7 +33,7 @@ next actions:
   - work on finding F-0008 industry_code mixes NAICS codes, ranges, domains and supersectors
   - work on finding F-0009 Geography is a lattice, and US000 excludes Puerto Rico and the Virgin Islands
   - work on finding F-0012 The MSA levels 41 to 48 hold no record after 2025 Q2
-  - work on finding F-0013 A disclosed cell can carry a withheld over-the-year change
-  - look at the 7 corpus items of layer employment-wages whose reference read no row (it returned no row, or no value in any row): each compared no value; ask about data the source holds, or run the corpus where it holds rows
+  - work on finding F-0014 30 rows without a record carry a blank disclosure_code
+  - look at the 17 corpus items of layer employment-wages whose reference read no row (it returned no row, or no value in any row): each compared no value; ask about data the source holds, or run the corpus where it holds rows
   - run the probes of 22 confirmed records again, with the SQL fact probe generate writes now, to record how many rows each read
   - run the probes of 74 records again, or run fact migrate --stamp-probe-fingerprints to state that each was made by its probe as the probe is now

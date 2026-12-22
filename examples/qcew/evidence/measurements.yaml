@@ -542,17 +542,94 @@ records:
   environment: local
   data_quality: representative
   note: 'Measured with scripts/measure.py, not by a generated probe: measurements/area-titles-second-header.sql; each output is the .txt file beside its query.'
-- id: ev-measure-corpus-published-2026-11-28
+- id: ev-measure-corpus-published-2026-12-22
   source: qcew-duckdb-real
   pin: duckdb:qcew@2026-11-28
   measurement:
-    items: 43
-    verdict_equal: 40
+    items: 57
+    verdict_equal: 53
+    verdict_refused_a_level_over_quarters: 1
     verdict_refused_no_record: 1
     verdict_refused_not_read: 1
     verdict_refused_published: 1
   status: inferred
-  read_on: '2026-11-28'
+  read_on: '2026-12-22'
   environment: local
   data_quality: representative
   note: 'Measured with scripts/check_corpus.py: the published cells of every corpus item read from the slices under data/raw with the csv module, against the answer of the consumer on the loaded tables; the output is measurements/corpus-published.txt.'
+- id: ev-measure-zero-by-code-2026-12-22
+  source: qcew-duckdb-real
+  pin: duckdb:qcew@2026-11-28
+  measurement:
+    dash_rows_all_zero_without_establishments: 27924
+    n_rows_all_zero_with_establishments: 250155
+    blank_rows_all_zero: 890
+    blank_rows_all_zero_with_establishments: 860
+    blank_rows_all_zero_without_establishments: 30
+    of_them_at_msa_levels_45_to_48_in_2025_q1: 30
+    same_keys_withheld_in_2025_q2: 30
+    same_keys_dash_in_2025_q3: 30
+  status: inferred
+  read_on: '2026-12-22'
+  environment: local
+  data_quality: representative
+  note: 'Measured with scripts/measure.py, not by a generated probe: measurements/zero-by-code.sql and measurements/zero-blank-without-establishments.sql; each output is the .txt file beside its query.'
+- id: ev-measure-dash-by-cause-2026-12-22
+  source: qcew-duckdb-real
+  pin: duckdb:qcew@2026-11-28
+  measurement:
+    dash_rows: 27924
+    msa_levels_41_to_48_2025_q3_q4: 22318
+    every_other_level_and_quarter: 5606
+    with_establishments: 0
+  status: inferred
+  read_on: '2026-12-22'
+  environment: local
+  data_quality: representative
+  note: 'Measured with scripts/measure.py, not by a generated probe: measurements/dash-by-cause.sql; each output is the .txt file beside its query.'
+- id: ev-measure-year-sum-de-private-2026-12-22
+  source: qcew-duckdb-real
+  pin: duckdb:qcew@2026-11-28
+  measurement:
+    sum_month3_over_four_quarters: 1650890
+    mean_of_12_monthly_levels: 412488
+    december_alone: 412591
+    published_annual_avg_emplvl: 412488
+    sum_quarterly_wages: 31275073069
+    published_total_annual_wages: 31275073069
+  status: inferred
+  read_on: '2026-12-22'
+  environment: local
+  data_quality: representative
+  note: 'Measured with scripts/measure.py, not by a generated probe: measurements/year-sum-de-private.sql; each output is the .txt file beside its query.'
+- id: ev-measure-aggregates-one-quarter-2026-12-22
+  source: qcew-duckdb-real
+  pin: duckdb:qcew@2026-11-28
+  measurement:
+    rows_as_stored: 567
+    rows_blank: 404
+    rows_withheld: 156
+    rows_without_record: 7
+    sum_as_stored: 2470484
+    sum_blank: 2470484
+    avg_as_stored: 4357.1
+    avg_blank: 6115.1
+  status: inferred
+  read_on: '2026-12-22'
+  environment: local
+  data_quality: representative
+  note: 'Measured with scripts/measure.py, not by a generated probe: measurements/aggregates-one-quarter.sql; each output is the .txt file beside its query.'
+- id: ev-measure-weekly-wage-average-2026-12-22
+  source: qcew-duckdb-real
+  pin: duckdb:qcew@2026-11-28
+  measurement:
+    cells: 2017
+    error_pct_median: 6.6
+    error_pct_max: 157.4
+    cells_above_10_pct: 715
+    share_above_10_pct: 35.4
+  status: inferred
+  read_on: '2026-12-22'
+  environment: local
+  data_quality: representative
+  note: 'Measured with scripts/measure.py, not by a generated probe: measurements/weekly-wage-average-vs-formula.sql; each output is the .txt file beside its query.'

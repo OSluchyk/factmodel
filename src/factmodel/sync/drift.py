@@ -38,6 +38,12 @@ def _constraints(obj: SnapshotObject) -> set[tuple[str, tuple[str, ...], str]]:
     return out
 
 
+def object_name(physical_name: str) -> str:
+    """The name a snapshot gives the object of an entity. An adapter names an object without
+    its schema, and ``physical_name`` may hold one: ``sales.orders`` is the object ``orders``."""
+    return physical_name.rpartition(".")[2]
+
+
 def modelled(entities: Mapping[str, Entity], source: str | None) -> dict[str, Entity]:
     """Entities of this source, by the engine name of their object."""
     found: dict[str, Entity] = {}

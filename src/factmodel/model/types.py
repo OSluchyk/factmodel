@@ -165,6 +165,7 @@ class ModelConfig(Strict):
     environments: Slugs | None = None
     treat_synthetic_as_representative: bool | None = None
     ranks: dict[SourceKind, Annotated[int, Field(ge=0)]] | None = None
+    unmodelled_objects: dict[Text, Slug] | None = None
     extensions: Extensions | None = None
 
 

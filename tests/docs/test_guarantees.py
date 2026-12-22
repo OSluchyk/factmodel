@@ -734,6 +734,22 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{HERE}::test_a_drift_report_edited_by_hand_passes",
     ],
     (
+        "That two sources of the model agree.",
+        "The gate compares no two sources: the DDL of a repository and the catalog of the "
+        "engine, or two environments, may differ and it passes. `fact sync --source <a> "
+        "--against <b>` compares them only when it is called, and its report under "
+        "`generated/alignment/` is as old as that run. A finding it opens names the entity, "
+        "and the field is in its key: `about` holds no field. A difference on an object that "
+        "no entity models opens no finding.",
+        "Run `fact sync --source <a> --against <b> --fail-on used` where the model is "
+        "checked, after `fact snapshot` of both. Record a difference that is meant as a "
+        "`wont_fix` finding with its decision.",
+    ): [
+        "sync/test_alignment.py::test_the_gate_compares_no_two_sources",
+        "sync/test_alignment.py::test_a_finding_opens_for_a_field_a_reviewed_layer_reads",
+        "sync/test_alignment.py::test_one_environment_against_another",
+    ],
+    (
         "That no personal data is in the files.",
         "It looks for three patterns, in evidence and probe errors only. A name in a quote "
         "passes, and an address in a `meaning` too.",

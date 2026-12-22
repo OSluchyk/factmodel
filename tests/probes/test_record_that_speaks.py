@@ -190,14 +190,57 @@ def test_migrate_stamps_the_record_that_speaks(tmp_path: Path) -> None:
     assert records[f"ev-{JOIN}-{LATER}"].probe_fingerprint is None
 
 
-def test_named_synthetic_results_beside_unnamed_real_ones_fail_the_gate(tmp_path: Path) -> None:
-    # left as D-033 item 4 has it: the records without a fingerprint stop standing, and the
-    # gate says so; the change is not silent
+SPEAK_NOW = (
+    " on data the model does not count as representative speak for their probes now: each "
+    "names a probe fingerprint and the records on data the model counts name none, so those "
+    "records no longer stand (D-033). Run these probes on the representative data and take "
+    "the results in; to keep such records standing, run fact migrate "
+    "--stamp-probe-fingerprints before a file like this is taken in"
+)
+
+
+def test_named_synthetic_results_set_unnamed_real_ones_aside_and_intake_says_so(
+    tmp_path: Path,
+) -> None:
+    # the open limit: D-033 item 4 is as it was, the records without a fingerprint stop
+    # standing, and the line of intake must not say the results do not speak
     root = _copy(tmp_path)
-    _cli("probe", "intake", "--root", str(root), str(_results(root, named=True)))
+    said = _cli("probe", "intake", "--root", str(root), str(_results(root, named=True)))
+    assert "74" + SPEAK_NOW in said and f"  speaks now {JOIN}\n" in said
+    assert "do not speak" not in said
     assert _layer(root).count("measured") == 0
     codes = {i.code for stage in run_gate(root).stages for i in stage.issues}
     assert "probe_changed" in codes
+
+
+def test_one_named_synthetic_result_of_a_probe_nothing_cites_passes_the_gate(
+    tmp_path: Path,
+) -> None:
+    # the open limit where it is silent in the gate: only intake says it
+    root = _copy(tmp_path)
+    line = next(
+        json.loads(text)
+        for text in SEEDED.read_text(encoding="utf-8").splitlines()[1:]
+        if json.loads(text)["probe"] == JOIN
+    )
+    results = _results(root, named=True, only={JOIN: line["measurement"]})
+    said = _cli("probe", "intake", "--root", str(root), str(results))
+    assert "1" + SPEAK_NOW in said and f"  speaks now {JOIN}\n" in said
+    assert "do not speak" not in said
+    layer = _layer(root)
+    assert (layer.count("measured"), layer.count("inferred only")) == (33, 1)
+    _cli("project", "--root", str(root))
+    assert f"sqlite:qcew@{LATER}" in (root / TABLE).read_text(encoding="utf-8")
+    assert run_gate(root).passed
+
+
+def test_stamped_real_records_stand_beside_named_synthetic_results(tmp_path: Path) -> None:
+    root = _copy(tmp_path)
+    _cli("migrate", "--root", str(root), "--stamp-probe-fingerprints")
+    said = _cli("probe", "intake", "--root", str(root), str(_results(root, named=True)))
+    assert "74 on data the model does not count as representative, beside" in said
+    assert "speak for their probes now" not in said
+    assert _layer(root).count("measured") == 34
 
 
 def test_the_rule_of_the_record_that_speaks() -> None:

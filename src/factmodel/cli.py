@@ -588,6 +588,21 @@ def _probes_by_source(model: Any, source_id: str | None) -> dict[str, list[Probe
     return grouped
 
 
+def _no_probe_to_run(model: Any, source_id: str, dialect: str, probes: list[Probe]) -> str:
+    """Why a run for the source has nothing to run."""
+    if probes:
+        return (
+            f"no probe to run for source '{source_id}': "
+            f"none of its {_n(len(probes), 'probe')} is supported on dialect '{dialect}'"
+        )
+    if any(entity.source == source_id for entity in model.entities.values()):
+        return (
+            f"no probe to run for source '{source_id}': no probe of the model tests an entity "
+            "bound to it; run fact probe generate"
+        )
+    return f"no probe to run for source '{source_id}': no entity of the model is bound to it"
+
+
 @probe_app.command("render")
 def probe_render(
     dialect: Annotated[str, typer.Option("--dialect", help="sqlglot dialect, e.g. postgres.")],
@@ -624,6 +639,12 @@ def probe_run(
         raise typer.Exit(1) from error
     probes = sorted(_probes_by_source(model, source_id).get(source_id, []), key=lambda p: p.id)
     queries = [(p.id, sql) for p in probes if (sql := probes_module.render(p, dialect))]
+    if not queries:
+        # a file with a header and no result would replace the results of an earlier run
+        typer.echo(
+            f"{_no_probe_to_run(model, source_id, dialect, probes)}; no file written", err=True
+        )
+        raise typer.Exit(1)
     day = date or today()
     header = {
         "source": source.id,

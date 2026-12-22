@@ -576,7 +576,7 @@ A **semantic layer** is a named set of concepts and measures for one use case, b
 | `entities` | The physical entities the layer reads, each with its `current_row_rule` (copied; the gate checks it equals the entity's) and `default_filters` (concept ids applied by default). | `{entity: qtrly, current_row_rule: null, default_filters: [disclosed]}` |
 | `joins` | Relationship keys only, never SQL; never an `unresolved` relationship; both ends among `entities`. | `qtrly.to-industry` |
 | `concepts` | Named filters. One of: `field` with `values` (a value vocabulary); `predicate` (a D-017 expression over the layer's entities); `distinct` (fields on which an entity's rows are made distinct before the layer joins to it); `values_table` (a lookup table: `columns`, and either `rows` written in the layer or the `entity` whose fields the columns are; for example QCEW's `level_matrix`). `required: true`: every query applies it. | `{id: disclosed, predicate: "qtrly.disclosure_code IS NULL", required: true}` |
-| `measures` | `expression` over `<entity>.<field>` columns (sqlglot, neutral dialect), `aggregation`, `grain` (`entity`, `fields`), `time` (`field`, `granularity`), `formula_source` (evidence id), `hazards`, `suppressed` and `companion`; `rollups` (D-020): the hierarchy relationships the measure must add up over, each with the grain field that holds the code and the concept that marks a suppressed row. | `{id: total_wages, expression: qtrly.total_qtrly_wages, aggregation: sum}` |
+| `measures` | `expression` over `<entity>.<field>` columns (sqlglot, neutral dialect), `aggregation`, `grain` (`entity`, `fields`), `time` (`field`, `granularity`), `formula_source` (evidence id), `hazards`, `suppressed` and `companion`; `rollups` (D-020): the hierarchy relationships the measure must add up over, each with the grain field that holds the code and the concept that marks a suppressed row; `non_additive_over` and `no_value_when` (D-038, below). | `{id: total_wages, expression: qtrly.total_qtrly_wages, aggregation: sum}` |
 | `untested` | Elements of the layer that no passing corpus item uses, each `{kind, id, reason}` (D-023): `kind` from `layer_element_kind`; `id` the entity id, the join ref, the concept id or the measure id; `reason` what needs the element and what would test it (it may cite a probe or an evidence id). Each entry names an element of the layer, once. | `{kind: entity, id: industry_titles, reason: "..."}` |
 | `hazards` | Every active hazard the layer inherits: one that applies to an entity or relationship the layer reads, or is listed on a field it uses. | `[H-0001, H-0002]` |
 
@@ -613,6 +613,18 @@ A **semantic layer** is a named set of concepts and measures for one use case, b
 - include
 - not_applicable
 ```
+
+**Fields a measure is not aggregated over (D-038).** `non_additive_over` is a list of fields of the measure's grain, for example `[year, qtr]` on a level such as employment. The measure is not aggregated over rows that differ in a listed field: a query holds the field to one value or groups by it. It is a ban. A consumer refuses a request that would aggregate over the field and names the rule; it does not answer with the first, the last or an average value. The key is about the result of the measure: a formula of aggregates (`aggregation: none`) that is computed again from its components carries it only where the formula is wrong over the field, and a value read at its grain needs none.
+
+**Rules of no value (D-038).** `no_value_when` is a list of rules, each `{concept, companion}`: a predicate concept of the layer over the measure's grain entity, and another measure of the layer at that entity. A row of the selection that matches the predicate gives the measure no value; it is left out of the aggregate, never read as 0, and counted in a column named by the companion, beside the value. The rules are read in order and a row that matches several is counted by the first, so one row is counted once. The row is not removed from the selection (D-031).
+
+| With | What a consumer does |
+| --- | --- |
+| `no_value_when` on the measure | Applies its rules to that measure, and no predicate concept among the default filters of the grain entity. A `required: true` concept is still applied to every query. |
+| `suppressed` and `companion` beside the rules | Applies the rules. `suppressed` is a summary for a reader; `companion` names the companion of one rule, or the gate fails (`bad_no_value_rule`). |
+| `suppressed` and `companion` alone | As before 2.6.0. |
+
+The gate checks the names only: a grain field (`bad_non_additive`); a predicate concept over the grain entity and another measure at that entity, each named once in the measure (`bad_no_value_rule`). It runs no consumer, so the corpus of the layer tests that a consumer refuses, leaves out and counts.
 
 A **consumer** is the agent, SQL generator or knowledge base that reads a layer or a release (`semantic/<layer-id>/consumer.yaml`): `layers`, `corpus` (`location` relative to the layer folder, or a `pin` for a corpus kept outside the repository), `threshold` (default 0.9, D-021) and `interface` (`<path>:<function>`, the `compile(request, layer) -> sql` entry point, path relative to the model root). The layer is correct when the consumer gives the same answers as the platform at its threshold.
 

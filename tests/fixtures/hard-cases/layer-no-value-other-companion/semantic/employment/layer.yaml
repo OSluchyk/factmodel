@@ -1,0 +1,46 @@
+kind: layer
+id: employment
+purpose: Employment by area and industry.
+consumer: employment-sql
+status: draft
+entities:
+- entity: employment
+  current_row_rule: null
+- entity: areas
+  current_row_rule: null
+joins:
+- employment.in-area
+concepts:
+- id: area
+  meaning: The area a row is about.
+  field: areas.area_code
+- id: withheld
+  meaning: The office withheld the count of the row.
+  predicate: employment.status_code = 'N'
+- id: no_record
+  meaning: The office printed the row and holds no record for it.
+  predicate: employment.status_code = '-'
+measures:
+- id: employment
+  meaning: Employees, summed over the rows selected of one year.
+  expression: employment.employment
+  aggregation: sum
+  grain: {entity: employment, fields: [area_code, industry_code, year]}
+  time: {field: employment.year, granularity: year}
+  hazards: [H-0001]
+  suppressed: exclude
+  companion: withheld_rows
+  non_additive_over: [year]
+  no_value_when:
+  - {concept: no_record, companion: rows_without_record}
+- id: withheld_rows
+  meaning: Rows whose count the office withheld.
+  expression: CASE WHEN employment.status_code = 'N' THEN 1 ELSE 0 END
+  aggregation: sum
+  grain: {entity: employment, fields: [area_code, industry_code, year]}
+- id: rows_without_record
+  meaning: Rows the office printed and holds no record for.
+  expression: CASE WHEN employment.status_code = '-' THEN 1 ELSE 0 END
+  aggregation: sum
+  grain: {entity: employment, fields: [area_code, industry_code, year]}
+hazards: [H-0001]

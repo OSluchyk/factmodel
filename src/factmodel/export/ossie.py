@@ -21,9 +21,9 @@ In both, each entity is a dataset (``name``, ``source``, ``primary_key``, ``desc
 ``fields``), each field has ``expression.dialects``, ``description`` and ``dimension.is_time``
 for a time field or a concept's field; each equality join to a one side between two layer
 entities is a relationship; each measure is a model-level metric (``dataset.field``). What the
-documents do not name stays in ``ai_context.instructions`` as text (required concepts,
-hazards, evidence status, joins they cannot hold, untested elements with their reasons, D-023)
-and in ``custom_extensions`` as JSON.
+documents do not name stays in ``ai_context.instructions`` as text (required concepts, the
+rules of a measure of D-038, hazards, evidence status, joins they cannot hold, untested
+elements with their reasons, D-023) and in ``custom_extensions`` as JSON.
 """
 
 import json
@@ -226,6 +226,24 @@ def _instructions(
             names = ", ".join(ref.replace(".", "__") for ref in refs)
             grain = measures[measure_id].grain.entity
             lines.append(f"- {measure_id}, at the grain of {grain}: {names}")
+    concepts = {c.id: c for c in layer.concepts or []}
+    ruled = [m for m in layer.measures or [] if m.no_value_when or m.non_additive_over]
+    if ruled:
+        lines.append("Rules of a measure (D-038):")
+    for measure in ruled:
+        parts = [
+            f"a row where {getattr(concepts.get(rule.concept), 'predicate', None) or rule.concept}"
+            f" gives no value and is counted by {rule.companion}"
+            for rule in measure.no_value_when or []
+        ]
+        if parts:
+            parts.append("such a row is not read as 0")
+        if measure.non_additive_over:
+            parts.append(
+                f"not aggregated over rows that differ in {', '.join(measure.non_additive_over)}"
+                ": hold each to one value or group by it"
+            )
+        lines.append(f"- {measure.id}: {'; '.join(parts)}.")
     if layer.untested:
         lines.append("Untested by the equivalence corpus (D-023):")
         lines += [f"- {u.kind} {u.id}: {u.reason.strip()}" for u in layer.untested]
@@ -307,6 +325,7 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
         if fan_out.row_sensitive(m) and (refs := fan_out.repeating(m.grain.entity, exported))
     }
     metrics = []
+    predicates = {c.id: c.predicate for c in layer.concepts or []}
     for measure in layer.measures or []:
         expression = AGGREGATE[measure.aggregation].format(measure.expression.strip())
         tree = sqlglot.parse_one(expression)
@@ -315,6 +334,17 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
         extra["grain"] = {"entity": measure.grain.entity, "fields": list(measure.grain.fields)}
         if measure.suppressed:
             extra["suppressed"] = measure.suppressed
+        if measure.non_additive_over:
+            extra["non_additive_over"] = list(measure.non_additive_over)
+        if measure.no_value_when:
+            extra["no_value_when"] = [
+                {
+                    "concept": rule.concept,
+                    "companion": rule.companion,
+                    "predicate": predicates.get(rule.concept),
+                }
+                for rule in measure.no_value_when
+            ]
         if measure.hazards:
             extra["hazards"] = list(measure.hazards)
         metrics.append(
@@ -384,6 +414,21 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
             "Ossie metrics have no filter; suppressed-cell handling is in custom_extensions for "
             + ", ".join(filtered)
         )
+    out.warnings += [
+        f"metric {m.id}: no value on the rows of {rule.concept}, counted by {rule.companion} "
+        "(no_value_when): an Ossie metric has no such rule and no filter, so a tool that reads "
+        "the expression aggregates the stored value of those rows. The rule is in "
+        "custom_extensions and in ai_context"
+        for m in layer.measures or []
+        for rule in m.no_value_when or []
+    ]
+    out.warnings += [
+        f"metric {m.id}: not aggregated over {', '.join(m.non_additive_over)} "
+        "(non_additive_over): the pinned document has no key for it, so a tool that reads the "
+        "expression aggregates over them. The list is in custom_extensions and in ai_context"
+        for m in layer.measures or []
+        if m.non_additive_over
+    ]
     out.warnings += [
         f"measure {m.id}: aggregation none, an expression read at its grain, not an aggregate"
         for m in layer.measures or []

@@ -1,0 +1,11 @@
+id: new-castle-unclassified-2025q1
+request:
+  measure: employment_month3
+  area: '10003'
+  industry: '99'
+  ownership: '5'
+  year: '2025'
+  qtr: '1'
+reference: WITH sel AS (SELECT * FROM qtrly WHERE area_fips = '10003' AND industry_code = '99' AND own_code = '5' AND year = '2025' AND qtr = '1' AND agglvl_code = '74') SELECT SUM(CASE WHEN disclosure_code IS NULL THEN month3_emplvl END) AS value, SUM(CASE WHEN disclosure_code = 'N' THEN 1 ELSE 0 END) AS suppressed_cells, SUM(CASE WHEN disclosure_code = '-' THEN 1 ELSE 0 END) AS no_record_cells FROM sel
+mode: same_rows
+note: "A '-' row at a level that holds records in every quarter (74, open in level_matrix): no record for the quarter (F-0002, F-0006), and every number on it holds 0. Read as stored the cell says 0 employees; the answer is no value, no suppressed cell and 1 row without a record (no_record_cells, D-038). The same cell is a published 0 in Q2 (new-castle-unclassified-2025q2) and withheld in Q4 (new-castle-unclassified-2025q4). Published BLS row: slice 2025/1/area/10003.csv, own_code 5, industry_code 99, agglvl_code 74, disclosure_code -; month3_emplvl 0, qtrly_estabs 0."

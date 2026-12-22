@@ -117,9 +117,9 @@ def test_expected_shape() -> None:
         assert labels[ref] == "unresolved"
 
 
-def test_thirteen_findings_and_two_hazards_have_evidence() -> None:
+def test_fourteen_findings_and_two_hazards_have_evidence() -> None:
     model = load_model(QCEW)
-    assert sorted(model.findings) == [f"F-{n:04d}" for n in range(1, 14)]
+    assert sorted(model.findings) == [f"F-{n:04d}" for n in range(1, 15)]
     for finding in model.findings.values():
         assert finding.evidence, finding.id
         assert all(ref in model.evidence for ref in finding.evidence), finding.id
@@ -189,7 +189,7 @@ def test_seed_is_deterministic_and_reproduces_the_patterns() -> None:
 
 
 def test_seed_holds_the_rows_the_corpus_asks_for() -> None:
-    """The areas, totals and flags that seven corpus references read: without them each
+    """The areas, totals, flags and codes that corpus references read: without them each
     compared no value with no value."""
     rows = _seed().rows()
     qtrly = {row[:7]: row for row in rows["qtrly"]}
@@ -221,6 +221,18 @@ def test_seed_holds_the_rows_the_corpus_asks_for() -> None:
     baltimore = ("24003", "24005", "24013", "24025", "24027", "24035", "24510")
     q3 = ("0", "2025", "3")
     assert all(qtrly[(area, "5", "10", "71", *q3)][7] is None for area in baltimore)
+    # cells outside the drawn hierarchy with the codes the rules of a measure read (D-038):
+    # a group of counties with a withheld cell, a disclosed one and one without a record
+    code, estabs = 7, 8
+    petroleum = {area: qtrly[(area, "5", "4247", "76", *q3)] for area in health}
+    assert [row[code] for row in petroleum.values()] == ["N", None, "-"]
+    assert [row[estabs] > 0 for row in petroleum.values()] == [True, True, False]
+    assert [row[month3] > 0 for row in petroleum.values()] == [False, True, False]
+    # and the zeros of a '-' row under a blank code (F-0014), withheld in the quarter after it
+    coal = [qtrly[("C3798", "5", "2121", "46", "0", "2025", str(q))] for q in (1, 2, 3)]
+    assert [row[code] for row in coal] == [None, "N", "-"]
+    assert set(coal[0][estabs : estabs + 8]) == {0} and coal[1][estabs] > 0
+    assert all(row[2] not in ("4247", "2121") for row in rows["annual"])
     # annual averages miss their parent by rounding where a corpus item shows it (H-0001)
     annual = {row[:6]: row[9] for row in rows["annual"]}
     counties = sum(annual[(area, "5", "10", "71", "0", "2025")] for area in health)
@@ -311,7 +323,12 @@ def test_rollups_confirm_m5_and_measure_h5_and_h0001() -> None:
 def test_layer_lists_required_concepts_and_hazards() -> None:
     layer = load_model(QCEW).layers["employment-wages"]
     required = {c.id for c in layer.concepts or [] if c.required}
-    assert {"disclosed", "level", "distinct_areas"} <= required
+    assert {"level", "distinct_areas"} <= required
+    # a code means another thing for each measure, so no concept removes rows by code for
+    # every query: each measure names its rules of no value (D-038)
+    assert not {"disclosed", "disclosed_annual", "suppressed", "no_record"} & required
+    filters = [f for e in layer.entities for f in e.default_filters or []]
+    assert "disclosed" not in filters and "disclosed_annual" not in filters
     assert layer.hazards == ["H-0001", "H-0002"]
     sums = [m for m in layer.measures or [] if m.expression.startswith("annual.")]
     assert all(m.aggregation != "sum" for m in sums)  # never a sum of annual averages

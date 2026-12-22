@@ -1,8 +1,9 @@
 kind: finding
 id: F-0013
 title: A disclosed cell can carry a withheld over-the-year change
-status: open
+status: resolved
 opened_on: '2026-11-28'
+closed_on: '2026-12-22'
 about:
 - qtrly
 - annual
@@ -22,9 +23,19 @@ description: >-
   as a measured zero (corpus item de-private-unclassified-oty-2025q1). The layer now has the concepts
   disclosed_oty and suppressed_oty and the companion suppressed_oty_cells; the measure returns no
   value and counts the withheld change. The layer names a measure's companion and has no key for the
-  predicate the measure applies, so the reference consumer keeps the pairing of companion and predicate.
-  Open until a layer can name that predicate itself, which is a contract change and needs a decision
-  record.
+  predicate the measure applies, so the reference consumer kept the pairing of companion and predicate.
+  The finding stayed open until a layer could name that predicate itself, which was a contract change
+  and needed a decision record.
+resolution: >-
+  The layer names the predicate itself. Schemas 2.6.0 give a measure the key no_value_when, a list of
+  rules that each name a predicate concept and the measure that counts its rows (D-038). The measure
+  oty_employment_change names three: suppressed with suppressed_cells, no_record with no_record_cells,
+  and suppressed_oty with suppressed_oty_cells. The reference consumer reads the rules and keeps no
+  pairing of companion and predicate. suppressed_oty now names disclosed records only, so a row is
+  counted by one counter. The fact stands as measured: a disclosed cell can carry a withheld change,
+  the measure returns no value for such a row and counts it (corpus items de-private-unclassified-oty-2025q1
+  and kent-construction-oty-2025q1). No BLS page read states why the change of a disclosed cell is
+  withheld.
 evidence:
 - ev-doc-oty-flag
 - ev-measure-oty-flags-2026-11-28

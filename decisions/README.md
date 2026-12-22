@@ -61,5 +61,6 @@ The records were curated once, for the first public release; the development his
 | [D-035](D-035-a-rollup-that-compared-no-parent.md) | A rollup that compared no parent confirms nothing | accepted | 2026-12-22 |
 | [D-036](D-036-a-rollup-parent-without-a-value.md) | A rollup parent without a value was not compared | accepted | 2026-12-22 |
 | [D-037](D-037-a-join-side-that-read-no-row.md) | A join side of which the probe read no row is not measured | accepted | 2026-12-22 |
+| [D-038](D-038-a-measure-says-where-it-has-no-value.md) | A measure says where it has no value and what it is not summed over | accepted | 2026-12-22 |
 
 D-003 and D-008 were withdrawn before the first release.

@@ -4,7 +4,8 @@
 
 One record per group of measurements: the counts the findings and hazards cite, read from
 the .txt files that scripts/measure.py --write wrote. Status inferred: a query a person or an
-agent ran, not a generated probe.
+agent ran, not a generated probe. Every record is of the rows read on 2026-11-28 (the pin); a
+record carries the day its query was run, which is later for the measurements of D-038.
 """
 
 import re
@@ -384,6 +385,86 @@ recs["corpus-published"] = (
         },
     },
 )
+zc = {(r["disclosure_code"], r["establishments"]): r["row_count"] for r in rows("zero-by-code")}
+zb = rows("zero-blank-without-establishments")
+recs["zero-by-code"] = (
+    ["zero-by-code", "zero-blank-without-establishments"],
+    {
+        "dash_rows_all_zero_without_establishments": zc[("-", "establishments = 0")],
+        "n_rows_all_zero_with_establishments": zc[("N", "establishments > 0")],
+        "blank_rows_all_zero": zc[("blank", "establishments > 0")]
+        + zc[("blank", "establishments = 0")],
+        "blank_rows_all_zero_with_establishments": zc[("blank", "establishments > 0")],
+        "blank_rows_all_zero_without_establishments": zc[("blank", "establishments = 0")],
+        "of_them_at_msa_levels_45_to_48_in_2025_q1": S(
+            zb,
+            "blank_and_all_zero",
+            lambda r: (r["year"], r["qtr"], r["agglvl_code_min"]) == (2025, 1, 45),
+        ),
+        "same_keys_withheld_in_2025_q2": S(
+            zb,
+            "rows_of_these_keys",
+            lambda r: (r["year"], r["qtr"], r["disclosure_code"]) == (2025, 2, "N"),
+        ),
+        "same_keys_dash_in_2025_q3": S(
+            zb,
+            "rows_of_these_keys",
+            lambda r: (r["year"], r["qtr"], r["disclosure_code"]) == (2025, 3, "-"),
+        ),
+    },
+)
+dc = rows("dash-by-cause")
+recs["dash-by-cause"] = (
+    ["dash-by-cause"],
+    {
+        "dash_rows": S(dc, "row_count"),
+        "msa_levels_41_to_48_2025_q3_q4": dc[0]["row_count"],
+        "every_other_level_and_quarter": dc[1]["row_count"],
+        "with_establishments": S(dc, "with_establishments"),
+    },
+)
+ys = {r["n"]: r["value"] for r in rows("year-sum-de-private")}
+recs["year-sum-de-private"] = (
+    ["year-sum-de-private"],
+    {
+        "sum_month3_over_four_quarters": ys[1],
+        "mean_of_12_monthly_levels": ys[2],
+        "december_alone": ys[3],
+        "published_annual_avg_emplvl": ys[4],
+        "sum_quarterly_wages": ys[5],
+        "published_total_annual_wages": ys[6],
+    },
+)
+aq = {r["n"]: r for r in rows("aggregates-one-quarter")}
+recs["aggregates-one-quarter"] = (
+    ["aggregates-one-quarter"],
+    {
+        "rows_as_stored": aq[1]["row_count"],
+        "rows_blank": aq[2]["row_count"],
+        "rows_withheld": aq[3]["row_count"],
+        "rows_without_record": aq[4]["row_count"],
+        "sum_as_stored": aq[1]["sum_employment"],
+        "sum_blank": aq[2]["sum_employment"],
+        "avg_as_stored": aq[1]["avg_employment"],
+        "avg_blank": aq[2]["avg_employment"],
+    },
+)
+recs["weekly-wage-average"] = (
+    ["weekly-wage-average-vs-formula"],
+    rows("weekly-wage-average-vs-formula")[0],
+)
+# the day the query of a record was run, where it is not the day of the read
+RUN_ON = dict.fromkeys(
+    (
+        "corpus-published",
+        "zero-by-code",
+        "dash-by-cause",
+        "year-sum-de-private",
+        "aggregates-one-quarter",
+        "weekly-wage-average",
+    ),
+    "2026-12-22",
+)
 NOTES = {
     "corpus-published": "Measured with scripts/check_corpus.py: the published cells of every "
     "corpus item read from the slices under data/raw with the csv module, against the answer "
@@ -393,8 +474,9 @@ NOTES = {
 }
 out = ["kind: evidence", "records:"]
 for key, (queries, m) in recs.items():
+    day = RUN_ON.get(key, "2026-11-28")
     out += [
-        f"- id: ev-measure-{key}-2026-11-28",
+        f"- id: ev-measure-{key}-{day}",
         "  source: qcew-duckdb-real",
         "  pin: duckdb:qcew@2026-11-28",
         "  measurement:",
@@ -403,7 +485,7 @@ for key, (queries, m) in recs.items():
     files = " and ".join(f"measurements/{q}.sql" for q in queries)
     out += [
         "  status: inferred",
-        "  read_on: '2026-11-28'",
+        f"  read_on: '{day}'",
         "  environment: local",
         "  data_quality: representative",
         "  note: '"

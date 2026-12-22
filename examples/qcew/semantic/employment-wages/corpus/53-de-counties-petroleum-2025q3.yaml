@@ -1,0 +1,13 @@
+id: de-counties-petroleum-2025q3
+request:
+  measure: employment_month3
+  areas:
+    kind: county
+    state: '10'
+  industry: '4247'
+  ownership: '5'
+  year: '2025'
+  qtr: '3'
+reference: SELECT t.area_fips, t.area_title, SUM(CASE WHEN q.disclosure_code IS NULL THEN q.month3_emplvl END) AS value, SUM(CASE WHEN q.disclosure_code = 'N' THEN 1 ELSE 0 END) AS suppressed_cells, SUM(CASE WHEN q.disclosure_code = '-' THEN 1 ELSE 0 END) AS no_record_cells FROM qtrly AS q JOIN (SELECT area_fips, MIN(area_title) AS area_title FROM area_titles GROUP BY area_fips) AS t ON q.area_fips = t.area_fips WHERE q.area_fips LIKE '10%' AND q.area_fips NOT LIKE '__000' AND q.industry_code = '4247' AND q.own_code = '5' AND q.year = '2025' AND q.qtr = '3' AND q.agglvl_code = '76' GROUP BY t.area_fips, t.area_title
+mode: same_rows
+note: "A group with every code: of the four county rows one is withheld (N), one is no record (-) and two are disclosed. Each county keeps its row: the value, or no value with the counter that says why. Published BLS rows: the 4 county slices 2025/3/area/10*.csv, own_code 5, industry_code 4247, agglvl_code 76; month3_emplvl 10003 26, 10005 15; withheld (N): 10001; no record (-): 10999."

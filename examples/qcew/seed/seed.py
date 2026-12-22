@@ -32,6 +32,11 @@ What the seed reproduces, by design (the ids are those of the owner's `profile.m
   of ownerships 1, 2 and 3, in the quarterly table only.
 - The seven Maryland counties of Baltimore-Columbia-Towson (C1258), so MSA detail after
   2025 Q2 can be built from county rows. The MSA itself has no row.
+- D-038, F-0014: four cells outside the drawn hierarchy, in the quarterly table only, with
+  the codes the rules of a measure read. Petroleum wholesalers (4247) in the three Delaware
+  counties: one withheld, one disclosed, one with no record after 2025 Q2. Coal mining (2121)
+  in the MSA at level 46: withheld in 2024, the zeros of a '-' row under a blank code in
+  2025 Q1, withheld in Q2, no record after it. No parent row holds them, so no sum changes.
 
 The 2024 rows carry no over-the-year values (NULL), because 2023 is not in the example; the
 2025 rows carry the change from 2024. A blank disclosure code is NULL, as the owner's loader
@@ -130,6 +135,8 @@ QTRLY = (
 )
 
 Rows = dict[str, list[tuple[Any, ...]]]
+Key = tuple[str, str, str, str]
+Base = tuple[list[int], list[int], list[int]]
 
 
 def keys() -> list[tuple[str, str, str, str]]:
@@ -147,6 +154,27 @@ def keys() -> list[tuple[str, str, str, str]]:
 MSA_DETAIL = (MSA, "5", "10", "41")  # quarterly only: MSA detail (G3)
 STATE_GOVERNMENT = tuple((state, "8", "10", "96") for state in ("10000", "24000"))
 QUARTERLY_ONLY = (MSA_DETAIL, *STATE_GOVERNMENT)
+# Cells outside the drawn hierarchy, quarterly only (D-038, F-0014). Per key: the monthly
+# employment, the establishments, and what a quarter shows where it is not a disclosed
+# value, by (year, quarter from 0): "N" withheld, "-" no record, "0" every number 0 under a
+# blank code.
+ALL_QUARTERS = tuple((year, q) for year in YEARS for q in range(4))
+EXTRA: dict[Key, tuple[int, int, dict[tuple[str, int], str]]] = {
+    ("10001", "5", "4247", "76"): (22, 2, dict.fromkeys(ALL_QUARTERS, "N")),
+    ("10003", "5", "4247", "76"): (31, 8, {}),
+    ("10005", "5", "4247", "76"): (18, 3, {("2025", 2): "-", ("2025", 3): "-"}),
+    (MSA, "5", "2121", "46"): (
+        9,
+        1,
+        {
+            **{("2024", q): "N" for q in range(4)},
+            ("2025", 0): "0",
+            ("2025", 1): "N",
+            ("2025", 2): "-",
+            ("2025", 3): "-",
+        },
+    ),
+}
 
 
 def _half_up(value: Fraction) -> int:
@@ -155,10 +183,6 @@ def _half_up(value: Fraction) -> int:
 
 def _pct(change: int, prior: int) -> float:
     return float(round(Fraction(change * 100, prior), 1)) if prior else 0.0
-
-
-Key = tuple[str, str, str, str]
-Base = tuple[list[int], list[int], list[int]]
 
 
 def _base(rng: random.Random, key: Key) -> Base:
@@ -259,6 +283,8 @@ def _measures() -> dict[str, dict[Key, Base]]:
         )
         values[("C1570", "0", "10")] = _base(later, TOTAL_ONLY[1])
         out[year] = {key: values[key[:3]] for key in [*keys(), *QUARTERLY_ONLY]}
+        for key, (employment, estabs, _) in EXTRA.items():  # the same in both years, not drawn
+            out[year][key] = ([employment] * 12, [employment * 13_800] * 4, [estabs] * 4)
     return out
 
 
@@ -293,6 +319,7 @@ def rows() -> Rows:
     """Every table's rows, in insert order."""
     measures = _measures()
     rng = random.Random(SEED + 1)
+    extra = random.Random(SEED + 11)  # of its own, so that no other row changes
     out: Rows = {"annual": [], "qtrly": []}
     values: dict[tuple[str, str, str], list[int]] = {}
     for year in YEARS:
@@ -315,21 +342,23 @@ def rows() -> Rows:
                 )
             )
         for q in range(4):
-            for key in [*keys(), *QUARTERLY_ONLY]:
+            for key in [*keys(), *QUARTERLY_ONLY, *EXTRA]:
                 area, own, industry, agglvl = key
                 months, wages, estabs = base[key]
                 qtr = str(q + 1)
-                padded = key == MSA_DETAIL and year == "2025" and q >= 2
-                suppressed = (area, own, industry) in SUPPRESSED
+                shown = EXTRA[key][2].get((year, q)) if key in EXTRA else None
+                padded = (key == MSA_DETAIL and year == "2025" and q >= 2) or shown == "-"
+                suppressed = (area, own, industry) in SUPPRESSED or shown == "N"
                 levels = _quarter(months, wages, estabs, q)
-                if padded:
-                    levels = [0] * 8  # G2: no record for this key in this quarter
+                if padded or shown == "0":
+                    levels = [0] * 8  # G2: no record; F-0014: the same zeros, code blank
                 elif suppressed:
                     levels = [levels[0]] + [0] * 7
                 values[(year, qtr, "|".join(key))] = levels
                 prior = values.get((str(int(year) - 1), qtr, "|".join(key)))
                 code = "-" if padded else ("N" if suppressed else None)
-                lq = [0.0] * 8 if padded or suppressed else _lq(rng, 8)
+                hidden = padded or suppressed or shown == "0"
+                lq = [0.0] * 8 if hidden else _lq(extra if key in EXTRA else rng, 8)
                 withheld = (area, own, industry) in OTY_WITHHELD
                 oty = _oty(levels, prior, suppressed or padded or withheld)
                 if padded:

@@ -1,0 +1,11 @@
+id: de-private-weekly-wage-2025
+request:
+  measure: avg_weekly_wage
+  area: '10000'
+  industry: '10'
+  ownership: '5'
+  year: '2025'
+  qtrs: ['1', '2', '3', '4']
+reference: WITH sel AS (SELECT * FROM qtrly WHERE area_fips = '10000' AND industry_code = '10' AND own_code = '5' AND year = '2025' AND agglvl_code = '51') SELECT SUM(CASE WHEN disclosure_code IS NULL THEN total_qtrly_wages END) / ((SUM(CASE WHEN disclosure_code IS NULL THEN month1_emplvl END) + SUM(CASE WHEN disclosure_code IS NULL THEN month2_emplvl END) + SUM(CASE WHEN disclosure_code IS NULL THEN month3_emplvl END)) / 3.0) / 13 AS value, SUM(CASE WHEN disclosure_code = 'N' THEN 1 ELSE 0 END) AS suppressed_cells, SUM(CASE WHEN disclosure_code = '-' THEN 1 ELSE 0 END) AS no_record_cells FROM sel
+mode: same_rows
+note: "The formula over several quarters: summed wages over the summed quarterly averages of the monthly levels, over 13 (H-0002). For a year that is the annual wages over the annual average employment over 52; BLS publishes annual_avg_wkly_wage 1458 in the annual slice 2025/a/area/10000.csv. Published BLS rows: slices 2025/1 to 2025/4, area/10000.csv, own_code 5, industry_code 10, agglvl_code 51, disclosure_code blank in each."

@@ -6,14 +6,14 @@ Consumer `measure-sql`, source `qcew-sqlite` (sqlite), 2026-12-22.
 
 | Mode | pass | fail | error |
 | --- | --- | --- | --- |
-| same_rows | 38 | 0 | 3 |
+| same_rows | 50 | 0 | 4 |
 | same_count | 0 | 0 | 0 |
 | same_predicate | 2 | 0 | 0 |
-| all | 40 | 0 | 3 |
+| all | 52 | 0 | 4 |
 
 Share passing in same_rows or same_predicate: 1.000; threshold 0.9 (D-021): proven.
 Unexplained failures: none
-Items whose reference read no row: 0 of 43. The reference returned no row, or no value in any row (NULL, or a COUNT of 0): the item compared no value. The verdict does not read this count.
+Items whose reference read no row: 0 of 56. The reference returned no row, or no value in any row (NULL, or a COUNT of 0): the item compared no value. The verdict does not read this count.
 Items for which the run could not tell whether the reference read a row: none
 
 | Item | Mode | Outcome | Detail | Explained by |
@@ -22,16 +22,21 @@ Items for which the run could not tell whether the reference read a row: none
 | cecil-wholesale-2024q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-counties-construction-2025q1 | same_rows | pass | 3 vs 3 rows |  |
 | de-counties-health-care-establishments-2025q1 | same_rows | pass | 3 vs 3 rows |  |
+| de-counties-petroleum-2025q3 | same_rows | pass | 3 vs 3 rows |  |
+| de-counties-petroleum-establishments-2025q3 | same_rows | pass | 3 vs 3 rows |  |
 | de-counties-private-2025q1 | same_rows | pass | 3 vs 3 rows |  |
 | de-counties-wages-2025q4 | same_rows | pass | 3 vs 3 rows |  |
 | de-federal-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-goods-producing-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-private-annual-2025 | same_rows | pass | 1 vs 1 rows |  |
+| de-private-employment-2025 | same_rows | error | the consumer gave no SQL | known gap |
 | de-private-establishments-2025q2 | same_rows | pass | 1 vs 1 rows |  |
 | de-private-oty-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-private-total-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-private-unclassified-oty-2025q1 | same_rows | pass | 1 vs 1 rows |  |
+| de-private-wages-2025 | same_rows | pass | 1 vs 1 rows |  |
 | de-private-wages-2025q1 | same_rows | pass | 1 vs 1 rows |  |
+| de-private-weekly-wage-2025 | same_rows | pass | 1 vs 1 rows |  |
 | de-private-weekly-wage-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-total-covered-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-total-government-2025q1 | same_rows | pass | 1 vs 1 rows |  |
@@ -39,6 +44,7 @@ Items for which the run could not tell whether the reference read a row: none
 | kent-construction-annual-2025 | same_rows | pass | 1 vs 1 rows |  |
 | kent-construction-buildings-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | kent-construction-establishments-2025q1 | same_rows | pass | 1 vs 1 rows |  |
+| kent-construction-oty-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | kent-construction-wages-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | md-counties-construction-2025q2 | same_rows | pass | 9 vs 9 rows |  |
 | md-private-avg-2025q3 | same_rows | pass | 1 vs 1 rows |  |
@@ -49,6 +55,7 @@ Items for which the run could not tell whether the reference read a row: none
 | montgomery-retail-2025q4 | same_rows | pass | 1 vs 1 rows |  |
 | montgomery-supermarkets-2025q4 | same_rows | pass | 1 vs 1 rows |  |
 | montgomery-total-weekly-wage-2025q4 | same_rows | pass | 1 vs 1 rows |  |
+| msa-coal-mining-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | msa-detail-from-counties-2025q3 | same_rows | error | the consumer gave no SQL | known gap |
 | msa-private-2025q2 | same_rows | pass | 1 vs 1 rows |  |
 | msa-private-2025q3 | same_rows | error | the consumer gave no SQL | known gap |
@@ -56,6 +63,12 @@ Items for which the run could not tell whether the reference read a row: none
 | nation-from-states-2025q1 | same_rows | error | the consumer gave no SQL | known gap |
 | new-castle-retail-2025q3 | same_rows | pass | 1 vs 1 rows |  |
 | new-castle-total-wages-2025q2 | same_rows | pass | 1 vs 1 rows |  |
+| new-castle-unclassified-2025q1 | same_rows | pass | 1 vs 1 rows |  |
+| new-castle-unclassified-2025q2 | same_rows | pass | 1 vs 1 rows |  |
+| new-castle-unclassified-2025q4 | same_rows | pass | 1 vs 1 rows |  |
+| new-castle-unclassified-establishments-2025q1 | same_rows | pass | 1 vs 1 rows |  |
+| new-castle-unclassified-establishments-2025q4 | same_rows | pass | 1 vs 1 rows |  |
+| new-castle-unclassified-wages-2025 | same_rows | pass | 1 vs 1 rows |  |
 | predicate-de-private-establishments | same_predicate | pass | predicate |  |
 | predicate-kent-construction | same_predicate | pass | predicate |  |
 | sussex-bakeries-2025q2 | same_rows | pass | 1 vs 1 rows |  |
@@ -66,6 +79,7 @@ Regressions against the accepted run: none
 
 ## Items that do not pass
 
+- de-private-employment-2025: differs from the reference in: the consumer gave no SQL
 - msa-detail-from-counties-2025q3: differs from the reference in: the consumer gave no SQL
 - msa-private-2025q3: differs from the reference in: the consumer gave no SQL
 - nation-from-states-2025q1: differs from the reference in: the consumer gave no SQL
@@ -76,38 +90,40 @@ Elements of the layer that the reference SQL of the corpus items uses. Weak matc
 
 | Element | Items | Passing | Join as declared | Join otherwise (weak) |
 | --- | --- | --- | --- | --- |
-| entity qtrly | 40 | 37 |  |  |
-| entity annual | 3 | 3 |  |  |
-| entity area_titles | 5 | 5 |  |  |
+| entity qtrly | 52 | 49 |  |  |
+| entity annual | 4 | 3 |  |  |
+| entity area_titles | 7 | 7 |  |  |
 | entity industry_titles | 0 | 0 |  |  |
-| join qtrly.to-area | 5 | 5 | 0 | 5 |
+| join qtrly.to-area | 7 | 7 | 0 | 7 |
 | join qtrly.to-industry | 0 | 0 | 0 | 0 |
 | join annual.to-area | 0 | 0 | 0 | 0 |
-| concept disclosed (as written) | 36 | 33 |  |  |
-| concept disclosed_annual (as written) | 3 | 3 |  |  |
-| concept suppressed (as written) | 34 | 33 |  |  |
-| concept suppressed_annual (as written) | 3 | 3 |  |  |
-| concept disclosed_oty (as written) | 3 | 3 |  |  |
-| concept suppressed_oty (as written) | 0 | 0 |  |  |
-| concept level | 40 | 37 |  |  |
-| concept level_annual | 3 | 3 |  |  |
-| concept ownership | 40 | 37 |  |  |
+| concept disclosed (as written) | 50 | 47 |  |  |
+| concept disclosed_annual (as written) | 4 | 3 |  |  |
+| concept suppressed (as written) | 51 | 48 |  |  |
+| concept no_record (as written) | 52 | 49 |  |  |
+| concept suppressed_annual (as written) | 4 | 3 |  |  |
+| concept disclosed_oty (as written) | 4 | 4 |  |  |
+| concept suppressed_oty (as written) | 4 | 4 |  |  |
+| concept level | 52 | 49 |  |  |
+| concept level_annual | 4 | 3 |  |  |
+| concept ownership | 52 | 49 |  |  |
 | concept area_kind_county (as written) | 0 | 0 |  |  |
 | concept area_kind_state (as written) | 0 | 0 |  |  |
 | concept area_kind_msa (as written) | 0 | 0 |  |  |
-| concept period | 40 | 37 |  |  |
-| measure (weak) employment_month3 | 29 | 26 |  |  |
-| measure (weak) employment_avg | 4 | 4 |  |  |
-| measure (weak) total_wages | 6 | 6 |  |  |
-| measure (weak) avg_weekly_wage | 2 | 2 |  |  |
-| measure (weak) establishments | 4 | 4 |  |  |
-| measure (weak) oty_employment_change | 3 | 3 |  |  |
-| measure (weak) suppressed_cells | 36 | 33 |  |  |
-| measure (weak) suppressed_oty_cells | 3 | 3 |  |  |
-| measure (weak) annual_employment | 3 | 3 |  |  |
-| measure (weak) suppressed_cells_annual | 3 | 3 |  |  |
+| concept period | 49 | 46 |  |  |
+| measure (weak) employment_month3 | 35 | 32 |  |  |
+| measure (weak) employment_avg | 5 | 5 |  |  |
+| measure (weak) total_wages | 9 | 9 |  |  |
+| measure (weak) avg_weekly_wage | 3 | 3 |  |  |
+| measure (weak) establishments | 7 | 7 |  |  |
+| measure (weak) oty_employment_change | 4 | 4 |  |  |
+| measure (weak) suppressed_cells | 52 | 49 |  |  |
+| measure (weak) no_record_cells | 52 | 49 |  |  |
+| measure (weak) suppressed_oty_cells | 4 | 4 |  |  |
+| measure (weak) annual_employment | 4 | 3 |  |  |
+| measure (weak) suppressed_cells_annual | 4 | 3 |  |  |
 
-23 of 30 elements exercised; items whose reference the trace cannot fully attribute: 0.
+26 of 32 elements exercised; items whose reference the trace cannot fully attribute: 0.
 
 ### Not exercised
 
@@ -125,7 +141,6 @@ None.
 
 ### Not found as written
 
-- concept suppressed_oty (as written)
 - concept area_kind_county (as written)
 - concept area_kind_state (as written)
 - concept area_kind_msa (as written)
@@ -146,6 +161,7 @@ A query that aggregates the measure over the join counts rows of its grain more 
 | employment_avg | sum | qtrly | annual.to-area, qtrly.to-area | none |
 | employment_month3 | sum | qtrly | annual.to-area, qtrly.to-area | none |
 | establishments | sum | qtrly | annual.to-area, qtrly.to-area | none |
+| no_record_cells | sum | qtrly | annual.to-area, qtrly.to-area | none |
 | oty_employment_change | sum | qtrly | annual.to-area, qtrly.to-area | none |
 | suppressed_cells | sum | qtrly | annual.to-area, qtrly.to-area | none |
 | suppressed_cells_annual | sum | annual | annual.to-area, qtrly.to-area | none |

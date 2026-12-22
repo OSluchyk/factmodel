@@ -25,8 +25,8 @@ from factmodel.model.loader import load_model
 ROOT = Path(__file__).resolve().parents[2]
 runner = CliRunner()
 DAY = "2026-11-22"
-# the day each accepted run was made (Chinook again in 0.8.0, D-031; QCEW again when its seed
-# gained the rows seven references read)
+# the day each accepted run was made (Chinook again in 0.8.0, D-031; QCEW again for D-038, on
+# the seed that holds a row for every reference)
 RAN_ON = {"qcew": "2026-12-22", "chinook": "2026-12-20"}
 CASES = {
     "qcew": ("employment-wages", "qcew-sqlite", "qcew-duckdb"),
@@ -148,10 +148,8 @@ COVERAGE = {
             "join qtrly.to-industry",
             "join annual.to-area",
         ],
-        # the references count withheld changes in a CASE, where the trace does not look, and
-        # write the area kinds with LIKE, not with the concept's substr form
+        # the references write the area kinds with LIKE, not with the concept's substr form
         "not_found_as_written": [
-            "concept suppressed_oty (as written)",
             "concept area_kind_county (as written)",
             "concept area_kind_state (as written)",
             "concept area_kind_msa (as written)",
@@ -193,7 +191,7 @@ def test_coverage_vectors(example: str) -> None:
             "(industry_titles.parent); reason recorded under untested)" in report
         )
         # the area join goes through a de-duplicated subquery (F-0001): weak class only
-        assert "| join qtrly.to-area | 5 | 5 | 0 | 5 |" in report
+        assert "| join qtrly.to-area | 7 | 7 | 0 | 7 |" in report
 
 
 # D-031: the entities a request needs as an inner join, because it asks rows by their concept

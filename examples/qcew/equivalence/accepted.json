@@ -3,13 +3,13 @@
     "employment-wages": {
       "consumer": "measure-sql",
       "consumer_files": {
-        "consumers/measure-sql/compile.py": "6a975569381f1e325de6754ff728cb5fa87f0efffd9f378b21a287f6c08240f5"
+        "consumers/measure-sql/compile.py": "d8216d66ca22866309de9ab74b42425b6d5472aca3310ea7e74de3ed05303569"
       },
       "counts": {
         "all": {
-          "error": 3,
+          "error": 4,
           "fail": 0,
-          "pass": 40
+          "pass": 52
         },
         "same_count": {
           "error": 0,
@@ -22,14 +22,14 @@
           "pass": 2
         },
         "same_rows": {
-          "error": 3,
+          "error": 4,
           "fail": 0,
-          "pass": 38
+          "pass": 50
         }
       },
       "coverage": {
-        "elements": 30,
-        "exercised": 23,
+        "elements": 32,
+        "exercised": 26,
         "no_passing_item": [],
         "not_evaluated": [
           "concept level_matrix (values_table)",
@@ -42,7 +42,6 @@
           "join annual.to-area"
         ],
         "not_found_as_written": [
-          "concept suppressed_oty (as written)",
           "concept area_kind_county (as written)",
           "concept area_kind_state (as written)",
           "concept area_kind_msa (as written)"
@@ -55,8 +54,10 @@
           "concept disclosed (as written)",
           "concept disclosed_annual (as written)",
           "concept suppressed (as written)",
+          "concept no_record (as written)",
           "concept suppressed_annual (as written)",
           "concept disclosed_oty (as written)",
+          "concept suppressed_oty (as written)",
           "concept level",
           "concept level_annual",
           "concept ownership",
@@ -68,6 +69,7 @@
           "measure (weak) establishments",
           "measure (weak) oty_employment_change",
           "measure (weak) suppressed_cells",
+          "measure (weak) no_record_cells",
           "measure (weak) suppressed_oty_cells",
           "measure (weak) annual_employment",
           "measure (weak) suppressed_cells_annual"
@@ -77,9 +79,9 @@
       },
       "dialect": "sqlite",
       "fingerprint": {
-        "consumer": "dd689d1bd06ddeb274654078b016981aef90ccc67bb2d304e2b32bef68acfacd",
-        "corpus": "f3904d7a12a19c4f606dc86187a3270215b3bcc72e3d942f99b60d95a7efaa64",
-        "layer": "302452cf7037e43b16b091f74f7ec6b7fbcc954dd82fdf232c1ed236cc705129",
+        "consumer": "b981244420c327332e70451d9d3fc931725a2f82a25de2fcb8aabd8a87dc63ca",
+        "corpus": "9bd3256210638d48a9de3ba3de3fe37f7e2fbad86ac7f84b2b77cff20ce41b6a",
+        "layer": "d001b10835a22c63bca748ff2eb310d4bbeeb02a83b1dff3437c4e79a08c72fc",
         "physical": "47f2eba90deaf4671f137aec38a54aac58e0cbafeec325f0f8c362dc39711b82",
         "scheme": 1
       },
@@ -100,6 +102,16 @@
           "reference_read": true
         },
         "de-counties-health-care-establishments-2025q1": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "de-counties-petroleum-2025q3": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "de-counties-petroleum-establishments-2025q3": {
           "mode": "same_rows",
           "outcome": "pass",
           "reference_read": true
@@ -129,6 +141,11 @@
           "outcome": "pass",
           "reference_read": true
         },
+        "de-private-employment-2025": {
+          "mode": "same_rows",
+          "outcome": "error",
+          "reference_read": true
+        },
         "de-private-establishments-2025q2": {
           "mode": "same_rows",
           "outcome": "pass",
@@ -149,7 +166,17 @@
           "outcome": "pass",
           "reference_read": true
         },
+        "de-private-wages-2025": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
         "de-private-wages-2025q1": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "de-private-weekly-wage-2025": {
           "mode": "same_rows",
           "outcome": "pass",
           "reference_read": true
@@ -185,6 +212,11 @@
           "reference_read": true
         },
         "kent-construction-establishments-2025q1": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "kent-construction-oty-2025q1": {
           "mode": "same_rows",
           "outcome": "pass",
           "reference_read": true
@@ -239,6 +271,11 @@
           "outcome": "pass",
           "reference_read": true
         },
+        "msa-coal-mining-2025q1": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
         "msa-detail-from-counties-2025q3": {
           "mode": "same_rows",
           "outcome": "error",
@@ -270,6 +307,36 @@
           "reference_read": true
         },
         "new-castle-total-wages-2025q2": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "new-castle-unclassified-2025q1": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "new-castle-unclassified-2025q2": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "new-castle-unclassified-2025q4": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "new-castle-unclassified-establishments-2025q1": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "new-castle-unclassified-establishments-2025q4": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "new-castle-unclassified-wages-2025": {
           "mode": "same_rows",
           "outcome": "pass",
           "reference_read": true

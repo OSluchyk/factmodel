@@ -45,3 +45,7 @@ Small model repositories for what public datasets do not show. Each folder holds
 | [`layer-untested-stale`](layer-untested-stale/README.md) | - (D-023) | layers |
 | [`layer-accepted-no-fingerprint`](layer-accepted-no-fingerprint/README.md) | - (D-027) | layers |
 | [`layer-accepted-stale`](layer-accepted-stale/README.md) | - (D-027) | layers |
+| [`layer-measure-rules`](layer-measure-rules/README.md) | - (D-038) | pass |
+| [`layer-bad-non-additive`](layer-bad-non-additive/README.md) | - (D-038) | layers |
+| [`layer-bad-no-value-rule`](layer-bad-no-value-rule/README.md) | - (D-038) | layers |
+| [`layer-no-value-other-companion`](layer-no-value-other-companion/README.md) | - (D-038) | layers |

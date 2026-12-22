@@ -1,0 +1,11 @@
+id: new-castle-unclassified-establishments-2025q1
+request:
+  measure: establishments
+  area: '10003'
+  industry: '99'
+  ownership: '5'
+  year: '2025'
+  qtr: '1'
+reference: WITH sel AS (SELECT * FROM qtrly WHERE area_fips = '10003' AND industry_code = '99' AND own_code = '5' AND year = '2025' AND qtr = '1' AND agglvl_code = '74') SELECT SUM(CASE WHEN disclosure_code IS NULL OR disclosure_code = 'N' THEN qtrly_estabs END) AS value, SUM(CASE WHEN disclosure_code = '-' THEN 1 ELSE 0 END) AS no_record_cells FROM sel
+mode: same_rows
+note: "The count of establishments on a '-' row holds 0 like every other number: the row is no record (F-0002). Before D-038 the measure read every row as stored (suppressed: include) and the answer was 0 establishments with no counter; now it is no value and 1 row without a record. Published BLS row: slice 2025/1/area/10003.csv, own_code 5, industry_code 99, agglvl_code 74, disclosure_code -; qtrly_estabs 0."

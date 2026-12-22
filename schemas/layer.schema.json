@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:factmodel:schema:layer:2.5.0",
+  "$id": "urn:factmodel:schema:layer:2.6.0",
   "title": "Semantic layer",
   "description": "A named set of concepts and measures for one use case, built only on physical facts by ID (D-019). semantic/<layer-id>/layer.yaml.",
   "type": "object",
@@ -636,6 +636,38 @@
               },
               "suppressed": {
                 "description": "The layer concept whose predicate marks a suppressed row.",
+                "$ref": "#/$defs/slug"
+              }
+            }
+          }
+        },
+        "non_additive_over": {
+          "description": "Grain fields the measure is not aggregated over (D-038): a query holds each to one value or groups by it. A ban, never a switch to a first or last value.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/field_name"
+          }
+        },
+        "no_value_when": {
+          "description": "Rules of no value, in order (D-038): a row that matches the predicate of the concept gives the measure no value and is counted in the column of the companion. A row that matches several rules is counted by the first.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "concept",
+              "companion"
+            ],
+            "properties": {
+              "concept": {
+                "description": "A predicate concept of the layer over the measure's grain entity.",
+                "$ref": "#/$defs/slug"
+              },
+              "companion": {
+                "description": "The measure of the layer that counts the rows the concept matches.",
                 "$ref": "#/$defs/slug"
               }
             }

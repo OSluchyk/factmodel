@@ -9,6 +9,13 @@ filter. A formula measure (aggregation ``none``) becomes a derived metric when e
 in it is an exported measure. Evidence status, hazards and the layer status travel in
 ``config.meta``.
 
+The rules of a measure (D-038) travel in ``config.meta`` too. ``no_value_when`` is also written
+as the metric's filter, which leaves the rows of each rule out of the value; MetricFlow has no
+key that returns their count with the value, so each rule is a note that names the companion
+metric to query beside it. ``non_additive_over`` is a ban and is not written as
+``non_additive_dimension``: that key replaces the sum by the value of the first or last
+period (``window_choice``, https://docs.getdbt.com/docs/build/measures, read 2026-12-22).
+
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
 a layer). Round-trip notes (what MetricFlow cannot hold, reported as warnings): a time field
 that is not a date; a measure whose
@@ -51,6 +58,49 @@ def _name(text: str) -> str:
     return re.sub(r"[^a-z0-9_]", "_", text.lower())
 
 
+MEASURES_PAGE = "https://docs.getdbt.com/docs/build/measures, read 2026-12-22"
+
+
+def _rules(measure: Any, concepts: dict[str, Any]) -> dict[str, Any]:
+    """The rules of a measure (D-038) as meta keys; empty for a measure without them."""
+    meta: dict[str, Any] = {}
+    if measure.non_additive_over:
+        meta["factmodel_non_additive_over"] = list(measure.non_additive_over)
+    if measure.no_value_when:
+        meta["factmodel_no_value_when"] = [
+            {
+                "concept": rule.concept,
+                "companion": rule.companion,
+                "predicate": getattr(concepts.get(rule.concept), "predicate", None),
+            }
+            for rule in measure.no_value_when
+        ]
+    return meta
+
+
+def _not_additive(measure: Any) -> list[str]:
+    if not measure.non_additive_over:
+        return []
+    return [
+        f"measure {measure.id}: non_additive_over ({', '.join(measure.non_additive_over)}) is a "
+        "ban on aggregating over these fields. MetricFlow's non_additive_dimension takes the "
+        "value of the first or last period instead (window_choice), so it is not written and a "
+        f"query that does not group by them aggregates over them; the list is in meta "
+        f"({MEASURES_PAGE})"
+    ]
+
+
+def _left_behind(measure: Any) -> list[str]:
+    """Notes for the rules of a measure that is not exported."""
+    notes = [
+        f"measure {measure.id}: no_value_when {rule.concept} is not exported with it"
+        for rule in measure.no_value_when or []
+    ]
+    if measure.non_additive_over:
+        notes.append(f"measure {measure.id}: non_additive_over is not exported with it")
+    return notes
+
+
 def _filter(predicate: str, entity: str) -> str:
     tree_sql = predicate
     for _, field in sorted(set(joins.parse(predicate).columns), key=lambda c: -len(c[1])):
@@ -66,6 +116,7 @@ def export(model: Model, layer_id: str) -> Export:
     concepts = {c.id: c for c in layer.concepts or []}
     models: list[dict[str, Any]] = []
     metrics: list[dict[str, Any]] = []
+    ruled: list[tuple[str, str, str]] = []  # measure, concept and companion of each rule written
     for item in layer.entities:
         entity = model.entities[item.entity]
         name = _name(entity.id)
@@ -151,13 +202,17 @@ def export(model: Model, layer_id: str) -> Export:
                     f"measure {measure.id}: aggregation {measure.aggregation} has no MetricFlow"
                     " measure (a formula or a value read at its grain); not exported"
                 )
+                out.warnings += _left_behind(measure)
                 continue
             if entities_in(measure.expression) - {entity.id}:
                 out.warnings.append(f"measure {measure.id}: reads several entities; not exported")
+                out.warnings += _left_behind(measure)
                 continue
             meta: dict[str, Any] = {"factmodel_suppressed": measure.suppressed or "not_stated"}
             if measure.hazards:
                 meta["factmodel_hazards"] = list(measure.hazards)
+            meta |= _rules(measure, concepts)
+            out.warnings += _not_additive(measure)
             sm["measures"].append(
                 {
                     "name": _name(measure.id),
@@ -175,12 +230,22 @@ def export(model: Model, layer_id: str) -> Export:
                 "type_params": {"measure": _name(measure.id)},
             }
             filters = []
+            # a measure with rules applies them and no predicate default filter (D-038)
+            rules = [
+                (rule, predicate)
+                for rule in measure.no_value_when or []
+                if (predicate := getattr(concepts.get(rule.concept), "predicate", None))
+            ]
+            if rules:
+                whens = " ".join(f"WHEN {_filter(p, entity.id)} THEN 0" for _, p in rules)
+                filters.append(f"CASE {whens} ELSE 1 END = 1")
+                ruled += [(measure.id, rule.concept, rule.companion) for rule, _ in rules]
             for item2 in layer.entities:
                 if item2.entity != entity.id:
                     continue
                 for cid in item2.default_filters or []:
                     concept = concepts[cid]
-                    if concept.predicate and measure.suppressed != "include":
+                    if concept.predicate and measure.suppressed != "include" and not rules:
                         filters.append(_filter(concept.predicate, entity.id))
                     elif concept.required and not concept.predicate:
                         out.warnings.append(
@@ -204,7 +269,15 @@ def export(model: Model, layer_id: str) -> Export:
         models.append(sm)
     exported = {m["name"] for sm in models for m in sm["measures"]}
     metrics = [m for m in metrics if m["type_params"]["measure"] in exported]
-    metrics += _derived(layer, {m["name"] for m in metrics}, out)
+    out.warnings += [
+        f"metric {measure_id}: no value on the rows of {concept} (no_value_when) is written as "
+        "the metric's filter, which leaves those rows out. MetricFlow has no key that returns "
+        f"their count with the value: query the metric {_name(companion)} beside it"
+        + ("" if _name(companion) in exported else f", which is not exported ({companion})")
+        for measure_id, concept, companion in ruled
+        if _name(measure_id) in exported
+    ]
+    metrics += _derived(layer, {m["name"] for m in metrics}, out, concepts)
     for hazard in layer.hazards or []:
         found = model.hazards.get(hazard)
         if found is not None:
@@ -256,9 +329,14 @@ def _rewrite(tree: exp.Expr, known: dict[tuple[str, str], str]) -> tuple[exp.Exp
     return tree.transform(swap), used, unmatched
 
 
-def _derived(layer: Any, available: set[str], out: Export) -> list[dict[str, Any]]:
+def _derived(
+    layer: Any, available: set[str], out: Export, concepts: dict[str, Any]
+) -> list[dict[str, Any]]:
     """A derived metric for each formula measure (aggregation none) whose aggregates are all
-    exported measures: each aggregate is replaced by the metric that computes it."""
+    exported measures: each aggregate is replaced by the metric that computes it. A derived
+    metric has no filter of its own, so the rules of the measure (D-038) travel in its meta
+    and are applied only by the metrics it reads, each with its own rules."""
+    measures = {_name(m.id): m for m in layer.measures or []}
     known: dict[tuple[str, str], str] = {}
     for measure in layer.measures or []:
         if measure.aggregation in AGG and _name(measure.id) in available:
@@ -270,17 +348,34 @@ def _derived(layer: Any, available: set[str], out: Export) -> list[dict[str, Any
         rewritten, used, unmatched = _rewrite(sqlglot.parse_one(measure.expression), known)
         if unmatched or not used or any(rewritten.find_all(*AGG_NODES)):
             continue  # stays a note from the measure loop
-        derived.append(
-            {
-                "name": _name(measure.id),
-                "label": measure.id,
-                "description": measure.meaning.strip(),
-                "type": "derived",
-                "type_params": {
-                    "expr": rewritten.sql(),
-                    "metrics": [{"name": n} for n in dict.fromkeys(used)],
-                },
-            }
-        )
+        metric: dict[str, Any] = {
+            "name": _name(measure.id),
+            "label": measure.id,
+            "description": measure.meaning.strip(),
+            "type": "derived",
+            "type_params": {
+                "expr": rewritten.sql(),
+                "metrics": [{"name": n} for n in dict.fromkeys(used)],
+            },
+        }
+        meta = _rules(measure, concepts)
+        if meta:
+            metric["config"] = {"meta": meta}
+        derived.append(metric)
         out.warnings = [w for w in out.warnings if not w.startswith(f"measure {measure.id}:")]
+        read = list(dict.fromkeys(used))
+        for rule in measure.no_value_when or []:
+            without = [
+                n
+                for n in read
+                if rule.concept not in {r.concept for r in measures[n].no_value_when or []}
+            ]
+            out.warnings.append(
+                f"metric {measure.id}: no value on the rows of {rule.concept} (no_value_when) "
+                "is not written on a derived metric, which has no filter of its own; the "
+                f"metrics it reads ({', '.join(read)}) apply their own rules"
+                + (f", and {', '.join(without)} has no rule for {rule.concept}" if without else "")
+                + f". Query the metric {_name(rule.companion)} beside it"
+            )
+        out.warnings += [w.replace("measure ", "metric ", 1) for w in _not_additive(measure)]
     return derived

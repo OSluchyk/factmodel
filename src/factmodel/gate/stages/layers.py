@@ -6,6 +6,11 @@ joins are resolved relationships between entities the layer reads; concepts and 
 and use only the layer's fields; every inherited hazard is listed; a measure that excludes
 suppressed cells names its companion; a reviewed layer has an accepted equivalence run.
 
+D-038: the fields a measure is not aggregated over are fields of its grain; each rule of no
+value names a predicate concept over the measure's grain entity and another measure of that
+entity as its companion, each once in the measure; a ``companion`` key beside the rules names
+the companion of one of them.
+
 D-021: the verdict of an accepted run follows from its items. The stage computes it again from
 the items, with the harness's own functions, and a run that says another thing than its items
 give proves nothing: the D-023 and D-029 checks against it are skipped.
@@ -39,7 +44,7 @@ from factmodel.gate.runner import GateContext
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
 from factmodel.model.loader import LoadIssue, Model
-from factmodel.model.types import Hazard, Layer
+from factmodel.model.types import Hazard, Layer, Measure
 
 STAGE = "layers"
 HINTS = {
@@ -94,6 +99,12 @@ HINTS = {
     "bad_values_table": "give every row one value per column, or name a layer entity's fields",
     "bad_rollup": (
         "name a resolved single-target hierarchy, a grain field and a predicate concept (D-020)"
+    ),
+    "bad_non_additive": "name fields of the measure's grain in non_additive_over (D-038)",
+    "bad_no_value_rule": (
+        "in each no_value_when rule name a predicate concept over the measure's grain entity "
+        "and another measure of that entity as companion, each once in the measure; a companion "
+        "key beside the rules names the companion of one of them (D-038)"
     ),
 }
 ACCEPTED = Path("equivalence") / "accepted.json"
@@ -277,6 +288,55 @@ def _fields(model: Model, entity: str) -> set[str]:
     return {f.path or f.name for f in found.fields} if found is not None else set()
 
 
+def _no_value_rules(layer: Layer, measure: Measure, i: int, issue: Issue) -> Iterator[LoadIssue]:
+    """D-038: what a consumer relies on when it applies the rules of no value of a measure in
+    one read of the measure's grain entity and names a column after each companion."""
+    rules = measure.no_value_when or []
+    concepts = {c.id: c for c in layer.concepts or []}
+    measures = {m.id: m for m in layer.measures or []}
+    entity = measure.grain.entity
+    seen_concepts: set[str] = set()
+    seen_companions: set[str] = set()
+    for j, rule in enumerate(rules):
+        loc: list[str | int] = ["measures", i, "no_value_when", j]
+        concept = concepts.get(rule.concept)
+        if concept is None or concept.predicate is None:
+            message = f"concept {rule.concept!r} is not a predicate concept of the layer"
+            yield issue("bad_no_value_rule", [*loc, "concept"], message)
+        else:
+            try:
+                read = {name for name, _ in layer_uses.columns(concept.predicate, "predicate")}
+            except joins.JoinError:
+                read = set()  # the predicate does not read: bad_expression says so
+            if read - {entity}:
+                others = ", ".join(sorted(read - {entity}))
+                message = (
+                    f"the predicate of {rule.concept!r} reads {others}; measure {measure.id!r} "
+                    f"is at {entity}"
+                )
+                yield issue("bad_no_value_rule", [*loc, "concept"], message)
+        if rule.concept in seen_concepts:
+            message = f"concept {rule.concept!r} is named by two rules of measure {measure.id!r}"
+            yield issue("bad_no_value_rule", [*loc, "concept"], message)
+        seen_concepts.add(rule.concept)
+        companion = measures.get(rule.companion)
+        if companion is None or companion.id == measure.id or companion.grain.entity != entity:
+            message = f"companion {rule.companion!r} is not another measure at {entity}"
+            yield issue("bad_no_value_rule", [*loc, "companion"], message)
+        if rule.companion in seen_companions:
+            message = (
+                f"companion {rule.companion!r} is named by two rules of measure {measure.id!r}"
+            )
+            yield issue("bad_no_value_rule", [*loc, "companion"], message)
+        seen_companions.add(rule.companion)
+    if rules and measure.companion is not None and measure.companion not in seen_companions:
+        message = (
+            f"companion {measure.companion!r} of measure {measure.id!r} is the companion of "
+            "none of its no_value_when rules"
+        )
+        yield issue("bad_no_value_rule", ["measures", i, "companion"], message)
+
+
 # the parts of a layer whose fields pass on their hazards to it; join, rollup, current-row and
 # values-table fields do not
 HAZARD_KINDS = frozenset(
@@ -436,6 +496,11 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
         if measure.suppressed == "exclude" and measure.companion not in measures:
             message = f"measure {measure.id!r} excludes suppressed cells but names no companion"
             yield issue("missing_companion", ["measures", i], message)
+        for j, name in enumerate(measure.non_additive_over or []):
+            if name not in measure.grain.fields:
+                message = f"{name!r} is not a grain field of measure {measure.id!r}"
+                yield issue("bad_non_additive", ["measures", i, "non_additive_over", j], message)
+        yield from _no_value_rules(layer, measure, i, issue)
     for hazard, origin in sorted(inherited_hazards(model, layer).items()):
         if hazard not in listed:
             message = f"the layer inherits {hazard} from {origin} but does not list it"

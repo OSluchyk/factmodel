@@ -10,13 +10,15 @@ Pinned to dbt-core 1.12.6 with dbt-duckdb 1.11.1 (dev dependencies). The tests r
 | --- | --- | --- |
 | Entity | A semantic model on `ref('<entity id>')` with a primary entity on the key (fields joined with `||` for a composite key) | The project must provide the models and a MetricFlow time spine. |
 | Join (relationship key) | A foreign entity on the source field | Single-field equality joins only; an expression join is a note. |
-| Concept with a predicate | A categorical dimension per field it reads, and a metric `filter` (`{{ Dimension('<entity>__<field>') }}`) when the concept is a default filter of the entity | Applied to every metric whose measure does not include suppressed cells. |
+| Concept with a predicate | A categorical dimension per field it reads, and a metric `filter` (`{{ Dimension('<entity>__<field>') }}`) when the concept is a default filter of the entity | Applied to every metric whose measure does not include suppressed cells and has no `no_value_when` rules of its own. |
 | Required concept with no fixed value (QCEW `level`) | Nothing | Note: the query must set it. |
 | Distinct rule (QCEW `distinct_areas`) | Nothing | Note: no MetricFlow form. |
 | Value vocabulary | Nothing | Note: kept only in the meaning. |
 | Measure (`sum`, `count`, `count_distinct`, `avg`, `min`, `max`) | A measure and a simple metric | `config.meta` carries `factmodel_suppressed` and the measure's hazards. |
 | Measure with aggregation `none` (QCEW `avg_weekly_wage`, `annual_employment`) | Nothing | Note: a formula over aggregates, or a value read at its grain, needs a hand-written derived metric. |
 | Time field that is not a date (QCEW `qtr`, `year`) | A time dimension on the field | Note: MetricFlow needs an expression that yields a date. |
+| Rule of no value on a measure (`no_value_when`, D-038; every QCEW value measure) | The metric's `filter`, `CASE WHEN <predicate> THEN 0 ... ELSE 1 END = 1`, and `factmodel_no_value_when` in `config.meta` with the concept, its predicate and the companion | Held in part. The filter leaves the rows of each rule out of the value. MetricFlow has no key that returns their count with the value, so there is a note per rule that names the companion metric to query beside it. A derived metric has no filter: its rules are in its `config.meta` and the metrics it reads apply their own. The `CASE` form keeps a row whose code is NULL, which `NOT (<predicate>)` would drop. |
+| Fields a measure is not summed over (`non_additive_over`, D-038) | `factmodel_non_additive_over` in `config.meta` | Not held. The layer's key is a ban: a query that would aggregate over the field is refused. MetricFlow's `non_additive_dimension` replaces the sum by the value of the first or last period (`window_choice: min` or `max`), and its page describes no refusal (https://docs.getdbt.com/docs/build/measures, read 2026-12-22). The two do not match, so the key is not written and there is a note per measure. |
 | Evidence status, layer status, physical name | `config.meta` of the semantic model | |
 
 ## Apache Ossie (formerly Open Semantic Interchange)
@@ -43,10 +45,12 @@ Fields are written as the entity's columns, so a field name equals its column na
 | Join that is an expression, `many_to_many` or `unknown`, or to an entity outside the layer (QCEW `qtrly.to-area`, `annual.to-area`) | Text in `ai_context.instructions` | Note per join. Ossie's `to_columns` must be a key of the `to` dataset. |
 | Measure | A model-level metric: aggregation and expression with `dataset.field` references; meaning as `description` | |
 | Measure with suppressed-cell handling (every QCEW measure) | `custom_extensions` of the metric | Ossie metrics have no filter. |
+| Rule of no value on a measure (`no_value_when`, D-038) | `no_value_when` in `custom_extensions` of the metric, with the concept, its predicate and the companion, and a line in `ai_context.instructions` | Not held: a note per rule. A tool that reads the metric's expression aggregates the stored value of those rows. |
+| Fields a measure is not summed over (`non_additive_over`, D-038) | `non_additive_over` in `custom_extensions` of the metric, and the same line in `ai_context.instructions` | Not held: a note per measure. Neither pinned document has the word additive, and a metric has no key for a filter or a window in either (both read again 2026-12-22). |
 | Measure with aggregation `none` and no aggregate (QCEW `annual_employment`) | A metric whose expression is the field | Note: read at its grain. |
 | Required concepts, hazards, evidence status | Text in `ai_context.instructions`, and JSON in `custom_extensions` on the model, each dataset and each metric | Neither document names a key for them. |
 | Concept with no required flag, value vocabulary, values table | Nothing beyond the field's `dimension` | |
 
-The framework's keys in `custom_extensions`: on the model `layer_status`, `consumer`, `required_concepts`, `hazards`; on a dataset `evidence_status`, `current_row_rule`, `default_filters`; on a metric `aggregation`, `grain`, and `suppressed` and `hazards` when set.
+The framework's keys in `custom_extensions`: on the model `layer_status`, `consumer`, `required_concepts`, `hazards`; on a dataset `evidence_status`, `current_row_rule`, `default_filters`; on a metric `aggregation`, `grain`, and `suppressed`, `non_additive_over`, `no_value_when` and `hazards` when set.
 
 When Ossie releases 0.2.0 or publishes a JSON Schema, a new pin needs one read of that document.

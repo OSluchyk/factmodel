@@ -1,0 +1,28 @@
+kind: finding
+id: F-0014
+title: 30 rows without a record carry a blank disclosure_code
+status: open
+opened_on: '2026-12-22'
+about:
+- qtrly
+description: >-
+  A '-' in disclosure_code marks a row that is no record for the quarter, and every number on such
+  a row is 0, the count of establishments too (F-0002, F-0006). On the published rows 30 rows hold
+  the same zeros and a blank code: every monthly level, the wages and the count of establishments
+  are 0, and oty_disclosure_code is N (measurements/zero-by-code.txt). All 30 are private rows of
+  2025 Q1 at the MSA levels 45 to 48, in 7 areas. The same 30 keys are withheld records in 2025 Q2,
+  each with a count of establishments, and '-' rows in 2025 Q3 and Q4; 10 of them have rows in 2024,
+  withheld or '-' (measurements/zero-blank-without-establishments.txt). 2025 Q1 is also the one
+  quarter in which the MSA levels hold no '-' row (measurements/padding-by-quarter.txt). So the rows
+  read as padding without its mark: a key with no record in the quarter, padded to four quarters.
+  That is an inference from the rows. No BLS page read states it, and the cause is not known. No
+  other blank row holds 0 establishments: 860 blank rows hold 0 in employment and wages with 1 to
+  14 establishments, which is a published 0. What it touches in the model. The concept no_record
+  names the '-' rows, as the documentation does, so for these 30 cells a measure returns the value
+  0 with every counter at 0: a published 0 for a cell that has no record. A rule that also named
+  the blank rows with 0 establishments would count them. The layer does not carry it, because it
+  would rest on these 30 rows alone and on no document.
+evidence:
+- ev-measure-zero-by-code-2026-12-22
+- ev-measure-padding-2026-11-28
+- ev-doc-dash-qa

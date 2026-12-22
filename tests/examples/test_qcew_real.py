@@ -267,7 +267,7 @@ def test_measurement_queries_run_on_the_seeded_tables(tmp_path: Path) -> None:
     ).is_file()
     try:
         names = tool.names()
-        assert len(names) == 55
+        assert len(names) == 62
         for name in names:
             if tool.needs_crosswalk(name) and not has_crosswalk:
                 continue
@@ -312,6 +312,7 @@ def committed_numbers() -> str:
         "examples/qcew/registers/findings",
         "examples/qcew/registers/hazards",
         "docs/article-support-part3.md",
+        "docs/article-support-part4.md",
         "docs/tutorial/qcew.md",
     ],
 )
@@ -357,7 +358,8 @@ def test_published_rows_reproduce_the_committed_results() -> None:
 
 def test_corpus_check_names_every_item_and_none_differs() -> None:
     """measurements/corpus-published.txt: every corpus item against the cell BLS published,
-    read from the raw slices. An item is equal or, when it is a known gap, refused."""
+    read from the raw slices. An item is equal or, when it is a known gap, refused. The check
+    knows the codes from the BLS documentation and not from the layer (D-038)."""
     lines = (MEASUREMENTS / "corpus-published.txt").read_text(encoding="utf-8").splitlines()
     rows = [[c.strip() for c in line.split("|")] for line in lines[2:]]
     items = read_corpus(QCEW / "semantic" / "employment-wages" / "corpus")
@@ -368,6 +370,7 @@ def test_corpus_check_names_every_item_and_none_differs() -> None:
         "refused, no record",
         "refused, published",
         "refused, not read",
+        "refused, a level over quarters",
     }
     refused = {item for item, verdict in verdicts.items() if verdict.startswith("refused")}
     assert refused == {i.id for i in items if i.known_gap is not None}

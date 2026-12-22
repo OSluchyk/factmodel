@@ -1,0 +1,11 @@
+id: de-private-wages-2025
+request:
+  measure: total_wages
+  area: '10000'
+  industry: '10'
+  ownership: '5'
+  year: '2025'
+  qtrs: ['1', '2', '3', '4']
+reference: WITH sel AS (SELECT * FROM qtrly WHERE area_fips = '10000' AND industry_code = '10' AND own_code = '5' AND year = '2025' AND agglvl_code = '51') SELECT SUM(CASE WHEN disclosure_code IS NULL THEN total_qtrly_wages END) AS value, SUM(CASE WHEN disclosure_code = 'N' THEN 1 ELSE 0 END) AS suppressed_cells, SUM(CASE WHEN disclosure_code = '-' THEN 1 ELSE 0 END) AS no_record_cells FROM sel
+mode: same_rows
+note: "Wages are a flow and add up over quarters: total_wages has no non_additive_over (D-038). The four quarters of 2025 sum to 31275073069, the total_annual_wages of the annual slice 2025/a/area/10000.csv. Published BLS rows: slices 2025/1 to 2025/4, area/10000.csv, own_code 5, industry_code 10, agglvl_code 51, disclosure_code blank in each; total_qtrly_wages 8361856850, 7316442212, 7556170939, 8040603068."

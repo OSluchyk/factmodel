@@ -24,6 +24,7 @@ Every line of both lists is held by a test in `tests/docs/test_guarantees.py`: a
 | No layer on an entity cut off from the anchor, unless an accepted decision names that entity. | `scope` |
 | Layers that read only what they list: a consumer, the current-row rule of each entity, resolved joins between these entities, and concepts and measures over their fields. | `layers` |
 | In each layer every active hazard it inherits, and for a measure that leaves out suppressed cells the measure that counts them. | `layers` |
+| For a measure that names fields it is not aggregated over, fields of its grain; and in each of its rules of no value a predicate concept over its grain entity and another measure at that entity as companion, each named once. | `layers` |
 | Joins that reach each entity of a layer once: none to an entity the joins before it reach, and none from an entity to itself, in a `draft` layer too. | `layers` |
 | For each `reviewed` layer an accepted equivalence run that proved it, made on the same layer, entities, joins, consumer and corpus files as now. | `layers` |
 | For each `reviewed` layer an accepted run that says what its items give: the counts, the share, the unexplained items and the verdict, computed again for the items of the corpus and the threshold of the consumer, and the coverage, computed again from the references of the corpus. | `layers` |

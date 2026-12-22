@@ -1,0 +1,8 @@
+n | what                                            |       value
+--+-------------------------------------------------+------------
+1 | sum of month3_emplvl over the four quarters     |     1650890
+2 | mean of the 12 monthly levels                   |      412488
+3 | December alone (month3_emplvl of Q4)            |      412591
+4 | published annual_avg_emplvl                     |      412488
+5 | sum of total_qtrly_wages over the four quarters | 31275073069
+6 | published total_annual_wages                    | 31275073069

@@ -1,0 +1,229 @@
+
+$ python3 examples/qcew/scripts/ask.py new-castle-unclassified-2025q1
+request:   measure employment_month3, area 10003, industry 99, ownership 5, year 2025, qtr 1
+sql:       SELECT (SELECT SUM(qtrly.month3_emplvl) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '74' AND CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '74') AS suppressed_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '74') AS no_record_cells
+columns:   value, suppressed_cells, no_record_cells
+answer:    [(None, 0, 1)]
+reference: [(None, 0, 1)]
+same:      yes
+
+$ python3 examples/qcew/scripts/ask.py new-castle-unclassified-establishments-2025q1
+request:   measure establishments, area 10003, industry 99, ownership 5, year 2025, qtr 1
+sql:       SELECT (SELECT SUM(qtrly.qtrly_estabs) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '74' AND CASE WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '74') AS no_record_cells
+columns:   value, no_record_cells
+answer:    [(None, 1)]
+reference: [(None, 1)]
+same:      yes
+
+$ python3 examples/qcew/scripts/ask.py new-castle-unclassified-2025q4
+request:   measure employment_month3, area 10003, industry 99, ownership 5, year 2025, qtr 4
+sql:       SELECT (SELECT SUM(qtrly.month3_emplvl) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '4' AND qtrly.agglvl_code = '74' AND CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '4' AND qtrly.agglvl_code = '74') AS suppressed_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '4' AND qtrly.agglvl_code = '74') AS no_record_cells
+columns:   value, suppressed_cells, no_record_cells
+answer:    [(None, 1, 0)]
+reference: [(None, 1, 0)]
+same:      yes
+
+$ python3 examples/qcew/scripts/ask.py new-castle-unclassified-establishments-2025q4
+request:   measure establishments, area 10003, industry 99, ownership 5, year 2025, qtr 4
+sql:       SELECT (SELECT SUM(qtrly.qtrly_estabs) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '4' AND qtrly.agglvl_code = '74' AND CASE WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '4' AND qtrly.agglvl_code = '74') AS no_record_cells
+columns:   value, no_record_cells
+answer:    [(4, 0)]
+reference: [(4, 0)]
+same:      yes
+
+$ python3 examples/qcew/scripts/ask.py new-castle-unclassified-2025q2
+request:   measure employment_month3, area 10003, industry 99, ownership 5, year 2025, qtr 2
+sql:       SELECT (SELECT SUM(qtrly.month3_emplvl) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '2' AND qtrly.agglvl_code = '74' AND CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '2' AND qtrly.agglvl_code = '74') AS suppressed_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '2' AND qtrly.agglvl_code = '74') AS no_record_cells
+columns:   value, suppressed_cells, no_record_cells
+answer:    [(0, 0, 0)]
+reference: [(0, 0, 0)]
+same:      yes
+
+$ python3 examples/qcew/scripts/ask.py --request measure=employment_month3 area=10001 industry=2121 ownership=5 year=2025 qtr=1
+request:   measure employment_month3, area 10001, industry 2121, ownership 5, year 2025, qtr 1
+sql:       SELECT (SELECT SUM(qtrly.month3_emplvl) FROM qtrly WHERE qtrly.area_fips = '10001' AND qtrly.industry_code = '2121' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '76' AND CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10001' AND qtrly.industry_code = '2121' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '76') AS suppressed_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10001' AND qtrly.industry_code = '2121' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '76') AS no_record_cells
+columns:   value, suppressed_cells, no_record_cells
+answer:    [(None, None, None)]
+
+$ python3 examples/qcew/scripts/ask.py de-private-unclassified-oty-2025q1
+request:   measure oty_employment_change, area 10000, industry 99, ownership 5, year 2025, qtr 1
+sql:       SELECT (SELECT SUM(qtrly.oty_month3_emplvl_chg) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '54' AND CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 WHEN qtrly.oty_disclosure_code = 'N' AND qtrly.disclosure_code IS NULL THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '54') AS suppressed_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '54') AS no_record_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 WHEN qtrly.oty_disclosure_code = 'N' AND qtrly.disclosure_code IS NULL THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '54') AS suppressed_oty_cells
+columns:   value, suppressed_cells, no_record_cells, suppressed_oty_cells
+answer:    [(None, 0, 0, 1)]
+reference: [(None, 0, 0, 1)]
+same:      yes
+
+$ python3 examples/qcew/scripts/ask.py de-private-wages-2025
+request:   measure total_wages, area 10000, industry 10, ownership 5, year 2025, qtrs ['1', '2', '3', '4']
+sql:       SELECT (SELECT SUM(qtrly.total_qtrly_wages) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr IN ('1', '2', '3', '4') AND qtrly.agglvl_code = '51' AND CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr IN ('1', '2', '3', '4') AND qtrly.agglvl_code = '51') AS suppressed_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr IN ('1', '2', '3', '4') AND qtrly.agglvl_code = '51') AS no_record_cells
+columns:   value, suppressed_cells, no_record_cells
+answer:    [(31275073069, 0, 0)]
+reference: [(31275073069, 0, 0)]
+same:      yes
+
+$ python3 examples/qcew/scripts/ask.py de-private-weekly-wage-2025
+request:   measure avg_weekly_wage, area 10000, industry 10, ownership 5, year 2025, qtrs ['1', '2', '3', '4']
+sql:       SELECT (SELECT SUM(qtrly.total_qtrly_wages) / SUM((qtrly.month1_emplvl + qtrly.month2_emplvl + qtrly.month3_emplvl) / 3.0) / 13 FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr IN ('1', '2', '3', '4') AND qtrly.agglvl_code = '51' AND CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr IN ('1', '2', '3', '4') AND qtrly.agglvl_code = '51') AS suppressed_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr IN ('1', '2', '3', '4') AND qtrly.agglvl_code = '51') AS no_record_cells
+columns:   value, suppressed_cells, no_record_cells
+answer:    [(1458.0877816212462, 0, 0)]
+reference: [(1458.0877816212462, 0, 0)]
+same:      yes
+
+$ python3 examples/qcew/scripts/ask.py new-castle-unclassified-wages-2025
+request:   measure total_wages, area 10003, industry 99, ownership 5, year 2025, qtrs ['1', '2', '3', '4']
+sql:       SELECT (SELECT SUM(qtrly.total_qtrly_wages) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr IN ('1', '2', '3', '4') AND qtrly.agglvl_code = '74' AND CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr IN ('1', '2', '3', '4') AND qtrly.agglvl_code = '74') AS suppressed_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10003' AND qtrly.industry_code = '99' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr IN ('1', '2', '3', '4') AND qtrly.agglvl_code = '74') AS no_record_cells
+columns:   value, suppressed_cells, no_record_cells
+answer:    [(47500, 1, 1)]
+reference: [(47500, 1, 1)]
+same:      yes
+
+$ fact lookup --root examples/qcew --layer employment-wages
+layer employment-wages (reviewed): Employment, wages and establishments by area, industry, ownership and period, as QCEW publishes them.
+consumer: measure-sql
+entities:
+  qtrly = qtrly; current row: none; default filters: level
+  annual = annual; current row: none; default filters: level_annual
+  area_titles = area_titles; current row: none; default filters: distinct_areas
+  industry_titles = industry_titles; current row: none; default filters: -
+joins:
+  qtrly.to-area: qtrly.area_fips = area_titles.area_fips (many_to_many, inferred_join)
+    rows with no partner (an inner join drops them): qtrly 0, area_titles 9370; on duckdb:qcew@2026-11-28
+  qtrly.to-industry: qtrly.industry_code = industry_titles.industry_code (many_to_one, inferred_join)
+    rows with no partner (an inner join drops them): qtrly 0, industry_titles 519; on duckdb:qcew@2026-11-28
+  annual.to-area: annual.area_fips = area_titles.area_fips (many_to_many, inferred_join)
+    rows with no partner (an inner join drops them): annual 0, area_titles 9370; on duckdb:qcew@2026-11-28
+concepts:
+  disclosed: predicate qtrly.disclosure_code IS NULL
+  disclosed_annual: predicate annual.disclosure_code IS NULL
+  suppressed: predicate qtrly.disclosure_code = 'N'
+  no_record: predicate qtrly.disclosure_code = '-'
+  suppressed_annual: predicate annual.disclosure_code = 'N'
+  disclosed_oty: predicate qtrly.oty_disclosure_code IS NULL
+  suppressed_oty: predicate qtrly.oty_disclosure_code = 'N' AND qtrly.disclosure_code IS NULL
+  level [required]: field qtrly.agglvl_code
+  level_annual [required]: field annual.agglvl_code
+  level_matrix: table (geography, industry_level, ownership, agglvl_code, records_through), 41 rows
+  cbsa_kind: table (area_fips, kind), 12 rows
+  ownership: field qtrly.own_code in ['0', '1', '2', '3', '5', '8', '9']
+  area_kind_county: predicate substr(qtrly.area_fips, 3, 3) <> '000' AND substr(qtrly.area_fips, 1, 1) <= '9'
+  area_kind_state: predicate substr(qtrly.area_fips, 3, 3) = '000' AND substr(qtrly.area_fips, 1, 1) <= '9'
+  area_kind_msa: predicate substr(qtrly.area_fips, 1, 1) = 'C' AND substr(qtrly.area_fips, 2, 1) <> 'S'
+  period: field qtrly.qtr in ['1', '2', '3', '4']
+  distinct_areas [required]: distinct on area_titles.area_fips, area_titles.area_title
+measures:
+  employment_month3: sum(qtrly.month3_emplvl) at qtrly(area_fips, own_code, industry_code, size_code, year, qtr)
+    time qtrly.qtr by quarter
+    suppressed exclude
+    companion suppressed_cells
+    not aggregated over year, qtr
+    no value when suppressed: counted by suppressed_cells
+    no value when no_record: counted by no_record_cells
+    repeated by annual.to-area, qtrly.to-area: make the rows of qtrly distinct before this aggregate
+  employment_avg: sum((qtrly.month1_emplvl + qtrly.month2_emplvl + qtrly.month3_emplvl) / 3.0) at qtrly(area_fips, own_code, industry_code, size_code, year, qtr)
+    time qtrly.qtr by quarter
+    suppressed exclude
+    companion suppressed_cells
+    not aggregated over year, qtr
+    no value when suppressed: counted by suppressed_cells
+    no value when no_record: counted by no_record_cells
+    repeated by annual.to-area, qtrly.to-area: make the rows of qtrly distinct before this aggregate
+  total_wages: sum(qtrly.total_qtrly_wages) at qtrly(area_fips, own_code, industry_code, size_code, year, qtr)
+    time qtrly.qtr by quarter
+    suppressed exclude
+    companion suppressed_cells
+    no value when suppressed: counted by suppressed_cells
+    no value when no_record: counted by no_record_cells
+    repeated by annual.to-area, qtrly.to-area: make the rows of qtrly distinct before this aggregate
+  avg_weekly_wage: none(SUM(qtrly.total_qtrly_wages) / SUM((qtrly.month1_emplvl + qtrly.month2_emplvl + qtrly.month3_emplvl) / 3.0) / 13) at qtrly(area_fips, own_code, industry_code, size_code, year, qtr)
+    time qtrly.qtr by quarter
+    suppressed exclude
+    companion suppressed_cells
+    no value when suppressed: counted by suppressed_cells
+    no value when no_record: counted by no_record_cells
+    formula ev-doc-m1: "avg_wkly_wage = total_qtrly_wages / mean(month1..3) / 13, from unrounded values. Q26, [S21]"
+    repeated by annual.to-area, qtrly.to-area: make the rows of qtrly distinct before this aggregate
+  establishments: sum(qtrly.qtrly_estabs) at qtrly(area_fips, own_code, industry_code, size_code, year, qtr)
+    time qtrly.qtr by quarter
+    suppressed include
+    not aggregated over year, qtr
+    no value when no_record: counted by no_record_cells
+    repeated by annual.to-area, qtrly.to-area: make the rows of qtrly distinct before this aggregate
+  oty_employment_change: sum(qtrly.oty_month3_emplvl_chg) at qtrly(area_fips, own_code, industry_code, size_code, year, qtr)
+    time qtrly.qtr by quarter
+    suppressed exclude
+    companion suppressed_oty_cells
+    not aggregated over year, qtr
+    no value when suppressed: counted by suppressed_cells
+    no value when no_record: counted by no_record_cells
+    no value when suppressed_oty: counted by suppressed_oty_cells
+    repeated by annual.to-area, qtrly.to-area: make the rows of qtrly distinct before this aggregate
+  suppressed_cells: sum(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) at qtrly(area_fips, own_code, industry_code, size_code, year, qtr)
+    suppressed include
+    repeated by annual.to-area, qtrly.to-area: make the rows of qtrly distinct before this aggregate
+  no_record_cells: sum(CASE WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) at qtrly(area_fips, own_code, industry_code, size_code, year, qtr)
+    suppressed include
+    repeated by annual.to-area, qtrly.to-area: make the rows of qtrly distinct before this aggregate
+  suppressed_oty_cells: sum(CASE WHEN qtrly.oty_disclosure_code = 'N' AND qtrly.disclosure_code IS NULL THEN 1 ELSE 0 END) at qtrly(area_fips, own_code, industry_code, size_code, year, qtr)
+    suppressed include
+    repeated by annual.to-area, qtrly.to-area: make the rows of qtrly distinct before this aggregate
+  annual_employment: none(annual.annual_avg_emplvl) at annual(area_fips, own_code, industry_code, size_code, year, qtr)
+    time annual.year by year
+    suppressed exclude
+    companion suppressed_cells_annual
+    no value when suppressed_annual: counted by suppressed_cells_annual
+  suppressed_cells_annual: sum(CASE WHEN annual.disclosure_code = 'N' THEN 1 ELSE 0 END) at annual(area_fips, own_code, industry_code, size_code, year, qtr)
+    suppressed include
+    repeated by annual.to-area, qtrly.to-area: make the rows of annual distinct before this aggregate
+hazards:
+  H-0001 Annual averages are not additive (active): annual_avg_emplvl and annual_avg_estabs are rounded averages: county or 3-digit sums differ from their parents by up to the number of children even with nothing suppressed (profile.md M4, Q14, Q17). Monthly levels and wages are additive where nothing is suppressed (M5). A semantic layer must aggregate from monthly levels, never sum annual averages. Measured with a rollup probe (D-020) on the published rows: the rollup of annual_avg_emplvl from counties to states is exact for 984 of 1,362 parents with nothing suppressed and within rounding for 378, never beyond; the differences run from -3 to 3 (measurements/annual-average-rollup-differences.txt).
+  H-0002 avg_wkly_wage has a documented formula over unrounded values (active): avg_wkly_wage is quarterly total wages divided by the mean of the three monthly employment levels, divided by 13 (profile.md M1, Q26). The published rows follow the formula: recomputed from the published fields it gives the published value on 206,810 of 206,811 disclosed rows and misses by 1 on one (measurements/avg-weekly-wage-formula.txt), so rounding of the inputs hardly matters here. Averaging the field across rows does: for private employment in Maryland in 2025 Q1 the state row says 1,586, the formula over the summed county rows gives 1,586, and the plain average of the 25 county values is 1,274 (measurements/avg-weekly-wage-average-of-rows.txt). A semantic layer must define the measure by the formula, not as an average of the field.
+
+$ python3 examples/qcew/scripts/ask.py de-private-total-2025q1
+request:   measure employment_month3, area 10000, industry 10, ownership 5, year 2025, qtr 1
+sql:       SELECT (SELECT SUM(qtrly.month3_emplvl) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '51' AND CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '51') AS suppressed_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10000' AND qtrly.industry_code = '10' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '51') AS no_record_cells
+columns:   value, suppressed_cells, no_record_cells
+answer:    [(405199, 0, 0)]
+reference: [(405199, 0, 0)]
+same:      yes
+
+$ python3 examples/qcew/scripts/ask.py de-counties-petroleum-2025q3
+request:   measure employment_month3, areas {'kind': 'county', 'state': '10'}, industry 4247, ownership 5, year 2025, qtr 3
+sql:       SELECT area_titles.area_fips, area_titles.area_title, SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN NULL WHEN qtrly.disclosure_code = '-' THEN NULL ELSE qtrly.month3_emplvl END) AS value, SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) AS suppressed_cells, SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) AS no_record_cells FROM qtrly JOIN (SELECT DISTINCT area_titles.area_fips, area_titles.area_title FROM area_titles) AS area_titles ON qtrly.area_fips = area_titles.area_fips WHERE SUBSTRING(qtrly.area_fips, 3, 3) <> '000' AND SUBSTRING(qtrly.area_fips, 1, 1) <= '9' AND SUBSTRING(qtrly.area_fips, 1, 2) = '10' AND qtrly.industry_code = '4247' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '3' AND qtrly.agglvl_code = '76' GROUP BY area_titles.area_fips, area_titles.area_title
+columns:   area_fips, area_title, value, suppressed_cells, no_record_cells
+answer:    [('10001', 'Kent County, Delaware', None, 1, 0), ('10003', 'New Castle County, Delaware', 26, 0, 0), ('10005', 'Sussex County, Delaware', 15, 0, 0), ('10999', 'Unknown Or Undefined, Delaware', None, 0, 1)]
+reference: [('10001', 'Kent County, Delaware', None, 1, 0), ('10003', 'New Castle County, Delaware', 26, 0, 0), ('10005', 'Sussex County, Delaware', 15, 0, 0), ('10999', 'Unknown Or Undefined, Delaware', None, 0, 1)]
+same:      yes
+
+$ python3 examples/qcew/scripts/ask.py de-private-employment-2025
+request:   measure employment_month3, area 10000, industry 10, ownership 5, year 2025, qtrs ['1', '2', '3', '4']
+refused:   employment_month3 is not aggregated over qtr (non_additive_over in the layer, D-038) and the request names 4 quarters of 2025: a level of several quarters is not their sum. annual_employment holds the level of the year
+
+$ python3 examples/qcew/scripts/ask.py msa-coal-mining-2025q1
+request:   measure employment_month3, area C3798, industry 2121, ownership 5, year 2025, qtr 1
+sql:       SELECT (SELECT SUM(qtrly.month3_emplvl) FROM qtrly WHERE qtrly.area_fips = 'C3798' AND qtrly.industry_code = '2121' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '46' AND CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = 'C3798' AND qtrly.industry_code = '2121' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '46') AS suppressed_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = 'C3798' AND qtrly.industry_code = '2121' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '46') AS no_record_cells
+columns:   value, suppressed_cells, no_record_cells
+answer:    [(0, 0, 0)]
+reference: [(0, 0, 0)]
+same:      yes
+
+$ python3 examples/qcew/scripts/ask.py msa-private-2025q3
+request:   measure employment_month3, area C3798, industry 10, ownership 5, year 2025, qtr 3
+refused:   level 41 (msa, total, by_ownership) holds records through 2025q2 and the request is for 2025q3: level_matrix in the layer, F-0012
+
+$ fact export --target dbt --root examples/qcew --layer employment-wages --out /tmp/qcew-export/dbt
+employment-wages -> dbt: 1 file(s), 39 note(s)
+
+$ grep employment_month3 /tmp/qcew-export/dbt/EXPORT_NOTES.md
+- measure employment_month3: non_additive_over (year, qtr) is a ban on aggregating over these fields. MetricFlow's non_additive_dimension takes the value of the first or last period instead (window_choice), so it is not written and a query that does not group by them aggregates over them; the list is in meta (https://docs.getdbt.com/docs/build/measures, read 2026-12-22)
+- metric employment_month3: no value on the rows of no_record (no_value_when) is written as the metric's filter, which leaves those rows out. MetricFlow has no key that returns their count with the value: query the metric no_record_cells beside it
+- metric employment_month3: no value on the rows of suppressed (no_value_when) is written as the metric's filter, which leaves those rows out. MetricFlow has no key that returns their count with the value: query the metric suppressed_cells beside it
+- metric employment_month3: required concept level has no fixed value; the query must set it
+
+$ fact export --target ossie --root examples/qcew --layer employment-wages --out /tmp/qcew-export/ossie
+employment-wages -> ossie: 1 file(s), 26 note(s)
+
+$ grep employment_month3 /tmp/qcew-export/ossie/EXPORT_NOTES.md
+- Ossie metrics have no filter; suppressed-cell handling is in custom_extensions for employment_month3, employment_avg, total_wages, avg_weekly_wage, establishments, oty_employment_change, suppressed_cells, no_record_cells, suppressed_oty_cells, annual_employment, suppressed_cells_annual
+- metric employment_month3: no value on the rows of suppressed, counted by suppressed_cells (no_value_when): an Ossie metric has no such rule and no filter, so a tool that reads the expression aggregates the stored value of those rows. The rule is in custom_extensions and in ai_context
+- metric employment_month3: no value on the rows of no_record, counted by no_record_cells (no_value_when): an Ossie metric has no such rule and no filter, so a tool that reads the expression aggregates the stored value of those rows. The rule is in custom_extensions and in ai_context
+- metric employment_month3: not aggregated over year, qtr (non_additive_over): the pinned document has no key for it, so a tool that reads the expression aggregates over them. The list is in custom_extensions and in ai_context

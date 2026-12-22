@@ -55,6 +55,38 @@ def count_query(mine: exp.Expr, theirs: exp.Expr) -> exp.Select:
     )
 
 
+def count_columns(tree: exp.Expr) -> frozenset[int]:
+    """The positions of the output columns of a query that are a plain ``COUNT``: over no row
+    such a column is 0, where another aggregate is NULL. A set operation has none here."""
+    if not isinstance(tree, exp.Select):
+        return frozenset()
+    return frozenset(
+        i for i, column in enumerate(tree.selects) if isinstance(column.unalias(), exp.Count)
+    )
+
+
+def value_query(theirs: exp.Expr) -> exp.Select:
+    """One count: the distinct rows of the reference that hold a value. 0 says the reference
+    read no row: it returned none, or one with NULL in every column, or 0 in a column that is
+    a ``COUNT``, as an aggregate over no row does. Such a row is taken out with EXCEPT, which
+    needs the number of columns; a reference that selects ``*`` has no number to read here,
+    and then every row is counted."""
+
+    def wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
+        return exp.Subquery(this=source.copy(), alias=exp.TableAlias(this=exp.to_identifier(alias)))
+
+    rows: exp.Query = exp.select(exp.Star()).from_(wrapped(theirs, "v"))
+    selects = theirs.selects if isinstance(theirs, exp.Query) else []
+    if selects and not theirs.is_star:
+        counts = count_columns(theirs)
+        nothing = [
+            exp.Literal.number(0) if i in counts else exp.Null() for i in range(len(selects))
+        ]
+        rows = exp.except_(rows, exp.select(*nothing), distinct=True)
+    inner = exp.select(exp.Count(this=exp.Star())).from_(wrapped(rows, "w"))
+    return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
     return tree.sql(dialect=dialect, identify=True)
 
@@ -122,6 +154,17 @@ def _cell(value: Any) -> Any:
 
 def _rows(rows: Iterable[Sequence[Any]]) -> Counter[tuple[Any, ...]]:
     return Counter(tuple(_cell(v) for v in row) for row in rows)
+
+
+def holds_a_value(rows: Iterable[Sequence[Any]], counts: frozenset[int] = frozenset()) -> bool:
+    """Whether a result read a row: some row holds a value. NULL is no value, and neither is
+    0 in a column that is a ``COUNT`` (``counts``, from ``count_columns``). So no rows, and
+    the one row an aggregate over no row returns, both read none."""
+    return any(
+        value is not None and not (i in counts and value == 0)
+        for row in rows
+        for i, value in enumerate(row)
+    )
 
 
 def same_rows(left: Iterable[Sequence[Any]], right: Iterable[Sequence[Any]]) -> bool:

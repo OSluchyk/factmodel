@@ -703,6 +703,11 @@ def equivalence_run(
         f"share {result.share():.3f}, threshold {result.threshold}: "
         f"{'proven' if result.proven() else 'not proven'}"
     )
+    if result.no_row():
+        typer.echo(
+            f"references that read no row: {len(result.no_row())} of {len(result.items)} items "
+            f"({', '.join(result.no_row())}); the verdict does not read this"
+        )
     if result.regressions:
         typer.echo(f"regressions against the accepted run: {', '.join(result.regressions)}")
     if result.unexplained():

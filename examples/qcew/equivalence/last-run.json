@@ -72,6 +72,7 @@
           "measure (weak) annual_employment",
           "measure (weak) suppressed_cells_annual"
         ],
+        "tested_by_no_row_only": [],
         "unresolved_items": 0
       },
       "dialect": "sqlite",
@@ -85,175 +86,218 @@
       "items": {
         "cecil-manufacturing-avg-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "cecil-wholesale-2024q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "de-counties-construction-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "de-counties-health-care-establishments-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": false
         },
         "de-counties-private-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "de-counties-wages-2025q4": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "de-federal-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "de-goods-producing-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "de-private-annual-2025": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "de-private-establishments-2025q2": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "de-private-oty-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "de-private-total-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "de-private-unclassified-oty-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": false
         },
         "de-private-wages-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "de-private-weekly-wage-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "de-total-covered-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "de-total-government-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": false
         },
         "kent-construction-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "kent-construction-annual-2025": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "kent-construction-buildings-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "kent-construction-establishments-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "kent-construction-wages-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "md-counties-construction-2025q2": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "md-private-avg-2025q3": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "md-private-total-2025q2": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "md-total-annual-2024": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "md-trade-transport-2025q2": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "micro-total-covered-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": false
         },
         "montgomery-retail-2025q4": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "montgomery-supermarkets-2025q4": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "montgomery-total-weekly-wage-2025q4": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "msa-detail-from-counties-2025q3": {
           "mode": "same_rows",
-          "outcome": "error"
+          "outcome": "error",
+          "reference_read": false
         },
         "msa-private-2025q2": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "msa-private-2025q3": {
           "mode": "same_rows",
-          "outcome": "error"
+          "outcome": "error",
+          "reference_read": true
         },
         "msa-total-covered-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "nation-from-states-2025q1": {
           "mode": "same_rows",
-          "outcome": "error"
+          "outcome": "error",
+          "reference_read": false
         },
         "new-castle-retail-2025q3": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "new-castle-total-wages-2025q2": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "predicate-de-private-establishments": {
           "mode": "same_predicate",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "predicate-kent-construction": {
           "mode": "same_predicate",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "sussex-bakeries-2025q2": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "sussex-total-oty-2025q3": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         },
         "us-total-covered-2025q1": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": false
         }
       },
       "proven": true,

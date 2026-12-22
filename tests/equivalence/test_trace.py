@@ -181,6 +181,7 @@ def test_coverage_lists_a_join_no_item_uses(model: Model) -> None:
             "concept area",
             "measure (weak) employment",
         ],
+        "tested_by_no_row_only": [],
         "not_evaluated": ["concept one_area (distinct)"],
         "unresolved_items": 0,
     }

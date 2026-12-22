@@ -1068,6 +1068,8 @@ class Element:
     references: tuple[str, ...] = ()
     as_declared: int = 0
     otherwise: int = 0
+    # of the passing items, those whose reference read no row (report only)
+    passing_no_row: int = 0
 
     @property
     def as_written(self) -> bool:
@@ -1117,6 +1119,11 @@ class Coverage:
         return [e for e in self.evaluated if e.passing > 0]
 
     @property
+    def tested_by_no_row_only(self) -> list[Element]:
+        """Tested, and the reference of every passing item that uses it read no row."""
+        return [e for e in self.tested if e.passing_no_row == e.passing]
+
+    @property
     def not_evaluated(self) -> list[Element]:
         return [e for e in self.elements if not e.evaluated]
 
@@ -1130,6 +1137,7 @@ class Coverage:
             "not_found_as_written": [e.label for e in self.not_found_as_written],
             "no_passing_item": [e.label for e in self.no_passing_item],
             "tested": [e.label for e in self.tested],
+            "tested_by_no_row_only": [e.label for e in self.tested_by_no_row_only],
             "not_evaluated": [f"{e.label} ({e.form})" for e in self.not_evaluated],
             "unresolved_items": self.unresolved_items,
         }
@@ -1212,15 +1220,26 @@ def evaluated(kind: str, form: str) -> bool:
     return True
 
 
-def coverage(layer: Layer, model: Model, traced: Iterable[tuple[str, Trace]]) -> Coverage:
+def coverage(
+    layer: Layer,
+    model: Model,
+    traced: Iterable[tuple[str, Trace]],
+    no_row: Iterable[bool] | None = None,
+) -> Coverage:
     """For every element of the layer, the items whose reference uses it and how many of those
-    pass; ``traced`` holds (outcome, trace of the reference) per item."""
+    pass; ``traced`` holds (outcome, trace of the reference) per item, and ``no_row``, in the
+    same order, whether the reference of the item is known to have read no row."""
     rows = list(traced)
+    empty = list(no_row) if no_row is not None else [False] * len(rows)
     elements = []
     for kind, element_id, form in forms(layer, model):
         ok = evaluated(kind, form)
-        using = [(outcome, t) for outcome, t in rows if ok and element_id in uses(t, kind)]
-        outcomes = [outcome for outcome, _ in using]
+        using = [
+            (outcome, t, none_read)
+            for (outcome, t), none_read in zip(rows, empty, strict=True)
+            if ok and element_id in uses(t, kind)
+        ]
+        outcomes = [outcome for outcome, _, _ in using]
         elements.append(
             Element(
                 kind,
@@ -1230,8 +1249,9 @@ def coverage(layer: Layer, model: Model, traced: Iterable[tuple[str, Trace]]) ->
                 len(using),
                 outcomes.count("pass"),
                 references(layer, kind, element_id),
-                as_declared=sum(1 for _, t in using if element_id in t.joins_as_declared),
-                otherwise=sum(1 for _, t in using if element_id in t.joins_otherwise),
+                as_declared=sum(1 for _, t, _ in using if element_id in t.joins_as_declared),
+                otherwise=sum(1 for _, t, _ in using if element_id in t.joins_otherwise),
+                passing_no_row=sum(1 for o, _, none_read in using if o == "pass" and none_read),
             )
         )
     unresolved = sum(1 for _, t in rows if not t.parsed or t.unresolved)

@@ -4,6 +4,8 @@ fired triggers without follow-up: 0
 stale evidence: 0
 what of each layer rests on measurement: 1
   customer-purchases (reviewed): 19 elements; measured 19, inferred only 0, read no row 0, out of range 0, not run 0, no probe applies 0; not read 0
+accepted equivalence runs: 1
+  customer-purchases: 31 items; reference read no row 0; not recorded 0; elements tested only by items whose reference read no row: 0
 confirmed probe records without a row count: 0
 probe records without a probe fingerprint: 0
 hazards (permanent, not issues): 0

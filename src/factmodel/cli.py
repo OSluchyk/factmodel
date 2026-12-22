@@ -663,8 +663,16 @@ def probe_run(
     ]
     rows = [header, *results]
     path = root / "probes" / "results" / f"{source.id}@{day}.jsonl"
-    repo.write_text_if_changed(path, "".join(json.dumps(r, sort_keys=False) + "\n" for r in rows))
     failed = sum(1 for r in rows[1:] if "error" in r)
+    if failed == len(results):
+        # a file of error lines only would replace the counts of an earlier run of the day
+        typer.echo(
+            f"{_n(len(queries), 'probe')} run, {failed} failed: no probe returned a result, "
+            f"check that the database {source.dsn_env} names can be reached; no file written",
+            err=True,
+        )
+        raise typer.Exit(1)
+    repo.write_text_if_changed(path, "".join(json.dumps(r, sort_keys=False) + "\n" for r in rows))
     typer.echo(
         f"{_n(len(queries), 'probe')} run, {failed} failed: {path.relative_to(root).as_posix()}"
     )

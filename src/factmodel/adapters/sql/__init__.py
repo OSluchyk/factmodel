@@ -50,6 +50,50 @@ def dsn(source: Source, env: Mapping[str, str] | None = None) -> str:
     return value
 
 
+def connection(source: Source, env: Mapping[str, str] | None = None) -> str:
+    """The connection string of ``source``, checked: it is a URL and its driver loads.
+
+    Nothing connects. The message names the environment variable and the cause, and never any
+    part of the value, which may hold a password; the error it was made from is dropped for
+    the same reason.
+    """
+    url = dsn(source, env)
+    cause = _unusable(url)
+    if cause:
+        raise AdapterError(f"environment variable {source.dsn_env} {cause}")
+    return url
+
+
+def _unusable(url: str) -> str | None:
+    """Why no engine can be made from ``url``, or None when one can."""
+    try:
+        from sqlalchemy import create_engine
+        from sqlalchemy.exc import ArgumentError, NoSuchModuleError
+    except ImportError:
+        return "cannot be read: the sql adapter needs the extra: uv sync --extra sql"
+    try:
+        create_engine(url).dispose()
+    except NoSuchModuleError:
+        return (
+            "names an engine that no installed driver serves: install the driver of the "
+            "engine, or correct the part before ://"
+        )
+    except ImportError as error:
+        module = f" (Python module {error.name})" if error.name else ""
+        return (
+            f"names a driver that is not installed{module}: install it, or name a driver "
+            "that is installed"
+        )
+    except ArgumentError:
+        return (
+            "does not hold a connection string: expected a URL such as "
+            "postgresql://user@host/database"
+        )
+    except Exception:  # the error text may quote the value; never keep it
+        return "holds a connection string no engine can be made from"
+    return None
+
+
 def _target(source: Source, database: str | None) -> str:
     if source.location:
         return source.location
@@ -178,7 +222,7 @@ class SqlAdapter:
         return dialect_for(engine)
 
     def snapshot(self, source: Source, model_root: Path) -> Snapshot:
-        return self.reflect(source, dsn(source))
+        return self.reflect(source, connection(source))
 
     def reflect(self, source: Source, url: str, taken_on: str | None = None) -> Snapshot:
         try:

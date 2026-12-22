@@ -3,9 +3,13 @@
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from factmodel.equivalence import fingerprint as prints
+from factmodel.equivalence import harness
+from factmodel.equivalence.corpus import read_corpus
 from factmodel.equivalence.fingerprint import fingerprint
 from factmodel.gate.runner import run_gate
 from factmodel.model.loader import load_model
@@ -34,9 +38,46 @@ def _edit(root: Path, old: str, new: str, rel: str = LAYER) -> None:
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
+ITEM = (
+    "id: total\nrequest:\n  kind: total\n"
+    "reference: SELECT SUM(employment.employment) FROM employment\nmode: same_rows\n"
+)
+
+
+def with_corpus(root: Path) -> None:
+    """The consumer names a corpus of one item, as every consumer with an accepted run does."""
+    consumer = root / Path(LAYER).parent / "consumer.yaml"
+    text = consumer.read_text(encoding="utf-8")
+    if "corpus:" not in text:
+        consumer.write_text(text + "corpus:\n  location: corpus\n", encoding="utf-8")
+        (consumer.parent / "corpus").mkdir()
+        (consumer.parent / "corpus" / "total.yaml").write_text(ITEM, encoding="utf-8")
+
+
+def passing_run(root: Path, layer: str = "employment") -> dict[str, Any]:
+    """What the harness records of a run in which every item of the corpus passes: the items,
+    their counts, the share, the threshold and the verdict (D-021)."""
+    model = load_model(root)
+    found = model.layers[layer]
+    consumer = model.consumers[found.consumer]
+    result = harness.RunResult(layer, consumer.id, "", "", "")
+    result.threshold = harness.threshold_of(consumer)
+    folder = prints.corpus_folder(root, model, found)
+    for item in read_corpus(folder) if folder is not None and folder.is_dir() else []:
+        gap, finding = item.known_gap is not None, item.finding
+        result.items.append(
+            harness.ItemResult(item.id, item.mode, "pass", known_gap=gap, finding=finding)
+        )
+    keys = ("counts", "threshold", "share", "proven", "unexplained", "items")
+    return {k: v for k, v in result.summary().items() if k in keys}
+
+
 def _stamp(root: Path, run: dict[str, object], layer: str = "employment") -> None:
-    """Write an accepted run with the fingerprint of the files as they are now (D-027)."""
-    run = {**run, "fingerprint": fingerprint(root, load_model(root), layer)}
+    """Write an accepted run that says what its items give (D-021), with the fingerprint of
+    the files as they are now (D-027)."""
+    with_corpus(root)
+    run = {**passing_run(root, layer), **run}
+    run["fingerprint"] = fingerprint(root, load_model(root), layer)
     path = root / "equivalence" / "accepted.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({"layers": {layer: run}}), encoding="utf-8")

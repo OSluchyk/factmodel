@@ -175,12 +175,18 @@ def test_a_proof_of_0_5_3_fails_the_gate_with_repeated_reference_alone(tmp_path:
 
 
 def test_an_item_that_did_not_pass_is_not_counted(tmp_path: Path) -> None:
-    root, _ = chinook(tmp_path)
-    kept = json.loads(OLD_RUN.read_text(encoding="utf-8"))
-    for item in TWO:
-        kept["items"][item]["outcome"] = "error"
-    _accept_as(root, kept)
-    assert _codes(root) == []
+    # the two items are known gaps, so the run that holds them as errors is still proven; a
+    # run edited by hand to say so would contradict itself (inconsistent_accepted)
+    root, url = chinook(tmp_path)
+    corpus = root / "semantic" / LAYER / "corpus"
+    for path in sorted(corpus.glob("3[23]-invoice-total-*.yaml")):
+        doc = json.loads(path.read_text(encoding="utf-8")) | {"known_gap": "Repeats rows."}
+        path.write_text(json.dumps(doc), encoding="utf-8")
+    result = _run(root, url)
+    assert set(_wrong(result)) == set(TWO) and result.proven()
+    _accept_as(root, result.summary())
+    # no repeated_reference; the measure of the two items now has no passing item (D-023)
+    assert _codes(root) == [("layers", "missing_reason")]
     assert migrate.report(root).repeated == ()
 
 

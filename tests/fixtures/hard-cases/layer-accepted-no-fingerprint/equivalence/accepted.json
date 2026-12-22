@@ -1,6 +1,28 @@
 {
   "layers": {
     "employment": {
+      "counts": {
+        "all": {
+          "error": 0,
+          "fail": 0,
+          "pass": 1
+        },
+        "same_count": {
+          "error": 0,
+          "fail": 0,
+          "pass": 0
+        },
+        "same_predicate": {
+          "error": 0,
+          "fail": 0,
+          "pass": 0
+        },
+        "same_rows": {
+          "error": 0,
+          "fail": 0,
+          "pass": 1
+        }
+      },
       "coverage": {
         "elements": 5,
         "exercised": 2,
@@ -18,7 +40,16 @@
         ],
         "unresolved_items": 0
       },
-      "proven": true
+      "items": {
+        "total": {
+          "mode": "same_rows",
+          "outcome": "pass"
+        }
+      },
+      "proven": true,
+      "share": 1.0,
+      "threshold": 0.9,
+      "unexplained": []
     }
   }
 }

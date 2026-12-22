@@ -42,7 +42,7 @@
 
 **When is a layer proven?** When its consumer passes at least the threshold share (0.9 by default) in `same_rows` or `same_predicate`, nothing regresses, and every failure has a known gap or a finding (D-021). The proof holds for the files the run read: the accepted run keeps a fingerprint of the layer, its entities and joins, the consumer's files and the corpus, and the gate fails a reviewed layer when any of them changed since (D-027). Changing `status` or an `untested` entry, a comment or the layout of a file, or a corpus item's `note` or `tags` needs no new run. A corpus kept outside the repository is named by its `pin` in `consumer.yaml`: the gate cannot read it, so it checks the pin, and a new pin needs a new run.
 
-**How does a consumer get the join behind a relationship key?** From `semantic/<layer>/generated/joins.tsv`, which `fact project` derives and a release carries, or from `fact lookup`. Both also say how many rows of each side find no row on the other side, the rows an inner join drops, from the newest probe evidence. On a release that does not ship `evidence/`, `fact lookup` reads the counts from the shipped `joins.tsv`.
+**How does a consumer get the join behind a relationship key?** From `semantic/<layer>/generated/joins.tsv`, which `fact project` derives and a release carries, or from `fact lookup`. Both also say how many rows of each side find no row on the other side, the rows an inner join drops, from the newest probe evidence; a side of which the probe read no row is `not measured`, never 0. On a release that does not ship `evidence/`, `fact lookup` reads the counts from the shipped `joins.tsv`.
 
 **How does a consumer find a QCEW aggregation level?** From the layer's `level_matrix`, a table-valued concept.
 

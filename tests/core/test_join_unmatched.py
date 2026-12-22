@@ -214,6 +214,91 @@ def test_a_row_count_below_the_probes_source_rows_is_not_measured(tmp_path: Path
     assert cells == ["not measured", "5", pin]
 
 
+def _read_no_row(root: Path, *, source: bool = True, target: bool = True) -> None:
+    """The committed records of ``track.to-genre`` as probes give them where a table holds no
+    row: every count over that table is 0 (D-032)."""
+    probes = root / "evidence" / "probes"
+    swaps = []
+    if source:
+        swaps += [("row-count-track", "row_count: 300", "row_count: 0")]
+        swaps += [("join-match-track-to-genre", "source_rows: 296", "source_rows: 0")]
+    if target:
+        swaps += [("join-match-track-to-genre", "target_rows: 8", "target_rows: 0")]
+    for name, old, new in swaps:
+        path = probes / f"{name}@2026-10-23.yaml"
+        text = path.read_text(encoding="utf-8")
+        assert f"{old}\n" in text
+        path.write_text(text.replace(f"{old}\n", f"{new}\n"), encoding="utf-8")
+
+
+def test_a_probe_that_read_no_row_leaves_both_sides_not_measured(tmp_path: Path) -> None:
+    # D-037: a count of 0 over no rows is not "an inner join drops no row"
+    root = _copy(tmp_path)
+    _read_no_row(root)
+    pin = "sqlite:chinook@2026-10-23"
+    cells = ["not measured", "not measured", pin]
+    assert derived.unmatched(load_model(root), "track.to-genre").cells() == cells
+    stage = next(s for s in run_gate(root).stages if s.name == "derived-not-authored")
+    assert [i.code for i in stage.issues] == ["derived_file"]
+    done = runner.invoke(app, ["project", "--root", str(root)])
+    assert done.exit_code == 0 and f"wrote {TABLE.as_posix()}" in done.output
+    row = _rows(root)["track.to-genre"]
+    assert [row[c] for c in derived.UNMATCHED_COLUMNS] == cells
+    line = (
+        "    rows with no partner (an inner join drops them): "
+        f"track not measured, genre not measured; on {pin}"
+    )
+    assert line in _lookup(root)
+    # the other joins of the layer keep their counts
+    assert _rows(root)["invoice_line.to-track"]["target_rows_without_source"] == "1"
+    # a release without evidence/ reads the same from the shipped table
+    out = tmp_path / "release"
+    args = ["release", "--root", str(root), "--out", str(out)]
+    made = runner.invoke(app, [*args, "--version", "0.1.0", "--date", "2026-12-22"])
+    assert made.exit_code == 0, made.output
+    shutil.rmtree(out / "evidence")
+    assert line in _lookup(out)
+
+
+def test_a_side_that_read_no_row_leaves_the_count_of_the_other(tmp_path: Path) -> None:
+    pin = "sqlite:chinook@2026-10-23"
+    root = _copy(tmp_path / "source")
+    _read_no_row(root, target=False)
+    assert derived.unmatched(load_model(root), "track.to-genre").cells() == [
+        "not measured",
+        "0",
+        pin,
+    ]
+    root = _copy(tmp_path / "target")
+    _read_no_row(root, source=False)
+    assert derived.unmatched(load_model(root), "track.to-genre").cells() == [
+        "4",
+        "not measured",
+        pin,
+    ]
+
+
+def test_a_record_without_target_rows_shows_no_zero_for_the_target(tmp_path: Path) -> None:
+    # made before the probe returned target_rows: whether it read a target row is not known,
+    # unless it counted one without a source
+    root = _copy(tmp_path)
+    path = root / "evidence" / "probes" / "join-match-track-to-genre@2026-10-23.yaml"
+    text = path.read_text(encoding="utf-8")
+    kept = [line for line in text.splitlines() if "target_rows" not in line]
+    assert len(kept) == len(text.splitlines()) - 1
+    path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    pin = "sqlite:chinook@2026-10-23"
+    assert derived.unmatched(load_model(root), "track.to-genre").cells() == [
+        "4",
+        "not measured",
+        pin,
+    ]
+    text = path.read_text(encoding="utf-8")
+    assert "orphans_right: 0\n" in text
+    path.write_text(text.replace("orphans_right: 0\n", "orphans_right: 3\n"), encoding="utf-8")
+    assert derived.unmatched(load_model(root), "track.to-genre").cells() == ["4", "3", pin]
+
+
 def _release_without_evidence(tmp_path: Path, example: str = "chinook") -> Path:
     # a release whose allowlist does not export evidence/ (issue #49)
     out = tmp_path / "release"

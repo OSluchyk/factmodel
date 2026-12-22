@@ -284,6 +284,68 @@ def test_rows_read_is_none_for_a_kind_or_a_record_without_the_key() -> None:
     assert build.rows_read("join_match", {"source_rows": 0, "orphans_left": 0}) == 0
 
 
+# a row count that is not a number (intake keeps numbers only)
+
+
+def _line(root: Path, tmp_path: Path, probe: str, measurement: dict[str, Any]) -> Any:
+    """Intake of one result line on representative data."""
+    head = {"source": "shop", "pin": f"sqlite:shop@{DAY}", "environment": "local"}
+    head |= {"data_quality": "representative", "ran_on": DAY}
+    path = tmp_path / "line.jsonl"
+    rows = [head, {"probe": probe, "measurement": measurement}]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return intake(root, path)
+
+
+@pytest.mark.parametrize("value", [None, "0", "5", False, True, [], {}])
+@pytest.mark.parametrize("kind", sorted(PROBES))
+def test_a_row_count_that_is_not_a_number_is_rejected(
+    tmp_path: Path, kind: str, value: Any
+) -> None:
+    root = _shop(tmp_path)
+    probe = PROBES[kind]
+    key = build.ROWS_READ[kind]
+    cited = _cited(root)
+    out = _line(root, tmp_path, probe, {**EMPTY[probe], key: value})
+    assert out.rejected == [
+        f"{probe}: the row count under {key} is not a number, so the result does not say "
+        "whether the probe read a row"
+    ]
+    assert not out.confirmed and not out.out_of_range and not out.read_no_row
+    assert not out.written
+    assert not (root / "evidence" / "probes" / f"{probe}@{DAY}.yaml").exists()
+    assert _cited(root) == cited
+
+
+def test_a_line_without_the_row_count_is_taken_in_as_before(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    out = _line(root, tmp_path, PROBES["key_duplicates"], {"duplicate_keys": 0})
+    assert out.confirmed == [PROBES["key_duplicates"]] and not out.rejected
+    assert _record(root, PROBES["key_duplicates"])["status"] == "confirmed"
+
+
+def test_a_row_count_of_another_kind_that_is_not_a_number_is_dropped(tmp_path: Path) -> None:
+    """``row_count`` has no key in ``ROWS_READ``; a null under a key the kind does not count
+    rows by is dropped as before, and the bound of the probe decides."""
+    root = _shop(tmp_path)
+    probe = PROBES["key_duplicates"]
+    out = _line(root, tmp_path, probe, {"duplicate_keys": 0, "rows_read": 4, "source_rows": None})
+    assert out.confirmed == [probe] and not out.rejected
+    assert _record(root, probe)["measurement"] == {"duplicate_keys": 0, "rows_read": 4}
+
+
+def test_the_cli_names_the_key_of_a_rejected_row_count(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    head = {"source": "shop", "pin": f"sqlite:shop@{DAY}", "environment": "local"}
+    head |= {"data_quality": "representative", "ran_on": DAY}
+    line = {"probe": PROBES["value_set"], "measurement": {"outside_rows": 0, "rows_read": None}}
+    path = tmp_path / "line.jsonl"
+    path.write_text(json.dumps(head) + "\n" + json.dumps(line) + "\n", encoding="utf-8")
+    result = runner.invoke(app, ["probe", "intake", str(path), "--root", str(root)])
+    assert "0 in range, 0 out of range, 0 failed, 1 rejected; 0 files written" in result.output
+    assert "the row count under rows_read is not a number" in result.output
+
+
 # fact status, on the layer of tests/test_status_measurement.py
 
 KEY = ("key", "areas(area_code)")

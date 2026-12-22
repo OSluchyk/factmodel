@@ -262,7 +262,33 @@ def test_two_entities_of_one_source_on_one_object_name_are_refused(tmp_path: Pat
     before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
     result = runner.invoke(app, ["sync", "--root", str(root), "--source", "shop"])
     assert result.exit_code == 1
-    assert "archive_orders, sales_orders of source 'shop' both name the object 'orders'" in (
-        result.output
-    )
+    assert (
+        "the entities archive_orders (archive.orders) and sales_orders (sales.orders) of source "
+        "'shop' both name the object 'orders'"
+    ) in result.output
     assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before
+
+
+def test_one_table_described_by_two_entities_runs_as_before(tmp_path: Path) -> None:
+    """Two entities with one `physical_name` are no clash of schemas: the later one stands
+    for the object, with a schema in the name or without."""
+    before, after = _snap("shop@2026-10-01.yaml"), _snap("shop@2026-11-01.yaml")
+    for name in ("orders", "sales.orders"):
+        docs = {
+            key: {**MODEL["orders"], "id": key, "physical_name": name}
+            for key in ("orders", "orders_again")
+        }
+        entities = {key: Entity.model_validate(doc) for key, doc in docs.items()}
+        items = [i for i in drift(before, after, entities) if i.object == "orders"]
+        assert [(i.field, i.kind, i.drift_class, i.entity) for i in items] == [
+            ("", "constraint_change", "changed_fact", "orders_again"),
+            ("note", "dropped_field", "lost_fact", "orders_again"),
+            ("tags", "type_class_change", "changed_fact", "orders_again"),
+            ("total", "nullability_change", "changed_fact", "orders_again"),
+        ]
+    root = _model(tmp_path)
+    twin = {**MODEL["orders"], "id": "orders_again"}
+    (root / "physical" / "entities" / "orders_again.yaml").write_text(dump(twin), encoding="utf-8")
+    result = runner.invoke(app, ["sync", "--root", str(root), "--source", "shop"])
+    assert result.exit_code == 0, result.output
+    assert result.output.startswith("changed_fact 4, lost_fact 2, new_fact 2, no_effect 2;")

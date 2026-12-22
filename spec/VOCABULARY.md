@@ -798,7 +798,7 @@ Example probe result: `probe: join-orders-users`, `measurement: {match_rate: 1.0
 
 A change to an object nobody has modelled yet is `no_effect`; the object's draft carries it.
 
-An entity models an object of its source's snapshot when its `physical_name`, without its schema, is the name of the object: a snapshot names an object without its schema, so `physical_name: sales.orders` is the object `orders`. When the snapshot itself holds an object named `sales.orders`, the whole name is taken. Two entities of one source whose names differ only in the schema cannot be told apart: `fact sync` stops, says both and writes nothing.
+An entity models an object of its source's snapshot when its `physical_name`, without its schema, is the name of the object: a snapshot names an object without its schema, so `physical_name: sales.orders` is the object `orders`. When the snapshot itself holds an object named `sales.orders`, the whole name is taken. Two entities of one source whose names differ only in the schema cannot be told apart: `fact sync` stops, says both and writes nothing. Two entities with the same `physical_name` describe one table twice and do not stop it.
 
 ```yaml vocabulary:drift_kind
 - new_object

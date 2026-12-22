@@ -55,18 +55,22 @@ def modelled(
     entities: Mapping[str, Entity], source: str | None, names: Collection[str] = ()
 ) -> dict[str, Entity]:
     """Entities of this source, by the name a snapshot gives their object (``object_name``).
-    Two entities of the source on one object are refused: a snapshot holds an object without
-    its schema, so a change could not be said to be about one of them."""
+    Two entities whose ``physical_name`` differs and that name one object are refused: a
+    snapshot holds an object without its schema, so a change could not be said to be about
+    one of them. Two entities with one ``physical_name`` describe one table twice: the later
+    one stands for the object, as before."""
     found: dict[str, Entity] = {}
-    for entity in sorted(entities.values(), key=lambda item: item.id):
+    for entity in entities.values():
         if entity.source != source:
             continue
         name = object_name(entity.physical_name, names)
-        if name in found:
+        other = found.get(name)
+        if other is not None and other.physical_name != entity.physical_name:
+            first, second = sorted([other, entity], key=lambda item: item.id)
             raise DriftError(
-                f"the entities {found[name].id}, {entity.id} of source {source!r} both name the "
-                f"object {name!r}; a snapshot holds an object without its schema, so they "
-                "cannot be told apart"
+                f"the entities {first.id} ({first.physical_name}) and {second.id} "
+                f"({second.physical_name}) of source {source!r} both name the object {name!r}; "
+                "a snapshot holds an object without its schema, so they cannot be told apart"
             )
         found[name] = entity
     return found

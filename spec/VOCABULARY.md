@@ -402,7 +402,7 @@ Keys that hold a vocabulary kind are named after the block, because `kind` is th
 
 **Grain.** One sentence that says what one row is. Example: `one row per order`.
 
-**Current-row rule.** A condition that picks the one current row per key when an entity keeps history, versions or soft-deleted rows. It is required when the key repeats (history, soft delete) and the entity is a target of a transitive admission or is read by a consumer. Every consumer applies it; a layer lists it so nothing is applied from memory. Example: `deleted_at IS NULL`. When the key does not repeat, the rule is `null`.
+**Current-row rule.** A condition that picks the one current row per key when an entity keeps history, versions or soft-deleted rows. It is required when the key repeats (history, soft delete) and the entity is a target of a transitive admission or is read by a consumer. Every consumer applies it; a layer lists it so nothing is applied from memory. Example: `deleted_at IS NULL`. An entity that holds one row per thing and leaves no row out has the rule `null`. A table with soft-deleted rows holds one row per thing and has a rule: it leaves the deleted rows out (D-042).
 
 ### Entity versions
 
@@ -410,7 +410,7 @@ Whether the table holds more than one row for the same thing. `keys.versions` on
 
 | Value | The table holds | A reader must |
 | --- | --- | --- |
-| `none` | one row per thing | nothing |
+| `none` | one row per thing | apply the entity's current-row rule when it has one: it leaves rows out, it does not pick a version |
 | `per_change` | a row for each change of a thing | apply the entity's current-row rule to read the state now |
 | `per_snapshot` | a copy of every thing for each load | apply the entity's current-row rule, which picks one load |
 
@@ -424,7 +424,7 @@ Example: `versions: per_change` with `current_row_rule: valid_to IS NULL` on a p
 
 **The key of the thing.** `keys.version_of` lists the fields that name one thing, whatever its version. It is optional, names fields of the entity, and is allowed only with `versions` of `per_change` or `per_snapshot`. The primary key of such a table often holds the version field too (`product_id, valid_from`), so it can never tie after the rule. With `version_of: [product_id]`, `fact probe generate` groups the `current_row_ties` probe by these fields; without it, by the first `unique` key, or by the primary key when there is none.
 
-An entity with `versions` of `per_change` or `per_snapshot` needs a current-row rule. `fact status` lists, per layer, the entities that have none, and the entities that state `versions: none` and have a rule. The gate does not fail on either.
+An entity with `versions` of `per_change` or `per_snapshot` needs a current-row rule. `fact status` lists, per layer, the entities that have none. The gate does not fail on them. An entity that states `versions: none` may have a rule, as a table with soft-deleted rows does, and is not listed (D-042).
 
 The current-row rule is one fixed condition: it can pick the current version or the newest load, and it cannot pick the version as of a date.
 

@@ -258,9 +258,19 @@ def test_the_cli_says_which_probes_read_no_row(tmp_path: Path) -> None:
     results = _run(root, _empty_sqlite(tmp_path / "shop.db"))
     result = runner.invoke(app, ["probe", "intake", str(results), "--root", str(root)])
     assert result.exit_code == 0, result.output
-    assert "0 in range, 3 out of range, 8 read no row, 0 failed, 0 rejected" in result.output
-    line = "  read no row key-duplicates-customer: the record is inferred and confirms nothing\n"
+    assert "0 in range, 3 out of range, 0 failed, 0 rejected; " in result.output
+    line = "8 read no row: each record is inferred and confirms nothing\n"
     assert line in result.output
+    assert "  read no row key-duplicates-customer\n" in result.output
+
+
+def test_the_cli_line_is_as_before_when_every_probe_read_rows(tmp_path: Path) -> None:
+    root = _shop(tmp_path)
+    results = _run(root, create_sqlite(tmp_path / "shop.db"))
+    result = runner.invoke(app, ["probe", "intake", str(results), "--root", str(root)])
+    assert result.exit_code == 0, result.output
+    assert "9 in range, 2 out of range, 0 failed, 0 rejected; " in result.output
+    assert "read no row" not in result.output
 
 
 def test_rows_read_is_none_for_a_kind_or_a_record_without_the_key() -> None:

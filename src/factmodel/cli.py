@@ -575,12 +575,15 @@ def probe_intake(
         raise typer.Exit(1) from error
     typer.echo(
         f"{len(out.confirmed)} in range, {len(out.out_of_range)} out of range, "
-        f"{len(out.read_no_row)} read no row, "
         f"{len(out.failed)} failed, {len(out.rejected)} rejected; "
         f"{_n(len(out.written), 'file')} written"
     )
+    if out.read_no_row:
+        typer.echo(
+            f"{len(out.read_no_row)} read no row: each record is inferred and confirms nothing"
+        )
     for probe_id in out.read_no_row:
-        typer.echo(f"  read no row {probe_id}: the record is inferred and confirms nothing")
+        typer.echo(f"  read no row {probe_id}")
     for reason in out.rejected:
         typer.echo(f"  rejected {reason}")
 

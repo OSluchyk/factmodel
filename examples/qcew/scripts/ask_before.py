@@ -1,8 +1,11 @@
 """Ask the reference consumer of an earlier tag one request of the current corpus.
 
     python3 examples/qcew/scripts/ask_before.py v0.3.2 new-castle-unclassified-2025q1
+    python3 examples/qcew/scripts/ask_before.py v0.3.2 --request measure=employment_month3 \
+        area=10001 industry=2121 ownership=5 year=2025 qtr=1
 
-Takes the request of the named item from the corpus as it is now. Extracts the tag with
+Takes the request of the named item from the corpus as it is now, or a request written out as
+``key=value`` pairs after ``--request``. Extracts the tag with
 ``git archive`` into a temporary folder, and there compiles the request with the consumer,
 the layer and the framework code of that tag, and runs the SQL on the QCEW DuckDB file. Prints
 the tag, the request, the SQL, the columns and the rows, or the reason of a refusal. Nothing
@@ -61,6 +64,15 @@ def main(argv: list[str]) -> int:
         at = argv.index("--db")
         db = argv[at + 1]
         argv = argv[:at] + argv[at + 2 :]
+    request = None
+    if "--request" in argv:
+        at = argv.index("--request")
+        pairs = argv[at + 1 :]
+        argv = [*argv[:at], ""]
+        if not pairs or any("=" not in pair for pair in pairs):
+            print(__doc__)
+            return 2
+        request = dict(pair.split("=", 1) for pair in pairs)
     if len(argv) != 2:
         print(__doc__)
         return 2
@@ -70,8 +82,7 @@ def main(argv: list[str]) -> int:
         if not dsn.startswith("duckdb:///"):
             raise SystemExit("ask_before: set FACT_DSN_QCEW_REAL=duckdb:///<file> or pass --db")
         db = dsn.removeprefix("duckdb:///")
-    request = None
-    for path in sorted(CORPUS.glob("*.yaml")):
+    for path in sorted(CORPUS.glob("*.yaml")) if request is None else ():
         data = load(path).data
         if data.get("id") == item_id:
             request = data["request"]

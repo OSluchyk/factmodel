@@ -6,14 +6,14 @@ Consumer `measure-sql`, source `qcew-duckdb-real` (duckdb), 2026-12-22.
 
 | Mode | pass | fail | error |
 | --- | --- | --- | --- |
-| same_rows | 51 | 0 | 4 |
+| same_rows | 50 | 0 | 4 |
 | same_count | 0 | 0 | 0 |
 | same_predicate | 2 | 0 | 0 |
-| all | 53 | 0 | 4 |
+| all | 52 | 0 | 4 |
 
 Share passing in same_rows or same_predicate: 1.000; threshold 0.9 (D-021): proven.
 Unexplained failures: none
-Items whose reference read no row: 1 of 57 (kent-coal-mining-2025q1). The reference returned no row, or no value in any row (NULL, or a COUNT of 0): the item compared no value. The verdict does not read this count.
+Items whose reference read no row: 0 of 56. The reference returned no row, or no value in any row (NULL, or a COUNT of 0): the item compared no value. The verdict does not read this count.
 Items for which the run could not tell whether the reference read a row: none
 
 | Item | Mode | Outcome | Detail | Explained by |
@@ -40,7 +40,6 @@ Items for which the run could not tell whether the reference read a row: none
 | de-private-weekly-wage-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-total-covered-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | de-total-government-2025q1 | same_rows | pass | 1 vs 1 rows |  |
-| kent-coal-mining-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | kent-construction-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | kent-construction-annual-2025 | same_rows | pass | 1 vs 1 rows |  |
 | kent-construction-buildings-2025q1 | same_rows | pass | 1 vs 1 rows |  |
@@ -91,35 +90,35 @@ Elements of the layer that the reference SQL of the corpus items uses. Weak matc
 
 | Element | Items | Passing | Join as declared | Join otherwise (weak) |
 | --- | --- | --- | --- | --- |
-| entity qtrly | 53 | 50 |  |  |
+| entity qtrly | 52 | 49 |  |  |
 | entity annual | 4 | 3 |  |  |
 | entity area_titles | 7 | 7 |  |  |
 | entity industry_titles | 0 | 0 |  |  |
 | join qtrly.to-area | 7 | 7 | 0 | 7 |
 | join qtrly.to-industry | 0 | 0 | 0 | 0 |
 | join annual.to-area | 0 | 0 | 0 | 0 |
-| concept disclosed (as written) | 51 | 48 |  |  |
+| concept disclosed (as written) | 50 | 47 |  |  |
 | concept disclosed_annual (as written) | 4 | 3 |  |  |
-| concept suppressed (as written) | 52 | 49 |  |  |
-| concept no_record (as written) | 53 | 50 |  |  |
+| concept suppressed (as written) | 51 | 48 |  |  |
+| concept no_record (as written) | 52 | 49 |  |  |
 | concept suppressed_annual (as written) | 4 | 3 |  |  |
 | concept disclosed_oty (as written) | 4 | 4 |  |  |
 | concept suppressed_oty (as written) | 4 | 4 |  |  |
-| concept level | 53 | 50 |  |  |
+| concept level | 52 | 49 |  |  |
 | concept level_annual | 4 | 3 |  |  |
-| concept ownership | 53 | 50 |  |  |
+| concept ownership | 52 | 49 |  |  |
 | concept area_kind_county (as written) | 0 | 0 |  |  |
 | concept area_kind_state (as written) | 0 | 0 |  |  |
 | concept area_kind_msa (as written) | 0 | 0 |  |  |
-| concept period | 50 | 47 |  |  |
-| measure (weak) employment_month3 | 36 | 33 |  |  |
+| concept period | 49 | 46 |  |  |
+| measure (weak) employment_month3 | 35 | 32 |  |  |
 | measure (weak) employment_avg | 5 | 5 |  |  |
 | measure (weak) total_wages | 9 | 9 |  |  |
 | measure (weak) avg_weekly_wage | 3 | 3 |  |  |
 | measure (weak) establishments | 7 | 7 |  |  |
 | measure (weak) oty_employment_change | 4 | 4 |  |  |
-| measure (weak) suppressed_cells | 53 | 50 |  |  |
-| measure (weak) no_record_cells | 53 | 50 |  |  |
+| measure (weak) suppressed_cells | 52 | 49 |  |  |
+| measure (weak) no_record_cells | 52 | 49 |  |  |
 | measure (weak) suppressed_oty_cells | 4 | 4 |  |  |
 | measure (weak) annual_employment | 4 | 3 |  |  |
 | measure (weak) suppressed_cells_annual | 4 | 3 |  |  |

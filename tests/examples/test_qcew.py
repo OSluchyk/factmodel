@@ -35,7 +35,10 @@ from tests.adapters.helpers import PG_DSN, needs_pg, neutral
 ROOT = Path(__file__).resolve().parents[2]
 QCEW = ROOT / "examples" / "qcew"
 DAY = "2026-10-27"
-RESULTS = QCEW / "probes" / "results" / f"qcew-sqlite@{DAY}.jsonl"
+# The seeded counts, measured again after the seed grew (2026-12-22). They are a fixture of
+# the suite, kept outside the model so that they are never taken in as evidence: the records
+# of 2026-10-27 stay as they were taken in, on the seed of that day.
+RESULTS = Path(__file__).parent / "seeded" / "qcew-sqlite.jsonl"
 needs_duckdb = pytest.mark.skipif(
     importlib.util.find_spec("duckdb_engine") is None, reason="extra [duckdb] not installed"
 )
@@ -55,25 +58,9 @@ def _committed(source: str) -> Snapshot:
     )
 
 
-# The prior-year joins changed on 2026-11-28: they compare rows with a blank
-# oty_disclosure_code and leave out the first year. The seeded run of 2026-10-27 measured the
-# earlier joins, so for these two probes the seeded counts are the ones below.
-# The value domain of qtrly.disclosure_code changed on 2026-11-28 as well: '-' is a documented
-# value (F-0002), so the seeded rows hold nothing outside it; the run of 2026-10-27 measured 1
-# value outside on 2 rows.
-SEEDED_SINCE = {
-    "join-match-annual-prior-year": {"source_rows": 138, "orphans_left": 0, "orphans_right": 144},
-    "join-match-qtrly-prior-year": {"source_rows": 556, "orphans_left": 0, "orphans_right": 580},
-    "value-set-qtrly-disclosure-code": {
-        "distinct_values": 2,
-        "outside_values": 0,
-        "outside_rows": 0,
-    },
-}
-
-
-# The committed runs of 2026-10-27 and 2026-11-28 are older than the row counts a probe returns
-# (D-032), so a run of today is compared with them on the keys they hold.
+# The committed run on the published rows (2026-11-28) is older than the row counts a probe
+# returns (D-032), so a run of today is compared with it on the keys it holds. The seeded run
+# holds the row counts and is compared whole.
 ROW_COUNTS = ("rows_read", "target_rows")
 
 
@@ -84,9 +71,13 @@ def before_row_counts(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _measurements(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    return {r["probe"]: r["measurement"] for r in rows}
+
+
 def _results() -> dict[str, Any]:
     rows = [json.loads(line) for line in RESULTS.read_text(encoding="utf-8").splitlines()]
-    return {r["probe"]: r["measurement"] for r in rows[1:]} | SEEDED_SINCE
+    return {r["probe"]: r["measurement"] for r in rows[1:]}
 
 
 def model_values(entity: str, field: str) -> list[object]:
@@ -153,8 +144,8 @@ def test_fourteen_findings_and_two_hazards_have_evidence() -> None:
 
 def test_area_duplicates_and_industry_ranges_are_measured() -> None:
     results = _results()
-    assert results["key-duplicates-area-titles"] == {"duplicate_keys": 4649}
-    assert results["row-count-area-titles"] == {"row_count": 9458}
+    assert results["key-duplicates-area-titles"]["duplicate_keys"] == 4649
+    assert results["row-count-area-titles"]["row_count"] == 9458
     assert results["join-match-industry-titles-parent"]["orphans_left"] == 53
     assert results["value-set-qtrly-disclosure-code"]["outside_values"] == 0  # '-' documented
     assert model_values("qtrly", "disclosure_code") == ["N", "-"]
@@ -197,13 +188,64 @@ def test_seed_is_deterministic_and_reproduces_the_patterns() -> None:
     assert "4" not in {row[1] for row in qtrly}
 
 
+def test_seed_holds_the_rows_the_corpus_asks_for() -> None:
+    """The areas, totals, flags and codes that corpus references read: without them each
+    compared no value with no value."""
+    rows = _seed().rows()
+    qtrly = {row[:7]: row for row in rows["qtrly"]}
+    q1 = ("0", "2025", "1")
+    month3 = 11
+    # the nation and a MicroSA: a total row only, at levels 10 and 80 (F-0009)
+    assert qtrly[("US000", "0", "10", "10", *q1)][month3] > 0
+    assert qtrly[("C1570", "0", "10", "80", *q1)][month3] > 0
+    assert {key[2:4] for key in qtrly if key[0] in ("US000", "C1570")} == {
+        ("10", "10"),
+        ("10", "80"),
+    }
+    # total government is a state row at level 96, the sum of ownerships 1, 2 and 3
+    government = qtrly[("10000", "8", "10", "96", *q1)]
+    parts = [qtrly[("10000", own, "10", "51", *q1)] for own in ("1", "2", "3")]
+    assert government[month3] == sum(part[month3] for part in parts) > 0
+    assert {key[0] for key in qtrly if key[1] == "8"} == {"10000", "24000"}
+    assert all(row[1] != "8" for row in rows["annual"])
+    # a disclosed cell with a withheld over-the-year change (F-0013)
+    oty_code = 25  # after the key, 8 measures, the location quotient flag and 8 quotients
+    unclassified = qtrly[("10000", "5", "99", "54", *q1)]
+    assert unclassified[7] is None and unclassified[month3] > 0
+    assert unclassified[oty_code] == "N" and set(unclassified[oty_code + 1 :]) == {0}
+    # health care by county: the withheld county keeps its establishment count (F-0003)
+    health = {area: qtrly[(area, "5", "62", "74", *q1)] for area in ("10001", "10003", "10005")}
+    assert [row[7] for row in health.values()] == ["N", None, None]
+    assert all(row[8] > 0 for row in health.values())
+    # the seven Maryland counties of the Baltimore MSA, none withheld at level 71
+    baltimore = ("24003", "24005", "24013", "24025", "24027", "24035", "24510")
+    q3 = ("0", "2025", "3")
+    assert all(qtrly[(area, "5", "10", "71", *q3)][7] is None for area in baltimore)
+    # cells outside the drawn hierarchy with the codes the rules of a measure read (D-038):
+    # a group of counties with a withheld cell, a disclosed one and one without a record
+    code, estabs = 7, 8
+    petroleum = {area: qtrly[(area, "5", "4247", "76", *q3)] for area in health}
+    assert [row[code] for row in petroleum.values()] == ["N", None, "-"]
+    assert [row[estabs] > 0 for row in petroleum.values()] == [True, True, False]
+    assert [row[month3] > 0 for row in petroleum.values()] == [False, True, False]
+    # and the zeros of a '-' row under a blank code (F-0014), withheld in the quarter after it
+    coal = [qtrly[("C3798", "5", "2121", "46", "0", "2025", str(q))] for q in (1, 2, 3)]
+    assert [row[code] for row in coal] == [None, "N", "-"]
+    assert set(coal[0][estabs : estabs + 8]) == {0} and coal[1][estabs] > 0
+    assert all(row[2] not in ("4247", "2121") for row in rows["annual"])
+    # annual averages miss their parent by rounding where a corpus item shows it (H-0001)
+    annual = {row[:6]: row[9] for row in rows["annual"]}
+    counties = sum(annual[(area, "5", "10", "71", "0", "2025")] for area in health)
+    assert 0 < abs(annual[("10000", "5", "10", "51", "0", "2025")] - counties) <= 3
+
+
 def test_sqlite_snapshot_and_probes_reproduce(tmp_path: Path) -> None:
     url = _seed().load_sqlite(tmp_path / "qcew.db")
     model = load_model(QCEW)
     fresh = with_date(SqlAdapter().reflect(model.sources["qcew-sqlite"], url), DAY)
     assert fresh == _committed("qcew-sqlite")
     measured = measure(url, _queries("sqlite"))
-    assert before_row_counts(measured) == _results()
+    assert _measurements(measured) == _results()
     # D-032: no seeded table is empty, so every probe that counts its rows read at least one
     counted = {
         r["probe"]: r["measurement"]["rows_read"]
@@ -241,7 +283,7 @@ def test_duckdb_gives_the_same_answers(tmp_path: Path) -> None:
     model = load_model(QCEW)
     snap = SqlAdapter().reflect(model.sources["qcew-duckdb"], url, DAY)
     assert neutral(snap) == neutral(_committed("qcew-sqlite"))
-    assert before_row_counts(measure(url, _queries("duckdb"))) == _results()
+    assert _measurements(measure(url, _queries("duckdb"))) == _results()
 
 
 @needs_pg
@@ -259,7 +301,7 @@ def test_postgres_gives_the_same_answers() -> None:
         model = load_model(QCEW)
         snap = SqlAdapter().reflect(model.sources["qcew-pg"], url, DAY)
         assert neutral(snap) == neutral(_committed("qcew-sqlite"))
-        assert before_row_counts(measure(url, _queries("postgres"))) == _results()
+        assert _measurements(measure(url, _queries("postgres"))) == _results()
     finally:
         with engine.begin() as conn:
             conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))

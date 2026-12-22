@@ -14,6 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 import sqlglot
@@ -52,6 +53,10 @@ SETUP = {
 MEASURE = "uv run python examples/qcew/scripts/measure.py "
 ASK = "python3 examples/qcew/scripts/ask.py "
 ASK_BEFORE = f"python3 examples/qcew/scripts/ask_before.py {TAG} "
+# a request written out: a cell with no row at all, which the corpus does not hold, because its
+# reference would read no row
+WRITTEN = "--request "
+NO_ROW = WRITTEN + "measure=employment_month3 area=10001 industry=2121 ownership=5 year=2025 qtr=1"
 LOOKUP = f"fact lookup --root examples/qcew --layer {LAYER}"
 needs_duckdb = pytest.mark.skipif(
     importlib.util.find_spec("duckdb") is None, reason="extra [duckdb] not installed"
@@ -215,20 +220,27 @@ def test_the_requests_compile_to_the_sql_of_the_kept_run() -> None:
     assert len(asked) == 15 and {c for c in _commands() if c.startswith(ASK)} == set(asked)
     refused = 0
     for command in asked:
-        item = items[command.removeprefix(ASK)]
+        name = command.removeprefix(ASK)
+        written = name.startswith(WRITTEN)
+        asks: dict[str, Any] = (
+            dict(pair.split("=", 1) for pair in name.removeprefix(WRITTEN).split())
+            if written
+            else items[name].request
+        )
         lines = AFTER[command].splitlines()
-        request = ", ".join(f"{k} {v}" for k, v in item.request.items())
+        request = ", ".join(f"{k} {v}" for k, v in asks.items())
         assert lines[0] == f"request:   {request}", command
         try:
-            neutral = compile_request(item.request, setup.layer)
+            neutral = compile_request(asks, setup.layer)
         except ValueError as reason:
             assert lines[1:] == [f"refused:   {reason}"], command
             refused += 1
             continue
         assert lines[1] == "sql:       " + sqlglot.transpile(neutral, write="duckdb")[0], command
         assert lines[2].startswith("columns:   value") or " value, " in lines[2], command
-        assert lines[-1] == "same:      yes", command
+        assert lines[-1].startswith("answer:    " if written else "same:      yes"), command
     assert refused == 2  # a level over several quarters, and a level that ended
+    assert [c for c in asked if c.removeprefix(ASK).startswith(WRITTEN)] == [ASK + NO_ROW]
 
 
 def test_the_tag_of_the_before_run_answers_a_dash_cell_with_a_zero() -> None:
@@ -248,8 +260,9 @@ def test_the_tag_of_the_before_run_answers_a_dash_cell_with_a_zero() -> None:
     ]
     after = AFTER[ASK + "new-castle-unclassified-establishments-2025q1"].splitlines()
     assert after[2:4] == ["columns:   value, no_record_cells", "answer:    [(None, 1)]"]
-    none = AFTER[ASK + "kent-coal-mining-2025q1"].splitlines()
-    assert none[3] == "answer:    [(None, None, None)]"  # no row is not a counted row
+    none = AFTER[ASK + NO_ROW].splitlines()
+    assert none[3:] == ["answer:    [(None, None, None)]"]  # no row is not a counted row
+    assert BEFORE[ASK_BEFORE + NO_ROW].splitlines()[-1] == "answer:    [(None, None)]"
 
 
 def test_the_lookup_and_the_export_notes_are_those_of_the_kept_run() -> None:
@@ -294,7 +307,7 @@ def test_the_published_rows_give_the_kept_run_again() -> None:
             continue
         script = EXAMPLE / "scripts" / "ask.py"
         done = subprocess.run(
-            [sys.executable, str(script), command.removeprefix(ASK)],
+            [sys.executable, str(script), *command.removeprefix(ASK).split()],
             capture_output=True,
             text=True,
             check=True,

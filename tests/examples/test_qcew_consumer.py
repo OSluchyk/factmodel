@@ -183,7 +183,8 @@ def test_answers_on_the_seeded_rows_tell_three_zeros_apart(
     consumer: tuple[Any, Any], seeded: Any
 ) -> None:
     """Value, then one counter per rule. The seeded '-' rows are at level 41, which the
-    consumer refuses after 2025 Q2 (F-0012), so these requests name the level themselves."""
+    consumer refuses after 2025 Q2 (F-0012), so those requests name the level themselves, and
+    in one county at level 76, which holds records in every quarter."""
     compile_request, layer = consumer
 
     def ask(**changes: Any) -> tuple[Any, ...]:
@@ -209,9 +210,15 @@ def test_answers_on_the_seeded_rows_tell_three_zeros_apart(
     assert count > 0 and without_record == 0
     # both flags are N: one row, one counter
     assert ask(measure="oty_employment_change", **withheld) == (None, 1, 0, 0)
+    # no record at a level that stays open: the same answer, with no level named
+    open_level = {"area": "10005", "industry": "4247", "qtr": "3"}
+    assert ask(**open_level) == (None, 0, 1)
+    assert ask(measure="establishments", **open_level) == (None, 1)
+    # the zeros of a '-' row under a blank code read as a published 0 (F-0014)
+    assert ask(area="C3798", industry="2121") == (0, 0, 0)
     # no row matches the request at all: every column is NULL, the counters too
-    assert ask(industry="99") == (None, None, None)
-    assert ask(measure="establishments", industry="99") == (None, None)
+    assert ask(industry="2121") == (None, None, None)
+    assert ask(measure="establishments", industry="2121") == (None, None)
     # a disclosed cell: a value and counters of 0
     value, *counters = ask()
     assert value > 0 and counters == [0, 0]

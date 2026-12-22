@@ -9,7 +9,7 @@
         "all": {
           "error": 4,
           "fail": 0,
-          "pass": 53
+          "pass": 52
         },
         "same_count": {
           "error": 0,
@@ -24,7 +24,7 @@
         "same_rows": {
           "error": 4,
           "fail": 0,
-          "pass": 51
+          "pass": 50
         }
       },
       "coverage": {
@@ -80,7 +80,7 @@
       "dialect": "sqlite",
       "fingerprint": {
         "consumer": "b981244420c327332e70451d9d3fc931725a2f82a25de2fcb8aabd8a87dc63ca",
-        "corpus": "e4d24ae8c604a2b77b7617831cba37a44ff1773eab7294d7870886565bd867be",
+        "corpus": "9bd3256210638d48a9de3ba3de3fe37f7e2fbad86ac7f84b2b77cff20ce41b6a",
         "layer": "d001b10835a22c63bca748ff2eb310d4bbeeb02a83b1dff3437c4e79a08c72fc",
         "physical": "47f2eba90deaf4671f137aec38a54aac58e0cbafeec325f0f8c362dc39711b82",
         "scheme": 1
@@ -104,17 +104,17 @@
         "de-counties-health-care-establishments-2025q1": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         },
         "de-counties-petroleum-2025q3": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         },
         "de-counties-petroleum-establishments-2025q3": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         },
         "de-counties-private-2025q1": {
           "mode": "same_rows",
@@ -164,7 +164,7 @@
         "de-private-unclassified-oty-2025q1": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         },
         "de-private-wages-2025": {
           "mode": "same_rows",
@@ -194,12 +194,7 @@
         "de-total-government-2025q1": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
-        },
-        "kent-coal-mining-2025q1": {
-          "mode": "same_rows",
-          "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         },
         "kent-construction-2025q1": {
           "mode": "same_rows",
@@ -259,7 +254,7 @@
         "micro-total-covered-2025q1": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         },
         "montgomery-retail-2025q4": {
           "mode": "same_rows",
@@ -279,12 +274,12 @@
         "msa-coal-mining-2025q1": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         },
         "msa-detail-from-counties-2025q3": {
           "mode": "same_rows",
           "outcome": "error",
-          "reference_read": false
+          "reference_read": true
         },
         "msa-private-2025q2": {
           "mode": "same_rows",
@@ -304,7 +299,7 @@
         "nation-from-states-2025q1": {
           "mode": "same_rows",
           "outcome": "error",
-          "reference_read": false
+          "reference_read": true
         },
         "new-castle-retail-2025q3": {
           "mode": "same_rows",
@@ -319,32 +314,32 @@
         "new-castle-unclassified-2025q1": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         },
         "new-castle-unclassified-2025q2": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         },
         "new-castle-unclassified-2025q4": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         },
         "new-castle-unclassified-establishments-2025q1": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         },
         "new-castle-unclassified-establishments-2025q4": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         },
         "new-castle-unclassified-wages-2025": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         },
         "predicate-de-private-establishments": {
           "mode": "same_predicate",
@@ -369,7 +364,7 @@
         "us-total-covered-2025q1": {
           "mode": "same_rows",
           "outcome": "pass",
-          "reference_read": false
+          "reference_read": true
         }
       },
       "proven": true,

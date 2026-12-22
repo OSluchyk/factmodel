@@ -546,8 +546,8 @@ records:
   source: qcew-duckdb-real
   pin: duckdb:qcew@2026-11-28
   measurement:
-    items: 57
-    verdict_equal: 53
+    items: 56
+    verdict_equal: 52
     verdict_refused_a_level_over_quarters: 1
     verdict_refused_no_record: 1
     verdict_refused_not_read: 1

@@ -311,10 +311,11 @@ answer:    [(4,)]
 
 Here both answers are right: no value and 1 withheld cell, and a count of 4. So one switch per
 measure fits the `N` code and not the `-` code. A cell with no row at all gave no value and
-no count:
+no count. The request is written out, coal mining in Kent County, because the corpus holds no
+item whose reference reads no row:
 
 ```bash
-python3 examples/qcew/scripts/ask_before.py v0.3.2 kent-coal-mining-2025q1
+python3 examples/qcew/scripts/ask_before.py v0.3.2 --request measure=employment_month3 area=10001 industry=2121 ownership=5 year=2025 qtr=1
 ```
 
 ```text
@@ -431,7 +432,7 @@ A cell with no row at all gives NULL in every column, the counters too. So no ro
 a `-` row, which is counted:
 
 ```bash
-python3 examples/qcew/scripts/ask.py kent-coal-mining-2025q1
+python3 examples/qcew/scripts/ask.py --request measure=employment_month3 area=10001 industry=2121 ownership=5 year=2025 qtr=1
 ```
 
 ```text
@@ -439,8 +440,6 @@ request:   measure employment_month3, area 10001, industry 2121, ownership 5, ye
 sql:       SELECT (SELECT SUM(qtrly.month3_emplvl) FROM qtrly WHERE qtrly.area_fips = '10001' AND qtrly.industry_code = '2121' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '76' AND CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10001' AND qtrly.industry_code = '2121' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '76') AS suppressed_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10001' AND qtrly.industry_code = '2121' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '76') AS no_record_cells
 columns:   value, suppressed_cells, no_record_cells
 answer:    [(None, None, None)]
-reference: [(None, None, None)]
-same:      yes
 ```
 
 A measure can carry more than two rules. The change over the year has its own flag on the row,
@@ -873,9 +872,9 @@ The gate reads names, not rows. For the two keys it checks that each field of
 predicate concept of the layer, and that the companion is another measure at the same entity.
 It does not check that a consumer refuses a sum, that it counts a row once, or that the
 expression of a companion counts the rows of its concept. The corpus tests these on the
-consumer: 57 items, each compared with the row BLS published, read from the raw slice by
+consumer: 56 items, each compared with the row BLS published, read from the raw slice by
 rules written from the BLS documentation
-(`examples/qcew/measurements/corpus-published.txt`: 53 equal, 4 refused, none different).
+(`examples/qcew/measurements/corpus-published.txt`: 52 equal, 4 refused, none different).
 
 Another format does not hold the rules as they are. The dbt export writes a rule as the
 metric's filter and notes what is lost; the ban on a sum is not written, because the
@@ -907,9 +906,10 @@ grep employment_month3 /tmp/qcew-export/ossie/EXPORT_NOTES.md
 - metric employment_month3: not aggregated over year, qtr (non_additive_over): the pinned document has no key for it, so a tool that reads the expression aggregates over them. The list is in custom_extensions and in ai_context
 ```
 
-Also outside: the seeded rows of CI hold `-` rows only at the MSA level that ended, so the
-answers for a `-` row at an open level are reproduced on the published rows and in unit tests
-of the consumer, not by the seeded corpus run. And three meanings in the layer are kept
+Also outside: the seeded rows of CI are synthetic. They hold a withheld county and a county
+without a record in the group of counties above, so the rules are run there. The cell of New
+Castle County is disclosed in every quarter of the seed, so its answers on this page are
+reproduced on the published rows only. And three meanings in the layer are kept
 word for word, because the Part 3 page quotes them: the measures `establishments` and
 `oty_employment_change` and the concept `disclosed_oty`. They hold in effect and do not name
 the rules of this round.

@@ -28,7 +28,7 @@ if [ "${1:-}" = before ]; then
   run python3 $M/scripts/ask_before.py $TAG new-castle-unclassified-2025q4
   run python3 $M/scripts/ask_before.py $TAG new-castle-unclassified-establishments-2025q4
   run python3 $M/scripts/ask_before.py $TAG new-castle-unclassified-2025q2
-  run python3 $M/scripts/ask_before.py $TAG kent-coal-mining-2025q1
+  run python3 $M/scripts/ask_before.py $TAG --request measure=employment_month3 area=10001 industry=2121 ownership=5 year=2025 qtr=1
   exit 0
 fi
 
@@ -38,7 +38,8 @@ run python3 $M/scripts/ask.py new-castle-unclassified-establishments-2025q1
 run python3 $M/scripts/ask.py new-castle-unclassified-2025q4
 run python3 $M/scripts/ask.py new-castle-unclassified-establishments-2025q4
 run python3 $M/scripts/ask.py new-castle-unclassified-2025q2
-run python3 $M/scripts/ask.py kent-coal-mining-2025q1
+# no row at all: a request the corpus does not hold, because its reference would read no row
+run python3 $M/scripts/ask.py --request measure=employment_month3 area=10001 industry=2121 ownership=5 year=2025 qtr=1
 run python3 $M/scripts/ask.py de-private-unclassified-oty-2025q1
 # what may be added
 run python3 $M/scripts/ask.py de-private-wages-2025

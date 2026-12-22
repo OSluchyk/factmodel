@@ -22,6 +22,21 @@ What the seed reproduces, by design (the ids are those of the owner's `profile.m
 - M1: `avg_wkly_wage` is quarterly wages divided by the mean of the three months, divided
   by 13, rounded half up.
 - size_code is 0 only (G4); own_code 4 never occurs (Q03).
+- F-0013: a disclosed cell whose over-the-year change is withheld (Delaware private
+  unclassified, 2025): `oty_disclosure_code` is N and every change holds 0.
+- F-0009: areas the two states do not add up to. The U.S. total (US000, level 10) and a
+  micropolitan area (C1570, level 80) carry a total row only. The seed holds two of the
+  states and none of the counties of C1570, so neither is a sum of rows: the U.S. total is
+  forty times the two states and the MicroSA is drawn.
+- The overlapping total: total government (own_code 8) is a state row at level 96, the sum
+  of ownerships 1, 2 and 3, in the quarterly table only.
+- The seven Maryland counties of Baltimore-Columbia-Towson (C1258), so MSA detail after
+  2025 Q2 can be built from county rows. The MSA itself has no row.
+- D-038, F-0014: four cells outside the drawn hierarchy, in the quarterly table only, with
+  the codes the rules of a measure read. Petroleum wholesalers (4247) in the three Delaware
+  counties: one withheld, one disclosed, one with no record after 2025 Q2. Coal mining (2121)
+  in the MSA at level 46: withheld in 2024, the zeros of a '-' row under a blank code in
+  2025 Q1, withheld in Q2, no record after it. No parent row holds them, so no sum changes.
 
 The 2024 rows carry no over-the-year values (NULL), because 2023 is not in the example; the
 2025 rows carry the change from 2024. A blank disclosure code is NULL, as the owner's loader
@@ -56,6 +71,13 @@ AREAS = {
     "24000": 5,  # Maryland
     "24015": 7,  # Cecil County, MD
     "24031": 7,  # Montgomery County, MD
+    "24003": 7,  # Anne Arundel County, MD
+    "24005": 7,  # Baltimore County, MD
+    "24013": 7,  # Carroll County, MD
+    "24025": 7,  # Harford County, MD
+    "24027": 7,  # Howard County, MD
+    "24035": 7,  # Queen Anne's County, MD
+    "24510": 7,  # Baltimore City, MD
 }
 MSA = "C3798"  # Philadelphia-Camden-Wilmington, PA-NJ-DE-MD: crosses state lines
 # industry code -> industry digit of agglvl_code (A4) for own_code 1 to 5
@@ -66,10 +88,14 @@ INDUSTRIES = {
     "1012": 3,  # supersector: construction
     "1013": 3,  # supersector: manufacturing
     "1021": 3,  # supersector: trade, transportation, and utilities
+    "1025": 3,  # supersector: education and health services
+    "1029": 3,  # supersector: unclassified
     "23": 4,  # sector: construction
     "31-33": 4,  # sector written as a range
     "42": 4,  # sector: wholesale trade
     "44-45": 4,  # sector written as a range
+    "62": 4,  # sector: health care and social assistance
+    "99": 4,  # sector: unclassified
     "236": 5,
     "311": 5,
     "445": 5,
@@ -81,7 +107,13 @@ SUPPRESSED = {
     ("10001", "5", "23"),  # child suppressed under a disclosed supersector (H5)
     ("24031", "5", "44-45"),  # parent suppressed over disclosed children (H5, reverse)
     ("10005", "5", "311811"),
+    ("10001", "5", "62"),  # the establishment count stays filled on a withheld row (F-0003)
 }
+# Disclosed cells whose over-the-year change is withheld, in the quarterly table (F-0013)
+OTY_WITHHELD = {("10000", "5", "99")}
+# Areas with a total row only, at their own level (F-0009): the nation and a MicroSA
+TOTAL_ONLY = (("US000", "0", "10", "10"), ("C1570", "0", "10", "80"))
+GOVERNMENT = ("1", "2", "3")  # own_code 8 is their total, at level 96 on a state (quarterly)
 ANNUAL = (
     "annual_avg_estabs",
     "annual_avg_emplvl",
@@ -103,6 +135,8 @@ QTRLY = (
 )
 
 Rows = dict[str, list[tuple[Any, ...]]]
+Key = tuple[str, str, str, str]
+Base = tuple[list[int], list[int], list[int]]
 
 
 def keys() -> list[tuple[str, str, str, str]]:
@@ -113,10 +147,34 @@ def keys() -> list[tuple[str, str, str, str]]:
         out += [(area, own, "10", f"{geo}1") for own in ("1", "2", "3")]
         out += [(area, "5", code, f"{geo}{level}") for code, level in INDUSTRIES.items()]
     out.append((MSA, "0", "10", "40"))
+    out += TOTAL_ONLY
     return out
 
 
 MSA_DETAIL = (MSA, "5", "10", "41")  # quarterly only: MSA detail (G3)
+STATE_GOVERNMENT = tuple((state, "8", "10", "96") for state in ("10000", "24000"))
+QUARTERLY_ONLY = (MSA_DETAIL, *STATE_GOVERNMENT)
+# Cells outside the drawn hierarchy, quarterly only (D-038, F-0014). Per key: the monthly
+# employment, the establishments, and what a quarter shows where it is not a disclosed
+# value, by (year, quarter from 0): "N" withheld, "-" no record, "0" every number 0 under a
+# blank code.
+ALL_QUARTERS = tuple((year, q) for year in YEARS for q in range(4))
+EXTRA: dict[Key, tuple[int, int, dict[tuple[str, int], str]]] = {
+    ("10001", "5", "4247", "76"): (22, 2, dict.fromkeys(ALL_QUARTERS, "N")),
+    ("10003", "5", "4247", "76"): (31, 8, {}),
+    ("10005", "5", "4247", "76"): (18, 3, {("2025", 2): "-", ("2025", 3): "-"}),
+    (MSA, "5", "2121", "46"): (
+        9,
+        1,
+        {
+            **{("2024", q): "N" for q in range(4)},
+            ("2025", 0): "0",
+            ("2025", 1): "N",
+            ("2025", 2): "-",
+            ("2025", 3): "-",
+        },
+    ),
+}
 
 
 def _half_up(value: Fraction) -> int:
@@ -125,10 +183,6 @@ def _half_up(value: Fraction) -> int:
 
 def _pct(change: int, prior: int) -> float:
     return float(round(Fraction(change * 100, prior), 1)) if prior else 0.0
-
-
-Key = tuple[str, str, str, str]
-Base = tuple[list[int], list[int], list[int]]
 
 
 def _base(rng: random.Random, key: Key) -> Base:
@@ -144,6 +198,9 @@ def _base(rng: random.Random, key: Key) -> Base:
 
 # Leaves the seed draws; every other row is a sum of these, as in the BLS files (M5).
 LEAF_INDUSTRIES = ("236115", "311811", "445110", "42")
+# Leaves and counties added after the first draws; they draw from a generator of their own,
+# so the leaves above keep the values they had.
+LATER_LEAVES = ("62", "99")
 CHILDREN = {  # parent -> children, private ownership
     "236": ("236115",),
     "23": ("236",),
@@ -154,8 +211,10 @@ CHILDREN = {  # parent -> children, private ownership
     "1012": ("23",),
     "1013": ("31-33",),
     "1021": ("42", "44-45"),
+    "1025": ("62",),
+    "1029": ("99",),
     "101": ("1012", "1013"),
-    "102": ("1021",),
+    "102": ("1021", "1025", "1029"),
     "10": ("101", "102"),
 }
 STATE_OF = {
@@ -164,7 +223,15 @@ STATE_OF = {
     "10005": "10000",
     "24015": "24000",
     "24031": "24000",
+    "24003": "24000",
+    "24005": "24000",
+    "24013": "24000",
+    "24025": "24000",
+    "24027": "24000",
+    "24035": "24000",
+    "24510": "24000",
 }
+FIRST_COUNTIES = ("10001", "10003", "10005", "24015", "24031")
 MSA_COUNTIES = ("10003", "24015")
 
 
@@ -179,16 +246,22 @@ def _measures() -> dict[str, dict[Key, Base]]:
     """Per year and key: monthly employment, quarterly wages, quarterly establishments. Leaves
     are drawn per county; parents (industries, ownership total, states, the MSA) are the sums
     of their children, so the true values add up even where a row is shown suppressed."""
-    rng = random.Random(SEED)
-    level = {key[:3]: key for key in [*keys(), MSA_DETAIL]}
+    first = random.Random(SEED)
+    # With this value the 2025 annual averages of private employment in the three Delaware
+    # counties miss their state by rounding (H-0001), which a corpus item shows.
+    later = random.Random(SEED + 7)
+    level = {key[:3]: key for key in [*keys(), *QUARTERLY_ONLY]}
     out: dict[str, dict[Key, Base]] = {}
     for year in YEARS:
         values: dict[tuple[str, str, str], Base] = {}
         for county in STATE_OF:
-            for own in ("1", "2", "3"):
+            rng = first if county in FIRST_COUNTIES else later
+            for own in GOVERNMENT:
                 values[(county, own, "10")] = _base(rng, level[(county, own, "10")])
             for industry in LEAF_INDUSTRIES:
                 values[(county, "5", industry)] = _base(rng, level[(county, "5", industry)])
+            for industry in LATER_LEAVES:
+                values[(county, "5", industry)] = _base(later, level[(county, "5", industry)])
             for parent in CHILDREN:  # in order: children come before their parents
                 parts = [values[(county, "5", child)] for child in CHILDREN[parent]]
                 values[(county, "5", parent)] = _add(parts)
@@ -199,9 +272,19 @@ def _measures() -> dict[str, dict[Key, Base]]:
             for _, own, industry in [k for k in values if k[0] == counties[0]]:
                 parts = [values[(c, own, industry)] for c in counties]
                 values[(state, own, industry)] = _add(parts)
+            values[(state, "8", "10")] = _add([values[(state, own, "10")] for own in GOVERNMENT])
         for own in ("0", "5"):
             values[(MSA, own, "10")] = _add([values[(c, own, "10")] for c in MSA_COUNTIES])
-        out[year] = {key: values[key[:3]] for key in [*keys(), MSA_DETAIL]}
+        states = _add([values[(state, "0", "10")] for state in sorted(set(STATE_OF.values()))])
+        values[("US000", "0", "10")] = (
+            [40 * n for n in states[0]],
+            [40 * n for n in states[1]],
+            [40 * n for n in states[2]],
+        )
+        values[("C1570", "0", "10")] = _base(later, TOTAL_ONLY[1])
+        out[year] = {key: values[key[:3]] for key in [*keys(), *QUARTERLY_ONLY]}
+        for key, (employment, estabs, _) in EXTRA.items():  # the same in both years, not drawn
+            out[year][key] = ([employment] * 12, [employment * 13_800] * 4, [estabs] * 4)
     return out
 
 
@@ -236,6 +319,7 @@ def rows() -> Rows:
     """Every table's rows, in insert order."""
     measures = _measures()
     rng = random.Random(SEED + 1)
+    extra = random.Random(SEED + 11)  # of its own, so that no other row changes
     out: Rows = {"annual": [], "qtrly": []}
     values: dict[tuple[str, str, str], list[int]] = {}
     for year in YEARS:
@@ -258,22 +342,25 @@ def rows() -> Rows:
                 )
             )
         for q in range(4):
-            for key in [*keys(), MSA_DETAIL]:
+            for key in [*keys(), *QUARTERLY_ONLY, *EXTRA]:
                 area, own, industry, agglvl = key
                 months, wages, estabs = base[key]
                 qtr = str(q + 1)
-                padded = key == MSA_DETAIL and year == "2025" and q >= 2
-                suppressed = (area, own, industry) in SUPPRESSED
+                shown = EXTRA[key][2].get((year, q)) if key in EXTRA else None
+                padded = (key == MSA_DETAIL and year == "2025" and q >= 2) or shown == "-"
+                suppressed = (area, own, industry) in SUPPRESSED or shown == "N"
                 levels = _quarter(months, wages, estabs, q)
-                if padded:
-                    levels = [0] * 8  # G2: no record for this key in this quarter
+                if padded or shown == "0":
+                    levels = [0] * 8  # G2: no record; F-0014: the same zeros, code blank
                 elif suppressed:
                     levels = [levels[0]] + [0] * 7
                 values[(year, qtr, "|".join(key))] = levels
                 prior = values.get((str(int(year) - 1), qtr, "|".join(key)))
                 code = "-" if padded else ("N" if suppressed else None)
-                lq = [0.0] * 8 if padded or suppressed else _lq(rng, 8)
-                oty = _oty(levels, prior, suppressed or padded)
+                hidden = padded or suppressed or shown == "0"
+                lq = [0.0] * 8 if hidden else _lq(extra if key in EXTRA else rng, 8)
+                withheld = (area, own, industry) in OTY_WITHHELD
+                oty = _oty(levels, prior, suppressed or padded or withheld)
                 if padded:
                     oty = (None, *(0 if i % 2 == 0 else 0.0 for i in range(16)))
                 out["qtrly"].append(

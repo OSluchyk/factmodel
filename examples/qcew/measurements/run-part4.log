@@ -39,13 +39,11 @@ answer:    [(0, 0, 0)]
 reference: [(0, 0, 0)]
 same:      yes
 
-$ python3 examples/qcew/scripts/ask.py kent-coal-mining-2025q1
+$ python3 examples/qcew/scripts/ask.py --request measure=employment_month3 area=10001 industry=2121 ownership=5 year=2025 qtr=1
 request:   measure employment_month3, area 10001, industry 2121, ownership 5, year 2025, qtr 1
 sql:       SELECT (SELECT SUM(qtrly.month3_emplvl) FROM qtrly WHERE qtrly.area_fips = '10001' AND qtrly.industry_code = '2121' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '76' AND CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 0 ELSE 1 END = 1) AS value, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10001' AND qtrly.industry_code = '2121' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '76') AS suppressed_cells, (SELECT SUM(CASE WHEN qtrly.disclosure_code = 'N' THEN 0 WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END) FROM qtrly WHERE qtrly.area_fips = '10001' AND qtrly.industry_code = '2121' AND qtrly.own_code = '5' AND qtrly.year = '2025' AND qtrly.qtr = '1' AND qtrly.agglvl_code = '76') AS no_record_cells
 columns:   value, suppressed_cells, no_record_cells
 answer:    [(None, None, None)]
-reference: [(None, None, None)]
-same:      yes
 
 $ python3 examples/qcew/scripts/ask.py de-private-unclassified-oty-2025q1
 request:   measure oty_employment_change, area 10000, industry 99, ownership 5, year 2025, qtr 1

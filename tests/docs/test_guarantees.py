@@ -692,15 +692,16 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "That an entity that holds more than one row per thing has a rule that picks the "
         "right rows.",
         "`keys.versions` is an authored statement, and no stage reads it: an entity that "
-        "states `per_change` or `per_snapshot` and has no current-row rule passes, and so "
-        "does an entity that states `none` and has a rule. Where a rule exists, the gate does"
-        " not check that it leaves one row per thing.",
+        "states `per_change` or `per_snapshot` and has no current-row rule passes. An entity "
+        "that states `none` may have a rule that leaves rows out (soft-deleted rows), and no "
+        "stage checks that its table holds one row per thing. Where a rule exists, the gate "
+        "does not check that it leaves one row per thing.",
         "Read the line `layer entities whose versions and current-row rule do not fit` of "
         "`fact status`. Name the key of the thing in `keys.version_of` and run the "
         "`current_row_ties` probe: it counts the keys with more than one row after the rule.",
     ): [
         "test_entity_versions.py::test_status_lists_a_versioned_entity_without_a_rule",
-        "test_entity_versions.py::test_status_lists_an_entity_with_a_rule_and_versions_none",
+        "test_entity_versions.py::test_status_does_not_list_a_rule_with_versions_none",
         "test_entity_versions.py::test_the_ties_probe_groups_by_version_of",
     ],
     (

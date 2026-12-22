@@ -25,9 +25,7 @@ NO_RULE = (
     "employment: employment holds more than one row per thing (versions: {}) and has no "
     "current-row rule"
 )
-RULE_AND_NONE = (
-    "employment: employment holds one row per thing (versions: none) and has a current-row rule"
-)
+HARD_CASE = Path(__file__).parent / "fixtures" / "hard-cases" / "versions-without-rule"
 
 
 def _keys(root: Path, text: str, rel: str = ENTITY) -> None:
@@ -148,7 +146,8 @@ def test_status_lists_a_versioned_entity_without_a_rule(tmp_path: Path, value: s
     assert "  - settle the 1 layer entities whose versions and current-row rule do not fit" in out
 
 
-def test_status_lists_an_entity_with_a_rule_and_versions_none(tmp_path: Path) -> None:
+def test_status_does_not_list_a_rule_with_versions_none(tmp_path: Path) -> None:
+    """A table with soft-deleted rows: one row per thing, and a rule that leaves rows out."""
     root = _model(tmp_path, reviewed=False)
     _rule(root, RULE)
     _edit(
@@ -157,8 +156,19 @@ def test_status_lists_an_entity_with_a_rule_and_versions_none(tmp_path: Path) ->
         f'current_row_rule: "{RULE}"\n  versions: none\n',
         ENTITY,
     )
-    assert run_gate(root).passed  # report only
-    assert status(root).versions == [RULE_AND_NONE]
+    assert run_gate(root).passed
+    assert status(root).versions == []
+    out = _cli("status", "--root", str(root))
+    assert "layer entities whose versions and current-row rule do not fit: 0\n" in out
+    assert "settle the" not in out
+
+
+def test_the_hard_case_lists_the_entity_without_a_rule_only() -> None:
+    """``areas`` states ``none`` and has a rule; ``employment`` states ``per_snapshot`` and
+    has none."""
+    keys = load_model(HARD_CASE).entities["areas"].keys
+    assert (keys.versions, keys.current_row_rule) == ("none", "area_title IS NOT NULL")
+    assert status(HARD_CASE).versions == [NO_RULE.format("per_snapshot")]
 
 
 def test_status_lists_nothing_where_the_two_fit_or_nothing_is_stated(tmp_path: Path) -> None:

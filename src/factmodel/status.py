@@ -273,25 +273,20 @@ def status(root: Path) -> Status:
 
 def versions(model: Model) -> list[str]:
     """Per layer, the entities whose ``keys.versions`` and current-row rule do not fit: more
-    than one row per thing and no rule, or one row per thing and a rule. An entity that does
-    not state ``versions`` is not listed. Report only: the gate fails on neither."""
+    than one row per thing and no rule. An entity that states ``none`` may have a rule (a
+    table with soft-deleted rows, D-042), and one that does not state ``versions`` is not
+    listed. Report only: the gate does not fail on it."""
     out = []
     for layer_id, layer in sorted(model.layers.items()):
         for item in layer.entities:
             entity = model.entities.get(item.entity)
             if entity is None or entity.keys.versions is None:
                 continue
-            stated = entity.keys.versions
             rule = item.current_row_rule or entity.keys.current_row_rule
             if entity.keys.versioned and not rule:
                 out.append(
                     f"{layer_id}: {item.entity} holds more than one row per thing "
-                    f"(versions: {stated}) and has no current-row rule"
-                )
-            elif not entity.keys.versioned and rule:
-                out.append(
-                    f"{layer_id}: {item.entity} holds one row per thing "
-                    f"(versions: {stated}) and has a current-row rule"
+                    f"(versions: {entity.keys.versions}) and has no current-row rule"
                 )
     return out
 

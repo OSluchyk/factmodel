@@ -117,8 +117,13 @@ def test_expression_join_probes_count_on_sqlite(tmp_path: Path) -> None:
                 results[doc["id"]] = dict(zip(names, cursor.fetchone(), strict=True))
     # four counties, one without its state (03001); no county points to a county
     assert results == {
-        "join-match-areas-in-state": {"source_rows": 4, "orphans_left": 1, "orphans_right": 4},
-        "fan-out-areas-in-state": {"max_fan_out": 1},
+        "join-match-areas-in-state": {
+            "source_rows": 4,
+            "orphans_left": 1,
+            "orphans_right": 4,
+            "target_rows": 6,
+        },
+        "fan-out-areas-in-state": {"max_fan_out": 1, "rows_read": 6},
     }
 
 

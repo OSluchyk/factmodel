@@ -9,10 +9,13 @@ expected:
     max: 0
 volatile: true
 dialect: duckdb
-sql: SELECT COUNT(*) AS "duplicate_keys" FROM (SELECT "t"."area_fips", 
-  "t"."own_code", "t"."industry_code", "t"."size_code", "t"."year", "t"."qtr" 
-  FROM "annual" AS "t" WHERE NOT "t"."area_fips" IS NULL AND NOT "t"."own_code" 
-  IS NULL AND NOT "t"."industry_code" IS NULL AND NOT "t"."size_code" IS NULL 
-  AND NOT "t"."year" IS NULL AND NOT "t"."qtr" IS NULL GROUP BY "t"."area_fips",
-  "t"."own_code", "t"."industry_code", "t"."size_code", "t"."year", "t"."qtr" 
-  HAVING COUNT(*) > 1) AS "d"
+sql: SELECT COUNT(*) AS "duplicate_keys", (SELECT COUNT(*) FROM "annual" AS "t" 
+  WHERE NOT "t"."area_fips" IS NULL AND NOT "t"."own_code" IS NULL AND NOT 
+  "t"."industry_code" IS NULL AND NOT "t"."size_code" IS NULL AND NOT "t"."year"
+  IS NULL AND NOT "t"."qtr" IS NULL) AS "rows_read" FROM (SELECT 
+  "t"."area_fips", "t"."own_code", "t"."industry_code", "t"."size_code", 
+  "t"."year", "t"."qtr" FROM "annual" AS "t" WHERE NOT "t"."area_fips" IS NULL 
+  AND NOT "t"."own_code" IS NULL AND NOT "t"."industry_code" IS NULL AND NOT 
+  "t"."size_code" IS NULL AND NOT "t"."year" IS NULL AND NOT "t"."qtr" IS NULL 
+  GROUP BY "t"."area_fips", "t"."own_code", "t"."industry_code", 
+  "t"."size_code", "t"."year", "t"."qtr" HAVING COUNT(*) > 1) AS "d"

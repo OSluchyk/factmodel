@@ -3,21 +3,24 @@
 Every probe returns counts only, under fixed column aliases that become measurement keys. No
 query selects a value or an identifier from the data. Identifiers are always quoted when
 rendered (``identify=True``), so mixed-case names survive on engines that fold case.
+
+A probe that tests a fact also returns how many rows it read: the rows its check could have
+failed on (``ROWS_READ``, D-032). A result over no row confirms nothing.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from sqlglot import exp
 
 # Measurement keys per probe kind, in select order.
 METRICS: dict[str, tuple[str, ...]] = {
-    "key_duplicates": ("duplicate_keys",),
-    "join_match": ("source_rows", "orphans_left", "orphans_right"),
-    "fan_out": ("max_fan_out",),
+    "key_duplicates": ("duplicate_keys", "rows_read"),
+    "join_match": ("source_rows", "orphans_left", "orphans_right", "target_rows"),
+    "fan_out": ("max_fan_out", "rows_read"),
     "null_rate": ("row_count", "non_null"),
     "row_count": ("row_count",),
-    "current_row_ties": ("tied_keys",),
-    "value_set": ("distinct_values", "outside_values", "outside_rows"),
+    "current_row_ties": ("tied_keys", "rows_read"),
+    "value_set": ("distinct_values", "outside_values", "outside_rows", "rows_read"),
     "rollup": (
         "parents_compared",
         "exact",
@@ -27,6 +30,25 @@ METRICS: dict[str, tuple[str, ...]] = {
         "suppressed_parents_disclosed_children",
     ),
 }
+
+# The measurement key that holds the rows a probe read, per probe kind (D-032): the rows its
+# check could have failed on. A kind that is not here has no such key: ``row_count`` is itself
+# the count and carries its own bound, and ``rollup`` compares parents, not rows.
+ROWS_READ: dict[str, str] = {
+    "key_duplicates": "rows_read",
+    "join_match": "source_rows",
+    "fan_out": "rows_read",
+    "null_rate": "row_count",
+    "current_row_ties": "rows_read",
+    "value_set": "rows_read",
+}
+
+
+def rows_read(kind: str, measurement: Mapping[str, float | int]) -> float | int | None:
+    """The rows the probe read, or None when its kind has no such key or the measurement does
+    not hold it (a record written before the key, or a probe whose SQL does not return it)."""
+    key = ROWS_READ.get(kind)
+    return measurement.get(key) if key is not None else None
 
 
 def table(physical_name: str, alias: str) -> exp.Table:
@@ -66,7 +88,11 @@ def key_duplicates(physical: str, keys: Sequence[str]) -> exp.Select:
         .group_by(*cols)
         .having(exp.GT(this=_count(), expression=exp.Literal.number(1)))
     )
-    return exp.select(exp.alias_(_count(), "duplicate_keys")).from_(inner.subquery("d"))
+    # the rows with a key: the ones that could have been a duplicate
+    read = exp.select(_count()).from_(table(physical, "t")).where(_not_null(cols))
+    return exp.select(exp.alias_(_count(), "duplicate_keys"), _scalar(read, "rows_read")).from_(
+        inner.subquery("d")
+    )
 
 
 def join_match(source: str, target: str, pairs: Sequence[tuple[str, str]]) -> exp.Select:
@@ -96,6 +122,9 @@ def join_match_on(
         .from_(table(source, "s"))
         .where(exp.and_(keyed.copy(), exp.Not(this=exp.Exists(this=any_target))))
     )
+    target_rows = exp.select(_count()).from_(table(target, "t"))
+    if target_filters:
+        target_rows = target_rows.where(exp.and_(*(f.copy() for f in target_filters)))
     orphans_right = (
         exp.select(_count())
         .from_(table(target, "t"))
@@ -107,6 +136,7 @@ def join_match_on(
         _scalar(source_rows, "source_rows"),
         _scalar(orphans_left, "orphans_left"),
         _scalar(orphans_right, "orphans_right"),
+        _scalar(target_rows, "target_rows"),
     )
 
 
@@ -120,16 +150,21 @@ def fan_out_on(
 ) -> exp.Select:
     """``fan_out`` grouped by any target-side expressions over alias ``t``, counting target rows
     where every filter holds (D-017)."""
+    keyed = exp.and_(_not_null(keys), *(f.copy() for f in filters))
     per_key = (
         exp.select(exp.alias_(_count(), "n"))
         .from_(table(target, "t"))
-        .where(exp.and_(_not_null(keys), *(f.copy() for f in filters)))
+        .where(keyed)
         .group_by(*(k.copy() for k in keys))
     )
+    # the target rows with a key: the ones that could have shared one
+    read = exp.select(_count()).from_(table(target, "t")).where(keyed.copy())
     most = exp.Coalesce(
         this=exp.Max(this=exp.column("n", table="f")), expressions=[exp.Literal.number(0)]
     )
-    return exp.select(exp.alias_(most, "max_fan_out")).from_(per_key.subquery("f"))
+    return exp.select(exp.alias_(most, "max_fan_out"), _scalar(read, "rows_read")).from_(
+        per_key.subquery("f")
+    )
 
 
 def null_rate(physical: str, field: str) -> exp.Select:
@@ -152,7 +187,11 @@ def current_row_ties(physical: str, keys: Sequence[str], rule: exp.Expr) -> exp.
         .group_by(*cols)
         .having(exp.GT(this=_count(), expression=exp.Literal.number(1)))
     )
-    return exp.select(exp.alias_(_count(), "tied_keys")).from_(inner.subquery("d"))
+    # the rows the rule keeps: the ones that could have tied
+    read = exp.select(_count()).from_(table(physical, "t")).where(rule.copy())
+    return exp.select(exp.alias_(_count(), "tied_keys"), _scalar(read, "rows_read")).from_(
+        inner.subquery("d")
+    )
 
 
 def _literal(value: str | float) -> exp.Expr:
@@ -162,8 +201,9 @@ def _literal(value: str | float) -> exp.Expr:
 
 
 def value_set(physical: str, field: str, values: Sequence[str | float] | None = None) -> exp.Select:
-    """How many distinct values a field holds, how many fall outside its declared domain, and
-    on how many rows: counts, never the values. Nulls are never outside the domain."""
+    """How many distinct values a field holds, how many fall outside its declared domain, on
+    how many rows, and how many rows hold a value: counts, never the values. Nulls are never
+    outside the domain."""
     col = column("t", field)
     selects = [exp.alias_(exp.Count(this=exp.Distinct(expressions=[col])), "distinct_values")]
     if values:
@@ -174,6 +214,8 @@ def value_set(physical: str, field: str, values: Sequence[str | float] | None = 
         )
         flag = exp.Case(ifs=[exp.If(this=outside.copy(), true=exp.Literal.number(1))])
         selects.append(exp.alias_(exp.Count(this=flag), "outside_rows"))
+    # the rows with a value: a null is never outside the domain
+    selects.append(exp.alias_(exp.Count(this=col.copy()), "rows_read"))
     return exp.select(*selects).from_(table(physical, "t"))
 
 

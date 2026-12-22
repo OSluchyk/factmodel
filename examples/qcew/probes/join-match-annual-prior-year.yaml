@@ -26,4 +26,4 @@ sql: SELECT (SELECT COUNT(*) FROM "annual" AS "s" WHERE (NOT "s"."area_fips" IS
   "s"."own_code" = "t"."own_code" AND "s"."industry_code" = "t"."industry_code" 
   AND "s"."size_code" = "t"."size_code" AND CAST("s"."year" AS INT) - 1 = 
   CAST("t"."year" AS INT) AND "s"."oty_disclosure_code" IS NULL)) AS 
-  "orphans_right"
+  "orphans_right", (SELECT COUNT(*) FROM "annual" AS "t") AS "target_rows"

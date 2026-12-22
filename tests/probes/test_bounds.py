@@ -63,7 +63,12 @@ def test_first_period_is_read_from_the_data(tmp_path: Path) -> None:
         result: dict[str, int] = measure(url, [("p", sql)])[0]["measurement"]
         return result
 
-    assert run() == {"source_rows": 138, "orphans_left": 0, "orphans_right": 144}
+    assert run() == {
+        "source_rows": 138,
+        "orphans_left": 0,
+        "orphans_right": 144,
+        "target_rows": 282,
+    }
     # load an earlier year: 2024 stops being the first period, with no edit to the relationship
     with sqlite3.connect(tmp_path / "qcew.db") as conn:
         conn.execute("CREATE TEMP TABLE earlier AS SELECT * FROM annual WHERE year = '2024'")

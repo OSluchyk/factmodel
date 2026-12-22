@@ -91,7 +91,9 @@ def test_execution_on_sqlite_for_every_generated_kind(tmp_path: Path) -> None:
 def test_value_set_counts_distinct_values_only(tmp_path: Path) -> None:
     url = create_sqlite(tmp_path / "shop.db")
     sql = build.value_set("Customer", "EmailHash").sql(dialect="sqlite", identify=True)
-    assert measure(url, [("v", sql)]) == [{"probe": "v", "measurement": {"distinct_values": 3}}]
+    assert measure(url, [("v", sql)]) == [
+        {"probe": "v", "measurement": {"distinct_values": 3, "rows_read": 4}}
+    ]
 
 
 def test_failed_query_is_recorded_not_raised(tmp_path: Path) -> None:
@@ -279,11 +281,13 @@ def test_value_set_counts_values_outside_the_declared_domain(tmp_path: Path) -> 
             "distinct_values": 3,
             "outside_values": 2,
             "outside_rows": 3,
+            "rows_read": 4,
         },
         "value-set-customer-version-is-current": {
             "distinct_values": 2,
             "outside_values": 0,
             "outside_rows": 0,
+            "rows_read": 5,
         },
     }
 

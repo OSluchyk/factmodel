@@ -24,15 +24,20 @@ ROWS = [
 ]
 EXPECTED = {
     "row-count-customer": {"row_count": 5},
-    "key-duplicates-customer": {"duplicate_keys": 0},
+    "key-duplicates-customer": {"duplicate_keys": 0, "rows_read": 5},
     "row-count-order": {"row_count": 6},
-    "key-duplicates-order": {"duplicate_keys": 0},
+    "key-duplicates-order": {"duplicate_keys": 0, "rows_read": 6},
     "null-rate-order-customer-id": {"row_count": 6, "non_null": 5},
-    "join-match-order-to-customer": {"source_rows": 5, "orphans_left": 1, "orphans_right": 2},
-    "fan-out-order-to-customer": {"max_fan_out": 1},
+    "join-match-order-to-customer": {
+        "source_rows": 5,
+        "orphans_left": 1,
+        "orphans_right": 2,
+        "target_rows": 5,
+    },
+    "fan-out-order-to-customer": {"max_fan_out": 1, "rows_read": 5},
     "row-count-customer-version": {"row_count": 5},
-    "key-duplicates-customer-version": {"duplicate_keys": 0},
-    "current-row-ties-customer-version": {"tied_keys": 1},
+    "key-duplicates-customer-version": {"duplicate_keys": 0, "rows_read": 5},
+    "current-row-ties-customer-version": {"tied_keys": 1, "rows_read": 4},
 }
 
 

@@ -7,9 +7,11 @@ per probe: ``evidence/probes/<probe-id>@<date>.yaml``. A result in its expected 
 by the fact it tests; a result out of range opens a finding. Only a result on representative
 data is ``confirmed`` and so confirms the fact (D-014); on synthetic or unknown data the record is
 ``inferred`` and the fact stays ``inferred``, unless the model sets
-``treat_synthetic_as_representative``. A measurement that holds a number that is not finite,
-or a negative number, is rejected like one with no number at all. Running intake twice on the
-same file changes nothing.
+``treat_synthetic_as_representative``. A probe that read no row confirms nothing (D-032): its
+record is ``inferred`` on any data, carries a note that says so, is cited by no fact and opens
+no finding, for an empty table is not a violation. A measurement that holds a number that is
+not finite, or a negative number, is rejected like one with no number at all. Running intake
+twice on the same file changes nothing.
 """
 
 import hashlib
@@ -25,10 +27,13 @@ from ruamel.yaml import YAML
 
 from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import Probe
+from factmodel.probes.build import rows_read
 from factmodel.schemas.build import pattern
 
 HEADER_KEYS = ("source", "pin", "environment", "data_quality", "ran_on")
 SLUG = re.compile(pattern("slug"))
+# the note of a record whose probe read no row (D-032)
+READ_NO_ROW = "The probe read no row, so the result confirms nothing (D-032)."
 
 
 class IntakeError(ValueError):
@@ -39,6 +44,7 @@ class IntakeError(ValueError):
 class IntakeResult:
     confirmed: list[str] = field(default_factory=list)
     out_of_range: list[str] = field(default_factory=list)
+    read_no_row: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     rejected: list[str] = field(default_factory=list)
     written: list[Path] = field(default_factory=list)
@@ -241,19 +247,26 @@ def intake(root: Path, results: Path) -> IntakeResult:
             continue
         measurement = derived(probe.probe_kind, measurement)
         ev_id = evidence_id(probe.id, day)
-        record = {
+        # D-032: a check over no row could not have failed, so it confirms nothing
+        empty = rows_read(probe.probe_kind, measurement) == 0
+        record: dict[str, Any] = {
             "id": ev_id,
             "source": header["source"],
             "pin": header["pin"],
             "measurement": measurement,
-            "status": "confirmed" if confirms else "inferred",
+            "status": "confirmed" if confirms and not empty else "inferred",
             "read_on": day,
             "probe": probe.id,
             "environment": header["environment"],
             "data_quality": header["data_quality"],
         }
+        if empty:
+            record["note"] = READ_NO_ROW
         doc = {"kind": "evidence", "records": [record]}
         _write(root / "evidence" / "probes" / f"{probe.id}@{day}.yaml", _dump(doc), out.written)
+        if empty:
+            out.read_no_row.append(probe.id)
+            continue
         verdict = in_range(probe, measurement)
         model = inspect_model(root).model
         if verdict is False:

@@ -12,6 +12,13 @@ record is ``inferred`` on any data, carries a note that says so, is cited by no 
 no finding, for an empty table is not a violation. A measurement that holds a number that is
 not finite, or a negative number, is rejected like one with no number at all. Running intake
 twice on the same file changes nothing.
+
+A result line names the version of the probe that made it (``probe_fingerprint``, D-033). A
+line whose fingerprint is not the one of the model's probe now was made by another query: it
+is rejected and no file is written. A line without one (an older script, a runner written by
+hand) is taken in as before, its record holds no fingerprint, and the command counts it;
+once the model holds a record of the probe that names a fingerprint, such a line is rejected
+too, for it would stand in for a result that says which query made it.
 """
 
 import hashlib
@@ -27,6 +34,7 @@ from ruamel.yaml import YAML
 
 from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import Probe
+from factmodel.probes import fingerprint
 from factmodel.probes.build import rows_read
 from factmodel.schemas.build import pattern
 
@@ -47,6 +55,7 @@ class IntakeResult:
     read_no_row: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     rejected: list[str] = field(default_factory=list)
+    no_fingerprint: list[str] = field(default_factory=list)
     written: list[Path] = field(default_factory=list)
 
 
@@ -118,17 +127,20 @@ def in_range(probe: Probe, measurement: dict[str, float | int]) -> bool | None:
     return True
 
 
-def _yaml_rt() -> YAML:
+def yaml_rt() -> YAML:
     yaml = YAML(typ="rt")
     yaml.preserve_quotes = True
     yaml.width = 4096  # keep the author's line breaks; never re-wrap text
     return yaml
 
 
-def _dump(doc: Any, yaml: YAML | None = None) -> str:
+def _dump(doc: Any, yaml: YAML | None = None, wide: bool = False) -> str:
+    """``wide`` keeps a long value on its line: a probe fingerprint is one word."""
     if yaml is None:
         yaml = YAML(typ="safe", pure=True)
         yaml.default_flow_style = False
+        if wide:
+            yaml.width = 4096
         yaml.sort_base_mapping_type_on_output = False  # type: ignore[assignment]
     buf = io.StringIO()
     yaml.dump(doc, buf)
@@ -163,7 +175,7 @@ def _cite(root: Path, model: Model, probe: Probe, ev_id: str, written: list[Path
     )
     if path is None:
         return
-    yaml = _yaml_rt()
+    yaml = yaml_rt()
     doc = yaml.load(path.read_text(encoding="utf-8"))
     target: Any = doc
     if rest and probe.probe_kind in ("join_match", "fan_out", "rollup"):
@@ -227,6 +239,12 @@ def intake(root: Path, results: Path) -> IntakeResult:
     # itself synthetic (an example or test model).
     treat = bool(model.config and model.config.treat_synthetic_as_representative)
     confirms = header["data_quality"] == "representative" or treat
+    # D-033: the probes that have a result, not retracted, that names a fingerprint
+    named = {
+        r.probe
+        for r in model.evidence.values()
+        if r.probe and r.probe_fingerprint is not None and r.status != "retracted"
+    }
     for row in rows:
         probe = probes.get(str(row.get("probe")))
         if probe is None:
@@ -234,6 +252,15 @@ def intake(root: Path, results: Path) -> IntakeResult:
             continue
         if "error" in row:
             out.failed.append(probe.id)
+            continue
+        made_by = row.get("probe_fingerprint")
+        current = fingerprint(probe)
+        if made_by is not None and made_by != current:
+            # D-033: the result of another query says nothing about this probe
+            out.rejected.append(
+                f"{probe.id}: the probe changed since this result was made; render or run "
+                "the probe again"
+            )
             continue
         broken = unusable_keys(row.get("measurement"))
         if broken:
@@ -244,6 +271,12 @@ def intake(root: Path, results: Path) -> IntakeResult:
         measurement = clean_measurement(row.get("measurement"))
         if measurement is None:
             out.rejected.append(f"{probe.id}: no usable measurement")
+            continue
+        if made_by is None and probe.id in named:
+            out.rejected.append(
+                f"{probe.id}: the result names no probe fingerprint and the model holds one "
+                "that does; render or run the probe again with this version"
+            )
             continue
         measurement = derived(probe.probe_kind, measurement)
         ev_id = evidence_id(probe.id, day)
@@ -257,13 +290,20 @@ def intake(root: Path, results: Path) -> IntakeResult:
             "status": "confirmed" if confirms and not empty else "inferred",
             "read_on": day,
             "probe": probe.id,
+            **({"probe_fingerprint": current} if made_by is not None else {}),
             "environment": header["environment"],
             "data_quality": header["data_quality"],
         }
         if empty:
             record["note"] = READ_NO_ROW
+        if made_by is None:
+            out.no_fingerprint.append(probe.id)
         doc = {"kind": "evidence", "records": [record]}
-        _write(root / "evidence" / "probes" / f"{probe.id}@{day}.yaml", _dump(doc), out.written)
+        _write(
+            root / "evidence" / "probes" / f"{probe.id}@{day}.yaml",
+            _dump(doc, wide=True),
+            out.written,
+        )
         if empty:
             out.read_no_row.append(probe.id)
             continue

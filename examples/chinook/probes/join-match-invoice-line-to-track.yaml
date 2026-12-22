@@ -13,4 +13,5 @@ sql: SELECT (SELECT COUNT(*) FROM "InvoiceLine" AS "s" WHERE NOT "s"."TrackId"
   NOT "s"."TrackId" IS NULL AND NOT EXISTS(SELECT 1 FROM "Track" AS "t" WHERE 
   "s"."TrackId" = "t"."TrackId")) AS "orphans_left", (SELECT COUNT(*) FROM 
   "Track" AS "t" WHERE NOT EXISTS(SELECT 1 FROM "InvoiceLine" AS "s" WHERE 
-  "s"."TrackId" = "t"."TrackId")) AS "orphans_right"
+  "s"."TrackId" = "t"."TrackId")) AS "orphans_right", (SELECT COUNT(*) FROM 
+  "Track" AS "t") AS "target_rows"

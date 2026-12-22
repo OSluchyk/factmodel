@@ -2,6 +2,13 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-22 - The records keep no fingerprint until the probes run again
+
+**Why.** FactModel ties a probe result to the probe that made it (D-033). The records of this example were made before, and its data is not at hand to run the probes again; a stamp would name a query that did not make them.
+
+- `evidence/probes/`: not changed. `fact status` counts 74 probe records without a probe fingerprint; they keep their standing until the probes are run again.
+- `factmodel.yaml`: `schema_version` 2.5.0.
+
 ## 2026-12-22 - The probes count the rows they read
 
 **Why.** FactModel's probes return how many rows their check could have failed on, so that a result on an empty table confirms nothing (D-032).

@@ -5,8 +5,10 @@ records:
   pin: sqlite:chinook@2026-10-23
   measurement:
     max_fan_out: 1
+    rows_read: 630
   status: confirmed
   read_on: '2026-10-23'
   probe: fan-out-invoice-line-to-invoice
+  probe_fingerprint: sha256:9137d279aab0c6c33f3855d35d2f32a00a13516c2972e73dd05f048e71c6b022
   environment: local
   data_quality: synthetic

@@ -1,0 +1,14 @@
+kind: evidence
+records:
+- id: ev-current-row-ties-order-items-2026-11-03
+  source: shop-db
+  pin: postgres:shop.public@2026-11-03
+  measurement:
+    tied_keys: 0
+    rows_read: 38
+  status: confirmed
+  read_on: '2026-11-03'
+  probe: current-row-ties-order-items
+  probe_fingerprint: sha256:cd359c30c7fdd0aa9427362657a2fe8ebe4c3a2552eb54d3a1e41ae1fb4c4ca3
+  environment: prod
+  data_quality: representative

@@ -47,6 +47,7 @@ class Element:
     id: str
     measure: str  # one of CLASSES
     probes: tuple[str, ...] = ()
+    reason: str = ""  # why it is in its class, when the class alone does not say
 
     @property
     def name(self) -> str:
@@ -93,6 +94,7 @@ class Status:
     stale_evidence: list[str] = field(default_factory=list)
     active_hazards: list[str] = field(default_factory=list)
     no_row_count: list[str] = field(default_factory=list)
+    no_fingerprint: list[str] = field(default_factory=list)
     layers: list[LayerMeasure] = field(default_factory=list)
 
     @property
@@ -122,6 +124,12 @@ class Status:
                 f"run the probes of {len(self.no_row_count)} confirmed records again, with "
                 "the SQL fact probe generate writes now, to record how many rows each read"
             )
+        if self.no_fingerprint:
+            actions.append(
+                f"run the probes of {len(self.no_fingerprint)} records again, or run fact "
+                "migrate --stamp-probe-fingerprints to state that each was made by its probe "
+                "as the probe is now"
+            )
         return actions
 
     def lines(self) -> list[str]:
@@ -139,9 +147,14 @@ class Status:
             out.append(f"  {layer.line()}")
             if layer.status != "reviewed":
                 continue
-            out += [f"    {e.measure}: {e.name}" for e in layer.elements if e.measure != "measured"]
+            out += [
+                f"    {e.measure}: {e.name}" + (f" ({e.reason})" if e.reason else "")
+                for e in layer.elements
+                if e.measure != "measured"
+            ]
             out += [f"    not read: {u.part}: {u.reason}" for u in layer.unread]
         out.append(f"confirmed probe records without a row count: {len(self.no_row_count)}")
+        out.append(f"probe records without a probe fingerprint: {len(self.no_fingerprint)}")
         out.append(f"hazards (permanent, not issues): {len(self.active_hazards)}")
         out += [f"  {item}" for item in self.active_hazards]
         actions = self.next_actions
@@ -187,6 +200,7 @@ def status(root: Path) -> Status:
         f"{h.id} {h.title}" for h in model.hazards.values() if h.status == "active"
     )
     out.no_row_count = no_row_count(model)
+    out.no_fingerprint = no_fingerprint(model)
     out.layers = measurement(model)
     return out
 
@@ -222,13 +236,45 @@ def _target_key(model: Model, ref: str) -> tuple[str, tuple[str, ...]] | None:
     return target, tuple(r.name for _, r in split.pairs)
 
 
-def _newest(model: Model) -> dict[str, EvidenceRecord]:
-    """The newest record of each probe that is not retracted."""
-    out: dict[str, EvidenceRecord] = {}
+# why an element is ``not run`` when its probe has records, all made before the probe changed
+PROBE_CHANGED = "the probe changed since its last result"
+
+
+def _newest(model: Model, probes: Mapping[str, Probe] | None = None) -> dict[str, EvidenceRecord]:
+    """The newest record of each probe that stands as a result of the probe as it is now
+    (``probes.results_of``, D-033). ``probes`` holds the probes to compare with, the model's
+    own by default; of a probe that is not among them, the newest record that is not
+    retracted."""
+    known = model.probes if probes is None else probes
+    by_probe: dict[str, list[EvidenceRecord]] = {}
     for record in sorted(model.evidence.values(), key=lambda r: (str(r.read_on), r.id)):
         if record.probe is not None and record.status != "retracted":
-            out[record.probe] = record
+            by_probe.setdefault(record.probe, []).append(record)
+    out: dict[str, EvidenceRecord] = {}
+    for probe_id, records in by_probe.items():
+        probe = known.get(probe_id)
+        standing = records if probe is None else probes_module.results_of(probe, records)
+        if standing:
+            out[probe_id] = standing[-1]
     return out
+
+
+def _changed(model: Model, probes: Mapping[str, Probe]) -> set[str]:
+    """The probes that have a record, not retracted, and none that stands as a result of the
+    probe as it is now."""
+    have = {r.probe for r in model.evidence.values() if r.probe and r.status != "retracted"}
+    return {pid for pid in have if pid in probes} - set(_newest(model, probes))
+
+
+def no_fingerprint(model: Model) -> list[str]:
+    """The newest record of each probe of the model that names no fingerprint (D-033): a
+    record written before the key, or from a result line without one. It keeps its standing,
+    and a later change to its probe is not seen."""
+    return sorted(
+        record.id
+        for probe_id, record in _newest(model).items()
+        if probe_id in model.probes and record.probe_fingerprint is None
+    )
 
 
 def _read_no_row(probe: Probe, record: EvidenceRecord | None) -> bool:
@@ -358,7 +404,8 @@ def measurement(model: Model) -> list[LayerMeasure]:
             LayerMeasure(lid, layer.status, (), (stop,))
             for lid, layer in sorted(model.layers.items())
         ]
-    newest = _newest(model)
+    newest = _newest(model, probes)
+    changed = _changed(model, probes)
     treat = bool(model.config and model.config.treat_synthetic_as_representative)
     out = []
     for layer_id, layer in sorted(model.layers.items()):
@@ -367,6 +414,11 @@ def measurement(model: Model) -> list[LayerMeasure]:
         for kind, element in found:
             tests = _tests(probes, kind, _fact(model, kind, element))
             measure = _measure(tests, newest, treat)
-            elements.append(Element(kind, element, measure, tuple(p.id for p in tests)))
+            why = (
+                PROBE_CHANGED
+                if measure == "not run" and any(p.id in changed for p in tests)
+                else ""
+            )
+            elements.append(Element(kind, element, measure, tuple(p.id for p in tests), why))
         out.append(LayerMeasure(layer_id, layer.status, tuple(elements), tuple(unread)))
     return out

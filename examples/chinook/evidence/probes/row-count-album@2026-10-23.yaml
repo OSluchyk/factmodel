@@ -8,5 +8,6 @@ records:
   status: confirmed
   read_on: '2026-10-23'
   probe: row-count-album
+  probe_fingerprint: sha256:4464d5f1be858c4ab40ab2651a9b10fcd3c1551abc632be927fd69506707e016
   environment: local
   data_quality: synthetic

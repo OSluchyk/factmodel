@@ -7,9 +7,11 @@ records:
     source_rows: 300
     orphans_left: 0
     orphans_right: 0
+    target_rows: 4
     match_rate: 1.0
   status: confirmed
   read_on: '2026-10-23'
   probe: join-match-track-to-media-type
+  probe_fingerprint: sha256:6ec9e4524714168cd34754ce3c0364157dddea6798c8f5afadc5d8e4dbfae5dc
   environment: local
   data_quality: synthetic

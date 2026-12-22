@@ -215,12 +215,18 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         [f"{LACKS}[engine without a dialect]"],
     ),
     (
-        "No fact that rests on retracted evidence alone, and no measurement that is not a finite "
-        "number.",
+        "No fact that rests on retracted evidence alone, or on a fingerprinted probe result made "
+        "before its probe changed, and no measurement that is not a finite number.",
         "evidence",
     ): (
-        "retracted_only non_finite_measurement",
-        [f"{STAGE}[evidence]", f"{HARD}[evidence-not-finite]"],
+        "retracted_only non_finite_measurement probe_changed",
+        [
+            f"{STAGE}[evidence]",
+            f"{HARD}[evidence-not-finite]",
+            f"{HARD}[probe-changed-join]",
+            f"{HARD}[probe-changed-current-row-rule]",
+            f"{HARD}[probe-changed-values]",
+        ],
     ),
     (
         "No computed value written by hand, and join tables of the layers as `fact project` "

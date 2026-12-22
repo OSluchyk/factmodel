@@ -211,7 +211,7 @@ One command, `fact`, with a few verbs. It is a small Python package run through 
 | `fact probe run --source <id>` | Run probes through the `sql` adapter where the source names a `dsn_env` (counts only) |
 | `fact probe intake <file>` | Turn probe output into evidence and findings |
 | `fact check` | Run the gate; exit 0 only when every stage passes |
-| `fact migrate` | Report the schema version a model uses and whether the installed framework reads it (`spec/VERSIONING.md`) |
+| `fact migrate` | Report the schema version a model uses and whether the installed framework reads it (`spec/VERSIONING.md`); with `--stamp-probe-fingerprints`, write into each probe record without a fingerprint the fingerprint of its probe (D-033) |
 | `fact project` | Recompute derived values (labels, scope, generated tables) |
 | `fact --version` | The framework version and the schema version it reads |
 | `fact release --out <dir> --version <v>` | Build the readable release copy: complete partition, internal notes stripped, `VERSION`, append-only `RELEASE_NOTES.md`; refused on a failing gate or an equivalence drop |

@@ -4,7 +4,7 @@
 of the run returned a result, for example when the database could not be opened. A results
 file of the same source and day was replaced by error lines, so the counts of the earlier run
 were lost. Now the command returns 1 and leaves the folder as it was. A run in which some
-probes failed writes its file as before.
+probes failed is in ``test_run_where_some_probes_fail.py`` (D-044).
 """
 
 import json
@@ -90,20 +90,6 @@ def test_a_database_without_the_tables_is_not_a_run(
     assert code == 1
     assert said[-1].endswith("no file written")
     assert _results(shop) == before
-
-
-def test_a_run_in_which_some_probes_failed_writes_its_file(shop: Path, tmp_path: Path) -> None:
-    with sqlite3.connect(tmp_path / "shop.db") as conn:
-        conn.execute('DROP TABLE "CustomerVersion"')
-    code, said = _run(shop, "shop")
-    assert code == 0
-    lines = _lines(shop / "probes" / "results" / f"shop@{DAY}.jsonl")[1:]
-    failed = [line for line in lines if "error" in line]
-    assert failed and len(failed) < len(lines)
-    assert all("customer-version" in str(line["probe"]) for line in failed)
-    assert said == [
-        f"{len(lines)} probes run, {len(failed)} failed: probes/results/shop@{DAY}.jsonl"
-    ]
 
 
 def test_a_run_of_one_probe_that_failed_writes_no_file(shop: Path, tmp_path: Path) -> None:

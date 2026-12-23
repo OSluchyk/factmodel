@@ -4,19 +4,21 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
-- **`fact sync` reports the drift that is there, and none that is not (#87, #90, #91).** Three defects made the drift report of a source, and the comparison of two sources, say what was not so.
+- **`fact sync` reports the drift that is there, and none that is not (D-040, #87, #90, #91).** Three defects made the drift report of a source, and the comparison of two sources, say what was not so.
 
   - A field that turned from one value into a list of values, or back, was no drift: `fact sync` compared `type_class`, the type text and `nullable`, and a snapshot holds a list as the class of its element with `repeated: true`. It is now a `type_class_change`, `changed_fact` on a modelled object, with the detail `text -> array of text`. No new kind.
   - On a model whose entities keep `physical_name` with its schema (`sales.orders`, the form the specification gives), every modelled object was `lost_fact` and every object of the snapshot `new_fact`: a snapshot names an object without its schema and the two were paired by plain equality. `fact sync` now pairs them by the name without the schema, the rule `fact sync --against` already used, kept in one function. Two entities of one source whose names differ only in the schema stop the command with exit 1 and nothing written.
   - An array column was `text` with `repeated: true` from DDL and `type_class: array` from the PostgreSQL catalog, so `fact sync --source <ddl> --against <warehouse>` showed one `type_class_differs` for every array column of an identical schema. The `sql` adapter now writes the element and `repeated: true`, as the `git` and `export` adapters do; the same for a DuckDB list (`VARCHAR[]`) read through the standard views, by the `sql` and the `export` adapter. The rule is written under **Type class** in `spec/VOCABULARY.md`.
-  - The class `array` stays for a list whose element a read does not know. Such a list is not told apart from a list of any class, in the drift and in the comparison of two sources: a snapshot taken before this change (`array`) and one taken after it (`text`, `repeated`) give a `type_text_change`, `no_effect`, and no `changed_fact`. PostgreSQL keeps no count of dimensions, so `INT[][]` is a list of `integer` from the catalog and a list of `array` from DDL; the two are not told apart either.
+  - The class `array` without `repeated` stays for a list whose element a read does not know (D-040). Such a list is not told apart from a list of any class, in the drift and in the comparison of two sources: a snapshot taken before this change (`array`) and one taken after it (`text`, `repeated`) give a `type_text_change`, `no_effect`, and no `changed_fact`. `array` with `repeated: true` is a list of lists and differs from a list of one class: a DuckDB column that turns from `INTEGER[]` into `INTEGER[][]` is a `type_class_change`. PostgreSQL keeps no count of dimensions, so its catalog gives `INT[][]` as a list of `integer`; the DDL reader now writes it the same way.
 
   **What changes for a model that exists**
 
   - A model whose entities name a schema in `physical_name` and that ran `fact sync`: delete the findings `Lost object on <schema>.<name>` and the drafts in `drafts/<source>/entities/` that the run wrote for objects the model already holds. The next run writes neither.
   - The next snapshot of a PostgreSQL or DuckDB source taken with the `sql` adapter holds each array column as its element with `repeated: true`. `fact sync` lists the new type text once as `type_text_change`, `no_effect`.
   - A model with two entities of one source whose `physical_name` differs only in the schema (`sales.orders` and `archive.orders`) can no longer run `fact sync` for that source: it stops with exit 1 and names both. Before, it ran and reported both as lost. Two entities with the same `physical_name` run as before.
-  - No schema change, no new key and no new vocabulary value. Snapshots that exist are read as before.
+  - A change of the element of an array column between a snapshot taken before this change and the next one is not seen: the older snapshot holds `array` and no element. Take a snapshot with this version before a change of such a column that `fact sync` should report.
+  - A `git` source with the engine `postgres` that declares a list of lists (`INT[][]`): the next snapshot holds it as a list of its base element, and `fact sync` shows one `type_class_change` for the column.
+  - No schema change, no new key and no new vocabulary value. Snapshots that exist are read as before; the value `array` is now read by D-040.
 
 - **Files that do not read are named, and their errors are bounded (#129, #132, #133, #134).** Four cases were left after the changes of #117 and #120, each a message with no file name, a traceback or a screen of lines. All four are defect fixes (D-018); no file, schema, key or measurement changes.
 

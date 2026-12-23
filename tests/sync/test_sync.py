@@ -201,6 +201,9 @@ def _one(field: dict[str, Any], name: str = "t") -> Snapshot:
         (_field("text", True), _field("integer", True), "array of text -> array of integer"),
         (_field("text"), _field("array"), "text -> array"),
         (_field("array"), _field("integer"), "array -> integer"),
+        # a list of lists is a known shape (D-040): it is no list of one class
+        (_field("integer", True), _field("array", True), "array of integer -> array of array"),
+        (_field("array", True), _field("text", True), "array of array -> array of text"),
     ],
 )
 def test_a_field_that_becomes_a_list_or_one_value_is_a_change(
@@ -221,7 +224,7 @@ def test_a_field_that_becomes_a_list_or_one_value_is_a_change(
         # a read that knows a list and not its element, and a read that knows both
         (_field("array", type_text="ARRAY"), _field("text", True, "TEXT")),
         (_field("text", True, "TEXT"), _field("array", type_text="ARRAY")),
-        (_field("array", True, "INT[]"), _field("integer", True, "INTEGER")),
+        (_field("array", type_text="ARRAY"), _field("array", True, "INT[]")),
     ],
 )
 def test_a_list_read_without_its_element_class_is_no_change_of_class(

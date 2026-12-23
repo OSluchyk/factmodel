@@ -83,17 +83,18 @@ def says(fld: SnapshotField) -> str:
 
 
 def _shape(fld: SnapshotField) -> tuple[bool, str | None]:
-    """Whether the field holds a list of values, and the class of one value. The class
-    ``array`` says a list and not what it holds, so the class of one value is then unknown."""
-    if fld.type_class == "array":
+    """Whether the field holds a list of values, and the class of one value (D-040). The class
+    ``array`` without ``repeated`` says a list and not what it holds: the class of one value is
+    then unknown. With ``repeated`` it says a list of lists, and one value is an ``array``."""
+    if fld.type_class == "array" and not fld.repeated:
         return True, None
     return bool(fld.repeated), fld.type_class or "unknown"
 
 
 def same_class(a: SnapshotField, b: SnapshotField) -> bool:
-    """Two reads of a field say the same class: both one value or both a list (``repeated``,
-    or the class ``array``), of the same class. A list whose element class one read does not
-    know (``array``) is not told apart from a list of any class."""
+    """Two reads of a field say the same class (D-040): both one value or both a list, of the
+    same class. A list whose element class one read does not know (``array`` without
+    ``repeated``) is not told apart from a list of any class, a list of lists among them."""
     (list_a, cls_a), (list_b, cls_b) = _shape(a), _shape(b)
     return list_a == list_b and (cls_a is None or cls_b is None or cls_a == cls_b)
 

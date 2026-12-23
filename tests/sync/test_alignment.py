@@ -552,7 +552,10 @@ def test_a_list_read_without_its_element_class_is_no_difference() -> None:
         return found
 
     assert differs(obj("text", True), obj("array", False)) == []
-    assert differs(obj("array", True), obj("integer", True)) == []
+    assert differs(obj("array", False), obj("array", True)) == []
+    assert differs(obj("array", True), obj("integer", True)) == [
+        ("array of array", "array of integer")
+    ]
     assert differs(obj("text", True), obj("integer", True)) == [
         ("array of text", "array of integer")
     ]

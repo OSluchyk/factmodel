@@ -139,7 +139,9 @@ CASES = [
     ("snowflake", "ARRAY(NUMBER)", "NUMBER", "decimal", True, []),
     ("bigquery", "ARRAY < STRING >", "STRING", "text", True, []),
     ("postgres", "text[3]", "text", "text", True, []),
-    ("postgres", "integer[3][4]", "integer[3]", "array", True, []),
+    # PostgreSQL keeps no count of dimensions: a list of lists is a list (D-040)
+    ("postgres", "integer[3][4]", "integer", "integer", True, []),
+    ("duckdb", "INTEGER[][]", "INTEGER[]", "array", True, []),
     ("postgres", "integer ARRAY[3]", "integer", "integer", True, []),
     ("postgres", "character varying(10) ARRAY[2]", "character varying(10)", "text", True, []),
     # the class is the one the type has in its dialect: T-SQL timestamp is a row version

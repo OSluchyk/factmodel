@@ -4,6 +4,17 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **The DDL reader makes no column of the index of another engine, and names no empty column (#156, #157).** Both were found when the change for #142 and #143 was checked.
+
+  - In the dialects `postgres` and `duckdb` an item of a column list that belongs to another engine, `INDEX ix (id)`, `KEY k (id)`, `FULLTEXT f (c)` or `SPATIAL s (c)`, was held as a column named `INDEX` (`KEY`, ...). When the name of the index was a type (`INDEX date (id)`) nothing was listed, so the snapshot held a column the table does not have and did not say so. Neither engine takes such a text: it is a file read with the wrong dialect. The item is now no column and the table is listed under `read_in_part`. Both engines take `index` and `key` as the name of a column, so the list tells the two apart: it stands after the second word, or after one plain word more (`INDEX time HASH (id)`), and each of its items is a column of the table. `key date`, `index numeric(10, 2)` and `key INT CHECK (id > 0)` stay columns; both engines are asked in the tests.
+  - `COLUMN c2 INT` in the same two dialects is no column again, and its table is listed, as before the change for #142. Both engines refuse `column` as a name.
+  - A view whose list of names gives a comment to a name that sqlglot reads as a value (Snowflake `current_date COMMENT 'y'`) was listed under `read_in_part` as `<view>.` with an empty column name. The view is now listed by its name alone; it holds the other columns at their places, as before.
+
+  **What changes for a model that exists**
+
+  - The next snapshot of a `git` source read with the dialect `postgres` or `duckdb` no longer holds a field named `INDEX`, `KEY`, `FULLTEXT` or `SPATIAL` that came from such an item, and lists its table. `fact sync` reports the field lost once.
+  - Not changed: `SHARD KEY (id)` and other items of another engine that begin with a word neither engine reserves are still read as a column, named under `types_not_known`.
+  - No schema change, no key and no value.
 - **`fact check --release --previous`: three lines of the comparison with the previous release are put right (#159).** Residue of #151. A defect fix (D-018): no key, value or verdict changes.
 
   - A register folder of the previous release that is a link to a folder (`registers/findings` -> another folder) was passed over: its files are not read, the other registers still gave IDs, and no line said so. It now prints `not checked: registers/findings: ... (this entry of the previous release is a link to a folder: its files are not read)`. Where the files behind the link are read, they are compared and no line is printed.

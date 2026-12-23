@@ -220,6 +220,95 @@ def test_an_item_that_is_no_column_is_not_made_one_by_its_first_word() -> None:
     assert _read(text, "postgres") == ((["n", "index"], []), ["t", "t.index", "t.n"], [])
 
 
+# items of ``CREATE TABLE t (id INT NOT NULL, c TEXT, ...)`` that are the index of another
+# engine, and columns named by the same words, which PostgreSQL and DuckDB take
+INDEXES = [
+    *("INDEX ix (id)", "KEY k (id)", "FULLTEXT f (c)", "SPATIAL s (c)", "key k (id, c)"),
+    *("INDEX date (id)", "KEY text (id)", "INDEX int (id, c DESC)", "index time (ID ASC)"),
+    *("INDEX time HASH (id)", "INDEX date HASH (id) WITH (BUCKET_COUNT = 8)"),
+    *("INDEX ix HASH (id)", "KEY int BTREE (c, id)"),
+]
+COLUMNS = [
+    *("{w} date", "{w} int", "{w} numeric(10, 2)", "{w} varchar(20) NOT NULL", "{w} time (3)"),
+    *("{w} INT CHECK (id > 0)", "{w} INT CHECK ({w} > id)", "{w} BOOLEAN CHECK ({w})"),
+    *("{w} INT REFERENCES o (id)", "{w} INT DEFAULT (1)", "{w} INT[]", "{w} bit varying (3)"),
+    *('{w} TEXT COLLATE "C"', "{w} STRUCT(id INT, c TEXT)", "{w} DECIMAL(4) CHECK (id > 0)"),
+]
+ITEMS = "CREATE TABLE o (id INT PRIMARY KEY);\nCREATE TABLE t (id INT NOT NULL, c TEXT, {item});"
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+@pytest.mark.parametrize("item", INDEXES)
+def test_the_index_of_another_engine_is_no_column(dialect: str, item: str) -> None:
+    """Neither engine takes the text. Whatever the name of the index is, a type or not, the
+    table holds its own columns and is listed."""
+    text = ITEMS.format(item=item)
+    assert _duckdb(text) is None
+    held, in_part, not_read = _read(text, dialect)
+    assert held is not None
+    assert (held[0], in_part, not_read) == (["id", "c"], ["t"], [])
+
+
+def _column_findings(dialect: str, engine: Callable[[str], Held | None]) -> tuple[list[str], int]:
+    found, taken = [], 0
+    # PostgreSQL holds a name without quotes in lower case and the reader as it is written
+    heads = ("index", "key", "fulltext", "spatial", *(("INDEX", "Key") * (dialect == "duckdb")))
+    for head in heads:
+        for form in COLUMNS:
+            text = ITEMS.format(item=form.format(w=head))
+            want = engine(text)
+            taken += want is not None
+            if want is not None and _read(text, dialect) != (want, [], []):
+                found.append(f"{text!r}: {_read(text, dialect)}, the engine holds {want}")
+    return found, taken
+
+
+def test_duckdb_a_column_named_index_or_key_stays_a_column() -> None:
+    found, taken = _column_findings("duckdb", _duckdb)
+    assert (found, taken >= 6 * 12) == ([], True)
+
+
+@needs_pg
+def test_postgresql_a_column_named_index_or_key_stays_a_column() -> None:
+    import psycopg
+
+    assert PG_DSN is not None
+    name = f"fact_words_{uuid.uuid4().hex}"
+    with psycopg.connect(PG_DSN, autocommit=True) as server:
+        server.execute(f"CREATE DATABASE {name}")  # type: ignore[call-overload]
+        try:
+            with psycopg.connect(PG_DSN, dbname=name, autocommit=True) as conn:
+                found, taken = _column_findings("postgres", lambda text: _postgres(conn, text))
+        finally:
+            server.execute(f"DROP DATABASE {name}")  # type: ignore[call-overload]
+    assert (found, taken >= 4 * 12) == ([], True)
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+def test_the_word_column_begins_no_column(dialect: str) -> None:
+    """Both engines refuse ``column`` as a name: the item is left out and the table listed."""
+    text = "CREATE TABLE t (id INT NOT NULL, c TEXT, COLUMN c2 INT);"
+    assert _duckdb(text) is None
+    assert _read(text, dialect) == ((["id", "c"], []), ["t"], [])
+
+
+@pytest.mark.parametrize("dialect", ["snowflake", "postgres", "duckdb", "mysql"])
+def test_a_name_of_a_view_that_reads_as_a_value_before_a_comment_gives_no_empty_name(
+    dialect: str,
+) -> None:
+    text = "CREATE VIEW v (a COMMENT 'x', current_date COMMENT 'y', n) AS SELECT k, j, i FROM p;"
+    in_part: list[str] = []
+    try:
+        objects, _ = read_ddl(text, dialect, True, in_part=in_part)
+    except AdapterError:
+        return  # the dialect does not read a comment in the list
+    fields = [f["name"] for o in objects for f in o["fields"]]
+    assert "" not in fields
+    assert not [entry for entry in in_part if entry.endswith(".")]
+    if dialect == "snowflake":
+        assert (fields, in_part) == (["a", "n"], ["v"])
+
+
 @pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
 def test_a_column_in_quotes_is_named_by_the_word_as_the_engine_reads_it(dialect: str) -> None:
     """PostgreSQL reads a word without quotes in lower case, so it does not name ``"ALTER"``;

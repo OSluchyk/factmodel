@@ -66,5 +66,6 @@ The records were curated once, for the first public release; the development his
 | [D-041](D-041-a-record-without-a-fingerprint-beside-one-on-other-data.md) | A record without a fingerprint stands beside a fingerprinted one on other data | accepted | 2026-12-23 |
 | [D-042](D-042-a-rule-with-one-row-per-thing.md) | An entity with one row per thing may have a current-row rule | accepted | 2026-12-22 |
 | [D-044](D-044-a-probe-run-in-which-a-probe-failed.md) | A probe run in which a probe failed is not a success and keeps the counts of the day | accepted | 2026-12-23 |
+| [D-045](D-045-a-second-record-of-a-probe-and-a-day.md) | A result of another run is written beside the record of its probe and day | accepted | 2026-12-23 |
 
 D-003 and D-008 were withdrawn before the first release.

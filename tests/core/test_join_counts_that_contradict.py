@@ -158,3 +158,109 @@ def test_a_join_read_from_a_side_that_contradicts_itself_may_drop_rows(tmp_path:
     assert tracing.trace(unread, model.layers[LAYER], model).dropped == (
         "track.to-genre: rows of genre without a row of track are not measured",
     )
+
+
+BIG = 2**63  # 9223372036854775808: a float holds neither it less one nor 10**30 less one
+
+
+@pytest.mark.parametrize(
+    ("join", "rows", "cells"),
+    [
+        # issue #161: a whole number of a record is read as it is written, at any size
+        (
+            [
+                ("target_rows: 8", f"target_rows: {BIG}"),
+                ("orphans_right: 0", f"orphans_right: {BIG - 1}"),
+            ],
+            [],
+            ["4", str(BIG - 1), PIN],
+        ),
+        (
+            [
+                ("target_rows: 8", f"target_rows: {10**30}"),
+                ("orphans_right: 0", f"orphans_right: {10**30 - 1}"),
+            ],
+            [],
+            ["4", str(10**30 - 1), PIN],
+        ),
+        # one more row without a source than rows read: a contradiction, seen exactly
+        (
+            [
+                ("target_rows: 8", "target_rows: 9007199254740993"),
+                ("orphans_right: 0", "orphans_right: 9007199254740994"),
+            ],
+            [],
+            ["4", NONE, PIN],
+        ),
+        (
+            [
+                ("target_rows: 8", "target_rows: 9007199254740993"),
+                ("orphans_right: 0", "orphans_right: 9007199254740993"),
+            ],
+            [],
+            ["4", "9007199254740993", PIN],
+        ),
+        (
+            [("source_rows: 296", "source_rows: 99999999999999999996")],
+            [("row_count: 300", "row_count: 100000000000000000000")],
+            ["4", "0", PIN],
+        ),
+        (
+            [("source_rows: 296", "source_rows: 100000000000000000001")],
+            [("row_count: 300", "row_count: 100000000000000000000")],
+            [NONE, "0", PIN],
+        ),
+        # a number written as a float does not say which whole number it is from 2^53 on
+        ([("target_rows: 8", "target_rows: 9007199254740992.0")], [], ["4", NONE, PIN]),
+        ([("target_rows: 8", "target_rows: 1.0e+30")], [], ["4", NONE, PIN]),
+        ([], [("row_count: 300", "row_count: 1.0e+30")], [NONE, "0", PIN]),
+        ([("target_rows: 8", "target_rows: 9007199254740991.0")], [], ["4", "0", PIN]),
+    ],
+)
+def test_a_count_above_what_a_float_holds_is_read_as_the_record_writes_it(
+    tmp_path: Path,
+    join: list[tuple[str, str | None]],
+    rows: list[tuple[str, str | None]],
+    cells: list[str],
+) -> None:
+    root = _copy(tmp_path)
+    _edit(root, JOIN, *join)
+    _edit(root, ROWS, *rows)
+    assert _cells(root) == cells
+
+
+def test_a_whole_number_of_a_record_is_loaded_as_a_whole_number(tmp_path: Path) -> None:
+    root = _copy(tmp_path)
+    _edit(root, JOIN, ("target_rows: 8", f"target_rows: {BIG + 1}"))
+    record = load_model(root).evidence["ev-join-match-track-to-genre-2026-10-23"]
+    assert record.measurement is not None
+    assert record.measurement["target_rows"] == BIG + 1
+    assert isinstance(record.measurement["target_rows"], int)
+    assert record.measurement["match_rate"] == 1.0
+    assert isinstance(record.measurement["match_rate"], float)
+    # the table of the layer and the gate read the number without a traceback
+    done = runner.invoke(app, ["project", "--root", str(root)])
+    assert done.exit_code == 0, done.output
+    stage = next(s for s in run_gate(root).stages if s.name == "evidence")
+    assert not stage.issues
+
+
+@pytest.mark.parametrize(
+    "number",
+    ["1" + "0" * 400, "0x1" + "0" * 2000, "0x1" + "0" * 20000],
+    ids=["401 digits", "hexadecimal, 2001 digits", "hexadecimal, 20001 digits"],
+)
+def test_a_number_no_float_can_hold_is_no_number_of_a_measurement(
+    tmp_path: Path, number: str
+) -> None:
+    # as before whole numbers were kept: the file does not validate, and nothing prints it
+    root = _copy(tmp_path)
+    _edit(root, JOIN, ("target_rows: 8", f"target_rows: {number}"))
+    result = run_gate(root)
+    stage = next(s for s in result.stages if s.name == "schema")
+    assert [(i.file, i.code) for i in stage.issues] == [
+        ("evidence/probes/join-match-track-to-genre@2026-10-23.yaml", "schema")
+    ]
+    for command in (["project"], ["status"], ["lookup", "--layer", LAYER]):
+        out = runner.invoke(app, [*command, "--root", str(root)])
+        assert out.exception is None or isinstance(out.exception, SystemExit), out.exception

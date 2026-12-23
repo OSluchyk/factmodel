@@ -181,7 +181,8 @@ def test_the_type_is_the_declared_text(
 
 @pytest.mark.parametrize("declared", ["integer ARRAY", "integer ARRAY[3]"])
 def test_an_array_written_x_array_in_the_last_column(declared: str) -> None:
-    """sqlglot reads ``x ARRAY`` only in the last column of a table."""
+    """The last column of a table, where sqlglot itself reads ``x ARRAY``; the other places
+    are in ``test_array_word.py``."""
     (obj,), fallback = read_ddl(f"CREATE TABLE t (x int, a {declared})", "postgres", False)
     assert (obj["fields"][1]["type"], obj["fields"][1].get("repeated")) == ("integer", True)
     assert fallback == []

@@ -55,7 +55,9 @@ the type the statement gave and no constraint; it ends before the word ``CONSTRA
 decides, never a list of words, and a type sqlglot knows only as a name is read like any other. The
 text is put together from those tokens' source text, so a comment never reaches it and sqlglot's
 writer never shapes it; square brackets around a type name are dropped. An array keeps its element's
-text only when sqlglot reads that text to the element type the statement gave. The ``type_class`` is
+text only when sqlglot reads that text to the element type the statement gave. A column typed
+``<type> ARRAY`` (PostgreSQL, DuckDB) is read as ``<type>[]`` wherever it stands in the column
+list. The ``type_class`` is
 the class sqlglot's reading has in the dialect; the class of the text decides only when sqlglot's
 type has none (T-SQL ``timestamp`` is a row version, so ``binary``). A column without a type is a
 field of type ``UNKNOWN``, class ``other``. A column of a type the files create (``CREATE TYPE``,
@@ -1170,6 +1172,34 @@ def _state_words(pieces: list[tuple[str, list[Token]]], dialect: str) -> list[tu
     return gone
 
 
+def _array_words(pieces: list[tuple[str, list[Token]]], dialect: str) -> list[int]:
+    """The places of the word ``ARRAY`` that ends a type in the items of the tables of a part
+    (``h INTEGER ARRAY``, the standard spelling of ``h INTEGER[]``; PostgreSQL and DuckDB take
+    it). sqlglot reads what follows the word as the values of the array, so a comma, a default
+    or ``NOT NULL`` after it stops the statement or is lost. The word followed by a bracket
+    (``ARRAY[4]``) reads as it is. In an item of a column list of these two engines the word
+    alone, outside parentheses and after the first two words, is nothing but the end of a type:
+    of the column, or of a cast in its default (``'{1}'::INT ARRAY``). The first word of an item
+    is a name whatever token sqlglot makes of it (``name``, ``date``, ``type``). Only the two
+    dialects themselves: a dialect derived from one (Redshift) need not have the type."""
+    if type(Dialect.get_or_raise(dialect)) not in (Postgres, DuckDB):
+        return []
+    found: list[int] = []
+    opens = (TokenType.L_BRACKET, TokenType.L_PAREN, TokenType.LT)
+    for what, piece in pieces:
+        for item in _items(piece) if what == "table" else []:
+            depth = 0
+            for k, tok in enumerate(item):
+                if tok.token_type in OPEN:
+                    depth += 1
+                elif tok.token_type in CLOSE:
+                    depth -= 1
+                elif depth == 0 and k > 1 and word(tok) == "ARRAY":
+                    after = item[k + 1].token_type if k + 1 < len(item) else None
+                    found += [] if after in opens else [tok.start]
+    return found
+
+
 def _statements(text: str, dialect: str) -> _Parts:
     """Each statement of ``text`` with its tokens. The file is cut into statements at the
     tokenizer's semicolons, and in Oracle at a line that holds a slash alone outside
@@ -1257,10 +1287,12 @@ def _statements(text: str, dialect: str) -> _Parts:
     gone: list[tuple[int, int]] = []
     pieces: dict[int, list[tuple[str, list[Token]]]] = {}  # of each part, looked for once
     described: set[int] = set()  # the parts read whole from their words: COMMENT ON
+    arrays: list[int] = []  # the word ARRAY that ends a column's type
     for number, part in enumerate(parts):
         if not part:
             continue
         pieces[number] = _pieces(part)
+        arrays += _array_words(pieces[number], dialect)
         if number not in whole and not _opens_body(part) and not _routine(part):
             says = list(statements(part, dialect, lambda p: _command(scan, p, dialect)))
             said += says
@@ -1268,6 +1300,10 @@ def _statements(text: str, dialect: str) -> _Parts:
                 described.add(number)
             gone += _state_words(pieces[number], dialect) + view_words(part, dialect)
     scan = _blank(scan, gone)
+    for at in arrays:
+        # the same type in the spelling sqlglot reads anywhere in a column list; as long as the
+        # word, so every place stays
+        scan = scan[:at] + "[]   " + scan[at + 5 :]
     out: list[_Part] = []
     for number, part in enumerate(parts):
         if not part or number in described:

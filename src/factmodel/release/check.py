@@ -17,6 +17,9 @@ A derived file of the release is compared with what the installed framework deri
 that framework wrote the release (D-046): a release names the framework and the schemas that
 wrote it in VERSION, and what another version derives is another text. The comparison that is
 not made is said as ``not checked``, with both versions.
+
+With a previous release the report also lists what changed for a consumer between the two
+(``factmodel.release.changes``). The list is printed before the verdict and changes none.
 """
 
 import re
@@ -36,6 +39,7 @@ from factmodel.gate.runner import (
 from factmodel.gate.stages import derived_not_authored, registers
 from factmodel.model.loader import REGISTER_KINDS, LoadIssue, LoadResult, discover
 from factmodel.model.types import Layer
+from factmodel.release import changes
 from factmodel.release.build import NOTES, VERSION_FILE
 from factmodel.schemas.build import SCHEMA_VERSION
 
@@ -298,4 +302,6 @@ def check(root: Path, previous: Path | None = None) -> GateReport:
     issues = tuple(release_issues(root, previous))
     skipped = (*not_checked(previous), *derived_not_compared(root))
     stage = StageResult(STAGE, FAIL if issues else PASS, issues, skipped)
-    return GateReport((*report.stages, stage), report.warnings)
+    # what changed for a consumer is listed and never judged: it is no part of a stage
+    listed = tuple(changes.lines(root, previous)) if previous is not None else ()
+    return GateReport((*report.stages, stage), report.warnings, listed)

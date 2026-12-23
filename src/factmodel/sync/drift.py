@@ -79,7 +79,7 @@ def modelled(
 
 def _nested(fld: SnapshotField) -> tuple[int, str] | None:
     """How deep a list of lists goes and the class of its innermost value, read from the type
-    text (D-046): a snapshot holds a list of lists as the class ``array`` with ``repeated``,
+    text (D-047): a snapshot holds a list of lists as the class ``array`` with ``repeated``,
     and the text keeps the element (``VARCHAR[]`` for a column ``VARCHAR[][]``). None when the
     text does not say so in brackets: the nesting of that read is then not known."""
     depth, text = 1, fld.type
@@ -115,7 +115,7 @@ def same_class(a: SnapshotField, b: SnapshotField) -> bool:
     same class. A list whose element class one read does not know (``array`` without
     ``repeated``) is not told apart from a list of any class, a list of lists among them. Two
     lists of lists are the same when they go as deep and hold the same class at the bottom, or
-    when the type text of one of them does not say (D-046)."""
+    when the type text of one of them does not say (D-047)."""
     (list_a, cls_a), (list_b, cls_b) = _shape(a), _shape(b)
     if not (list_a == list_b and (cls_a is None or cls_b is None or cls_a == cls_b)):
         return False

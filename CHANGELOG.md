@@ -4,6 +4,16 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **`fact probe intake` keeps a retracted record, and rejects a join result whose counts contradict each other (#166, #160).** Two cases in which the command wrote a `confirmed` record that the evidence did not support.
+
+  *A retracted record.* A repeat of a run replaces the record of that run (D-045). When a person had retracted that record, the same results file taken in again wrote it back as `confirmed`, and `named_error` and `superseded_by` were gone. Now a retracted record is never written over. A result of the same run with the counts the record holds is rejected, and the line names the record: `rejected join-match-track-to-genre: the result holds the counts of the retracted record ev-join-match-track-to-genre-2026-10-23 of the same run; the record is kept as it is`. A result of the same run with other counts is written beside it as `<probe-id>@<date>_2.yaml`, and the command says so: `1 beside a retracted record of the same run, with other counts: the retracted record is kept as it is`. A record that is not retracted is replaced as before.
+
+  *Counts that contradict each other.* A `join_match` result with `target_rows: 0` and `orphans_right: 3` was taken in as `confirmed` and the fact gained it as evidence, although the join table of a layer shows no count for such a record (#86). Now such a result is rejected, as a result with no usable number is: a count that is not a whole number, `orphans_left` above `source_rows`, `orphans_right` above `target_rows`, or `source_rows` above the `row_count` of the source entity when the same results file holds it. The line says which: `rejected join-match-track-to-genre: the counts contradict each other (orphans_right is 3, above target_rows, 0), so the result counts nothing`.
+
+  **What changes for a model that exists**
+
+  Nothing until the next intake. A results file that holds such a join line now gets a `rejected` line where it got a record; the command still ends with exit code 0. A record written by hand with such counts is not judged by this change: `fact status` still counts its join as measured.
+
 - **`fact probe intake` takes a citation out of a fact when the record no longer confirms it (#74).** A repeat of a run replaces the record of that run under the same evidence ID (D-045). When the first result was in range, the fact its probe tests cited the ID; when the repeat read no row or was out of range, the record changed and the citation stayed. On the Chinook example, one result with every count 0 for `join-match-invoice-line-to-track`, dated as the committed run, left the relationship citing a record that says `The probe read no row, so the result confirms nothing (D-032)`, and `fact check` passed. D-032 item 3 says no fact cites such a record. Intake only ever added a citation.
 
   Now the command takes the ID out of the fact the probe tests when the record it writes under that ID read no row or is out of range, and says so: `1 citation removed: ...` and `no longer cited invoice_line.to-track: ev-join-match-invoice-line-to-track-2026-10-23`. A finding that cites the record, another fact that cites it, and a citation of another record are not touched. A result that confirms again is cited again. A second intake of the same file changes nothing.

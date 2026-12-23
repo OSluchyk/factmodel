@@ -531,24 +531,40 @@ def made_by(probe: Probe, record: EvidenceRecord) -> bool | None:
     return record.probe_fingerprint == fingerprint(probe)
 
 
-def results_of(probe: Probe, records: Iterable[EvidenceRecord]) -> list[EvidenceRecord]:
-    """The records that stand as results of the probe as it is now (D-033), oldest first, by
-    ``read_on`` then ID. A retracted record is none. A record that names the probe's
-    fingerprint is one, and one that names another is none: it is the result of another query.
-    A record that names no fingerprint is one only while no record of the probe, not
-    retracted, names a fingerprint: once the probe has results that say which query made
-    them, a record that does not say cannot stand in for one of them that was set aside."""
-    live = sorted(
-        (r for r in records if r.status != "retracted"), key=lambda r: (str(r.read_on), r.id)
-    )
-    named = any(r.probe_fingerprint is not None for r in live)
-    return [r for r in live if made_by(probe, r) or (not named and made_by(probe, r) is None)]
-
-
 def on_counted_data(record: EvidenceRecord, treat: bool) -> bool:
     """Whether the record is on data the model counts (D-039): ``representative``, or any
     data when the model sets ``treat_synthetic_as_representative`` (``treat``)."""
     return treat or record.data_quality == "representative"
+
+
+def results_of(
+    probe: Probe, records: Iterable[EvidenceRecord], treat: bool = False
+) -> list[EvidenceRecord]:
+    """The records that stand as results of the probe as it is now (D-033, D-041), oldest
+    first, by ``read_on`` then ID. A retracted record is none. A record that names the probe's
+    fingerprint is one, and one that names another is none: it is the result of another query.
+    A record that names no fingerprint is one while no record of the probe, not retracted,
+    names a fingerprint: once the probe has results that say which query made them, a record
+    that does not say cannot stand in for one of them that was set aside.
+
+    D-041: a record that names none, on data the model counts (``on_counted_data``, with
+    ``treat`` as the model sets it), is one too while every record that names a fingerprint is
+    on other data and names the fingerprint of the probe as it is now. A result on a test
+    fixture then says nothing against it, and no record shows that the probe changed. Once a
+    record names another fingerprint the probe is seen to have changed, and it stands no
+    longer."""
+    live = sorted(
+        (r for r in records if r.status != "retracted"), key=lambda r: (str(r.read_on), r.id)
+    )
+    named = [r for r in live if r.probe_fingerprint is not None]
+    beside = all(made_by(probe, r) and not on_counted_data(r, treat) for r in named)
+
+    def stands(record: EvidenceRecord) -> bool:
+        if record.probe_fingerprint is not None:
+            return bool(made_by(probe, record))
+        return not named or (beside and on_counted_data(record, treat))
+
+    return [r for r in live if stands(r)]
 
 
 def speaks(records: Iterable[EvidenceRecord], treat: bool) -> EvidenceRecord | None:

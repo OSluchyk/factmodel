@@ -80,6 +80,7 @@ def _made_before(model: Model, refs: list[str]) -> list[tuple[str, str, bool]]:
     """(record, probe, whether it names a fingerprint) of each cited record, not retracted,
     that does not stand as a result of its probe as it is now (``probes.results_of``), when no
     cited record of that probe does."""
+    treat = bool(model.config and model.config.treat_synthetic_as_representative)
     standing: dict[str, set[str]] = {}
     current: set[str] = set()
     before: list[tuple[str, str, bool]] = []
@@ -90,7 +91,7 @@ def _made_before(model: Model, refs: list[str]) -> list[tuple[str, str, bool]]:
             continue
         if probe.id not in standing:
             mine = (r for r in model.evidence.values() if r.probe == probe.id)
-            standing[probe.id] = {r.id for r in results_of(probe, mine)}
+            standing[probe.id] = {r.id for r in results_of(probe, mine, treat)}
         if ref in standing[probe.id]:
             current.add(probe.id)
         else:

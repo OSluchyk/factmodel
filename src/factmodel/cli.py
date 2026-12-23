@@ -633,6 +633,26 @@ def probe_render(
         typer.echo(f"{path.relative_to(root).as_posix()}: {_n(len(probes), 'probe')}{note}")
 
 
+def _counts_of(path: Path) -> set[str]:
+    """The probes for which a results file holds a result line (a ``measurement``).
+
+    A file that is not there holds none, and a line that does not read holds none.
+    """
+    try:
+        text = path.read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return set()
+    held: set[str] = set()
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and "measurement" in row and isinstance(row.get("probe"), str):
+            held.add(row["probe"])
+    return held
+
+
 @probe_app.command("run")
 def probe_run(
     source_id: Annotated[str, typer.Option("--source", help="A source with a dsn_env.")],
@@ -685,10 +705,27 @@ def probe_run(
             err=True,
         )
         raise typer.Exit(1)
+    name = path.relative_to(root).as_posix()
+    broken = [str(r["probe"]) for r in results if "error" in r]
+    kept = _counts_of(path).intersection(broken)
+    if kept:
+        # D-044: the file of the day holds a count for a probe that failed now
+        typer.echo(
+            f"{_n(len(queries), 'probe')} run, {failed} failed: {name} holds a count of an "
+            f"earlier run for {len(kept)} of the failed; no file written",
+            err=True,
+        )
+        for probe_id in broken:
+            note = ": its count is kept" if probe_id in kept else ""
+            typer.echo(f"  failed {probe_id}{note}", err=True)
+        raise typer.Exit(1)
     repo.write_text_if_changed(path, "".join(json.dumps(r, sort_keys=False) + "\n" for r in rows))
-    typer.echo(
-        f"{_n(len(queries), 'probe')} run, {failed} failed: {path.relative_to(root).as_posix()}"
-    )
+    typer.echo(f"{_n(len(queries), 'probe')} run, {failed} failed: {name}")
+    if broken:
+        # D-044: a run in which a probe failed is not a success, whatever it wrote
+        for probe_id in broken:
+            typer.echo(f"  failed {probe_id}", err=True)
+        raise typer.Exit(1)
 
 
 @probe_app.command("intake")

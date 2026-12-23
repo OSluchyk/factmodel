@@ -560,3 +560,35 @@ def test_a_list_read_without_its_element_class_is_no_difference() -> None:
         ("array of text", "array of integer")
     ]
     assert differs(obj("text", False), obj("array", False)) == [("text", "array")]
+
+
+def test_an_object_whose_own_name_holds_a_dot_is_paired(tmp_path: Path) -> None:
+    """#93: the object ``geo.areas`` (a quoted name) and ``physical_name: geo.areas``. The
+    whole name is tried first; its last part, ``areas``, names no object here."""
+    root, url = toy._model(tmp_path)
+    declared = DECLARED.replace("areas (area_code TEXT, area_title TEXT)", '"geo.areas" (x TEXT)')
+    assert declared != DECLARED
+    _declare(tmp_path, root, "ddl", declared)
+    with sqlite3.connect(tmp_path / "stats.db") as conn:
+        conn.executescript('ALTER TABLE areas RENAME TO "geo.areas"')
+    _edit(root, "physical_name: areas", "physical_name: geo.areas", "physical/entities/areas.yaml")
+    _edit(root, "status: draft", "status: reviewed", LAYER)
+    _snapshot(root, "ddl")
+    _snapshot(root, "stats-db", url=url)
+    result = _sync(root, "--fail-on", "used")
+    rows = [row for row in _rows(root) if row[0] == "geo.areas"]
+    assert rows and {row[5] for row in rows} == {"areas"}, result.output
+    assert result.exit_code == 1, result.output
+    assert ["areas"] in [f.about for f in _findings(root)]
+
+
+def test_the_last_part_is_tried_when_no_object_has_the_whole_name(tmp_path: Path) -> None:
+    """``geo.areas`` beside the objects ``areas`` only: the schema ``geo``, as before."""
+    root, url = toy._model(tmp_path)
+    _declare(tmp_path, root, "ddl", DECLARED.replace("area_title TEXT", "x TEXT"))
+    _edit(root, "physical_name: areas", "physical_name: geo.areas", "physical/entities/areas.yaml")
+    _snapshot(root, "ddl")
+    _snapshot(root, "stats-db", url=url)
+    _sync(root)
+    rows = [row for row in _rows(root) if row[0] == "areas"]
+    assert rows and {row[5] for row in rows} == {"areas"}

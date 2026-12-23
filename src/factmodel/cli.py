@@ -732,17 +732,6 @@ def probe_intake(
             f"{len(out.beside)} on data the model does not count as representative, beside a "
             "record on data it counts: these results do not speak for their probes (D-039)"
         )
-    if out.set_aside:
-        typer.echo(
-            f"{len(out.set_aside)} on data the model does not count as representative speak "
-            "for their probes now: each names a probe fingerprint and the records on data the "
-            "model counts name none, so those records no longer stand (D-033). Run these "
-            "probes on the representative data and take the results in; to keep such records "
-            "standing, run fact migrate --stamp-probe-fingerprints before a file like this "
-            "is taken in"
-        )
-    for probe_id in out.set_aside:
-        typer.echo(f"  speaks now {probe_id}")
     for reason in out.rejected:
         typer.echo(f"  rejected {reason}")
 

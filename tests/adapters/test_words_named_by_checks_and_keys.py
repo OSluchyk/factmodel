@@ -1,0 +1,299 @@
+"""A column named by a word of the language (``alter``, ``between``, ``drop``) that a check or
+a key names again, and a key that ``ALTER TABLE`` adds on such a column. PostgreSQL and DuckDB
+take such a word as a name without quotes; sqlglot reads it at the head of a column and
+nowhere else. The reader holds the column and the key as it does for a plain name. DuckDB
+judges in process, PostgreSQL when ``FACT_PG_DSN`` is set; each engine is asked about the words
+below, and with ``FACT_NAME_GRID=1`` about every word of the dialect's tokenizer."""
+
+import os
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+import duckdb
+import pytest
+from sqlglot.dialects.dialect import Dialect
+
+from factmodel.adapters import git
+from factmodel.adapters.base import AdapterError
+from factmodel.adapters.git import read_ddl
+from tests.adapters.helpers import PG_DSN, needs_pg
+
+WHOLE = os.environ.get("FACT_NAME_GRID") == "1"
+# words an engine takes as the name of a column that sqlglot reads as syntax in a check or a
+# key, and words it reads as a name there; the nine DuckDB reads as a value or a type
+WORDS = [
+    *("alter", "between", "drop", "glob", "insert", "partitioned_by", "qualify", "regexp"),
+    *("revoke", "rlike", "rollback", "uncache", "xor", "values", "force", "grant", "install"),
+    *("name", "date", "type", "comment", "index", "key", "text", "left", "replace", "plain"),
+    *("current_catalog", "current_date", "current_time", "current_timestamp", "current_user"),
+    *("localtime", "localtimestamp", "session_user", "map"),
+]
+OTHER = "CREATE TABLE o ({w} INT PRIMARY KEY, a INT, UNIQUE (a, {w}));\n"
+FORMS = [
+    "CREATE TABLE t ({w} INT CHECK ({w} > 0), n INT);",
+    "CREATE TABLE t ({w} INT, n INT, CHECK ({w} > 0));",
+    "CREATE TABLE t ({w} INT NOT NULL, n INT, PRIMARY KEY ({w}));",
+    "CREATE TABLE t ({w} INT, n INT, CONSTRAINT u UNIQUE (n, {w}), CHECK (n > {w} OR {w} = 1));",
+    OTHER + "CREATE TABLE t ({w} INT REFERENCES o ({w}), n INT,"
+    " FOREIGN KEY (n, {w}) REFERENCES o (a, {w}));",
+    "CREATE TABLE t ({w} INT CHECK ({w} BETWEEN 1 AND 2 AND n BETWEEN {w} AND {w}), n INT,"
+    " CHECK ({w} IS NULL OR {w} IN (1, 2) OR n = ({w})));",
+    "CREATE TABLE t ({w} INT NOT NULL, n INT);\nALTER TABLE t ADD PRIMARY KEY ({w});",
+    "CREATE TABLE t ({w} INT NOT NULL, n INT);\nALTER TABLE t ADD CONSTRAINT u UNIQUE ({w}, n);",
+    "CREATE TABLE t ({w} INT NOT NULL, n INT);\nALTER TABLE t ADD UNIQUE ({w});",
+    OTHER + "CREATE TABLE t ({w} INT, n INT);\n"
+    "ALTER TABLE t ADD CONSTRAINT f FOREIGN KEY (n, {w}) REFERENCES o (a, {w});",
+]
+Held = tuple[list[str], list[tuple[str, tuple[str, ...]]]]
+
+
+def _words(dialect: str) -> list[str]:
+    if not WHOLE:
+        return WORDS
+    keywords = Dialect.get_or_raise(dialect).tokenizer_class.KEYWORDS
+    return sorted({k.lower() for k in keywords if k.replace("_", "").isalpha()} | set(WORDS))
+
+
+def _read(text: str, dialect: str) -> tuple[Held | None, list[str], list[int]]:
+    """The columns and the keys of ``t`` as the reader gives them, and what it lists."""
+    in_part: list[str] = []
+    not_read: list[int] = []
+    objects, _ = read_ddl(text, dialect, True, not_read=not_read, in_part=in_part)
+    t = next((o for o in objects if o["name"] == "t"), None)
+    if t is None:
+        return None, in_part, not_read
+    keys = sorted((k["constraint_type"], tuple(k["fields"])) for k in t.get("constraints", []))
+    return ([f["name"] for f in t["fields"]], keys), in_part, not_read
+
+
+def _duckdb(text: str) -> Held | None:
+    kinds = {"PRIMARY KEY": "primary_key", "UNIQUE": "unique", "FOREIGN KEY": "foreign_key"}
+    query = (
+        "SELECT constraint_type, constraint_column_names FROM duckdb_constraints() "
+        "WHERE table_name = 't' AND constraint_type IN ('PRIMARY KEY', 'UNIQUE', 'FOREIGN KEY')"
+    )
+    with duckdb.connect() as conn:
+        try:
+            conn.execute(text)
+        except duckdb.Error:
+            return None
+        columns = [row[0] for row in conn.execute("DESCRIBE t").fetchall()]
+        keys = sorted((kinds[kind], tuple(names)) for kind, names in conn.execute(query).fetchall())
+    return columns, keys
+
+
+def _postgres(conn: Any, text: str) -> Held | None:
+    import psycopg
+
+    kinds = {"p": "primary_key", "u": "unique", "f": "foreign_key"}
+    columns = (
+        "SELECT attname FROM pg_attribute "
+        "WHERE attrelid = 't'::regclass AND attnum > 0 ORDER BY attnum"
+    )
+    keys = (
+        "SELECT contype, ARRAY(SELECT attname FROM unnest(conkey) WITH ORDINALITY AS k (n, o) "
+        "JOIN pg_attribute ON attrelid = conrelid AND attnum = n ORDER BY o) "
+        "FROM pg_constraint WHERE conrelid = 't'::regclass AND contype IN ('p', 'u', 'f')"
+    )
+    try:
+        with conn.transaction(force_rollback=True):
+            conn.execute(text)
+            names = [row[0] for row in conn.execute(columns).fetchall()]
+            held = sorted((kinds[kind], tuple(on)) for kind, on in conn.execute(keys).fetchall())
+    except psycopg.Error:
+        return None
+    return names, held
+
+
+def _findings(dialect: str, engine: Callable[[str], Held | None]) -> tuple[list[str], set[str]]:
+    """Each text the engine takes that the reader reads otherwise or lists, and the words the
+    engine took in a check and in a key."""
+    found, taken = [], set()
+    for word in _words(dialect):
+        held = [engine(form.format(w=word)) for form in FORMS]
+        if held[0] is not None and held[2] is not None:
+            taken.add(word)
+        for form, want in zip(FORMS, held, strict=True):
+            text = form.format(w=word)
+            if want is not None and _read(text, dialect) != (want, [], []):
+                found.append(f"{text!r}: {_read(text, dialect)}, the engine holds {want}")
+    return found, taken
+
+
+def test_duckdb_holds_each_column_and_key_as_the_reader_gives_it() -> None:
+    found, taken = _findings("duckdb", _duckdb)
+    assert found == []
+    wanted = {"alter", "between", "drop", "force", "grant", "insert", "install", "regexp"}
+    assert wanted | {"revoke", "rollback", "xor", "current_date", "map"} <= taken
+
+
+@needs_pg
+def test_postgresql_holds_each_column_and_key_as_the_reader_gives_it() -> None:
+    import psycopg
+
+    assert PG_DSN is not None
+    name = f"fact_words_{uuid.uuid4().hex}"
+    with psycopg.connect(PG_DSN, autocommit=True) as server:
+        server.execute(f"CREATE DATABASE {name}")  # type: ignore[call-overload]
+        try:
+            with psycopg.connect(PG_DSN, dbname=name, autocommit=True) as conn:
+                found, taken = _findings("postgres", lambda text: _postgres(conn, text))
+        finally:
+            server.execute(f"DROP DATABASE {name}")  # type: ignore[call-overload]
+    assert found == []
+    wanted = {"alter", "between", "drop", "glob", "insert", "qualify", "regexp", "revoke"}
+    assert wanted | {"rlike", "rollback", "uncache", "xor", "partitioned_by"} <= taken
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+def test_the_word_as_an_operator_stays_one(dialect: str) -> None:
+    """Beside a column named ``between`` the word between two values is the operator."""
+    text = (
+        "CREATE TABLE t (between INT, n INT, name INT, PRIMARY KEY (between),"
+        " CHECK (n BETWEEN 1 AND 2 AND between BETWEEN n AND between"
+        " AND name BETWEEN 1 AND between AND (n) BETWEEN 1 AND 2));"
+    )
+    want = (["between", "n", "name"], [("primary_key", ("between",))])
+    assert _read(text, dialect) == (want, [], [])
+    assert _duckdb(text) == want
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+def test_the_case_the_file_writes_is_kept(dialect: str) -> None:
+    text = "CREATE TABLE t (Alter INT CHECK (ALTER > 0), DROP INT, UNIQUE (DROP, Alter));"
+    assert _read(text, dialect) == ((["Alter", "DROP"], [("unique", ("DROP", "Alter"))]), [], [])
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+def test_a_table_read_by_its_items_keeps_the_column_and_the_key(dialect: str) -> None:
+    """Another item does not read, so each item is read alone: the key list holds the name."""
+    text = "CREATE TABLE t (alter INT CHECK (alter > 0), n INT FOO BAR, PRIMARY KEY (alter));"
+    held, in_part, not_read = _read(text, dialect)
+    assert held == (["alter", "n"], [("primary_key", ("alter",))])
+    assert (in_part, not_read) == (["t", "t.n"], [])
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+def test_a_statement_that_reads_neither_way_keeps_its_first_reason(dialect: str) -> None:
+    for text in ("CREATE TABLE t (alter INT, PRIMARY KEY (alter)", "ALTER TABLE t ADD KEY (drop"):
+        with pytest.raises(git.ParseError) as first:
+            git.sqlglot.parse(text, read=dialect)
+        with pytest.raises(git.ParseError) as raised:
+            git._parse(text, dialect)
+        assert str(raised.value) == str(first.value)
+    with pytest.raises(AdapterError, match=r"^1:"):
+        read_ddl("CREATE TABLE t (alter INT, PRIMARY KEY (alter)", dialect, True)
+
+
+def test_a_statement_sqlglot_reads_is_parsed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The words are looked for only after sqlglot refused the statement as it is written."""
+    looked = [0]
+    words = git._keywords_as_names
+
+    def counted(*args: Any) -> Any:
+        looked[0] += 1
+        return words(*args)
+
+    monkeypatch.setattr(git, "_keywords_as_names", counted)
+    read_ddl(
+        "CREATE TABLE t (name INT CHECK (name > 0), n INT, PRIMARY KEY (name));", "postgres", True
+    )
+    assert looked[0] == 0
+    read_ddl(
+        "CREATE TABLE t (drop INT CHECK (drop > 0), n INT, PRIMARY KEY (drop));", "postgres", True
+    )
+    assert looked[0] == 1
+
+
+@pytest.mark.parametrize("dialect", ["redshift", "tsql", "snowflake", "bigquery"])
+def test_other_dialects_read_as_before(dialect: str) -> None:
+    """No engine of these was asked which words it takes as a name: the table is listed."""
+    held, in_part, _ = _read(
+        "CREATE TABLE t (alter INT NOT NULL, n INT, PRIMARY KEY (alter));", dialect
+    )
+    assert held == (["alter", "n"], [])
+    assert in_part == ["t"]
+
+
+# --- DuckDB: a key that ALTER TABLE adds on a word sqlglot reads as a value or a type ------
+
+
+def test_duckdb_a_key_from_alter_table_names_every_such_column() -> None:
+    text = (
+        "CREATE TABLE o (map INT, localtime INT, PRIMARY KEY (map, localtime));\n"
+        "CREATE TABLE t (map INT NOT NULL, current_date INT NOT NULL, session_user INT, n INT);\n"
+        "ALTER TABLE t ADD PRIMARY KEY (map, current_date);\n"
+        "ALTER TABLE t ADD CONSTRAINT f FOREIGN KEY (map, session_user)"
+        " REFERENCES o (map, localtime);\n"
+    )
+    in_part: list[str] = []
+    not_read: list[int] = []
+    objects, _ = read_ddl(text, "duckdb", True, not_read=not_read, in_part=in_part)
+    held = [
+        (k["constraint_type"], k["fields"], (k.get("references") or {}).get("fields"))
+        for k in objects[1]["constraints"]
+    ]
+    assert sorted(held, reverse=True) == [
+        ("primary_key", ["map", "current_date"], None),
+        ("foreign_key", ["map", "session_user"], ["map", "localtime"]),
+    ]
+    assert (in_part, not_read) == ([], [])
+
+
+def test_duckdb_the_word_as_a_value_in_an_alter_table_stays_one() -> None:
+    text = (
+        "CREATE TABLE t (d DATE, n INT);\n"
+        "ALTER TABLE t ALTER COLUMN d SET DEFAULT current_date;\n"
+        "ALTER TABLE t ADD CONSTRAINT u UNIQUE (n);\n"
+    )
+    held, in_part, not_read = _read(text, "duckdb")
+    assert held == (["d", "n"], [("unique", ("n",))])
+    assert (in_part, not_read) == ([], [])
+    assert _duckdb(text) == held
+
+
+TABLE = "CREATE TABLE p (current_date INT, map INT, localtime INT, k INT);\n"
+# a view, the columns DuckDB gives it, and the columns the reader holds (None: no object)
+VIEWS: list[tuple[str, list[str], list[str] | None]] = [
+    ("CREATE VIEW t AS SELECT current_date, k FROM p;", ["current_date", "k"], ["k"]),
+    ("CREATE VIEW t AS SELECT localtime, k AS n FROM p;", ["localtime", "n"], ["n"]),
+    ("CREATE VIEW t (current_date, k) AS SELECT k, k FROM p;", ["current_date", "k"], ["k"]),
+    ("CREATE VIEW t AS SELECT map, k FROM p;", ["map", "k"], None),
+    ("CREATE VIEW t (map, k) AS SELECT k, k FROM p;", ["map", "k"], None),
+    (
+        "CREATE VIEW t AS SELECT current_date, map, k AS n FROM p;",
+        ["current_date", "map", "n"],
+        None,
+    ),
+]
+
+
+@pytest.mark.parametrize(("view", "made", "held"), VIEWS)
+def test_duckdb_a_view_that_names_such_a_column_is_listed_and_reads_when_quoted(
+    view: str, made: list[str], held: list[str] | None
+) -> None:
+    """In a query the word is also the value (``SELECT current_date`` is the day), so the view
+    is listed, never guessed: without the column, or as a statement not read."""
+    with duckdb.connect() as conn:
+        conn.execute(TABLE + view)
+        assert [row[0] for row in conn.execute("DESCRIBE t").fetchall()] == made
+    got, in_part, not_read = _read(TABLE + view, "duckdb")
+    if held is None:
+        assert (got, in_part, not_read) == (None, [], [2])
+    else:
+        assert (got, in_part, not_read) == ((held, []), ["t"], [])
+    quoted = view
+    for name in ("current_date", "localtime", "map"):
+        quoted = quoted.replace(name, f'"{name}"')
+    assert _read(TABLE + quoted, "duckdb") == ((made, []), [], [])
+
+
+def test_duckdb_such_a_column_written_after_its_table_reads_in_a_view() -> None:
+    view = "CREATE VIEW t AS SELECT p.current_date, p.map, p.localtime FROM p;"
+    assert _read(TABLE + view, "duckdb") == ((["current_date", "map", "localtime"], []), [], [])
+
+
+def test_duckdb_a_table_made_by_a_query_gives_no_object_as_before() -> None:
+    text = TABLE + "CREATE TABLE t AS SELECT current_date, map, k AS n FROM p;"
+    assert _read(text, "duckdb") == (None, [], [2])

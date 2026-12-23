@@ -45,6 +45,7 @@ SAID = "adapters/test_held_or_said.py"
 WORDS = "adapters/test_names_that_are_words.py"
 MADE = "adapters/test_created_types.py"
 CATALOG = "adapters/test_catalog_types.py"
+CHECKS = "adapters/test_words_named_by_checks_and_keys.py"
 
 # words of the page -> the tests that hold them
 STATEMENTS: dict[str, list[str]] = {
@@ -232,7 +233,7 @@ STATEMENTS: dict[str, list[str]] = {
     "The snapshot holds its table or its column in another case only": [
         f"{SAID}::test_a_description_joins_from_any_file_or_is_named"
     ],
-    "`interval day to second(3)` gives `interval day to second`": [
+    "PostgreSQL `oid[]` gives `oid`": [
         f"{ITEMS}::test_a_type_pg_dump_writes_is_cut_to_what_sqlglot_reads"
     ],
     "An inline index or another table-level item sqlglot does not read is dropped": [
@@ -533,6 +534,22 @@ LIMITS: dict[tuple[str, str], list[str]] = {
     ): [f"{WORDS}::test_a_column_sqlglot_takes_for_a_value_is_said_and_reads_when_quoted"],
     (
         (
+            "DuckDB: a view whose query, or whose list of names, holds a column named with a word "
+            "sqlglot reads as a value or a type (`current_date`, `localtime`, `map` and six more)"
+        ),
+        (
+            "With `map` the statement is listed under `statements_not_read`. With another of the "
+            "words the view is held without that column and listed under `read_in_part`. In a "
+            "query the word is also the value: `SELECT current_date` is the day. A table written "
+            "with its columns holds such a column and a key on it, from the table or from `ALTER "
+            "TABLE`. Quote the name, or write it after its table: `p.current_date`."
+        ),
+    ): [
+        f"{CHECKS}::test_duckdb_a_view_that_names_such_a_column_is_listed_and_reads_when_quoted",
+        f"{CHECKS}::test_duckdb_a_key_from_alter_table_names_every_such_column",
+    ],
+    (
+        (
             "A type no file creates with a name that sqlglot knows: T-SQL `[Name]`, Oracle "
             "`money`, or DuckDB `uint` when the file of its `CREATE TYPE` is not read"
         ),
@@ -594,7 +611,7 @@ def test_every_item_and_row_of_the_page_names_a_test_that_exists() -> None:
         if line.startswith("- ")
         or (line.startswith("| ") and not line.startswith(("| ---", "| List", "| Cause", "| In ")))
     ]
-    assert len(lines) == 10 + 6 + 15 + 13 + 12 + 18 + 4
+    assert len(lines) == 10 + 6 + 15 + 13 + 12 + 19 + 4
     for line in lines:
         assert line in limits or any(words in line for words in STATEMENTS), f"no test for: {line}"
 

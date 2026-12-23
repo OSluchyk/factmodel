@@ -61,8 +61,12 @@ def _named(ctx: GateContext, known: set[str]) -> list[LoadIssue]:
             continue
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
-        except (OSError, UnicodeDecodeError):
-            continue  # the yaml stage says it of a model file; other text is not read
+        except (OSError, UnicodeDecodeError) as error:
+            # the yaml stage says it of a model file; other text is not read
+            opened = isinstance(error, UnicodeDecodeError)
+            why = "the file is not UTF-8 text" if opened else "the file cannot be opened"
+            ctx.skip(STAGE, name, "that every register ID named in the file is an entry", why)
+            continue
         for number, line in enumerate(lines, start=1):
             for match in MENTION.finditer(line):
                 found = match.group()

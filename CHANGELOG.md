@@ -4,6 +4,12 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **`fact check` no longer ends in a traceback when a key of a model file holds a value of the wrong shape (#170).** A file that is YAML that reads, with a text where a list is expected (`measures: none` in a layer, `fields: none` in an entity), a text where a map is expected (`grain: one row`), a map where a list is expected, a number in `applies_to` of a hazard or in `records` of an evidence file, or a `kind` that is a list, ended the command in a Python traceback with exit 1: no stage and no verdict were printed. The `schema` stage would have named the file and the key, but the reference checks of the loader walked the file first and raised. Every command that loads the model ended the same way. Now the reference checks of a file that does not fit its schema end without a word where they cannot walk its shape, and the `privacy` stage reads `records` only when it is a list. The gate prints every stage, `schema` fails with the file, the place and the message of the schema, and the verdict is `gate: fail`. A defect fix (D-018).
+
+  **What changes for a model that exists**
+
+  - Nothing for a model whose files fit their schemas: the reference checks walk such a file as before.
+  - A file that does not fit its schema and can be walked still gets its reference findings beside the schema finding, as before. Where its shape cannot be walked, the reference findings of that file that come after the place are not printed until the schema finding is fixed.
 - **`fact sync` reads a list of lists written with a space in its brackets, and the DDL reader says so when a line of another engine becomes a column (#168, #165).**
 
   - DuckDB takes `INT[ ][ ]`, with whitespace inside the brackets, and holds `INTEGER[][]`. The `git` adapter keeps the type text as the file writes it, and `fact sync` read the depth of a list of lists and the class at its bottom (D-047) only from `x[]` and `x[3]`. So for such a column the nesting was not known and equalled any list of lists: a change from `INT[ ][ ]` to `VARCHAR[ ][ ]`, or to `INT[ ][ ][ ]`, was a `type_text_change` with `no_effect`. The brackets are now read with whitespace inside them, and the change is a `type_class_change`, as it is when written without the spaces. D-047 is not changed: the text was always a list in brackets.

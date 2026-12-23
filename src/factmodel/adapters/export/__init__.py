@@ -38,7 +38,7 @@ from factmodel.adapters.base import (
     unheld,
     warehouse_pin,
 )
-from factmodel.adapters.types import type_class
+from factmodel.adapters.types import element, type_class
 from factmodel.model.types import Snapshot, Source
 
 STANDARD_VIEWS = (
@@ -126,14 +126,16 @@ def standard_fields(columns: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for column in _ordered(columns):
         type_text = str(column["data_type"])
-        out.append(
-            {
-                "name": column["column_name"],
-                "type": type_text,
-                "type_class": type_class(type_text),
-                "nullable": yes(column.get("is_nullable", "YES")),
-            }
-        )
+        inner = element(type_text)
+        item = {
+            "name": column["column_name"],
+            "type": inner or type_text,
+            "type_class": type_class(inner or type_text),
+            "nullable": yes(column.get("is_nullable", "YES")),
+        }
+        if inner:
+            item["repeated"] = True
+        out.append(item)
     return out
 
 

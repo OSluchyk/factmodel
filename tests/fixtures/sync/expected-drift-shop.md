@@ -12,6 +12,7 @@
 | legacy_carts | - | dropped_object | lost_fact | legacy_carts | gone |
 | orders | - | constraint_change | changed_fact | orders | removed foreign_key(customer_id) -> customers(customer_id) |
 | orders | note | dropped_field | lost_fact | orders | - |
+| orders | tags | type_class_change | changed_fact | orders | text -> array of text |
 | orders | total | nullability_change | changed_fact | orders | nullable false -> true |
 | refunds | - | new_object | new_fact | - | draft entity refunds |
 | tmp_import | - | dropped_object | no_effect | - | gone |

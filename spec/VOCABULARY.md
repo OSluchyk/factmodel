@@ -793,12 +793,14 @@ Example probe result: `probe: join-orders-users`, `measurement: {match_rate: 1.0
 | `dropped_object` | A modelled object, or one in the previous snapshot, that the latest does not have. | `lost_fact` (finding) |
 | `new_field` | A field the previous snapshot did not have. | `new_fact` (draft) |
 | `dropped_field` | A field that is gone. | `lost_fact` (finding) |
-| `type_class_change` | The field's `type_class` changed (D-013). | `changed_fact` |
+| `type_class_change` | The field's `type_class` changed (D-013), or the field turned from one value into a list of values or back (`repeated`). | `changed_fact` |
 | `type_text_change` | The type text changed within the same class. | `no_effect`, listed |
 | `nullability_change` | The field became nullable or not nullable. | `changed_fact` |
 | `constraint_change` | A declared key or foreign key appeared, disappeared or changed. | `changed_fact` |
 
 A change to an object nobody has modelled yet is `no_effect`; the object's draft carries it.
+
+An entity models an object of its source's snapshot when its `physical_name`, without its schema, is the name of the object: a snapshot names an object without its schema, so `physical_name: sales.orders` is the object `orders`. When the snapshot itself holds an object named `sales.orders`, the whole name is taken. Two entities of one source whose names differ only in the schema cannot be told apart: `fact sync` stops, says both and writes nothing. Two entities with the same `physical_name` describe one table twice and do not stop it.
 
 ```yaml vocabulary:drift_kind
 - new_object
@@ -817,7 +819,7 @@ A change to an object nobody has modelled yet is `no_effect`; the object's draft
 | --- | --- |
 | `only_in_b` | An object, or a field of an object both hold, that B has and A does not. |
 | `only_in_a` | An object, or a field of an object both hold, that A has and B does not. |
-| `type_class_differs` | The same field with another `type_class` (D-013), or a list of values on one side and one value on the other (`repeated`). The text of the type is not compared. |
+| `type_class_differs` | The same field with another `type_class` (D-013), or a list of values on one side and one value on the other (`repeated`), by the rule under **Type class**. The text of the type is not compared. |
 | `nullability_differs` | The same field, required on one side and nullable on the other. |
 | `constraint_differs` | A declared key or foreign key that one side holds and the other does not. One item per object. |
 
@@ -889,6 +891,8 @@ Example: a BigQuery primary key on `orders.order_id` is `{constraint_type: prima
 ```
 
 Example: `INT64` (BigQuery), `integer` (PostgreSQL) and `INTEGER` (SQLite) are all `integer`.
+
+**A list of values (D-040).** Every adapter writes a list as the type and the class of its element, with `repeated: true`: `tags TEXT[]` is `type: TEXT`, `type_class: text`, `repeated: true`, from DDL and from the catalog alike. The class `array` without `repeated` is for a list whose element the read does not know (an engine that keeps none, a created type that is a list, a snapshot of an older version). With `repeated: true` it is a list of lists. PostgreSQL keeps no count of dimensions, so its catalog and its DDL reader both give `INT[][]` as a list of `integer`. Two reads of a field say the same class when both hold one value or both hold a list, and the class is the same; a list whose element one of the reads does not know is not told apart from a list of any class. `fact sync` uses this rule for `type_class_change` and for `type_class_differs`, and writes a list as `array of <class>`.
 
 **Key type class.** The type classes a column may have to be tried as a key or as a join end by `fact propose` (keys and joins measured on data). Inexact numbers, booleans, structured and binary values are never keys.
 

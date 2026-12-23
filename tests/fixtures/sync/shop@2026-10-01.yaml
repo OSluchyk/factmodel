@@ -48,6 +48,10 @@ objects:
     type: numeric
     type_class: decimal
     nullable: false
+  - name: tags
+    type: text
+    type_class: text
+    nullable: true
   - name: note
     type: text
     type_class: text

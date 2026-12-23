@@ -793,6 +793,13 @@ def probe_intake(
         )
     for line in out.second:
         typer.echo(f"  beside {line}")
+    if out.beside_retracted:
+        typer.echo(
+            f"{len(out.beside_retracted)} beside a retracted record of the same run, with "
+            "other counts: the retracted record is kept as it is"
+        )
+    for line in out.beside_retracted:
+        typer.echo(f"  beside {line}")
     if out.uncited:
         typer.echo(
             f"{_n(len(out.uncited), 'citation')} removed: the record under that ID read no row "

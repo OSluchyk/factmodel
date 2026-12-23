@@ -154,7 +154,7 @@ Probes return counts only. Results are saved with a pin (engine, dataset, date) 
 
 The model goes stale in three ways: the platform changes, a source changes, or a person answers a question. FactModel handles each with a trigger, not a calendar alone.
 
-1. **Sync.** `fact sync` re-reads every source at its current version and diffs the facts against their pins. New tables, dropped columns, changed types and moved commits become a drift report.
+1. **Sync.** `fact snapshot --source <id>` reads a source at its current version and writes a snapshot. `fact sync --source <id>` then compares the latest committed snapshot of that source with the one before it, when there is one, and with the model. It takes one source per run and reads no source itself. New tables, dropped columns and changed types become a drift report; a moved pin fires the `source_pin_moved` triggers.
 2. **Classify the drift.** Each item is one of: new fact (agent drafts it), changed fact (evidence must be renewed), lost fact (finding), no effect.
 3. **Re-probe.** Only the probes whose facts changed are regenerated and queued for the owner.
 4. **Triggers.** A maintenance file lists events and what each one requires: a new tenant, a source pin move, an escalation answered, a ticket shipped, a probe result outside its range. The gate fails when a fired trigger has no follow-up.
@@ -205,7 +205,7 @@ One command, `fact`, with a few verbs. It is a small Python package run through 
 | `fact quote --source <id> --path <file> --line <n>` | Print a pinned quote from a git source, for an evidence record |
 | `fact draft --source <id>` | Turn the latest snapshot into entity drafts in `drafts/` |
 | `fact propose keys\|joins --source <id>` | Measure a live source (counts only) and write key and join candidates to `drafts/`, each with its measurement as `inferred` evidence (`ALGORITHMS.md`, section 4) |
-| `fact sync [--source <id>]` | Run adapters, write new facts, produce a drift report |
+| `fact sync --source <id>` | Compare the latest snapshot of a source with the one before it, when there is one, and with the model: write a draft for each new fact, open a finding for each lost fact, fire the `source_pin_moved` triggers and write `generated/drift-<source>.md`. `--source` is required. The command runs no adapter and reads no source: the snapshot is taken by `fact snapshot` |
 | `fact sync --source <a> --against <b> [--fail-on none\|used\|any]` | Compare the latest snapshots of two sources that describe the same objects (declared and deployed, or two environments) and write `generated/alignment/<a>--<b>.md`; exit 1 on a difference that is not recorded as meant, as `--fail-on` says |
 | `fact probe generate` | Write probe scripts for the facts that need data proof |
 | `fact probe render --dialect <d>` | Write a shell script per source that runs the probes for an owner (counts only) |

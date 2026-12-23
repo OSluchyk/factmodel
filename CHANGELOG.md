@@ -4,6 +4,12 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **`spec/SPEC.md` says what `fact sync` reads (#114).** The specification described a command the tool does not have. The command table showed `fact sync [--source <id>]` with the text "Run adapters, write new facts, produce a drift report", and the section on keeping a model current said the command "re-reads every source at its current version". The command needs `--source` and exits 2 without it, it runs no adapter and reads no source: it compares the latest committed snapshot of one source with the one before it and with the model, and `fact snapshot` is the command that reads the source. A reader, or an agent that follows the specification, ran `fact sync` with no source or expected it to read the platform. Both places now say what the command does, as `docs/faq.md` and the `drift-review` skill did already. A defect fix of the text (D-018).
+
+  **What changes for a model that exists**
+
+  - Nothing. No command, exit code, schema or file changes; only the two passages of `spec/SPEC.md`.
+
 - **Two texts say what the tool does (#97, #103).** `fact status` printed the headline `measures a join of the layer repeats, with no answer in the layer: N`, and N is the number of pairs of a measure and a join, not of measures: a measure that two joins repeat counted twice under the name "measures". The line under it and the next action said "pairs" already. The headline now reads `pairs of a measure and a join that repeats it, with no answer in the layer: N`; the number is the same. `spec/VOCABULARY.md` said that `fact sync` writes `generated/drift.md`, a file the command never wrote: it writes one report per source, `generated/drift-<source>.md`, and the vocabulary now says so. Why: a reader, or an agent that follows the text, counted the wrong thing or looked for a file that is not there. A defect fix of the texts (D-018).
 
   **What changes for a model that exists**

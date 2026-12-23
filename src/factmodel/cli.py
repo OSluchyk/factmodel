@@ -8,7 +8,7 @@ from typing import Annotated, Any, NoReturn, cast
 import typer
 from pydantic import ValidationError
 
-from factmodel import __version__, lookup, migrate, repo, vocabulary
+from factmodel import __version__, bench, lookup, migrate, repo, vocabulary
 from factmodel import probes as probes_module
 from factmodel import propose as propose_module
 from factmodel import status as status_module
@@ -26,6 +26,7 @@ from factmodel.adapters.base import (
 )
 from factmodel.adapters.export import KEYS_NOT_READ, ExportAdapter
 from factmodel.adapters.git import NOT_KNOWN, NOT_READ, PARSER_TYPES, SCHEMAS, GitAdapter
+from factmodel.bench.agents import command_source
 from factmodel.core import derived
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import harness
@@ -932,6 +933,125 @@ def equivalence_script(
     repo.write_text_if_changed(path, text)
     path.chmod(0o755)
     typer.echo(path.relative_to(root).as_posix())
+
+
+LOCAL_ENGINES = ("sqlite", "duckdb")  # engines that are a file on this machine
+
+
+@app.command("bench")
+def bench_command(
+    layer_id: LayerOption,
+    models: Annotated[
+        list[str] | None,
+        typer.Option("--model", help="A model to ask; repeat it for a second one."),
+    ] = None,
+    agent: Annotated[
+        str | None,
+        typer.Option("--agent", help="The command that asks a model: JSON in, JSON out."),
+    ] = None,
+    replay: Annotated[
+        Path | None, typer.Option("--replay", help="Answers kept by an earlier run, asked again.")
+    ] = None,
+    consumer: Annotated[
+        bool, typer.Option("--consumer", help="Also ask the consumer of the layer.")
+    ] = False,
+    cheap: Annotated[str | None, typer.Option("--cheap", help="The cheap model.")] = None,
+    frontier: Annotated[str | None, typer.Option("--frontier", help="The frontier model.")] = None,
+    runs: Annotated[int, typer.Option("--runs", help="Times each question is asked.")] = 5,
+    source_id: Annotated[
+        str | None, typer.Option("--source", help="Source to run on; default: the layer's.")
+    ] = None,
+    any_source: Annotated[
+        bool,
+        typer.Option("--any-source", help="Run the SQL of an answer on a source that is no file."),
+    ] = False,
+    out: Annotated[Path | None, typer.Option("--out", help="Another folder to write to.")] = None,
+    date: Annotated[str | None, typer.Option("--date", help="YYYY-MM-DD.")] = None,
+    root: RootOption = Path("."),
+) -> None:
+    """Ask each model the questions of a layer with the schema alone and with the layer, run
+    the SQL it gives and compare the rows with the corpus references."""
+    model = inspect_model(root).model
+    day = date or today()
+    names = list(models or [])
+    base = out if out is not None else root
+    kept = part = None
+    try:
+        if layer_id not in model.layers:
+            raise bench.BenchError(f"layer {layer_id!r} not found")
+        if source_id is not None and source_id not in model.sources:
+            raise bench.BenchError(f"source {source_id!r} not found")
+        if agent is not None and replay is not None:
+            raise bench.BenchError("give --agent or --replay, not both")
+        if names and agent is None and replay is None:
+            raise bench.BenchError("--model needs --agent (to ask it) or --replay (its answers)")
+        if not names and not consumer:
+            raise bench.BenchError("nothing to ask: name a --model, or pass --consumer")
+        if bench.CONSUMER in names:
+            raise bench.BenchError(f"{bench.CONSUMER!r} names the consumer of the layer")
+        if len(set(names)) != len(names):
+            raise bench.BenchError("a --model is named twice")
+        missing = [m for m in (cheap, frontier) if m is not None and m not in names]
+        if missing:
+            raise bench.BenchError(f"{', '.join(missing)} is not one of the models asked")
+        source = _layer_source(model, layer_id, source_id)
+        if source.engine not in LOCAL_ENGINES and not any_source:
+            raise bench.BenchError(
+                f"source {source.id} is on {source.engine}: the SQL of an answer runs only on a "
+                f"local file ({', '.join(LOCAL_ENGINES)}) unless --any-source is given"
+            )
+        dialect = dialect_for(source.engine, source.dialect)
+        setup = harness.setup(root.resolve(), model, layer_id)
+        url = sql_adapter.connection(source)
+        sources: dict[str, bench.Source] = {}
+        if replay is not None:
+            sources = dict.fromkeys(names, bench.recorded_source(replay))
+        elif agent is not None:
+            asks = command_source(agent)
+            # answers go to a file of their own first: the answers of an earlier run of the
+            # day are replaced only by a run that came to its end
+            kept = bench.answers_path(base, layer_id, source.id, day)
+            part = kept.with_name(kept.name + ".part")
+            part.parent.mkdir(parents=True, exist_ok=True)
+            part.write_text("", encoding="utf-8")
+            sources = dict.fromkeys(names, bench.recording(asks, part))
+        if consumer:
+            sources[bench.CONSUMER] = bench.consumer_source(root.resolve(), setup, dialect)
+        result = bench.run(
+            root.resolve(),
+            model,
+            layer_id,
+            sources=sources,
+            url=url,
+            source=source.id,
+            dialect=dialect,
+            ran_on=day,
+            runs=runs,
+        )
+        if kept is not None and part is not None:
+            part.replace(kept)
+    except (
+        AdapterError,
+        bench.BenchError,
+        harness.EquivalenceError,
+        CorpusError,
+        repo.RepoError,
+        OSError,
+    ) as error:
+        if part is not None and part.is_file() and not part.read_bytes():
+            part.unlink()
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from error
+    typer.echo(bench.report(result, cheap=cheap, frontier=frontier))
+    written = bench.result_path(base, layer_id, source.id, day)
+    bench.write(written, result)
+    typer.echo(f"wrote {written}")
+    if result.incomplete():
+        typer.echo(
+            "not every answer could be judged (error) for " + ", ".join(result.incomplete()),
+            err=True,
+        )
+        raise typer.Exit(1)
 
 
 @app.command("release")

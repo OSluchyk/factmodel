@@ -214,7 +214,7 @@ def test_the_pull_request_job_is_the_locked_suite_with_postgresql_and_the_gates(
     assert "postgres" in job["services"] and "FACT_PG_DSN" in job["env"]
     assert _step(job, "Install")["run"] == "uv sync --locked"
     tests = _step(job, "Tests")
-    assert tests["run"] == "uv run pytest -q -n auto"
+    assert tests["run"] == "uv run pytest -q -n auto -rs"
     # the grids are the night's
     assert "FACT_NAME_GRID" not in str(job) and "FACT_ALL_CODES" not in str(job)
     runs = _runs(job)
@@ -229,7 +229,7 @@ def test_the_heavy_runs_are_the_nights() -> None:
     heavy, fresh = jobs["heavy"], jobs["fresh"]
     assert heavy["if"] == night and fresh["if"] == night
     grids = _step(heavy, "Tests with the grids")
-    assert grids["run"] == "uv run pytest -q -n auto"
+    assert grids["run"] == "uv run pytest -q -n auto -rs"
     assert grids["env"]["FACT_NAME_GRID"] == "1" and grids["env"]["FACT_ALL_CODES"] == "1"
     assert "postgres" in heavy["services"] and "FACT_PG_DSN" in heavy["env"]
     assert _step(heavy, "Install")["run"] == "uv sync --locked"

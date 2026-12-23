@@ -17,6 +17,7 @@ from sqlglot import exp
 
 from factmodel import probes as probes_module
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
+from factmodel.core import fan_out
 from factmodel.equivalence import harness
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
@@ -114,6 +115,20 @@ class AcceptedRun:
         )
 
 
+@dataclass(frozen=True)
+class RepeatedMeasures:
+    """What a layer states about the joins that repeat its measures (``fan_out.answers``).
+    Read from the files; nothing is run and the gate does not fail on it."""
+
+    layer: str
+    status: str
+    pairs: int  # a measure and a join that repeats the rows of its grain
+    open: tuple[str, ...]  # the pairs with no answer, as ``<measure> over <join>``
+
+    def line(self) -> str:
+        return f"{self.layer} ({self.status}): {self.pairs} pairs; no answer {len(self.open)}"
+
+
 @dataclass
 class Status:
     issues: int = 0
@@ -127,6 +142,7 @@ class Status:
     layers: list[LayerMeasure] = field(default_factory=list)
     accepted_runs: list[AcceptedRun] = field(default_factory=list)
     versions: list[str] = field(default_factory=list)
+    repeated: list[RepeatedMeasures] = field(default_factory=list)
     alignments: list[str] = field(default_factory=list)
 
     @property
@@ -169,6 +185,13 @@ class Status:
                 f"settle the {len(self.versions)} layer entities whose versions and "
                 "current-row rule do not fit: write the rule, or correct keys.versions"
             )
+        actions += [
+            f"answer the {len(item.open)} pairs of a measure and a join of layer {item.layer} "
+            "that repeats it: a required distinct concept on the entity whose rows multiply, "
+            "or a hazard the measure names that applies to the join"
+            for item in self.repeated
+            if item.open
+        ]
         if self.no_row_count:
             actions.append(
                 f"run the probes of {len(self.no_row_count)} confirmed records again, with "
@@ -213,6 +236,13 @@ class Status:
             f"layer entities whose versions and current-row rule do not fit: {len(self.versions)}"
         )
         out += [f"  {item}" for item in self.versions]
+        out.append(
+            "pairs of a measure and a join that repeats it, with no answer in the layer: "
+            f"{sum(len(item.open) for item in self.repeated)}"
+        )
+        for item in self.repeated:
+            out.append(f"  {item.line()}")
+            out += [f"    no answer: {pair}" for pair in item.open]
         if self.alignments:  # only a model that compared two sources has the block
             out.append(f"sources compared (fact sync --against): {len(self.alignments)}")
             out += [f"  {line}" for line in self.alignments]
@@ -267,32 +297,41 @@ def status(root: Path) -> Status:
     out.layers = measurement(model)
     out.accepted_runs = accepted_runs(root, model)
     out.versions = versions(model)
+    out.repeated = repeated(model)
     out.alignments = alignment.summaries(root.resolve())
     return out
 
 
 def versions(model: Model) -> list[str]:
     """Per layer, the entities whose ``keys.versions`` and current-row rule do not fit: more
-    than one row per thing and no rule, or one row per thing and a rule. An entity that does
-    not state ``versions`` is not listed. Report only: the gate fails on neither."""
+    than one row per thing and no rule. An entity that states ``none`` may have a rule (a
+    table with soft-deleted rows, D-042), and one that does not state ``versions`` is not
+    listed. Report only: the gate does not fail on it."""
     out = []
     for layer_id, layer in sorted(model.layers.items()):
         for item in layer.entities:
             entity = model.entities.get(item.entity)
             if entity is None or entity.keys.versions is None:
                 continue
-            stated = entity.keys.versions
             rule = item.current_row_rule or entity.keys.current_row_rule
             if entity.keys.versioned and not rule:
                 out.append(
                     f"{layer_id}: {item.entity} holds more than one row per thing "
-                    f"(versions: {stated}) and has no current-row rule"
+                    f"(versions: {entity.keys.versions}) and has no current-row rule"
                 )
-            elif not entity.keys.versioned and rule:
-                out.append(
-                    f"{layer_id}: {item.entity} holds one row per thing "
-                    f"(versions: {stated}) and has a current-row rule"
-                )
+    return out
+
+
+def repeated(model: Model) -> list[RepeatedMeasures]:
+    """Each layer with a measure that a join of the layer repeats, with the pairs of a measure
+    and a join the layer does not answer (D-029 says which joins; ``fan_out.answers`` what an
+    answer is). Report only: the gate does not fail on it."""
+    out = []
+    for layer_id, layer in sorted(model.layers.items()):
+        answers = fan_out.answers(model, layer)
+        if answers:
+            open_ = tuple(f"{a.measure} over {a.join}" for a in answers if not a.answered)
+            out.append(RepeatedMeasures(layer_id, layer.status, len(answers), open_))
     return out
 
 
@@ -361,11 +400,13 @@ PROBE_CHANGED = "the probe changed since its last result"
 
 
 def _newest(model: Model, probes: Mapping[str, Probe] | None = None) -> dict[str, EvidenceRecord]:
-    """The newest record of each probe that stands as a result of the probe as it is now
-    (``probes.results_of``, D-033). ``probes`` holds the probes to compare with, the model's
-    own by default; of a probe that is not among them, the newest record that is not
-    retracted."""
+    """The record that speaks for each probe (``probes.speaks``, D-039): of the records that
+    stand as results of the probe as it is now (``probes.results_of``, D-033), the newest on
+    data the model counts, and the newest of the others when there is none. ``probes`` holds
+    the probes to compare with, the model's own by default; of a probe that is not among
+    them, every record that is not retracted stands."""
     known = model.probes if probes is None else probes
+    treat = bool(model.config and model.config.treat_synthetic_as_representative)
     by_probe: dict[str, list[EvidenceRecord]] = {}
     for record in sorted(model.evidence.values(), key=lambda r: (str(r.read_on), r.id)):
         if record.probe is not None and record.status != "retracted":
@@ -374,8 +415,9 @@ def _newest(model: Model, probes: Mapping[str, Probe] | None = None) -> dict[str
     for probe_id, records in by_probe.items():
         probe = known.get(probe_id)
         standing = records if probe is None else probes_module.results_of(probe, records)
-        if standing:
-            out[probe_id] = standing[-1]
+        speaking = probes_module.speaks(standing, treat)
+        if speaking is not None:
+            out[probe_id] = speaking
     return out
 
 

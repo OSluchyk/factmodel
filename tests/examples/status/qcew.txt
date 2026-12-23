@@ -18,6 +18,17 @@ what of each layer rests on measurement: 1
 accepted equivalence runs: 1
   employment-wages: 43 items; reference read no row 0; not recorded 0; elements tested only by items whose reference read no row: 0
 layer entities whose versions and current-row rule do not fit: 0
+pairs of a measure and a join that repeats it, with no answer in the layer: 9
+  employment-wages (reviewed): 18 pairs; no answer 9
+    no answer: employment_month3 over annual.to-area
+    no answer: employment_avg over annual.to-area
+    no answer: total_wages over annual.to-area
+    no answer: avg_weekly_wage over annual.to-area
+    no answer: establishments over annual.to-area
+    no answer: oty_employment_change over annual.to-area
+    no answer: suppressed_cells over annual.to-area
+    no answer: suppressed_oty_cells over annual.to-area
+    no answer: suppressed_cells_annual over qtrly.to-area
 confirmed probe records without a row count: 22
 probe records without a probe fingerprint: 74
 hazards (permanent, not issues): 2
@@ -34,5 +45,6 @@ next actions:
   - work on finding F-0009 Geography is a lattice, and US000 excludes Puerto Rico and the Virgin Islands
   - work on finding F-0012 The MSA levels 41 to 48 hold no record after 2025 Q2
   - work on finding F-0013 A disclosed cell can carry a withheld over-the-year change
+  - answer the 9 pairs of a measure and a join of layer employment-wages that repeats it: a required distinct concept on the entity whose rows multiply, or a hazard the measure names that applies to the join
   - run the probes of 22 confirmed records again, with the SQL fact probe generate writes now, to record how many rows each read
   - run the probes of 74 records again, or run fact migrate --stamp-probe-fingerprints to state that each was made by its probe as the probe is now

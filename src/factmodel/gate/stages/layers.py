@@ -88,14 +88,26 @@ HINTS = {
         "tracked by git or not (D-027)"
     ),
     "inconsistent_accepted": (
-        "run fact equivalence run and fact equivalence accept again; equivalence/accepted.json "
-        "is written by fact equivalence accept only, never by hand (D-021)"
+        "run fact equivalence run and fact equivalence accept again. A run accepted with "
+        "another version of FactModel can differ this way with no edit, since a newer version "
+        "may read a reference another way; so can a file edited by hand: "
+        "equivalence/accepted.json is written by fact equivalence accept only (D-021)"
     ),
     "bad_values_table": "give every row one value per column, or name a layer entity's fields",
     "bad_rollup": (
         "name a resolved single-target hierarchy, a grain field and a predicate concept (D-020)"
     ),
 }
+# the checks of an accepted run that read the corpus, and so are not made for a corpus named
+# by a pin: each is one ``not checked`` line of the stage
+PINNED = (
+    "that the corpus is the one the accepted run read (D-027)",
+    "that the accepted run counts the items of the corpus, with their modes, known gaps and "
+    "findings (D-021)",
+    "that the accepted run lists as tested what the references of the corpus use (D-023)",
+    "that no item the accepted run counts as passed has a reference that repeats rows (D-029)",
+    "that no item the accepted run counts as passed has a reference that may drop rows (D-034)",
+)
 ACCEPTED = Path("equivalence") / "accepted.json"
 Issue = Callable[[str, list[str | int], str], LoadIssue]
 
@@ -242,6 +254,20 @@ def _repeated_references(ctx: GateContext, layer: Layer, issue: Issue) -> Iterat
             )
             dropped.append(issue("dropped_reference", ["status"], message))
     yield from dropped
+
+
+def _not_opened(ctx: GateContext, layer: Layer, path: str) -> None:
+    """Say which checks of the accepted run of a reviewed layer are not made, because a pin
+    names its corpus and the gate does not open it."""
+    consumer = ctx.model.consumers.get(layer.consumer)
+    if consumer is None or consumer.corpus is None or not prints.pinned(ctx.model, layer):
+        return
+    why = (
+        f"the corpus of layer {layer.id!r} is named by pin {consumer.corpus.pin!r} and the "
+        "gate does not open it"
+    )
+    for what in PINNED:
+        ctx.skip(STAGE, path, what, why)
 
 
 def _fingerprint(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
@@ -443,6 +469,8 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
     if layer.status == "reviewed" and layer.id not in _accepted(ctx.root):
         message = f"layer {layer.id!r} is reviewed but no accepted equivalence run proves it"
         yield issue("not_accepted", ["status"], message)
+    if layer.status == "reviewed" and layer.id in _accepted(ctx.root):
+        _not_opened(ctx, layer, path)
     yield from _untested(ctx, layer, issue)
 
 

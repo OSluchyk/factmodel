@@ -8,9 +8,9 @@
 
 **Does the agent need credentials for a cloud warehouse?** No. The core reads model files and snapshots only. Cloud engines are reached through the `export` adapter (the owner runs the export SQL) or the `sql` adapter with the owner's own login (D-011, `docs/adopters/bigquery.md`).
 
-**Can a probe on test data confirm a fact?** No. Only a result on representative data confirms. Example models whose platform is itself synthetic set `treat_synthetic_as_representative` (D-014).
+**Can a probe on test data confirm a fact?** No. Only a result on representative data confirms. A later result on test data is kept beside it and does not take its place in `fact status` or in a layer's join table (D-039). Example models whose platform is itself synthetic set `treat_synthetic_as_representative` (D-014).
 
-**Does `fact sync` take a fresh snapshot?** No. It compares the latest committed snapshots; taking one is `fact snapshot`.
+**Does `fact sync` take a fresh snapshot?** No. It compares the latest snapshots in `sources/snapshots/`, committed or not; taking one is `fact snapshot`.
 
 **Which engines are tested?** SQLite, PostgreSQL and DuckDB (`sql` adapter). Engines whose SQLAlchemy dialect cannot reflect are read through the standard `INFORMATION_SCHEMA` views.
 

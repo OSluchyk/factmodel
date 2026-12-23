@@ -13,10 +13,7 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from pydantic import ValidationError
-
-from factmodel import vocabulary
-from factmodel.io.yaml_strict import YamlLoadError
+from factmodel import repo, vocabulary
 from factmodel.model import uses
 from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import Entity, Finding, Snapshot, SnapshotObject
@@ -257,8 +254,8 @@ def align(root: Path, a_id: str, b_id: str, patterns: Mapping[str, str] | None =
             raise AlignmentError(f"no snapshot for source {source_id!r}; run fact snapshot first")
         try:
             snap = _snapshot(paths[-1])
-        except (YamlLoadError, ValidationError) as error:
-            raise AlignmentError(f"the snapshot {paths[-1].name} does not read: {error}") from error
+        except repo.RepoError as error:
+            raise AlignmentError(str(error)) from error
         _names(snap, paths[-1].name)
         if snap.pin is None:
             raise AlignmentError(

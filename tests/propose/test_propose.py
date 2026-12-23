@@ -222,6 +222,11 @@ def test_propose_needs_a_live_source(tmp_path: Path) -> None:
     assert done.exit_code == 1 and "not registered" in done.output
 
 
+def _note(doc: dict[str, Any], named: dict[str, Any]) -> str:
+    """The note of the evidence record of a named key."""
+    return str(next(r for r in doc["records"] if r["id"] == named["evidence"][0])["note"])
+
+
 def test_named_key_is_measured_whatever_its_length(tmp_path: Path, monkeypatch: Any) -> None:
     root = _model(tmp_path, monkeypatch)
     done = _propose(
@@ -260,6 +265,11 @@ def test_named_key_is_measured_whatever_its_length(tmp_path: Path, monkeypatch: 
     assert record["status"] == "inferred"  # measured, still a proposal (D-024)
     for r in doc["records"]:
         EvidenceRecord.model_validate(r)
+    # the note of a record says that the table may keep versions, only where the columns repeat
+    notes = {key: _note(doc, n) for key, n in named.items()}
+    assert notes[("orphan", ("o_nationkey",))].endswith(propose.VERSIONS_HINT)
+    assert "state keys.versions and keys.version_of" in notes[("orphan", ("o_nationkey",))]
+    assert "keys.versions" not in notes[("item", ("i_nationkey", "i_seq", "i_rank"))]
     # the search is unchanged: a named key is never added to the candidates it found
     assert _candidates(doc)["item"] == [["i_nationkey", "i_seq"]]
     plain = _propose(root, "keys")

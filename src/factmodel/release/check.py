@@ -8,11 +8,20 @@ byte for byte and every register ID it holds is still held.
 
 from pathlib import Path
 
-from factmodel.gate.runner import FAIL, PASS, GateContext, GateReport, StageResult, run_gate
+from factmodel.gate.runner import (
+    FAIL,
+    PASS,
+    GateContext,
+    GateReport,
+    NotChecked,
+    StageResult,
+    run_gate,
+)
 from factmodel.gate.stages import derived_not_authored, registers
 from factmodel.model.loader import LoadIssue
 from factmodel.release.build import NOTES, VERSION_FILE
 
+STAGE = "release"
 RELEASE_STAGES = ("yaml", "schema", "references", "privacy")
 VERSION_KEYS = ("release", "source_commit", "schema_version", "framework_version")
 
@@ -64,8 +73,21 @@ def release_issues(root: Path, previous: Path | None = None) -> list[LoadIssue]:
     return issues
 
 
+def not_checked(previous: Path | None = None) -> list[NotChecked]:
+    """The two comparisons with the previous release that are not made, and why."""
+    notes = "that RELEASE_NOTES.md keeps every section of the previous release"
+    ids = "that every register ID of the previous release is still held"
+    if previous is None:
+        why = "no previous release was given with --previous"
+        return [NotChecked(STAGE, NOTES, notes, why), NotChecked(STAGE, "registers", ids, why)]
+    if not (previous / NOTES).is_file():
+        return [NotChecked(STAGE, NOTES, notes, "the previous release has no RELEASE_NOTES.md")]
+    return []
+
+
 def check(root: Path, previous: Path | None = None) -> GateReport:
     report = run_gate(root, stages=RELEASE_STAGES)
     issues = tuple(release_issues(root, previous))
-    stage = StageResult("release", FAIL if issues else PASS, issues)
+    skipped = tuple(not_checked(previous))
+    stage = StageResult(STAGE, FAIL if issues else PASS, issues, skipped)
     return GateReport((*report.stages, stage), report.warnings)

@@ -81,6 +81,7 @@ DROPPED_GRID = "equivalence/test_dropped_grid.py"
 NO_ROW = "equivalence/test_reference_read_no_row.py"
 CORPUS_GATE = "equivalence/test_corpus_in_the_gate.py"
 CONSISTENT = "gate/test_accepted_consistency.py"
+NOT_CHECKED = "gate/test_not_checked.py"
 LOADER = "model/test_loader.py"
 
 ADMISSIONS = (
@@ -126,6 +127,13 @@ INTRO: dict[str, list[str]] = {
     "`fact check --stage <name>` runs one stage and ends with `gate: pass` when that stage "
     "passes, so both lists are about a run of every stage.": [
         f"{HERE}::test_one_stage_ends_with_gate_pass"
+    ],
+    "A check that a stage has and does not make for a layer or a file is printed under the "
+    "stage as a `not checked` line, with the reason; the line does not change the verdict of "
+    "the stage or of the gate.": [
+        f"{NOT_CHECKED}::test_each_check_a_pin_leaves_out_has_its_line",
+        f"{NOT_CHECKED}::test_a_text_file_that_is_not_utf8_is_named_as_not_read",
+        f"{NOT_CHECKED}::test_a_line_changes_no_verdict_and_no_exit_code",
     ],
     "Every line of both lists is held by a test in `tests/docs/test_guarantees.py`: a model "
     "that lacks what the first list names fails the gate, and a model that is wrong in the way "
@@ -620,11 +628,14 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     ): [f"{CONSISTENT}::test_a_regression_is_not_computed_again"],
     (
         "That a measure is right under every join of its layer.",
-        "The equivalence report and `fact lookup --layer` list the joins that repeat the rows of "
-        "its grain; no rule asks the layer to answer them.",
+        "The equivalence report, `fact lookup --layer` and `fact status` list the joins that "
+        "repeat the rows of its grain and say whether the layer states an answer for each; the "
+        "gate passes a layer that states none, and a stated answer is not tried on rows.",
         'Read the section "Measures a join of the layer repeats" of the report, the `repeated by` '
-        "line of `fact lookup --layer` or the note of the Ossie export, and say in the layer how "
-        "a query answers each join.",
+        "lines of `fact lookup --layer` or the line `pairs of a measure and a join that repeats "
+        "it, with no answer in the layer` of `fact status`, and answer each pair in the layer: a "
+        "required `distinct` concept on the entity whose rows multiply, or a hazard the measure "
+        "names.",
     ): [f"{HERE}::test_a_layer_whose_joins_repeat_a_measure_passes"],
     (
         "That the consumer's own SQL repeats no rows.",
@@ -692,15 +703,16 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "That an entity that holds more than one row per thing has a rule that picks the "
         "right rows.",
         "`keys.versions` is an authored statement, and no stage reads it: an entity that "
-        "states `per_change` or `per_snapshot` and has no current-row rule passes, and so "
-        "does an entity that states `none` and has a rule. Where a rule exists, the gate does"
-        " not check that it leaves one row per thing.",
+        "states `per_change` or `per_snapshot` and has no current-row rule passes. An entity "
+        "that states `none` may have a rule that leaves rows out (soft-deleted rows), and no "
+        "stage checks that its table holds one row per thing. Where a rule exists, the gate "
+        "does not check that it leaves one row per thing.",
         "Read the line `layer entities whose versions and current-row rule do not fit` of "
         "`fact status`. Name the key of the thing in `keys.version_of` and run the "
         "`current_row_ties` probe: it counts the keys with more than one row after the rule.",
     ): [
         "test_entity_versions.py::test_status_lists_a_versioned_entity_without_a_rule",
-        "test_entity_versions.py::test_status_lists_an_entity_with_a_rule_and_versions_none",
+        "test_entity_versions.py::test_status_does_not_list_a_rule_with_versions_none",
         "test_entity_versions.py::test_the_ties_probe_groups_by_version_of",
     ],
     (
@@ -1223,6 +1235,8 @@ def test_a_layer_whose_joins_repeat_a_measure_passes() -> None:
     layer = load_model(qcew).layers["employment-wages"]
     assert layer.status == "reviewed"
     assert len(fan_out.measures(load_model(qcew), layer)) == 9
+    answers = fan_out.answers(load_model(qcew), layer)
+    assert sum(1 for a in answers if not a.answered) == 9
     assert run_gate(qcew).passed
 
 

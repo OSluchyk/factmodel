@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from factmodel import vocabulary
+from factmodel.adapters.sql import engine_of
 from factmodel.core import fan_out
 from factmodel.equivalence import compare
 from factmodel.equivalence import fingerprint as prints
@@ -69,6 +70,8 @@ class RunResult:
     # measure id -> (aggregation, grain entity, the layer's joins that repeat its rows, the
     # hazards it names): what a consumer must not aggregate plainly (D-029; report only)
     repeating: dict[str, tuple[str, str, list[str], list[str]]] = field(default_factory=dict)
+    # what the layer states about each such measure and join (report only)
+    answers: list[fan_out.Answer] = field(default_factory=list)
     # the scheme and the four hashes of the files the run read (D-027)
     fingerprint: dict[str, Any] | None = None
     # the consumer's files with their hashes, to name the one that changed (D-027)
@@ -281,24 +284,46 @@ def coverage_disagreements(
         held = recorded.get(key)
         if key == "tested_by_no_row_only" and held is None and not says_read:
             continue
-        if key in COVERAGE_LISTS:
-            same = isinstance(held, list) and _elements(held) == _elements(value)
-        elif isinstance(value, list):
-            same = isinstance(held, list) and sorted(map(str, held)) == sorted(value)
-        else:
-            same = _number(held) and held == value
-        if same:
-            continue
         if isinstance(value, list):
-            named = ", ".join(value) or "none"
-            found.append(f"coverage.{key} differs from what its items give: {named}")
-        else:
+            what = _list_difference(held, value, by_element=key in COVERAGE_LISTS)
+            if what is not None:
+                found.append(f"coverage.{key} differs from what its items give: {what}")
+        elif not (_number(held) and held == value):
             found.append(f"coverage.{key} is {held!r}, and its items give {value}")
     return found
 
 
-def _elements(labels: list[Any]) -> list[tuple[str, str]]:
-    return sorted(tracing.parse_label(str(label)) for label in labels)
+def _list_difference(held: object, computed: list[str], *, by_element: bool) -> str | None:
+    """How a list of the recorded coverage differs from the computed one, or None when they
+    hold the same: the entries only the file holds and the entries only the items give, never
+    the whole list. Element labels are compared by (kind, id); an entry listed twice counts
+    twice."""
+    if held is None:
+        return "the file holds no such list"
+    if not isinstance(held, list):
+        return f"the file holds {held!r}, which is no list"
+
+    def counted(labels: list[Any]) -> Counter[Any]:
+        return Counter(tracing.parse_label(str(x)) if by_element else str(x) for x in labels)
+
+    def named(labels: list[Any], only: Counter[Any]) -> str:
+        left = Counter(only)
+        out = []
+        for label in sorted(map(str, labels)):
+            key = tracing.parse_label(label) if by_element else label
+            if left[key] > 0:
+                left[key] -= 1
+                out.append(label)
+        return ", ".join(out)
+
+    file_only = counted(held) - counted(computed)
+    items_only = counted(computed) - counted(held)
+    parts = []
+    if file_only:
+        parts.append(f"the file holds {named(held, file_only)}, which its items do not give")
+    if items_only:
+        parts.append(f"its items give {named(computed, items_only)}, which the file does not hold")
+    return "; ".join(parts) or None
 
 
 @dataclass(frozen=True)
@@ -328,6 +353,12 @@ def setup(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -
     return Setup(layer, layer_dir, consumer, read_corpus(corpus), tables, corpus)
 
 
+def compares_rows(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -> bool:
+    """Whether the verdict of a run needs the engine: the corpus holds an item of a mode that
+    runs both queries. A corpus of ``same_predicate`` items alone is compared as text."""
+    return any(i.mode != "same_predicate" for i in setup(root, model, layer_id, corpus).items)
+
+
 def load_compile(root: Path, consumer: Consumer) -> Compile:
     """Import ``compile`` from the consumer's interface, ``<path>.py:<function>``."""
     if consumer.interface is None:
@@ -352,9 +383,12 @@ def _compile(fn: Compile, item: CorpusItem, layer: Layer) -> str | None:
 
 
 def _fetch(url: str, sql: str) -> list[tuple[Any, ...]] | None:
-    from sqlalchemy import create_engine, text
+    try:
+        from sqlalchemy import text
 
-    engine = create_engine(url)
+        engine = engine_of(url)
+    except Exception:  # an address no driver loads; the error text may quote it
+        return None
     try:
         with engine.connect() as conn:
             return [tuple(row) for row in conn.execute(text(sql)).fetchall()]
@@ -438,6 +472,7 @@ def _cover(
         for m in s.layer.measures or []
         if (refs := fan_out.measures(model, s.layer).get(m.id))
     }
+    result.answers = fan_out.answers(model, s.layer)
     result.reasons = {(u.kind, u.id) for u in s.layer.untested or []}
     none_read = set(result.no_row())
     result.coverage = tracing.coverage(
@@ -470,9 +505,7 @@ def _connects(url: str) -> bool:
     """Whether the engine at ``url`` answers. Never raises: an address no driver loads, or a
     host that does not answer, is False."""
     try:
-        from sqlalchemy import create_engine
-
-        engine = create_engine(url)
+        engine = engine_of(url)
         try:
             with engine.connect():
                 return True
@@ -553,20 +586,36 @@ def _measured_read(
 def _measured(fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | None) -> ItemResult:
     if item.mode == "same_predicate":
         sql = _compile(fn, item, s.layer)
-        same = sql is not None and compare.normalise(sql) == compare.normalise(item.reference)
+        try:
+            same = sql is not None and compare.normalise(sql) == compare.normalise(item.reference)
+        except Exception:  # SQL sqlglot cannot parse
+            return ItemResult(item.id, item.mode, "error", "SQL does not parse")
         return ItemResult(item.id, item.mode, "pass" if same else "fail", "predicate")
     m = (row or {}).get("measurement")
     keys = ["consumer_rows", "reference_rows"]
     if item.mode == "same_rows":
         keys += ["only_consumer", "only_reference"]
     if not isinstance(m, dict) or not all(_count(m.get(k)) for k in keys):
-        return ItemResult(item.id, item.mode, "error", "no result")
+        return ItemResult(item.id, item.mode, "error", _no_result(fn, item, s))
     counts = Counter({k: int(m[k]) for k in keys})
     same = counts["consumer_rows"] == counts["reference_rows"]
     if item.mode == "same_rows":
         same = same and counts["only_consumer"] == 0 and counts["only_reference"] == 0
     detail = f"{counts['consumer_rows']} vs {counts['reference_rows']} rows"
     return ItemResult(item.id, item.mode, "pass" if same else "fail", detail)
+
+
+def _no_result(fn: Compile, item: CorpusItem, s: Setup) -> str:
+    """Why the output of the script holds no counts for an item: the script asks nothing for an
+    item whose SQL does not parse, and a local run calls that ``SQL does not parse``."""
+    try:
+        sql = _compile(fn, item, s.layer)
+        if sql is not None:
+            compare.bind(sql, s.tables)
+            compare.bind(item.reference, s.tables)
+    except Exception:  # SQL sqlglot cannot parse
+        return "SQL does not parse"
+    return "no result"
 
 
 def _count(value: object) -> bool:
@@ -665,7 +714,33 @@ def report(result: RunResult) -> str:
             named = ", ".join(hazards) or "none"
             joined = ", ".join(refs)
             lines.append(f"| {measure_id} | {aggregation} | {grain} | {joined} | {named} |")
+        lines += _answer_lines(result.answers)
     return "\n".join(lines) + "\n"
+
+
+def _answer_lines(answers: list[fan_out.Answer]) -> list[str]:
+    """What the layer states about each join that repeats a measure. Report only: no outcome,
+    share, verdict or gate code reads it."""
+    if not answers:
+        return []
+    open_ = sum(1 for a in answers if not a.answered)
+    lines = [
+        "",
+        "### What the layer says about each join",
+        "",
+        "An answer is a `distinct` concept on the entity whose rows multiply, marked "
+        "`required: true`, or else a hazard the measure names that applies to the join or to "
+        "that entity. The table reads what the layer states, not whether the answer removes the "
+        "repetition.",
+        "",
+        f"Pairs of a measure and a join with no answer: {open_} of {len(answers)}",
+        "",
+        "| Measure | Join | Rows multiplied by | Answer |",
+        "| --- | --- | --- | --- |",
+    ]
+    for a in sorted(answers, key=lambda a: (a.measure, a.join)):
+        lines.append(f"| {a.measure} | {a.join} | {a.multiplier} | {a.text} |")
+    return lines
 
 
 def _coverage_lines(cov: tracing.Coverage, reasons: set[tuple[str, str]]) -> list[str]:
@@ -815,9 +890,11 @@ def script(
         return "'" + query.replace("'", "'\"'\"'") + "'"
 
     for item in s.items:
+        parsed = True
         try:
             values = compare.value_query(compare.bind(item.reference, s.tables))
         except Exception:  # SQL sqlglot cannot parse
+            parsed = False
             lines.append(f"# {item.id}: the reference does not parse")
         else:
             counted = quote(compare.render(values, dialect), ["reference_values"])
@@ -828,12 +905,18 @@ def script(
         if sql is None:
             lines.append(f"# {item.id}: the consumer gave no SQL")
             continue
-        query = compare.render(
-            compare.count_query(
-                compare.bind(sql, s.tables), compare.bind(item.reference, s.tables)
-            ),
-            dialect,
-        )
+        if not parsed:
+            continue  # said above; fact equivalence run --results reads the item as an error
+        try:
+            query = compare.render(
+                compare.count_query(
+                    compare.bind(sql, s.tables), compare.bind(item.reference, s.tables)
+                ),
+                dialect,
+            )
+        except Exception:  # SQL sqlglot cannot parse
+            lines.append(f"# {item.id}: the consumer's SQL does not parse")
+            continue
         lines.append(f"run_item {item.id} {quote(query, keys)}")
     return "\n".join(lines) + "\n"
 

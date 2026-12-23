@@ -61,5 +61,7 @@ The records were curated once, for the first public release; the development his
 | [D-035](D-035-a-rollup-that-compared-no-parent.md) | A rollup that compared no parent confirms nothing | accepted | 2026-12-22 |
 | [D-036](D-036-a-rollup-parent-without-a-value.md) | A rollup parent without a value was not compared | accepted | 2026-12-22 |
 | [D-037](D-037-a-join-side-that-read-no-row.md) | A join side of which the probe read no row is not measured | accepted | 2026-12-22 |
+| [D-039](D-039-a-record-on-data-the-model-counts-speaks-first.md) | A record on data the model counts speaks before a newer one on other data | accepted | 2026-12-22 |
+| [D-042](D-042-a-rule-with-one-row-per-thing.md) | An entity with one row per thing may have a current-row rule | accepted | 2026-12-22 |
 
 D-003 and D-008 were withdrawn before the first release.

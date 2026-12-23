@@ -7,12 +7,13 @@ from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator
+from pydantic import ValidationError
 from ruamel.yaml import YAML
 
 from factmodel import __version__
 from factmodel.core import derived
 from factmodel.core.drafts import EntityDraft
-from factmodel.io.yaml_strict import loads
+from factmodel.io.yaml_strict import YamlLoadError, loads
 from factmodel.model.loader import CONFIG_FILE, bundled_profile, inspect_model, load_model
 from factmodel.model.types import Snapshot, Source
 from factmodel.resources import framework_file, framework_text, shipped_texts
@@ -229,11 +230,28 @@ def write_snapshot(root: Path, snap: Snapshot) -> tuple[Path, bool, Snapshot]:
         path = folder / f"{snap.source}@{snap.taken_on}{suffix}.yaml"
         written = _sequenced(snap, seq)
         text = dump_yaml(written.model_dump(mode="json", exclude_none=True, by_alias=True))
-        if not path.is_file():
+        if not path.exists() and not path.is_symlink():
             return path, _write_if_changed(path, text), written
-        if path.read_text(encoding="utf-8") == text:
+        if _held(path) == text:
             return path, False, written
         seq += 1
+
+
+def _held(path: Path) -> str:
+    """The text of a snapshot file of the day, to compare the new read with. What is there and
+    cannot be read as text (a folder, a file that is not UTF-8 or cannot be opened) raises
+    RepoError: it is left as it is, and no later file of the day is written beside it."""
+    said = f"the snapshot {path.name} of this day cannot be compared with the new read"
+    then = "nothing is written; move or mend it, then run fact snapshot again"
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise RepoError(f"{said}: the file is not UTF-8 text; {then}") from error
+    except IsADirectoryError as error:
+        raise RepoError(f"{said}: it is a folder, not a file; {then}") from error
+    except OSError as error:
+        why = f" ({error.strerror})" if error.strerror else ""
+        raise RepoError(f"{said}: the file cannot be opened{why}; {then}") from error
 
 
 def latest_snapshot(root: Path, source_id: str) -> Path:
@@ -241,6 +259,81 @@ def latest_snapshot(root: Path, source_id: str) -> Path:
     if not found:
         raise RepoError(f"no snapshot for source {source_id!r}; run fact snapshot first")
     return found[-1]
+
+
+# the line for a snapshot that does not read prints a value or a key whole up to SHOWN
+# characters, and what is wrong with it up to SAID
+SHOWN = 80
+SAID = 240
+# and at most LINES lines for one file; a last line counts the errors not shown
+LINES = 20
+
+
+def _cut(text: str, limit: int) -> str:
+    """The text, or its first ``limit`` characters with its full length said."""
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}... ({len(text):,} characters, the first {limit} shown)"
+
+
+def _shown(value: object) -> str:
+    """A refused value or key as the line prints it: escaped, so it holds no line break, and
+    cut to ``SHOWN`` characters."""
+    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 256:
+        # Python refuses to write a whole number of more than 4,300 decimal digits, and it
+        # writes a number of any size in hexadecimal
+        return _cut(hex(value), SHOWN)
+    return _cut(repr(value), SHOWN)
+
+
+def _step(step: object) -> str:
+    """One step of the way to a refused value: a key of the schema as it is, any other key
+    (one the file made up) escaped and cut."""
+    text = str(step)
+    plain = text.isascii() and text.replace("_", "").replace("-", "").isalnum()
+    return text if plain and len(text) <= SHOWN else _shown(text)
+
+
+def read_snapshot(path: Path) -> Snapshot:
+    """The snapshot a file holds. A file that cannot be opened, is not UTF-8 text, is not YAML or
+    does not fit the snapshot schema raises RepoError with one line per error, ``LINES`` lines at
+    most and then one line that counts the rest; each line names the file, so the reader knows
+    which of a source's snapshots to mend. Every command that reads a snapshot file reads it
+    here."""
+    said = f"the snapshot {path.name} does not read"
+    try:
+        return Snapshot.model_validate(loads(path.read_text(encoding="utf-8"), str(path)).data)
+    except YamlLoadError as error:
+        raise RepoError(
+            f"{said}: line {error.line}, column {error.column}: {error.message} (fix: {error.hint})"
+        ) from error
+    except UnicodeDecodeError as error:
+        raise RepoError(f"{said}: the file is not UTF-8 text") from error
+    except FileNotFoundError as error:
+        raise RepoError(f"{said}: there is no such file") from error
+    except IsADirectoryError as error:
+        raise RepoError(f"{said}: it is a folder, not a file") from error
+    except OSError as error:
+        why = f" ({error.strerror})" if error.strerror else ""
+        raise RepoError(f"{said}: the file cannot be opened{why}") from error
+    except ValidationError as error:
+        lines = []
+        errors = error.errors()
+        for e in errors[:LINES]:
+            where = ".".join(_step(k) for k in e["loc"])
+            value = e.get("input")
+            # the value refused, not the object that lacks a key
+            shown = f"{_shown(value)}: " if isinstance(value, str | int | float | bool) else ""
+            # a message may quote the value, and a quoted value may hold a line break
+            what = _cut(" ".join(str(e["msg"]).split()), SAID)
+            lines.append(f"{said}: {where + ': ' if where else ''}{shown}{what}")
+        if len(errors) > LINES:
+            more = len(errors) - LINES
+            lines.append(
+                f"{said}: {more:,} more {'error' if more == 1 else 'errors'} in this file, "
+                f"not shown (the first {LINES} are above)"
+            )
+        raise RepoError("\n".join(lines)) from error
 
 
 def write_drafts(root: Path, drafts: list[EntityDraft]) -> list[Path]:

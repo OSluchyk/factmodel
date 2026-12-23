@@ -247,7 +247,7 @@ READ_IN_PART = [
     ),
     ("sqlite", "CREATE TABLE t (id INTEGER PRIMARY KEY) WITHOUT ROWID", []),
     # a column cut to what sqlglot reads keeps its name and its type
-    ("postgres", "CREATE TABLE t (id int,\n  z bit varying(8))", ["t", "t.z"]),
+    ("postgres", "CREATE TABLE t (id int,\n  z oid[])", ["t", "t.z"]),
     ("postgres", "CREATE TABLE t (id int,\n  z INT DEFAULT)", ["t", "t.z"]),
     # a key in a form sqlglot does not know is dropped, never cut down to a column
     ("tsql", "CREATE TABLE t (id INT,\n  PRIMARY KEY CLUSTERED (id ASC))", ["t"]),

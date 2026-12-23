@@ -255,7 +255,7 @@ def test_a_column_whose_type_the_parser_does_not_know_is_held(
 def test_a_table_level_item_is_not_taken_for_a_column_of_an_unknown_type() -> None:
     for item in ("EXCLUDE USING gist (x WITH &&)", "PERIOD FOR p (a, b)", "FOO (x)"):
         in_part: list[str] = []
-        ddl = f"CREATE TABLE t (id int, g bit varying(8), {item});"
+        ddl = f"CREATE TABLE t (id int, g oid[], {item});"
         (table,) = read_ddl(ddl, "postgres", True, None, None, None, in_part)[0]
         assert [f["name"] for f in table["fields"]] == ["id", "g"], item
         assert "t" in in_part

@@ -35,7 +35,7 @@ from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
 from factmodel.io.yaml_strict import load
-from factmodel.model.loader import inspect_model
+from factmodel.model.loader import ModelFileError, inspect_model
 from factmodel.model.types import Probe, Snapshot, Source
 from factmodel.probes import intake as probe_intake_module
 from factmodel.probes import script as probe_script
@@ -50,8 +50,21 @@ def _n(count: int, one: str, many: str | None = None) -> str:
     return f"{count} {one if count == 1 else many or one + 's'}"
 
 
+class _Commands(typer.core.TyperGroup):
+    """The commands of ``fact``. A model file that is not text any reader can take in stops a
+    command that loads the model: one line per file, exit 1, whatever the command."""
+
+    def invoke(self, ctx: Any) -> Any:
+        try:
+            return super().invoke(ctx)
+        except ModelFileError as error:
+            typer.echo(str(error), err=True)
+            raise typer.Exit(1) from error
+
+
 app = typer.Typer(
     name="fact",
+    cls=_Commands,
     help="Build, check and keep current an evidence-grounded model of a data platform.",
     no_args_is_help=True,
     add_completion=False,
@@ -397,7 +410,7 @@ def draft_command(
     _source(root, source_id)
     try:
         path = snapshot or repo.latest_snapshot(root, source_id)
-        snap = Snapshot.model_validate(load(path).data)
+        snap = repo.read_snapshot(path)
         drafts = to_facts(snap)
         changed = repo.write_drafts(root, drafts)
     except (ValueError, repo.RepoError) as error:
@@ -588,6 +601,21 @@ def _probes_by_source(model: Any, source_id: str | None) -> dict[str, list[Probe
     return grouped
 
 
+def _no_probe_to_run(model: Any, source_id: str, dialect: str, probes: list[Probe]) -> str:
+    """Why a run for the source has nothing to run."""
+    if probes:
+        return (
+            f"no probe to run for source '{source_id}': "
+            f"none of its {_n(len(probes), 'probe')} is supported on dialect '{dialect}'"
+        )
+    if any(entity.source == source_id for entity in model.entities.values()):
+        return (
+            f"no probe to run for source '{source_id}': no probe of the model tests an entity "
+            "bound to it; run fact probe generate"
+        )
+    return f"no probe to run for source '{source_id}': no entity of the model is bound to it"
+
+
 @probe_app.command("render")
 def probe_render(
     dialect: Annotated[str, typer.Option("--dialect", help="sqlglot dialect, e.g. postgres.")],
@@ -617,13 +645,19 @@ def probe_run(
     source = _source(root, source_id)
     model = inspect_model(root).model
     try:
-        url = sql_adapter.dsn(source)
+        url = sql_adapter.connection(source)
         dialect = dialect_for(source.engine, source.dialect)
     except AdapterError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
     probes = sorted(_probes_by_source(model, source_id).get(source_id, []), key=lambda p: p.id)
     queries = [(p.id, sql) for p in probes if (sql := probes_module.render(p, dialect))]
+    if not queries:
+        # a file with a header and no result would replace the results of an earlier run
+        typer.echo(
+            f"{_no_probe_to_run(model, source_id, dialect, probes)}; no file written", err=True
+        )
+        raise typer.Exit(1)
     day = date or today()
     header = {
         "source": source.id,
@@ -642,8 +676,16 @@ def probe_run(
     ]
     rows = [header, *results]
     path = root / "probes" / "results" / f"{source.id}@{day}.jsonl"
-    repo.write_text_if_changed(path, "".join(json.dumps(r, sort_keys=False) + "\n" for r in rows))
     failed = sum(1 for r in rows[1:] if "error" in r)
+    if failed == len(results):
+        # a file of error lines only would replace the counts of an earlier run of the day
+        typer.echo(
+            f"{_n(len(queries), 'probe')} run, {failed} failed: no probe returned a result, "
+            f"check that the database {source.dsn_env} names can be reached; no file written",
+            err=True,
+        )
+        raise typer.Exit(1)
+    repo.write_text_if_changed(path, "".join(json.dumps(r, sort_keys=False) + "\n" for r in rows))
     typer.echo(
         f"{_n(len(queries), 'probe')} run, {failed} failed: {path.relative_to(root).as_posix()}"
     )
@@ -685,6 +727,22 @@ def probe_intake(
             f"{len(out.no_fingerprint)} without a probe fingerprint: a later change to the "
             "probe is not seen for these records; render or run the probes with this version"
         )
+    if out.beside:
+        typer.echo(
+            f"{len(out.beside)} on data the model does not count as representative, beside a "
+            "record on data it counts: these results do not speak for their probes (D-039)"
+        )
+    if out.set_aside:
+        typer.echo(
+            f"{len(out.set_aside)} on data the model does not count as representative speak "
+            "for their probes now: each names a probe fingerprint and the records on data the "
+            "model counts name none, so those records no longer stand (D-033). Run these "
+            "probes on the representative data and take the results in; to keep such records "
+            "standing, run fact migrate --stamp-probe-fingerprints before a file like this "
+            "is taken in"
+        )
+    for probe_id in out.set_aside:
+        typer.echo(f"  speaks now {probe_id}")
     for reason in out.rejected:
         typer.echo(f"  rejected {reason}")
 
@@ -741,11 +799,16 @@ def equivalence_run(
                 corpus=corpus,
             )
         else:
+            # checked when a comparison will run a query; a corpus compared as text alone
+            # reads no row for its verdict and goes on with any value (its record of whether
+            # a reference read a row is left out)
+            needed = harness.compares_rows(root.resolve(), model, layer_id, corpus)
+            url = sql_adapter.connection(source) if needed else sql_adapter.dsn(source)
             result = harness.run(
                 root.resolve(),
                 model,
                 layer_id,
-                url=sql_adapter.dsn(source),
+                url=url,
                 source=source.id,
                 dialect=dialect,
                 ran_on=day,
@@ -911,8 +974,8 @@ def _propose_setup(
     source = _source(root, source_id)
     try:
         path = snapshot or repo.latest_snapshot(root, source_id)
-        snap = Snapshot.model_validate(load(path).data)
-        url = sql_adapter.dsn(source)
+        snap = repo.read_snapshot(path)
+        url = sql_adapter.connection(source)
         dialect = dialect_for(source.engine, source.dialect)
     except (AdapterError, repo.RepoError, ValueError) as error:
         typer.echo(str(error), err=True)
@@ -921,6 +984,28 @@ def _propose_setup(
     pin = warehouse_pin(source.engine or dialect, sql_adapter.target_of(source, url), day)
     session = propose_module.Session(run=lambda q: sql_adapter.measure(url, q), dialect=dialect)
     return snap, session, pin, day
+
+
+def _stop_when_nothing_was_measured(
+    root: Path, source_id: str, session: propose_module.Session
+) -> None:
+    """End the command when every query of the run failed: a draft without a candidate would
+    replace the draft of an earlier run."""
+    if not session.queries or len(session.failed) < session.queries:
+        return
+    typer.echo(
+        f"{_n(session.queries, 'query', 'queries')} run, {len(session.failed)} failed: "
+        "no query returned a result, check that the database "
+        f"{_source(root, source_id).dsn_env} names can be reached; no file written",
+        err=True,
+    )
+    raise typer.Exit(1)
+
+
+def _queries_run(session: propose_module.Session) -> str:
+    """The number of queries of a run, and how many of them failed when any did."""
+    failed = f", {len(session.failed)} failed" if session.failed else ""
+    return _n(session.queries, "query", "queries") + failed
 
 
 def _write_proposal(root: Path, source_id: str, name: str, doc: dict[str, Any]) -> str:
@@ -973,6 +1058,7 @@ def propose_keys_command(
     except ValueError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from error
+    _stop_when_nothing_was_measured(root, source_id, session)
     meta = {"environment": environment, "data_quality": data_quality}
     doc = propose_module.keys_document(
         snap, candidates, skipped, session, pin, day, meta, max_columns, measured
@@ -981,7 +1067,7 @@ def propose_keys_command(
     note = _write_proposal(root, source_id, propose_module.KEYS_FILE, doc)
     typer.echo(
         f"{_n(tables, 'table')}, {_n(len(candidates), 'key candidate')}, "
-        f"{_n(session.queries, 'query', 'queries')}, "
+        f"{_queries_run(session)}, "
         f"{time.perf_counter() - start:.1f} s: {note}"
     )
     for item in skipped:
@@ -1020,6 +1106,7 @@ def propose_joins_command(
     except ValueError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from error
+    _stop_when_nothing_was_measured(root, source_id, session)
     meta = {"environment": environment, "data_quality": data_quality}
     doc = propose_module.joins_document(
         snap, candidates, skipped, session, pin, day, meta, threshold
@@ -1028,7 +1115,7 @@ def propose_joins_command(
     note = _write_proposal(root, source_id, propose_module.JOINS_FILE, doc)
     typer.echo(
         f"{_n(tables, 'table')}, {_n(len(candidates), 'join candidate')}, "
-        f"{_n(session.queries, 'query', 'queries')}, "
+        f"{_queries_run(session)}, "
         f"{time.perf_counter() - start:.1f} s: {note}"
     )
     for item in skipped:

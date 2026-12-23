@@ -4,6 +4,13 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **The gate reports a key of an entity that names a field the entity does not have (#176).** `keys.primary: [a]` on an entity with no field `a` passed `fact check`. So did such a name in a key of `keys.unique` and in `first_period` of a relationship. Joins and probes are built from these names, so a misspelt key column was found only when a probe failed on the engine, or not at all for an entity with no key probe. The schema calls all three field names, and `docs/guarantees.md` says that each field a file names exists. The loader now looks each of them up among the fields of the entity, as it did for `keys.version_of`, the `discriminator` and the columns of a join: a name that is not found is a `missing_field` finding of the `references` stage, with the file and the line of the name. A defect fix (D-018): no key, no value and no schema changes. The other places that name a field were read and already had a check: `anchor_reference.field`, `keys.version_of`, the columns of a join, `discriminator`, and in a layer the field of a concept, its `distinct` list, the grain fields and the time field of a measure, and the field of a rollup.
+
+  **What changes for a model that exists**
+
+  - A model whose primary key, unique key or `first_period` names a field that is not among the fields of its entity passed and now fails the `references` stage. Fix the name, or add the field to the entity.
+  - A nested field is named by its `path`, as for `keys.version_of`.
+  - The three examples pass as before.
 - **`fact sync` reads a list of lists written with a space in its brackets, and the DDL reader says so when a line of another engine becomes a column (#168, #165).**
 
   - DuckDB takes `INT[ ][ ]`, with whitespace inside the brackets, and holds `INTEGER[][]`. The `git` adapter keeps the type text as the file writes it, and `fact sync` read the depth of a list of lists and the class at its bottom (D-047) only from `x[]` and `x[3]`. So for such a column the nesting was not known and equalled any list of lists: a change from `INT[ ][ ]` to `VARCHAR[ ][ ]`, or to `INT[ ][ ][ ]`, was a `type_text_change` with `no_effect`. The brackets are now read with whitespace inside them, and the change is a `type_class_change`, as it is when written without the spaces. D-047 is not changed: the text was always a list in brackets.

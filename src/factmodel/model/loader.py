@@ -262,6 +262,22 @@ def _walk_refs(node: Any, location: list[str | int]) -> Iterator[tuple[list[str 
             yield from _walk_refs(item, [*location, i])
 
 
+def _key_fields(keys: Any) -> Iterator[tuple[list[str | int], str]]:
+    """Each field the keys of an entity name, with its place under ``keys``."""
+    if not isinstance(keys, dict):
+        return
+    for key in ("primary", "version_of"):
+        named = keys.get(key)
+        for i, addr in enumerate(named if isinstance(named, list) else []):
+            if isinstance(addr, str):
+                yield [key, i], addr
+    unique = keys.get("unique")
+    for i, one in enumerate(unique if isinstance(unique, list) else []):
+        for j, addr in enumerate(one if isinstance(one, list) else []):
+            if isinstance(addr, str):
+                yield ["unique", i, j], addr
+
+
 class _Checker:
     """Reference checks over the raw data of every file that has a known kind."""
 
@@ -441,10 +457,8 @@ class _Checker:
         if isinstance(anchor, dict) and isinstance(anchor.get("field"), str):
             self._need_field(name, doc, ["anchor_reference", "field"], entity_id, anchor["field"])
         keys = data.get("keys")
-        version_of = keys.get("version_of") if isinstance(keys, dict) else None
-        for i, addr in enumerate(version_of if isinstance(version_of, list) else []):
-            if isinstance(addr, str):
-                self._need_field(name, doc, ["keys", "version_of", i], entity_id, addr)
+        for place, addr in _key_fields(keys):
+            self._need_field(name, doc, ["keys", *place], entity_id, addr)
         if anchor is not None and self.has_subject is False:
             message = "anchor_reference in a model whose profile names no subject"
             self.add("no_subject", name, doc, ["anchor_reference"], message)
@@ -482,6 +496,10 @@ class _Checker:
                     self.add("bad_join", name, doc, join_loc, f"no join for target {target!r}")
                     continue
                 self._join(name, doc, join_loc, join, entity_id, target)
+            if isinstance(rel.get("first_period"), str):
+                self._need_field(
+                    name, doc, ["relationships", i, "first_period"], entity_id, rel["first_period"]
+                )
             if rel.get("discriminator"):
                 self._need_field(
                     name,

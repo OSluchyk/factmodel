@@ -4,6 +4,11 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **`fact check --release --previous`: three lines of the comparison with the previous release are put right (#159).** Residue of #151. A defect fix (D-018): no key, value or verdict changes.
+
+  - A register folder of the previous release that is a link to a folder (`registers/findings` -> another folder) was passed over: its files are not read, the other registers still gave IDs, and no line said so. It now prints `not checked: registers/findings: ... (this entry of the previous release is a link to a folder: its files are not read)`. Where the files behind the link are read, they are compared and no line is printed.
+  - A file that an operating system or a tool keeps in a folder printed a line at every check: `.DS_Store`, which macOS writes when the folder is opened, `.gitignore`, `Thumbs.db`. Under `registers/`, a file whose name starts with a dot and does not end in `.yaml` or `.yml`, `Thumbs.db` and `desktop.ini` get no line now, as `.gitkeep` did. Such a file holds no entry the loader would read under its name. Another file there (`README.md`, `F-0013.json`) keeps its line.
+  - A file name with a line break was printed as it is, so a file named `a<LF>gate: fail<LF>b.txt` put a line `gate: fail` into a passing run. A `not checked` line of any stage now prints a character of a file name that is not printable as its escape (`a\ngate: fail\nb.txt`), and stays one line. The lines of an issue (`<file>:<line>:<column>: ...`) are not changed.
 - **`fact check --previous` no longer passes in silence when it compared with nothing (#149, #150, #151).** Three ways were left in which a register entry deleted since the previous release was not seen, with `gate: pass`, exit 0 and no line about it. All three are closed. A defect fix (D-018): no key, value or verdict of a stage changes.
 
   - `--previous` without `--release` was not read: `fact check --root <model> --previous <dir>` ran the gate of the model and passed, so a user who wrote `--root` where `--release` was meant believed the release was compared. It now ends the command with exit 2 and one line on stderr, before any stage runs. `--stage` with `--release` was not read either, and ends the command the same way: the gate of a release runs all its stages.

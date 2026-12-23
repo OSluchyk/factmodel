@@ -228,6 +228,55 @@ def test_a_placeholder_in_a_register_folder_gets_no_line(releases: tuple[Path, P
     assert report.not_checked == []
 
 
+def test_a_register_folder_that_is_a_link_to_a_folder_is_said(
+    releases: tuple[Path, Path], tmp_path: Path
+) -> None:
+    before, out = releases
+    kept = tmp_path / "kept-findings"
+    (before / "registers" / "findings").rename(kept)
+    (before / "registers" / "findings").symlink_to(kept, target_is_directory=True)
+    report = check(out, previous=before)
+    why = "this entry of the previous release is a link to a folder: its files are not read"
+    read = bool(list((before / "registers").rglob("F-0013.yaml")))
+    if read:  # a Python whose rglob follows the link reads the entries, and compares them
+        assert [i.code for i in report.stages[-1].issues] == ["lost_register_id"]
+        assert report.not_checked == []
+    else:
+        assert report.passed
+        assert report.not_checked == [NotChecked("release", "registers/findings", IDS, why)]
+
+
+@pytest.mark.parametrize(
+    "name", [".DS_Store", ".gitignore", ".gitkeep", "Thumbs.db", "desktop.ini", ".F-0013.json"]
+)
+def test_a_file_the_system_or_a_tool_keeps_in_a_register_folder_gets_no_line(
+    releases: tuple[Path, Path], name: str
+) -> None:
+    before, out = releases
+    (before / "registers" / name).write_text("x", encoding="utf-8")
+    (before / "registers" / "findings" / name).write_text("x", encoding="utf-8")
+    report = check(out, previous=before)
+    assert [i.code for i in report.stages[-1].issues] == ["lost_register_id"]
+    assert report.not_checked == []
+
+
+def test_a_file_name_with_a_line_break_stays_on_its_line(releases: tuple[Path, Path]) -> None:
+    before, out = releases
+    name = "a\ngate: fail\nb\r\tc\x1b.txt"
+    (before / "registers" / "findings" / name).write_text("x", encoding="utf-8")
+    (before / "registers" / "findings" / "F-0013.yaml").unlink()
+    report = check(out, previous=before)
+    assert report.passed
+    assert [n.file for n in report.not_checked] == [f"registers/findings/{name}"]
+    shown = "registers/findings/a\\ngate: fail\\nb\\r\\tc\\x1b.txt"
+    assert str(report.not_checked[0]) == f"not checked: {shown}: {IDS} ({SUFFIX})"
+    cli = runner.invoke(app, ["check", "--release", str(out), "--previous", str(before)])
+    assert cli.exit_code == 0
+    lines = cli.output.splitlines()
+    assert [line for line in lines if line.startswith("gate:")] == ["gate: pass"]
+    assert f"      not checked: {shown}: {IDS} ({SUFFIX})" in lines
+
+
 def test_an_id_held_by_two_files_is_compared_and_gets_no_line(
     releases: tuple[Path, Path],
 ) -> None:

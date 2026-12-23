@@ -3,6 +3,7 @@ take it anywhere in a column list. The reader gives such a column the fields its
 spelling has, whatever follows it. DuckDB judges in process, PostgreSQL when ``FACT_PG_DSN`` is
 set."""
 
+import re
 import subprocess
 import uuid
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 
 import duckdb
 import pytest
+from sqlglot.dialects.dialect import Dialect
 
 from factmodel.adapters.base import AdapterError
 from factmodel.adapters.git import GitAdapter, read_ddl
@@ -39,6 +41,53 @@ MORE = [
     ("h INTEGER ARRAY CHECK (h IS NOT NULL), n INT", "h INTEGER[] CHECK (h IS NOT NULL), n INT"),
     ("h INTEGER ARRAY, g TEXT ARRAY NOT NULL, n INT", "h INTEGER[], g TEXT[] NOT NULL, n INT"),
     ('"array" INTEGER ARRAY, n INT', '"array" INTEGER[], n INT'),
+    # a column whose name sqlglot reads as a word of the language
+    ("name TEXT ARRAY NOT NULL, n INT", "name TEXT[] NOT NULL, n INT"),
+    ("type TEXT ARRAY, n INT", "type TEXT[], n INT"),
+    ("n INT, name VARCHAR ARRAY NOT NULL", "n INT, name VARCHAR[] NOT NULL"),
+    ("n INT, date DATE ARRAY NOT NULL", "n INT, date DATE[] NOT NULL"),
+    # the word that ends the type of a cast in a default
+    (
+        "h INT ARRAY DEFAULT '{1}'::INT ARRAY NOT NULL, n INT",
+        "h INT[] DEFAULT '{1}'::INT[] NOT NULL, n INT",
+    ),
+    (
+        "h INT[] DEFAULT ARRAY[1]::INT ARRAY NOT NULL, n INT",
+        "h INT[] DEFAULT ARRAY[1]::INT[] NOT NULL, n INT",
+    ),
+    # table-level items beside the column
+    (
+        "CONSTRAINT c CHECK (n > 0), n INT, UNIQUE (n), h INT ARRAY NOT NULL, PRIMARY KEY (n)",
+        "CONSTRAINT c CHECK (n > 0), n INT, UNIQUE (n), h INT[] NOT NULL, PRIMARY KEY (n)",
+    ),
+]
+# Names sqlglot gives a token of the language, and three it does not.
+NAMES = [
+    "date",
+    "time",
+    "timestamp",
+    "text",
+    "int",
+    "interval",
+    "name",
+    "type",
+    "comment",
+    "index",
+    "values",
+    "json",
+    "uuid",
+    "row",
+    "format",
+    "set",
+    "first",
+    "range",
+    "boolean",
+    "char",
+    "numeric",
+    "temp",
+    "value",
+    "key",
+    "year",
 ]
 
 
@@ -62,6 +111,55 @@ def test_the_word_reads_as_the_brackets_do(dialect: str, word: str, brackets: st
     assert fallback == ([] if dialect == "postgres" else fallback)
     listed = [f for f in objects[0]["fields"] if f.get("repeated")]
     assert listed and all(f["type_class"] != "array" for f in listed)
+
+
+def _outcome(columns: str, dialect: str) -> tuple[Any, ...]:
+    try:
+        return _read(columns, dialect)
+    except AdapterError:
+        return ("stops",)
+
+
+def _names(dialect: str) -> list[str]:
+    """The names tried: every word of the dialect's tokenizer too."""
+    words = Dialect.get_or_raise(dialect).tokenizer_class.KEYWORDS
+    return sorted({*NAMES, *(w.lower() for w in words if re.fullmatch("[A-Za-z_]+", w))})
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+def test_a_column_named_by_a_word_of_the_language_reads_as_with_brackets(dialect: str) -> None:
+    """Whatever the name of the column: the word gives what the brackets give, also when the
+    name itself stops the read."""
+    differ = []
+    for name in _names(dialect):
+        for word, brackets in (
+            (f"{name} TEXT ARRAY NOT NULL, n INT", f"{name} TEXT[] NOT NULL, n INT"),
+            (f"n INT, {name} VARCHAR ARRAY NOT NULL", f"n INT, {name} VARCHAR[] NOT NULL"),
+            (
+                f"n INT, {name} INT ARRAY DEFAULT '{{}}', m INT",
+                f"n INT, {name} INT[] DEFAULT '{{}}', m INT",
+            ),
+        ):
+            if _outcome(word, dialect) != _outcome(brackets, dialect):
+                differ.append(word)
+    assert differ == []
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+@pytest.mark.parametrize("name", NAMES)
+def test_such_a_column_keeps_not_null(dialect: str, name: str) -> None:
+    for columns in (f"{name} TEXT ARRAY NOT NULL, n INT", f"n INT, {name} TEXT ARRAY NOT NULL"):
+        (obj,), fallback, in_part, _ = _read(columns, dialect)
+        field = next(f for f in obj["fields"] if f["name"] == name)
+        assert (field["type"], field["nullable"], field.get("repeated")) == ("TEXT", False, True)
+        assert (fallback, in_part) == ([], [])
+
+
+@pytest.mark.parametrize("dialect", ["redshift", "materialize", "risingwave"])
+def test_a_dialect_derived_from_the_two_reads_as_before(dialect: str) -> None:
+    """No engine of these was asked whether it takes the form, so the word is left as it is."""
+    with pytest.raises(AdapterError, match="sqlglot cannot read this statement"):
+        _read("h INT ARRAY NOT NULL, n INT", dialect)
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "duckdb"])

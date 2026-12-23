@@ -1173,19 +1173,21 @@ def _state_words(pieces: list[tuple[str, list[Token]]], dialect: str) -> list[tu
 
 
 def _array_words(pieces: list[tuple[str, list[Token]]], dialect: str) -> list[int]:
-    """The places of the word ``ARRAY`` that ends a column's type in the tables of a part
+    """The places of the word ``ARRAY`` that ends a type in the items of the tables of a part
     (``h INTEGER ARRAY``, the standard spelling of ``h INTEGER[]``; PostgreSQL and DuckDB take
     it). sqlglot reads what follows the word as the values of the array, so a comma, a default
     or ``NOT NULL`` after it stops the statement or is lost. The word followed by a bracket
-    (``ARRAY[4]``) reads as it is; in a column of these engines the word alone, outside
-    parentheses, is nothing but the end of the type."""
-    if not is_a(dialect, Postgres, DuckDB):
+    (``ARRAY[4]``) reads as it is. In an item of a column list of these two engines the word
+    alone, outside parentheses and after the first two words, is nothing but the end of a type:
+    of the column, or of a cast in its default (``'{1}'::INT ARRAY``). The first word of an item
+    is a name whatever token sqlglot makes of it (``name``, ``date``, ``type``). Only the two
+    dialects themselves: a dialect derived from one (Redshift) need not have the type."""
+    if type(Dialect.get_or_raise(dialect)) not in (Postgres, DuckDB):
         return []
     found: list[int] = []
+    opens = (TokenType.L_BRACKET, TokenType.L_PAREN, TokenType.LT)
     for what, piece in pieces:
         for item in _items(piece) if what == "table" else []:
-            if len(item) < 3 or item[0].token_type not in _BEGINS_COLUMN:
-                continue
             depth = 0
             for k, tok in enumerate(item):
                 if tok.token_type in OPEN:
@@ -1193,11 +1195,8 @@ def _array_words(pieces: list[tuple[str, list[Token]]], dialect: str) -> list[in
                 elif tok.token_type in CLOSE:
                     depth -= 1
                 elif depth == 0 and k > 1 and word(tok) == "ARRAY":
-                    after = item[k + 1] if k + 1 < len(item) else None
-                    opens = (TokenType.L_BRACKET, TokenType.L_PAREN, TokenType.LT)
-                    if after is None or after.token_type not in opens:
-                        found.append(tok.start)
-                    break
+                    after = item[k + 1].token_type if k + 1 < len(item) else None
+                    found += [] if after in opens else [tok.start]
     return found
 
 

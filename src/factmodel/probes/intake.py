@@ -89,6 +89,10 @@ class IntakeResult:
     # probes whose result was written beside a record of the same day made by another run,
     # each with the file it was written to (D-045)
     second: list[str] = field(default_factory=list)
+    # facts that cited a record this intake wrote again as one that does not confirm, with
+    # the ID taken out of the fact; and those of them left with no evidence at all
+    uncited: list[str] = field(default_factory=list)
+    without_evidence: list[str] = field(default_factory=list)
     written: list[Path] = field(default_factory=list)
 
 
@@ -258,8 +262,9 @@ def _place(
         number += 1
 
 
-def _cite(root: Path, model: Model, probe: Probe, ev_id: str, written: list[Path]) -> None:
-    """Add the evidence ID to the fact the probe tests, keeping the file's layout."""
+def _fact(root: Path, model: Model, probe: Probe) -> tuple[Path, YAML, Any, Any] | None:
+    """The file of the entity that holds the fact the probe tests, read with its layout, and
+    the node of the fact in it: the entity, one of its relationships or one of its fields."""
     entity_id, _, rest = probe.fact.partition(".")
     path = next(
         (
@@ -270,7 +275,7 @@ def _cite(root: Path, model: Model, probe: Probe, ev_id: str, written: list[Path
         None,
     )
     if path is None:
-        return
+        return None
     yaml = yaml_rt()
     doc = yaml.load(path.read_text(encoding="utf-8"))
     target: Any = doc
@@ -281,11 +286,38 @@ def _cite(root: Path, model: Model, probe: Probe, ev_id: str, written: list[Path
             (f for f in doc.get("fields", []) if (f.get("path") or f.get("name")) == rest), None
         )
     if target is None:
+        return None
+    return path, yaml, doc, target
+
+
+def _cite(root: Path, model: Model, probe: Probe, ev_id: str, written: list[Path]) -> None:
+    """Add the evidence ID to the fact the probe tests, keeping the file's layout."""
+    found = _fact(root, model, probe)
+    if found is None:
         return
+    path, yaml, doc, target = found
     refs = target.setdefault("evidence", [])
     if ev_id not in refs:
         refs.append(ev_id)
         _write(path, _dump(doc, yaml), written)
+
+
+def _uncite(root: Path, model: Model, probe: Probe, ev_id: str, written: list[Path]) -> bool | None:
+    """Take the evidence ID out of the fact the probe tests, keeping the file's layout: the
+    record written under that ID does not confirm the fact (issue #74). Only this ID and only
+    in that fact; a finding or another fact that cites the record keeps its citation. None
+    when the fact does not cite it; else whether the fact still cites other evidence."""
+    found = _fact(root, model, probe)
+    if found is None:
+        return None
+    path, yaml, doc, target = found
+    refs = target.get("evidence")
+    if not isinstance(refs, list) or ev_id not in refs:
+        return None
+    while ev_id in refs:
+        refs.remove(ev_id)
+    _write(path, _dump(doc, yaml), written)
+    return bool(refs)
 
 
 def _finding(
@@ -323,6 +355,20 @@ def _finding(
         "extensions": extensions,
     }
     _write(root / "registers" / "findings" / f"F-{number:04d}.yaml", _dump(doc), written)
+
+
+def _no_longer_cited(
+    root: Path, model: Model, probe: Probe, ev_id: str, out: "IntakeResult"
+) -> None:
+    """A record that read no row or is out of range confirms nothing, so the fact its probe
+    tests does not cite it. An earlier result of the same run, written under the same ID, may
+    have been cited: the citation goes with it."""
+    cited = _uncite(root, model, probe, ev_id, out.written)
+    if cited is None:
+        return
+    out.uncited.append(f"{probe.fact}: {ev_id}")
+    if not cited:
+        out.without_evidence.append(probe.fact)
 
 
 def intake(root: Path, results: Path) -> IntakeResult:
@@ -429,11 +475,13 @@ def intake(root: Path, results: Path) -> IntakeResult:
         _write(path, _dump(doc, wide=True), out.written)
         if empty:
             out.read_no_row.append(probe.id)
+            _no_longer_cited(root, inspect_model(root).model, probe, ev_id, out)
             continue
         verdict = in_range(probe, measurement)
         model = inspect_model(root).model
         if verdict is False:
             out.out_of_range.append(probe.id)
+            _no_longer_cited(root, model, probe, ev_id, out)
             _finding(root, model, probe, ev_id, day, measurement, out.written)
         else:
             out.confirmed.append(probe.id)

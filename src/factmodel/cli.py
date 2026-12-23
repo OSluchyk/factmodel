@@ -793,6 +793,20 @@ def probe_intake(
         )
     for line in out.second:
         typer.echo(f"  beside {line}")
+    if out.uncited:
+        typer.echo(
+            f"{_n(len(out.uncited), 'citation')} removed: the record under that ID read no row "
+            "or is out of range, so it does not confirm the fact that cited it"
+        )
+    for line in out.uncited:
+        typer.echo(f"  no longer cited {line}")
+    if out.without_evidence:
+        typer.echo(
+            f"{len(out.without_evidence)} left without evidence, so fact check fails for it: "
+            "run the probe where it confirms, cite other evidence, or mark the fact unresolved"
+        )
+    for fact in out.without_evidence:
+        typer.echo(f"  without evidence {fact}")
     for reason in out.rejected:
         typer.echo(f"  rejected {reason}")
 

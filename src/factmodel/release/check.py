@@ -5,11 +5,16 @@ gate, plus a ``release`` stage: VERSION and RELEASE_NOTES.md are present, no der
 into a released file, and, against the previous release, the notes keep every section of it
 byte for byte and every register ID it holds is still held.
 
-The previous release is a folder ``fact release`` wrote: a path that is no folder, or a folder
-without VERSION, is refused before any stage runs, since a comparison with nothing finds
-nothing. A file of the previous release that gives no register ID is said as ``not checked``.
+The previous release is a folder ``fact release`` wrote, and another one than the release
+under check: a path that is no folder, a folder without VERSION, and the folder of the release
+itself are refused before any stage runs, since a comparison with nothing, or of a release
+with itself, finds nothing. What the comparison of the register IDs could not read is said as
+``not checked``: a file of the previous release that gives no register ID, an entry of its
+``registers/`` folder that is not read, and a previous release that gives no register ID at
+all.
 """
 
+import re
 from pathlib import Path
 
 from factmodel.gate.runner import (
@@ -22,20 +27,38 @@ from factmodel.gate.runner import (
     run_gate,
 )
 from factmodel.gate.stages import derived_not_authored, registers
-from factmodel.model.loader import REGISTER_KINDS, LoadIssue, LoadResult
+from factmodel.model.loader import REGISTER_KINDS, LoadIssue, LoadResult, discover
 from factmodel.release.build import NOTES, VERSION_FILE
 
 STAGE = "release"
 RELEASE_STAGES = ("yaml", "schema", "references", "privacy")
 VERSION_KEYS = ("release", "source_commit", "schema_version", "framework_version")
+REGISTERS = "registers"
+# at most LINES lines name a file of the previous release; one more line counts the rest
+LINES = 20
+# a folder kept in a repository by an empty file of this name; it holds no entry
+PLACEHOLDER = ".gitkeep"
+# a file that says at its top level that it is a register entry
+SAYS_ENTRY = re.compile(
+    r"^kind:[ \t]*[\"']?(?:" + "|".join(sorted(REGISTER_KINDS)) + r")[\"']?[ \t]*(?:#.*)?$",
+    re.MULTILINE,
+)
 
 
 def _issue(file: str, code: str, message: str, hint: str) -> LoadIssue:
     return LoadIssue("release", code, file, 1, 1, message, hint)
 
 
-def refusal(previous: Path) -> str | None:
-    """Why the path given with --previous is no release to compare with, in one line."""
+def _same_folder(one: Path, other: Path) -> bool:
+    try:
+        return one.samefile(other)
+    except OSError:
+        return False
+
+
+def refusal(previous: Path, root: Path | None = None) -> str | None:
+    """Why the path given with --previous is no release to compare ``root`` with, in one
+    line."""
     if not previous.exists():
         return f"--previous {previous}: there is no such folder"
     if not previous.is_dir():
@@ -44,6 +67,11 @@ def refusal(previous: Path) -> str | None:
         return (
             f"--previous {previous}: the folder is no release, it has no {VERSION_FILE} "
             "(give the folder fact release wrote)"
+        )
+    if root is not None and _same_folder(previous, root):
+        return (
+            f"--previous {previous}: it is the folder of the release under check; "
+            "a release is not compared with itself"
         )
     return None
 
@@ -94,24 +122,94 @@ def release_issues(root: Path, previous: Path | None = None) -> list[LoadIssue]:
 IDS = "that every register ID of the previous release is still held"
 
 
-def _without_id(before: LoadResult) -> list[NotChecked]:
+def _gives_id(data: object) -> bool:
+    return isinstance(data, dict) and bool(registers.REGISTER_ID.match(str(data.get("id"))))
+
+
+def _without_id(before: LoadResult) -> dict[str, str]:
     """The files of the previous release that may hold a register entry and give no ID, so
     the comparison cannot say the entry is still held: a file that is not YAML that reads, an
-    entry whose ``id`` is no register ID, and a file under ``registers/`` that is no entry."""
+    entry whose ``id`` is no register ID, and a file under ``registers/`` that is no entry.
+    A second file that holds an ID another file holds gets no line: its ID is compared."""
     notes = {
         issue.file: "this file of the previous release is not YAML that reads"
         for issue in before.issues
         if issue.stage == "yaml"
     }
-    held = set(registers.register_ids(before.model).values())
     for f in before.model.files:
-        if f.path in held or f.path in notes:
+        if f.path in notes:
             continue
         if f.kind in REGISTER_KINDS:
-            notes[f.path] = "the id of this file of the previous release is no register ID"
-        elif f.path.startswith("registers/"):
+            if not _gives_id(f.document.data):
+                notes[f.path] = "the id of this file of the previous release is no register ID"
+        elif f.path.startswith(f"{REGISTERS}/"):
             notes[f.path] = "this file of the previous release is no register entry"
-    return [NotChecked(STAGE, file, IDS, why) for file, why in sorted(notes.items())]
+    return notes
+
+
+def _says_entry(path: Path) -> bool:
+    try:
+        return bool(SAYS_ENTRY.search(path.read_text(encoding="utf-8")))
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def _not_read(previous: Path) -> dict[str, str]:
+    """What the previous release holds that is not read, so an entry in it is compared with
+    nothing: under ``registers/`` every entry of the folder the loader does not take (a
+    folder or a link to nothing named as a YAML file, a file of another suffix, a file in a
+    folder that is skipped), and anywhere else a YAML file in a skipped folder that says it
+    is a register entry."""
+    read = set(discover(previous))
+    notes: dict[str, str] = {}
+    for path in sorted(previous.rglob("*"), key=lambda p: p.relative_to(previous).as_posix()):
+        if path in read or path.name == PLACEHOLDER:
+            continue
+        rel = path.relative_to(previous)
+        name = rel.as_posix()
+        yaml = path.suffix in (".yaml", ".yml")
+        inside = rel.parts[0] == REGISTERS and len(rel.parts) > 1
+        if path.is_symlink() and not path.exists():
+            if inside:
+                notes[name] = "this entry of the previous release is a link to nothing"
+        elif path.is_dir():
+            if inside and yaml:
+                notes[name] = "this entry of the previous release is a folder, not a file"
+        elif not path.is_file():
+            if inside:
+                notes[name] = "this entry of the previous release is no file"
+        elif not yaml:
+            if inside:
+                notes[name] = (
+                    "this file of the previous release is not read: "
+                    "its name does not end in .yaml or .yml"
+                )
+        elif inside:
+            notes[name] = "this file of the previous release is in a folder that is not read"
+        elif _says_entry(path):
+            notes[name] = (
+                "this file of the previous release says it is a register entry "
+                "and is in a folder that is not read"
+            )
+    return notes
+
+
+def _registers(previous: Path) -> list[NotChecked]:
+    """The lines for the comparison of the register IDs: one when the previous release gives
+    no ID at all, one for each file that gives none or is not read, ``LINES`` at most, and one
+    that counts the files not named."""
+    before = GateContext(previous).result
+    said = []
+    if not registers.register_ids(before.model):
+        why = "the previous release gives no register ID"
+        said.append(NotChecked(STAGE, REGISTERS, IDS, why))
+    files = sorted({**_not_read(previous), **_without_id(before)}.items())
+    said += [NotChecked(STAGE, file, IDS, why) for file, why in files[:LINES]]
+    if len(files) > LINES:
+        more = len(files) - LINES
+        why = f"{more} more file(s) of the previous release give no register ID or are not read"
+        said.append(NotChecked(STAGE, REGISTERS, IDS, why))
+    return said
 
 
 def not_checked(previous: Path | None = None) -> list[NotChecked]:
@@ -119,17 +217,17 @@ def not_checked(previous: Path | None = None) -> list[NotChecked]:
     notes = "that RELEASE_NOTES.md keeps every section of the previous release"
     if previous is None:
         why = "no previous release was given with --previous"
-        return [NotChecked(STAGE, NOTES, notes, why), NotChecked(STAGE, "registers", IDS, why)]
+        return [NotChecked(STAGE, NOTES, notes, why), NotChecked(STAGE, REGISTERS, IDS, why)]
     said = []
     if not (previous / NOTES).is_file():
         said.append(NotChecked(STAGE, NOTES, notes, "the previous release has no RELEASE_NOTES.md"))
-    return said + _without_id(GateContext(previous).result)
+    return said + _registers(previous)
 
 
 def check(root: Path, previous: Path | None = None) -> GateReport:
-    """The report of the reduced gate. A ``previous`` that is no release raises ValueError
-    before any stage runs."""
-    refused = refusal(previous) if previous is not None else None
+    """The report of the reduced gate. A ``previous`` that is no release, or is the release
+    itself, raises ValueError before any stage runs."""
+    refused = refusal(previous, root) if previous is not None else None
     if refused is not None:
         raise ValueError(refused)
     report = run_gate(root, stages=RELEASE_STAGES)

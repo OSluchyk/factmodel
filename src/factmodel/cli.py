@@ -3,7 +3,7 @@
 import json
 import time
 from pathlib import Path
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, NoReturn, cast
 
 import typer
 from pydantic import ValidationError
@@ -122,6 +122,11 @@ def project(root: RootOption = Path(".")) -> None:
         typer.echo("generated/ is up to date")
 
 
+def _wrong_call(line: str) -> NoReturn:
+    typer.echo(line, err=True)
+    raise typer.Exit(2)
+
+
 @app.command()
 def check(
     root: RootOption = Path("."),
@@ -134,6 +139,16 @@ def check(
     ] = None,
 ) -> None:
     """Run the gate; exit 0 only when every stage passes."""
+    if previous is not None and release is None:
+        _wrong_call(
+            "--previous is read only with --release: "
+            "give the release to check with --release, or leave --previous out"
+        )
+    if stage is not None and release is not None:
+        _wrong_call(
+            "--stage is not read with --release: "
+            "the gate of a release runs all its stages, leave --stage out"
+        )
     try:
         report = release_check(release, previous) if release else run_gate(root, stage)
     except ValueError as error:

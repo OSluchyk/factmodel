@@ -237,7 +237,7 @@ class Status:
         )
         out += [f"  {item}" for item in self.versions]
         out.append(
-            "measures a join of the layer repeats, with no answer in the layer: "
+            "pairs of a measure and a join that repeats it, with no answer in the layer: "
             f"{sum(len(item.open) for item in self.repeated)}"
         )
         for item in self.repeated:

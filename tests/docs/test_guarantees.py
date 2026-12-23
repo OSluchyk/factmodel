@@ -624,9 +624,10 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "repeat the rows of its grain and say whether the layer states an answer for each; the "
         "gate passes a layer that states none, and a stated answer is not tried on rows.",
         'Read the section "Measures a join of the layer repeats" of the report, the `repeated by` '
-        "lines of `fact lookup --layer` or the line `measures a join of the layer repeats, with "
-        "no answer in the layer` of `fact status`, and answer each pair in the layer: a required "
-        "`distinct` concept on the entity whose rows multiply, or a hazard the measure names.",
+        "lines of `fact lookup --layer` or the line `pairs of a measure and a join that repeats "
+        "it, with no answer in the layer` of `fact status`, and answer each pair in the layer: a "
+        "required `distinct` concept on the entity whose rows multiply, or a hazard the measure "
+        "names.",
     ): [f"{HERE}::test_a_layer_whose_joins_repeat_a_measure_passes"],
     (
         "That the consumer's own SQL repeats no rows.",

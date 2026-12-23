@@ -145,6 +145,16 @@ def test_sync_writes_drafts_findings_trigger_and_report(tmp_path: Path) -> None:
     assert run_gate(root).failed == ["triggers"]
 
 
+def test_the_vocabulary_names_the_report_sync_writes(tmp_path: Path) -> None:
+    root = _model(tmp_path)
+    runner.invoke(app, ["sync", "--root", str(root), "--source", "shop"])
+    written = sorted(p.name for p in (root / "generated").glob("drift*.md"))
+    assert written == ["drift-shop.md"]
+    vocabulary = (FIXTURES.parents[2] / "spec" / "VOCABULARY.md").read_text(encoding="utf-8")
+    assert "`generated/drift-<source>.md`" in vocabulary
+    assert "generated/drift.md" not in vocabulary
+
+
 def test_sync_is_idempotent(tmp_path: Path) -> None:
     root = _model(tmp_path)
     runner.invoke(app, ["sync", "--root", str(root), "--source", "shop"])

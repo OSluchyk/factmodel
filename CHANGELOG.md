@@ -4,6 +4,16 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **The DDL reader holds a column whose type is named by a word of the language, in PostgreSQL and DuckDB (#174).** Both engines take any word they do not reserve as the name of a type: `cube` of the PostgreSQL extension, a type a file creates as `format`, `partition` or `rollup`. sqlglot reads such a word as syntax, so `CREATE TABLE t (id int, c cube, z int)` lost the column `c` with any key on it, and `CREATE TABLE t (c cube)` stopped the snapshot. The table was listed under `read_in_part`. Tried with every word of sqlglot's tokenizer against both engines, the reader lost the column for 79 words PostgreSQL 16 takes as the name of a type and for 76 DuckDB 2.0 takes. It now holds the column for all but `nullable`, with the type as the file writes it, the class `other` (or the class of the type when the files create it), `NOT NULL`, the list mark and the keys, and lists it under `types_not_known` as it does for any type it does not know. A statement sqlglot reads as it is written is not read otherwise, and no other dialect changes.
+
+  **What stays**
+
+  - A type named `nullable`: sqlglot reads no type of that name, with quotes or without. The column is lost and the table is listed, as before.
+  - A word before a word that follows no type (`x format KEY`) is read as sqlglot reads it.
+
+  **What changes for a model that exists**
+
+  The next snapshot of a `git` source read as `postgres` or `duckdb` can hold a column it did not hold, and `fact sync` then reports that column as new. `extensions.read_in_part` no longer names a table for such a column alone, and `types_not_known` names the column. No schema change, no key and no value.
 - **`fact sync` reads a list of lists written with a space in its brackets, and the DDL reader says so when a line of another engine becomes a column (#168, #165).**
 
   - DuckDB takes `INT[ ][ ]`, with whitespace inside the brackets, and holds `INTEGER[][]`. The `git` adapter keeps the type text as the file writes it, and `fact sync` read the depth of a list of lists and the class at its bottom (D-047) only from `x[]` and `x[3]`. So for such a column the nesting was not known and equalled any list of lists: a change from `INT[ ][ ]` to `VARCHAR[ ][ ]`, or to `INT[ ][ ][ ]`, was a `type_text_change` with `no_effect`. The brackets are now read with whitespace inside them, and the change is a `type_class_change`, as it is when written without the spaces. D-047 is not changed: the text was always a list in brackets.

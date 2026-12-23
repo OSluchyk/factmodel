@@ -106,6 +106,61 @@ def test_a_question_asks_for_every_column_of_its_reference(setup: harness.Setup)
         assert ("area code" in text) == ("area_fips" in names), item.id
 
 
+def test_a_question_whose_reference_divides_says_the_value_is_not_rounded(
+    setup: harness.Setup,
+) -> None:
+    """The comparison is exact, so a question whose value is a quotient has one answer only
+    when it says that the value is not rounded. A sum or a published level needs no such
+    sentence."""
+    asked = bench.questions(ROOT, LAYER)
+    divided = {i.id for i in setup.items if "/" in i.reference}
+    assert divided == {
+        "cecil-manufacturing-avg-2025q1",
+        "de-private-weekly-wage-2025q1",
+        "md-private-avg-2025q3",
+        "montgomery-total-weekly-wage-2025q4",
+    }
+    for item, text in asked.items():
+        assert ("not round" in text) == (item in divided), item
+        assert ("published average weekly wage" in text) == ("weekly-wage" in item), item
+
+
+def test_a_rounded_value_and_the_published_wage_fail_as_the_question_says(
+    url: str, setup: harness.Setup
+) -> None:
+    """Two answers a reader could take for right are judged wrong, and the question says so
+    beforehand: a value rounded to the dollar or to the cent, and for the weekly wage the
+    column the table publishes, which is rounded to the dollar."""
+    by_id = {i.id: i for i in setup.items}
+
+    def rows_and_sql(item: str) -> tuple[list[tuple[Any, ...]], str]:
+        sql = compare.render(compare.bind(by_id[item].reference, setup.tables), "sqlite")
+        return harness._fetch(url, sql), sql
+
+    for item in ("de-private-weekly-wage-2025q1", "md-private-avg-2025q3"):
+        rows, sql = rows_and_sql(item)
+        assert rows[0][0] != round(rows[0][0]), "the seeded value is whole: nothing to round"
+        for places in (0, 2):
+            rounded = f"SELECT ROUND(value, {places}), suppressed_cells FROM ({sql}) AS r"
+            assert bench.judge(rounded, rows, url, "sqlite") == "fail", (item, places)
+    cells = {
+        "de-private-weekly-wage-2025q1": ("10000", "5", "1", "51"),
+        "montgomery-total-weekly-wage-2025q4": ("24031", "0", "4", "70"),
+    }
+    for item, (area, own, qtr, level) in cells.items():
+        rows, _ = rows_and_sql(item)
+        published = (
+            "SELECT MAX(CASE WHEN disclosure_code IS NULL THEN avg_wkly_wage END), "
+            "SUM(CASE WHEN disclosure_code = 'N' THEN 1 ELSE 0 END) FROM qtrly "
+            f"WHERE area_fips = '{area}' AND industry_code = '10' AND own_code = '{own}' "
+            f"AND year = '2025' AND qtr = '{qtr}' AND agglvl_code = '{level}'"
+        )
+        answered = harness._fetch(url, published)
+        assert answered and answered[0][0] is not None, item
+        assert answered[0][1] == rows[0][1], item
+        assert bench.judge(published, rows, url, "sqlite") == "fail", item
+
+
 def test_every_item_is_scored_and_its_reference_passes_as_an_answer(
     url: str, setup: harness.Setup
 ) -> None:

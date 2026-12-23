@@ -8,7 +8,7 @@ difference whose key a ``wont_fix`` finding holds is recorded as meant.
 """
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -94,15 +94,19 @@ def _readers(model: Model) -> dict[str, list[tuple[str, bool]]]:
     return out
 
 
-def _modelled(entities: Mapping[str, Entity], a: str, b: str) -> dict[str, list[Entity]]:
+def _modelled(
+    entities: Mapping[str, Entity], a: str, b: str, names: Collection[str] = ()
+) -> dict[str, list[Entity]]:
     """The entities that model each object, by the name a snapshot gives the object
-    (``drift.object_name``). Those that follow A; when none does, those that follow B; when
-    none does, those of every other source, since two environments of one platform declare
-    the objects that an entity of a third source models. Two entities of one source on one
-    object are refused: the comparison cannot tell which of them a difference is about."""
+    (``drift.object_name``): the whole ``physical_name`` when an object in ``names`` has it,
+    since the dot is then in the name, else its last part. Those that follow A; when none
+    does, those that follow B; when none does, those of every other source, since two
+    environments of one platform declare the objects that an entity of a third source models.
+    Two entities of one source on one object are refused: the comparison cannot tell which of
+    them a difference is about."""
     by_name: dict[str, list[Entity]] = {}
     for entity in sorted(entities.values(), key=lambda item: item.id):
-        by_name.setdefault(object_name(entity.physical_name), []).append(entity)
+        by_name.setdefault(object_name(entity.physical_name, names), []).append(entity)
     found: dict[str, list[Entity]] = {}
     for name, every in by_name.items():
         chosen = [e for e in every if e.source == a] or [e for e in every if e.source == b] or every
@@ -119,10 +123,10 @@ def _modelled(entities: Mapping[str, Entity], a: str, b: str) -> dict[str, list[
 
 def compare(a: Snapshot, b: Snapshot, model: Model, a_id: str, b_id: str) -> list[Difference]:
     """Every difference between the two snapshots, each once, in a fixed order."""
-    known = _modelled(model.entities, a_id, b_id)
     readers = _readers(model)
     objects_a = {o.name: o for o in a.objects}
     objects_b = {o.name: o for o in b.objects}
+    known = _modelled(model.entities, a_id, b_id, set(objects_a) | set(objects_b))
     items: list[Difference] = []
 
     def add(obj: str, fld: str, kind: str, says_a: str, says_b: str, read: list[str]) -> None:

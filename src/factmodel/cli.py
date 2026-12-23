@@ -35,7 +35,7 @@ from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
 from factmodel.io.yaml_strict import load
-from factmodel.model.loader import inspect_model
+from factmodel.model.loader import ModelFileError, inspect_model
 from factmodel.model.types import Probe, Snapshot, Source
 from factmodel.probes import intake as probe_intake_module
 from factmodel.probes import script as probe_script
@@ -50,8 +50,21 @@ def _n(count: int, one: str, many: str | None = None) -> str:
     return f"{count} {one if count == 1 else many or one + 's'}"
 
 
+class _Commands(typer.core.TyperGroup):
+    """The commands of ``fact``. A model file that is not text any reader can take in stops a
+    command that loads the model: one line per file, exit 1, whatever the command."""
+
+    def invoke(self, ctx: Any) -> Any:
+        try:
+            return super().invoke(ctx)
+        except ModelFileError as error:
+            typer.echo(str(error), err=True)
+            raise typer.Exit(1) from error
+
+
 app = typer.Typer(
     name="fact",
+    cls=_Commands,
     help="Build, check and keep current an evidence-grounded model of a data platform.",
     no_args_is_help=True,
     add_completion=False,

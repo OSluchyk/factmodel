@@ -411,11 +411,14 @@ def _findings(grid: str, words: Iterable[str]) -> list[str]:
     return silent
 
 
+@pytest.mark.opt_in("FACT_NAME_GRID")
 @pytest.mark.parametrize("grid", GRIDS)
 def test_a_word_as_a_name_is_read_right_or_said(grid: str) -> None:
     dialect = GRIDS[grid][0]
-    if dialect == "postgres" and not (WHOLE and PG_DSN):
-        pytest.skip("needs FACT_NAME_GRID=1 and FACT_PG_DSN")
+    if dialect == "postgres" and not WHOLE:
+        pytest.skip("needs FACT_NAME_GRID=1")
+    if dialect == "postgres" and not PG_DSN:
+        pytest.skip("needs FACT_PG_DSN")
     silent = _findings(grid, _words(dialect))
     assert not silent, "\n".join(silent)
 

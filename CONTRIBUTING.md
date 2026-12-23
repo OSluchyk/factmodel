@@ -24,13 +24,15 @@ uv run fact check --root examples/tpch
 
 `compose.yaml` starts a local PostgreSQL that holds only synthetic rows; without `FACT_PG_DSN`, the PostgreSQL tests are skipped. With `FACT_NAME_GRID=1` the suite also tries every word of the language as a name, which takes minutes; set it after a change to the DDL reader. The night run of CI sets it. `-n auto` (pytest-xdist) runs the tests on every core; tests that write the same files of the tree carry the same `xdist_group` mark and run on one worker (`--dist=loadgroup` is in `pyproject.toml`). For the documentation site, run `uv run mkdocs build --strict`.
 
+A test skips when what it needs is missing (PostgreSQL, the `sqlite3` or `duckdb` shell, the DuckDB `tpch` extension), so the suite runs without them; `-rs` names each skipped test and why. A skipped test reports as passed, so CI does not let one through: the jobs `check` and `heavy` provide every tool and set `FACT_REQUIRE_TOOLS=1`, and with it a skip fails (`tests/skips_plugin.py`). Set it yourself only when you have them all. A test that runs only when a variable is set (`FACT_NAME_GRID`, `FACT_DSN_QCEW_REAL`) carries `@pytest.mark.opt_in("<VARIABLE>")` and its skip is kept. A new skip reason goes in `REASONS` of `tests/test_skips.py`, with who provides it in CI. `scripts/ci/duckdb-shell.sh <folder>` puts the DuckDB shell of the locked `duckdb` version in a folder (Linux on x86-64); after a change of that version in `uv.lock`, name the new file and its digest there.
+
 Optional: `uv run pre-commit install` runs ruff and the file hygiene hooks on every commit.
 
 CI (`.github/workflows/ci.yml`) runs once per commit:
 
-- **Pull request** (job `check`): the locked dependencies, the whole suite with PostgreSQL on every core (`pytest -q -n auto`), the package, the site and the three gates. A new push to the branch cancels the run before it.
+- **Pull request** (job `check`): the locked dependencies, the whole suite with PostgreSQL and the DuckDB shell on every core (`pytest -q -n auto -rs`, a skip fails), the package, the site and the three gates. A new push to the branch cancels the run before it.
 - **Push to `main`** (job `check`): the same, on the merge commit. That is the commit a release tags.
-- **Each night and on demand** (Actions, ci, Run workflow; jobs `heavy` and `fresh`): the suite with `FACT_NAME_GRID=1` and `FACT_ALL_CODES=1`, and the suite on the newest dependencies and Python 3.13. Nightly, not weekly, so a merge of the day is checked by the grids before the next release; the release block reads the last of these runs.
+- **Each night and on demand** (Actions, ci, Run workflow; jobs `heavy` and `fresh`): the suite with `FACT_NAME_GRID=1` and `FACT_ALL_CODES=1`, where a skip fails too, and the suite on the newest dependencies and Python 3.13, which names its skipped tests and lets them pass (it has no PostgreSQL). Nightly, not weekly, so a merge of the day is checked by the grids before the next release; the release block reads the last of these runs.
 - A pushed branch without a pull request, and a tag, run nothing.
 
 ## From a change to a release

@@ -154,6 +154,27 @@ def test_a_long_value_is_cut_to_a_stated_length(root: Path, command: str) -> Non
 
 
 @EVERY
+@pytest.mark.parametrize("written", ["0x" + "f" * 5_000, "0o" + "7" * 6_000, "-0x" + "f" * 5_000])
+def test_a_whole_number_too_long_for_python_to_write(
+    root: Path, command: str, written: str
+) -> None:
+    """Python refuses to write a whole number of more than 4,300 decimal digits; the YAML reader
+    takes one written in hexadecimal or octal, and the schema refuses it as a pin."""
+    _later(root, PIN, f"pin: {written}")
+    (line,) = _stopped(root, command)
+    sign = "-" if written.startswith("-") else ""
+    assert line.startswith(f"the snapshot {LATER} does not read: pin: {sign}0x")
+    assert f"characters, the first {repo.SHOWN} shown): Input should be a valid string" in line
+    assert len(line) < 300
+
+
+def test_a_whole_number_is_printed_as_written_up_to_the_limit() -> None:
+    assert repo._shown(2**256 - 1) == str(2**256 - 1)
+    assert repo._shown(True) == "True"
+    assert repo._shown(2**256) == "0x1" + "0" * 64
+
+
+@EVERY
 def test_a_value_as_long_as_the_limit_is_printed_whole(root: Path, command: str) -> None:
     value = "x" * (repo.SHOWN - 2)
     _later(root, PIN, f"pin: {value}")

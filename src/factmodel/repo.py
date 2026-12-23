@@ -260,6 +260,10 @@ def _cut(text: str, limit: int) -> str:
 def _shown(value: object) -> str:
     """A refused value or key as the line prints it: escaped, so it holds no line break, and
     cut to ``SHOWN`` characters."""
+    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 256:
+        # Python refuses to write a whole number of more than 4,300 decimal digits, and it
+        # writes a number of any size in hexadecimal
+        return _cut(hex(value), SHOWN)
     return _cut(repr(value), SHOWN)
 
 

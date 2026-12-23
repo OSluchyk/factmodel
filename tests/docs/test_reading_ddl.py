@@ -580,6 +580,22 @@ LIMITS: dict[tuple[str, str], list[str]] = {
     ],
     (
         (
+            "PostgreSQL and DuckDB: a line of an index or a key of another engine that sqlglot "
+            "reads as a column, such as `KEY k (c(10))`, `INDEX ix (id)` or `SHARD KEY (id)`"
+        ),
+        (
+            "It is held as a column named by its first word, and its table is listed under "
+            "`read_in_part`: the text does not tell it from a column of a type of an extension. "
+            "When the name of the index is a type that takes no word in parentheses and the list "
+            "names columns, `INDEX date (id)`, it is no column and the table is listed. Read the "
+            "file with the dialect of its engine."
+        ),
+    ): [
+        f"{CHECKS}::test_an_item_that_may_be_an_index_is_held_and_its_table_is_listed",
+        f"{CHECKS}::test_the_index_of_another_engine_is_no_column",
+    ],
+    (
+        (
             "A type the files create named with a word that sqlglot reads as syntax: DuckDB "
             "`CREATE TYPE autoincrement AS ENUM (...)`"
         ),
@@ -616,7 +632,7 @@ def test_every_item_and_row_of_the_page_names_a_test_that_exists() -> None:
         if line.startswith("- ")
         or (line.startswith("| ") and not line.startswith(("| ---", "| List", "| Cause", "| In ")))
     ]
-    assert len(lines) == 10 + 6 + 15 + 13 + 12 + 19 + 4
+    assert len(lines) == 10 + 6 + 15 + 13 + 12 + 20 + 4
     for line in lines:
         assert line in limits or any(words in line for words in STATEMENTS), f"no test for: {line}"
 

@@ -83,7 +83,9 @@ begins with ``INDEX``, ``KEY``, ``FULLTEXT`` or ``SPATIAL`` and lists columns of
 its second word is the index of another engine when that word is a type whose parentheses take
 no word (``INDEX date (id)``): no column, and the table is listed. After a type that takes words
 (``key MAP(date, text)``) it is the column the engine reads. After a name sqlglot does not know
-(``INDEX ix (id)``) it is held as a column and the table is listed. A column
+(``INDEX ix (id)``, ``KEY k (c(10))``) it is held as a column and the table is listed, whatever
+the list holds but numbers alone; so is an item whose second word is ``KEY`` before a list
+(``SHARD KEY (id)``). A column
 whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left out, with
 every key that uses it on either side, and listed under ``extensions.read_in_part`` as
 ``<table>.<column>`` and ``<table>``. In DuckDB a column named by a word sqlglot reads as a value
@@ -1836,14 +1838,22 @@ def _index_item(item: list[Token], node: exp.Expr, schema: exp.Expr, dialect: st
     ordered. After the second word such a list makes an index only when that word is a type
     that takes no word in its parentheses: a text, a number, a time, a truth value. A type
     that takes words (``key MAP(date, text)``, ``key geometry(Point)``) makes a column, as the
-    engine reads it. Under a name sqlglot does not know (``INDEX ix (id)``, and the type of an
-    extension) the two cannot be told apart: None, and the caller keeps the column and lists
-    the table."""
+    engine reads it.
+
+    None when the text does not tell the two apart, and the caller keeps the column and lists
+    the table. So it is under a name sqlglot does not know (``INDEX ix (id)``, ``KEY k
+    (c(10))``, and the type of an extension), whatever its list holds but numbers alone
+    (``key vector(3)``), and after a type that takes no word when the list holds more than
+    numbers and is no list of columns. And so it is for any item whose second word is ``KEY``
+    before a list (``SHARD KEY (id)``, ``SORT KEY (id)``): no type has that name."""
     if type(Dialect.get_or_raise(dialect)) not in (Postgres, DuckDB) or len(item) < 4:
         return False
-    if item[0].token_type == TokenType.IDENTIFIER or word(item[0]) not in _INDEX_WORDS:
+    if item[0].token_type == TokenType.IDENTIFIER:
         return False
-    at = 2 if item[2].token_type == TokenType.L_PAREN else 3
+    listed = item[2].token_type == TokenType.L_PAREN
+    if word(item[0]) not in _INDEX_WORDS:
+        return None if listed and word(item[1]) == "KEY" else False
+    at = 2 if listed else 3
     if at == 3 and (item[2].token_type != TokenType.VAR or word(item[2]) in _BEFORE_A_LIST):
         return False
     if at >= len(item) or item[at].token_type != TokenType.L_PAREN:
@@ -1859,13 +1869,19 @@ def _index_item(item: list[Token], node: exp.Expr, schema: exp.Expr, dialect: st
         and [word(tok) for tok in part[1:]] in ([], ["ASC"], ["DESC"])
         for part in _listed(item[at + 1 :])
     )
-    if not named:
-        return False
     kind = node.args.get("kind")
     of = kind.this if isinstance(kind, exp.DataType) else None
-    if at == 3 or of in _TAKES_NO_WORD:
+    if at == 3:
+        return named
+    if named and of in _TAKES_NO_WORD:
         return True
-    return None if of == exp.DataType.Type.USERDEFINED else False
+    if of != exp.DataType.Type.USERDEFINED and of not in _TAKES_NO_WORD:
+        return False
+    numbers = all(
+        tok.token_type in (TokenType.NUMBER, TokenType.COMMA)
+        for tok in item[at + 1 : closing(item, at)]
+    )
+    return False if numbers else None
 
 
 def _kind(statement: exp.Create, obj: dict[str, Any]) -> dict[str, Any]:

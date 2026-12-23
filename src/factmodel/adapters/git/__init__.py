@@ -195,7 +195,9 @@ description, since the snapshot holds a table as its ``CREATE TABLE`` wrote it; 
 drops or renames an object or a key the snapshot holds, unless it stands before the ``CREATE`` in
 the same file, as dumps write it; a key in a form sqlglot does not read, for a table no file
 creates, or that names what is not held; a description, a drop or a key that misses its object
-only by the case of a letter; a statement that validates a key held as not enforced; and a
+only by the case of a letter (names are compared as the file writes them; for PostgreSQL a name
+without quotes is first written in lower case, as the engine holds it, ``words.held``); a
+statement that validates a key held as not enforced; and a
 ``COMMENT ON`` a table, column, view or foreign table that does not read. Under ``read_in_part``
 are listed what was not read whole: ``<table>.<column>`` for a column that was cut, ``<table>``
 for a table that lost a table-level item or a key, that takes columns from another table
@@ -268,6 +270,8 @@ from factmodel.adapters.git.words import (
     alter_table,
     closing,
     constraints,
+    folds,
+    held,
     inline_unique,
     is_a,
     read_table,
@@ -727,7 +731,22 @@ def _keywords_as_names(tokens: list[Token], dialect: str) -> set[int]:
     return out
 
 
+def _as_held(statement: exp.Expr | None, dialect: str) -> exp.Expr | None:
+    """``statement`` with each name written without quotes as the engine holds it
+    (``words.held``, D-048): for PostgreSQL in lower case. A quoted name stays as written."""
+    if statement is not None and folds(dialect):
+        for name in statement.find_all(exp.Identifier):
+            if not name.args.get("quoted") and isinstance(name.this, str):
+                name.set("this", held(name.this, dialect))
+    return statement
+
+
 def _parse(text: str, dialect: str) -> list[exp.Expr | None]:
+    """``_parse_as_written``, with the names of each statement as the engine holds them."""
+    return [_as_held(statement, dialect) for statement in _parse_as_written(text, dialect)]
+
+
+def _parse_as_written(text: str, dialect: str) -> list[exp.Expr | None]:
     """``sqlglot.parse``, with the words of ``_words_as_names`` read as names, and ``bit
     varying`` and the types of ``_type_words`` read as the types they are. A statement
     that does not read so is read once more with the words of ``_keywords_as_names`` as names;
@@ -773,7 +792,8 @@ def _parse_tokens(
         # by their text too
         Token(
             TokenType.VAR if t.token_type == TokenType.DESCRIBE else TokenType.IDENTIFIER,
-            *(t.text, t.line, t.col, t.start, t.end, t.comments),
+            # a word read as a name is written without quotes: the engine may fold it
+            *(held(t.text, dialect), t.line, t.col, t.start, t.end, t.comments),
         )
         if k in named
         else t
@@ -2212,7 +2232,7 @@ def _as_a_column(written: str, dialect: str) -> exp.Expr | None:
     names = is_a(dialect, DuckDB) and _MAY_BE_DUCKDB_NAMES.search(written) is not None
     if not names and _TYPE_WORDS.search(written) is None:
         with _sqlglot_reads():
-            return sqlglot.parse_one(sql, read=dialect)
+            return _as_held(sqlglot.parse_one(sql, read=dialect), dialect)
     return next(iter(_parse(sql, dialect)), None)
 
 

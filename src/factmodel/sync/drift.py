@@ -9,6 +9,7 @@ entity with a snapshot object, or compares two reads of a field, uses.
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
+from factmodel.adapters.types import element, type_class
 from factmodel.core.drafts import slug
 from factmodel.model.types import Entity, Snapshot, SnapshotField, SnapshotObject
 
@@ -76,10 +77,28 @@ def modelled(
     return found
 
 
+def _nested(fld: SnapshotField) -> tuple[int, str] | None:
+    """How deep a list of lists goes and the class of its innermost value, read from the type
+    text (D-047): a snapshot holds a list of lists as the class ``array`` with ``repeated``,
+    and the text keeps the element (``VARCHAR[]`` for a column ``VARCHAR[][]``). None when the
+    text does not say so in brackets: the nesting of that read is then not known."""
+    depth, text = 1, fld.type
+    while (inner := element(text)) is not None:
+        depth, text = depth + 1, inner
+    cls = type_class(text)
+    return None if depth == 1 or cls == "array" else (depth, cls)
+
+
 def says(fld: SnapshotField) -> str:
-    """The class of a field in words: ``text``, or ``array of text`` for a list of values."""
+    """The class of a field in words: ``text``, ``array of text`` for a list of values, or
+    ``array of array of text`` for a list of lists whose type text names the element."""
     cls = fld.type_class or "unknown"
-    return f"array of {cls}" if fld.repeated else cls
+    if not fld.repeated:
+        return cls
+    nested = _nested(fld) if cls == "array" else None
+    if nested is None:
+        return f"array of {cls}"
+    return "array of " * nested[0] + nested[1]
 
 
 def _shape(fld: SnapshotField) -> tuple[bool, str | None]:
@@ -94,9 +113,16 @@ def _shape(fld: SnapshotField) -> tuple[bool, str | None]:
 def same_class(a: SnapshotField, b: SnapshotField) -> bool:
     """Two reads of a field say the same class (D-040): both one value or both a list, of the
     same class. A list whose element class one read does not know (``array`` without
-    ``repeated``) is not told apart from a list of any class, a list of lists among them."""
+    ``repeated``) is not told apart from a list of any class, a list of lists among them. Two
+    lists of lists are the same when they go as deep and hold the same class at the bottom, or
+    when the type text of one of them does not say (D-047)."""
     (list_a, cls_a), (list_b, cls_b) = _shape(a), _shape(b)
-    return list_a == list_b and (cls_a is None or cls_b is None or cls_a == cls_b)
+    if not (list_a == list_b and (cls_a is None or cls_b is None or cls_a == cls_b)):
+        return False
+    if list_a and cls_a == cls_b == "array":
+        nested_a, nested_b = _nested(a), _nested(b)
+        return nested_a is None or nested_b is None or nested_a == nested_b
+    return True
 
 
 def drift(

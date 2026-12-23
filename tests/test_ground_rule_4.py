@@ -26,6 +26,7 @@ ALLOWED = {
     "adapters/sql/__init__.py": ({"sqlalchemy"}, "an adapter; it runs SQL on an engine"),
     "adapters/git/__init__.py": ({"subprocess"}, "an adapter; it calls git"),
     "equivalence/harness.py": ({"sqlalchemy"}, "it runs queries on a seeded local engine"),
+    "bench/agents.py": ({"subprocess"}, "it runs the command the user names to ask a model"),
     "release/build.py": ({"subprocess"}, "it reads the commit of the release"),
     "demo.py": ({"sqlite3", "subprocess"}, "it seeds the demo's SQLite file with seed.py"),
 }

@@ -2,7 +2,7 @@ import pytest
 
 from tests.install.wheel import Installed, install, install_bare
 
-pytest_plugins = ["tests.codes_plugin"]
+pytest_plugins = ["tests.codes_plugin", "tests.skips_plugin"]
 
 
 @pytest.fixture(scope="session")

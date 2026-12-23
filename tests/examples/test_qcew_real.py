@@ -326,6 +326,7 @@ def test_every_count_in_a_document_is_in_a_committed_file(path: str) -> None:
         assert missing <= profiled, f"{file.name}: {sorted(missing - profiled)}"
 
 
+@pytest.mark.opt_in("FACT_DSN_QCEW_REAL")
 @pytest.mark.skipif(
     not os.environ.get("FACT_DSN_QCEW_REAL", "").startswith("duckdb:///"),
     reason="set FACT_DSN_QCEW_REAL to a database built by examples/qcew/scripts/load.sh",

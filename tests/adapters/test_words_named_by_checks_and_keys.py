@@ -146,6 +146,101 @@ def test_postgresql_holds_each_column_and_key_as_the_reader_gives_it() -> None:
     assert wanted | {"rlike", "rollback", "uncache", "xor", "partitioned_by"} <= taken
 
 
+# a check sqlglot reads with no word as a name (``ESCAPE`` and a column), a column in quotes
+# that its check names without them, and the key of a partitioned table of PostgreSQL
+UNREAD = "CREATE TABLE t (e TEXT, x TEXT, {w} INT CHECK ({w} > 0 AND x LIKE 'a' ESCAPE e), n INT);"
+QUOTED = [
+    'CREATE TABLE t ("{w}" INT CHECK ({w} > 0), n INT);',
+    'CREATE TABLE t (n INT, "{w}" INT, CHECK (n > {w} OR {w} IS NULL));',
+]
+PARTITIONED = [
+    "CREATE TABLE t ({w} INT, n INT) PARTITION BY RANGE ({w});",
+    "CREATE TABLE t ({w} INT, n INT) PARTITION BY LIST ({w});",
+    "CREATE TABLE t (n INT, {w} INT) PARTITION BY HASH (n, {w});",
+    "CREATE TABLE t ({w} INT, n INT) PARTITION BY RANGE (({w} + 1), n);",
+]
+
+
+def _more_findings(
+    dialect: str, engine: Callable[[str], Held | None]
+) -> tuple[list[str], set[str]]:
+    """Each text the engine takes that the reader reads otherwise, and the words it took in
+    every text. A
+    table with a check that does not read holds every column and names the one cut, as it does
+    for the plain name ``xa``; the other texts lose nothing and list nothing."""
+    found: list[str] = []
+    taken = set(_words(dialect))
+    plain = _read(UNREAD.format(w="xa"), dialect)
+    assert plain == ((["e", "x", "xa", "n"], []), ["t", "t.xa"], [])
+    forms = [*QUOTED, *(PARTITIONED if dialect == "postgres" else [])]
+    for word in _words(dialect):
+        for form in (UNREAD, *forms):
+            text = form.format(w=word)
+            want = engine(text)
+            said = ["t", f"t.{word}"] if form == UNREAD else []
+            if want is None:
+                taken.discard(word)
+            elif _read(text, dialect) != (want, said, []):
+                found.append(f"{text!r}: {_read(text, dialect)}, the engine holds {want}")
+    return found, taken
+
+
+def test_duckdb_a_column_is_held_or_named_when_its_check_does_not_read() -> None:
+    found, taken = _more_findings("duckdb", _duckdb)
+    assert found == []
+    assert {"alter", "between", "drop", "insert", "revoke", "xor", "current_date"} <= taken
+
+
+@needs_pg
+def test_postgresql_a_column_is_held_or_named_when_its_check_does_not_read() -> None:
+    import psycopg
+
+    assert PG_DSN is not None
+    name = f"fact_words_{uuid.uuid4().hex}"
+    with psycopg.connect(PG_DSN, autocommit=True) as server:
+        server.execute(f"CREATE DATABASE {name}")  # type: ignore[call-overload]
+        try:
+            with psycopg.connect(PG_DSN, dbname=name, autocommit=True) as conn:
+                found, taken = _more_findings("postgres", lambda text: _postgres(conn, text))
+        finally:
+            server.execute(f"DROP DATABASE {name}")  # type: ignore[call-overload]
+    assert found == []
+    assert {"alter", "between", "drop", "insert", "revoke", "xor", "qualify"} <= taken
+
+
+def test_an_item_that_is_no_column_is_not_made_one_by_its_first_word() -> None:
+    """An item sqlglot reads as a column when it is cut is one only when its first word can
+    name it: not a value (PostgreSQL refuses ``current_user`` as a name), and not the first
+    word of an item of the table in another engine, before a type sqlglot does not know."""
+    text = "CREATE TABLE t (n INT FOO BAR, current_user mytype FOO BAR);"
+    assert _read(text, "postgres") == ((["n"], []), ["t", "t.n"], [])
+    text = "CREATE TABLE t (n INT FOO BAR, INDEX ix HASH (n) WITH (BUCKET_COUNT = 8));"
+    assert _read(text, "postgres") == ((["n"], []), ["t", "t.n"], [])
+    text = "CREATE TABLE t (n INT FOO BAR, index INT CHECK (index > 0 AND 'a' LIKE 'a' ESCAPE n));"
+    assert _read(text, "postgres") == ((["n", "index"], []), ["t", "t.index", "t.n"], [])
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+def test_a_column_in_quotes_is_named_by_the_word_as_the_engine_reads_it(dialect: str) -> None:
+    """PostgreSQL reads a word without quotes in lower case, so it does not name ``"ALTER"``;
+    DuckDB reads it in any case."""
+    text = 'CREATE TABLE t ("ALTER" INT CHECK (alter > 0), n INT);'
+    held = _duckdb(text) if dialect == "duckdb" else None
+    listed = [] if dialect == "duckdb" else ["t", "t.ALTER"]
+    assert _read(text, dialect) == ((["ALTER", "n"], []), listed, [])
+    assert held in (None, (["ALTER", "n"], []))
+
+
+def test_postgresql_a_word_after_the_column_list_is_a_name_only_in_the_key_of_partitions() -> None:
+    """``PARTITION BY RANGE (alter)`` names the column. Another list after the columns is read
+    as sqlglot reads it, and the table is listed when it does not."""
+    text = "CREATE TABLE t (alter INT, n INT) WITH (alter);"
+    assert _read(text, "postgres") == ((["alter", "n"], []), ["t"], [])
+    tokens = git.sqlglot.tokenize(text.replace("WITH", "PARTITION BY RANGE"), read="postgres")
+    assert [tokens[k].text for k in git._keywords_as_names(tokens, "postgres")] == ["alter"]
+    assert git._keywords_as_names(git.sqlglot.tokenize(text, read="postgres"), "postgres") == set()
+
+
 @pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
 def test_the_word_as_an_operator_stays_one(dialect: str) -> None:
     """Beside a column named ``between`` the word between two values is the operator."""
@@ -258,9 +353,7 @@ TABLE = "CREATE TABLE p (current_date INT, map INT, localtime INT, k INT);\n"
 VIEWS: list[tuple[str, list[str], list[str] | None]] = [
     ("CREATE VIEW t AS SELECT current_date, k FROM p;", ["current_date", "k"], ["k"]),
     ("CREATE VIEW t AS SELECT localtime, k AS n FROM p;", ["localtime", "n"], ["n"]),
-    ("CREATE VIEW t (current_date, k) AS SELECT k, k FROM p;", ["current_date", "k"], ["k"]),
     ("CREATE VIEW t AS SELECT map, k FROM p;", ["map", "k"], None),
-    ("CREATE VIEW t (map, k) AS SELECT k, k FROM p;", ["map", "k"], None),
     (
         "CREATE VIEW t AS SELECT current_date, map, k AS n FROM p;",
         ["current_date", "map", "n"],
@@ -287,6 +380,57 @@ def test_duckdb_a_view_that_names_such_a_column_is_listed_and_reads_when_quoted(
     for name in ("current_date", "localtime", "map"):
         quoted = quoted.replace(name, f'"{name}"')
     assert _read(TABLE + quoted, "duckdb") == ((made, []), [], [])
+
+
+NAMES = [w for w in WORDS if w.startswith(("current_", "local", "session_")) or w == "map"]
+# the list of names of a view with the word first, last and in the middle, and its query
+LISTS = [("{w}, n", "k, j"), ("n, {w}", "k, j"), ("a, {w}, n", "k, j, k + j")]
+
+
+@pytest.mark.parametrize("word", NAMES)
+@pytest.mark.parametrize(("names", "query"), LISTS)
+def test_duckdb_a_list_of_names_of_a_view_holds_such_a_word_as_a_name(
+    word: str, names: str, query: str
+) -> None:
+    """The list of names holds nothing but names, so the word is one: the view has the columns
+    DuckDB gives it, each at its place, and none the query alone names."""
+    text = f"CREATE TABLE p (k INT, j INT);\nCREATE VIEW t ({names.format(w=word)}) AS "
+    text += f"SELECT {query} FROM p;"
+    with duckdb.connect() as conn:
+        conn.execute(text)
+        made = [row[0] for row in conn.execute("DESCRIBE t").fetchall()]
+    assert made == names.format(w=word).split(", ")
+    assert _read(text, "duckdb") == ((made, []), [], [])
+
+
+@pytest.mark.parametrize("head", ["CREATE OR REPLACE VIEW s.t", "CREATE VIEW IF NOT EXISTS t"])
+def test_duckdb_the_list_of_names_is_found_after_any_head_of_a_view(head: str) -> None:
+    text = f"{head} (localtime, map, n) AS SELECT 1, 2, current_date;"
+    assert _read(text, "duckdb") == ((["localtime", "map", "n"], []), [], [])
+
+
+def test_duckdb_the_word_is_a_value_in_the_query_after_a_list_of_names() -> None:
+    """Only the list of names is read so: in the query ``current_date`` is the day."""
+    text = "CREATE VIEW t (current_date, n) AS SELECT current_date, (current_date) FROM p;"
+    objects, _ = read_ddl(TABLE + text, "duckdb", True)
+    assert [f["name"] for f in objects[1]["fields"]] == ["current_date", "n"]
+    tokens = git.sqlglot.tokenize(text, read="duckdb")
+    assert [tokens[k].start for k in git._words_as_names(tokens, "duckdb")] == [15]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "snowflake", "sqlite"])
+def test_a_name_of_a_list_that_reads_as_a_value_keeps_its_place(dialect: str) -> None:
+    """Where the word is not known to be a name, the view holds only the columns whose name is
+    certain: the names after the word do not move, and the query names no column of the list."""
+    text = "CREATE VIEW v (a, current_date, n) AS SELECT k, j, m FROM p;"
+    in_part: list[str] = []
+    objects, _ = read_ddl(text, dialect, True, in_part=in_part)
+    assert ([f["name"] for f in objects[0]["fields"]], in_part) == (["a", "n"], ["v"])
+    in_part = []
+    text = "CREATE VIEW v (a, current_date) AS SELECT k, j, m FROM p;"
+    objects, _ = read_ddl(text, dialect, True, in_part=in_part)
+    want = ["a"] if dialect == "sqlite" else ["a", "m"]
+    assert ([f["name"] for f in objects[0]["fields"]], in_part) == (want, ["v"])
 
 
 def test_duckdb_such_a_column_written_after_its_table_reads_in_a_view() -> None:

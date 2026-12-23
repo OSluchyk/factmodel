@@ -26,6 +26,10 @@ LINK = re.compile(r"(\]\()([^)\s]+)(\))")
 # One example per command; the build fails when a command has none.
 EXAMPLES = {
     "adapters": "fact adapters",
+    "bench": (
+        "fact bench --root examples/chinook --layer customer-purchases "
+        '--model small --model large --agent "python ask.py"'
+    ),
     "check": "fact check --root examples/chinook",
     "demo": "fact demo --out factmodel-demo",
     "draft": "fact draft --root model --source shop-db",

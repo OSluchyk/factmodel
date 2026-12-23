@@ -679,7 +679,7 @@ A `project` file keeps only the top-level keys its kind lists under `keep` in th
 
 ## 10. Probes
 
-A **probe** is a data check generated from the model, written as a readable script for a person or CI with credentials to run. Probes return counts and rates only, never values, identifiers or rows. A result is saved with a pin and becomes evidence; a result outside its expected range opens a finding. `key_duplicates` and `join_match` expect at most 0 unless the entity states a bound with its reason (`expected`, D-025). For a self-reference that names `first_period`, `join_match` leaves out the source rows of the first period, which it reads from the data (D-026).
+A **probe** is a data check generated from the model, written as a readable script for a person or CI with credentials to run. Probes return counts and rates only, never values, identifiers or rows. A result is saved with a pin and becomes evidence; a result outside its expected range opens a finding. `key_duplicates` and `join_match` expect at most 0 unless the entity states a bound with its reason (`expected`, D-025). For a self-reference that names `first_period`, `join_match` leaves out the source rows of the first period, which it reads from the data (D-026). A bound (`min` or `max` of a metric under `expected`) is a number. NaN is none: no count is above or below it, so a probe that writes it fails the `schema` stage. An infinity is a bound: `max: .inf` and `min: -.inf` leave that side open.
 
 Probe kinds:
 

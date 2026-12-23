@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from factmodel.cli import app
+from factmodel.gate.runner import run_gate
 from factmodel.model.loader import load_model
 from factmodel.model.types import Range
 from factmodel.probes import fingerprint
@@ -124,3 +125,74 @@ def test_how_a_bound_is_written_does_not_change_the_fingerprint(tmp_path: Path) 
     root = _copy(tmp_path / "one")
     _bound(root, "max", 1)
     assert fingerprint(load_model(root).probes[PROBE]) != committed
+
+
+def _status(root: Path) -> str:
+    out = runner.invoke(app, ["status", "--root", str(root)])
+    assert out.exit_code == 0, out.output
+    return out.output
+
+
+def _six_rows_without_a_genre(root: Path) -> None:
+    """The records of the join as a run on data the model counts would give them with 6
+    tracks, none of which finds its genre; no fingerprint, so they stand for a changed probe."""
+    probes = root / "evidence" / "probes"
+    for name, swaps in (
+        (
+            PROBE,
+            [
+                ("source_rows: 296\n", "source_rows: 6\n"),
+                ("orphans_left: 0\n", "orphans_left: 6\n"),
+            ],
+        ),
+        ("row-count-track", [("row_count: 300\n", "row_count: 6\n")]),
+    ):
+        path = probes / f"{name}@2026-10-23.yaml"
+        _swap(path, *swaps, ("data_quality: synthetic\n", "data_quality: representative\n"))
+        text = path.read_text(encoding="utf-8")
+        kept = [line for line in text.splitlines() if "probe_fingerprint" not in line]
+        path.write_text("\n".join(kept) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("key", ["min", "max"])
+@pytest.mark.parametrize("written", [".nan", ".NaN", ".NAN"])
+def test_a_bound_that_is_nan_is_refused_and_the_gate_names_it(
+    tmp_path: Path, key: str, written: str
+) -> None:
+    # issue #163: no count is above or below NaN, so every count was in range
+    with pytest.raises(ValidationError, match="NaN is none"):
+        Range.model_validate({key: float("nan")})
+    root = _copy(tmp_path)
+    _six_rows_without_a_genre(root)
+    _bound(root, key, written)
+    stage = next(s for s in run_gate(root).stages if s.name == "schema")
+    assert [(i.file, i.code) for i in stage.issues] == [(f"probes/{PROBE}.yaml", "schema")]
+    assert "a bound is a number, and NaN is none" in stage.issues[0].message
+    # the join is not counted as measured on a probe that does not load
+    assert "measured 19," not in _status(root)
+
+
+def test_an_infinite_bound_is_an_open_side_as_before(tmp_path: Path) -> None:
+    # .inf as max and -.inf as min say "no bound on this side": kept, and every count is in
+    # range; the other way round no count is, as before
+    for key, written, verdict in (
+        ("max", ".inf", True),
+        ("min", "-.inf", True),
+        ("max", "-.inf", False),
+        ("min", ".inf", False),
+    ):
+        root = _copy(tmp_path / f"{key}{written}")
+        _six_rows_without_a_genre(root)
+        _bound(root, key, written)
+        stage = next(s for s in run_gate(root).stages if s.name == "schema")
+        assert not stage.issues
+        probe = load_model(root).probes[PROBE]
+        for count in (0, 6, 2**63 + 1):
+            assert in_range(probe, {"orphans_left": count}) is verdict, (key, written, count)
+        line = "out of range: join track.to-genre"
+        assert (line in _status(root)) is not verdict
+    # a bound of 5 with the same records: the join is out of range
+    root = _copy(tmp_path / "five")
+    _six_rows_without_a_genre(root)
+    _bound(root, "max", 5)
+    assert "out of range: join track.to-genre" in _status(root)

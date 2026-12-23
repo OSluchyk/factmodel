@@ -1,0 +1,485 @@
+"""The list of what changed for a consumer between two releases, printed by ``fact check
+--release --previous``: pairs of QCEW releases whose difference is known by construction, one
+pair per class, give that class and no other; two equal releases give an empty list that says
+what it means."""
+
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from factmodel import __version__
+from factmodel.cli import app
+from factmodel.io.yaml_strict import load
+from factmodel.release import changes
+from factmodel.release.build import build
+from factmodel.release.check import check
+from factmodel.repo import dump_yaml
+from factmodel.schemas.build import SCHEMA_VERSION
+
+ROOT = Path(__file__).resolve().parents[2]
+LAYER = "semantic/employment-wages/layer.yaml"
+QTRLY = "physical/entities/qtrly.yaml"
+runner = CliRunner()
+
+
+@pytest.fixture(scope="module")
+def first(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    tmp = tmp_path_factory.mktemp("releases")
+    root = tmp / "qcew"
+    shutil.copytree(ROOT / "examples" / "qcew", root, ignore=shutil.ignore_patterns("out"))
+    build(root, tmp / "v1", "0.1.0", "2026-10-27")
+    return tmp / "v1"
+
+
+def _next(first: Path, tmp_path: Path, file: str, edit: Callable[[dict[str, Any]], None]) -> Path:
+    out = tmp_path / "v2"
+    shutil.copytree(first, out)
+    data = load(out / file).data
+    edit(data)
+    (out / file).write_text(dump_yaml(data), encoding="utf-8")
+    return out
+
+
+def _measure(data: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(m for m in data["measures"] if m["id"] == name)
+
+
+def _remove(data: dict[str, Any]) -> None:
+    data["measures"] = [m for m in data["measures"] if m["id"] != "establishments"]
+
+
+def _expression(data: dict[str, Any]) -> None:
+    _measure(data, "total_wages")["expression"] = "qtrly.taxable_qtrly_wages"
+
+
+def _required(data: dict[str, Any]) -> None:
+    next(c for c in data["concepts"] if c["id"] == "disclosed_oty")["required"] = True
+
+
+def _cardinality(data: dict[str, Any]) -> None:
+    next(r for r in data["relationships"] if r["key"] == "to-industry")["cardinality"] = (
+        "many_to_many"
+    )
+
+
+def _hazard(data: dict[str, Any]) -> None:
+    _measure(data, "total_wages")["hazards"] = ["H-0001"]
+
+
+def _status(data: dict[str, Any]) -> None:
+    data["status"] = "draft"
+
+
+def _add(data: dict[str, Any]) -> None:
+    data["measures"].append({**_measure(data, "total_wages"), "id": "total_wages_again"})
+
+
+def _reword(data: dict[str, Any]) -> None:
+    _measure(data, "total_wages")["meaning"] = "Wages paid in the quarter, in total."
+
+
+def _respace(data: dict[str, Any]) -> None:
+    _measure(data, "employment_avg")["expression"] = (
+        "(qtrly.month1_emplvl+qtrly.month2_emplvl+qtrly.month3_emplvl)/3.0"
+    )
+
+
+CASES = [
+    (LAYER, _remove, changes.REMOVED, "measure establishments"),
+    (LAYER, _expression, changes.MEANING, "measure total_wages"),
+    (LAYER, _required, changes.MEANING, "concept disclosed_oty"),
+    (QTRLY, _cardinality, changes.MEANING, "join qtrly.to-industry"),
+    (LAYER, _hazard, changes.HAZARD, "measure total_wages"),
+    (LAYER, _status, changes.STATUS, "layer"),
+    (LAYER, _add, changes.ADDED, "measure total_wages_again"),
+    (LAYER, _reword, changes.TEXT, "measure total_wages"),
+    (LAYER, _respace, changes.TEXT, "measure employment_avg"),
+]
+
+
+@pytest.mark.parametrize(("file", "edit", "kind", "element"), CASES)
+def test_a_pair_built_for_one_class_gives_that_class_and_no_other(
+    first: Path, tmp_path: Path, file: str, edit: Any, kind: str, element: str
+) -> None:
+    _, _, found = changes.compare(_next(first, tmp_path, file, edit), first)
+    assert [(c.kind, c.element) for c in found] == [(kind, element)]
+
+
+def test_two_equal_releases_give_an_empty_list_that_says_what_it_means(
+    first: Path, tmp_path: Path
+) -> None:
+    old, new, found = changes.compare(_next(first, tmp_path, LAYER, lambda data: None), first)
+    assert found == []
+    text = changes.render(old, new, found)
+    assert text[1] == "      no change of the classes compared"
+    assert text[2].startswith("      not compared: the data and every probe result; ")
+    assert len(text) == 3
+
+
+def test_another_expression_under_the_same_id_is_named_with_both(
+    first: Path, tmp_path: Path
+) -> None:
+    old, new, found = changes.compare(_next(first, tmp_path, LAYER, _expression), first)
+    text = changes.render(old, new, found)
+    assert "            was: qtrly.total_qtrly_wages" in text
+    assert "            now: qtrly.taxable_qtrly_wages" in text
+
+
+def test_another_order_of_a_list_is_no_change(first: Path, tmp_path: Path) -> None:
+    def reorder(data: dict[str, Any]) -> None:
+        data["measures"].reverse()
+        data["concepts"].reverse()
+        data["entities"].reverse()
+
+    assert changes.compare(_next(first, tmp_path, LAYER, reorder), first)[2] == []
+
+
+def test_a_table_of_the_older_form_does_not_change_the_list(first: Path, tmp_path: Path) -> None:
+    out = tmp_path / "v2"
+    shutil.copytree(first, out)
+    table = out / "semantic" / "employment-wages" / "generated" / "joins.tsv"
+    lines = table.read_text(encoding="utf-8").splitlines()
+    table.write_text("\n".join("\t".join(x.split("\t")[:6]) for x in lines), encoding="utf-8")
+    assert changes.compare(out, first)[2] == []
+
+
+def test_a_folder_that_is_no_release_is_not_compared(first: Path, tmp_path: Path) -> None:
+    with pytest.raises(changes.ChangesError, match="VERSION does not read"):
+        changes.compare(first, tmp_path)
+
+
+def _untested(data: dict[str, Any]) -> None:
+    reason = "No corpus item reads it."
+    data["untested"].append({"kind": "measure", "id": "total_wages", "reason": reason})
+
+
+def _field_type(data: dict[str, Any]) -> None:
+    next(f for f in data["fields"] if f["name"] == "oty_month3_emplvl_chg")["type"] = "VARCHAR"
+
+
+def _key_stated(data: dict[str, Any]) -> None:
+    assert "expected" not in data["keys"]
+    data["keys"]["expected"] = {"max": 1, "reason": "One key is known to repeat."}
+
+
+def _key_changed(data: dict[str, Any]) -> None:
+    data["keys"]["primary"] = data["keys"]["primary"][:-1]
+
+
+def _hazard_applies(data: dict[str, Any]) -> None:
+    assert "annual" not in data["applies_to"]
+    data["applies_to"].append("annual")
+
+
+MORE = [
+    (LAYER, _untested, changes.OTHER, "measure total_wages"),
+    (QTRLY, _field_type, changes.MEANING, "measure oty_employment_change"),
+    (QTRLY, _key_stated, changes.OTHER, "entity qtrly"),
+    (QTRLY, _key_changed, changes.MEANING, "entity qtrly"),
+    ("registers/hazards/H-0002.yaml", _hazard_applies, changes.HAZARD, "entity annual"),
+]
+
+
+@pytest.mark.parametrize(("file", "edit", "kind", "element"), MORE)
+def test_what_a_layer_reads_from_other_files_is_compared(
+    first: Path, tmp_path: Path, file: str, edit: Any, kind: str, element: str
+) -> None:
+    _, _, found = changes.compare(_next(first, tmp_path, file, edit), first)
+    assert [(c.kind, c.element) for c in found] == [(kind, element)]
+
+
+def test_a_layer_that_left_and_a_layer_that_came_are_named(first: Path, tmp_path: Path) -> None:
+    def rename(data: dict[str, Any]) -> None:
+        data["id"] = "wages"
+
+    _, _, found = changes.compare(_next(first, tmp_path, LAYER, rename), first)
+    assert [(c.kind, c.layer, c.element) for c in found] == [
+        (changes.REMOVED, "employment-wages", "layer"),
+        (changes.ADDED, "wages", "layer"),
+    ]
+
+
+def test_an_id_that_repeats_stops_the_comparison(first: Path, tmp_path: Path) -> None:
+    def twice(data: dict[str, Any]) -> None:
+        data["measures"].append(_measure(data, "total_wages"))
+
+    out = _next(first, tmp_path, LAYER, twice)
+    with pytest.raises(changes.ChangesError, match="id total_wages repeats"):
+        changes.compare(out, first)
+    assert changes.lines(out, first) == [
+        "CHANGES  not compared: employment-wages measures: id total_wages repeats"
+    ]
+
+
+def test_releases_of_two_schema_major_versions_are_not_compared(
+    first: Path, tmp_path: Path
+) -> None:
+    out = _next(first, tmp_path, LAYER, lambda data: None)
+    version = (out / "VERSION").read_text(encoding="utf-8")
+    (out / "VERSION").write_text(
+        version.replace(f"schema_version: {SCHEMA_VERSION}", "schema_version: 9.0.0"),
+        encoding="utf-8",
+    )
+    major = SCHEMA_VERSION.split(".")[0]
+    assert changes.lines(out, first) == [
+        f"CHANGES  not compared: schema major versions differ ({major} and 9): "
+        "releases are not compared across them"
+    ]
+
+
+def test_what_the_list_does_not_compare_gives_an_empty_list(first: Path, tmp_path: Path) -> None:
+    """A changed evidence record, a field no measure, concept or join of the layer names, a
+    removed corpus item and a derived file of another form are not in the list."""
+    out = tmp_path / "v2"
+    shutil.copytree(first, out)
+    entity = load(out / QTRLY).data
+    named = {name for e, name in _named(load(out / LAYER).data) if e == "qtrly"}
+    spare = next(f for f in entity["fields"] if f["name"] not in named)
+    spare["type"] = "VARCHAR"
+    (out / QTRLY).write_text(dump_yaml(entity), encoding="utf-8")
+    record = sorted((out / "evidence").rglob("*.yaml"))[0]
+    record.write_text(record.read_text(encoding="utf-8") + "# read again\n", encoding="utf-8")
+    sorted((out / "semantic" / "employment-wages" / "corpus").iterdir())[0].unlink()
+    (out / "semantic" / "employment-wages" / "generated" / "joins.tsv").unlink()
+    old, new, found = changes.compare(out, first)
+    assert found == []
+    assert changes.render(old, new, found)[1] == "      no change of the classes compared"
+
+
+def _named(layer: dict[str, Any]) -> set[tuple[str, str]]:
+    named: set[tuple[str, str]] = set()
+    for item in [*layer["concepts"], *layer["measures"]]:
+        named |= changes._refs(item)
+    return named
+
+
+def _lines(out: Path, previous: Path) -> tuple[int, list[str]]:
+    result = runner.invoke(app, ["check", "--release", str(out), "--previous", str(previous)])
+    return result.exit_code, result.stdout.splitlines()
+
+
+def test_the_command_prints_the_list_before_the_verdict_and_keeps_the_verdict(
+    first: Path, tmp_path: Path
+) -> None:
+    code, printed = _lines(_next(first, tmp_path, LAYER, _expression), first)
+    at = printed.index(
+        f"CHANGES  for a consumer since release 0.1.0 (framework {__version__}, "
+        f"schemas {SCHEMA_VERSION}); they do not change the verdict"
+    )
+    assert printed[at + 1 : at + 5] == [
+        "      same ID, other meaning (1)",
+        "        employment-wages: measure total_wages: expression",
+        "            was: qtrly.total_qtrly_wages",
+        "            now: qtrly.taxable_qtrly_wages",
+    ]
+    assert printed[-2].startswith("      not compared: ")
+    assert (code, printed[-1]) == (0, "gate: pass")
+
+
+def test_the_command_prints_the_list_when_the_release_stage_fails(
+    first: Path, tmp_path: Path
+) -> None:
+    out = _next(first, tmp_path, LAYER, _status)
+    (out / "registers" / "findings" / "F-0013.yaml").unlink()
+    code, printed = _lines(out, first)
+    assert "FAIL  release (1)" in printed
+    assert "        employment-wages: layer: status" in printed
+    assert (code, printed[-1]) == (1, "gate: fail")
+
+
+def test_without_a_previous_release_no_list_is_printed(first: Path) -> None:
+    result = runner.invoke(app, ["check", "--release", str(first)])
+    assert "CHANGES" not in result.stdout
+    assert check(first).listed == ()
+
+
+def test_a_release_an_older_framework_wrote_is_compared(first: Path, tmp_path: Path) -> None:
+    """VERSION names another framework; the join table has the form it wrote (D-046)."""
+    out = _next(first, tmp_path, LAYER, _add)
+    older = tmp_path / "v0"
+    shutil.copytree(first, older)
+    version = (older / "VERSION").read_text(encoding="utf-8")
+    (older / "VERSION").write_text(
+        version.replace(f"framework_version: {__version__}", "framework_version: 0.3.1"),
+        encoding="utf-8",
+    )
+    table = older / "semantic" / "employment-wages" / "generated" / "joins.tsv"
+    rows = table.read_text(encoding="utf-8").splitlines()
+    table.write_text("\n".join("\t".join(r.split("\t")[:6]) for r in rows) + "\n", encoding="utf-8")
+    listed = check(out, older).listed
+    assert listed[1] == (
+        f"      this is release 0.1.0 (framework {__version__}, schemas {SCHEMA_VERSION}); "
+        "only authored files are compared"
+    )
+    assert listed[2:4] == (
+        "      added (1)",
+        "        employment-wages: measure total_wages_again: new in the layer",
+    )
+
+
+def _entity_hazard(data: dict[str, Any]) -> None:
+    data["hazards"] = [*data.get("hazards", []), "H-0001"]
+
+
+def _named_field(data: dict[str, Any], name: str = "oty_month3_emplvl_chg") -> dict[str, Any]:
+    return next(f for f in data["fields"] if f["name"] == name)
+
+
+def _field_hazard(data: dict[str, Any]) -> None:
+    _named_field(data)["hazards"] = ["H-0001"]
+
+
+def _field_repeated(data: dict[str, Any]) -> None:
+    _named_field(data)["repeated"] = True
+
+
+def _field_values(data: dict[str, Any]) -> None:
+    _named_field(data)["values"] = [0, 1]
+
+
+def _field_meaning(data: dict[str, Any]) -> None:
+    _named_field(data)["meaning"] = "The change, in other words."
+
+
+def _entity_status(data: dict[str, Any]) -> None:
+    data["status"] = "deprecated" if data["status"] != "deprecated" else "draft"
+
+
+def _industry(data: dict[str, Any]) -> dict[str, Any]:
+    return next(r for r in data["relationships"] if r["key"] == "to-industry")
+
+
+def _discriminator(data: dict[str, Any]) -> None:
+    _industry(data)["discriminator"] = "own_code"
+
+
+def _relationship_status(data: dict[str, Any]) -> None:
+    _industry(data)["status"] = "unresolved"
+
+
+def _mechanism(data: dict[str, Any]) -> None:
+    relationship = _industry(data)
+    relationship["mechanism"] = (
+        "derivation" if relationship["mechanism"] != "derivation" else "inferred_join"
+    )
+
+
+def _join_field(data: dict[str, Any]) -> None:
+    _named_field(data, "industry_code")["type"] = "INTEGER"
+
+
+def _retired(data: dict[str, Any]) -> None:
+    data["status"] = "retired"
+
+
+def _no_longer_applies(data: dict[str, Any]) -> None:
+    data["applies_to"].remove("qtrly")
+    data["applies_to"].append("industry_titles")
+
+
+def _rewritten(data: dict[str, Any]) -> None:
+    data["description"] = "Another description of the same hazard."
+
+
+def _dialect(data: dict[str, Any]) -> None:
+    data["dialect"] = "postgres"
+
+
+H2 = "registers/hazards/H-0002.yaml"
+READ_BY_A_LAYER = [
+    (QTRLY, _entity_hazard, [(changes.HAZARD, "entity qtrly")]),
+    (QTRLY, _field_hazard, [(changes.HAZARD, "measure oty_employment_change")]),
+    (QTRLY, _field_repeated, [(changes.MEANING, "measure oty_employment_change")]),
+    (QTRLY, _field_values, [(changes.MEANING, "measure oty_employment_change")]),
+    (QTRLY, _field_meaning, [(changes.TEXT, "measure oty_employment_change")]),
+    (QTRLY, _entity_status, [(changes.OTHER, "entity qtrly")]),
+    (QTRLY, _discriminator, [(changes.MEANING, "join qtrly.to-industry")]),
+    (QTRLY, _relationship_status, [(changes.OTHER, "join qtrly.to-industry")]),
+    (QTRLY, _mechanism, [(changes.OTHER, "join qtrly.to-industry")]),
+    (H2, _retired, [(changes.OTHER, "hazard H-0002")]),
+    (
+        H2,
+        _no_longer_applies,
+        [(changes.HAZARD, "entity industry_titles"), (changes.OTHER, "entity qtrly")],
+    ),
+    (H2, _rewritten, [(changes.TEXT, "hazard H-0002")]),
+]
+
+
+@pytest.mark.parametrize(("file", "edit", "expected"), READ_BY_A_LAYER)
+def test_a_change_of_what_a_layer_reads_is_never_silent(
+    first: Path, tmp_path: Path, file: str, edit: Any, expected: list[tuple[str, str]]
+) -> None:
+    _, _, found = changes.compare(_next(first, tmp_path, file, edit), first)
+    assert sorted({(c.kind, c.element) for c in found}) == sorted(expected)
+
+
+def test_a_field_a_join_names_is_compared(first: Path, tmp_path: Path) -> None:
+    _, _, found = changes.compare(_next(first, tmp_path, QTRLY, _join_field), first)
+    assert (changes.MEANING, "join qtrly.to-industry") in {(c.kind, c.element) for c in found}
+
+
+def test_another_dialect_of_the_source_of_an_entity_is_listed(first: Path, tmp_path: Path) -> None:
+    source = load(first / QTRLY).data["source"]
+    out = _next(first, tmp_path, f"sources/{source}.yaml", _dialect)
+    _, _, found = changes.compare(out, first)
+    assert found
+    assert {(c.kind, c.what) for c in found} == {(changes.MEANING, f"source {source}: dialect")}
+
+
+def _hazards_as_a_map(data: dict[str, Any]) -> None:
+    _measure(data, "total_wages")["hazards"] = [{"id": "H-0001"}]
+
+
+def _untested_as_a_text(data: dict[str, Any]) -> None:
+    data["untested"] = ["total_wages"]
+
+
+def _nested_deep(data: dict[str, Any]) -> None:
+    _measure(data, "total_wages")["expression"] = (
+        "(" * 3000 + "qtrly.total_qtrly_wages" + ")" * 3000
+    )
+
+
+@pytest.mark.parametrize("edit", [_hazards_as_a_map, _untested_as_a_text, _nested_deep])
+def test_a_file_the_list_does_not_read_keeps_the_stages_and_the_verdict(
+    first: Path, tmp_path: Path, edit: Any
+) -> None:
+    """Whatever the list cannot read, the report is the one without the list plus one line."""
+    out = _next(first, tmp_path, LAYER, edit)
+    code, printed = _lines(out, first)
+    alone = runner.invoke(app, ["check", "--release", str(out)])
+    said = [line for line in printed if line.startswith("CHANGES") or line.startswith("       ")]
+    assert len(said) <= 1 or said[0].startswith("CHANGES  for a consumer")
+    assert any(line.startswith("CHANGES  ") for line in printed)
+    assert code == alone.exit_code
+    assert printed[-1] == alone.stdout.splitlines()[-1]
+    assert [line for line in printed if line[:4] in ("PASS", "FAIL", "SKIP")] == [
+        line for line in alone.stdout.splitlines() if line[:4] in ("PASS", "FAIL", "SKIP")
+    ]
+
+
+def test_an_error_of_the_list_is_one_line(first: Path, tmp_path: Path, monkeypatch: Any) -> None:
+    def fails(*_: Any) -> None:
+        raise RecursionError("too deep")
+
+    monkeypatch.setattr(changes, "compare", fails)
+    assert changes.lines(first, tmp_path) == [
+        "CHANGES  not compared: a file of one of the two releases has a form the comparison "
+        "does not read (RecursionError)"
+    ]
+
+
+def test_an_entity_file_that_is_gone_is_listed_as_removed(first: Path, tmp_path: Path) -> None:
+    out = _next(first, tmp_path, LAYER, lambda data: None)
+    (out / QTRLY).unlink()
+    _, _, found = changes.compare(out, first)
+    assert {(c.kind, c.element) for c in found if c.kind == changes.REMOVED} == {
+        (changes.REMOVED, "entity qtrly"),
+        (changes.REMOVED, "join qtrly.to-area"),
+        (changes.REMOVED, "join qtrly.to-industry"),
+    }

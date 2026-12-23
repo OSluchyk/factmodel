@@ -7,12 +7,13 @@ from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator
+from pydantic import ValidationError
 from ruamel.yaml import YAML
 
 from factmodel import __version__
 from factmodel.core import derived
 from factmodel.core.drafts import EntityDraft
-from factmodel.io.yaml_strict import loads
+from factmodel.io.yaml_strict import YamlLoadError, load, loads
 from factmodel.model.loader import CONFIG_FILE, bundled_profile, inspect_model, load_model
 from factmodel.model.types import Snapshot, Source
 from factmodel.resources import framework_file, framework_text, shipped_texts
@@ -241,6 +242,30 @@ def latest_snapshot(root: Path, source_id: str) -> Path:
     if not found:
         raise RepoError(f"no snapshot for source {source_id!r}; run fact snapshot first")
     return found[-1]
+
+
+def read_snapshot(path: Path) -> Snapshot:
+    """The snapshot a file holds. A file that is not UTF-8 text, is not YAML or does not fit the
+    snapshot schema raises RepoError with one line per error; each line names the file, so the
+    reader knows which of a source's snapshots to mend."""
+    said = f"the snapshot {path.name} does not read"
+    try:
+        return Snapshot.model_validate(load(path).data)
+    except YamlLoadError as error:
+        raise RepoError(
+            f"{said}: line {error.line}, column {error.column}: {error.message} (fix: {error.hint})"
+        ) from error
+    except UnicodeDecodeError as error:
+        raise RepoError(f"{said}: the file is not UTF-8 text") from error
+    except ValidationError as error:
+        lines = []
+        for e in error.errors():
+            where = ".".join(str(k) for k in e["loc"])
+            value = e.get("input")
+            # the value refused, not the object that lacks a key
+            shown = f"{value!r}: " if isinstance(value, str | int | float | bool) else ""
+            lines.append(f"{said}: {where + ': ' if where else ''}{shown}{e['msg']}")
+        raise RepoError("\n".join(lines)) from error
 
 
 def write_drafts(root: Path, drafts: list[EntityDraft]) -> list[Path]:

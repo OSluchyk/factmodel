@@ -397,7 +397,7 @@ def draft_command(
     _source(root, source_id)
     try:
         path = snapshot or repo.latest_snapshot(root, source_id)
-        snap = Snapshot.model_validate(load(path).data)
+        snap = repo.read_snapshot(path)
         drafts = to_facts(snap)
         changed = repo.write_drafts(root, drafts)
     except (ValueError, repo.RepoError) as error:

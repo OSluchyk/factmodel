@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LAYER = "semantic/employment-wages/layer.yaml"
 QTRLY = "physical/entities/qtrly.yaml"
 runner = CliRunner()
+FIELD = "field qtrly.oty_month3_emplvl_chg (named by measure oty_employment_change)"
 
 
 @pytest.fixture(scope="module")
@@ -177,7 +178,7 @@ def _hazard_applies(data: dict[str, Any]) -> None:
 
 MORE = [
     (LAYER, _untested, changes.OTHER, "measure total_wages"),
-    (QTRLY, _field_type, changes.MEANING, "measure oty_employment_change"),
+    (QTRLY, _field_type, changes.MEANING, FIELD),
     (QTRLY, _key_stated, changes.OTHER, "entity qtrly"),
     (QTRLY, _key_changed, changes.MEANING, "entity qtrly"),
     ("registers/hazards/H-0002.yaml", _hazard_applies, changes.HAZARD, "entity annual"),
@@ -392,10 +393,10 @@ def _dialect(data: dict[str, Any]) -> None:
 H2 = "registers/hazards/H-0002.yaml"
 READ_BY_A_LAYER = [
     (QTRLY, _entity_hazard, [(changes.HAZARD, "entity qtrly")]),
-    (QTRLY, _field_hazard, [(changes.HAZARD, "measure oty_employment_change")]),
-    (QTRLY, _field_repeated, [(changes.MEANING, "measure oty_employment_change")]),
-    (QTRLY, _field_values, [(changes.MEANING, "measure oty_employment_change")]),
-    (QTRLY, _field_meaning, [(changes.TEXT, "measure oty_employment_change")]),
+    (QTRLY, _field_hazard, [(changes.HAZARD, FIELD)]),
+    (QTRLY, _field_repeated, [(changes.MEANING, FIELD)]),
+    (QTRLY, _field_values, [(changes.MEANING, FIELD)]),
+    (QTRLY, _field_meaning, [(changes.TEXT, FIELD)]),
     (QTRLY, _entity_status, [(changes.OTHER, "entity qtrly")]),
     (QTRLY, _discriminator, [(changes.MEANING, "join qtrly.to-industry")]),
     (QTRLY, _relationship_status, [(changes.OTHER, "join qtrly.to-industry")]),
@@ -420,7 +421,9 @@ def test_a_change_of_what_a_layer_reads_is_never_silent(
 
 def test_a_field_a_join_names_is_compared(first: Path, tmp_path: Path) -> None:
     _, _, found = changes.compare(_next(first, tmp_path, QTRLY, _join_field), first)
-    assert (changes.MEANING, "join qtrly.to-industry") in {(c.kind, c.element) for c in found}
+    assert [(c.kind, c.what) for c in found] == [(changes.MEANING, "type")]
+    assert found[0].element.startswith("field qtrly.industry_code (named by ")
+    assert "join qtrly.to-industry" in found[0].element
 
 
 def test_another_dialect_of_the_source_of_an_entity_is_listed(first: Path, tmp_path: Path) -> None:
@@ -483,3 +486,16 @@ def test_an_entity_file_that_is_gone_is_listed_as_removed(first: Path, tmp_path:
         (changes.REMOVED, "join qtrly.to-area"),
         (changes.REMOVED, "join qtrly.to-industry"),
     }
+
+
+def test_a_field_that_several_elements_name_is_listed_once(first: Path, tmp_path: Path) -> None:
+    def edit(data: dict[str, Any]) -> None:
+        field = _named_field(data, "disclosure_code")
+        field["values"] = [*field.get("values", []), "-x"]
+
+    _, _, found = changes.compare(_next(first, tmp_path, QTRLY, edit), first)
+    assert [(c.kind, c.what, c.after) for c in found] == [
+        (changes.MEANING, "values: item added", '"-x"')
+    ]
+    named = found[0].element.removeprefix("field qtrly.disclosure_code (named by ").split(", ")
+    assert len(named) > 1 and all(n.split(" ")[0] in ("concept", "measure") for n in named)

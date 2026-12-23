@@ -223,10 +223,33 @@ def test_an_item_that_is_no_column_is_not_made_one_by_its_first_word() -> None:
 # items of ``CREATE TABLE t (id INT NOT NULL, c TEXT, ...)`` that are the index of another
 # engine, and columns named by the same words, which PostgreSQL and DuckDB take
 INDEXES = [
-    *("INDEX ix (id)", "KEY k (id)", "FULLTEXT f (c)", "SPATIAL s (c)", "key k (id, c)"),
     *("INDEX date (id)", "KEY text (id)", "INDEX int (id, c DESC)", "index time (ID ASC)"),
+    *("FULLTEXT varchar (c)", "SPATIAL bool (c)", "KEY uuid (id, c)", "KEY numeric (id)"),
     *("INDEX time HASH (id)", "INDEX date HASH (id) WITH (BUCKET_COUNT = 8)"),
     *("INDEX ix HASH (id)", "KEY int BTREE (c, id)"),
+]
+# the same under a name sqlglot does not know: an index, or a column of a type of an extension
+UNSURE = ["INDEX ix (id)", "KEY k (id)", "FULLTEXT f (c)", "SPATIAL s (c)", "key k (id, c)"]
+# tables DuckDB takes, with a column named by such a word whose type holds words in its
+# parentheses, and columns named like those words
+WORDS_IN_A_TYPE = [
+    "CREATE TABLE t (date DATE, text VARCHAR, key MAP(date, text));",
+    "CREATE TABLE t (varchar VARCHAR, integer INTEGER, index MAP(VARCHAR, INTEGER) NOT NULL);",
+    "CREATE TABLE t (date DATE, key MAP(date, date)[]);",
+    "CREATE TABLE t (active BOOLEAN, closed BOOLEAN, key ENUM('active', 'closed'));",
+    "CREATE TABLE t (active INT, closed INT, index ENUM('active', 'closed') NOT NULL);",
+    "CREATE TABLE t (a INT, b INT, key STRUCT(a INT, b INT), index UNION(a INT, b INT));",
+    "CREATE TABLE t (int INT, fulltext MAP(INT, INT), spatial MAP(int, int));",
+    "CREATE TABLE t (a INT, key ROW(a INT), index DECIMAL(4, 2));",
+]
+# the same with the types of PostGIS, which PostgreSQL takes when the extension is there
+GEOMETRIES = [
+    ("CREATE TABLE t (point geometry(Point, 4326), key geometry(Point));", ["point", "key"]),
+    (
+        "CREATE TABLE t (id int, point int, index geography(point) NOT NULL);",
+        ["id", "point", "index"],
+    ),
+    ("CREATE TABLE t (linestring text, key geometry (LineString));", ["linestring", "key"]),
 ]
 COLUMNS = [
     *("{w} date", "{w} int", "{w} numeric(10, 2)", "{w} varchar(20) NOT NULL", "{w} time (3)"),
@@ -247,6 +270,35 @@ def test_the_index_of_another_engine_is_no_column(dialect: str, item: str) -> No
     held, in_part, not_read = _read(text, dialect)
     assert held is not None
     assert (held[0], in_part, not_read) == (["id", "c"], ["t"], [])
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+@pytest.mark.parametrize("item", UNSURE)
+def test_an_item_that_may_be_an_index_is_held_and_its_table_is_listed(
+    dialect: str, item: str
+) -> None:
+    """Under a name sqlglot does not know the item reads as a column of that type, and a type
+    of an extension can take words in its parentheses. The column is held, and the table is
+    listed so that the reading is not silent."""
+    text = ITEMS.format(item=item)
+    assert _duckdb(text) is None
+    held, in_part, not_read = _read(text, dialect)
+    assert held is not None
+    assert (held[0], in_part, not_read) == (["id", "c", item.split()[0]], ["t"], [])
+
+
+@pytest.mark.parametrize("text", WORDS_IN_A_TYPE)
+def test_duckdb_a_type_with_words_in_its_parentheses_makes_a_column(text: str) -> None:
+    want = _duckdb(text)
+    assert want is not None
+    assert _read(text, "duckdb") == (want, [], [])
+
+
+@pytest.mark.parametrize(("text", "columns"), GEOMETRIES)
+def test_postgresql_a_type_of_postgis_makes_a_column(text: str, columns: list[str]) -> None:
+    """No engine is asked here: the suite has no PostGIS. PostgreSQL 16 with PostGIS 3 takes
+    each text and holds these columns."""
+    assert _read(text, "postgres") == ((columns, []), [], [])
 
 
 def _column_findings(dialect: str, engine: Callable[[str], Held | None]) -> tuple[list[str], int]:

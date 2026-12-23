@@ -80,7 +80,10 @@ held: in T-SQL an item that begins with the unquoted word ``INDEX`` (an inline i
 that name is written ``[INDEX]``), and in Oracle an item that begins ``SUPPLEMENTAL LOG``. In
 PostgreSQL and DuckDB, which take ``index`` and ``key`` as the name of a column, an item that
 begins with ``INDEX``, ``KEY``, ``FULLTEXT`` or ``SPATIAL`` and lists columns of the table after
-its second word is the index of another engine: no column, and the table is listed. A column
+its second word is the index of another engine when that word is a type whose parentheses take
+no word (``INDEX date (id)``): no column, and the table is listed. After a type that takes words
+(``key MAP(date, text)``) it is the column the engine reads. After a name sqlglot does not know
+(``INDEX ix (id)``) it is held as a column and the table is listed. A column
 whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left out, with
 every key that uses it on either side, and listed under ``extensions.read_in_part`` as
 ``<table>.<column>`` and ``<table>``. In DuckDB a column named by a word sqlglot reads as a value
@@ -1793,18 +1796,29 @@ def _a_column(tok: Token, node: exp.Expr, dialect: str) -> bool:
 
 
 _INDEX_WORDS = frozenset({"INDEX", "KEY", "FULLTEXT", "SPATIAL"})
+# the types of both engines whose parentheses hold numbers and no word
+_TAKES_NO_WORD = (
+    exp.DataType.TEXT_TYPES
+    | exp.DataType.NUMERIC_TYPES
+    | exp.DataType.TEMPORAL_TYPES
+    | {exp.DataType.Type.BOOLEAN, exp.DataType.Type.UUID}
+)
 # the words of a column after which a list in parentheses stands
 _BEFORE_A_LIST = frozenset({"CHECK", "REFERENCES", "DEFAULT", "COLLATE", "GENERATED", "USING"})
 
 
-def _index_item(item: list[Token], schema: exp.Expr, dialect: str) -> bool:
-    """Whether an item of a column list that sqlglot reads as a column is the index of another
-    engine, in PostgreSQL and DuckDB themselves: ``INDEX ix (id)``, ``KEY date (id)``,
-    ``INDEX time HASH (id)``. Both engines refuse it, and take ``index`` and ``key`` as the
-    name of a column, so the list tells: it stands after the second word, or after one plain
-    word more, and every item of it is the name of a column of the table, alone or ordered. The
-    parentheses of a type hold none (``key numeric(10, 2)``, ``index geometry(Point, 4326)``),
-    and the list of a check or of a reference follows its own word (``_BEFORE_A_LIST``)."""
+def _index_item(item: list[Token], node: exp.Expr, schema: exp.Expr, dialect: str) -> bool | None:
+    """Whether an item of a column list that sqlglot reads as the column ``node`` is the index
+    of another engine, in PostgreSQL and DuckDB themselves: ``INDEX date (id)``, ``KEY text
+    (id)``, ``INDEX time HASH (id)``. Both engines refuse it, and take ``index`` and ``key``
+    as the name of a column, so the list tells: it stands after the second word, or after one
+    plain word more, and every item of it is the name of a column of the table, alone or
+    ordered. After the second word such a list makes an index only when that word is a type
+    that takes no word in its parentheses: a text, a number, a time, a truth value. A type
+    that takes words (``key MAP(date, text)``, ``key geometry(Point)``) makes a column, as the
+    engine reads it. Under a name sqlglot does not know (``INDEX ix (id)``, and the type of an
+    extension) the two cannot be told apart: None, and the caller keeps the column and lists
+    the table."""
     if type(Dialect.get_or_raise(dialect)) not in (Postgres, DuckDB) or len(item) < 4:
         return False
     if item[0].token_type == TokenType.IDENTIFIER or word(item[0]) not in _INDEX_WORDS:
@@ -1815,17 +1829,23 @@ def _index_item(item: list[Token], schema: exp.Expr, dialect: str) -> bool:
     if at >= len(item) or item[at].token_type != TokenType.L_PAREN:
         return False
     columns = {
-        node.name.lower()
-        for node in schema.expressions
-        if isinstance(node, exp.ColumnDef | exp.Identifier)
+        other.name.lower()
+        for other in schema.expressions
+        if isinstance(other, exp.ColumnDef | exp.Identifier) and other is not node
     }
-    listed = _listed(item[at + 1 :])
-    return all(
+    named = all(
         part
-        and part[0].text.lower() in columns
+        and word(part[0]).lower() in columns
         and [word(tok) for tok in part[1:]] in ([], ["ASC"], ["DESC"])
-        for part in listed
+        for part in _listed(item[at + 1 :])
     )
+    if not named:
+        return False
+    kind = node.args.get("kind")
+    of = kind.this if isinstance(kind, exp.DataType) else None
+    if at == 3 or of in _TAKES_NO_WORD:
+        return True
+    return None if of == exp.DataType.Type.USERDEFINED else False
 
 
 def _kind(statement: exp.Create, obj: dict[str, Any]) -> dict[str, Any]:
@@ -2051,7 +2071,8 @@ def _by_items(
         node = statement.this.expressions[position]
         named = isinstance(node, exp.ColumnDef)
         if named and (
-            _no_column(node, dialect) or _index_item(whole_items[position], statement.this, dialect)
+            _no_column(node, dialect)
+            or _index_item(whole_items[position], node, statement.this, dialect) is True
         ):
             # an inline index or supplemental logging cut to read: no column is listed, the
             # table is, as for any table-level item cut
@@ -2638,13 +2659,13 @@ def _table(
                 key = _Key("unique", index[1], index[0])
                 keys.append(_held_key(name, key, enforced, Constraint("unique"), dialect))
             continue
-        if (
-            isinstance(node, exp.ColumnDef)
-            and paired
-            and _index_item(items[position], schema, dialect)
-        ):
-            partly = True  # the index of another engine: no column, and the table is listed
-            continue
+        if isinstance(node, exp.ColumnDef) and paired:
+            index_item = _index_item(items[position], node, schema, dialect)
+            # the index of another engine is no column; an item that may be one is held as
+            # the column sqlglot reads. Either way the table is listed
+            partly = partly or index_item is not False
+            if index_item:
+                continue
         if isinstance(node, exp.ColumnDef) and isinstance(node.this, exp.Identifier):
             column, found, declared_keys = _column(node, declared.get(position), dialect, said)
             if not found:

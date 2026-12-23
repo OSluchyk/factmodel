@@ -533,3 +533,30 @@ def test_what_cannot_be_read_exits_2(model: tuple[Path, str]) -> None:
     path.write_text("kind: snapshot\n", encoding="utf-8")
     assert _sync(root).exit_code == 2
     assert not (root / "generated" / "alignment").exists()
+
+
+def test_a_list_read_without_its_element_class_is_no_difference() -> None:
+    """The rule of `drift.same_class`: `array` says a list and not what it holds."""
+
+    def obj(type_class: str, repeated: bool) -> Any:
+        field = {"name": "tags", "type": "T", "type_class": type_class, "nullable": True}
+        doc = {"name": "t", "object_type": "table", "fields": [{**field, "repeated": repeated}]}
+        return Snapshot.model_validate(
+            {"kind": "snapshot", "source": "s", "engine": "postgres", "target": "t"}
+            | {"taken_on": DAY, "objects": [doc]}
+        ).objects[0]
+
+    def differs(a: Any, b: Any) -> list[tuple[str, str]]:
+        found: list[tuple[str, str]] = []
+        alignment._object("t", a, b, lambda *args: found.append((args[3], args[4])))
+        return found
+
+    assert differs(obj("text", True), obj("array", False)) == []
+    assert differs(obj("array", False), obj("array", True)) == []
+    assert differs(obj("array", True), obj("integer", True)) == [
+        ("array of array", "array of integer")
+    ]
+    assert differs(obj("text", True), obj("integer", True)) == [
+        ("array of text", "array of integer")
+    ]
+    assert differs(obj("text", False), obj("array", False)) == [("text", "array")]

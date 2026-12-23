@@ -2192,6 +2192,14 @@ def _element(declared: str, element: exp.Expression, dialect: str) -> str | None
     return None
 
 
+def _is_list(kind: exp.Expression) -> bool:
+    return (
+        isinstance(kind, exp.DataType)
+        and kind.is_type(exp.DataType.Type.ARRAY)
+        and bool(kind.expressions)
+    )
+
+
 def _type(
     kind: exp.DataType | None, declared: str | None, dialect: str = ""
 ) -> tuple[str, str, bool, bool]:
@@ -2204,6 +2212,10 @@ def _type(
     repeated = kind.is_type(exp.DataType.Type.ARRAY) and bool(kind.expressions)
     parsed = kind.expressions[0] if repeated else kind
     text = _element(declared, parsed, dialect) if repeated and declared is not None else declared
+    # PostgreSQL keeps no count of dimensions: its catalog holds INT[][] as a list of INT (D-040)
+    while repeated and dialect == "postgres" and _is_list(parsed):
+        parsed = parsed.expressions[0]
+        text = _element(text, parsed, dialect) if text else None
     found = bool(text)
     if not text:
         text = parsed.sql()

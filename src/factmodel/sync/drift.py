@@ -1,10 +1,12 @@
 """Drift between two snapshots of a source and the model (spec/VOCABULARY.md, section 11).
 
 A pure function over snapshots and entities. It never names an engine: it compares names,
-nullability, ``type_class`` and declared constraints, the neutral parts of a snapshot.
+nullability, ``type_class`` (with ``repeated``) and declared constraints, the neutral parts of
+a snapshot. ``object_name`` and ``same_class`` are the one rule every reader that pairs an
+entity with a snapshot object, or compares two reads of a field, uses.
 """
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 
 from factmodel.core.drafts import slug
@@ -38,28 +40,72 @@ def _constraints(obj: SnapshotObject) -> set[tuple[str, tuple[str, ...], str]]:
     return out
 
 
-def object_name(physical_name: str) -> str:
+class DriftError(ValueError):
+    """The snapshots and the model cannot be compared as they stand."""
+
+
+def object_name(physical_name: str, names: Collection[str] = ()) -> str:
     """The name a snapshot gives the object of an entity. An adapter names an object without
-    its schema, and ``physical_name`` may hold one: ``sales.orders`` is the object ``orders``."""
-    return physical_name.rpartition(".")[2]
+    its schema, and ``physical_name`` may hold one: ``sales.orders`` is the object ``orders``.
+    A snapshot in ``names`` that holds the whole name keeps it: the dot is then in the name."""
+    return physical_name if physical_name in names else physical_name.rpartition(".")[2]
 
 
-def modelled(entities: Mapping[str, Entity], source: str | None) -> dict[str, Entity]:
-    """Entities of this source, by the engine name of their object."""
+def modelled(
+    entities: Mapping[str, Entity], source: str | None, names: Collection[str] = ()
+) -> dict[str, Entity]:
+    """Entities of this source, by the name a snapshot gives their object (``object_name``).
+    Two entities whose ``physical_name`` differs and that name one object are refused: a
+    snapshot holds an object without its schema, so a change could not be said to be about
+    one of them. Two entities with one ``physical_name`` describe one table twice: the later
+    one stands for the object, as before."""
     found: dict[str, Entity] = {}
     for entity in entities.values():
-        if entity.source == source:
-            found[entity.physical_name] = entity
+        if entity.source != source:
+            continue
+        name = object_name(entity.physical_name, names)
+        other = found.get(name)
+        if other is not None and other.physical_name != entity.physical_name:
+            first, second = sorted([other, entity], key=lambda item: item.id)
+            raise DriftError(
+                f"the entities {first.id} ({first.physical_name}) and {second.id} "
+                f"({second.physical_name}) of source {source!r} both name the object {name!r}; "
+                "a snapshot holds an object without its schema, so they cannot be told apart"
+            )
+        found[name] = entity
     return found
+
+
+def says(fld: SnapshotField) -> str:
+    """The class of a field in words: ``text``, or ``array of text`` for a list of values."""
+    cls = fld.type_class or "unknown"
+    return f"array of {cls}" if fld.repeated else cls
+
+
+def _shape(fld: SnapshotField) -> tuple[bool, str | None]:
+    """Whether the field holds a list of values, and the class of one value (D-040). The class
+    ``array`` without ``repeated`` says a list and not what it holds: the class of one value is
+    then unknown. With ``repeated`` it says a list of lists, and one value is an ``array``."""
+    if fld.type_class == "array" and not fld.repeated:
+        return True, None
+    return bool(fld.repeated), fld.type_class or "unknown"
+
+
+def same_class(a: SnapshotField, b: SnapshotField) -> bool:
+    """Two reads of a field say the same class (D-040): both one value or both a list, of the
+    same class. A list whose element class one read does not know (``array`` without
+    ``repeated``) is not told apart from a list of any class, a list of lists among them."""
+    (list_a, cls_a), (list_b, cls_b) = _shape(a), _shape(b)
+    return list_a == list_b and (cls_a is None or cls_b is None or cls_a == cls_b)
 
 
 def drift(
     previous: Snapshot | None, latest: Snapshot, entities: Mapping[str, Entity]
 ) -> list[DriftItem]:
     """Every change, classified. Without a previous snapshot, every object counts as new."""
-    model = modelled(entities, latest.source)
     before = {o.name: o for o in previous.objects} if previous else {}
     after = {o.name: o for o in latest.objects}
+    model = modelled(entities, latest.source, set(before) | set(after))
     items: list[DriftItem] = []
 
     def add(obj: str, field: str, kind: str, cls: str, detail: str) -> None:
@@ -90,8 +136,8 @@ def drift(
             add(name, address, "dropped_field", gone, "")
         for address in sorted(set(old) & set(new)):
             a, b = old[address], new[address]
-            if a.type_class != b.type_class:
-                detail = f"{a.type_class} -> {b.type_class}"
+            if not same_class(a, b):
+                detail = f"{says(a)} -> {says(b)}"
                 add(name, address, "type_class_change", cls("changed_fact"), detail)
             elif a.type != b.type:
                 add(name, address, "type_text_change", "no_effect", f"{a.type} -> {b.type}")

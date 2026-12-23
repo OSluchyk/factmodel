@@ -45,6 +45,11 @@ objects:
     type: numeric
     type_class: decimal
     nullable: true
+  - name: tags
+    type: text
+    type_class: text
+    nullable: true
+    repeated: true
   constraints:
   - constraint_type: primary_key
     name: orders_pkey

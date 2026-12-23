@@ -141,3 +141,16 @@ def test_no_top_level_key_of_a_file_ends_the_loader(model: Path, changed, name: 
             changed(name, [key], shape)
             inspect_model(model, report_not_read=True)  # does not raise
             path.write_text(text, encoding="utf-8")
+
+
+def test_a_defect_in_the_checks_of_a_file_that_fits_its_schema_is_not_hidden(
+    model: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factmodel.model import loader
+
+    def broken(self: Any, name: str, doc: Any) -> None:
+        raise TypeError(name)
+
+    monkeypatch.setattr(loader._Checker, "_file", broken)
+    with pytest.raises(TypeError):
+        inspect_model(model)

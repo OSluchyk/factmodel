@@ -73,7 +73,26 @@ Slugs = Annotated[list[Slug], Unique]
 EvidenceRefs = Annotated[list[Slug], Field(min_length=1), Unique]
 HazardRefs = Annotated[list[HazardId], Field(min_length=1), Unique]
 ModelRefs = Annotated[list[ModelRef], Field(min_length=1), Unique]
-Measurement = Annotated[dict[Slug, float], Field(min_length=1)]
+
+
+# a float holds every whole number below this one and not every one from it on
+EXACT_AS_FLOAT = 2**53
+
+
+def _a_number(value: int | float) -> int | float:
+    """A whole number is kept whole, so a count is exact above 2^53 too. One that no float
+    can hold is still not a number of a measurement, as before whole numbers were kept."""
+    if isinstance(value, int):
+        try:
+            float(value)
+        except OverflowError:
+            raise ValueError("Input should be a valid number") from None
+    return value
+
+
+Measurement = Annotated[
+    dict[Slug, Annotated[int | float, AfterValidator(_a_number)]], Field(min_length=1)
+]
 Extensions = dict[str, Any]
 
 
@@ -644,9 +663,24 @@ class ReleaseAllowlist(Strict):
 # Probes and triggers ----------------------------------------------------------------------
 
 
+def _a_bound(value: int | float) -> int | float:
+    """A bound of a probe. A float holds every whole number below 2^53, so such a bound is
+    read as a float, as it always was: the fingerprint of a probe and the text of a finding
+    are the same. From 2^53 on a whole bound is kept whole, so a count is compared with the
+    number the probe writes. One that no float can hold is no bound, as before."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return value
+    if abs(value) < EXACT_AS_FLOAT:
+        return float(value)
+    return _a_number(value)
+
+
+Bound = Annotated[int | float, AfterValidator(_a_bound)]
+
+
 class Range(Strict):
-    min: float | None = None
-    max: float | None = None
+    min: Bound | None = None
+    max: Bound | None = None
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:

@@ -45,7 +45,7 @@ fact bench --root <model> --layer <id> \
 | `--model <name>` | A model to ask. Repeat it for a second one. |
 | `--agent <command>` | The command that asks a model. Its answers are kept in `bench/<layer>/answers/`. |
 | `--replay <file>` | Take the answers from a kept file in place of `--agent`: the same run is scored again with no call. |
-| `--consumer` | Also ask the consumer of the layer, under the name `consumer`. It calls no model and should pass every item: a check of the corpus and of the comparison. |
+| `--consumer` | Also ask the consumer of the layer, under the name `consumer`. It calls no model and should pass every item but those the corpus marks with `known_gap`, for which it gives no SQL (`error`): a check of the corpus and of the comparison. |
 | `--cheap`, `--frontier` | Which of the models is which. With both, the report starts with the first question. |
 | `--runs <n>` | Times each question is asked on each arm. Default 5. |
 | `--source <id>` | The source to run on. Default: the source of the layer's first entity. |

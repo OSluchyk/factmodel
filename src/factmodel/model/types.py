@@ -6,6 +6,7 @@ the same schema fixtures as its schema. Enumerations and patterns are read from 
 vocabulary and the shared schema definitions, never typed here.
 """
 
+import math
 from functools import cache
 from typing import Annotated, Any, Literal, Self
 
@@ -667,7 +668,11 @@ def _a_bound(value: int | float) -> int | float:
     """A bound of a probe. A float holds every whole number below 2^53, so such a bound is
     read as a float, as it always was: the fingerprint of a probe and the text of a finding
     are the same. From 2^53 on a whole bound is kept whole, so a count is compared with the
-    number the probe writes. One that no float can hold is no bound, as before."""
+    number the probe writes. One that no float can hold is no bound, as before. NaN is no
+    bound either. An infinity is kept: ``max: .inf`` and ``min: -.inf`` say that side is open."""
+    if isinstance(value, float) and math.isnan(value):
+        # no count is below or above NaN, so such a bound would put every count in range
+        raise ValueError("a bound is a number, and NaN is none: write the bound or leave it out")
     if isinstance(value, bool) or not isinstance(value, int):
         return value
     if abs(value) < EXACT_AS_FLOAT:

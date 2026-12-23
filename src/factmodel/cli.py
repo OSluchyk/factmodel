@@ -973,6 +973,28 @@ def _propose_setup(
     return snap, session, pin, day
 
 
+def _stop_when_nothing_was_measured(
+    root: Path, source_id: str, session: propose_module.Session
+) -> None:
+    """End the command when every query of the run failed: a draft without a candidate would
+    replace the draft of an earlier run."""
+    if not session.queries or len(session.failed) < session.queries:
+        return
+    typer.echo(
+        f"{_n(session.queries, 'query', 'queries')} run, {len(session.failed)} failed: "
+        "no query returned a result, check that the database "
+        f"{_source(root, source_id).dsn_env} names can be reached; no file written",
+        err=True,
+    )
+    raise typer.Exit(1)
+
+
+def _queries_run(session: propose_module.Session) -> str:
+    """The number of queries of a run, and how many of them failed when any did."""
+    failed = f", {len(session.failed)} failed" if session.failed else ""
+    return _n(session.queries, "query", "queries") + failed
+
+
 def _write_proposal(root: Path, source_id: str, name: str, doc: dict[str, Any]) -> str:
     path = root / "drafts" / source_id / name
     changed = repo.write_text_if_changed(path, propose_module.HEADER + "\n" + repo.dump_yaml(doc))
@@ -1023,6 +1045,7 @@ def propose_keys_command(
     except ValueError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from error
+    _stop_when_nothing_was_measured(root, source_id, session)
     meta = {"environment": environment, "data_quality": data_quality}
     doc = propose_module.keys_document(
         snap, candidates, skipped, session, pin, day, meta, max_columns, measured
@@ -1031,7 +1054,7 @@ def propose_keys_command(
     note = _write_proposal(root, source_id, propose_module.KEYS_FILE, doc)
     typer.echo(
         f"{_n(tables, 'table')}, {_n(len(candidates), 'key candidate')}, "
-        f"{_n(session.queries, 'query', 'queries')}, "
+        f"{_queries_run(session)}, "
         f"{time.perf_counter() - start:.1f} s: {note}"
     )
     for item in skipped:
@@ -1070,6 +1093,7 @@ def propose_joins_command(
     except ValueError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from error
+    _stop_when_nothing_was_measured(root, source_id, session)
     meta = {"environment": environment, "data_quality": data_quality}
     doc = propose_module.joins_document(
         snap, candidates, skipped, session, pin, day, meta, threshold
@@ -1078,7 +1102,7 @@ def propose_joins_command(
     note = _write_proposal(root, source_id, propose_module.JOINS_FILE, doc)
     typer.echo(
         f"{_n(tables, 'table')}, {_n(len(candidates), 'join candidate')}, "
-        f"{_n(session.queries, 'query', 'queries')}, "
+        f"{_queries_run(session)}, "
         f"{time.perf_counter() - start:.1f} s: {note}"
     )
     for item in skipped:

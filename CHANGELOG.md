@@ -4,6 +4,14 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **`fact propose` keeps the draft when no query returned a result (#112).** `fact propose joins` and `fact propose keys` wrote a draft without a candidate and returned 0 when every query of the run failed, for example when the database could not be reached or the login was refused. The draft of an earlier run was replaced, so its candidates were lost, and each table was listed as `skipped <table>: no column of a key type class, or the query failed`, which did not say that nothing was measured. Now such a run writes no file, returns 1 and ends with one line on standard error that names the environment variable of the source, as `fact probe run` does since #102; no part of the connection string is printed. A run in which some queries failed writes its draft as before and returns 0; its first line now says how many failed (`288 queries, 3 failed`), and the draft names each of them under `skipped`, as it did. The rule for a run in which only some queries failed is open (#104) and is not decided here. A defect fix (D-018).
+
+  **What changes for a model that exists**
+
+  - No file, schema, key or measurement changes. A draft is the same for a run in which a query returned a result.
+  - A script that reads the exit code of `fact propose` now sees 1 where it saw 0 with an empty draft.
+  - A run that needs no query, such as `fact propose keys` on tables that all declare a primary key, writes its draft as before, whether or not the database can be reached.
+
 - **`spec/SPEC.md` says what `fact sync` reads (#114).** The specification described a command the tool does not have. The command table showed `fact sync [--source <id>]` with the text "Run adapters, write new facts, produce a drift report", and the section on keeping a model current said the command "re-reads every source at its current version". The command needs `--source` and exits 2 without it, it runs no adapter and reads no source: it compares the latest committed snapshot of one source with the one before it and with the model, and `fact snapshot` is the command that reads the source. A reader, or an agent that follows the specification, ran `fact sync` with no source or expected it to read the platform. Both places now say what the command does, as `docs/faq.md` and the `drift-review` skill did already. A defect fix of the text (D-018).
 
   **What changes for a model that exists**

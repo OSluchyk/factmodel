@@ -15,7 +15,7 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from factmodel import vocabulary
-from factmodel.io.yaml_strict import Document, YamlLoadError, load, loads
+from factmodel.io.yaml_strict import Document, NotReadError, YamlLoadError, load, loads
 from factmodel.model import joins
 from factmodel.model import types as t
 from factmodel.resources import framework_text
@@ -79,6 +79,21 @@ class ModelLoadError(ValueError):
     def __init__(self, issues: Sequence[LoadIssue]) -> None:
         self.issues = list(issues)
         super().__init__("\n".join(str(issue) for issue in self.issues))
+
+
+class ModelFileError(ValueError):
+    """A model file that is not UTF-8 text or holds a value Python refuses. One line per file,
+    each with the file name. Only the gate loads a model that has such a file."""
+
+    def __init__(self, issues: Sequence[LoadIssue]) -> None:
+        self.issues = list(issues)
+        super().__init__(
+            "\n".join(
+                f"the model file {i.file} does not read: line {i.line}, column {i.column}: "
+                f"{i.message} (fix: {i.hint}); nothing is done, run fact check after the fix"
+                for i in self.issues
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -170,18 +185,24 @@ def _rel(root: Path, path: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
-def _read(root: Path, issues: _Issues) -> list[tuple[str, Document]]:
+def _read(root: Path, issues: _Issues, report_not_read: bool) -> list[tuple[str, Document]]:
     docs = []
+    not_read = []
     for path in discover(root):
         name = _rel(root, path)
         try:
             doc = load(path)
         except YamlLoadError as error:
-            issues.items.append(
-                LoadIssue("yaml", "yaml", name, error.line, error.column, error.message, error.hint)
+            issue = LoadIssue(
+                "yaml", "yaml", name, error.line, error.column, error.message, error.hint
             )
+            issues.items.append(issue)
+            if isinstance(error, NotReadError):
+                not_read.append(issue)
             continue
         docs.append((name, doc))
+    if not_read and not report_not_read:
+        raise ModelFileError(not_read)
     return docs
 
 
@@ -643,11 +664,15 @@ def _by_id(files: Iterable[ModelFile], kind: str) -> dict[str, Any]:
     return out
 
 
-def inspect_model(root: Path) -> LoadResult:
-    """Load the model under ``root`` and return it with every issue found."""
+def inspect_model(root: Path, report_not_read: bool = False) -> LoadResult:
+    """Load the model under ``root`` and return it with every issue found.
+
+    A file that is not UTF-8 text, or holds a value Python refuses, raises ModelFileError:
+    a command that went on without the file would answer for a model that lacks it. The gate
+    passes ``report_not_read`` and reports such a file as an issue of the ``yaml`` stage."""
     root = root.resolve()
     issues = _Issues()
-    docs = _read(root, issues)
+    docs = _read(root, issues, report_not_read)
     config_doc = next((doc for name, doc in docs if name == CONFIG_FILE), None)
     if config_doc is None and not any(i.file == CONFIG_FILE for i in issues.items):
         issues.add("schema", "missing_config", None, CONFIG_FILE, [], f"{CONFIG_FILE} not found")

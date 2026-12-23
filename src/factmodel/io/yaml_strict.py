@@ -4,6 +4,7 @@ Duplicate keys fail, dates stay strings (a date is data for the schema to check,
 Python object), and every node keeps its line and column so errors can point at it.
 """
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,6 +33,12 @@ class YamlLoadError(ValueError):
         self.message = message
         self.hint = hint
         super().__init__(f"{file}:{line}:{column}: {message} (fix: {hint})")
+
+
+class NotReadError(YamlLoadError):
+    """A file that never reached the YAML reader's rules: it is not UTF-8 text, or it holds a
+    value Python refuses (a whole number too long). The gate reports it as any YAML error; a
+    command that loads the model without the gate stops on it."""
 
 
 @dataclass(frozen=True)
@@ -92,6 +99,35 @@ def _one_line(message: str) -> str:
     return " ".join(message.split())
 
 
+# Python refuses to turn a whole number of more than 4,300 decimal digits into text, or such
+# text into a number. The shortest run of digits that can hold one is 3,500 hexadecimal digits.
+_LONG_NUMBER = re.compile(r"[0-9A-Fa-f_]{3500,}")
+
+
+def _unreadable_value(text: str, file: str, error: ValueError) -> NotReadError:
+    """The error for a value the YAML library read and Python refused. A whole number too long
+    to turn into text is said as that, at the first long run of digits in the file."""
+    if "integer string conversion" not in str(error):
+        said = _one_line(str(error))
+        if len(said) > 240:
+            said = f"{said[:240]}..."
+        return NotReadError(
+            file, 1, 1, f"a value cannot be read: {said}", "check the file is valid YAML"
+        )
+    found = _LONG_NUMBER.search(text)
+    line, column = 1, 1
+    if found is not None:
+        line = text.count("\n", 0, found.start()) + 1
+        column = found.start() - (text.rfind("\n", 0, found.start()) + 1) + 1
+    return NotReadError(
+        file,
+        line,
+        column,
+        "a whole number of more than 4,300 digits cannot be read",
+        "write the value as text in quotes, or write a shorter number",
+    )
+
+
 def loads(text: str, file: str = "<string>") -> Document:
     """Parse one YAML document from ``text``."""
     try:
@@ -116,9 +152,19 @@ def loads(text: str, file: str = "<string>") -> Document:
         raise YamlLoadError(
             file, 1, 1, "the file nests too deep to read", "write it with fewer levels of nesting"
         ) from error
+    except ValueError as error:
+        # the parser (a decimal number) or the conversion of a key to text (any number)
+        raise _unreadable_value(text, file, error) from error
     return Document(file=file, data=data, tree=tree)
 
 
 def load(path: Path) -> Document:
-    """Parse one YAML file."""
-    return loads(path.read_text(encoding="utf-8"), str(path))
+    """Parse one YAML file. A file that is not UTF-8 text raises NotReadError, a YamlLoadError,
+    so every reader names the file."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise NotReadError(
+            str(path), 1, 1, "the file is not UTF-8 text", "save the file as UTF-8 text"
+        ) from error
+    return loads(text, str(path))

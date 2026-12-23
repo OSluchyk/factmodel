@@ -73,7 +73,22 @@ Slugs = Annotated[list[Slug], Unique]
 EvidenceRefs = Annotated[list[Slug], Field(min_length=1), Unique]
 HazardRefs = Annotated[list[HazardId], Field(min_length=1), Unique]
 ModelRefs = Annotated[list[ModelRef], Field(min_length=1), Unique]
-Measurement = Annotated[dict[Slug, float], Field(min_length=1)]
+
+
+def _a_number(value: int | float) -> int | float:
+    """A whole number is kept whole, so a count is exact above 2^53 too. One that no float
+    can hold is still not a number of a measurement, as before whole numbers were kept."""
+    if isinstance(value, int):
+        try:
+            float(value)
+        except OverflowError:
+            raise ValueError("Input should be a valid number") from None
+    return value
+
+
+Measurement = Annotated[
+    dict[Slug, Annotated[int | float, AfterValidator(_a_number)]], Field(min_length=1)
+]
 Extensions = dict[str, Any]
 
 

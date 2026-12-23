@@ -183,13 +183,21 @@ def _records(model: Model, kind: str, entity: str, fact: str) -> list[EvidenceRe
     return out
 
 
-def _number(measurement: dict[str, float], key: str) -> int | None:
+# a float holds every whole number below this one and not every one from it on
+EXACT_AS_FLOAT = 2**53
+
+
+def _number(measurement: Mapping[str, float], key: str) -> int | None:
     """A count of rows the record holds under the key: a whole number that is not negative.
-    None when the key is missing or holds anything else, which counts nothing."""
+    None when the key is missing or holds anything else, which counts nothing. A whole number
+    of a record is read as it is written, at any size; a number written with a fraction or an
+    exponent is a float, and above 2^53 it no longer says which whole number it stands for."""
     value = measurement.get(key)
-    if value is None or isinstance(value, bool) or not math.isfinite(value):
+    if value is None or isinstance(value, bool):
         return None
-    if value < 0 or value != int(value):
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if not math.isfinite(value) or value < 0 or value != int(value) or value >= EXACT_AS_FLOAT:
         return None
     return int(value)
 

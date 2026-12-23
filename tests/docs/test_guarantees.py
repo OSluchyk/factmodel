@@ -81,6 +81,7 @@ DROPPED_GRID = "equivalence/test_dropped_grid.py"
 NO_ROW = "equivalence/test_reference_read_no_row.py"
 CORPUS_GATE = "equivalence/test_corpus_in_the_gate.py"
 CONSISTENT = "gate/test_accepted_consistency.py"
+NOT_CHECKED = "gate/test_not_checked.py"
 LOADER = "model/test_loader.py"
 
 ADMISSIONS = (
@@ -126,6 +127,13 @@ INTRO: dict[str, list[str]] = {
     "`fact check --stage <name>` runs one stage and ends with `gate: pass` when that stage "
     "passes, so both lists are about a run of every stage.": [
         f"{HERE}::test_one_stage_ends_with_gate_pass"
+    ],
+    "A check that a stage has and does not make for a layer or a file is printed under the "
+    "stage as a `not checked` line, with the reason; the line does not change the verdict of "
+    "the stage or of the gate.": [
+        f"{NOT_CHECKED}::test_each_check_a_pin_leaves_out_has_its_line",
+        f"{NOT_CHECKED}::test_a_text_file_that_is_not_utf8_is_named_as_not_read",
+        f"{NOT_CHECKED}::test_a_line_changes_no_verdict_and_no_exit_code",
     ],
     "Every line of both lists is held by a test in `tests/docs/test_guarantees.py`: a model "
     "that lacks what the first list names fails the gate, and a model that is wrong in the way "

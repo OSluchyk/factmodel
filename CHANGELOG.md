@@ -4,6 +4,16 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **`fact check` says what a stage did not check (#57).** A stage printed `PASS` when it had left a check out for a layer or a file, and nothing in the output said so. The limit was written in `docs/guarantees.md` only, where a reader of the output does not see it. Now the stage prints one `not checked` line for each check it has and did not make, with the file, the check and the reason. The verdict of the stage, `gate: pass` and the exit code are as before: a line fails nothing. `fact check` has no `--format json`, so the lines are text only.
+
+  The checks a stage leaves out today, each with a test (`tests/gate/test_not_checked.py`):
+
+  - `layers`, for a `reviewed` layer whose corpus is named by a `pin` in `consumer.yaml`: five lines, each naming the layer and the pin. The gate does not open such a corpus, so it does not check that the corpus is the one the accepted run read (D-027), that the run counts the items of the corpus with their modes, known gaps and findings (D-021), that the run lists as tested what the references use (D-023), and that no passed item has a reference that repeats rows (D-029) or may drop rows (D-034).
+  - `registers`, for a YAML or Markdown file that is not UTF-8 text or cannot be opened and is not a file of the model: one line. The stage passed over such a file in silence, so a register ID named in it was not looked up.
+  - `release` (`fact check --release`), when no `--previous` is given: two lines, for the notes and for the register IDs of the previous release. When the previous release has no `RELEASE_NOTES.md`: one line, for the notes.
+
+  No example prints a line. A stage that is blocked by an earlier stage prints `SKIP` as before, and a limit that no stage has a check for stays on the page `docs/guarantees.md`. `StageResult` and `GateReport` of `factmodel.gate.runner` gain `not_checked`.
+
 - **CI fails on a skipped test it should have run, and runs the rendered DuckDB probe script (#56).** A skipped test reports as passed. The suite skips a test when a tool is missing, the jobs ran `pytest -q`, which does not name a skipped test, and no job failed on a skip. So `tests/probes/test_duckdb_script.py::test_rendered_duckdb_script_runs`, the only test that runs a rendered DuckDB probe script end to end, skipped in every job (`duckdb CLI not installed`) and nobody saw it. Tests and CI only: the package, the schemas and the commands do not change.
 
   - Every job runs `pytest -q -n auto -rs`, so its log names each skipped test and the reason.

@@ -13,6 +13,7 @@ import duckdb
 import pytest
 from sqlglot.dialects.dialect import Dialect
 
+import factmodel.adapters.git as git
 from factmodel.adapters.base import AdapterError
 from factmodel.adapters.git import GitAdapter, read_ddl
 from tests.adapters.helpers import PG_DSN, needs_pg, source
@@ -216,11 +217,116 @@ def test_every_place_after_the_word_stays() -> None:
     ],
 )
 def test_the_word_in_a_value_is_left_alone(columns: str) -> None:
-    """``ARRAY[...]``, ``ARRAY(...)`` and the word inside parentheses are no end of a type."""
+    """``ARRAY[...]``, ``ARRAY(...)`` and the word after ``IS JSON`` are no end of a type."""
     (obj,), fallback, in_part, _ = _read(columns, "postgres")
     assert [(f["name"], f["nullable"]) for f in obj["fields"]] == [("h", True), ("n", True)]
     assert (obj["fields"][0].get("repeated", False), fallback) == (columns[2:9] == "INTEGER", [])
     assert in_part == []
+
+
+# The word that ends the type of a cast inside parentheses, with something after it: the column
+# list with the word, and the same list with brackets.
+CASTS = {
+    "postgres": [
+        (
+            "x INT[] CHECK (x <> '{1}'::INT ARRAY AND n > 0), n INT",
+            "x INT[] CHECK (x <> '{1}'::INT[] AND n > 0), n INT",
+        ),
+        (
+            "x INT[], n INT, CHECK (x <> '{1}'::INT ARRAY AND n > 0)",
+            "x INT[], n INT, CHECK (x <> '{1}'::INT[] AND n > 0)",
+        ),
+        (
+            "x INT[] DEFAULT ('{1}'::INT ARRAY || 2), n INT",
+            "x INT[] DEFAULT ('{1}'::INT[] || 2), n INT",
+        ),
+        (
+            "x INT[], n INT, CHECK (n > 0 AND x <> '{1}'::INT ARRAY)",
+            "x INT[], n INT, CHECK (n > 0 AND x <> '{1}'::INT[])",
+        ),
+        (
+            "x NUMERIC(4, 2)[] CHECK (x <> CAST('{1}' AS NUMERIC(4, 2) ARRAY) AND n > 0), n INT",
+            "x NUMERIC(4, 2)[] CHECK (x <> CAST('{1}' AS NUMERIC(4, 2)[]) AND n > 0), n INT",
+        ),
+        (
+            "x VARCHAR(5)[] CHECK (x <> '{}'::character varying(5) ARRAY AND n > 0), n INT",
+            "x VARCHAR(5)[] CHECK (x <> '{}'::character varying(5)[] AND n > 0), n INT",
+        ),
+        (
+            "x JSON[] CHECK ((x::TEXT <> '{}'::JSON ARRAY::TEXT) AND n > 0), n INT NOT NULL",
+            "x JSON[] CHECK ((x::TEXT <> '{}'::JSON[]::TEXT) AND n > 0), n INT NOT NULL",
+        ),
+        (
+            "x INT ARRAY DEFAULT ('{1}'::pg_catalog.int4 ARRAY || 2) NOT NULL, n INT",
+            "x INT[] DEFAULT ('{1}'::pg_catalog.int4[] || 2) NOT NULL, n INT",
+        ),
+    ],
+    "duckdb": [
+        (
+            "x INT[] CHECK (x <> [1]::INT ARRAY AND n > 0), n INT",
+            "x INT[] CHECK (x <> [1]::INT[] AND n > 0), n INT",
+        ),
+        (
+            "x INT[], n INT, CHECK (x <> [1]::INT ARRAY AND n > 0)",
+            "x INT[], n INT, CHECK (x <> [1]::INT[] AND n > 0)",
+        ),
+        (
+            "x INT[] DEFAULT (list_concat([1]::INT ARRAY, [2])) NOT NULL, n INT",
+            "x INT[] DEFAULT (list_concat([1]::INT[], [2])) NOT NULL, n INT",
+        ),
+        (
+            "x INT[] CHECK (x <> CAST([1] AS INT ARRAY) AND n > 0), n INT",
+            "x INT[] CHECK (x <> CAST([1] AS INT[]) AND n > 0), n INT",
+        ),
+    ],
+}
+_CASTS = [(dialect, *pair) for dialect, pairs in CASTS.items() for pair in pairs]
+
+
+@pytest.mark.parametrize(("dialect", "word", "brackets"), _CASTS)
+def test_the_word_of_a_cast_in_parentheses_reads_as_the_brackets_do(
+    dialect: str, word: str, brackets: str
+) -> None:
+    objects, fallback, in_part, not_known = _read(word, dialect)
+    assert (objects, fallback, in_part, not_known) == _read(brackets, dialect)
+    assert (fallback, in_part, not_known) == ([], [], [])
+
+
+@pytest.mark.parametrize(
+    "columns",
+    [
+        "j TEXT CHECK (j IS JSON ARRAY AND n > 0), n INT",
+        "j JSON CHECK (j::TEXT IS JSON ARRAY AND n > 0), n INT",
+        "j TEXT CHECK (j IS NOT JSON ARRAY OR n > 0), n INT",
+        "j TEXT CHECK (CASE WHEN j IS JSON ARRAY THEN n > 0 END), n INT",
+        "x INT[] DEFAULT (ARRAY[1] || 2), n INT",
+    ],
+)
+def test_the_word_in_parentheses_that_ends_no_cast_is_left_alone(columns: str) -> None:
+    """After ``IS JSON`` the word is no type, even after a cast: the text sqlglot reads is the
+    file's, and nothing is listed."""
+    text = f"CREATE TABLE t ({columns});"
+    assert git._statements(text, "postgres").text == text
+    (obj,), fallback, in_part, not_known = _read(columns, "postgres")
+    assert [f["name"] for f in obj["fields"]] == [columns[0], "n"]
+    assert (fallback, in_part, not_known) == ([], [], [])
+
+
+def test_the_word_of_a_cast_is_read_in_place() -> None:
+    text = "CREATE TABLE t (x INT[] CHECK (x <> '{1}'::INT ARRAY AND n > 0), n INT);"
+    read = git._statements(text, "postgres").text
+    assert read == text.replace("ARRAY", "[]   ")
+
+
+@pytest.mark.parametrize(("word", "_brackets"), CASTS["duckdb"])
+def test_duckdb_creates_each_table_with_a_cast_as_the_reader_gives_it(
+    word: str, _brackets: str
+) -> None:
+    with duckdb.connect() as conn:
+        conn.execute(f"CREATE TABLE t ({word})")
+        rows = conn.execute("DESCRIBE t").fetchall()
+    (obj,), *_ = _read(word, "duckdb")
+    assert _nullable(obj) == [(r[0], r[2] == "YES", r[1].endswith("]")) for r in rows]
 
 
 @pytest.mark.parametrize(
@@ -337,7 +443,7 @@ def test_postgresql_creates_each_table_with_the_columns_the_reader_gives() -> No
         server.execute(f"CREATE DATABASE {name}")  # type: ignore[call-overload]
         try:
             with psycopg.connect(PG_DSN, dbname=name, autocommit=True) as conn:
-                for word, _ in FORMS + MORE:
+                for word, _ in FORMS + MORE + CASTS["postgres"]:
                     conn.execute(f"CREATE TABLE t ({word})")  # type: ignore[call-overload]
                     want.append(list(conn.execute(query).fetchall()))
                     conn.execute("DROP TABLE t")

@@ -961,7 +961,7 @@ def _propose_setup(
     source = _source(root, source_id)
     try:
         path = snapshot or repo.latest_snapshot(root, source_id)
-        snap = Snapshot.model_validate(load(path).data)
+        snap = repo.read_snapshot(path)
         url = sql_adapter.connection(source)
         dialect = dialect_for(source.engine, source.dialect)
     except (AdapterError, repo.RepoError, ValueError) as error:

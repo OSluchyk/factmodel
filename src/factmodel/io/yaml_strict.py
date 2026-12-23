@@ -87,10 +87,16 @@ def plain(node: Any) -> Any:
     return node
 
 
+def _one_line(message: str) -> str:
+    """The message on one line: the YAML library breaks some of its messages in two."""
+    return " ".join(message.split())
+
+
 def loads(text: str, file: str = "<string>") -> Document:
     """Parse one YAML document from ``text``."""
     try:
         tree = _yaml().load(text)
+        data = plain(tree)
     except MarkedYAMLError as error:
         mark = error.problem_mark or error.context_mark
         line, column = (mark.line + 1, mark.column + 1) if mark else (1, 1)
@@ -100,10 +106,17 @@ def loads(text: str, file: str = "<string>") -> Document:
             if "duplicate" in problem
             else "check indentation and quoting at this position"
         )
-        raise YamlLoadError(file, line, column, problem.strip(), hint) from error
+        raise YamlLoadError(file, line, column, _one_line(problem), hint) from error
     except YAMLError as error:
-        raise YamlLoadError(file, 1, 1, str(error), "check the file is valid YAML") from error
-    return Document(file=file, data=plain(tree), tree=tree)
+        raise YamlLoadError(
+            file, 1, 1, _one_line(str(error)), "check the file is valid YAML"
+        ) from error
+    except RecursionError as error:
+        # the parser and the conversion to plain data call themselves once per level
+        raise YamlLoadError(
+            file, 1, 1, "the file nests too deep to read", "write it with fewer levels of nesting"
+        ) from error
+    return Document(file=file, data=data, tree=tree)
 
 
 def load(path: Path) -> Document:

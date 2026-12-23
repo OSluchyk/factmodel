@@ -65,6 +65,12 @@ def test_the_report_of_the_issue_through_fact_sync(tmp_path: Path) -> None:
         ("STRUCT(x INTEGER)[][]", "STRUCT(x VARCHAR)[][]", True),  # a struct is one class
         ("UUID[][]", "MAP(VARCHAR, INTEGER)[][]", True),  # both `other`: the table tells no more
         ("INTEGER[][]", "INTEGER[]", False),  # D-040: a list of lists is no list of one class
+        # DuckDB takes a space inside the brackets and around them
+        ("INT[ ][ ]", "VARCHAR[ ][ ]", False),
+        ("INT[ ][ ]", "INT[ ][ ][ ]", False),
+        ("INT[ ][ ]", "INTEGER[][]", True),
+        ("INT [ 3 ] [ 2 ]", "INT[\n][\t]", True),
+        ("INT[ ][ ]", "INT[ ]", False),
         ("INTEGER[][]", "INTEGER", False),
     ],
 )
@@ -72,6 +78,18 @@ def test_two_lists_of_lists_as_duckdb_declares_them(one: str, other: str, same: 
     a, b = _column(one), _column(other)
     assert same_class(a, b) is same and same_class(b, a) is same
     assert (says(a) == says(b)) is same
+
+
+def test_duckdb_holds_the_lists_written_with_spaces_as_the_same_types() -> None:
+    import duckdb
+
+    with duckdb.connect() as conn:
+        conn.execute("CREATE TABLE t (a INT[ ][ ], b INT [ 3 ] [ 2 ], c VARCHAR[ ][ ][ ])")
+        held = [row[1] for row in conn.execute("DESCRIBE t").fetchall()]
+    assert held == ["INTEGER[][]", "INTEGER[3][2]", "VARCHAR[][][]"]
+    assert says(_column("INT[ ][ ]")) == "array of array of integer"
+    assert says(_column("INT [ 3 ] [ 2 ]")) == "array of array of integer"
+    assert says(_column("VARCHAR[ ][ ][ ]")) == "array of array of array of text"
 
 
 def test_the_words_name_each_list_and_the_class_at_the_bottom() -> None:

@@ -229,7 +229,16 @@ INDEXES = [
     *("INDEX ix HASH (id)", "KEY int BTREE (c, id)"),
 ]
 # the same under a name sqlglot does not know: an index, or a column of a type of an extension
-UNSURE = ["INDEX ix (id)", "KEY k (id)", "FULLTEXT f (c)", "SPATIAL s (c)", "key k (id, c)"]
+# and, with more than names of columns in the list, after a type that takes no word too; an
+# item whose second word is KEY before a list
+UNSURE = [
+    *("INDEX ix (id)", "KEY k (id)", "FULLTEXT f (c)", "SPATIAL s (c)", "key k (id, c)"),
+    *("KEY k (c(10))", "KEY k ((id + 1))", "INDEX ix (missing)", "FULLTEXT f (c, 3)"),
+    *("KEY text (c(10))", "INDEX date (missing)", "KEY int ((id + 1), c)"),
+    *("SHARD KEY (id)", "SORT KEY (id, c)", "sort key (c(10))"),
+]
+# columns named by such a word whose type holds numbers alone: nothing to say
+NUMBERS = ["key vector(3)", "index mytype(10, 2)", "KEY k (10)", "shard key"]
 # tables DuckDB takes, with a column named by such a word whose type holds words in its
 # parentheses, and columns named like those words
 WORDS_IN_A_TYPE = [
@@ -286,6 +295,18 @@ def test_an_item_that_may_be_an_index_is_held_and_its_table_is_listed(
     assert held is not None
     name = words.held(item.split()[0], dialect)  # PostgreSQL holds it in lower case (D-048)
     assert (held[0], in_part, not_read) == (["id", "c", name], ["t"], [])
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+@pytest.mark.parametrize("item", NUMBERS)
+def test_a_type_sqlglot_does_not_know_with_numbers_alone_is_a_column_and_not_listed(
+    dialect: str, item: str
+) -> None:
+    """The type of an extension with a length (``vector(3)``): no index lists numbers."""
+    held, in_part, not_read = _read(ITEMS.format(item=item), dialect)
+    assert held is not None
+    name = words.held(item.split()[0], dialect)
+    assert (held[0], in_part, not_read) == (["id", "c", name], [], [])
 
 
 @pytest.mark.parametrize("text", WORDS_IN_A_TYPE)

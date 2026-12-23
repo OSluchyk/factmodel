@@ -184,11 +184,12 @@ def type_class(type_text: str) -> str:
     return _BY_NAME.get(base, "other")
 
 
-_LIST = re.compile(r"^(.+?)\s*\[\d*\]$", re.DOTALL)
+_LIST = re.compile(r"^(.+?)\s*\[\s*\d*\s*\]$", re.DOTALL)
 
 
 def element(type_text: str) -> str | None:
-    """The element type of a list written ``x[]`` or ``x[3]``, as a catalog writes it; None
-    for any other text. A snapshot holds a list as its element with ``repeated: true``."""
+    """The element type of a list written ``x[]`` or ``x[3]``, as a catalog writes it, or with
+    whitespace inside the brackets (``x[ ]``), as a file may write it; None for any other
+    text. A snapshot holds a list as its element with ``repeated: true``."""
     match = _LIST.match(type_text.strip())
     return match.group(1) if match else None

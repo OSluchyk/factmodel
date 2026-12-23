@@ -737,6 +737,21 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "release/test_release.py::test_a_release_that_lost_a_register_id_fails",
     ],
     (
+        "That nothing changed for a consumer since the previous release.",
+        "The list that `fact check --release <dir> --previous <dir>` prints under `CHANGES` "
+        "compares the layers, the entity files they name and the hazard register of the two "
+        "releases. It does not compare the data, a probe result or another evidence record, the "
+        "corpus and the accepted run of a layer, a field that no measure, concept or join of a "
+        "layer names, or a derived file. A key that kept its value while a framework version "
+        "changed what the value means looks the same, and a renamed element reads as one removed "
+        "and one added.",
+        "Read `no change of the classes compared` as that and no more, and read the notes of the "
+        "release. The list changes no verdict: a measure with another expression passes.",
+    ): [
+        "release/test_changes.py::test_what_the_list_does_not_compare_gives_an_empty_list",
+        "release/test_changes.py::test_the_command_prints_the_list_before_the_verdict_and_keeps_the_verdict",
+    ],
+    (
         "That every file in `generated/` is current.",
         "Only the tables are compared. Another file there passes, and the drift report is as old "
         "as the last `fact sync`.",

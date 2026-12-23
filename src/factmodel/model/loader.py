@@ -323,6 +323,15 @@ class _Checker:
             }
             for entity_id, (_, doc) in self.entities.items()
         }
+        # A key cannot yet name a nested field by its path, so its name is not looked up.
+        self.nested = {
+            entity_id: {
+                f.get("name")
+                for f in _maps(doc.data.get("fields"))
+                if isinstance(f.get("path"), str) and isinstance(f.get("name"), str)
+            }
+            for entity_id, (_, doc) in self.entities.items()
+        }
         self.relationships = {
             f"{entity_id}.{r.get('key')}"
             for entity_id, (_, doc) in self.entities.items()
@@ -427,6 +436,10 @@ class _Checker:
         if entity in self.fields and addr not in self.fields[entity]:
             self.add("missing_field", name, doc, loc, f"entity {entity!r} has no field {addr!r}")
 
+    def _nested(self, entity: Any, name: str) -> bool:
+        """Whether the name is that of a nested field of the entity."""
+        return isinstance(entity, str) and name in self.nested.get(entity, ())
+
     def _records(self, name: str, doc: Document) -> None:
         for i, record in enumerate(doc.data.get("records", []) or []):
             successor = record.get("superseded_by") if isinstance(record, dict) else None
@@ -498,7 +511,8 @@ class _Checker:
             self._need_field(name, doc, ["anchor_reference", "field"], entity_id, anchor["field"])
         keys = data.get("keys")
         for place, addr in _key_fields(keys):
-            self._need_field(name, doc, ["keys", *place], entity_id, addr)
+            if place[0] == "version_of" or not self._nested(entity_id, addr):
+                self._need_field(name, doc, ["keys", *place], entity_id, addr)
         if anchor is not None and self.has_subject is False:
             message = "anchor_reference in a model whose profile names no subject"
             self.add("no_subject", name, doc, ["anchor_reference"], message)
@@ -536,10 +550,9 @@ class _Checker:
                     self.add("bad_join", name, doc, join_loc, f"no join for target {target!r}")
                     continue
                 self._join(name, doc, join_loc, join, entity_id, target)
-            if isinstance(rel.get("first_period"), str):
-                self._need_field(
-                    name, doc, ["relationships", i, "first_period"], entity_id, rel["first_period"]
-                )
+            period = rel.get("first_period")
+            if isinstance(period, str) and not self._nested(entity_id, period):
+                self._need_field(name, doc, ["relationships", i, "first_period"], entity_id, period)
             if rel.get("discriminator"):
                 self._need_field(
                     name,

@@ -34,22 +34,30 @@ TEXT = "text only"
 CLASSES = (REMOVED, MEANING, HAZARD, STATUS, OTHER, ADDED, TEXT)
 
 # keys whose value is prose: a change of them changes no query
-PROSE = frozenset({"meaning", "purpose", "reason", "title", "description"})
+PROSE = frozenset({"meaning", "purpose", "reason", "title", "description", "missing"})
 # keys that say where a fact comes from, not what the element means
 PROVENANCE = frozenset({"evidence", "records", "extensions", "formula_source"})
 # keys whose value is SQL text: two texts with the same parse tree are the same
 SQL = frozenset({"expression", "predicate", "join"})
 # what an entity file says that a query over the layer depends on
-ENTITY_KEYS = ("physical_name", "source", "class", "keys", "grain", "meaning")
+ENTITY_KEYS = ("physical_name", "source", "class", "keys", "grain", "meaning", "status", "hazards")
+# keys that say how sure a fact is or how it is known, not what a query returns: a change of
+# them is listed under "other change", and a status that was reviewed under its own class
+NOTED = frozenset({"status", "mechanism", "scope_admission", "expected"})
+# keys of a relationship that fact project computes; a released file holds none
+COMPUTED = frozenset(
+    {"label", "subject_scope", "subject_scoped", "scope_basis", "reachable", "residue", "withheld"}
+)
+# what a source file says that changes how SQL over its entities is written
+SOURCE_KEYS = ("engine", "dialect")
 # keys of an entity file that say what the data holds; see _keys
 STATEMENTS = ("keys",)
-RELATIONSHIP_KEYS = ("to", "join", "cardinality")
-FIELD_KEYS = ("type", "nullable")
 NOT_COMPARED = (
     "the data and every probe result",
     "evidence records, findings, escalations and decisions",
     "the corpus and the accepted run of a layer",
     "fields of an entity that no kept measure, concept or join names",
+    "the pin of a source",
     "derived files (generated/)",
     "a key whose meaning changed between two framework versions",
 )
@@ -77,6 +85,7 @@ class Release:
     layers: dict[str, dict[str, Any]]
     entities: dict[str, dict[str, Any]]
     hazards: dict[str, dict[str, Any]]
+    sources: dict[str, dict[str, Any]]
 
 
 def _version(root: Path) -> dict[str, str]:
@@ -89,7 +98,9 @@ def _version(root: Path) -> dict[str, str]:
 
 
 def read(root: Path) -> Release:
-    found: dict[str, dict[str, dict[str, Any]]] = {"layer": {}, "entity": {}, "hazard": {}}
+    found: dict[str, dict[str, dict[str, Any]]] = {
+        kind: {} for kind in ("layer", "entity", "hazard", "source")
+    }
     context = GateContext(root)
     not_read = sorted(i.file for i in context.result.issues if i.stage == "yaml")
     if not_read:
@@ -101,7 +112,9 @@ def read(root: Path) -> Release:
             if key in found[f.kind]:
                 raise ChangesError(f"{root}: two {f.kind} files hold the ID {key}")
             found[f.kind][key] = data
-    return Release(root, _version(root), found["layer"], found["entity"], found["hazard"])
+    return Release(
+        root, _version(root), found["layer"], found["entity"], found["hazard"], found["source"]
+    )
 
 
 def _canon(value: Any) -> str:
@@ -115,8 +128,17 @@ def _shown(value: Any) -> str:
 def _same_sql(one: str, other: str) -> bool:
     try:
         return bool(sqlglot.parse_one(one) == sqlglot.parse_one(other))
-    except SqlglotError:
+    except (SqlglotError, RecursionError):
         return False
+
+
+def _ids(value: Any) -> set[str] | None:
+    """The IDs of a list of IDs; None for a value of another shape."""
+    if value is None:
+        return set()
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return set(value)
+    return None
 
 
 def _by_id(items: Any, key: str, where: str) -> dict[str, dict[str, Any]]:
@@ -175,11 +197,16 @@ def _keys(
             continue
         if key in PROSE or (key == "grain" and isinstance(old, str) and isinstance(new, str)):
             out.append(Change(TEXT, layer, element, key, _shown(old), _shown(new)))
-        elif key == "hazards":
-            for h in sorted(set(new or []) - set(old or [])):
+        elif key == "hazards" and (was := _ids(old)) is not None and (now := _ids(new)) is not None:
+            for h in sorted(now - was):
                 out.append(Change(HAZARD, layer, element, f"hazard {h}"))
-            for h in sorted(set(old or []) - set(new or [])):
+            for h in sorted(was - now):
                 out.append(Change(OTHER, layer, element, f"hazard {h} no longer named"))
+        elif key in NOTED:
+            kind = STATUS if key == "status" and old == "reviewed" else OTHER
+            none = "(not set)"
+            before = _shown(old) if key in a else none
+            out.append(Change(kind, layer, element, key, before, _shown(new) if key in b else none))
         elif key in SQL and isinstance(old, str) and isinstance(new, str) and _same_sql(old, new):
             out.append(
                 Change(TEXT, layer, element, f"{key}: other text, same expression", old, new)
@@ -215,7 +242,7 @@ def _refs(element: dict[str, Any]) -> set[tuple[str, str]]:
         if isinstance(element.get(key), str):
             try:
                 tree = sqlglot.parse_one(element[key])
-            except SqlglotError:
+            except (SqlglotError, RecursionError):
                 continue
             out |= {(c.table, c.name) for c in tree.find_all(sqlglot.exp.Column) if c.table}
     texts = [
@@ -253,18 +280,10 @@ def _field_changes(
                 Change(MEANING, layer, element, f"{ref} it names is no longer in the entity")
             )
             continue
-        for key in FIELD_KEYS:
-            if before.get(key) != after.get(key):
-                out.append(
-                    Change(
-                        MEANING,
-                        layer,
-                        element,
-                        f"{ref}: {key}",
-                        _shown(before.get(key)),
-                        _shown(after.get(key)),
-                    )
-                )
+        for sub in _keys(layer, element, before, after, skip=("name", "path")):
+            out.append(
+                Change(sub.kind, layer, element, f"{ref}: {sub.what}", sub.before, sub.after)
+            )
     return out
 
 
@@ -276,13 +295,68 @@ def _relationship(release: Release, join: str) -> dict[str, Any] | None:
     return None
 
 
-def _hazards_on(release: Release) -> dict[str, set[str]]:
-    """Model reference (entity ID or join) to the active hazards that apply to it."""
+def _hazards_on(release: Release, active: bool = True) -> dict[str, set[str]]:
+    """Model reference (entity ID or join) to the hazards of the register that apply to it:
+    the active ones, or all of them."""
     out: dict[str, set[str]] = {}
     for hazard_id, hazard in release.hazards.items():
-        if hazard.get("status") == "active":
-            for ref in hazard.get("applies_to") or []:
+        applies = hazard.get("applies_to")
+        if (hazard.get("status") == "active" or not active) and isinstance(applies, list):
+            for ref in applies:
                 out.setdefault(str(ref), set()).add(hazard_id)
+    return out
+
+
+def _register(
+    layer: str, refs: set[str], named: set[str], old: Release, new: Release
+) -> list[Change]:
+    """What the register says now about the hazards a layer has: one that is retired or
+    active again, one whose text changed, one that is no longer in the register."""
+    out: list[Change] = []
+    applied = _hazards_on(old, active=False)
+    ids = named | {h for ref in refs for h in applied.get(ref, set())}
+    for hazard_id in sorted(ids & set(old.hazards)):
+        element = f"hazard {hazard_id}"
+        if hazard_id not in new.hazards:
+            out.append(Change(OTHER, layer, element, "no longer in the register"))
+            continue
+        before, after = old.hazards[hazard_id], new.hazards[hazard_id]
+        out += _keys(layer, element, before, after, skip=("applies_to", "kind", "retired_on"))
+    return out
+
+
+def _named_hazards(*documents: Any) -> set[str]:
+    """Every hazard ID a ``hazards`` list holds, at any depth of the documents."""
+    out: set[str] = set()
+    for node in documents:
+        if isinstance(node, dict):
+            out |= _ids(node.get("hazards")) or set()
+            out |= _named_hazards(*node.values())
+        elif isinstance(node, list):
+            out |= _named_hazards(*node)
+    return out
+
+
+def _untested(layer: str, document: dict[str, Any]) -> set[str]:
+    items = document.get("untested") or []
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise ChangesError(f"{layer}: untested is no list of entries")
+    return {f"{item.get('kind')} {item.get('id')}" for item in items}
+
+
+def _source(
+    layer: str, element: str, source: Any, entity: dict[str, Any], old: Release, new: Release
+) -> list[Change]:
+    """The engine and the dialect of the source of a kept entity, when it kept its source."""
+    if source != entity.get("source") or not isinstance(source, str):
+        return []
+    s_old, s_new = old.sources.get(source, {}), new.sources.get(source, {})
+    out = []
+    for key in SOURCE_KEYS:
+        if s_old.get(key) != s_new.get(key):
+            what = f"source {source}: {key}"
+            before, after = _shown(s_old.get(key)), _shown(s_new.get(key))
+            out.append(Change(MEANING, layer, element, what, before, after))
     return out
 
 
@@ -305,10 +379,17 @@ def _layer(
     lists = ("entities", "joins", "concepts", "measures", "untested", "status")
     out += _keys(layer, "layer", a, b, skip=lists)
     was, now = _hazards_on(old), _hazards_on(new)
+    applied, applies = _hazards_on(old, active=False), _hazards_on(new, active=False)
+    refs: set[str] = set()
 
     def registered(element: str, ref: str) -> None:
+        refs.add(ref)
         for h in sorted(now.get(ref, set()) - was.get(ref, set())):
             out.append(Change(HAZARD, layer, element, f"hazard {h} (register)"))
+        for h in sorted(applied.get(ref, set()) - applies.get(ref, set())):
+            if h in new.hazards:
+                what = f"hazard {h} of the register no longer applies to it"
+                out.append(Change(OTHER, layer, element, what))
 
     for kind, key in (("entity", "entity"), ("concept", "id"), ("measure", "id")):
         plural = "entities" if kind == "entity" else f"{kind}s"
@@ -322,12 +403,16 @@ def _layer(
                 out.append(Change(ADDED, layer, element, "new in the layer"))
             else:
                 out += _keys(layer, element, before[name], after[name], skip=(key,))
-                if kind == "entity":
+                if kind == "entity" and name in old.entities and name not in new.entities:
+                    what = "its entity file is no longer in the release"
+                    out.append(Change(REMOVED, layer, element, what))
+                elif kind == "entity":
                     e_old, e_new = old.entities.get(name, {}), new.entities.get(name, {})
                     picked_old = {k: e_old[k] for k in ENTITY_KEYS if k in e_old}
                     picked_new = {k: e_new[k] for k in ENTITY_KEYS if k in e_new}
                     out += _keys(layer, element, picked_old, picked_new, statements=STATEMENTS)
                     registered(element, name)
+                    out += _source(layer, element, e_old.get("source"), e_new, old, new)
                 else:
                     out += _field_changes(layer, element, after[name], old, new)
     joins_a, joins_b = list(a.get("joins") or []), list(b.get("joins") or [])
@@ -339,19 +424,17 @@ def _layer(
             out.append(Change(ADDED, layer, element, "new in the layer"))
         else:
             r_old, r_new = _relationship(old, join), _relationship(new, join)
-            if r_old is None or r_new is None:
-                which = "the previous release" if r_old is None else "the release"
-                raise ChangesError(f"{layer} {element}: {which} holds no such relationship")
-            keep = (*RELATIONSHIP_KEYS, "meaning", "hazards")
-            out += _keys(
-                layer,
-                element,
-                {k: r_old[k] for k in keep if k in r_old},
-                {k: r_new[k] for k in keep if k in r_new},
-            )
+            if r_old is None:
+                why = "the previous release holds no such relationship"
+                raise ChangesError(f"{layer} {element}: {why}")
+            if r_new is None:
+                what = "its relationship is no longer in the release"
+                out.append(Change(REMOVED, layer, element, what))
+                continue
+            out += _keys(layer, element, r_old, r_new, skip=("key", *COMPUTED))
+            out += _field_changes(layer, element, r_new, old, new)
             registered(element, join)
-    listed = {f"{u.get('kind')} {u.get('id')}" for u in a.get("untested") or []}
-    listed_now = {f"{u.get('kind')} {u.get('id')}" for u in b.get("untested") or []}
+    listed, listed_now = _untested(layer, a), _untested(layer, b)
     kept = {
         f"{k} {n}"
         for k, key, p in (
@@ -367,6 +450,8 @@ def _layer(
             out.append(Change(OTHER, layer, element, "now listed as untested by the corpus"))
     for element in sorted(listed - listed_now):
         out.append(Change(OTHER, layer, element, "no longer listed as untested"))
+    entities = [old.entities.get(ref, {}) for ref in sorted(refs)]
+    out += _register(layer, refs, _named_hazards(a, entities), old, new)
     return out
 
 
@@ -427,6 +512,10 @@ def lines(release: Path, previous: Path) -> list[str]:
     cannot be compared give one line that says why."""
     try:
         old, new, changes = compare(release, previous)
+        return render(old, new, changes)
     except ChangesError as error:
         return [f"{HEAD}  not compared: {on_one_line(str(error))}"]
-    return render(old, new, changes)
+    except Exception as error:
+        # the list is no part of the gate: whatever it cannot read, the verdict is printed
+        why = "a file of one of the two releases has a form the comparison does not read"
+        return [f"{HEAD}  not compared: {why} ({type(error).__name__})"]

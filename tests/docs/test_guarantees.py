@@ -739,12 +739,12 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     (
         "That nothing changed for a consumer since the previous release.",
         "The list that `fact check --release <dir> --previous <dir>` prints under `CHANGES` "
-        "compares the layers, the entity files they name and the hazard register of the two "
-        "releases. It does not compare the data, a probe result or another evidence record, the "
-        "corpus and the accepted run of a layer, a field that no measure, concept or join of a "
-        "layer names, or a derived file. A key that kept its value while a framework version "
-        "changed what the value means looks the same, and a renamed element reads as one removed "
-        "and one added.",
+        "compares the layers, the entity files they name, the engine and dialect of their "
+        "sources and the hazard register of the two releases. It does not compare the data, the"
+        " pin of a source, a probe result or another evidence record, the corpus and the "
+        "accepted run of a layer, a field that no measure, concept or join of a layer names, or"
+        " a derived file. A key that kept its value while a framework version changed what the "
+        "value means looks the same, and a renamed element reads as one removed and one added.",
         "Read `no change of the classes compared` as that and no more, and read the notes of the "
         "release. The list changes no verdict: a measure with another expression passes.",
     ): [

@@ -319,3 +319,167 @@ def test_a_release_an_older_framework_wrote_is_compared(first: Path, tmp_path: P
         "      added (1)",
         "        employment-wages: measure total_wages_again: new in the layer",
     )
+
+
+def _entity_hazard(data: dict[str, Any]) -> None:
+    data["hazards"] = [*data.get("hazards", []), "H-0001"]
+
+
+def _named_field(data: dict[str, Any], name: str = "oty_month3_emplvl_chg") -> dict[str, Any]:
+    return next(f for f in data["fields"] if f["name"] == name)
+
+
+def _field_hazard(data: dict[str, Any]) -> None:
+    _named_field(data)["hazards"] = ["H-0001"]
+
+
+def _field_repeated(data: dict[str, Any]) -> None:
+    _named_field(data)["repeated"] = True
+
+
+def _field_values(data: dict[str, Any]) -> None:
+    _named_field(data)["values"] = [0, 1]
+
+
+def _field_meaning(data: dict[str, Any]) -> None:
+    _named_field(data)["meaning"] = "The change, in other words."
+
+
+def _entity_status(data: dict[str, Any]) -> None:
+    data["status"] = "deprecated" if data["status"] != "deprecated" else "draft"
+
+
+def _industry(data: dict[str, Any]) -> dict[str, Any]:
+    return next(r for r in data["relationships"] if r["key"] == "to-industry")
+
+
+def _discriminator(data: dict[str, Any]) -> None:
+    _industry(data)["discriminator"] = "own_code"
+
+
+def _relationship_status(data: dict[str, Any]) -> None:
+    _industry(data)["status"] = "unresolved"
+
+
+def _mechanism(data: dict[str, Any]) -> None:
+    relationship = _industry(data)
+    relationship["mechanism"] = (
+        "derivation" if relationship["mechanism"] != "derivation" else "inferred_join"
+    )
+
+
+def _join_field(data: dict[str, Any]) -> None:
+    _named_field(data, "industry_code")["type"] = "INTEGER"
+
+
+def _retired(data: dict[str, Any]) -> None:
+    data["status"] = "retired"
+
+
+def _no_longer_applies(data: dict[str, Any]) -> None:
+    data["applies_to"].remove("qtrly")
+    data["applies_to"].append("industry_titles")
+
+
+def _rewritten(data: dict[str, Any]) -> None:
+    data["description"] = "Another description of the same hazard."
+
+
+def _dialect(data: dict[str, Any]) -> None:
+    data["dialect"] = "postgres"
+
+
+H2 = "registers/hazards/H-0002.yaml"
+READ_BY_A_LAYER = [
+    (QTRLY, _entity_hazard, [(changes.HAZARD, "entity qtrly")]),
+    (QTRLY, _field_hazard, [(changes.HAZARD, "measure oty_employment_change")]),
+    (QTRLY, _field_repeated, [(changes.MEANING, "measure oty_employment_change")]),
+    (QTRLY, _field_values, [(changes.MEANING, "measure oty_employment_change")]),
+    (QTRLY, _field_meaning, [(changes.TEXT, "measure oty_employment_change")]),
+    (QTRLY, _entity_status, [(changes.OTHER, "entity qtrly")]),
+    (QTRLY, _discriminator, [(changes.MEANING, "join qtrly.to-industry")]),
+    (QTRLY, _relationship_status, [(changes.OTHER, "join qtrly.to-industry")]),
+    (QTRLY, _mechanism, [(changes.OTHER, "join qtrly.to-industry")]),
+    (H2, _retired, [(changes.OTHER, "hazard H-0002")]),
+    (
+        H2,
+        _no_longer_applies,
+        [(changes.HAZARD, "entity industry_titles"), (changes.OTHER, "entity qtrly")],
+    ),
+    (H2, _rewritten, [(changes.TEXT, "hazard H-0002")]),
+]
+
+
+@pytest.mark.parametrize(("file", "edit", "expected"), READ_BY_A_LAYER)
+def test_a_change_of_what_a_layer_reads_is_never_silent(
+    first: Path, tmp_path: Path, file: str, edit: Any, expected: list[tuple[str, str]]
+) -> None:
+    _, _, found = changes.compare(_next(first, tmp_path, file, edit), first)
+    assert sorted({(c.kind, c.element) for c in found}) == sorted(expected)
+
+
+def test_a_field_a_join_names_is_compared(first: Path, tmp_path: Path) -> None:
+    _, _, found = changes.compare(_next(first, tmp_path, QTRLY, _join_field), first)
+    assert (changes.MEANING, "join qtrly.to-industry") in {(c.kind, c.element) for c in found}
+
+
+def test_another_dialect_of_the_source_of_an_entity_is_listed(first: Path, tmp_path: Path) -> None:
+    source = load(first / QTRLY).data["source"]
+    out = _next(first, tmp_path, f"sources/{source}.yaml", _dialect)
+    _, _, found = changes.compare(out, first)
+    assert found
+    assert {(c.kind, c.what) for c in found} == {(changes.MEANING, f"source {source}: dialect")}
+
+
+def _hazards_as_a_map(data: dict[str, Any]) -> None:
+    _measure(data, "total_wages")["hazards"] = [{"id": "H-0001"}]
+
+
+def _untested_as_a_text(data: dict[str, Any]) -> None:
+    data["untested"] = ["total_wages"]
+
+
+def _nested_deep(data: dict[str, Any]) -> None:
+    _measure(data, "total_wages")["expression"] = (
+        "(" * 3000 + "qtrly.total_qtrly_wages" + ")" * 3000
+    )
+
+
+@pytest.mark.parametrize("edit", [_hazards_as_a_map, _untested_as_a_text, _nested_deep])
+def test_a_file_the_list_does_not_read_keeps_the_stages_and_the_verdict(
+    first: Path, tmp_path: Path, edit: Any
+) -> None:
+    """Whatever the list cannot read, the report is the one without the list plus one line."""
+    out = _next(first, tmp_path, LAYER, edit)
+    code, printed = _lines(out, first)
+    alone = runner.invoke(app, ["check", "--release", str(out)])
+    said = [line for line in printed if line.startswith("CHANGES") or line.startswith("       ")]
+    assert len(said) <= 1 or said[0].startswith("CHANGES  for a consumer")
+    assert any(line.startswith("CHANGES  ") for line in printed)
+    assert code == alone.exit_code
+    assert printed[-1] == alone.stdout.splitlines()[-1]
+    assert [line for line in printed if line[:4] in ("PASS", "FAIL", "SKIP")] == [
+        line for line in alone.stdout.splitlines() if line[:4] in ("PASS", "FAIL", "SKIP")
+    ]
+
+
+def test_an_error_of_the_list_is_one_line(first: Path, tmp_path: Path, monkeypatch: Any) -> None:
+    def fails(*_: Any) -> None:
+        raise RecursionError("too deep")
+
+    monkeypatch.setattr(changes, "compare", fails)
+    assert changes.lines(first, tmp_path) == [
+        "CHANGES  not compared: a file of one of the two releases has a form the comparison "
+        "does not read (RecursionError)"
+    ]
+
+
+def test_an_entity_file_that_is_gone_is_listed_as_removed(first: Path, tmp_path: Path) -> None:
+    out = _next(first, tmp_path, LAYER, lambda data: None)
+    (out / QTRLY).unlink()
+    _, _, found = changes.compare(out, first)
+    assert {(c.kind, c.element) for c in found if c.kind == changes.REMOVED} == {
+        (changes.REMOVED, "entity qtrly"),
+        (changes.REMOVED, "join qtrly.to-area"),
+        (changes.REMOVED, "join qtrly.to-industry"),
+    }

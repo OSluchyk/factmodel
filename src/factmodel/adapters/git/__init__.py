@@ -83,11 +83,14 @@ every key that uses it on either side, and listed under ``extensions.read_in_par
 ``<table>.<column>`` and ``<table>``. In DuckDB a column named by a word sqlglot reads as a value
 or a type wherever it stands (``current_date``, ``localtime``, ``map`` and six more, the names the
 engine takes without quotes) is held as any column, and so is a key on it, from the table or
-from ``ALTER TABLE``; a view that names such a column without its table is listed. In PostgreSQL
+from ``ALTER TABLE``; a view whose query names such a column without its table is listed, and in
+the list of names of a view the word is a name. In PostgreSQL
 and DuckDB a column named by a word sqlglot reads as syntax (``alter``, ``between``, ``drop``)
 is held with the keys and the checks that name it: when sqlglot does not read a table or an
 ``ALTER TABLE`` as it is written, a word that is a whole item of the list of a key is read as a
-name, and so is the name of such a column where a value stands inside a check. An item sqlglot
+name, and so is the name of such a column where a value stands inside a check or in the key of
+the partitions (``PARTITION BY RANGE (alter)``). When its check does not read either way, the
+column is held without the check and listed, as a column with a plain name is. An item sqlglot
 reads as no column, no key and nothing else a column list holds (SQLite ``true integer``) is not
 held, and its table is listed.
 
@@ -505,7 +508,8 @@ def _words_as_names(tokens: list[Token], dialect: str = "") -> set[int]:
     is the value or the type sqlglot reads (``DEFAULT current_date``, ``m MAP(INT, INT)``), but
     ``map`` with no bracket after it, which is neither (``CHECK (map > 0)``). In a statement
     that begins ``ALTER`` such a word is a name as a whole item of the list of a key, and
-    nowhere else."""
+    nowhere else. In a view it is a name as a whole item of the list of names after the name
+    of the view: that list holds nothing else."""
     out = {k for k, t in enumerate(tokens) if k and t.token_type == TokenType.DESCRIBE}
     heads = set()
     if tokens and tokens[0].token_type == TokenType.CREATE and _made_of_columns(tokens):
@@ -519,7 +523,8 @@ def _words_as_names(tokens: list[Token], dialect: str = "") -> set[int]:
             out.add(k)
     written = bool(heads) and _written_with_columns(tokens)
     altered = bool(tokens) and tokens[0].token_type == TokenType.ALTER
-    if (written or altered) and dialect and is_a(dialect, DuckDB):
+    names = _view_names(tokens)
+    if (written or altered or names) and dialect and is_a(dialect, DuckDB):
         opened: list[int] = []  # the parentheses open at a token
         for k, tok in enumerate(tokens[:-1]):
             if tok.token_type == TokenType.L_PAREN:
@@ -529,7 +534,8 @@ def _words_as_names(tokens: list[Token], dialect: str = "") -> set[int]:
             elif tok.token_type in _DUCKDB_NAMES:
                 around = (tokens[k - 1].token_type, tokens[k + 1].token_type)
                 whole = around[0] in _ITEM_ENDS and around[1] in (*_ITEM_ENDS, TokenType.R_PAREN)
-                if tok.start in heads or (whole and opened and _key_list(tokens, opened[-1])):
+                listed = whole and opened and (opened == [names] or _key_list(tokens, opened[-1]))
+                if tok.start in heads or listed:
                     out.add(k)
                 elif written and tok.token_type == TokenType.MAP and around[1] not in _AFTER_MAP:
                     out.add(k)  # the type and the value open a bracket: ``MAP(INT, INT)``
@@ -549,6 +555,27 @@ def _key_list(tokens: list[Token], opening: int) -> bool:
     while k >= 2 and tokens[k - 1].token_type == TokenType.DOT:
         k -= 2
     return k >= 1 and word(tokens[k - 1]) == "REFERENCES"
+
+
+_BEFORE_VIEW = frozenset({"OR", "REPLACE", "TEMP", "TEMPORARY", "RECURSIVE", "MATERIALIZED"})
+
+
+def _view_names(tokens: list[Token]) -> int | None:
+    """The place of the parenthesis that opens the list of names of a view, after its name
+    and before its query; None for another statement and for a view without the list."""
+    if not tokens or tokens[0].token_type != TokenType.CREATE:
+        return None
+    view = False
+    for k, tok in enumerate(tokens[1:], start=1):
+        if tok.token_type == TokenType.L_PAREN:
+            return k if view else None
+        if view and word(tok) == "AS":
+            return None
+        if not view and word(tok) not in _BEFORE_VIEW:
+            if word(tok) != "VIEW":
+                return None
+            view = True
+    return None
 
 
 def _made_of_columns(tokens: list[Token]) -> bool:
@@ -646,10 +673,14 @@ def _keywords_as_names(tokens: list[Token], dialect: str) -> set[int]:
     without quotes; sqlglot reads such a name at the head of a column and nowhere else. A word
     that is a whole item of the list of a key (``_key_list``) is a name: such a list holds
     nothing else. A word that names a column of the table, inside the parentheses of an item
-    (a check), is a name where a value stands: not after one (``n between 1 and 2``), and not
-    before one. Used only for a statement sqlglot does not read as it is written (``_parse``),
-    so a statement it reads is never read otherwise. Only the two dialects themselves."""
-    if type(Dialect.get_or_raise(dialect)) not in (Postgres, DuckDB) or not tokens:
+    (a check) or of ``PARTITION BY RANGE | LIST | HASH`` after the column list, is a name
+    where a value stands: not after one (``n between 1 and 2``), and not before one. A column
+    written in quotes is named by the word too, as the engine reads the word: in lower case
+    in PostgreSQL, in any case in DuckDB. Used only for a statement sqlglot does not read as
+    it is written (``_parse``), so a statement it reads is never read otherwise. Only the two
+    dialects themselves."""
+    family = type(Dialect.get_or_raise(dialect))
+    if family not in (Postgres, DuckDB) or not tokens:
         return set()
     plain = (*_ENDS_A_VALUE, TokenType.STAR)
     columns: set[str] = set()
@@ -657,15 +688,24 @@ def _keywords_as_names(tokens: list[Token], dialect: str) -> set[int]:
         if not _written_with_columns(tokens):
             return set()
         for item in _items(tokens):
-            head = word(item[0]).split()[:1] if len(item) > 1 else []
-            if head and item[0].token_type not in plain and head[0] not in _TABLE_LEVEL:
+            if len(item) < 2:
+                continue
+            first, head = item[0], word(item[0]).split()[:1]
+            if head and first.token_type not in plain and head[0] not in _TABLE_LEVEL:
                 columns.add(head[0])
+            elif first.token_type == TokenType.IDENTIFIER and (
+                family is DuckDB or first.text == first.text.lower()
+            ):
+                columns.add(first.text.upper())
     elif tokens[0].token_type != TokenType.ALTER:
         return set()
     out: set[int] = set()
     opened: list[int] = []  # the parentheses open at a token
+    partition = -1  # where the list of PARTITION BY opens, after the column list
     for k, tok in enumerate(tokens[:-1]):
         if tok.token_type == TokenType.L_PAREN:
+            if not opened and k > 1 and tokens[k - 2].token_type == TokenType.PARTITION_BY:
+                partition = k if word(tokens[k - 1]) in ("RANGE", "LIST", "HASH") else -1
             opened.append(k)
         elif tok.token_type == TokenType.R_PAREN and opened:
             opened.pop()
@@ -674,7 +714,7 @@ def _keywords_as_names(tokens: list[Token], dialect: str) -> set[int]:
             whole = before in _ITEM_ENDS and after in (TokenType.COMMA, TokenType.R_PAREN)
             if whole and _key_list(tokens, opened[-1]):
                 out.add(k)
-            elif len(opened) > 1 and word(tok) in columns:
+            elif (len(opened) > 1 or opened[0] == partition) and word(tok) in columns:
                 valued = before in _ENDS_A_VALUE or k - 1 in out
                 if not valued and after not in _BEGINS_A_VALUE:
                     out.add(k)
@@ -1728,6 +1768,26 @@ def _begins_column(tok: Token, dialect: str) -> bool:
     )
 
 
+def _a_column(tok: Token, node: exp.Expr, dialect: str) -> bool:
+    """Whether an item that begins with ``tok``, and that sqlglot reads as the column ``node``
+    when it is cut, is a column. In PostgreSQL and DuckDB themselves a word of the language
+    names a column too (``alter``, ``between``), but a word that begins an item of the table
+    (``_TABLE_LEVEL``). A word that begins such an item in another engine (``INDEX ix HASH
+    (id)``) names a column only before a type sqlglot knows."""
+    if _begins_column(tok, dialect):
+        return True
+    if type(Dialect.get_or_raise(dialect)) not in (Postgres, DuckDB):
+        return False
+    first = word(tok).split()[:1]
+    if not first or not first[0][:1].isalpha() or first[0] in _TABLE_LEVEL:
+        return False
+    if not isinstance(node.this, exp.Identifier):
+        return False
+    kind = node.args.get("kind")
+    known = isinstance(kind, exp.DataType) and kind.this != exp.DataType.Type.USERDEFINED
+    return known or first[0] not in NOT_A_COLUMN
+
+
 def _kind(statement: exp.Create, obj: dict[str, Any]) -> dict[str, Any]:
     """``materialized_view`` and ``external`` are object types of their own."""
     properties = statement.args.get("properties")
@@ -1908,7 +1968,7 @@ def _by_items(
             if node is None or len(node.this.expressions) != 1:
                 continue
             column = isinstance(node.this.expressions[0], exp.ColumnDef)
-            if column and not _begins_column(item[0], dialect):
+            if column and not _a_column(item[0], node.this.expressions[0], dialect):
                 # INDEX ix CLUSTERED COLUMNSTORE, PERIOD FOR ...: a table-level item, not a column
                 continue
             if column:
@@ -2680,7 +2740,9 @@ def _star(node: exp.Expr) -> bool:
 
 def _view(create: exp.Create, dialect: str, tokens: list[Token]) -> dict[str, Any]:
     """A view object. A list of names after the view's name gives the columns by position, and
-    the query names the rest. A star, or an expression with no name, gives no column, and
+    the query names the rest. A name of the list sqlglot reads as a value (``current_date``)
+    keeps its place and gives no column, so the names after it stay where they are. A star,
+    or an expression with no name, gives no column, and
     ``_partly`` marks the view unless the list names it. It marks a view with no list, too,
     whose query lists more or fewer items in ``tokens`` than sqlglot read. In SQLite a list
     names every column, whatever the query is, so only a name of the list that does not read
@@ -2703,16 +2765,18 @@ def _view(create: exp.Create, dialect: str, tokens: list[Token]) -> dict[str, An
     schema = create.this
     listed = schema.expressions if isinstance(schema, exp.Schema) else []
     fields: list[dict[str, Any]] = []
+    places = 0  # the columns of the query the list gives a name, read or not
     for node in listed:
+        places += not isinstance(node, exp.Constraint | exp.PrimaryKey | exp.ForeignKey)
         if not isinstance(node, exp.Identifier | exp.ColumnDef):
-            partly = True  # a key written in the list
+            partly = True  # a key written in the list, or a name sqlglot reads as a value
             continue
         item = {"name": node.name, "type": "UNKNOWN", "type_class": "other", "nullable": True}
         for constraint in node.args.get("constraints") or []:
             if described := _description(constraint.args.get("kind")):
                 item["description"] = described
         fields.append(item)
-    rest = names[len(fields) :]
+    rest = names[places:]
     if not listed and not partly and isinstance(query, exp.Query):
         items = _selected(tokens)
         partly = items is not None and items != len(query.selects)

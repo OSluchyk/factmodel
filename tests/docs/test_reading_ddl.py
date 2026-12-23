@@ -534,17 +534,19 @@ LIMITS: dict[tuple[str, str], list[str]] = {
     ): [f"{WORDS}::test_a_column_sqlglot_takes_for_a_value_is_said_and_reads_when_quoted"],
     (
         (
-            "DuckDB: a view whose query, or whose list of names, holds a column named with a word "
-            "sqlglot reads as a value or a type (`current_date`, `localtime`, `map` and six more)"
+            "DuckDB: a view whose query holds a column named with a word sqlglot reads as a value "
+            "or a type (`current_date`, `localtime`, `map` and six more)"
         ),
         (
             "With `map` the statement is listed under `statements_not_read`. With another of the "
             "words the view is held without that column and listed under `read_in_part`. In a "
-            "query the word is also the value: `SELECT current_date` is the day. A table written "
-            "with its columns holds such a column and a key on it, from the table or from `ALTER "
-            "TABLE`. Quote the name, or write it after its table: `p.current_date`."
+            "query the word is also the value: `SELECT current_date` is the day. In the list of "
+            "names of a view such a word is a name, and the view holds the column. A table "
+            "written with its columns holds such a column and a key on it, from the table or "
+            "from `ALTER TABLE`. Quote the name, or write it after its table: `p.current_date`."
         ),
     ): [
+        f"{CHECKS}::test_duckdb_a_list_of_names_of_a_view_holds_such_a_word_as_a_name",
         f"{CHECKS}::test_duckdb_a_view_that_names_such_a_column_is_listed_and_reads_when_quoted",
         f"{CHECKS}::test_duckdb_a_key_from_alter_table_names_every_such_column",
     ],

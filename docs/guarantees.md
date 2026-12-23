@@ -2,7 +2,7 @@
 
 `fact check` (the gate) reads the files of a model and nothing else: no database, no document, no network, and outside the model root only the code of Python and its libraries, the files of FactModel itself, and a corpus that a `reviewed` layer names by a path without a `pin`. In the model it does not read the files of a folder named `drafts`, `generated`, `snapshots`, `corpus` or `node_modules`, of a folder whose name begins with a dot, or of `release/out`. Of these it opens three kinds, each for one comparison: the tables of a `generated` folder, with what `fact project` computes, the corpus of a `reviewed` layer, with its accepted run, and the YAML and Markdown files of every `corpus` folder, with the IDs of the registers. So a corpus item of a layer that is not `reviewed` may be broken, and the gate passes.
 
-`gate: pass` means that the files agree with each other and with the rules. It does not mean that they agree with the platform. `fact check --stage <name>` runs one stage and ends with `gate: pass` when that stage passes, so both lists are about a run of every stage.
+`gate: pass` means that the files agree with each other and with the rules. It does not mean that they agree with the platform. `fact check --stage <name>` runs one stage and ends with `gate: pass` when that stage passes, so both lists are about a run of every stage. A check that a stage has and does not make for a layer or a file is printed under the stage as a `not checked` line, with the reason; the line does not change the verdict of the stage or of the gate.
 
 Every line of both lists is held by a test in `tests/docs/test_guarantees.py`: a model that lacks what the first list names fails the gate, and a model that is wrong in the way the second list names passes it.
 

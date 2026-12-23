@@ -1,4 +1,8 @@
-"""Run the gate: every stage from gate.yaml, one verdict line per stage, one exit code."""
+"""Run the gate: every stage from gate.yaml, one verdict line per stage, one exit code.
+
+A stage that has a check and does not make it for a layer or a file says so with
+``GateContext.skip``: the report prints a ``not checked`` line under the stage. Such a line
+never changes the verdict of the stage or of the gate."""
 
 import importlib
 from collections.abc import Callable, Iterator
@@ -27,10 +31,25 @@ class StageSpec:
 
 
 @dataclass(frozen=True)
+class NotChecked:
+    """A check a stage has and did not make for a layer or a file, with the reason. It is
+    printed under the stage and never changes a verdict."""
+
+    stage: str
+    file: str
+    what: str
+    why: str
+
+    def __str__(self) -> str:
+        return f"not checked: {self.file}: {self.what} ({self.why})"
+
+
+@dataclass(frozen=True)
 class StageResult:
     name: str
     verdict: str
     issues: tuple[LoadIssue, ...]
+    not_checked: tuple[NotChecked, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -47,6 +66,10 @@ class GateReport:
     def failed(self) -> list[str]:
         return [stage.name for stage in self.stages if stage.verdict == FAIL]
 
+    @property
+    def not_checked(self) -> list[NotChecked]:
+        return [note for stage in self.stages for note in stage.not_checked]
+
     def lines(self) -> Iterator[str]:
         for stage in self.stages:
             count = f" ({len(stage.issues)})" if stage.issues else ""
@@ -54,6 +77,8 @@ class GateReport:
             yield f"{stage.verdict}  {stage.name}{count}{note}"
             for issue in stage.issues:
                 yield f"      {issue}"
+            for skipped in stage.not_checked:
+                yield f"      {skipped}"
         for warning in self.warnings:
             yield f"WARN  {warning}"
         yield "gate: pass" if self.passed else "gate: fail"
@@ -65,6 +90,7 @@ class GateContext:
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
         self.result: LoadResult = inspect_model(self.root)
+        self.not_checked: list[NotChecked] = []
 
     @property
     def model(self) -> Model:
@@ -92,6 +118,10 @@ class GateContext:
     def documents(self) -> Iterator[tuple[str, Document]]:
         for f in self.result.model.files:
             yield f.path, f.document
+
+    def skip(self, stage: str, file: str, what: str, why: str) -> None:
+        """Note a check the stage did not make for a layer or a file."""
+        self.not_checked.append(NotChecked(stage, file, what, why))
 
     def issue(
         self,
@@ -134,11 +164,14 @@ def run_gate(
     results = []
     for spec in specs:
         issues = _runner(spec)(ctx)
+        # by file, and for one file in the order the stage said them, each once
+        said = dict.fromkeys(n for n in ctx.not_checked if n.stage == spec.name)
+        skipped = tuple(sorted(said, key=lambda n: n.file))
         if issues is None:
             results.append(StageResult(spec.name, SKIP, ()))
         else:
             ordered = tuple(sorted(issues, key=lambda i: (i.file, i.line, i.column, i.message)))
-            results.append(StageResult(spec.name, FAIL if ordered else PASS, ordered))
+            results.append(StageResult(spec.name, FAIL if ordered else PASS, ordered, skipped))
     return GateReport(tuple(results), _version_warnings(ctx))
 
 

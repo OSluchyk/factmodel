@@ -16,7 +16,7 @@ from tests.model.helpers import dump
 runner = CliRunner()
 
 DDL = """CREATE TABLE a (id int PRIMARY KEY, code text);
-CREATE TABLE c (Id int, a_id int, b_id int);
+CREATE TABLE c ("Id" int, a_id int, b_id int);
 CREATE UNIQUE INDEX a_code_ux ON a (code);
 ALTER TABLE c ADD CONSTRAINT c_pk PRIMARY KEY (id);
 ALTER TABLE c ADD CONSTRAINT c_a_fk FOREIGN KEY (a_id) REFERENCES a (id) NOT VALID;

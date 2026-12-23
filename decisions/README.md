@@ -68,5 +68,7 @@ The records were curated once, for the first public release; the development his
 | [D-044](D-044-a-probe-run-in-which-a-probe-failed.md) | A probe run in which a probe failed is not a success and keeps the counts of the day | accepted | 2026-12-23 |
 | [D-045](D-045-a-second-record-of-a-probe-and-a-day.md) | A result of another run is written beside the record of its probe and day | accepted | 2026-12-23 |
 | [D-046](D-046-a-release-another-version-wrote.md) | The derived files of a release are compared only by the version that wrote it | accepted | 2026-12-23 |
+| [D-047](D-047-what-a-list-of-lists-holds.md) | What a list of lists holds is read from its type text | accepted | 2026-12-23 |
+| [D-048](D-048-postgresql-names-in-lower-case.md) | The DDL reader writes an unquoted PostgreSQL name in lower case | accepted | 2026-12-23 |
 
 D-003 and D-008 were withdrawn before the first release.

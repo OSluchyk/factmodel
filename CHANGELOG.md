@@ -4,6 +4,13 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **`fact sync` sees a change of what a list of lists holds (D-047, #98).** A snapshot holds a list of lists as `type_class: array` with `repeated: true`, and D-040 called any two of them the same class. So a DuckDB column that turned from `VARCHAR[][]` into `INTEGER[][]` on a modelled entity was a `type_text_change`, `no_effect`: text became numbers, and no evidence of the field was asked to be renewed. The same for `INTEGER[][]` that became `INTEGER[][][]`. `fact sync` now reads from the type text of such a field, which keeps the inner list as the engine writes it (`VARCHAR[]`), how deep the list goes and the class of the value at the bottom. A change of either is a `type_class_change`, `changed_fact` on a modelled object, with the detail `array of array of text -> array of array of integer`; with `--against` it is a `type_class_differs`. A type text that does not end in brackets does not say what the list holds, and such a read equals any list of lists, as before. The rule is written under **Type class** in `spec/VOCABULARY.md`.
+
+  **What changes for a model that exists**
+
+  - No snapshot has to be taken again: the type text was always in the snapshot, so the first `fact sync` after the upgrade already compares it.
+  - A list of lists is written `array of array of <class>` where it was `array of array`. A difference of `fact sync --against` on such a field has these words in its key, so a finding that recorded the old key as meant no longer covers it and the difference counts once more.
+  - PostgreSQL is not concerned: both of its readers write a list of lists as a list of its base element (D-040). No schema change, no new key and no new value.
 - **The DDL reader makes no column of the index of another engine, and names no empty column (#156, #157).** Both were found when the change for #142 and #143 was checked.
 
   - In the dialects `postgres` and `duckdb` an item of a column list that belongs to another engine, `INDEX date (id)`, `KEY text (id)` or `INDEX time HASH (id)`, was held as a column named `INDEX` (`KEY`, ...), and nothing was listed: the snapshot held a column the table does not have and did not say so. Neither engine takes such a text: it is a file read with the wrong dialect. Both engines take `index` and `key` as the name of a column, so the reader tells the two apart by the list: it stands after the second word, or after one plain word more, and each of its items is a column of the table. After a type whose parentheses take no word (a text, a number, a time, a truth value) the item is now no column, and the table is listed under `read_in_part`.

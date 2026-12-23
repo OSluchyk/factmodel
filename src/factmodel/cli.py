@@ -950,10 +950,15 @@ def bench_command(
     """Ask each model the questions of a layer with the schema alone and with the layer, run
     the SQL it gives and compare the rows with the corpus references."""
     model = inspect_model(root).model
-    source = _layer_source(model, layer_id, source_id)
     day = date or today()
     names = list(models or [])
+    base = out if out is not None else root
+    kept = part = None
     try:
+        if layer_id not in model.layers:
+            raise bench.BenchError(f"layer {layer_id!r} not found")
+        if source_id is not None and source_id not in model.sources:
+            raise bench.BenchError(f"source {source_id!r} not found")
         if agent is not None and replay is not None:
             raise bench.BenchError("give --agent or --replay, not both")
         if names and agent is None and replay is None:
@@ -962,9 +967,12 @@ def bench_command(
             raise bench.BenchError("nothing to ask: name a --model, or pass --consumer")
         if bench.CONSUMER in names:
             raise bench.BenchError(f"{bench.CONSUMER!r} names the consumer of the layer")
+        if len(set(names)) != len(names):
+            raise bench.BenchError("a --model is named twice")
         missing = [m for m in (cheap, frontier) if m is not None and m not in names]
         if missing:
             raise bench.BenchError(f"{', '.join(missing)} is not one of the models asked")
+        source = _layer_source(model, layer_id, source_id)
         if source.engine not in LOCAL_ENGINES and not any_source:
             raise bench.BenchError(
                 f"source {source.id} is on {source.engine}: the SQL of an answer runs only on a "
@@ -972,15 +980,19 @@ def bench_command(
             )
         dialect = dialect_for(source.engine, source.dialect)
         setup = harness.setup(root.resolve(), model, layer_id)
-        folder = out if out is not None else setup.layer_dir
+        url = sql_adapter.connection(source)
         sources: dict[str, bench.Source] = {}
         if replay is not None:
             sources = dict.fromkeys(names, bench.recorded_source(replay))
         elif agent is not None:
-            kept = bench.answers_path(folder, source.id, day)
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            kept.write_text("", encoding="utf-8")
-            sources = dict.fromkeys(names, bench.recording(command_source(agent), kept))
+            asks = command_source(agent)
+            # answers go to a file of their own first: the answers of an earlier run of the
+            # day are replaced only by a run that came to its end
+            kept = bench.answers_path(base, layer_id, source.id, day)
+            part = kept.with_name(kept.name + ".part")
+            part.parent.mkdir(parents=True, exist_ok=True)
+            part.write_text("", encoding="utf-8")
+            sources = dict.fromkeys(names, bench.recording(asks, part))
         if consumer:
             sources[bench.CONSUMER] = bench.consumer_source(root.resolve(), setup, dialect)
         result = bench.run(
@@ -988,12 +1000,14 @@ def bench_command(
             model,
             layer_id,
             sources=sources,
-            url=sql_adapter.connection(source),
+            url=url,
             source=source.id,
             dialect=dialect,
             ran_on=day,
             runs=runs,
         )
+        if kept is not None and part is not None:
+            part.replace(kept)
     except (
         AdapterError,
         bench.BenchError,
@@ -1002,10 +1016,12 @@ def bench_command(
         repo.RepoError,
         OSError,
     ) as error:
+        if part is not None and part.is_file() and not part.read_bytes():
+            part.unlink()
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from error
     typer.echo(bench.report(result, cheap=cheap, frontier=frontier))
-    written = bench.result_path(folder, source.id, day)
+    written = bench.result_path(base, layer_id, source.id, day)
     bench.write(written, result)
     typer.echo(f"wrote {written}")
     if result.incomplete():

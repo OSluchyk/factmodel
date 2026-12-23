@@ -414,7 +414,7 @@ def _newest(model: Model, probes: Mapping[str, Probe] | None = None) -> dict[str
     out: dict[str, EvidenceRecord] = {}
     for probe_id, records in by_probe.items():
         probe = known.get(probe_id)
-        standing = records if probe is None else probes_module.results_of(probe, records)
+        standing = records if probe is None else probes_module.results_of(probe, records, treat)
         speaking = probes_module.speaks(standing, treat)
         if speaking is not None:
             out[probe_id] = speaking

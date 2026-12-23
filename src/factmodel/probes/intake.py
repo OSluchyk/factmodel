@@ -15,8 +15,8 @@ twice on the same file changes nothing.
 
 A result on data the model does not count is taken in beside a record of its probe on data
 the model counts and does not speak for the probe (D-039): the command counts such results.
-It counts apart the results that do speak, because they name a fingerprint and the records
-on data the model counts name none and so stand no longer (D-033).
+A result that names a fingerprint does not set such a record aside when the record names
+none (D-041).
 
 A result line names the version of the probe that made it (``probe_fingerprint``, D-033). A
 line whose fingerprint is not the one of the model's probe now was made by another query: it
@@ -78,9 +78,6 @@ class IntakeResult:
     # probes whose result on other data was taken in beside a record on data the model
     # counts that still stands: the result does not speak for the probe (D-039)
     beside: list[str] = field(default_factory=list)
-    # probes whose records on data the model counts stood before and stand no longer, for
-    # the result names a fingerprint and they name none (D-033): the result speaks
-    set_aside: list[str] = field(default_factory=list)
     written: list[Path] = field(default_factory=list)
 
 
@@ -294,7 +291,9 @@ def intake(root: Path, results: Path) -> IntakeResult:
     on_other: list[tuple[str, str]] = []
     for known in probes.values():
         mine = [r for r in model.evidence.values() if r.probe == known.id]
-        on_counted[known.id] = [r.id for r in results_of(known, mine) if on_counted_data(r, treat)]
+        on_counted[known.id] = [
+            r.id for r in results_of(known, mine, treat) if on_counted_data(r, treat)
+        ]
     for row in rows:
         probe = probes.get(str(row.get("probe")))
         if probe is None:
@@ -385,8 +384,9 @@ def intake(root: Path, results: Path) -> IntakeResult:
         mine = [r for r in after.evidence.values() if r.probe == probe_id]
         stands = [
             r
-            for r in results_of(after.probes[probe_id], mine)
+            for r in results_of(after.probes[probe_id], mine, treat)
             if r.id != ev_id and on_counted_data(r, treat)
         ]
-        (out.beside if stands else out.set_aside).append(probe_id)
+        if stands:
+            out.beside.append(probe_id)
     return out

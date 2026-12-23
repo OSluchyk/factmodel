@@ -14,7 +14,7 @@ from factmodel.cli import app
 from factmodel.gate.runner import run_gate
 from factmodel.io.yaml_strict import load
 from factmodel.model.loader import inspect_model, load_model
-from factmodel.probes import fingerprint, on_counted_data, speaks
+from factmodel.probes import fingerprint, on_counted_data, results_of, speaks
 from tests.model.helpers import dump
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -190,34 +190,37 @@ def test_migrate_stamps_the_record_that_speaks(tmp_path: Path) -> None:
     assert records[f"ev-{JOIN}-{LATER}"].probe_fingerprint is None
 
 
-SPEAK_NOW = (
-    " on data the model does not count as representative speak for their probes now: each "
-    "names a probe fingerprint and the records on data the model counts name none, so those "
-    "records no longer stand (D-033). Run these probes on the representative data and take "
-    "the results in; to keep such records standing, run fact migrate "
-    "--stamp-probe-fingerprints before a file like this is taken in"
-)
+def _change_the_probe(root: Path) -> None:
+    """Another bound on the probe: another fingerprint (D-033)."""
+    path = root / "probes" / f"{JOIN}.yaml"
+    text = path.read_text(encoding="utf-8")
+    assert "  orphans_left:\n    max: 0\n" in text
+    path.write_text(text.replace("  orphans_left:\n    max: 0\n", "  orphans_left:\n    max: 1\n"))
 
 
-def test_named_synthetic_results_set_unnamed_real_ones_aside_and_intake_says_so(
-    tmp_path: Path,
-) -> None:
-    # the open limit: D-033 item 4 is as it was, the records without a fingerprint stop
-    # standing, and the line of intake must not say the results do not speak
+def test_named_synthetic_results_do_not_set_unnamed_real_records_aside(tmp_path: Path) -> None:
+    # D-041: the records of the published rows name no fingerprint, the results of the
+    # fixture name one; the real records stand and speak
     root = _copy(tmp_path)
+    before, table = _classes(root), (root / TABLE).read_text(encoding="utf-8")
     said = _cli("probe", "intake", "--root", str(root), str(_results(root, named=True)))
-    assert "74" + SPEAK_NOW in said and f"  speaks now {JOIN}\n" in said
-    assert "do not speak" not in said
-    assert _layer(root).count("measured") == 0
-    codes = {i.code for stage in run_gate(root).stages for i in stage.issues}
-    assert "probe_changed" in codes
+    assert "74 on data the model does not count as representative, beside" in said
+    assert _classes(root) == before and _layer(root).count("measured") == 34
+    assert "generated/ is up to date" in _cli("project", "--root", str(root))
+    assert (root / TABLE).read_text(encoding="utf-8") == table
+    # no record of the published rows fails the gate. One citation does, as D-033 has it:
+    # the layer cites only the record of the old fixture run of that probe, which names no
+    # fingerprint and is on data the model does not count
+    issues = [i for stage in run_gate(root).stages for i in stage.issues]
+    assert [i.code for i in issues] == ["probe_changed"]
+    assert issues[0].message.startswith("evidence ev-key-duplicates-area-titles-2026-10-27 ")
 
 
-def test_one_named_synthetic_result_of_a_probe_nothing_cites_passes_the_gate(
+def test_one_named_synthetic_result_of_a_probe_nothing_cites_changes_nothing(
     tmp_path: Path,
 ) -> None:
-    # the open limit where it is silent in the gate: only intake says it
     root = _copy(tmp_path)
+    table = (root / TABLE).read_text(encoding="utf-8")
     line = next(
         json.loads(text)
         for text in SEEDED.read_text(encoding="utf-8").splitlines()[1:]
@@ -225,13 +228,68 @@ def test_one_named_synthetic_result_of_a_probe_nothing_cites_passes_the_gate(
     )
     results = _results(root, named=True, only={JOIN: line["measurement"]})
     said = _cli("probe", "intake", "--root", str(root), str(results))
-    assert "1" + SPEAK_NOW in said and f"  speaks now {JOIN}\n" in said
-    assert "do not speak" not in said
-    layer = _layer(root)
-    assert (layer.count("measured"), layer.count("inferred only")) == (33, 1)
-    _cli("project", "--root", str(root))
-    assert f"sqlite:qcew@{LATER}" in (root / TABLE).read_text(encoding="utf-8")
+    assert "1 on data the model does not count as representative, beside" in said
+    assert _layer(root).count("measured") == 34
+    assert "generated/ is up to date" in _cli("project", "--root", str(root))
+    assert (root / TABLE).read_text(encoding="utf-8") == table
     assert run_gate(root).passed
+
+
+def test_a_changed_probe_sets_both_records_aside(tmp_path: Path) -> None:
+    # the record that names a fingerprint shows the change, and the one that names none
+    # stops standing with it: the hole D-033 closed stays closed
+    root = _copy(tmp_path)
+    line = {"source_rows": 9, "orphans_left": 0, "orphans_right": 3, "target_rows": 7}
+    _cli("probe", "intake", "--root", str(root), str(_results(root, named=True, only={JOIN: line})))
+    assert _classes(root)["qtrly.to-industry"] == "measured"
+    _change_the_probe(root)
+    model = load_model(root)
+    mine = [r for r in model.evidence.values() if r.probe == JOIN]
+    assert results_of(model.probes[JOIN], mine, False) == []
+    element = next(e for e in _layer(root).elements if e.id == "qtrly.to-industry")
+    assert (element.measure, element.reason) == ("not run", status.PROBE_CHANGED)
+    # a new result of the fixture, by the probe as it is now, does not bring the real one back
+    later = _results(root, name="later.jsonl", named=True, only={JOIN: line})
+    text = later.read_text(encoding="utf-8").replace(LATER, "2026-12-23")
+    later.write_text(text, encoding="utf-8")
+    _cli("probe", "intake", "--root", str(root), str(later))
+    model = load_model(root)
+    mine = [r for r in model.evidence.values() if r.probe == JOIN]
+    assert [r.id for r in results_of(model.probes[JOIN], mine, False)] == [f"ev-{JOIN}-2026-12-23"]
+    assert _classes(root)["qtrly.to-industry"] == "inferred only"
+
+
+def test_the_rule_of_the_records_that_stand() -> None:
+    model = load_model(QCEW)
+    probe = model.probes[JOIN]
+    mine = {str(r.read_on): r for r in model.evidence.values() if r.probe == JOIN}
+    synthetic, real = mine["2026-10-27"], mine["2026-11-28"]
+    now, other = fingerprint(probe), "sha256:" + "0" * 64
+
+    def stand(*records: object, treat: bool = False) -> list[object]:
+        return list(results_of(probe, records, treat))  # type: ignore[arg-type]
+
+    def named(record: object, value: str, day: str) -> object:
+        return record.model_copy(  # type: ignore[attr-defined]
+            update={"probe_fingerprint": value, "read_on": day, "id": f"ev-x-{day}"}
+        )
+
+    # no record names a fingerprint: every record stands, as before
+    assert stand(synthetic, real) == [synthetic, real]
+    # a record on other data names the fingerprint of the probe: the real one stands beside
+    # it, the one on other data without a fingerprint does not
+    fixture = named(synthetic, now, "2026-12-22")
+    assert stand(synthetic, real, fixture) == [real, fixture]
+    # a model that counts every record has no record on other data: D-033 as it was
+    assert stand(synthetic, real, fixture, treat=True) == [fixture]
+    # a record on data the model counts names a fingerprint: the one without stands no longer
+    rerun = named(real, now, "2026-12-22")
+    assert stand(real, rerun) == [rerun]
+    assert stand(real, fixture, rerun) == [fixture, rerun]
+    # a record names another fingerprint: the probe is seen to have changed
+    old = named(synthetic, other, "2026-12-01")
+    assert stand(real, old) == []
+    assert stand(real, old, fixture) == [fixture]
 
 
 def test_stamped_real_records_stand_beside_named_synthetic_results(tmp_path: Path) -> None:
@@ -239,7 +297,18 @@ def test_stamped_real_records_stand_beside_named_synthetic_results(tmp_path: Pat
     _cli("migrate", "--root", str(root), "--stamp-probe-fingerprints")
     said = _cli("probe", "intake", "--root", str(root), str(_results(root, named=True)))
     assert "74 on data the model does not count as representative, beside" in said
-    assert "speak for their probes now" not in said
+    assert _layer(root).count("measured") == 34
+
+
+def test_migrate_stamps_the_real_records_after_named_synthetic_results_too(
+    tmp_path: Path,
+) -> None:
+    root = _copy(tmp_path)
+    _cli("probe", "intake", "--root", str(root), str(_results(root, named=True)))
+    assert f"ev-{JOIN}-2026-11-28" in status.no_fingerprint(load_model(root))
+    _cli("migrate", "--root", str(root), "--stamp-probe-fingerprints")
+    records = {r.id: r for r in load_model(root).evidence.values() if r.probe == JOIN}
+    assert records[f"ev-{JOIN}-2026-11-28"].probe_fingerprint is not None
     assert _layer(root).count("measured") == 34
 
 

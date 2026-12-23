@@ -166,9 +166,10 @@ def _newest(model: Model, records: list[EvidenceRecord]) -> EvidenceRecord | Non
 
 def _records(model: Model, kind: str, entity: str, fact: str) -> list[EvidenceRecord]:
     """The probe evidence of every probe of the model of this kind on this fact: the records
-    that stand as results of the probe as it is now (D-033)."""
+    that stand as results of the probe as it is now (D-033, D-041)."""
     from factmodel.probes import results_of  # the probes module reads this package
 
+    treat = bool(model.config and model.config.treat_synthetic_as_representative)
     found = {
         p.id: p
         for p in model.probes.values()
@@ -176,7 +177,8 @@ def _records(model: Model, kind: str, entity: str, fact: str) -> list[EvidenceRe
     }
     out: list[EvidenceRecord] = []
     for probe in found.values():
-        out += results_of(probe, (r for r in model.evidence.values() if r.probe == probe.id))
+        mine = (r for r in model.evidence.values() if r.probe == probe.id)
+        out += results_of(probe, mine, treat)
     return out
 
 

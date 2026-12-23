@@ -13,6 +13,12 @@ no finding, for an empty table is not a violation. A measurement that holds a nu
 not finite, or a negative number, is rejected like one with no number at all. Running intake
 twice on the same file changes nothing.
 
+A result never writes over the record of another run (D-045). The record of a probe and a day
+is replaced only by a result of the same run: the same source, pin, environment, data quality
+and probe fingerprint. Another result of that day is written beside it, numbered as the
+snapshots of a day are: ``evidence/probes/<probe-id>@<date>_<n>.yaml`` with the ID
+``ev-<probe-id>-<date>-<n>``, from 2 on. The command counts such results.
+
 A result on data the model does not count is taken in beside a record of its probe on data
 the model counts and does not speak for the probe (D-039): the command counts such results.
 A result that names a fingerprint does not set such a record aside when the record names
@@ -31,14 +37,16 @@ import io
 import json
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ruamel.yaml import YAML
 
+from factmodel.io.yaml_strict import loads
 from factmodel.model.loader import Model, inspect_model
-from factmodel.model.types import Probe
+from factmodel.model.types import EvidenceRecord, Probe
 from factmodel.probes import fingerprint, on_counted_data, results_of
 from factmodel.probes.build import ROLLUP_COMPARED, ROWS_READ, rollup_without_a_value, rows_read
 from factmodel.schemas.build import pattern
@@ -78,6 +86,9 @@ class IntakeResult:
     # probes whose result on other data was taken in beside a record on data the model
     # counts that still stands: the result does not speak for the probe (D-039)
     beside: list[str] = field(default_factory=list)
+    # probes whose result was written beside a record of the same day made by another run,
+    # each with the file it was written to (D-045)
+    second: list[str] = field(default_factory=list)
     written: list[Path] = field(default_factory=list)
 
 
@@ -196,11 +207,55 @@ def _write(path: Path, text: str, written: list[Path]) -> None:
     written.append(path)
 
 
-def evidence_id(probe_id: str, day: str) -> str:
+def evidence_id(probe_id: str, day: str, number: int = 1) -> str:
+    """The ID of the record of a probe and a day; from the second record of the day on it
+    ends in the number of the record (D-045)."""
     value = f"ev-{probe_id}-{day}"
-    if len(value) <= 64:
-        return value
-    return f"ev-{hashlib.sha1(value.encode()).hexdigest()[:12]}-{day}"
+    of_the_day = "" if number == 1 else f"-{number}"
+    if len(value) + len(of_the_day) <= 64:
+        return value + of_the_day
+    return f"ev-{hashlib.sha1(value.encode()).hexdigest()[:12]}-{day}{of_the_day}"
+
+
+# what makes two results of a probe and a day results of one run (D-045)
+SAME_RUN = ("source", "pin", "environment", "data_quality", "probe_fingerprint")
+
+
+def _held(path: Path, ev_id: str) -> dict[str, Any] | None:
+    """The record ``ev_id`` as the file holds it; an empty one when the file does not read or
+    holds no such record, so that nothing is written over a file that is not understood."""
+    try:
+        data = loads(path.read_text(encoding="utf-8"), path.name).data
+    except (OSError, ValueError):
+        return {}
+    found = data.get("records") if isinstance(data, dict) else None
+    records = found if isinstance(found, list) else []
+    for record in records:
+        if isinstance(record, dict) and record.get("id") == ev_id:
+            return record if len(records) == 1 else {}
+    return {}
+
+
+def _place(
+    root: Path, known: Mapping[str, EvidenceRecord], record: dict[str, Any], probe_id: str, day: str
+) -> tuple[Path, str]:
+    """Where the record of a result goes (D-045): the first file of the probe and day that
+    does not exist, or that holds one record, of the same run. A file that holds the record of
+    another run, more than one record, or no record that reads is passed by, and so is an ID
+    that a record in another file holds."""
+    folder = root / "evidence" / "probes"
+    number = 1
+    while True:
+        ev_id = evidence_id(probe_id, day, number)
+        of_the_day = "" if number == 1 else f"_{number}"
+        path = folder / f"{probe_id}@{day}{of_the_day}.yaml"
+        if path.exists() or path.is_symlink():
+            held = _held(path, ev_id)
+            if held and all(held.get(key) == record.get(key) for key in SAME_RUN):
+                return path, ev_id
+        elif ev_id not in known:
+            return path, ev_id
+        number += 1
 
 
 def _cite(root: Path, model: Model, probe: Probe, ev_id: str, written: list[Path]) -> None:
@@ -335,7 +390,16 @@ def intake(root: Path, results: Path) -> IntakeResult:
             )
             continue
         measurement = derived(probe.probe_kind, measurement)
-        ev_id = evidence_id(probe.id, day)
+        of_the_run = {
+            "source": header["source"],
+            "pin": header["pin"],
+            "environment": header["environment"],
+            "data_quality": header["data_quality"],
+            "probe_fingerprint": current if made_by is not None else None,
+        }
+        path, ev_id = _place(root, model.evidence, of_the_run, probe.id, day)
+        if ev_id != evidence_id(probe.id, day):
+            out.second.append(f"{probe.id}: {path.relative_to(root).as_posix()}")
         # D-032: a check over no row could not have failed, so it confirms nothing
         empty = rows_read(probe.probe_kind, measurement) == 0
         record: dict[str, Any] = {
@@ -362,11 +426,7 @@ def intake(root: Path, results: Path) -> IntakeResult:
         if not confirms and any(other != ev_id for other in on_counted[probe.id]):
             on_other.append((probe.id, ev_id))
         doc = {"kind": "evidence", "records": [record]}
-        _write(
-            root / "evidence" / "probes" / f"{probe.id}@{day}.yaml",
-            _dump(doc, wide=True),
-            out.written,
-        )
+        _write(path, _dump(doc, wide=True), out.written)
         if empty:
             out.read_no_row.append(probe.id)
             continue

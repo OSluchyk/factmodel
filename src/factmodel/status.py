@@ -408,7 +408,7 @@ def _newest(model: Model, probes: Mapping[str, Probe] | None = None) -> dict[str
     known = model.probes if probes is None else probes
     treat = bool(model.config and model.config.treat_synthetic_as_representative)
     by_probe: dict[str, list[EvidenceRecord]] = {}
-    for record in sorted(model.evidence.values(), key=lambda r: (str(r.read_on), r.id)):
+    for record in sorted(model.evidence.values(), key=probes_module.age):
         if record.probe is not None and record.status != "retracted":
             by_probe.setdefault(record.probe, []).append(record)
     out: dict[str, EvidenceRecord] = {}

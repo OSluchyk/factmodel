@@ -141,7 +141,7 @@ def test_a_table_of_a_part_that_did_not_parse_is_listed() -> None:
     assert sorted(objects) == ["a", "b"]
     assert in_part == ["b", "b.y"]
     # sqlglot parses this part as something else: only the cut column is listed
-    ddl = "CREATE TABLE a (x int)\nCREATE TABLE b (z bit varying(8))\n"
+    ddl = "CREATE TABLE a (x int)\nCREATE TABLE b (z interval day to second(3))\n"
     objects, _, in_part = _read(ddl, "postgres")
     assert sorted(objects) == ["a", "b"]
     assert in_part == ["b.z"]
@@ -172,9 +172,15 @@ def test_a_procedure_sqlglot_cannot_parse_is_passed_over_and_its_temp_table_is_n
 
 
 def test_a_type_pg_dump_writes_is_cut_to_what_sqlglot_reads() -> None:
-    ddl = "CREATE TABLE public.t (\n    id integer NOT NULL,\n    f bit varying(8) NOT NULL\n);\n"
+    ddl = (
+        "CREATE TABLE public.t (\n    id integer NOT NULL,\n"
+        "    f interval day to second(3) NOT NULL\n);\n"
+    )
     objects, lines, in_part = _read(ddl, "postgres")
-    assert _fields(objects["t"]) == [("id", "integer", False), ("f", "bit", False)]
+    assert _fields(objects["t"]) == [
+        ("id", "integer", False),
+        ("f", "interval day to second", False),
+    ]
     assert (lines, in_part) == ([], ["t", "t.f"])
 
 

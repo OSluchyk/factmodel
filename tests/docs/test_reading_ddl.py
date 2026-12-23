@@ -232,7 +232,7 @@ STATEMENTS: dict[str, list[str]] = {
     "The snapshot holds its table or its column in another case only": [
         f"{SAID}::test_a_description_joins_from_any_file_or_is_named"
     ],
-    "`bit varying(8)` gives `bit`": [
+    "`interval day to second(3)` gives `interval day to second`": [
         f"{ITEMS}::test_a_type_pg_dump_writes_is_cut_to_what_sqlglot_reads"
     ],
     "An inline index or another table-level item sqlglot does not read is dropped": [

@@ -46,6 +46,8 @@ CORRECTED = {
     "0.5.1": "add async concurrently deferrable describe event exists function if index initially "
     "key only package procedure task temp trigger type view",
     "0.5.2": "any default delete exec execute index lateral merge set update",
+    "after 0.8.0": "current_catalog current_date current_time current_timestamp current_user "
+    "localtime localtimestamp map session_user",
 }
 
 # --- the texts: a name in braces is a slot -------------------------------------------------

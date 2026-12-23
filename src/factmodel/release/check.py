@@ -12,11 +12,18 @@ with itself, finds nothing. What the comparison of the register IDs could not re
 ``not checked``: a file of the previous release that gives no register ID, an entry of its
 ``registers/`` folder that is not read, and a previous release that gives no register ID at
 all.
+
+A derived file of the release is compared with what the installed framework derives only when
+that framework wrote the release (D-046): a release names the framework and the schemas that
+wrote it in VERSION, and what another version derives is another text. The comparison that is
+not made is said as ``not checked``, with both versions.
 """
 
 import re
 from pathlib import Path
 
+from factmodel import __version__
+from factmodel.core.derived import LAYER_JOINS
 from factmodel.gate.runner import (
     FAIL,
     PASS,
@@ -28,12 +35,16 @@ from factmodel.gate.runner import (
 )
 from factmodel.gate.stages import derived_not_authored, registers
 from factmodel.model.loader import REGISTER_KINDS, LoadIssue, LoadResult, discover
+from factmodel.model.types import Layer
 from factmodel.release.build import NOTES, VERSION_FILE
+from factmodel.schemas.build import SCHEMA_VERSION
 
 STAGE = "release"
 RELEASE_STAGES = ("yaml", "schema", "references", "privacy")
 VERSION_KEYS = ("release", "source_commit", "schema_version", "framework_version")
 REGISTERS = "registers"
+# the form of a version in VERSION; a value of another form names no version
+A_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 # at most LINES lines name a file of the previous release; one more line counts the rest
 LINES = 20
 # files an operating system writes into a folder that is opened; they hold no entry. So does
@@ -77,6 +88,29 @@ def refusal(previous: Path, root: Path | None = None) -> str | None:
     return None
 
 
+def _version_values(root: Path) -> dict[str, str]:
+    try:
+        lines = (root / VERSION_FILE).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    pairs = (line.partition(":") for line in lines)
+    return {key.strip(): value.strip() for key, _, value in pairs}
+
+
+def written_by(root: Path) -> tuple[str, str] | None:
+    """The framework version and the schema version that wrote the release, when VERSION
+    names both as versions and one of them is not the installed one (D-046). None for a
+    release the installed framework wrote, and for a VERSION that does not say."""
+    values = _version_values(root)
+    framework = values.get("framework_version", "")
+    schemas = values.get("schema_version", "")
+    if not (A_VERSION.fullmatch(framework) and A_VERSION.fullmatch(schemas)):
+        return None
+    if (framework, schemas) == (__version__, SCHEMA_VERSION):
+        return None
+    return framework, schemas
+
+
 def release_issues(root: Path, previous: Path | None = None) -> list[LoadIssue]:
     issues: list[LoadIssue] = []
     version = root / VERSION_FILE
@@ -113,6 +147,9 @@ def release_issues(root: Path, previous: Path | None = None) -> list[LoadIssue]:
                 hint = f"restore {lost}: IDs are never deleted; close the entry instead"
                 issues.append(_issue(file, "lost_register_id", message, hint))
     leaked = derived_not_authored.run(GateContext(root)) or []
+    if written_by(root) is not None:
+        # what another version derives is another text: the files are not compared (D-046)
+        leaked = [i for i in leaked if i.code != "derived_file"]
     issues += [
         LoadIssue("release", "derived_leak", i.file, i.line, i.column, i.message, i.hint)
         for i in leaked
@@ -230,6 +267,27 @@ def not_checked(previous: Path | None = None) -> list[NotChecked]:
     return said + _registers(previous)
 
 
+DERIVED = "that the file is what fact project derives"
+
+
+def derived_not_compared(root: Path) -> list[NotChecked]:
+    """One line for each derived file of a release that another version wrote (D-046)."""
+    other = written_by(root)
+    if other is None:
+        return []
+    why = (
+        f"the release was written by framework {other[0]} with schemas {other[1]}, "
+        f"the installed framework is {__version__} with schemas {SCHEMA_VERSION}; "
+        "check the file with the version that wrote it"
+    )
+    files = sorted(
+        (Path(f.path).parent / LAYER_JOINS).as_posix()
+        for f in GateContext(root).model.files
+        if isinstance(f.obj, Layer)
+    )
+    return [NotChecked(STAGE, file, DERIVED, why) for file in files]
+
+
 def check(root: Path, previous: Path | None = None) -> GateReport:
     """The report of the reduced gate. A ``previous`` that is no release, or is the release
     itself, raises ValueError before any stage runs."""
@@ -238,6 +296,6 @@ def check(root: Path, previous: Path | None = None) -> GateReport:
         raise ValueError(refused)
     report = run_gate(root, stages=RELEASE_STAGES)
     issues = tuple(release_issues(root, previous))
-    skipped = tuple(not_checked(previous))
+    skipped = (*not_checked(previous), *derived_not_compared(root))
     stage = StageResult(STAGE, FAIL if issues else PASS, issues, skipped)
     return GateReport((*report.stages, stage), report.warnings)

@@ -16,7 +16,7 @@ You read a release (or a model repository) as a consumer: you write SQL, a promp
 
 ## Steps
 
-1. Check what you read: `fact check --release <dir>` must pass; `cat <dir>/VERSION` gives the release, the source commit and the schema version to pin.
+1. Check what you read: `fact check --release <dir>` must pass; `cat <dir>/VERSION` gives the release, the source commit and the schema version to pin. A line `not checked: ... (the release was written by framework ...)` means another version of the framework wrote the release: its derived files were not compared with what your version derives. The release is still read; to check those files too, run the check with the version `VERSION` names.
 2. The layer, resolved: `fact lookup --root <dir> --layer <id>`. It prints:
    - each entity with its physical name, current-row rule and default filters;
    - each relationship key with its join condition, cardinality and mechanism;

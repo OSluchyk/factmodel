@@ -10,7 +10,7 @@
 
 **Can a probe on test data confirm a fact?** No. Only a result on representative data confirms. A later result on test data is kept beside it and does not take its place in `fact status` or in a layer's join table (D-039). Example models whose platform is itself synthetic set `treat_synthetic_as_representative` (D-014).
 
-**Does `fact sync` take a fresh snapshot?** No. It compares the latest committed snapshots; taking one is `fact snapshot`.
+**Does `fact sync` take a fresh snapshot?** No. It compares the latest snapshots in `sources/snapshots/`, committed or not; taking one is `fact snapshot`.
 
 **Which engines are tested?** SQLite, PostgreSQL and DuckDB (`sql` adapter). Engines whose SQLAlchemy dialect cannot reflect are read through the standard `INFORMATION_SCHEMA` views.
 

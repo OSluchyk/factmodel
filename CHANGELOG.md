@@ -4,6 +4,14 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **`fact sync` and `fact draft` name the snapshot file that does not read (#117).** When the latest snapshot of a source did not fit the snapshot schema, `fact sync --source <id>` and `fact draft --source <id>` printed the text of the validation library as it came: no file name, and a link to the library's site at the end. With two or more snapshot files of a source in `sources/snapshots/` the reader could not tell which one to mend, and `fact sync` reads two of them. Both commands now print one line per error, `the snapshot <file> does not read: <key>: <value>: <what is wrong>`, as `fact sync --against` names the file, and no link. `fact sync` names the file before the latest when that is the one that does not read, and `fact draft --snapshot <file>` names the file it was given. A file that is not YAML is said with its line and column, and a file that is not UTF-8 text is said so in place of the codec's message. A defect fix (D-018).
+
+  **What changes for a model that exists**
+
+  - No file, schema, key or measurement changes. The exit code is 1, as before, and nothing is written, as before.
+  - A script that reads the error text of the two commands sees the new line in place of the library's text.
+  - `fact sync --against` and `fact propose` print what they printed before.
+
 - **The DDL reader reads a column typed `<type> ARRAY` wherever it stands (#94).** PostgreSQL and DuckDB take `h INTEGER ARRAY` as the standard spelling of `h INTEGER[]`. The reader of a `git` source read it only as the last word of the column list. With a column after it (`h INTEGER ARRAY, n INT`), a default or `NOT NULL` and a column after it, `fact snapshot` stopped with `sqlglot cannot read this statement ... Expecting )` on a file the engine takes. In `h INTEGER ARRAY NOT NULL` as the last column the `NOT NULL` was lost without a word, so a required column was written as nullable, with the type text `INT` in place of the file's, and `fact sync --against` showed a `nullability_differs` that is not there. The cause is how sqlglot reads the word: it takes what follows as the values of the array. Now such a column has the fields its `<type>[]` spelling has: the element's type text and class, `repeated`, and its own `NOT NULL`, default and keys. The word is read this way in an item of the column list of a `CREATE TABLE`, whatever the column is named (`name`, `date`, `type`), and also where it ends the type of a cast in a default (`'{1}'::INT ARRAY`). It applies to the dialects `postgres` and `duckdb` only, the two engines that were asked; a dialect derived from one of them, such as `redshift`, reads as before. `ARRAY[4]`, `ARRAY[...]` and `ARRAY(...)` in a default, and the word inside parentheses, are read as before.
 
   **What changes for a model that exists**

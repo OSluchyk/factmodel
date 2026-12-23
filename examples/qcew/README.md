@@ -25,6 +25,7 @@ Source: U.S. Bureau of Labor Statistics, Quarterly Census of Employment and Wage
 | `registers/` | Findings F-0001 to F-0013 (F-0002, F-0010 and F-0011 resolved), hazards H-0001 and H-0002. |
 | `semantic/employment-wages/` | The layer (D-019) and its consumer `measure-sql`: required concepts `disclosed`, `level` and `distinct_areas`; measures from monthly levels; an over-the-year measure with its own predicate and companion (F-0013); the level matrix with the last quarter of each level and the two overlapping totals, and the kind of every C area (F-0009); rollups over county to state and NAICS parent (D-020). |
 | `consumers/measure-sql/`, `semantic/employment-wages/corpus/`, `equivalence/` | The reference consumer, which answers a request or refuses it with a reason, its corpus of 43 items (six naive-versus-correct pairs, two known gaps and one refusal; every item names the published BLS row it reads, and `check_corpus.py` compares that row in the raw slice with the consumer's answer), the accepted run on the seeded SQLite file (D-021), which CI reproduces, and the run on the published rows, `qcew-duckdb-real@2026-11-28.md`. |
+| `bench/employment-wages/questions.json` | One question for each of the 43 corpus items, as a person asks it, for `fact bench` (`docs/bench.md`). A question gives the code of its area and of its industry beside the name, and leaves the ownership, the aggregation level and the withheld cells to the reader of the schema or of the layer. No answer of a model is kept here. |
 | `release/allowlist.yaml` | What leaves the repository in a release (`fact release --out release/out --version <v>`; the output is gitignored). |
 | `generated/` | Labels, scope and residue from `fact project`, and the equivalence report. |
 
@@ -88,5 +89,14 @@ The seeded fixtures, as CI runs them:
 uv run python examples/qcew/seed/seed.py sqlite /tmp/qcew.db
 uv run pytest -q tests/examples/test_qcew.py tests/examples/test_qcew_real.py
 ```
+
+The bench questions on the seeded SQLite file, with the consumer of the layer in place of a model (no model is called; the consumer gives no SQL for its three known gaps, so they are `error` and the exit code is 1):
+
+```bash
+export FACT_DSN_QCEW_SQLITE=sqlite:////tmp/qcew.db
+uv run fact bench --root examples/qcew --layer employment-wages --source qcew-sqlite --consumer --runs 1 --out /tmp/qcew-bench
+```
+
+On the published rows, leave `--source` out (the layer is bound to `qcew-duckdb-real`) and name your models and the command that asks them, as `docs/bench.md` says.
 
 `test_qcew.py` seeds SQLite, DuckDB and PostgreSQL (`docker compose up -d --wait`, `export FACT_PG_DSN=postgresql://postgres@localhost:55432/postgres`) and checks that every engine gives the snapshot and the probe counts of `tests/examples/seeded/qcew-sqlite.jsonl`. That file is the counts of the seed as it is now. It is a fixture of the suite and is kept outside the model, so it is not taken in as evidence: the probe records of `@2026-10-27` stay as measured on the seed of that day. `test_qcew_real.py` runs `fetch.sh` against a local folder, `load.sql` on seeded rows written as slices, and every measurement query on the seeded tables; with `FACT_DSN_QCEW_REAL` set to the built database it also reruns the probes and the measurements and compares them with the committed files.

@@ -215,3 +215,89 @@ def test_rows_with_a_key_are_not_compared_when_the_file_holds_no_row_count(
     output = _take(root, (JOIN, {**MEASURED, "source_rows": 301}))
     assert _path(root).exists()
     assert "contradict" not in output
+
+
+# --- three points of the checks above (issue #173) ------------------------------------------
+
+
+def _lines(root: Path, *lines: dict[str, Any]) -> str:
+    path = root.parent / f"{root.name}-lines.jsonl"
+    path.write_text("".join(json.dumps(line) + "\n" for line in [HEADER, *lines]), "utf-8")
+    out = runner.invoke(app, ["probe", "intake", str(path), "--root", str(root)])
+    assert out.exit_code == 0, out.output
+    return out.output
+
+
+def _line(
+    root: Path, probe: str, counts: dict[str, Any], made_by: str | None = None
+) -> dict[str, Any]:
+    probes = inspect_model(root).model.probes
+    return {
+        "probe": probe,
+        "probe_fingerprint": made_by or fingerprint(probes[probe]),
+        "measurement": counts,
+    }
+
+
+REJECTED_ROW_COUNTS = [
+    ({"row_count": 10}, "sha256:" + "0" * 64),
+    ({"row_count": 10, "other": -1}, None),
+]
+
+
+@pytest.mark.parametrize(
+    ("counts", "made_by"), REJECTED_ROW_COUNTS, ids=["another fingerprint", "unusable key"]
+)
+def test_a_row_count_line_that_is_rejected_bounds_no_join(
+    tmp_path: Path, counts: dict[str, Any], made_by: str | None
+) -> None:
+    root = _chinook(tmp_path)
+    _path(root).unlink()
+    output = _lines(
+        root, _line(root, "row-count-track", counts, made_by), _line(root, JOIN, MEASURED)
+    )
+    assert "  rejected row-count-track: " in output
+    assert "contradict" not in output
+    assert _path(root).exists()
+
+
+def test_a_row_count_line_that_repeats_a_retracted_record_bounds_no_join(tmp_path: Path) -> None:
+    root = _chinook(tmp_path)
+    _path(root).unlink()
+    rows = root / "evidence" / "probes" / f"row-count-track@{DAY}.yaml"
+    doc = load(rows).data
+    doc["records"][0].update(
+        status="retracted",
+        named_error="Counted before the load ended.",
+        superseded_by="ev-row-count-genre-2026-10-23",
+        measurement={"row_count": 10},
+    )
+    rows.write_text(dump(doc), encoding="utf-8")
+    output = _lines(
+        root, _line(root, "row-count-track", {"row_count": 10}), _line(root, JOIN, MEASURED)
+    )
+    assert "the retracted record ev-row-count-track-2026-10-23" in output
+    assert "contradict" not in output
+    assert _path(root).exists()
+
+
+def test_a_retracted_record_without_its_rate_is_still_the_same_result(tmp_path: Path) -> None:
+    root = _chinook(tmp_path)
+    _retract(root)
+    path = _path(root)
+    doc = load(path).data
+    del doc["records"][0]["measurement"]["match_rate"]
+    path.write_text(dump(doc), encoding="utf-8")
+    retracted = path.read_text(encoding="utf-8")
+    output = _take(root, (JOIN, MEASURED))
+    assert path.read_text(encoding="utf-8") == retracted
+    assert not _path(root, 2).exists()
+    assert f"the retracted record {JOIN_ID} of the same run" in output
+
+
+def test_large_counts_that_contradict_are_shown_in_full(tmp_path: Path) -> None:
+    root = _chinook(tmp_path)
+    big = 2**53
+    counts = {"source_rows": 296, "orphans_left": 0, "orphans_right": big + 1, "target_rows": big}
+    output = _take(root, (JOIN, counts))
+    assert f"orphans_right is {big + 1}, above target_rows, {big}" in output

@@ -148,10 +148,48 @@ def test_the_gate_names_a_corpus_file_of_a_reviewed_layer_that_is_not_utf8(root:
     ) in out
 
 
+def _stops_on_the_model_file(root: Path, command: list[str], what: str) -> None:
+    """The command stops on the entity file: one line that names it, exit 1, nothing written."""
+    before = _tree(root)
+    result = _run(root, *command)
+    _no_traceback(result)
+    assert result.exit_code == 1, result.output
+    assert result.stdout == ""
+    (line,) = result.stderr.splitlines()
+    assert line.startswith(f"the model file {ENTITY} does not read: line ")
+    assert f": {what} (fix: " in line and line.endswith("run fact check after the fix")
+    assert len(line) < 300
+    assert _tree(root) == before
+
+
 @pytest.mark.parametrize("command", MODEL_READERS, ids=" ".join)
-def test_a_command_that_loads_the_model_has_no_traceback(root: Path, command: list[str]) -> None:
+def test_a_command_that_loads_the_model_stops_on_a_file_that_is_not_utf8(
+    root: Path, command: list[str]
+) -> None:
     _append(root, ENTITY, b"\xff\xfe")
-    _no_traceback(_run(root, *command))
+    _stops_on_the_model_file(root, command, "the file is not UTF-8 text")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["status"], ["sync", "--source", SOURCE], ["draft", "--source", SOURCE]],
+    ids=" ".join,
+)
+def test_a_file_with_a_yaml_error_is_treated_as_before(root: Path, command: list[str]) -> None:
+    # what these commands do with a model file that has a YAML error is not decided here
+    _append(root, ENTITY, b": : [\n")
+    result = _run(root, *command)
+    assert result.exit_code == 0 and "does not read" not in result.output
+
+
+def test_every_file_that_does_not_read_has_its_line(root: Path) -> None:
+    _append(root, ENTITY, b"\xff")
+    _append(root, "physical/entities/customer.yaml", TOO_LONG["decimal value"].encode())
+    result = _run(root, "status")
+    assert result.exit_code == 1
+    first, second = result.stderr.splitlines()
+    assert first.startswith("the model file physical/entities/customer.yaml does not read: ")
+    assert second.startswith(f"the model file {ENTITY} does not read: ")
 
 
 def test_the_loader_says_a_file_that_is_not_utf8_as_a_yaml_error(tmp_path: Path) -> None:
@@ -201,11 +239,12 @@ def test_the_gate_names_a_model_file_with_a_number_too_long(root: Path, form: st
 
 
 @pytest.mark.parametrize("command", MODEL_READERS, ids=" ".join)
-def test_a_number_too_long_in_a_model_file_gives_no_traceback(
-    root: Path, command: list[str]
+@pytest.mark.parametrize("form", ["decimal value", "hexadecimal key"])
+def test_a_command_that_loads_the_model_stops_on_a_number_too_long(
+    root: Path, command: list[str], form: str
 ) -> None:
-    _append(root, ENTITY, TOO_LONG["decimal value"].encode())
-    _no_traceback(_run(root, *command))
+    _append(root, ENTITY, TOO_LONG[form].encode())
+    _stops_on_the_model_file(root, command, LONG)
 
 
 @EVERY_READER

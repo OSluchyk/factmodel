@@ -35,6 +35,12 @@ class YamlLoadError(ValueError):
         super().__init__(f"{file}:{line}:{column}: {message} (fix: {hint})")
 
 
+class NotReadError(YamlLoadError):
+    """A file that never reached the YAML reader's rules: it is not UTF-8 text, or it holds a
+    value Python refuses (a whole number too long). The gate reports it as any YAML error; a
+    command that loads the model without the gate stops on it."""
+
+
 @dataclass(frozen=True)
 class Document:
     """One loaded YAML document: plain data plus the positions of its nodes."""
@@ -98,14 +104,14 @@ def _one_line(message: str) -> str:
 _LONG_NUMBER = re.compile(r"[0-9A-Fa-f_]{3500,}")
 
 
-def _unreadable_value(text: str, file: str, error: ValueError) -> YamlLoadError:
+def _unreadable_value(text: str, file: str, error: ValueError) -> NotReadError:
     """The error for a value the YAML library read and Python refused. A whole number too long
     to turn into text is said as that, at the first long run of digits in the file."""
     if "integer string conversion" not in str(error):
         said = _one_line(str(error))
         if len(said) > 240:
             said = f"{said[:240]}..."
-        return YamlLoadError(
+        return NotReadError(
             file, 1, 1, f"a value cannot be read: {said}", "check the file is valid YAML"
         )
     found = _LONG_NUMBER.search(text)
@@ -113,7 +119,7 @@ def _unreadable_value(text: str, file: str, error: ValueError) -> YamlLoadError:
     if found is not None:
         line = text.count("\n", 0, found.start()) + 1
         column = found.start() - (text.rfind("\n", 0, found.start()) + 1) + 1
-    return YamlLoadError(
+    return NotReadError(
         file,
         line,
         column,
@@ -153,12 +159,12 @@ def loads(text: str, file: str = "<string>") -> Document:
 
 
 def load(path: Path) -> Document:
-    """Parse one YAML file. A file that is not UTF-8 text raises YamlLoadError, as a file that
-    is not YAML does, so every reader names the file."""
+    """Parse one YAML file. A file that is not UTF-8 text raises NotReadError, a YamlLoadError,
+    so every reader names the file."""
     try:
         text = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as error:
-        raise YamlLoadError(
+        raise NotReadError(
             str(path), 1, 1, "the file is not UTF-8 text", "save the file as UTF-8 text"
         ) from error
     return loads(text, str(path))

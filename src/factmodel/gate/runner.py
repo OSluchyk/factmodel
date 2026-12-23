@@ -89,7 +89,7 @@ class GateContext:
 
     def __init__(self, root: Path) -> None:
         self.root = root.resolve()
-        self.result: LoadResult = inspect_model(self.root)
+        self.result: LoadResult = inspect_model(self.root, report_not_read=True)
         self.not_checked: list[NotChecked] = []
 
     @property

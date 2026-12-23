@@ -4,6 +4,13 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **Two texts say what the tool does (#97, #103).** `fact status` printed the headline `measures a join of the layer repeats, with no answer in the layer: N`, and N is the number of pairs of a measure and a join, not of measures: a measure that two joins repeat counted twice under the name "measures". The line under it and the next action said "pairs" already. The headline now reads `pairs of a measure and a join that repeats it, with no answer in the layer: N`; the number is the same. `spec/VOCABULARY.md` said that `fact sync` writes `generated/drift.md`, a file the command never wrote: it writes one report per source, `generated/drift-<source>.md`, and the vocabulary now says so. Why: a reader, or an agent that follows the text, counted the wrong thing or looked for a file that is not there. A defect fix of the texts (D-018).
+
+  **What changes for a model that exists**
+
+  - No count, verdict, gate code, schema or file name changes. A tool that reads the headline of `fact status` by its text must follow the new text.
+  - `spec/SPEC.md` and `docs/guarantees.md` quote the new headline.
+
 - **Two failures of equivalence say what is wrong (#82, #84).** `fact equivalence script` ended with a parser traceback when the reference of one corpus item, or the SQL the consumer gave for it, did not parse: no script was written and nothing named the item, though `fact equivalence run` on the same corpus reports the item as an `error` and goes on. The script is now written, and it holds a comment line that names the item (`# <id>: the reference does not parse`, `# <id>: the consumer's SQL does not parse`), as it does for an item the consumer gave no SQL for. `fact equivalence run --results` on its output gives such an item `error` with the detail `SQL does not parse`, as a local run does; a `same_predicate` item whose SQL does not parse ended that command with the same traceback and is read the same way now. And the gate message of a coverage that differs (`inconsistent_accepted`, #77) printed the whole list the gate computed, 13 labels on the Chinook example for one label added, and its fix line named an edit by hand as the only cause, though a run accepted with another version of FactModel fails the same way with no edit. The message now names the difference only: the entries the file holds and its items do not give, and the entries its items give and the file does not hold. The fix line names both causes; the action is the same for both.
 
   **What changes for a model that exists**

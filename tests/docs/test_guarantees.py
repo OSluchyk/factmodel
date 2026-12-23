@@ -79,6 +79,7 @@ REPEATED = "equivalence/test_repeated_reference.py"
 DROPPED = "equivalence/test_dropped_reference.py"
 DROPPED_GRID = "equivalence/test_dropped_grid.py"
 NO_ROW = "equivalence/test_reference_read_no_row.py"
+EMPTY = "equivalence/test_empty_reference.py"
 CORPUS_GATE = "equivalence/test_corpus_in_the_gate.py"
 CONSISTENT = "gate/test_accepted_consistency.py"
 NOT_CHECKED = "gate/test_not_checked.py"
@@ -348,13 +349,27 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
+        "For each `reviewed` layer an accepted run in which no item that compares results passed "
+        "on a reference that returned no value, unless the item says that no value is the right "
+        "answer, and which says of each such item what its reference returned.",
+        "layers",
+    ): (
+        "no_reference_read",
+        [
+            f"{EMPTY}::test_an_accepted_run_made_before_the_record_is_run_and_accepted_again",
+            f"{EMPTY}::test_a_run_accepted_before_the_rule_with_a_pass_on_no_row_fails_the_gate",
+            f"{EMPTY}::test_an_outcome_that_its_own_record_does_not_give",
+            f"{HARD}[layer-accepted-no-reference-read]",
+        ],
+    ),
+    (
         "For each `reviewed` layer an accepted run that counts as passed no item whose reference "
         "aggregates a measure where a join repeats the rows of its grain.",
         "layers",
     ): (
         "repeated_reference",
         [
-            f"{REPEATED}::test_a_proof_of_0_5_3_fails_the_gate_with_repeated_reference_alone",
+            f"{REPEATED}::test_a_proof_of_0_5_3_fails_the_gate_with_repeated_reference",
             f"{REPEATED}::test_a_corpus_named_by_a_pin_is_not_opened[not pinned]",
         ],
     ),
@@ -553,22 +568,23 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "equivalence/test_fan_out_grid.py::test_each_written_form_has_its_verdict",
     ],
     (
-        "That a corpus item compared rows.",
-        "An item passes when the consumer and the reference return the same rows, and no rows"
-        " are the same rows: a question about a period the source holds no data for passes, "
-        "and its elements count as tested. Each run records whether the reference of an item "
-        "read a row, and the gate does not read the record. The record says that the "
-        "reference returned no value: a reference that read rows and returned only NULLs is "
-        "named too. A reference over no row that still returns a value is not named: a "
-        "`COUNT` inside an expression, `COALESCE(SUM(...), 0)`, a literal column beside the "
-        "aggregate, a `COUNT` in a set operation or behind `SELECT *`.",
-        'Read the line `Items whose reference read no row` and the section "Tested only by '
-        'items whose reference read no row" of the report before you accept, and the block '
-        "`accepted equivalence runs` of `fact status` after. Ask about data the source holds,"
-        " or run the corpus where it holds rows.",
+        "That the reference of a passing item read the rows the question is about.",
+        "An item of `same_rows` or `same_count` whose reference returned no value is `empty`, not "
+        "a pass (D-043). The check reads the result of the reference, not the rows the engine "
+        "read, and one value is enough. A reference over no row that still returns a value "
+        "passes: a `COUNT` inside an expression, `COALESCE(SUM(...), 0)`, a literal column beside "
+        "the aggregate, a `COUNT` in a set operation or behind `SELECT *`. A `same_predicate` "
+        "item compares text and passes on any data. An item marked `expect: empty` passes on a "
+        "reference that returned no value, and tests no part of the layer.",
+        "Read the lines `Items whose reference read no row` and `Empty items` of the report "
+        "before you accept, and the block `accepted equivalence runs` of `fact status` after. "
+        "Review an `expect: empty` as you review code. Ask about data the source holds, or run "
+        "the corpus where it holds rows.",
     ): [
-        f"{NO_ROW}::test_every_reference_of_the_moved_corpus_read_no_row_and_the_verdict_is_as_before",
-        f"{NO_ROW}::test_the_gate_passes_the_moved_corpus_as_before_and_status_names_it",
+        f"{NO_ROW}::test_every_reference_of_the_moved_corpus_read_no_row_and_the_layer_is_not_proven",
+        f"{EMPTY}::test_a_marked_item_passes_when_both_sides_are_empty",
+        f"{EMPTY}::test_a_corpus_of_marked_items_is_proven_and_tests_nothing",
+        f"{NO_ROW}::test_a_same_predicate_item_runs_its_reference_for_the_record_only",
         f"{NO_ROW}::test_the_count_columns_of_a_query",
         f"{NO_ROW}::test_the_count_of_rows_that_hold_a_value_on_sqlite",
     ],

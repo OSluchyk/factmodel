@@ -819,9 +819,10 @@ def equivalence_run(
         raise typer.Exit(1) from error
     harness.write(root.resolve(), result)
     total = result.counts()["all"]
+    empty = f", {total['empty']} empty" if "empty" in total else ""
     typer.echo(
-        f"{layer_id}: {total['pass']} pass, {total['fail']} fail, {total['error']} error "
-        f"of {len(result.items)}"
+        f"{layer_id}: {total['pass']} pass, {total['fail']} fail, {total['error']} error"
+        f"{empty} of {len(result.items)}"
     )
     typer.echo(
         f"share {result.share():.3f}, threshold {result.threshold}: "
@@ -830,7 +831,12 @@ def equivalence_run(
     if result.no_row():
         typer.echo(
             f"references that read no row: {len(result.no_row())} of {len(result.items)} items "
-            f"({', '.join(result.no_row())}); the verdict does not read this"
+            f"({', '.join(result.no_row())})"
+        )
+    if result.empty():
+        typer.echo(
+            f"empty, not a pass (D-043): {', '.join(result.empty())}; ask a question the data "
+            "answers, or mark the item expect: empty when no value is the right answer"
         )
     if result.regressions:
         typer.echo(f"regressions against the accepted run: {', '.join(result.regressions)}")

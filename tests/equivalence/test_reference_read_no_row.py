@@ -1,10 +1,10 @@
-"""A reference that read no row is said, and changes no verdict.
+"""A reference that read no row is said, and an item that compared results on it is no pass.
 
-An item passes when the consumer and the reference return the same rows, and no rows are the
-same rows. In a copy of the Chinook example every date of the corpus is moved to a year the
-seeded rows do not hold: every reference reads no row, every item passes and the layer is
-proven. The run, the report, the coverage and ``fact status`` now say so, on the local path
-and on the path the owner runs; the outcomes, the share, the verdict and the gate are as before.
+In a copy of the Chinook example every date of the corpus is moved to a year the seeded rows
+do not hold: every reference reads no row. The run, the report, the coverage and ``fact
+status`` say so, on the local path and on the path the owner runs. Since D-043 each of the 29
+items that compare results is ``empty``, and the layer is not proven; the tests of the rule
+itself are in ``test_empty_reference.py``.
 """
 
 import importlib.util
@@ -66,19 +66,6 @@ def chinook(tmp_path: Path, year: str | None = "1990") -> tuple[Path, str]:
 def _run(root: Path, url: str) -> harness.RunResult:
     run = {"url": url, "source": "chinook-sqlite", "dialect": "sqlite", "ran_on": DAY}
     return harness.run(root, load_model(root), LAYER, **run)
-
-
-def _verdict(summary: dict[str, object]) -> dict[str, object]:
-    """What a verdict is made of, and nothing of the new record."""
-    items = summary["items"]
-    assert isinstance(items, dict)
-    return {
-        "counts": summary["counts"],
-        "share": summary["share"],
-        "proven": summary["proven"],
-        "unexplained": summary["unexplained"],
-        "outcomes": {k: (v["mode"], v["outcome"]) for k, v in items.items()},
-    }
 
 
 # --- what counts as a row --------------------------------------------------------------------
@@ -237,51 +224,59 @@ def test_the_count_of_rows_that_hold_a_value_on_postgres(sql: str, expected: int
 # --- the run, the report and the coverage ------------------------------------------------------
 
 
-def test_every_reference_of_the_moved_corpus_read_no_row_and_the_verdict_is_as_before(
+def test_every_reference_of_the_moved_corpus_read_no_row_and_the_layer_is_not_proven(
     tmp_path: Path,
 ) -> None:
     root, url = chinook(tmp_path)
     result = _run(root, url)
     summary = result.summary()
-    assert result.proven() and summary["counts"]["all"] == {"pass": 31, "fail": 0, "error": 0}
+    assert summary["counts"]["all"] == {"pass": 2, "fail": 0, "error": 0, "empty": 29}
+    assert not result.proven() and summary["share"] == round(2 / 31, 6)
     assert len(result.no_row()) == 31 and result.read_not_known() == []
     assert all(row["reference_read"] is False for row in summary["items"].values())
-    assert result.coverage is not None
+    assert result.empty() == summary["unexplained"] == result.regressions
+    assert len(result.empty()) == 29
+    # the two same_predicate items compare text and pass: what they use is tested, and named
     only = summary["coverage"]["tested_by_no_row_only"]
-    assert len(only) == 13 and only == summary["coverage"]["tested"]
+    assert len(only) == 12 and only == summary["coverage"]["tested"]
+    assert len(summary["coverage"]["no_passing_item"]) == 1
     report = harness.report(result)
     assert "Items whose reference read no row: 31 of 31 (" in report
-    assert "threshold 0.9 (D-021): proven." in report
+    assert "threshold 0.9 (D-021): not proven." in report
+    assert "| Mode | pass | fail | error | empty |" in report
+    assert "| same_rows | 0 | 0 | 0 | 29 |" in report
     section = report.split("### Tested only by items whose reference read no row")[1]
     listed = section.split("###")[0].strip().splitlines()
-    assert len(listed) == 13 and listed[0].startswith("- entity invoice_line")
+    assert len(listed) == 12 and listed[0].startswith("- entity invoice_line")
 
 
-def test_the_example_as_it_is_reads_rows_and_gives_the_same_verdict_parts(tmp_path: Path) -> None:
-    """The same corpus on the dates the seed holds: no item is named, and a moved corpus
-    differs from it in the new record only."""
+def test_the_example_as_it_is_reads_rows_and_names_no_item(tmp_path: Path) -> None:
+    """The same corpus on the dates the seed holds: no item is named, none is empty, and the
+    run holds the three outcomes a run held before the fourth."""
     root, url = chinook(tmp_path, year=None)
     result = _run(root, url)
-    assert result.no_row() == [] and result.read_not_known() == []
+    assert result.no_row() == [] and result.read_not_known() == [] and result.empty() == []
     assert result.summary()["coverage"]["tested_by_no_row_only"] == []
+    assert result.summary()["counts"]["all"] == {"pass": 31, "fail": 0, "error": 0}
     report = harness.report(result)
     assert "Items whose reference read no row: 0 of 31. The reference returned" in report
+    assert "Empty items: none" in report
+    assert "| Mode | pass | fail | error |\n" in report
     assert "could not tell whether the reference read a row: none" in report
-    moved_root, moved_url = chinook(tmp_path / "moved")
-    moved = _run(moved_root, moved_url).summary()
-    assert _verdict(moved) == _verdict(result.summary())
 
 
-def test_the_gate_passes_the_moved_corpus_as_before_and_status_names_it(tmp_path: Path) -> None:
+def test_the_gate_fails_the_moved_corpus_and_status_names_it(tmp_path: Path) -> None:
     root, url = chinook(tmp_path)
     harness.write(root, _run(root, url))
     assert harness.accept(root, LAYER)
-    assert run_gate(root).passed
+    report = run_gate(root)
+    assert report.failed == ["layers"]
+    assert [i.code for s in report.stages for i in s.issues] == ["not_accepted"]
     lines = status.status(root).lines()
     at = lines.index("accepted equivalence runs: 1")
     assert lines[at + 1] == (
         f"  {LAYER}: 31 items; reference read no row 31; not recorded 0; "
-        "elements tested only by items whose reference read no row: 13"
+        "elements tested only by items whose reference read no row: 12"
     )
     assert lines[at + 2].startswith("    reference read no row: customers-active-by-country-2024,")
     assert lines[at + 3] == "    tested only by such items: entity invoice_line"
@@ -312,8 +307,11 @@ def test_status_says_when_an_accepted_run_is_older_than_the_record(tmp_path: Pat
         f"  - run fact equivalence run and fact equivalence accept for layer {LAYER} again, "
         "to record whether each reference read a row"
     ) in lines
-    # the gate reads no part of the record: the older run proves the layer as before
+    # the run says what its items give, and the gate asks for it again (D-043)
     assert harness.disagreements(run, LAYER, run["threshold"], None) == []
+    assert len(harness.passes_not_told(run)) == 29
+    report = run_gate(root)
+    assert [i.code for s in report.stages for i in s.issues] == ["no_reference_read"]
 
 
 def test_status_of_a_model_without_an_accepted_run(tmp_path: Path) -> None:
@@ -331,17 +329,18 @@ def test_fact_equivalence_run_prints_the_count(
     monkeypatch.setenv("FACT_DSN_CHINOOK_SQLITE", url)
     args = ["equivalence", "run", "--root", str(root), "--layer", LAYER, "--date", DAY]
     done = runner.invoke(app, args)
-    assert done.exit_code == 0, done.output
+    assert done.exit_code == 1, done.output
     lines = done.output.splitlines()
-    assert lines[0] == f"{LAYER}: 31 pass, 0 fail, 0 error of 31"
-    assert lines[1] == "share 1.000, threshold 0.9: proven"
+    assert lines[0] == f"{LAYER}: 2 pass, 0 fail, 0 error, 29 empty of 31"
+    assert lines[1] == "share 0.065, threshold 0.9: not proven"
     assert lines[2].startswith("references that read no row: 31 of 31 items (")
-    assert lines[2].endswith("; the verdict does not read this")
+    assert lines[3].startswith("empty, not a pass (D-043): customers-active-by-country-2024, ")
     plain, plain_url = chinook(tmp_path / "plain", year=None)
     monkeypatch.setenv("FACT_DSN_CHINOOK_SQLITE", plain_url)
     done = runner.invoke(app, [*args[:3], str(plain), *args[4:]])
     assert done.exit_code == 0, done.output
-    assert "read no row" not in done.output
+    assert done.output.splitlines()[0] == f"{LAYER}: 31 pass, 0 fail, 0 error of 31"
+    assert "read no row" not in done.output and "empty" not in done.output
 
 
 def test_one_item_about_a_period_without_rows_is_named_alone(tmp_path: Path) -> None:
@@ -490,17 +489,25 @@ def test_output_of_a_script_written_before_the_count(tmp_path: Path) -> None:
     results.write_text("\n".join(kept) + "\n", encoding="utf-8")
     owner = _owner(root, results)
     local = _run(root, url)
-    assert _verdict(owner.summary()) == _verdict(local.summary())
     assert owner.no_row() and set(owner.no_row()) < set(local.no_row())
     assert set(owner.no_row()) | set(owner.read_not_known()) == set(local.no_row())
     by_id = {i.id: i for i in owner.items}
-    assert by_id["customers-genre-1-2024q1"].reference_read is False  # no row at all
-    assert by_id["revenue-genre-5-2024"].reference_read is None  # one row of NULL
+    none = by_id["customers-genre-1-2024q1"]  # no row at all
+    assert (none.reference_read, none.outcome) == (False, "empty")
+    null = by_id["revenue-genre-5-2024"]  # one row of NULL: the output cannot tell
+    assert (null.reference_read, null.outcome, null.detail) == (None, "error", harness.NOT_TOLD)
+    assert not any(i.outcome == "pass" for i in owner.items if i.mode != "same_predicate")
 
 
 @needs_sqlite3
-def test_a_count_that_failed_changes_no_outcome(tmp_path: Path) -> None:
-    root, url = chinook(tmp_path)
+@pytest.mark.parametrize("year", ["1990", None])
+def test_a_count_that_failed_leaves_no_pass_the_run_cannot_tell(
+    tmp_path: Path, year: str | None
+) -> None:
+    """An item that compares results passes only when the run knows that its reference read a
+    row (D-043). With every count of values failed, a reference that returned rows is not
+    told, and its item is an error; one that returned no row at all is still empty."""
+    root, url = chinook(tmp_path, year=year)
     results = _script_results(root, url, tmp_path)
     lines = [
         json.dumps({"reference": json.loads(line)["reference"], "error": "QUERY FAILED"})
@@ -510,7 +517,13 @@ def test_a_count_that_failed_changes_no_outcome(tmp_path: Path) -> None:
     ]
     results.write_text("\n".join(lines) + "\n", encoding="utf-8")
     owner = _owner(root, results)
-    assert owner.proven() and owner.summary()["counts"]["all"]["pass"] == 31
+    compared = [i for i in owner.items if i.mode != "same_predicate"]
+    assert not owner.proven() and len(compared) == 29
+    assert {i.outcome for i in compared} <= {"error", "empty"}
+    assert all(i.detail == harness.NOT_TOLD for i in compared if i.outcome == "error")
+    assert all(i.reference_read is False for i in compared if i.outcome == "empty")
+    errors = sum(i.outcome == "error" for i in compared)
+    assert errors == 29 if year is None else 0 < errors < 29
 
 
 # --- coverage ---------------------------------------------------------------------------------

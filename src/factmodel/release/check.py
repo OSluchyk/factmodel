@@ -36,8 +36,9 @@ VERSION_KEYS = ("release", "source_commit", "schema_version", "framework_version
 REGISTERS = "registers"
 # at most LINES lines name a file of the previous release; one more line counts the rest
 LINES = 20
-# a folder kept in a repository by an empty file of this name; it holds no entry
-PLACEHOLDER = ".gitkeep"
+# files an operating system writes into a folder that is opened; they hold no entry. So does
+# no file whose name starts with a dot and is not YAML (.gitkeep, .gitignore, .DS_Store).
+SYSTEM_FILES = frozenset({"Thumbs.db", "desktop.ini"})
 # a file that says at its top level that it is a register entry
 SAYS_ENTRY = re.compile(
     r"^kind:[ \t]*[\"']?(?:" + "|".join(sorted(REGISTER_KINDS)) + r")[\"']?[ \t]*(?:#.*)?$",
@@ -157,13 +158,13 @@ def _says_entry(path: Path) -> bool:
 def _not_read(previous: Path) -> dict[str, str]:
     """What the previous release holds that is not read, so an entry in it is compared with
     nothing: under ``registers/`` every entry of the folder the loader does not take (a
-    folder or a link to nothing named as a YAML file, a file of another suffix, a file in a
-    folder that is skipped), and anywhere else a YAML file in a skipped folder that says it
-    is a register entry."""
+    folder or a link to nothing named as a YAML file, a link to a folder, a file of another
+    suffix, a file in a folder that is skipped), and anywhere else a YAML file in a skipped
+    folder that says it is a register entry."""
     read = set(discover(previous))
     notes: dict[str, str] = {}
     for path in sorted(previous.rglob("*"), key=lambda p: p.relative_to(previous).as_posix()):
-        if path in read or path.name == PLACEHOLDER:
+        if path in read:
             continue
         rel = path.relative_to(previous)
         name = rel.as_posix()
@@ -175,11 +176,16 @@ def _not_read(previous: Path) -> dict[str, str]:
         elif path.is_dir():
             if inside and yaml:
                 notes[name] = "this entry of the previous release is a folder, not a file"
+            elif inside and path.is_symlink() and not any(path in r.parents for r in read):
+                notes[name] = (
+                    "this entry of the previous release is a link to a folder: "
+                    "its files are not read"
+                )
         elif not path.is_file():
             if inside:
                 notes[name] = "this entry of the previous release is no file"
         elif not yaml:
-            if inside:
+            if inside and not (path.name.startswith(".") or path.name in SYSTEM_FILES):
                 notes[name] = (
                     "this file of the previous release is not read: "
                     "its name does not end in .yaml or .yml"

@@ -14,7 +14,6 @@ from typing import Any
 from ruamel.yaml import YAML
 
 from factmodel.core.drafts import to_facts
-from factmodel.io.yaml_strict import load
 from factmodel.model.loader import inspect_model
 from factmodel.model.types import Finding, Snapshot, Trigger
 from factmodel.repo import read_snapshot, snapshot_files
@@ -35,7 +34,7 @@ def snapshots(root: Path, source_id: str) -> list[Path]:
 
 
 def _snapshot(path: Path) -> Snapshot:
-    return Snapshot.model_validate(load(path).data)
+    return read_snapshot(path)
 
 
 def _write(path: Path, text: str, written: list[Path]) -> None:

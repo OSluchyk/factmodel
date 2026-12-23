@@ -244,10 +244,42 @@ def latest_snapshot(root: Path, source_id: str) -> Path:
     return found[-1]
 
 
+# the line for a snapshot that does not read prints a value or a key whole up to SHOWN
+# characters, and what is wrong with it up to SAID
+SHOWN = 80
+SAID = 240
+
+
+def _cut(text: str, limit: int) -> str:
+    """The text, or its first ``limit`` characters with its full length said."""
+    if len(text) <= limit:
+        return text
+    return f"{text[:limit]}... ({len(text):,} characters, the first {limit} shown)"
+
+
+def _shown(value: object) -> str:
+    """A refused value or key as the line prints it: escaped, so it holds no line break, and
+    cut to ``SHOWN`` characters."""
+    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > 256:
+        # Python refuses to write a whole number of more than 4,300 decimal digits, and it
+        # writes a number of any size in hexadecimal
+        return _cut(hex(value), SHOWN)
+    return _cut(repr(value), SHOWN)
+
+
+def _step(step: object) -> str:
+    """One step of the way to a refused value: a key of the schema as it is, any other key
+    (one the file made up) escaped and cut."""
+    text = str(step)
+    plain = text.isascii() and text.replace("_", "").replace("-", "").isalnum()
+    return text if plain and len(text) <= SHOWN else _shown(text)
+
+
 def read_snapshot(path: Path) -> Snapshot:
-    """The snapshot a file holds. A file that is not UTF-8 text, is not YAML or does not fit the
-    snapshot schema raises RepoError with one line per error; each line names the file, so the
-    reader knows which of a source's snapshots to mend."""
+    """The snapshot a file holds. A file that cannot be opened, is not UTF-8 text, is not YAML or
+    does not fit the snapshot schema raises RepoError with one line per error; each line names
+    the file, so the reader knows which of a source's snapshots to mend. Every command that
+    reads a snapshot file reads it here."""
     said = f"the snapshot {path.name} does not read"
     try:
         return Snapshot.model_validate(load(path).data)
@@ -257,14 +289,23 @@ def read_snapshot(path: Path) -> Snapshot:
         ) from error
     except UnicodeDecodeError as error:
         raise RepoError(f"{said}: the file is not UTF-8 text") from error
+    except FileNotFoundError as error:
+        raise RepoError(f"{said}: there is no such file") from error
+    except IsADirectoryError as error:
+        raise RepoError(f"{said}: it is a folder, not a file") from error
+    except OSError as error:
+        why = f" ({error.strerror})" if error.strerror else ""
+        raise RepoError(f"{said}: the file cannot be opened{why}") from error
     except ValidationError as error:
         lines = []
         for e in error.errors():
-            where = ".".join(str(k) for k in e["loc"])
+            where = ".".join(_step(k) for k in e["loc"])
             value = e.get("input")
             # the value refused, not the object that lacks a key
-            shown = f"{value!r}: " if isinstance(value, str | int | float | bool) else ""
-            lines.append(f"{said}: {where + ': ' if where else ''}{shown}{e['msg']}")
+            shown = f"{_shown(value)}: " if isinstance(value, str | int | float | bool) else ""
+            # a message may quote the value, and a quoted value may hold a line break
+            what = _cut(" ".join(str(e["msg"]).split()), SAID)
+            lines.append(f"{said}: {where + ': ' if where else ''}{shown}{what}")
         raise RepoError("\n".join(lines)) from error
 
 

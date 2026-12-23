@@ -63,6 +63,9 @@ class GateReport:
     stages: tuple[StageResult, ...]
     # notes that never fail the gate, for example a schema_version difference
     warnings: tuple[str, ...] = ()
+    # lines printed before the verdict that never change it, for example the changes since
+    # the previous release
+    listed: tuple[str, ...] = ()
 
     @property
     def passed(self) -> bool:
@@ -87,6 +90,7 @@ class GateReport:
                 yield f"      {skipped}"
         for warning in self.warnings:
             yield f"WARN  {warning}"
+        yield from self.listed
         yield "gate: pass" if self.passed else "gate: fail"
 
 

@@ -10,6 +10,8 @@ Newest first. Every entry says what changed and why.
 
   - A type named `nullable`: sqlglot reads no type of that name, with quotes or without. The column is lost and the table is listed, as before.
   - A word before a word that follows no type (`x format KEY`) is read as sqlglot reads it.
+  - A line of another engine makes no column, and its table is listed as before: `INVERTED INDEX ix (c)`, `CLUSTERED INDEX (id)`, `USING INDEX ix`, `ON COMMIT DROP`. A word the engine reserves names no column of such a type without quotes (`on cube`), and `index` or `key` before a list in parentheses names no type.
+  - A column named `key`, `index`, `fulltext`, `spatial` or `partition` with such a type (`key cube`) is still lost, and its table listed.
 
   **What changes for a model that exists**
 

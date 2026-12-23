@@ -25,6 +25,7 @@ FORMS = [
     "CREATE TABLE t (id INT, c {w} NOT NULL, z INT);",
     "CREATE TABLE t (id INT, c {w}[], z INT);",
     "CREATE TABLE t (id INT, c {w} DEFAULT NULL, z {w});",
+    "CREATE TABLE t (id INT, c {w} PRIMARY KEY, z INT);",
     'CREATE TABLE t (id INT PRIMARY KEY, "c" {w} CHECK (id > 0), UNIQUE (id));',
 ]
 # sqlglot reads no type of this name, written with quotes or without
@@ -183,6 +184,64 @@ def test_a_word_before_a_word_that_follows_no_type_is_read_as_sqlglot_reads_it(
     tokens = git._tokens(text, dialect)
     named = git._keywords_as_names(tokens, dialect)
     assert [tokens[k - 1].text for k in sorted(named)] == ["y"]
+
+
+# lines of other engines that both engines refuse: no column, and the table is listed
+NO_COLUMN = [
+    "INVERTED INDEX ix (c)",
+    "INVERTED INDEX (c)",
+    "GLOBAL INDEX ix (id)",
+    "LOCAL INDEX ix (id)",
+    "VECTOR INDEX ix (c)",
+    "CLUSTERED INDEX ci (id)",
+    "CLUSTERED INDEX (id)",
+    "NONCLUSTERED INDEX ci (id)",
+    "USING INDEX ix",
+    "ON COMMIT DROP",
+    "ON cube",
+    "ALL cube",
+    "c index ix (c)",
+    "x cube ix",
+]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+@pytest.mark.parametrize("line", NO_COLUMN)
+@pytest.mark.parametrize("form", ["id INT, c TEXT, {line}", "id INT, {line}, c TEXT"])
+def test_a_line_that_is_no_column_makes_none(dialect: str, line: str, form: str) -> None:
+    columns, in_part = _columns(f"CREATE TABLE t ({form.format(line=line)});", dialect)
+    assert columns == ["id", "c"]
+    assert in_part == ["t"]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+@pytest.mark.parametrize("word", ["on", "all", "using", "for", "table"])
+def test_a_word_the_engine_reserves_names_no_column_of_such_a_type(dialect: str, word: str) -> None:
+    family = type(Dialect.get_or_raise(dialect))
+    for item in (f"{word} cube", f"{word} cube NOT NULL", f"{word} format(3)"):
+        assert not git._names_a_type(git._tokens(item, dialect), family)
+    assert git._names_a_type(git._tokens(f'"{word}" cube', dialect), family)
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+def test_the_type_text_is_read_again_only_where_the_word_names_a_type(dialect: str) -> None:
+    assert git._begins_with_the_name_of_a_type("cube NOT NULL", dialect)
+    assert git._begins_with_the_name_of_a_type("format(3)", dialect)
+    assert not git._begins_with_the_name_of_a_type("INDEX ix (c)", dialect)
+    assert not git._begins_with_the_name_of_a_type("INDEX (c)", dialect)
+    assert not git._begins_with_the_name_of_a_type("COMMIT DROP", dialect)
+    assert not git._begins_with_the_name_of_a_type("ltree NOT", dialect)
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+def test_a_key_written_with_the_column_is_held(dialect: str) -> None:
+    text = "CREATE TABLE t (id INT, c cube PRIMARY KEY, d rollup UNIQUE, z INT);"
+    in_part: list[str] = []
+    objects, _ = read_ddl(text, dialect, True, in_part=in_part)
+    keys = sorted((k["constraint_type"], k["fields"]) for k in objects[0]["constraints"])
+    assert keys == [("primary_key", ["c"]), ("unique", ["d"])]
+    assert [f["nullable"] for f in objects[0]["fields"]] == [True, False, True, True]
+    assert in_part == []
 
 
 @pytest.mark.parametrize("dialect", ["mysql", "tsql", "snowflake", "redshift", "sqlite"])

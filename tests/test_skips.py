@@ -14,6 +14,7 @@ Three things are held together here:
 import ast
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -62,6 +63,7 @@ REASONS = {
     "the MySQLdb driver is installed": LOCKED,
     "needs bash and curl": RUNNER,
     "needs bash and git": RUNNER,
+    "needs git": RUNNER,
     "needs bash and the sqlite3 shell": RUNNER,
     "psql not installed": RUNNER,
     "sqlite3 CLI not installed": RUNNER,
@@ -357,12 +359,49 @@ def test_a_variable_a_test_waits_for_is_set_in_its_job_only() -> None:
             assert where in setting and skips_plugin.VARIABLE in _env(jobs[where]), variable
 
 
+def locked_duckdb(root: Path) -> str:
+    """The ``duckdb`` version of the committed ``uv.lock``: the file of the last commit, not the
+    one on disk. The job ``fresh`` runs ``uv sync --upgrade``, which rewrites the file on disk
+    with the newest versions, and it does not use the shell. Outside a git repository (an
+    unpacked archive) the file on disk is the only one."""
+    done = subprocess.run(
+        ["git", "-C", str(root), "show", "HEAD:./uv.lock"], capture_output=True, text=True
+    )
+    text = done.stdout if done.returncode == 0 else (root / "uv.lock").read_text(encoding="utf-8")
+    (version,) = [p["version"] for p in tomllib.loads(text)["package"] if p["name"] == "duckdb"]
+    return str(version)
+
+
+def _lock(version: str) -> str:
+    return f'version = 1\n\n[[package]]\nname = "duckdb"\nversion = "{version}"\n'
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_the_locked_version_is_read_from_the_last_commit(tmp_path: Path) -> None:
+    """A lock rewritten on disk and not committed (``uv sync --upgrade``) is not the one read;
+    a committed one is."""
+    lock = tmp_path / "uv.lock"
+    lock.write_text(_lock("2.0.0"), encoding="utf-8")
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.org"]
+    for command in (["init", "-q"], ["add", "uv.lock"], ["commit", "-q", "-m", "lock"]):
+        subprocess.run([*git, *command], check=True, capture_output=True)
+    lock.write_text(_lock("2.0.1"), encoding="utf-8")
+    assert locked_duckdb(tmp_path) == "2.0.0"
+    subprocess.run([*git, "commit", "-q", "-am", "bump"], check=True, capture_output=True)
+    assert locked_duckdb(tmp_path) == "2.0.1"
+
+
+def test_the_locked_version_is_read_from_the_file_outside_a_repository(tmp_path: Path) -> None:
+    (tmp_path / "uv.lock").write_text(_lock("1.9.9"), encoding="utf-8")
+    assert locked_duckdb(tmp_path) == "1.9.9"
+
+
 def test_the_duckdb_shell_is_the_version_of_the_locked_module() -> None:
     """A shell reads a database file of its own version only: the shell of one version could not
-    read a file the module of the next wrote."""
+    read a file the module of the next wrote. The lock is the committed one, the one the jobs
+    that get the shell install from (``uv sync --locked``)."""
     text = SHELL.read_text(encoding="utf-8")
-    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
-    (module,) = [p["version"] for p in lock["package"] if p["name"] == "duckdb"]
+    module = locked_duckdb(ROOT)
     (version,) = re.findall(r"^VERSION=(\S+)$", text, re.MULTILINE)
     assert version == module, "name the file of the new version, and its digest, in the script"
     # the file is named by its digest, and a file with another digest stops the script

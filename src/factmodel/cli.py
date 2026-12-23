@@ -785,6 +785,14 @@ def probe_intake(
             f"{len(out.beside)} on data the model does not count as representative, beside a "
             "record on data it counts: these results do not speak for their probes (D-039)"
         )
+    if out.second:
+        typer.echo(
+            f"{len(out.second)} beside a record of the same day made by another run (another "
+            "source, pin, environment, data quality or version of the probe): that record is "
+            "kept (D-045)"
+        )
+    for line in out.second:
+        typer.echo(f"  beside {line}")
     for reason in out.rejected:
         typer.echo(f"  rejected {reason}")
 

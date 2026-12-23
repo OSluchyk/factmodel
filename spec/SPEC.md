@@ -154,7 +154,7 @@ Probes return counts only. Results are saved with a pin (engine, dataset, date) 
 
 The model goes stale in three ways: the platform changes, a source changes, or a person answers a question. FactModel handles each with a trigger, not a calendar alone.
 
-1. **Sync.** `fact snapshot --source <id>` reads a source at its current version and writes a snapshot. `fact sync --source <id>` then compares the latest committed snapshot of that source with the one before it, when there is one, and with the model. It takes one source per run and reads no source itself. New tables, dropped columns and changed types become a drift report; a moved pin fires the `source_pin_moved` triggers.
+1. **Sync.** `fact snapshot --source <id>` reads a source at its current version and writes a snapshot. `fact sync --source <id>` then compares the latest snapshot of that source in `sources/snapshots/` with the one before it, when there is one, and with the model. It takes one source per run and reads no source itself; it reads the files as they are in the folder, committed or not. New tables, dropped columns and changed types become a drift report; a moved pin fires the `source_pin_moved` triggers.
 2. **Classify the drift.** Each item is one of: new fact (agent drafts it), changed fact (evidence must be renewed), lost fact (finding), no effect.
 3. **Re-probe.** Only the probes whose facts changed are regenerated and queued for the owner.
 4. **Triggers.** A maintenance file lists events and what each one requires: a new tenant, a source pin move, an escalation answered, a ticket shipped, a probe result outside its range. The gate fails when a fired trigger has no follow-up.

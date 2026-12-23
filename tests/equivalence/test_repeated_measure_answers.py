@@ -8,6 +8,7 @@ reads it. The Chinook copy is the one of ``test_repeated_reference``: ``invoice_
 grain of invoice, repeated by the join from ``invoice_line``.
 """
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -255,7 +256,7 @@ def test_status_counts_the_pairs_with_no_answer(tmp_path: Path) -> None:
         status_module.RepeatedMeasures(LAYER, "reviewed", 1, (PAIR,))
     ]
     out = runner.invoke(app, ["status", "--root", str(root)]).output
-    block = "measures a join of the layer repeats, with no answer in the layer: 1\n"
+    block = "pairs of a measure and a join that repeats it, with no answer in the layer: 1\n"
     assert f"{block}  {LAYER} (reviewed): 1 pairs; no answer 1\n    no answer: {PAIR}\n" in out
     assert (
         f"  - answer the 1 pairs of a measure and a join of layer {LAYER} that repeats it: "
@@ -268,10 +269,31 @@ def test_status_counts_the_pairs_with_no_answer(tmp_path: Path) -> None:
     assert "answer the " not in out
 
 
+def test_the_headline_counts_pairs_not_measures(tmp_path: Path) -> None:
+    """QCEW without its required distinct concept: nine measures, each over two joins."""
+    root = tmp_path / "qcew"
+    shutil.copytree(ROOT / "examples" / "qcew", root)
+    layer = root / "semantic" / "employment-wages" / "layer.yaml"
+    text = layer.read_text(encoding="utf-8")
+    at = text.index("- id: distinct_areas")
+    rest = text[at:].replace("required: true", "required: false", 1)
+    layer.write_text(text[:at] + rest, encoding="utf-8")
+    (item,) = status_module.repeated(load_model(root))
+    assert len(item.open) == 18
+    assert len({pair.split(" over ")[0] for pair in item.open}) == 9
+    out = runner.invoke(app, ["status", "--root", str(root)]).output
+    assert (
+        "pairs of a measure and a join that repeats it, with no answer in the layer: 18\n"
+        "  employment-wages (reviewed): 18 pairs; no answer 18\n"
+    ) in out
+
+
 def test_a_layer_without_such_a_measure_is_not_listed() -> None:
     out = runner.invoke(app, ["status", "--root", str(ROOT / "examples" / "chinook")]).output
     lines = out.splitlines()
-    at = lines.index("measures a join of the layer repeats, with no answer in the layer: 0")
+    at = lines.index(
+        "pairs of a measure and a join that repeats it, with no answer in the layer: 0"
+    )
     assert not lines[at + 1].startswith("  ")
 
 

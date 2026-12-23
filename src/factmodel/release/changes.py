@@ -63,6 +63,9 @@ NOT_COMPARED = (
 FIELD_REF = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}(\.[^\s.]+)+$")
 
 
+THE_RELEASE, THE_PREVIOUS = "the release", "the previous release"
+
+
 class ChangesError(ValueError):
     """Two releases that cannot be compared; the message says why."""
 
@@ -87,35 +90,43 @@ class Release:
     sources: dict[str, dict[str, Any]]
 
 
-def _version(root: Path) -> dict[str, str]:
+def _version(root: Path, name: str) -> dict[str, str]:
     # imported here: the module that builds a release writes this list into its notes
     from factmodel.release.build import VERSION_FILE
 
     try:
         text = (root / VERSION_FILE).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
-        raise ChangesError(f"{root}: {VERSION_FILE} does not read") from error
+        raise ChangesError(f"{name}: {VERSION_FILE} does not read") from error
     pairs = (line.partition(":") for line in text.splitlines())
     return {key.strip(): value.strip() for key, _, value in pairs}
 
 
-def read(root: Path) -> Release:
+def read(root: Path, name: str = THE_RELEASE) -> Release:
+    """The files of a release that are compared. ``name`` says which of the two releases it
+    is in a message: a message never holds the path of a folder, since it may be written
+    into the notes of a release."""
     found: dict[str, dict[str, dict[str, Any]]] = {
         kind: {} for kind in ("layer", "entity", "hazard", "source")
     }
     context = GateContext(root)
     not_read = sorted(i.file for i in context.result.issues if i.stage == "yaml")
     if not_read:
-        raise ChangesError(f"{root}: not YAML that reads: {', '.join(not_read)}")
+        raise ChangesError(f"{name}: not YAML that reads: {', '.join(not_read)}")
     for f in context.model.files:
         data = f.document.data
         if f.kind in found and isinstance(data, dict):
             key = str(data.get("id"))
             if key in found[f.kind]:
-                raise ChangesError(f"{root}: two {f.kind} files hold the ID {key}")
+                raise ChangesError(f"{name}: two {f.kind} files hold the ID {key}")
             found[f.kind][key] = data
     return Release(
-        root, _version(root), found["layer"], found["entity"], found["hazard"], found["source"]
+        root,
+        _version(root, name),
+        found["layer"],
+        found["entity"],
+        found["hazard"],
+        found["source"],
     )
 
 
@@ -464,7 +475,7 @@ def _layer(
 def compare(release: Path, previous: Path) -> tuple[Release, Release, list[Change]]:
     """The previous release, the release and the changes from the one to the other. Both are
     folders ``fact release`` wrote; ChangesError when they cannot be compared."""
-    old, new = read(previous), read(release)
+    old, new = read(previous, THE_PREVIOUS), read(release)
     majors = [r.version.get("schema_version", "?").split(".")[0] for r in (old, new)]
     if majors[0] != majors[1]:
         raise ChangesError(
@@ -533,17 +544,29 @@ def lines(release: Path, previous: Path) -> list[str]:
     return listed if why is None else [f"{HEAD}  not compared: {why}"]
 
 
-def notes(release: Path, previous: Path) -> str:
+def _without_paths(text: str, release: Path, previous: Path) -> str:
+    """A reason with no path of the two folders in it, as typed or resolved: the notes are
+    committed and copied into every later release."""
+    for folder, name in ((previous, THE_PREVIOUS), (release, THE_RELEASE)):
+        for path in sorted({str(folder), str(folder.resolve())}, key=len, reverse=True):
+            text = text.replace(path, name)
+    return text
+
+
+def notes(release: Path, previous: Path) -> tuple[str, str | None]:
     """The part of a section of RELEASE_NOTES.md that lists the changes since the previous
-    release: a sentence that names it, and the list as ``fact check --release --previous``
-    prints it, every line indented by four spaces, so that no value of a model is read as
-    Markdown. Two releases that cannot be compared give the sentence that says why."""
+    release, and why there is no list when the two could not be compared. With a list: a
+    sentence that names the previous release by what its VERSION says, and the list as
+    ``fact check --release --previous`` prints it, every line indented by four spaces, so
+    that no value of a model is read as Markdown. Without: one sentence that says why. No
+    path of a folder is written."""
     listed, why = _guarded(release, previous)
     try:
-        since = _said(read(previous))
+        since = _said(read(previous, THE_PREVIOUS))
     except Exception:
-        since = "the previous release"
+        since = THE_PREVIOUS
     if why is not None:
-        return f"Changes for a consumer since {since}: not compared ({why}).\n"
+        why = _without_paths(why, release, previous)
+        return f"Changes for a consumer since {since}: not compared ({why}).\n", why
     said = f"Changes for a consumer since {since}, as `fact check --release --previous` lists them:"
-    return "\n".join([said, "", *(line[2:] for line in listed[1:])]) + "\n"
+    return "\n".join([said, "", *(line[2:] for line in listed[1:])]) + "\n", None

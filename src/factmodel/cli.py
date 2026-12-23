@@ -1080,6 +1080,11 @@ def release_command(
     )
     if result.changes_written:
         typer.echo(f"the notes of {version} list the changes since {previous}")
+    elif result.changes_not_compared is not None:
+        typer.echo(
+            f"the notes of {version} say that the changes since {previous} were not compared: "
+            f"{result.changes_not_compared}"
+        )
     elif result.changes_skipped is not None:
         typer.echo(f"the changes since {previous} are not written: {result.changes_skipped}")
 

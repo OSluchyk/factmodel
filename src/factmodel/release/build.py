@@ -44,6 +44,8 @@ class ReleaseResult:
     # did not, why
     changes_written: bool = False
     changes_skipped: str | None = None
+    # the section says that the two releases were not compared, and this is why
+    changes_not_compared: str | None = None
 
     def count(self, disposition: str) -> int:
         return sum(1 for f in self.files if f.disposition == disposition)
@@ -128,10 +130,16 @@ def _previous_refusal(previous: Path, out: Path) -> str | None:
     refused = refusal(previous)
     if refused is not None:
         return refused
-    if previous.resolve() == out or out in previous.resolve().parents:
+    before = previous.resolve()
+    if before == out or out in before.parents:
         return (
             f"--previous {previous}: it is the folder the release is built in, or inside it; "
             "the folder is replaced by the build"
+        )
+    if before in out.parents:
+        return (
+            f"--previous {previous}: the release would be built inside it; "
+            "a folder that was released is not changed"
         )
     return None
 
@@ -207,8 +215,9 @@ def build(
         if previous is not None:
             # the release is complete but for its notes: the two folders are compared as they
             # are, and the list is the one fact check --release --previous prints for them
-            notes += "\n" + changes.notes(out, previous)
-            result.changes_written = True
+            said, result.changes_not_compared = changes.notes(out, previous)
+            notes += "\n" + said
+            result.changes_written = result.changes_not_compared is None
     if notes != earlier:
         notes_path.parent.mkdir(parents=True, exist_ok=True)
         notes_path.write_text(notes, encoding="utf-8")

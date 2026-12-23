@@ -126,7 +126,10 @@ def test_a_list_that_cannot_be_made_is_said_in_the_notes_and_the_release_is_buil
         f"Changes for a consumer since {SINCE}: not compared "
         "(customer-purchases measures (previous): id revenue repeats)."
     )
-    assert result.changes_written
+    assert not result.changes_written
+    assert (
+        result.changes_not_compared == "customer-purchases measures (previous): id revenue repeats"
+    )
     assert (tmp_path / "v2" / "VERSION").is_file()
 
 
@@ -197,3 +200,75 @@ def test_the_command_says_that_the_notes_list_the_changes(model: Path, tmp_path:
     assert cli.stdout.splitlines()[-1] == (
         f"the notes of 0.2.0 list the changes since {tmp_path / 'v1'}"
     )
+
+
+def test_a_release_is_not_built_inside_the_previous_release(model: Path, tmp_path: Path) -> None:
+    """The folder of a release is not changed after its release."""
+    previous = tmp_path / "v1"
+    before = sorted(p.relative_to(previous).as_posix() for p in previous.rglob("*"))
+    notes = (model / "release" / NOTES).read_text(encoding="utf-8")
+    for out in (previous / "next", previous / "a" / "b"):
+        with pytest.raises(ReleaseError, match="the release would be built inside it"):
+            build(model, out, "0.2.0", "2026-10-28", previous=previous)
+        cli = _release(model, out, previous)
+        assert cli.exit_code == 1
+    assert sorted(p.relative_to(previous).as_posix() for p in previous.rglob("*")) == before
+    assert (model / "release" / NOTES).read_text(encoding="utf-8") == notes
+    assert check(previous).passed
+
+
+def _not_yaml(previous: Path) -> None:
+    (previous / LAYER).write_text("kind: [layer\n", encoding="utf-8")
+
+
+def _version_not_utf8(previous: Path) -> None:
+    (previous / "VERSION").write_bytes(b"\xff\xfe")
+
+
+def _two_files_one_id(previous: Path) -> None:
+    shutil.copy(previous / LAYER, previous / "semantic" / "customer-purchases" / "again.yaml")
+
+
+def _schema_major(previous: Path) -> None:
+    text = (previous / "VERSION").read_text(encoding="utf-8")
+    text = text.replace(f"schema_version: {SCHEMA_VERSION}", "schema_version: 9.0.0")
+    (previous / "VERSION").write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("spoil", [_not_yaml, _version_not_utf8, _two_files_one_id, _schema_major])
+@pytest.mark.parametrize("typed", ["absolute", "relative"])
+def test_no_path_of_a_folder_goes_into_the_notes(
+    model: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    spoil: Callable[[Path], None],
+    typed: str,
+) -> None:
+    """The notes are committed and copied into every later release: the sentence for a list
+    that was not made names no folder of the machine it was built on, and the command says
+    that the list was not made."""
+    spoil(tmp_path / "v1")
+    monkeypatch.chdir(tmp_path)
+    previous = tmp_path / "v1" if typed == "absolute" else Path("v1")
+    cli = _release(model, tmp_path / "v2", previous)
+    assert cli.exit_code == 0
+    section = _section((tmp_path / "v2" / NOTES).read_text(encoding="utf-8"), "0.2.0")
+    last = section.splitlines()[-1]
+    assert last.startswith("Changes for a consumer since ") and ": not compared (" in last
+    assert str(tmp_path) not in section and "v1" not in last and "v2" not in last
+    said = cli.stdout.splitlines()[-1]
+    assert said.startswith(
+        f"the notes of 0.2.0 say that the changes since {previous} were not compared: "
+    )
+    assert "list the changes" not in cli.stdout
+
+
+def test_a_heading_that_only_looks_like_the_version_is_no_section_of_it(
+    model: Path, tmp_path: Path
+) -> None:
+    """The dots of a version are dots: a section `0x2y0` is not the section of `0.2.0`."""
+    path = model / "release" / NOTES
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text + "\n## 0x2y0 - 2026-10-27\n\n- A note.\n", encoding="utf-8")
+    build(model, tmp_path / "v2", "0.2.0", "2026-10-28")
+    assert "\n## 0.2.0 - 2026-10-28\n" in path.read_text(encoding="utf-8")

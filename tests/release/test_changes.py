@@ -149,7 +149,7 @@ def test_a_table_of_the_older_form_does_not_change_the_list(first: Path, tmp_pat
 
 
 def test_a_folder_that_is_no_release_is_not_compared(first: Path, tmp_path: Path) -> None:
-    with pytest.raises(changes.ChangesError, match="VERSION does not read"):
+    with pytest.raises(changes.ChangesError, match=r"^the previous release: VERSION does not read"):
         changes.compare(first, tmp_path)
 
 
@@ -499,3 +499,18 @@ def test_a_field_that_several_elements_name_is_listed_once(first: Path, tmp_path
     ]
     named = found[0].element.removeprefix("field qtrly.disclosure_code (named by ").split(", ")
     assert len(named) > 1 and all(n.split(" ")[0] in ("concept", "measure") for n in named)
+
+
+def test_a_text_that_left_a_list_is_shown_in_quotes(first: Path, tmp_path: Path) -> None:
+    def edit(data: dict[str, Any]) -> None:
+        concept = next(c for c in data["concepts"] if c["id"] == "ownership")
+        assert isinstance(concept["values"][0], str)
+        concept["values"] = concept["values"][1:]
+
+    values = next(c for c in load(first / LAYER).data["concepts"] if c["id"] == "ownership")[
+        "values"
+    ]
+    _, _, found = changes.compare(_next(first, tmp_path, LAYER, edit), first)
+    assert [(c.what, c.before, c.after) for c in found] == [
+        ("values: item removed", f'"{values[0]}"', None)
+    ]

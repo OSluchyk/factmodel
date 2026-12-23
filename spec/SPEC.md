@@ -216,7 +216,7 @@ One command, `fact`, with a few verbs. It is a small Python package run through 
 | `fact project` | Recompute derived values (labels, scope, generated tables) |
 | `fact --version` | The framework version and the schema version it reads |
 | `fact release --out <dir> --version <v>` | Build the readable release copy: complete partition, internal notes stripped, `VERSION`, append-only `RELEASE_NOTES.md`; refused on a failing gate or an equivalence drop |
-| `fact check --release <dir> [--previous <dir>]` | The reduced gate for a release: yaml, schema, references, privacy, and the release stage |
+| `fact check --release <dir> [--previous <dir>]` | The reduced gate for a release: yaml, schema, references, privacy, and the release stage. `--previous` is the folder of the previous release: a path that is no folder, or a folder without `VERSION`, ends the command with exit 2 before any stage runs |
 | `fact lookup --layer\|--entity\|--hazard <id>` | Print a layer with its joins resolved, an entity or a hazard, from a model or a release |
 | `fact equivalence run\|accept\|script` | Run a layer's consumer on its corpus and compare with the references (counts and outcomes only); accept a run (owner); write an owner-run live comparison script |
 | `fact export --target ossie\|dbt --layer <id> --out <dir>` | Export a semantic layer to another tool, with `EXPORT_NOTES.md` listing what the target cannot hold (`docs/exporters/round-trip-notes.md`) |

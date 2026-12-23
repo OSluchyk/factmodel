@@ -4,6 +4,7 @@ Columns and order follow spec/ALGORITHMS.md. Every file starts with the header l
 spec/VOCABULARY.md section 6, so nobody mistakes it for an authored file.
 """
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -183,8 +184,12 @@ def _records(model: Model, kind: str, entity: str, fact: str) -> list[EvidenceRe
 
 
 def _number(measurement: dict[str, float], key: str) -> int | None:
+    """A count of rows the record holds under the key: a whole number that is not negative.
+    None when the key is missing or holds anything else, which counts nothing."""
     value = measurement.get(key)
-    if value is None or value != int(value):
+    if value is None or isinstance(value, bool) or not math.isfinite(value):
+        return None
+    if value < 0 or value != int(value):
         return None
     return int(value)
 
@@ -227,23 +232,39 @@ def unmatched(model: Model, ref: str) -> Unmatched:
     total = _number(dict(rows.measurement), "row_count") if rows and rows.measurement else None
     keyed = _number(measured, "source_rows")
     left = _number(measured, "orphans_left")
+    # the rows without a partner are among the keyed rows, and those among the rows of the
+    # source: a record that says otherwise contradicts itself and holds no count
     without_target = (
         total - keyed + left
-        if total is not None and keyed is not None and left is not None and total >= keyed
+        if total is not None and keyed is not None and left is not None and left <= keyed <= total
         else None
     )
     filtered = not isinstance(rel.join, str) or _target_filtered(
         rel.join, source.id, rel.targets[0]
     )
-    without_source = None if filtered else _number(measured, "orphans_right")
-    target_rows = _number(measured, "target_rows")
     # a count of 0 over no rows shows nothing (D-032, D-037): a side of which the probe read
-    # no row holds no count, and neither does the target side of a record without target_rows
+    # no row holds no count
     return Unmatched(
         without_target if total else None,
-        without_source if target_rows or without_source else None,
+        None if filtered else _without_source(measured),
         match.pin,
     )
+
+
+def _without_source(measured: dict[str, float]) -> int | None:
+    """The target rows no source row points to, as a ``join_match`` record holds them. None
+    when the record read no target row, or does not say how many it read and counts none
+    without a source (D-037). None too when its counts contradict each other: more rows
+    without a source than target rows read, or a count that is no count of rows."""
+    without = _number(measured, "orphans_right")
+    if without is None:
+        return None
+    if "target_rows" not in measured:
+        return without or None
+    read = _number(measured, "target_rows")
+    if not read or without > read:
+        return None
+    return without
 
 
 def shipped_unmatched(root: Path, layer_path: str, ref: str) -> Unmatched:

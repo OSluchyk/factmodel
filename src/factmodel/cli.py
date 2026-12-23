@@ -786,11 +786,16 @@ def equivalence_run(
                 corpus=corpus,
             )
         else:
+            # checked when a comparison will run a query; a corpus compared as text alone
+            # reads no row for its verdict and goes on with any value (its record of whether
+            # a reference read a row is left out)
+            needed = harness.compares_rows(root.resolve(), model, layer_id, corpus)
+            url = sql_adapter.connection(source) if needed else sql_adapter.dsn(source)
             result = harness.run(
                 root.resolve(),
                 model,
                 layer_id,
-                url=sql_adapter.dsn(source),
+                url=url,
                 source=source.id,
                 dialect=dialect,
                 ran_on=day,

@@ -1,9 +1,10 @@
 """A connection string no engine can be made from is named in one line.
 
-``fact probe run``, ``fact snapshot`` and ``fact propose`` ended with a Python traceback when
-the environment variable of a source held a connection string whose driver is not installed,
-or text that is no URL. Now each ends with one line that names the variable and the cause,
-returns 1 and writes nothing. No part of the value is printed: it may hold a password.
+``fact probe run``, ``fact snapshot``, ``fact propose`` and ``fact equivalence run`` ended
+with a Python traceback when the environment variable of a source held a connection string
+whose driver is not installed, or text that is no URL. Now each ends with one line that names
+the variable and the cause, returns 1 and writes nothing. No part of the value is printed: it
+may hold a password.
 """
 
 import importlib.util
@@ -49,6 +50,7 @@ COMMANDS = {
     "snapshot": ["snapshot"],
     "propose keys": ["propose", "keys"],
     "propose joins": ["propose", "joins"],
+    "equivalence run": ["equivalence", "run", "--layer", "customer-purchases"],
 }
 
 

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from factmodel import vocabulary
+from factmodel.adapters.sql import engine_of
 from factmodel.core import fan_out
 from factmodel.equivalence import compare
 from factmodel.equivalence import fingerprint as prints
@@ -352,6 +353,12 @@ def setup(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -
     return Setup(layer, layer_dir, consumer, read_corpus(corpus), tables, corpus)
 
 
+def compares_rows(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -> bool:
+    """Whether the verdict of a run needs the engine: the corpus holds an item of a mode that
+    runs both queries. A corpus of ``same_predicate`` items alone is compared as text."""
+    return any(i.mode != "same_predicate" for i in setup(root, model, layer_id, corpus).items)
+
+
 def load_compile(root: Path, consumer: Consumer) -> Compile:
     """Import ``compile`` from the consumer's interface, ``<path>.py:<function>``."""
     if consumer.interface is None:
@@ -376,9 +383,12 @@ def _compile(fn: Compile, item: CorpusItem, layer: Layer) -> str | None:
 
 
 def _fetch(url: str, sql: str) -> list[tuple[Any, ...]] | None:
-    from sqlalchemy import create_engine, text
+    try:
+        from sqlalchemy import text
 
-    engine = create_engine(url)
+        engine = engine_of(url)
+    except Exception:  # an address no driver loads; the error text may quote it
+        return None
     try:
         with engine.connect() as conn:
             return [tuple(row) for row in conn.execute(text(sql)).fetchall()]
@@ -495,9 +505,7 @@ def _connects(url: str) -> bool:
     """Whether the engine at ``url`` answers. Never raises: an address no driver loads, or a
     host that does not answer, is False."""
     try:
-        from sqlalchemy import create_engine
-
-        engine = create_engine(url)
+        engine = engine_of(url)
         try:
             with engine.connect():
                 return True

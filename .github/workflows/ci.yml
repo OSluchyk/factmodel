@@ -55,10 +55,19 @@ jobs:
         run: uv run ruff format --check .
       - name: Types
         run: uv run mypy src
-      # the whole suite, examples on PostgreSQL and DuckDB included, on every core of the runner
+      # the shell that runs a rendered DuckDB probe script, named by version and digest
+      - name: DuckDB shell
+        run: |
+          scripts/ci/duckdb-shell.sh "$RUNNER_TEMP/duckdb-shell"
+          echo "$RUNNER_TEMP/duckdb-shell" >> "$GITHUB_PATH"
+      # the whole suite, examples on PostgreSQL and DuckDB included, on every core of the runner;
+      # -rs names each skipped test and why
       - name: Tests
-        run: uv run pytest -q -n auto
+        run: uv run pytest -q -n auto -rs
         env:
+          # the job provides every tool a test asks for, so a skip fails unless the test is
+          # marked as one that waits for a variable (tests/skips_plugin.py)
+          FACT_REQUIRE_TOOLS: "1"
           DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
           DO_NOT_TRACK: "1"
       - name: Build and check the package
@@ -99,9 +108,16 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: uv sync --locked
+      # the shell that runs a rendered DuckDB probe script, named by version and digest
+      - name: DuckDB shell
+        run: |
+          scripts/ci/duckdb-shell.sh "$RUNNER_TEMP/duckdb-shell"
+          echo "$RUNNER_TEMP/duckdb-shell" >> "$GITHUB_PATH"
       - name: Tests with the grids
-        run: uv run pytest -q -n auto
+        run: uv run pytest -q -n auto -rs
         env:
+          # as in `check`: a skip fails unless the test waits for a variable
+          FACT_REQUIRE_TOOLS: "1"
           DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
           DO_NOT_TRACK: "1"
           # fails the run when an issue code the source can produce was made by no test
@@ -132,8 +148,9 @@ jobs:
         run: uv sync --upgrade --python 3.13
       - name: Versions
         run: uv pip list
+      # no PostgreSQL and no DuckDB shell here, so a skip stays a skip; -rs names each one
       - name: Tests
-        run: uv run --no-sync pytest -q -n auto
+        run: uv run --no-sync pytest -q -n auto -rs
         env:
           DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
           DO_NOT_TRACK: "1"

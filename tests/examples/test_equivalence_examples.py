@@ -213,6 +213,7 @@ def _kept_rows(sql: str, inner: set[str]) -> str:
 REAL = os.environ.get("FACT_DSN_QCEW_REAL", "")
 
 
+@pytest.mark.opt_in("FACT_DSN_QCEW_REAL")
 @pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("case", ["chinook", "qcew", "qcew on the published rows"])
 def test_no_join_the_request_did_not_ask_for_removes_a_row(case: str, tmp_path: Path) -> None:

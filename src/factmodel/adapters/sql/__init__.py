@@ -15,6 +15,8 @@ under ``extensions.read_in_part``, as the ``export`` adapter does.
 """
 
 import os
+import sys
+import warnings
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -55,43 +57,87 @@ def connection(source: Source, env: Mapping[str, str] | None = None) -> str:
 
     Nothing connects. The message names the environment variable and the cause, and never any
     part of the value, which may hold a password; the error it was made from is dropped for
-    the same reason.
+    the same reason. A warning the driver gives about the value is not printed either, since
+    it names a part of the value: one line on standard error says that there is one.
     """
     url = dsn(source, env)
-    cause = _unusable(url)
+    cause, warned = _unusable(url)
     if cause:
         raise AdapterError(f"environment variable {source.dsn_env} {cause}")
+    if warned:
+        print(
+            f"environment variable {source.dsn_env} holds a connection string the driver "
+            "warns about, for example a parameter it does not know; the warning is not "
+            "printed, since it names a part of the value",
+            file=sys.stderr,
+        )
     return url
 
 
-def _unusable(url: str) -> str | None:
-    """Why no engine can be made from ``url``, or None when one can."""
+def engine_of(url: str) -> Any:
+    """An engine for ``url``. A warning the driver gives about the address is not printed: it
+    names a part of the connection string. ``connection`` says that there is one."""
+    from sqlalchemy import create_engine
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return create_engine(url)
+
+
+def _unusable(url: str) -> tuple[str | None, bool]:
+    """Why no engine can be made from ``url``, or None when one can; and whether the driver
+    gave a warning about it."""
     try:
         from sqlalchemy import create_engine
         from sqlalchemy.exc import ArgumentError, NoSuchModuleError
     except ImportError:
-        return "cannot be read: the sql adapter needs the extra: uv sync --extra sql"
+        return "cannot be read: the sql adapter needs the extra: uv sync --extra sql", False
+    cause: str | None = None
+    with warnings.catch_warnings(record=True) as told:
+        warnings.simplefilter("always")  # recorded, never printed and never raised
+        try:
+            create_engine(url).dispose()
+        except NoSuchModuleError:
+            cause = (
+                "names an engine that no installed driver serves: install the driver of the "
+                "engine, or correct the part before ://"
+            )
+        except ImportError as error:
+            module = f" (Python module {error.name})" if error.name else ""
+            cause = (
+                f"names a driver that is not installed{module}: install it, or name a driver "
+                "that is installed"
+            )
+        except ArgumentError:
+            cause = (
+                "does not hold a connection string: expected a URL such as "
+                "postgresql://user@host/database"
+            )
+        except Exception:  # the error text may quote the value; never keep it
+            cause = "holds a connection string no engine can be made from"
+    # a notice that a call will go away one day is about the code, not about the value
+    about_the_value = [
+        w
+        for w in told
+        if not issubclass(w.category, DeprecationWarning | PendingDeprecationWarning)
+    ]
+    return cause, bool(about_the_value)
+
+
+def _named(source: Source) -> str:
+    if source.dsn_env:
+        return f"environment variable {source.dsn_env}"
+    return f"the connection string of source {source.id!r}"
+
+
+def _opens(engine: Any) -> bool:
+    """Whether a connection opens. The error is dropped: its text names the user, the host or
+    the database, and may hold a part of a password."""
     try:
-        create_engine(url).dispose()
-    except NoSuchModuleError:
-        return (
-            "names an engine that no installed driver serves: install the driver of the "
-            "engine, or correct the part before ://"
-        )
-    except ImportError as error:
-        module = f" (Python module {error.name})" if error.name else ""
-        return (
-            f"names a driver that is not installed{module}: install it, or name a driver "
-            "that is installed"
-        )
-    except ArgumentError:
-        return (
-            "does not hold a connection string: expected a URL such as "
-            "postgresql://user@host/database"
-        )
-    except Exception:  # the error text may quote the value; never keep it
-        return "holds a connection string no engine can be made from"
-    return None
+        with engine.connect():
+            return True
+    except Exception:
+        return False
 
 
 def _target(source: Source, database: str | None) -> str:
@@ -226,7 +272,7 @@ class SqlAdapter:
 
     def reflect(self, source: Source, url: str, taken_on: str | None = None) -> Snapshot:
         try:
-            from sqlalchemy import create_engine, inspect
+            from sqlalchemy import inspect
             from sqlalchemy.exc import SQLAlchemyError
         except ImportError as error:
             raise AdapterError("the sql adapter needs the extra: uv sync --extra sql") from error
@@ -234,8 +280,16 @@ class SqlAdapter:
         if engine_name is None:
             raise AdapterError(f"source {source.id!r} names no engine")
         enforced = enforces_foreign_keys(engine_name)
-        engine = create_engine(url)
+        engine = engine_of(url)
+        unread = False
         try:
+            # asked first and apart: a database that cannot be opened is no dialect that cannot
+            # reflect, and the standard views would only meet the same error
+            if not _opens(engine):
+                raise AdapterError(
+                    f"{_named(source)} holds a connection string the database cannot be "
+                    "opened with: it could not be reached, or it refused the login or a parameter"
+                )
             try:
                 insp = inspect(engine)
                 tables, views = insp.get_table_names(), insp.get_view_names()
@@ -243,10 +297,18 @@ class SqlAdapter:
                 objects += [_object(insp, v, "view", enforced) for v in sorted(views)]
                 lost: list[str] = []
             except (SQLAlchemyError, NotImplementedError):
-                objects, lost = _standard_objects(engine, enforced)
+                try:
+                    objects, lost = _standard_objects(engine, enforced)
+                except SQLAlchemyError:  # the error text may quote the address; never keep it
+                    unread = True
             database = engine.url.database
         finally:
             engine.dispose()
+        if unread:
+            raise AdapterError(
+                f"the catalog of source {source.id!r} could not be read, neither by the "
+                "dialect nor from the standard INFORMATION_SCHEMA views"
+            )
         # the keys first: a key lost with a column the model cannot hold is told by read_in_part
         partly = sorted(set(unheld(objects)))
         target = _target(source, database)
@@ -279,9 +341,9 @@ def measure(url: str, queries: list[tuple[str, str]]) -> list[dict[str, Any]]:
     Values are kept only when they are numbers; a failed query records ``QUERY FAILED`` and the
     run goes on, as the rendered scripts do.
     """
-    from sqlalchemy import create_engine, text
+    from sqlalchemy import text
 
-    engine = create_engine(url)
+    engine = engine_of(url)
     results: list[dict[str, Any]] = []
     try:
         for probe_id, sql in queries:

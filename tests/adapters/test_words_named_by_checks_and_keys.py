@@ -16,7 +16,7 @@ from sqlglot.dialects.dialect import Dialect
 
 from factmodel.adapters import git
 from factmodel.adapters.base import AdapterError
-from factmodel.adapters.git import read_ddl
+from factmodel.adapters.git import read_ddl, words
 from tests.adapters.helpers import PG_DSN, needs_pg
 
 WHOLE = os.environ.get("FACT_NAME_GRID") == "1"
@@ -284,7 +284,8 @@ def test_an_item_that_may_be_an_index_is_held_and_its_table_is_listed(
     assert _duckdb(text) is None
     held, in_part, not_read = _read(text, dialect)
     assert held is not None
-    assert (held[0], in_part, not_read) == (["id", "c", item.split()[0]], ["t"], [])
+    name = words.held(item.split()[0], dialect)  # PostgreSQL holds it in lower case (D-048)
+    assert (held[0], in_part, not_read) == (["id", "c", name], ["t"], [])
 
 
 @pytest.mark.parametrize("text", WORDS_IN_A_TYPE)
@@ -395,10 +396,15 @@ def test_the_word_as_an_operator_stays_one(dialect: str) -> None:
     assert _duckdb(text) == want
 
 
-@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
-def test_the_case_the_file_writes_is_kept(dialect: str) -> None:
+def test_the_case_the_file_writes_is_kept() -> None:
     text = "CREATE TABLE t (Alter INT CHECK (ALTER > 0), DROP INT, UNIQUE (DROP, Alter));"
-    assert _read(text, dialect) == ((["Alter", "DROP"], [("unique", ("DROP", "Alter"))]), [], [])
+    assert _read(text, "duckdb") == ((["Alter", "DROP"], [("unique", ("DROP", "Alter"))]), [], [])
+
+
+def test_postgres_holds_the_word_in_lower_case() -> None:
+    """D-048: a name without quotes is read as PostgreSQL holds it, also one that is a word."""
+    text = "CREATE TABLE t (Alter INT CHECK (ALTER > 0), DROP INT, UNIQUE (DROP, Alter));"
+    assert _read(text, "postgres") == ((["alter", "drop"], [("unique", ("drop", "alter"))]), [], [])
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "duckdb"])

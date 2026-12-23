@@ -496,14 +496,14 @@ def test_a_key_from_another_file_on_such_a_column_is_left_out_in_the_snapshot(
 
 def test_a_foreign_table_read_by_its_items_is_external() -> None:
     ddl = (
-        "CREATE FOREIGN TABLE public.f (\n    id integer,\n    b interval day to second(3)\n)\n"
+        "CREATE FOREIGN TABLE public.f (\n    id integer,\n    b oid[]\n)\n"
         "SERVER s\nOPTIONS (table_name 'x');\n"
     )
     objects, _, in_part = _read(ddl, "postgres")
     assert objects["f"]["object_type"] == "external"
     assert [(f["name"], f["type"]) for f in objects["f"]["fields"]] == [
         ("id", "integer"),
-        ("b", "interval day to second"),
+        ("b", "oid"),
     ]
     assert in_part == ["f.b"]
 

@@ -254,10 +254,12 @@ def test_a_release_checked_without_the_previous_one_says_so(tmp_path: Path) -> N
     assert out[at + 1] == f"      not checked: RELEASE_NOTES.md: {NOTES} ({why})"
     assert out[at + 2] == f"      not checked: registers: {IDS} ({why})"
     second = _release(tmp_path, "model", "0.2.0")
+    # the Chinook example holds no register entry: the comparison of the IDs had nothing to read
+    none = NotChecked("release", "registers", IDS, "the previous release gives no register ID")
     both = check(second, previous=first)
-    assert both.passed and both.not_checked == []
+    assert both.passed and both.not_checked == [none]
     cli = runner.invoke(app, ["check", "--release", str(second), "--previous", str(first)])
-    assert cli.exit_code == 0 and "not checked" not in cli.output
+    assert cli.exit_code == 0 and cli.output.count("not checked") == 1
 
 
 def test_a_previous_release_without_notes_says_so(tmp_path: Path) -> None:
@@ -267,4 +269,7 @@ def test_a_previous_release_without_notes_says_so(tmp_path: Path) -> None:
     report = check(second, previous=first)
     assert report.passed
     why = "the previous release has no RELEASE_NOTES.md"
-    assert report.not_checked == [NotChecked("release", "RELEASE_NOTES.md", NOTES, why)]
+    assert report.not_checked == [
+        NotChecked("release", "RELEASE_NOTES.md", NOTES, why),
+        NotChecked("release", "registers", IDS, "the previous release gives no register ID"),
+    ]

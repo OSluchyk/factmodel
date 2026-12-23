@@ -34,7 +34,8 @@ def _strings(node: Any, location: list[str | int]) -> Iterator[tuple[list[str | 
 
 
 def _texts(kind: str, data: dict[str, Any]) -> Iterator[tuple[list[str | int], str]]:
-    for i, record in enumerate(data.get("records") or []):
+    records = data.get("records")
+    for i, record in enumerate(records if isinstance(records, list) else []):
         if isinstance(record, dict):
             for key in RECORD_TEXT:
                 if isinstance(record.get(key), str):

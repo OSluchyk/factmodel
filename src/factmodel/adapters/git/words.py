@@ -51,6 +51,29 @@ def is_a(dialect: str, *families: type[Dialect]) -> bool:
     return isinstance(Dialect.get_or_raise(dialect), families)
 
 
+_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+@lru_cache(maxsize=64)
+def folds(dialect: str) -> bool:
+    """Whether the engine of a dialect holds a name written without quotes in other letters
+    than the file writes, and the reader writes it so (D-048). PostgreSQL holds it in lower
+    case. Only the dialect ``postgres`` itself: one derived from it is read as written, and so
+    is every other dialect, also one whose engine folds to upper case (Oracle, Snowflake)."""
+    return bool(dialect) and type(Dialect.get_or_raise(dialect)) is Postgres
+
+
+def held(written: str, dialect: str) -> str:
+    """The name the engine holds for a name written without quotes. PostgreSQL folds the
+    letters A to Z and, in a database encoded as UTF-8, no other letter."""
+    return written.translate(_LOWER) if folds(dialect) else written
+
+
+def name_of(tok: Token, dialect: str) -> str:
+    """The name a token gives: a quoted name as written, a word as the engine holds it."""
+    return tok.text if tok.token_type == TokenType.IDENTIFIER else held(tok.text, dialect)
+
+
 def word(tok: Token) -> str:
     """The word a token is, in capitals; empty for a string or a quoted name."""
     return "" if tok.token_type in NO_WORD else tok.text.upper()
@@ -113,7 +136,7 @@ def read_name(tokens: list[Token], k: int, dialect: str) -> tuple[tuple[str, ...
         if k < len(tokens) and tokens[k].token_type == TokenType.DOT and parts:
             parts.append("")  # db..name
         elif k < len(tokens) and _named(tokens[k]):
-            text = mark + tokens[k].text
+            text = mark + name_of(tokens[k], dialect)
             k += 1
             while (
                 k + 1 < len(tokens)
@@ -585,7 +608,8 @@ def _action(
         elif words_at(rest, 0, "PRIMARY", "KEY"):
             say("drop_key", primary=True)
         elif first == "UNIQUE" and len(rest) > 1 and rest[1].token_type == TokenType.L_PAREN:
-            say("drop_key", columns=tuple(t.text for t in rest[2 : closing(rest, 1)] if _named(t)))
+            columns = tuple(name_of(t, dialect) for t in rest[2 : closing(rest, 1)] if _named(t))
+            say("drop_key", columns=columns)
         elif _of_a_key(rest, dialect):
             say("drop_key", name=_last(read_name(rest, k, dialect)[0]))
         elif first == "COLUMN" or rest[0].token_type == TokenType.L_PAREN:
@@ -607,7 +631,7 @@ def _action(
             if word(names[0]) == "ALL":
                 say(what, every=True, foreign_only=True)
             else:
-                say(what, name=names[0].text, foreign_only=True)
+                say(what, name=name_of(names[0], dialect), foreign_only=True)
         return
     if verb == "RENAME" and first in ("CONSTRAINT", "INDEX", "KEY"):
         if _of_a_key(rest, dialect):
@@ -669,7 +693,8 @@ def _key_target(rest: list[Token], k: int, dialect: str) -> dict[str, Any] | Non
         return {"primary": True, "end": k + 2}
     if words_at(rest, k, "UNIQUE") and k + 1 < len(rest) and rest[k + 1].token_type in OPEN:
         end = closing(rest, k + 1)
-        return {"columns": tuple(t.text for t in rest[k + 2 : end] if _named(t)), "end": end + 1}
+        columns = tuple(name_of(t, dialect) for t in rest[k + 2 : end] if _named(t))
+        return {"columns": columns, "end": end + 1}
     return None
 
 
@@ -722,7 +747,7 @@ def key_part(tokens: list[Token], dialect: str) -> tuple[str | None, bool]:
                 k = closing(tokens, k) + 1
         else:
             return None, False
-    return tokens[0].text, prefix
+    return name_of(tokens[0], dialect), prefix
 
 
 def _index_columns(tokens: list[Token], k: int, dialect: str) -> tuple[list[str], bool] | None:

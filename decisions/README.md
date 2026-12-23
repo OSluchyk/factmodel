@@ -67,5 +67,6 @@ The records were curated once, for the first public release; the development his
 | [D-042](D-042-a-rule-with-one-row-per-thing.md) | An entity with one row per thing may have a current-row rule | accepted | 2026-12-22 |
 | [D-044](D-044-a-probe-run-in-which-a-probe-failed.md) | A probe run in which a probe failed is not a success and keeps the counts of the day | accepted | 2026-12-23 |
 | [D-047](D-047-what-a-list-of-lists-holds.md) | What a list of lists holds is read from its type text | accepted | 2026-12-23 |
+| [D-048](D-048-postgresql-names-in-lower-case.md) | The DDL reader writes an unquoted PostgreSQL name in lower case | accepted | 2026-12-23 |
 
 D-003 and D-008 were withdrawn before the first release.

@@ -37,6 +37,8 @@ Small model repositories for what public datasets do not show. Each folder holds
 | [`layer-free-sql-join`](layer-free-sql-join/README.md) | - (D-019) | schema, references |
 | [`layer-missing-hazard`](layer-missing-hazard/README.md) | - (D-019) | layers |
 | [`layer-unresolved-join`](layer-unresolved-join/README.md) | - (D-019) | layers |
+| [`layer-rows-picked-by-join`](layer-rows-picked-by-join/README.md) | - (D-053) | pass |
+| [`layer-rows-not-picked`](layer-rows-not-picked/README.md) | - (D-053) | layers |
 | [`layer-accepted-inconsistent`](layer-accepted-inconsistent/README.md) | - (D-021) | layers |
 | [`layer-untested`](layer-untested/README.md) | - (D-023) | pass |
 | [`layer-untested-unknown`](layer-untested-unknown/README.md) | - (D-023) | layers |

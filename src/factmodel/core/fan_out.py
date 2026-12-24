@@ -208,6 +208,18 @@ def answers(model: Model, layer: Layer) -> list[Answer]:
     return out
 
 
+def joins_to(model: Model, layer: Layer, entity: str) -> list[str]:
+    """Refs of the joins of the layer that reach ``entity`` as their target from another
+    entity: what may pick its rows (D-053). A target set that holds the entity is among them."""
+    return [
+        ref
+        for ref in layer.joins or []
+        if (pair := model.relationships.get(ref)) is not None
+        and entity in pair[1].targets
+        and pair[0].id != entity
+    ]
+
+
 def second_paths(model: Model, layer: Layer) -> list[tuple[str, str]]:
     """(join, entity) for every join of the layer that reaches an entity the joins before it
     already reach: a second path, or a self-reference (one entity in two roles)."""

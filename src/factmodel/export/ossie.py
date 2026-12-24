@@ -256,6 +256,11 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
     for item in layer.entities:
         entity = model.entities[item.entity]
         own = _source_dialect(model, entity.id)
+        reads: dict[str, Any] = {
+            "current_row_rule": item.current_row_rule or entity.keys.current_row_rule
+        }
+        if item.picked_by_join:  # the entity has a rule, and it does not apply here (D-053)
+            reads = {"current_row_rule": None, "rows": item.rows}
         fields = []
         for fld in entity.fields:
             address = fld.path or fld.name
@@ -285,7 +290,7 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
                     spec,
                     {
                         "evidence_status": status_of(model, entity.id),
-                        "current_row_rule": item.current_row_rule or entity.keys.current_row_rule,
+                        **reads,
                         "default_filters": list(item.default_filters or []),
                     },
                 ),

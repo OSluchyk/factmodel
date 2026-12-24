@@ -50,6 +50,8 @@ COMPUTED = frozenset(
 )
 # what a source file says that changes how SQL over its entities is written
 SOURCE_KEYS = ("engine", "dialect")
+# what picks the rows of an entity of a layer that does not say it (vocabulary layer_rows)
+ROWS = "current_row_rule"
 # keys of an entity file that say what the data holds; see _keys
 STATEMENTS = ("keys",)
 NOT_COMPARED = (
@@ -421,7 +423,11 @@ def _layer(
             elif name not in before:
                 out.append(Change(ADDED, layer, element, "new in the layer"))
             else:
-                out += _keys(layer, element, before[name], after[name], skip=(key,))
+                was_item, now_item = before[name], after[name]
+                if kind == "entity":
+                    # an item that does not say what picks its rows says the default (D-053)
+                    was_item, now_item = ({"rows": ROWS} | i for i in (was_item, now_item))
+                out += _keys(layer, element, was_item, now_item, skip=(key,))
                 if kind == "entity" and name in old.entities and name not in new.entities:
                     what = "its entity file is no longer in the release"
                     out.append(Change(REMOVED, layer, element, what))

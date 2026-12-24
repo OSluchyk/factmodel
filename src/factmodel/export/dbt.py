@@ -131,6 +131,37 @@ def _key(entity: Entity) -> str:
     return " || '|' || ".join(entity.keys.primary)
 
 
+@dataclass(frozen=True)
+class _Thing:
+    """The one field that names a thing in a table that may hold several rows for it, why the
+    model says so, and what to state when it is not so."""
+
+    field: str
+    why: str
+    otherwise: str | None = None
+
+
+def _thing(entity: Entity) -> _Thing | None:
+    """``version_of``, or the first unique key where that is absent, as the
+    ``current_row_ties`` probe reads it: a key that holds only under the current-row rule."""
+    keys = entity.keys
+    named = keys.version_of or (keys.unique or [[]])[0]
+    if len(named) != 1 or keys.versions == "none":
+        return None
+    field = named[0]
+    if keys.version_of:
+        return _Thing(field, f"keys.versions: {keys.versions}")
+    if named == keys.primary:
+        return None  # key_duplicates tests it on the whole table
+    if keys.versions is not None:
+        otherwise = f"when {field} is not the key of the thing, state keys.version_of"
+        return _Thing(field, f"keys.versions: {keys.versions}", otherwise)
+    if keys.current_row_rule is not None:
+        otherwise = f"when the table holds one row per {field}, state keys.versions: none"
+        return _Thing(field, "keys.current_row_rule picks one of its rows", otherwise)
+    return None
+
+
 def _repeating(model: Model, entities: list[Entity], links: list[_Join]) -> dict[Column, list[str]]:
     """Each column the model says holds a value more than once, with every reason it gives."""
     known: dict[Column, list[str]] = {}
@@ -139,10 +170,8 @@ def _repeating(model: Model, entities: list[Entity], links: list[_Join]) -> dict
         if keys.expected is not None and keys.primary:
             why = f"keys.expected.duplicate_keys: {keys.expected.duplicate_keys}"
             known[entity.id, _key(entity)] = [why]
-        # the key of the thing, as the current_row_ties probe reads it
-        thing = keys.version_of or (keys.unique or [[]])[0]
-        if keys.versions not in (None, "none") and len(thing) == 1:
-            known.setdefault((entity.id, thing[0]), []).append(f"keys.versions: {keys.versions}")
+        if (thing := _thing(entity)) is not None:
+            known.setdefault((entity.id, thing.field), []).append(thing.why)
     for link in links:
         reasons, columns = _measured(model, link), [link.one]
         if (rows := link.rel.rows_with_more_than_one) is not None:
@@ -252,6 +281,9 @@ class _Ends:
                 f". MetricFlow refuses a query that reads another field of {entity_id} through "
                 f"{readers}; for that, {remedy} and export again"
             )
+            thing = _thing(self.entities[entity_id])
+            if thing is not None and thing.otherwise and self.known.get(column) == [thing.why]:
+                text += f"; {thing.otherwise}"
         self.out.warnings.append(text)
         name = self.names[column, unknown]
         (end,) = [e for e in self.found[entity_id] if e["name"] == name]

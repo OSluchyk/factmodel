@@ -206,18 +206,68 @@ def test_a_field_that_no_key_declares_is_foreign(
     _parse(result, "chinook", tmp_path)
 
 
-@pytest.mark.parametrize("named", [{"version_of": ["GenreId"]}, {}], ids=["version_of", "unique"])
-def test_the_key_of_a_thing_with_versions_is_foreign(named: dict[str, Any], tmp_path: Path) -> None:
-    """The first unique key names the thing when ``version_of`` does not."""
+RULE = "valid_to IS NULL"
+SEVERAL_ROWS = {"primary": ["GenreId", "Name"], "unique": [["GenreId"]], "current_row_rule": RULE}
 
-    def genre(data: dict[str, Any]) -> None:
-        keys = {"primary": ["GenreId", "Name"], "unique": [["GenreId"]], "versions": "per_change"}
-        data["keys"] |= keys | named
 
-    result = dbt.export(_copy(tmp_path, "chinook", genre=genre), LAYERS["chinook"])
+@pytest.mark.parametrize(
+    ("stated", "why", "otherwise"),
+    [
+        ({"versions": "per_change", "version_of": ["GenreId"]}, "keys.versions: per_change", ""),
+        (
+            {"versions": "per_snapshot"},
+            "keys.versions: per_snapshot",
+            "; when GenreId is not the key of the thing, state keys.version_of",
+        ),
+        (
+            {},
+            "keys.current_row_rule picks one of its rows",
+            "; when the table holds one row per GenreId, state keys.versions: none",
+        ),
+    ],
+    ids=["version_of", "versions", "a rule and no versions"],
+)
+def test_the_key_of_a_thing_with_several_rows_is_foreign(
+    stated: dict[str, Any], why: str, otherwise: str, tmp_path: Path
+) -> None:
+    """Such a key holds a value once only under the current-row rule, and the export does not
+    carry the rule. The first unique key names the thing when ``version_of`` does not."""
+    result = dbt.export(_versioned(tmp_path, stated), LAYERS["chinook"])
     assert _ends(result, "chinook")["genre"]["genre_genreid"] == ("foreign", "GenreId")
     (note,) = result.warnings
-    assert "the model knows that it repeats (keys.versions: per_change)" in note
+    assert f"the model knows that it repeats ({why})" in note
+    assert note.endswith(f"join to it and export again{otherwise}")
+
+
+@pytest.mark.parametrize(
+    ("stated", "name"),
+    [
+        ({"versions": "none"}, "genre_genreid"),
+        ({"current_row_rule": None}, "genre_genreid"),
+        ({"primary": ["GenreId"]}, "genre"),
+        ({"versions": "per_change", "version_of": ["Name"]}, "genre_genreid"),
+    ],
+    ids=["one row per thing", "no rule", "the primary key", "another field names the thing"],
+)
+def test_a_key_of_the_whole_table_is_trusted(
+    stated: dict[str, Any], name: str, tmp_path: Path
+) -> None:
+    result = dbt.export(_versioned(tmp_path, stated), LAYERS["chinook"])
+    kind, column = _ends(result, "chinook")["genre"][name]
+    assert (kind, column) == ("primary" if name == "genre" else "unique", "GenreId")
+    assert result.warnings == []
+
+
+def _versioned(tmp_path: Path, stated: dict[str, Any]) -> Model:
+    def genre(data: dict[str, Any]) -> None:
+        data["fields"].append(_field("valid_to"))
+        data["keys"] = SEVERAL_ROWS | stated
+
+    def layer(data: dict[str, Any]) -> None:
+        item = next(e for e in data["entities"] if e["entity"] == "genre")
+        item["current_row_rule"] = (SEVERAL_ROWS | stated)["current_row_rule"]
+
+    return _copy(tmp_path, "chinook", genre=genre, layer=layer)
 
 
 def two_rows(data: dict[str, Any]) -> None:

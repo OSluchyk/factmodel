@@ -233,11 +233,11 @@ class OrphanBound(Strict):
 
 
 class Keys(Strict):
-    primary: Annotated[list[FieldName], Unique]
-    unique: list[Annotated[list[FieldName], Field(min_length=1), Unique]] | None = None
+    primary: Annotated[list[FieldAddress], Unique]
+    unique: list[Annotated[list[FieldAddress], Field(min_length=1), Unique]] | None = None
     current_row_rule: Text | None = None
     versions: EntityVersions | None = None
-    version_of: Annotated[list[FieldName], Field(min_length=1), Unique] | None = None
+    version_of: Annotated[list[FieldAddress], Field(min_length=1), Unique] | None = None
     expected: KeyBound | None = None
 
     @property
@@ -276,7 +276,7 @@ class ScopeAdmission(Strict):
 class Relationship(Strict):
     key: Slug
     to: Slug | Annotated[list[Slug], Field(min_length=2), Unique]
-    discriminator: FieldName | None = None
+    discriminator: FieldAddress | None = None
     # absent only on an unresolved relationship
     join: Join | Annotated[dict[Slug, Join], Field(min_length=1)] | None = None
     meaning: Text
@@ -288,7 +288,7 @@ class Relationship(Strict):
     hazards: HazardRefs | None = None
     evidence: EvidenceRefs | None = None
     expected: OrphanBound | None = None
-    first_period: FieldName | None = None
+    first_period: FieldAddress | None = None
 
     @model_validator(mode="after")
     def _rules(self) -> Self:

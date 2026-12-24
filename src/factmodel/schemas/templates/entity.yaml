@@ -19,15 +19,17 @@ properties:
     required: [primary]
     properties:
       primary:
-        description: Field names of the primary key; empty when the entity has none.
+        description: >-
+          The fields of the primary key, each by its name, or by its path when nested (D-050);
+          empty when the entity has none.
         type: array
-        items: {$ref: "#/$defs/field_name"}
+        items: {$ref: "#/$defs/field_address"}
         uniqueItems: true
       unique:
         type: array
         items:
           type: array
-          items: {$ref: "#/$defs/field_name"}
+          items: {$ref: "#/$defs/field_address"}
           minItems: 1
           uniqueItems: true
       current_row_rule:
@@ -45,7 +47,7 @@ properties:
           The fields that name one thing, whatever its version; the current_row_ties probe
           groups by them. Only with versions other than none.
         type: array
-        items: {$ref: "#/$defs/field_name"}
+        items: {$ref: "#/$defs/field_address"}
         minItems: 1
         uniqueItems: true
       expected:
@@ -128,7 +130,7 @@ $defs:
             items: {$ref: "#/$defs/slug"}
             minItems: 2
             uniqueItems: true
-      discriminator: {$ref: "#/$defs/field_name"}
+      discriminator: {$ref: "#/$defs/field_address"}
       join:
         description: One join, or for a target set a map from each target to its join.
         oneOf:
@@ -169,7 +171,7 @@ $defs:
           For a self-reference to the row one period earlier: the field that holds the period.
           Rows of the first period in the source have no earlier row there and are left out of
           the probes (D-026).
-        $ref: "#/$defs/field_name"
+        $ref: "#/$defs/field_address"
     allOf:
       - if:
           required: [to]

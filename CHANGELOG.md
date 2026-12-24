@@ -4,6 +4,26 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **A key of an entity may name a nested field, by its path (D-050, #178).** An entity could not state a key on a nested field. The schema took a name without a dot in `keys.primary`, in each key of `keys.unique`, in `keys.version_of` and in `first_period` and `discriminator` of a relationship, so the path was refused. The bare name passed the gate in the first three and the `key_duplicates` probe then read a column the table does not have; in the other two the bare name was refused as well. Now all five take the name of a top-level field or the path of a nested one, as `anchor_reference.field` and a join do:
+
+  ```yaml
+  keys:
+    primary:
+    - context.user_id   # was refused by the schema
+  fields:
+  - name: user_id
+    path: context.user_id
+  ```
+
+  The probes read the path (`t.context.user_id`). They are written only for a dialect that reads nested paths, which today is BigQuery; for any other dialect `fact probe generate` lists the key as skipped with the reason `nested field on this dialect`, as it does for a nested anchor field. The SQL for BigQuery was rendered and read, not run on BigQuery.
+
+  **What changes for a model that exists**
+
+  - A model that wrote the bare name of a nested field (`- user_id` above) in `keys.primary`, in a key of `keys.unique` or in `first_period` passed and now fails the `references` stage. The finding gives the path to write: `entity 'web_events' has no field 'user_id'; the nested field of that name is written by its path, 'context.user_id' [missing_field]`. Write the path. Its key probe read a column that is not there, so no result of it can have been right; generate the probes again.
+  - A model with no key on a nested field is not touched: no probe, no finding and no file changes.
+  - The schema of an entity takes a dot in the five places and nothing else changes in it. The schema version stays 2.5.0.
+  - `fact lookup` and the exports print the path of such a key.
+
 - **`fact release --previous <dir>` writes what changed for a consumer into the notes of the new release (#13).** The list that `fact check --release --previous` prints was seen only by a reader who has both releases and runs the command. The notes travel with the release and are read without the tool, and they held file counts, versions and one line per layer. With `--previous`, the folder of the previous release, the new section of `RELEASE_NOTES.md` now ends with a sentence that names that release and the list as the command prints it, each line indented by four spaces, so that no text of a model is read as Markdown or as a heading of the notes.
 
   - Without `--previous` a section is as before. A section that exists is never written again, also with `--previous`: the command says so.

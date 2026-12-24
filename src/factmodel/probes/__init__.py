@@ -204,7 +204,10 @@ def generate(
                 False,
             )
         )
-        if entity.keys.primary:
+        key_nested = any("." in k for k in entity.keys.primary)
+        if key_nested and dialect not in nested_dialects():
+            skipped.append(Skipped(f"{entity_id} key", "nested field on this dialect"))
+        elif entity.keys.primary:
             probes.append(
                 _doc(
                     "key_duplicates",
@@ -220,7 +223,7 @@ def generate(
                             else 0
                         }
                     },
-                    False,
+                    key_nested,
                 )
             )
         rule = entity.keys.current_row_rule
@@ -228,8 +231,11 @@ def generate(
         # version field can never tie after the rule
         keys = entity.keys.version_of or (entity.keys.unique or [entity.keys.primary])[0]
         condition = _rule(rule, dialect) if rule and keys else None
+        ties_nested = any("." in k for k in keys)
         if isinstance(condition, str):
             skipped.append(Skipped(f"{entity_id} current_row_rule", condition))
+        elif condition is not None and ties_nested and dialect not in nested_dialects():
+            skipped.append(Skipped(f"{entity_id} current_row_rule", "nested field on this dialect"))
         elif condition is not None:
             probes.append(
                 _doc(
@@ -240,7 +246,7 @@ def generate(
                     build.current_row_ties(name, keys, condition),
                     dialect,
                     {"tied_keys": {"max": 0}},
-                    False,
+                    ties_nested,
                 )
             )
         anchor = entity.anchor_reference
@@ -299,6 +305,10 @@ def generate(
                 skipped.append(Skipped(ref, str(error)))
                 continue
             if parsed.expression:
+                nested = rel.first_period is not None and "." in rel.first_period
+                if nested and dialect not in nested_dialects():
+                    skipped.append(Skipped(ref, "nested field on this dialect"))
+                    continue
                 try:
                     match, fan = _expression_queries(
                         rel.join, entity_id, target, name, rel.first_period
@@ -306,7 +316,6 @@ def generate(
                 except joins.JoinError as error:
                     skipped.append(Skipped(ref, str(error)))
                     continue
-                nested = False
             else:
                 ends = pairs(rel.join, entity_id, rel.targets[0])
                 if ends is None:

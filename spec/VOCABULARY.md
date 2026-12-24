@@ -333,9 +333,9 @@ A **relationship** is an authored link from one entity (the one whose file holds
 | --- | --- | --- |
 | `key` | Slug, unique within the source entity (D-002). | `placed-by` |
 | `to` | One target entity, or a **target set**: a list of at least two targets, chosen per row by a discriminator or per tenant. | `users` |
-| `discriminator` | A field of the source. With a target set, it selects the target per row; without it, the target is chosen per tenant. With a single target, it names the source field the target's meaning depends on (QCEW: `agglvl_code` gives the level of `industry_code`). The loader checks that the field exists on the source. | `owner_type`, `agglvl_code` |
+| `discriminator` | A field of the source. With a target set, it selects the target per row; without it, the target is chosen per tenant. With a single target, it names the source field the target's meaning depends on (QCEW: `agglvl_code` gives the level of `industry_code`). The loader checks that the field exists on the source. A nested field is named by its path (D-050). | `owner_type`, `agglvl_code` |
 | `expected` | Optional. A bound that is not zero for the relationship's `join_match` probe: `orphans_left`, the number of source rows known to have no target row, and a required `reason` (D-025). `keys` may carry the same for `duplicate_keys`. | `{orphans_left: 53, reason: ...}` |
-| `first_period` | Optional, for a self-reference to the row one period earlier: the field that holds the period. Rows of the first period in the source are left out of the probes (D-026). | `year` |
+| `first_period` | Optional, for a self-reference to the row one period earlier: the field that holds the period. Rows of the first period in the source are left out of the probes (D-026). A nested field is named by its path (D-050). | `year` |
 | `join` | The join condition, in `<entity>.<field> = <entity>.<field>` form (`AND` for composite keys), or a boolean SQL expression in sqlglot's neutral dialect whose columns are all `<entity>.<field>` of the source and the target (D-017); for a self-reference, the left operand of each top-level comparison is the source row. For a target set, a map from each target to its join. Required, except on an `unresolved` relationship, which may omit it when the join is not known. | `orders.user_id = users.id`; `substr(industry.industry_code, 1, 2) = sector.industry_code` |
 | `meaning` | One sentence on what the link means. | `The customer who placed the order.` |
 | `mechanism` | How the link exists (see below). | `inferred_join` |
@@ -421,6 +421,8 @@ Example: `versions: per_change` with `current_row_rule: valid_to IS NULL` on a p
 - per_change
 - per_snapshot
 ```
+
+**The fields of a key.** `keys.primary`, each key of `keys.unique` and `keys.version_of` name fields of the entity: a top-level field by its `name`, a nested field by its `path` (`context.user_id`), never by its bare name (D-050). A name that is no field of the entity is a `missing_field` finding. The probes of a key that holds a path are written only for a dialect that reads nested paths; for any other, `fact probe generate` lists the key as skipped.
 
 **The key of the thing.** `keys.version_of` lists the fields that name one thing, whatever its version. It is optional, names fields of the entity, and is allowed only with `versions` of `per_change` or `per_snapshot`. The primary key of such a table often holds the version field too (`product_id, valid_from`), so it can never tie after the rule. With `version_of: [product_id]`, `fact probe generate` groups the `current_row_ties` probe by these fields; without it, by the first `unique` key, or by the primary key when there is none.
 

@@ -77,5 +77,6 @@ The records were curated once, for the first public release; the development his
 | [D-052](D-052-a-join-target-that-repeats.md) | An inclusion to a target that repeats is measured in two bounded cases and listed apart | accepted | 2026-12-24 |
 | [D-054](D-054-a-join-with-no-equality-is-counted-from-the-source.md) | A join with no equality between the ends is counted from the source too | accepted | 2026-12-24 |
 | [D-055](D-055-join-candidates-at-the-low-end-of-a-key.md) | A join candidate at the low end of its target key is listed apart | accepted | 2026-12-24 |
+| [D-056](D-056-a-join-with-rows-known-to-meet-more-than-one.md) | A join with rows known to meet more than one target row repeats its source | accepted | 2026-12-24 |
 
 D-003 and D-008 were withdrawn before the first release.

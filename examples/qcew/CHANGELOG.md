@@ -2,6 +2,12 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-24 - Schemas 2.6.0
+
+**Why.** FactModel lets a relationship state how many source rows meet more than one target row (`expected.repeated_rows`), so its schemas are at 2.6.0. This example states no such bound, and no other file changes.
+
+- `factmodel.yaml`: `schema_version` 2.6.0.
+
 ## 2026-12-22 - The report says what the layer answers of the joins that repeat a measure
 
 **Why.** The report listed the nine measures the two area joins repeat and did not say whether the layer tells a consumer what to do about each join.

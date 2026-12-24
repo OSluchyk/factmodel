@@ -1,7 +1,7 @@
 kind: model-config
 id: qcew
 framework_version: 0.0.1
-schema_version: 2.5.0
+schema_version: 2.6.0
 profile: statistics
 # The data tables hold the published BLS rows (source qcew-duckdb-real), so only results on
 # them confirm a fact (D-014). Results on the seeded test fixtures are kept as inferred evidence.

@@ -20,7 +20,7 @@ Three ways were open: the layer reads the bound as it reads `many_to_many`; the 
 5. **Subject scope.** An admission by `unique_target` is refused on such a relationship (`non_unique_target`): two target rows may belong to two subjects.
 6. **The Ossie export** keeps such a join as text in `ai_context`, with the number, as it keeps a `many_to_many`: the target columns are no key.
 7. **A pair with no answer does not fail the gate**, for this join as for a `many_to_many`. Whether it should is the open question on answers in `spec/ROADMAP.md`, and what is decided there holds for this join too.
-8. The label rules, the join table of a layer and the dbt export read or print the cardinality as written.
+8. The label rules and the join table of a layer take the cardinality as written. The dbt export reads no cardinality, for any join, and so does not see the key.
 
 ## Consequences
 

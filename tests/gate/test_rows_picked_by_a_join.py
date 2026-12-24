@@ -314,6 +314,22 @@ def test_two_joins_from_one_entity_also_give_two_paths(tmp_path: Path) -> None:
     assert [code for code, _ in _issues(root)] == ["rows_not_picked", "second_path"]
 
 
+@pytest.mark.parametrize(
+    ("joins", "codes"),
+    [((CLINIC,), ["rows_not_picked", "second_path"]), ((AS_OF, CLINIC), ["second_path"])],
+)
+def test_a_reference_of_an_entity_to_itself_picks_no_rows(
+    tmp_path: Path, joins: tuple[str, ...], codes: list[str]
+) -> None:
+    """It starts from rows of the entity, so another join has to find those first. The layer
+    fails for it with ``second_path`` either way (D-029)."""
+    root = _model(tmp_path)
+    link = _link("to-next-version", "person", "person.valid_to = person.valid_from", M)
+    _change(root, PERSON, lambda d: d.update(relationships=[link]))
+    _joins(*joins, "person.to-next-version")(root)
+    assert [code for code, _ in _issues(root)] == codes
+
+
 @pytest.mark.parametrize("rule", [RULE, "valid_to IS NOT NULL"])
 def test_a_rule_beside_picked_rows_fails(tmp_path: Path, rule: str) -> None:
     """A consumer applies what the layer lists, so a rule there would drop the picked rows."""

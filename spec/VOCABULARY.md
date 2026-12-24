@@ -432,6 +432,8 @@ An entity with `versions` of `per_change` or `per_snapshot` needs a current-row 
 
 The current-row rule is one fixed condition: it can pick the current version or the newest load, and it cannot pick the version as of a date. A layer that reads the version as of a date says so on the entity, and the join picks it (`rows: picked_by_join`, section 9, D-053).
 
+A rule writes a column bare, with the ID of its entity or with the name of its table, and gives one name throughout. A subquery that compares a row with the current one has to name it: `valid_from = (SELECT MAX(v.valid_from) FROM price v WHERE v.product_id = price_history.product_id)`. The `current_row_ties` probe reads the table under the name the rule gives it. For a rule that gives two names, or that reads a row of another entity outside a subquery, there is no such query: `fact probe generate` lists it as skipped and says why.
+
 ### Service
 
 A **service** is a process that reads or writes entities, with when it runs. Services are authored by hand in 1.0, with evidence from code.

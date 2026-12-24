@@ -26,7 +26,6 @@ from typer.testing import CliRunner
 import factmodel
 from factmodel.adapters.git import GitAdapter
 from factmodel.cli import app
-from factmodel.core import fan_out
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import compare, harness
 from factmodel.equivalence import fingerprint as prints
@@ -45,6 +44,7 @@ from factmodel.sync import sync
 from tests import test_status_measurement as measured
 from tests.equivalence import test_harness as toy
 from tests.equivalence.test_dropped_reference import chinook_0_7_4
+from tests.equivalence.test_repeated_measure_answers import answered
 from tests.equivalence.test_repeated_reference import chinook
 from tests.gate.test_gate import _copy_clean, _project, _write
 from tests.gate.test_layers import _edit
@@ -76,6 +76,7 @@ HARD = "hard_cases/test_hard_cases.py::test_each_case_gives_exactly_its_codes"
 PRINTS = "equivalence/test_fingerprint.py"
 SECOND = "gate/test_second_path.py"
 REPEATED = "equivalence/test_repeated_reference.py"
+UNANSWERED = "gate/test_unanswered_repeat.py"
 DROPPED = "equivalence/test_dropped_reference.py"
 DROPPED_GRID = "equivalence/test_dropped_grid.py"
 NO_ROW = "equivalence/test_reference_read_no_row.py"
@@ -403,6 +404,18 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
+        "In each `reviewed` layer a stated answer for each join that repeats the rows a measure "
+        "sums, counts or averages: a required `distinct` concept on the entity whose rows "
+        "multiply, or a hazard the measure names.",
+        "layers",
+    ): (
+        "unanswered_repeat",
+        [
+            f"{UNANSWERED}::test_the_copy_that_says_nothing_fails_with_this_code_alone",
+            f"{HARD}[layer-repeat-unanswered]",
+        ],
+    ),
+    (
         "For each `reviewed` layer an accepted run that counts as passed no item whose "
         "reference joins an entity it reads no field of, by an inner join that the model does "
         "not show to keep every row.",
@@ -673,15 +686,23 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     ): [f"{CONSISTENT}::test_a_regression_is_not_computed_again"],
     (
         "That a measure is right under every join of its layer.",
-        "The equivalence report, `fact lookup --layer` and `fact status` list the joins that "
-        "repeat the rows of its grain and say whether the layer states an answer for each; the "
-        "gate passes a layer that states none, and a stated answer is not tried on rows.",
-        'Read the section "Measures a join of the layer repeats" of the report, the `repeated by` '
-        "lines of `fact lookup --layer` or the line `pairs of a measure and a join that repeats "
-        "it, with no answer in the layer` of `fact status`, and answer each pair in the layer: a "
-        "required `distinct` concept on the entity whose rows multiply, or a hazard the measure "
-        "names.",
-    ): [f"{HERE}::test_a_layer_whose_joins_repeat_a_measure_passes"],
+        "The gate asks a `reviewed` layer to state an answer for each join that repeats the rows "
+        "of the grain, and reads no more of it (D-060). A required `distinct` concept over the "
+        "whole key of a fact table removes no row and passes, and so does a hazard about "
+        "something else that applies to the entity whose rows multiply. No command tries an "
+        "answer on rows, or looks whether a consumer applies it. The gate reads the cardinality "
+        "and not the rules of the layer, so a `many_to_many` join to a table of versions needs an "
+        "answer although the current-row rule leaves one row. A layer that is not `reviewed` "
+        "passes with no answer.",
+        'Read the section "Measures a join of the layer repeats" of the report, or the `repeated '
+        "by` lines of `fact lookup --layer`, and check that each answer removes the repetition "
+        "or tells a consumer how to avoid it. `fact status` lists the pairs with no answer, of a "
+        "draft too.",
+    ): [
+        f"{UNANSWERED}::test_an_answer_is_not_tried_on_rows",
+        f"{UNANSWERED}::test_a_rule_that_leaves_one_row_is_not_read[the current-row rule]",
+        f"{UNANSWERED}::test_a_draft_is_not_stopped",
+    ],
     (
         "That the consumer's own SQL repeats no rows.",
         "It is compared with the reference only: the harness reads the reference for a join that "
@@ -1248,6 +1269,7 @@ def test_a_reference_in_a_form_the_check_misses_is_proven(tmp_path: Path) -> Non
     """The Chinook copy with ``invoice_total``: its two references sum the invoice total in a
     CTE and then join the lines. Reference and consumer agree on the seeded rows, both wrong."""
     root, url = chinook(tmp_path)
+    answered(root)
     corpus = root / "semantic" / "customer-purchases" / "corpus"
     for path in corpus.glob("3[23]-*.yaml"):
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -1276,6 +1298,7 @@ def test_a_right_reference_the_check_flags_is_answered_with_a_finding(tmp_path: 
     ``error``. A finding on each item answers it, and a reason why the measure is untested
     (D-023); the layer is then proven and passes."""
     root, url = chinook(tmp_path)
+    answered(root)
     corpus = root / "semantic" / "customer-purchases" / "corpus"
     for path in corpus.glob("3[23]-*.yaml"):
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -1309,21 +1332,12 @@ def _codes(root: Path) -> list[tuple[str, str]]:
     return [(s.name, i.code) for s in run_gate(root).stages for i in s.issues]
 
 
-def test_a_layer_whose_joins_repeat_a_measure_passes() -> None:
-    qcew = ROOT / "examples" / "qcew"
-    layer = load_model(qcew).layers["employment-wages"]
-    assert layer.status == "reviewed"
-    assert len(fan_out.measures(load_model(qcew), layer)) == 9
-    answers = fan_out.answers(load_model(qcew), layer)
-    assert sum(1 for a in answers if not a.answered) == 9
-    assert run_gate(qcew).passed
-
-
 def test_a_consumer_whose_sql_repeats_rows_passes(tmp_path: Path) -> None:
     """The Chinook copy with ``invoice_total``: the references are right, with no join, and in
     ``same_count``. The consumer sums the invoice total over the joined lines, 3.64 times too
     much, and the item passes."""
     root, url = chinook(tmp_path)
+    answered(root)
     corpus = root / "semantic" / "customer-purchases" / "corpus"
     for path in corpus.glob("3[23]-*.yaml"):
         doc = json.loads(path.read_text(encoding="utf-8"))

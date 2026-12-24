@@ -1,11 +1,12 @@
-"""What a layer says about each join that repeats one of its measures (report only).
+"""What a layer says about each join that repeats one of its measures.
 
 D-029 says which joins repeat which measures. For each such pair the equivalence report,
 ``fact lookup --layer`` and ``fact status`` say how the layer answers it: a ``distinct``
 concept on the entity whose rows multiply, marked ``required: true``; where there is none, a
-hazard the measure names that applies to the join or to that entity; or no answer. No verdict
-reads it. The Chinook copy is the one of ``test_repeated_reference``: ``invoice_total`` at the
-grain of invoice, repeated by the join from ``invoice_line``.
+hazard the measure names that applies to the join or to that entity; or no answer. No outcome of
+a run reads it; the gate does (D-060, ``tests/gate/test_unanswered_repeat.py``). The Chinook
+copy is the one of ``test_repeated_reference``: ``invoice_total`` at the grain of invoice,
+repeated by the join from ``invoice_line``.
 """
 
 import shutil
@@ -20,7 +21,6 @@ from factmodel import status as status_module
 from factmodel.cli import app
 from factmodel.core import fan_out
 from factmodel.equivalence import harness
-from factmodel.gate.runner import run_gate
 from factmodel.model.loader import load_model
 from tests.equivalence.test_repeated_reference import DAY, LAYER, ROOT, chinook
 
@@ -67,6 +67,25 @@ def _hazard(root: Path, hazard_id: str, applies_to: list[str], status: str = "ac
     folder = root / "registers" / "hazards"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{hazard_id}.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+
+
+def answered(root: Path) -> None:
+    """The copy with an answer for its one pair: a hazard the measure names."""
+    _hazard(root, "H-0001", [JOIN])
+    _edit(root, [], ["H-0001"])
+
+
+def qcew_without_answers(tmp_path: Path) -> Path:
+    """QCEW with ``distinct_areas`` not required and H-0003 named by the layer alone."""
+    root = tmp_path / "qcew"
+    shutil.copytree(ROOT / "examples" / "qcew", root)
+    layer = root / "semantic" / "employment-wages" / "layer.yaml"
+    head, _, measures = layer.read_text(encoding="utf-8").partition("\nmeasures:\n")
+    at = head.index("- id: distinct_areas")
+    head = head[:at] + head[at:].replace("required: true", "required: false", 1)
+    measures = measures.replace("  hazards: [H-0003]\n", "").replace("[H-0002, H-0003]", "[H-0002]")
+    layer.write_text(f"{head}\nmeasures:\n{measures}", encoding="utf-8")
+    return root
 
 
 def _answers(root: Path) -> list[fan_out.Answer]:
@@ -155,10 +174,10 @@ def test_a_measure_a_repeated_row_does_not_change_has_no_entry() -> None:
     assert fan_out.answers(model, model.layers[LAYER]) == []
 
 
-def test_the_qcew_layer_answers_its_own_area_join_and_not_the_other() -> None:
+def test_the_qcew_layer_answers_its_own_area_join_and_the_other() -> None:
     """``distinct_areas`` keeps one row of the area list for a code, so it answers the join
     from each table to the list. Through the list the layer also reaches the other table,
-    which holds many rows for an area: that join has no answer."""
+    which holds many rows for an area: H-0003 says so, and answers that join alone."""
     model = load_model(ROOT / "examples" / "qcew")
     found = fan_out.answers(model, model.layers["employment-wages"])
     assert len(found) == 18 and len({a.measure for a in found}) == 9
@@ -168,15 +187,16 @@ def test_the_qcew_layer_answers_its_own_area_join_and_not_the_other() -> None:
             (m, "qtrly.to-area", "area_titles", "required concept distinct_areas")
             for m in quarterly
         ),
-        *((m, "annual.to-area", "annual", "no answer") for m in quarterly),
+        *((m, "annual.to-area", "annual", "hazard H-0003") for m in quarterly),
         (
             "suppressed_cells_annual",
             "annual.to-area",
             "area_titles",
             "required concept distinct_areas",
         ),
-        ("suppressed_cells_annual", "qtrly.to-area", "qtrly", "no answer"),
+        ("suppressed_cells_annual", "qtrly.to-area", "qtrly", "hazard H-0003"),
     }
+    assert not [a for a in found if a.multiplier == "area_titles" and a.hazards]
 
 
 def test_distinct_areas_removes_the_repetition_on_the_seeded_rows(tmp_path: Path) -> None:
@@ -270,14 +290,8 @@ def test_status_counts_the_pairs_with_no_answer(tmp_path: Path) -> None:
 
 
 def test_the_headline_counts_pairs_not_measures(tmp_path: Path) -> None:
-    """QCEW without its required distinct concept: nine measures, each over two joins."""
-    root = tmp_path / "qcew"
-    shutil.copytree(ROOT / "examples" / "qcew", root)
-    layer = root / "semantic" / "employment-wages" / "layer.yaml"
-    text = layer.read_text(encoding="utf-8")
-    at = text.index("- id: distinct_areas")
-    rest = text[at:].replace("required: true", "required: false", 1)
-    layer.write_text(text[:at] + rest, encoding="utf-8")
+    """QCEW without its answers: nine measures, each over two joins."""
+    root = qcew_without_answers(tmp_path)
     (item,) = status_module.repeated(load_model(root))
     assert len(item.open) == 18
     assert len({pair.split(" over ")[0] for pair in item.open}) == 9
@@ -297,24 +311,16 @@ def test_a_layer_without_such_a_measure_is_not_listed() -> None:
     assert not lines[at + 1].startswith("  ")
 
 
-# --- no verdict reads it ---------------------------------------------------------------------
+# --- no outcome of a run reads it --------------------------------------------------------------
 
 
-def _codes(root: Path) -> list[tuple[str, str]]:
-    return [(s.name, i.code) for s in run_gate(root).stages for i in s.issues]
-
-
-def test_the_gate_and_the_run_do_not_read_the_answer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The copy with and without an answer: one run summary. And with the rule taken out,
-    the gate gives the codes it gives with it."""
+def test_a_run_does_not_read_the_answer(tmp_path: Path) -> None:
+    """The copy with and without an answer: the same outcomes, share and verdict. The layer file
+    differs, and so does its fingerprint."""
     root, url = chinook(tmp_path)
     run = {"url": url, "source": "chinook-sqlite", "dialect": "sqlite", "ran_on": DAY}
     before = harness.run(root, load_model(root), LAYER, **run).summary()
-    codes = _codes(root)
-    monkeypatch.setattr(fan_out, "answers", lambda model, layer: [])
-    assert _codes(root) == codes
-    monkeypatch.undo()
-    assert harness.run(root, load_model(root), LAYER, **run).summary() == before
-    assert run_gate(ROOT / "examples" / "qcew").passed  # nine pairs with no answer
+    answered(root)
+    after = harness.run(root, load_model(root), LAYER, **run).summary()
+    assert before.pop("fingerprint") != after.pop("fingerprint")
+    assert after == before

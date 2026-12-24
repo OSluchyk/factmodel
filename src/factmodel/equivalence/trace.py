@@ -47,10 +47,6 @@ AGGREGATES: dict[str, tuple[type[exp.Expr], bool]] = {
     "max": (exp.Max, False),
 }
 
-# an aggregate a dialect spells with a name of its own, read as the one it computes: SQLite's
-# TOTAL is a sum that gives 0.0 over no rows
-DIALECT_AGGREGATES: dict[str, tuple[type[exp.Expr], bool]] = {"total": (exp.Sum, False)}
-
 Column = tuple[str, str]  # (entity id, field name) as the model spells them
 
 
@@ -392,7 +388,8 @@ def _measure_used(measure: Measure, fields: set[Column], aggs: set[Any], names: 
 
 def _aggregates(measure: Measure, names: _Names) -> list[tuple[Any, frozenset[Column]]]:
     """(aggregate, value columns) for each aggregate a row-sensitive measure computes: the
-    declared one over the whole expression, or, for a formula, each aggregate written in it."""
+    declared one over the whole expression, or, for a formula, each aggregate written in it
+    that a repeated row changes."""
     try:
         tree = sqlglot.parse_one(measure.expression)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
@@ -407,7 +404,7 @@ def _aggregates(measure: Measure, names: _Names) -> list[tuple[Any, frozenset[Co
     for node in _aggregate_nodes(tree):
         columns = _model_columns(node, names)
         kind = _kind(node)
-        if columns and kind is not None:
+        if columns and kind is not None and fan_out.changed_by_a_repeat(node):
             out.append((kind, frozenset(columns[id(c)] for c in _value_columns(node))))
     return out
 
@@ -423,7 +420,7 @@ def _kind(node: exp.Expr) -> tuple[type[exp.Expr], bool] | None:
     if isinstance(node, exp.AggFunc):
         return (type(node), isinstance(node.this, exp.Distinct))
     if isinstance(node, exp.Anonymous):
-        return DIALECT_AGGREGATES.get(str(node.this).lower())
+        return fan_out.DIALECT_AGGREGATES.get(str(node.this).lower())
     return None
 
 
@@ -757,7 +754,7 @@ def _repeated(
         again = _still_repeating(declared, kept, many_columns, shared_columns)
         for node in _aggregate_nodes(scope):
             kind = _kind(node)
-            if kind is None or not here(node):
+            if kind is None or not fan_out.changed_by_a_repeat(node) or not here(node):
                 continue
             columns = frozenset(base[id(c)] for c in _value_columns(node))
             outputs = frozenset(

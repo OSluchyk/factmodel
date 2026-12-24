@@ -141,6 +141,7 @@ CODES = {
     "layer-accepted-stale": ["stale_accepted"],
     "layer-free-sql-join": ["schema", "missing_relationship"],
     "layer-missing-hazard": ["missing_hazard"],
+    "layer-repeat-unanswered": ["unanswered_repeat"],
     "layer-rows-not-picked": ["rows_not_picked"],
     "layer-unresolved-join": ["unresolved_join"],
     "layer-untested-missing-reason": ["missing_reason"],

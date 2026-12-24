@@ -10,7 +10,9 @@ import hashlib
 import importlib.util
 import json
 import re
+import sqlite3
 import uuid
+from contextlib import closing
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -117,7 +119,7 @@ def test_expected_shape() -> None:
         assert labels[ref] == "unresolved"
 
 
-def test_thirteen_findings_and_two_hazards_have_evidence() -> None:
+def test_thirteen_findings_and_three_hazards_have_evidence() -> None:
     model = load_model(QCEW)
     assert sorted(model.findings) == [f"F-{n:04d}" for n in range(1, 14)]
     for finding in model.findings.values():
@@ -138,7 +140,7 @@ def test_thirteen_findings_and_two_hazards_have_evidence() -> None:
         "F-0010",
         "F-0011",
     }
-    assert sorted(model.hazards) == ["H-0001", "H-0002"]
+    assert sorted(model.hazards) == ["H-0001", "H-0002", "H-0003"]
     assert all(h.evidence for h in model.hazards.values())
 
 
@@ -227,6 +229,20 @@ def test_seed_holds_the_rows_the_corpus_asks_for() -> None:
     assert 0 < abs(annual[("10000", "5", "10", "51", "0", "2025")] - counties) <= 3
 
 
+def test_the_path_between_the_two_tables_counts_a_cell_many_times(tmp_path: Path) -> None:
+    """H-0003: distinct area codes leave a sum over ``qtrly`` as it is, and it is more than
+    seven times too high when ``annual`` is joined through them (D-060)."""
+    _seed().load_sqlite(tmp_path / "qcew.db")
+    codes = "JOIN (SELECT DISTINCT area_fips FROM area_titles) AS a ON a.area_fips = q.area_fips"
+    joins = ["", codes, f"{codes} JOIN annual AS n ON n.area_fips = a.area_fips"]
+    with closing(sqlite3.connect(tmp_path / "qcew.db")) as conn:
+        sums = [
+            conn.execute(f"SELECT SUM(q.qtrly_estabs) FROM qtrly AS q {join}").fetchone()[0]
+            for join in joins
+        ]
+    assert sums == [19_925_097, 19_925_097, 152_013_006]
+
+
 def test_sqlite_snapshot_and_probes_reproduce(tmp_path: Path) -> None:
     url = _seed().load_sqlite(tmp_path / "qcew.db")
     model = load_model(QCEW)
@@ -312,7 +328,7 @@ def test_layer_lists_required_concepts_and_hazards() -> None:
     layer = load_model(QCEW).layers["employment-wages"]
     required = {c.id for c in layer.concepts or [] if c.required}
     assert {"disclosed", "level", "distinct_areas"} <= required
-    assert layer.hazards == ["H-0001", "H-0002"]
+    assert layer.hazards == ["H-0001", "H-0002", "H-0003"]
     sums = [m for m in layer.measures or [] if m.expression.startswith("annual.")]
     assert all(m.aggregation != "sum" for m in sums)  # never a sum of annual averages
 

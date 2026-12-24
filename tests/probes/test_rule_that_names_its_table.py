@@ -186,6 +186,48 @@ def test_a_query_in_from_sees_the_table_before_it_where_the_engine_says_so(
     assert sql is None and [s.reason.partition(": ")[2] for s in skipped] == [why]
 
 
+GENRE = "dim_genre genre"
+QUERY = "(SELECT MAX(z.vf) AS vf FROM dim_genre z WHERE z.gid = genre.gid) q"
+
+
+@pytest.mark.parametrize("word", ["", "LATERAL "], ids=["no word", "LATERAL"])
+@pytest.mark.parametrize(
+    "tables",
+    [
+        f"{GENRE}, |{QUERY}",
+        f"{GENRE} JOIN |{QUERY} ON TRUE",
+        f"|{QUERY}, {GENRE}",
+        f"{GENRE}, |(SELECT w.vf FROM {QUERY[:-1]}w) q",
+        f"({GENRE} JOIN |{QUERY} ON TRUE)",
+        f"((SELECT * FROM dim_genre) genre JOIN |{QUERY} ON TRUE)",
+        f"(({GENRE} CROSS JOIN dim_genre x) JOIN |{QUERY} ON TRUE)",
+        f"({GENRE} CROSS JOIN dim_genre x) CROSS JOIN |{QUERY}",
+        f"{GENRE} CROSS JOIN (dim_genre x JOIN |{QUERY} ON TRUE)",
+        f"(dim_genre x JOIN ({GENRE} JOIN |{QUERY} ON TRUE) ON TRUE)",
+        f"(dim_genre x JOIN |{QUERY} ON TRUE) CROSS JOIN {GENRE}",
+    ],
+)
+def test_a_query_in_from_sees_the_tables_the_engine_shows_it(
+    engine: tuple[str, Callable[[str], Any]], tables: str, word: str
+) -> None:
+    """The row of the rule is ``dim_genre``, so the engine takes the rule only where ``genre``
+    is the table in the same FROM."""
+    dialect, run = engine
+    rule = f"dim_genre.vf IN (SELECT q.vf FROM {tables.replace('|', word)})"
+    run("CREATE TABLE dim_genre (sk INTEGER, gid INTEGER, vf INTEGER, vt INTEGER)")
+    run(f"INSERT INTO dim_genre VALUES {ROWS}")
+    try:
+        run(f"SELECT 1 FROM dim_genre WHERE {rule}")
+    except Exception as error:
+        assert "genre" in str(error) or "SELECT" in str(error)
+        sql, _ = _ties(_genre(rule), dialect)
+        assert sql is None or (dialect, word) == ("sqlite", "LATERAL ")
+        return
+    sql, skipped = _ties(_genre(rule), dialect)
+    assert skipped == [] and sql is not None
+    assert tuple(run(sql).fetchone()) == NEWEST
+
+
 LATERAL = (
     "vf = (SELECT q.vf FROM dim_genre genre CROSS JOIN LATERAL (SELECT MAX(vf) AS vf FROM "
     "dim_genre z WHERE z.gid = genre.gid) q WHERE genre.sk = 2)"
@@ -193,6 +235,10 @@ LATERAL = (
 IN_AN_ON = (
     "vf = (SELECT MAX(z.vf) FROM dim_genre z JOIN dim_genre genre ON genre.sk = z.sk AND EXISTS "
     "(SELECT 1 FROM dim_genre y WHERE y.sk = genre.sk))"
+)
+IN_AN_ON_BEFORE_THE_TABLE = (
+    "vf IN (SELECT z.vf FROM dim_genre z JOIN dim_genre y ON EXISTS (SELECT 1 FROM dim_genre x "
+    "WHERE x.sk = track.sk) JOIN dim_genre track)"
 )
 IN_AN_ON_OF_A_GROUP = (
     "vf = (SELECT MAX(z.vf) FROM dim_genre z CROSS JOIN (dim_genre x JOIN dim_genre genre ON "
@@ -212,6 +258,7 @@ IN_AN_ON_OF_A_GROUP = (
         ("sqlite", "sk IN (WITH genre AS (SELECT sk FROM dim_genre) SELECT genre.sk FROM genre)"),
         ("sqlite", "sk IN (SELECT raw.dim_genre.sk FROM raw.dim_genre)"),
         ("sqlite", "sk IN (SELECT G.sk FROM dim_genre g)"),
+        ("sqlite", IN_AN_ON_BEFORE_THE_TABLE),
         ("postgres", LATERAL),
         ("postgres", IN_AN_ON),
         ("postgres", IN_AN_ON_OF_A_GROUP),
@@ -252,6 +299,7 @@ def _with(entity: Entity, path: str) -> Entity:
         ("dim_genre", "dim_genre.closed", "t"),
         ("genre.vt", "genre.vt", "t"),
         ("genre", "genre.vt", "genre"),
+        ("genre", "genre.VT", "genre"),
         ("genre", "genre.genre.closed", "genre"),
     ],
 )

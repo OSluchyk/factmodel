@@ -8,7 +8,11 @@ Newest first. Every entry says what changed and why.
 
   A rule that gives its table two names, or that reads another entity outside a subquery, has no probe any more, since no engine can apply it: `fact probe generate` lists it as skipped with the reason.
 
-  What changes for a model that exists: run `fact probe generate` once more for a rule that names its entity. A probe that ran before keeps its SQL and its results, except where the table has a column that holds fields and bears the name of an entity, as in `genre.closed` with a column `genre STRUCT(closed ...)`. Such a rule reads the field when the entity lists the path, or lists `genre` and has no column `closed`. Otherwise `genre` is the table, so the probe gets another SQL and has to be run again, and it counts by the column `closed` where the table has one; a column with the name of another entity gives no probe. To keep the probe as it was, list the path in `fields` (`path: genre.closed`).
+  What changes for a model that exists: run `fact probe generate` once more for a rule that names its entity. A probe that ran before keeps its SQL and its results, with these exceptions:
+
+  - The table has a column that holds fields and bears the name of an entity, as in `genre.closed` with a column `genre STRUCT(closed ...)`. The rule reads the field when the entity lists the path, or lists `genre` and has no column `closed`. Otherwise `genre` is the table: the probe gets another SQL and has to be run again, and it counts by the column `closed` where the table has one. A column with the name of another entity gives no probe. To keep the probe as it was, list the path in `fields` (`path: genre.closed`).
+  - In PostgreSQL, a rule that writes `Genre.genre_id` beside a subquery on a table `"Genre"` was counted by the wrong table, since the probe quotes every name. The count is now the one of the rule.
+  - In SQLite, a rule that names the table of a subquery by its schema and its alias (`raw.genre` for `raw.album AS genre`), which only that engine takes, is listed as skipped when that is also the name of the entity's table.
 
   New vocabulary block `dialect_implicit_lateral`: the engines in which a subquery in FROM sees the tables that stand before it without the word LATERAL (`duckdb`).
 

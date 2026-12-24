@@ -42,7 +42,8 @@ def _names(select: exp.Select, before: exp.Expr | None = None) -> Iterator[list[
     around: set[int] = set()
     node = before
     while node is not None and node is not select:
-        around.add(id(node))
+        if node.arg_key != "joins":  # a table in parentheses holds the joins that follow it
+            around.add(id(node.parent))
         node = node.parent
     for source in select.dfs():
         if source is before:

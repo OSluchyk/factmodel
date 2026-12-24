@@ -11,7 +11,7 @@ Newest first. Every entry says what changed and why.
   What changes for a model that exists: run `fact probe generate` once more for a rule that names its entity. A probe that ran before keeps its SQL and its results, with these exceptions:
 
   - The table has a column that holds fields and bears the name of an entity, as in `genre.closed` with a column `genre STRUCT(closed ...)`. The rule reads the field when the entity lists the path, or lists `genre` and has no column `closed`. Otherwise `genre` is the table: the probe gets another SQL and has to be run again, and it counts by the column `closed` where the table has one. A column with the name of another entity gives no probe. To keep the probe as it was, list the path in `fields` (`path: genre.closed`).
-  - In PostgreSQL, a rule that writes `Genre.genre_id` beside a subquery on a table `"Genre"` was counted by the wrong table, since the probe quotes every name. The count is now the one of the rule.
+  - In PostgreSQL, `Genre.genre_id` without quotes means `genre`. Where a subquery also reads a table `"Genre"`, the probe counted by that table, since it quotes every name. The count is now the one of the rule.
   - In SQLite, a rule that names the table of a subquery by its schema and its alias (`raw.genre` for `raw.album AS genre`), which only that engine takes, is listed as skipped when that is also the name of the entity's table.
 
   New vocabulary block `dialect_implicit_lateral`: the engines in which a subquery in FROM sees the tables that stand before it without the word LATERAL (`duckdb`).

@@ -22,7 +22,6 @@ import sqlglot
 from sqlglot.errors import SqlglotError
 
 from factmodel.gate.runner import GateContext, on_one_line
-from factmodel.release.build import VERSION_FILE
 
 REMOVED = "removed"
 MEANING = "same ID, other meaning"
@@ -64,6 +63,9 @@ NOT_COMPARED = (
 FIELD_REF = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}(\.[^\s.]+)+$")
 
 
+THE_RELEASE, THE_PREVIOUS = "the release", "the previous release"
+
+
 class ChangesError(ValueError):
     """Two releases that cannot be compared; the message says why."""
 
@@ -88,32 +90,43 @@ class Release:
     sources: dict[str, dict[str, Any]]
 
 
-def _version(root: Path) -> dict[str, str]:
+def _version(root: Path, name: str) -> dict[str, str]:
+    # imported here: the module that builds a release writes this list into its notes
+    from factmodel.release.build import VERSION_FILE
+
     try:
         text = (root / VERSION_FILE).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as error:
-        raise ChangesError(f"{root}: {VERSION_FILE} does not read") from error
+        raise ChangesError(f"{name}: {VERSION_FILE} does not read") from error
     pairs = (line.partition(":") for line in text.splitlines())
     return {key.strip(): value.strip() for key, _, value in pairs}
 
 
-def read(root: Path) -> Release:
+def read(root: Path, name: str = THE_RELEASE) -> Release:
+    """The files of a release that are compared. ``name`` says which of the two releases it
+    is in a message: a message never holds the path of a folder, since it may be written
+    into the notes of a release."""
     found: dict[str, dict[str, dict[str, Any]]] = {
         kind: {} for kind in ("layer", "entity", "hazard", "source")
     }
     context = GateContext(root)
     not_read = sorted(i.file for i in context.result.issues if i.stage == "yaml")
     if not_read:
-        raise ChangesError(f"{root}: not YAML that reads: {', '.join(not_read)}")
+        raise ChangesError(f"{name}: not YAML that reads: {', '.join(not_read)}")
     for f in context.model.files:
         data = f.document.data
         if f.kind in found and isinstance(data, dict):
             key = str(data.get("id"))
             if key in found[f.kind]:
-                raise ChangesError(f"{root}: two {f.kind} files hold the ID {key}")
+                raise ChangesError(f"{name}: two {f.kind} files hold the ID {key}")
             found[f.kind][key] = data
     return Release(
-        root, _version(root), found["layer"], found["entity"], found["hazard"], found["source"]
+        root,
+        _version(root, name),
+        found["layer"],
+        found["entity"],
+        found["hazard"],
+        found["source"],
     )
 
 
@@ -158,17 +171,18 @@ def _list_changes(
     kind: str, layer: str, element: str, key: str, a: list[Any], b: list[Any]
 ) -> list[Change]:
     """Items of a list that left and that came, by the item itself."""
-    before = {_canon(i): i for i in a}
-    after = {_canon(i): i for i in b}
+    # an item is shown as it is compared: a text in quotes, so that '-' is not read as nothing
+    before = {_canon(i): _canon(i) for i in a}
+    after = {_canon(i): _canon(i) for i in b}
     if len(before) != len(a) or len(after) != len(b):
         raise ChangesError(f"{layer} {element}: an item of {key} repeats")
     out = [
-        Change(kind, layer, element, f"{key}: item removed", _shown(before[i]))
+        Change(kind, layer, element, f"{key}: item removed", before[i])
         for i in before
         if i not in after
     ]
     out += [
-        Change(kind, layer, element, f"{key}: item added", None, _shown(after[i]))
+        Change(kind, layer, element, f"{key}: item added", None, after[i])
         for i in after
         if i not in before
     ]
@@ -267,23 +281,20 @@ def _field(release: Release, entity: str, name: str) -> dict[str, Any] | None:
 
 
 def _field_changes(
-    layer: str, element: str, item: dict[str, Any], old: Release, new: Release
+    layer: str, named: dict[tuple[str, str], list[str]], old: Release, new: Release
 ) -> list[Change]:
+    """The changes of every field that a kept measure, concept or join names, each field once,
+    with the elements that name it."""
     out = []
-    for entity, name in sorted(_refs(item)):
+    for (entity, name), elements in sorted(named.items()):
         before, after = _field(old, entity, name), _field(new, entity, name)
         if before is None:
             continue
-        ref = f"field {entity}.{name}"
+        element = f"field {entity}.{name} (named by {', '.join(sorted(set(elements)))})"
         if after is None:
-            out.append(
-                Change(MEANING, layer, element, f"{ref} it names is no longer in the entity")
-            )
+            out.append(Change(MEANING, layer, element, "no longer in the entity"))
             continue
-        for sub in _keys(layer, element, before, after, skip=("name", "path")):
-            out.append(
-                Change(sub.kind, layer, element, f"{ref}: {sub.what}", sub.before, sub.after)
-            )
+        out += _keys(layer, element, before, after, skip=("name", "path"))
     return out
 
 
@@ -381,6 +392,7 @@ def _layer(
     was, now = _hazards_on(old), _hazards_on(new)
     applied, applies = _hazards_on(old, active=False), _hazards_on(new, active=False)
     refs: set[str] = set()
+    named: dict[tuple[str, str], list[str]] = {}
 
     def registered(element: str, ref: str) -> None:
         refs.add(ref)
@@ -414,7 +426,8 @@ def _layer(
                     registered(element, name)
                     out += _source(layer, element, e_old.get("source"), e_new, old, new)
                 else:
-                    out += _field_changes(layer, element, after[name], old, new)
+                    for ref in _refs(after[name]):
+                        named.setdefault(ref, []).append(element)
     joins_a, joins_b = list(a.get("joins") or []), list(b.get("joins") or [])
     for join in sorted(set(joins_a) | set(joins_b)):
         element = f"join {join}"
@@ -432,8 +445,12 @@ def _layer(
                 out.append(Change(REMOVED, layer, element, what))
                 continue
             out += _keys(layer, element, r_old, r_new, skip=("key", *COMPUTED))
-            out += _field_changes(layer, element, r_new, old, new)
+            for ref in _refs(r_new):
+                named.setdefault(ref, []).append(element)
             registered(element, join)
+    gone = {c.element.removeprefix("entity ") for c in out if c.kind == REMOVED}
+    kept_fields = {ref: by for ref, by in named.items() if ref[0] not in gone}
+    out += _field_changes(layer, kept_fields, old, new)
     listed, listed_now = _untested(layer, a), _untested(layer, b)
     kept = {
         f"{k} {n}"
@@ -458,7 +475,7 @@ def _layer(
 def compare(release: Path, previous: Path) -> tuple[Release, Release, list[Change]]:
     """The previous release, the release and the changes from the one to the other. Both are
     folders ``fact release`` wrote; ChangesError when they cannot be compared."""
-    old, new = read(previous), read(release)
+    old, new = read(previous, THE_PREVIOUS), read(release)
     majors = [r.version.get("schema_version", "?").split(".")[0] for r in (old, new)]
     if majors[0] != majors[1]:
         raise ChangesError(
@@ -507,15 +524,49 @@ def render(old: Release, new: Release, changes: list[Change]) -> list[str]:
     return lines
 
 
+def _guarded(release: Path, previous: Path) -> tuple[list[str], str | None]:
+    """The lines of the list, or why there is none. No error of the list reaches the caller:
+    the list is no part of the gate or of a release."""
+    try:
+        old, new, changes = compare(release, previous)
+        return render(old, new, changes), None
+    except ChangesError as error:
+        return [], on_one_line(str(error))
+    except Exception as error:
+        why = "a file of one of the two releases has a form the comparison does not read"
+        return [], f"{why} ({type(error).__name__})"
+
+
 def lines(release: Path, previous: Path) -> list[str]:
     """What ``fact check --release --previous`` prints before its verdict. Two releases that
     cannot be compared give one line that says why."""
+    listed, why = _guarded(release, previous)
+    return listed if why is None else [f"{HEAD}  not compared: {why}"]
+
+
+def _without_paths(text: str, release: Path, previous: Path) -> str:
+    """A reason with no path of the two folders in it, as typed or resolved: the notes are
+    committed and copied into every later release."""
+    for folder, name in ((previous, THE_PREVIOUS), (release, THE_RELEASE)):
+        for path in sorted({str(folder), str(folder.resolve())}, key=len, reverse=True):
+            text = text.replace(path, name)
+    return text
+
+
+def notes(release: Path, previous: Path) -> tuple[str, str | None]:
+    """The part of a section of RELEASE_NOTES.md that lists the changes since the previous
+    release, and why there is no list when the two could not be compared. With a list: a
+    sentence that names the previous release by what its VERSION says, and the list as
+    ``fact check --release --previous`` prints it, every line indented by four spaces, so
+    that no value of a model is read as Markdown. Without: one sentence that says why. No
+    path of a folder is written."""
+    listed, why = _guarded(release, previous)
     try:
-        old, new, changes = compare(release, previous)
-        return render(old, new, changes)
-    except ChangesError as error:
-        return [f"{HEAD}  not compared: {on_one_line(str(error))}"]
-    except Exception as error:
-        # the list is no part of the gate: whatever it cannot read, the verdict is printed
-        why = "a file of one of the two releases has a form the comparison does not read"
-        return [f"{HEAD}  not compared: {why} ({type(error).__name__})"]
+        since = _said(read(previous, THE_PREVIOUS))
+    except Exception:
+        since = THE_PREVIOUS
+    if why is not None:
+        why = _without_paths(why, release, previous)
+        return f"Changes for a consumer since {since}: not compared ({why}).\n", why
+    said = f"Changes for a consumer since {since}, as `fact check --release --previous` lists them:"
+    return "\n".join([said, "", *(line[2:] for line in listed[1:])]) + "\n", None

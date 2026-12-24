@@ -113,6 +113,9 @@ joins on A: 31 candidates at threshold 0.999, 385 queries;
     supplier.s_suppkey = part.p_partkey  (one_to_one, coverage 0.05)
 ```
 
+Versions after 0.9.0 propose 14 candidates on this database, the ten foreign keys and four of
+the 21, and list the other 17 under `low_in_target` (D-055).
+
 From: `examples/tpch/scripts/reproduce.sh` (command), `examples/tpch/drafts/tpch-duckdb/joins.yaml` (the counts), `examples/tpch/scripts/summary.py` (the listing), the run (output lines).
 
 ## 4. The constraint rebuild

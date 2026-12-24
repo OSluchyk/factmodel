@@ -678,6 +678,85 @@ _BEGINS_A_VALUE = _ENDS_A_VALUE - {TokenType.R_PAREN, TokenType.R_BRACKET} | {To
 _TABLE_LEVEL = frozenset({"CONSTRAINT", "PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "LIKE", "EXCLUDE"})
 
 
+# the words PostgreSQL and DuckDB both reserve: no type has one as its name without quotes
+_RESERVED_BY_BOTH = frozenset(
+    {
+        *("ALL", "ANALYSE", "ANALYZE", "AND", "ANY", "ARRAY", "AS", "ASC", "ASYMMETRIC", "BOTH"),
+        *("CASE", "CAST", "CHECK", "COLLATE", "COLUMN", "CONSTRAINT", "CREATE", "DEFAULT"),
+        *("DEFERRABLE", "DESC", "DISTINCT", "DO", "ELSE", "END", "EXCEPT", "FALSE", "FETCH"),
+        *("FOR", "FOREIGN", "FROM", "GROUP", "HAVING", "IN", "INITIALLY", "INTERSECT", "INTO"),
+        *("LATERAL", "LEADING", "LIMIT", "NOT", "NULL", "OFFSET", "ON", "ONLY", "OR", "ORDER"),
+        *("PLACING", "PRIMARY", "REFERENCES", "RETURNING", "SELECT", "SOME", "SYMMETRIC"),
+        *("TABLE", "THEN", "TO", "TRAILING", "TRUE", "UNION", "UNIQUE", "USING", "VARIADIC"),
+        *("WHEN", "WHERE", "WINDOW", "WITH"),
+    }
+)
+_RESERVED_BY_POSTGRES = _RESERVED_BY_BOTH | {
+    *("CURRENT_CATALOG", "CURRENT_DATE", "CURRENT_ROLE", "CURRENT_TIME", "CURRENT_TIMESTAMP"),
+    *("CURRENT_USER", "GRANT", "LOCALTIME", "LOCALTIMESTAMP", "SESSION_USER", "SYSTEM_USER"),
+    "USER",
+}
+_RESERVED_BY_DUCKDB = _RESERVED_BY_BOTH | {
+    *("DESCRIBE", "LAMBDA", "PIVOT", "PIVOT_LONGER", "PIVOT_WIDER", "QUALIFY", "SHOW"),
+    *("SUMMARIZE", "UNPIVOT"),
+    "GENERATED",  # no type there either, and it follows the name of a column with no type
+}
+
+
+# what stands after the type of a column, in both engines
+_AFTER_A_TYPE = frozenset(
+    {
+        *("NOT", "NULL", "DEFAULT", "PRIMARY", "UNIQUE", "REFERENCES", "CHECK", "CONSTRAINT"),
+        *("COLLATE", "GENERATED"),
+    }
+)
+
+
+def _names_a_type(item: list[Token], family: type[Dialect]) -> bool:
+    """Whether the word after the name of a column is a word of the language that names its
+    type in PostgreSQL or DuckDB: a word the engine does not reserve (``cube`` of the
+    PostgreSQL extension, a type a file creates as ``format`` or ``partition``), after a name
+    the engine takes for a column and before what follows a type. So ``x format KEY`` stays
+    as sqlglot reads it, and a line of another engine is no column (``CLUSTERED INDEX ci
+    (id)``, ``ON COMMIT DROP``)."""
+    if not _word_where_a_type_stands(item, family):
+        return False
+    reserved = _RESERVED_BY_POSTGRES if family is Postgres else _RESERVED_BY_DUCKDB
+    head = word(item[0]).split()[:1]
+    if item[0].token_type != TokenType.IDENTIFIER and (
+        not head or head[0] in reserved | NOT_A_COLUMN | _TABLE_LEVEL | {"COLUMN"}
+    ):
+        return False  # ``ON cube``, ``USING INDEX ix``: the engine names no column so
+    written = word(item[1])
+    if not written.replace("_", "a").isalnum() or not written[:1].isalpha() or written in reserved:
+        return False
+    if len(item) == 2 or item[2].token_type in (TokenType.L_BRACKET, TokenType.DOT):
+        return True
+    if item[2].token_type == TokenType.L_PAREN:
+        # ``INVERTED INDEX (c)``, ``SHARD KEY (id)``: the index or the key of another engine
+        return written not in _INDEX_WORDS
+    return word(item[2]).split()[:1] in ([after] for after in _AFTER_A_TYPE)  # PRIMARY KEY
+
+
+def _reads_as_written(sql: str, dialect: str) -> bool:
+    """Whether sqlglot reads ``sql`` with no word of ``_keywords_as_names`` read as a name."""
+    try:
+        _parse_as_written(sql, dialect, again=False)
+    except (ParseError, TokenError):
+        return False
+    return True
+
+
+def _word_where_a_type_stands(item: list[Token], family: type[Dialect]) -> bool:
+    """Whether the second token of an item is a word sqlglot reads as syntax and as no type
+    (``cube``, ``index``; not ``ltree``, a name, nor ``int`` or ``hstore``, types it knows)."""
+    if len(item) < 2:
+        return False
+    kind = item[1].token_type
+    plain = (*_ENDS_A_VALUE, TokenType.STAR, TokenType.ANY)
+    return kind not in plain and kind not in family.parser_class.TYPE_TOKENS and bool(word(item[1]))
+
+
 def _keywords_as_names(tokens: list[Token], dialect: str) -> set[int]:
     """The places of the words of the language that can only be names where they stand, in a
     table written with its columns and in an ``ALTER`` statement of PostgreSQL and DuckDB.
@@ -688,21 +767,26 @@ def _keywords_as_names(tokens: list[Token], dialect: str) -> set[int]:
     (a check) or of ``PARTITION BY RANGE | LIST | HASH`` after the column list, is a name
     where a value stands: not after one (``n between 1 and 2``), and not before one. A column
     written in quotes is named by the word too, as the engine reads the word: in lower case
-    in PostgreSQL, in any case in DuckDB. Used only for a statement sqlglot does not read as
-    it is written (``_parse``), so a statement it reads is never read otherwise. Only the two
-    dialects themselves."""
+    in PostgreSQL, in any case in DuckDB. The word after the name of a column is the name of
+    its type when the engine does not reserve it (``_names_a_type``): ``c cube``. Used only
+    for a statement sqlglot does not read as it is written (``_parse``), so a statement it
+    reads is never read otherwise. Only the two dialects themselves."""
     family = type(Dialect.get_or_raise(dialect))
     if family not in (Postgres, DuckDB) or not tokens:
         return set()
     plain = (*_ENDS_A_VALUE, TokenType.STAR)
     columns: set[str] = set()
+    out: set[int] = set()
     if tokens[0].token_type == TokenType.CREATE and _made_of_columns(tokens):
         if not _written_with_columns(tokens):
             return set()
+        place = {id(tok): k for k, tok in enumerate(tokens)}
         for item in _items(tokens):
             if len(item) < 2:
                 continue
             first, head = item[0], word(item[0]).split()[:1]
+            if _names_a_type(item, family):
+                out.add(place[id(item[1])])
             if head and first.token_type not in plain and head[0] not in _TABLE_LEVEL:
                 columns.add(head[0])
             elif first.token_type == TokenType.IDENTIFIER and (
@@ -711,7 +795,6 @@ def _keywords_as_names(tokens: list[Token], dialect: str) -> set[int]:
                 columns.add(first.text.upper())
     elif tokens[0].token_type != TokenType.ALTER:
         return set()
-    out: set[int] = set()
     opened: list[int] = []  # the parentheses open at a token
     partition = -1  # where the list of PARTITION BY opens, after the column list
     for k, tok in enumerate(tokens[:-1]):
@@ -748,11 +831,12 @@ def _parse(text: str, dialect: str) -> list[exp.Expr | None]:
     return [_as_held(statement, dialect) for statement in _parse_as_written(text, dialect)]
 
 
-def _parse_as_written(text: str, dialect: str) -> list[exp.Expr | None]:
+def _parse_as_written(text: str, dialect: str, again: bool = True) -> list[exp.Expr | None]:
     """``sqlglot.parse``, with the words of ``_words_as_names`` read as names, and ``bit
     varying`` and the types of ``_type_words`` read as the types they are. A statement
     that does not read so is read once more with the words of ``_keywords_as_names`` as names;
-    when that does not read either, the first reason stands. Raises only a ``ParseError`` or a
+    when that does not read either, the first reason stands; with ``again`` false it is not
+    read once more. Raises only a ``ParseError`` or a
     ``TokenError``, whatever fails inside sqlglot."""
     with _sqlglot_reads():
         names = _MAY_BE_NAMES.search(text) is not None or (
@@ -771,7 +855,7 @@ def _parse_as_written(text: str, dialect: str) -> list[exp.Expr | None]:
                 return list(sqlglot.parse(text, read=dialect))
             return _parse_tokens(text, tokens, named, gone, dialect)
         except ParseError as error:
-            if type(Dialect.get_or_raise(dialect)) not in (Postgres, DuckDB):
+            if not again or type(Dialect.get_or_raise(dialect)) not in (Postgres, DuckDB):
                 raise
             if tokens is None:
                 tokens = sqlglot.tokenize(text, read=dialect)
@@ -2033,6 +2117,8 @@ def _by_items(
             obj["object_type"] = "external"
         return obj, fallback, [], statement
     head = _FOREIGN.sub(r"\1       \2", text[own[0].start : own[opening].start])
+    family = type(Dialect.get_or_raise(dialect))
+    exact = family in (Postgres, DuckDB)
     kept: list[str] = []
     whole_items: list[list[Token]] = []  # the items kept, with every word the file gives them
     cut_at: list[int] = []
@@ -2066,6 +2152,15 @@ def _by_items(
             column = isinstance(node.this.expressions[0], exp.ColumnDef)
             if column and not _a_column(item[0], node.this.expressions[0], dialect):
                 # INDEX ix CLUSTERED COLUMNSTORE, PERIOD FOR ...: a table-level item, not a column
+                continue
+            doubtful = column and exact and _word_where_a_type_stands(item, family)
+            if (
+                doubtful
+                and not _names_a_type(item, family)
+                and not _reads_as_written(f"{head}({prefix})", dialect)
+            ):
+                # INVERTED INDEX ix (c): cut to two words it would read as a column of the
+                # type ``index``, which the whole item is not
                 continue
             if column:
                 rest = [
@@ -2240,6 +2335,24 @@ def _source(text: str, tokens: list[Token], brackets: bool = False) -> str:
     return "".join(out)
 
 
+_FIRST_WORD = re.compile(r"\s*([A-Za-z_]\w*)")
+
+
+def _begins_with_the_name_of_a_type(written: str, dialect: str) -> bool:
+    """Whether ``written``, what stands after the name of a column, begins with a word of the
+    language that names a type there (``_names_a_type``)."""
+    family = type(Dialect.get_or_raise(dialect))
+    first = _FIRST_WORD.match(written)
+    if family not in (Postgres, DuckDB) or first is None:
+        return False
+    if first.group(1).upper() not in family.tokenizer_class.KEYWORDS:
+        return False
+    try:
+        return _names_a_type(sqlglot.tokenize(f"c {written}", read=dialect), family)
+    except TokenError:
+        return False
+
+
 def _as_a_column(written: str, dialect: str) -> exp.Expr | None:
     """What sqlglot makes of ``written`` as the whole definition of one column after its name,
     with ``bit varying`` and a name of DuckDB (``STRUCT(map INT)``) read as a statement reads
@@ -2247,8 +2360,13 @@ def _as_a_column(written: str, dialect: str) -> exp.Expr | None:
     sql = f"CREATE TABLE t (c {written})"
     names = is_a(dialect, DuckDB) and _MAY_BE_DUCKDB_NAMES.search(written) is not None
     if not names and _TYPE_WORDS.search(written) is None:
-        with _sqlglot_reads():
-            return _as_held(sqlglot.parse_one(sql, read=dialect), dialect)
+        try:
+            with _sqlglot_reads():
+                return _as_held(sqlglot.parse_one(sql, read=dialect), dialect)
+        except ParseError:
+            # a type named by a word of the language (``cube``) reads as a statement reads it
+            if not _begins_with_the_name_of_a_type(written, dialect):
+                raise
     return next(iter(_parse(sql, dialect)), None)
 
 

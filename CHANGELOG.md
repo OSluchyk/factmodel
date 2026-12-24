@@ -4,6 +4,19 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **The DDL reader holds a column whose type is named by a word of the language, in PostgreSQL and DuckDB (#174).** Both engines take any word they do not reserve as the name of a type: `cube` of the PostgreSQL extension, a type a file creates as `format`, `partition` or `rollup`. sqlglot reads such a word as syntax, so `CREATE TABLE t (id int, c cube, z int)` lost the column `c` with any key on it, and `CREATE TABLE t (c cube)` stopped the snapshot. The table was listed under `read_in_part`. Tried with every word of sqlglot's tokenizer against both engines, the reader lost the column for 79 words PostgreSQL 16 takes as the name of a type and for 76 DuckDB 2.0 takes. It now holds the column for all but `nullable`, with the type as the file writes it, the class `other` (or the class of the type when the files create it), `NOT NULL`, the list mark and the keys, and lists it under `types_not_known` as it does for any type it does not know. A statement sqlglot reads as it is written is not read otherwise, and no other dialect changes.
+
+  **What stays**
+
+  - A type named `nullable`: sqlglot reads no type of that name, with quotes or without. The column is lost and the table is listed, as before.
+  - A word before a word that follows no type (`x format KEY`) is read as sqlglot reads it.
+  - A line of another engine makes no column, and its table is listed as before: `INVERTED INDEX ix (c)`, `CLUSTERED INDEX (id)`, `USING INDEX ix`, `ON COMMIT DROP`. A word the engine reserves names no column of such a type without quotes (`on cube`), and `index` or `key` before a list in parentheses names no type.
+  - A column named `key`, `index`, `fulltext`, `spatial` or `partition` with such a type (`key cube`) is still lost, and its table listed.
+
+  **What changes for a model that exists**
+
+  The next snapshot of a `git` source read as `postgres` or `duckdb` can hold a column it did not hold, and `fact sync` then reports that column as new. `extensions.read_in_part` no longer names a table for such a column alone, and `types_not_known` names the column. No schema change, no key and no value.
+
 - **The gate reports a key of an entity that names a field the entity does not have (#176).** `keys.primary: [a]` on an entity with no field `a` passed `fact check`. So did such a name in a key of `keys.unique` and in `first_period` of a relationship. Joins and probes are built from these names, so a misspelt key column was found only when a probe failed on the engine, or not at all for an entity with no key probe. The schema calls all three field names, and `docs/guarantees.md` says that each field a file names exists. The loader now looks each of them up among the fields of the entity, as it did for `keys.version_of`, the `discriminator` and the columns of a join: a name that is not found is a `missing_field` finding of the `references` stage, with the file and the line of the name. A defect fix (D-018): no key, no value and no schema changes. The other places that name a field were read and already had a check: `anchor_reference.field`, `keys.version_of`, the columns of a join, `discriminator`, and in a layer the field of a concept, its `distinct` list, the grain fields and the time field of a measure, and the field of a rollup.
 
   **What changes for a model that exists**

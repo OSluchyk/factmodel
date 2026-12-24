@@ -200,6 +200,14 @@ def test_a_join_may_read_an_array_with_a_function(tmp_path: Path, join: str) -> 
     assert inspect_model(_joined(tmp_path, join)).issues == ()
 
 
+def test_a_name_that_is_no_field_is_a_finding_inside_a_function_too(tmp_path: Path) -> None:
+    issue = _only(_joined(tmp_path, "ARRAY_CONTAINS(web_events.nothing, users.id)"))
+    assert (issue.code, issue.message) == (
+        "missing_field",
+        "entity 'web_events' has no field 'nothing'",
+    )
+
+
 @pytest.mark.parametrize("join", AS_ONE_VALUE)
 def test_an_expression_join_that_reads_an_array_as_one_value_is_refused(
     tmp_path: Path, join: str

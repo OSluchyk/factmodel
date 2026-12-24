@@ -167,6 +167,7 @@ class Status:
     layers: list[LayerMeasure] = field(default_factory=list)
     accepted_runs: list[AcceptedRun] = field(default_factory=list)
     versions: list[str] = field(default_factory=list)
+    every_version: list[str] = field(default_factory=list)
     repeated: list[RepeatedMeasures] = field(default_factory=list)
     picked: list[PickedRows] = field(default_factory=list)
     alignments: list[str] = field(default_factory=list)
@@ -223,8 +224,8 @@ class Status:
                 actions.append(
                     f"correct the {len(rows.reads.missing)} references of layer {rows.layer} that "
                     "read an entity without the join that picks its rows: read it through that "
-                    "join; for a question about every version, make a layer of its own on an "
-                    "entity with one row per version"
+                    "join; for a question about every version, make a layer of its own that "
+                    "says rows: all_versions on the entity"
                 )
             if rows.reads is not None and rows.reads.unverified:
                 actions.append(
@@ -276,6 +277,10 @@ class Status:
             f"layer entities whose versions and current-row rule do not fit: {len(self.versions)}"
         )
         out += [f"  {item}" for item in self.versions]
+        if self.every_version:  # only a model with a layer that says so has the block
+            count = len(self.every_version)
+            out.append(f"layer entities of which every version is read: {count}")
+            out += [f"  {item}" for item in self.every_version]
         out.append(
             "pairs of a measure and a join that repeats it, with no answer in the layer: "
             f"{sum(len(item.open) for item in self.repeated)}"
@@ -373,6 +378,12 @@ def status(root: Path) -> Status:
     out.layers = measurement(model)
     out.accepted_runs = accepted_runs(root, model)
     out.versions = versions(model)
+    out.every_version = [
+        f"{layer_id}: {item.entity}"
+        for layer_id, layer in sorted(model.layers.items())
+        for item in layer.entities
+        if item.all_versions
+    ]
     out.repeated = repeated(model)
     out.picked = picked(root, model)
     out.alignments = alignment.summaries(root.resolve())
@@ -383,12 +394,13 @@ def versions(model: Model) -> list[str]:
     """Per layer, the entities whose ``keys.versions`` and current-row rule do not fit: more
     than one row per thing and no rule. An entity that states ``none`` may have a rule (a
     table with soft-deleted rows, D-042), and one that does not state ``versions`` is not
-    listed. Report only: the gate does not fail on it."""
+    listed. Neither is one of which the layer reads every version on purpose (D-063). Report
+    only: the gate does not fail on it."""
     out = []
     for layer_id, layer in sorted(model.layers.items()):
         for item in layer.entities:
             entity = model.entities.get(item.entity)
-            if entity is None or entity.keys.versions is None:
+            if entity is None or entity.keys.versions is None or item.all_versions:
                 continue
             rule = item.current_row_rule or entity.keys.current_row_rule
             if entity.keys.versioned and not rule:
@@ -615,7 +627,8 @@ def _tests(probes: Mapping[str, Probe], kind: str, fact: str | None) -> list[Pro
 
 def _elements(model: Model, layer: Layer) -> tuple[list[tuple[str, str]], list[layer_uses.Unread]]:
     """(kind, id) of each field, key, join, rollup and current-row rule the layer uses, once,
-    and the parts not read. The rule of an entity whose rows a join picks is not used."""
+    and the parts not read. The rule of an entity whose rows a join picks, or of which the
+    layer reads every version, is not used."""
     read = layer_uses.read(layer, model.entities)
     found = [("field", ref) for ref in dict.fromkeys(u.field for u in read.uses)]
     unread = list(read.unread)
@@ -632,8 +645,8 @@ def _elements(model: Model, layer: Layer) -> tuple[list[tuple[str, str]], list[l
     for measure in layer.measures or []:
         found += [("rollup", f"{measure.id} over {r.hierarchy}") for r in measure.rollups or []]
     for item in layer.entities:
-        if item.picked_by_join:
-            continue  # the join above picks its rows, and is an element with its own probes
+        if not item.read_by_rule:
+            continue  # the join above picks its rows and has probes of its own, or all are read
         entity = model.entities.get(item.entity)
         rule = item.current_row_rule or (entity.keys.current_row_rule if entity else None)
         if rule and f"current row rule of {item.entity}" not in not_read:

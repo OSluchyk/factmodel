@@ -259,7 +259,7 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
         reads: dict[str, Any] = {
             "current_row_rule": item.current_row_rule or entity.keys.current_row_rule
         }
-        if item.picked_by_join:  # the entity has a rule, and it does not apply here (D-053)
+        if not item.read_by_rule:  # a rule of the entity does not apply here (D-053, D-063)
             reads = {"current_row_rule": None, "rows": item.rows}
         fields = []
         for fld in entity.fields:

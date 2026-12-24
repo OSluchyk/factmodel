@@ -10,6 +10,6 @@ entities:
     rows: picked_by_join
     current_row_rule: null
   - entity: clinic_version
-    rows: current_row_rule
+    rows: current
     current_row_rule: valid_to IS NULL
 joins: [visit.to-version-of-the-day, visit.to-clinic]

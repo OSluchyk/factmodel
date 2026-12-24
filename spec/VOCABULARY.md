@@ -600,8 +600,9 @@ joins:
 ```
 
 ```yaml vocabulary:layer_rows
-- current_row_rule
+- current
 - picked_by_join
+- all_versions
 ```
 
 With `picked_by_join` the item's `current_row_rule` is `null`, though the entity has a rule. The gate allows it when the entity has a rule, the layer lists the entity once, and exactly one join of the layer reaches it as its target: a relationship from another entity, `many_to_one` or `one_to_one`, with a single target. For any other the stage `layers` fails with `rows_not_picked`, and with `current_row_rule` when the item still lists a rule. The rule is left out whole: a part of it that leaves out deleted rows goes too, so a join that must not find them says so in its own condition. That the join finds one row is the promise of its cardinality, and its `fan_out` and `join_match` probes measure it: `fact status` judges such an entity by the join and lists no `current row rule` for it. A join that states source rows known to meet more than one target row (`expected.repeated_rows`, D-056) is allowed and repeats those rows: a measure at that grain needs an answer of the layer, as over any such join (below). A query that reads the entity without the join reads every version, and so does a measure whose grain is that entity. The reference of a corpus item that does so is an `error` (D-062, below); no check sees it in the consumer's own SQL or in the measure. A question about every version is asked of a layer of its own, on another entity over the same table with one row per version and no current-row rule. A layer reads an entity in one way, so the version of the day and the current version of one table still need two layers.

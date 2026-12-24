@@ -53,8 +53,8 @@ def known_dialects() -> list[str]:
 
 
 # why a relationship that promises one target row has no fan_out probe (D-051)
-NO_EQUALITY = (
-    "the join holds no equality between the two ends, so the rows it meets are not counted"
+NO_COMPARISON = (
+    "no conjunct of the join compares the two ends, so the rows it meets are not counted"
 )
 
 
@@ -85,8 +85,8 @@ def _expression_queries(
 
     Conjuncts that read one end only filter that end's rows. ``fan_out`` groups the target by
     the target side of each equality between the ends. A join that also compares the ends in
-    another way (a range of dates) is counted from the source (D-051); one with no equality
-    between the ends gets no ``fan_out``.
+    another way (a range of dates) is counted from the source (D-051), with or without an
+    equality beside it (D-054); one in which no conjunct compares the ends gets no ``fan_out``.
     """
     on = joins.condition(join, source, target.id, "s", "t")
     split = joins.parts(join, source, target.id)
@@ -117,7 +117,7 @@ def _expression_queries(
         source_filters,
         target_filters,
     )
-    if not split.pairs:
+    if not split.pairs and not split.other:
         return match, None
     if split.other:
         across = joins.across(join, source, target.id, "s", "t")
@@ -353,7 +353,7 @@ def generate(
                 )
             )
             if rel.cardinality in ("many_to_one", "one_to_one") and fan is None:
-                skipped.append(Skipped(f"{ref} fan_out", NO_EQUALITY))
+                skipped.append(Skipped(f"{ref} fan_out", NO_COMPARISON))
             elif rel.cardinality in ("many_to_one", "one_to_one") and fan is not None:
                 probes.append(
                     _doc(

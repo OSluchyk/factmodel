@@ -14,7 +14,7 @@ import pytest
 
 from factmodel.adapters.sql import measure
 from factmodel.model.types import Entity, Probe
-from factmodel.probes import NO_EQUALITY, Skipped, generate, render
+from factmodel.probes import generate, render
 from tests.adapters.helpers import PG_DSN, needs_pg
 
 DDL = """
@@ -207,17 +207,57 @@ def test_a_self_reference_by_a_range_is_counted_too(tmp_path: Path) -> None:
     assert result["measurement"] == {"max_fan_out": 2, "rows_read": 2}
 
 
-def test_a_join_with_no_equality_is_named_as_skipped() -> None:
-    bands = "visit.day >= version.valid_from AND visit.day < version.valid_to"
-    probes, skipped = _generate(bands)
-    assert skipped == [Skipped("visit.to-version fan_out", NO_EQUALITY)]
-    assert "fan-out-visit-to-version" not in probes
+BANDS = (
+    "visit.day >= version.valid_from AND (version.valid_to IS NULL OR visit.day < version.valid_to)"
+)
+# the forms that hold no equality with the source on one side and the target on the other
+NO_EQUALITY = {
+    "bands": BANDS,
+    "an equality inside OR": (
+        "(visit.person_id = version.person_id OR visit.kind = version.kind)"
+        " AND visit.day >= version.valid_from"
+    ),
+    "an equality with both ends on one side": "visit.person_id = version.person_id + visit.kind",
+    "a null-safe equality and a range": (
+        "visit.person_id IS NOT DISTINCT FROM version.person_id AND visit.day >= version.valid_from"
+    ),
+}
+
+
+def _most_per_row(url: str, join: str) -> int:
+    """The most versions one visit meets under the join text, counted row by row."""
+    with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
+        (most,) = conn.execute(
+            "SELECT MAX(n) FROM (SELECT COUNT(version.sk) AS n FROM visit"
+            f" LEFT JOIN version ON {join} GROUP BY visit.id)"
+        ).fetchone()
+    return int(most)
+
+
+def test_a_table_of_bands_is_counted_from_the_source(tmp_path: Path) -> None:
+    _, skipped = _generate(BANDS)
+    assert skipped == []
+    url = _sqlite(tmp_path / "db.sqlite", VERSIONS, VISITS)
+    # the days 5, 10, 25 and 50 each lie in a version; day 25 lies in all three
+    assert _fan_out(url, BANDS) == {"max_fan_out": 3, "rows_read": 4}
+    assert _most_per_row(url, BANDS) == 3
+
+
+@pytest.mark.parametrize("form", sorted(NO_EQUALITY))
+def test_a_join_with_no_equality_gets_the_probe_and_the_count_of_its_rows(
+    form: str, tmp_path: Path
+) -> None:
+    join = NO_EQUALITY[form]
+    probes, skipped = _generate(join)
+    assert skipped == []
     assert "join-match-visit-to-version" in probes
+    url = _sqlite(tmp_path / "db.sqlite", VERSIONS, VISITS)
+    assert _fan_out(url, join)["max_fan_out"] == _most_per_row(url, join) > 1
 
 
 @pytest.mark.parametrize("cardinality", ["many_to_many", "one_to_many", "unknown"])
 def test_a_join_that_promises_no_single_row_gets_no_probe_and_no_line(cardinality: str) -> None:
-    for join in (RANGE, "visit.day >= version.valid_from"):
+    for join in (RANGE, BANDS):
         probes, skipped = _generate(join, cardinality=cardinality)
         assert skipped == []
         assert "fan-out-visit-to-version" not in probes
@@ -231,15 +271,22 @@ def test_an_expression_of_equalities_alone_is_counted_on_the_target_as_before() 
     assert 'GROUP BY "t"."person_id"' in sql
 
 
+@pytest.mark.parametrize(
+    "rest", [" AND employment.industry_code >= areas.area_title", None], ids=["range", "bands"]
+)
 def test_fact_status_does_not_read_the_join_measured_on_its_join_match_alone(
-    tmp_path: Path,
+    tmp_path: Path, rest: str | None
 ) -> None:
     from tests import test_status_measurement as layer_model
     from tests.gate.test_layers import _edit
 
     root = layer_model._model(tmp_path)
     equality = "join: employment.area_code = areas.area_code\n"
-    by_range = equality.rstrip() + " AND employment.industry_code >= areas.area_title\n"
+    by_range = (
+        equality.rstrip() + rest + "\n"
+        if rest is not None
+        else "join: employment.industry_code >= areas.area_title\n"
+    )
     _edit(root, equality, by_range, layer_model.ENTITY)
     layer_model._generate(root)
     join = ("join", "employment.in-area")

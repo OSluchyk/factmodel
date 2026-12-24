@@ -3,7 +3,7 @@
 import math
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Context, Decimal
 from typing import Any
 
 import sqlglot
@@ -119,6 +119,10 @@ def normalise(sql: str) -> str:
 # (which stores NaN as NULL) and PostgreSQL.
 SMALL_DIGITS = 7
 ZERO = 1e-12
+# From this size on two neighbouring floats are more than 1e-6 apart, so a float cannot hold six
+# decimal places. A Decimal of this size is rounded as a Decimal.
+WIDE = 2**33
+SIX_PLACES = Decimal("0.000001")
 
 
 class _NaN:
@@ -147,11 +151,34 @@ def _number(number: float) -> int | float | _NaN:
     return float(f"{number:.{SMALL_DIGITS}g}")
 
 
+def _decimal(number: Decimal) -> int | float | _NaN | tuple[Decimal]:
+    """The form of a Decimal. It is the form of the float beside it wherever that float says the
+    number: a DECIMAL and a DOUBLE of the same number stay the same."""
+    if number.is_nan():  # float() raises on a signalling NaN
+        return NAN
+    if number.is_infinite():
+        return float(number)
+    if number == number.to_integral_value():
+        return int(number)
+    if -WIDE < number < WIDE:
+        return _number(float(number))
+    digits = Context(prec=number.adjusted() + 8)  # the default context stops at 28
+    places = number.quantize(SIX_PLACES, rounding=ROUND_HALF_EVEN, context=digits)
+    if places == places.to_integral_value():
+        return int(places)
+    nearest = float(places)
+    # compared by its text, not by its binary value: 1000000000000000.1 is the text of the float
+    # 1000000000000000.125. A number no float says is wrapped, so it is equal to no float.
+    return nearest if Decimal(repr(nearest)) == places else (places,)
+
+
 def _cell(value: Any) -> Any:
-    if isinstance(value, bool) or value is None:
+    if isinstance(value, bool | int) or value is None:
         return value
-    if isinstance(value, int | float | Decimal):
-        return _number(float(value))
+    if isinstance(value, Decimal):
+        return _decimal(value)
+    if isinstance(value, float):
+        return _number(value)
     return str(value)
 
 

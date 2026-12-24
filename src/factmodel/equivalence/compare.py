@@ -3,7 +3,7 @@
 import math
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from decimal import Decimal
+from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal
 from typing import Any
 
 import sqlglot
@@ -119,6 +119,11 @@ def normalise(sql: str) -> str:
 # (which stores NaN as NULL) and PostgreSQL.
 SMALL_DIGITS = 7
 ZERO = 1e-12
+# An integer and a Decimal do not become a float on the way, which holds whole numbers only up to
+# 2**53: from size 1 up a Decimal is rounded as a Decimal, with as many digits as it has (the
+# default context stops at 28).
+SIX_PLACES = Decimal("0.000001")
+DIGITS = Context(MAX_PREC, ROUND_HALF_EVEN, MIN_EMIN, MAX_EMAX)
 
 
 class _NaN:
@@ -147,16 +152,36 @@ def _number(number: float) -> int | float | _NaN:
     return float(f"{number:.{SMALL_DIGITS}g}")
 
 
-def _cell(value: Any) -> Any:
+def _exact(number: int | Decimal) -> int | float | Decimal | _NaN:
+    if isinstance(number, int):
+        return number
+    if number.is_infinite() or -1 < number < 1:
+        return _number(float(number))
+    return number.quantize(SIX_PLACES, context=DIGITS)
+
+
+def _cell(value: Any, as_float: bool = False) -> Any:
     if isinstance(value, bool) or value is None:
         return value
-    if isinstance(value, int | float | Decimal):
-        return _number(float(value))
+    if isinstance(value, float):
+        return _number(value)
+    if isinstance(value, Decimal) and value.is_nan():  # no float and no order: it may signal
+        return NAN
+    if isinstance(value, int | Decimal):
+        # through Decimal an integer above the range of a float is an infinity, not an error
+        return _number(float(Decimal(value))) if as_float else _exact(value)
     return str(value)
 
 
-def _rows(rows: Iterable[Sequence[Any]]) -> Counter[tuple[Any, ...]]:
-    return Counter(tuple(_cell(v) for v in row) for row in rows)
+def _float_columns(rows: Iterable[Sequence[Any]]) -> set[int]:
+    """The columns a side returns as floats. Every value counts, NULL aside: SQLite has no type
+    for a column, and there one float among integers says nothing about the integers."""
+    floats: dict[int, bool] = {}
+    for row in rows:
+        for i, value in enumerate(row):
+            if value is not None:
+                floats[i] = floats.get(i, True) and isinstance(value, float)
+    return {i for i, only in floats.items() if only}
 
 
 def holds_a_value(rows: Iterable[Sequence[Any]], counts: frozenset[int] = frozenset()) -> bool:
@@ -171,5 +196,15 @@ def holds_a_value(rows: Iterable[Sequence[Any]], counts: frozenset[int] = frozen
 
 
 def same_rows(left: Iterable[Sequence[Any]], right: Iterable[Sequence[Any]]) -> bool:
-    """The same rows, as multisets: order does not matter, duplicates do."""
-    return _rows(left) == _rows(right)
+    """The same rows, as multisets: order does not matter, duplicates do.
+
+    A column one side returns as a float is compared as floats, as ``EXCEPT`` does on DuckDB and
+    PostgreSQL: a mean is a NUMERIC from ``AVG`` and a DOUBLE from ``SUM / COUNT``. So there an
+    integer the float cannot hold is the same as the float beside it."""
+    sides = [list(left), list(right)]
+    floats = _float_columns(sides[0]) | _float_columns(sides[1])
+    mine, theirs = (
+        Counter(tuple(_cell(value, i in floats) for i, value in enumerate(row)) for row in rows)
+        for rows in sides
+    )
+    return mine == theirs

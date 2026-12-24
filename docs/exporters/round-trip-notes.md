@@ -20,7 +20,8 @@ Pinned to dbt-core 1.12.6 with dbt-duckdb 1.11.1 (dev dependencies). The tests r
 | Distinct rule (QCEW `distinct_areas`) | Nothing | Note: no MetricFlow form. |
 | Value vocabulary | Nothing | Note: kept only in the meaning. |
 | Measure (`sum`, `count`, `count_distinct`, `avg`, `min`, `max`) | A measure and a simple metric | `config.meta` carries `factmodel_suppressed` and the measure's hazards. |
-| Measure with aggregation `none` (QCEW `avg_weekly_wage`, `annual_employment`) | Nothing | Note: a formula over aggregates, or a value read at its grain, needs a hand-written derived metric. |
+| Formula: aggregation `none` over aggregates (QCEW `avg_weekly_wage`) | A derived metric over the metrics of the measures that give those aggregates | Each aggregate must be a measure of the entity of the formula's grain, with the same `suppressed` where a default filter applies. A formula that reads another entity is not exported: it is computed over the joined rows, and a metric of the other entity reads that table alone, also the rows that meet no row of the grain or several. Bring the field into the table of the grain and write the formula over it. A formula with an aggregate that no measure gives, a `FILTER`, a window or a column outside the aggregates is not exported either. The note says which it is and what to write instead. |
+| Value read at its grain: aggregation `none` and no aggregate (QCEW `annual_employment`) | Nothing | Note: no MetricFlow measure. |
 | Time field that is not a date (QCEW `qtr`, `year`) | A time dimension on the field | Note: MetricFlow needs an expression that yields a date. |
 | Evidence status, layer status, physical name | `config.meta` of the semantic model | |
 

@@ -560,6 +560,17 @@ class LayerEntity(Strict):
         is applied to them (D-053)."""
         return self.rows == "picked_by_join"
 
+    @property
+    def all_versions(self) -> bool:
+        """Whether the layer reads every row of the entity on purpose, so that no current-row
+        rule is applied to them (D-063)."""
+        return self.rows == "all_versions"
+
+    @property
+    def read_by_rule(self) -> bool:
+        """Whether the current-row rule of the entity, when it has one, picks the rows read."""
+        return not (self.picked_by_join or self.all_versions)
+
 
 class ValuesTable(Strict):
     columns: Annotated[list[FieldName], Field(min_length=1), Unique]

@@ -1,0 +1,4 @@
+kind: consumer
+id: area-history-sql
+meaning: Turns a request about the history of areas into SQL.
+layers: [area-history]

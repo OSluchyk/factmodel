@@ -156,11 +156,12 @@ def _rows(picks: str | None) -> Callable[[dict[str, Any]], None]:
 @pytest.mark.parametrize(
     ("before", "after", "said"),
     [
-        (None, "current_row_rule", None),
-        ("current_row_rule", None, None),
-        (None, "picked_by_join", ("current_row_rule", "picked_by_join")),
-        ("current_row_rule", "picked_by_join", ("current_row_rule", "picked_by_join")),
-        ("picked_by_join", None, ("picked_by_join", "current_row_rule")),
+        (None, "current", None),
+        ("current", None, None),
+        (None, "picked_by_join", ("current", "picked_by_join")),
+        ("current", "all_versions", ("current", "all_versions")),
+        ("all_versions", "picked_by_join", ("all_versions", "picked_by_join")),
+        ("picked_by_join", None, ("picked_by_join", "current")),
     ],
 )
 def test_what_picks_the_rows_of_an_entity_is_its_meaning(

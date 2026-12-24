@@ -63,7 +63,9 @@ def test_the_report_of_the_issue_through_fact_sync(tmp_path: Path) -> None:
         ("DECIMAL(10,2)[][]", "DOUBLE[][]", False),
         ("STRUCT(x INTEGER)[][]", "INTEGER[][]", False),
         ("STRUCT(x INTEGER)[][]", "STRUCT(x VARCHAR)[][]", True),  # a struct is one class
-        ("UUID[][]", "MAP(VARCHAR, INTEGER)[][]", True),  # both `other`: the table tells no more
+        ("INET[][]", "MAP(VARCHAR, INTEGER)[][]", True),  # both `other`: the table tells no more
+        ("UUID[][]", "MAP(VARCHAR, INTEGER)[][]", False),  # a UUID is a class of its own
+        ("UUID[][]", "VARCHAR[][]", False),
         ("INTEGER[][]", "INTEGER[]", False),  # D-040: a list of lists is no list of one class
         # DuckDB takes a space inside the brackets and around them
         ("INT[ ][ ]", "VARCHAR[ ][ ]", False),

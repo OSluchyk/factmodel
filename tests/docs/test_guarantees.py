@@ -77,6 +77,7 @@ PRINTS = "equivalence/test_fingerprint.py"
 SECOND = "gate/test_second_path.py"
 REPEATED = "equivalence/test_repeated_reference.py"
 UNANSWERED = "gate/test_unanswered_repeat.py"
+OTHER_GRAIN = "gate/test_unanswered_grain.py"
 DROPPED = "equivalence/test_dropped_reference.py"
 DROPPED_GRID = "equivalence/test_dropped_grid.py"
 NO_ROW = "equivalence/test_reference_read_no_row.py"
@@ -417,6 +418,18 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
+        "In each `reviewed` layer a hazard named by each measure that reads another "
+        "entity and no field of its grain, where the joins repeat the rows of that "
+        "entity: it says that one row is meant to count many times.",
+        "layers",
+    ): (
+        "unanswered_grain",
+        [
+            f"{OTHER_GRAIN}::test_the_wrong_total_is_proven_and_only_this_code_stops_it",
+            f"{HARD}[layer-other-grain-unanswered]",
+        ],
+    ),
+    (
         "For each `reviewed` layer an accepted run that counts as passed no item whose "
         "reference joins an entity it reads no field of, by an inner join that the model does "
         "not show to keep every row.",
@@ -717,6 +730,24 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{UNANSWERED}::test_a_draft_is_not_stopped",
     ],
     (
+        "That the grain a measure states is the one it counts at.",
+        "The gate asks for a hazard when a measure reads another entity, whose rows the joins "
+        "repeat, and no field of its grain, and reads no more of the hazard: one about "
+        "something else passes (D-064). It does not see a measure that reads any field of its "
+        "grain too, such as `SUM(person.points) / COUNT(DISTINCT visit.id)`; `COUNT(*)` alone, "
+        "at the grain of a visit, that is meant as a count of persons; or `SUM(DISTINCT "
+        "person.points)`, which counts two persons with the same points once. It reads the "
+        "declared cardinality of the joins. A layer that is not `reviewed` passes with no "
+        "hazard.",
+        "Read the measures in `fact lookup --layer`, each with its expression and its grain, and "
+        "ask of each which rows it counts once. Count things with `count_distinct` over their "
+        "key. `fact status` lists the measures the gate asks about, of a draft too.",
+    ): [
+        f"{OTHER_GRAIN}::test_a_wrong_count_the_rule_does_not_see",
+        f"{OTHER_GRAIN}::test_a_hazard_about_something_else_passes",
+        f"{OTHER_GRAIN}::test_a_draft_is_not_stopped_and_fact_status_lists_it",
+    ],
+    (
         "That the consumer's own SQL repeats no rows.",
         "It is compared with the reference only: the harness reads the reference for a join that "
         "repeats rows, not the consumer's query. In `same_count` a sum over repeated rows passes.",
@@ -754,11 +785,14 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     (
         "That two numbers called the same are equal.",
         "`same_rows` takes two numbers of size 1 or more as the same to six decimal places, "
-        "smaller ones to 7 significant digits, one below 1e-12 as 0, and NaN as NaN (D-030). The "
-        "script the owner runs compares in the engine, with `EXCEPT`.",
+        "smaller ones to 7 significant digits, one below 1e-12 as 0, and NaN as NaN (D-030). A "
+        "column one side returns as floats is compared as floats, so 9007199254740993 beside the "
+        "`DOUBLE` 9007199254740992 passes. The script the owner runs compares in the engine, with "
+        "`EXCEPT`.",
         "Read the numbers of an item where a small difference matters.",
     ): [
         f"{HERE}::test_numbers_the_rule_calls_the_same_pass",
+        f"{HERE}::test_a_float_that_cannot_hold_the_number_beside_it_passes",
         "equivalence/test_small_numbers.py::test_which_numbers_are_the_same",
     ],
     (
@@ -1425,6 +1459,19 @@ def test_numbers_the_rule_calls_the_same_pass(tmp_path: Path) -> None:
     """The consumer adds 1e-7 to every sum: past the sixth decimal place, so the same."""
     root, url = toy._model(tmp_path)
     _edit(root, SUM, f"({SUM} + 0.0000001)", "consumers/right/compile.py")
+    assert set(toy._outcomes(_proven(root, url)).values()) == {"pass"}
+    assert run_gate(root).passed
+
+
+def test_a_float_that_cannot_hold_the_number_beside_it_passes(tmp_path: Path) -> None:
+    """The reference gives 2**53 + 1 as an integer, the consumer as a float: 2**53."""
+    root, url = toy._model(tmp_path)
+    with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
+        conn.execute("DELETE FROM employment WHERE area_code = 'A1' AND year = 2024")
+        conn.execute("INSERT INTO employment VALUES ('A1', 'I1', 2024, 9007199254740993, NULL)")
+        cast = "SELECT CAST(SUM(employment) AS REAL) FROM employment WHERE year = 2024"
+        assert conn.execute(f"{cast} AND area_code = 'A1'").fetchone() == (float(2**53),)
+    _edit(root, SUM, f"CAST({SUM} AS REAL)", "consumers/right/compile.py")
     assert set(toy._outcomes(_proven(root, url)).values()) == {"pass"}
     assert run_gate(root).passed
 

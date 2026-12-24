@@ -34,6 +34,11 @@ D-060: a reviewed layer answers every join that repeats one of its measures, wit
 (``unanswered_repeat``). The pairs are those ``fact status`` lists. The model files alone are
 read, so the rule holds with no corpus item over the join, and for a corpus named by a pin.
 
+D-064: a reviewed layer says that it is meant when a measure reads another entity and no field of
+the one of its grain, and the joins between the two repeat the rows of that entity: the measure
+names a hazard that applies to the entity or to one of those joins (``unanswered_grain``). The
+model files alone are read here too.
+
 D-053: an entity of a layer copies its current-row rule, or says ``rows: picked_by_join``. Then
 no rule applies to it, so its ``current_row_rule`` is null, the entity has a rule that is left
 out, and exactly one join of the layer reaches it as its target, a ``many_to_one`` or a
@@ -99,6 +104,16 @@ HINTS = {
         "required: true, when those rows are duplicates, or a hazard the measure names that "
         "applies to the join; or take the join out of the layer. Then run fact equivalence run "
         "and fact equivalence accept (D-060)"
+    ),
+    "unanswered_grain": (
+        "when the measure counts rows of its grain, count a key field of the grain, as in "
+        "COUNT(CASE WHEN person.state = 'A' THEN visit.visit_id END), and not COUNT(*) or a sum "
+        "of 1 and 0; when each row of the other "
+        "entity is to count once, make it the grain of the measure, and count distinct keys or "
+        "answer the join (D-060); when it is meant to count once for each row of the grain, as an "
+        "average over visits of the age of a patient does, name a hazard that says so on the "
+        "measure and the layer, and that applies to the join or to the entity. Then run fact "
+        "equivalence run and fact equivalence accept (D-064)"
     ),
     "dropped_reference": (
         "take the join out of the reference, make it a LEFT JOIN, or run the join_match probe "
@@ -379,6 +394,23 @@ def _unanswered(ctx: GateContext, layer: Layer, path: str, issue: Issue) -> Iter
             )
             why = "it has a set of targets or joins an entity to itself, and is not evaluated"
             ctx.skip(STAGE, path, what, why)
+
+
+def _another_grain(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
+    """D-064: a reviewed layer says of each measure that reads another entity and no field of
+    the one of its grain that it is meant. One finding for each entry ``fact status`` lists with
+    no answer. The gate asks; it does not say that the measure is wrong."""
+    if layer.status != "reviewed":
+        return
+    at = {m.id: i for i, m in enumerate(layer.measures or [])}
+    for found in fan_out.at_another_grain(ctx.model, layer):
+        if not found.hazards:
+            message = (
+                f"{found.measure} reads {found.entity} and no field of {found.grain}, the entity "
+                f"of its grain: {found.text}, so it may count one row of {found.entity} many "
+                "times, and no hazard the measure names says that this is meant"
+            )
+            yield issue("unanswered_grain", ["measures", at[found.measure]], message)
 
 
 def _not_opened(ctx: GateContext, layer: Layer, path: str) -> None:
@@ -663,6 +695,7 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
             message = f"the layer inherits {hazard} from {origin} but does not list it"
             yield issue("missing_hazard", ["hazards"] if listed else ["id"], message)
     yield from _unanswered(ctx, layer, path, issue)
+    yield from _another_grain(ctx, layer, issue)
     if layer.status == "reviewed" and layer.id not in _accepted(ctx.root):
         message = f"layer {layer.id!r} is reviewed but no accepted equivalence run proves it"
         yield issue("not_accepted", ["status"], message)

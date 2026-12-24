@@ -134,6 +134,28 @@ class RepeatedMeasures:
 
 
 @dataclass(frozen=True)
+class OtherGrain:
+    """The measures of a layer that read another entity and no field of the one of their grain
+    (``fan_out.at_another_grain``). Read from the files; nothing is run. The gate fails a
+    ``reviewed`` layer on each one with no answer (D-064)."""
+
+    layer: str
+    status: str
+    found: tuple[fan_out.AtAnotherGrain, ...]
+
+    @property
+    def open(self) -> tuple[fan_out.AtAnotherGrain, ...]:
+        return tuple(f for f in self.found if not f.hazards)
+
+    def lines(self) -> list[str]:
+        out = [f"{self.layer} ({self.status}): {len(self.found)}; no answer {len(self.open)}"]
+        return out + [
+            f"  {f.measure} reads {f.entity} and no field of {f.grain} ({f.text}): {f.answer}"
+            for f in self.found
+        ]
+
+
+@dataclass(frozen=True)
 class PickedRows:
     """How the references of a layer read the entities whose rows a join picks (D-062). Read
     from the files; nothing is run. The gate fails a ``reviewed`` layer whose accepted run
@@ -169,6 +191,7 @@ class Status:
     versions: list[str] = field(default_factory=list)
     every_version: list[str] = field(default_factory=list)
     repeated: list[RepeatedMeasures] = field(default_factory=list)
+    other_grain: list[OtherGrain] = field(default_factory=list)
     picked: list[PickedRows] = field(default_factory=list)
     alignments: list[str] = field(default_factory=list)
 
@@ -218,6 +241,14 @@ class Status:
             "or a hazard the measure names that applies to the join"
             for item in self.repeated
             if item.open
+        ]
+        actions += [
+            f"settle the {len(other.open)} measures of layer {other.layer} that read another "
+            "entity and no field of their grain: count a key field of the grain, make that "
+            "entity the grain, or name a hazard on the measure that says one row is meant to "
+            "count many times"
+            for other in self.other_grain
+            if other.open
         ]
         for rows in self.picked:
             if rows.reads is not None and rows.reads.missing:
@@ -288,6 +319,10 @@ class Status:
         for item in self.repeated:
             out.append(f"  {item.line()}")
             out += [f"    no answer: {pair}" for pair in item.open]
+        if self.other_grain:  # only a model that holds such a measure has the block
+            count = sum(len(item.found) for item in self.other_grain)
+            out.append(f"measures that read another entity and no field of their grain: {count}")
+        out += [f"  {line}" for other in self.other_grain for line in other.lines()]
         if self.picked:  # only a model with a layer that lets a join pick rows has the block
             out.append(f"layers with an entity whose rows a join picks: {len(self.picked)}")
         for rows in self.picked:
@@ -385,6 +420,7 @@ def status(root: Path) -> Status:
         if item.all_versions
     ]
     out.repeated = repeated(model)
+    out.other_grain = other_grain(model)
     out.picked = picked(root, model)
     out.alignments = alignment.summaries(root.resolve())
     return out
@@ -423,6 +459,17 @@ def repeated(model: Model) -> list[RepeatedMeasures]:
             open_ = tuple(f"{a.measure} over {a.join}" for a in answers if not a.answered)
             out.append(RepeatedMeasures(layer_id, layer.status, len(answers), open_))
     return out
+
+
+def other_grain(model: Model) -> list[OtherGrain]:
+    """Each layer with a measure that reads another entity and no field of the one of its grain,
+    where the joins repeat the rows of that entity, a ``draft`` layer too. The gate reads the
+    same entries (D-064)."""
+    return [
+        OtherGrain(layer_id, layer.status, tuple(found))
+        for layer_id, layer in sorted(model.layers.items())
+        if (found := fan_out.at_another_grain(model, layer))
+    ]
 
 
 def accepted_runs(root: Path, model: Model) -> list[AcceptedRun]:

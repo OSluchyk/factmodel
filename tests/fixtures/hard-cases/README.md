@@ -46,6 +46,8 @@ Small model repositories for what public datasets do not show. Each folder holds
 | [`layer-version-grain`](layer-version-grain/README.md) | - (D-063) | layers |
 | [`layer-repeat-answered`](layer-repeat-answered/README.md) | - (D-060) | pass |
 | [`layer-repeat-unanswered`](layer-repeat-unanswered/README.md) | - (D-060) | layers |
+| [`layer-other-grain-answered`](layer-other-grain-answered/README.md) | - (D-064) | pass |
+| [`layer-other-grain-unanswered`](layer-other-grain-unanswered/README.md) | - (D-064) | layers |
 | [`layer-accepted-inconsistent`](layer-accepted-inconsistent/README.md) | - (D-021) | layers |
 | [`layer-untested`](layer-untested/README.md) | - (D-023) | pass |
 | [`layer-untested-unknown`](layer-untested-unknown/README.md) | - (D-023) | layers |

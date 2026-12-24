@@ -379,7 +379,7 @@ def generate(
             if one and fan is None:
                 skipped.append(Skipped(f"{ref} fan_out", NO_COMPARISON))
             elif one and fan is not None:
-                # a stated number of source rows that meet more than one is the bound (D-025)
+                # a stated number of source rows that meet more than one is the bound (D-056)
                 bound = (
                     {"max_fan_out": {"max": 1}}
                     if repeated is None

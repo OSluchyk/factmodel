@@ -226,8 +226,8 @@ class KeyBound(Strict):
 
 
 class JoinBound(Strict):
-    """D-025: source rows of a relationship known to have no target row
-    (``orphans_left``), or known to meet more than one (``repeated_rows``), and why."""
+    """Source rows of a relationship known to have no target row (``orphans_left``, D-025),
+    or known to meet more than one (``repeated_rows``, D-056), and why."""
 
     orphans_left: Annotated[int, Field(ge=1)] | None = None
     repeated_rows: Annotated[int, Field(ge=1)] | None = None
@@ -319,6 +319,22 @@ class Relationship(Strict):
     @property
     def is_target_set(self) -> bool:
         return not isinstance(self.to, str)
+
+    @property
+    def rows_with_more_than_one(self) -> int | None:
+        """The source rows known to meet more than one target row, on a relationship whose
+        cardinality promises one (D-056). None where it states none, or promises none."""
+        if self.expected is None or self.cardinality not in ("many_to_one", "one_to_one"):
+            return None
+        return self.expected.repeated_rows
+
+    @property
+    def cardinality_text(self) -> str:
+        """The cardinality in words, with the rows known to break it."""
+        known = self.rows_with_more_than_one
+        if known is None:
+            return self.cardinality
+        return f"{self.cardinality}, {known} source rows known to meet more than one target row"
 
 
 class Entity(Strict):

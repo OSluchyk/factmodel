@@ -73,7 +73,10 @@ def _rejection(
         target is None or target.keys.current_row_rule is None
     ):
         return "no_current_row_rule"
-    if admission.basis == "unique_target" and rel.cardinality not in ("many_to_one", "one_to_one"):
+    if admission.basis == "unique_target" and (
+        rel.cardinality not in ("many_to_one", "one_to_one")
+        or rel.rows_with_more_than_one is not None  # known to meet two target rows (D-056)
+    ):
         return "non_unique_target"
     if admission.basis == "unique_target" and isinstance(rel.join, str) and target is not None:
         keys = [target.keys.primary, *(target.keys.unique or [])]

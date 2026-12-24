@@ -577,7 +577,7 @@
           "$ref": "#/$defs/evidence_refs"
         },
         "expected": {
-          "description": "A bound that is not zero for a probe of this relationship, and why (D-025): orphans_left, the number of source rows known to have no target row (join_match); repeated_rows, the number of source rows known to meet more than one target row (fan_out, counted from the source). At least one of the two.",
+          "description": "A bound that is not zero for a probe of this relationship, and why (D-025): orphans_left, the number of source rows known to have no target row (join_match); repeated_rows, the number of source rows known to meet more than one target row (fan_out, counted from the source); a layer takes the join as one that repeats the rows of its source (D-056). At least one of the two.",
           "type": "object",
           "additionalProperties": false,
           "required": [

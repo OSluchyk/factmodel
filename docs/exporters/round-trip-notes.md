@@ -40,7 +40,7 @@ Fields are written as the entity's columns, so a field name equals its column na
 | Field | A field: `expression.dialects` with the source column, meaning as `description`; `datatype` in 0.2.0.dev0 only | A nested path becomes one name with `__` in place of the dot. |
 | Field a concept reads, or a measure's time field | `dimension.is_time` false or true | |
 | Join (relationship key), equality, to a one side, both entities in the layer | A relationship: `from` is the many side, `to` the one side; the meaning is `ai_context` | A `one_to_many` key is written from its target. |
-| Join that is an expression, `many_to_many` or `unknown`, or to an entity outside the layer (QCEW `qtrly.to-area`, `annual.to-area`) | Text in `ai_context.instructions` | Note per join. Ossie's `to_columns` must be a key of the `to` dataset. |
+| Join that is an expression, `many_to_many` or `unknown`, one that states source rows known to meet more than one target row (D-056), or to an entity outside the layer (QCEW `qtrly.to-area`, `annual.to-area`) | Text in `ai_context.instructions` | Note per join. Ossie's `to_columns` must be a key of the `to` dataset. |
 | Measure | A model-level metric: aggregation and expression with `dataset.field` references; meaning as `description` | |
 | Measure with suppressed-cell handling (every QCEW measure) | `custom_extensions` of the metric | Ossie metrics have no filter. |
 | Measure with aggregation `none` and no aggregate (QCEW `annual_employment`) | A metric whose expression is the field | Note: read at its grain. |

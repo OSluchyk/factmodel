@@ -20,7 +20,7 @@ its function occurs.
 """
 
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import sqlglot
@@ -29,6 +29,7 @@ from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from factmodel.core import derived, fan_out
+from factmodel.model import joins as join_text
 from factmodel.model.loader import Model
 from factmodel.model.types import Concept, Layer, Measure
 
@@ -593,6 +594,39 @@ def _many_side(edge: fan_out.Edge) -> str | None:
     return None
 
 
+def _equal_columns(edge: fan_out.Edge, text: str) -> frozenset[str]:
+    """The columns of the target that the join holds equal to a value of the source row."""
+    try:
+        pairs = join_text.parts(text, edge.source, edge.target).pairs
+    except join_text.JoinError:
+        return frozenset()
+    return frozenset(b.name.lower() for _, b in pairs if isinstance(b, exp.Column))
+
+
+def _still_repeating(
+    declared: list[fan_out.Edge],
+    kept: dict[str, list[frozenset[str]]],
+    many_columns: dict[str, frozenset[str]],
+    equal_columns: dict[str, frozenset[str]],
+) -> list[fan_out.Edge]:
+    """The joins that repeat rows when the SELECT keeps the rows ``kept`` names (``_one_row``),
+    each with the direction it still does it in: a side kept to one row per join key repeats
+    nothing, and the two directions of a join are judged apart (D-056)."""
+
+    def one(entity: str | None, columns: frozenset[str]) -> bool:
+        return any(group <= columns for group in kept.get(entity or "", []))
+
+    out = []
+    for e in declared:
+        again = e.repeats_source and not one(e.target, equal_columns.get(e.ref, frozenset()))
+        if not one(_many_side(e), many_columns.get(e.ref, frozenset())):
+            out.append(replace(e, repeats_source=again))
+        elif any(d.repeats_source for d in declared):
+            # it leads on to a join with such rows, or holds them itself
+            out.append(replace(e, cardinality="one_to_one", repeats_source=again))
+    return out
+
+
 def _repeated(
     scopes: list[Scope], resolver: _Resolver, names: _Names, layer: Layer, model: Model
 ) -> tuple[str, ...]:
@@ -602,12 +636,16 @@ def _repeated(
     CTEs that pass one base table on row for row. A join condition is compared with casts and
     ``+ 0`` taken off, an aggregate by the columns whose values it adds (not those a CASE
     tests). A join whose many side this SELECT keeps to one row per join key, or per group,
-    repeats nothing. Anything else (another derived table, a table of an outer query,
-    COUNT(*), one entity named twice) is not evaluated and never reported."""
+    repeats nothing. A join that states source rows known to meet more than one target row
+    repeats the rows of its source too (D-056), unless this SELECT keeps the target to one row
+    for each value the join holds it equal to, or per group. Anything else (another derived
+    table, a table of an outer query, COUNT(*), one entity named twice) is not evaluated and
+    never reported."""
     wanted = [(m, _aggregates(m, names)) for m in layer.measures or [] if fan_out.row_sensitive(m)]
     candidates, _ = fan_out.edges(model, layer.joins or [])
     conditions: dict[str, list[str] | None] = {}
     many_columns: dict[str, frozenset[str]] = {}
+    equal_columns: dict[str, frozenset[str]] = {}
     for e in candidates:
         if join_form(e.ref, model) != "condition":
             continue
@@ -620,6 +658,8 @@ def _repeated(
             for col in tree.find_all(exp.Column)
             if many is not None and names.entities.get(col.table.lower()) == many
         )
+        if e.repeats_source:
+            equal_columns[e.ref] = _equal_columns(e, text)
     found: set[str] = set()
     for scope in scopes:
         select = scope.expression
@@ -682,21 +722,10 @@ def _repeated(
         for col in select.find_all(exp.Column):
             here(col)  # a GROUP BY or IN column: its base, where it has one
 
-        def kept(
-            rows: dict[str, list[frozenset[str]]], declared: list[fan_out.Edge] = declared
-        ) -> list[fan_out.Edge]:
-            """The joins whose many side these rows do not keep to one row per join key."""
-            return [
-                e
-                for e in declared
-                if not any(
-                    group <= many_columns.get(e.ref, frozenset())
-                    for group in rows.get(_many_side(e) or "", [])
-                )
-            ]
-
-        alone = kept(_one_row(select, own, base, names, model))
-        again = kept(_one_row(select, own, base, names, model, summed_again=True))
+        kept = _one_row(select, own, base, names, model)
+        alone = _still_repeating(declared, kept, many_columns, equal_columns)
+        kept = _one_row(select, own, base, names, model, summed_again=True)
+        again = _still_repeating(declared, kept, many_columns, equal_columns)
         for node in _aggregate_nodes(scope):
             kind = _kind(node)
             if kind is None or not here(node):

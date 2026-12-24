@@ -22,7 +22,7 @@ What does separate them is where the source values lie in the target. A coincide
 3. An entry of `low_in_target` has no measurement record, as an entry of `targets_not_unique` has none (D-024). A person who accepts one measures the join with a probe, as for any relationship.
 4. `candidates` holds the rest, ordered by source table and column, then by coverage, highest first; on a tie the target with fewer values comes first, then the name.
 5. The two counts come from one query for each candidate. The database compares; no minimum or maximum is returned, so the command still returns counts only. No query is sent when the coverage is over 0.5: the source then lies over more than half of the target, and item 1 cannot hold.
-6. The rule is applied to the type classes `integer`, `decimal`, `date`, `time` and `timestamp`. Text is left out: its order depends on the collation of the engine.
+6. The rule is applied to the type classes `integer`, `decimal`, `date`, `time` and `timestamp`. Text is left out: its order depends on the collation of the engine. The list names what is judged, not what is left out: a type class added to `vocabulary:key_type_class` later is not judged, and costs no query here, until a record adds it to this list.
 7. A candidate whose query fails stays under `candidates`, and the failed query is named under `skipped`.
 8. Candidates of two columns are not judged and stay under `candidates`. So do the entries of `targets_that_repeat` (D-052), which are no candidates.
 9. The two bounds are fixed. The rule reads no column name.

@@ -34,10 +34,10 @@ D-060: a reviewed layer answers every join that repeats one of its measures, wit
 (``unanswered_repeat``). The pairs are those ``fact status`` lists. The model files alone are
 read, so the rule holds with no corpus item over the join, and for a corpus named by a pin.
 
-D-064: a reviewed layer says that it is meant when a measure aggregates the values of another
-entity than the one of its grain, and the joins between the two repeat the rows of that entity:
-the measure names a hazard that applies to the entity or to one of those joins
-(``unanswered_grain``). The model files alone are read here too.
+D-064: a reviewed layer says that it is meant when a measure reads another entity and no field of
+the one of its grain, and the joins between the two repeat the rows of that entity: the measure
+names a hazard that applies to the entity or to one of those joins (``unanswered_grain``). The
+model files alone are read here too.
 
 D-053: an entity of a layer copies its current-row rule, or says ``rows: picked_by_join``. Then
 no rule applies to it, so its ``current_row_rule`` is null, the entity has a rule that is left
@@ -92,11 +92,13 @@ HINTS = {
         "and fact equivalence accept (D-060)"
     ),
     "unanswered_grain": (
-        "when each row of that entity is to count once, make it the grain of the measure, and "
-        "count distinct keys or answer the join (D-060); when it is meant to count once for each "
-        "row of the grain, as an average over visits of the age of a patient does, name a hazard "
-        "that says so on the measure and the layer, and that applies to the join or to the "
-        "entity. Then run fact equivalence run and fact equivalence accept (D-064)"
+        "when the measure counts rows of its grain, count a key field of the grain, as in "
+        "COUNT(CASE WHEN person.state = 'A' THEN visit.visit_id END); when each row of the other "
+        "entity is to count once, make it the grain of the measure, and count distinct keys or "
+        "answer the join (D-060); when it is meant to count once for each row of the grain, as an "
+        "average over visits of the age of a patient does, name a hazard that says so on the "
+        "measure and the layer, and that applies to the join or to the entity. Then run fact "
+        "equivalence run and fact equivalence accept (D-064)"
     ),
     "dropped_reference": (
         "take the join out of the reference, make it a LEFT JOIN, or run the join_match probe "
@@ -380,18 +382,18 @@ def _unanswered(ctx: GateContext, layer: Layer, path: str, issue: Issue) -> Iter
 
 
 def _another_grain(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
-    """D-064: a reviewed layer says of each measure that aggregates another entity than the one
-    of its grain that it is meant. One finding for each entry ``fact status`` lists with no
-    answer. The gate asks; it does not say that the measure is wrong."""
+    """D-064: a reviewed layer says of each measure that reads another entity and no field of
+    the one of its grain that it is meant. One finding for each entry ``fact status`` lists with
+    no answer. The gate asks; it does not say that the measure is wrong."""
     if layer.status != "reviewed":
         return
     at = {m.id: i for i, m in enumerate(layer.measures or [])}
     for found in fan_out.at_another_grain(ctx.model, layer):
         if not found.hazards:
             message = (
-                f"{found.measure} aggregates {found.entity} and reads no field of {found.grain}, "
-                f"the entity of its grain: {found.text}, so one row may count many times, "
-                "and no hazard the measure names says that this is meant"
+                f"{found.measure} reads {found.entity} and no field of {found.grain}, the entity "
+                f"of its grain: {found.text}, so one row may count many times, and no hazard the "
+                "measure names says that this is meant"
             )
             yield issue("unanswered_grain", ["measures", at[found.measure]], message)
 

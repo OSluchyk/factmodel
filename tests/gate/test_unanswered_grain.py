@@ -1,5 +1,5 @@
-"""A reviewed layer says that it is meant when a measure aggregates another entity than the one
-of its grain (D-064).
+"""A reviewed layer says that it is meant when a measure reads another entity and no field of the
+one of its grain (D-064).
 
 ``COUNT(version.person_id)`` with the grain ``visit`` counts a person once for each visit. Seen
 from the grain no join repeats a row, so neither D-029 nor D-060 asks, and the consumer and the
@@ -104,9 +104,9 @@ def test_the_message_names_the_measure_both_entities_and_the_join(tmp_path: Path
     lines = (root / VISITS).read_text(encoding="utf-8").splitlines()
     assert (issue.file, lines[issue.line - 1]) == (VISITS, "- id: one")
     assert issue.message == (
-        "one aggregates version and reads no field of visit, the entity of its grain: "
-        "visit.to-version repeats the rows of version, so one row may count many times, and no "
-        "hazard the measure names says that this is meant"
+        "one reads version and no field of visit, the entity of its grain: visit.to-version "
+        "repeats the rows of version, so one row may count many times, and no hazard the measure "
+        "names says that this is meant"
     )
 
 
@@ -131,28 +131,42 @@ def test_the_message_names_the_measure_both_entities_and_the_join(tmp_path: Path
         ("count_distinct", "version.person_id", False),
         ("none", "COUNT(DISTINCT version.person_id)", False),
         ("none", "MAX(version.state) - MIN(version.state)", False),
+        ("none", "COUNT(*) + MAX(version.state)", False),
+        ("none", "COUNT(*) / COUNT(DISTINCT version.person_id)", False),
+        ("none", "COUNT(*) / MAX(version.state) FILTER (WHERE version.valid_to = 1)", False),
+        (
+            "none",
+            "ARRAY_AGG(DISTINCT version.state) WITHIN GROUP (ORDER BY version.sk) || COUNT(*)",
+            False,
+        ),
+        # with two arguments MAX is no aggregate in SQLite: it gives the larger one
+        ("none", "SUM(MAX(version.state, 0))", True),
+        ("sum", "MAX(version.state, 0)", True),
         # it reads its grain
         ("sum", "visit.amount", False),
         ("sum", "visit.amount * version.state", False),
         ("none", "SUM(version.state) / COUNT(DISTINCT visit.id)", False),
-        # it counts rows of the grain, and the other entity only says which
+        ("count", "CASE WHEN version.state = 1 THEN visit.id END", False),
+        ("none", "COUNT(visit.id) FILTER (WHERE version.state = 1)", False),
+        # it reads the other entity in a condition only
+        ("none", "COUNT(*) FILTER (WHERE version.state = 1)", True),
+        ("none", "COUNT_IF(version.state = 1)", True),
+        ("none", "COUNT_IF(version.state)", True),
+        ("none", "CASE WHEN version.state = 1 THEN COUNT(*) END", True),
+        ("sum", "CASE WHEN version.state = 1 THEN 1 ELSE 0 END", True),
+        ("sum", "CASE version.state WHEN 1 THEN 1 ELSE 0 END", True),
+        ("sum", "CAST(version.state = 1 AS INT)", True),
+        ("avg", "CASE WHEN version.state IS NULL THEN 1.0 ELSE 0.0 END", True),
+        # it reads no column, so nothing says which rows it is to count
         ("none", "COUNT(*)", False),
-        ("none", "COUNT(*) FILTER (WHERE version.state = 1)", False),
-        ("none", "COUNT_IF(version.state = 1)", False),
-        ("none", "COUNT_IF(version.state)", False),
-        ("sum", "CAST(NOT version.state AS INT)", False),
-        ("sum", "CAST(version.state AND version.valid_to AS INT)", False),
-        ("sum", "CASE WHEN version.state = 1 THEN 1 ELSE 0 END", False),
-        ("sum", "CASE version.state WHEN 1 THEN 1 ELSE 0 END", False),
-        ("sum", "CAST(version.state = 1 AS INT)", False),
-        ("avg", "CASE WHEN version.state IS NULL THEN 1.0 ELSE 0.0 END", False),
-        ("none", "COUNT(*) + MAX(version.state)", False),
         # an expression that does not read has a code of its own
         ("sum", "version.state +", False),
         ("sum", "state", False),
+        ("sum", "main.version.state", False),
+        ("sum", "(SELECT MAX(version.state) FROM version)", False),
     ],
 )
-def test_a_measure_that_aggregates_values_of_another_entity_only(
+def test_a_measure_that_reads_another_entity_and_not_its_grain(
     tmp_path: Path, aggregation: str, expression: str, stopped: bool
 ) -> None:
     root = _layer(tmp_path, _measure(expression, aggregation))
@@ -165,12 +179,14 @@ def test_a_measure_that_aggregates_values_of_another_entity_only(
         # it reads its grain beside the value of the other entity
         ("SUM(version.state) / COUNT(DISTINCT visit.id)", 5, "SUM(state) / 11", 1),
         ("SUM(CASE WHEN visit.amount > 0 THEN version.state END)", 63, "SUM(state)", 17),
-        # the same text counts visits or versions, as the reader means it
-        ("SUM(CASE WHEN version.state > 0 THEN 1 ELSE 0 END)", 11, "COUNT(*)", 3),
+        # it reads no column, and the reader means versions
+        ("COUNT(*)", 11, "COUNT(*)", 3),
+        # the count of rows meets the other entity in an aggregate that takes it once
+        ("COUNT(*) * MAX(version.state)", 77, "COUNT(*) * MAX(state)", 21),
         # two versions with the state 5 are added up once
         ("SUM(DISTINCT version.state)", 12, "SUM(state)", 17),
     ],
-    ids=["a formula", "a condition on the grain", "a count of rows", "distinct values"],
+    ids=["a formula", "a condition on the grain", "rows", "rows times one value", "distinct"],
 )
 def test_a_wrong_count_the_rule_does_not_see(
     tmp_path: Path, sql: str, gives: int, once: str, right: int
@@ -186,7 +202,70 @@ def test_a_wrong_count_the_rule_does_not_see(
     assert _found(_layer(tmp_path, _measure(sql, "none"))) == []
 
 
-def test_each_entity_it_aggregates_is_asked_for(tmp_path: Path) -> None:
+@pytest.mark.parametrize("command", ["check", "status", "lookup", "migrate"])
+@pytest.mark.parametrize(
+    ("aggregation", "expression"),
+    [
+        ("none", "SUM(version.state = version.sk"),
+        ("sum", "(version.state = version.sk"),
+        ("count", "version.state = version.sk)"),
+        ("sum", "version.'a = version.sk"),
+        ("none", "COUNT_IF(visit.id = version.sk"),
+    ],
+)
+def test_an_expression_that_does_not_parse_is_a_finding_of_the_gate(
+    tmp_path: Path, command: str, aggregation: str, expression: str
+) -> None:
+    """Text of the form ``a.x = b.y`` passes ``joins.parse`` without being parsed."""
+    root = _layer(tmp_path, _measure(expression, aggregation))
+    options = ["--layer", "visits"] if command == "lookup" else []
+    result = runner.invoke(app, [command, *options, "--root", str(root)])
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
+    assert (result.exit_code != 0) is (command == "check"), result.output
+    if command == "check":  # the side with the parenthesis can read as the name of an entity
+        assert "[bad_expression]" in result.output or "[outside_layer]" in result.output
+    assert _found(root) == []
+
+
+def test_a_field_of_the_grain_is_seen_inside_a_function(tmp_path: Path) -> None:
+    """``joins.parse`` takes ``SUM(version`` for the entity of the first side."""
+    text = "SUM(version.state)/COUNT_IF(visit.day = version.sk)"
+    assert _found(_layer(tmp_path / "a", _measure(text, "none"))) == []
+    text = "SUM(version.state)/COUNT_IF(version.state = version.sk)"
+    assert len(_found(_layer(tmp_path / "b", _measure(text, "none")))) == 1
+
+
+@pytest.mark.parametrize(
+    ("expression", "gives", "once", "named", "stopped"),
+    [
+        # one text for two readings: 7 visits in the state 5, or 2 versions
+        ("SUM(CASE WHEN version.state = 5 THEN 1 ELSE 0 END)", 7, 2, False, True),
+        # the condition picks the number that is added up
+        ("SUM(CASE WHEN version.state = 5 THEN 5 ELSE 10 END)", 75, 20, False, True),
+        # the ways out: it counts the key of its grain, or names a hazard
+        ("COUNT(CASE WHEN version.state = 5 THEN visit.id END)", 7, None, False, False),
+        ("SUM(CASE WHEN version.state = 5 THEN 1 ELSE 0 END)", 7, 2, True, False),
+    ],
+    ids=["ones", "numbers", "the key of the grain", "a hazard"],
+)
+def test_another_entity_in_a_condition_only(
+    tmp_path: Path, expression: str, gives: int, once: int | None, named: bool, stopped: bool
+) -> None:
+    """The gate asks whichever reading is right; a count of the grain's key says it itself."""
+    with sqlite3.connect(":memory:") as conn:
+        for text in ROWS:
+            conn.execute(text)
+        met = f"SELECT {expression} FROM visit JOIN version ON {chain.RANGE}"
+        assert conn.execute(met).fetchall() == [(gives,)]
+        if once is not None:
+            assert conn.execute(f"SELECT {expression} FROM version").fetchall() == [(once,)]
+    measure = _measure(expression, "none") | ({"hazards": ["H-0001"]} if named else {})
+    root = _layer(tmp_path, measure, hazards=["H-0001"])
+    _on(root, "H-0001", [TO_VERSION])
+    assert len(_found(root)) == int(stopped)
+
+
+def test_each_entity_it_reads_is_asked_for(tmp_path: Path) -> None:
     """The product of a visit and its version, once for each payment: both are repeated."""
     root = _layer(tmp_path, _measure("visit.amount * version.state", grain="payment"))
     assert [m.partition(", so")[0].partition(": ")[2] for m in _found(root)] == [
@@ -356,18 +435,18 @@ def test_a_draft_is_not_stopped_and_fact_status_lists_it(tmp_path: Path) -> None
     assert (row.layer, row.status, len(row.open)) == ("visits", "draft", 1)
     text = runner.invoke(app, ["status", "--root", str(root)]).output
     assert (
-        "measures that aggregate another entity than the one of their grain: 1\n"
+        "measures that read another entity and no field of their grain: 1\n"
         "  visits (draft): 1; no answer 1\n"
-        "    one aggregates version at the grain of visit (visit.to-version repeats the rows of "
+        "    one reads version and no field of visit (visit.to-version repeats the rows of "
         "version): no answer\n"
     ) in text
-    assert "settle the 1 measures of layer visits that aggregate another entity" in text
+    assert "settle the 1 measures of layer visits that read another entity" in text
 
 
 def test_a_model_without_such_a_measure_prints_no_block(tmp_path: Path) -> None:
     root = _layer(tmp_path, _measure("visit.amount"))
     text = runner.invoke(app, ["status", "--root", str(root)]).output
-    assert "aggregate another entity" not in text
+    assert "read another entity" not in text
 
 
 def test_fact_lookup_tells_a_consumer(tmp_path: Path) -> None:
@@ -376,7 +455,7 @@ def test_fact_lookup_tells_a_consumer(tmp_path: Path) -> None:
     _on(root, "H-0001", [TO_VERSION])
     text = runner.invoke(app, ["lookup", "--layer", "visits", "--root", str(root)]).output
     assert (
-        "    aggregates version at the grain of visit: visit.to-version repeats the rows of "
+        "    reads version and no field of its grain visit: visit.to-version repeats the rows of "
         "version, so one row may count many times: hazard H-0001\n"
     ) in text
 

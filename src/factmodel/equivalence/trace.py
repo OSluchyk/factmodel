@@ -437,13 +437,13 @@ def _aggregates(measure: Measure, names: _Names) -> list[tuple[Any, frozenset[Co
         wanted = AGGREGATES.get(measure.aggregation)
         if not columns or not wanted:
             return []
-        return [(wanted, frozenset(columns[id(c)] for c in fan_out.value_columns(tree)))]
+        return [(wanted, frozenset(columns[id(c)] for c in _value_columns(tree)))]
     out = []
     for node in _aggregate_nodes(tree):
         columns = _model_columns(node, names)
         kind = _kind(node)
         if columns and kind is not None and fan_out.changed_by_a_repeat(node):
-            out.append((kind, frozenset(columns[id(c)] for c in fan_out.value_columns(node))))
+            out.append((kind, frozenset(columns[id(c)] for c in _value_columns(node))))
     return out
 
 
@@ -460,6 +460,17 @@ def _kind(node: exp.Expr) -> tuple[type[exp.Expr], bool] | None:
     if isinstance(node, exp.Anonymous):
         return fan_out.DIALECT_AGGREGATES.get(str(node.this).lower())
     return None
+
+
+def _value_columns(node: exp.Expr) -> list[exp.Column]:
+    """The columns whose values an aggregate adds up: not those a CASE or IF only tests."""
+    tested = {
+        id(c)
+        for test in node.find_all(exp.If, exp.Case)
+        if test.this is not None
+        for c in test.this.find_all(exp.Column)
+    }
+    return [c for c in node.find_all(exp.Column) if id(c) not in tested]
 
 
 def _plain(source: Scope, names: _Names) -> str | None:
@@ -616,7 +627,7 @@ def _summed_again(scope: Scope, scopes: list[Scope], carried: frozenset[str]) ->
                 kind = _kind(node)
                 if kind is None or kind[0] not in ADDING or kind[1]:
                     continue
-                if any(mine(col) for col in fan_out.value_columns(node)):
+                if any(mine(col) for col in _value_columns(node)):
                     return True
             if not isinstance(outer.expression, exp.Select):
                 continue
@@ -783,7 +794,7 @@ def _repeated(
             kind = _kind(node)
             if kind is None or not fan_out.changed_by_a_repeat(node) or not here(node):
                 continue
-            columns = frozenset(base[id(c)] for c in fan_out.value_columns(node))
+            columns = frozenset(base[id(c)] for c in _value_columns(node))
             outputs = frozenset(
                 s.alias_or_name.lower() for s in select.selects if any(n is node for n in s.walk())
             )

@@ -9,7 +9,7 @@ parent repeat each other). A self-reference and a target set are not evaluated: 
 listed apart, never counted as safe.
 
 A measure can also stand at the wrong end of such a join: its grain is one entity, and every
-value it aggregates is of another, whose rows the join repeats (D-064, ``at_another_grain``).
+field it reads is of another, whose rows the join repeats (D-064, ``at_another_grain``).
 """
 
 from collections.abc import Iterable
@@ -40,8 +40,6 @@ _NEVER_CHANGED = (
 # an aggregate a dialect spells with a name of its own, read as the one it computes: SQLite's
 # TOTAL is a sum that gives 0.0 over no rows
 DIALECT_AGGREGATES: dict[str, tuple[type[exp.Expr], bool]] = {"total": (exp.Sum, False)}
-# what only tests the columns under it: a sum or a count over it counts rows, not their values
-_TESTS = (exp.Predicate, exp.Connector, exp.Not, exp.CountIf)
 
 
 @dataclass(frozen=True)
@@ -251,45 +249,41 @@ def answers(model: Model, layer: Layer) -> list[Answer]:
     return out
 
 
-def value_columns(node: exp.Expr) -> list[exp.Column]:
-    """The columns whose values an aggregate adds up: not those a CASE or IF only tests."""
-    tested = {
-        id(c)
-        for test in node.find_all(exp.If, exp.Case)
-        if test.this is not None
-        for c in test.this.find_all(exp.Column)
-    }
-    return [c for c in node.find_all(exp.Column) if id(c) not in tested]
-
-
-def _valued(node: exp.Expr) -> set[str]:
-    """The entities whose values an aggregate over ``node``, or the aggregate ``node``, takes.
-    A column that is only tested gives none: ``COUNT_IF(person.age > 65)`` counts rows."""
-    tested = {id(c) for test in node.find_all(*_TESTS) for c in test.find_all(exp.Column)}
-    return {c.table for c in value_columns(node) if id(c) not in tested}
+def _taken_once(column: exp.Column) -> bool:
+    """Whether the column stands in an aggregate no repeated row changes, and in no other:
+    ``MAX(a.x)``, ``COUNT(DISTINCT a.x) FILTER (WHERE a.y = 1)``."""
+    once = False
+    node = column.parent
+    while node is not None:
+        aggregate = node
+        while isinstance(aggregate, exp.Filter | exp.WithinGroup):
+            aggregate = aggregate.this
+        if changed_by_a_repeat(aggregate):
+            return False
+        once = once or isinstance(aggregate, exp.AggFunc)
+        node = node.parent
+    return once
 
 
 def _other_entities(measure: Measure) -> set[str]:
-    """The entities whose values a measure aggregates, for a measure a repeated row changes
-    that reads no field of the entity of its grain. Empty for any other, and for an expression
-    that does not read: the gate stops that one as ``bad_expression``."""
+    """The entities a measure reads, in a value or in a condition, for a measure a repeated row
+    changes that reads no field of the entity of its grain. A formula does not read an entity
+    here whose fields stand only in aggregates no repeated row changes. Empty for any other
+    measure, and for an expression that does not read: the gate stops that one with a code of
+    its own."""
     if not row_sensitive(measure):
         return set()
     try:
-        read = conditions.parse(measure.expression, "expression").entities
-    except conditions.JoinError:
+        # not left to conditions.parse: it matches a text of the form a.x = b.y, unparsed
+        tree = sqlglot.parse_one(measure.expression)
+        conditions.parse(measure.expression, "expression")
+    except (conditions.JoinError, sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return set()
-    if measure.grain.entity in read:
+    columns = list(tree.find_all(exp.Column))
+    if measure.grain.entity in {c.table for c in columns}:
         return set()
-    tree = sqlglot.parse_one(measure.expression)
-    if measure.aggregation != "none":
-        return _valued(tree)
-    found: set[str] = set()
-    for node in tree.find_all(exp.AggFunc, exp.Anonymous):
-        if changed_by_a_repeat(node):
-            within = isinstance(node.parent, exp.WithinGroup)  # its values stand in ORDER BY
-            found |= _valued(node.parent if within and node.parent is not None else node)
-    return found
+    formula = measure.aggregation == "none"
+    return {c.table for c in columns if not (formula and _taken_once(c))}
 
 
 def _between(entity: str, other: str, found: Iterable[Edge]) -> list[tuple[str, Edge]] | None:
@@ -311,11 +305,11 @@ def _between(entity: str, other: str, found: Iterable[Edge]) -> list[tuple[str, 
 
 @dataclass(frozen=True)
 class AtAnotherGrain:
-    """A measure that aggregates the values of an entity other than the one of its grain, where
-    the joins between the two repeat the rows of that entity (D-064)."""
+    """A measure that reads another entity and no field of the one of its grain, where the
+    joins between the two repeat the rows of that entity (D-064)."""
 
     measure: str
-    entity: str  # whose values it aggregates
+    entity: str  # that it reads, in a value or in a condition
     grain: str  # the entity of its grain, of which it reads no field
     joins: tuple[str, ...]  # those that repeat the rows of ``entity``; none when none leads there
     hazards: tuple[str, ...] = ()  # hazards the measure names that apply to the entity or a join
@@ -334,13 +328,14 @@ class AtAnotherGrain:
 
 
 def at_another_grain(model: Model, layer: Layer) -> list[AtAnotherGrain]:
-    """One entry for each measure of the layer and each entity it counts at a grain that is not
+    """One entry for each measure of the layer and each entity it reads at a grain that is not
     the entity's own: a repeated row changes the measure, its expression reads no field of the
-    entity of its grain, and it aggregates values of an entity whose rows the joins of the
-    layer repeat on the way to the grain. Such a measure counts one row of the entity many
-    times. That may be meant, as in the average age of a patient over visits, so the answer is
-    an active hazard the measure names whose ``applies_to`` holds the entity or one of those
-    joins.
+    entity of its grain, and it reads, in a value or in a condition, an entity whose rows the
+    joins of the layer repeat on the way to the grain. Such a measure counts one row of the
+    entity many times. That may be meant, as in the average age of a patient over visits, so
+    the answer is an active hazard the measure names whose ``applies_to`` holds the entity or
+    one of those joins. A measure that counts rows of its grain and reads its key says so
+    itself, and gives no entry.
 
     A join that promises one row of the grain for a row of the entity repeats nothing and gives
     no entry. A set of targets is read by its cardinality, one join for each target. Where no

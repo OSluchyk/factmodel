@@ -112,8 +112,8 @@ class MigrateReport:
     repeated: tuple[str, ...] = ()
     # reviewed layers with no answer for a join that repeats one of their measures (D-060)
     unanswered: tuple[str, ...] = ()
-    # reviewed layers with a measure that aggregates another entity than the one of its grain,
-    # and does not say that it is meant (D-064)
+    # reviewed layers with a measure that reads another entity and no field of the one of its
+    # grain, and does not say that it is meant (D-064)
     another_grain: tuple[str, ...] = ()
     # layers whose joins reach one entity twice (D-029)
     second_path: tuple[str, ...] = ()
@@ -202,10 +202,11 @@ class MigrateReport:
         for layer in self.another_grain:
             out.append(
                 f"say what the measure counts (D-064): layer {layer} is reviewed and holds a "
-                "measure that aggregates another entity than the one of its grain, whose rows "
-                "the joins repeat; fact status names each. Make that entity the grain of the "
-                "measure, or name a hazard on the measure that says one row is meant to count "
-                "many times; then run fact equivalence run and fact equivalence accept"
+                "measure that reads another entity, whose rows the joins repeat, and no field of "
+                "the one of its grain; fact status names each. Count a key field of the grain, "
+                "make that entity the grain of the measure, or name a hazard on the measure that "
+                "says one row is meant to count many times; then run fact equivalence run and "
+                "fact equivalence accept"
             )
         for layer in self.second_path:
             out.append(

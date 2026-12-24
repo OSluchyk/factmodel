@@ -109,7 +109,7 @@ def layer(model: Model, layer_id: str) -> list[str]:
                 if a.measure == measure.id
             ]
         extra += [
-            f"aggregates {o.entity} at the grain of {o.grain}: {o.text}, so one row may "
+            f"reads {o.entity} and no field of its grain {o.grain}: {o.text}, so one row may "
             f"count many times: {o.answer}"
             for o in other_grain
             if o.measure == measure.id

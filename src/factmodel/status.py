@@ -135,7 +135,7 @@ class RepeatedMeasures:
 
 @dataclass(frozen=True)
 class OtherGrain:
-    """The measures of a layer that aggregate another entity than the one of their grain
+    """The measures of a layer that read another entity and no field of the one of their grain
     (``fan_out.at_another_grain``). Read from the files; nothing is run. The gate fails a
     ``reviewed`` layer on each one with no answer (D-064)."""
 
@@ -150,7 +150,7 @@ class OtherGrain:
     def lines(self) -> list[str]:
         out = [f"{self.layer} ({self.status}): {len(self.found)}; no answer {len(self.open)}"]
         return out + [
-            f"  {f.measure} aggregates {f.entity} at the grain of {f.grain} ({f.text}): {f.answer}"
+            f"  {f.measure} reads {f.entity} and no field of {f.grain} ({f.text}): {f.answer}"
             for f in self.found
         ]
 
@@ -242,9 +242,10 @@ class Status:
             if item.open
         ]
         actions += [
-            f"settle the {len(other.open)} measures of layer {other.layer} that aggregate another "
-            "entity than the one of their grain: make that entity the grain, or name a "
-            "hazard on the measure that says one row is meant to count many times"
+            f"settle the {len(other.open)} measures of layer {other.layer} that read another "
+            "entity and no field of their grain: count a key field of the grain, make that "
+            "entity the grain, or name a hazard on the measure that says one row is meant to "
+            "count many times"
             for other in self.other_grain
             if other.open
         ]
@@ -315,9 +316,7 @@ class Status:
             out += [f"    no answer: {pair}" for pair in item.open]
         if self.other_grain:  # only a model that holds such a measure has the block
             count = sum(len(item.found) for item in self.other_grain)
-            out.append(
-                f"measures that aggregate another entity than the one of their grain: {count}"
-            )
+            out.append(f"measures that read another entity and no field of their grain: {count}")
         out += [f"  {line}" for other in self.other_grain for line in other.lines()]
         if self.picked:  # only a model with a layer that lets a join pick rows has the block
             out.append(f"layers with an entity whose rows a join picks: {len(self.picked)}")
@@ -451,9 +450,9 @@ def repeated(model: Model) -> list[RepeatedMeasures]:
 
 
 def other_grain(model: Model) -> list[OtherGrain]:
-    """Each layer with a measure that aggregates another entity than the one of its grain, where
-    the joins repeat the rows of that entity, a ``draft`` layer too. The gate reads the same
-    entries (D-064)."""
+    """Each layer with a measure that reads another entity and no field of the one of its grain,
+    where the joins repeat the rows of that entity, a ``draft`` layer too. The gate reads the
+    same entries (D-064)."""
     return [
         OtherGrain(layer_id, layer.status, tuple(found))
         for layer_id, layer in sorted(model.layers.items())

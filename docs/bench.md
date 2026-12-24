@@ -69,7 +69,7 @@ The SQL of an answer runs on the source, and its rows are compared with the rows
 
 - An answer that is not one statement that only reads (anything but one `SELECT`, with or without `WITH`) is never run.
 - An answer that is not run, or that the engine refuses, is an `error`, not a wrong answer.
-- A corpus item is not scored, and the report says why, when its reference repeats rows or may drop rows (D-029, D-034), when its reference read no row (any query that also reads none would pass), and when its mode is `same_count`. A `same_predicate` item is scored by its rows.
+- A corpus item is not scored, and the report says why, when its reference repeats rows, may drop rows or misses the join that picks the rows of an entity (D-029, D-034, D-062), when its reference read no row (any query that also reads none would pass), and when its mode is `same_count`. A `same_predicate` item is scored by its rows.
 
 Each item gets a verdict per model and arm from its runs:
 

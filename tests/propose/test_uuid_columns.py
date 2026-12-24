@@ -277,6 +277,7 @@ def test_the_line_names_the_types_and_a_type_no_class_holds_by_its_name() -> Non
         _table("a", ("x", "INET", "other"), ("y", "MAP(VARCHAR, INTEGER)", "other")),
         _table("b", ("x", "DOUBLE", "float"), ("y", "FLOAT", "float"), ("z", "INT", "integer")),
         _table("c", ("x", "(unknown)", "other"), ("y", "INET", "other")),
+        _table("d", ("x", "UUID", "uuid"), repeated=True),
     ]
     session = propose.Session(run=lambda _: [], dialect="duckdb")
     session.by_type = propose.skipped_by_type(tables)
@@ -286,10 +287,11 @@ def test_the_line_names_the_types_and_a_type_no_class_holds_by_its_name() -> Non
         ("other", "(unknown)", ("c.x",)),
         ("other", "INET", ("a.x", "c.y")),
         ("other", "MAP(VARCHAR, INTEGER)", ("a.y",)),
+        ("uuid", "UUID", ("d.x",)),
     ]
     assert propose.type_line(session) == (
-        "6 columns not measured because of the type, listed under skipped_by_type: "
-        "INET 2, MAP 1, float 2, other 1"
+        "7 columns not measured because of the type, listed under skipped_by_type: "
+        "INET 2, MAP 1, array of uuid 1, float 2, other 1"
     )
     session.by_type = session.by_type[:1]
     assert propose.type_line(session).startswith("1 column not measured because of the type,")
@@ -305,8 +307,12 @@ def test_a_field_inside_a_record_is_not_listed() -> None:
 
 
 def test_the_commands_name_the_columns_they_left_out(tmp_path: Path, monkeypatch: Any) -> None:
-    extra = "CREATE TABLE paid (paid_id INTEGER PRIMARY KEY, share REAL)"
+    extra = "CREATE TABLE paid (paid_id INTEGER PRIMARY KEY, share REAL);"
+    # a view is not searched, so no column of it is listed
+    extra += "CREATE VIEW weights AS SELECT i_weight FROM item;"
     root = _model(tmp_path, monkeypatch, extra)
+    (snapshot,) = (root / "sources" / "snapshots").glob("*.yaml")
+    assert "weights" in [o["name"] for o in load(snapshot).data["objects"]]
     line = "  {} not measured because of the type, listed under skipped_by_type: float {}"
     keys, joins = _propose(root, "keys"), _propose(root, "joins")
     assert keys.exit_code == joins.exit_code == 0, keys.output + joins.output

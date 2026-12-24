@@ -74,6 +74,7 @@ The records were curated once, for the first public release; the development his
 | [D-049](D-049-join-counts-that-contradict.md) | A join record whose counts contradict each other counts nothing, in every place that reads it | accepted | 2026-12-23 |
 | [D-050](D-050-a-key-on-a-nested-field.md) | A key may name a nested field, by its path | accepted | 2026-12-24 |
 | [D-051](D-051-a-join-by-a-range-is-counted-from-the-source.md) | The rows a join by a range meets are counted from the source | accepted | 2026-12-24 |
+| [D-052](D-052-a-join-target-that-repeats.md) | An inclusion to a target that repeats is measured in two bounded cases and listed apart | accepted | 2026-12-24 |
 | [D-054](D-054-a-join-with-no-equality-is-counted-from-the-source.md) | A join with no equality between the ends is counted from the source too | accepted | 2026-12-24 |
 | [D-055](D-055-join-candidates-at-the-low-end-of-a-key.md) | A join candidate at the low end of its target key is listed apart | accepted | 2026-12-24 |
 

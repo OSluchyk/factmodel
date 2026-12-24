@@ -757,6 +757,29 @@ def _word_where_a_type_stands(item: list[Token], family: type[Dialect]) -> bool:
     return kind not in plain and kind not in family.parser_class.TYPE_TOKENS and bool(word(item[1]))
 
 
+def _types_named_by_words(tokens: list[Token], family: type[Dialect]) -> set[int]:
+    """The places of the words that name the type of a column (``_names_a_type``), in a table
+    written with its columns."""
+    if tokens[0].token_type != TokenType.CREATE or not _made_of_columns(tokens):
+        return set()
+    if not _written_with_columns(tokens):
+        return set()
+    place = {id(tok): k for k, tok in enumerate(tokens)}
+    return {place[id(item[1])] for item in _items(tokens) if _names_a_type(item, family)}
+
+
+def _no_type(statements: list[exp.Expr | None]) -> bool:
+    """Whether sqlglot read one table with a column to which it gave no type: ``c format
+    UNIQUE``, where it reads ``FORMAT`` as a word of the column and not as its type."""
+    if len(statements) != 1 or not isinstance(statements[0], exp.Create):
+        return False
+    schema = statements[0].this
+    return isinstance(schema, exp.Schema) and any(
+        isinstance(node, exp.ColumnDef) and node.args.get("kind") is None
+        for node in schema.expressions
+    )
+
+
 def _keywords_as_names(tokens: list[Token], dialect: str) -> set[int]:
     """The places of the words of the language that can only be names where they stand, in a
     table written with its columns and in an ``ALTER`` statement of PostgreSQL and DuckDB.
@@ -780,13 +803,11 @@ def _keywords_as_names(tokens: list[Token], dialect: str) -> set[int]:
     if tokens[0].token_type == TokenType.CREATE and _made_of_columns(tokens):
         if not _written_with_columns(tokens):
             return set()
-        place = {id(tok): k for k, tok in enumerate(tokens)}
+        out = _types_named_by_words(tokens, family)
         for item in _items(tokens):
             if len(item) < 2:
                 continue
             first, head = item[0], word(item[0]).split()[:1]
-            if _names_a_type(item, family):
-                out.add(place[id(item[1])])
             if head and first.token_type not in plain and head[0] not in _TABLE_LEVEL:
                 columns.add(head[0])
             elif first.token_type == TokenType.IDENTIFIER and (
@@ -835,9 +856,12 @@ def _parse_as_written(text: str, dialect: str, again: bool = True) -> list[exp.E
     """``sqlglot.parse``, with the words of ``_words_as_names`` read as names, and ``bit
     varying`` and the types of ``_type_words`` read as the types they are. A statement
     that does not read so is read once more with the words of ``_keywords_as_names`` as names;
-    when that does not read either, the first reason stands; with ``again`` false it is not
-    read once more. Raises only a ``ParseError`` or a
-    ``TokenError``, whatever fails inside sqlglot."""
+    when that does not read either, the first reason stands. A table sqlglot reads with a
+    column of no type is read once more with the words of ``_types_named_by_words`` as names,
+    and stays as first read when that does not read. With ``again`` false nothing is read
+    once more. Raises only a ``ParseError`` or a ``TokenError``, whatever fails inside
+    sqlglot."""
+    exact = again and type(Dialect.get_or_raise(dialect)) in (Postgres, DuckDB)
     with _sqlglot_reads():
         names = _MAY_BE_NAMES.search(text) is not None or (
             is_a(dialect, DuckDB) and _MAY_BE_DUCKDB_NAMES.search(text) is not None
@@ -847,15 +871,17 @@ def _parse_as_written(text: str, dialect: str, again: bool = True) -> list[exp.E
         gone: set[int] = set()
         try:
             if not names and _TYPE_WORDS.search(text) is None:
-                return list(sqlglot.parse(text, read=dialect))
-            tokens = sqlglot.tokenize(text, read=dialect)
-            named = _words_as_names(tokens, dialect) if names else set()
-            gone = _bit_varying(tokens, dialect) | _type_words(tokens, dialect)
-            if not named and not gone:
-                return list(sqlglot.parse(text, read=dialect))
-            return _parse_tokens(text, tokens, named, gone, dialect)
+                read = list(sqlglot.parse(text, read=dialect))
+            else:
+                tokens = sqlglot.tokenize(text, read=dialect)
+                named = _words_as_names(tokens, dialect) if names else set()
+                gone = _bit_varying(tokens, dialect) | _type_words(tokens, dialect)
+                if not named and not gone:
+                    read = list(sqlglot.parse(text, read=dialect))
+                else:
+                    read = _parse_tokens(text, tokens, named, gone, dialect)
         except ParseError as error:
-            if not again or type(Dialect.get_or_raise(dialect)) not in (Postgres, DuckDB):
+            if not exact:
                 raise
             if tokens is None:
                 tokens = sqlglot.tokenize(text, read=dialect)
@@ -866,6 +892,18 @@ def _parse_as_written(text: str, dialect: str, again: bool = True) -> list[exp.E
                 return _parse_tokens(text, tokens, named | more, gone, dialect)
             except ParseError:
                 raise error from None
+        if not exact or not _no_type(read):
+            return read
+        if tokens is None:
+            tokens = sqlglot.tokenize(text, read=dialect)
+        family = type(Dialect.get_or_raise(dialect))
+        types = _types_named_by_words(tokens, family) - named - gone if tokens else set()
+        if not types:
+            return read
+        try:
+            return _parse_tokens(text, tokens, named | types, gone, dialect)
+        except ParseError:
+            return read
 
 
 def _parse_tokens(
@@ -2362,11 +2400,15 @@ def _as_a_column(written: str, dialect: str) -> exp.Expr | None:
     if not names and _TYPE_WORDS.search(written) is None:
         try:
             with _sqlglot_reads():
-                return _as_held(sqlglot.parse_one(sql, read=dialect), dialect)
+                made = sqlglot.parse_one(sql, read=dialect)
         except ParseError:
             # a type named by a word of the language (``cube``) reads as a statement reads it
             if not _begins_with_the_name_of_a_type(written, dialect):
                 raise
+        else:
+            # ``autoincrement``, ``format UNIQUE``: read with no type, as a statement is not
+            if not (_no_type([made]) and _begins_with_the_name_of_a_type(written, dialect)):
+                return _as_held(made, dialect)
     return next(iter(_parse(sql, dialect)), None)
 
 

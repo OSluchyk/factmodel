@@ -265,3 +265,65 @@ def test_a_statement_sqlglot_reads_is_parsed_once(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(git, "_keywords_as_names", counted)
     read_ddl("CREATE TABLE t (id INT, c ltree, d hstore NOT NULL);", "postgres", True)
     assert looked[0] == 0
+
+
+# --- a line sqlglot reads as it is written, with the word as no type ------------------------
+
+KEYED = [
+    ("c format UNIQUE", [("unique", ["c"])], True),
+    ("c format PRIMARY KEY", [("primary_key", ["c"])], False),
+    ("c format UNIQUE NOT NULL", [("unique", ["c"])], False),
+    ('"c" format PRIMARY KEY', [("primary_key", ["c"])], False),
+]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+@pytest.mark.parametrize(("line", "keys", "nullable"), KEYED)
+@pytest.mark.parametrize("form", ["id INT, {line}, z INT", "id INT, {line}", "{line}"])
+def test_a_type_sqlglot_reads_as_a_word_of_the_column_is_held_with_its_key(
+    dialect: str, line: str, keys: list[tuple[str, list[str]]], nullable: bool, form: str
+) -> None:
+    """``FORMAT UNIQUE`` reads as a property of a column with no type. The engine holds a
+    column of the type ``format`` with a key."""
+    in_part: list[str] = []
+    not_known: list[str] = []
+    text = f"CREATE TABLE t ({form.format(line=line)});"
+    objects, _ = read_ddl(text, dialect, True, in_part=in_part, not_known=not_known)
+    c = next(f for f in objects[0]["fields"] if f["name"] == "c")
+    assert (c["type"], c["type_class"], c["nullable"]) == ("format", "other", nullable)
+    held = [(k["constraint_type"], k["fields"]) for k in objects[0]["constraints"]]
+    assert held == keys
+    assert in_part == []
+    assert not_known == ["t.c"]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "duckdb"])
+def test_a_column_with_no_type_and_no_word_for_one_is_read_as_before(dialect: str) -> None:
+    """``c INT FORMAT 'x'`` has its type, and ``d FORMAT 'x'`` has a word no type stands
+    before: neither is read once more."""
+    text = "CREATE TABLE t (id INT, c INT FORMAT 'x', d FORMAT 'x');"
+    tokens = git._tokens(text, dialect)
+    assert git._types_named_by_words(tokens, type(Dialect.get_or_raise(dialect))) == set()
+    objects, _ = read_ddl(text, dialect, True)
+    assert [(f["name"], f["type"]) for f in objects[0]["fields"]] == [
+        ("id", "INT"),
+        ("c", "INT"),
+        ("d", "UNKNOWN"),
+    ]
+
+
+def test_a_table_whose_columns_all_have_a_type_is_read_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looked = [0]
+    places = git._types_named_by_words
+
+    def counted(*args: Any) -> Any:
+        looked[0] += 1
+        return places(*args)
+
+    monkeypatch.setattr(git, "_types_named_by_words", counted)
+    read_ddl("CREATE TABLE t (id INT PRIMARY KEY, c TEXT UNIQUE, d ltree);", "postgres", True)
+    assert looked[0] == 0
+    read_ddl("CREATE TABLE t (id INT, c format UNIQUE);", "postgres", True)
+    assert looked[0] > 0

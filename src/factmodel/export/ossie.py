@@ -34,9 +34,8 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError
 
-from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.core import fan_out
-from factmodel.export import Export, ExportError, layer_of, status_of
+from factmodel.export import Export, ExportError, layer_of, source_dialect, status_of
 from factmodel.model import joins
 from factmodel.model.loader import Model
 from factmodel.repo import dump_yaml
@@ -151,20 +150,8 @@ def _concept_fields(layer: Any) -> set[tuple[str, str]]:
     return found
 
 
-def _source_dialect(model: Model, entity_id: str) -> str | None:
-    source = model.sources.get(model.entities[entity_id].source or "")
-    if source is None:
-        return None
-    try:
-        return dialect_for(source.engine, source.dialect)
-    except UnknownDialect as error:
-        raise ExportError(str(error)) from error
-    except AdapterError:
-        return None
-
-
 def _dialects(model: Model, entity_ids: list[str]) -> list[str]:
-    found = {_source_dialect(model, entity_id) for entity_id in entity_ids}
+    found = {source_dialect(model, entity_id) for entity_id in entity_ids}
     return sorted(d for d in found if d) or list(FALLBACK_DIALECTS)
 
 
@@ -255,7 +242,7 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
     datasets = []
     for item in layer.entities:
         entity = model.entities[item.entity]
-        own = _source_dialect(model, entity.id)
+        own = source_dialect(model, entity.id)
         reads: dict[str, Any] = {
             "current_row_rule": item.current_row_rule or entity.keys.current_row_rule
         }

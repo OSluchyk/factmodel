@@ -49,5 +49,5 @@ Nothing of D-029 or D-060 is replaced. The outcome of a corpus item does not cha
 ## Evidence
 
 - Maintainer decision, 2026-12-24: the gate asks; the answer is a hazard the measure names; a count and a sum alike; right measures of the form name one too. Items 3 and 4 and the two ends of item 5 are the reading of that decision in this record.
-- `tests/gate/test_unanswered_grain.py`: two persons and eleven visits with each grain, judged by SQLite; 27 expressions; every pair of four cardinalities over a chain of three entities, where the rule asks exactly when SQLite finds a row more than once; each form of answer; a draft; the forms the rule does not see, with the numbers they give; the Chinook copy, which fails with this code alone and passes with a hazard.
+- `tests/gate/test_unanswered_grain.py`: two persons and eleven visits with each grain, judged by SQLite; 30 expressions; every pair of four cardinalities over a chain of three entities, where the rule asks exactly when SQLite finds a row more than once; each form of answer; a draft; the forms the rule does not see, with the numbers they give; the Chinook copy, which fails with this code alone and passes with a hazard.
 - The hard cases `layer-other-grain-unanswered` and `layer-other-grain-answered`.

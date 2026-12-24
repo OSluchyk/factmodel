@@ -323,15 +323,13 @@ class _Checker:
             }
             for entity_id, (_, doc) in self.entities.items()
         }
-        # A key cannot yet name a nested field by its path, so its name is not looked up.
-        self.nested = {
-            entity_id: {
-                f.get("name")
-                for f in _maps(doc.data.get("fields"))
-                if isinstance(f.get("path"), str) and isinstance(f.get("name"), str)
-            }
-            for entity_id, (_, doc) in self.entities.items()
-        }
+        # the paths of the nested fields of an entity, by the name of each: for the message
+        self.nested: dict[str, dict[str, list[str]]] = {}
+        for entity_id, (_, doc) in self.entities.items():
+            for f in _maps(doc.data.get("fields")):
+                if isinstance(f.get("path"), str) and isinstance(f.get("name"), str):
+                    paths = self.nested.setdefault(entity_id, {}).setdefault(f["name"], [])
+                    paths.append(f["path"])
         self.relationships = {
             f"{entity_id}.{r.get('key')}"
             for entity_id, (_, doc) in self.entities.items()
@@ -433,12 +431,14 @@ class _Checker:
     def _need_field(
         self, name: str, doc: Document, loc: list[str | int], entity: str, addr: str
     ) -> None:
-        if entity in self.fields and addr not in self.fields[entity]:
-            self.add("missing_field", name, doc, loc, f"entity {entity!r} has no field {addr!r}")
-
-    def _nested(self, entity: Any, name: str) -> bool:
-        """Whether the name is that of a nested field of the entity."""
-        return isinstance(entity, str) and name in self.nested.get(entity, ())
+        if entity not in self.fields or addr in self.fields[entity]:
+            return
+        message = f"entity {entity!r} has no field {addr!r}"
+        paths = self.nested.get(entity, {}).get(addr)
+        if paths:  # a nested field is named by its path (D-050)
+            named = " or ".join(repr(path) for path in sorted(paths))
+            message += f"; the nested field of that name is written by its path, {named}"
+        self.add("missing_field", name, doc, loc, message)
 
     def _records(self, name: str, doc: Document) -> None:
         for i, record in enumerate(doc.data.get("records", []) or []):
@@ -511,8 +511,7 @@ class _Checker:
             self._need_field(name, doc, ["anchor_reference", "field"], entity_id, anchor["field"])
         keys = data.get("keys")
         for place, addr in _key_fields(keys):
-            if place[0] == "version_of" or not self._nested(entity_id, addr):
-                self._need_field(name, doc, ["keys", *place], entity_id, addr)
+            self._need_field(name, doc, ["keys", *place], entity_id, addr)
         if anchor is not None and self.has_subject is False:
             message = "anchor_reference in a model whose profile names no subject"
             self.add("no_subject", name, doc, ["anchor_reference"], message)
@@ -551,7 +550,7 @@ class _Checker:
                     continue
                 self._join(name, doc, join_loc, join, entity_id, target)
             period = rel.get("first_period")
-            if isinstance(period, str) and not self._nested(entity_id, period):
+            if isinstance(period, str):
                 self._need_field(name, doc, ["relationships", i, "first_period"], entity_id, period)
             if rel.get("discriminator"):
                 self._need_field(

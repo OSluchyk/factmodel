@@ -70,5 +70,6 @@ The records were curated once, for the first public release; the development his
 | [D-046](D-046-a-release-another-version-wrote.md) | The derived files of a release are compared only by the version that wrote it | accepted | 2026-12-23 |
 | [D-047](D-047-what-a-list-of-lists-holds.md) | What a list of lists holds is read from its type text | accepted | 2026-12-23 |
 | [D-048](D-048-postgresql-names-in-lower-case.md) | The DDL reader writes an unquoted PostgreSQL name in lower case | accepted | 2026-12-23 |
+| [D-050](D-050-a-key-on-a-nested-field.md) | A key may name a nested field, by its path | accepted | 2026-12-24 |
 
 D-003 and D-008 were withdrawn before the first release.

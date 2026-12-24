@@ -1,6 +1,7 @@
 """A key of an entity names fields of that entity: ``keys.primary``, each key of
 ``keys.unique`` and ``first_period`` of a relationship. A name that is no field of the entity
-is a ``missing_field`` finding of the ``references`` stage, at the place of the name."""
+is a ``missing_field`` finding of the ``references`` stage, at the place of the name. A nested
+field is named by its path there, and in ``keys.version_of`` and ``discriminator`` (D-050)."""
 
 import shutil
 from pathlib import Path
@@ -67,25 +68,77 @@ def test_the_gate_fails_and_names_the_file_and_the_field(tmp_path: Path) -> None
 
 NESTED = ROOT / "tests" / "fixtures" / "hard-cases" / "nested-field"
 EVENTS = "physical/entities/web_events.yaml"
+PRIMARY_OF_EVENTS = "keys:\n  primary:\n  - event_id\n"
+BY_USER = "  join: web_events.context.user_id = users.id\n"
+HINT = "; the nested field of that name is written by its path, 'context.user_id'"
+
+# D-050: each place that names a field of the entity, written with ``{}`` for the field
+PLACES = {
+    "primary": (PRIMARY_OF_EVENTS, "keys:\n  primary:\n  - {}\n"),
+    "unique": (
+        PRIMARY_OF_EVENTS,
+        "keys:\n  unique:\n  - [event_id, {}]\n  primary:\n  - event_id\n",
+    ),
+    "version_of": (
+        PRIMARY_OF_EVENTS,
+        PRIMARY_OF_EVENTS + "  versions: per_change\n  version_of:\n  - {}\n",
+    ),
+    "first_period": (BY_USER, BY_USER + "  first_period: {}\n"),
+    "discriminator": (BY_USER, BY_USER + "  discriminator: {}\n"),
+}
 
 
-def _nested(tmp_path: Path, primary: str) -> Path:
+def _nested(tmp_path: Path, place: str, field: str) -> Path:
     root = tmp_path / "nested"
     shutil.copytree(NESTED, root)
     path = root / EVENTS
     text = path.read_text(encoding="utf-8")
-    old = "keys:\n  primary:\n  - event_id\n"
+    old, new = PLACES[place]
     assert text.count(old) == 1 and "- name: user_id\n  path: context.user_id\n" in text
-    path.write_text(text.replace(old, f"keys:\n  primary:\n  - {primary}\n"), encoding="utf-8")
+    path.write_text(text.replace(old, new.format(field)), encoding="utf-8")
     return root
 
 
-def test_a_key_on_the_name_of_a_nested_field_is_left_as_it_was(tmp_path: Path) -> None:
-    """The schema takes no path in a key, so the name is the only way to write such a key."""
-    assert inspect_model(_nested(tmp_path, "user_id")).issues == ()
+@pytest.mark.parametrize("place", PLACES)
+def test_a_nested_field_is_named_by_its_path(tmp_path: Path, place: str) -> None:
+    assert inspect_model(_nested(tmp_path, place, "context.user_id")).issues == ()
 
 
-def test_a_key_that_names_no_field_at_any_level_is_a_finding(tmp_path: Path) -> None:
-    (issue,) = inspect_model(_nested(tmp_path, "user_idz")).issues
+@pytest.mark.parametrize("place", PLACES)
+def test_the_bare_name_of_a_nested_field_is_a_finding_that_gives_the_path(
+    tmp_path: Path, place: str
+) -> None:
+    (issue,) = inspect_model(_nested(tmp_path, place, "user_id")).issues
+    assert (issue.stage, issue.code, issue.file) == ("references", "missing_field", EVENTS)
+    assert issue.message == "entity 'web_events' has no field 'user_id'" + HINT
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("field", ["user_idz", "context.user_idz", "nope.user_id"])
+def test_a_name_that_is_no_field_at_any_level_is_a_finding(
+    tmp_path: Path, place: str, field: str
+) -> None:
+    (issue,) = inspect_model(_nested(tmp_path, place, field)).issues
     assert (issue.code, issue.file) == ("missing_field", EVENTS)
-    assert issue.message == "entity 'web_events' has no field 'user_idz'"
+    assert issue.message == f"entity 'web_events' has no field {field!r}"
+
+
+def test_two_nested_fields_of_one_name_are_both_given(tmp_path: Path) -> None:
+    root = _nested(tmp_path, "primary", "user_id")
+    path = root / EVENTS
+    text = path.read_text(encoding="utf-8")
+    one = "- name: user_id\n  path: context.user_id\n"
+    other = "- name: user_id\n  path: actor.user_id\n  type: INT64\n  nullable: true\n"
+    path.write_text(text.replace(one, other + "  meaning: Who acted.\n" + one), encoding="utf-8")
+    issues = [i for i in inspect_model(root).issues if i.code == "missing_field"]
+    assert [i.message for i in issues] == [
+        "entity 'web_events' has no field 'user_id'; the nested field of that name is written "
+        "by its path, 'actor.user_id' or 'context.user_id'"
+    ]
+
+
+def test_the_gate_passes_a_key_on_a_nested_field(tmp_path: Path) -> None:
+    root = _nested(tmp_path, "primary", "context.user_id")
+    result = CliRunner().invoke(app, ["check", "--root", str(root)])
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines()[-1] == "gate: pass"

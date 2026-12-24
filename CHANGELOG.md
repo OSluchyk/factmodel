@@ -4,6 +4,25 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **A key of an entity may name a nested field, by its path (D-050, #178).** An entity could not state a key on a nested field. The schema took a name without a dot in `keys.primary`, in each key of `keys.unique`, in `keys.version_of` and in `first_period` and `discriminator` of a relationship, so the path was refused. The bare name passed the gate in the first three and the `key_duplicates` probe then read a column the table does not have; in the other two the bare name was refused as well. Now all five take the name of a top-level field or the path of a nested one, as `anchor_reference.field` and a join do:
+
+  ```yaml
+  keys:
+    primary:
+    - context.user_id   # was refused by the schema
+  fields:
+  - name: user_id
+    path: context.user_id
+  ```
+
+  The probes read the path (`t.context.user_id`). They are written only for a dialect that reads nested paths, which today is BigQuery; for any other dialect `fact probe generate` lists the key as skipped with the reason `nested field on this dialect`, as it does for a nested anchor field. The SQL for BigQuery was rendered and read, not run on BigQuery.
+
+  **What changes for a model that exists**
+
+  - A model that wrote the bare name of a nested field (`- user_id` above) in `keys.primary`, in a key of `keys.unique` or in `first_period` passed and now fails the `references` stage. The finding gives the path to write: `entity 'web_events' has no field 'user_id'; the nested field of that name is written by its path, 'context.user_id' [missing_field]`. Write the path. Its key probe read a column that is not there, so no result of it can have been right; generate the probes again.
+  - A model with no key on a nested field is not touched: no probe, no finding and no file changes.
+  - The schema of an entity takes a dot in the five places and nothing else changes in it. The schema version stays 2.5.0.
+  - `fact lookup` and the exports print the path of such a key.
 - **The DDL reader holds the type and the key of a column whose type sqlglot reads as a word of the column, in PostgreSQL and DuckDB (#179).** `CREATE TABLE t (id int, c format UNIQUE)` was held with `c` of the type `UNKNOWN` and no key, and nothing was listed: sqlglot reads `FORMAT UNIQUE` as a property of a column that has no type, so the statement read as it was written. The same happened to a type named `autoincrement`, `auto_increment` or `like`; of every word of sqlglot's tokenizer tried against both engines, these four take that path. A table sqlglot reads with a column of no type is now read once more with the word after the name of that column as its type, under the rule of #174 (a word the engine does not reserve, before what follows a type). The column holds the type the file writes, its class when the files create the type, the key and `NOT NULL`. A table whose columns all have a type is read once, as before.
 
   **What changes for a model that exists**

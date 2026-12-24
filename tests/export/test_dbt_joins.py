@@ -26,7 +26,7 @@ ONE_ROW = "table with one row per {}, join to it and export again"
 
 def _copy(tmp_path: Path, example: str, **edits: Callable[[dict[str, Any]], Any]) -> Model:
     """A copy of an example with edits, each on an entity file (a new one starts empty), on the
-    ``layer``, on a ``probe`` or on a file of probe ``evidence``."""
+    ``layer``, on the ``finding`` F-0001, on a ``probe`` or on a file of probe ``evidence``."""
     root = tmp_path / example
     shutil.copytree(ROOT / "examples" / example, root, ignore=shutil.ignore_patterns("out"))
     for name, edit in edits.items():
@@ -35,6 +35,8 @@ def _copy(tmp_path: Path, example: str, **edits: Callable[[dict[str, Any]], Any]
             path = root / "semantic" / LAYERS[example] / "layer.yaml"
         elif name == "evidence":
             path = root / "evidence" / "probes" / "fan-out-track-to-genre@2026-10-23.yaml"
+        elif name == "finding":
+            path = root / "registers" / "findings" / "F-0001.yaml"
         elif name == "probe":
             path = root / "probes" / "fan-out-track-to-genre.yaml"
         data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -85,6 +87,39 @@ def test_the_repeated_code_of_qcew_is_foreign_and_the_note_says_why() -> None:
     assert models["area_titles"]["primary_entity"] == "area_titles"
     assert models["area_titles"]["entities"][0]["description"] == f"Foreign on purpose: {because}."
     assert [n for n, sm in models.items() if "primary_entity" in sm] == ["area_titles"]
+
+
+def test_a_resolved_finding_is_not_named(tmp_path: Path) -> None:
+    def finding(data: dict[str, Any]) -> None:
+        data |= {"status": "resolved", "closed_on": "2026-12-24", "resolution": "One copy stays."}
+
+    result = dbt.export(_copy(tmp_path, "qcew", finding=finding), LAYERS["qcew"])
+    (note,) = _notes(result, "entity ")
+    assert "it repeats (annual.to-area is many_to_many; qtrly.to-area is many_to_many)" in note
+
+
+def test_both_ends_of_a_many_to_many_join_repeat(tmp_path: Path) -> None:
+    """Another join to the source field, which a key declares against the cardinality."""
+
+    def track(data: dict[str, Any]) -> None:
+        _link(data, "to-genre")["cardinality"] = "many_to_many"
+        data["keys"]["unique"] = [["GenreId"]]
+
+    def invoice_line(data: dict[str, Any]) -> None:
+        join = "invoice_line.Quantity = track.GenreId"
+        data["relationships"].append(_link(data, "to-track") | {"key": "by-genre", "join": join})
+
+    def layer(data: dict[str, Any]) -> None:
+        data["joins"].append("invoice_line.by-genre")
+
+    model = _copy(tmp_path, "chinook", track=track, invoice_line=invoice_line, layer=layer)
+    result = dbt.export(model, LAYERS["chinook"])
+    ends = _ends(result, "chinook")
+    assert ends["track"]["track_genreid"] == ("foreign", "GenreId")
+    assert ends["invoice_line"]["track_genreid"] == ("foreign", "Quantity")
+    assert ends["genre"] == {"genre": ("foreign", "GenreId")}
+    assert len(_notes(result, "entity track: GenreId has type foreign on purpose")) == 1
+    _parse(result, "chinook", tmp_path)
 
 
 def _numbered(data: dict[str, Any]) -> None:
@@ -280,6 +315,19 @@ def test_a_fan_out_measured_out_of_range_makes_the_column_foreign(tmp_path: Path
     (note,) = result.warnings
     assert "it repeats (probe fan-out-track-to-genre measured max_fan_out 2)" in note
     _parse(result, "chinook", tmp_path)
+
+
+def test_a_result_with_no_range_to_judge_it_says_nothing(tmp_path: Path) -> None:
+    def probe(data: dict[str, Any]) -> None:
+        del data["expected"]
+
+    def evidence(data: dict[str, Any]) -> None:
+        two_rows(data)
+        del data["records"][0]["probe_fingerprint"]
+
+    model = _copy(tmp_path, "chinook", probe=probe, evidence=evidence)
+    result = dbt.export(model, LAYERS["chinook"])
+    assert _ends(result, "chinook")["genre"] == {"genre": ("primary", "GenreId")}
 
 
 def test_a_result_of_a_probe_that_has_changed_says_nothing(tmp_path: Path) -> None:

@@ -52,6 +52,12 @@ def known_dialects() -> list[str]:
     return sorted(set(vocabulary.text_map("engine_dialect").values()))
 
 
+# why a relationship that promises one target row has no fan_out probe (D-051)
+NO_EQUALITY = (
+    "the join holds no equality between the two ends, so the rows it meets are not counted"
+)
+
+
 def probe_id(kind: str, *parts: str) -> str:
     return slug("-".join([kind, *parts])).replace("_", "-")
 
@@ -78,8 +84,9 @@ def _expression_queries(
     """``join_match`` and ``fan_out`` for an expression join (D-017).
 
     Conjuncts that read one end only filter that end's rows. ``fan_out`` groups the target by
-    the target side of each equality between the ends; a join that compares the ends in any
-    other way gets no ``fan_out``.
+    the target side of each equality between the ends. A join that also compares the ends in
+    another way (a range of dates) is counted from the source (D-051); one with no equality
+    between the ends gets no ``fan_out``.
     """
     on = joins.condition(join, source, target.id, "s", "t")
     split = joins.parts(join, source, target.id)
@@ -110,8 +117,14 @@ def _expression_queries(
         source_filters,
         target_filters,
     )
-    if not split.pairs or split.other:
+    if not split.pairs:
         return match, None
+    if split.other:
+        across = joins.across(join, source, target.id, "s", "t")
+        fields = joins.source_fields(join, source, target.id)
+        return match, build.fan_out_from(
+            physical, target.physical_name, across, fields, source_filters
+        )
     target_keys = joins.aliased(tuple(right for _, right in split.pairs), "t")
     return match, build.fan_out_on(target.physical_name, target_keys, target_filters)
 
@@ -339,7 +352,9 @@ def generate(
                     nested,
                 )
             )
-            if rel.cardinality in ("many_to_one", "one_to_one") and fan is not None:
+            if rel.cardinality in ("many_to_one", "one_to_one") and fan is None:
+                skipped.append(Skipped(f"{ref} fan_out", NO_EQUALITY))
+            elif rel.cardinality in ("many_to_one", "one_to_one") and fan is not None:
                 probes.append(
                     _doc(
                         "fan_out",

@@ -7,6 +7,9 @@ than one target row repeats the rows of its source too (D-056). An entity is als
 when an entity reached from it through the joins is repeated further on (two children of one
 parent repeat each other). A self-reference and a target set are not evaluated: they are
 listed apart, never counted as safe.
+
+A measure can also stand at the wrong end of such a join: its grain is one entity, and every
+field it reads is of another, whose rows the join repeats (D-064, ``at_another_grain``).
 """
 
 from collections.abc import Iterable
@@ -15,6 +18,7 @@ from dataclasses import dataclass
 import sqlglot
 from sqlglot import exp
 
+from factmodel.model import joins as conditions
 from factmodel.model.loader import Model
 from factmodel.model.types import Layer, Measure
 
@@ -203,6 +207,19 @@ def _distinct_on(layer: Layer, entity: str) -> tuple[list[str], list[str]]:
     return sorted(required), sorted(others)
 
 
+def _named(model: Model, measure: Measure, applies_to: set[str]) -> tuple[str, ...]:
+    """The active hazards the measure names that apply to one of ``applies_to``."""
+    return tuple(
+        sorted(
+            hazard_id
+            for hazard_id in measure.hazards or []
+            if (hazard := model.hazards.get(hazard_id)) is not None
+            and hazard.status == "active"
+            and applies_to & set(hazard.applies_to)
+        )
+    )
+
+
 def answers(model: Model, layer: Layer) -> list[Answer]:
     """One entry for each measure a repeated row changes and each join of the layer that
     repeats the rows of its grain, in the order of the measures and then of the join refs.
@@ -219,23 +236,115 @@ def answers(model: Model, layer: Layer) -> list[Answer]:
             continue
         for repeat in repeats_from(measure.grain.entity, found):
             required, others = _distinct_on(layer, repeat.multiplier)
-            named = sorted(
-                hazard_id
-                for hazard_id in measure.hazards or []
-                if (hazard := model.hazards.get(hazard_id)) is not None
-                and hazard.status == "active"
-                and {repeat.ref, repeat.multiplier} & set(hazard.applies_to)
-            )
             out.append(
                 Answer(
                     measure.id,
                     repeat.ref,
                     repeat.multiplier,
                     tuple(required),
-                    tuple(named),
+                    _named(model, measure, {repeat.ref, repeat.multiplier}),
                     tuple(others),
                 )
             )
+    return out
+
+
+def _other_entities(measure: Measure) -> set[str]:
+    """The entities a measure reads, wherever their fields stand in it, for a measure a repeated
+    row changes that reads no field of the entity of its grain. Empty for any other measure, and
+    for an expression that does not read: the gate stops that one with a code of its own."""
+    if not row_sensitive(measure):
+        return set()
+    try:
+        # not left to conditions.parse: it matches a text of the form a.x = b.y, unparsed
+        tree = sqlglot.parse_one(measure.expression)
+        conditions.parse(measure.expression, "expression")
+    except (conditions.JoinError, sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+        return set()
+    read = {c.table for c in tree.find_all(exp.Column)}
+    return set() if measure.grain.entity in read else read
+
+
+def _between(entity: str, other: str, found: Iterable[Edge]) -> list[tuple[str, Edge]] | None:
+    """The joins on the way from ``entity`` to ``other``, each with its near end; None when no
+    join leads there."""
+    all_edges = list(found)
+    ways: dict[str, list[tuple[str, Edge]]] = {entity: []}
+    todo = [entity]
+    while todo:
+        near = todo.pop(0)
+        for edge in all_edges:
+            if near in (edge.source, edge.target):
+                far = edge.target if near == edge.source else edge.source
+                if far not in ways:
+                    ways[far] = [*ways[near], (near, edge)]
+                    todo.append(far)
+    return ways.get(other)
+
+
+@dataclass(frozen=True)
+class AtAnotherGrain:
+    """A measure that reads another entity and no field of the one of its grain, where the
+    joins between the two repeat the rows of that entity (D-064)."""
+
+    measure: str
+    entity: str  # that it reads
+    grain: str  # the entity of its grain, of which it reads no field
+    joins: tuple[str, ...]  # those that repeat the rows of ``entity``; none when none leads there
+    hazards: tuple[str, ...] = ()  # hazards the measure names that apply to the entity or a join
+
+    @property
+    def text(self) -> str:
+        """What repeats the rows, in words."""
+        if not self.joins:
+            return f"no join of the layer leads from {self.entity} to {self.grain}"
+        repeat = "repeats" if len(self.joins) == 1 else "repeat"
+        return f"{', '.join(self.joins)} {repeat} the rows of {self.entity}"
+
+    @property
+    def answer(self) -> str:
+        return f"hazard {', '.join(self.hazards)}" if self.hazards else "no answer"
+
+
+def at_another_grain(model: Model, layer: Layer) -> list[AtAnotherGrain]:
+    """One entry for each measure of the layer and each entity it reads at a grain that is not
+    the entity's own: a repeated row changes the measure, its expression reads no field of the
+    entity of its grain, and it reads an entity whose rows the joins of the layer repeat on the
+    way to the grain. Such a measure can count one row of the entity many times, and in a
+    formula any of its aggregates can: the ``COUNT(*)`` of ``COUNT(*) / COUNT(DISTINCT a.x)``
+    counts rows of the grain or rows of ``a``, as the reader means it. That may be meant, as in
+    the average age of a patient over visits, so the answer is an active hazard the measure
+    names whose ``applies_to`` holds the entity or one of those joins. A measure that counts
+    rows of its grain and reads its key says so itself, and gives no entry.
+
+    A join that promises one row of the grain for a row of the entity repeats nothing and gives
+    no entry. A set of targets is read by its cardinality, one join for each target. Where no
+    join of the layer leads from one to the other, nothing says that a row counts once, and the
+    entry stands with no join. An entity the layer does not list is left out: the gate stops it
+    as ``outside_layer``. Files only."""
+    listed = {e.entity for e in layer.entities}
+    found = [
+        Edge(
+            ref,
+            pair[0].id,
+            target,
+            pair[1].cardinality,
+            pair[1].rows_with_more_than_one is not None,
+        )
+        for ref in layer.joins or []
+        if (pair := model.relationships.get(ref)) is not None
+        for target in pair[1].targets
+    ]
+    out: list[AtAnotherGrain] = []
+    for measure in layer.measures or []:
+        grain = measure.grain.entity
+        for entity in sorted(_other_entities(measure) & listed if grain in listed else ()):
+            way = _between(entity, grain, found)
+            refs = tuple(dict.fromkeys(e.ref for near, e in way or () if repeats(near, e)))
+            if way is not None and not refs:
+                continue
+            named = _named(model, measure, {entity, *refs})
+            out.append(AtAnotherGrain(measure.id, entity, grain, refs, named))
     return out
 
 

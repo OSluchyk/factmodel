@@ -84,6 +84,7 @@ def layer(model: Model, layer_id: str) -> list[str]:
     out.append("measures:")
     repeated = fan_out.measures(model, found)
     answers = fan_out.answers(model, found)
+    other_grain = fan_out.at_another_grain(model, found)
     for measure in found.measures or []:
         grain = f"{measure.grain.entity}({', '.join(measure.grain.fields)})"
         extra = []
@@ -107,6 +108,12 @@ def layer(model: Model, layer_id: str) -> list[str]:
                 for a in answers
                 if a.measure == measure.id
             ]
+        extra += [
+            f"reads {o.entity} and no field of its grain {o.grain}: {o.text}, so it may "
+            f"count one row of {o.entity} many times: {o.answer}"
+            for o in other_grain
+            if o.measure == measure.id
+        ]
         out.append(
             f"  {measure.id}: {measure.aggregation}({measure.expression.strip()}) at {grain}"
         )

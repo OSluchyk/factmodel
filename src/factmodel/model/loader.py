@@ -263,6 +263,22 @@ def _walk_refs(node: Any, location: list[str | int]) -> Iterator[tuple[list[str 
             yield from _walk_refs(item, [*location, i])
 
 
+def _key_fields(keys: Any) -> Iterator[tuple[list[str | int], str]]:
+    """Each field the keys of an entity name, with its place under ``keys``."""
+    if not isinstance(keys, dict):
+        return
+    for key in ("primary", "version_of"):
+        named = keys.get(key)
+        for i, addr in enumerate(named if isinstance(named, list) else []):
+            if isinstance(addr, str):
+                yield [key, i], addr
+    unique = keys.get("unique")
+    for i, one in enumerate(unique if isinstance(unique, list) else []):
+        for j, addr in enumerate(one if isinstance(one, list) else []):
+            if isinstance(addr, str):
+                yield ["unique", i, j], addr
+
+
 def _maps(node: Any) -> list[dict[str, Any]]:
     """The items of a list that are maps; none when the value is no list."""
     return [item for item in node if isinstance(item, dict)] if isinstance(node, list) else []
@@ -304,6 +320,15 @@ class _Checker:
                 address
                 for f in _maps(doc.data.get("fields"))
                 if isinstance(address := f.get("path") or f.get("name"), str | None)
+            }
+            for entity_id, (_, doc) in self.entities.items()
+        }
+        # A key cannot yet name a nested field by its path, so its name is not looked up.
+        self.nested = {
+            entity_id: {
+                f.get("name")
+                for f in _maps(doc.data.get("fields"))
+                if isinstance(f.get("path"), str) and isinstance(f.get("name"), str)
             }
             for entity_id, (_, doc) in self.entities.items()
         }
@@ -411,6 +436,10 @@ class _Checker:
         if entity in self.fields and addr not in self.fields[entity]:
             self.add("missing_field", name, doc, loc, f"entity {entity!r} has no field {addr!r}")
 
+    def _nested(self, entity: Any, name: str) -> bool:
+        """Whether the name is that of a nested field of the entity."""
+        return isinstance(entity, str) and name in self.nested.get(entity, ())
+
     def _records(self, name: str, doc: Document) -> None:
         for i, record in enumerate(doc.data.get("records", []) or []):
             successor = record.get("superseded_by") if isinstance(record, dict) else None
@@ -481,10 +510,9 @@ class _Checker:
         if isinstance(anchor, dict) and isinstance(anchor.get("field"), str):
             self._need_field(name, doc, ["anchor_reference", "field"], entity_id, anchor["field"])
         keys = data.get("keys")
-        version_of = keys.get("version_of") if isinstance(keys, dict) else None
-        for i, addr in enumerate(version_of if isinstance(version_of, list) else []):
-            if isinstance(addr, str):
-                self._need_field(name, doc, ["keys", "version_of", i], entity_id, addr)
+        for place, addr in _key_fields(keys):
+            if place[0] == "version_of" or not self._nested(entity_id, addr):
+                self._need_field(name, doc, ["keys", *place], entity_id, addr)
         if anchor is not None and self.has_subject is False:
             message = "anchor_reference in a model whose profile names no subject"
             self.add("no_subject", name, doc, ["anchor_reference"], message)
@@ -522,6 +550,9 @@ class _Checker:
                     self.add("bad_join", name, doc, join_loc, f"no join for target {target!r}")
                     continue
                 self._join(name, doc, join_loc, join, entity_id, target)
+            period = rel.get("first_period")
+            if isinstance(period, str) and not self._nested(entity_id, period):
+                self._need_field(name, doc, ["relationships", i, "first_period"], entity_id, period)
             if rel.get("discriminator"):
                 self._need_field(
                     name,

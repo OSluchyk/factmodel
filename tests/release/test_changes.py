@@ -13,12 +13,14 @@ from typer.testing import CliRunner
 
 from factmodel import __version__
 from factmodel.cli import app
+from factmodel.export import dbt, ossie
 from factmodel.io.yaml_strict import load
 from factmodel.release import changes
 from factmodel.release.build import build
 from factmodel.release.check import check
 from factmodel.repo import dump_yaml
 from factmodel.schemas.build import SCHEMA_VERSION
+from tests.export.test_dbt_joins import _copy
 
 ROOT = Path(__file__).resolve().parents[2]
 LAYER = "semantic/employment-wages/layer.yaml"
@@ -579,3 +581,154 @@ def test_a_text_that_left_a_list_is_shown_in_quotes(first: Path, tmp_path: Path)
     assert [(c.what, c.before, c.after) for c in found] == [
         ("values: item removed", f'"{values[0]}"', None)
     ]
+
+
+Edit = Callable[[dict[str, Any]], None]
+
+
+def _nest(path: str, first: bool) -> Edit:
+    """Puts a nested field beside the top-level field that has the same name."""
+
+    def edit(data: dict[str, Any]) -> None:
+        name = path.split(".")[-1]
+        at = data["fields"].index(_named_field(data, name))
+        field = {"name": name, "path": path, "type": "VARCHAR", "nullable": True}
+        data["fields"].insert(at if first else at + 1, field | {"meaning": "As sent."})
+
+    return edit
+
+
+def _retype(address: str) -> Edit:
+    def edit(data: dict[str, Any]) -> None:
+        (field,) = [f for f in data["fields"] if (f.get("path") or f["name"]) == address]
+        assert field["type"] == "VARCHAR"
+        field["type"] = "INTEGER"
+
+    return edit
+
+
+def _all(*edits: Edit) -> Edit:
+    def edit(data: dict[str, Any]) -> None:
+        for one in edits:
+            one(data)
+
+    return edit
+
+
+def _pair(
+    first: Path, tmp_path: Path, both: Edit, then: Edit, file: str = QTRLY
+) -> list[changes.Change]:
+    """The changes between two releases that both hold one edit, the newer one another too."""
+    old = _next(first, tmp_path / "old", file, both)
+    return changes.compare(_next(old, tmp_path / "new", QTRLY, then), old)[2]
+
+
+ORDERS = pytest.mark.parametrize("nested_first", [True, False], ids=["before", "after"])
+PATHS = pytest.mark.parametrize(
+    "path", ["meta.industry_code", "a.b.c.d.industry_code", "order.not.industry_code"]
+)
+
+
+@ORDERS
+@PATHS
+def test_a_nested_field_of_the_same_name_hides_no_change(
+    first: Path, tmp_path: Path, path: str, nested_first: bool
+) -> None:
+    """The address of a field is its path, and its name when it is not nested (D-050)."""
+    plain = _pair(first, tmp_path / "plain", lambda data: None, _retype("industry_code"))
+    assert [(c.kind, c.what, c.before, c.after) for c in plain] == [
+        (changes.MEANING, "type", "VARCHAR", "INTEGER")
+    ]
+    nest = _nest(path, nested_first)
+    assert _pair(first, tmp_path / "named", nest, _retype("industry_code")) == plain
+    assert _pair(first, tmp_path / "unnamed", nest, _retype(path)) == []
+
+
+@ORDERS
+@PATHS
+def test_a_nested_field_a_join_names_is_compared(
+    first: Path, tmp_path: Path, path: str, nested_first: bool
+) -> None:
+    def join(data: dict[str, Any]) -> None:
+        _industry(data)["join"] = f"qtrly.{path} = industry_titles.industry_code"
+
+    both = _all(_nest(path, nested_first), join)
+    assert _pair(first, tmp_path / "named", both, _retype(path)) == [
+        changes.Change(
+            changes.MEANING,
+            "employment-wages",
+            f"field qtrly.{path} (named by join qtrly.to-industry)",
+            "type",
+            "VARCHAR",
+            "INTEGER",
+        )
+    ]
+    (other,) = _pair(first, tmp_path / "other", both, _retype("industry_code"))
+    assert other.element.startswith("field qtrly.industry_code (named by ")
+    assert "join " not in other.element
+
+
+@ORDERS
+@pytest.mark.parametrize(
+    "names",
+    [
+        {"field": "qtrly.meta.industry_code"},
+        {"distinct": ["qtrly.meta.industry_code"]},
+        {"predicate": "qtrly.meta.industry_code = qtrly.own_code"},
+    ],
+    ids=lambda names: next(iter(names)),
+)
+def test_a_nested_field_a_concept_names_is_compared(
+    first: Path, tmp_path: Path, names: dict[str, Any], nested_first: bool
+) -> None:
+    def concept(data: dict[str, Any]) -> None:
+        data["concepts"].append({"id": "sent_industry", "meaning": "As sent.", **names})
+
+    nested = _next(first, tmp_path / "v1", QTRLY, _nest("meta.industry_code", nested_first))
+    found = _pair(nested, tmp_path, concept, _retype("meta.industry_code"), LAYER)
+    assert [(c.kind, c.element, c.what) for c in found] == [
+        (
+            changes.MEANING,
+            "field qtrly.meta.industry_code (named by concept sent_industry)",
+            "type",
+        )
+    ]
+
+
+@pytest.mark.parametrize("name", ["not", "select", "order-date", "group"])
+def test_a_field_named_by_a_word_of_sql_is_read_from_a_join(name: str) -> None:
+    join = f"qtrly.{name} = industry_titles.{name}"
+    assert changes._refs({"join": join}) == {("qtrly", name), ("industry_titles", name)}
+
+
+def test_a_nested_field_does_not_stand_for_a_field_that_left(first: Path, tmp_path: Path) -> None:
+    def leave(data: dict[str, Any]) -> None:
+        data["fields"].remove(_named_field(data, "industry_code"))
+
+    (found,) = _pair(first, tmp_path, _nest("meta.industry_code", False), leave)
+    assert (found.kind, found.what) == (changes.MEANING, "no longer in the entity")
+    assert found.element.startswith("field qtrly.industry_code (named by ")
+
+
+@pytest.mark.parametrize("thing", [None, ["GenreId"]], ids=["no thing", "version_of"])
+def test_another_order_of_the_unique_keys_is_text_only_and_changes_no_export(
+    tmp_path: Path, thing: list[str] | None
+) -> None:
+    """``text only`` holds as long as no export reads the order (D-061)."""
+    unique = [["GenreId"], ["Name"]]
+    exported = []
+    for name, keys in (("v1", unique), ("v2", unique[::-1])):
+
+        def genre(data: dict[str, Any], keys: list[list[str]] = keys) -> None:
+            data["keys"] |= {"primary": ["GenreId", "Name"], "unique": keys}
+            data["keys"] |= {"versions": "per_change"} | ({"version_of": thing} if thing else {})
+
+        # a draft layer needs no accepted run, so the model passes its gate
+        model = _copy(tmp_path / f"of-{name}", "chinook", genre=genre, layer=_status)
+        build(model.root, tmp_path / name, "0.1.0", "2026-10-27")
+        exported.append([e.export(model, "customer-purchases") for e in (dbt, ossie)])
+    _, _, found = changes.compare(tmp_path / "v2", tmp_path / "v1")
+    assert [(c.kind, c.element, c.what) for c in found] == [
+        (changes.TEXT, "entity genre", "keys.unique: same items, other order")
+    ]
+    assert exported[0] == exported[1]

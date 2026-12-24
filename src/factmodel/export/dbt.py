@@ -51,19 +51,54 @@ AGG = {
 }
 
 
+Column = tuple[str, str]  # (entity ID, field, or the expression of a key of several fields)
+
+# The names dbt allows, and the words it keeps for itself: the time granularities and two names
+# of its own (dbt-semantic-interfaces, validations/unique_valid_name.py)
+ALLOWED = re.compile(r"[a-z]((?!__)[a-z0-9_])*[a-z0-9]")
+GRANULARITIES = "nanosecond microsecond millisecond second minute hour day week month quarter year"
+RESERVED = {*GRANULARITIES.split(), "metric_time", "mf_internal_uuid"}
+
+
 def _name(text: str) -> str:
     return re.sub(r"[^a-z0-9_]", "_", text.lower())
 
 
-def _filter(predicate: str, entity: str) -> str:
+def _allowed(name: str) -> bool:
+    return ALLOWED.fullmatch(name) is not None and name not in RESERVED
+
+
+def _settle(
+    elements: list[dict[str, Any]], prefix: str, what: str, taken: dict[str, str], out: Export
+) -> None:
+    """Rename each element whose name dbt does not allow or something else has, with a note.
+    ``taken`` holds what has each name, and takes the names of the elements."""
+    refused = []
+    for element in elements:
+        name = element["name"]
+        if name in taken or not _allowed(name):
+            refused.append((element, taken.get(name)))
+        else:
+            taken[name] = what
+    for element, holder in refused:
+        name = element["name"]
+        new = re.sub("_+", "_", f"{prefix}_{name}").strip("_")
+        while new in taken:
+            new += "_2"
+        taken[new] = what
+        element["name"] = new
+        why = f"{holder} has that name" if holder else "dbt does not allow that name"
+        out.warnings.append(f"{name}, {what}: written as {new}, because {why}")
+
+
+def _filter(predicate: str, entity: str, fields: dict[Column, str]) -> str:
     tree_sql = predicate
-    for _, field in sorted(set(joins.parse(predicate).columns), key=lambda c: -len(c[1])):
-        ref = "{{ Dimension('" + f"{_name(entity)}__{_name(field)}" + "') }}"
+    columns = {c for c in joins.parse(predicate).columns if c[0] == entity}
+    for _, field in sorted(columns, key=lambda c: -len(c[1])):
+        dimension = f"{_name(entity)}__{fields[_name(entity), field]}"
+        ref = "{{ Dimension('" + dimension + "') }}"
         tree_sql = re.sub(rf"\b{re.escape(entity)}\.{re.escape(field)}\b", ref, tree_sql)
     return tree_sql
-
-
-Column = tuple[str, str]  # (entity ID, field, or the expression of a key of several fields)
 
 
 @dataclass(frozen=True)
@@ -295,6 +330,29 @@ def _period(time_field: str) -> str:
     return _name(time_field.split(".", 1)[1]) + "_period"
 
 
+def _names(models: list[dict[str, Any]], out: Export) -> dict[Column, str]:
+    """Settle the names of the measures and the dimensions of a file, and return the dimension
+    of each (semantic model, field). dbt refuses the whole file when a name is an entity in one
+    semantic model and a measure or a dimension in any of them, or a time dimension in one and a
+    categorical one in another. An entity keeps its name: its joins and the names of its
+    dimensions in a query depend on it."""
+    taken = {e["name"]: "an entity" for sm in models for e in sm["entities"]}
+    _settle([m for sm in models for m in sm["measures"]], "measure", "a measure", taken, out)
+    fields: dict[Column, str] = {}
+    for kind in ("time", "categorical"):
+        given: dict[str, str] = {}
+        for sm in models:
+            held = dict(taken)
+            dimensions = [d for d in sm["dimensions"] if d["type"] == kind]
+            _settle(dimensions, sm["name"], f"a dimension of {sm['name']}", held, out)
+            if kind == "time" and "defaults" in sm:
+                sm["defaults"]["agg_time_dimension"] = dimensions[0]["name"]
+            given |= held
+            fields |= {(sm["name"], d["expr"]): d["name"] for d in dimensions}
+        taken |= given
+    return fields
+
+
 def export(model: Model, layer_id: str) -> Export:
     layer = layer_of(model, layer_id)
     out = Export()
@@ -302,6 +360,7 @@ def export(model: Model, layer_id: str) -> Export:
     concepts = {c.id: c for c in layer.concepts or []}
     models: list[dict[str, Any]] = []
     metrics: list[dict[str, Any]] = []
+    filters: dict[str, tuple[str, list[str]]] = {}  # metric -> the entity and its predicates
     ends = _Ends(model, layer, out).found
     for item in layer.entities:
         entity = model.entities[item.entity]
@@ -393,21 +452,20 @@ def export(model: Model, layer_id: str) -> Export:
                 "type": "simple",
                 "type_params": {"measure": _name(measure.id)},
             }
-            filters = []
+            predicates = []
             for item2 in layer.entities:
                 if item2.entity != entity.id:
                     continue
                 for cid in item2.default_filters or []:
                     concept = concepts[cid]
                     if concept.predicate and measure.suppressed != "include":
-                        filters.append(_filter(concept.predicate, entity.id))
+                        predicates.append(concept.predicate)
                     elif concept.required and not concept.predicate:
                         out.warnings.append(
                             f"metric {measure.id}: required concept {cid} has no fixed value;"
                             " the query must set it"
                         )
-            if filters:
-                metric["filter"] = " AND ".join(filters)
+            filters[metric["name"]] = (entity.id, predicates)
             metrics.append(metric)
         if sm["measures"]:
             if time_dim is None:
@@ -421,8 +479,14 @@ def export(model: Model, layer_id: str) -> Export:
             out.warnings.append(f"semantic model {name}: no primary key; not exported")
             continue
         models.append(sm)
-    exported = {m["name"] for sm in models for m in sm["measures"]}
+    exported = {m["name"]: m for sm in models for m in sm["measures"]}
     metrics = [m for m in metrics if m["type_params"]["measure"] in exported]
+    fields = _names(models, out)
+    for metric in metrics:
+        metric["type_params"]["measure"] = exported[metric["type_params"]["measure"]]["name"]
+        entity_id, predicates = filters[metric["name"]]
+        if predicates:
+            metric["filter"] = " AND ".join(_filter(p, entity_id, fields) for p in predicates)
     metrics += _derived(layer, {m["name"] for m in metrics}, out)
     for hazard in layer.hazards or []:
         found = model.hazards.get(hazard)

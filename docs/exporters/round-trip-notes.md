@@ -15,6 +15,7 @@ Pinned to dbt-core 1.12.6 with dbt-duckdb 1.11.1 (dev dependencies). The tests r
 | Join of `unknown` cardinality | A foreign entity `<entity>_<field>_unknown` on both sides | Note: the model does not say that the column holds a value once. |
 | Concept with a predicate | A categorical dimension per field it reads, and a metric `filter` (`{{ Dimension('<entity>__<field>') }}`) when the concept is a default filter of the entity | Applied to every metric whose measure does not include suppressed cells. |
 | Required concept with no fixed value (QCEW `level`) | Nothing | Note: the query must set it. |
+| Name of a field that is also an entity, a measure or another dimension of the file, or that dbt does not allow (`day`, `year`, one letter) | The dimension `<entity>_<field>` | Note: which name was changed, and why. A measure that has the name of an entity becomes `measure_<id>`; its metric keeps the name. |
 | Distinct rule (QCEW `distinct_areas`) | Nothing | Note: no MetricFlow form. |
 | Value vocabulary | Nothing | Note: kept only in the meaning. |
 | Measure (`sum`, `count`, `count_distinct`, `avg`, `min`, `max`) | A measure and a simple metric | `config.meta` carries `factmodel_suppressed` and the measure's hazards. |

@@ -15,6 +15,7 @@ prunings, adequate for tens of tables (``spec/ALGORITHMS.md``, section 4).
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from fractions import Fraction
 from itertools import combinations
 from typing import Any
 
@@ -362,7 +363,9 @@ class VersionsHint:
 
 def nearly_unique(column: ColumnStats, share: float) -> bool:
     """Not unique, and the rows beyond the first of each value are at most the share."""
-    return 0 < column.non_null - column.distinct <= share * column.non_null
+    # the share as the decimal the person wrote, so that an exact share is inside the bound
+    bound = Fraction(str(share)) * column.non_null
+    return 0 < column.non_null - column.distinct <= bound
 
 
 def _version_shapes(

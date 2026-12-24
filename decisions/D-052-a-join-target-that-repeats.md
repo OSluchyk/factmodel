@@ -33,8 +33,16 @@ Dropping the uniqueness rule is no answer. Measured on that warehouse, inclusion
 - `joins.yaml` may hold `targets_that_repeat` and `rows_per_version`; each is absent when empty, so a proposal file without such a target is unchanged apart from its query count. No schema changes: the gate never reads `drafts/`.
 - More queries. On the warehouse above: 6,719 where the unchanged search runs 6,325 (the same inclusion is asked once).
 - The two bounds (0.01, one half) are fitted to one warehouse. The share is a flag; the half is not.
+- A table that is not named under `rows_per_version` may still hold a row per version. The absence of a line is no measurement.
 - Not found: a history whose identifier and start date repeat together, or whose start date holds a null; a target that repeats more than the share and has no date pair.
+- A column can stand under `targets_not_unique` and be a target under `targets_that_repeat` at once; both are true, no join to it is proposed.
+- `keys.yaml` is taken as the result of the pair search as it stands; when it was written before a table existed, the pair of that table is not measured.
 - A table of events with a start and an end has the same shape as a table of versions. The condition of item 4 removed both such tables of the warehouse above; it will not remove every one.
+- Known wrong lines of item 4. On the Chinook example `Employee` is named by `Country` (4 values in 6 rows, unique together with `HireDate`, beside `BirthDate`), because `Customer.Country` holds the same four countries: the rule takes any `integer` or `text` column that repeats for an identifier. On tables of events a flag of two values, a kind of four and a load batch of three are named the same way, one line for each column.
+- Known misses of item 4. The half is a hard edge: a history of 1,000 identifiers is named when the one table that refers to it holds 500 of them, and not when it holds 499. In a star schema the facts refer to the surrogate key of a dimension, never to the identifier that repeats, so no column of another table reaches that identifier for a real reason. On TPC-DS (scale factor 1, 24 tables) two of the five dimensions with a row per version are named, both through identifier strings that the generator repeats across dimensions; the largest, `item`, is not seen because 46 of its start dates are null; and all 42 entries of `targets_that_repeat` are coincidences (27 date keys inside two columns of `date_dim`, 9 small numbers inside attribute columns of a table of 6 rows, 6 identifier strings).
+- On MusicBrainz (53 tables, 238.8 million rows) the change lists nothing and names no table, and the candidates are those of the unchanged search. No table of it holds two date columns, so this says that the share of 0.01 gave no wrong entry there, and nothing about item 4.
+- With the tables and columns of the health care warehouse and of TPC-DS renamed to neutral names, both lists are the same: the rule reads no name.
+- Item 4 is a hint and stays as it is here. A condition that holds on a star schema and leaves out attribute columns is a change of its own, with a record of its own.
 
 ## Evidence
 

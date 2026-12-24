@@ -63,7 +63,7 @@ Output:
 
 The counts before the colon are the candidates and the queries. The reference kit's primary key is among the candidates for every table, next to columns and pairs that happen to be unique at this scale; `drafts/tpch-db/keys.yaml` lists each one with its row count, distinct count and null count. On generated data, names, addresses and comments are unique too: at this scale `customer` has five single-column candidates (`c_custkey`, `c_name`, `c_address`, `c_phone`, `c_comment`), which is why a proposal on synthetic data stays inferred (D-014) and a person picks the key. At scale factor 1 the example finds 34 candidates over the eight tables with 102 queries, and for `lineitem` the only one is the key pair `(l_orderkey, l_linenumber)`.
 
-**6. Propose joins from the rows.** Every type-compatible column pair across tables whose target is unique is measured for inclusion.
+**6. Propose joins from the rows.** Every type-compatible column pair across tables whose target is unique is measured for inclusion. A target that repeats is measured in two bounded cases and listed apart from the candidates (`targets_that_repeat`); this database has none at or above the threshold.
 
 ```bash
 fact propose joins --root tpch --source tpch-db --environment local --data-quality synthetic --date 2026-11-02

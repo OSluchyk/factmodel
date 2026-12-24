@@ -5,6 +5,7 @@ candidates, and a table of that shape that other tables refer to is named."""
 from pathlib import Path
 from typing import Any
 
+from factmodel import propose
 from factmodel.io.yaml_strict import load
 from factmodel.model.types import EvidenceRecord
 from tests.propose.test_propose import _model, _propose
@@ -196,3 +197,130 @@ def test_one_date_column_is_not_the_shape(tmp_path: Path, monkeypatch: Any) -> N
     doc = _joins(root)
     # bill: (b_person, b_day) is a key and b_person repeats, but there is one date column
     assert not [t for t in doc["targets_that_repeat"] if t["to"] == "bill"]
+
+
+# The bounds of the two cases, on counts written by hand --------------------------------------
+
+
+def _column(name: str, cls: str, rows: int, non_null: int, distinct: int) -> propose.ColumnStats:
+    return propose.ColumnStats("t", name, cls, rows, non_null, distinct)
+
+
+def test_the_share_is_a_bound_that_includes_its_own_value() -> None:
+    assert propose.nearly_unique(_column("c", "text", 100, 100, 99), 0.01)  # exactly 1%
+    assert not propose.nearly_unique(_column("c", "text", 100, 100, 98), 0.01)
+    assert not propose.nearly_unique(_column("c", "text", 100, 100, 100), 0.01)  # unique
+    # nulls do not count: 1 duplicate row of 100 rows with a value, in 1,000 rows
+    assert propose.nearly_unique(_column("c", "text", 1000, 100, 99), 0.01)
+    # 0.29 * 100 is below 29 as a binary number; the share is read as the decimal written
+    assert propose.nearly_unique(_column("c", "text", 100, 100, 71), 0.29)
+    assert not propose.nearly_unique(_column("c", "text", 100, 100, 70), 0.29)
+
+
+class _Table:
+    """As much of a snapshot object as the shape reads."""
+
+    def __init__(self, primary_key: bool = False) -> None:
+        self.name = "t"
+        self.constraints = [_Key()] if primary_key else []
+
+
+class _Key:
+    constraint_type = "primary_key"
+    fields = ("sk",)
+
+
+def _shapes(
+    columns: list[propose.ColumnStats],
+    known: list[tuple[str, ...]],
+    searched: bool,
+    table: _Table | None = None,
+    unique_pair: bool = True,
+) -> tuple[dict[tuple[str, str], tuple[str, tuple[str, ...]]], list[str]]:
+    asked: list[str] = []
+
+    def run(queries: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        asked.extend(query_id for query_id, _ in queries)
+        distinct = 10 if unique_pair else 9
+        return [
+            {"probe": q, "measurement": {"non_null": 10, "distinct": distinct}} for q, _ in queries
+        ]
+
+    session = propose.Session(run=run, dialect="sqlite")
+    stats = {"t": {c.field: c for c in columns}}
+    found = propose._version_shapes(
+        session,
+        [table or _Table()],  # type: ignore[list-item]
+        stats,
+        {"t": known},
+        searched,
+    )
+    return found, asked
+
+
+def _history(
+    identifier: propose.ColumnStats | None = None, **dates: int
+) -> list[propose.ColumnStats]:
+    return [
+        identifier or _column("id", "text", 10, 10, 4),
+        _column("valid_from", "date", 10, dates.get("valid_from", 10), 5),
+        _column("valid_to", "date", 10, dates.get("valid_to", 6), 5),
+    ]
+
+
+def test_the_shape_reads_a_known_pair_and_asks_nothing() -> None:
+    found, asked = _shapes(_history(), [("valid_from", "id")], searched=True)
+    assert found == {("t", "id"): ("valid_from", ("valid_to",))} and asked == []
+
+
+def test_the_shape_asks_for_no_pair_the_key_search_looked_at() -> None:
+    found, asked = _shapes(_history(), [], searched=True)
+    assert found == {} and asked == []  # searched and not found: not unique
+
+
+def test_the_shape_measures_the_pair_where_the_key_search_did_not_look() -> None:
+    found, asked = _shapes(_history(), [], searched=False)
+    assert found == {("t", "id"): ("valid_from", ("valid_to",))}
+    assert asked == ["pair-t-id-valid_from"]
+    # a declared primary key: the search left the table alone, whatever it searched elsewhere
+    found, asked = _shapes(_history(), [], searched=True, table=_Table(primary_key=True))
+    assert ("t", "id") in found and asked == ["pair-t-id-valid_from"]
+    found, asked = _shapes(_history(), [], searched=False, unique_pair=False)
+    assert found == {} and asked == ["pair-t-id-valid_from"]
+
+
+def test_the_shape_needs_an_identifier_that_is_never_null_and_names_a_thing() -> None:
+    pair = [("id", "valid_from")]
+    for cls in ("decimal", "date", "timestamp", "time"):
+        assert _shapes(_history(_column("id", cls, 10, 10, 4)), pair, True)[0] == {}, cls
+    assert _shapes(_history(_column("id", "integer", 10, 10, 4)), pair, True)[0] != {}
+    assert _shapes(_history(_column("id", "text", 10, 9, 4)), pair, True)[0] == {}  # a null
+    assert _shapes(_history(_column("id", "text", 10, 10, 10)), pair, True)[0] == {}  # unique
+
+
+def test_the_shape_needs_a_start_date_that_is_never_null_and_a_second_date() -> None:
+    pair = [("id", "valid_from")]
+    assert _shapes(_history(valid_from=9), pair, True)[0] == {}
+    one_date = _history()[:2]
+    assert _shapes(one_date, pair, True)[0] == {}
+
+
+# A map of 200 persons where one is kept twice, a day apart: the column is nearly unique and
+# has the shape of a row per version at once.
+BOTH = f"""
+CREATE TABLE person_state (
+  p_id TEXT NOT NULL, since DATE NOT NULL, until DATE
+);
+INSERT INTO person_state VALUES {_values([(f"s{i:03d}", "2020-01-01", None) for i in range(200)])},
+  ('s007', '2020-01-02', NULL);
+CREATE TABLE visit (v_id INTEGER NOT NULL, v_person TEXT NOT NULL);
+INSERT INTO visit VALUES {_values(VISIT_ROWS)};
+"""
+
+
+def test_the_shape_is_the_reason_when_both_cases_hold(tmp_path: Path, monkeypatch: Any) -> None:
+    root = _model(tmp_path, monkeypatch, BOTH)
+    assert _propose(root, "keys").exit_code == 0
+    assert _propose(root, "joins").exit_code == 0
+    reasons = [t["reason"] for t in _joins(root)["targets_that_repeat"]]
+    assert reasons == ["row_per_version"]

@@ -594,16 +594,6 @@ LIMITS: dict[tuple[str, str], list[str]] = {
         f"{CHECKS}::test_an_item_that_may_be_an_index_is_held_and_its_table_is_listed",
         f"{CHECKS}::test_the_index_of_another_engine_is_no_column",
     ],
-    (
-        (
-            "A type the files create named with a word that sqlglot reads as syntax: DuckDB "
-            "`CREATE TYPE autoincrement AS ENUM (...)`"
-        ),
-        (
-            "A column of it has the type `UNKNOWN`, class `other`, and nothing is listed. Give "
-            "the type another name, or correct the `type` in the draft."
-        ),
-    ): [f"{MADE}::test_a_type_named_after_a_word_of_syntax_stays_unknown"],
 }
 
 
@@ -632,7 +622,7 @@ def test_every_item_and_row_of_the_page_names_a_test_that_exists() -> None:
         if line.startswith("- ")
         or (line.startswith("| ") and not line.startswith(("| ---", "| List", "| Cause", "| In ")))
     ]
-    assert len(lines) == 10 + 6 + 15 + 13 + 12 + 20 + 4
+    assert len(lines) == 10 + 6 + 15 + 13 + 12 + 19 + 4
     for line in lines:
         assert line in limits or any(words in line for words in STATEMENTS), f"no test for: {line}"
 

@@ -6,8 +6,9 @@ same and raises when there is any issue. Each issue names the gate stage it belo
 gate can run the loader once and report per stage.
 """
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -210,7 +211,7 @@ def _check_schema(name: str, doc: Document, issues: _Issues) -> bool:
     kinds = set(vocabulary.load()["file_kind"])
     data = doc.data
     kind = data.get("kind") if isinstance(data, dict) else None
-    if kind not in kinds:
+    if not isinstance(kind, str) or kind not in kinds:
         issues.add("schema", "unknown_kind", doc, name, ["kind"], f"unknown file kind {kind!r}")
         return False
     derived = set(vocabulary.load()["derived_value"])
@@ -262,12 +263,48 @@ def _walk_refs(node: Any, location: list[str | int]) -> Iterator[tuple[list[str 
             yield from _walk_refs(item, [*location, i])
 
 
-class _Checker:
-    """Reference checks over the raw data of every file that has a known kind."""
+def _key_fields(keys: Any) -> Iterator[tuple[list[str | int], str]]:
+    """Each field the keys of an entity name, with its place under ``keys``."""
+    if not isinstance(keys, dict):
+        return
+    for key in ("primary", "version_of"):
+        named = keys.get(key)
+        for i, addr in enumerate(named if isinstance(named, list) else []):
+            if isinstance(addr, str):
+                yield [key, i], addr
+    unique = keys.get("unique")
+    for i, one in enumerate(unique if isinstance(unique, list) else []):
+        for j, addr in enumerate(one if isinstance(one, list) else []):
+            if isinstance(addr, str):
+                yield ["unique", i, j], addr
 
-    def __init__(self, docs: list[tuple[str, Document]], issues: _Issues) -> None:
+
+def _maps(node: Any) -> list[dict[str, Any]]:
+    """The items of a list that are maps; none when the value is no list."""
+    return [item for item in node if isinstance(item, dict)] if isinstance(node, list) else []
+
+
+# What a reference check raises when it walks a value of another shape than the schema gives.
+WRONG_SHAPE = (AttributeError, TypeError, KeyError, ValueError)
+
+
+class _Checker:
+    """Reference checks over the raw data of every file that has a known kind.
+
+    The checks read the shape the schema gives. A file that does not fit its schema may hold
+    a value of another shape (a text where a list of maps is expected): the ``schema`` stage
+    names the file and the key, and a check that cannot walk the file ends there for that
+    file, so the other files, stages and the verdict are still reported."""
+
+    def __init__(
+        self,
+        docs: list[tuple[str, Document]],
+        issues: _Issues,
+        valid: dict[str, bool] | None = None,
+    ) -> None:
         self.docs = docs
         self.issues = issues
+        self.valid = valid or {}
         self.by_kind: dict[str, list[tuple[str, Document]]] = {}
         for name, doc in docs:
             if isinstance(doc.data, dict):
@@ -279,13 +316,26 @@ class _Checker:
         for kind in ("service", "finding", "escalation", "probe", "trigger", "layer", "consumer"):
             self._index(kind, "id")
         self.fields = {
-            entity_id: {f.get("path") or f.get("name") for f in doc.data.get("fields", [])}
+            entity_id: {
+                address
+                for f in _maps(doc.data.get("fields"))
+                if isinstance(address := f.get("path") or f.get("name"), str | None)
+            }
+            for entity_id, (_, doc) in self.entities.items()
+        }
+        # A key cannot yet name a nested field by its path, so its name is not looked up.
+        self.nested = {
+            entity_id: {
+                f.get("name")
+                for f in _maps(doc.data.get("fields"))
+                if isinstance(f.get("path"), str) and isinstance(f.get("name"), str)
+            }
             for entity_id, (_, doc) in self.entities.items()
         }
         self.relationships = {
             f"{entity_id}.{r.get('key')}"
             for entity_id, (_, doc) in self.entities.items()
-            for r in doc.data.get("relationships", [])
+            for r in _maps(doc.data.get("relationships"))
         }
         self.evidence = self._evidence_index()
 
@@ -334,30 +384,45 @@ class _Checker:
         for name, doc in self.docs:
             if not isinstance(doc.data, dict) or doc.data.get("kind") == "profile":
                 continue
-            data = doc.data
-            for loc, ref in _walk_refs(data, []):
-                if ref not in self.evidence:
-                    self.add("missing_evidence", name, doc, loc, f"evidence {ref!r} not found")
-            self._records(name, doc)
-            self._sources(name, doc)
-            self._registers(name, doc)
-            kind = data.get("kind")
-            if kind == "model-config":
-                self._anchor(name, doc)
-            elif kind == "source":
-                self._dialect(name, doc)
-            if kind == "entity":
-                self._entity(name, doc)
-            elif kind == "service":
-                for key in ("reads", "writes"):
-                    for i, ref in enumerate(data.get(key, [])):
-                        self._need_entity(name, doc, [key, i], ref)
-            elif kind == "tenants":
-                self._tenants(name, doc)
-            elif kind == "layer":
-                self._layer(name, doc)
+            self._guarded(name, partial(self._file, name, doc))
         if profile is not None:
-            self._profile(profile)
+            self._guarded(profile["file"], partial(self._profile, profile))
+
+    def _guarded(self, name: str, check: Callable[[], None]) -> None:
+        """Run the checks of one file. A file that fits its schema is walked as it is; for
+        one that does not, a check that meets a value of another shape ends without a word:
+        the ``schema`` stage has named the file and the key."""
+        if self.valid.get(name, True):
+            check()
+            return
+        try:
+            check()
+        except WRONG_SHAPE:
+            return
+
+    def _file(self, name: str, doc: Document) -> None:
+        data = doc.data
+        for loc, ref in _walk_refs(data, []):
+            if ref not in self.evidence:
+                self.add("missing_evidence", name, doc, loc, f"evidence {ref!r} not found")
+        self._records(name, doc)
+        self._sources(name, doc)
+        self._registers(name, doc)
+        kind = data.get("kind")
+        if kind == "model-config":
+            self._anchor(name, doc)
+        elif kind == "source":
+            self._dialect(name, doc)
+        if kind == "entity":
+            self._entity(name, doc)
+        elif kind == "service":
+            for key in ("reads", "writes"):
+                for i, ref in enumerate(data.get(key, [])):
+                    self._need_entity(name, doc, [key, i], ref)
+        elif kind == "tenants":
+            self._tenants(name, doc)
+        elif kind == "layer":
+            self._layer(name, doc)
 
     def _need_entity(self, name: str, doc: Document, loc: list[str | int], ref: Any) -> bool:
         if isinstance(ref, str) and ref not in self.entities:
@@ -370,6 +435,10 @@ class _Checker:
     ) -> None:
         if entity in self.fields and addr not in self.fields[entity]:
             self.add("missing_field", name, doc, loc, f"entity {entity!r} has no field {addr!r}")
+
+    def _nested(self, entity: Any, name: str) -> bool:
+        """Whether the name is that of a nested field of the entity."""
+        return isinstance(entity, str) and name in self.nested.get(entity, ())
 
     def _records(self, name: str, doc: Document) -> None:
         for i, record in enumerate(doc.data.get("records", []) or []):
@@ -441,10 +510,9 @@ class _Checker:
         if isinstance(anchor, dict) and isinstance(anchor.get("field"), str):
             self._need_field(name, doc, ["anchor_reference", "field"], entity_id, anchor["field"])
         keys = data.get("keys")
-        version_of = keys.get("version_of") if isinstance(keys, dict) else None
-        for i, addr in enumerate(version_of if isinstance(version_of, list) else []):
-            if isinstance(addr, str):
-                self._need_field(name, doc, ["keys", "version_of", i], entity_id, addr)
+        for place, addr in _key_fields(keys):
+            if place[0] == "version_of" or not self._nested(entity_id, addr):
+                self._need_field(name, doc, ["keys", *place], entity_id, addr)
         if anchor is not None and self.has_subject is False:
             message = "anchor_reference in a model whose profile names no subject"
             self.add("no_subject", name, doc, ["anchor_reference"], message)
@@ -482,6 +550,9 @@ class _Checker:
                     self.add("bad_join", name, doc, join_loc, f"no join for target {target!r}")
                     continue
                 self._join(name, doc, join_loc, join, entity_id, target)
+            period = rel.get("first_period")
+            if isinstance(period, str) and not self._nested(entity_id, period):
+                self._need_field(name, doc, ["relationships", i, "first_period"], entity_id, period)
             if rel.get("discriminator"):
                 self._need_field(
                     name,
@@ -678,7 +749,7 @@ def inspect_model(root: Path, report_not_read: bool = False) -> LoadResult:
         issues.add("schema", "missing_config", None, CONFIG_FILE, [], f"{CONFIG_FILE} not found")
     valid = {name: _check_schema(name, doc, issues) for name, doc in docs}
     profile = _resolve_profile(config_doc, docs, issues)
-    checker = _Checker(docs, issues)
+    checker = _Checker(docs, issues, valid)
     checker.run({"file": profile[0], "doc": profile[1]} if profile else None)
 
     files = []

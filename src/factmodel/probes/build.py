@@ -9,6 +9,7 @@ failed on (``ROWS_READ``, D-032; the parents a ``rollup`` compared, D-035 and D-
 over no row confirms nothing.
 """
 
+import math
 from collections.abc import Mapping, Sequence
 
 from sqlglot import exp
@@ -73,6 +74,42 @@ def rows_read(kind: str, measurement: Mapping[str, float | int]) -> float | int 
         return count
     parts = _rollup_parts(measurement)
     return count if parts is None else min(count, parts)
+
+
+# the counts of a join_match result, each a number of rows
+JOIN_COUNTS = ("source_rows", "orphans_left", "orphans_right", "target_rows")
+
+
+def _rows(count: float | int) -> str:
+    return str(int(count)) if float(count).is_integer() else str(count)
+
+
+def join_contradiction(
+    measurement: Mapping[str, float | int], rows_of_source: float | int | None
+) -> str | None:
+    """Why the counts of a ``join_match`` measurement contradict each other, or None (D-049).
+
+    A count of rows is a whole number that is not negative; the rows without a partner are
+    among the rows read (``orphans_left`` among ``source_rows``, ``orphans_right`` among
+    ``target_rows``); and the rows with a key are among the rows of the source, where the
+    caller knows that count. A measurement that says otherwise counts nothing: one rule for
+    ``fact probe intake``, the join table of a layer and ``fact status``."""
+    for key in JOIN_COUNTS:
+        value = measurement.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not math.isfinite(value) or value < 0 or value != int(value):
+            return f"{key} is {value}, not a whole number of rows"
+    pairs = [
+        ("orphans_left", "source_rows", measurement.get("source_rows")),
+        ("orphans_right", "target_rows", measurement.get("target_rows")),
+        ("source_rows", "the row_count of the source", rows_of_source),
+    ]
+    for part, whole, every in pairs:
+        some = measurement.get(part)
+        if some is not None and every is not None and some > every:
+            return f"{part} is {_rows(some)}, above {whole}, {_rows(every)}"
+    return None
 
 
 def rollup_without_a_value(measurement: Mapping[str, float | int]) -> float | int:

@@ -1319,8 +1319,9 @@ def propose_joins_command(
     """Measure, for every type-compatible column pair across tables, the share of the source
     column's distinct values that exist in a unique target column; write the candidates at or
     above the threshold to drafts/<source>/joins.yaml. An inclusion to a target that repeats
-    a little, or that has the shape of a row per version, is listed apart. So is an inclusion
-    that uses only the low end of the target key, as any column of small numbers does."""
+    a little, or whose rows follow each other in time as versions do, is listed apart, and the
+    table of such rows is named. So is an inclusion that uses only the low end of the target
+    key, as any column of small numbers does."""
     snap, session, pin, day = _propose_setup(root, source_id, snapshot, date, data_quality)
     keys_path = root / "drafts" / source_id / propose_module.KEYS_FILE
     keys_doc = load(keys_path).data if keys_path.is_file() else None
@@ -1328,12 +1329,7 @@ def propose_joins_command(
     start = time.perf_counter()
     try:
         candidates, skipped = propose_module.propose_joins(
-            snap,
-            session,
-            threshold,
-            keys,
-            duplicate_share,
-            pairs_searched=(keys_doc or {}).get("max_columns") == 2,
+            snap, session, threshold, keys, duplicate_share
         )
     except ValueError as error:
         typer.echo(str(error), err=True)

@@ -8,8 +8,10 @@ Pinned to dbt-core 1.12.6 with dbt-duckdb 1.11.1 (dev dependencies). The tests r
 
 | Layer part | In dbt | Notes |
 | --- | --- | --- |
-| Entity | A semantic model on `ref('<entity id>')` with a primary entity on the key (fields joined with `||` for a composite key) | The project must provide the models and a MetricFlow time spine. |
-| Join (relationship key) | A foreign entity on the source field | Single-field equality joins only; an expression join is a note. |
+| Entity | A semantic model on `ref('<entity id>')` with a primary entity on the key (fields joined with `||` for a composite key) | The project must provide the models and a MetricFlow time spine. A key the model says repeats (`keys.expected.duplicate_keys`) is a foreign entity, and the semantic model then names a `primary_entity`. |
+| Join (relationship key) | Two entities of one name: foreign on the many side; on the other side the primary entity of the key, or a unique entity `<entity>_<field>` on another field | Single-field equality joins only. A note for each join left out: an expression join, a self-join, a join to an entity outside the layer, a second join to the same key by another field. |
+| Join to a column the model knows to repeat: `many_to_many`, or `expected.repeated_rows` (QCEW `area_titles.area_fips`) | A foreign entity on both sides, with the reason in its `description` (D-058) | Note: MetricFlow groups by the column itself and refuses a query that reads another field of that table; for that, model a table with one row per value. |
+| Join of `unknown` cardinality | A foreign entity `<entity>_<field>_unknown` on both sides | Note: the model does not say that the column holds a value once. |
 | Concept with a predicate | A categorical dimension per field it reads, and a metric `filter` (`{{ Dimension('<entity>__<field>') }}`) when the concept is a default filter of the entity | Applied to every metric whose measure does not include suppressed cells. |
 | Required concept with no fixed value (QCEW `level`) | Nothing | Note: the query must set it. |
 | Distinct rule (QCEW `distinct_areas`) | Nothing | Note: no MetricFlow form. |

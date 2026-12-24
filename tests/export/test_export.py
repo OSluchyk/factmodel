@@ -7,13 +7,14 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 import sqlglot
 from typer.testing import CliRunner
 
 from factmodel.cli import app
-from factmodel.export import dbt, ossie
+from factmodel.export import Export, dbt, ossie
 from factmodel.io.yaml_strict import loads
 from factmodel.model.loader import load_model
 
@@ -63,10 +64,10 @@ def test_dbt_export_shape(example: str) -> None:
         assert result.warnings == []
 
 
-@pytest.mark.skipif(shutil.which("dbt") is None, reason="dbt-core not installed")
-@pytest.mark.parametrize("example", sorted(LAYERS))
-def test_dbt_parse_accepts_the_export(example: str, tmp_path: Path) -> None:
-    model, layer = _model(example), LAYERS[example]
+def dbt_parse(result: Export, names: list[str], tmp_path: Path) -> dict[str, Any]:
+    """The manifest ``dbt parse`` writes for an export, over a stub model for each name."""
+    if shutil.which("dbt") is None:
+        pytest.skip("dbt-core not installed")
     project = tmp_path / "project"
     (project / "models").mkdir(parents=True)
     (project / "dbt_project.yml").write_text(
@@ -76,13 +77,13 @@ def test_dbt_parse_accepts_the_export(example: str, tmp_path: Path) -> None:
         "fm:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n"
         f"      path: {tmp_path / 'x.duckdb'}\n"
     )
-    for item in model.layers[layer].entities:
-        (project / "models" / f"{item.entity}.sql").write_text("select 1 as x\n")
+    for name in names:
+        (project / "models" / f"{name}.sql").write_text("select 1 as x\n")
     (project / "models" / "metricflow_time_spine.sql").write_text(
         "select cast('2024-01-01' as date) as date_day\n"
     )
     (project / "models" / "time_spine.yml").write_text(TIME_SPINE)
-    for name, text in dbt.export(model, layer).files.items():
+    for name, text in result.files.items():
         (project / "models" / name).write_text(text)
     env = {**os.environ, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false", "DO_NOT_TRACK": "1"}
     args = ["dbt", "parse", "--no-version-check", "--project-dir", str(project)]
@@ -90,8 +91,16 @@ def test_dbt_parse_accepts_the_export(example: str, tmp_path: Path) -> None:
         [*args, "--profiles-dir", str(project)], capture_output=True, text=True, env=env
     )
     assert done.returncode == 0, done.stdout[-2000:]
-    manifest = json.loads((project / "target" / "semantic_manifest.json").read_text())
-    exported = loads(dbt.export(model, layer).files[f"{layer}.yml"], "x").data
+    manifest = (project / "target" / "semantic_manifest.json").read_text()
+    return cast(dict[str, Any], json.loads(manifest))
+
+
+@pytest.mark.parametrize("example", sorted(LAYERS))
+def test_dbt_parse_accepts_the_export(example: str, tmp_path: Path) -> None:
+    model, layer = _model(example), LAYERS[example]
+    result = dbt.export(model, layer)
+    manifest = dbt_parse(result, [e.entity for e in model.layers[layer].entities], tmp_path)
+    exported = loads(result.files[f"{layer}.yml"], "x").data
     assert len(manifest["metrics"]) == len(exported["metrics"])
     assert len(manifest["semantic_models"]) == len(exported["semantic_models"])
 

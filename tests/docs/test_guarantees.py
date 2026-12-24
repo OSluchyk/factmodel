@@ -87,6 +87,7 @@ CONSISTENT = "gate/test_accepted_consistency.py"
 NOT_CHECKED = "gate/test_not_checked.py"
 LOADER = "model/test_loader.py"
 PICKED = "gate/test_rows_picked_by_a_join.py"
+EVERY = "gate/test_rows_all_versions.py"
 UNPICKED = "equivalence/test_reference_without_its_picking_join.py"
 ARRAYS = "model/test_an_array_is_not_one_value.py"
 
@@ -322,6 +323,21 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             f"{HARD}[layer-rows-not-picked]",
             f"{PICKED}::test_a_join_that_does_not_pick_one_row_fails",
             f"{PICKED}::test_a_rule_beside_picked_rows_fails",
+        ],
+    ),
+    (
+        "For an entity of which a layer reads every version (`rows: all_versions`): a "
+        "current-row rule of the entity that the layer does not list, or stated versions, and in "
+        "each measure whose grain is that entity a declared key of it, where a grain can name one.",
+        "layers",
+    ): (
+        "rows_not_versions version_grain current_row_rule",
+        [
+            f"{HARD}[layer-rows-not-versions]",
+            f"{HARD}[layer-version-grain]",
+            f"{EVERY}::test_the_entity_has_versions_and_is_listed_once",
+            f"{EVERY}::test_a_rule_beside_the_value_fails",
+            f"{EVERY}::test_the_grain_names_a_version",
         ],
     ),
     (
@@ -815,8 +831,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     (
         "That an entity that holds more than one row per thing has a rule that picks the "
         "right rows.",
-        "`keys.versions` is an authored statement, and no stage reads it: an entity that "
-        "states `per_change` or `per_snapshot` and has no current-row rule passes. An entity "
+        "`keys.versions` is an authored statement. The gate reads it only for `rows: "
+        "all_versions`, and tests it nowhere: an entity that states `per_change` or "
+        "`per_snapshot` and has no current-row rule passes. An entity "
         "that states `none` may have a rule that leaves rows out (soft-deleted rows), and no "
         "stage checks that its table holds one row per thing. Where a rule exists, the gate "
         "does not check that it leaves one row per thing.",
@@ -851,6 +868,24 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{UNPICKED}::test_an_unverified_reference_passes_the_gate_and_is_named",
         f"{UNPICKED}::test_the_known_limit_one_place_right_and_another_alone",
         f"{UNPICKED}::test_the_known_limit_a_join_that_keeps_every_version",
+    ],
+    (
+        "That a layer means it when it says that every version is read.",
+        "`rows: all_versions` is an authored statement. It also ends the check of a reference "
+        "that misses the join that picks rows (D-062), so it can be written only to silence that "
+        "check. No stage reads whether a consumer or a reference applies the current-row rule "
+        "all the same, or leaves out versions in another way. The grain of a measure holds a key "
+        "as it is declared, also one whose repeats are stated (`keys.expected`), and a key on a "
+        "nested field cannot be named there.",
+        "Read the line `layer entities of which every version is read` of `fact status`, and ask "
+        "why each layer under it needs the closed versions. Put into its corpus a question that "
+        "the current versions alone answer wrongly.",
+    ): [
+        f"{EVERY}::test_the_value_ends_the_check_of_a_reference_without_the_join",
+        f"{EVERY}::test_no_stage_sees_queries_that_apply_the_rule_all_the_same",
+        f"{EVERY}::test_status_names_the_entity_and_asks_no_rule_of_it",
+        f"{EVERY}::test_a_key_on_a_nested_field_cannot_be_named_by_a_grain",
+        f"{EVERY}::test_a_key_with_stated_duplicates_is_taken_as_declared",
     ],
     (
         "That nothing is open.",

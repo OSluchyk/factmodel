@@ -85,6 +85,7 @@ The records were curated once, for the first public release; the development his
 | [D-060](D-060-a-layer-answers-a-join-that-repeats-a-measure.md) | A reviewed layer answers every join that repeats one of its measures | accepted | 2026-12-24 |
 | [D-061](D-061-the-dbt-export-applies-the-current-row-rule.md) | The dbt export applies the current-row rule of a layer, or leaves the entity out | accepted | 2026-12-24 |
 | [D-062](D-062-a-reference-reads-a-picked-entity-through-its-join.md) | A reference reads an entity through the join that picks its rows | accepted | 2026-12-24 |
+| [D-063](D-063-a-layer-reads-every-version-on-purpose.md) | A layer may read every version of an entity, and what a role adds | accepted | 2026-12-24 |
 | [D-064](D-064-a-measure-that-counts-another-entity-than-its-grain.md) | A reviewed layer says that it is meant when a measure reads another entity and no field of its grain | accepted | 2026-12-24 |
 
 D-003 and D-008 were withdrawn before the first release.

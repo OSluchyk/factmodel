@@ -51,7 +51,7 @@ COMPUTED = frozenset(
 # what a source file says that changes how SQL over its entities is written
 SOURCE_KEYS = ("engine", "dialect")
 # what picks the rows of an entity of a layer that does not say it (vocabulary layer_rows)
-ROWS = "current_row_rule"
+ROWS = "current"
 # keys of an entity file that say what the data holds; see _keys
 STATEMENTS = ("keys",)
 NOT_COMPARED = (

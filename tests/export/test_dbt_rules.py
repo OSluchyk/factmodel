@@ -43,7 +43,7 @@ def by_rule(
     cardinality: str = "many_to_one",
     ties: int | None = None,
     rows_read: int = 8,
-    picked: bool = False,
+    rows: str | None = None,
     **edits: Any,
 ) -> Model:
     """Chinook with several rows for one genre and a rule that picks one of them, read by the
@@ -58,9 +58,9 @@ def by_rule(
 
     def layer(data: dict[str, Any]) -> None:
         (item,) = [e for e in data["entities"] if e["entity"] == "genre"]
-        item["current_row_rule"] = None if picked else keys["current_row_rule"]
-        if picked:
-            item["rows"] = "picked_by_join"
+        item["current_row_rule"] = None if rows else keys["current_row_rule"]
+        if rows:
+            item["rows"] = rows
 
     model = _copy(tmp_path, "chinook", **edits, genre=genre, track=track, layer=layer)
     if ties is not None:
@@ -400,8 +400,14 @@ def test_a_join_that_picks_the_rows_trusts_a_key_of_the_row(tmp_path: Path) -> N
     assert result.warnings == []
 
 
-def test_a_join_that_picks_the_rows_reads_the_whole_table(tmp_path: Path) -> None:
-    result = dbt.export(by_rule(tmp_path, picked=True, ties=0), LAYERS["chinook"])
+@pytest.mark.parametrize("rows", ["picked_by_join", "all_versions"])
+@pytest.mark.parametrize("ties", [None, 0, 2], ids=["not run", "measured", "out of range"])
+def test_a_layer_that_applies_no_rule_reads_the_whole_table(
+    tmp_path: Path, rows: str, ties: int | None
+) -> None:
+    """A join picks the rows (D-053), or every version is read on purpose (D-063). What the probe
+    says of the rows of the rule says nothing of the whole table, where the thing repeats."""
+    result = dbt.export(by_rule(tmp_path, rows=rows, ties=ties), LAYERS["chinook"])
     genre = _models(result)["genre"]
     assert genre["model"] == "ref('genre')"
     assert "factmodel_current_row_rule" not in genre["config"]["meta"]

@@ -44,6 +44,12 @@ no rule applies to it, so its ``current_row_rule`` is null, the entity has a rul
 out, and exactly one join of the layer reaches it as its target, a ``many_to_one`` or a
 ``one_to_one`` to that entity alone (``rows_not_picked``).
 
+D-063: ``rows: all_versions`` says that the layer reads every row of the entity on purpose. No
+rule applies, so its ``current_row_rule`` is null too, and the entity has a rule or states
+``keys.versions`` (``rows_not_versions``). A measure whose grain is that entity holds a declared
+key of it, so that a row of the grain is a version (``version_grain``). Where each declared key
+holds a nested field, which a grain cannot name, a ``not checked`` line says so.
+
 D-043: an item that compares results passes only on a reference that read a row, or by
 ``expect: empty`` on one that read none. An item of the accepted run that says another thing is
 part of the D-021 check (``inconsistent_accepted``). A reviewed layer whose accepted run holds a
@@ -64,19 +70,28 @@ from factmodel.gate.runner import GateContext
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
 from factmodel.model.loader import LoadIssue, Model
-from factmodel.model.types import Hazard, Layer, LayerEntity
+from factmodel.model.types import Entity, Hazard, Layer, LayerEntity
 
 STAGE = "layers"
 HINTS = {
     "missing_consumer": "add semantic/<layer-id>/consumer.yaml with this id, listing the layer",
     "current_row_rule": (
         "copy the entity's current_row_rule exactly (null when it has none, and null with "
-        "rows: picked_by_join)"
+        "rows: picked_by_join or all_versions)"
     ),
     "rows_not_picked": (
         "rows: picked_by_join is for an entity with a current-row rule that one join of the "
         "layer reaches as its target, declared many_to_one or one_to_one with a single target; "
         "for any other, leave rows out and copy the rule (D-053)"
+    ),
+    "rows_not_versions": (
+        "rows: all_versions is for an entity that has a current-row rule or states keys.versions "
+        "per_change or per_snapshot, listed once in the layer; for any other, leave rows out "
+        "(D-063)"
+    ),
+    "version_grain": (
+        "name in grain.fields every field of keys.primary, or of one key of keys.unique: the "
+        "layer reads every version of the entity, so a row of the grain is a version (D-063)"
     ),
     "unknown_concept": "name a concept of this layer",
     "unresolved_join": "resolve the relationship first; a layer never joins an unresolved link",
@@ -108,8 +123,8 @@ HINTS = {
     ),
     "missing_picking_join": (
         "read the entity through the join that picks its rows, as the layer declares it; for a "
-        "question about every version, make a layer of its own on an entity with one row per "
-        "version; or record a finding on the item; then run fact equivalence run and fact "
+        "question about every version, make a layer of its own that says rows: all_versions on "
+        "the entity; or record a finding on the item; then run fact equivalence run and fact "
         "equivalence accept (D-062)"
     ),
     "second_path": (
@@ -522,6 +537,28 @@ def _not_picked(model: Model, layer: Layer, item: LayerEntity) -> str | None:
     return None
 
 
+def _not_versions(model: Model, layer: Layer, item: LayerEntity) -> str | None:
+    """Why an item that says ``rows: all_versions`` has no versions to read (D-063), or None."""
+    name = item.entity
+    if sum(1 for e in layer.entities if e.entity == name) > 1:
+        return f"{name!r} is listed more than once: the layer reads an entity in one way"
+    entity = model.entities.get(name)
+    if entity is None or entity.keys.current_row_rule is not None or entity.keys.versioned:
+        return None
+    return (
+        f"{name!r} has no current-row rule and states no versions, so it has no row that "
+        "a layer without the key would leave out"
+    )
+
+
+def _grain_keys(entity: Entity) -> list[list[str]] | None:
+    """The declared keys of an entity that ``grain.fields`` can name, or None when it has keys
+    and each holds a nested field: a grain takes a name and no path (D-050)."""
+    keys = [key for key in (entity.keys.primary, *(entity.keys.unique or [])) if key]
+    named = [key for key in keys if not any("." in address for address in key)]
+    return named if named or not keys else None
+
+
 def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
     model = ctx.model
 
@@ -533,6 +570,7 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
         yield issue("missing_consumer", ["consumer"], f"no consumer {layer.consumer!r} lists it")
     entities = {e.entity for e in layer.entities}
     concepts = {c.id for c in layer.concepts or []}
+    every_version = {e.entity for e in layer.entities if e.all_versions}
     for i, item in enumerate(layer.entities):
         entity = model.entities.get(item.entity)
         if item.picked_by_join:
@@ -541,6 +579,13 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
                 yield issue("rows_not_picked", ["entities", i, "rows"], why)
             if item.current_row_rule is not None:
                 message = f"current_row_rule of {item.entity!r} is not null, and a join picks rows"
+                yield issue("current_row_rule", ["entities", i, "current_row_rule"], message)
+        elif item.all_versions:
+            why = _not_versions(model, layer, item)
+            if why is not None:
+                yield issue("rows_not_versions", ["entities", i, "rows"], why)
+            if item.current_row_rule is not None:
+                message = f"current_row_rule of {item.entity!r} is not null, and every row is read"
                 yield issue("current_row_rule", ["entities", i, "current_row_rule"], message)
         elif entity is not None and item.current_row_rule != entity.keys.current_row_rule:
             message = f"current_row_rule of {item.entity!r} differs from the entity's"
@@ -613,6 +658,20 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
         yield from expression(["measures", i, "expression"], measure.expression)
         if measure.grain.entity not in entities:
             yield from within(["measures", i, "grain", "entity"], f"{measure.grain.entity}.x")
+        entity = model.entities.get(measure.grain.entity)
+        if entity is not None and entity.id in every_version:
+            keys = _grain_keys(entity)
+            if keys is None:
+                what = f"that the grain of {measure.id!r} names a version of {entity.id!r} (D-063)"
+                why = "each declared key of it holds a nested field, and a grain names no path"
+                ctx.skip(STAGE, path, what, why)
+            elif not any(set(key) <= set(measure.grain.fields) for key in keys):
+                declared = " or ".join(f"({', '.join(key)})" for key in keys) or "none"
+                message = (
+                    f"the grain of {measure.id!r} holds no declared key of {entity.id!r}, which "
+                    f"are: {declared}"
+                )
+                yield issue("version_grain", ["measures", i, "grain", "fields"], message)
         if measure.time:
             yield from within(["measures", i, "time", "field"], measure.time.field)
         if measure.formula_source and measure.formula_source not in model.evidence:

@@ -565,7 +565,7 @@ def _read_by_rule(
         entity = model.entities[item.entity]
         # the gate holds a layer to the rule of the entity
         rule = item.current_row_rule or entity.keys.current_row_rule
-        if rule is None or item.picked_by_join:
+        if rule is None or not item.read_by_rule:
             continue
         try:
             alias, condition = _where(model, entity, rule)

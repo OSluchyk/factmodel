@@ -173,11 +173,13 @@ def test_an_array_of_a_created_type_has_the_class_of_its_element() -> None:
     assert got == [("uint", "text", True), ("d", "decimal", True)]
 
 
-def test_a_type_named_after_a_word_of_syntax_stays_unknown() -> None:
+@pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
+def test_a_type_named_after_a_word_of_syntax_has_its_class(dialect: str) -> None:
+    """sqlglot reads ``a autoincrement`` as a column with no type."""
     objects, not_known = _read(
-        "CREATE TYPE autoincrement AS ENUM ('a');\nCREATE TABLE t (a autoincrement);", "duckdb"
+        "CREATE TYPE autoincrement AS ENUM ('a');\nCREATE TABLE t (a autoincrement);", dialect
     )
-    assert (_classes(objects["t"]), not_known) == ([("UNKNOWN", "other")], [])
+    assert (_classes(objects["t"]), not_known) == ([("autoincrement", "text")], [])
 
 
 def test_a_type_no_file_creates_and_sqlglot_does_not_know_is_listed() -> None:

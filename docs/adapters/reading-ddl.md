@@ -126,7 +126,6 @@ The files are read as a description of the tables, not run as a history. Only ke
 | A type no file creates with a name that sqlglot knows: T-SQL `[Name]`, Oracle `money`, or DuckDB `uint` when the file of its `CREATE TYPE` is not read | A column of it has the class sqlglot gives the name (`Name` is a `text`, `money` a `decimal`, `uint` an `integer`), and nothing is listed. Add the file that creates the type to `include`. |
 | A type the files create with the name of a type of the engine, in T-SQL or Oracle | The type the files create wins, as in DuckDB, where the engine refuses such a name in one schema. No engine judged T-SQL or Oracle. In PostgreSQL the built-in type wins unless the column writes the schema. |
 | PostgreSQL and DuckDB: a line of an index or a key of another engine that sqlglot reads as a column, such as `KEY k (c(10))`, `INDEX ix (id)` or `SHARD KEY (id)` | It is held as a column named by its first word, and its table is listed under `read_in_part`: the text does not tell it from a column of a type of an extension. When the name of the index is a type that takes no word in parentheses and the list names columns, `INDEX date (id)`, it is no column and the table is listed. Read the file with the dialect of its engine. |
-| A type the files create named with a word that sqlglot reads as syntax: DuckDB `CREATE TYPE autoincrement AS ENUM (...)` | A column of it has the type `UNKNOWN`, class `other`, and nothing is listed. Give the type another name, or correct the `type` in the draft. |
 
 ## 6. Dialect, encodings and file names
 

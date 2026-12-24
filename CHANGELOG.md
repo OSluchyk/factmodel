@@ -4,6 +4,13 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **The DDL reader holds the type and the key of a column whose type sqlglot reads as a word of the column, in PostgreSQL and DuckDB (#179).** `CREATE TABLE t (id int, c format UNIQUE)` was held with `c` of the type `UNKNOWN` and no key, and nothing was listed: sqlglot reads `FORMAT UNIQUE` as a property of a column that has no type, so the statement read as it was written. The same happened to a type named `autoincrement`, `auto_increment` or `like`; of every word of sqlglot's tokenizer tried against both engines, these four take that path. A table sqlglot reads with a column of no type is now read once more with the word after the name of that column as its type, under the rule of #174 (a word the engine does not reserve, before what follows a type). The column holds the type the file writes, its class when the files create the type, the key and `NOT NULL`. A table whose columns all have a type is read once, as before.
+
+  **What changes for a model that exists**
+
+  - The next snapshot of a `git` source read as `postgres` or `duckdb` can hold a key and a type it did not hold: `fact sync` then reports the type text of that column as changed (`UNKNOWN` before) and the key as new.
+  - The limit "a type the files create named with a word that sqlglot reads as syntax has the type `UNKNOWN`" is gone from `docs/adapters/reading-ddl.md`: `CREATE TYPE autoincrement AS ENUM (...)` now gives its column the class `text`.
+  - No schema change, no key and no value.
 - **The DDL reader holds a column whose type is named by a word of the language, in PostgreSQL and DuckDB (#174).** Both engines take any word they do not reserve as the name of a type: `cube` of the PostgreSQL extension, a type a file creates as `format`, `partition` or `rollup`. sqlglot reads such a word as syntax, so `CREATE TABLE t (id int, c cube, z int)` lost the column `c` with any key on it, and `CREATE TABLE t (c cube)` stopped the snapshot. The table was listed under `read_in_part`. Tried with every word of sqlglot's tokenizer against both engines, the reader lost the column for 79 words PostgreSQL 16 takes as the name of a type and for 76 DuckDB 2.0 takes. It now holds the column for all but `nullable`, with the type as the file writes it, the class `other` (or the class of the type when the files create it), `NOT NULL`, the list mark and the keys, and lists it under `types_not_known` as it does for any type it does not know. A statement sqlglot reads as it is written is not read otherwise, and no other dialect changes.
 
   **What stays**

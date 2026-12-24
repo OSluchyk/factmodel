@@ -72,5 +72,6 @@ The records were curated once, for the first public release; the development his
 | [D-048](D-048-postgresql-names-in-lower-case.md) | The DDL reader writes an unquoted PostgreSQL name in lower case | accepted | 2026-12-23 |
 | [D-049](D-049-join-counts-that-contradict.md) | A join record whose counts contradict each other counts nothing, in every place that reads it | accepted | 2026-12-23 |
 | [D-050](D-050-a-key-on-a-nested-field.md) | A key may name a nested field, by its path | accepted | 2026-12-24 |
+| [D-052](D-052-a-join-target-that-repeats.md) | An inclusion to a target that repeats is measured in two bounded cases and listed apart | accepted | 2026-12-24 |
 
 D-003 and D-008 were withdrawn before the first release.

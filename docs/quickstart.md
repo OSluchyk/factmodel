@@ -115,7 +115,7 @@ What happened:
 3. `fact source add` registered the database with the name of the environment variable, never its value.
 4. `fact snapshot` read the catalog through the `sql` adapter: eight objects, no constraint.
 5. `fact propose keys` measured every table and wrote the unique, never-null columns and pairs to `drafts/tpch-db/keys.yaml`, each with a measurement record (`status: inferred`). The kit's primary key is among the candidates for all eight tables; so are other columns that happen to be unique.
-6. `fact propose joins` measured every type-compatible column pair across tables, towards unique targets only, and wrote the inclusions at or above 0.999 to `drafts/tpch-db/joins.yaml`: the ten foreign keys and the coincidences, told apart by coverage, not by name.
+6. `fact propose joins` measured every type-compatible column pair across tables, towards unique targets, and wrote the inclusions at or above 0.999 to `drafts/tpch-db/joins.yaml`: the ten foreign keys and the coincidences, told apart by coverage, not by name.
 7. `fact draft` turned the snapshot into entity drafts; copying them into `physical/` is the review step a person does, here skipped.
 8. `fact project` computed labels, scope and residue; `fact check` ran every gate stage.
 

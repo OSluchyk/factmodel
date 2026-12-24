@@ -2,6 +2,10 @@
 
 Newest first. Every entry says what changed and why.
 
+## Unreleased
+
+- D-052: `fact propose joins` skipped every target column that is not unique, and named such a column only in a table with no key at all. On a warehouse of 22 tables this hid the 15 columns that refer to an identifier map whose column repeats on 15 of 3,543 rows, and every reference to the two tables that hold a row per version. Inclusion is now measured towards a target that repeats in two bounded cases: its duplicate rows are at most a share of its rows (`--duplicate-share`, default 0.01), or the column repeats, is unique together with a date column and stands beside a second date column. Such inclusions are written under `targets_that_repeat` in `joins.yaml` with the reason and the counts, never among the candidates, and a table of the second shape that other tables refer to is named under `rows_per_version` and on the terminal as one that may hold a row per version. Why: the joins a model of such a warehouse needs most left no trace in the proposal. What changes for a model: nothing in the candidates; a run asks more queries (6,719 where it asked 6,325 on that warehouse), and `joins.yaml` may hold the two new lists.
+
 ## 0.9.0 - 2026-12-24
 
 Evidence that could not have failed no longer confirms a fact, and the gate reads more of what a model states. The schemas move from 2.4.0 to 2.5.0; every 2.4.0 model file validates. A model that passes the gate with 0.8.0 can fail it with 0.9.0. Each entry below has its own part "What changes for a model that exists"; this is the short list.

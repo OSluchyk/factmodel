@@ -4,7 +4,9 @@ Both commands read a snapshot of a source and measure the live source through th
 adapter, counts only. ``keys`` tests single columns and column pairs of every table that
 declares no primary key for uniqueness and non-null. ``joins`` tests every type-compatible
 column pair across tables for inclusion: the share of the source column's distinct non-null
-values that exist in the target column, where the target column (or pair) is unique.
+values that exist in the target column, where the target column (or pair) is unique. An
+inclusion to a target that repeats is measured for two bounded kinds of target and listed
+apart from the candidates (D-052).
 Candidates go to ``drafts/<source>/keys.yaml`` and ``drafts/<source>/joins.yaml``, each with a
 measurement record (``status: inferred``), never into ``physical/``: a person, not this code,
 turns a candidate into a key or a relationship. The method is a brute-force check with two
@@ -128,6 +130,9 @@ class Session:
     failed: list[str] = field(default_factory=list)
     # targets propose_joins could not use: (table, column, non-null rows, distinct values)
     not_unique: list[tuple[str, str, int, int]] = field(default_factory=list)
+    # inclusions to a target that repeats, and the tables that may hold a row per version (D-052)
+    repeats: list["RepeatingTarget"] = field(default_factory=list)
+    versions: list["VersionsHint"] = field(default_factory=list)
 
     def one(self, query_id: str, query: exp.Select) -> dict[str, float] | None:
         sql = query.sql(dialect=self.dialect, identify=True)
@@ -301,20 +306,134 @@ def unique_pairs(
     return out
 
 
+# Targets that repeat (D-052) ---------------------------------------------------------------------
+
+NEARLY_UNIQUE = "nearly_unique"
+ROW_PER_VERSION = "row_per_version"
+DUPLICATE_SHARE = 0.01
+# The share of a repeating column's distinct values that one column of another table must
+# reach before its table is said to look like one with a row per version.
+REFERENCED = 0.5
+# Type classes of the key vocabulary that name a thing, and those that say when.
+_IDENTIFIERS = frozenset({"integer", "text"})
+_DATES = frozenset({"date", "timestamp"})
+
+
+@dataclass(frozen=True)
+class RepeatingTarget:
+    """An inclusion at or above the threshold to a target column that is not unique. Not a
+    candidate: the counts do not say how many target rows a source row finds."""
+
+    source: str
+    source_field: str
+    target: str
+    target_field: str
+    source_distinct: int
+    included: int
+    target_non_null: int
+    target_distinct: int
+    reason: str
+
+    @property
+    def inclusion(self) -> float:
+        return round(self.included / self.source_distinct, 6) if self.source_distinct else 0.0
+
+    @property
+    def coverage(self) -> float:
+        return round(self.included / self.target_distinct, 6) if self.target_distinct else 0.0
+
+    @property
+    def duplicate_rows(self) -> int:
+        return self.target_non_null - self.target_distinct
+
+
+@dataclass(frozen=True)
+class VersionsHint:
+    """A table whose rows have the shape of a row per version, and that other tables refer to."""
+
+    object: str
+    field: str
+    unique_with: str
+    other_dates: tuple[str, ...]
+    included_columns: int
+    row_count: int
+    distinct: int
+
+
+def nearly_unique(column: ColumnStats, share: float) -> bool:
+    """Not unique, and the rows beyond the first of each value are at most the share."""
+    return 0 < column.non_null - column.distinct <= share * column.non_null
+
+
+def _version_shapes(
+    session: Session,
+    tables: Sequence[SnapshotObject],
+    stats: Mapping[str, Mapping[str, ColumnStats]],
+    pairs: Mapping[str, Sequence[tuple[str, ...]]],
+    pairs_searched: bool,
+) -> dict[tuple[str, str], tuple[str, tuple[str, ...]]]:
+    """Columns with the shape of a version identifier: (table, column) -> (the date column it
+    is unique with, the other date columns of the table).
+
+    The column names a thing (integer or text), is never null and repeats; with one date or
+    timestamp column that is never null it forms a key; and the table holds a second date or
+    timestamp column. The key is read from the pairs already known. Where ``fact propose keys``
+    did not search the table for pairs (it declares a primary key, or no pair search was
+    run), the pair is measured here, one query each.
+    """
+    out: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {}
+    for obj in tables:
+        columns = stats[obj.name]
+        dates = [c for c in columns.values() if c.type_class in _DATES]
+        if len(dates) < 2:
+            continue
+        rows = dates[0].row_count
+        searched = pairs_searched and not _declared(obj, ["primary_key"])
+        known = {frozenset(p) for p in pairs.get(obj.name, [])}
+        for c in columns.values():
+            if c.type_class not in _IDENTIFIERS or c.non_null != rows or c.distinct >= rows:
+                continue
+            for d in dates:
+                if d.non_null != rows or c.distinct * d.distinct < rows:
+                    continue
+                # a date column that is a key on its own makes every pair with it unique
+                unique = d.key or frozenset((c.field, d.field)) in known
+                if not unique and not searched:
+                    got = session.one(
+                        f"pair-{slug(obj.name)}-{slug(c.field)}-{slug(d.field)}",
+                        pair_stats(obj.name, [c.field, d.field]),
+                    )
+                    unique = got is not None and int(got["distinct"]) == rows
+                if unique:
+                    others = tuple(x.field for x in dates if x.field != d.field)
+                    out[(obj.name, c.field)] = (d.field, others)
+                    break
+    return out
+
+
 def propose_joins(
     snap: Snapshot,
     session: Session,
     threshold: float = 0.999,
     keys: Mapping[str, Sequence[Sequence[str]]] | None = None,
+    duplicate_share: float = DUPLICATE_SHARE,
+    pairs_searched: bool = False,
 ) -> tuple[list[JoinCandidate], list[str]]:
     """Inclusions at or above the threshold from every column to every unique column of
     another table of the same type class, and from column pairs to unique column pairs.
 
     Pruning: a source with more distinct values than the target divided by the threshold
     cannot reach it; a pair is tried only when each of its columns is included on its own.
+
+    A target column that repeats is measured in two cases (D-052): its duplicate rows are at
+    most ``duplicate_share`` of its rows, or it has the shape of a version identifier
+    (``_version_shapes``). Such inclusions go to ``session.repeats``, never to the candidates.
+    ``pairs_searched`` says that ``keys`` holds the result of a search over column pairs.
     """
     if not 0 < threshold <= 1:
         raise ValueError("--threshold is a share between 0 and 1")
+    if not 0 <= duplicate_share < 1:
+        raise ValueError("--duplicate-share is a share from 0 up to, not including, 1")
     tables = sorted(_tables(snap), key=lambda o: o.name)
     stats = {obj.name: stats_of(session, obj) for obj in tables}
     skipped = [
@@ -335,6 +454,7 @@ def propose_joins(
                 for c in columns.values()
                 if c.distinct < c.non_null <= 2 * c.distinct
             ]
+    shapes = _version_shapes(session, tables, stats, pairs, pairs_searched)
     candidates: list[JoinCandidate] = []
     cache: dict[tuple[str, str, str, str], tuple[int, int] | None] = {}
 
@@ -354,15 +474,37 @@ def propose_joins(
                 continue
             for a in stats[src.name].values():
                 for b in stats[tgt.name].values():
-                    if not b.unique or a.type_class != b.type_class or a.distinct == 0:
+                    if a.type_class != b.type_class or a.distinct == 0:
                         continue
                     if b.distinct < threshold * a.distinct:
                         continue
+                    reason = None
+                    if not b.unique:
+                        if (tgt.name, b.field) in shapes:
+                            reason = ROW_PER_VERSION
+                        elif nearly_unique(b, duplicate_share):
+                            reason = NEARLY_UNIQUE
+                        else:
+                            continue
                     got = single(a, b)
                     if got is None:
                         continue
                     total, included = got
-                    if total and included / total >= threshold:
+                    if reason and total and included / total >= threshold:
+                        session.repeats.append(
+                            RepeatingTarget(
+                                src.name,
+                                a.field,
+                                tgt.name,
+                                b.field,
+                                total,
+                                included,
+                                b.non_null,
+                                b.distinct,
+                                reason,
+                            )
+                        )
+                    elif total and included / total >= threshold:
                         candidates.append(
                             JoinCandidate(
                                 src.name,
@@ -419,6 +561,15 @@ def propose_joins(
                                     total == next(iter(stats[src.name].values())).row_count,
                                 )
                             )
+    for (table, column), (date, others) in shapes.items():
+        found = [r for r in session.repeats if (r.target, r.target_field) == (table, column)]
+        if any(r.coverage >= REFERENCED for r in found):
+            target = stats[table][column]
+            session.versions.append(
+                VersionsHint(
+                    table, column, date, others, len(found), target.row_count, target.distinct
+                )
+            )
     return candidates, skipped
 
 
@@ -686,6 +837,59 @@ def joins_document(
                 "target; a candidate, not a relationship",
             )
         )
+    repeats: list[dict[str, Any]] = []
+    for r in sorted(
+        session.repeats, key=lambda r: (r.target, r.target_field, r.source, r.source_field)
+    ):
+        src, tgt = slug(r.source), slug(r.target)
+        record_id = _evidence_id("repeat", src, slug(r.source_field), tgt, slug(r.target_field))
+        repeats.append(
+            {
+                "from": src,
+                "fields": [r.source_field],
+                "to": tgt,
+                "to_fields": [r.target_field],
+                "reason": r.reason,
+                "inclusion": r.inclusion,
+                "duplicate_rows": r.duplicate_rows,
+                "status": "inferred",
+                "note": name_note(r.source_field, r.target_field),
+                "evidence": [record_id],
+            }
+        )
+        records.append(
+            _record(
+                record_id,
+                snap,
+                pin,
+                day,
+                meta,
+                {
+                    "source_distinct": r.source_distinct,
+                    "included": r.included,
+                    "inclusion": r.inclusion,
+                    "target_distinct": r.target_distinct,
+                    "coverage": r.coverage,
+                    "target_non_null": r.target_non_null,
+                    "target_duplicate_rows": r.duplicate_rows,
+                },
+                "fact propose joins: distinct non-null source values found in a target "
+                "that repeats; not a candidate, the counts do not say how many target rows "
+                "a source row finds",
+            )
+        )
+    versions = [
+        {
+            "object": v.object,
+            "field": v.field,
+            "unique_with": v.unique_with,
+            "other_dates": list(v.other_dates),
+            "row_count": v.row_count,
+            "distinct": v.distinct,
+            "included_columns": v.included_columns,
+        }
+        for v in sorted(session.versions, key=lambda v: (v.object, v.field))
+    ]
     return {
         "proposal": "joins",
         "source": snap.source,
@@ -712,9 +916,43 @@ def joins_document(
             if session.not_unique
             else {}
         ),
+        **({"targets_that_repeat": repeats} if repeats else {}),
+        **({"rows_per_version": versions} if versions else {}),
         "candidates": items,
         "records": records,
     }
+
+
+def _n(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def repeat_lines(session: Session) -> list[str]:
+    """What ``fact propose joins`` prints about targets that repeat: one line per target
+    column, then one per table that may hold a row per version."""
+    lines: list[str] = []
+    by_target: dict[tuple[str, str], list[RepeatingTarget]] = {}
+    for r in session.repeats:
+        by_target.setdefault((r.target, r.target_field), []).append(r)
+    for (table, column), found in sorted(by_target.items()):
+        first = found[0]
+        kind = "nearly unique" if first.reason == NEARLY_UNIQUE else "row per version shape"
+        lines.append(
+            f"target that repeats {table}.{column}: {kind}, "
+            f"{_n(first.duplicate_rows, 'duplicate row', 'duplicate rows')} of "
+            f"{first.target_non_null}; "
+            f"{_n(len(found), 'column of another table is', 'columns of other tables are')} "
+            "included in it, listed under targets_that_repeat, not proposed"
+        )
+    for v in sorted(session.versions, key=lambda v: (v.object, v.field)):
+        lines.append(
+            f"{v.object} may hold a row per version: {v.field} repeats "
+            f"({v.distinct} values in {_n(v.row_count, 'row', 'rows')}), "
+            f"({v.field}, {v.unique_with}) is unique, other date columns: "
+            f"{', '.join(v.other_dates)}; if so, state keys.versions and keys.version_of on "
+            "the entity and join by the date; these counts do not say which"
+        )
+    return lines
 
 
 def keys_from_document(doc: Mapping[str, Any] | None) -> dict[str, list[list[str]]]:

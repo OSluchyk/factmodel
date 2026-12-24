@@ -36,6 +36,7 @@ Semantic-layer tools (dbt MetricFlow, Cube, warehouse semantic views) and the Op
 7. **Mistakes stay visible.** Retractions are named and kept. Nothing is silently deleted from the record.
 8. **No data in the repository.** Probes return counts and shapes, never rows.
 9. **The core never names an engine; adapters are plugins behind one snapshot contract.** Any data source an adapter can describe as a snapshot can be modelled (D-011).
+10. **Discovery may guess, a contract may not.** Discovery may be probabilistic. Validation must enforce declared contracts. An export must keep their meaning, or say explicitly that it does not translate them (D-061).
 
 ## Scope
 

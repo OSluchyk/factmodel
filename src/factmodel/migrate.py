@@ -112,6 +112,9 @@ class MigrateReport:
     repeated: tuple[str, ...] = ()
     # reviewed layers with no answer for a join that repeats one of their measures (D-060)
     unanswered: tuple[str, ...] = ()
+    # reviewed layers with a measure that reads another entity and no field of the one of its
+    # grain, and does not say that it is meant (D-064)
+    another_grain: tuple[str, ...] = ()
     # layers whose joins reach one entity twice (D-029)
     second_path: tuple[str, ...] = ()
     # reviewed layers whose accepted run passed a reference that may drop rows (D-034)
@@ -196,6 +199,15 @@ class MigrateReport:
                 "the measure names that applies to the join, or take the join out; then run "
                 "fact equivalence run and fact equivalence accept"
             )
+        for layer in self.another_grain:
+            out.append(
+                f"say what the measure counts (D-064): layer {layer} is reviewed and holds a "
+                "measure that reads another entity, whose rows the joins repeat, and no field of "
+                "the one of its grain; fact status names each. Count a key field of the grain, "
+                "make that entity the grain of the measure, or name a hazard on the measure that "
+                "says one row is meant to count many times; then run fact equivalence run and "
+                "fact equivalence accept"
+            )
         for layer in self.second_path:
             out.append(
                 f"keep one path (D-029): layer {layer} has joins that reach one entity twice; "
@@ -260,6 +272,7 @@ def report(root: Path) -> MigrateReport:
         refingerprint,
         stopped.get("repeated_reference", ()),
         stopped.get("unanswered_repeat", ()),
+        stopped.get("unanswered_grain", ()),
         stopped.get("second_path", ()),
         stopped.get("dropped_reference", ()),
         without_source_rule(root),
@@ -328,12 +341,18 @@ def without_source_rule(root: Path) -> tuple[str, ...]:
     return tuple(missing)
 
 
-STOPPING = ("repeated_reference", "unanswered_repeat", "second_path", "dropped_reference")
+STOPPING = (
+    "repeated_reference",
+    "unanswered_repeat",
+    "unanswered_grain",
+    "second_path",
+    "dropped_reference",
+)
 
 
 def _stopped(root: Path, files: Any) -> dict[str, tuple[str, ...]]:
-    """Code -> the layers the ``layers`` stage stops with it, for the two codes of D-029, the
-    code of D-060 and the code of D-034."""
+    """Code -> the layers the ``layers`` stage stops with it, for the two codes of D-029 and
+    the codes of D-060, D-064 and D-034."""
     layers = {f.path: f.obj.id for f in files if isinstance(f.obj, Layer)}
     found: dict[str, set[str]] = {}
     for stage in run_gate(root, only="layers").stages:

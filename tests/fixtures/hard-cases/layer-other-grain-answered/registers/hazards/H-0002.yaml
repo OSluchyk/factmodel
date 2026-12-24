@@ -1,0 +1,9 @@
+kind: hazard
+id: H-0002
+title: An area counts once for each row of employment
+status: active
+description: The count of areas is meant as a count of the rows that name one; an area with many industries counts many times. For areas themselves, count distinct codes.
+applies_to:
+- employment.in-area
+evidence:
+- ev-confirmed

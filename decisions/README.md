@@ -84,5 +84,6 @@ The records were curated once, for the first public release; the development his
 | [D-059](D-059-a-row-per-version-is-seen-in-the-dates.md) | A table with a row per version is named by dates that follow each other | accepted | 2026-12-24 |
 | [D-060](D-060-a-layer-answers-a-join-that-repeats-a-measure.md) | A reviewed layer answers every join that repeats one of its measures | accepted | 2026-12-24 |
 | [D-062](D-062-a-reference-reads-a-picked-entity-through-its-join.md) | A reference reads an entity through the join that picks its rows | accepted | 2026-12-24 |
+| [D-064](D-064-a-measure-that-counts-another-entity-than-its-grain.md) | A reviewed layer says that it is meant when a measure reads another entity and no field of its grain | accepted | 2026-12-24 |
 
 D-003 and D-008 were withdrawn before the first release.

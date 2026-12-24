@@ -390,6 +390,8 @@ Not used: "declared key" for a mechanism (use `declared_fk`; "declared key" mean
 
 A nested field has both `name` (its last segment) and `path` (the full dotted path). Example: `name: request_id`, `path: processing.request_id`.
 
+**A field that is an array (D-057).** A row holds many values of a field with `repeated: true`, and of a field whose path goes through one (`items.sku`, when `items` is an array of records). Such a field is refused where one value per row is meant: in `keys.primary`, a key of `keys.unique` and `keys.version_of`, on both ends of a `join`, in `anchor_reference.field`, and in `first_period` and `discriminator` of a relationship. The finding is `repeated_field`. To state a key or a join of the elements, write an entity of their own, on a view or table with one row per element. One exception: in a `join` that is an expression, the array may be an argument of a function, as in `ARRAY_CONTAINS(web_events.tags, users.id)`; the gate does not check that the function takes an array.
+
 **Drafts.** `fact draft` writes engine-neutral drafts: relationship keys are `to-<target>`, and the engine's own constraint names are kept under `extensions.draft.constraint_name` (key to name). A comment or description the source declares (`COMMENT ON`, an inline column comment, a description option) becomes the proposed meaning, cited by an `inferred` record that quotes it: a comment is a claim, not proof.
 
 ### Entity keys

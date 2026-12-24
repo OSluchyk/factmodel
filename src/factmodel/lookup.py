@@ -54,6 +54,9 @@ def layer(model: Model, layer_id: str) -> list[str]:
         physical = entity.physical_name if entity else "?"
         filters = ", ".join(item.default_filters or []) or "-"
         rule = item.current_row_rule or "none"
+        if item.picked_by_join:
+            by = ", ".join(fan_out.joins_to(model, found, item.entity)) or "no join of the layer"
+            rule = f"{rule}, rows picked by {by}"
         out.append(f"  {item.entity} = {physical}; current row: {rule}; default filters: {filters}")
     out.append("joins:")
     layer_path = next((f.path for f in model.files if f.obj is found), "")

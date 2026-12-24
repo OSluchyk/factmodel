@@ -402,7 +402,7 @@ Keys that hold a vocabulary kind are named after the block, because `kind` is th
 
 **Grain.** One sentence that says what one row is. Example: `one row per order`.
 
-**Current-row rule.** A condition that picks the one current row per key when an entity keeps history, versions or soft-deleted rows. It is required when the key repeats (history, soft delete) and the entity is a target of a transitive admission or is read by a consumer. Every consumer applies it; a layer lists it so nothing is applied from memory. Example: `deleted_at IS NULL`. An entity that holds one row per thing and leaves no row out has the rule `null`. A table with soft-deleted rows holds one row per thing and has a rule: it leaves the deleted rows out (D-042).
+**Current-row rule.** A condition that picks the one current row per key when an entity keeps history, versions or soft-deleted rows. It is required when the key repeats (history, soft delete) and the entity is a target of a transitive admission or is read by a consumer. Every consumer applies it, but for an entity whose rows a join picks (`rows: picked_by_join`, section 9, D-053); a layer lists it so nothing is applied from memory. Example: `deleted_at IS NULL`. An entity that holds one row per thing and leaves no row out has the rule `null`. A table with soft-deleted rows holds one row per thing and has a rule: it leaves the deleted rows out (D-042).
 
 ### Entity versions
 
@@ -428,7 +428,7 @@ Example: `versions: per_change` with `current_row_rule: valid_to IS NULL` on a p
 
 An entity with `versions` of `per_change` or `per_snapshot` needs a current-row rule. `fact status` lists, per layer, the entities that have none. The gate does not fail on them. An entity that states `versions: none` may have a rule, as a table with soft-deleted rows does, and is not listed (D-042).
 
-The current-row rule is one fixed condition: it can pick the current version or the newest load, and it cannot pick the version as of a date.
+The current-row rule is one fixed condition: it can pick the current version or the newest load, and it cannot pick the version as of a date. A layer that reads the version as of a date says so on the entity, and the join picks it (`rows: picked_by_join`, section 9, D-053).
 
 ### Service
 
@@ -575,12 +575,34 @@ A **semantic layer** is a named set of concepts and measures for one use case, b
 
 | Key | Meaning | Example |
 | --- | --- | --- |
-| `entities` | The physical entities the layer reads, each with its `current_row_rule` (copied; the gate checks it equals the entity's) and `default_filters` (concept ids applied by default). | `{entity: qtrly, current_row_rule: null, default_filters: [disclosed]}` |
+| `entities` | The physical entities the layer reads, each with its `current_row_rule` (copied; the gate checks it equals the entity's), optional `rows` (what picks the rows the layer reads, from `layer_rows`; below) and `default_filters` (concept ids applied by default). | `{entity: qtrly, current_row_rule: null, default_filters: [disclosed]}` |
 | `joins` | Relationship keys only, never SQL; never an `unresolved` relationship; both ends among `entities`. | `qtrly.to-industry` |
 | `concepts` | Named filters. One of: `field` with `values` (a value vocabulary); `predicate` (a D-017 expression over the layer's entities); `distinct` (fields on which an entity's rows are made distinct before the layer joins to it); `values_table` (a lookup table: `columns`, and either `rows` written in the layer or the `entity` whose fields the columns are; for example QCEW's `level_matrix`). `required: true`: every query applies it. | `{id: disclosed, predicate: "qtrly.disclosure_code IS NULL", required: true}` |
 | `measures` | `expression` over `<entity>.<field>` columns (sqlglot, neutral dialect), `aggregation`, `grain` (`entity`, `fields`), `time` (`field`, `granularity`), `formula_source` (evidence id), `hazards`, `suppressed` and `companion`; `rollups` (D-020): the hierarchy relationships the measure must add up over, each with the grain field that holds the code and the concept that marks a suppressed row. | `{id: total_wages, expression: qtrly.total_qtrly_wages, aggregation: sum}` |
 | `untested` | Elements of the layer that no passing corpus item uses, each `{kind, id, reason}` (D-023): `kind` from `layer_element_kind`; `id` the entity id, the join ref, the concept id or the measure id; `reason` what needs the element and what would test it (it may cite a probe or an evidence id). Each entry names an element of the layer, once. | `{kind: entity, id: industry_titles, reason: "..."}` |
 | `hazards` | Every active hazard the layer inherits: one that applies to an entity or relationship the layer reads, or is listed on a field it uses. | `[H-0001, H-0002]` |
+
+**What picks the rows of an entity (D-053).** `rows` on an entity of a layer says which rows of it the layer reads.
+
+| Value | The rows are picked by | A consumer must |
+| --- | --- | --- |
+| `current_row_rule` | the entity's current-row rule; the default, the same as no `rows` | apply the rule the layer lists |
+| `picked_by_join` | the join of the layer that reaches the entity: a visit finds the version of a person that held on the day of the visit | read the entity through that join and apply no current-row rule to it |
+
+```yaml
+entities:
+- {entity: visit, current_row_rule: null}
+- {entity: person_version, rows: picked_by_join, current_row_rule: null}
+joins:
+- visit.to-version-of-the-day   # person_id is equal, and day lies between valid_from and valid_to
+```
+
+```yaml vocabulary:layer_rows
+- current_row_rule
+- picked_by_join
+```
+
+With `picked_by_join` the item's `current_row_rule` is `null`, though the entity has a rule. The gate allows it when the entity has a rule, the layer lists the entity once, and exactly one join of the layer reaches it as its target: a relationship from another entity, `many_to_one` or `one_to_one`, with a single target. For any other the stage `layers` fails with `rows_not_picked`, and with `current_row_rule` when the item still lists a rule. The rule is left out whole: a part of it that leaves out deleted rows goes too, so a join that must not find them says so in its own condition. That the join finds one row is the promise of its cardinality, and its `fan_out` and `join_match` probes measure it: `fact status` judges such an entity by the join and lists no `current row rule` for it. A join that states source rows known to meet more than one target row (`expected.repeated_rows`, D-056) is allowed and repeats those rows: a measure at that grain needs an answer of the layer, as over any such join (below). A query that reads the entity without the join reads every version, and so does a measure whose grain is that entity; no check sees it. A layer reads an entity in one way, so the version of the day and the current version of one table still need two layers.
 
 ```yaml vocabulary:layer_element_kind
 - entity
@@ -734,7 +756,7 @@ duckdb: 'duckdb -noheader -list "${DUCKDB_DB:?set DUCKDB_DB to the database file
 | key | `key <entity>(<fields>)`: the target side of a join of the layer, when it is bare columns; only a primary key has a probe | `key_duplicates` |
 | join | `join <entity>.<key>` | `join_match`, `fan_out` |
 | rollup | `rollup <measure> over <hierarchy>` | the `rollup` probe of that measure and hierarchy |
-| current row rule | `current row rule of <entity>`: the rule of a layer entity, the layer's or the entity's | `current_row_ties` |
+| current row rule | `current row rule of <entity>`: the rule of a layer entity, the layer's or the entity's; none for an entity whose rows a join picks (`rows: picked_by_join`, D-053), which the join's own element stands for | `current_row_ties` |
 
 The probes that test an element are the ones `fact probe generate` writes for the model now, each as the model's file holds it, and every other probe of the model that names the same kind and fact. For each probe the **newest** record counts: of the records that name the probe, are not `retracted` and stand as its results (D-033, below), those on data the model counts come first (D-039), and of them the one with the latest `read_on`, then the greatest number within the day (the `<n>` an ID of intake ends in, 1 without one; D-045), then the greatest ID. A record is on data the model counts when its `data_quality` is `representative`, or when the model sets `treat_synthetic_as_representative`. A record on other data is the newest only when the probe has no record on data the model counts, so a later result on `synthetic` or `unknown` data never takes the place of a result on `representative` data. Only the data ranks, not the status: a later record on data the model counts that read no row is the newest before an older one that read rows. The classes, by rules applied in this order:
 

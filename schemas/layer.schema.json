@@ -48,8 +48,15 @@
           "entity": {
             "$ref": "#/$defs/slug"
           },
+          "rows": {
+            "enum": [
+              "current_row_rule",
+              "picked_by_join"
+            ],
+            "description": "What picks the rows of the entity the layer reads (D-053): its current-row rule, as when the key is absent, or the one join of the layer that reaches it."
+          },
           "current_row_rule": {
-            "description": "Copied from the entity by reference; the gate checks it is equal.",
+            "description": "Copied from the entity by reference; the gate checks it is equal. Null with rows picked_by_join: a consumer applies no current-row rule to the entity.",
             "oneOf": [
               {
                 "$ref": "#/$defs/text"

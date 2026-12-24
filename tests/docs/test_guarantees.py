@@ -84,6 +84,7 @@ CORPUS_GATE = "equivalence/test_corpus_in_the_gate.py"
 CONSISTENT = "gate/test_accepted_consistency.py"
 NOT_CHECKED = "gate/test_not_checked.py"
 LOADER = "model/test_loader.py"
+PICKED = "gate/test_rows_picked_by_a_join.py"
 
 ADMISSIONS = (
     "target_set wrong_mechanism reference_end weak_evidence no_current_row_rule non_unique_target"
@@ -290,6 +291,19 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             f"{HARD}[layer-unresolved-join]",
             f"{LAYERS}::test_values_tables",
             f"{LAYERS}::test_a_bad_rollup_fails",
+        ],
+    ),
+    (
+        "For an entity of a layer that says a join picks its rows (`rows: picked_by_join`): a "
+        "current-row rule of the entity that the layer does not list, and exactly one join of the "
+        "layer that reaches the entity and is declared to find at most one row of it.",
+        "layers",
+    ): (
+        "rows_not_picked current_row_rule",
+        [
+            f"{HARD}[layer-rows-not-picked]",
+            f"{PICKED}::test_a_join_that_does_not_pick_one_row_fails",
+            f"{PICKED}::test_a_rule_beside_picked_rows_fails",
         ],
     ),
     (
@@ -730,6 +744,21 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "test_entity_versions.py::test_status_lists_a_versioned_entity_without_a_rule",
         "test_entity_versions.py::test_status_does_not_list_a_rule_with_versions_none",
         "test_entity_versions.py::test_the_ties_probe_groups_by_version_of",
+    ],
+    (
+        "That the join that picks the rows of an entity finds one row, and that every query reads "
+        "the entity through it.",
+        "For an entity with `rows: picked_by_join` the gate reads the cardinality of the join, "
+        "which is an authored statement. A query that reads the entity without the join, and a "
+        "measure whose grain is that entity, read every version of it, and no stage looks for "
+        "either.",
+        "Run the `fan_out` and `join_match` probes of the join and read the join in `fact "
+        "status`. In the corpus, ask a question whose answer changes when another version is "
+        "read.",
+    ): [
+        f"{PICKED}::test_the_gate_does_not_measure_the_join_that_picks",
+        f"{PICKED}::test_no_stage_sees_a_query_or_a_measure_that_reads_every_version",
+        f"{PICKED}::test_status_judges_the_entity_by_the_probes_of_the_join",
     ],
     (
         "That nothing is open.",

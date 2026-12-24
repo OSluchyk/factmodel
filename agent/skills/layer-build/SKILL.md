@@ -18,7 +18,7 @@ The owner names a use case ("employment by area and industry"), the consumer tha
 ## Steps
 
 1. Create `semantic/<layer-id>/layer.yaml` (D-019):
-   - `entities`, each with the entity's `current_row_rule` copied exactly and its `default_filters`. An entity with `keys.versions` of `per_change` or `per_snapshot` holds more than one row per thing: do not read it in a layer before it has a `current_row_rule` (`fact status` lists such entities; go back to `entity-scaffold`);
+   - `entities`, each with the entity's `current_row_rule` copied exactly and its `default_filters`. When the question is about a row as it was on the date of a fact, or the fact stores the key of one version, the join picks the row: write `rows: picked_by_join` and `current_row_rule: null` on that entity, and list one `many_to_one` or `one_to_one` join that reaches it (D-053). Run the `fan_out` probe of that join, and put into the corpus a question that a consumer reading the current version answers wrongly. An entity with `keys.versions` of `per_change` or `per_snapshot` holds more than one row per thing: do not read it in a layer before it has a `current_row_rule` (`fact status` lists such entities; go back to `entity-scaffold`);
    - `joins` by relationship key only; never an `unresolved` relationship;
    - `concepts`: every filter a correct answer needs is `required: true`. Use a predicate (D-017 form), a field with `values`, or a `distinct` rule for a code list that repeats rows;
    - `measures`: `expression`, `aggregation`, `grain`, `time`; `formula_source` for a documented formula; `suppressed` and its `companion`; `rollups` for hierarchies the measure must add up over (D-020);

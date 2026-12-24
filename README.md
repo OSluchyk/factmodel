@@ -36,7 +36,7 @@ It ends with two commands that open the model it wrote: `fact check` and `fact l
 
 ## On published data
 
-On published data the gap is as plain. The 25 county rows of Maryland average a weekly wage of 1,274 for private employment in the first quarter of 2025. BLS publishes 1,586 for the state. The model holds the formula that gives 1,586, and the reason an average of the rows does not ([the measurement](https://github.com/OSluchyk/factmodel/blob/v0.8.0/examples/qcew/measurements/avg-weekly-wage-average-of-rows.txt), [the hazard](https://github.com/OSluchyk/factmodel/blob/v0.8.0/examples/qcew/registers/hazards/H-0002.yaml)).
+On published data the gap is as plain. The 25 county rows of Maryland average a weekly wage of 1,274 for private employment in the first quarter of 2025. BLS publishes 1,586 for the state. The model holds the formula that gives 1,586, and the reason an average of the rows does not ([the measurement](https://github.com/OSluchyk/factmodel/blob/v0.9.0/examples/qcew/measurements/avg-weekly-wage-average-of-rows.txt), [the hazard](https://github.com/OSluchyk/factmodel/blob/v0.9.0/examples/qcew/registers/hazards/H-0002.yaml)).
 
 ## What it is
 
@@ -64,13 +64,13 @@ Python 3.12 or later, tested on Linux and macOS. `fact demo` needs no extra. Rea
 - **Probes** are generated from the model, rendered per dialect, and turned into evidence; `fact status` names what of a layer rests on no measurement.
 - **Sync and drift** compare snapshots with each other and with the model, and classify every change.
 - **Semantic layers** are proven by a consumer against a corpus, then released and exported to dbt and Apache Ossie ([exporters](https://osluchyk.github.io/factmodel/docs/exporters/round-trip-notes/)).
-- **Three example models**: [Chinook](https://github.com/OSluchyk/factmodel/tree/v0.8.0/examples/chinook) (retail, SQLite and PostgreSQL), [QCEW](https://github.com/OSluchyk/factmodel/tree/v0.8.0/examples/qcew) (BLS employment and wages on the published rows) and [TPC-H](https://github.com/OSluchyk/factmodel/tree/v0.8.0/examples/tpch) (DuckDB).
+- **Three example models**: [Chinook](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/chinook) (retail, SQLite and PostgreSQL), [QCEW](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/qcew) (BLS employment and wages on the published rows) and [TPC-H](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/tpch) (DuckDB).
 
 ## Documentation
 
 - Site: <https://osluchyk.github.io/factmodel/>, with the [CLI reference](https://osluchyk.github.io/factmodel/reference/cli/), the [schema reference](https://osluchyk.github.io/factmodel/reference/schemas/) and one page per [agent skill](https://osluchyk.github.io/factmodel/skills/).
 - [Specification](https://osluchyk.github.io/factmodel/spec/SPEC/), [vocabulary](https://osluchyk.github.io/factmodel/spec/VOCABULARY/), [versioning](https://osluchyk.github.io/factmodel/spec/VERSIONING/), [roadmap](https://osluchyk.github.io/factmodel/spec/ROADMAP/) and [decision records](https://osluchyk.github.io/factmodel/decisions/).
-- What changed in each release: [CHANGELOG.md](https://github.com/OSluchyk/factmodel/blob/v0.8.0/CHANGELOG.md).
+- What changed in each release: [CHANGELOG.md](https://github.com/OSluchyk/factmodel/blob/v0.9.0/CHANGELOG.md).
 
 ## Development
 
@@ -85,8 +85,8 @@ docker compose up -d --wait
 FACT_PG_DSN=postgresql://postgres@localhost:55432/postgres uv run pytest -q
 ```
 
-Without `FACT_PG_DSN`, the PostgreSQL tests are skipped. See [CONTRIBUTING.md](https://github.com/OSluchyk/factmodel/blob/v0.8.0/CONTRIBUTING.md).
+Without `FACT_PG_DSN`, the PostgreSQL tests are skipped. See [CONTRIBUTING.md](https://github.com/OSluchyk/factmodel/blob/v0.9.0/CONTRIBUTING.md).
 
 ## License
 
-Apache License 2.0. See [LICENSE](https://github.com/OSluchyk/factmodel/blob/v0.8.0/LICENSE) and [NOTICE](https://github.com/OSluchyk/factmodel/blob/v0.8.0/NOTICE).
+Apache License 2.0. See [LICENSE](https://github.com/OSluchyk/factmodel/blob/v0.9.0/LICENSE) and [NOTICE](https://github.com/OSluchyk/factmodel/blob/v0.9.0/NOTICE).

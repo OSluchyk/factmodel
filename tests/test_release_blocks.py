@@ -21,7 +21,7 @@ def _text(name: str) -> str:
 
 
 @needs_bash_and_git
-@pytest.mark.parametrize("name", ["merge.sh", "release.sh"])
+@pytest.mark.parametrize("name", ["merge.sh", "release.sh", "notes.sh"])
 def test_a_block_is_valid_bash(name: str) -> None:
     done = subprocess.run(["bash", "-n", str(BLOCKS / name)], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
@@ -165,3 +165,53 @@ def test_the_release_block_reaches_the_gates_when_the_version_is_ready(tmp_path:
     assert done.returncode != 0
     assert calls.splitlines()[-1] == "uv run fact check --root examples/chinook"
     assert "gh release" not in calls
+
+
+def _notes(tmp_path: Path, changelog: str, limit: str) -> subprocess.CompletedProcess[str]:
+    file = tmp_path / "CHANGELOG.md"
+    file.write_text(changelog, encoding="utf-8")
+    return subprocess.run(
+        ["bash", str(BLOCKS / "notes.sh"), "9.9.9", str(file)],
+        env={**os.environ, "LIMIT": limit, "REPOSITORY": "https://example.org/r"},
+        capture_output=True,
+        text=True,
+    )
+
+
+NOTES_CHANGELOG = (
+    "# Changelog\n\n## 9.9.9 - 2026-01-01\n\nWhat to do first.\n\n"
+    "- **One thing (`a ** b`, #1).** Its text.\n\n  **What changes**\n\n  - Nothing.\n"
+    "- **Another** (#2). Its text.\n\n## 9.9.8 - 2025-12-31\n\n- **Older.** Text.\n"
+)
+
+
+@needs_bash_and_git
+def test_the_notes_of_a_release_are_the_section_of_its_version(tmp_path: Path) -> None:
+    done = _notes(tmp_path, NOTES_CHANGELOG, "120000")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith("\nWhat to do first.\n")
+    assert "Its text." in done.stdout and "**What changes**" in done.stdout
+    assert "9.9.9 - " not in done.stdout and "Older" not in done.stdout
+
+
+@needs_bash_and_git
+def test_a_section_longer_than_github_takes_is_written_short(tmp_path: Path) -> None:
+    done = _notes(tmp_path, NOTES_CHANGELOG, "40")
+    assert done.returncode == 0, done.stderr
+    # the text before the first entry, then the title of each entry and the link to the file
+    assert done.stdout.startswith("\nWhat to do first.\n\n### Changes\n\n")
+    assert "- One thing (`a ** b`, #1).\n" in done.stdout
+    assert "- Another\n" in done.stdout
+    assert "Its text." not in done.stdout and "Older" not in done.stdout
+    assert "(https://example.org/r/blob/v9.9.9/CHANGELOG.md)" in done.stdout
+
+
+@needs_bash_and_git
+def test_the_notes_stop_when_the_version_has_no_section(tmp_path: Path) -> None:
+    done = _notes(tmp_path, "# Changelog\n\n## 1.0.0 - 2026-01-01\n\n- **One.** Text.\n", "10")
+    assert done.returncode == 1
+    assert "has no section '## 9.9.9 - <date>'" in done.stderr and done.stdout == ""
+
+
+def test_the_release_block_takes_its_notes_from_the_notes_script() -> None:
+    assert 'bash scripts/release/notes.sh "$VERSION" CHANGELOG.md' in _text("release.sh")

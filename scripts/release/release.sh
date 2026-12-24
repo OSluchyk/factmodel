@@ -99,9 +99,9 @@ if gh release view "$TAG" >/dev/null 2>&1; then
   echo "release $TAG exists"
 else
   NOTES="$(mktemp)"
-  # the section of the version, without its heading
-  awk -v v="## $VERSION - " 'index($0, v) == 1 {on = 1; next} /^## / {on = 0} on' \
-    CHANGELOG.md > "$NOTES"
+  # the section of the version, without its heading; written short when it is above what
+  # GitHub takes (scripts/release/notes.sh)
+  REPOSITORY="$REPOSITORY" bash scripts/release/notes.sh "$VERSION" CHANGELOG.md > "$NOTES"
   # how to check that the files on PyPI were built here (publish.yml, docs/faq.md)
   cat >> "$NOTES" <<NOTES
 

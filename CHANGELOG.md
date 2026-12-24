@@ -2,7 +2,63 @@
 
 Newest first. Every entry says what changed and why.
 
-## Unreleased
+## 0.9.0 - 2026-12-24
+
+Evidence that could not have failed no longer confirms a fact, and the gate reads more of what a model states. The schemas move from 2.4.0 to 2.5.0; every 2.4.0 model file validates. A model that passes the gate with 0.8.0 can fail it with 0.9.0. Each entry below has its own part "What changes for a model that exists"; this is the short list.
+
+**Upgrading from 0.8.0**
+
+Run these in order at the root of the model:
+
+1. `fact project`. The join table of a layer (`generated/joins.tsv`) has three more columns (#18), so the `derived-not-authored` stage fails with `derived_file` for every layer that has a join until the table is written again. The Chinook and QCEW examples as 0.8.0 shipped them fail here.
+2. `fact migrate`. It changes nothing. It names each `reviewed` layer whose accepted run fails now (D-034), the agent files that lack the new rule (#14), and the count of probe records without a fingerprint (D-033).
+3. `fact check`, and correct what it names (the list below).
+4. `fact equivalence run` and `fact equivalence accept`, to have the record of which references read a row (#55). Render the owner-run scripts again (`fact probe render`, `fact equivalence script`): the older ones return no row counts and no fingerprints.
+5. Run the probes again with this version, or run `fact migrate --stamp-probe-fingerprints` (D-033). The second is your statement that each record was made by its probe as the probe is now; the framework cannot check it.
+
+A model that passed and fails now:
+
+- A key names a field the entity does not have (#176). `keys.primary`, a key of `keys.unique` and `first_period` of a relationship are held to the fields of the entity: `entity 'customer' has no field 'C_CUSTKEY' [missing_field]`. Names are compared letter for letter, so `C_CUSTKEY` beside the field `c_custkey` fails. Write the name as the field has it.
+- A key names a nested field by its bare name (D-050). Write the path: `context.user_id`, not `user_id`. The finding gives the path.
+- A reference of the corpus joins an entity it reads no field of, by an inner join (D-034). A `reviewed` layer whose accepted run counts such an item as passed fails with `dropped_reference`, unless the newest `join_match` record shows that every row finds a partner. The Chinook example as 0.8.0 shipped it fails on 5 items. Take the join out, make it a `LEFT JOIN`, or run the `join_match` probe; then run and accept again.
+- `equivalence/accepted.json` was edited by hand (#54, #77). The verdict and the coverage are computed again from the items: `inconsistent_accepted`. Run and accept again.
+- A probe written by hand has a bound of NaN (#163). `max: .nan` fails the `schema` stage. Write the bound or leave it out.
+- A newer record on test data stood beside one on real data (D-039), or a join record read no row of a side (D-037). The join table changes: `derived_file` until `fact project`.
+
+A model that passes and reads otherwise in `fact status` (no file changes): a probe record that read no row moves its element from `measured` to `read no row` (D-032, D-035, D-036); a `join_match` record whose counts contradict each other reads `not run` (D-049); a record without a fingerprint is counted in its own line (D-033).
+
+What a later step can make fail:
+
+- `fact probe intake` takes a citation out of a fact when the record of the same run no longer confirms it (#74). A fact left with `evidence: []` fails the `schema` stage. Intake names the fact and still ends with exit code 0.
+- `fact probe intake` rejects a join result whose counts contradict each other (#160), keeps a retracted record (#166), and writes a second run of a day to a record of its own (D-045).
+- Once a record names a fingerprint, a change of its probe makes the element `not run`, and a fact that cites the record fails with `probe_changed` until the probe is run again (D-033).
+
+Exit codes a script may read:
+
+- `fact probe run` returns 1 when any probe failed, and does not replace a results file that holds a count of a failed probe (D-044). A run with nothing to run, or in which every probe failed, replaces no file.
+- `fact propose keys` and `joins` return 1 when no query returned a result (#112).
+- `fact check --previous` without `--release`, `--stage` with `--release`, the release itself as `--previous`, or a `--previous` that is no release: exit 2 (#139, #149).
+- `fact check` on a model file that is not UTF-8 text: exit 1 with a finding, where it was exit 2 (#129).
+- `fact sync` stops for a source with two entities whose `physical_name` differs only in the schema (D-040).
+- `fact equivalence run` with a connection string no engine can be made from: exit 1, nothing replaced (#110).
+
+A `git` source (DDL files):
+
+- The next snapshot can differ from the last one with no change in the files, and `fact sync` then reports each difference once: columns, keys and types the reader left out before are held (#94, #119, #122, #123, #127, #128, #130, #142, #143, #156, #174, #179).
+- With `engine: postgres`, a name written without quotes is held in lower case, as PostgreSQL holds it (D-048). An entity must name it so (`physical_name: areas`, not `Areas`); until then `fact sync` reports a `lost_fact`.
+- A list of lists is written `array of array of <class>` (D-047), so a finding that recorded the older key of such a difference no longer covers it.
+
+A release of a model:
+
+- `fact check --release` on a release that another version wrote does not compare its derived files, and prints a `not checked` line that names both versions (D-046). A release written by 0.8.0 passes with 0.9.0, with that line. Damage to a derived file of such a release is not seen: check it with the version its `VERSION` names.
+
+New in this release: `fact bench` (#6), `fact sync --against` to compare two sources, `fact check --release --previous` and `fact release --previous` for what changed for a consumer (#13), `keys.versions` and `keys.version_of` of an entity (#59), a key on a nested field (D-050), and `not checked` lines for what a stage left out (#57).
+
+Reports that a later release is meant to turn into rules. This release carries the report alone, and nothing fails on it: a reference that read no row (#55), an entity that keeps versions and has no current-row rule (#59), a join that repeats a measure with no answer in the layer, and the rows of a join that find no partner (#18).
+
+The files on PyPI carry an attestation from this release on (#21); `docs/faq.md` has the command that checks one.
+
+- **The release block writes notes that GitHub takes.** The text of a GitHub release holds at most 125000 characters, and the release block gave it the whole section of the version. The section of this release has 80 entries and about 150000 characters, so step 8 would have failed after the tag was pushed. `scripts/release/notes.sh <version>` prints the section as before when it has at most 120000 characters. A longer one is written short: the text before the first entry, the title of each entry, and a link to `CHANGELOG.md` at the tag. The release block calls it. `tests/test_release_blocks.py` holds both forms. No command of the package changes.
 
 - **A key of an entity may name a nested field, by its path (D-050, #178).** An entity could not state a key on a nested field. The schema took a name without a dot in `keys.primary`, in each key of `keys.unique`, in `keys.version_of` and in `first_period` and `discriminator` of a relationship, so the path was refused. The bare name passed the gate in the first three and the `key_duplicates` probe then read a column the table does not have; in the other two the bare name was refused as well. Now all five take the name of a top-level field or the path of a nested one, as `anchor_reference.field` and a join do:
 

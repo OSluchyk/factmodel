@@ -375,6 +375,42 @@ def test_a_key_the_query_does_not_return_makes_no_other_result(tmp_path: Path) -
     assert _record(_path(root, 2))["measurement"]["orphans_right"] == 1
 
 
+def test_a_count_that_one_of_the_two_lacks_makes_another_result(tmp_path: Path) -> None:
+    fewer = {key: count for key, count in MEASURED.items() if key != "target_rows"}
+    for name, held, line in (("held", MEASURED, fewer), ("line", fewer, MEASURED)):
+        root = _chinook(tmp_path / name)
+        path = _retract_as(root, JOIN, {**held, "match_rate": 1.0})
+        retracted = path.read_text(encoding="utf-8")
+        output = _take(root, (JOIN, line))
+        assert "1 beside a retracted record of the same run" in output, name
+        assert path.read_text(encoding="utf-8") == retracted
+        assert _record(_path(root, 2))["measurement"] == {**line, "match_rate": 1.0}
+
+
+NO_NAMES = {
+    "star": "SELECT * FROM (SELECT COUNT(*) AS row_count, COUNT(GenreId) AS non_null FROM Genre) q",
+    "does not parse": "SELECT COUNT(*) AS row_count, FROM WHERE ((",
+}
+
+
+@pytest.mark.parametrize("sql", list(NO_NAMES.values()), ids=list(NO_NAMES))
+def test_every_key_is_compared_when_the_query_does_not_name_its_keys(
+    tmp_path: Path, sql: str
+) -> None:
+    root = _chinook(tmp_path)
+    probe = "null-rate-genre-genre-id"
+    file = root / "probes" / f"{probe}.yaml"
+    file.write_text(dump({**load(file).data, "sql": sql}), encoding="utf-8")
+    counts = {"row_count": 8, "non_null": 8}
+    path = _retract_as(root, probe, {**counts, "null_rate": 0.0})
+    before = _files(root)
+    assert "1 rejected" in _take(root, (probe, {**counts, "null_rate": 0.5}))
+    assert _files(root) == before
+    _take(root, (probe, {"row_count": 9, "non_null": 9}))
+    second = path.with_name(f"{probe}@{DAY}_2.yaml")
+    assert _record(second)["measurement"] == {"row_count": 9, "non_null": 9, "null_rate": 0.0}
+
+
 def test_a_metric_a_bound_reads_is_compared(tmp_path: Path) -> None:
     root = _chinook(tmp_path)
     file = root / "probes" / f"{JOIN}.yaml"
@@ -400,21 +436,28 @@ def test_a_rate_a_bound_reads_is_computed_and_not_compared(tmp_path: Path) -> No
         assert _files(root) == before
 
 
-def test_a_rate_the_query_measures_itself_is_compared(tmp_path: Path) -> None:
-    """A probe written by hand may return a rate and none of the counts intake computes it
-    from: then the rate is the result."""
+@pytest.mark.parametrize(
+    ("columns", "counts"),
+    [("", {}), ("COUNT(*) AS row_count, ", {"row_count": 8})],
+    ids=["rate alone", "rate and rows"],
+)
+def test_a_rate_the_query_measures_itself_is_compared(
+    tmp_path: Path, columns: str, counts: dict[str, float]
+) -> None:
+    """A probe written by hand may return a rate and not both counts intake computes it from:
+    then the rate is the result."""
     root = _chinook(tmp_path)
     probe = "null-rate-genre-genre-id"
     file = root / "probes" / f"{probe}.yaml"
-    sql = "SELECT AVG(t.GenreId IS NULL) AS null_rate FROM Genre AS t"
+    sql = f"SELECT {columns}AVG(t.GenreId IS NULL) AS null_rate FROM Genre AS t"
     file.write_text(dump({**load(file).data, "sql": sql}), encoding="utf-8")
-    path = _retract_as(root, probe, {"null_rate": 0.5})
+    path = _retract_as(root, probe, {**counts, "null_rate": 0.5})
     before = _files(root)
-    assert "1 rejected" in _take(root, (probe, {"null_rate": 0.5}))
+    assert "1 rejected" in _take(root, (probe, {**counts, "null_rate": 0.5}))
     assert _files(root) == before
-    _take(root, (probe, {"null_rate": 0.25}))
+    _take(root, (probe, {**counts, "null_rate": 0.25}))
     second = path.with_name(f"{probe}@{DAY}_2.yaml")
-    assert _record(second)["measurement"] == {"null_rate": 0.25}
+    assert _record(second)["measurement"] == {**counts, "null_rate": 0.25}
 
 
 def test_large_counts_that_contradict_are_shown_in_full(tmp_path: Path) -> None:

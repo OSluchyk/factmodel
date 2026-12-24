@@ -110,6 +110,16 @@ def test_a_line_without_the_count_a_rate_needs_is_refused(
     ) in output
 
 
+def test_a_null_in_a_line_without_its_row_count_is_refused(tmp_path: Path) -> None:
+    """Only a row count of 0 says that the probe read no row, not one that is left out."""
+    root = _chinook(tmp_path)
+    before = _files(root)
+    counts = {"orphans_left": None, "orphans_right": 0, "target_rows": 8}
+    output = _take(root, (JOIN, counts), NEXT)
+    _only_the_next_line_was_taken_in(root, before, output)
+    assert f"  rejected {JOIN}: not a number under orphans_left, so" in output
+
+
 # --- what is taken in as before ---------------------------------------------------------------
 
 
@@ -131,6 +141,22 @@ def test_a_join_line_of_an_older_script_without_a_target_count_is_taken_in(
     output = _take(root, (JOIN, counts))
     assert "1 in range, 0 out of range, 0 failed, 0 rejected" in output
     assert _record(root / _probe_file(JOIN))["measurement"] == {**counts, "match_rate": 1.0}
+
+
+@pytest.mark.parametrize(
+    ("probe", "counts", "rate"),
+    [
+        (NULL_RATE, {"row_count": 8, "non_null": 0}, {"null_rate": 1.0}),
+        (JOIN, {**MEASURED, "orphans_left": 296}, {"match_rate": 0.0}),
+    ],
+    ids=["no value", "no match"],
+)
+def test_a_count_of_0_is_a_count_and_gives_its_rate(
+    tmp_path: Path, probe: str, counts: dict[str, int], rate: dict[str, float]
+) -> None:
+    root = _chinook(tmp_path)
+    assert "0 failed, 0 rejected" in _take(root, (probe, counts))
+    assert _record(root / _probe_file(probe))["measurement"] == {**counts, **rate}
 
 
 def test_a_key_that_is_no_count_of_the_probe_is_dropped(tmp_path: Path) -> None:

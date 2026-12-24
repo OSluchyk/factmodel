@@ -92,7 +92,7 @@ Scope is derived, never authored (D-007). Projection (algorithm 1) reads its res
 4. Neither `S` nor `T` has class `reference` (`reference_end`).
 5. `r` and its `scope_admission` are both usable (`weak_evidence`).
 6. If the basis is `current_row_rule`, `T` has a `current_row_rule` that is not null (`no_current_row_rule`).
-7. If the basis is `unique_target`, the cardinality is `many_to_one` or `one_to_one`, so each source row meets at most one target row (`non_unique_target`). A target whose key repeats needs `current_row_rule` or `measured_fanout`. For an expression join (D-017) this is not enough: every top-level conjunct that compares the two ends must be an equality whose target operand is a bare column of `T`, and the set of those columns must equal the primary key or a `unique` key of `T` (`non_unique_target` otherwise). Conjuncts that read one end only are filters and do not count. Example: `concat(substr(county.area_fips, 1, 2), '000') = state.area_fips` qualifies when `area_fips` is the key of `state`; `substr(industry.industry_code, 1, 2) = substr(sector.industry_code, 1, 2)` does not.
+7. If the basis is `unique_target`, the cardinality is `many_to_one` or `one_to_one`, so each source row meets at most one target row (`non_unique_target`); a relationship that states source rows known to meet more than one target row (`expected.repeated_rows`) does not promise that and is refused with the same reason (D-056). A target whose key repeats needs `current_row_rule` or `measured_fanout`. For an expression join (D-017) this is not enough: every top-level conjunct that compares the two ends must be an equality whose target operand is a bare column of `T`, and the set of those columns must equal the primary key or a `unique` key of `T` (`non_unique_target` otherwise). Conjuncts that read one end only are filters and do not count. Example: `concat(substr(county.area_fips, 1, 2), '000') = state.area_fips` qualifies when `area_fips` is the key of `state`; `substr(industry.industry_code, 1, 2) = substr(sector.industry_code, 1, 2)` does not.
 
 **Steps.**
 
@@ -127,7 +127,7 @@ Rejections are a second output (`generated/scope-rejections.tsv`: `fact`, `reaso
 | `missing-admission` | A usable join to a scoped entity without `scope_admission` carries no scope and is not a rejection; an admission on a retracted relationship is rejected (`weak_evidence`). |
 | `two-paths` | Two admitted steps at the same level: the lower relationship reference wins, with its basis; a target at a lower level beats a lower reference. |
 | `rejections` | Basis `current_row_rule` on a target without a rule (`no_current_row_rule`), an admission on a target set (`target_set`) and on a derivation (`wrong_mechanism`). |
-| `non-unique-target` | Basis `unique_target` on a `many_to_many` link is rejected; `measured_fanout` on the same link is admitted. |
+| `non-unique-target` | Basis `unique_target` on a `many_to_many` link is rejected, and on a `many_to_one` link that states rows with more than one target row (D-056); `measured_fanout` on a `many_to_many` link is admitted. |
 
 ## 3. Release partition
 

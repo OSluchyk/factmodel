@@ -61,7 +61,7 @@ def layer(model: Model, layer_id: str) -> list[str]:
         pair = model.relationships.get(ref)
         if pair is not None:
             rel = pair[1]
-            out.append(f"  {ref}: {rel.join} ({rel.cardinality}, {rel.mechanism})")
+            out.append(f"  {ref}: {rel.join} ({rel.cardinality_text}, {rel.mechanism})")
             out.append(f"    {_unmatched_line(model, layer_path, ref, pair[0].id, rel.targets)}")
     out.append("concepts:")
     for concept in found.concepts or []:
@@ -131,7 +131,8 @@ def entity(model: Model, entity_id: str) -> list[str]:
     for rel in found.relationships:
         status = f" [{rel.status}]" if rel.status else ""
         out.append(
-            f"  {found.id}.{rel.key} -> {rel.to}{status}: {rel.join or '-'} ({rel.cardinality})"
+            f"  {found.id}.{rel.key} -> {rel.to}{status}: {rel.join or '-'} "
+            f"({rel.cardinality_text})"
         )
     return out
 

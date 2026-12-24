@@ -61,6 +61,7 @@ OPEN_END = (
     "visit.person_id = person.person_id AND visit.day >= person.valid_from "
     "AND visit.day < COALESCE(person.valid_to, 99999)"
 )
+CAST = RANGE.replace("visit.day >=", "CAST(visit.day AS INTEGER) >=")
 V = RANGE.replace("visit.", "v.")
 runner = CliRunner()
 needs_sqlite3 = pytest.mark.skipif(
@@ -121,6 +122,10 @@ DECLARED = {
     "GROUP BY person.state",
     "aliases": f"SELECT p.state, SUM(v.amount) FROM visit AS v JOIN person AS p "
     f"ON {V.replace('person.', 'p.')} GROUP BY p.state",
+    "the equality the other way round": BY_STATE.format(
+        "visit JOIN person ON "
+        + RANGE.replace("visit.person_id = person.person_id", "person.person_id = visit.person_id")
+    ),
     "in a CTE": f"WITH t AS (SELECT person.state, visit.amount FROM visit JOIN person ON {RANGE}) "
     "SELECT state, SUM(amount) FROM t GROUP BY state",
     "in a scalar subquery": "SELECT q.s, SUM(q.a) FROM (SELECT (SELECT person.state FROM person "
@@ -181,6 +186,7 @@ OTHER_FORMS = {
     # right on these rows
     "sides swapped": (BY_STATE.format(f"visit JOIN person ON {SWAPPED}"), True),
     "another open end": (BY_STATE.format(f"visit JOIN person ON {OPEN_END}"), True),
+    "a cast": (BY_STATE.format(f"visit JOIN person ON {CAST}"), True),
     "through a CTE": (
         "WITH v AS (SELECT * FROM visit) SELECT person.state, SUM(v.amount) FROM v "
         f"JOIN person ON {V} GROUP BY person.state",
@@ -305,6 +311,74 @@ def test_a_table_two_entities_describe_is_not_taken_for_one_of_them(tmp_path: Pa
     _write(root, "physical/entities/person_version.yaml", _every_version("hr.person_history"))
     why = f"{AS_OF}: the reference names a table that person and another entity describe"
     assert _traced(root, query) == ((), (why,))
+
+
+def _encounters(root: Path, url: str, other: str = "main.raw_encounter") -> None:
+    """``visit`` stands for the table ``main.encounter``, and an entity with the id
+    ``encounter`` for another one."""
+    _change(root, VISIT, lambda d: d.update(physical_name="main.encounter"))
+    raw = _entity("encounter", ["id", "person_id", "day", "amount"])
+    _write(root, "physical/entities/encounter.yaml", raw | {"physical_name": other})
+    with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
+        conn.execute("CREATE TABLE encounter AS SELECT * FROM visit")
+
+
+def test_a_table_of_the_other_end_under_the_id_of_another_entity_is_no_error(
+    tmp_path: Path, url: str
+) -> None:
+    """A reference may name a table by its physical name. The trace reads the last part as an
+    entity id first, so the table of ``visit`` reads as ``encounter``: the join is there, and a
+    right reference is not stopped."""
+    root = _model(tmp_path)
+    _encounters(root, url)
+    query = BY_STATE.format(f"main.encounter AS visit JOIN person ON {RANGE}")
+    assert _rows(url, query) == OF_THE_DAY
+    why = (
+        f"{AS_OF}: person is read, and the reference names a table that visit and another entity "
+        "describe"
+    )
+    assert _traced(root, query) == ((), (why,))
+    _asks(root, "asked", query)
+    result = _run(root, url)
+    assert {i.outcome for i in result.items} == {"pass"} and result.proven()
+    # the id with no schema is the other entity, and so is the name of its own table; the id in
+    # another schema is a table of no entity
+    for name in ("encounter", "main.raw_encounter", "raw.encounter"):
+        one = BY_STATE.format(f"{name} AS visit JOIN person ON {RANGE}")
+        found = ((ALONE,), ()) if name != "raw.encounter" else ((), (STAGING,))
+        assert _traced(root, one) == found, name
+
+
+def test_two_entities_over_the_table_of_the_other_end(tmp_path: Path, url: str) -> None:
+    root = _model(tmp_path)
+    _encounters(root, url, "main.encounter")
+    query = BY_STATE.format(f"encounter AS visit JOIN person ON {RANGE}")
+    assert _rows(url, query) == OF_THE_DAY
+    missing, (why,) = _traced(root, query)
+    assert missing == () and "a table that visit and another entity describe" in why
+
+
+def test_the_table_of_a_picked_entity_under_the_id_of_another_is_named(tmp_path: Path) -> None:
+    """``person`` stands for the table ``people``, and so does an entity with that id. An entity
+    the layer lists is read as its own item says; one outside the layer is not."""
+    root = _model(tmp_path)
+    _change(root, PERSON, lambda d: d.update(physical_name="hr.people"))
+    people = _every_version("hr.people") | {"id": "people"}
+    _write(root, "physical/entities/people.yaml", people)
+    why = f"{AS_OF}: the reference names a table that person and another entity describe"
+    for name in ("people", "hr.people"):
+        assert _traced(root, f"SELECT COUNT(*) FROM {name}") == ((), (why,))
+    assert _traced(root, "SELECT COUNT(*) FROM sales.people") == ((), ())
+    assert _traced(root, "SELECT COUNT(*) FROM person") == ((ALONE,), ())
+    # the id in a schema that is not the one of its table: not known to be read
+    assert _traced(root, "SELECT COUNT(*) FROM hr.person") == ((), (STAGING,))
+    _change(
+        root,
+        LAYER,
+        lambda d: d["entities"].append({"entity": "people", "current_row_rule": None}),
+    )
+    assert _traced(root, "SELECT COUNT(*) FROM people") == ((), ())
+    assert _traced(root, "SELECT COUNT(*) FROM hr.people") == ((), (why,))
 
 
 def test_the_known_limit_one_place_right_and_another_alone(tmp_path: Path, url: str) -> None:

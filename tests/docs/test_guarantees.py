@@ -803,9 +803,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "the join in another form, a join without the dates among them: the trace does not "
         "compare conditions, so the item is unverified and a `not checked` line names it. It "
         "does not see a reference that holds the join in one place and reads the entity alone "
-        "in another, one with a condition beside the join, or one with an outer join that keeps "
-        "the versions no row meets. No stage reads the consumer's own SQL, or a measure whose "
-        "grain is that entity: read alone, it reads every version.",
+        "in another, one with a condition beside the join, or one that keeps the versions no "
+        "row meets, by an outer join or `NOT EXISTS`. No stage reads the consumer's own SQL, or "
+        "a measure whose grain is that entity: read alone, it reads every version.",
         "Run the `fan_out` and `join_match` probes of the join and read the join in `fact "
         "status`, which also lists the unverified references: write the join there as the layer "
         "declares it. In the corpus, ask a question whose answer changes when another version "

@@ -914,6 +914,7 @@ Example: a BigQuery primary key on `orders.order_id` is `{constraint_type: prima
 - float
 - boolean
 - text
+- uuid
 - date
 - time
 - timestamp
@@ -928,14 +929,17 @@ Example: a BigQuery primary key on `orders.order_id` is `{constraint_type: prima
 
 Example: `INT64` (BigQuery), `integer` (PostgreSQL) and `INTEGER` (SQLite) are all `integer`.
 
+`uuid` is a column declared with the engine's own type for an identifier of 128 bits: `UUID`, or `UNIQUEIDENTIFIER` on SQL Server. It is a class of its own and not `text`, because a comparison with a text column fails: PostgreSQL has no operator for it, and DuckDB stops at the first text that is no UUID. An identifier kept as text or as bytes is `text` or `binary`: the type does not say what the values are. SQLite has no such type and takes the word: a column declared `UUID` there is `uuid`, and its values are what was stored.
+
 **A list of values (D-040).** Every adapter writes a list as the type and the class of its element, with `repeated: true`: `tags TEXT[]` is `type: TEXT`, `type_class: text`, `repeated: true`, from DDL and from the catalog alike. The class `array` without `repeated` is for a list whose element the read does not know (an engine that keeps none, a created type that is a list, a snapshot of an older version). With `repeated: true` it is a list of lists. PostgreSQL keeps no count of dimensions, so its catalog and its DDL reader both give `INT[][]` as a list of `integer`. Two reads of a field say the same class when both hold one value or both hold a list, and the class is the same; a list whose element one of the reads does not know is not told apart from a list of any class. `fact sync` uses this rule for `type_class_change` and for `type_class_differs`, and writes a list as `array of <class>`. What a list of lists holds is read from its `type`, which keeps the inner list as the engine writes it (D-047): `VARCHAR[]` for a column `VARCHAR[][]` is a list of lists of `text`. Two lists of lists say the same class when they go as deep and hold the same class at the bottom; a type text that does not end in brackets does not say, and equals any list of lists. `fact sync` writes such a field as `array of array of <class>`.
 
-**Key type class.** The type classes a column may have to be tried as a key or as a join end by `fact propose` (keys and joins measured on data). Inexact numbers, booleans, structured and binary values are never keys.
+**Key type class.** The type classes a column may have to be tried as a key or as a join end by `fact propose` (keys and joins measured on data). Inexact numbers, booleans, structured and binary values are never keys. Only columns of the same class are compared. The columns left out for their type are listed under `skipped_by_type` in the file the command writes (`spec/ALGORITHMS.md`, section 4).
 
 ```yaml vocabulary:key_type_class
 - integer
 - decimal
 - text
+- uuid
 - date
 - time
 - timestamp

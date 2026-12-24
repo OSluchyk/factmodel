@@ -137,6 +137,7 @@ CODES = {
     "key-not-unique-unique-basis": ["residue", "non_unique_target"],
     "layer-accepted-inconsistent": ["inconsistent_accepted"] * 2,
     "layer-accepted-no-fingerprint": ["no_fingerprint"],
+    "layer-accepted-no-reference-read": ["no_reference_read"],
     "layer-accepted-stale": ["stale_accepted"],
     "layer-free-sql-join": ["schema", "missing_relationship"],
     "layer-missing-hazard": ["missing_hazard"],

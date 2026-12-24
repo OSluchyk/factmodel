@@ -21,14 +21,17 @@ from factmodel.core import fan_out
 from factmodel.equivalence import compare
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import trace as tracing
-from factmodel.equivalence.corpus import CorpusItem, read_corpus
+from factmodel.equivalence.corpus import COMPARING_MODES, EMPTY, CorpusItem, read_corpus
 from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import Consumer, Layer
 from factmodel.probes import WRAPS
 
 LAST_RUN = Path("equivalence") / "last-run.json"
 ACCEPTED = Path("equivalence") / "accepted.json"
-OUTCOMES = ("pass", "fail", "error")
+# ``empty``: the comparison holds and the reference read no row, so no value was compared (D-043)
+OUTCOMES = ("pass", "fail", "error", "empty")
+NOT_TOLD = "the run could not tell whether the reference read a row"
+EXPECTED_EMPTY = "the item expects an empty answer and the reference read a row"
 PROVING_MODES = ("same_rows", "same_predicate")  # D-021: equal counts do not prove answers
 DEFAULT_THRESHOLD = 0.9
 
@@ -47,8 +50,10 @@ class ItemResult:
     detail: str = ""
     known_gap: bool = False
     finding: str | None = None
-    # whether the reference read a row; None when the run could not tell (report only)
+    # whether the reference read a row; None when the run could not tell
     reference_read: bool | None = None
+    # what the item expects in place of rows to compare (``expect`` of the corpus item, D-043)
+    expect: str | None = None
 
 
 @dataclass
@@ -96,18 +101,25 @@ class RunResult:
 
     def no_row(self) -> list[str]:
         """Items whose reference read no row: it returned none, or the one row an aggregate
-        over no row returns, or only NULLs. Such an item compared no value. No verdict reads
-        this."""
+        over no row returns, or only NULLs. Such an item compared no value: in a mode that
+        compares results it is ``empty``, or a pass by ``expect: empty`` (D-043)."""
         return [i.id for i in self.items if i.reference_read is False]
+
+    def empty(self) -> list[str]:
+        """Items whose comparison holds on a reference that read no row (D-043)."""
+        return [i.id for i in self.items if i.outcome == "empty"]
 
     def read_not_known(self) -> list[str]:
         """Items for which the run could not tell whether the reference read a row."""
         return [i.id for i in self.items if i.reference_read is None]
 
     def counts(self) -> dict[str, dict[str, int]]:
-        """Outcome counts per mode, and over all modes under ``all``."""
+        """Outcome counts per mode, and over all modes under ``all``. ``empty`` is counted
+        only in a run that holds such an item, so a run without one reads as it did before
+        the outcome (D-043)."""
         modes = vocabulary.load()["equivalence_mode"]
-        out = {mode: dict.fromkeys(OUTCOMES, 0) for mode in [*modes, "all"]}
+        held = [o for o in OUTCOMES if o != "empty" or self.empty()]
+        out = {mode: dict.fromkeys(held, 0) for mode in [*modes, "all"]}
         for item in self.items:
             out[item.mode][item.outcome] += 1
             out["all"][item.outcome] += 1
@@ -141,7 +153,58 @@ def _item_record(item: ItemResult) -> dict[str, Any]:
     out: dict[str, Any] = {"mode": item.mode, "outcome": item.outcome}
     if item.reference_read is not None:
         out["reference_read"] = item.reference_read
+    if item.expect is not None:
+        out["expect"] = item.expect
     return out
+
+
+def outcome_disagreements(run: dict[str, Any], corpus: list[CorpusItem] | None) -> list[str]:
+    """Where an item of a recorded run holds an outcome that what it records beside it does
+    not give (D-043): a pass on a reference that read no row, a pass by ``expect: empty`` on
+    one that is not said to have read none, an ``empty`` that is not such an item, and a
+    recorded ``expect`` that the corpus item does not carry. Call it for a run whose items
+    read as a mode and an outcome each."""
+    marks = {i.id: i.expect for i in corpus} if corpus is not None else None
+    found = []
+    for item_id, row in sorted(run.get("items", {}).items()):
+        mode, outcome, read = row["mode"], row["outcome"], row.get("reference_read")
+        expect = row.get("expect")
+        if marks is not None and item_id in marks and marks[item_id] != expect:
+            found.append(
+                f"item {item_id} records expect {expect!r}, and the corpus item says "
+                f"{marks[item_id]!r}"
+            )
+            continue
+        compares = mode in COMPARING_MODES
+        if outcome == "empty" and not (compares and read is False and expect is None):
+            found.append(
+                f"item {item_id} is empty, and it is not an item that compares results, "
+                "expects rows and records that its reference read no row"
+            )
+        elif outcome == "pass" and compares and expect is None and read is False:
+            found.append(f"item {item_id} is a pass, and its reference read no row")
+        elif outcome == "pass" and compares and expect == EMPTY and read is not False:
+            found.append(
+                f"item {item_id} is a pass by expect: empty, and it does not record that its "
+                "reference read no row"
+            )
+    return found
+
+
+def passes_not_told(run: dict[str, Any]) -> list[str]:
+    """The items of a recorded run that pass in a mode that compares results and do not say
+    whether their reference read a row: every such item of a run made before the record
+    (D-043)."""
+    items = run.get("items")
+    rows = items if isinstance(items, dict) else {}
+    return sorted(
+        k
+        for k, v in rows.items()
+        if isinstance(v, dict)
+        and v.get("outcome") == "pass"
+        and v.get("mode") in COMPARING_MODES
+        and not isinstance(v.get("reference_read"), bool)
+    )
 
 
 def no_row_of(run: dict[str, Any]) -> tuple[list[str], list[str]]:
@@ -195,7 +258,7 @@ def disagreements(
                 finding=known.finding if known is not None else None,
             )
         )
-    found = []
+    found = outcome_disagreements(run, corpus)
     if run.get("counts") != result.counts():
         found.append("counts is not the count of its items by mode and outcome")
     recorded = run.get("threshold")
@@ -277,6 +340,7 @@ def coverage_disagreements(
             for i, row in zip(corpus, rows, strict=True)
         ],
         [row.get("reference_read") is False for row in rows],
+        [i.expect == EMPTY for i in corpus],
     ).summary()
     says_read = any(isinstance(row.get("reference_read"), bool) for row in rows)
     found = []
@@ -419,11 +483,12 @@ def run(
         found = _unsound(item, traced[item.id]) or _one(fn, item, s, url, dialect)
         if found.reference_read is None:
             # no comparison ran the reference: run it alone, to tell whether it read a row.
-            # It is for the record only, so an engine that does not answer costs one try.
+            # No outcome of such an item reads it, so an engine that does not answer costs
+            # one try.
             reached = _connects(url) if reached is None else reached
             if reached:
                 found = replace(found, reference_read=_reference_read(item, s, url, dialect))
-        result.items.append(_explained(item, found))
+        result.items.append(_explained(item, _judged(item, found)))
     result.regressions = regressions(root, result)
     _cover(result, s, fn, model, traced)
     result.fingerprint = prints.fingerprint(root, model, layer_id, s.corpus)
@@ -435,6 +500,30 @@ def _result(s: Setup, source: str, dialect: str, ran_on: str) -> RunResult:
     return RunResult(
         s.layer.id, s.consumer.id, source, dialect, ran_on, threshold=threshold_of(s.consumer)
     )
+
+
+def _judged(item: CorpusItem, found: ItemResult) -> ItemResult:
+    """The outcome of an item once the run knows whether its reference read a row (D-043).
+    In a mode that compares results, a comparison that holds on a reference that read no row
+    is ``empty``, and one of which the run cannot tell is an error. An item marked
+    ``expect: empty`` passes on such a reference, and is an error when its reference read a
+    row, whatever the consumer gave. ``same_predicate`` compares no result and is as it was."""
+    if item.mode not in COMPARING_MODES:
+        return found
+    read = found.reference_read
+    if item.expect == EMPTY:
+        if read is True and found.outcome in ("pass", "fail"):
+            return replace(found, outcome="error", detail=EXPECTED_EMPTY)
+        if read is None and found.outcome == "pass":
+            return replace(found, outcome="error", detail=NOT_TOLD)
+        return found
+    if found.outcome != "pass":
+        return found
+    if read is None:
+        return replace(found, outcome="error", detail=NOT_TOLD)
+    if read is False:
+        return replace(found, outcome="empty", detail=f"{found.detail}; the reference read no row")
+    return found
 
 
 def _repeats(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
@@ -480,6 +569,7 @@ def _cover(
         model,
         [(outcomes[item_id], t) for item_id, t in traced.items()],
         [item_id in none_read for item_id in traced],
+        [item.expect == EMPTY for item in s.items],
     )
     for item in s.items:
         if outcomes[item.id] == "pass":
@@ -498,6 +588,7 @@ def _explained(item: CorpusItem, result: ItemResult) -> ItemResult:
         known_gap=item.known_gap is not None,
         finding=item.finding,
         reference_read=result.reference_read,
+        expect=item.expect,
     )
 
 
@@ -662,11 +753,11 @@ def report(result: RunResult) -> str:
         f"Consumer `{result.consumer}`, source `{result.source}` ({result.dialect}), "
         f"{result.ran_on}.",
         "",
-        "| Mode | pass | fail | error |",
-        "| --- | --- | --- | --- |",
     ]
+    held = list(counts["all"])
+    lines += [f"| Mode | {' | '.join(held)} |", "| --- |" + " --- |" * len(held)]
     for mode, row in counts.items():
-        lines.append(f"| {mode} | {row['pass']} | {row['fail']} | {row['error']} |")
+        lines.append(f"| {mode} | {' | '.join(str(row[o]) for o in held)} |")
     verdict = "proven" if result.proven() else "not proven"
     lines += [
         "",
@@ -676,7 +767,9 @@ def report(result: RunResult) -> str:
         f"Items whose reference read no row: {len(result.no_row())} of {len(result.items)}"
         + (f" ({', '.join(result.no_row())})" if result.no_row() else "")
         + ". The reference returned no row, or no value in any row (NULL, or a COUNT of 0): "
-        "the item compared no value. The verdict does not read this count.",
+        "the item compared no value. In same_rows and same_count such an item is empty, not "
+        "a pass, unless it is marked expect: empty (D-043).",
+        "Empty items: " + (", ".join(result.empty()) or "none"),
         "Items for which the run could not tell whether the reference read a row: "
         + (", ".join(result.read_not_known()) or "none"),
     ]
@@ -961,7 +1054,7 @@ def from_results(
         found = _unsound(item, traced[item.id]) or _measured(fn, item, s, measured.get(item.id))
         read = _measured_read(item, measured.get(item.id), values.get(item.id))
         found = replace(found, reference_read=read)
-        result.items.append(_explained(item, found))
+        result.items.append(_explained(item, _judged(item, found)))
     result.regressions = regressions(root, result)
     _cover(result, s, fn, model, traced)
     result.fingerprint = current

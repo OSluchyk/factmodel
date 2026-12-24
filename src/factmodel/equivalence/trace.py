@@ -1252,12 +1252,20 @@ def coverage(
     model: Model,
     traced: Iterable[tuple[str, Trace]],
     no_row: Iterable[bool] | None = None,
+    expected_empty: Iterable[bool] | None = None,
 ) -> Coverage:
     """For every element of the layer, the items whose reference uses it and how many of those
     pass; ``traced`` holds (outcome, trace of the reference) per item, and ``no_row``, in the
-    same order, whether the reference of the item is known to have read no row."""
+    same order, whether the reference of the item is known to have read no row.
+    ``expected_empty`` says, in the same order, whether the item is marked ``expect: empty``:
+    such a pass compared no value and is not counted among the passing items (D-043)."""
     rows = list(traced)
     empty = list(no_row) if no_row is not None else [False] * len(rows)
+    marked = list(expected_empty) if expected_empty is not None else [False] * len(rows)
+    rows = [
+        ("pass by expect: empty" if outcome == "pass" and mark else outcome, t)
+        for (outcome, t), mark in zip(rows, marked, strict=True)
+    ]
     elements = []
     for kind, element_id, form in forms(layer, model):
         ok = evaluated(kind, form)

@@ -142,6 +142,37 @@ def test_rows_newly_stated_to_meet_more_than_one_are_another_meaning_of_the_join
     ]
 
 
+def _rows(picks: str | None) -> Callable[[dict[str, Any]], None]:
+    def edit(data: dict[str, Any]) -> None:
+        item = next(e for e in data["entities"] if e["entity"] == "industry_titles")
+        item.pop("rows", None)
+        if picks:
+            item["rows"] = picks
+
+    return edit
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "said"),
+    [
+        (None, "current_row_rule", None),
+        ("current_row_rule", None, None),
+        (None, "picked_by_join", ("current_row_rule", "picked_by_join")),
+        ("current_row_rule", "picked_by_join", ("current_row_rule", "picked_by_join")),
+        ("picked_by_join", None, ("picked_by_join", "current_row_rule")),
+    ],
+)
+def test_what_picks_the_rows_of_an_entity_is_its_meaning(
+    first: Path, tmp_path: Path, before: str | None, after: str | None, said: Any
+) -> None:
+    """An item without the key says the default (D-053), so writing the default is no change."""
+    old = _next(first, tmp_path / "old", LAYER, _rows(before))
+    new = _next(first, tmp_path / "new", LAYER, _rows(after))
+    _, _, found = changes.compare(new, old)
+    expected = [(changes.MEANING, "entity industry_titles", "rows", *said)] if said else []
+    assert [(c.kind, c.element, c.what, c.before, c.after) for c in found] == expected
+
+
 def test_two_equal_releases_give_an_empty_list_that_says_what_it_means(
     first: Path, tmp_path: Path
 ) -> None:

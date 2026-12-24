@@ -537,7 +537,7 @@ def _tests(probes: Mapping[str, Probe], kind: str, fact: str | None) -> list[Pro
 
 def _elements(model: Model, layer: Layer) -> tuple[list[tuple[str, str]], list[layer_uses.Unread]]:
     """(kind, id) of each field, key, join, rollup and current-row rule the layer uses, once,
-    and the parts not read."""
+    and the parts not read. The rule of an entity whose rows a join picks is not used."""
     read = layer_uses.read(layer, model.entities)
     found = [("field", ref) for ref in dict.fromkeys(u.field for u in read.uses)]
     unread = list(read.unread)
@@ -554,6 +554,8 @@ def _elements(model: Model, layer: Layer) -> tuple[list[tuple[str, str]], list[l
     for measure in layer.measures or []:
         found += [("rollup", f"{measure.id} over {r.hierarchy}") for r in measure.rollups or []]
     for item in layer.entities:
+        if item.picked_by_join:
+            continue  # the join above picks its rows, and is an element with its own probes
         entity = model.entities.get(item.entity)
         rule = item.current_row_rule or (entity.keys.current_row_rule if entity else None)
         if rule and f"current row rule of {item.entity}" not in not_read:

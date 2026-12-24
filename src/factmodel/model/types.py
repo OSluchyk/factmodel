@@ -110,6 +110,7 @@ EvidenceStatus = Annotated[str, _in("evidence_status")]
 FileKind = Annotated[str, _in("file_kind")]
 FindingStatus = Annotated[str, _in("finding_status")]
 HazardStatus = Annotated[str, _in("hazard_status")]
+LayerRows = Annotated[str, _in("layer_rows")]
 Mechanism = Annotated[str, _in("mechanism")]
 ObjectType = Annotated[str, _in("object_type")]
 ProbeKind = Annotated[str, _in("probe_kind")]
@@ -549,8 +550,15 @@ class Profile(Strict):
 
 class LayerEntity(Strict):
     entity: Slug
+    rows: LayerRows | None = None
     current_row_rule: Text | None
     default_filters: Annotated[list[Slug], Unique] | None = None
+
+    @property
+    def picked_by_join(self) -> bool:
+        """Whether the join that reaches the entity picks its rows, so that no current-row rule
+        is applied to them (D-053)."""
+        return self.rows == "picked_by_join"
 
 
 class ValuesTable(Strict):

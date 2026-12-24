@@ -25,6 +25,11 @@ layer and the D-023 checks against it are skipped.
 D-034: the accepted run of a reviewed layer may not count as passed an item whose reference may
 drop rows by a join to an entity it reads no field of (``dropped_reference``).
 
+D-053: an entity of a layer copies its current-row rule, or says ``rows: picked_by_join``. Then
+no rule applies to it, so its ``current_row_rule`` is null, the entity has a rule that is left
+out, and exactly one join of the layer reaches it as its target, a ``many_to_one`` or a
+``one_to_one`` to that entity alone (``rows_not_picked``).
+
 D-043: an item that compares results passes only on a reference that read a row, or by
 ``expect: empty`` on one that read none. An item of the accepted run that says another thing is
 part of the D-021 check (``inconsistent_accepted``). A reviewed layer whose accepted run holds a
@@ -45,12 +50,20 @@ from factmodel.gate.runner import GateContext
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
 from factmodel.model.loader import LoadIssue, Model
-from factmodel.model.types import Hazard, Layer
+from factmodel.model.types import Hazard, Layer, LayerEntity
 
 STAGE = "layers"
 HINTS = {
     "missing_consumer": "add semantic/<layer-id>/consumer.yaml with this id, listing the layer",
-    "current_row_rule": "copy the entity's current_row_rule exactly (null when it has none)",
+    "current_row_rule": (
+        "copy the entity's current_row_rule exactly (null when it has none, and null with "
+        "rows: picked_by_join)"
+    ),
+    "rows_not_picked": (
+        "rows: picked_by_join is for an entity with a current-row rule that one join of the "
+        "layer reaches as its target, declared many_to_one or one_to_one with a single target; "
+        "for any other, leave rows out and copy the rule (D-053)"
+    ),
     "unknown_concept": "name a concept of this layer",
     "unresolved_join": "resolve the relationship first; a layer never joins an unresolved link",
     "join_outside_layer": "list both ends of the join under entities",
@@ -379,6 +392,32 @@ def _active(hazard: Hazard) -> bool:
     return hazard.status == "active"
 
 
+def _not_picked(model: Model, layer: Layer, item: LayerEntity) -> str | None:
+    """Why no join picks the rows of an item that says ``rows: picked_by_join`` (D-053), or
+    None when one does. A join that states source rows known to meet more than one target row
+    picks them too: the layer still answers for the rows it repeats (D-056)."""
+    name = item.entity
+    if sum(1 for e in layer.entities if e.entity == name) > 1:
+        return f"{name!r} is listed more than once: the layer reads an entity in one way"
+    entity = model.entities.get(name)
+    if entity is not None and entity.keys.current_row_rule is None:
+        return f"{name!r} has no current-row rule, so a join has no rule to stand in for"
+    refs = fan_out.joins_to(model, layer, name)
+    if not refs:
+        return f"no join of the layer reaches {name!r} as its target, so nothing picks its rows"
+    if len(refs) > 1:
+        return f"{', '.join(map(repr, refs))} reach {name!r}: one join picks the rows, not several"
+    source, rel = model.relationships[refs[0]]
+    if rel.is_target_set:
+        return f"{refs[0]!r} has a set of targets, and no probe counts the rows it finds"
+    if rel.cardinality not in ("many_to_one", "one_to_one"):
+        return (
+            f"{refs[0]!r} is {rel.cardinality}: it does not promise one row of {name!r} for a "
+            f"row of {source.id!r}"
+        )
+    return None
+
+
 def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
     model = ctx.model
 
@@ -392,7 +431,14 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
     concepts = {c.id for c in layer.concepts or []}
     for i, item in enumerate(layer.entities):
         entity = model.entities.get(item.entity)
-        if entity is not None and item.current_row_rule != entity.keys.current_row_rule:
+        if item.picked_by_join:
+            why = _not_picked(model, layer, item)
+            if why is not None:
+                yield issue("rows_not_picked", ["entities", i, "rows"], why)
+            if item.current_row_rule is not None:
+                message = f"current_row_rule of {item.entity!r} is not null, and a join picks rows"
+                yield issue("current_row_rule", ["entities", i, "current_row_rule"], message)
+        elif entity is not None and item.current_row_rule != entity.keys.current_row_rule:
             message = f"current_row_rule of {item.entity!r} differs from the entity's"
             yield issue("current_row_rule", ["entities", i, "current_row_rule"], message)
         for j, ref in enumerate(item.default_filters or []):

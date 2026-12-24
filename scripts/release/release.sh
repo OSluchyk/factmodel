@@ -80,10 +80,17 @@ uv run fact check --root examples/chinook
 uv run fact check --root examples/qcew
 uv run fact check --root examples/tpch
 
-step "6. the package"
+step "6. the package, and the notes of the release"
 rm -rf dist
 uv build --quiet
 uv run twine check --strict dist/*
+# written before the tag is pushed, so a section the notes cannot be made from leaves no tag.
+# The section of the version without its heading, written short when it is above what GitHub
+# takes (scripts/release/notes.sh)
+NOTES="$(mktemp)"
+REPOSITORY="$REPOSITORY" bash scripts/release/notes.sh "$VERSION" CHANGELOG.md > "$NOTES"
+test "$(wc -m < "$NOTES")" -le 124000 || fail "the notes are longer than GitHub takes"
+echo "notes: $(wc -m < "$NOTES") characters"
 
 step "7. the tag $TAG"
 if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
@@ -98,10 +105,6 @@ step "8. the GitHub release"
 if gh release view "$TAG" >/dev/null 2>&1; then
   echo "release $TAG exists"
 else
-  NOTES="$(mktemp)"
-  # the section of the version, without its heading; written short when it is above what
-  # GitHub takes (scripts/release/notes.sh)
-  REPOSITORY="$REPOSITORY" bash scripts/release/notes.sh "$VERSION" CHANGELOG.md > "$NOTES"
   # how to check that the files on PyPI were built here (publish.yml, docs/faq.md)
   cat >> "$NOTES" <<NOTES
 

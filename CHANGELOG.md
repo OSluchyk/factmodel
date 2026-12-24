@@ -8,19 +8,28 @@ Evidence that could not have failed no longer confirms a fact, and the gate read
 
 **Upgrading from 0.8.0**
 
-Run these in order at the root of the model:
+Run these in order at the root of the model. They were followed on the three examples as 0.8.0 shipped them, and each ends with `gate: pass`.
 
-1. `fact project`. The join table of a layer (`generated/joins.tsv`) has three more columns (#18), so the `derived-not-authored` stage fails with `derived_file` for every layer that has a join until the table is written again. The Chinook and QCEW examples as 0.8.0 shipped them fail here.
+1. `fact project`. The join table of a layer (`generated/joins.tsv`) has three more columns (#18), so the `derived-not-authored` stage fails with `derived_file` for every layer that has a join until the table is written again. The Chinook and QCEW examples of 0.8.0 fail here; QCEW passes after this step, and TPC-H passes without it.
 2. `fact migrate`. It changes nothing. It names each `reviewed` layer whose accepted run fails now (D-034), the agent files that lack the new rule (#14), and the count of probe records without a fingerprint (D-033).
 3. `fact check`, and correct what it names (the list below).
-4. `fact equivalence run` and `fact equivalence accept`, to have the record of which references read a row (#55). Render the owner-run scripts again (`fact probe render`, `fact equivalence script`): the older ones return no row counts and no fingerprints.
-5. Run the probes again with this version, or run `fact migrate --stamp-probe-fingerprints` (D-033). The second is your statement that each record was made by its probe as the probe is now; the framework cannot check it.
+4. Where the data of a source is at hand, run its probes again, in this order: `fact probe generate`, `fact probe run --source <id> --environment <name> --data-quality <kind>` (or `fact probe render` and the script it writes), `fact probe intake <results file>`, `fact project`. The probes 0.8.0 wrote do not count the rows a probe read, nor the target rows of a join, and their results name no fingerprint; the new records do. This is also what ends `dropped_reference` for a join in which every row finds a partner: the Chinook example of 0.8.0 fails on 5 items after step 1 and passes after this step.
+5. `fact equivalence run --layer <id>` and `fact equivalence accept --layer <id>` for each layer, to have the record of which references read a row (#55). It needs the data the layer's source names. Without it nothing fails: `fact status` reads `not recorded` for the items. Write an owner-run script again with `fact equivalence script`.
+6. Set `schema_version: 2.5.0` and `framework_version: 0.9.0` in `factmodel.yaml` by hand once `fact check` passes. No command writes them, and until then `fact check` prints `WARN schema_version 2.4.0 differs from the installed schemas 2.5.0`. The warning fails nothing.
+
+Where the probes of a source cannot be run again, nothing has to be done for their records: a record without a fingerprint stands as before, and `fact status` counts it in the line `probe records without a probe fingerprint`. `fact migrate --stamp-probe-fingerprints` writes the fingerprint into such records. It is your statement that each record was made by its probe as the probe is now; the framework cannot check it.
+
+**Before you stamp.** The command stamps the newest record of each probe and no older one, and it says nothing about what follows. An older record of the same probe then no longer stands, so a layer, a fact or a finding that cites the older record fails the `evidence` stage with `probe_changed`. The QCEW example of 0.8.0 passes before the command and fails after it, on one citation of a record of 2026-10-27 beside a record of 2026-11-28. So:
+
+- Commit first, and run `fact check` right after the command.
+- Do not use it when a citation names a record that is not the newest of its probe, unless you mean to change that citation.
+- Where `probe_changed` is named after it, restore the stamped record of that probe from git (the file under `evidence/probes/` with the newest date for the probe): with no record of the probe naming a fingerprint, the older citation stands again. Or cite the stamped record, when it supports the statement. In a layer that changes the layer file, so run and accept its equivalence again.
 
 A model that passed and fails now:
 
 - A key names a field the entity does not have (#176). `keys.primary`, a key of `keys.unique` and `first_period` of a relationship are held to the fields of the entity: `entity 'customer' has no field 'C_CUSTKEY' [missing_field]`. Names are compared letter for letter, so `C_CUSTKEY` beside the field `c_custkey` fails. Write the name as the field has it.
 - A key names a nested field by its bare name (D-050). Write the path: `context.user_id`, not `user_id`. The finding gives the path.
-- A reference of the corpus joins an entity it reads no field of, by an inner join (D-034). A `reviewed` layer whose accepted run counts such an item as passed fails with `dropped_reference`, unless the newest `join_match` record shows that every row finds a partner. The Chinook example as 0.8.0 shipped it fails on 5 items. Take the join out, make it a `LEFT JOIN`, or run the `join_match` probe; then run and accept again.
+- A reference of the corpus joins an entity it reads no field of, by an inner join (D-034). A `reviewed` layer whose accepted run counts such an item as passed fails with `dropped_reference`, unless the newest `join_match` record shows that every row finds a partner. The Chinook example as 0.8.0 shipped it fails on 5 items. Take the join out of the reference and the consumer, or make it a `LEFT JOIN`, then run and accept again; or, when every row finds a partner, measure the join with the probes of this version (step 4).
 - `equivalence/accepted.json` was edited by hand (#54, #77). The verdict and the coverage are computed again from the items: `inconsistent_accepted`. Run and accept again.
 - A probe written by hand has a bound of NaN (#163). `max: .nan` fails the `schema` stage. Write the bound or leave it out.
 - A newer record on test data stood beside one on real data (D-039), or a join record read no row of a side (D-037). The join table changes: `derived_file` until `fact project`.
@@ -58,7 +67,7 @@ Reports that a later release is meant to turn into rules. This release carries t
 
 The files on PyPI carry an attestation from this release on (#21); `docs/faq.md` has the command that checks one.
 
-- **The release block writes notes that GitHub takes.** The text of a GitHub release holds at most 125000 characters, and the release block gave it the whole section of the version. The section of this release has 80 entries and about 150000 characters, so step 8 would have failed after the tag was pushed. `scripts/release/notes.sh <version>` prints the section as before when it has at most 120000 characters. A longer one is written short: the text before the first entry, the title of each entry, and a link to `CHANGELOG.md` at the tag. The release block calls it. `tests/test_release_blocks.py` holds both forms. No command of the package changes.
+- **The release block writes notes that GitHub takes.** The text of a GitHub release holds at most 125000 characters, and the release block gave it the whole section of the version. The section of this release has 80 entries and about 150000 characters, so step 8 would have failed after the tag was pushed. `scripts/release/notes.sh <version>` prints the section as before when it has at most 120000 characters. A longer one is written short: the text before the first entry, the title of each entry, and a link to `CHANGELOG.md` at the tag. The release block calls it before it pushes the tag, in step 6, so notes that cannot be made leave no tag. `tests/test_release_blocks.py` holds both forms and the order. No command of the package changes.
 
 - **A key of an entity may name a nested field, by its path (D-050, #178).** An entity could not state a key on a nested field. The schema took a name without a dot in `keys.primary`, in each key of `keys.unique`, in `keys.version_of` and in `first_period` and `discriminator` of a relationship, so the path was refused. The bare name passed the gate in the first three and the `key_duplicates` probe then read a column the table does not have; in the other two the bare name was refused as well. Now all five take the name of a top-level field or the path of a nested one, as `anchor_reference.field` and a join do:
 

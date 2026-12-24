@@ -214,4 +214,7 @@ def test_the_notes_stop_when_the_version_has_no_section(tmp_path: Path) -> None:
 
 
 def test_the_release_block_takes_its_notes_from_the_notes_script() -> None:
-    assert 'bash scripts/release/notes.sh "$VERSION" CHANGELOG.md' in _text("release.sh")
+    text = _text("release.sh")
+    notes = text.index('bash scripts/release/notes.sh "$VERSION" CHANGELOG.md')
+    # the notes are made before the tag is pushed: a section they cannot be made from leaves no tag
+    assert notes < text.index('git push origin "$TAG"') < text.index("gh release create")

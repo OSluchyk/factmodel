@@ -58,6 +58,11 @@ NO_COMPARISON = (
 )
 
 
+# why a stated number of source rows that meet more than one target row is not the bound
+NOT_ONE = "the bound is for a relationship that promises one target row"
+NESTED_BOUND = "the join reads a nested field, so the source rows are not counted"
+
+
 def probe_id(kind: str, *parts: str) -> str:
     return slug("-".join([kind, *parts])).replace("_", "-")
 
@@ -79,14 +84,21 @@ def pairs(join: str, source: str, target: str) -> list[tuple[str, str]] | None:
 
 
 def _expression_queries(
-    join: str, source: str, target: Entity, physical: str, first_period: str | None = None
+    join: str,
+    source: str,
+    target: Entity,
+    physical: str,
+    first_period: str | None = None,
+    from_source: bool = False,
 ) -> tuple[exp.Select, exp.Select | None]:
     """``join_match`` and ``fan_out`` for an expression join (D-017).
 
     Conjuncts that read one end only filter that end's rows. ``fan_out`` groups the target by
     the target side of each equality between the ends. A join that also compares the ends in
     another way (a range of dates) is counted from the source (D-051), with or without an
-    equality beside it (D-054); one in which no conjunct compares the ends gets no ``fan_out``.
+    equality beside it (D-054), and so is any join with ``from_source``: one that states how
+    many source rows meet more than one target row. A join in which no conjunct compares the
+    ends gets no ``fan_out``.
     """
     on = joins.condition(join, source, target.id, "s", "t")
     split = joins.parts(join, source, target.id)
@@ -119,7 +131,7 @@ def _expression_queries(
     )
     if not split.pairs and not split.other:
         return match, None
-    if split.other:
+    if split.other or from_source:
         across = joins.across(join, source, target.id, "s", "t")
         fields = joins.source_fields(join, source, target.id)
         return match, build.fan_out_from(
@@ -317,20 +329,28 @@ def generate(
             except joins.JoinError as error:
                 skipped.append(Skipped(ref, str(error)))
                 continue
-            if parsed.expression:
+            one = rel.cardinality in ("many_to_one", "one_to_one")
+            repeated = rel.expected.repeated_rows if rel.expected else None
+            if repeated is not None and not one:
+                skipped.append(Skipped(f"{ref} expected.repeated_rows", NOT_ONE))
+                repeated = None
+            ends = None if parsed.expression else pairs(rel.join, entity_id, rel.targets[0])
+            if repeated is not None and ends and any("." in a or "." in b for a, b in ends):
+                skipped.append(Skipped(f"{ref} expected.repeated_rows", NESTED_BOUND))
+                repeated = None
+            if parsed.expression or (repeated is not None and ends):
                 nested = rel.first_period is not None and "." in rel.first_period
                 if nested and dialect not in nested_dialects():
                     skipped.append(Skipped(ref, "nested field on this dialect"))
                     continue
                 try:
                     match, fan = _expression_queries(
-                        rel.join, entity_id, target, name, rel.first_period
+                        rel.join, entity_id, target, name, rel.first_period, repeated is not None
                     )
                 except joins.JoinError as error:
                     skipped.append(Skipped(ref, str(error)))
                     continue
             else:
-                ends = pairs(rel.join, entity_id, rel.targets[0])
                 if ends is None:
                     skipped.append(Skipped(ref, "the join is not an equality between the two ends"))
                     continue
@@ -348,13 +368,23 @@ def generate(
                     ref,
                     match,
                     dialect,
-                    {"orphans_left": {"max": rel.expected.orphans_left if rel.expected else 0}},
+                    {
+                        "orphans_left": {
+                            "max": (rel.expected.orphans_left if rel.expected else 0) or 0
+                        }
+                    },
                     nested,
                 )
             )
-            if rel.cardinality in ("many_to_one", "one_to_one") and fan is None:
+            if one and fan is None:
                 skipped.append(Skipped(f"{ref} fan_out", NO_COMPARISON))
-            elif rel.cardinality in ("many_to_one", "one_to_one") and fan is not None:
+            elif one and fan is not None:
+                # a stated number of source rows that meet more than one is the bound (D-025)
+                bound = (
+                    {"max_fan_out": {"max": 1}}
+                    if repeated is None
+                    else {"repeated_rows": {"max": repeated}}
+                )
                 probes.append(
                     _doc(
                         "fan_out",
@@ -363,7 +393,7 @@ def generate(
                         ref,
                         fan,
                         dialect,
-                        {"max_fan_out": {"max": 1}},
+                        bound,
                         nested,
                     )
                 )

@@ -104,7 +104,7 @@ def test_a_range_join_that_promises_one_row_gets_a_fan_out_probe() -> None:
 def test_a_visit_that_lies_in_two_versions_is_counted_on_sqlite(tmp_path: Path) -> None:
     url = _sqlite(tmp_path / "db.sqlite", VERSIONS, VISITS)
     # three sets of values meet a version: (1, 10), (1, 25) and (2, 50); (1, 25) meets two
-    assert _fan_out(url, RANGE) == {"max_fan_out": 2, "rows_read": 3}
+    assert _fan_out(url, RANGE) == {"max_fan_out": 2, "rows_read": 3, "repeated_rows": 1}
 
 
 def test_a_visit_that_lies_in_two_versions_is_counted_on_duckdb(tmp_path: Path) -> None:
@@ -119,7 +119,7 @@ def test_a_visit_that_lies_in_two_versions_is_counted_on_duckdb(tmp_path: Path) 
     finally:
         conn.close()
     url = f"duckdb:///{tmp_path / 'db.duckdb'}"
-    assert _fan_out(url, RANGE, "duckdb") == {"max_fan_out": 2, "rows_read": 3}
+    assert _fan_out(url, RANGE, "duckdb") == {"max_fan_out": 2, "rows_read": 3, "repeated_rows": 1}
 
 
 @needs_pg
@@ -136,7 +136,11 @@ def test_a_visit_that_lies_in_two_versions_is_counted_on_postgres() -> None:
             conn.execute(text(statement))
     try:
         url = f"{PG_DSN}?options=-csearch_path%3D{schema}"
-        assert _fan_out(url, RANGE, "postgres") == {"max_fan_out": 2, "rows_read": 3}
+        assert _fan_out(url, RANGE, "postgres") == {
+            "max_fan_out": 2,
+            "rows_read": 3,
+            "repeated_rows": 1,
+        }
     finally:
         with engine.begin() as conn:
             conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
@@ -148,24 +152,24 @@ def test_versions_that_do_not_overlap_give_one_row(tmp_path: Path) -> None:
         "INSERT INTO version VALUES (1, 1, 0, 20, 0), (2, 1, 20, NULL, 0), (3, 2, 0, NULL, 0)"
     )
     url = _sqlite(tmp_path / "db.sqlite", versions, VISITS)
-    assert _fan_out(url, RANGE) == {"max_fan_out": 1, "rows_read": 3}
+    assert _fan_out(url, RANGE) == {"max_fan_out": 1, "rows_read": 3, "repeated_rows": 0}
 
 
 def test_two_visits_of_one_day_are_not_two_rows_of_the_target(tmp_path: Path) -> None:
     # the count is of target rows per set of source values, not of joined rows
     visits = "INSERT INTO visit VALUES (1, 2, 50, 0), (2, 2, 50, 0), (3, 2, 50, 0)"
     url = _sqlite(tmp_path / "db.sqlite", VERSIONS, visits)
-    assert _fan_out(url, RANGE) == {"max_fan_out": 1, "rows_read": 1}
+    assert _fan_out(url, RANGE) == {"max_fan_out": 1, "rows_read": 1, "repeated_rows": 0}
 
 
 def test_no_visit_that_meets_a_version_reads_no_row(tmp_path: Path) -> None:
     # nothing could have met two rows: the result confirms nothing (D-032)
     empty_target = _sqlite(tmp_path / "a.sqlite", VISITS)
-    assert _fan_out(empty_target, RANGE) == {"max_fan_out": 0, "rows_read": 0}
+    assert _fan_out(empty_target, RANGE) == {"max_fan_out": 0, "rows_read": 0, "repeated_rows": 0}
     empty_source = _sqlite(tmp_path / "b.sqlite", VERSIONS)
-    assert _fan_out(empty_source, RANGE) == {"max_fan_out": 0, "rows_read": 0}
+    assert _fan_out(empty_source, RANGE) == {"max_fan_out": 0, "rows_read": 0, "repeated_rows": 0}
     only_orphans = _sqlite(tmp_path / "c.sqlite", VERSIONS, "INSERT INTO visit VALUES (1, 9, 5, 0)")
-    assert _fan_out(only_orphans, RANGE) == {"max_fan_out": 0, "rows_read": 0}
+    assert _fan_out(only_orphans, RANGE) == {"max_fan_out": 0, "rows_read": 0, "repeated_rows": 0}
 
 
 def test_a_filter_on_one_end_keeps_its_rows_out_of_the_count(tmp_path: Path) -> None:
@@ -174,13 +178,21 @@ def test_a_filter_on_one_end_keeps_its_rows_out_of_the_count(tmp_path: Path) -> 
         "INSERT INTO version VALUES (1, 1, 0, 30, 0), (2, 1, 20, NULL, 7), (3, 2, 0, NULL, 0)"
     )
     url = _sqlite(tmp_path / "db.sqlite", versions, VISITS)
-    assert _fan_out(url, RANGE) == {"max_fan_out": 2, "rows_read": 3}
-    assert _fan_out(url, RANGE + " AND version.kind = 0") == {"max_fan_out": 1, "rows_read": 3}
+    assert _fan_out(url, RANGE) == {"max_fan_out": 2, "rows_read": 3, "repeated_rows": 1}
+    assert _fan_out(url, RANGE + " AND version.kind = 0") == {
+        "max_fan_out": 1,
+        "rows_read": 3,
+        "repeated_rows": 0,
+    }
     # visits of another kind are not read at all
     visits = "INSERT INTO visit VALUES (1, 1, 10, 0), (2, 1, 25, 7), (3, 2, 50, 0)"
     url = _sqlite(tmp_path / "other.sqlite", VERSIONS, visits)
-    assert _fan_out(url, RANGE) == {"max_fan_out": 2, "rows_read": 3}
-    assert _fan_out(url, RANGE + " AND visit.kind = 0") == {"max_fan_out": 1, "rows_read": 2}
+    assert _fan_out(url, RANGE) == {"max_fan_out": 2, "rows_read": 3, "repeated_rows": 1}
+    assert _fan_out(url, RANGE + " AND visit.kind = 0") == {
+        "max_fan_out": 1,
+        "rows_read": 2,
+        "repeated_rows": 0,
+    }
 
 
 def test_a_self_reference_by_a_range_is_counted_too(tmp_path: Path) -> None:
@@ -204,7 +216,7 @@ def test_a_self_reference_by_a_range_is_counted_too(tmp_path: Path) -> None:
     url = _sqlite(tmp_path / "db.sqlite", versions)
     (result,) = measure(url, [(probe.id, render(probe, "sqlite") or "")])
     # the third version of person 1 has two before it; the second has one; the firsts none
-    assert result["measurement"] == {"max_fan_out": 2, "rows_read": 2}
+    assert result["measurement"] == {"max_fan_out": 2, "rows_read": 2, "repeated_rows": 1}
 
 
 BANDS = (
@@ -239,7 +251,8 @@ def test_a_table_of_bands_is_counted_from_the_source(tmp_path: Path) -> None:
     assert skipped == []
     url = _sqlite(tmp_path / "db.sqlite", VERSIONS, VISITS)
     # the days 5, 10, 25 and 50 each lie in a version; day 25 lies in all three
-    assert _fan_out(url, BANDS) == {"max_fan_out": 3, "rows_read": 4}
+    # each of the five visits lies in more than one
+    assert _fan_out(url, BANDS) == {"max_fan_out": 3, "rows_read": 4, "repeated_rows": 5}
     assert _most_per_row(url, BANDS) == 3
 
 
@@ -334,15 +347,19 @@ def _open_ended(tmp_path: Path, join: str) -> dict[str, Any]:
 
 def test_an_empty_source_field_the_join_gives_a_partner_is_counted(tmp_path: Path) -> None:
     # the join text itself says what an empty end day meets: visit 2 meets both versions
-    assert _open_ended(tmp_path, UNTIL) == {"max_fan_out": 2, "rows_read": 2}
+    assert _open_ended(tmp_path, UNTIL) == {"max_fan_out": 2, "rows_read": 2, "repeated_rows": 1}
     by_coalesce = (
         "visit.person_id = version.person_id AND visit.day >= version.valid_from"
         " AND COALESCE(visit.until, visit.day) > version.valid_from"
     )
-    assert _open_ended(tmp_path, by_coalesce) == {"max_fan_out": 2, "rows_read": 2}
+    assert _open_ended(tmp_path, by_coalesce) == {
+        "max_fan_out": 2,
+        "rows_read": 2,
+        "repeated_rows": 1,
+    }
     # in a plain comparison an empty end day meets nothing, and its set reads no row
     plain = "visit.person_id = version.person_id AND visit.until > version.valid_from"
-    assert _open_ended(tmp_path, plain) == {"max_fan_out": 1, "rows_read": 1}
+    assert _open_ended(tmp_path, plain) == {"max_fan_out": 1, "rows_read": 1, "repeated_rows": 0}
 
 
 def test_a_self_reference_does_not_ask_the_source_row_for_the_target_field(
@@ -364,4 +381,4 @@ def test_a_self_reference_does_not_ask_the_source_row_for_the_target_field(
     url = _sqlite(tmp_path / "db.sqlite", versions)
     (result,) = measure(url, [(probe.id, render(probe, "sqlite") or "")])
     # version 3 begins after the end of both others; version 1 begins after no end
-    assert result["measurement"] == {"max_fan_out": 2, "rows_read": 1}
+    assert result["measurement"] == {"max_fan_out": 2, "rows_read": 1, "repeated_rows": 1}

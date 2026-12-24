@@ -225,11 +225,19 @@ class KeyBound(Strict):
     reason: Text
 
 
-class OrphanBound(Strict):
-    """D-025: source rows of a relationship known to have no target row, and why."""
+class JoinBound(Strict):
+    """D-025: source rows of a relationship known to have no target row
+    (``orphans_left``), or known to meet more than one (``repeated_rows``), and why."""
 
-    orphans_left: Annotated[int, Field(ge=1)]
+    orphans_left: Annotated[int, Field(ge=1)] | None = None
+    repeated_rows: Annotated[int, Field(ge=1)] | None = None
     reason: Text
+
+    @model_validator(mode="after")
+    def _one_bound(self) -> Self:
+        if self.orphans_left is None and self.repeated_rows is None:
+            raise ValueError("expected needs orphans_left or repeated_rows")
+        return self
 
 
 class Keys(Strict):
@@ -287,7 +295,7 @@ class Relationship(Strict):
     missing: Text | None = None
     hazards: HazardRefs | None = None
     evidence: EvidenceRefs | None = None
-    expected: OrphanBound | None = None
+    expected: JoinBound | None = None
     first_period: FieldAddress | None = None
 
     @model_validator(mode="after")

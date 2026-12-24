@@ -244,30 +244,46 @@ def fan_out_from(
     source_keys: Sequence[str],
     source_filters: Sequence[exp.Expr] = (),
 ) -> exp.Select:
-    """``fan_out`` counted from the source, for a join that compares the ends by more than
-    equality (D-051): the most target rows that one set of source values meets under ``on``.
+    """``fan_out`` counted from the source (D-051): the most target rows that one set of source
+    values meets under ``on``, and the source rows that meet more than one.
 
     ``source_keys`` are the source fields ``on`` reads, over alias ``s``; a source row counts
     when every source filter holds. A field that holds no value is a value of its set: the
     join text may give such a row a partner (``s.until IS NULL OR ...``), and where it does
     not, the set meets no row. ``rows_read`` is the number of distinct sets of source values
-    that met a target row: the ones that could have met two."""
+    that met a target row: the ones that could have met two. ``repeated_rows`` is the number
+    of source rows whose set met more than one."""
     cols = [column("s", k) for k in source_keys]
-    values = exp.select(*cols).distinct().from_(table(source, "s"))
+    values = exp.select(*cols, exp.alias_(_count(), "c")).from_(table(source, "s"))
     if source_filters:
         values = values.where(exp.and_(*(f.copy() for f in source_filters)))
+    values = values.group_by(*(c.copy() for c in cols))
     per_set = (
-        exp.select(exp.alias_(_count(), "n"))
+        exp.select(
+            exp.alias_(_count(), "n"),
+            exp.alias_(exp.Max(this=exp.column("c", table="s")), "c"),
+        )
         .from_(values.subquery("s"))
         .join(table(target, "t"), on=on)
         .group_by(*(c.copy() for c in cols))
     )
-    most = exp.Coalesce(
-        this=exp.Max(this=exp.column("n", table="f")), expressions=[exp.Literal.number(0)]
+    zero = exp.Literal.number(0)
+    most = exp.Coalesce(this=exp.Max(this=exp.column("n", table="f")), expressions=[zero])
+    more_than_one = exp.GT(this=exp.column("n", table="f"), expression=exp.Literal.number(1))
+    repeated = exp.Coalesce(
+        this=exp.Sum(
+            this=exp.Case(
+                ifs=[exp.If(this=more_than_one, true=exp.column("c", table="f"))],
+                default=zero.copy(),
+            )
+        ),
+        expressions=[zero.copy()],
     )
-    return exp.select(exp.alias_(most, "max_fan_out"), exp.alias_(_count(), "rows_read")).from_(
-        per_set.subquery("f")
-    )
+    return exp.select(
+        exp.alias_(most, "max_fan_out"),
+        exp.alias_(_count(), "rows_read"),
+        exp.alias_(repeated, "repeated_rows"),
+    ).from_(per_set.subquery("f"))
 
 
 def null_rate(physical: str, field: str) -> exp.Select:

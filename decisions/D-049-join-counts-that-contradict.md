@@ -3,8 +3,6 @@
 Date: 2026-12-23 · Status: accepted
 Platform that forced it: none (a copy of the Chinook example with one count of a `join_match` record changed by hand)
 
-This record was written with the change that applies it and has not yet been confirmed by the maintainer. It adds no class, no gate failure and no schema change, and it can be replaced by a new record before the next release.
-
 ## Context
 
 A `join_match` probe returns four counts of rows: `source_rows`, `orphans_left`, `orphans_right` and `target_rows`. Some sets of counts cannot be true of any table: more rows without a partner than rows read, a count that is not a whole number, more rows with a key than the source holds.

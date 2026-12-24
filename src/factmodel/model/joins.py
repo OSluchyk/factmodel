@@ -60,12 +60,14 @@ def parse(text: str, what: str = "join") -> Join:
 
 
 def _argument(col: exp.Column) -> bool:
-    """Whether the column is itself an argument of a function. sqlglot types ``AND`` and
-    ``OR`` as functions too; they are none here."""
+    """Whether the column is itself an argument of a function. sqlglot types ``AND``, ``OR``,
+    ``CASE`` and each ``WHEN`` of it as functions too; they are none here."""
     parent = col.parent
     while isinstance(parent, exp.Paren):
         parent = parent.parent
-    return isinstance(parent, exp.Func) and not isinstance(parent, exp.Connector)
+    if isinstance(parent, exp.If) and isinstance(parent.parent, exp.Case):
+        return False  # a WHEN; the function IF(...) has no CASE above it
+    return isinstance(parent, exp.Func) and not isinstance(parent, exp.Connector | exp.Case)
 
 
 def _tree(text: str, what: str = "join") -> exp.Expr:

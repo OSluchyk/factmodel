@@ -110,6 +110,17 @@ def test_a_nested_field_outside_an_array_passes(tmp_path: Path, place: str) -> N
     assert inspect_model(_model(tmp_path, place, "context.user_id")).issues == ()
 
 
+@pytest.mark.parametrize("place", PLACES)
+def test_a_field_that_says_it_is_no_array_passes(tmp_path: Path, place: str) -> None:
+    root = _model(tmp_path, place, "items.sku")
+    path = root / EVENTS
+    text = path.read_text(encoding="utf-8")
+    items = "- name: items\n  type: STRUCT\n  nullable: true\n  repeated: "
+    assert text.count(items + "true\n") == 1
+    path.write_text(text.replace(items + "true\n", items + "false\n"), encoding="utf-8")
+    assert inspect_model(root).issues == ()
+
+
 def _with_phones(tmp_path: Path, join: str) -> Path:
     """The target of a join with an array of its own."""
     root = tmp_path / "model"
@@ -173,6 +184,9 @@ BY_A_FUNCTION = [
     "users.id IN UNNEST(web_events.tags)",
     "list_contains(web_events.tags, users.id) AND web_events.event_id <> 'none'",
     "web_events.event_id = users.id AND ARRAY_LENGTH(web_events.tags) > 0",
+    "CASE WHEN ARRAY_CONTAINS(web_events.tags, users.id) THEN TRUE END",
+    "IF(ARRAY_LENGTH(web_events.tags) > 0, web_events.event_id, NULL) = users.id",
+    "ARRAY_CONTAINS(IF(web_events.event_id = 'a', web_events.tags, NULL), users.id)",
 ]
 # and those in which an array is read as one value, beside a function or without one
 AS_ONE_VALUE = [
@@ -182,6 +196,11 @@ AS_ONE_VALUE = [
     "users.id IN (web_events.tags)",
     "LOWER(web_events.event_id) = users.id AND (web_events.tags) > users.id",
     "CASE WHEN web_events.tags = 'a' THEN 1 END = users.id",
+    "CASE WHEN users.id = '1' THEN web_events.tags END = users.id",
+    "CASE WHEN users.id = '1' THEN (web_events.tags) END = users.id",
+    "CASE WHEN users.id = '1' THEN 1 ELSE web_events.tags END = users.id",
+    "CASE WHEN web_events.tags THEN 1 END = users.id",
+    "CASE web_events.tags WHEN users.id THEN TRUE END",
     "web_events.event_id = users.id AND (web_events.tags OR users.id > 0)",
 ]
 

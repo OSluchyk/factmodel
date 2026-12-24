@@ -25,15 +25,15 @@ Three ways were open: refuse the field in the gate; pass it with a warning; writ
 
 1. These places name a field that holds one value per row: `keys.primary`, each key of `keys.unique`, `keys.version_of`, both ends of a relationship's `join` (each join of a target set), `anchor_reference.field`, and `first_period` and `discriminator` of a relationship.
 2. A field with `repeated: true`, and a field whose path goes through one, does not hold one value per row. In these places it is a `repeated_field` finding of the `references` stage, a new code. The message names the field and the array, and the fix says what to write: an entity of its own for the elements, on a view or table with one row per element.
-3. One exception: in an expression join a field with `repeated: true` may be an argument of a function (`ARRAY_CONTAINS(web_events.tags, users.id)`, `ARRAY_LENGTH(web_events.tags) > 0`). The function reads the array as an array. The same field read in the same join without a function is a finding.
+3. One exception: in an expression join a field with `repeated: true` may be an argument of a function (`ARRAY_CONTAINS(web_events.tags, users.id)`, `ARRAY_LENGTH(web_events.tags) > 0`). The function reads the array as an array. The same field read in the same join without a function is a finding; `CASE` is no function.
 4. This narrows D-050, item 1 (a key names a field by its name or its path) and item 4 (a top-level field is named as before), and D-017 (an expression join may read any field of the two ends). The rest of both stands: a path through a record that is not an array is a field like any other.
 
 ## Consequences
 
 - A model that names such a field in one of these places passed the gate and now fails it. A top-level array as a key fails too, though PostgreSQL and DuckDB can group by one. Where the platform has no table or view with a row per element, the model cannot state a key or an equality join on the elements.
-- `fact probe generate` no longer writes SQL that reads a path through an array in these places, because it does not load a model with such a finding.
+- `fact probe generate` does not read the findings of the gate. Run on a model that fails, it still writes the probes of such a field, and the engine refuses them; `fact check` now says so before the run.
 - The gate knows an array by `repeated: true` alone. A path whose parent the entity does not list, or lists without `repeated`, passes as before.
-- The gate does not know what a function takes. A function that reads one value, called on an array, passes and its probe fails on the engine.
+- The gate does not know what a function takes. A function that reads one value, called on an array, passes and its probe fails on the engine. So does an operator that the parser reads as a function: `RLIKE`, `->`, `->>`, `#>`, `?`, `COLLATE` and `::`.
 - Reading one element by its position (`web_events.tags[0]`), a test for null (`web_events.tags IS NOT NULL`) and `= ANY(web_events.tags)` are no function call and are findings. `ARRAY_CONTAINS` says the last one.
 - Not changed: the fields a layer names (concepts, measures, grain) and a field with `values`.
 - No example and no hard case names such a field. No schema change and no key.

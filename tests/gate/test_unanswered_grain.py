@@ -105,8 +105,8 @@ def test_the_message_names_the_measure_both_entities_and_the_join(tmp_path: Path
     assert (issue.file, lines[issue.line - 1]) == (VISITS, "- id: one")
     assert issue.message == (
         "one reads version and no field of visit, the entity of its grain: visit.to-version "
-        "repeats the rows of version, so one row may count many times, and no hazard the measure "
-        "names says that this is meant"
+        "repeats the rows of version, so it may count one row of version many times, and no "
+        "hazard the measure names says that this is meant"
     )
 
 
@@ -131,17 +131,10 @@ def test_the_message_names_the_measure_both_entities_and_the_join(tmp_path: Path
         ("count_distinct", "version.person_id", False),
         ("none", "COUNT(DISTINCT version.person_id)", False),
         ("none", "MAX(version.state) - MIN(version.state)", False),
-        ("none", "COUNT(*) + MAX(version.state)", False),
-        ("none", "COUNT(*) / COUNT(DISTINCT version.person_id)", False),
-        ("none", "COUNT(*) / MAX(version.state) FILTER (WHERE version.valid_to = 1)", False),
-        (
-            "none",
-            "ARRAY_AGG(DISTINCT version.state) WITHIN GROUP (ORDER BY version.sk) || COUNT(*)",
-            False,
-        ),
-        # with two arguments MAX is no aggregate in SQLite: it gives the larger one
-        ("none", "SUM(MAX(version.state, 0))", True),
-        ("sum", "MAX(version.state, 0)", True),
+        # its count of rows is changed, beside an aggregate of the other entity that is not
+        ("none", "COUNT(*) / COUNT(DISTINCT version.person_id)", True),
+        ("none", "COUNT(*) + MAX(version.state)", True),
+        ("none", "COUNT(visit.id) / COUNT(DISTINCT version.person_id)", False),
         # it reads its grain
         ("sum", "visit.amount", False),
         ("sum", "visit.amount * version.state", False),
@@ -181,12 +174,10 @@ def test_a_measure_that_reads_another_entity_and_not_its_grain(
         ("SUM(CASE WHEN visit.amount > 0 THEN version.state END)", 63, "SUM(state)", 17),
         # it reads no column, and the reader means versions
         ("COUNT(*)", 11, "COUNT(*)", 3),
-        # the count of rows meets the other entity in an aggregate that takes it once
-        ("COUNT(*) * MAX(version.state)", 77, "COUNT(*) * MAX(state)", 21),
         # two versions with the state 5 are added up once
         ("SUM(DISTINCT version.state)", 12, "SUM(state)", 17),
     ],
-    ids=["a formula", "a condition on the grain", "rows", "rows times one value", "distinct"],
+    ids=["a formula", "a condition on the grain", "rows", "distinct"],
 )
 def test_a_wrong_count_the_rule_does_not_see(
     tmp_path: Path, sql: str, gives: int, once: str, right: int
@@ -242,16 +233,21 @@ def test_a_field_of_the_grain_is_seen_inside_a_function(tmp_path: Path) -> None:
         ("SUM(CASE WHEN version.state = 5 THEN 1 ELSE 0 END)", 7, 2, False, True),
         # the condition picks the number that is added up
         ("SUM(CASE WHEN version.state = 5 THEN 5 ELSE 10 END)", 75, 20, False, True),
+        # visits for each person, or versions for each person
+        ("COUNT(*) * 1.0 / COUNT(DISTINCT version.person_id)", 5.5, 1.5, False, True),
+        ("COUNT(*) * MAX(version.state)", 77, 21, False, True),
         # the ways out: it counts the key of its grain, or names a hazard
         ("COUNT(CASE WHEN version.state = 5 THEN visit.id END)", 7, None, False, False),
+        ("COUNT(visit.id) * 1.0 / COUNT(DISTINCT version.person_id)", 5.5, None, False, False),
         ("SUM(CASE WHEN version.state = 5 THEN 1 ELSE 0 END)", 7, 2, True, False),
     ],
-    ids=["ones", "numbers", "the key of the grain", "a hazard"],
+    ids=["ones", "numbers", "a share", "a product", "key", "key in a share", "hazard"],
 )
-def test_another_entity_in_a_condition_only(
-    tmp_path: Path, expression: str, gives: int, once: int | None, named: bool, stopped: bool
+def test_a_text_that_does_not_say_which_rows_it_counts(
+    tmp_path: Path, expression: str, gives: float, once: float | None, named: bool, stopped: bool
 ) -> None:
-    """The gate asks whichever reading is right; a count of the grain's key says it itself."""
+    """``gives`` over the visits and ``once`` over the versions. The gate asks whichever is
+    right; a count of the grain's key says it itself."""
     with sqlite3.connect(":memory:") as conn:
         for text in ROWS:
             conn.execute(text)
@@ -339,7 +335,7 @@ def test_no_join_between_the_two_is_asked_for_too(tmp_path: Path) -> None:
     _change(root, VISITS, hazards=["H-0001"])
     _on(root, "H-0001", [TO_VERSION])
     (message,) = _found(root)
-    assert "no join of the layer leads from version to visit, so one row may" in message
+    assert "no join of the layer leads from version to visit, so it may count" in message
     _on(root, "H-0001", ["version"])
     assert _found(root) == []
 
@@ -456,7 +452,7 @@ def test_fact_lookup_tells_a_consumer(tmp_path: Path) -> None:
     text = runner.invoke(app, ["lookup", "--layer", "visits", "--root", str(root)]).output
     assert (
         "    reads version and no field of its grain visit: visit.to-version repeats the rows of "
-        "version, so one row may count many times: hazard H-0001\n"
+        "version, so it may count one row of version many times: hazard H-0001\n"
     ) in text
 
 

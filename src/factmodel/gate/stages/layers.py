@@ -93,7 +93,8 @@ HINTS = {
     ),
     "unanswered_grain": (
         "when the measure counts rows of its grain, count a key field of the grain, as in "
-        "COUNT(CASE WHEN person.state = 'A' THEN visit.visit_id END); when each row of the other "
+        "COUNT(CASE WHEN person.state = 'A' THEN visit.visit_id END), and not COUNT(*) or a sum "
+        "of 1 and 0; when each row of the other "
         "entity is to count once, make it the grain of the measure, and count distinct keys or "
         "answer the join (D-060); when it is meant to count once for each row of the grain, as an "
         "average over visits of the age of a patient does, name a hazard that says so on the "
@@ -392,8 +393,8 @@ def _another_grain(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[Loa
         if not found.hazards:
             message = (
                 f"{found.measure} reads {found.entity} and no field of {found.grain}, the entity "
-                f"of its grain: {found.text}, so one row may count many times, and no hazard the "
-                "measure names says that this is meant"
+                f"of its grain: {found.text}, so it may count one row of {found.entity} many "
+                "times, and no hazard the measure names says that this is meant"
             )
             yield issue("unanswered_grain", ["measures", at[found.measure]], message)
 

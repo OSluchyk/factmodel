@@ -731,15 +731,14 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     ],
     (
         "That the grain a measure states is the one it counts at.",
-        "The gate asks for a hazard when a measure reads another entity, whose rows the "
-        "joins repeat, and no field of its grain, and reads no more of the hazard: one "
-        "about something else passes (D-064). It does not see a measure that reads any "
-        "field of its grain too, such as `SUM(person.points) / COUNT(DISTINCT "
-        "visit.id)`; a count of rows that is meant as a count of persons, such as "
-        "`COUNT(*)` or `COUNT(*) * MAX(person.points)` at the grain of a visit; or "
-        "`SUM(DISTINCT person.points)`, which counts two persons with the same points "
-        "once. It reads the declared cardinality of the joins. A layer that is not "
-        "`reviewed` passes with no hazard.",
+        "The gate asks for a hazard when a measure reads another entity, whose rows the joins "
+        "repeat, and no field of its grain, and reads no more of the hazard: one about "
+        "something else passes (D-064). It does not see a measure that reads any field of its "
+        "grain too, such as `SUM(person.points) / COUNT(DISTINCT visit.id)`; `COUNT(*)` alone, "
+        "at the grain of a visit, that is meant as a count of persons; or `SUM(DISTINCT "
+        "person.points)`, which counts two persons with the same points once. It reads the "
+        "declared cardinality of the joins. A layer that is not `reviewed` passes with no "
+        "hazard.",
         "Read the measures in `fact lookup --layer`, each with its expression and its grain, and "
         "ask of each which rows it counts once. Count things with `count_distinct` over their "
         "key. `fact status` lists the measures the gate asks about, of a draft too.",

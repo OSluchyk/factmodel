@@ -249,28 +249,10 @@ def answers(model: Model, layer: Layer) -> list[Answer]:
     return out
 
 
-def _taken_once(column: exp.Column) -> bool:
-    """Whether the column stands in an aggregate no repeated row changes, and in no other:
-    ``MAX(a.x)``, ``COUNT(DISTINCT a.x) FILTER (WHERE a.y = 1)``."""
-    once = False
-    node = column.parent
-    while node is not None:
-        aggregate = node
-        while isinstance(aggregate, exp.Filter | exp.WithinGroup):
-            aggregate = aggregate.this
-        if changed_by_a_repeat(aggregate):
-            return False
-        once = once or isinstance(aggregate, exp.AggFunc)
-        node = node.parent
-    return once
-
-
 def _other_entities(measure: Measure) -> set[str]:
-    """The entities a measure reads, in a value or in a condition, for a measure a repeated row
-    changes that reads no field of the entity of its grain. A formula does not read an entity
-    here whose fields stand only in aggregates no repeated row changes. Empty for any other
-    measure, and for an expression that does not read: the gate stops that one with a code of
-    its own."""
+    """The entities a measure reads, wherever their fields stand in it, for a measure a repeated
+    row changes that reads no field of the entity of its grain. Empty for any other measure, and
+    for an expression that does not read: the gate stops that one with a code of its own."""
     if not row_sensitive(measure):
         return set()
     try:
@@ -279,11 +261,8 @@ def _other_entities(measure: Measure) -> set[str]:
         conditions.parse(measure.expression, "expression")
     except (conditions.JoinError, sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return set()
-    columns = list(tree.find_all(exp.Column))
-    if measure.grain.entity in {c.table for c in columns}:
-        return set()
-    formula = measure.aggregation == "none"
-    return {c.table for c in columns if not (formula and _taken_once(c))}
+    read = {c.table for c in tree.find_all(exp.Column)}
+    return set() if measure.grain.entity in read else read
 
 
 def _between(entity: str, other: str, found: Iterable[Edge]) -> list[tuple[str, Edge]] | None:
@@ -309,7 +288,7 @@ class AtAnotherGrain:
     joins between the two repeat the rows of that entity (D-064)."""
 
     measure: str
-    entity: str  # that it reads, in a value or in a condition
+    entity: str  # that it reads
     grain: str  # the entity of its grain, of which it reads no field
     joins: tuple[str, ...]  # those that repeat the rows of ``entity``; none when none leads there
     hazards: tuple[str, ...] = ()  # hazards the measure names that apply to the entity or a join
@@ -330,12 +309,13 @@ class AtAnotherGrain:
 def at_another_grain(model: Model, layer: Layer) -> list[AtAnotherGrain]:
     """One entry for each measure of the layer and each entity it reads at a grain that is not
     the entity's own: a repeated row changes the measure, its expression reads no field of the
-    entity of its grain, and it reads, in a value or in a condition, an entity whose rows the
-    joins of the layer repeat on the way to the grain. Such a measure counts one row of the
-    entity many times. That may be meant, as in the average age of a patient over visits, so
-    the answer is an active hazard the measure names whose ``applies_to`` holds the entity or
-    one of those joins. A measure that counts rows of its grain and reads its key says so
-    itself, and gives no entry.
+    entity of its grain, and it reads an entity whose rows the joins of the layer repeat on the
+    way to the grain. Such a measure can count one row of the entity many times, and in a
+    formula any of its aggregates can: the ``COUNT(*)`` of ``COUNT(*) / COUNT(DISTINCT a.x)``
+    counts rows of the grain or rows of ``a``, as the reader means it. That may be meant, as in
+    the average age of a patient over visits, so the answer is an active hazard the measure
+    names whose ``applies_to`` holds the entity or one of those joins. A measure that counts
+    rows of its grain and reads its key says so itself, and gives no entry.
 
     A join that promises one row of the grain for a row of the entity repeats nothing and gives
     no entry. A set of targets is read by its cardinality, one join for each target. Where no

@@ -46,7 +46,7 @@ BY_CLASS = [
     ("pg_catalog.bytea", "binary"),
     ("pg_catalog.jsonb", "json"),
     ("pg_catalog.point", "geography"),
-    ("pg_catalog.uuid", "other"),
+    ("pg_catalog.uuid", "uuid"),
     ('"pg_catalog".int4', "integer"),
     ('PG_CATALOG."int4"', "integer"),
     ("pg_catalog . INT4", "integer"),

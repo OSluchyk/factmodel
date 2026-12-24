@@ -26,6 +26,12 @@ NEWEST = (1, 4)  # tied keys, rows read
 ALL = (0, 1)  # the newest row of the whole table, which is no version of the others
 
 
+OTHER = (
+    "it reads {0}, which is not genre; if {0} is a column that holds fields, add it to the "
+    "fields of genre"
+)
+
+
 def _genre(rule: str, table: str = "dim_genre") -> Entity:
     fields = [("sk", False), ("gid", False), ("vf", False), ("vt", True)]
     keys = {"primary": ["sk"], "unique": [["gid"]], "current_row_rule": rule}
@@ -34,7 +40,7 @@ def _genre(rule: str, table: str = "dim_genre") -> Entity:
 
 def _ties(entity: Entity, dialect: str) -> tuple[str | None, list[Skipped]]:
     """The SQL of the probe, and what is not written."""
-    track = Entity.model_validate(_entity("track", "Tr", [("tid", False)], source=None))
+    track = Entity.model_validate(_entity("track", "raw.Tr", [("tid", False)], source=None))
     docs, skipped = generate({"genre": entity, "track": track}, {}, {}, dialect)
     sql = next((d["sql"] for d in docs if d["probe_kind"] == "current_row_ties"), None)
     return sql, skipped
@@ -94,6 +100,8 @@ def _counted(
         "genre.gid) q CROSS JOIN (SELECT 1 AS one) genre)",
         "vf = (WITH q AS (SELECT MAX(z.vf) AS vf FROM dim_genre z WHERE z.gid = genre.gid) "
         "SELECT q.vf FROM q CROSS JOIN (SELECT 1 AS one) genre)",
+        "vf = (SELECT genre.vf FROM (SELECT MAX(z.vf) AS vf FROM dim_genre z WHERE z.gid = "
+        "genre.gid) genre)",
         "sk IN (SELECT n.sk FROM dim_genre n JOIN (SELECT gid, MAX(vf) AS vf FROM dim_genre "
         "GROUP BY gid) genre ON n.gid = genre.gid AND n.vf = genre.vf)",
     ],
@@ -110,6 +118,7 @@ def _counted(
         "the table inside and outside",
         "beside a table of that name",
         "in a WITH beside a table of that name",
+        "in a subquery that gets its name",
         "a table of the subquery has the name of the entity",
     ],
 )
@@ -128,6 +137,12 @@ def test_a_table_of_a_subquery_comes_before_the_row_of_the_rule(
     assert _counted(engine, rule, table="genre") == ALL
 
 
+def test_the_name_of_the_table_is_read_in_any_letters(
+    engine: tuple[str, Callable[[str], Any]],
+) -> None:
+    assert _counted(engine, "genres.vt IS NULL OR genres.vt = 0", table="Genres") == NEWEST
+
+
 @pytest.mark.parametrize("before", ["", '"Genre".vf > 0 AND '], ids=["", "and in two spellings"])
 def test_a_quoted_name_is_another_name_where_the_engine_says_so(
     engine: tuple[str, Callable[[str], Any]], before: str
@@ -138,6 +153,35 @@ def test_a_quoted_name_is_another_name_where_the_engine_says_so(
     assert _counted(engine, rule, table="Genre") == expected
 
 
+BESIDE = (
+    "SELECT q.vf FROM dim_genre {0}, (SELECT MAX(z.vf) AS vf FROM dim_genre z WHERE "
+    "z.gid = {0}.gid) q"
+)
+
+
+@pytest.mark.parametrize(
+    ("rule", "counted", "why"),
+    [
+        (
+            f"dim_genre.vf IN ({BESIDE.format('genre')} WHERE genre.sk = 2)",
+            (0, 1),
+            "it gives its table two names, dim_genre and genre",
+        ),
+        (f"vf IN ({BESIDE.format('track')})", NEWEST, OTHER.format("track")),
+    ],
+    ids=["the name of the entity", "the name of another entity"],
+)
+def test_a_query_in_from_sees_the_table_before_it_where_the_engine_says_so(
+    engine: tuple[str, Callable[[str], Any]], rule: str, counted: tuple[int, int], why: str
+) -> None:
+    """DuckDB needs no LATERAL for that; for the other two the name is the row of the rule."""
+    if engine[0] == "duckdb":
+        assert _counted(engine, rule) == counted
+        return
+    sql, skipped = _ties(_genre(rule), engine[0])
+    assert sql is None and [s.reason.partition(": ")[2] for s in skipped] == [why]
+
+
 LATERAL = (
     "vf = (SELECT q.vf FROM dim_genre genre CROSS JOIN LATERAL (SELECT MAX(vf) AS vf FROM "
     "dim_genre z WHERE z.gid = genre.gid) q WHERE genre.sk = 2)"
@@ -145,6 +189,10 @@ LATERAL = (
 IN_AN_ON = (
     "vf = (SELECT MAX(z.vf) FROM dim_genre z JOIN dim_genre genre ON genre.sk = z.sk AND EXISTS "
     "(SELECT 1 FROM dim_genre y WHERE y.sk = genre.sk))"
+)
+IN_AN_ON_OF_A_GROUP = (
+    "vf = (SELECT MAX(z.vf) FROM dim_genre z CROSS JOIN (dim_genre x JOIN dim_genre genre ON "
+    "EXISTS (SELECT 1 FROM dim_genre y WHERE y.sk = genre.sk)))"
 )
 
 
@@ -162,6 +210,10 @@ IN_AN_ON = (
         ("sqlite", "sk IN (SELECT G.sk FROM dim_genre g)"),
         ("postgres", LATERAL),
         ("postgres", IN_AN_ON),
+        ("postgres", IN_AN_ON_OF_A_GROUP),
+        ("postgres", "EXISTS (SELECT 1 FROM dim_genre genre, UNNEST(genre.tags) AS u(tag))"),
+        ("duckdb", f"vf IN ({BESIDE.format('genre')})"),
+        ("duckdb", f"vf IN ({BESIDE.format('track')})"),
         ("duckdb", "meta.deleted IS NULL"),
         ("duckdb", "sk IN (SELECT genre.a FROM (SELECT 1) AS q(genre))"),
     ],
@@ -178,14 +230,75 @@ def test_the_probe_of_a_rule_that_does_not_name_it_stays_the_same(dialect: str, 
     assert sql == sqlglot.parse_one(query, dialect=dialect).sql(dialect=dialect, identify=True)
 
 
-@pytest.mark.parametrize("path", ["track", "track.vt"])
-def test_a_field_may_have_the_name_of_another_entity(path: str) -> None:
-    entity = _genre("track.deleted IS NULL")
+def _with(entity: Entity, path: str) -> Entity:
+    """The entity with one more field."""
     field = {"name": path.rpartition(".")[2], "path": path if "." in path else None}
     fields = [*entity.fields, entity.fields[3].model_copy(update=field)]
-    sql, skipped = _ties(entity.model_copy(update={"fields": fields}), "duckdb")
+    return entity.model_copy(update={"fields": fields})
+
+
+@pytest.mark.parametrize(
+    ("path", "column", "alias"),
+    [
+        ("track", "track.closed", "t"),
+        ("Track", "track.closed", "t"),
+        ("track.vt", "track.closed", "t"),
+        ("genre", "genre.closed", "t"),
+        ("genre.closed", "genre.closed", "t"),
+        ("dim_genre", "dim_genre.closed", "t"),
+        ("genre.vt", "genre.vt", "t"),
+        ("genre", "genre.vt", "genre"),
+        ("genre", "genre.genre.closed", "genre"),
+    ],
+)
+def test_a_field_that_holds_fields_may_have_the_name_of_an_entity(
+    path: str, column: str, alias: str
+) -> None:
+    """The rule reads the field, unless what follows is a column of the table. Its ``vt`` has
+    other values than the column."""
+    import duckdb
+
+    name = column.split(".")[-2]
+    con = duckdb.connect()
+    con.execute(
+        f"CREATE TABLE dim_genre AS SELECT *, {{'closed': vt, 'vt': 0}} AS {name} "
+        f"FROM (VALUES {ROWS}) AS v(sk, gid, vf, vt)"
+    )
+    sql, skipped = _ties(_with(_genre(f"{column} IS NULL"), path), "duckdb")
     assert skipped == [] and sql is not None
-    assert sql.count('AS "t" WHERE "track"."deleted" IS NULL') == 2
+    written = ".".join(f'"{part}"' for part in column.split("."))
+    assert sql.count(f'"dim_genre" AS "{alias}" WHERE {written} IS NULL') == 2
+    assert con.execute(sql).fetchone() == ((0, 0) if (path, alias) == ("genre.vt", "t") else (0, 3))
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "vf IN (SELECT 1 FROM dim_genre track WHERE TRACK.vt = 0)",
+        "EXISTS (SELECT 1 FROM dim_genre Track WHERE EXISTS (SELECT 1 FROM dim_genre track "
+        "WHERE TRACK.vt = 0))",
+    ],
+)
+def test_the_nearest_table_comes_before_another_and_before_a_field(rule: str) -> None:
+    sql, skipped = _ties(_with(_genre(rule), "track.vt"), "postgres")
+    assert skipped == [] and sql is not None
+    assert sql.count('FROM "dim_genre" AS "track" WHERE "track"."vt" = 0') == 2
+
+
+def test_a_schema_may_have_the_name_of_a_field() -> None:
+    entity = _genre("raw.dim_genre.vt IS NULL", "raw.dim_genre")
+    sql, skipped = _ties(_with(entity, "raw"), "duckdb")
+    assert skipped == [] and sql is not None
+    assert sql.count('AS "dim_genre" WHERE "dim_genre"."vt" IS NULL') == 2
+
+
+def test_the_other_entities_are_those_of_the_whole_model() -> None:
+    genre = _genre("track.vt IS NULL")
+    track = Entity.model_validate(_entity("track", "Tr", [("tid", False)], source=None))
+    model = {"genre": genre, "track": track}
+    _, skipped = generate({"genre": genre}, {}, {}, "duckdb", known=model)
+    reason = f"the current-row rule has no probe: {OTHER.format('track')}"
+    assert Skipped("genre current_row_rule", reason) in skipped
 
 
 @pytest.mark.parametrize(
@@ -200,6 +313,12 @@ def test_a_field_may_have_the_name_of_another_entity(path: str) -> None:
             "dim_genre.meta.deleted IS NULL",
         ),
         ("genre.genre", "genre.genre.vt IS NULL", "genre", "genre.vt IS NULL"),
+        (
+            "dim_genre",
+            "genre.vt IS NULL AND Genre.meta.flag.deleted IS NULL",
+            "genre",
+            "genre.vt IS NULL AND genre.meta.flag.deleted IS NULL",
+        ),
         (
             "dim_genre",
             "EXISTS (SELECT 1 FROM genre.vt WHERE genre.vt IS NULL)",
@@ -219,6 +338,7 @@ def test_a_field_may_have_the_name_of_another_entity(path: str) -> None:
         "the schema",
         "the project",
         "a schema with the name of the table",
+        "a longer path in two spellings",
         "a table with the name of the column",
         "a field with the name of the entity",
         "the schema in a subquery",
@@ -242,9 +362,9 @@ def test_the_name_before_a_path_is_the_table(
 @pytest.mark.parametrize(
     ("dialect", "rule", "why"),
     [
-        ("sqlite", "track.vt IS NULL", "it reads track, which is not genre"),
-        ("duckdb", "track.vt IS NULL", "it reads track, which is not genre"),
-        ("duckdb", "tr.vt IS NULL", "it reads tr, which is not genre"),
+        ("sqlite", "track.vt IS NULL", OTHER.format("track")),
+        ("duckdb", "track.vt IS NULL", OTHER.format("track")),
+        ("duckdb", "tr.vt IS NULL", OTHER.format("tr")),
         (
             "sqlite",
             "genre.vt IS NULL AND dim_genre.vf > 0",
@@ -256,6 +376,11 @@ def test_the_name_before_a_path_is_the_table(
             'vf = (SELECT MAX(vf) FROM "Genre" WHERE gid = genre.gid) AND vf = '
             '(SELECT MAX(vf) FROM dim_genre genre WHERE gid = "Genre".gid)',
             "a subquery reads another table as genre",
+        ),
+        (
+            "postgres",
+            'vf = (SELECT MAX(Genre.vf) FROM dim_genre Genre WHERE Genre.gid = "Genre".gid)',
+            "a subquery reads another table as Genre",
         ),
     ],
 )

@@ -432,7 +432,7 @@ An entity with `versions` of `per_change` or `per_snapshot` needs a current-row 
 
 The current-row rule is one fixed condition: it can pick the current version or the newest load, and it cannot pick the version as of a date. A layer that reads the version as of a date says so on the entity, and the join picks it (`rows: picked_by_join`, section 9, D-053).
 
-A rule writes a column bare, with the ID of its entity or with the name of its table, and gives one name throughout. A subquery that compares a row with the current one has to name it: `valid_from = (SELECT MAX(v.valid_from) FROM price v WHERE v.product_id = price_history.product_id)`. The `current_row_ties` probe reads the table under the name the rule gives it. For a rule that gives two names, or that reads a row of another entity outside a subquery, there is no such query: `fact probe generate` lists it as skipped and says why.
+A rule writes a column bare, with the ID of its entity or with the name of its table, and gives one name throughout. A subquery that compares a row with the current one has to name it: `valid_from = (SELECT MAX(v.valid_from) FROM price v WHERE v.product_id = price_history.product_id)`. The `current_row_ties` probe reads the table under the name the rule gives it. A field that holds fields may have the name of an entity: `genre.closed` is a path of the field `genre` when the entity lists that path, or lists `genre` and has no column `closed`; otherwise `genre` is the table. For a rule that gives two names, or that reads a row of another entity outside a subquery, there is no such query: `fact probe generate` lists it as skipped and says why.
 
 ### Service
 
@@ -734,10 +734,14 @@ Probe kinds:
 
 Every kind is built in. Each probe is a sqlglot AST rendered per dialect with quoted identifiers; a probe that needs a construct a dialect lacks (a nested path outside BigQuery) lists it under `unsupported_on_dialect` and is never rendered for it.
 
-**Dialect knowledge for probes.** Which dialects can read a nested path, how a query is wrapped to print one JSON object, and which shell command runs a statement: all of it lives here, not in code (D-011). A dialect missing from a block gets the neutral behaviour: nested-path probes are not rendered for it, the SQL is not wrapped, and the owner must set `RUN_SQL`. The code implements two wrap strategies: `json_object_pairs` (`SELECT json_object('k', "k", ...) FROM (<sql>) AS q`) and `row_to_json` (`SELECT row_to_json(q) FROM (<sql>) AS q`).
+**Dialect knowledge for probes.** Which dialects can read a nested path, in which a subquery in FROM sees the tables that stand before it without the word LATERAL, how a query is wrapped to print one JSON object, and which shell command runs a statement: all of it lives here, not in code (D-011). A dialect missing from a block gets the neutral behaviour: nested-path probes are not rendered for it, a subquery in FROM sees no table beside it, the SQL is not wrapped, and the owner must set `RUN_SQL`. The code implements two wrap strategies: `json_object_pairs` (`SELECT json_object('k', "k", ...) FROM (<sql>) AS q`) and `row_to_json` (`SELECT row_to_json(q) FROM (<sql>) AS q`).
 
 ```yaml vocabulary-map:dialect_nested_paths
 bigquery: true
+```
+
+```yaml vocabulary-map:dialect_implicit_lateral
+duckdb: true
 ```
 
 ```yaml vocabulary-map:dialect_json_wrap

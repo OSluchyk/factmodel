@@ -11,6 +11,7 @@ from collections.abc import Iterator, Sequence, Set
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 
+from factmodel import vocabulary
 from factmodel.model.types import Entity
 
 # the alias of a table in a probe, where the rule gives it no name
@@ -32,10 +33,20 @@ def _is(one: exp.Identifier, other: exp.Identifier, dialect: str, quoted: bool =
     return folded(one) == folded(other)
 
 
-def _names(select: exp.Select) -> Iterator[list[exp.Identifier]]:
+def _names(select: exp.Select, before: exp.Expr | None = None) -> Iterator[list[exp.Identifier]]:
     """What the columns of a query may write before their name: an alias, a table with or
-    without its schema, or a column that an alias names."""
-    for source in select.find_all(exp.Table, exp.DerivedTable):
+    without its schema, or a column that an alias names. With ``before``, a part of its FROM,
+    only of the tables that stand before that part."""
+    around: set[int] = set()
+    node = before
+    while node is not None and node is not select:
+        around.add(id(node))
+        node = node.parent
+    for source in select.dfs():
+        if source is before:
+            return
+        if not isinstance(source, exp.Table | exp.DerivedTable) or id(source) in around:
+            continue
         if source.find_ancestor(exp.Select) is not select:
             continue
         alias = source.args.get("alias")
@@ -49,19 +60,25 @@ def _names(select: exp.Select) -> Iterator[list[exp.Identifier]]:
             yield from (parts[n:] for n in range(len(parts)))
 
 
-def _beside(query: exp.Expr, select: exp.Select) -> bool:
-    """Whether a query stands in the FROM or the WITH of another. It does not see the tables of
-    that one then, unless it is LATERAL."""
-    node, beside = query, False
-    while node is not select and node.parent is not None:
-        if isinstance(node, exp.Lateral):
-            return False
-        in_from = isinstance(node.parent, exp.From) or (
-            isinstance(node.parent, exp.Join) and node.arg_key == "this"
-        )
-        beside = beside or in_from or isinstance(node.parent, exp.With)
-        node = node.parent
-    return beside
+def _seen(query: exp.Expr, select: exp.Select, dialect: str) -> Iterator[list[exp.Identifier]]:
+    """The names of the tables of ``select`` that a query inside it sees. In the WITH it sees
+    none, and in the FROM the ones before it, when it is LATERAL or the engine does not ask for
+    that word."""
+    node, lateral = query, dialect in vocabulary.flag_map("dialect_implicit_lateral")
+    while node is not select and (parent := node.parent) is not None:
+        lateral = lateral or isinstance(node, exp.Lateral)
+        if isinstance(parent, exp.With):
+            return
+        if isinstance(parent, exp.From) or (
+            isinstance(parent, exp.Join) and node.arg_key == "this"
+        ):
+            if lateral:
+                yield from _names(select, query)
+            return
+        if isinstance(parent, exp.Join):
+            break
+        node = parent
+    yield from _names(select)
 
 
 def _inner(
@@ -71,12 +88,11 @@ def _inner(
     column of the row the rule speaks of."""
     node: exp.Expr = column
     while (select := node.find_ancestor(exp.Select)) is not None:
-        if node is column or not _beside(node, select):
-            for name in _names(select):
-                if len(name) < len(parts) and all(
-                    _is(p, n, dialect, quoted) for p, n in zip(parts, name, strict=False)
-                ):
-                    return name
+        for name in _names(select) if node is column else _seen(node, select, dialect):
+            if len(name) < len(parts) and all(
+                _is(p, n, dialect, quoted) for p, n in zip(parts, name, strict=False)
+            ):
+                return name
         node = select
     return None
 
@@ -104,7 +120,8 @@ def name_of_the_table(
     """The alias under which the rule reads the table of its entity: the name the rule gives
     it, or ``t`` for a rule that gives none. ``known`` holds the names of the entities of the
     model and of their tables, in small letters. Another name may be a column that holds fields
-    and that the entity does not list, so the rule keeps it.
+    and that the entity does not list, so the rule keeps it. A column that the entity does list
+    comes before a table of its name, unless what follows is a column of the entity too.
 
     The rule is changed only where the probe, which quotes every name, would read another
     column: a name written in two ways (``Genre``, ``genre``) gets one spelling."""
@@ -120,12 +137,17 @@ def name_of_the_table(
             for part, right in zip(parts, found, strict=False):
                 if not _is(part, right, dialect, quoted=True):
                     part.set("this", right.name)
-        elif f"{owner}.{parts[1].name}".lower() in fields:
             continue
-        elif n := _own(parts, entity):
+        if f"{owner}.{parts[1].name}".lower() in fields:
+            continue
+        holds, n = owner.lower() in columns, _own(parts, entity)
+        if n > 1 or (n and (not holds or parts[1].name.lower() in columns)):
             own.append((column, parts, n))
-        elif owner.lower() in known - columns:
-            raise RuleError(f"it reads {owner}, which is not {entity.id}")
+        elif owner.lower() in known and not holds:
+            raise RuleError(
+                f"it reads {owner}, which is not {entity.id}; if {owner} is a column that holds "
+                f"fields, add it to the fields of {entity.id}"
+            )
     spelled = list(dict.fromkeys(parts[n - 1].name for _, parts, n in own))
     if len({name.lower() for name in spelled}) > 1:
         raise RuleError(f"it gives its table two names, {' and '.join(sorted(spelled))}")

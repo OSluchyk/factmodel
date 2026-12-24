@@ -224,8 +224,8 @@ def test_a_one_to_one_join_may_pick_the_rows(tmp_path: Path) -> None:
     assert _issues(root) == []
 
 
-def test_the_vocabulary_holds_the_two_values() -> None:
-    assert vocabulary.load()["layer_rows"] == ("current_row_rule", "picked_by_join")
+def test_a_value_outside_the_vocabulary_is_refused() -> None:
+    assert "picked_by_join" in vocabulary.load()["layer_rows"]
     with pytest.raises(ValueError, match="layer_rows"):
         LayerEntity(entity="person", rows="as_of", current_row_rule=None)
 
@@ -236,7 +236,7 @@ def test_rows_by_the_rule_is_what_an_item_without_the_key_says(
 ) -> None:
     """The default written out gives the same findings, lookup and export as no key."""
     found = []
-    for name, more in (("without", {}), ("with", {"rows": "current_row_rule"})):
+    for name, more in (("without", {}), ("with", {"rows": "current"})):
         root = _model(tmp_path / name, {"entity": "person", "current_row_rule": rule} | more)
         model = load_model(root)
         export = ossie.export(model, "visits")

@@ -41,6 +41,11 @@ HINTS = {
     "missing_entity": "add the entity or fix the ID",
     "missing_relationship": "use <entity-id>.<relationship-key> of an existing relationship",
     "missing_field": "name a field of the entity (its name, or its path when nested)",
+    "repeated_field": (
+        "name a field that holds one value per row; for the elements of an array, write an entity "
+        "of their own, on a view or table with one row per element; a join may also read the "
+        "array with a function (D-057)"
+    ),
     "missing_evidence": "add the evidence record (inline under records:, or in evidence/)",
     "unregistered_source": "register the source in sources/ (fact source add)",
     "missing_profile": "add profiles/<id>/profile.yaml or fix profile in factmodel.yaml",
@@ -323,6 +328,16 @@ class _Checker:
             }
             for entity_id, (_, doc) in self.entities.items()
         }
+        # the fields of an entity that hold an array (``repeated: true``)
+        self.arrays = {
+            entity_id: {
+                address
+                for f in _maps(doc.data.get("fields"))
+                if f.get("repeated") is True
+                and isinstance(address := f.get("path") or f.get("name"), str)
+            }
+            for entity_id, (_, doc) in self.entities.items()
+        }
         # the paths of the nested fields of an entity, by the name of each: for the message
         self.nested: dict[str, dict[str, list[str]]] = {}
         for entity_id, (_, doc) in self.entities.items():
@@ -440,6 +455,24 @@ class _Checker:
             message += f"; the nested field of that name is written by its path, {named}"
         self.add("missing_field", name, doc, loc, message)
 
+    def _need_value(
+        self, name: str, doc: Document, loc: list[str | int], entity: str, addr: str
+    ) -> None:
+        """The field exists and a row holds one value of it (D-057): neither the field nor a
+        field on its path is an array."""
+        self._need_field(name, doc, loc, entity, addr)
+        if addr not in self.fields.get(entity, ()):
+            return
+        steps = addr.split(".")
+        for end in range(1, len(steps) + 1):
+            held = ".".join(steps[:end])
+            if held not in self.arrays[entity]:
+                continue
+            what = "is an array" if held == addr else f"lies in the array {held!r}"
+            message = f"field {addr!r} of entity {entity!r} {what} (repeated: true)"
+            self.add("repeated_field", name, doc, loc, f"{message}, not one value per row")
+            return
+
     def _records(self, name: str, doc: Document) -> None:
         for i, record in enumerate(doc.data.get("records", []) or []):
             successor = record.get("superseded_by") if isinstance(record, dict) else None
@@ -508,10 +541,10 @@ class _Checker:
         entity_id = data.get("id")
         anchor = data.get("anchor_reference")
         if isinstance(anchor, dict) and isinstance(anchor.get("field"), str):
-            self._need_field(name, doc, ["anchor_reference", "field"], entity_id, anchor["field"])
+            self._need_value(name, doc, ["anchor_reference", "field"], entity_id, anchor["field"])
         keys = data.get("keys")
         for place, addr in _key_fields(keys):
-            self._need_field(name, doc, ["keys", *place], entity_id, addr)
+            self._need_value(name, doc, ["keys", *place], entity_id, addr)
         if anchor is not None and self.has_subject is False:
             message = "anchor_reference in a model whose profile names no subject"
             self.add("no_subject", name, doc, ["anchor_reference"], message)
@@ -551,9 +584,9 @@ class _Checker:
                 self._join(name, doc, join_loc, join, entity_id, target)
             period = rel.get("first_period")
             if isinstance(period, str):
-                self._need_field(name, doc, ["relationships", i, "first_period"], entity_id, period)
+                self._need_value(name, doc, ["relationships", i, "first_period"], entity_id, period)
             if rel.get("discriminator"):
-                self._need_field(
+                self._need_value(
                     name,
                     doc,
                     ["relationships", i, "discriminator"],
@@ -578,7 +611,10 @@ class _Checker:
             )
             return
         for entity, address in dict.fromkeys(parsed.columns):
-            self._need_field(name, doc, loc, entity, address)
+            if (entity, address) in parsed.values:
+                self._need_value(name, doc, loc, entity, address)
+            else:
+                self._need_field(name, doc, loc, entity, address)
 
     def _tenants(self, name: str, doc: Document) -> None:
         for i, tenant in enumerate(doc.data.get("tenants", []) or []):

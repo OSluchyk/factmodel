@@ -15,6 +15,7 @@ Every line of both lists is held by a test in `tests/docs/test_guarantees.py`: a
 | Evidence named for every entity, anchor reference and scope admission, and for every relationship that is not marked `unresolved`. | `schema` |
 | No name that leads nowhere: each entity, field, relationship, source, evidence record, hazard, decision, label and profile a file names exists, and no two have one ID. | `references` |
 | Joins that read: a condition over fields of the two ends. | `references` |
+| No array where one value per row is meant: no field marked `repeated`, and none inside one, as a field of a key, an end of a join, the anchor field, `first_period` or `discriminator`. A join may read an array with a function. | `references` |
 | An anchor entity of class `data` when the profile names a subject, and no anchor and no scope when it names none. | `references` |
 | A SQL dialect for the engine of every source. | `references` |
 | No fact that rests on retracted evidence alone, or on a fingerprinted probe result made before its probe changed, and no measurement that is not a finite number. | `evidence` |

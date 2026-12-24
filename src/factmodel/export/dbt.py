@@ -20,9 +20,9 @@ layer's ``untested`` entries (D-023).
 MetricFlow never joins to a foreign entity: it blocks a primary-, unique- or foreign-to-foreign
 join as a fan-out, and joins to a primary or unique entity from any of the three
 (https://docs.getdbt.com/docs/build/join-logic, read 2026-12-19). It does not check that the
-column of a primary or unique entity holds no value twice. So a column the model knows to repeat
-is written as a foreign entity, with a note that says why (D-058): MetricFlow then refuses the
-join that would repeat the rows of a measure's grain (D-029).
+column of a primary or unique entity holds no value twice. So a column the model knows to repeat,
+or that no key declares, is written as a foreign entity, with a note that says why (D-058):
+MetricFlow then refuses the join that would repeat the rows of a measure's grain (D-029).
 """
 
 import re
@@ -32,12 +32,13 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
-from factmodel import vocabulary
+from factmodel import probes, vocabulary
 from factmodel.adapters.types import type_class
 from factmodel.export import Export, entities_in, layer_of, status_of, unqualified
 from factmodel.model import joins
 from factmodel.model.loader import Model
-from factmodel.model.types import Layer, Relationship
+from factmodel.model.types import Entity, Layer, Relationship
+from factmodel.probes import intake
 from factmodel.repo import dump_yaml
 
 AGG = {
@@ -71,11 +72,9 @@ class _Join:
     of the other meets one row (``one_to_many`` is read from its target)."""
 
     ref: str
+    rel: Relationship
     many: Column
     one: Column
-    cardinality: str
-    # why the model does not promise that one row; None when it does
-    repeats: str | None
 
 
 def _joins(model: Model, layer: Layer, out: Export) -> list[_Join]:
@@ -96,110 +95,172 @@ def _joins(model: Model, layer: Layer, out: Export) -> list[_Join]:
             continue
         ends = sorted(parsed.columns, key=lambda column: column[0] != entity.id)
         many, one = reversed(ends) if rel.cardinality == "one_to_many" else ends
-        found.append(_Join(ref, many, one, rel.cardinality, _repeats(model, ref, rel)))
+        found.append(_Join(ref, rel, many, one))
     return found
 
 
-def _repeats(model: Model, ref: str, rel: Relationship) -> str | None:
-    if rel.rows_with_more_than_one is not None:
-        return f"{ref} states expected.repeated_rows: {rel.rows_with_more_than_one}"
-    if rel.cardinality not in ("many_to_many", "unknown"):
-        return None
-    about = sorted(
-        f.id for f in model.findings.values() if f.status != "resolved" and ref in (f.about or [])
-    )
-    return f"{ref} is {rel.cardinality}" + (f", see {', '.join(about)}" if about else "")
+def _see(model: Model, ref: str) -> str:
+    """The findings about a relationship that are not resolved."""
+    about = [f for f in model.findings.values() if ref in (f.about or [])]
+    ids = sorted(f.id for f in about if f.status != "resolved")
+    return f", see {', '.join(ids)}" if ids else ""
+
+
+def _measured(model: Model, link: _Join) -> list[str]:
+    """What the ``fan_out`` probe of a join found when its result is out of range, read as
+    ``fact status`` reads it: the record that speaks for the probe as it is now."""
+    if link.rel.cardinality == "one_to_many":
+        return []  # its probe, if an older one is left, counts the many end
+    treat = bool(model.config and model.config.treat_synthetic_as_representative)
+    found = []
+    for probe in model.probes.values():
+        if (probe.probe_kind, probe.fact) != ("fan_out", link.ref):
+            continue
+        records = [r for r in model.evidence.values() if r.probe == probe.id]
+        record = probes.speaks(probes.results_of(probe, records, treat), treat)
+        if record is None or record.measurement is None:
+            continue
+        measurement = dict(record.measurement)
+        if intake.in_range(probe, measurement) is False:
+            what = ", ".join(f"{k} {measurement.get(k)}" for k in probe.expected or {})
+            found.append(f"probe {probe.id} measured {what}{_see(model, link.ref)}")
+    return found
+
+
+def _key(entity: Entity) -> str:
+    return " || '|' || ".join(entity.keys.primary)
+
+
+def _repeating(model: Model, entities: list[Entity], links: list[_Join]) -> dict[Column, list[str]]:
+    """Each column the model says holds a value more than once, with every reason it gives."""
+    known: dict[Column, list[str]] = {}
+    for entity in entities:
+        keys = entity.keys
+        if keys.expected is not None and keys.primary:
+            why = f"keys.expected.duplicate_keys: {keys.expected.duplicate_keys}"
+            known[entity.id, _key(entity)] = [why]
+        # the key of the thing, as the current_row_ties probe reads it
+        thing = keys.version_of or (keys.unique or [[]])[0]
+        if keys.versions not in (None, "none") and len(thing) == 1:
+            known.setdefault((entity.id, thing[0]), []).append(f"keys.versions: {keys.versions}")
+    for link in links:
+        reasons, columns = _measured(model, link), [link.one]
+        if (rows := link.rel.rows_with_more_than_one) is not None:
+            reasons.append(f"{link.ref} states expected.repeated_rows: {rows}")
+        if link.rel.cardinality == "many_to_many":
+            reasons.append(f"{link.ref} is many_to_many{_see(model, link.ref)}")
+            columns.append(link.many)
+        for column in columns if reasons else []:
+            known.setdefault(column, []).extend(reasons)
+    return known
 
 
 class _Ends:
     """The MetricFlow entities of each semantic model of the layer (D-058). A join is a pair of
-    entities of one name: ``foreign`` at the many end, and at the other end ``primary`` on the
-    key of the entity, ``unique`` on another field, ``foreign`` on a field the model says
-    repeats. A join of unknown cardinality is ``foreign`` at both ends, under a name of its own,
-    so that it takes nothing from the other joins to the field."""
+    entities of one name, and a name belongs to one column. The many end is ``foreign``. The
+    other end is ``primary`` on the key of the entity and ``unique`` on another field that is a
+    key by ``keys.unique``. It is ``foreign``, with a note, on a column the model says repeats
+    or that no key declares, and for a join of unknown cardinality, which has a name of its own
+    so that it takes nothing from the other joins to a key."""
 
     def __init__(self, model: Model, layer: Layer, out: Export) -> None:
         self.out = out
         self.entities = {e.entity: model.entities[e.entity] for e in layer.entities}
         self.found: dict[str, list[dict[str, str]]] = {e: [] for e in self.entities}
         links = _joins(model, layer, out)
-        # each column the model says repeats, with every reason it gives
-        self.known: dict[Column, list[str]] = {}
+        self.known = _repeating(model, list(self.entities.values()), links)
+        measures = layer.measures or []
+        self.taken = {_name(e) for e in self.entities} | {_name(m.id) for m in measures}
+        self.taken |= {_name(f.address) for e in self.entities.values() for f in e.fields}
+        self.taken |= {_period(m.time.field) for m in measures if m.time is not None}
+        self.names: dict[tuple[Column, bool], str] = {}
         for entity_id, entity in self.entities.items():
-            bound = entity.keys.expected
-            if bound is not None and entity.keys.primary:
-                why = f"keys.expected.duplicate_keys: {bound.duplicate_keys}"
-                self.known[entity_id, self._key(entity_id)] = [why]
+            if entity.keys.primary:
+                column = (entity_id, _key(entity))
+                self.names[column, False] = _name(entity_id)
+                self._add(
+                    column, _name(entity_id), "foreign" if column in self.known else "primary"
+                )
+        readers: dict[tuple[Column, bool], list[_Join]] = {
+            (column, False): [] for column in self.known if (column, False) in self.names
+        }
         for link in links:
-            if link.repeats is not None and link.cardinality != "unknown":
-                both = link.cardinality == "many_to_many"
-                for column in (link.one, link.many) if both else (link.one,):
-                    self.known.setdefault(column, []).append(link.repeats)
-        names = {_name(e) for e in self.entities} | {_name(m.id) for m in layer.measures or []}
-        self.taken = names | {_name(f.address) for e in self.entities.values() for f in e.fields}
-        for entity_id in self.entities:
-            if key := self._key(entity_id):
-                kind = "foreign" if (entity_id, key) in self.known else "primary"
-                self._add(entity_id, _name(entity_id), kind, key)
-        for link in links:
-            self._link(link)
-        for column, reasons in self.known.items():
-            readers = {link.many[0] for link in links if link.one == column}
-            if readers or column[1] == self._key(column[0]):
-                self._note(column, "the model knows that it repeats", reasons, readers)
+            if (end := self._link(link)) is not None:
+                readers.setdefault(end, []).append(link)
+        for (column, unknown), read in readers.items():
+            self._note(column, unknown, read)
 
-    def _key(self, entity_id: str) -> str:
-        return " || '|' || ".join(self.entities[entity_id].keys.primary)
+    def _declared(self, column: Column) -> bool:
+        """Whether a key of the entity is this one field."""
+        keys = self.entities[column[0]].keys
+        return [column[1]] in [keys.primary, *(keys.unique or [])]
 
-    def _add(self, entity_id: str, name: str, kind: str, expr: str) -> bool:
+    def _add(self, column: Column, name: str, kind: str) -> bool:
         """False when the semantic model holds the name for another field already."""
-        found = self.found[entity_id]
+        found = self.found[column[0]]
         held = next((e for e in found if e["name"] == name), None)
         if held is None:
-            found.append({"name": name, "type": kind, "expr": expr})
-        return held is None or held["expr"] == expr
+            found.append({"name": name, "type": kind, "expr": column[1]})
+        return held is None or held["expr"] == column[1]
 
-    def _link(self, link: _Join) -> None:
-        (many, field), (one, column) = link.many, link.one
-        repeats, name = link.one in self.known, _name(one)
-        unknown = link.cardinality == "unknown" and not repeats
-        if unknown:
-            name = self._free(f"{name}_{_name(column)}_unknown")
-        elif column != self._key(one):
-            name = self._free(f"{name}_{_name(column)}")
-        if not self._add(many, name, "foreign", field):
-            what = f"{many} already joins {one} by another field; not exported"
+    def _link(self, link: _Join) -> tuple[Column, bool] | None:
+        """The end the join is written to; None when it is left out."""
+        one = link.one
+        safe = one not in self.known and self._declared(one)
+        unknown = safe and link.rel.cardinality == "unknown"
+        name = self._named(one, unknown)
+        if not self._add(link.many, name, "foreign"):
+            what = f"{link.many[0]} already joins {one[0]} by another field; not exported"
             self.out.warnings.append(f"join {link.ref}: {what}")
-            return
-        self._add(one, name, "foreign" if repeats or unknown else "unique", column)
-        if unknown:
-            why = "the model does not say that it holds a value once"
-            self._note(link.one, why, [link.repeats or ""], {many})
+            return None
+        self._add(one, name, "unique" if safe and not unknown else "foreign")
+        return one, unknown
 
-    def _free(self, name: str) -> str:
-        """A name that no entity, field or measure of the layer has: MetricFlow takes one name
-        once in a semantic model."""
-        while name in self.taken:
-            name += "_key"
-        return name
+    def _named(self, column: Column, unknown: bool) -> str:
+        """The name of the joins to a column. No entity, field, measure or join to another
+        column of the layer has it: MetricFlow joins two entities of one name."""
+        if (column, unknown) not in self.names:
+            name = f"{_name(column[0])}_{_name(column[1])}" + ("_unknown" if unknown else "")
+            while name in self.taken:
+                name += "_key"
+            self.taken.add(name)
+            self.names[column, unknown] = name
+        return self.names[column, unknown]
 
-    def _note(self, column: Column, why: str, reasons: list[str], readers: set[str]) -> None:
+    def _note(self, column: Column, unknown: bool, links: list[_Join]) -> None:
         entity_id, field = column
-        because = f"{why} ({'; '.join(sorted(set(reasons)))})"
+        refs = ", ".join(sorted(link.ref for link in links))
+        if column in self.known:
+            reasons = "; ".join(sorted(set(self.known[column])))
+            because = f"the model knows that it repeats ({reasons})"
+            remedy = f"model a table with one row per {field}, join to it"
+        elif unknown:
+            because = f"the model does not say that it holds a value once ({refs} is unknown)"
+            remedy = f"measure it, state the cardinality of {refs}"
+        elif not self._declared(column):
+            because = f"no key of {entity_id} says that it holds a value once"
+            remedy = f"add {field} to keys.unique once that is measured"
+        else:
+            return
         text = (
             f"entity {entity_id}: {field} has type foreign on purpose, not primary or unique: "
             f"{because}"
         )
-        if readers:
+        if links:
+            readers = " or ".join(sorted({link.many[0] for link in links}))
             text += (
                 f". MetricFlow refuses a query that reads another field of {entity_id} through "
-                f"{' or '.join(sorted(readers))}; for that, model a table with one row per "
-                f"{field}, join to it and export again"
+                f"{readers}; for that, {remedy} and export again"
             )
         self.out.warnings.append(text)
-        for end in self.found[entity_id]:
-            if end["type"] == "foreign" and end["expr"] == field:
-                end["description"] = f"Foreign on purpose: {because}."
+        name = self.names[column, unknown]
+        (end,) = [e for e in self.found[entity_id] if e["name"] == name]
+        end["description"] = f"Foreign on purpose: {because}."
+
+
+def _period(time_field: str) -> str:
+    """The name of the time dimension on a field of a layer."""
+    return _name(time_field.split(".", 1)[1]) + "_period"
 
 
 def export(model: Model, layer_id: str) -> Export:
@@ -257,7 +318,7 @@ def export(model: Model, layer_id: str) -> Export:
                     f"time dimension {entity.id}.{time_field}: type {declared.type} is not a date;"
                     " MetricFlow needs an expression that yields one"
                 )
-            time_dim = _name(measure.time.field.split(".", 1)[1]) + "_period"
+            time_dim = _period(measure.time.field)
             sm["dimensions"].append(
                 {
                     "name": time_dim,

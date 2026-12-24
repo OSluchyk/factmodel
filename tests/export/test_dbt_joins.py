@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from factmodel.export import Export, dbt
@@ -24,14 +25,19 @@ ONE_ROW = "table with one row per {}, join to it and export again"
 
 
 def _copy(tmp_path: Path, example: str, **edits: Callable[[dict[str, Any]], Any]) -> Model:
-    """A copy of an example, each named entity file (or ``layer``) edited."""
+    """A copy of an example with edits, each on an entity file (a new one starts empty), on the
+    ``layer``, on a ``probe`` or on a file of probe ``evidence``."""
     root = tmp_path / example
     shutil.copytree(ROOT / "examples" / example, root, ignore=shutil.ignore_patterns("out"))
     for name, edit in edits.items():
         path = root / "physical" / "entities" / f"{name}.yaml"
         if name == "layer":
             path = root / "semantic" / LAYERS[example] / "layer.yaml"
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        elif name == "evidence":
+            path = root / "evidence" / "probes" / "fan-out-track-to-genre@2026-10-23.yaml"
+        elif name == "probe":
+            path = root / "probes" / "fan-out-track-to-genre.yaml"
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
         edit(data)
         path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
     return load_model(root)
@@ -151,9 +157,13 @@ def other_key(data: dict[str, Any]) -> None:
     data["keys"]["primary"] = ["Name"]
 
 
-def test_a_join_to_another_field_than_the_key_is_written_on_that_field(tmp_path: Path) -> None:
+def test_a_join_to_a_declared_key_that_is_not_the_primary_one_is_unique(tmp_path: Path) -> None:
     """The key of ``genre`` is its name and ``track`` joins by the number (#204)."""
-    result = dbt.export(_copy(tmp_path, "chinook", genre=other_key), LAYERS["chinook"])
+
+    def genre(data: dict[str, Any]) -> None:
+        data["keys"] |= {"primary": ["Name"], "unique": [["GenreId"]]}
+
+    result = dbt.export(_copy(tmp_path, "chinook", genre=genre), LAYERS["chinook"])
     ends = _ends(result, "chinook")
     assert ends["genre"] == {"genre": ("primary", "Name"), "genre_genreid": ("unique", "GenreId")}
     assert ends["track"]["genre_genreid"] == ("foreign", "GenreId")
@@ -162,16 +172,76 @@ def test_a_join_to_another_field_than_the_key_is_written_on_that_field(tmp_path:
     _parse(result, "chinook", tmp_path)
 
 
-def test_a_key_of_two_fields_is_not_joined_by_one_of_them(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("keys", "expression"),
+    [
+        ({"primary": ["Name"]}, "Name"),
+        ({"primary": ["GenreId", "Name"]}, "GenreId || '|' || Name"),
+        ({"primary": ["Name"], "unique": [["GenreId", "Name"]]}, "Name"),
+    ],
+    ids=["another field", "two fields", "a second key of two fields"],
+)
+def test_a_field_that_no_key_declares_is_foreign(
+    keys: dict[str, Any], expression: str, tmp_path: Path
+) -> None:
+    """A to-one join alone does not say that the column holds a value once: with two rows of one
+    ``GenreId`` a ``unique`` entity doubled the sum by genre."""
+
     def genre(data: dict[str, Any]) -> None:
-        data["keys"]["primary"] = ["GenreId", "Name"]
+        data["keys"] |= keys
 
     result = dbt.export(_copy(tmp_path, "chinook", genre=genre), LAYERS["chinook"])
     ends = _ends(result, "chinook")
-    assert ends["genre"]["genre"] == ("primary", "GenreId || '|' || Name")
-    assert ends["genre"]["genre_genreid"] == ("unique", "GenreId")
+    assert ends["genre"] == {
+        "genre": ("primary", expression),
+        "genre_genreid": ("foreign", "GenreId"),
+    }
     assert ends["track"]["genre_genreid"] == ("foreign", "GenreId")
+    assert result.warnings == [
+        "entity genre: GenreId has type foreign on purpose, not primary or unique: no key of "
+        "genre says that it holds a value once. MetricFlow refuses a query that reads another "
+        "field of genre through track; for that, add GenreId to keys.unique once that is "
+        "measured and export again"
+    ]
     _parse(result, "chinook", tmp_path)
+
+
+@pytest.mark.parametrize("named", [{"version_of": ["GenreId"]}, {}], ids=["version_of", "unique"])
+def test_the_key_of_a_thing_with_versions_is_foreign(named: dict[str, Any], tmp_path: Path) -> None:
+    """The first unique key names the thing when ``version_of`` does not."""
+
+    def genre(data: dict[str, Any]) -> None:
+        keys = {"primary": ["GenreId", "Name"], "unique": [["GenreId"]], "versions": "per_change"}
+        data["keys"] |= keys | named
+
+    result = dbt.export(_copy(tmp_path, "chinook", genre=genre), LAYERS["chinook"])
+    assert _ends(result, "chinook")["genre"]["genre_genreid"] == ("foreign", "GenreId")
+    (note,) = result.warnings
+    assert "the model knows that it repeats (keys.versions: per_change)" in note
+
+
+def two_rows(data: dict[str, Any]) -> None:
+    data["records"][0]["measurement"]["max_fan_out"] = 2
+
+
+def test_a_fan_out_measured_out_of_range_makes_the_column_foreign(tmp_path: Path) -> None:
+    result = dbt.export(_copy(tmp_path, "chinook", evidence=two_rows), LAYERS["chinook"])
+    assert _ends(result, "chinook")["genre"] == {"genre": ("foreign", "GenreId")}
+    (note,) = result.warnings
+    assert "it repeats (probe fan-out-track-to-genre measured max_fan_out 2)" in note
+    _parse(result, "chinook", tmp_path)
+
+
+def test_a_result_of_a_probe_that_has_changed_says_nothing(tmp_path: Path) -> None:
+    """The record names the fingerprint of another query, so it does not stand (D-033)."""
+
+    def evidence(data: dict[str, Any]) -> None:
+        two_rows(data)
+        data["records"][0]["probe_fingerprint"] = "sha256:" + "0" * 64
+
+    result = dbt.export(_copy(tmp_path, "chinook", evidence=evidence), LAYERS["chinook"])
+    assert _ends(result, "chinook")["genre"] == {"genre": ("primary", "GenreId")}
+    assert result.warnings == []
 
 
 def test_a_one_to_many_join_is_written_from_its_target(tmp_path: Path) -> None:
@@ -188,7 +258,12 @@ def test_a_one_to_many_join_is_written_from_its_target(tmp_path: Path) -> None:
     def layer(data: dict[str, Any]) -> None:
         data["joins"] = [j.replace("track.to-genre", "genre.of-tracks") for j in data["joins"]]
 
-    model = _copy(tmp_path, "chinook", track=track, genre=genre, layer=layer)
+    # an older probe of the join, out of range: it counts the tracks of a genre
+    def probe(data: dict[str, Any]) -> None:
+        data["fact"] = "genre.of-tracks"
+
+    edits = {"track": track, "genre": genre, "layer": layer, "probe": probe, "evidence": two_rows}
+    model = _copy(tmp_path, "chinook", **edits)
     plain = dbt.export(load_model(ROOT / "examples" / "chinook"), LAYERS["chinook"])
     assert _ends(dbt.export(model, LAYERS["chinook"]), "chinook") == _ends(plain, "chinook")
 
@@ -223,6 +298,72 @@ def test_the_name_of_a_join_is_not_the_name_of_a_field(tmp_path: Path) -> None:
     result = dbt.export(model, LAYERS["chinook"])
     ends = _ends(result, "chinook")
     assert "genre_genreid_key" in ends["track"] and "genre_genreid_key" in ends["genre"]
+    _parse(result, "chinook", tmp_path)
+
+
+def test_two_columns_never_share_the_name_of_a_join(tmp_path: Path) -> None:
+    """``genre.sub_code`` and ``genre_sub.code`` give one name, and so do ``unit-code`` and
+    ``unit_code``. MetricFlow joins by the name, so it would join columns no relationship joins."""
+    fields = [_field("sub_code"), _field("unit-code"), _field("unit_code")]
+
+    def genre(data: dict[str, Any]) -> None:
+        data["fields"] += fields
+        data["keys"]["unique"] = [["sub_code"], ["unit-code"], ["unit_code"]]
+
+    def genre_sub(data: dict[str, Any]) -> None:
+        text = (ROOT / "examples/chinook/physical/entities/genre.yaml").read_text(encoding="utf-8")
+        data.update(yaml.safe_load(text))
+        data.update(id="genre_sub", physical_name="GenreSub", evidence=["ev-genre-catalog"])
+        data["fields"] = [_field("GenreId"), _field("code")]
+        del data["records"]
+        data["keys"] = {"primary": ["GenreId"], "unique": [["code"]], "current_row_rule": None}
+
+    def track(data: dict[str, Any]) -> None:
+        link = _link(data, "to-genre")
+        link["join"] = "track.GenreId = genre.sub_code"
+        data["relationships"] += [
+            link | {"key": "by-unit", "join": "track.MediaTypeId = genre.unit-code"},
+            link | {"key": "by-unit-too", "join": "track.AlbumId = genre.unit_code"},
+        ]
+
+    def invoice_line(data: dict[str, Any]) -> None:
+        link = _link(data, "to-track")
+        join = "invoice_line.Quantity = genre_sub.code"
+        data["relationships"].append(link | {"key": "to-sub", "to": "genre_sub", "join": join})
+
+    def layer(data: dict[str, Any]) -> None:
+        data["entities"].append({"entity": "genre_sub", "current_row_rule": None})
+        data["joins"] += ["track.by-unit", "track.by-unit-too", "invoice_line.to-sub"]
+
+    model = _copy(
+        tmp_path,
+        "chinook",
+        genre=genre,
+        genre_sub=genre_sub,
+        track=track,
+        invoice_line=invoice_line,
+        layer=layer,
+    )
+    result = dbt.export(model, LAYERS["chinook"])
+    joined: dict[str, set[tuple[str, str]]] = {}
+    for table, ends in _ends(result, "chinook").items():
+        for name, (kind, column) in ends.items():
+            if kind == "unique":
+                joined.setdefault(name, set()).add((table, column))
+    assert sorted(joined.values(), key=str) == [
+        {("genre", "sub_code")},
+        {("genre", "unit-code")},
+        {("genre", "unit_code")},
+        {("genre_sub", "code")},
+    ]
+    ends = _ends(result, "chinook")
+    pairs = {(t, c, *joined[n]) for t in ends for n, (k, c) in ends[t].items() if n in joined}
+    assert {p for p in pairs if p[0] in ("track", "invoice_line")} == {
+        ("track", "GenreId", ("genre", "sub_code")),
+        ("track", "MediaTypeId", ("genre", "unit-code")),
+        ("track", "AlbumId", ("genre", "unit_code")),
+        ("invoice_line", "Quantity", ("genre_sub", "code")),
+    }
     _parse(result, "chinook", tmp_path)
 
 

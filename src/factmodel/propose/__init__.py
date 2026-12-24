@@ -7,13 +7,15 @@ column pair across tables for inclusion: the share of the source column's distin
 values that exist in the target column, where the target column (or pair) is unique. An
 inclusion to a target that repeats is measured for two bounded kinds of target and listed
 apart from the candidates (D-052). An inclusion that uses only the low end of its target key is
-listed apart too (D-055).
+listed apart too (D-055). A column whose type class may carry no key is not measured, and is
+named under ``skipped_by_type``.
 Candidates go to ``drafts/<source>/keys.yaml`` and ``drafts/<source>/joins.yaml``, each with a
 measurement record (``status: inferred``), never into ``physical/``: a person, not this code,
 turns a candidate into a key or a relationship. The method is a brute-force check with two
 prunings, adequate for tens of tables (``spec/ALGORITHMS.md``, section 4).
 """
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
@@ -24,7 +26,7 @@ from sqlglot import exp
 
 from factmodel import vocabulary
 from factmodel.core.drafts import slug
-from factmodel.model.types import Snapshot, SnapshotObject
+from factmodel.model.types import Snapshot, SnapshotField, SnapshotObject
 from factmodel.probes import build
 
 KEYS_FILE = "keys.yaml"
@@ -35,6 +37,13 @@ HEADER = "# written by fact propose - a proposal, not a model file; the gate nev
 def key_classes() -> frozenset[str]:
     """Type classes a key or a join column may have (``vocabulary:key_type_class``)."""
     return frozenset(vocabulary.load()["key_type_class"])
+
+
+def _may_carry_a_key(f: SnapshotField) -> bool:
+    """Whether the type of a column lets it be tried as a key or a join column. A list of
+    UUIDs does not: PostgreSQL and DuckDB do not compare it with one UUID."""
+    cls = f.type_class or "other"
+    return cls in key_classes() and not (cls == "uuid" and f.repeated)
 
 
 # Queries (neutral sqlglot ASTs, rendered per dialect, counts only) ---------------------------
@@ -249,6 +258,8 @@ class Session:
     versions: list["VersionsHint"] = field(default_factory=list)
     # inclusions that use only the low end of a target key (D-055)
     low: list["LowInTarget"] = field(default_factory=list)
+    # columns that were not measured because of their type
+    by_type: list["SkippedType"] = field(default_factory=list)
 
     def one(self, query_id: str, query: exp.Select) -> dict[str, float] | None:
         sql = query.sql(dialect=self.dialect, identify=True)
@@ -267,13 +278,41 @@ def _tables(snap: Snapshot) -> list[SnapshotObject]:
 
 def _candidate_fields(obj: SnapshotObject) -> list[tuple[str, str]]:
     """Top-level fields whose type class may carry a key: (name, type class)."""
-    classes = key_classes()
-    out = []
-    for f in obj.fields:
-        cls = f.type_class or "other"
-        if f.path is None and cls in classes:
-            out.append((f.name, cls))
-    return out
+    return [
+        (f.name, f.type_class or "other")
+        for f in obj.fields
+        if f.path is None and _may_carry_a_key(f)
+    ]
+
+
+@dataclass(frozen=True)
+class SkippedType:
+    """The columns of one type that the command did not measure: the type class is none of
+    ``vocabulary:key_type_class``, or the column holds a list of UUIDs."""
+
+    type_class: str
+    type: str
+    repeated: bool
+    columns: tuple[str, ...]
+
+    @property
+    def says(self) -> str:
+        """The class; for ``other``, which says nothing, the name of the type itself."""
+        name = self.type_class
+        if name == "other":
+            name = re.split(r"[(<]", self.type, maxsplit=1)[0].strip() or name
+        return f"array of {name}" if self.repeated else name
+
+
+def skipped_by_type(objects: Sequence[SnapshotObject]) -> list[SkippedType]:
+    """The top-level columns of these tables that are left out for their type, by type."""
+    found: dict[tuple[str, str, bool], list[str]] = {}
+    for obj in objects:
+        for f in obj.fields:
+            if f.path is None and not _may_carry_a_key(f):
+                key = (f.type_class or "other", f.type, bool(f.repeated))
+                found.setdefault(key, []).append(f"{obj.name}.{f.name}")
+    return [SkippedType(*key, tuple(sorted(found[key]))) for key in sorted(found)]
 
 
 def stats_of(session: Session, obj: SnapshotObject) -> dict[str, ColumnStats]:
@@ -322,6 +361,9 @@ def propose_keys(
         raise ValueError("--max-columns is 1 or 2")
     candidates: list[KeyCandidate] = []
     skipped: list[str] = []
+    session.by_type = skipped_by_type(
+        [o for o in _tables(snap) if not _declared(o, ["primary_key"])]
+    )
     for obj in sorted(_tables(snap), key=lambda o: o.name):
         if _declared(obj, ["primary_key"]):
             skipped.append(f"{obj.name}: declares a primary key")
@@ -675,6 +717,7 @@ def propose_joins(
     if not 0 <= duplicate_share < 1:
         raise ValueError("--duplicate-share is a share from 0 up to, not including, 1")
     tables = sorted(_tables(snap), key=lambda o: o.name)
+    session.by_type = skipped_by_type(tables)
     stats = {obj.name: stats_of(session, obj) for obj in tables}
     skipped = [
         f"{name}: no column of a key type class, or the query failed"
@@ -923,6 +966,20 @@ def _record(
     }
 
 
+def _types_skipped(session: Session) -> dict[str, Any]:
+    """The list ``skipped_by_type`` of both files; absent when every column was measured."""
+    items = [
+        {
+            "type_class": t.type_class,
+            "type": t.type,
+            **({"repeated": True} if t.repeated else {}),
+            "columns": list(t.columns),
+        }
+        for t in session.by_type
+    ]
+    return {"skipped_by_type": items} if items else {}
+
+
 def keys_document(
     snap: Snapshot,
     candidates: Sequence[KeyCandidate],
@@ -1007,6 +1064,7 @@ def keys_document(
         "max_columns": max_columns,
         "queries": session.queries,
         "skipped": list(skipped) + [f"query failed: {q}" for q in session.failed],
+        **_types_skipped(session),
         "objects": list(objects.values()),
         **({"named": named_items} if named_items else {}),
         "records": records,
@@ -1161,6 +1219,7 @@ def joins_document(
         "threshold": threshold,
         "queries": session.queries,
         "skipped": list(skipped) + [f"query failed: {q}" for q in session.failed],
+        **_types_skipped(session),
         **(
             {
                 "targets_not_unique": [
@@ -1187,6 +1246,18 @@ def joins_document(
 
 def _n(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
+
+
+def type_line(session: Session) -> str:
+    """What both commands print about the columns listed under ``skipped_by_type``."""
+    counts: dict[str, int] = {}
+    for t in session.by_type:
+        counts[t.says] = counts.get(t.says, 0) + len(t.columns)
+    types = ", ".join(f"{name} {n}" for name, n in sorted(counts.items()))
+    return (
+        f"{_n(sum(counts.values()), 'column', 'columns')} not measured because of the type, "
+        f"listed under skipped_by_type: {types}"
+    )
 
 
 def low_line(session: Session) -> str:

@@ -1289,6 +1289,8 @@ def propose_keys_command(
     )
     for item in skipped:
         typer.echo(f"  skipped {item}")
+    if session.by_type:
+        typer.echo(f"  {propose_module.type_line(session)}")
     for key in measured:
         verdict = "unique" if key.unique else "not unique"
         nulls = key.row_count - key.non_null
@@ -1355,6 +1357,8 @@ def propose_joins_command(
         typer.echo(f"  {propose_module.low_line(session)}")
     for item in skipped:
         typer.echo(f"  skipped {item}")
+    if session.by_type:
+        typer.echo(f"  {propose_module.type_line(session)}")
     for table, column, non_null, distinct in session.not_unique:
         typer.echo(
             f"  skipped target {table}.{column}: not unique, "

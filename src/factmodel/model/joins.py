@@ -28,6 +28,8 @@ class Join:
     expression: bool
     # (entity, field address) of every column, in order of appearance
     columns: tuple[tuple[str, str], ...]
+    # those read as one value: all but the direct arguments of a function (D-057)
+    values: tuple[tuple[str, str], ...]
 
     @property
     def entities(self) -> set[str]:
@@ -43,16 +45,27 @@ def parse(text: str, what: str = "join") -> Join:
             for side in condition.split(" = "):
                 entity, _, address = side.partition(".")
                 columns.append((entity, address))
-        return Join(text, False, tuple(columns))
+        return Join(text, False, tuple(columns), tuple(columns))
     tree = _tree(text, what)
-    columns = []
+    columns, values = [], []
     for col in tree.find_all(exp.Column):
         if not col.table or col.args.get("db") is not None:
             raise JoinError(f"column {col.sql()!r} must be <entity>.<field>")
         columns.append((col.table, col.name))
+        if not _argument(col):
+            values.append((col.table, col.name))
     if not columns:
         raise JoinError(f"the {what} names no column")
-    return Join(text, True, tuple(columns))
+    return Join(text, True, tuple(columns), tuple(values))
+
+
+def _argument(col: exp.Column) -> bool:
+    """Whether the column is itself an argument of a function. sqlglot types ``AND`` and
+    ``OR`` as functions too; they are none here."""
+    parent = col.parent
+    while isinstance(parent, exp.Paren):
+        parent = parent.parent
+    return isinstance(parent, exp.Func) and not isinstance(parent, exp.Connector)
 
 
 def _tree(text: str, what: str = "join") -> exp.Expr:

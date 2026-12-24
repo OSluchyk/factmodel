@@ -76,5 +76,6 @@ The records were curated once, for the first public release; the development his
 | [D-051](D-051-a-join-by-a-range-is-counted-from-the-source.md) | The rows a join by a range meets are counted from the source | accepted | 2026-12-24 |
 | [D-052](D-052-a-join-target-that-repeats.md) | An inclusion to a target that repeats is measured in two bounded cases and listed apart | accepted | 2026-12-24 |
 | [D-054](D-054-a-join-with-no-equality-is-counted-from-the-source.md) | A join with no equality between the ends is counted from the source too | accepted | 2026-12-24 |
+| [D-057](D-057-an-array-is-not-one-value.md) | A key, a join and an anchor name a field with one value per row | accepted | 2026-12-24 |
 
 D-003 and D-008 were withdrawn before the first release.

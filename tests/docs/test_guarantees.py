@@ -54,7 +54,7 @@ PAGE = (ROOT / "docs" / "guarantees.md").read_text(encoding="utf-8")
 CASES = ROOT / "tests" / "fixtures" / "hard-cases"
 
 HERE = "docs/test_guarantees.py"
-STATUS_LISTS = (
+STATUS_ARRAYS = (
     "`fact status` lists the fields, keys, joins, rollups and current-row rules of each "
     "`reviewed` layer that rest on no measurement, and counts them for a draft."
 )
@@ -84,6 +84,7 @@ CORPUS_GATE = "equivalence/test_corpus_in_the_gate.py"
 CONSISTENT = "gate/test_accepted_consistency.py"
 NOT_CHECKED = "gate/test_not_checked.py"
 LOADER = "model/test_loader.py"
+ARRAYS = "model/test_an_array_is_not_one_value.py"
 
 ADMISSIONS = (
     "target_set wrong_mechanism reference_end weak_evidence no_current_row_rule non_unique_target"
@@ -208,6 +209,20 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             f"{LACKS}[join that does not read]",
             f"{LACKS}[join on a third entity]",
             f"{LACKS}[no such field]",
+        ],
+    ),
+    (
+        "No array where one value per row is meant: no field marked `repeated`, and none inside "
+        "one, as a field of a key, an end of a join, the anchor field, `first_period` or "
+        "`discriminator`. A join may read an array with a function.",
+        "references",
+    ): (
+        "repeated_field",
+        [
+            f"{LACKS}[array as a key]",
+            f"{ARRAYS}::test_a_field_in_an_array_is_refused_where_one_value_is_needed",
+            f"{ARRAYS}::test_the_target_end_of_a_join_is_held_to_it_too",
+            f"{ARRAYS}::test_a_join_may_read_an_array_with_a_function",
         ],
     ),
     (
@@ -453,14 +468,14 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         'It is text. "Not written yet." passes, and so does a wrong sentence. A field needs no '
         "evidence of its own.",
         "Read it. A draft lists what is still open under `extensions.draft.placeholders`. "
-        + STATUS_LISTS,
+        + STATUS_ARRAYS,
     ): [f"{HERE}::test_a_wrong_or_a_missing_meaning_passes", *MEASURED],
     (
         "That a fact is proven.",
         "Evidence marked `inferred` passes as `confirmed` does, and a key or a join needs no "
         "probe.",
         "Look at the `status` of the evidence. Run `fact probe generate` and take the results "
-        "in. " + STATUS_LISTS,
+        "in. " + STATUS_ARRAYS,
     ): [f"{HERE}::test_a_model_that_proves_nothing_passes", *MEASURED],
     (
         "Who wrote `confirmed` or `reviewed`.",
@@ -946,6 +961,10 @@ WITHOUT: dict[str, tuple[Callable[[Path], None], set[tuple[str, str]]]] = {
     "no such field": (
         _swap(ORDERS, "orders.users_id = users.id", "orders.nothing = users.id"),
         {("references", "missing_field")},
+    ),
+    "array as a key": (
+        _swap(USERS, "- name: id\n", "- name: id\n  repeated: true\n"),
+        {("references", "repeated_field")},
     ),
     "no such relationship": (
         lambda root: _write(

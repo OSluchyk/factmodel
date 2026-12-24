@@ -2,14 +2,17 @@
 
 A whole number is compared exactly, another number of size 1 or more to six decimal places, a
 smaller one to ``SMALL_DIGITS`` significant digits, and one below ``ZERO`` is 0. A float of size
-1 or more keeps the form 0.5.3 gave it. An integer and a ``Decimal`` do not pass through a float
-where it cannot hold them. NaN is the same as NaN, as ``EXCEPT`` has it on DuckDB, SQLite and
-PostgreSQL. ``1.0`` and ``True`` are the same, as before.
+1 or more keeps the form 0.5.3 gave it. An integer and a ``Decimal`` become a float only in a
+column one side returns as floats, as ``EXCEPT`` has it on DuckDB and PostgreSQL. NaN is the same
+as NaN, as ``EXCEPT`` has it on DuckDB, SQLite and PostgreSQL. ``1.0`` and ``True`` are the same,
+as before.
 """
 
 import importlib.util
 import math
+import os
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 import pytest
@@ -54,8 +57,17 @@ PAIRS: list[tuple[str, Any, Any, bool]] = [
     ("a large integer and its Decimal", 2**53 + 1, Decimal("9007199254740993.00"), True),
     ("a large integer and the next as a Decimal", 2**53, Decimal("9007199254740993.00"), False),
     ("2**53 and its float", 2**53, float(2**53), True),
-    ("2**53 + 1 and the float beside it", 2**53 + 1, float(2**53), False),
+    ("2**53 + 1 and the float it becomes", 2**53 + 1, float(2**53), True),
+    ("2**53 + 2 and a float it does not become", 2**53 + 2, float(2**53), False),
     ("whole numbers no float reaches", 10**400, 10**400 + 1, False),
+    ("a whole number no float reaches and a float", 10**400, 1e300, False),
+    ("a mean as NUMERIC and as DOUBLE", Decimal("42000000000.33333333"), 42000000000.333336, True),
+    (
+        "two Decimals of nine places below 2**33",
+        Decimal("1399927662.308176400"),
+        Decimal("1399927662.308177590"),
+        False,
+    ),
     ("a large Decimal and the next cent", *map(Decimal, ("1e15", "1000000000000000.01")), False),
     (
         "two large Decimals a cent apart",
@@ -95,14 +107,19 @@ PAIRS: list[tuple[str, Any, Any, bool]] = [
     ),
     ("a large Decimal and its float", Decimal("1234567890123.45"), 1234567890123.45, True),
     (
-        "a large Decimal and a float that cannot hold it",
+        "a large Decimal and the float it becomes",
         Decimal("1000000000000000.01"),
         1000000000000000.01,
-        False,
+        True,
     ),
     ("a Decimal between two sixth places and its float", Decimal("1.0000005"), 1.0000005, True),
+    ("a Decimal tie goes to the even place", Decimal("3.0000005"), Decimal(3), True),
+    ("a Decimal is rounded, not cut", Decimal("3.0000009"), Decimal("3.000001"), True),
+    ("two small Decimals", Decimal("0.00000032"), Decimal("0.00000041"), False),
     ("a Decimal NaN and NaN", Decimal("NaN"), NAN, True),
     ("a signalling NaN and NaN", Decimal("sNaN"), NAN, True),
+    ("a signalling NaN and a Decimal NaN", Decimal("sNaN"), Decimal("NaN"), True),
+    ("two Decimal infinities", Decimal("Infinity"), Decimal("Infinity"), True),
     ("a Decimal infinity and infinity", Decimal("-Infinity"), -math.inf, True),
 ]
 
@@ -146,27 +163,51 @@ def test_two_whole_numbers_are_the_same_only_when_equal(number: int, step: int) 
             assert same_rows([(left,)], [(right,)]) is (step == 0)
 
 
-@given(WHOLE.filter(lambda n: abs(n) >= 10**6), NEAR)
-def test_two_decimals_are_the_same_to_six_places_at_any_size(millionths: int, step: int) -> None:
-    left, right = (Decimal(f"{n}e-6") for n in (millionths, millionths + step))
-    if abs(millionths + step) >= 10**6:
-        assert same_rows([(left,)], [(right,)]) is (step == 0)
+def _six_places(number: Decimal) -> int:
+    """The number in millionths, a tie to the even one, with no float and no Decimal context."""
+    return round(Fraction(number) * 10**6)
 
 
-@given(st.integers(min_value=-(10**15), max_value=10**15), st.integers(min_value=0, max_value=20))
-def test_a_decimal_of_15_digits_is_the_same_as_its_float(digits: int, places: int) -> None:
-    number = Decimal(f"{digits}e-{places}")
-    if places <= 6 or abs(number) < compare.WIDE:
-        assert same_rows([(number,)], [(float(number),)])
+@given(
+    st.integers(min_value=-(10**40), max_value=10**40),
+    st.integers(min_value=0, max_value=9),
+    st.integers(min_value=-1500, max_value=1500),
+)
+def test_two_decimals_are_the_same_to_six_places_at_any_size(
+    n: int, places: int, step: int
+) -> None:
+    left, right = Decimal(f"{n}e-{places}"), Decimal(f"{n + step}e-{places}")
+    if min(abs(n), abs(n + step)) >= 10**places:
+        same = _six_places(left) == _six_places(right)
+        assert same_rows([(left,)], [(right,)]) is same
 
 
-@given(st.decimals(min_value=-compare.WIDE, max_value=compare.WIDE, allow_nan=False))
-def test_a_decimal_a_float_can_hold_to_six_places_keeps_its_form(number: Decimal) -> None:
-    assert compare._cell(number) == compare._cell(float(number))
+@given(st.one_of(WHOLE, st.decimals(allow_nan=False, min_value=-(10**30), max_value=10**30)))
+def test_a_number_is_the_same_as_the_float_it_becomes(number: int | Decimal) -> None:
+    assert same_rows([(number,)], [(float(number),)])
 
 
-def test_wide_is_where_a_float_stops_holding_six_places() -> None:
-    assert math.ulp(math.nextafter(compare.WIDE, 0)) < 1e-6 < math.ulp(compare.WIDE)
+# rows of each side, the same
+COLUMNS: list[tuple[str, list[Any], list[Any], bool]] = [
+    ("a float in another column", [(2**53, 0.5)], [(2**53 + 1, 0.5)], False),
+    ("a float in another row, on both sides", [(2**53,), (0.5,)], [(2**53 + 1,), (0.5,)], False),
+    ("floats on one side", [(2**53 + 1,), (3,)], [(float(2**53),), (3.0,)], True),
+    ("floats and a NULL on one side", [(2**53 + 1,), (None,)], [(float(2**53),), (None,)], True),
+    ("floats and other rows", [(2**53 + 1,), (3,)], [(float(2**53),), (4.0,)], False),
+    ("one row twice", [(2**53,), (2**53,), (1,)], [(2**53,), (1,), (1,)], False),
+    ("no row", [], [], True),
+    ("no row and one of NULL", [], [(None,)], False),
+]
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "same"), [c[1:] for c in COLUMNS], ids=[c[0] for c in COLUMNS]
+)
+def test_a_column_is_compared_as_floats_when_a_side_returns_floats(
+    left: list[Any], right: list[Any], same: bool
+) -> None:
+    assert same_rows(iter(left), iter(right)) is same
+    assert same_rows(iter(right), iter(left)) is same
 
 
 @given(LARGE, LARGE)
@@ -206,3 +247,22 @@ def test_the_local_run_and_the_script_tell_two_large_numbers_apart(
     assert not same_rows(fetch(mine), fetch(theirs))
     assert same_rows(fetch(mine), fetch(mine))
     assert fetch(compare.count_query(mine, theirs)) == [(1, 1, 1, 1)]
+
+
+def test_two_ways_to_write_a_mean_are_the_same_on_postgres() -> None:
+    """``AVG`` is a NUMERIC, and ``SUM / COUNT`` a DOUBLE by the cast the harness writes."""
+    dsn = os.environ.get("FACT_PG_DSN")
+    if dsn is None:
+        pytest.skip("needs FACT_PG_DSN")
+    values = "(VALUES (41000000000), (52000000000), (33000000001)) AS v(x)"
+    mean, ratio = (
+        compare.bind(f"SELECT {form} AS mean FROM {values}", {})
+        for form in ("AVG(v.x)", "SUM(v.x) / COUNT(v.x)")
+    )
+    left, right = (harness._fetch(dsn, compare.render(q, "postgres")) for q in (mean, ratio))
+    assert left is not None
+    assert right is not None
+    assert (type(left[0][0]), type(right[0][0])) == (Decimal, float)
+    assert same_rows(left, right)
+    counts = harness._fetch(dsn, compare.render(compare.count_query(mean, ratio), "postgres"))
+    assert counts == [(1, 1, 0, 0)]

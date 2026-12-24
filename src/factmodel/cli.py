@@ -1301,6 +1301,16 @@ def propose_joins_command(
     threshold: Annotated[
         float, typer.Option("--threshold", min=0.0, max=1.0, help="Least inclusion share.")
     ] = 0.999,
+    duplicate_share: Annotated[
+        float,
+        typer.Option(
+            "--duplicate-share",
+            min=0.0,
+            max=1.0,
+            help="Largest share of duplicate rows of a target that repeats and is still "
+            "measured; such a target is listed apart, never proposed.",
+        ),
+    ] = propose_module.DUPLICATE_SHARE,
     environment: EnvironmentOption = "prod",
     data_quality: DataQualityOption = "unknown",
     date: DateOption = None,
@@ -1308,13 +1318,22 @@ def propose_joins_command(
 ) -> None:
     """Measure, for every type-compatible column pair across tables, the share of the source
     column's distinct values that exist in a unique target column; write the candidates at or
-    above the threshold to drafts/<source>/joins.yaml."""
+    above the threshold to drafts/<source>/joins.yaml. An inclusion to a target that repeats
+    a little, or that has the shape of a row per version, is listed apart."""
     snap, session, pin, day = _propose_setup(root, source_id, snapshot, date, data_quality)
     keys_path = root / "drafts" / source_id / propose_module.KEYS_FILE
-    keys = propose_module.keys_from_document(load(keys_path).data) if keys_path.is_file() else {}
+    keys_doc = load(keys_path).data if keys_path.is_file() else None
+    keys = propose_module.keys_from_document(keys_doc)
     start = time.perf_counter()
     try:
-        candidates, skipped = propose_module.propose_joins(snap, session, threshold, keys)
+        candidates, skipped = propose_module.propose_joins(
+            snap,
+            session,
+            threshold,
+            keys,
+            duplicate_share,
+            pairs_searched=(keys_doc or {}).get("max_columns") == 2,
+        )
     except ValueError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from error
@@ -1337,3 +1356,5 @@ def propose_joins_command(
             f"  skipped target {table}.{column}: not unique, "
             f"{_n(non_null - distinct, 'duplicate row')} of {non_null}; no join to it is proposed"
         )
+    for line in propose_module.repeat_lines(session):
+        typer.echo(f"  {line}")

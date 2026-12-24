@@ -324,3 +324,27 @@ def test_the_shape_is_the_reason_when_both_cases_hold(tmp_path: Path, monkeypatc
     assert _propose(root, "joins").exit_code == 0
     reasons = [t["reason"] for t in _joins(root)["targets_that_repeat"]]
     assert reasons == ["row_per_version"]
+
+
+def _referred_to(persons: int, referred: int) -> str:
+    versions = [
+        (101 + p, f"{2020 + v}-01-0{p + 1}", None) for p in range(persons) for v in range(2)
+    ]
+    bills = [(901 + i, 101 + i % referred) for i in range(2 * referred)]
+    return f"""
+CREATE TABLE person_version (person_id INTEGER NOT NULL, valid_from DATE NOT NULL, valid_to DATE);
+INSERT INTO person_version VALUES {_values(versions)};
+CREATE TABLE bill (b_no INTEGER NOT NULL, b_person INTEGER NOT NULL);
+INSERT INTO bill VALUES {_values(bills)};
+"""
+
+
+def test_a_table_is_named_from_half_of_its_identifiers_on(tmp_path: Path, monkeypatch: Any) -> None:
+    for persons, referred, named in ((4, 2, True), (5, 2, False)):
+        root = _model(tmp_path / str(persons), monkeypatch, _referred_to(persons, referred))
+        assert _propose(root, "keys").exit_code == 0
+        assert _propose(root, "joins").exit_code == 0
+        doc = _joins(root)
+        # listed either way; a table that is not named may still hold a row per version
+        assert [t["from"] for t in doc["targets_that_repeat"]] == ["bill"]
+        assert ("rows_per_version" in doc) is named

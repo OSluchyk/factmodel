@@ -47,4 +47,5 @@ Dropping the uniqueness rule is no answer. Measured on that warehouse, inclusion
 ## Evidence
 
 - The warehouse above, `fact propose joins` before and after: 76 candidates both times, the same records. After: 15 inclusions to the identifier map (the 5 references of the data set's own list of 27 that were missed are among them), 16 to each of the two tables with a row per version, 3 to the reverse side of a real reference, 10 coincidences that the coverage shows (counts of a few values inside a dense number). `rows_per_version` names the two tables with a row per version and no other of the 22.
+- TPC-H: the same 30 candidates at scale factor 0.1 and 31 at scale factor 1, 469 queries for 436 and 412 for 385, nothing in either list.
 - `tests/propose/test_targets_that_repeat.py`.

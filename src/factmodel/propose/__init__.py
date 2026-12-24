@@ -111,6 +111,49 @@ def outside_range(source: str, source_field: str, target: str, target_field: str
     )
 
 
+def before(physical: str, pairs: Sequence[tuple[str, str]]) -> exp.Select:
+    """For every pair of date columns, the rows whose first is before the second."""
+    selects: list[exp.Expr] = []
+    for i, (a, b) in enumerate(pairs):
+        lt = exp.LT(this=build.column("t", a), expression=build.column("t", b))
+        selects.append(exp.alias_(exp.Sum(this=exp.Case(ifs=[exp.If(this=lt, true=exp.Literal.number(1))], default=exp.Literal.number(0))), f"before_{i}"))
+    return exp.select(*selects).from_(build.table(physical, "t"))
+
+
+def _starts_where_it_ends(n: exp.Expr, e: exp.Expr, dialect: str, timestamp: bool) -> exp.Expr:
+    """The next start is the end; or the day after it; or, for a timestamp, within a second."""
+
+    def plus(col: exp.Expr, unit: str) -> exp.Expr:
+        if dialect == "sqlite":
+            fmt = "%Y-%m-%d %H:%M:%f"
+            args = [exp.Literal.string(fmt), col.copy()]
+            return exp.Anonymous(this="STRFTIME", expressions=[*args, exp.Literal.string(f"+1 {unit}")] if unit else args)
+        if not unit:
+            return col.copy()
+        return exp.Add(this=col.copy(), expression=exp.Interval(this=exp.Literal.string("1"), unit=exp.var(unit.upper())))
+
+    day = exp.EQ(this=plus(n, ""), expression=plus(e, "day"))
+    if not timestamp:
+        return exp.paren(exp.or_(exp.EQ(this=n.copy(), expression=e.copy()), day))
+    close = exp.and_(exp.GTE(this=n.copy(), expression=e.copy()), exp.LTE(this=plus(n, ""), expression=plus(e, "second")))
+    return exp.paren(exp.or_(close, day))
+
+
+def chain(physical: str, field: str, start: str, ends: Sequence[str], dialect: str = "", timestamp: bool = False) -> exp.Select:
+    """Rows with a next row of the same value by start; among them, for each end column, the
+    rows whose next row starts at the end or at most a day after it."""
+    v, s = build.column("t", field), build.column("t", start)
+    nxt = exp.Window(this=exp.Lead(this=s.copy()), partition_by=[v.copy()], order=exp.Order(expressions=[exp.Ordered(this=s.copy(), nulls_first=False)]))
+    inner = exp.select(exp.alias_(s.copy(), "s"), exp.alias_(nxt, "n"), *(exp.alias_(build.column("t", e), f"e{i}") for i, e in enumerate(ends)))
+    inner = inner.from_(build.table(physical, "t")).where(_not_null([v, s]))
+    w = lambda c: exp.column(c, table="w")
+    out: list[exp.Expr] = [exp.alias_(exp.Count(this=w("n")), "next_rows")]
+    for i, _ in enumerate(ends):
+        on = exp.and_(exp.GT(this=w(f"e{i}"), expression=w("s")), _starts_where_it_ends(w("n"), w(f"e{i}"), dialect, timestamp))
+        out.append(exp.alias_(exp.Sum(this=exp.Case(ifs=[exp.If(this=on, true=exp.Literal.number(1))], default=exp.Literal.number(0))), f"follow_{i}"))
+    return exp.select(*out).from_(inner.subquery("w"))
+
+
 # Measurements ---------------------------------------------------------------------------------
 
 
@@ -149,9 +192,10 @@ class Session:
     not_unique: list[tuple[str, str, int, int]] = field(default_factory=list)
     # inclusions to a target that repeats, and the tables that may hold a row per version (D-052)
     repeats: list["RepeatingTarget"] = field(default_factory=list)
-    versions: list["VersionsHint"] = field(default_factory=list)
+    versions: list["Versions"] = field(default_factory=list)
     # inclusions that use only the low end of a target key (D-055)
     low: list["LowInTarget"] = field(default_factory=list)
+    version_queries: int = 0
 
     def one(self, query_id: str, query: exp.Select) -> dict[str, float] | None:
         sql = query.sql(dialect=self.dialect, identify=True)
@@ -386,49 +430,58 @@ def nearly_unique(column: ColumnStats, share: float) -> bool:
     return 0 < column.non_null - column.distinct <= bound
 
 
-def _version_shapes(
-    session: Session,
-    tables: Sequence[SnapshotObject],
-    stats: Mapping[str, Mapping[str, ColumnStats]],
-    pairs: Mapping[str, Sequence[tuple[str, ...]]],
-    pairs_searched: bool,
-) -> dict[tuple[str, str], tuple[str, tuple[str, ...]]]:
-    """Columns with the shape of a version identifier: (table, column) -> (the date column it
-    is unique with, the other date columns of the table).
+FOLLOW = Fraction(4, 5)
 
-    The column names a thing (integer or text), is never null and repeats; with one date or
-    timestamp column that is never null it forms a key; and the table holds a second date or
-    timestamp column. The key is read from the pairs already known. Where ``fact propose keys``
-    did not search the table for pairs (it declares a primary key, or no pair search was
-    run), the pair is measured here, one query each.
-    """
-    out: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {}
+
+@dataclass(frozen=True)
+class Versions:
+    object: str
+    fields: tuple[str, ...]
+    start: str
+    end: str
+    row_count: int
+    distinct: int
+    next_rows: int
+    follow: int
+    null_starts: int
+
+
+def _versions(session: Session, tables: Sequence[SnapshotObject], stats: Mapping[str, Mapping[str, ColumnStats]]) -> list[Versions]:
+    out: list[Versions] = []
     for obj in tables:
-        columns = stats[obj.name]
-        dates = [c for c in columns.values() if c.type_class in _DATES]
-        if len(dates) < 2:
+        cols = stats[obj.name]
+        dates = [c for c in cols.values() if c.type_class in _DATES and c.non_null]
+        ids = [c for c in cols.values() if c.type_class in _IDENTIFIERS and c.non_null == c.row_count and c.distinct < c.row_count]
+        pairs = [(a, b) for a in dates for b in dates if a is not b and a.type_class == b.type_class]
+        if not pairs or not ids:
             continue
-        rows = dates[0].row_count
-        searched = pairs_searched and not _declared(obj, ["primary_key"])
-        known = {frozenset(p) for p in pairs.get(obj.name, [])}
-        for c in columns.values():
-            if c.type_class not in _IDENTIFIERS or c.non_null != rows or c.distinct >= rows:
-                continue
-            for d in dates:
-                if d.non_null != rows or c.distinct * d.distinct < rows:
+        got = session.one(f"before-{slug(obj.name)}", before(obj.name, [(a.field, b.field) for a, b in pairs]))
+        if got is None:
+            continue
+        lt = {(a.field, b.field): int(got[f"before_{i}"] or 0) for i, (a, b) in enumerate(pairs)}
+        found: list[tuple[int, int, int, ColumnStats, ColumnStats, str]] = []
+        for c in ids:
+            for s in dates:
+                least = FOLLOW * (s.non_null - c.distinct)
+                if least <= 0 or c.distinct * (s.distinct - 1) < least:
                     continue
-                # a date column that is a key on its own makes every pair with it unique
-                unique = d.key or frozenset((c.field, d.field)) in known
-                if not unique and not searched:
-                    got = session.one(
-                        f"pair-{slug(obj.name)}-{slug(c.field)}-{slug(d.field)}",
-                        pair_stats(obj.name, [c.field, d.field]),
-                    )
-                    unique = got is not None and int(got["distinct"]) == rows
-                if unique:
-                    others = tuple(x.field for x in dates if x.field != d.field)
-                    out[(obj.name, c.field)] = (d.field, others)
-                    break
+                ends = [b.field for a, b in pairs if a is s and lt[(s.field, b.field)] >= least]
+                if not ends:
+                    continue
+                got = session.one(f"chain-{slug(obj.name)}-{slug(c.field)}-{slug(s.field)}", chain(obj.name, c.field, s.field, ends, session.dialect, s.type_class == "timestamp"))
+                if got is None or not got["next_rows"]:
+                    continue
+                n = int(got["next_rows"])
+                for i, e in enumerate(ends):
+                    k = int(got[f"follow_{i}"] or 0)
+                    if k and k >= FOLLOW * n:
+                        found.append((n, k, lt[(s.field, e)], c, s, e))
+        if not found:
+            continue
+        top = max(f[0] for f in found)
+        best = max((f for f in found if f[0] == top), key=lambda f: (f[1], f[2]))
+        same = [f for f in found if (f[0], f[4].field, f[5]) == (top, best[4].field, best[5])]
+        out.append(Versions(obj.name, tuple(f[3].field for f in same), best[4].field, best[5], best[3].row_count, best[3].distinct, top, best[1], best[4].row_count - best[4].non_null))
     return out
 
 
@@ -524,7 +577,10 @@ def propose_joins(
                 for c in columns.values()
                 if c.distinct < c.non_null <= 2 * c.distinct
             ]
-    shapes = _version_shapes(session, tables, stats, pairs, pairs_searched)
+    q0 = session.queries
+    session.versions = _versions(session, tables, stats)
+    session.version_queries = session.queries - q0
+    shapes = {(v.object, f) for v in session.versions for f in v.fields}
     candidates: list[JoinCandidate] = []
     cache: dict[tuple[str, str, str, str], tuple[int, int] | None] = {}
 
@@ -634,15 +690,6 @@ def propose_joins(
                                     total == next(iter(stats[src.name].values())).row_count,
                                 )
                             )
-    for (table, column), (date, others) in shapes.items():
-        found = [r for r in session.repeats if (r.target, r.target_field) == (table, column)]
-        if any(r.coverage >= REFERENCED for r in found):
-            target = stats[table][column]
-            session.versions.append(
-                VersionsHint(
-                    table, column, date, others, len(found), target.row_count, target.distinct
-                )
-            )
     return candidates, skipped
 
 
@@ -960,16 +1007,9 @@ def joins_document(
             )
         )
     versions = [
-        {
-            "object": v.object,
-            "field": v.field,
-            "unique_with": v.unique_with,
-            "other_dates": list(v.other_dates),
-            "row_count": v.row_count,
-            "distinct": v.distinct,
-            "included_columns": v.included_columns,
-        }
-        for v in sorted(session.versions, key=lambda v: (v.object, v.field))
+        {"object": v.object, "fields": list(v.fields), "start": v.start, "end": v.end, "row_count": v.row_count,
+         "distinct": v.distinct, "next_rows": v.next_rows, "follow": v.follow, "null_starts": v.null_starts}
+        for v in session.versions
     ]
     low = [
         {
@@ -1045,14 +1085,9 @@ def repeat_lines(session: Session) -> list[str]:
             f"{_n(len(found), 'column of another table is', 'columns of other tables are')} "
             "included in it, listed under targets_that_repeat, not proposed"
         )
-    for v in sorted(session.versions, key=lambda v: (v.object, v.field)):
-        lines.append(
-            f"{v.object} may hold a row per version: {v.field} repeats "
-            f"({v.distinct} values in {_n(v.row_count, 'row', 'rows')}), "
-            f"({v.field}, {v.unique_with}) is unique, other date columns: "
-            f"{', '.join(v.other_dates)}; if so, state keys.versions and keys.version_of on "
-            "the entity and join by the date; these counts do not say which"
-        )
+    for v in session.versions:
+        lines.append(f"{v.object} may hold a row per version: {', '.join(v.fields)} repeats ({v.distinct} values in {v.row_count} rows), ({v.start}, {v.end}): {v.follow} of {v.next_rows} next rows start where the one before ends; null starts {v.null_starts}")
+    lines.append(f"VERSION QUERIES {session.version_queries}")
     return lines
 
 

@@ -303,17 +303,20 @@ def row_count(physical: str) -> exp.Select:
     return exp.select(exp.alias_(_count(), "row_count")).from_(table(physical, "t"))
 
 
-def current_row_ties(physical: str, keys: Sequence[str], rule: exp.Expr) -> exp.Select:
-    cols = [column("t", k) for k in keys]
+def current_row_ties(
+    physical: str, keys: Sequence[str], rule: exp.Expr, alias: str = "t"
+) -> exp.Select:
+    """``alias`` is the name under which the rule reads the table."""
+    cols = [column(alias, k) for k in keys]
     inner = (
         exp.select(*cols)
-        .from_(table(physical, "t"))
+        .from_(table(physical, alias))
         .where(rule)
         .group_by(*cols)
         .having(exp.GT(this=_count(), expression=exp.Literal.number(1)))
     )
     # the rows the rule keeps: the ones that could have tied
-    read = exp.select(_count()).from_(table(physical, "t")).where(rule.copy())
+    read = exp.select(_count()).from_(table(physical, alias)).where(rule.copy())
     return exp.select(exp.alias_(_count(), "tied_keys"), _scalar(read, "rows_read")).from_(
         inner.subquery("d")
     )

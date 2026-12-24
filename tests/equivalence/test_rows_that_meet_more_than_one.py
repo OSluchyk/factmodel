@@ -9,6 +9,7 @@ visits 1 and 3 lie in two versions of person 1, visit 2 in one; every text is ju
 import json
 import shutil
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +139,13 @@ def _model(
     model = load_model(root)
     assert set(model.entities) == {"payment", "visit", "version"}
     return model
+
+
+def _change(root: Path, entity: str, edit: Callable[[dict[str, Any]], Any]) -> None:
+    path = root / "physical" / "entities" / f"{entity}.yaml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    edit(doc)
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
 
 def _repeats(model: Model) -> dict[str, list[str]]:
@@ -358,6 +366,106 @@ def test_each_form_is_flagged_when_the_engine_says_it_repeats_rows(
         model = _model(tmp_path / ("stated" if expected else "plain"), expected)
         found = tracing.trace(text, model.layers["visits"], model).repeated
         assert [f.split(" over ")[0] for f in found] == ([measure] if flagged else [])
+
+
+# --- a key the model says repeats -------------------------------------------------------------
+
+PERSON = "visit.person_id = version.person_id"
+STATE_7 = f"{PERSON} AND version.state = 7"
+BY_KEY = "SELECT version.{0}, SUM(visit.amount) FROM visit JOIN version ON {1} GROUP BY version.{0}"
+MIN_KEY = (
+    "SELECT SUM(visit.amount) FROM visit JOIN version ON {1} "
+    "WHERE version.{0} IN (SELECT MIN({0}) FROM version GROUP BY {2})"
+)
+BOTH = BY_KEY.format("person_id", STATE_7).replace(
+    "BY version.person_id", "BY version.person_id, version.state"
+)
+ONE = {"primary": ["sk"]}
+DUPLICATES = {"duplicate_keys": 1, "reason": "A row is loaded twice."}
+# name -> the join, the keys of version, the text, whether it repeats rows, whether it is flagged
+KEYS: dict[str, tuple[str, dict[str, Any], str, bool, bool]] = {
+    "by the primary key the join holds": (
+        PERSON,
+        {"primary": ["person_id"]},
+        BY_KEY.format("person_id", PERSON),
+        True,
+        True,
+    ),
+    "by a unique key the join holds": (
+        PERSON,
+        ONE | {"unique": [["person_id"]]},
+        BY_KEY.format("person_id", PERSON),
+        True,
+        True,
+    ),
+    "one row by the MIN of the key the join holds": (
+        PERSON,
+        {"primary": ["person_id"]},
+        MIN_KEY.format("person_id", PERSON, "person_id"),
+        True,
+        True,
+    ),
+    "by a key of two fields, one held by the source and one by a constant": (
+        STATE_7,
+        {"primary": ["person_id", "state"]},
+        BOTH,
+        True,
+        True,
+    ),
+    "by a key the join does not hold": (PERSON, ONE, BY_KEY.format("sk", PERSON), False, False),
+    "by a key of two fields, one of which the join does not hold": (
+        PERSON,
+        {"primary": ["person_id", "valid_from"]},
+        BY_KEY.format("person_id", PERSON).replace(
+            "BY version.person_id", "BY version.person_id, version.valid_from"
+        ),
+        False,
+        False,
+    ),
+    "one row by the MIN of a key the join does not hold": (
+        PERSON,
+        ONE,
+        MIN_KEY.format("sk", PERSON, "person_id"),
+        False,
+        False,
+    ),
+    "one row for each value the join holds, a constant among them": (
+        STATE_7,
+        ONE,
+        MIN_KEY.format("sk", STATE_7, "person_id, state"),
+        False,
+        False,
+    ),
+    # the rows of the test hold no such duplicate: the model says that the table does
+    "by a primary key with stated duplicates": (
+        PERSON,
+        ONE | {"expected": DUPLICATES},
+        BY_KEY.format("sk", PERSON),
+        False,
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", KEYS)
+def test_a_key_the_model_says_repeats_keeps_nothing_to_one_row(
+    tmp_path: Path, rows: sqlite3.Connection, name: str
+) -> None:
+    join, keys, text, repeats, flagged = KEYS[name]
+    met = rows.execute(f"SELECT DISTINCT visit.id, visit.amount FROM visit JOIN version ON {join}")
+    once = sum(amount for _, amount in met)
+    grouped = " GROUP BY version.sk" in text or "valid_from" in text
+    if not grouped:  # by a version, a visit counts once in each group it lies in
+        assert (sum(row[-1] for row in rows.execute(text)) != once) is repeats
+    _model(tmp_path)
+    root = tmp_path / "model"
+    _change(root, "version", lambda doc: doc["keys"].update(keys))
+    for expected, wanted in ((STATED, flagged), (None, False)):
+        link = _link("to-version", "version", join, "many_to_one", expected)
+        _change(root, "visit", lambda doc, link=link: doc.update(relationships=[link]))
+        model = load_model(root)
+        found = tracing.trace(text, model.layers["visits"], model).repeated
+        assert found == ((f"visit_amount over {JOIN}",) if wanted else ())
 
 
 # --- the commands and the gate ----------------------------------------------------------------

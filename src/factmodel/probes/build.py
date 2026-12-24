@@ -254,14 +254,20 @@ def fan_out_from(
     that met a target row: the ones that could have met two. ``repeated_rows`` is the number
     of source rows whose set met more than one."""
     cols = [column("s", k) for k in source_keys]
-    values = exp.select(*cols, exp.alias_(_count(), "c")).from_(table(source, "s"))
+    # the count stands beside the source fields: a name one of them has, in any letter case,
+    # would be read for the other
+    taken = {k.rpartition(".")[2].lower() for k in source_keys}
+    count = "c"
+    while count in taken:
+        count += "c"
+    values = exp.select(*cols, exp.alias_(_count(), count)).from_(table(source, "s"))
     if source_filters:
         values = values.where(exp.and_(*(f.copy() for f in source_filters)))
     values = values.group_by(*(c.copy() for c in cols))
     per_set = (
         exp.select(
             exp.alias_(_count(), "n"),
-            exp.alias_(exp.Max(this=exp.column("c", table="s")), "c"),
+            exp.alias_(exp.Max(this=exp.column(count, table="s")), "c"),
         )
         .from_(values.subquery("s"))
         .join(table(target, "t"), on=on)

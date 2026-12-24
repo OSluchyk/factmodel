@@ -14,7 +14,7 @@ of its items. The list changes no verdict and chooses no version number. An empt
 import json
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +41,8 @@ SQL = frozenset({"expression", "predicate", "join"})
 # what an entity file says that a query over the layer depends on
 ENTITY_KEYS = ("physical_name", "source", "class", "keys", "grain", "meaning", "status", "hazards")
 # keys that say how sure a fact is or how it is known, not what a query returns: a change of
-# them is listed under "other change", and a status that was reviewed under its own class
+# them is listed under "other change", and a status that was reviewed under its own class. One
+# exception is made for a join: see _repeats_source
 NOTED = frozenset({"status", "mechanism", "scope_admission", "expected"})
 # keys of a relationship that fact project computes; a released file holds none
 COMPUTED = frozenset(
@@ -306,6 +307,12 @@ def _relationship(release: Release, join: str) -> dict[str, Any] | None:
     return None
 
 
+def _repeats_source(relationship: dict[str, Any]) -> bool:
+    """Whether the relationship states source rows that meet more than one target row, which
+    changes what its cardinality promises (D-056). The size of the number does not."""
+    return "repeated_rows" in (relationship.get("expected") or {})
+
+
 def _hazards_on(release: Release, active: bool = True) -> dict[str, set[str]]:
     """Model reference (entity ID or join) to the hazards of the register that apply to it:
     the active ones, or all of them."""
@@ -444,7 +451,10 @@ def _layer(
                 what = "its relationship is no longer in the release"
                 out.append(Change(REMOVED, layer, element, what))
                 continue
-            out += _keys(layer, element, r_old, r_new, skip=("key", *COMPUTED))
+            found = _keys(layer, element, r_old, r_new, skip=("key", *COMPUTED))
+            if _repeats_source(r_old) != _repeats_source(r_new):
+                found = [replace(c, kind=MEANING) if c.what == "expected" else c for c in found]
+            out += found
             for ref in _refs(r_new):
                 named.setdefault(ref, []).append(element)
             registered(element, join)

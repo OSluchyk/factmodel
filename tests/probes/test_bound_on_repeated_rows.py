@@ -5,16 +5,18 @@ person 1.
 """
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 import jsonschema
 import pytest
+import sqlglot
 from pydantic import ValidationError
 
 from factmodel.adapters.sql import measure
 from factmodel.model.types import Probe
-from factmodel.probes import NESTED_BOUND, NOT_ONE, Skipped, render
+from factmodel.probes import NESTED_BOUND, NOT_ONE, Skipped, build, render
 from factmodel.probes.intake import in_range
 from tests.probes.test_fan_out_of_a_range_join import (
     RANGE,
@@ -136,3 +138,20 @@ def test_a_join_with_no_equality_takes_the_bound_too() -> None:
     assert skipped == []
     assert probes[PROBE].expected is not None
     assert probes[PROBE].expected["repeated_rows"].max == 5
+
+
+@pytest.mark.parametrize("names", [("c",), ("C",), ("c", "CC"), ("n",), ("f",)])
+def test_a_source_field_named_as_an_alias_of_the_query_is_not_read_for_the_count(
+    names: tuple[str, ...],
+) -> None:
+    """Five source rows with the values 7, 7, 7, 8 and 9; two target rows hold 7."""
+    on = sqlglot.parse_one(" AND ".join(f't."{name}" = s."{name}"' for name in names))
+    query = build.fan_out_from("source_rows", "target_rows", on, names).sql("sqlite", identify=True)
+    fields = ", ".join(f'"{name}" INTEGER' for name in names)
+    conn = sqlite3.connect(":memory:")
+    for table, values in (("source_rows", (7, 7, 7, 8, 9)), ("target_rows", (7, 7, 8))):
+        conn.execute(f"CREATE TABLE {table} ({fields})")
+        marks = ", ".join("?" * len(names))
+        rows = [(value,) * len(names) for value in values]
+        conn.executemany(f"INSERT INTO {table} VALUES ({marks})", rows)
+    assert conn.execute(query).fetchall() == [(2, 2, 3)]

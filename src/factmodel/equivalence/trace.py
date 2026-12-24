@@ -457,9 +457,30 @@ def _plain(source: Scope, names: _Names) -> str | None:
     return names.entities.get(tables[0].name.lower())
 
 
-def _keys(model: Model, entity: str) -> list[frozenset[str]]:
-    keys = model.entities[entity].keys
-    return [frozenset(f.lower() for f in key) for key in [keys.primary, *(keys.unique or [])]]
+Keys = dict[str, list[frozenset[str]]]
+
+
+def _keys(model: Model) -> Keys:
+    """Entity -> its keys, primary and unique, without those the model says repeat for the
+    target of a join with rows known to meet more than one target row (D-056): a key the join
+    holds in full, since the target rows of one source row then share its value, and a primary
+    key with a stated number of duplicates (``keys.expected``, D-025)."""
+    out = {
+        entity.id: [
+            frozenset(f.lower() for f in key)
+            for key in [entity.keys.primary, *(entity.keys.unique or [])]
+        ]
+        for entity in model.entities.values()
+    }
+    for edge in fan_out.edges(model, model.relationships)[0]:
+        if not edge.repeats_source or edge.target not in out:
+            continue
+        keys = model.entities[edge.target].keys
+        text = model.relationships[edge.ref][1].join
+        shared = _shared_columns(edge, text) if isinstance(text, str) else frozenset()
+        known = frozenset(f.lower() for f in keys.primary) if keys.expected is not None else None
+        out[edge.target] = [k for k in out[edge.target] if not k <= shared and k != known]
+    return out
 
 
 def _one_row(
@@ -467,14 +488,15 @@ def _one_row(
     own: dict[str, str],
     base: dict[int, Column],
     names: _Names,
-    model: Model,
+    keys: Keys,
     summed_again: bool = False,
 ) -> dict[str, list[frozenset[str]]]:
     """Entity -> the sets of its columns for each value of which this SELECT keeps at most one
     of its rows. An empty set: at most one row in all, or in each group. Two forms are read:
-    a GROUP BY that holds a key of the entity, and its key compared in WHERE or ON with the
-    MIN or MAX of the key per group (``_one_per_group``). A GROUP BY keeps the rows, it only
-    parts them: it counts only when no outer query adds up the groups' aggregates again."""
+    a GROUP BY that holds a key of the entity (``keys``), and its key compared in WHERE or ON
+    with the MIN or MAX of the key per group (``_one_per_group``). A GROUP BY keeps the rows,
+    it only parts them: it counts only when no outer query adds up the groups' aggregates
+    again."""
     out: dict[str, list[frozenset[str]]] = {}
     group = select.args.get("group")
     if group is not None and not summed_again:
@@ -484,20 +506,20 @@ def _one_row(
                 entity, name = base[id(node)]
                 grouped.setdefault(entity, set()).add(name.lower())
         for entity, fields in grouped.items():
-            if any(key <= fields for key in _keys(model, entity)):
+            if any(key <= fields for key in keys[entity]):
                 out.setdefault(entity, []).append(frozenset())
     conditions = [select.args["where"].this] if select.args.get("where") else []
     conditions += [j.args["on"] for j in select.args.get("joins") or [] if j.args.get("on")]
     for condition in conditions:
         for part in _conjuncts(condition):
-            found = _one_per_group(part, own, base, names, model)
+            found = _one_per_group(part, own, base, names, keys)
             if found is not None:
                 out.setdefault(found[0], []).append(found[1])
     return out
 
 
 def _one_per_group(
-    part: exp.Expr, own: dict[str, str], base: dict[int, Column], names: _Names, model: Model
+    part: exp.Expr, own: dict[str, str], base: dict[int, Column], names: _Names, keys: Keys
 ) -> tuple[str, frozenset[str]] | None:
     """``<key> IN (SELECT MIN|MAX(<key>) ...)`` or ``<key> = (SELECT MIN|MAX(<key>) ...)``
     over the same entity: at most one row of it for each value of the subquery's GROUP BY
@@ -523,9 +545,7 @@ def _one_per_group(
     agg = inner.selects[0].unalias()
     if not isinstance(agg, exp.Min | exp.Max) or not isinstance(agg.this, exp.Column):
         return None
-    if agg.this.name.lower() != name.lower() or frozenset({name.lower()}) not in _keys(
-        model, entity
-    ):
+    if agg.this.name.lower() != name.lower() or frozenset({name.lower()}) not in keys[entity]:
         return None
     alias = source.alias_or_name
     group = inner.args.get("group")
@@ -594,20 +614,27 @@ def _many_side(edge: fan_out.Edge) -> str | None:
     return None
 
 
-def _equal_columns(edge: fan_out.Edge, text: str) -> frozenset[str]:
-    """The columns of the target that the join holds equal to a value of the source row."""
+def _shared_columns(edge: fan_out.Edge, text: str) -> frozenset[str]:
+    """The columns of the target in which all the rows one source row meets hold one value: the
+    join holds them equal to a value of the source row or to a constant."""
     try:
-        pairs = join_text.parts(text, edge.source, edge.target).pairs
+        parts = join_text.parts(text, edge.source, edge.target)
     except join_text.JoinError:
         return frozenset()
-    return frozenset(b.name.lower() for _, b in pairs if isinstance(b, exp.Column))
+    held = [column for _, column in parts.pairs]
+    for part in parts.target_filters:
+        if isinstance(part, exp.EQ):
+            for column, value in ((part.this, part.expression), (part.expression, part.this)):
+                if next(value.find_all(exp.Column), None) is None:
+                    held.append(column)
+    return frozenset(c.name.lower() for c in held if isinstance(c, exp.Column))
 
 
 def _still_repeating(
     declared: list[fan_out.Edge],
     kept: dict[str, list[frozenset[str]]],
     many_columns: dict[str, frozenset[str]],
-    equal_columns: dict[str, frozenset[str]],
+    shared_columns: dict[str, frozenset[str]],
 ) -> list[fan_out.Edge]:
     """The joins that repeat rows when the SELECT keeps the rows ``kept`` names (``_one_row``),
     each with the direction it still does it in: a side kept to one row per join key repeats
@@ -618,7 +645,7 @@ def _still_repeating(
 
     out = []
     for e in declared:
-        again = e.repeats_source and not one(e.target, equal_columns.get(e.ref, frozenset()))
+        again = e.repeats_source and not one(e.target, shared_columns.get(e.ref, frozenset()))
         if not one(_many_side(e), many_columns.get(e.ref, frozenset())):
             out.append(replace(e, repeats_source=again))
         elif any(d.repeats_source for d in declared):
@@ -638,14 +665,15 @@ def _repeated(
     tests). A join whose many side this SELECT keeps to one row per join key, or per group,
     repeats nothing. A join that states source rows known to meet more than one target row
     repeats the rows of its source too (D-056), unless this SELECT keeps the target to one row
-    for each value the join holds it equal to, or per group. Anything else (another derived
+    for each value the join holds it equal to, or per group, by a key the model does not say
+    repeats (``_keys``). Anything else (another derived
     table, a table of an outer query, COUNT(*), one entity named twice) is not evaluated and
     never reported."""
     wanted = [(m, _aggregates(m, names)) for m in layer.measures or [] if fan_out.row_sensitive(m)]
     candidates, _ = fan_out.edges(model, layer.joins or [])
     conditions: dict[str, list[str] | None] = {}
     many_columns: dict[str, frozenset[str]] = {}
-    equal_columns: dict[str, frozenset[str]] = {}
+    shared_columns: dict[str, frozenset[str]] = {}
     for e in candidates:
         if join_form(e.ref, model) != "condition":
             continue
@@ -659,7 +687,8 @@ def _repeated(
             if many is not None and names.entities.get(col.table.lower()) == many
         )
         if e.repeats_source:
-            equal_columns[e.ref] = _equal_columns(e, text)
+            shared_columns[e.ref] = _shared_columns(e, text)
+    keys = _keys(model)
     found: set[str] = set()
     for scope in scopes:
         select = scope.expression
@@ -722,10 +751,10 @@ def _repeated(
         for col in select.find_all(exp.Column):
             here(col)  # a GROUP BY or IN column: its base, where it has one
 
-        kept = _one_row(select, own, base, names, model)
-        alone = _still_repeating(declared, kept, many_columns, equal_columns)
-        kept = _one_row(select, own, base, names, model, summed_again=True)
-        again = _still_repeating(declared, kept, many_columns, equal_columns)
+        kept = _one_row(select, own, base, names, keys)
+        alone = _still_repeating(declared, kept, many_columns, shared_columns)
+        kept = _one_row(select, own, base, names, keys, summed_again=True)
+        again = _still_repeating(declared, kept, many_columns, shared_columns)
         for node in _aggregate_nodes(scope):
             kind = _kind(node)
             if kind is None or not here(node):

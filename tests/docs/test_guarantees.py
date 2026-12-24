@@ -77,6 +77,7 @@ PRINTS = "equivalence/test_fingerprint.py"
 SECOND = "gate/test_second_path.py"
 REPEATED = "equivalence/test_repeated_reference.py"
 UNANSWERED = "gate/test_unanswered_repeat.py"
+OTHER_GRAIN = "gate/test_unanswered_grain.py"
 DROPPED = "equivalence/test_dropped_reference.py"
 DROPPED_GRID = "equivalence/test_dropped_grid.py"
 NO_ROW = "equivalence/test_reference_read_no_row.py"
@@ -417,6 +418,18 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
+        "In each `reviewed` layer a hazard named by each measure that aggregates only values of "
+        "another entity than the one of its grain, where the joins repeat the rows of that "
+        "entity: it says that one row is meant to count many times.",
+        "layers",
+    ): (
+        "unanswered_grain",
+        [
+            f"{OTHER_GRAIN}::test_the_wrong_total_is_proven_and_only_this_code_stops_it",
+            f"{HARD}[layer-other-grain-unanswered]",
+        ],
+    ),
+    (
         "For each `reviewed` layer an accepted run that counts as passed no item whose "
         "reference joins an entity it reads no field of, by an inner join that the model does "
         "not show to keep every row.",
@@ -715,6 +728,24 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{UNANSWERED}::test_an_answer_is_not_tried_on_rows",
         f"{UNANSWERED}::test_a_rule_that_leaves_one_row_is_not_read[the current-row rule]",
         f"{UNANSWERED}::test_a_draft_is_not_stopped",
+    ],
+    (
+        "That the grain a measure states is the one it counts at.",
+        "The gate asks for a hazard when every value a measure aggregates is of another entity "
+        "whose rows the joins repeat, and reads no more of the hazard: one about something else "
+        "passes (D-064). It does not see a measure that reads any field of its grain beside such "
+        "a value, such as `SUM(person.points) / COUNT(DISTINCT visit.id)`; a count of rows that "
+        "is meant as a count of persons, such as `SUM(CASE WHEN person.state = 'A' THEN 1 ELSE 0 "
+        "END)` at the grain of a visit; or `SUM(DISTINCT person.points)`, which counts two "
+        "persons with the same points once. It reads the declared cardinality of the joins. A "
+        "layer that is not `reviewed` passes with no hazard.",
+        "Read the measures in `fact lookup --layer`, each with its expression and its grain, and "
+        "ask of each which rows it counts once. Count things with `count_distinct` over their "
+        "key. `fact status` lists the measures the gate asks about, of a draft too.",
+    ): [
+        f"{OTHER_GRAIN}::test_a_wrong_count_the_rule_does_not_see",
+        f"{OTHER_GRAIN}::test_a_hazard_about_something_else_passes",
+        f"{OTHER_GRAIN}::test_a_draft_is_not_stopped_and_fact_status_lists_it",
     ],
     (
         "That the consumer's own SQL repeats no rows.",

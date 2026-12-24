@@ -1,0 +1,8 @@
+{
+  "failed": [],
+  "project": "written",
+  "status_contains": [
+    "employment (reviewed): 3 references; without the join 0; unverified 1",
+    "unverified: areas-with-none: employment.in-area: areas is read, and the query keeps the rows of areas that no row of employment meets"
+  ]
+}

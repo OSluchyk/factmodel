@@ -1,0 +1,9 @@
+id: areas-with-none
+request:
+  kind: count
+  of: areas without employment
+reference: >-
+  SELECT COUNT(*)
+  FROM areas
+  WHERE NOT EXISTS (SELECT 1 FROM employment WHERE employment.area_code = areas.area_code AND employment.year >= areas.valid_from AND (areas.valid_to IS NULL OR employment.year < areas.valid_to))
+mode: same_rows

@@ -4,6 +4,14 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **A reference that keeps the versions no fact meets is named as unverified (D-066, #219).** The check of D-062 asked whether a reference holds the join that picks the rows of an entity. A reference can hold it as the layer declares it and keep the rows the join leaves out: `person LEFT JOIN visit`, or `NOT EXISTS` over the join. On 2,000 made-up persons "persons with no visit" gave 4,015 versions for 1,736 persons; the consumer with the same query agreed, the run was proven, the gate passed, and no line named the item. Now such an item is `unverified`, with the reason `the query keeps the rows of person that no row of visit meets`, in `fact equivalence run`, its report, `fact status` and the `not checked` line of the gate. It is a warning: the outcome stands, and no run or gate fails on it.
+
+  What decides is whether such a row can change the answer, not the kind of the join. An inner join, a `LEFT JOIN` from `visit`, and an outer join with a later condition that takes the row out again (`visit.id IS NOT NULL`, `visit.amount > 10`, `COUNT(visit.id) > 0`) are asked nothing. The query is followed on its text, so some right references are named: a sum by state over `person LEFT JOIN visit` is right in its totals and may show a state that no visit meets. A form the check does not read is named with a reason of its own.
+
+  What changes for a model that exists: nothing before a layer states `rows: picked_by_join`, which no released version reads. Ask a question about things without a fact in a layer that reads the entity with `rows: current` or `rows: all_versions`.
+
+  Open limits: a second read of the entity without the join, by another alias, in a branch of a `UNION` or as the list that `EXCEPT` or `NOT IN` takes from, is not seen (#220). The consumer's own SQL is not read.
+
 - **The `current_row_ties` probe runs for a rule that names its entity (#217).** With `current_row_rule: genre.valid_to IS NULL` the probe read the table as `t` and kept `genre` in the rule, so the engine answered `no such column: genre.valid_to`. A rule with a subquery that compares a row with the current one (`valid_from = (SELECT MAX(g.valid_from) FROM genre_history g WHERE g.genre_id = genre.genre_id)`) has to give a name, and the only one that ran was `t`, the alias inside the probe; the dbt export asks for a result of that probe (D-061). Now the probe reads the table under the name the rule gives it, the ID of the entity or the name of the table; a table of a subquery with that name still comes first, as in the engine.
 
   A rule that gives its table two names, or that reads another entity outside a subquery, has no probe any more, since no engine can apply it: `fact probe generate` lists it as skipped with the reason.
@@ -89,7 +97,7 @@ Newest first. Every entry says what changed and why.
 
   What changes for a model that exists: nothing before a layer states `rows: picked_by_join`, which no released version reads. In a layer that does, write the join in each reference as the layer declares it. For a question about every version, make a layer of its own that says `rows: all_versions` on the entity (D-063, above).
 
-  Open limits: the trace does not compare conditions, so a join on the identifier alone, which reads every version, is only named as unverified. It reads the query as a whole: a reference that holds the join in one place and reads the entity alone in another, by a second alias, in a subquery or in a branch of a `UNION`, passes. So does one whose outer join keeps the versions no row meets, one with the join in a `NOT EXISTS`, and one with a condition beside the join. The consumer's own SQL is not read.
+  Open limits: the trace does not compare conditions, so a join on the identifier alone, which reads every version, is only named as unverified. It reads the query as a whole: a reference that holds the join in one place and reads the entity alone in another, by a second alias, in a subquery or in a branch of a `UNION`, passes. So does one with a condition beside the join. The consumer's own SQL is not read.
 
   A reference that gives two tables of one `SELECT` the same alias ended `fact equivalence run` with a traceback. The trace now takes it as SQL it cannot read.
 

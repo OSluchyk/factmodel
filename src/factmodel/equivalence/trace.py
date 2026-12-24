@@ -19,7 +19,7 @@ measure match is weak: every field of the expression occurs and, when the measur
 its function occurs.
 """
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -29,6 +29,7 @@ from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from factmodel.core import derived, fan_out
+from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model import joins as join_text
 from factmodel.model.loader import Model
 from factmodel.model.types import Concept, Layer, Measure
@@ -68,7 +69,8 @@ class Trace:
     # '<join>: <why>': an entity whose rows this join picks is read, and the entity the join
     # comes from is not (D-062)
     unpicked: tuple[str, ...] = ()
-    # '<join>: <why>': the trace cannot tell whether such an entity is read through its join
+    # '<join>: <why>': the trace cannot tell whether such an entity is read through its join, or
+    # the query keeps rows of it that the join leaves out (D-066)
     unverified: tuple[str, ...] = ()
     outside_layer: tuple[str, ...] = ()
     unknown_tables: int = 0
@@ -363,16 +365,6 @@ def _sql(node: exp.Expr) -> str:
     return node.transform(sort_sides).sql()
 
 
-def _conjuncts(node: exp.Expr) -> Iterator[exp.Expr]:
-    while isinstance(node, exp.Paren):
-        node = node.this
-    if isinstance(node, exp.And):
-        yield from _conjuncts(node.this)
-        yield from _conjuncts(node.expression)
-    else:
-        yield node
-
-
 def _model_columns(node: exp.Expr, names: _Names) -> dict[int, Column] | None:
     """Columns of a layer expression, already written as entity.field."""
     out: dict[int, Column] = {}
@@ -390,7 +382,7 @@ def _layer_condition(text: str, names: _Names, bare: bool = False) -> list[str] 
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return None
     parts = []
-    for part in _conjuncts(tree):
+    for part in conjuncts(tree):
         columns = _model_columns(part, names)
         canonical = _canonical(part, columns, bare) if columns is not None else None
         if canonical is None:
@@ -546,7 +538,7 @@ def _one_row(
     conditions = [select.args["where"].this] if select.args.get("where") else []
     conditions += [j.args["on"] for j in select.args.get("joins") or [] if j.args.get("on")]
     for condition in conditions:
-        for part in _conjuncts(condition):
+        for part in conjuncts(condition):
             found = _one_per_group(part, own, base, names, keys)
             if found is not None:
                 out.setdefault(found[0], []).append(found[1])
@@ -588,7 +580,7 @@ def _one_per_group(
     if not all(isinstance(c, exp.Column) and c.table in (alias, "") for c in columns):
         return None
     where = inner.args.get("where")
-    for tie in _conjuncts(where.this) if where is not None else []:
+    for tie in conjuncts(where.this) if where is not None else []:
         sides = (tie.this, tie.expression) if isinstance(tie, exp.EQ) else ()
         if len(sides) == 2 and all(isinstance(side, exp.Column) for side in sides):
             mine = [c for c in sides if c.table == alias]
@@ -767,7 +759,7 @@ def _repeated(
 
         parts: set[str] = set()
         for condition in _conditions(scope):
-            for part in _conjuncts(condition):
+            for part in conjuncts(condition):
                 if here(part):
                     canonical = _canonical(part, base, bare=True)
                     if canonical is not None:
@@ -902,7 +894,7 @@ def _dropped(
                 left = (j.side or "").upper() == "LEFT"
                 spots.append((j.this.alias_or_name if left else "", on))
         for spot, condition in spots:
-            for part in _conjuncts(condition):
+            for part in conjuncts(condition):
                 if here(part):
                     canonical = _canonical(part, base, bare=True)
                     if canonical is not None:
@@ -1036,12 +1028,75 @@ def _not_followed(tree: exp.Expr, scopes: list[Scope], read: list[Scope]) -> lis
     return out
 
 
+def _keeps_unmet(
+    ref: str, scopes: list[Scope], resolver: _Resolver, names: _Names, model: Model
+) -> bool | None:
+    """Whether the query keeps rows of the target of ``ref`` that no row of its source meets
+    (D-066). Each table of the target that stands beside a table of the source in the whole
+    condition of the join is followed on its own (``unmet``); one read without that condition is
+    not judged. None when no two tables hold the condition, or the walk does not read the query."""
+    owner, relationship = model.relationships[ref]
+    target = relationship.targets[0]
+    label: dict[int, str] = {}
+    places: list[tuple[Scope, str, str]] = []  # a table of the target: its SELECT, alias, label
+    others: dict[str, str] = {}  # the label of a table of the source -> its alias
+    for scope in scopes:
+        beside = joined(scope)
+        for alias, source in scope.sources.items():
+            if isinstance(source, exp.Table):
+                name = label.setdefault(id(source), f"t{len(label)}")
+                entity = names.entities.get(source.name.lower())
+                if entity == target and alias in beside:
+                    places.append((scope, alias, name))
+                elif entity == owner.id:
+                    others[name] = alias
+    texts: dict[int, str] = {}
+    for scope in scopes:
+        where = scope.expression.args.get("where")
+        conditions = [j.args.get("on") for j in scope.find_all(exp.Join)]
+        for condition in [*conditions, where.this if where is not None else None]:
+            for part in conjuncts(condition) if condition is not None else ():
+                columns: dict[int, Column] = {}
+                for col in part.find_all(exp.Column):
+                    resolver.column(scope, col)
+                    table = label.get(id(resolver.source(scope, col.table)))
+                    if table is not None and id(col) in resolver.direct:
+                        columns[id(col)] = (table, resolver.direct[id(col)][1])
+                text = _canonical(part, columns)
+                if text is not None:
+                    texts[id(part)] = text
+    declared = [
+        (part, _model_columns(part, names) or {})
+        for part in conjuncts(sqlglot.parse_one(str(relationship.join)))
+    ]
+    answers: list[bool | None] = []
+    for scope, alias, name in places:
+        needs = []
+        for other in others:
+            here = {target: name, owner.id: other}
+            parts = [
+                _canonical(part, {k: (here[entity], f) for k, (entity, f) in columns.items()})
+                for part, columns in declared
+            ]
+            needs.append(frozenset(p for p in parts if p is not None))
+        if not any(need <= set(texts.values()) for need in needs):
+            continue
+        try:
+            answers.append(Walk(scopes, texts, needs, set(others.values())).keeps(scope, alias))
+        except Unfollowed:
+            answers.append(None)
+    if True in answers:
+        return True
+    return None if None in answers or not answers else False
+
+
 def _picked(
     layer: Layer,
     model: Model,
     tables: set[_Table],
     lost: set[_Table],
     joins: tuple[set[str], set[str]],
+    keeps: Callable[[str], bool | None],
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """How the query reads each entity whose rows a join of the layer picks (D-062): what it
     is known to miss, and what cannot be told. ``joins`` holds the joins of the query as
@@ -1050,9 +1105,10 @@ def _picked(
     picks its rows, as the layer declares it. The join in another form may pick the same rows or
     others; the trace does not compare conditions, so that is not known. Without the entity the
     join comes from there is no such join. That is known when every table of the query is the
-    table of an entity of the model and none may be the table of that entity. The whole query is
-    read at once: a query that holds the join in one place and reads the entity alone in another
-    misses nothing here."""
+    table of an entity of the model and none may be the table of that entity. Where the join is as
+    declared, ``keeps`` says whether the query keeps rows of the entity it leaves out (D-066). The
+    whole query is read at once: a query that holds the join in one place and reads the entity
+    alone in another misses nothing here."""
     missing, unverified = set(), set()
     listed = {e.entity for e in layer.entities}
     read = {t.entity for t in tables}
@@ -1076,7 +1132,13 @@ def _picked(
             why = "no one join" if ref is None else "a join whose condition the trace cannot read"
             unverified.add(f"{ref or entity}: {entity} is read, and {why} picks its rows")
         elif ref in joins[0]:
-            continue
+            kept = keeps(ref)
+            rows = f"the rows of {entity} that no row of {source} meets"
+            if kept is None:
+                why = f"the trace cannot tell whether the query keeps {rows}"
+                unverified.add(f"{ref}: {entity} is read, and {why}")
+            elif kept:
+                unverified.add(f"{ref}: {entity} is read, and the query keeps {rows}")
         elif ref in joins[1]:
             unverified.add(
                 f"{ref}: {entity} is read, and the join is not written as the layer declares it"
@@ -1166,7 +1228,7 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
     direct: set[str] = set()
     for scope in scopes:
         for condition in _conditions(scope):
-            for part in _conjuncts(condition):
+            for part in conjuncts(condition):
                 canonical = _canonical(part, resolver.direct)
                 if canonical is not None:
                     direct.add(canonical)
@@ -1219,7 +1281,14 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
     if every:
         lost = {names.table(t) for t in _not_followed(qualified, every, scopes)}
         joins = (set(as_declared), set(otherwise))
-        unpicked, unverified = _picked(layer, model, named, lost, joins)
+        unpicked, unverified = _picked(
+            layer,
+            model,
+            named,
+            lost,
+            joins,
+            lambda ref: _keeps_unmet(ref, scopes, resolver, names, model),
+        )
     else:  # a statement that is no query
         unpicked, unverified = (), _nothing_read(layer, model)
     return Trace(

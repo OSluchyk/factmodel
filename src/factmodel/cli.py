@@ -912,7 +912,7 @@ def equivalence_run(
     if result.picked is not None and result.picked.unverified:
         typer.echo(
             f"unverified (D-062): {', '.join(result.picked.unverified)}; the trace cannot tell "
-            "whether the reference reads an entity through the join that picks its rows"
+            "whether the reference reads only the rows of an entity that its join picks"
         )
     if result.regressions:
         typer.echo(f"regressions against the accepted run: {', '.join(result.regressions)}")

@@ -13,7 +13,8 @@ Consumer `measure-sql`, source `qcew-sqlite` (sqlite), 2026-12-22.
 
 Share passing in same_rows or same_predicate: 1.000; threshold 0.9 (D-021): proven.
 Unexplained failures: none
-Items whose reference read no row: 0 of 43. The reference returned no row, or no value in any row (NULL, or a COUNT of 0): the item compared no value. The verdict does not read this count.
+Items whose reference read no row: 0 of 43. The reference returned no row, or no value in any row (NULL, or a COUNT of 0): the item compared no value. In same_rows and same_count such an item is empty, not a pass, unless it is marked expect: empty (D-043).
+Empty items: none
 Items for which the run could not tell whether the reference read a row: none
 
 | Item | Mode | Outcome | Detail | Explained by |

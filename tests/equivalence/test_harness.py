@@ -457,7 +457,9 @@ def test_a_row_count_that_is_missing_or_not_a_count_is_an_error(
     stamp = _stamp_line(harness.script(root, load_model(root), "employment", "sqlite"))
     results = tmp_path / "results.jsonl"
     row = json.dumps({"item": item, "measurement": measurement})
-    results.write_text(f"{stamp}\n{row}\n", encoding="utf-8")
+    # the count that says the reference read a row: without it no item passes (D-043)
+    read = json.dumps({"reference": item, "measurement": {"reference_values": 1}})
+    results.write_text(f"{stamp}\n{read}\n{row}\n", encoding="utf-8")
     owner = harness.from_results(
         root,
         load_model(root),

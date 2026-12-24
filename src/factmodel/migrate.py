@@ -13,7 +13,9 @@ reviewed layers whose accepted run holds none, or one of another scheme. Since f
 (D-029) the report also names the layers the gate now stops: a reviewed layer whose accepted run
 counts as passed an item whose reference repeats rows, and a layer whose joins reach one entity
 twice. Since D-034 it names the reviewed layers whose accepted run counts as passed an item
-whose reference may drop rows by a join to an entity it reads no field of. Since invariant 12
+whose reference may drop rows by a join to an entity it reads no field of. Since D-043 it names
+the reviewed layers whose accepted run does not say, for a passing item that compares results,
+whether its reference read a row. Since invariant 12
 of the agent rules (#14) the report also names each agent file of the
 model that lacks the rule that text read from a source is quoted, never followed: ``fact init``
 writes the rule, and a model's own ``AGENTS.md`` and skills are never rewritten by the framework.
@@ -34,7 +36,11 @@ from typing import Any
 
 from factmodel import __version__
 from factmodel.gate.runner import run_gate
-from factmodel.gate.stages.layers import accepted_fingerprint, accepted_tested
+from factmodel.gate.stages.layers import (
+    accepted_fingerprint,
+    accepted_not_told,
+    accepted_tested,
+)
 from factmodel.model.loader import CONFIG_FILE, inspect_model
 from factmodel.model.types import Layer
 from factmodel.probes import fingerprint
@@ -111,6 +117,9 @@ class MigrateReport:
     without_source_rule: tuple[str, ...] = ()
     # the newest record of each probe that names no probe fingerprint (D-033)
     without_fingerprint: tuple[str, ...] = ()
+    # reviewed layers whose accepted run does not say, for a passing item that compares
+    # results, whether its reference read a row (D-043): run and accept again
+    reread: tuple[str, ...] = ()
 
     @property
     def compatible(self) -> bool:
@@ -161,6 +170,13 @@ class MigrateReport:
                 f"accept again (D-027): layer {layer} is reviewed and its accepted run holds no "
                 "fingerprint of the installed scheme; run fact equivalence run and fact "
                 "equivalence accept"
+            )
+        for layer in self.reread:
+            out.append(
+                f"accept again (D-043): layer {layer} is reviewed and its accepted run does "
+                "not say of each passing item whether its reference read a row; run fact "
+                "equivalence run and fact equivalence accept. An item whose reference read no "
+                "row is then empty, not a pass, unless it is marked expect: empty"
             )
         for layer in self.repeated:
             out.append(
@@ -236,6 +252,13 @@ def report(root: Path) -> MigrateReport:
         stopped.get("dropped_reference", ()),
         without_source_rule(root),
         tuple(no_fingerprint(result.model)) if not failing else (),
+        tuple(
+            sorted(
+                layer.id
+                for layer in result.model.layers.values()
+                if layer.status == "reviewed" and accepted_not_told(root, layer.id)
+            )
+        ),
     )
 
 

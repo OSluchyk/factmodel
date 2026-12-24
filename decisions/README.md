@@ -65,6 +65,7 @@ The records were curated once, for the first public release; the development his
 | [D-040](D-040-a-list-whose-element-is-not-known.md) | A list whose element is not known equals a list of any class | accepted | 2026-12-23 |
 | [D-041](D-041-a-record-without-a-fingerprint-beside-one-on-other-data.md) | A record without a fingerprint stands beside a fingerprinted one on other data | accepted | 2026-12-23 |
 | [D-042](D-042-a-rule-with-one-row-per-thing.md) | An entity with one row per thing may have a current-row rule | accepted | 2026-12-22 |
+| [D-043](D-043-a-reference-that-read-no-row.md) | A reference that read no row proves nothing | accepted | 2026-12-23 |
 | [D-044](D-044-a-probe-run-in-which-a-probe-failed.md) | A probe run in which a probe failed is not a success and keeps the counts of the day | accepted | 2026-12-23 |
 | [D-045](D-045-a-second-record-of-a-probe-and-a-day.md) | A result of another run is written beside the record of its probe and day | accepted | 2026-12-23 |
 | [D-046](D-046-a-release-another-version-wrote.md) | The derived files of a release are compared only by the version that wrote it | accepted | 2026-12-23 |
@@ -72,6 +73,10 @@ The records were curated once, for the first public release; the development his
 | [D-048](D-048-postgresql-names-in-lower-case.md) | The DDL reader writes an unquoted PostgreSQL name in lower case | accepted | 2026-12-23 |
 | [D-049](D-049-join-counts-that-contradict.md) | A join record whose counts contradict each other counts nothing, in every place that reads it | accepted | 2026-12-23 |
 | [D-050](D-050-a-key-on-a-nested-field.md) | A key may name a nested field, by its path | accepted | 2026-12-24 |
+| [D-051](D-051-a-join-by-a-range-is-counted-from-the-source.md) | The rows a join by a range meets are counted from the source | accepted | 2026-12-24 |
+| [D-052](D-052-a-join-target-that-repeats.md) | An inclusion to a target that repeats is measured in two bounded cases and listed apart | accepted | 2026-12-24 |
 | [D-053](D-053-a-role-in-a-layer-and-rows-the-join-picks.md) | A role in a layer, and an entity whose rows the join picks | accepted | 2026-12-24 |
+| [D-054](D-054-a-join-with-no-equality-is-counted-from-the-source.md) | A join with no equality between the ends is counted from the source too | accepted | 2026-12-24 |
+| [D-056](D-056-a-join-with-rows-known-to-meet-more-than-one.md) | A join with rows known to meet more than one target row repeats its source | accepted | 2026-12-24 |
 
 D-003 and D-008 were withdrawn before the first release.

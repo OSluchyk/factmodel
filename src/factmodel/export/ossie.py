@@ -176,8 +176,8 @@ def _relationship(model: Model, ref: str, members: set[str]) -> dict[str, Any] |
     entity, rel = pair
     if not isinstance(rel.join, str) or not isinstance(rel.to, str) or rel.to not in members:
         return None
-    if rel.cardinality not in SWAP:
-        return None
+    if rel.cardinality not in SWAP or rel.rows_with_more_than_one is not None:
+        return None  # the columns of the target are no key of it (D-056)
     parsed = joins.parse(rel.join)
     if parsed.expression:
         return None
@@ -218,7 +218,7 @@ def _instructions(
         for ref in unheld:
             pair = model.relationships.get(ref)
             if pair is not None:
-                lines.append(f"- {ref}: {pair[1].join} ({pair[1].cardinality})")
+                lines.append(f"- {ref}: {pair[1].join} ({pair[1].cardinality_text})")
     if repeated:
         lines.append("Aggregate over each row of the grain once (a relationship repeats them):")
         measures = {m.id: m for m in layer.measures or []}

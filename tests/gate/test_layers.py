@@ -60,7 +60,8 @@ def with_corpus(root: Path) -> None:
 
 def passing_run(root: Path, layer: str = "employment") -> dict[str, Any]:
     """What the harness records of a run in which every item of the corpus passes: the items,
-    their counts, the share, the threshold and the verdict (D-021)."""
+    their counts, the share, the threshold and the verdict (D-021), each on a reference that
+    read a row (D-043)."""
     model = load_model(root)
     found = model.layers[layer]
     consumer = model.consumers[found.consumer]
@@ -69,8 +70,12 @@ def passing_run(root: Path, layer: str = "employment") -> dict[str, Any]:
     folder = prints.corpus_folder(root, model, found)
     for item in read_corpus(folder) if folder is not None and folder.is_dir() else []:
         gap, finding = item.known_gap is not None, item.finding
+        # an item that compares results passes on a reference that read a row (D-043)
+        read = True if item.mode != "same_predicate" else None
         result.items.append(
-            harness.ItemResult(item.id, item.mode, "pass", known_gap=gap, finding=finding)
+            harness.ItemResult(
+                item.id, item.mode, "pass", known_gap=gap, finding=finding, reference_read=read
+            )
         )
     keys = ("counts", "threshold", "share", "proven", "unexplained", "items")
     return {k: v for k, v in result.summary().items() if k in keys}
@@ -287,6 +292,7 @@ D023 = {
     "layer-untested-missing-reason": ["missing_reason"],
     "layer-untested-stale": ["stale_untested"],
     "layer-accepted-no-fingerprint": ["no_fingerprint"],
+    "layer-accepted-no-reference-read": ["no_reference_read"],
     "layer-accepted-stale": ["stale_accepted"],
 }
 

@@ -167,11 +167,18 @@ def test_the_kept_run_is_what_the_harness_without_the_check_writes(
     assert summary["fingerprint"] == kept["fingerprint"]
 
 
-def test_a_proof_of_0_5_3_fails_the_gate_with_repeated_reference_alone(tmp_path: Path) -> None:
+def test_a_proof_of_0_5_3_fails_the_gate_with_repeated_reference(tmp_path: Path) -> None:
+    """Beside it the run is older than the record of what a reference read (D-043)."""
     root, _ = chinook(tmp_path)
     _accept_as(root, json.loads(OLD_RUN.read_text(encoding="utf-8")))
-    assert _codes(root) == [("layers", "repeated_reference"), ("layers", "repeated_reference")]
-    messages = [i.message for s in run_gate(root).stages for i in s.issues]
+    assert sorted(_codes(root)) == [
+        ("layers", "no_reference_read"),
+        ("layers", "repeated_reference"),
+        ("layers", "repeated_reference"),
+    ]
+    messages = [
+        i.message for s in run_gate(root).stages for i in s.issues if i.code == "repeated_reference"
+    ]
     assert all(REPEATS.split(": ", 1)[1] in m for m in messages)
     assert sorted(m.split("'")[1] for m in messages) == TWO
     assert migrate.report(root).repeated == (LAYER,)

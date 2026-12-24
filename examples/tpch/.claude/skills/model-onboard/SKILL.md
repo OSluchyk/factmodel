@@ -31,7 +31,7 @@ The owner wants a first model of a platform, or of one more source of it. You en
 5. **Propose keys and joins from the rows**, only where the source has a `dsn_env` and the owner allows measuring it (counts only):
    `fact propose keys --root <dir> --source <id> --environment <env> --data-quality <quality>`
    `fact propose joins --root <dir> --source <id> --environment <env> --data-quality <quality>`
-   Candidates go to `drafts/<source>/keys.yaml` and `drafts/<source>/joins.yaml` as `inferred` measurements. A candidate is not a key or a relationship until a person accepts it in `entity-scaffold`; an inclusion between two columns is often a coincidence of value ranges, so read the coverage before you propose it.
+   Candidates go to `drafts/<source>/keys.yaml` and `drafts/<source>/joins.yaml` as `inferred` measurements. A candidate is not a key or a relationship until a person accepts it in `entity-scaffold`; an inclusion between two columns is often a coincidence of value ranges, so read the coverage before you propose it. `joins.yaml` may also hold `targets_that_repeat` (columns included in a target column that repeats; not candidates, no cardinality is claimed) and `rows_per_version` (tables that may hold a row per version): read both before you write a relationship to such a table, and say in a finding what the join needs (a filter, or a join by the date). A table that is not listed there may still hold versions.
 6. **Check**: `fact check --root <dir>` passes (drafts are not read by the gate).
 
 ## Acceptance

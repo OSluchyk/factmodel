@@ -41,6 +41,9 @@ Small model repositories for what public datasets do not show. Each folder holds
 | [`layer-rows-not-picked`](layer-rows-not-picked/README.md) | - (D-053) | layers |
 | [`layer-picked-rows-without-the-join`](layer-picked-rows-without-the-join/README.md) | - (D-062) | layers |
 | [`layer-picked-rows-unverified`](layer-picked-rows-unverified/README.md) | - (D-062) | pass |
+| [`layer-rows-all-versions`](layer-rows-all-versions/README.md) | - (D-063) | pass |
+| [`layer-rows-not-versions`](layer-rows-not-versions/README.md) | - (D-063) | layers |
+| [`layer-version-grain`](layer-version-grain/README.md) | - (D-063) | layers |
 | [`layer-repeat-answered`](layer-repeat-answered/README.md) | - (D-060) | pass |
 | [`layer-repeat-unanswered`](layer-repeat-unanswered/README.md) | - (D-060) | layers |
 | [`layer-accepted-inconsistent`](layer-accepted-inconsistent/README.md) | - (D-021) | layers |

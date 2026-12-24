@@ -132,6 +132,8 @@ def corpus_items(folder: Path | None) -> list[dict[str, Any]]:
             "mode": item.mode,
             "known_gap": item.known_gap is not None,
             "finding": item.finding,
+            # only when the item carries it: an item without the key hashes as before (D-043)
+            **({"expect": item.expect} if item.expect is not None else {}),
         }
         for item in read_corpus(folder)
     ]

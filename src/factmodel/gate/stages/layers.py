@@ -24,6 +24,12 @@ layer and the D-023 checks against it are skipped.
 
 D-034: the accepted run of a reviewed layer may not count as passed an item whose reference may
 drop rows by a join to an entity it reads no field of (``dropped_reference``).
+
+D-043: an item that compares results passes only on a reference that read a row, or by
+``expect: empty`` on one that read none. An item of the accepted run that says another thing is
+part of the D-021 check (``inconsistent_accepted``). A reviewed layer whose accepted run holds a
+passing item in such a mode that does not say whether its reference read a row was accepted
+before the record, and is run and accepted again (``no_reference_read``).
 """
 
 import json
@@ -93,6 +99,11 @@ HINTS = {
         "may read a reference another way; so can a file edited by hand: "
         "equivalence/accepted.json is written by fact equivalence accept only (D-021)"
     ),
+    "no_reference_read": (
+        "run fact equivalence run and fact equivalence accept again: the accepted run does not "
+        "say of each passing item whether its reference read a row, as a run made before the "
+        "record does not. With results of a script, write the script again first (D-043)"
+    ),
     "bad_values_table": "give every row one value per column, or name a layer entity's fields",
     "bad_rollup": (
         "name a resolved single-target hierarchy, a grain field and a predicate concept (D-020)"
@@ -109,6 +120,7 @@ PINNED = (
     "that no item the accepted run counts as passed has a reference that may drop rows (D-034)",
 )
 ACCEPTED = Path("equivalence") / "accepted.json"
+SHOWN = 5  # item ids named in one message
 Issue = Callable[[str, list[str | int], str], LoadIssue]
 
 
@@ -140,6 +152,12 @@ def accepted_fingerprint(root: Path, layer_id: str) -> bool:
     return prints.unusable(_runs(root).get(layer_id, {}).get("fingerprint")) is None
 
 
+def accepted_not_told(root: Path, layer_id: str) -> list[str]:
+    """The passing items of the layer's accepted run, in a mode that compares results, that do
+    not say whether their reference read a row (D-043)."""
+    return harness.passes_not_told(_runs(root).get(layer_id, {}))
+
+
 def _untested(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
     """D-023 checks: entries name elements of the layer; a reviewed layer explains every
     enforced element that its accepted run does not test."""
@@ -169,6 +187,14 @@ def _untested(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssu
     if contradicted:
         yield from contradicted
         return
+    not_told = accepted_not_told(ctx.root, layer.id)
+    if not_told:
+        shown = ", ".join(not_told[:SHOWN]) + (", ..." if len(not_told) > SHOWN else "")
+        message = (
+            f"the accepted run of {layer.id!r} does not say whether the reference read a row "
+            f"for {len(not_told)} passing items ({shown}) (D-043)"
+        )
+        yield issue("no_reference_read", ["status"], message)
     yield from _repeated_references(ctx, layer, issue)
     tested = accepted_tested(ctx.root, layer.id)
     if tested is None:

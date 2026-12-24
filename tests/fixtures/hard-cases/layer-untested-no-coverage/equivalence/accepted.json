@@ -33,7 +33,8 @@
       "items": {
         "total": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         }
       },
       "proven": true,

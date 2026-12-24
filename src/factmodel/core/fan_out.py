@@ -180,7 +180,8 @@ def answers(model: Model, layer: Layer) -> list[Answer]:
     An answer is a concept of the layer with ``distinct`` on the entity whose rows multiply,
     marked ``required: true``; where there is none, an active hazard the measure names whose
     ``applies_to`` holds the join or that entity. Files only: it says that an answer is
-    stated, not that the answer removes the repetition."""
+    stated, not that the answer removes the repetition. ``fact status``, ``fact lookup
+    --layer``, the equivalence report and the gate (D-060) all read this list."""
     found, _ = edges(model, layer.joins or [])
     out: list[Answer] = []
     for measure in layer.measures or []:

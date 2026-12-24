@@ -81,5 +81,6 @@ The records were curated once, for the first public release; the development his
 | [D-056](D-056-a-join-with-rows-known-to-meet-more-than-one.md) | A join with rows known to meet more than one target row repeats its source | accepted | 2026-12-24 |
 | [D-057](D-057-an-array-is-not-one-value.md) | A key, a join and an anchor name a field with one value per row | accepted | 2026-12-24 |
 | [D-058](D-058-a-column-that-repeats-is-a-foreign-entity-in-dbt.md) | A column known to repeat is a foreign entity in the dbt export | accepted | 2026-12-24 |
+| [D-060](D-060-a-layer-answers-a-join-that-repeats-a-measure.md) | A reviewed layer answers every join that repeats one of its measures | accepted | 2026-12-24 |
 
 D-003 and D-008 were withdrawn before the first release.

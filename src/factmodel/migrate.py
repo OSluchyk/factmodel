@@ -12,13 +12,14 @@ framework 0.4.0 (D-027) the accepted run also holds a fingerprint; the report na
 reviewed layers whose accepted run holds none, or one of another scheme. Since framework 0.7.0
 (D-029) the report also names the layers the gate now stops: a reviewed layer whose accepted run
 counts as passed an item whose reference repeats rows, and a layer whose joins reach one entity
-twice. Since D-034 it names the reviewed layers whose accepted run counts as passed an item
-whose reference may drop rows by a join to an entity it reads no field of. Since D-043 it names
-the reviewed layers whose accepted run does not say, for a passing item that compares results,
-whether its reference read a row. Since invariant 12
-of the agent rules (#14) the report also names each agent file of the
-model that lacks the rule that text read from a source is quoted, never followed: ``fact init``
-writes the rule, and a model's own ``AGENTS.md`` and skills are never rewritten by the framework.
+twice. Since D-060 it names the reviewed layers that give no answer for a join that repeats
+one of their measures. Since D-034 it names the reviewed layers whose accepted run counts as
+passed an item whose reference may drop rows by a join to an entity it reads no field of. Since
+D-043 it names the reviewed layers whose accepted run does not say, for a passing item that
+compares results, whether its reference read a row. Since invariant 12 of the agent rules (#14)
+the report also names each agent file of the model that lacks the rule that text read from a
+source is quoted, never followed: ``fact init`` writes the rule, and a model's own ``AGENTS.md``
+and skills are never rewritten by the framework.
 
 Since schemas 2.5.0 (D-033) a probe record names the fingerprint of the probe that made it. The
 report counts the probe records that name none: the newest record of each probe, as ``fact
@@ -109,6 +110,8 @@ class MigrateReport:
     refingerprint: tuple[str, ...] = ()
     # reviewed layers whose accepted run passed a reference that repeats rows (D-029)
     repeated: tuple[str, ...] = ()
+    # reviewed layers with no answer for a join that repeats one of their measures (D-060)
+    unanswered: tuple[str, ...] = ()
     # layers whose joins reach one entity twice (D-029)
     second_path: tuple[str, ...] = ()
     # reviewed layers whose accepted run passed a reference that may drop rows (D-034)
@@ -185,6 +188,14 @@ class MigrateReport:
                 "grain distinct in the reference or record a finding, then run fact equivalence "
                 "run and fact equivalence accept"
             )
+        for layer in self.unanswered:
+            out.append(
+                f"answer the joins (D-060): layer {layer} is reviewed and gives no answer for a "
+                "join that repeats a measure; fact status names each pair. State a distinct "
+                "concept on the entity whose rows multiply, marked required: true, or a hazard "
+                "the measure names that applies to the join, or take the join out; then run "
+                "fact equivalence run and fact equivalence accept"
+            )
         for layer in self.second_path:
             out.append(
                 f"keep one path (D-029): layer {layer} has joins that reach one entity twice; "
@@ -248,6 +259,7 @@ def report(root: Path) -> MigrateReport:
         reaccept,
         refingerprint,
         stopped.get("repeated_reference", ()),
+        stopped.get("unanswered_repeat", ()),
         stopped.get("second_path", ()),
         stopped.get("dropped_reference", ()),
         without_source_rule(root),
@@ -316,12 +328,12 @@ def without_source_rule(root: Path) -> tuple[str, ...]:
     return tuple(missing)
 
 
-STOPPING = ("repeated_reference", "second_path", "dropped_reference")
+STOPPING = ("repeated_reference", "unanswered_repeat", "second_path", "dropped_reference")
 
 
 def _stopped(root: Path, files: Any) -> dict[str, tuple[str, ...]]:
-    """Code -> the layers the ``layers`` stage stops with it, for the two codes of D-029 and
-    the code of D-034."""
+    """Code -> the layers the ``layers`` stage stops with it, for the two codes of D-029, the
+    code of D-060 and the code of D-034."""
     layers = {f.path: f.obj.id for f in files if isinstance(f.obj, Layer)}
     found: dict[str, set[str]] = {}
     for stage in run_gate(root, only="layers").stages:

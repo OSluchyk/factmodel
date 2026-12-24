@@ -25,6 +25,11 @@ layer and the D-023 checks against it are skipped.
 D-034: the accepted run of a reviewed layer may not count as passed an item whose reference may
 drop rows by a join to an entity it reads no field of (``dropped_reference``).
 
+D-060: a reviewed layer answers every join that repeats one of its measures, with a required
+``distinct`` concept on the entity whose rows multiply or a hazard the measure names
+(``unanswered_repeat``). The pairs are those ``fact status`` lists. The model files alone are
+read, so the rule holds with no corpus item over the join, and for a corpus named by a pin.
+
 D-053: an entity of a layer copies its current-row rule, or says ``rows: picked_by_join``. Then
 no rule applies to it, so its ``current_row_rule`` is null, the entity has a rule that is left
 out, and exactly one join of the layer reaches it as its target, a ``many_to_one`` or a
@@ -70,6 +75,12 @@ HINTS = {
     "repeated_reference": (
         "make the rows of the grain distinct in the reference before the aggregate, or record a "
         "finding on the item; then run fact equivalence run and fact equivalence accept (D-029)"
+    ),
+    "unanswered_repeat": (
+        "add to the layer a distinct concept on the entity whose rows multiply, marked "
+        "required: true, when those rows are duplicates, or a hazard the measure names that "
+        "applies to the join; or take the join out of the layer. Then run fact equivalence run "
+        "and fact equivalence accept (D-060)"
     ),
     "dropped_reference": (
         "take the join out of the reference, make it a LEFT JOIN, or run the join_match probe "
@@ -293,6 +304,28 @@ def _repeated_references(ctx: GateContext, layer: Layer, issue: Issue) -> Iterat
             )
             dropped.append(issue("dropped_reference", ["status"], message))
     yield from dropped
+
+
+def _unanswered(ctx: GateContext, layer: Layer, path: str, issue: Issue) -> Iterator[LoadIssue]:
+    """D-060: a reviewed layer gives an answer for each measure a repeated row changes and each
+    join of the layer that repeats the rows of its grain. One finding for each pair that
+    ``fact status`` lists with no answer, whatever the cardinality that makes the join repeat.
+    A join ``fan_out`` does not evaluate is said to be not checked."""
+    if layer.status != "reviewed":
+        return
+    at = {m.id: i for i, m in enumerate(layer.measures or [])}
+    for answer in fan_out.answers(ctx.model, layer):
+        if not answer.answered:
+            message = (
+                f"{answer.measure} over {answer.join} has {answer.text}: the join repeats the "
+                f"rows the measure aggregates, once for each matching row of {answer.multiplier}"
+            )
+            yield issue("unanswered_repeat", ["measures", at[answer.measure]], message)
+    if any(fan_out.row_sensitive(m) for m in layer.measures or []):
+        for ref in fan_out.edges(ctx.model, layer.joins or [])[1]:
+            what = f"that the layer answers for each measure the join {ref!r} repeats (D-060)"
+            why = "it has a set of targets or joins an entity to itself, and is not evaluated"
+            ctx.skip(STAGE, path, what, why)
 
 
 def _not_opened(ctx: GateContext, layer: Layer, path: str) -> None:
@@ -538,6 +571,7 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
         if hazard not in listed:
             message = f"the layer inherits {hazard} from {origin} but does not list it"
             yield issue("missing_hazard", ["hazards"] if listed else ["id"], message)
+    yield from _unanswered(ctx, layer, path, issue)
     if layer.status == "reviewed" and layer.id not in _accepted(ctx.root):
         message = f"layer {layer.id!r} is reviewed but no accepted equivalence run proves it"
         yield issue("not_accepted", ["status"], message)

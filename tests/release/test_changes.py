@@ -68,7 +68,8 @@ def _cardinality(data: dict[str, Any]) -> None:
 
 
 def _hazard(data: dict[str, Any]) -> None:
-    _measure(data, "total_wages")["hazards"] = ["H-0001"]
+    measure = _measure(data, "total_wages")
+    measure["hazards"] = [*measure["hazards"], "H-0001"]
 
 
 def _status(data: dict[str, Any]) -> None:

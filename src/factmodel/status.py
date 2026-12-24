@@ -118,7 +118,8 @@ class AcceptedRun:
 @dataclass(frozen=True)
 class RepeatedMeasures:
     """What a layer states about the joins that repeat its measures (``fan_out.answers``).
-    Read from the files; nothing is run and the gate does not fail on it."""
+    Read from the files; nothing is run. The gate fails a ``reviewed`` layer on each pair with
+    no answer (D-060)."""
 
     layer: str
     status: str
@@ -325,7 +326,8 @@ def versions(model: Model) -> list[str]:
 def repeated(model: Model) -> list[RepeatedMeasures]:
     """Each layer with a measure that a join of the layer repeats, with the pairs of a measure
     and a join the layer does not answer (D-029 says which joins; ``fan_out.answers`` what an
-    answer is). Report only: the gate does not fail on it."""
+    answer is). The gate reads the same pairs and fails a ``reviewed`` layer on one with no
+    answer (D-060)."""
     out = []
     for layer_id, layer in sorted(model.layers.items()):
         answers = fan_out.answers(model, layer)

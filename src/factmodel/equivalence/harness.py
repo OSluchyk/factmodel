@@ -75,7 +75,8 @@ class RunResult:
     # measure id -> (aggregation, grain entity, the layer's joins that repeat its rows, the
     # hazards it names): what a consumer must not aggregate plainly (D-029; report only)
     repeating: dict[str, tuple[str, str, list[str], list[str]]] = field(default_factory=dict)
-    # what the layer states about each such measure and join (report only)
+    # what the layer states about each such measure and join: no outcome of the run reads it,
+    # the gate does for a reviewed layer (D-060)
     answers: list[fan_out.Answer] = field(default_factory=list)
     # the scheme and the four hashes of the files the run read (D-027)
     fingerprint: dict[str, Any] | None = None
@@ -812,8 +813,9 @@ def report(result: RunResult) -> str:
 
 
 def _answer_lines(answers: list[fan_out.Answer]) -> list[str]:
-    """What the layer states about each join that repeats a measure. Report only: no outcome,
-    share, verdict or gate code reads it."""
+    """What the layer states about each join that repeats a measure. No outcome, share or
+    verdict of the run reads it; the gate fails a reviewed layer on a pair with no answer
+    (D-060)."""
     if not answers:
         return []
     open_ = sum(1 for a in answers if not a.answered)

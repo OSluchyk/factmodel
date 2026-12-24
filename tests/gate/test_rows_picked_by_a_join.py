@@ -86,6 +86,16 @@ INSERT INTO clinic VALUES (1, 0, 50, 'Old name'), (1, 50, NULL, 'New name');
 INSERT INTO visit VALUES (1, 1, 1, 1, 5, 100), (2, 1, 1, 1, 20, 10), (3, 1, 2, 1, 40, 1000),
  (4, 2, 3, 1, 60, 1);
 """
+# answers for a count of persons over the join from their visits (D-060)
+MANY_VISITS = {
+    "kind": "hazard",
+    "id": "H-0001",
+    "title": "A person has many visits",
+    "status": "active",
+    "description": "Count the persons before the visits are joined.",
+    "applies_to": ["visit"],
+    "evidence": ["ev-confirmed"],
+}
 OF_THE_DAY = [("CA", 1), ("MA", 110), ("TX", 1000)]
 runner = CliRunner()
 
@@ -406,8 +416,10 @@ def test_no_stage_sees_a_query_or_a_measure_that_reads_every_version(
     """The limit that docs/guarantees.md states: two persons, and the count says three. Nothing
     joins the entity in the query, so nothing picks its rows, and the reference agrees."""
     root = _model(tmp_path)
-    people = _measure("people", "person.person_id", "count", "sk")
+    people = _measure("people", "person.person_id", "count", "sk") | {"hazards": ["H-0001"]}
     _change(root, LAYER, lambda d: d["measures"].append(people))
+    _change(root, LAYER, lambda d: d.update(hazards=["H-0001"]))
+    _write(root, "registers/hazards/H-0001.yaml", MANY_VISITS)
     query = "SELECT COUNT(person.person_id) FROM person"
     path = root / "consumers" / "visits" / "compile.py"
     body = f'    if request["by"] == "nobody":\n        return "{query}"\n    rules ='

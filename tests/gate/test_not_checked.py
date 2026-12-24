@@ -3,9 +3,11 @@ each check it has and did not make for a layer or a file, with the reason. A lin
 a verdict or the exit code.
 
 The checks a stage leaves out today: the five checks of an accepted run that read the corpus,
-for a corpus named by a pin (``layers``); the look-up of register IDs in a YAML or Markdown file
-that is not UTF-8 text (``registers``); and the two comparisons with the previous release when
-none is given, or the one of the notes when the previous release has none (``release``).
+for a corpus named by a pin (``layers``); whether a layer answers for a join with a set of
+targets or of an entity to itself (``layers``, in ``test_unanswered_repeat.py``); the look-up of
+register IDs in a YAML or Markdown file that is not UTF-8 text (``registers``); and the two
+comparisons with the previous release when none is given, or the one of the notes when the
+previous release has none (``release``).
 """
 
 import importlib.util

@@ -168,13 +168,15 @@ def test_the_kept_run_is_what_the_harness_without_the_check_writes(
 
 
 def test_a_proof_of_0_5_3_fails_the_gate_with_repeated_reference(tmp_path: Path) -> None:
-    """Beside it the run is older than the record of what a reference read (D-043)."""
+    """Beside it the run is older than the record of what a reference read (D-043), and the
+    layer says nothing of the join (D-060)."""
     root, _ = chinook(tmp_path)
     _accept_as(root, json.loads(OLD_RUN.read_text(encoding="utf-8")))
     assert sorted(_codes(root)) == [
         ("layers", "no_reference_read"),
         ("layers", "repeated_reference"),
         ("layers", "repeated_reference"),
+        ("layers", "unanswered_repeat"),
     ]
     messages = [
         i.message for s in run_gate(root).stages for i in s.issues if i.code == "repeated_reference"
@@ -197,8 +199,9 @@ def test_an_item_that_did_not_pass_is_not_counted(tmp_path: Path) -> None:
     result = _run(root, url)
     assert set(_wrong(result)) == set(TWO) and result.proven()
     _accept_as(root, result.summary())
-    # no repeated_reference; the measure of the two items now has no passing item (D-023)
-    assert _codes(root) == [("layers", "missing_reason")]
+    # no repeated_reference; the measure of the two items now has no passing item (D-023), and
+    # the layer gives no answer for the join (D-060)
+    assert _codes(root) == [("layers", "missing_reason"), ("layers", "unanswered_repeat")]
     assert migrate.report(root).repeated == ()
 
 
@@ -207,7 +210,8 @@ def test_a_corpus_named_by_a_pin_is_not_opened(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned: bool
 ) -> None:
     """A run accepted without the check; with a pin the gate compares the pin and does not open
-    the corpus, so the reference is not read. Without one it is."""
+    the corpus, so the reference is not read. Without one it is. That the layer gives no answer
+    for the join is read from the model files, with a pin too (D-060)."""
     root, url = chinook(tmp_path)
     outside = tmp_path / "outside"
     shutil.move(root / "semantic" / LAYER / "corpus", outside)
@@ -233,10 +237,11 @@ def test_a_corpus_named_by_a_pin_is_not_opened(
     finally:
         on[0] = False  # an audit hook cannot be removed
     read = [p for p in opened if str(outside) in str(Path(p).resolve())]
+    unanswered = ("layers", "unanswered_repeat")
     if pinned:
-        assert codes == [] and read == []
+        assert codes == [unanswered] and read == []
     else:
-        assert codes == [("layers", "repeated_reference")] * 2 and read
+        assert codes == [*[("layers", "repeated_reference")] * 2, unanswered] and read
 
 
 # --- part D: what the joins of a layer repeat --------------------------------------------------

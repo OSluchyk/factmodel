@@ -60,7 +60,7 @@ Tables found, missed and named wrongly, and the queries of the command, on DuckD
 | Database | With versions | D-052 | Now | Queries, D-052 | Now |
 | --- | --- | --- | --- | --- | --- |
 | TPC-DS, scale factor 1 (24 tables) | 5 | 2 / 3 / 0 | 5 / 0 / 0 | 16,435 | 16,487 |
-| Synthea, a generated health care warehouse (22) | 2 | 2 / 0 / 0 | 2 / 0 / 0 | 6,753 | 6,792 |
+| Synthea, a generated health care warehouse (22) | 2 | 2 / 0 / 0 | 2 / 0 / 0 | 6,753 | 6,793 |
 | MusicBrainz (53) | 0 | 0 / 0 / 0 | 0 / 0 / 0 | 11,001 | 11,001 |
 | employees (6) | 4 | 4 / 0 / 0 | 4 / 0 / 0 | 97 | 109 |
 | AdventureWorks (67) | 4 | 4 / 0 / 1 | 4 / 0 / 0 | 14,278 | 14,150 |
@@ -72,10 +72,10 @@ Tables found, missed and named wrongly, and the queries of the command, on DuckD
 | TPC-H, scale factor 0.1 (8) | 0 | 0 / 0 / 0 | 0 / 0 / 0 | 487 | 494 |
 
 - `candidates`, `low_in_target` and `skipped` are equal before and after on every one of them.
-- The bound of 90% is a maintainer decision of 2026-12-24, made after 95% and 90% were both measured. On the databases above both name the same tables. The lowest share of a table found is 0.959: Synthea's `patient_history`, 4,120 of 4,296 transitions, with 88 overlaps and 88 gaps that the data set puts in. The next is 0.999. Of the tables without versions the highest is at most 0.676, the steps of a visit in Synthea's `procedures`.
+- The bound of 90% is a maintainer decision of 2026-12-24, made after 95% and 90% were both measured. On the databases above both name the same tables. The lowest share of a table found is 0.959: Synthea's `patient_history`, 4,120 of 4,296 transitions, with 88 overlaps and 88 gaps that the data set puts in. The next is 0.999. At 90% two more columns of `patient_history` pass, `ssn` (4,021 of 4,368) and `street_address` (2,102 of 2,236); `patient_id` has the most adjacent transitions and is the one named. Of the tables without versions the highest is at most 0.676, the steps of a visit in Synthea's `procedures`.
 - Thirteen more public databases, with 22 tables with versions, were measured after the rule was written. 95% names 16 of the 22, and 90% names 19. The three more are `City` (72,408 of 78,354 transitions) and `Supplier` (13 of 14) in the warehouse of WideWorldImporters, where versions were loaded twice, and a register of the communes of France (2,604 of 2,859). Both bounds name one table wrongly, the special deals of WideWorldImporters, on one transition. The terms of the presidents are named at 90% only. Bounds from 85% down to 75% name what 90% names.
 - MusicBrainz says nothing about the rule: none of its tables holds two date columns.
 - `targets_that_repeat`: on TPC-DS 9 entries to numbers of `call_center` go and 4 to `item` come; 10 go on Synthea, 15 on Sakila, 2 on Chinook, 136 on AdventureWorks, 71 of them to a history that keeps only a start.
 - The signs of the table under Context other than D-052 and this rule were computed from the same counts and not built. Overlap was allowed for 10% of the transitions, a null start for 1% of the rows.
 - PostgreSQL 16, SQLite and DuckDB name the same tables with the same counts on TPC-DS, employees, both AdventureWorks, Sakila and Northwind. On 1,400 small tables of random rows the three give what a count written apart from the code gives. BigQuery, Snowflake and the other engines were not run.
-- `tests/propose/test_rows_that_follow.py`: fifteen tables on the three engines, both bounds inside and outside, the choice of the identifier and of the pair, a query that fails, a dimension of a star, a history that 499 of 1,000 or no identifiers refer to, a table of events, and the Chinook example.
+- `tests/propose/test_rows_that_follow.py`: seventeen tables on the three engines, both bounds inside and outside, the choice of the identifier and of the pair, a query that fails, a dimension of a star, a history that 499 of 1,000 or no identifiers refer to, an inclusion in each of two identifiers named together, a table of events, and the Chinook example.

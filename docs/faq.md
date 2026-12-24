@@ -28,7 +28,7 @@
 
 **Should drafts keep the engine's constraint names?** Yes, in `extensions.draft.constraint_name`.
 
-**The catalog declares no key. Where do keys come from?** `fact propose keys` and `fact propose joins` measure the rows (counts only) and write candidates to `drafts/`, each with its measurement as `inferred` evidence. A candidate becomes a key or a relationship only when a person accepts it; an inclusion between two columns is often a coincidence of value ranges, so the record also carries the target's coverage (`spec/ALGORITHMS.md`, section 4).
+**The catalog declares no key. Where do keys come from?** `fact propose keys` and `fact propose joins` measure the rows (counts only) and write candidates to `drafts/`, each with its measurement as `inferred` evidence. A candidate becomes a key or a relationship only when a person accepts it; an inclusion between two columns is often a coincidence of value ranges, so the record also carries the target's coverage, and an inclusion that uses only the first values of the target key, as any column of small numbers does, is listed apart from the candidates (`spec/ALGORITHMS.md`, section 4).
 
 ## Change and versions
 

@@ -91,6 +91,14 @@ COINCIDENCES: dict[tuple[str, tuple[str, ...], str, tuple[str, ...]], str] = {
     ("partsupp", ("ps_availqty",), "customer", ("c_custkey",)): "quantities 1..9999 inside 1..C",
     ("partsupp", ("ps_availqty",), "part", ("p_partkey",)): "quantities 1..9999 inside 1..P",
 }
+# The coincidences that use more than the low end of their target key, so they are still
+# candidates; the other 17 are listed under low_in_target (D-055).
+STILL_CANDIDATES = {
+    ("customer", ("c_custkey",), "part", ("p_partkey",)),  # 1..C reaches 0.75 of 1..P
+    ("orders", ("o_custkey",), "part", ("p_partkey",)),  # customers up to 149999 of 200000
+    ("partsupp", ("ps_availqty",), "supplier", ("s_suppkey",)),  # 1..9999 inside 1..10000
+    ("lineitem", ("l_linenumber",), "nation", ("n_nationkey",)),  # nation 0 is below: 4%
+}
 # At scale factor 1 every coincidence above is measured; at 0.01, for example, the 8,000
 # availqty draws leave gaps in 1..9999 and the three availqty rows drop out.
 MEASURED_SCALE = 1.0
@@ -207,6 +215,10 @@ def test_propose_keys_finds_the_kit_keys(tpch_url: str) -> None:
     assert not missing, missing
 
 
+def _ends(c: propose.JoinCandidate) -> tuple[str, tuple[str, ...], str, tuple[str, ...]]:
+    return (c.source, c.source_fields, c.target, c.target_fields)
+
+
 def test_propose_joins_recovers_the_kit_foreign_keys(tpch_url: str) -> None:
     snap = SqlAdapter().reflect(_source(), tpch_url, DAY_A)
     session = _session(tpch_url)
@@ -216,16 +228,20 @@ def test_propose_joins_recovers_the_kit_foreign_keys(tpch_url: str) -> None:
         by_object.setdefault(c.object, []).append(list(c.fields))
     candidates, skipped = propose.propose_joins(snap, session, keys=by_object)
     assert skipped == []
-    found = {(c.source, c.source_fields, c.target, c.target_fields): c for c in candidates}
+    found = {_ends(c): c for c in candidates}
+    low = {_ends(x.candidate) for x in session.low}
     assert set(found) >= KIT_FOREIGN, KIT_FOREIGN - set(found)
     assert set(found) >= SPEC_ONLY, SPEC_ONLY - set(found)
     assert all(found[k].cardinality == "many_to_one" for k in KIT_FOREIGN)
-    extras = set(found) - KIT_FOREIGN - SPEC_ONLY
+    # no foreign key is listed apart (D-055), and nothing is lost: both lists make the whole
+    assert not low & (KIT_FOREIGN | SPEC_ONLY | set(found))
+    extras = (set(found) | low) - KIT_FOREIGN - SPEC_ONLY
     unexpected = extras - set(COINCIDENCES)
     assert not unexpected, f"inclusions without a reason in COINCIDENCES: {sorted(unexpected)}"
     if SF == MEASURED_SCALE:
         gone = set(COINCIDENCES) - extras
         assert not gone, f"coincidences no longer measured: {sorted(gone)}"
+        assert set(found) & set(COINCIDENCES) == STILL_CANDIDATES
 
 
 def test_kit_constraints_apply_and_probes_confirm_them(tpch_url: str) -> None:

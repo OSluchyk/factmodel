@@ -168,6 +168,36 @@ def test_a_line_without_the_rows_of_a_bounded_rate_is_refused(
     assert f"  rejected {probe}: the result holds no {rows}, which the query" in output
 
 
+@pytest.mark.parametrize(
+    ("probe", "counts", "lost"),
+    [
+        (NULL_RATE, {"null_rate": 0.0}, "row_count"),
+        (NULL_RATE, {"null_rate": 0.0, "non_null": 8}, "row_count"),
+        (JOIN, {"match_rate": 1.0}, "source_rows"),
+        (JOIN, {"match_rate": 1.0, "orphans_left": 0}, "source_rows"),
+    ],
+)
+def test_a_rate_in_the_line_does_not_stand_for_its_counts(
+    tmp_path: Path, probe: str, counts: dict[str, float], lost: str
+) -> None:
+    root = _chinook(tmp_path)
+    bounds = {NULL_RATE: {"null_rate": {"max": 0.1}}, JOIN: {"match_rate": {"min": 0.9}}}
+    _by_hand(root, probe, _sql(root, probe), expected=bounds[probe])
+    before = _files(root)
+    output = _take(root, (probe, counts), NEXT)
+    _only_the_next_line_was_taken_in(root, before, output)
+    assert f"  rejected {probe}: the result holds no {lost}, which the query" in output
+
+
+def test_a_rate_the_query_returns_without_its_counts_is_taken_in(tmp_path: Path) -> None:
+    root = _chinook(tmp_path)
+    sql = "SELECT 1.0 - AVG(t.GenreId IS NOT NULL) AS null_rate FROM Genre AS t"
+    _by_hand(root, NULL_RATE, sql, expected={"null_rate": {"max": 0.1}})
+    output = _take(root, (NULL_RATE, {"null_rate": 0.0}))
+    assert "1 in range, 0 out of range, 0 failed, 0 rejected" in output
+    assert _record(root / _probe_file(NULL_RATE, 2))["measurement"] == {"null_rate": 0.0}
+
+
 def test_a_null_in_a_line_without_its_row_count_is_refused(tmp_path: Path) -> None:
     """Only a row count of 0 says that the probe read no row, not one that is left out."""
     root = _chinook(tmp_path)

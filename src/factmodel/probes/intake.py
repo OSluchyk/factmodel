@@ -236,7 +236,8 @@ def missing_count(probe: Probe, measurement: dict[str, float | int]) -> str | No
     """A count that the line leaves out though the query of the probe returns it: a part of the
     result is lost. Two are asked for: a metric that a bound of the probe reads, for without it
     the line says neither in range nor out of range (issue #225), and the counts intake computes
-    a rate from, when the line counts rows or a bound reads the rate.
+    a rate from, when the line counts rows or a bound reads the rate. A rate that the line holds
+    itself does not stand for them.
 
     A probe written by hand whose query does not return the count is not named. Nor is a line
     with a row count of 0: the probe read no row (D-032), and ``fact probe run`` leaves out the
@@ -248,7 +249,7 @@ def missing_count(probe: Probe, measurement: dict[str, float | int]) -> str | No
     asked = [metric for metric in probe.expected or {} if metric not in held]
     if kind in RATES:
         rate, rows, count = RATES[kind]
-        if rate in asked or rows in measurement:
+        if rate in (probe.expected or {}) or rows in measurement:
             asked += [rows, count]
     lost = [key for key in asked if key not in held]
     returned = (_returned(probe) or ()) if lost else ()

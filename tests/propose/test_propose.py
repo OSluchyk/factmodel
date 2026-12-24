@@ -157,7 +157,6 @@ def test_joins_recover_inclusions_and_list_the_rest(tmp_path: Path, monkeypatch:
         "item.i_rank = nation.n_nationkey": "many_to_one",  # ranks 0..2 inside nations 0..4
         "item.i_seq = nation.n_nationkey": "many_to_one",  # sequence 1..4 inside nations 0..4
         "shipment.s_seq = nation.n_nationkey": "many_to_one",  # the same sequence numbers
-        "item.i_seq = shipment.s_box": "many_to_one",  # boxes of nation 0 are numbered 1..4
         "region.r_regionkey = nation.n_nationkey": "one_to_one",  # region keys 0..2 inside 0..4
         "item.i_rank = shipment.s_nationkey AND item.i_seq = shipment.s_seq": "many_to_one",
         # (rank, seq) pairs all exist among (nation, seq) pairs: ranks and nations share 0..2
@@ -182,6 +181,8 @@ def test_joins_recover_inclusions_and_list_the_rest(tmp_path: Path, monkeypatch:
     for r in doc["records"]:
         EvidenceRecord.model_validate(r)
     assert "orphan.o_nationkey = nation.n_nationkey" not in joins  # 5 of 6 values: under 0.999
+    # boxes of nation 0 are numbered 1..4, the first of twenty: listed apart (D-055)
+    assert [x["join"] for x in doc["low_in_target"]] == ["item.i_seq = shipment.s_box"]
 
 
 def test_joins_threshold_admits_the_orphan_link(tmp_path: Path, monkeypatch: Any) -> None:
@@ -208,6 +209,7 @@ def test_queries_are_counts_only() -> None:
         propose.pair_stats("t", ["a", "b"]),
         propose.inclusion("s", ["a"], "t", ["b"]),
         propose.inclusion("s", ["a", "b"], "t", ["c", "d"]),
+        propose.outside_range("s", "a", "t", "b"),
     ):
         sql = query.sql(dialect="duckdb", identify=True)
         assert sql.upper().startswith("SELECT")

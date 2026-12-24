@@ -5,7 +5,8 @@
 Prints: constraints in snapshot A and B, key candidates on A (and whether each kit primary key
 is among them), join candidates on A, how many of the kit's foreign keys they recover, which
 candidates are the specification's two foreign keys the kit leaves out, and the rest, which a
-reader must judge; plus the probe results on B.
+reader must judge; then the inclusions that use only the low end of a key (D-055), when the
+file holds that list; plus the probe results on B.
 """
 
 import json
@@ -88,6 +89,14 @@ def main(root: Path, day: str) -> None:
     for key in rest:
         c = cands[key]
         print(f"    {c['join']}  ({c['cardinality']}, coverage {_coverage(joins, c)})")
+    low = joins.get("low_in_target") or []
+    if low:
+        print(f"  {len(low)} inclusions that use only the low end of a key, no candidates:")
+    for item in low:
+        print(
+            f"    {item['join']}  ({item['source_distinct']} of {item['target_distinct']} "
+            f"values, {item['target_above']} above)"
+        )
 
     results = sorted((root / "probes" / "results").glob(f"{source}@*.jsonl"))
     if results:

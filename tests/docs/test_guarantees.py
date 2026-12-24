@@ -85,6 +85,7 @@ CONSISTENT = "gate/test_accepted_consistency.py"
 NOT_CHECKED = "gate/test_not_checked.py"
 LOADER = "model/test_loader.py"
 PICKED = "gate/test_rows_picked_by_a_join.py"
+ARRAYS = "model/test_an_array_is_not_one_value.py"
 
 ADMISSIONS = (
     "target_set wrong_mechanism reference_end weak_evidence no_current_row_rule non_unique_target"
@@ -209,6 +210,20 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             f"{LACKS}[join that does not read]",
             f"{LACKS}[join on a third entity]",
             f"{LACKS}[no such field]",
+        ],
+    ),
+    (
+        "No array where one value per row is meant: no field marked `repeated`, and none inside "
+        "one, as a field of a key, an end of a join, the anchor field, `first_period` or "
+        "`discriminator`. A join may read an array with a function.",
+        "references",
+    ): (
+        "repeated_field",
+        [
+            f"{LACKS}[array as a key]",
+            f"{ARRAYS}::test_a_field_in_an_array_is_refused_where_one_value_is_needed",
+            f"{ARRAYS}::test_the_target_end_of_a_join_is_held_to_it_too",
+            f"{ARRAYS}::test_a_join_may_read_an_array_with_a_function",
         ],
     ),
     (
@@ -975,6 +990,10 @@ WITHOUT: dict[str, tuple[Callable[[Path], None], set[tuple[str, str]]]] = {
     "no such field": (
         _swap(ORDERS, "orders.users_id = users.id", "orders.nothing = users.id"),
         {("references", "missing_field")},
+    ),
+    "array as a key": (
+        _swap(USERS, "- name: id\n", "- name: id\n  repeated: true\n"),
+        {("references", "repeated_field")},
     ),
     "no such relationship": (
         lambda root: _write(

@@ -6,7 +6,8 @@ declares no primary key for uniqueness and non-null. ``joins`` tests every type-
 column pair across tables for inclusion: the share of the source column's distinct non-null
 values that exist in the target column, where the target column (or pair) is unique. An
 inclusion to a target that repeats is measured for two bounded kinds of target and listed
-apart from the candidates (D-052).
+apart from the candidates (D-052). An inclusion that uses only the low end of its target key is
+listed apart too (D-055).
 Candidates go to ``drafts/<source>/keys.yaml`` and ``drafts/<source>/joins.yaml``, each with a
 measurement record (``status: inferred``), never into ``physical/``: a person, not this code,
 turns a candidate into a key or a relationship. The method is a brute-force check with two
@@ -95,6 +96,21 @@ def inclusion(
     return exp.select(_scalar(total, "source_distinct"), _scalar(included, "included"))
 
 
+def outside_range(source: str, source_field: str, target: str, target_field: str) -> exp.Select:
+    """How many target rows lie below the smallest source value, and how many above the largest.
+    The database compares: no value of the source leaves it."""
+
+    def rows(beyond: type[exp.Binary], bound: type[exp.AggFunc]) -> exp.Select:
+        end = exp.select(bound(this=build.column("s", source_field)))
+        end = end.from_(build.table(source, "s"))
+        where = beyond(this=build.column("t", target_field), expression=exp.Subquery(this=end))
+        return exp.select(_count()).from_(build.table(target, "t")).where(where)
+
+    return exp.select(
+        _scalar(rows(exp.LT, exp.Min), "below"), _scalar(rows(exp.GT, exp.Max), "above")
+    )
+
+
 # Measurements ---------------------------------------------------------------------------------
 
 
@@ -134,6 +150,8 @@ class Session:
     # inclusions to a target that repeats, and the tables that may hold a row per version (D-052)
     repeats: list["RepeatingTarget"] = field(default_factory=list)
     versions: list["VersionsHint"] = field(default_factory=list)
+    # inclusions that use only the low end of a target key (D-055)
+    low: list["LowInTarget"] = field(default_factory=list)
 
     def one(self, query_id: str, query: exp.Select) -> dict[str, float] | None:
         sql = query.sql(dialect=self.dialect, identify=True)
@@ -414,6 +432,52 @@ def _version_shapes(
     return out
 
 
+# Candidates at the low end of their target key (D-055) --------------------------------------------
+
+LOW_BELOW = Fraction(1, 100)
+LOW_ABOVE = Fraction(1, 2)
+# The type classes the rule judges. A class added to the key vocabulary later is not judged,
+# and costs no query, until it is added here.
+_RANGED = frozenset({"integer", "decimal", "date", "time", "timestamp"})
+
+
+@dataclass(frozen=True)
+class LowInTarget:
+    """An inclusion that starts at the first values of the target key and stops before its
+    middle, as every column of small numbers does. ``below`` and ``above`` count the target
+    values outside the range of the source values."""
+
+    candidate: JoinCandidate
+    below: int
+    above: int
+
+
+def low_in_target(
+    session: Session, candidate: JoinCandidate, type_class: str
+) -> LowInTarget | None:
+    """The candidate with its two counts when it is low in its target, else ``None``.
+
+    One query, and none where the answer is known: a type class outside ``_RANGED``, or a
+    source that holds more than half of the target values, which leaves fewer than half above
+    it. ``None`` too when the query failed: the candidate stays where it was.
+    """
+    total = candidate.target_distinct
+    if type_class not in _RANGED or candidate.included > (1 - LOW_ABOVE) * total:
+        return None
+    source, target = candidate.source, candidate.target
+    a, b = candidate.source_fields[0], candidate.target_fields[0]
+    got = session.one(
+        f"range-{slug(source)}-{slug(a)}-{slug(target)}-{slug(b)}",
+        outside_range(source, a, target, b),
+    )
+    if got is None:
+        return None
+    below, above = int(got["below"]), int(got["above"])
+    if below > LOW_BELOW * total or above < LOW_ABOVE * total:
+        return None
+    return LowInTarget(candidate, below, above)
+
+
 def propose_joins(
     snap: Snapshot,
     session: Session,
@@ -432,6 +496,9 @@ def propose_joins(
     most ``duplicate_share`` of its rows, or it has the shape of a version identifier
     (``_version_shapes``). Such inclusions go to ``session.repeats``, never to the candidates.
     ``pairs_searched`` says that ``keys`` holds the result of a search over column pairs.
+
+    An inclusion of one column that uses only the low end of its target key (D-055,
+    ``low_in_target``) goes to ``session.low``, not to the candidates.
     """
     if not 0 < threshold <= 1:
         raise ValueError("--threshold is a share between 0 and 1")
@@ -508,18 +575,21 @@ def propose_joins(
                             )
                         )
                     elif total and included / total >= threshold:
-                        candidates.append(
-                            JoinCandidate(
-                                src.name,
-                                (a.field,),
-                                tgt.name,
-                                (b.field,),
-                                total,
-                                included,
-                                b.distinct,
-                                a.unique,
-                            )
+                        candidate = JoinCandidate(
+                            src.name,
+                            (a.field,),
+                            tgt.name,
+                            (b.field,),
+                            total,
+                            included,
+                            b.distinct,
+                            a.unique,
                         )
+                        low = low_in_target(session, candidate, a.type_class)
+                        if low is None:
+                            candidates.append(candidate)
+                        else:
+                            session.low.append(low)
             for b_pair in pairs.get(tgt.name, []):
                 b1, b2 = (stats[tgt.name].get(f) for f in b_pair)
                 if b1 is None or b2 is None:
@@ -778,6 +848,18 @@ def keys_document(
     }
 
 
+def _reading_order(c: JoinCandidate) -> tuple[Any, ...]:
+    """By source column, then the target it covers best; on a tie the smaller target."""
+    return (c.source, c.source_fields, -c.coverage, c.target_distinct, c.target, c.target_fields)
+
+
+def _join_text(c: JoinCandidate) -> str:
+    return " AND ".join(
+        f"{slug(c.source)}.{a} = {slug(c.target)}.{b}"
+        for a, b in zip(c.source_fields, c.target_fields, strict=True)
+    )
+
+
 def joins_document(
     snap: Snapshot,
     candidates: Sequence[JoinCandidate],
@@ -790,9 +872,7 @@ def joins_document(
 ) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
-    for c in sorted(
-        candidates, key=lambda c: (c.source, c.source_fields, c.target, c.target_fields)
-    ):
+    for c in sorted(candidates, key=_reading_order):
         src, tgt = slug(c.source), slug(c.target)
         record_id = _evidence_id(
             "join",
@@ -800,9 +880,6 @@ def joins_document(
             *(slug(f) for f in c.source_fields),
             tgt,
             *(slug(f) for f in c.target_fields),
-        )
-        join = " AND ".join(
-            f"{src}.{a} = {tgt}.{b}" for a, b in zip(c.source_fields, c.target_fields, strict=True)
         )
         notes = "; ".join(
             name_note(a, b) for a, b in zip(c.source_fields, c.target_fields, strict=True)
@@ -813,10 +890,11 @@ def joins_document(
                 "fields": list(c.source_fields),
                 "to": tgt,
                 "to_fields": list(c.target_fields),
-                "join": join,
+                "join": _join_text(c),
                 "mechanism": "inferred_join",
                 "cardinality": c.cardinality,
                 "inclusion": c.inclusion,
+                "coverage": c.coverage,
                 "status": "inferred",
                 "note": notes,
                 "evidence": [record_id],
@@ -893,6 +971,17 @@ def joins_document(
         }
         for v in sorted(session.versions, key=lambda v: (v.object, v.field))
     ]
+    low = [
+        {
+            "join": _join_text(x.candidate),
+            "source_distinct": x.candidate.source_distinct,
+            "included": x.candidate.included,
+            "target_distinct": x.candidate.target_distinct,
+            "target_below": x.below,
+            "target_above": x.above,
+        }
+        for x in sorted(session.low, key=lambda x: _reading_order(x.candidate))
+    ]
     return {
         "proposal": "joins",
         "source": snap.source,
@@ -922,12 +1011,21 @@ def joins_document(
         **({"targets_that_repeat": repeats} if repeats else {}),
         **({"rows_per_version": versions} if versions else {}),
         "candidates": items,
+        **({"low_in_target": low} if low else {}),
         "records": records,
     }
 
 
 def _n(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
+
+
+def low_line(session: Session) -> str:
+    """What ``fact propose joins`` prints about the inclusions listed under ``low_in_target``."""
+    return (
+        f"{_n(len(session.low), 'inclusion uses', 'inclusions use')} only the low end of the "
+        "target key, listed under low_in_target, not proposed"
+    )
 
 
 def repeat_lines(session: Session) -> list[str]:

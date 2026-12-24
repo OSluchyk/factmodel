@@ -1,10 +1,11 @@
 """``fact probe intake`` refuses a result line that lost a count of its probe, and the record
-of the day stays as it is (issues #160, #221).
+of the day stays as it is (issues #160, #221, #225).
 
 Intake keeps numbers only. A count that is a null, a text or a boolean was dropped without a
 word, and the rest of the line was a result: a join record without its ``orphans_right``, a
 field that is empty in every row for its ``non_null`` was read as 0, a finding against a key
-that holds, or a traceback for a join without its ``orphans_left``.
+that holds, or a traceback for a join without its ``orphans_left``. A line that left out the
+count its probe is judged by was read as out of range, with a finding.
 """
 
 import json
@@ -21,6 +22,7 @@ from factmodel.probes import build
 from tests.model.helpers import dump
 from tests.probes.test_retracted_record_and_counts_that_contradict import (
     DAY,
+    HEADER,
     JOIN,
     MEASURED,
     _chinook,
@@ -110,6 +112,62 @@ def test_a_line_without_the_count_a_rate_needs_is_refused(
     ) in output
 
 
+BOUND = [(KEY, "duplicate_keys"), (FAN_OUT, "max_fan_out")]
+
+
+@pytest.mark.parametrize(("probe", "key"), BOUND)
+def test_a_line_without_the_count_its_bound_reads_is_refused(
+    tmp_path: Path, probe: str, key: str
+) -> None:
+    root = _chinook(tmp_path)
+    before = _files(root)
+    counts = {name: count for name, count in GOOD[probe].items() if name != key}
+    output = _take(root, (probe, counts), NEXT)
+    _only_the_next_line_was_taken_in(root, before, output)
+    assert (
+        f"  rejected {probe}: the result holds no {key}, which the query of the probe returns\n"
+    ) in output
+
+
+def test_a_line_of_an_older_script_without_a_bound_count_is_refused(tmp_path: Path) -> None:
+    """A line without a fingerprint may come from a query that did not return the count yet,
+    such as the ``repeated_rows`` of a ``fan_out``. It cannot be judged, so it is no finding."""
+    root = _chinook(tmp_path)
+    sql = "SELECT 1 AS max_fan_out, 25 AS rows_read, 0 AS repeated_rows"
+    _by_hand(root, FAN_OUT, sql, expected={"repeated_rows": {"max": 0}})
+    record = root / _probe_file(FAN_OUT)
+    data = load(record).data
+    del data["records"][0]["probe_fingerprint"]
+    record.write_text(dump(data), encoding="utf-8")
+    before = _files(root)
+    path = root.parent / "older.jsonl"
+    for counts, said in (
+        (GOOD[FAN_OUT], f"rejected {FAN_OUT}: the result holds no repeated_rows, which"),
+        ({**GOOD[FAN_OUT], "repeated_rows": 0}, "1 in range, 0 out of range, 0 failed, 0 rejected"),
+    ):
+        assert _files(root) == before
+        lines = [HEADER, {"probe": FAN_OUT, "measurement": counts}]
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+        out = CliRunner().invoke(app, ["probe", "intake", str(path), "--root", str(root)])
+        assert said in out.output
+
+
+@pytest.mark.parametrize(
+    ("probe", "rate", "rows", "count"),
+    [(NULL_RATE, "null_rate", "row_count", "non_null"), (JOIN, "match_rate", "source_rows", "")],
+)
+def test_a_line_without_the_rows_of_a_bounded_rate_is_refused(
+    tmp_path: Path, probe: str, rate: str, rows: str, count: str
+) -> None:
+    root = _chinook(tmp_path)
+    _by_hand(root, probe, _sql(root, probe), expected={rate: {"min": 0.0}})
+    before = _files(root)
+    counts = {name: value for name, value in GOOD[probe].items() if name not in (rows, count)}
+    output = _take(root, (probe, {**counts, "other": 1}), NEXT)
+    _only_the_next_line_was_taken_in(root, before, output)
+    assert f"  rejected {probe}: the result holds no {rows}, which the query" in output
+
+
 def test_a_null_in_a_line_without_its_row_count_is_refused(tmp_path: Path) -> None:
     """Only a row count of 0 says that the probe read no row, not one that is left out."""
     root = _chinook(tmp_path)
@@ -141,6 +199,15 @@ def test_a_join_line_of_an_older_script_without_a_target_count_is_taken_in(
     output = _take(root, (JOIN, counts))
     assert "1 in range, 0 out of range, 0 failed, 0 rejected" in output
     assert _record(root / _probe_file(JOIN))["measurement"] == {**counts, "match_rate": 1.0}
+
+
+def test_a_line_that_can_be_judged_without_its_row_count_is_taken_in(tmp_path: Path) -> None:
+    """Item 5 of D-032: the bound of the join reads ``orphans_left``, which the line holds."""
+    root = _chinook(tmp_path)
+    counts = {name: count for name, count in MEASURED.items() if name != "source_rows"}
+    output = _take(root, (JOIN, counts))
+    assert "1 in range, 0 out of range, 0 failed, 0 rejected" in output
+    assert _record(root / _probe_file(JOIN))["measurement"] == counts
 
 
 @pytest.mark.parametrize(
@@ -229,6 +296,27 @@ def test_a_query_that_does_not_return_the_count_gives_a_record_without_a_rate(
     # the record of the day was made by another query, so this one stands beside it (D-045)
     assert _record(root / _probe_file(NULL_RATE))["measurement"]["null_rate"] == 0.0
     assert _record(root / _probe_file(NULL_RATE, 2))["measurement"] == {"row_count": 8}
+
+
+@pytest.mark.parametrize("sql", ["SELECT COUNT(*) AS rows_read FROM Album", "SELECT * FROM Album"])
+def test_a_bound_on_a_key_the_query_does_not_name_is_out_of_range_as_before(
+    tmp_path: Path, sql: str
+) -> None:
+    root = _chinook(tmp_path)
+    _by_hand(root, KEY, sql)
+    output = _take(root, (KEY, {"rows_read": 60}))
+    assert "0 in range, 1 out of range, 0 failed, 0 rejected" in output
+
+
+def test_a_bound_count_that_is_left_out_beside_no_row_changes_nothing(tmp_path: Path) -> None:
+    """``fact probe run`` leaves out the null a sum over no row gives, and the empty table is
+    what the finding is about."""
+    root = _chinook(tmp_path)
+    sql = "SELECT COUNT(*) AS row_count, SUM(t.GenreId < 0) AS below FROM Genre AS t"
+    expected = {"row_count": {"min": 1}, "below": {"max": 0}}
+    _by_hand(root, "row-count-genre", sql, expected=expected)
+    output = _take(root, ("row-count-genre", {"row_count": 0}))
+    assert "0 in range, 1 out of range, 0 failed, 0 rejected" in output
 
 
 def test_a_metric_that_only_a_bound_names_is_a_count_of_the_probe(tmp_path: Path) -> None:

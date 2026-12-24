@@ -11,9 +11,9 @@ data is ``confirmed`` and so confirms the fact (D-014); on synthetic or unknown 
 record is ``inferred`` on any data, carries a note that says so, is cited by no fact and opens
 no finding, for an empty table is not a violation. A measurement that holds a number that is
 not finite, or a negative number, is rejected like one with no number at all, and so is one
-that holds a count of its probe as a null, a text or a boolean. A rejected line writes
-nothing, so the record of an earlier result stays. Running intake twice on the same file
-changes nothing.
+that holds a count of its probe as a null, a text or a boolean, or that leaves out a count its
+bounds read though the query of the probe returns it. A rejected line writes nothing, so the
+record of an earlier result stays. Running intake twice on the same file changes nothing.
 
 A result never writes over the record of another run (D-045). The record of a probe and a day
 is replaced only by a result of the same run: the same source, pin, environment, data quality
@@ -108,10 +108,20 @@ class IntakeResult:
     written: list[Path] = field(default_factory=list)
 
 
+def _whole_number(text: str) -> float | int:
+    """A whole number of a results file, exact. Python does not read one of more than 4,300
+    digits; such a number, of either sign, is an infinity here, as ``1e400`` is, so that only its
+    own line is rejected (issue #162)."""
+    try:
+        return int(text)
+    except ValueError:
+        return math.inf
+
+
 def read_results(path: Path) -> tuple[dict[str, str], list[dict[str, Any]]]:
     lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     try:
-        rows = [json.loads(line) for line in lines]
+        rows = [json.loads(line, parse_int=_whole_number) for line in lines]
     except json.JSONDecodeError as error:
         raise IntakeError(f"{path}: line {error.lineno} is not JSON") from error
     if not rows or not all(isinstance(r, dict) for r in rows):
@@ -120,6 +130,9 @@ def read_results(path: Path) -> tuple[dict[str, str], list[dict[str, Any]]]:
     missing = [k for k in HEADER_KEYS if not header.get(k)]
     if missing:
         raise IntakeError(f"{path}: the header line lacks {missing}")
+    too_large = [k for k in HEADER_KEYS if header[k] == math.inf]
+    if too_large:
+        raise IntakeError(f"{path}: the header line holds a number too large under {too_large}")
     return {k: str(header[k]) for k in HEADER_KEYS}, rows[1:]
 
 
@@ -136,9 +149,15 @@ def clean_measurement(raw: Any) -> dict[str, float | int] | None:
     return out or None
 
 
+# No table has this many rows. The largest float is a little above it (1.8e308), so the counts
+# of a result can be added and divided without leaving the range of a float (issue #162).
+LARGEST = 1e300
+
+
 def unusable_keys(raw: Any) -> list[str]:
-    """Keys whose value is a number that is not finite, or negative. Every probe counts rows,
-    so such a value is a broken measurement, never a result (NaN would pass every bound)."""
+    """Keys whose value is a number that is not finite, negative, or above ``LARGEST``. Every
+    probe counts rows, so such a value is a broken measurement, never a result (NaN would pass
+    every bound). Python compares a whole number of any size with a float exactly."""
     if not isinstance(raw, dict):
         return []
     return sorted(
@@ -146,7 +165,7 @@ def unusable_keys(raw: Any) -> list[str]:
         for key, value in raw.items()
         if isinstance(value, int | float)
         and not isinstance(value, bool)
-        and (not math.isfinite(value) or value < 0)
+        and not 0 <= value <= LARGEST
     )
 
 
@@ -176,6 +195,12 @@ RATES = {
 }
 
 
+def _rows_counted(kind: str, measurement: Mapping[str, float | int]) -> float | int | None:
+    """The rows the line counts: the rows the probe read (D-032), or the ``row_count`` of a
+    ``row_count`` probe, which has no such key."""
+    return rows_read(kind, measurement) if kind in ROWS_READ else measurement.get("row_count")
+
+
 def counts_not_a_number(probe: Probe, raw: Any, measurement: dict[str, float | int]) -> list[str]:
     """The counts of the probe that the line holds with a value that is not a number: a null, a
     string, a boolean (issues #160, #221). ``measurement`` is the line without them, and as a
@@ -190,7 +215,7 @@ def counts_not_a_number(probe: Probe, raw: Any, measurement: dict[str, float | i
         return []
     kind = probe.probe_kind
     kept = derived(kind, measurement)
-    rows = rows_read(kind, measurement) if kind in ROWS_READ else measurement.get("row_count")
+    rows = _rows_counted(kind, measurement)
     return [
         key
         for key in dict.fromkeys((*METRICS[kind], *(probe.expected or {})))
@@ -207,16 +232,27 @@ def _returned(probe: Probe) -> frozenset[str] | None:
     return None if "*" in names else names
 
 
-def missing_count(probe: Probe, measurement: Mapping[str, float | int]) -> str | None:
-    """The count a rate is computed from, when the line counts rows and leaves it out though
-    the query of the probe returns it: a part of the result is lost. A probe written by hand
-    whose query does not return the count is not named, and its record gets no rate."""
-    if probe.probe_kind not in RATES:
+def missing_count(probe: Probe, measurement: dict[str, float | int]) -> str | None:
+    """A count that the line leaves out though the query of the probe returns it: a part of the
+    result is lost. Two are asked for: a metric that a bound of the probe reads, for without it
+    the line says neither in range nor out of range (issue #225), and the counts intake computes
+    a rate from, when the line counts rows or a bound reads the rate.
+
+    A probe written by hand whose query does not return the count is not named. Nor is a line
+    with a row count of 0: the probe read no row (D-032), and ``fact probe run`` leaves out the
+    null that a sum over no row gives."""
+    kind = probe.probe_kind
+    if _rows_counted(kind, measurement) == 0:
         return None
-    _, rows, count = RATES[probe.probe_kind]
-    if not measurement.get(rows) or count in measurement:
-        return None
-    return count if count in (_returned(probe) or ()) else None
+    held = derived(kind, measurement)
+    asked = [metric for metric in probe.expected or {} if metric not in held]
+    if kind in RATES:
+        rate, rows, count = RATES[kind]
+        if rate in asked or rows in measurement:
+            asked += [rows, count]
+    lost = [key for key in asked if key not in held]
+    returned = (_returned(probe) or ()) if lost else ()
+    return next((key for key in lost if key in returned), None)
 
 
 def contradiction(

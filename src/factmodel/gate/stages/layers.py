@@ -310,7 +310,8 @@ def _unanswered(ctx: GateContext, layer: Layer, path: str, issue: Issue) -> Iter
     """D-060: a reviewed layer gives an answer for each measure a repeated row changes and each
     join of the layer that repeats the rows of its grain. One finding for each pair that
     ``fact status`` lists with no answer, whatever the cardinality that makes the join repeat.
-    A join ``fan_out`` does not evaluate is said to be not checked."""
+    A join ``fan_out`` does not evaluate is said to be not checked, and so are the joins only
+    it leads to: no pair stands for them."""
     if layer.status != "reviewed":
         return
     at = {m.id: i for i, m in enumerate(layer.measures or [])}
@@ -323,7 +324,10 @@ def _unanswered(ctx: GateContext, layer: Layer, path: str, issue: Issue) -> Iter
             yield issue("unanswered_repeat", ["measures", at[answer.measure]], message)
     if any(fan_out.row_sensitive(m) for m in layer.measures or []):
         for ref in fan_out.edges(ctx.model, layer.joins or [])[1]:
-            what = f"that the layer answers for each measure the join {ref!r} repeats (D-060)"
+            what = (
+                f"that the layer answers for each measure that the join {ref!r}, or a join "
+                "reached only through it, repeats (D-060)"
+            )
             why = "it has a set of targets or joins an entity to itself, and is not evaluated"
             ctx.skip(STAGE, path, what, why)
 

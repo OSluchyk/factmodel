@@ -20,7 +20,22 @@ from factmodel.model.types import Layer, Measure
 
 # an aggregation a repeated row changes; min, max and count_distinct never change
 ROW_SENSITIVE = ("sum", "count", "avg")
-_SAFE_IN_FORMULA = (exp.Min, exp.Max)
+# the aggregates of a formula no repeated row changes, beside any aggregate over DISTINCT values
+# (D-029, item 2, and D-060, item 10)
+_NEVER_CHANGED = (
+    exp.Min,
+    exp.Max,
+    exp.ArgMin,
+    exp.ArgMax,
+    exp.AnyValue,
+    exp.LogicalAnd,
+    exp.LogicalOr,
+    exp.ApproxDistinct,
+    exp.Hll,
+)
+# an aggregate a dialect spells with a name of its own, read as the one it computes: SQLite's
+# TOTAL is a sum that gives 0.0 over no rows
+DIALECT_AGGREGATES: dict[str, tuple[type[exp.Expr], bool]] = {"total": (exp.Sum, False)}
 
 
 @dataclass(frozen=True)
@@ -101,10 +116,29 @@ def repeating(entity: str, found: Iterable[Edge]) -> list[str]:
     return [r.ref for r in repeats_from(entity, found)]
 
 
+def changed_by_a_repeat(node: exp.Expr) -> bool:
+    """Whether a repeated row changes this aggregate. It does not change MIN, MAX, the value
+    MIN_BY or MAX_BY picks, ANY_VALUE, a logical AND or OR, an approximate distinct count, or
+    an aggregate over DISTINCT values, ordered or not. Any other aggregate counts as changed.
+    A function the SQL reader does not know as an aggregate is not one here, but for the names
+    in ``DIALECT_AGGREGATES``."""
+    if isinstance(node, exp.Anonymous):
+        known = str(node.this).lower() in DIALECT_AGGREGATES
+        return known and not any(isinstance(e, exp.Distinct) for e in node.expressions)
+    if not isinstance(node, exp.AggFunc):
+        return False
+    if isinstance(node, _NEVER_CHANGED):
+        return node.args.get("count") is not None  # MAX_BY(x, y, 3) lists three rows
+    over = node.this
+    while isinstance(over, exp.Order | exp.Limit):
+        over = over.this
+    return not isinstance(over, exp.Distinct)
+
+
 def row_sensitive(measure: Measure) -> bool:
     """Whether a repeated row changes the measure. A formula (``none``) is sensitive when it
-    holds an aggregate other than MIN, MAX or a distinct count; with no aggregate it is a
-    value read at its grain."""
+    holds an aggregate a repeated row changes; with no aggregate it is a value read at its
+    grain."""
     if measure.aggregation in ROW_SENSITIVE:
         return True
     if measure.aggregation != "none":
@@ -113,11 +147,7 @@ def row_sensitive(measure: Measure) -> bool:
         tree = sqlglot.parse_one(measure.expression)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return True  # a formula that does not read is not counted as safe
-    for node in tree.find_all(exp.AggFunc):
-        if isinstance(node, _SAFE_IN_FORMULA) or isinstance(node.this, exp.Distinct):
-            continue
-        return True
-    return False
+    return any(changed_by_a_repeat(n) for n in tree.find_all(exp.AggFunc, exp.Anonymous))
 
 
 def measures(model: Model, layer: Layer) -> dict[str, list[str]]:

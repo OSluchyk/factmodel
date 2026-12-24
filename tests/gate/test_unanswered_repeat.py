@@ -153,6 +153,9 @@ def test_the_message_names_the_measure_the_join_and_the_rows_that_multiply(tmp_p
         ("max", "visit.amount", False),
         ("count_distinct", "visit.person_id", False),
         ("none", "MAX(visit.amount) - MIN(visit.amount)", False),
+        ("none", "APPROX_COUNT_DISTINCT(visit.person_id)", False),
+        ("none", "MAX(visit.amount) / SUM(visit.amount)", True),
+        ("none", "TOTAL(visit.amount)", True),
     ],
 )
 def test_a_measure_no_repeated_row_changes_needs_none(
@@ -344,11 +347,69 @@ def test_a_join_that_is_not_evaluated_is_said_to_be_not_checked(
         assert lines == []
     else:
         (line,) = lines
-        assert f"that the layer answers for each measure the join {TO_VERSION!r} repeats" in line
+        assert f"for each measure that the join {TO_VERSION!r}, or a join reached only" in line
         assert "it has a set of targets or joins an entity to itself" in line
     _change(root, VISITS, measures=[VISIT_SUM[0] | {"aggregation": "max"}])
     assert _pairs(root) == []
     assert not [n for n in run_gate(root, only="layers").not_checked if "D-060" in str(n)]
+
+
+def test_a_join_reached_only_through_one_that_is_not_evaluated_gives_no_pair(
+    tmp_path: Path,
+) -> None:
+    """``payment`` reaches ``version`` only by ``visit``, and its join there has two targets:
+    the sum of payments gets no pair, and the line says so. The visits have theirs."""
+    root = _visits(tmp_path, "many_to_many")
+    assert ("paid", TO_VERSION) in _pairs(root)
+    entity = root / "physical" / "entities" / "payment.yaml"
+    doc = yaml.safe_load(entity.read_text(encoding="utf-8"))
+    doc["relationships"][0] |= {
+        "to": ["visit", "version"],
+        "discriminator": "paid",
+        "join": {
+            "visit": "payment.visit_id = visit.id",
+            "version": "payment.visit_id = version.sk",
+        },
+    }
+    entity.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    assert _pairs(root) == [("visit_amount", TO_VERSION), VERSIONS]
+    (line,) = [str(n) for n in run_gate(root, only="layers").not_checked if "D-060" in str(n)]
+    assert f"the join {OF_VISIT!r}, or a join reached only through it, repeats" in line
+
+
+CURRENT = "version.valid_to IS NULL"
+
+
+@pytest.mark.parametrize("by", ["the current-row rule", "a required predicate"])
+def test_a_rule_that_leaves_one_row_is_not_read(tmp_path: Path, by: str) -> None:
+    """A visit joined to every version of its person: ``many_to_many``. The layer's own rule
+    leaves one version, so no sum doubles, and the pair has no answer all the same. With the
+    rule in the join text the join is ``many_to_one``, and nothing is asked."""
+    root = _visits(tmp_path, "many_to_many", joins=[TO_VERSION], measures=VISIT_SUM)
+    bare = "visit.person_id = version.person_id"
+
+    def joined(text: str, cardinality: str) -> None:
+        entity = root / "physical" / "entities" / "visit.yaml"
+        doc = yaml.safe_load(entity.read_text(encoding="utf-8"))
+        doc["relationships"][0] |= {"join": text, "cardinality": cardinality}
+        entity.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+    joined(bare, "many_to_many")
+    if by == "the current-row rule":
+        version = "physical/entities/version.yaml"
+        _change(root, version, keys={"primary": ["sk"], "current_row_rule": CURRENT})
+        rules = {"payment": None, "visit": None, "version": CURRENT}
+        listed = [{"entity": e, "current_row_rule": r} for e, r in rules.items()]
+        _change(root, VISITS, entities=listed)
+    else:
+        concept = {"id": "current", "meaning": "The current version.", "predicate": CURRENT}
+        _change(root, VISITS, concepts=[concept | {"required": True}])
+    assert _pairs(root) == [("visit_amount", TO_VERSION)]
+    joined(f"{bare} AND {CURRENT}", "many_to_one")
+    assert _pairs(root) == []
+    # the join promises one row, so a probe now measures it
+    assert runner.invoke(app, ["probe", "generate", "--root", str(root)]).exit_code == 0
+    assert (root / "probes" / "fan-out-visit-to-version.yaml").is_file()
 
 
 def test_the_gate_and_fact_status_name_the_same_pairs(tmp_path: Path) -> None:

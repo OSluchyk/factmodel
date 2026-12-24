@@ -690,7 +690,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "of the grain, and reads no more of it (D-060). A required `distinct` concept over the "
         "whole key of a fact table removes no row and passes, and so does a hazard about "
         "something else that applies to the entity whose rows multiply. No command tries an "
-        "answer on rows, or looks whether a consumer applies it. A layer that is not `reviewed` "
+        "answer on rows, or looks whether a consumer applies it. The gate reads the cardinality "
+        "and not the rules of the layer, so a `many_to_many` join to a table of versions needs an "
+        "answer although the current-row rule leaves one row. A layer that is not `reviewed` "
         "passes with no answer.",
         'Read the section "Measures a join of the layer repeats" of the report, or the `repeated '
         "by` lines of `fact lookup --layer`, and check that each answer removes the repetition "
@@ -698,6 +700,7 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "draft too.",
     ): [
         f"{UNANSWERED}::test_an_answer_is_not_tried_on_rows",
+        f"{UNANSWERED}::test_a_rule_that_leaves_one_row_is_not_read[the current-row rule]",
         f"{UNANSWERED}::test_a_draft_is_not_stopped",
     ],
     (

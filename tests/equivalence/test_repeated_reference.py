@@ -307,6 +307,46 @@ def test_a_measure_that_does_not_read_is_not_checked(
     assert tracing.trace(reference, model.layers[LAYER], model).repeated == ()
 
 
+# a formula, an aggregate of a reference over the join, and whether the repeated rows change it:
+# the trace asks fan_out.changed_by_a_repeat, as the gate does (D-060)
+TOTAL, NAMES = "invoice.Total", "i.BillingCountry"
+OF_A_FORMULA = {
+    "the sum": (f"SUM({TOTAL}) / COUNT(DISTINCT invoice.CustomerId)", "SUM(i.Total)", True),
+    "its distinct count": (
+        f"SUM({TOTAL}) / COUNT(DISTINCT invoice.CustomerId)",
+        "COUNT(DISTINCT i.CustomerId)",
+        False,
+    ),
+    "its maximum": (f"SUM({TOTAL}) - MAX({TOTAL})", "MAX(i.Total)", False),
+    "TOTAL is a sum": (f"TOTAL({TOTAL})", "SUM(i.Total)", True),
+    "a list of distinct values": (
+        "STRING_AGG(invoice.BillingCountry)",
+        f"STRING_AGG(DISTINCT {NAMES} ORDER BY {NAMES})",
+        False,
+    ),
+    "a list": ("STRING_AGG(invoice.BillingCountry)", f"STRING_AGG({NAMES})", True),
+}
+
+
+@pytest.mark.parametrize(
+    ("formula", "aggregate", "repeats"), OF_A_FORMULA.values(), ids=OF_A_FORMULA.keys()
+)
+def test_only_an_aggregate_a_repeated_row_changes_is_flagged(
+    tmp_path: Path, formula: str, aggregate: str, repeats: bool
+) -> None:
+    root, _ = chinook(tmp_path)
+    layer = root / "semantic" / LAYER / "layer.yaml"
+    body = layer.read_text(encoding="utf-8")
+    old = "expression: invoice.Total\n  aggregation: sum\n"
+    assert body.count(old) == 1
+    layer.write_text(
+        body.replace(old, f"expression: {formula}\n  aggregation: none\n"), encoding="utf-8"
+    )
+    model = load_model(root)
+    found = tracing.trace(f"SELECT {aggregate} AS value {JOINED}", model.layers[LAYER], model)
+    assert found.repeated == (("invoice_total over invoice_line.to-invoice",) if repeats else ())
+
+
 # the aggregate stands in another SELECT than the join, under the same alias: its sum is right
 OTHER_SELECT = {
     "a scalar subquery": "SELECT (SELECT SUM(i.Total) FROM invoice AS i) AS value FROM invoice "

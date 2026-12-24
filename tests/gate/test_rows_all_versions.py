@@ -16,6 +16,7 @@ import yaml
 from factmodel import lookup, vocabulary
 from factmodel.equivalence import harness
 from factmodel.export import ossie
+from factmodel.gate.runner import run_gate
 from factmodel.model.loader import load_model
 from factmodel.model.types import LayerEntity
 from factmodel.status import repeated, status
@@ -312,6 +313,59 @@ def test_only_a_declared_key_names_a_version(
     found = _issues(root)
     assert [code for code, _ in found] == ["version_grain"] * 2
     assert all(message.endswith(f"which are: {declared}") for _, message in found)
+
+
+NESTED = {"name": "from", "path": "ctx.from", "type": "INTEGER", "nullable": False}
+
+
+@pytest.mark.parametrize(
+    ("primary", "unique", "fields", "said"),
+    [
+        ([["ctx.from"]], None, ["sk"], "not checked"),
+        ([["person_id", "ctx.from"]], None, ["person_id"], "not checked"),
+        ([["ctx.from"]], [["person_id", "ctx.from"]], ["person_id"], "not checked"),
+        ([["ctx.from"]], [["sk"]], ["sk"], "names a version"),
+        ([["ctx.from"]], [["sk"]], ["person_id"], "which are: (sk)"),
+    ],
+)
+def test_a_key_on_a_nested_field_cannot_be_named_by_a_grain(
+    tmp_path: Path,
+    primary: list[list[str]],
+    unique: list[list[str]] | None,
+    fields: list[str],
+    said: str,
+) -> None:
+    """``grain.fields`` takes a name and no path (D-050). Where every key holds a path no grain
+    could pass, so the gate does not ask, and says so."""
+    root = _history(tmp_path)
+    _change(root, PERSON, lambda d: d["fields"].append(NESTED | {"meaning": "The first day."}))
+    _keys(primary=primary[0], unique=unique)(root)
+    _change(root, HISTORY, lambda d: d.update(measures=[_at(fields)]))
+    found = _issues(root)
+    lines = [n for n in run_gate(root).not_checked if "names a version of 'person'" in n.what]
+    assert len(lines) == (1 if said == "not checked" else 0)
+    if said.startswith("which"):
+        assert [code for code, _ in found] == ["version_grain"] and found[0][1].endswith(said)
+    else:
+        assert found == []
+
+
+def test_a_key_with_stated_duplicates_is_taken_as_declared(tmp_path: Path) -> None:
+    """A known limit: the key names a person, the model says that it repeats, and it passes."""
+    root = _history(tmp_path)
+    stated = {"duplicate_keys": 1, "reason": "A person has a row for each version."}
+    _keys(primary=["person_id"], unique=None, expected=stated)(root)
+    _change(root, HISTORY, lambda d: d.update(measures=[_at(["person_id"])]))
+    assert _issues(root) == []
+
+
+def test_every_item_of_the_layer_is_looked_at(tmp_path: Path) -> None:
+    """The entity stands second, and the measure at its grain after one of the visits."""
+    root = _history(tmp_path)
+    _change(root, LAYER, lambda d: d["entities"].__setitem__(1, EVERY))
+    _change(root, LAYER, lambda d: d["measures"].append(_at(["person_id"])))
+    ((code, message),) = _issues(root)
+    assert code == "version_grain" and message.startswith("the grain of 'versions'")
 
 
 def test_a_measure_of_another_entity_is_not_asked(tmp_path: Path) -> None:

@@ -47,7 +47,8 @@ out, and exactly one join of the layer reaches it as its target, a ``many_to_one
 D-063: ``rows: all_versions`` says that the layer reads every row of the entity on purpose. No
 rule applies, so its ``current_row_rule`` is null too, and the entity has a rule or states
 ``keys.versions`` (``rows_not_versions``). A measure whose grain is that entity holds a declared
-key of it, so that a row of the grain is a version (``version_grain``).
+key of it, so that a row of the grain is a version (``version_grain``). Where each declared key
+holds a nested field, which a grain cannot name, a ``not checked`` line says so.
 
 D-043: an item that compares results passes only on a reference that read a row, or by
 ``expect: empty`` on one that read none. An item of the accepted run that says another thing is
@@ -550,14 +551,12 @@ def _not_versions(model: Model, layer: Layer, item: LayerEntity) -> str | None:
     )
 
 
-def _no_version_named(entity: Entity, fields: list[str]) -> str | None:
-    """Why the grain of a measure over every version of the entity names no version (D-063),
-    or None when it holds a declared key."""
+def _grain_keys(entity: Entity) -> list[list[str]] | None:
+    """The declared keys of an entity that ``grain.fields`` can name, or None when it has keys
+    and each holds a nested field: a grain takes a name and no path (D-050)."""
     keys = [key for key in (entity.keys.primary, *(entity.keys.unique or [])) if key]
-    if any(set(key) <= set(fields) for key in keys):
-        return None
-    declared = " or ".join(f"({', '.join(key)})" for key in keys) or "none"
-    return f"holds no declared key of {entity.id!r}, which are: {declared}"
+    named = [key for key in keys if not any("." in address for address in key)]
+    return named if named or not keys else None
 
 
 def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
@@ -661,9 +660,17 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
             yield from within(["measures", i, "grain", "entity"], f"{measure.grain.entity}.x")
         entity = model.entities.get(measure.grain.entity)
         if entity is not None and entity.id in every_version:
-            why = _no_version_named(entity, measure.grain.fields)
-            if why is not None:
-                message = f"the grain of {measure.id!r} {why}"
+            keys = _grain_keys(entity)
+            if keys is None:
+                what = f"that the grain of {measure.id!r} names a version of {entity.id!r} (D-063)"
+                why = "each declared key of it holds a nested field, and a grain names no path"
+                ctx.skip(STAGE, path, what, why)
+            elif not any(set(key) <= set(measure.grain.fields) for key in keys):
+                declared = " or ".join(f"({', '.join(key)})" for key in keys) or "none"
+                message = (
+                    f"the grain of {measure.id!r} holds no declared key of {entity.id!r}, which "
+                    f"are: {declared}"
+                )
                 yield issue("version_grain", ["measures", i, "grain", "fields"], message)
         if measure.time:
             yield from within(["measures", i, "time", "field"], measure.time.field)

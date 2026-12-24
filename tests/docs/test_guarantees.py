@@ -328,7 +328,7 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
     (
         "For an entity of which a layer reads every version (`rows: all_versions`): a "
         "current-row rule of the entity that the layer does not list, or stated versions, and in "
-        "each measure whose grain is that entity a declared key of it.",
+        "each measure whose grain is that entity a declared key of it, where a grain can name one.",
         "layers",
     ): (
         "rows_not_versions version_grain current_row_rule",
@@ -874,7 +874,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "`rows: all_versions` is an authored statement. It also ends the check of a reference "
         "that misses the join that picks rows (D-062), so it can be written only to silence that "
         "check. No stage reads whether a consumer or a reference applies the current-row rule "
-        "all the same, or leaves out versions in another way.",
+        "all the same, or leaves out versions in another way. The grain of a measure holds a key "
+        "as it is declared, also one whose repeats are stated (`keys.expected`), and a key on a "
+        "nested field cannot be named there.",
         "Read the line `layer entities of which every version is read` of `fact status`, and ask "
         "why each layer under it needs the closed versions. Put into its corpus a question that "
         "the current versions alone answer wrongly.",
@@ -882,6 +884,8 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{EVERY}::test_the_value_ends_the_check_of_a_reference_without_the_join",
         f"{EVERY}::test_no_stage_sees_queries_that_apply_the_rule_all_the_same",
         f"{EVERY}::test_status_names_the_entity_and_asks_no_rule_of_it",
+        f"{EVERY}::test_a_key_on_a_nested_field_cannot_be_named_by_a_grain",
+        f"{EVERY}::test_a_key_with_stated_duplicates_is_taken_as_declared",
     ],
     (
         "That nothing is open.",

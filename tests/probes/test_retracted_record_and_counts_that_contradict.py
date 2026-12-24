@@ -363,6 +363,43 @@ def test_a_retracted_null_rate_does_not_return_with_a_rate_of_its_own(tmp_path: 
     assert _record(second)["measurement"] == {"row_count": 8, "non_null": 7, "null_rate": 0.125}
 
 
+def test_a_key_the_query_does_not_return_makes_no_other_result(tmp_path: Path) -> None:
+    """A runner may write the time it took, another one each time it runs."""
+    root = _chinook(tmp_path)
+    _retract_as(root, JOIN, {**MEASURED, "match_rate": 1.0, "elapsed_ms": 12})
+    before = _files(root)
+    for line in ({**MEASURED, "elapsed_ms": 15}, {**MEASURED, "elapsed_ms": 12}, MEASURED):
+        assert "1 rejected; 0 files written" in _take(root, (JOIN, line))
+        assert _files(root) == before
+    _take(root, (JOIN, {**OTHER, "elapsed_ms": 12}))
+    assert _record(_path(root, 2))["measurement"]["orphans_right"] == 1
+
+
+def test_a_metric_a_bound_reads_is_compared(tmp_path: Path) -> None:
+    root = _chinook(tmp_path)
+    file = root / "probes" / f"{JOIN}.yaml"
+    doc = {**load(file).data, "expected": {"elapsed_ms": {"max": 20}}}
+    file.write_text(dump(doc), encoding="utf-8")
+    _retract_as(root, JOIN, {**MEASURED, "elapsed_ms": 12})
+    before = _files(root)
+    assert "1 rejected" in _take(root, (JOIN, {**MEASURED, "elapsed_ms": 12}))
+    assert _files(root) == before
+    _take(root, (JOIN, {**MEASURED, "elapsed_ms": 15}))
+    assert _record(_path(root, 2))["measurement"]["elapsed_ms"] == 15
+
+
+def test_a_rate_a_bound_reads_is_computed_and_not_compared(tmp_path: Path) -> None:
+    root = _chinook(tmp_path)
+    file = root / "probes" / f"{JOIN}.yaml"
+    doc = {**load(file).data, "expected": {"match_rate": {"min": 0.9}}}
+    file.write_text(dump(doc), encoding="utf-8")
+    _retract_as(root, JOIN, {**MEASURED, "match_rate": 1.0})
+    before = _files(root)
+    for line in (MEASURED, {**MEASURED, "match_rate": 0.5}):
+        assert "1 rejected; 0 files written" in _take(root, (JOIN, line))
+        assert _files(root) == before
+
+
 def test_a_rate_the_query_measures_itself_is_compared(tmp_path: Path) -> None:
     """A probe written by hand may return a rate and none of the counts intake computes it
     from: then the rate is the result."""

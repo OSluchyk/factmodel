@@ -183,18 +183,18 @@ def counts_not_a_number(probe: Probe, raw: Any, measurement: dict[str, float | i
     are the keys its kind returns (``METRICS``) and the metrics its bounds read, but not a rate
     that intake computes; another key is dropped, and a key the line leaves out is not named.
 
-    SQL gives a null for a sum over no row, so a null beside a row count of 0 is a probe that
-    read no row (D-032). Not so for the kinds of ``RATES``: each count of a ``join_match`` is a
-    whole number (D-049), and both counts of a ``null_rate`` come from ``COUNT``."""
+    SQL gives a null for a sum over no row, so a null beside a row count of 0 is the result of
+    a probe that read no row (D-032) and is not named. ``fact probe run`` leaves such a null
+    out of the line, and both forms are taken in alike."""
     if not isinstance(raw, dict):
         return []
     kind = probe.probe_kind
     kept = derived(kind, measurement)
-    no_row = kind not in RATES and rows_read(kind, measurement) == 0
+    rows = rows_read(kind, measurement) if kind in ROWS_READ else measurement.get("row_count")
     return [
         key
         for key in dict.fromkeys((*METRICS[kind], *(probe.expected or {})))
-        if key in raw and key not in kept and not (no_row and raw[key] is None)
+        if key in raw and key not in kept and not (rows == 0 and raw[key] is None)
     ]
 
 
@@ -325,16 +325,17 @@ def _held(path: Path, ev_id: str) -> dict[str, Any] | None:
 def _same_counts(probe: Probe, held: Any, counts: Mapping[str, float | int]) -> bool:
     """Whether the measurement of a record of the same run holds the counts of a result
     (issue #173). The rate intake computes from the counts is not compared: a result may hold
-    one too, and an older record may hold none. Nor is a key that only one of the two holds
-    and the query of the probe does not return, for it is no count of the probe."""
+    one too, and an older record may hold none. Nor is a key that the query of the probe does
+    not return and no bound reads (the time a runner took): it is no count of the probe."""
     if not isinstance(held, dict):
         return False
     rate, *of = RATES.get(probe.probe_kind, ("",))
     returned = _returned(probe)
+    counted = None if returned is None else returned | (probe.expected or {}).keys()
     for key in held.keys() | counts.keys():
         if key == rate and all(count in counts for count in of):
             continue
-        if (key in held) != (key in counts) and returned is not None and key not in returned:
+        if counted is not None and key not in counted:
             continue
         if held.get(key) != counts.get(key):
             return False

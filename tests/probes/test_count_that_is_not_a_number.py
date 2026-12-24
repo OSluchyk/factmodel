@@ -141,15 +141,51 @@ def test_a_key_that_is_no_count_of_the_probe_is_dropped(tmp_path: Path) -> None:
     assert _files(root) == before
 
 
-def test_a_null_of_a_probe_that_read_no_row_says_that_it_read_no_row(tmp_path: Path) -> None:
-    """A probe written by hand may return a sum over no row, which SQL gives as a null."""
+NO_ROW = [
+    (KEY, "rows_read", "duplicate_keys"),
+    (FAN_OUT, "rows_read", "max_fan_out"),
+    (JOIN, "source_rows", "orphans_left"),
+    (NULL_RATE, "row_count", "non_null"),
+]
+
+
+@pytest.mark.parametrize(("probe", "rows", "key"), NO_ROW, ids=[key for _, _, key in NO_ROW])
+def test_a_null_of_a_probe_that_read_no_row_says_that_it_read_no_row(
+    tmp_path: Path, probe: str, rows: str, key: str
+) -> None:
+    """A probe written by hand may return a sum over no row, which SQL gives as a null. The
+    rendered script prints the null and ``fact probe run`` leaves the key out: one result."""
     root = _chinook(tmp_path)
-    output = _take(root, (KEY, {"duplicate_keys": None, "rows_read": 0}))
-    assert "0 rejected" in output
-    record = _record(root / _probe_file(KEY))
-    assert (record["status"], record["measurement"]) == ("inferred", {"rows_read": 0})
-    refused = _take(root, (KEY, {"duplicate_keys": False, "rows_read": 0}))
-    assert "not a number under duplicate_keys" in refused
+    output = _take(root, (probe, {rows: 0, key: None}))
+    assert "0 out of range, 0 failed, 0 rejected" in output
+    record = _record(root / _probe_file(probe))
+    assert (record["status"], record["measurement"]) == ("inferred", {rows: 0})
+    before = _files(root)
+    assert "0 files written" in _take(root, (probe, {rows: 0}))
+    assert _files(root) == before
+    refused = _take(root, (probe, {rows: 0, key: False}))
+    assert f"not a number under {key}" in refused
+    assert _files(root) == before
+
+
+def test_a_bounded_rate_over_no_row_may_be_null(tmp_path: Path) -> None:
+    root = _chinook(tmp_path)
+    _by_hand(root, JOIN, _sql(root, JOIN), expected={"match_rate": {"min": 0.9}})
+    counts = {"source_rows": 0, "orphans_left": 0, "orphans_right": 8, "target_rows": 8}
+    output = _take(root, (JOIN, {**counts, "match_rate": None}))
+    assert "0 out of range, 0 failed, 0 rejected" in output
+    record = _record(root / _probe_file(JOIN, 2))
+    assert (record["status"], record["measurement"]) == ("inferred", counts)
+
+
+def test_an_empty_table_is_found_beside_a_null_of_another_metric(tmp_path: Path) -> None:
+    root = _chinook(tmp_path)
+    sql = "SELECT COUNT(*) AS row_count, SUM(t.GenreId < 0) AS below FROM Genre AS t"
+    expected = {"row_count": {"min": 1}, "below": {"max": 0}}
+    _by_hand(root, "row-count-genre", sql, expected=expected)
+    output = _take(root, ("row-count-genre", {"row_count": 0, "below": None}))
+    assert "0 in range, 1 out of range, 0 failed, 0 rejected" in output
+    assert _record(root / _probe_file("row-count-genre", 2))["measurement"] == {"row_count": 0}
 
 
 def _by_hand(root: Path, probe: str, sql: str, **more: Any) -> None:

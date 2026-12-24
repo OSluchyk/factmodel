@@ -43,6 +43,7 @@ nav:
       - Schemas: reference/schemas/index.md
   - Skills: skills/index.md
   - Guides:
+      - Benchmark a model with a layer: docs/bench.md
       - BigQuery adopters: docs/adopters/bigquery.md
       - Reading DDL: docs/adapters/reading-ddl.md
       - Adapter packaging: docs/adapters/packaging.md

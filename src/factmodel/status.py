@@ -17,7 +17,7 @@ from sqlglot import exp
 
 from factmodel import probes as probes_module
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
-from factmodel.core import fan_out
+from factmodel.core import derived, fan_out
 from factmodel.equivalence import harness
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
@@ -397,6 +397,8 @@ def _target_key(model: Model, ref: str) -> tuple[str, tuple[str, ...]] | None:
 
 # why an element is ``not run`` when its probe has records, all made before the probe changed
 PROBE_CHANGED = "the probe changed since its last result"
+# why a join is ``not run`` when the newest record of its join_match probe counts nothing (D-049)
+CONTRADICTS = "the counts of its record contradict each other"
 
 
 def _newest(model: Model, probes: Mapping[str, Probe] | None = None) -> dict[str, EvidenceRecord]:
@@ -408,7 +410,7 @@ def _newest(model: Model, probes: Mapping[str, Probe] | None = None) -> dict[str
     known = model.probes if probes is None else probes
     treat = bool(model.config and model.config.treat_synthetic_as_representative)
     by_probe: dict[str, list[EvidenceRecord]] = {}
-    for record in sorted(model.evidence.values(), key=lambda r: (str(r.read_on), r.id)):
+    for record in sorted(model.evidence.values(), key=probes_module.age):
         if record.probe is not None and record.status != "retracted":
             by_probe.setdefault(record.probe, []).append(record)
     out: dict[str, EvidenceRecord] = {}
@@ -426,6 +428,21 @@ def _changed(model: Model, probes: Mapping[str, Probe]) -> set[str]:
     probe as it is now."""
     have = {r.probe for r in model.evidence.values() if r.probe and r.status != "retracted"}
     return {pid for pid in have if pid in probes} - set(_newest(model, probes))
+
+
+def _contradicting(
+    model: Model, probes: Mapping[str, Probe], newest: Mapping[str, EvidenceRecord]
+) -> set[str]:
+    """The ``join_match`` probes whose newest record holds counts that contradict each other
+    (D-049). Such a record counts nothing, so its probe reads as one with no result."""
+    return {
+        probe_id
+        for probe_id, record in newest.items()
+        if (probe := probes.get(probe_id)) is not None
+        and probe.probe_kind == "join_match"
+        and probe.entity is not None
+        and derived.contradicts(model, probe.entity, record)
+    }
 
 
 def no_fingerprint(model: Model) -> list[str]:
@@ -568,6 +585,8 @@ def measurement(model: Model) -> list[LayerMeasure]:
         ]
     newest = _newest(model, probes)
     changed = _changed(model, probes)
+    contradicting = _contradicting(model, probes, newest)
+    newest = {pid: record for pid, record in newest.items() if pid not in contradicting}
     treat = bool(model.config and model.config.treat_synthetic_as_representative)
     out = []
     for layer_id, layer in sorted(model.layers.items()):
@@ -576,11 +595,11 @@ def measurement(model: Model) -> list[LayerMeasure]:
         for kind, element in found:
             tests = _tests(probes, kind, _fact(model, kind, element))
             measure = _measure(tests, newest, treat)
-            why = (
-                PROBE_CHANGED
-                if measure == "not run" and any(p.id in changed for p in tests)
-                else ""
-            )
+            why = ""
+            if measure == "not run" and any(p.id in changed for p in tests):
+                why = PROBE_CHANGED
+            elif measure == "not run" and any(p.id in contradicting for p in tests):
+                why = CONTRADICTS
             elements.append(Element(kind, element, measure, tuple(p.id for p in tests), why))
         out.append(LayerMeasure(layer_id, layer.status, tuple(elements), tuple(unread)))
     return out

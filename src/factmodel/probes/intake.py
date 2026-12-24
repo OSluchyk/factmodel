@@ -13,6 +13,12 @@ no finding, for an empty table is not a violation. A measurement that holds a nu
 not finite, or a negative number, is rejected like one with no number at all. Running intake
 twice on the same file changes nothing.
 
+A result never writes over the record of another run (D-045). The record of a probe and a day
+is replaced only by a result of the same run: the same source, pin, environment, data quality
+and probe fingerprint. Another result of that day is written beside it, numbered as the
+snapshots of a day are: ``evidence/probes/<probe-id>@<date>_<n>.yaml`` with the ID
+``ev-<probe-id>-<date>-<n>``, from 2 on. The command counts such results.
+
 A result on data the model does not count is taken in beside a record of its probe on data
 the model counts and does not speak for the probe (D-039): the command counts such results.
 A result that names a fingerprint does not set such a record aside when the record names
@@ -31,16 +37,24 @@ import io
 import json
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ruamel.yaml import YAML
 
+from factmodel.io.yaml_strict import loads
 from factmodel.model.loader import Model, inspect_model
-from factmodel.model.types import Probe
+from factmodel.model.types import EvidenceRecord, Probe
 from factmodel.probes import fingerprint, on_counted_data, results_of
-from factmodel.probes.build import ROLLUP_COMPARED, ROWS_READ, rollup_without_a_value, rows_read
+from factmodel.probes.build import (
+    ROLLUP_COMPARED,
+    ROWS_READ,
+    join_contradiction,
+    rollup_without_a_value,
+    rows_read,
+)
 from factmodel.schemas.build import pattern
 
 HEADER_KEYS = ("source", "pin", "environment", "data_quality", "ran_on")
@@ -78,6 +92,15 @@ class IntakeResult:
     # probes whose result on other data was taken in beside a record on data the model
     # counts that still stands: the result does not speak for the probe (D-039)
     beside: list[str] = field(default_factory=list)
+    # probes whose result was written beside a record of the same day made by another run,
+    # each with the file it was written to (D-045)
+    second: list[str] = field(default_factory=list)
+    # results written beside a retracted record of the same run, which is kept (issue #166)
+    beside_retracted: list[str] = field(default_factory=list)
+    # facts that cited a record this intake wrote again as one that does not confirm, with
+    # the ID taken out of the fact; and those of them left with no evidence at all
+    uncited: list[str] = field(default_factory=list)
+    without_evidence: list[str] = field(default_factory=list)
     written: list[Path] = field(default_factory=list)
 
 
@@ -142,6 +165,17 @@ def row_count_not_a_number(kind: str, raw: Any) -> str | None:
     return None
 
 
+def contradiction(
+    kind: str, measurement: Mapping[str, float | int], rows_of_source: float | int | None
+) -> str | None:
+    """Why the counts of a ``join_match`` result contradict each other, or None (issue #160,
+    D-049). ``rows_of_source`` is the ``row_count`` of the source entity that intake takes in
+    from the same results file, when it holds one."""
+    if kind != "join_match":
+        return None
+    return join_contradiction(measurement, rows_of_source)
+
+
 def derived(kind: str, measurement: dict[str, float | int]) -> dict[str, float | int]:
     """Rates computed from counts, so probes never divide in SQL."""
     out = dict(measurement)
@@ -196,15 +230,87 @@ def _write(path: Path, text: str, written: list[Path]) -> None:
     written.append(path)
 
 
-def evidence_id(probe_id: str, day: str) -> str:
+def evidence_id(probe_id: str, day: str, number: int = 1) -> str:
+    """The ID of the record of a probe and a day; from the second record of the day on it
+    ends in the number of the record (D-045)."""
     value = f"ev-{probe_id}-{day}"
-    if len(value) <= 64:
-        return value
-    return f"ev-{hashlib.sha1(value.encode()).hexdigest()[:12]}-{day}"
+    of_the_day = "" if number == 1 else f"-{number}"
+    if len(value) + len(of_the_day) <= 64:
+        return value + of_the_day
+    return f"ev-{hashlib.sha1(value.encode()).hexdigest()[:12]}-{day}{of_the_day}"
 
 
-def _cite(root: Path, model: Model, probe: Probe, ev_id: str, written: list[Path]) -> None:
-    """Add the evidence ID to the fact the probe tests, keeping the file's layout."""
+# what makes two results of a probe and a day results of one run (D-045)
+SAME_RUN = ("source", "pin", "environment", "data_quality", "probe_fingerprint")
+
+
+def _held(path: Path, ev_id: str) -> dict[str, Any] | None:
+    """The record ``ev_id`` as the file holds it; an empty one when the file does not read or
+    holds no such record, so that nothing is written over a file that is not understood."""
+    try:
+        data = loads(path.read_text(encoding="utf-8"), path.name).data
+    except (OSError, ValueError):
+        return {}
+    found = data.get("records") if isinstance(data, dict) else None
+    records = found if isinstance(found, list) else []
+    for record in records:
+        if isinstance(record, dict) and record.get("id") == ev_id:
+            return record if len(records) == 1 else {}
+    return {}
+
+
+# the keys intake computes and adds to what a probe returns
+RATES = ("match_rate", "null_rate")
+
+
+def _counts(measurement: Any) -> Any:
+    """The measurement of a record without the rates intake computed."""
+    if not isinstance(measurement, dict):
+        return measurement
+    return {key: value for key, value in measurement.items() if key not in RATES}
+
+
+def _place(
+    root: Path,
+    known: Mapping[str, EvidenceRecord],
+    record: dict[str, Any],
+    probe_id: str,
+    day: str,
+    measurement: Mapping[str, float | int],
+) -> tuple[Path, str, bool] | str:
+    """Where the record of a result goes (D-045): the first file of the probe and day that
+    does not exist, or that holds one record, of the same run. A file that holds the record of
+    another run, more than one record, or no record that reads is passed by, and so is an ID
+    that a record in another file holds.
+
+    A retracted record is never written over (issue #166): a person said its result is wrong.
+    A result of the same run with the counts of that record (the rates intake computes left
+    aside, issue #173) is that result again, and the ID
+    of the record is returned in place of a path. A result of the same run with other counts
+    goes to the next file; the third value says that it passed a retracted record of its run."""
+    folder = root / "evidence" / "probes"
+    number = 1
+    passed = False
+    while True:
+        ev_id = evidence_id(probe_id, day, number)
+        of_the_day = "" if number == 1 else f"_{number}"
+        path = folder / f"{probe_id}@{day}{of_the_day}.yaml"
+        if path.exists() or path.is_symlink():
+            held = _held(path, ev_id)
+            if held and all(held.get(key) == record.get(key) for key in SAME_RUN):
+                if held.get("status") != "retracted":
+                    return path, ev_id, passed
+                if _counts(held.get("measurement")) == dict(measurement):
+                    return ev_id
+                passed = True
+        elif ev_id not in known:
+            return path, ev_id, passed
+        number += 1
+
+
+def _fact(root: Path, model: Model, probe: Probe) -> tuple[Path, YAML, Any, Any] | None:
+    """The file of the entity that holds the fact the probe tests, read with its layout, and
+    the node of the fact in it: the entity, one of its relationships or one of its fields."""
     entity_id, _, rest = probe.fact.partition(".")
     path = next(
         (
@@ -215,7 +321,7 @@ def _cite(root: Path, model: Model, probe: Probe, ev_id: str, written: list[Path
         None,
     )
     if path is None:
-        return
+        return None
     yaml = yaml_rt()
     doc = yaml.load(path.read_text(encoding="utf-8"))
     target: Any = doc
@@ -226,11 +332,38 @@ def _cite(root: Path, model: Model, probe: Probe, ev_id: str, written: list[Path
             (f for f in doc.get("fields", []) if (f.get("path") or f.get("name")) == rest), None
         )
     if target is None:
+        return None
+    return path, yaml, doc, target
+
+
+def _cite(root: Path, model: Model, probe: Probe, ev_id: str, written: list[Path]) -> None:
+    """Add the evidence ID to the fact the probe tests, keeping the file's layout."""
+    found = _fact(root, model, probe)
+    if found is None:
         return
+    path, yaml, doc, target = found
     refs = target.setdefault("evidence", [])
     if ev_id not in refs:
         refs.append(ev_id)
         _write(path, _dump(doc, yaml), written)
+
+
+def _uncite(root: Path, model: Model, probe: Probe, ev_id: str, written: list[Path]) -> bool | None:
+    """Take the evidence ID out of the fact the probe tests, keeping the file's layout: the
+    record written under that ID does not confirm the fact (issue #74). Only this ID and only
+    in that fact; a finding or another fact that cites the record keeps its citation. None
+    when the fact does not cite it; else whether the fact still cites other evidence."""
+    found = _fact(root, model, probe)
+    if found is None:
+        return None
+    path, yaml, doc, target = found
+    refs = target.get("evidence")
+    if not isinstance(refs, list) or ev_id not in refs:
+        return None
+    while ev_id in refs:
+        refs.remove(ev_id)
+    _write(path, _dump(doc, yaml), written)
+    return bool(refs)
 
 
 def _finding(
@@ -270,6 +403,81 @@ def _finding(
     _write(root / "registers" / "findings" / f"F-{number:04d}.yaml", _dump(doc), written)
 
 
+def _no_longer_cited(
+    root: Path, model: Model, probe: Probe, ev_id: str, out: "IntakeResult"
+) -> None:
+    """A record that read no row or is out of range confirms nothing, so the fact its probe
+    tests does not cite it. An earlier result of the same run, written under the same ID, may
+    have been cited: the citation goes with it."""
+    cited = _uncite(root, model, probe, ev_id, out.written)
+    if cited is None:
+        return
+    out.uncited.append(f"{probe.fact}: {ev_id}")
+    if not cited:
+        out.without_evidence.append(probe.fact)
+
+
+def _usable(probe: Probe, row: Mapping[str, Any], named: set[str]) -> dict[str, float | int] | str:
+    """The measurement of a result line of the probe as it is now, or why the line is rejected
+    before its counts are compared with anything."""
+    broken = unusable_keys(row.get("measurement"))
+    if broken:
+        return f"not a finite non-negative number under {', '.join(broken)}"
+    no_count = row_count_not_a_number(probe.probe_kind, row.get("measurement"))
+    if no_count:
+        return (
+            f"the row count under {no_count} is not a number, so the result does not say "
+            "whether the probe read a row"
+        )
+    measurement = clean_measurement(row.get("measurement"))
+    if measurement is None:
+        return "no usable measurement"
+    if row.get("probe_fingerprint") is None and probe.id in named:
+        return (
+            "the result names no probe fingerprint and the model holds one that does; render "
+            "or run the probe again with this version"
+        )
+    return measurement
+
+
+def _run(header: Mapping[str, Any], probe: Probe, row: Mapping[str, Any]) -> dict[str, Any]:
+    """What makes a result the result of one run (``SAME_RUN``)."""
+    made_by = row.get("probe_fingerprint")
+    return {
+        "source": header["source"],
+        "pin": header["pin"],
+        "environment": header["environment"],
+        "data_quality": header["data_quality"],
+        "probe_fingerprint": fingerprint(probe) if made_by is not None else None,
+    }
+
+
+def _rows_by_entity(
+    root: Path,
+    model: Model,
+    header: Mapping[str, Any],
+    rows: list[dict[str, Any]],
+    named: set[str],
+) -> dict[str, float | int]:
+    """The ``row_count`` each entity has in this results file. Only a line that intake takes
+    in is read (issue #173): a line it rejects says nothing, so it bounds nothing."""
+    found: dict[str, float | int] = {}
+    for row in rows:
+        probe = model.probes.get(str(row.get("probe")))
+        if probe is None or probe.probe_kind != "row_count" or "error" in row:
+            continue
+        if row.get("probe_fingerprint") not in (None, fingerprint(probe)):
+            continue
+        usable = _usable(probe, row, named)
+        if isinstance(usable, str) or "row_count" not in usable:
+            continue
+        day = header["ran_on"]
+        placed = _place(root, model.evidence, _run(header, probe, row), probe.id, day, usable)
+        if not isinstance(placed, str):
+            found[probe.entity or probe.fact] = usable["row_count"]
+    return found
+
+
 def intake(root: Path, results: Path) -> IntakeResult:
     header, rows = read_results(results)
     model = inspect_model(root).model
@@ -294,6 +502,7 @@ def intake(root: Path, results: Path) -> IntakeResult:
         on_counted[known.id] = [
             r.id for r in results_of(known, mine, treat) if on_counted_data(r, treat)
         ]
+    rows_by_entity = _rows_by_entity(root, model, header, rows, named)
     for row in rows:
         probe = probes.get(str(row.get("probe")))
         if probe is None:
@@ -311,31 +520,34 @@ def intake(root: Path, results: Path) -> IntakeResult:
                 "the probe again"
             )
             continue
-        broken = unusable_keys(row.get("measurement"))
-        if broken:
+        usable = _usable(probe, row, named)
+        if isinstance(usable, str):
+            out.rejected.append(f"{probe.id}: {usable}")
+            continue
+        counts = usable
+        contradicts = contradiction(
+            probe.probe_kind, counts, rows_by_entity.get(probe.entity or "")
+        )
+        if contradicts:
             out.rejected.append(
-                f"{probe.id}: not a finite non-negative number under {', '.join(broken)}"
+                f"{probe.id}: the counts contradict each other ({contradicts}), so the result "
+                "counts nothing"
             )
             continue
-        no_count = row_count_not_a_number(probe.probe_kind, row.get("measurement"))
-        if no_count:
+        measurement = derived(probe.probe_kind, counts)
+        of_the_run = _run(header, probe, row)
+        placed = _place(root, model.evidence, of_the_run, probe.id, day, counts)
+        if isinstance(placed, str):
             out.rejected.append(
-                f"{probe.id}: the row count under {no_count} is not a number, so the result "
-                "does not say whether the probe read a row"
+                f"{probe.id}: the result holds the counts of the retracted record {placed} of "
+                "the same run; the record is kept as it is"
             )
             continue
-        measurement = clean_measurement(row.get("measurement"))
-        if measurement is None:
-            out.rejected.append(f"{probe.id}: no usable measurement")
-            continue
-        if made_by is None and probe.id in named:
-            out.rejected.append(
-                f"{probe.id}: the result names no probe fingerprint and the model holds one "
-                "that does; render or run the probe again with this version"
-            )
-            continue
-        measurement = derived(probe.probe_kind, measurement)
-        ev_id = evidence_id(probe.id, day)
+        path, ev_id, beside_retracted = placed
+        if beside_retracted:
+            out.beside_retracted.append(f"{probe.id}: {path.relative_to(root).as_posix()}")
+        elif ev_id != evidence_id(probe.id, day):
+            out.second.append(f"{probe.id}: {path.relative_to(root).as_posix()}")
         # D-032: a check over no row could not have failed, so it confirms nothing
         empty = rows_read(probe.probe_kind, measurement) == 0
         record: dict[str, Any] = {
@@ -362,18 +574,16 @@ def intake(root: Path, results: Path) -> IntakeResult:
         if not confirms and any(other != ev_id for other in on_counted[probe.id]):
             on_other.append((probe.id, ev_id))
         doc = {"kind": "evidence", "records": [record]}
-        _write(
-            root / "evidence" / "probes" / f"{probe.id}@{day}.yaml",
-            _dump(doc, wide=True),
-            out.written,
-        )
+        _write(path, _dump(doc, wide=True), out.written)
         if empty:
             out.read_no_row.append(probe.id)
+            _no_longer_cited(root, inspect_model(root).model, probe, ev_id, out)
             continue
         verdict = in_range(probe, measurement)
         model = inspect_model(root).model
         if verdict is False:
             out.out_of_range.append(probe.id)
+            _no_longer_cited(root, model, probe, ev_id, out)
             _finding(root, model, probe, ev_id, day, measurement, out.written)
         else:
             out.confirmed.append(probe.id)

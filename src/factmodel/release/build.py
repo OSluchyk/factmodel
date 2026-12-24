@@ -5,6 +5,7 @@ adds a section for a new version (a version's section is written once, never edi
 release folder gets a copy."""
 
 import datetime
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from factmodel.equivalence.harness import drops
 from factmodel.gate.runner import run_gate
 from factmodel.io.yaml_strict import YamlLoadError, load
 from factmodel.model.loader import inspect_model
+from factmodel.release import changes
 from factmodel.repo import dump_yaml
 from factmodel.schemas.build import SCHEMA_VERSION
 
@@ -38,6 +40,12 @@ class ReleaseResult:
     out: Path
     version: str
     files: list[Disposition] = field(default_factory=list)
+    # with a previous release: whether the list of changes went into the notes, and when it
+    # did not, why
+    changes_written: bool = False
+    changes_skipped: str | None = None
+    # the section says that the two releases were not compared, and this is why
+    changes_not_compared: str | None = None
 
     def count(self, disposition: str) -> int:
         return sum(1 for f in self.files if f.disposition == disposition)
@@ -111,10 +119,41 @@ def _section(version: str, day: str, result: ReleaseResult, commit: str, layers:
     return "\n".join(lines) + "\n"
 
 
-def build(root: Path, out: Path, version: str, day: str | None = None) -> ReleaseResult:
+def _has_section(notes: str, version: str) -> bool:
+    """Whether the notes hold the section of a version: its heading at the start of a line."""
+    return re.search(rf"^## {re.escape(version)} - ", notes, re.MULTILINE) is not None
+
+
+def _previous_refusal(previous: Path, out: Path) -> str | None:
+    from factmodel.release.check import refusal  # that module imports this one
+
+    refused = refusal(previous)
+    if refused is not None:
+        return refused
+    before = previous.resolve()
+    if before == out or out in before.parents:
+        return (
+            f"--previous {previous}: it is the folder the release is built in, or inside it; "
+            "the folder is replaced by the build"
+        )
+    if before in out.parents:
+        return (
+            f"--previous {previous}: the release would be built inside it; "
+            "a folder that was released is not changed"
+        )
+    return None
+
+
+def build(
+    root: Path, out: Path, version: str, day: str | None = None, previous: Path | None = None
+) -> ReleaseResult:
     """Build the release in ``out``. Refuses on a failing gate, an equivalence drop of a
-    reviewed layer, a partition failure or an unclosed internal block."""
+    reviewed layer, a partition failure or an unclosed internal block, and on a ``previous``
+    that is no release ``fact release`` wrote. With ``previous`` the new section of the notes
+    lists what changed for a consumer since that release."""
     root, out = root.resolve(), out.resolve()
+    if previous is not None and (refused := _previous_refusal(previous, out)) is not None:
+        raise ReleaseError(refused)
     day = day or datetime.date.today().isoformat()
     report = run_gate(root)
     if not report.passed:
@@ -132,7 +171,7 @@ def build(root: Path, out: Path, version: str, day: str | None = None) -> Releas
         raise ReleaseError(f"the partition fails: {listed}")
     # the notes live in the model repository (committed) and are copied into the release
     notes_path = root / "release" / NOTES
-    previous = notes_path.read_text(encoding="utf-8") if notes_path.is_file() else ""
+    earlier = notes_path.read_text(encoding="utf-8") if notes_path.is_file() else ""
     if out.exists():
         if any(out.iterdir()) and not (out / VERSION_FILE).is_file():
             raise ReleaseError(f"{out} is not empty and holds no release; choose another folder")
@@ -164,14 +203,22 @@ def build(root: Path, out: Path, version: str, day: str | None = None) -> Releas
         f"framework_version: {__version__}\n",
         encoding="utf-8",
     )
-    if f"## {version} - " in previous:
-        notes = previous  # a version's section is written once and never edited
+    if _has_section(earlier, version):
+        notes = earlier  # a version's section is written once and never edited
+        if previous is not None:
+            result.changes_skipped = f"the notes already hold the section of {version}"
     else:
         notes = (
-            previous or "# Release notes\n\nOne section per release, newest last; never edited.\n"
+            earlier or "# Release notes\n\nOne section per release, newest last; never edited.\n"
         )
         notes = notes.rstrip("\n") + "\n\n" + _section(version, day, result, commit, model.layers)
-    if notes != previous:
+        if previous is not None:
+            # the release is complete but for its notes: the two folders are compared as they
+            # are, and the list is the one fact check --release --previous prints for them
+            said, result.changes_not_compared = changes.notes(out, previous)
+            notes += "\n" + said
+            result.changes_written = result.changes_not_compared is None
+    if notes != earlier:
         notes_path.parent.mkdir(parents=True, exist_ok=True)
         notes_path.write_text(notes, encoding="utf-8")
     (out / NOTES).write_text(notes, encoding="utf-8")

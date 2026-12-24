@@ -30,10 +30,16 @@ class StageSpec:
     enabled: bool
 
 
+def on_one_line(name: str) -> str:
+    """A file name as it is printed: a character that is not printable (a line break, a tab,
+    another control character) is written as its escape, so the name stays on its line."""
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in name)
+
+
 @dataclass(frozen=True)
 class NotChecked:
     """A check a stage has and did not make for a layer or a file, with the reason. It is
-    printed under the stage and never changes a verdict."""
+    printed under the stage, on one line, and never changes a verdict."""
 
     stage: str
     file: str
@@ -41,7 +47,7 @@ class NotChecked:
     why: str
 
     def __str__(self) -> str:
-        return f"not checked: {self.file}: {self.what} ({self.why})"
+        return f"not checked: {on_one_line(self.file)}: {self.what} ({self.why})"
 
 
 @dataclass(frozen=True)
@@ -57,6 +63,9 @@ class GateReport:
     stages: tuple[StageResult, ...]
     # notes that never fail the gate, for example a schema_version difference
     warnings: tuple[str, ...] = ()
+    # lines printed before the verdict that never change it, for example the changes since
+    # the previous release
+    listed: tuple[str, ...] = ()
 
     @property
     def passed(self) -> bool:
@@ -81,6 +90,7 @@ class GateReport:
                 yield f"      {skipped}"
         for warning in self.warnings:
             yield f"WARN  {warning}"
+        yield from self.listed
         yield "gate: pass" if self.passed else "gate: fail"
 
 

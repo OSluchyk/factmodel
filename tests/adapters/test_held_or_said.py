@@ -249,14 +249,14 @@ DESCRIPTIONS: list[Row] = [
     # by case only: the snapshot holds the name, written otherwise
     (
         "postgres",
-        "CREATE TABLE Orders (id int);\nCOMMENT ON TABLE orders IS 'x';",
+        "CREATE TABLE \"Orders\" (id int);\nCOMMENT ON TABLE orders IS 'x';",
         "Orders(id)",
         "",
         "a.sql:2",
     ),
     (
         "postgres",
-        {"a.sql": "CREATE TABLE o (Id int);", "b.sql": "\nCOMMENT ON COLUMN o.id IS 'x';"},
+        {"a.sql": 'CREATE TABLE o ("Id" int);', "b.sql": "\nCOMMENT ON COLUMN o.id IS 'x';"},
         "o(Id)",
         "",
         "b.sql:2",
@@ -287,7 +287,13 @@ DROPS: list[Row] = [
         "",
         "a.sql:2",
     ),
-    ("postgres", "CREATE TABLE Orders (id int);\nDROP TABLE orders;", "Orders(id)", "", "a.sql:2"),
+    (
+        "postgres",
+        'CREATE TABLE "Orders" (id int);\nDROP TABLE orders;',
+        "Orders(id)",
+        "",
+        "a.sql:2",
+    ),
     ("mysql", A + "RENAME TABLE a TO b;", "a(id)", "", "a.sql:2"),
     ("mssql", A + "EXEC sp_rename 'dbo.a', 'b';", "a(id)", "", "a.sql:2"),
     ("mssql", A + "EXEC sp_rename N'dbo.a.id', N'n', N'COLUMN';", "a(id)", "", "a.sql:2"),
@@ -646,17 +652,17 @@ def test_a_key_the_table_holds_is_not_added_again_by_an_index_of_its_name(tmp_pa
 # --- a key names columns that are held ---------------------------------------------------
 
 HOMELESS: list[Row] = [
-    ("postgres", "CREATE TABLE o (Id int, PRIMARY KEY (id));", "o(Id)", "o", ""),
+    ("postgres", 'CREATE TABLE o ("Id" int, PRIMARY KEY (id));', "o(Id)", "o", ""),
     (
         "postgres",
-        "CREATE TABLE o (Id int);\nALTER TABLE o ADD UNIQUE (id);",
+        'CREATE TABLE o ("Id" int);\nALTER TABLE o ADD UNIQUE (id);',
         "o(Id)",
         "",
         "a.sql:2",
     ),
     (
         "postgres",
-        "CREATE TABLE o (Id int);\nCREATE UNIQUE INDEX u ON o (id);",
+        'CREATE TABLE o ("Id" int);\nCREATE UNIQUE INDEX u ON o (id);',
         "o(Id)",
         "",
         "a.sql:2",
@@ -679,7 +685,8 @@ HOMELESS: list[Row] = [
     # the other side of a foreign key
     (
         "postgres",
-        "CREATE TABLE Orders (id int PRIMARY KEY);\nCREATE TABLE l (o int REFERENCES orders (id));",
+        'CREATE TABLE "Orders" (id int PRIMARY KEY);\n'
+        "CREATE TABLE l (o int REFERENCES orders (id));",
         "Orders(id!) [primary_key primary_key_Orders_id(id)]; l(o)",
         "l",
         "",
@@ -694,7 +701,7 @@ HOMELESS: list[Row] = [
     ),
     (
         "postgres",
-        {"a.sql": "CREATE TABLE c (a_id int REFERENCES a (Id));", "b.sql": PK},
+        {"a.sql": 'CREATE TABLE c (a_id int REFERENCES a ("Id"));', "b.sql": PK},
         f"{PK_HELD}; c(a_id)",
         "c",
         "",
@@ -881,12 +888,12 @@ def test_read_ddl_joins_one_text_as_the_adapter_joins_files() -> None:
     lines: list[int] = []
     in_part: list[str] = []
     text = (
-        "CREATE TABLE Orders (id int, PRIMARY KEY (ID));\nDROP TABLE orders;\n"
-        "COMMENT ON TABLE ORDERS IS 'x';\nCREATE VIEW v AS SELECT * FROM Orders;"
+        'CREATE TABLE "Orders" ("Id" int, PRIMARY KEY (ID));\nDROP TABLE orders;\n'
+        "COMMENT ON TABLE ORDERS IS 'x';\nCREATE VIEW v AS SELECT * FROM \"Orders\";"
     )
     objects, _ = read_ddl(text, "postgres", True, lines, None, None, in_part)
     assert [(o["name"], [f["name"] for f in o["fields"]]) for o in objects] == [
-        ("Orders", ["id"]),
+        ("Orders", ["Id"]),
         ("v", []),
     ]
     assert (lines, sorted(in_part)) == ([2, 3], ["Orders", "v"])

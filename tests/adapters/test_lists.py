@@ -174,7 +174,7 @@ def test_a_duckdb_list_that_becomes_a_list_of_lists_is_a_change_of_class() -> No
         for field in (one, two)
     ]
     assert [(i.field, i.kind, i.detail) for i in drift(snaps[0], snaps[1], {})] == [
-        ("a", "type_class_change", "array of integer -> array of array")
+        ("a", "type_class_change", "array of integer -> array of array of integer")
     ]
     # a read that knows a list and not its element equals both
     unknown = SnapshotField.model_validate(

@@ -204,7 +204,10 @@ def generate(
                 False,
             )
         )
-        if entity.keys.primary:
+        key_nested = any("." in k for k in entity.keys.primary)
+        if key_nested and dialect not in nested_dialects():
+            skipped.append(Skipped(f"{entity_id} key", "nested field on this dialect"))
+        elif entity.keys.primary:
             probes.append(
                 _doc(
                     "key_duplicates",
@@ -220,7 +223,7 @@ def generate(
                             else 0
                         }
                     },
-                    False,
+                    key_nested,
                 )
             )
         rule = entity.keys.current_row_rule
@@ -228,8 +231,11 @@ def generate(
         # version field can never tie after the rule
         keys = entity.keys.version_of or (entity.keys.unique or [entity.keys.primary])[0]
         condition = _rule(rule, dialect) if rule and keys else None
+        ties_nested = any("." in k for k in keys)
         if isinstance(condition, str):
             skipped.append(Skipped(f"{entity_id} current_row_rule", condition))
+        elif condition is not None and ties_nested and dialect not in nested_dialects():
+            skipped.append(Skipped(f"{entity_id} current_row_rule", "nested field on this dialect"))
         elif condition is not None:
             probes.append(
                 _doc(
@@ -240,7 +246,7 @@ def generate(
                     build.current_row_ties(name, keys, condition),
                     dialect,
                     {"tied_keys": {"max": 0}},
-                    False,
+                    ties_nested,
                 )
             )
         anchor = entity.anchor_reference
@@ -299,6 +305,10 @@ def generate(
                 skipped.append(Skipped(ref, str(error)))
                 continue
             if parsed.expression:
+                nested = rel.first_period is not None and "." in rel.first_period
+                if nested and dialect not in nested_dialects():
+                    skipped.append(Skipped(ref, "nested field on this dialect"))
+                    continue
                 try:
                     match, fan = _expression_queries(
                         rel.join, entity_id, target, name, rel.first_period
@@ -306,7 +316,6 @@ def generate(
                 except joins.JoinError as error:
                     skipped.append(Skipped(ref, str(error)))
                     continue
-                nested = False
             else:
                 ends = pairs(rel.join, entity_id, rel.targets[0])
                 if ends is None:
@@ -531,6 +540,19 @@ def made_by(probe: Probe, record: EvidenceRecord) -> bool | None:
     return record.probe_fingerprint == fingerprint(probe)
 
 
+# the number a record of intake carries when its day held a record of another run (D-045)
+_OF_THE_DAY = re.compile(r"-\d{4}-\d{2}-\d{2}-([1-9]\d*)$")
+
+
+def age(record: EvidenceRecord) -> tuple[str, int, str]:
+    """What orders the records of a probe, oldest first: ``read_on``, then the number of the
+    record within its day, then the ID (D-045). The number is the whole number an ID ends in
+    after a date (``ev-<probe-id>-<date>-<n>``), and 1 for an ID without one, so the tenth
+    record of a day is newer than the second, which the IDs compared as text would not say."""
+    found = _OF_THE_DAY.search(record.id)
+    return str(record.read_on), int(found.group(1)) if found else 1, record.id
+
+
 def on_counted_data(record: EvidenceRecord, treat: bool) -> bool:
     """Whether the record is on data the model counts (D-039): ``representative``, or any
     data when the model sets ``treat_synthetic_as_representative`` (``treat``)."""
@@ -541,7 +563,7 @@ def results_of(
     probe: Probe, records: Iterable[EvidenceRecord], treat: bool = False
 ) -> list[EvidenceRecord]:
     """The records that stand as results of the probe as it is now (D-033, D-041), oldest
-    first, by ``read_on`` then ID. A retracted record is none. A record that names the probe's
+    first (``age``). A retracted record is none. A record that names the probe's
     fingerprint is one, and one that names another is none: it is the result of another query.
     A record that names no fingerprint is one while no record of the probe, not retracted,
     names a fingerprint: once the probe has results that say which query made them, a record
@@ -553,9 +575,7 @@ def results_of(
     fixture then says nothing against it, and no record shows that the probe changed. Once a
     record names another fingerprint the probe is seen to have changed, and it stands no
     longer."""
-    live = sorted(
-        (r for r in records if r.status != "retracted"), key=lambda r: (str(r.read_on), r.id)
-    )
+    live = sorted((r for r in records if r.status != "retracted"), key=age)
     named = [r for r in live if r.probe_fingerprint is not None]
     beside = all(made_by(probe, r) and not on_counted_data(r, treat) for r in named)
 
@@ -570,11 +590,12 @@ def results_of(
 def speaks(records: Iterable[EvidenceRecord], treat: bool) -> EvidenceRecord | None:
     """The record that speaks for a probe (D-039): of the records given, the newest on data
     the model counts; when there is none, the newest of the others. Newest is the latest
-    ``read_on``, then the greatest ID. Only the data ranks, never the status: a newer record
-    on data the model counts that read no row speaks before an older one that read rows."""
+    ``read_on``, then the greatest number within the day, then the greatest ID (``age``).
+    Only the data ranks, never the status: a newer record on data the model counts that read
+    no row speaks before an older one that read rows."""
     found = list(records)
     counted = [r for r in found if on_counted_data(r, treat)]
-    return max(counted or found, key=lambda r: (str(r.read_on), r.id), default=None)
+    return max(counted or found, key=age, default=None)
 
 
 def metrics(probe: Probe) -> list[str]:

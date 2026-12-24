@@ -417,13 +417,16 @@ LIMITS: dict[tuple[str, str], list[str]] = {
     (
         ("A name written in two cases: `Orders`, then `ALTER TABLE orders`"),
         (
-            "Names are compared as written, whatever the engine does. The key, the description or"
-            " the drop that misses by case only is not applied; it is listed under "
-            "`statements_not_read`, or its table under `read_in_part` for a key written in "
-            "`CREATE TABLE`."
+            "With `engine: postgres` a name written without quotes is read in lower case, as "
+            "PostgreSQL holds it, and a quoted name as written: the two are one table, `orders`, "
+            'and `"Orders"` is another (D-048). For every other engine names are compared as '
+            "written, whatever the engine does. A key, a description or a drop that misses by "
+            "case only is not applied; it is listed under `statements_not_read`, or its table "
+            "under `read_in_part` for a key written in `CREATE TABLE`."
         ),
     ): [
         f"{HERE}::test_names_are_compared_as_written",
+        f"{HERE}::test_postgres_reads_a_name_without_quotes_in_lower_case",
         f"{SAID}::test_a_key_on_what_is_not_held_is_left_out_and_said",
         f"{SAID}::test_a_description_joins_from_any_file_or_is_named",
         f"{SAID}::test_what_drops_or_renames_a_held_object_is_named",
@@ -534,17 +537,19 @@ LIMITS: dict[tuple[str, str], list[str]] = {
     ): [f"{WORDS}::test_a_column_sqlglot_takes_for_a_value_is_said_and_reads_when_quoted"],
     (
         (
-            "DuckDB: a view whose query, or whose list of names, holds a column named with a word "
-            "sqlglot reads as a value or a type (`current_date`, `localtime`, `map` and six more)"
+            "DuckDB: a view whose query holds a column named with a word sqlglot reads as a value "
+            "or a type (`current_date`, `localtime`, `map` and six more)"
         ),
         (
             "With `map` the statement is listed under `statements_not_read`. With another of the "
             "words the view is held without that column and listed under `read_in_part`. In a "
-            "query the word is also the value: `SELECT current_date` is the day. A table written "
-            "with its columns holds such a column and a key on it, from the table or from `ALTER "
-            "TABLE`. Quote the name, or write it after its table: `p.current_date`."
+            "query the word is also the value: `SELECT current_date` is the day. In the list of "
+            "names of a view such a word is a name, and the view holds the column. A table "
+            "written with its columns holds such a column and a key on it, from the table or "
+            "from `ALTER TABLE`. Quote the name, or write it after its table: `p.current_date`."
         ),
     ): [
+        f"{CHECKS}::test_duckdb_a_list_of_names_of_a_view_holds_such_a_word_as_a_name",
         f"{CHECKS}::test_duckdb_a_view_that_names_such_a_column_is_listed_and_reads_when_quoted",
         f"{CHECKS}::test_duckdb_a_key_from_alter_table_names_every_such_column",
     ],
@@ -575,14 +580,20 @@ LIMITS: dict[tuple[str, str], list[str]] = {
     ],
     (
         (
-            "A type the files create named with a word that sqlglot reads as syntax: DuckDB "
-            "`CREATE TYPE autoincrement AS ENUM (...)`"
+            "PostgreSQL and DuckDB: a line of an index or a key of another engine that sqlglot "
+            "reads as a column, such as `KEY k (c(10))`, `INDEX ix (id)` or `SHARD KEY (id)`"
         ),
         (
-            "A column of it has the type `UNKNOWN`, class `other`, and nothing is listed. Give "
-            "the type another name, or correct the `type` in the draft."
+            "It is held as a column named by its first word, and its table is listed under "
+            "`read_in_part`: the text does not tell it from a column of a type of an extension. "
+            "When the name of the index is a type that takes no word in parentheses and the list "
+            "names columns, `INDEX date (id)`, it is no column and the table is listed. Read the "
+            "file with the dialect of its engine."
         ),
-    ): [f"{MADE}::test_a_type_named_after_a_word_of_syntax_stays_unknown"],
+    ): [
+        f"{CHECKS}::test_an_item_that_may_be_an_index_is_held_and_its_table_is_listed",
+        f"{CHECKS}::test_the_index_of_another_engine_is_no_column",
+    ],
 }
 
 
@@ -900,17 +911,39 @@ def test_a_view_replaced_later_stops_the_snapshot() -> None:
         _read(view + view)
 
 
-def test_names_are_compared_as_written(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("engine", "created"),
+    [("duckdb", "Orders"), ("sqlite", "Orders"), ("postgres", '"Orders"')],
+)
+def test_names_are_compared_as_written(tmp_path: Path, engine: str, created: str) -> None:
+    """An engine other than PostgreSQL, and a quoted name of PostgreSQL."""
     text = (
-        "CREATE TABLE Orders (id int);\nCOMMENT ON TABLE orders IS 'x';\n"
+        f"CREATE TABLE {created} (id int);\nCOMMENT ON TABLE orders IS 'x';\n"
         "ALTER TABLE orders ADD PRIMARY KEY (id);\n"
     )
-    root = _model(tmp_path, {"ddl/shop.sql": text})
+    root = _model(tmp_path, {"ddl/shop.sql": text}, engine=engine)
     assert _snapshot(root).exit_code == 0
     snap = _written(root)
     (orders,) = snap.objects
     assert (orders.name, orders.description, orders.constraints) == ("Orders", None, None)
     assert (snap.extensions or {})["statements_not_read"] == ["ddl/shop.sql:2", "ddl/shop.sql:3"]
+
+
+def test_postgres_reads_a_name_without_quotes_in_lower_case(tmp_path: Path) -> None:
+    text = (
+        "CREATE TABLE Orders (Id int);\nCOMMENT ON TABLE orders IS 'x';\n"
+        "ALTER TABLE ORDERS ADD PRIMARY KEY (ID);\n"
+    )
+    root = _model(tmp_path, {"ddl/shop.sql": text})
+    assert _snapshot(root).exit_code == 0
+    snap = _written(root)
+    (orders,) = snap.objects
+    assert (orders.name, orders.description) == ("orders", "x")
+    assert [f.name for f in orders.fields] == ["id"]
+    assert [(k.constraint_type, k.fields) for k in orders.constraints or []] == [
+        ("primary_key", ["id"])
+    ]
+    assert "statements_not_read" not in (snap.extensions or {})
 
 
 @pytest.mark.parametrize(

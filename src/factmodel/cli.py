@@ -3,12 +3,12 @@
 import json
 import time
 from pathlib import Path
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, NoReturn, cast
 
 import typer
 from pydantic import ValidationError
 
-from factmodel import __version__, lookup, migrate, repo, vocabulary
+from factmodel import __version__, bench, lookup, migrate, repo, vocabulary
 from factmodel import probes as probes_module
 from factmodel import propose as propose_module
 from factmodel import status as status_module
@@ -26,6 +26,7 @@ from factmodel.adapters.base import (
 )
 from factmodel.adapters.export import KEYS_NOT_READ, ExportAdapter
 from factmodel.adapters.git import NOT_KNOWN, NOT_READ, PARSER_TYPES, SCHEMAS, GitAdapter
+from factmodel.bench.agents import command_source
 from factmodel.core import derived
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import harness
@@ -122,6 +123,11 @@ def project(root: RootOption = Path(".")) -> None:
         typer.echo("generated/ is up to date")
 
 
+def _wrong_call(line: str) -> NoReturn:
+    typer.echo(line, err=True)
+    raise typer.Exit(2)
+
+
 @app.command()
 def check(
     root: RootOption = Path("."),
@@ -134,6 +140,16 @@ def check(
     ] = None,
 ) -> None:
     """Run the gate; exit 0 only when every stage passes."""
+    if previous is not None and release is None:
+        _wrong_call(
+            "--previous is read only with --release: "
+            "give the release to check with --release, or leave --previous out"
+        )
+    if stage is not None and release is not None:
+        _wrong_call(
+            "--stage is not read with --release: "
+            "the gate of a release runs all its stages, leave --stage out"
+        )
     try:
         report = release_check(release, previous) if release else run_gate(root, stage)
     except ValueError as error:
@@ -633,6 +649,26 @@ def probe_render(
         typer.echo(f"{path.relative_to(root).as_posix()}: {_n(len(probes), 'probe')}{note}")
 
 
+def _counts_of(path: Path) -> set[str]:
+    """The probes for which a results file holds a result line (a ``measurement``).
+
+    A file that is not there holds none, and a line that does not read holds none.
+    """
+    try:
+        text = path.read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return set()
+    held: set[str] = set()
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and "measurement" in row and isinstance(row.get("probe"), str):
+            held.add(row["probe"])
+    return held
+
+
 @probe_app.command("run")
 def probe_run(
     source_id: Annotated[str, typer.Option("--source", help="A source with a dsn_env.")],
@@ -685,10 +721,27 @@ def probe_run(
             err=True,
         )
         raise typer.Exit(1)
+    name = path.relative_to(root).as_posix()
+    broken = [str(r["probe"]) for r in results if "error" in r]
+    kept = _counts_of(path).intersection(broken)
+    if kept:
+        # D-044: the file of the day holds a count for a probe that failed now
+        typer.echo(
+            f"{_n(len(queries), 'probe')} run, {failed} failed: {name} holds a count of an "
+            f"earlier run for {len(kept)} of the failed; no file written",
+            err=True,
+        )
+        for probe_id in broken:
+            note = ": its count is kept" if probe_id in kept else ""
+            typer.echo(f"  failed {probe_id}{note}", err=True)
+        raise typer.Exit(1)
     repo.write_text_if_changed(path, "".join(json.dumps(r, sort_keys=False) + "\n" for r in rows))
-    typer.echo(
-        f"{_n(len(queries), 'probe')} run, {failed} failed: {path.relative_to(root).as_posix()}"
-    )
+    typer.echo(f"{_n(len(queries), 'probe')} run, {failed} failed: {name}")
+    if broken:
+        # D-044: a run in which a probe failed is not a success, whatever it wrote
+        for probe_id in broken:
+            typer.echo(f"  failed {probe_id}", err=True)
+        raise typer.Exit(1)
 
 
 @probe_app.command("intake")
@@ -732,6 +785,35 @@ def probe_intake(
             f"{len(out.beside)} on data the model does not count as representative, beside a "
             "record on data it counts: these results do not speak for their probes (D-039)"
         )
+    if out.second:
+        typer.echo(
+            f"{len(out.second)} beside a record of the same day made by another run (another "
+            "source, pin, environment, data quality or version of the probe): that record is "
+            "kept (D-045)"
+        )
+    for line in out.second:
+        typer.echo(f"  beside {line}")
+    if out.beside_retracted:
+        typer.echo(
+            f"{len(out.beside_retracted)} beside a retracted record of the same run, with "
+            "other counts: the retracted record is kept as it is"
+        )
+    for line in out.beside_retracted:
+        typer.echo(f"  beside {line}")
+    if out.uncited:
+        typer.echo(
+            f"{_n(len(out.uncited), 'citation')} removed: the record under that ID read no row "
+            "or is out of range, so it does not confirm the fact that cited it"
+        )
+    for line in out.uncited:
+        typer.echo(f"  no longer cited {line}")
+    if out.without_evidence:
+        typer.echo(
+            f"{len(out.without_evidence)} left without evidence, so fact check fails for it: "
+            "run the probe where it confirms, cite other evidence, or mark the fact unresolved"
+        )
+    for fact in out.without_evidence:
+        typer.echo(f"  without evidence {fact}")
     for reason in out.rejected:
         typer.echo(f"  rejected {reason}")
 
@@ -866,16 +948,142 @@ def equivalence_script(
     typer.echo(path.relative_to(root).as_posix())
 
 
+LOCAL_ENGINES = ("sqlite", "duckdb")  # engines that are a file on this machine
+
+
+@app.command("bench")
+def bench_command(
+    layer_id: LayerOption,
+    models: Annotated[
+        list[str] | None,
+        typer.Option("--model", help="A model to ask; repeat it for a second one."),
+    ] = None,
+    agent: Annotated[
+        str | None,
+        typer.Option("--agent", help="The command that asks a model: JSON in, JSON out."),
+    ] = None,
+    replay: Annotated[
+        Path | None, typer.Option("--replay", help="Answers kept by an earlier run, asked again.")
+    ] = None,
+    consumer: Annotated[
+        bool, typer.Option("--consumer", help="Also ask the consumer of the layer.")
+    ] = False,
+    cheap: Annotated[str | None, typer.Option("--cheap", help="The cheap model.")] = None,
+    frontier: Annotated[str | None, typer.Option("--frontier", help="The frontier model.")] = None,
+    runs: Annotated[int, typer.Option("--runs", help="Times each question is asked.")] = 5,
+    source_id: Annotated[
+        str | None, typer.Option("--source", help="Source to run on; default: the layer's.")
+    ] = None,
+    any_source: Annotated[
+        bool,
+        typer.Option("--any-source", help="Run the SQL of an answer on a source that is no file."),
+    ] = False,
+    out: Annotated[Path | None, typer.Option("--out", help="Another folder to write to.")] = None,
+    date: Annotated[str | None, typer.Option("--date", help="YYYY-MM-DD.")] = None,
+    root: RootOption = Path("."),
+) -> None:
+    """Ask each model the questions of a layer with the schema alone and with the layer, run
+    the SQL it gives and compare the rows with the corpus references."""
+    model = inspect_model(root).model
+    day = date or today()
+    names = list(models or [])
+    base = out if out is not None else root
+    kept = part = None
+    try:
+        if layer_id not in model.layers:
+            raise bench.BenchError(f"layer {layer_id!r} not found")
+        if source_id is not None and source_id not in model.sources:
+            raise bench.BenchError(f"source {source_id!r} not found")
+        if agent is not None and replay is not None:
+            raise bench.BenchError("give --agent or --replay, not both")
+        if names and agent is None and replay is None:
+            raise bench.BenchError("--model needs --agent (to ask it) or --replay (its answers)")
+        if not names and not consumer:
+            raise bench.BenchError("nothing to ask: name a --model, or pass --consumer")
+        if bench.CONSUMER in names:
+            raise bench.BenchError(f"{bench.CONSUMER!r} names the consumer of the layer")
+        if len(set(names)) != len(names):
+            raise bench.BenchError("a --model is named twice")
+        missing = [m for m in (cheap, frontier) if m is not None and m not in names]
+        if missing:
+            raise bench.BenchError(f"{', '.join(missing)} is not one of the models asked")
+        source = _layer_source(model, layer_id, source_id)
+        if source.engine not in LOCAL_ENGINES and not any_source:
+            raise bench.BenchError(
+                f"source {source.id} is on {source.engine}: the SQL of an answer runs only on a "
+                f"local file ({', '.join(LOCAL_ENGINES)}) unless --any-source is given"
+            )
+        dialect = dialect_for(source.engine, source.dialect)
+        setup = harness.setup(root.resolve(), model, layer_id)
+        url = sql_adapter.connection(source)
+        sources: dict[str, bench.Source] = {}
+        if replay is not None:
+            sources = dict.fromkeys(names, bench.recorded_source(replay))
+        elif agent is not None:
+            asks = command_source(agent)
+            # answers go to a file of their own first: the answers of an earlier run of the
+            # day are replaced only by a run that came to its end
+            kept = bench.answers_path(base, layer_id, source.id, day)
+            part = kept.with_name(kept.name + ".part")
+            part.parent.mkdir(parents=True, exist_ok=True)
+            part.write_text("", encoding="utf-8")
+            sources = dict.fromkeys(names, bench.recording(asks, part))
+        if consumer:
+            sources[bench.CONSUMER] = bench.consumer_source(root.resolve(), setup, dialect)
+        result = bench.run(
+            root.resolve(),
+            model,
+            layer_id,
+            sources=sources,
+            url=url,
+            source=source.id,
+            dialect=dialect,
+            ran_on=day,
+            runs=runs,
+        )
+        if kept is not None and part is not None:
+            part.replace(kept)
+    except (
+        AdapterError,
+        bench.BenchError,
+        harness.EquivalenceError,
+        CorpusError,
+        repo.RepoError,
+        OSError,
+    ) as error:
+        if part is not None and part.is_file() and not part.read_bytes():
+            part.unlink()
+        typer.echo(str(error), err=True)
+        raise typer.Exit(2) from error
+    typer.echo(bench.report(result, cheap=cheap, frontier=frontier))
+    written = bench.result_path(base, layer_id, source.id, day)
+    bench.write(written, result)
+    typer.echo(f"wrote {written}")
+    if result.incomplete():
+        typer.echo(
+            "not every answer could be judged (error) for " + ", ".join(result.incomplete()),
+            err=True,
+        )
+        raise typer.Exit(1)
+
+
 @app.command("release")
 def release_command(
     out: Annotated[Path, typer.Option("--out", help="Folder for the release.")],
     version: Annotated[str, typer.Option("--version", help="Release version, e.g. 0.1.0.")],
     date: Annotated[str | None, typer.Option("--date", help="YYYY-MM-DD.")] = None,
+    previous: Annotated[
+        Path | None,
+        typer.Option(
+            "--previous",
+            help="The previous release: the notes list what changed for a consumer since it.",
+        ),
+    ] = None,
     root: RootOption = Path("."),
 ) -> None:
     """Build the readable release copy: complete partition, VERSION, append-only notes."""
     try:
-        result = release_build.build(root, out, version, date)
+        result = release_build.build(root, out, version, date, previous)
     except release_build.ReleaseError as error:
         typer.echo(f"release refused: {error}", err=True)
         raise typer.Exit(1) from error
@@ -883,6 +1091,15 @@ def release_command(
         f"release {version}: {result.count('export')} exported, {result.count('project')} "
         f"projected, {result.count('refuse')} refused -> {out}"
     )
+    if result.changes_written:
+        typer.echo(f"the notes of {version} list the changes since {previous}")
+    elif result.changes_not_compared is not None:
+        typer.echo(
+            f"the notes of {version} say that the changes since {previous} were not compared: "
+            f"{result.changes_not_compared}"
+        )
+    elif result.changes_skipped is not None:
+        typer.echo(f"the changes since {previous} are not written: {result.changes_skipped}")
 
 
 @app.command("lookup")

@@ -237,6 +237,39 @@ def fan_out_on(
     )
 
 
+def fan_out_from(
+    source: str,
+    target: str,
+    on: exp.Expr,
+    source_keys: Sequence[str],
+    source_filters: Sequence[exp.Expr] = (),
+) -> exp.Select:
+    """``fan_out`` counted from the source, for a join that compares the ends by more than
+    equality (D-051): the most target rows that one set of source values meets under ``on``.
+
+    ``source_keys`` are the source fields ``on`` reads, over alias ``s``; a source row counts
+    when every source filter holds. A field that holds no value is a value of its set: the
+    join text may give such a row a partner (``s.until IS NULL OR ...``), and where it does
+    not, the set meets no row. ``rows_read`` is the number of distinct sets of source values
+    that met a target row: the ones that could have met two."""
+    cols = [column("s", k) for k in source_keys]
+    values = exp.select(*cols).distinct().from_(table(source, "s"))
+    if source_filters:
+        values = values.where(exp.and_(*(f.copy() for f in source_filters)))
+    per_set = (
+        exp.select(exp.alias_(_count(), "n"))
+        .from_(values.subquery("s"))
+        .join(table(target, "t"), on=on)
+        .group_by(*(c.copy() for c in cols))
+    )
+    most = exp.Coalesce(
+        this=exp.Max(this=exp.column("n", table="f")), expressions=[exp.Literal.number(0)]
+    )
+    return exp.select(exp.alias_(most, "max_fan_out"), exp.alias_(_count(), "rows_read")).from_(
+        per_set.subquery("f")
+    )
+
+
 def null_rate(physical: str, field: str) -> exp.Select:
     return exp.select(
         exp.alias_(_count(), "row_count"),

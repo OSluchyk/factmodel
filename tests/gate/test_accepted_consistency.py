@@ -11,8 +11,10 @@ from typing import Any
 
 import pytest
 
+from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import harness
 from factmodel.equivalence import trace as tracing
+from factmodel.equivalence.corpus import read_corpus
 from factmodel.equivalence.fingerprint import fingerprint
 from factmodel.gate.runner import run_gate
 from factmodel.gate.stages import layers as layers_stage
@@ -370,22 +372,34 @@ def test_an_item_whose_reference_read_no_row_must_show_in_the_coverage(root: Pat
             row["reference_read"] = False
 
     run = _change(root, none_read)
-    assert _codes(root) == [CODE]
-    assert "coverage.tested_by_no_row_only differs" in _messages(root)[0]
-    _change(
-        root, lambda run: run["coverage"].update(tested_by_no_row_only=run["coverage"]["tested"])
-    )
-    assert run["coverage"]["tested"] and _codes(root) == []
+    # a pass on a reference that read no row contradicts the run before its coverage is read
+    assert set(_codes(root)) == {CODE}
+    assert all("is a pass, and its reference read no row" in m for m in _messages(root))
+    model = load_model(root)
+    layer = model.layers[LAYER]
+    folder = prints.corpus_folder(root, model, layer)
+    assert folder is not None
+    corpus = read_corpus(folder)
+    found = harness.coverage_disagreements(run, layer, model, corpus)
+    assert len(found) == 1 and "coverage.tested_by_no_row_only differs" in found[0]
+    run["coverage"]["tested_by_no_row_only"] = run["coverage"]["tested"]
+    assert run["coverage"]["tested"]
+    assert harness.coverage_disagreements(run, layer, model, corpus) == []
 
 
-def test_a_run_made_before_the_no_row_record_needs_no_such_list(root: Path) -> None:
+def test_a_run_made_before_the_no_row_record_is_run_and_accepted_again(root: Path) -> None:
+    """Such a run says what its items give, and holds no list of elements tested by no row
+    only: nothing in it is inconsistent. The gate asks for it again, since its passes do not
+    say whether a reference read a row (D-043)."""
+
     def older(run: Run) -> None:
         del run["coverage"]["tested_by_no_row_only"]
         for row in run["items"].values():
             row.pop("reference_read", None)
 
     _change(root, older)
-    assert _codes(root) == []
+    assert _codes(root) == [("layers", "no_reference_read")]
+    assert "does not say whether the reference read a row for" in _messages(root)[0]
 
 
 def test_without_the_check_coverage_is_taken_as_written(

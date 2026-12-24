@@ -10,8 +10,10 @@ data is ``confirmed`` and so confirms the fact (D-014); on synthetic or unknown 
 ``treat_synthetic_as_representative``. A probe that read no row confirms nothing (D-032): its
 record is ``inferred`` on any data, carries a note that says so, is cited by no fact and opens
 no finding, for an empty table is not a violation. A measurement that holds a number that is
-not finite, or a negative number, is rejected like one with no number at all. Running intake
-twice on the same file changes nothing.
+not finite, or a negative number, is rejected like one with no number at all, and so is one
+that holds a count of its probe as a null, a text or a boolean. A rejected line writes
+nothing, so the record of an earlier result stays. Running intake twice on the same file
+changes nothing.
 
 A result never writes over the record of another run (D-045). The record of a probe and a day
 is replaced only by a result of the same run: the same source, pin, environment, data quality
@@ -43,12 +45,14 @@ from pathlib import Path
 from typing import Any
 
 from ruamel.yaml import YAML
+from sqlglot.errors import SqlglotError
 
 from factmodel.io.yaml_strict import loads
 from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import EvidenceRecord, Probe
-from factmodel.probes import fingerprint, on_counted_data, results_of
+from factmodel.probes import fingerprint, metrics, on_counted_data, results_of
 from factmodel.probes.build import (
+    METRICS,
     ROLLUP_COMPARED,
     ROWS_READ,
     join_contradiction,
@@ -165,6 +169,56 @@ def row_count_not_a_number(kind: str, raw: Any) -> str | None:
     return None
 
 
+# the rate intake computes for a kind, then the rows and the count it computes it from
+RATES = {
+    "join_match": ("match_rate", "source_rows", "orphans_left"),
+    "null_rate": ("null_rate", "row_count", "non_null"),
+}
+
+
+def counts_not_a_number(probe: Probe, raw: Any, measurement: dict[str, float | int]) -> list[str]:
+    """The counts of the probe that the line holds with a value that is not a number: a null, a
+    string, a boolean (issues #160, #221). ``measurement`` is the line without them, and as a
+    result it would replace a good record with one that lacks a count. The counts of a probe
+    are the keys its kind returns (``METRICS``) and the metrics its bounds read, but not a rate
+    that intake computes; another key is dropped, and a key the line leaves out is not named.
+
+    SQL gives a null for a sum over no row, so a null beside a row count of 0 is a probe that
+    read no row (D-032). Not so for the kinds of ``RATES``: each count of a ``join_match`` is a
+    whole number (D-049), and both counts of a ``null_rate`` come from ``COUNT``."""
+    if not isinstance(raw, dict):
+        return []
+    kind = probe.probe_kind
+    kept = derived(kind, measurement)
+    no_row = kind not in RATES and rows_read(kind, measurement) == 0
+    return [
+        key
+        for key in dict.fromkeys((*METRICS[kind], *(probe.expected or {})))
+        if key in raw and key not in kept and not (no_row and raw[key] is None)
+    ]
+
+
+def _returned(probe: Probe) -> frozenset[str] | None:
+    """The keys the query of the probe returns; None when its SQL does not name them."""
+    try:
+        names = frozenset(metrics(probe))
+    except (SqlglotError, ValueError):
+        return None
+    return None if "*" in names else names
+
+
+def missing_count(probe: Probe, measurement: Mapping[str, float | int]) -> str | None:
+    """The count a rate is computed from, when the line counts rows and leaves it out though
+    the query of the probe returns it: a part of the result is lost. A probe written by hand
+    whose query does not return the count is not named, and its record gets no rate."""
+    if probe.probe_kind not in RATES:
+        return None
+    _, rows, count = RATES[probe.probe_kind]
+    if not measurement.get(rows) or count in measurement:
+        return None
+    return count if count in (_returned(probe) or ()) else None
+
+
 def contradiction(
     kind: str, measurement: Mapping[str, float | int], rows_of_source: float | int | None
 ) -> str | None:
@@ -177,13 +231,22 @@ def contradiction(
 
 
 def derived(kind: str, measurement: dict[str, float | int]) -> dict[str, float | int]:
-    """Rates computed from counts, so probes never divide in SQL."""
+    """Rates computed from counts, so probes never divide in SQL. A rate whose counts the
+    measurement does not hold is not computed."""
     out = dict(measurement)
-    if kind == "join_match" and measurement.get("source_rows"):
+    if (
+        kind == "join_match"
+        and measurement.get("source_rows")
+        and measurement.get("orphans_left") is not None
+    ):
         out["match_rate"] = round(1 - measurement["orphans_left"] / measurement["source_rows"], 6)
-    if kind == "null_rate" and measurement.get("row_count"):
+    if (
+        kind == "null_rate"
+        and measurement.get("row_count")
+        and measurement.get("non_null") is not None
+    ):
         rows = measurement["row_count"]
-        out["null_rate"] = round((rows - measurement.get("non_null", 0)) / rows, 6)
+        out["null_rate"] = round((rows - measurement["non_null"]) / rows, 6)
     return out
 
 
@@ -259,24 +322,32 @@ def _held(path: Path, ev_id: str) -> dict[str, Any] | None:
     return {}
 
 
-# the keys intake computes and adds to what a probe returns
-RATES = ("match_rate", "null_rate")
-
-
-def _counts(measurement: Any) -> Any:
-    """The measurement of a record without the rates intake computed."""
-    if not isinstance(measurement, dict):
-        return measurement
-    return {key: value for key, value in measurement.items() if key not in RATES}
+def _same_counts(probe: Probe, held: Any, counts: Mapping[str, float | int]) -> bool:
+    """Whether the measurement of a record of the same run holds the counts of a result
+    (issue #173). The rate intake computes from the counts is not compared: a result may hold
+    one too, and an older record may hold none. Nor is a key that only one of the two holds
+    and the query of the probe does not return, for it is no count of the probe."""
+    if not isinstance(held, dict):
+        return False
+    rate, *of = RATES.get(probe.probe_kind, ("",))
+    returned = _returned(probe)
+    for key in held.keys() | counts.keys():
+        if key == rate and all(count in counts for count in of):
+            continue
+        if (key in held) != (key in counts) and returned is not None and key not in returned:
+            continue
+        if held.get(key) != counts.get(key):
+            return False
+    return True
 
 
 def _place(
     root: Path,
     known: Mapping[str, EvidenceRecord],
     record: dict[str, Any],
-    probe_id: str,
+    probe: Probe,
     day: str,
-    measurement: Mapping[str, float | int],
+    counts: Mapping[str, float | int],
 ) -> tuple[Path, str, bool] | str:
     """Where the record of a result goes (D-045): the first file of the probe and day that
     does not exist, or that holds one record, of the same run. A file that holds the record of
@@ -284,23 +355,23 @@ def _place(
     that a record in another file holds.
 
     A retracted record is never written over (issue #166): a person said its result is wrong.
-    A result of the same run with the counts of that record (the rates intake computes left
-    aside, issue #173) is that result again, and the ID
-    of the record is returned in place of a path. A result of the same run with other counts
-    goes to the next file; the third value says that it passed a retracted record of its run."""
+    A result of the same run with the counts of that record (``_same_counts``) is that result
+    again, and the ID of the record is returned in place of a path. A result of the same run
+    with other counts goes to the next file; the third value says that it passed a retracted
+    record of its run."""
     folder = root / "evidence" / "probes"
     number = 1
     passed = False
     while True:
-        ev_id = evidence_id(probe_id, day, number)
+        ev_id = evidence_id(probe.id, day, number)
         of_the_day = "" if number == 1 else f"_{number}"
-        path = folder / f"{probe_id}@{day}{of_the_day}.yaml"
+        path = folder / f"{probe.id}@{day}{of_the_day}.yaml"
         if path.exists() or path.is_symlink():
             held = _held(path, ev_id)
             if held and all(held.get(key) == record.get(key) for key in SAME_RUN):
                 if held.get("status") != "retracted":
                     return path, ev_id, passed
-                if _counts(held.get("measurement")) == dict(measurement):
+                if _same_counts(probe, held.get("measurement"), counts):
                     return ev_id
                 passed = True
         elif ev_id not in known:
@@ -432,6 +503,12 @@ def _usable(probe: Probe, row: Mapping[str, Any], named: set[str]) -> dict[str, 
     measurement = clean_measurement(row.get("measurement"))
     if measurement is None:
         return "no usable measurement"
+    no_number = counts_not_a_number(probe, row.get("measurement"), measurement)
+    if no_number:
+        return f"not a number under {', '.join(no_number)}, so a count of the probe is lost"
+    missing = missing_count(probe, measurement)
+    if missing:
+        return f"the result holds no {missing}, which the query of the probe returns"
     if row.get("probe_fingerprint") is None and probe.id in named:
         return (
             "the result names no probe fingerprint and the model holds one that does; render "
@@ -472,7 +549,7 @@ def _rows_by_entity(
         if isinstance(usable, str) or "row_count" not in usable:
             continue
         day = header["ran_on"]
-        placed = _place(root, model.evidence, _run(header, probe, row), probe.id, day, usable)
+        placed = _place(root, model.evidence, _run(header, probe, row), probe, day, usable)
         if not isinstance(placed, str):
             found[probe.entity or probe.fact] = usable["row_count"]
     return found
@@ -536,7 +613,7 @@ def intake(root: Path, results: Path) -> IntakeResult:
             continue
         measurement = derived(probe.probe_kind, counts)
         of_the_run = _run(header, probe, row)
-        placed = _place(root, model.evidence, of_the_run, probe.id, day, counts)
+        placed = _place(root, model.evidence, of_the_run, probe, day, counts)
         if isinstance(placed, str):
             out.rejected.append(
                 f"{probe.id}: the result holds the counts of the retracted record {placed} of "

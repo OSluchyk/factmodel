@@ -1066,11 +1066,18 @@ def release_command(
     out: Annotated[Path, typer.Option("--out", help="Folder for the release.")],
     version: Annotated[str, typer.Option("--version", help="Release version, e.g. 0.1.0.")],
     date: Annotated[str | None, typer.Option("--date", help="YYYY-MM-DD.")] = None,
+    previous: Annotated[
+        Path | None,
+        typer.Option(
+            "--previous",
+            help="The previous release: the notes list what changed for a consumer since it.",
+        ),
+    ] = None,
     root: RootOption = Path("."),
 ) -> None:
     """Build the readable release copy: complete partition, VERSION, append-only notes."""
     try:
-        result = release_build.build(root, out, version, date)
+        result = release_build.build(root, out, version, date, previous)
     except release_build.ReleaseError as error:
         typer.echo(f"release refused: {error}", err=True)
         raise typer.Exit(1) from error
@@ -1078,6 +1085,15 @@ def release_command(
         f"release {version}: {result.count('export')} exported, {result.count('project')} "
         f"projected, {result.count('refuse')} refused -> {out}"
     )
+    if result.changes_written:
+        typer.echo(f"the notes of {version} list the changes since {previous}")
+    elif result.changes_not_compared is not None:
+        typer.echo(
+            f"the notes of {version} say that the changes since {previous} were not compared: "
+            f"{result.changes_not_compared}"
+        )
+    elif result.changes_skipped is not None:
+        typer.echo(f"the changes since {previous} are not written: {result.changes_skipped}")
 
 
 @app.command("lookup")

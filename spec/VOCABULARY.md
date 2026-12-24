@@ -689,7 +689,7 @@ Probe kinds:
 | --- | --- | --- |
 | `key_duplicates` | A declared key. | Number of key values with more than one row. |
 | `join_match` | A join, in both directions. An expression join (D-017) is rendered through sqlglot; its one-end conjuncts filter the rows of that end. | Match rate and orphan count per side. |
-| `fan_out` | Cardinality and transitive scope. A join of equalities is counted on the target, grouped by its side of them. A join that also compares the ends in another way, such as a range of dates, is counted from the source, per distinct set of the source values it reads (D-051). A join with no equality between the ends gets none, and `fact probe generate` names it among the facts skipped when it promises one target row. | Rows per source row; source rows that reach more than one anchor. |
+| `fan_out` | Cardinality and transitive scope. A join of equalities is counted on the target, grouped by its side of them. A join that also compares the ends in another way, such as a range of dates, is counted from the source, per distinct set of the source values it reads (D-051). A join with no equality between the ends (a value against a table of bands) is counted the same way (D-054). | Rows per source row; source rows that reach more than one anchor. |
 | `null_rate` | A field: the anchor field of an entity, and every field a layer reads, one probe each. | Share of null values. |
 | `row_count` | Presence per tenant and environment. | Number of rows. |
 | `current_row_ties` | A current-row rule. | Keys with more than one row after the rule. |

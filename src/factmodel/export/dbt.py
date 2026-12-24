@@ -78,6 +78,11 @@ def _allowed(name: str) -> bool:
     return ALLOWED.fullmatch(name) is not None and name not in RESERVED
 
 
+def _folded(name: str) -> str:
+    """A name with no two underscores together and none at its ends."""
+    return re.sub("_+", "_", name).strip("_")
+
+
 def _settle(
     elements: list[dict[str, Any]], prefix: str, what: str, taken: dict[str, str], out: Export
 ) -> None:
@@ -92,7 +97,7 @@ def _settle(
             taken[name] = what
     for element, holder in refused:
         name = element["name"]
-        new = re.sub("_+", "_", f"{prefix}_{name}").strip("_")
+        new = _folded(f"{prefix}_{name}")
         while new in taken:
             new += "_2"
         taken[new] = what
@@ -101,11 +106,12 @@ def _settle(
         out.warnings.append(f"{name}, {what}: written as {new}, because {why}")
 
 
-def _filter(predicate: str, entity: str, fields: dict[Column, str]) -> str:
+def _filter(predicate: str, entity: str, name: str, fields: dict[Column, str]) -> str:
+    """The predicate over the dimensions of the entity, whose semantic model has the name."""
     tree_sql = predicate
     columns = {c for c in joins.parse(predicate).columns if c[0] == entity}
     for _, field in sorted(columns, key=lambda c: -len(c[1])):
-        dimension = f"{_name(entity)}__{fields[_name(entity), field]}"
+        dimension = f"{name}__{fields[name, field]}"
         ref = "{{ Dimension('" + dimension + "') }}"
         tree_sql = re.sub(rf"\b{re.escape(entity)}\.{re.escape(field)}\b", ref, tree_sql)
     return tree_sql
@@ -174,64 +180,59 @@ def _key(fields: list[str]) -> str:
     return " || '|' || ".join(fields)
 
 
-@dataclass(frozen=True)
-class _Thing:
-    """Why a field may hold a value more than once in a table that may hold several rows for a
-    thing, and what to state in the model when it does not."""
-
-    why: str
-    otherwise: str | None = None
-
-
-def _named(entity: Entity) -> bool:
-    """Whether the model says which key names the thing: ``version_of``, or the only key of
-    ``keys.unique``. The order of several keys says nothing."""
-    return entity.keys.version_of is not None or len(entity.keys.unique or []) < 2
-
-
-def _things(entity: Entity) -> dict[str, _Thing]:
-    """The fields that name the thing, or may: ``version_of``, or each key of ``keys.unique``
-    where that is absent. Such a key may hold a value once only under the current-row rule."""
+def _several(entity: Entity) -> str | None:
+    """Why the table of an entity may hold several rows for one thing."""
     keys = entity.keys
     if keys.versions == "none" or (keys.versions is None and keys.current_row_rule is None):
-        return {}
-    if keys.version_of:
-        named = [keys.version_of]
-    else:  # not the primary key: key_duplicates tests it on the whole table
-        named = [k for k in keys.unique or [] if k != keys.primary]
-    why, otherwise = f"keys.versions: {keys.versions}", None
+        return None
     if keys.versions is None:
-        why = "keys.current_row_rule picks one of its rows"
-        otherwise = "when the table holds one row per {}, state keys.versions: none"
-    elif not _named(entity):
-        otherwise = "keys.unique has several keys, so state the key of the thing, keys.version_of"
-    elif not keys.version_of:
-        otherwise = "when {} is not the key of the thing, state keys.version_of"
-    fields = [k[0] for k in named if len(k) == 1]
-    return {f: _Thing(why, otherwise.format(f) if otherwise else None) for f in fields}
+        return "keys.current_row_rule picks one of its rows"
+    return f"keys.versions: {keys.versions}"
 
 
-def _tested(entity: Entity) -> list[list[str]]:
-    """The key the ``current_row_ties`` probe groups by. Of several unique keys it reads the
-    first, and a probe written before the list changed another one: any of them may be meant."""
+def _thing(entity: Entity) -> list[str] | None:
+    """The key that names the thing, which the ``current_row_ties`` probe groups by. None where
+    ``keys.unique`` has several keys and ``version_of`` is absent: their order says nothing."""
     keys = entity.keys
-    if not _named(entity):
-        return [k for k in keys.unique or [] if k != keys.primary]
-    return [keys.version_of or (keys.unique or [keys.primary])[0]]
+    if keys.version_of is None and len(keys.unique or []) > 1:
+        return None
+    return keys.version_of or (keys.unique or [keys.primary])[0]
 
 
-def _same_probe(model: Model, entity: Entity) -> bool:
-    """Whether the model holds the ``current_row_ties`` probe as ``fact probe generate`` writes it
-    now. One written before may have tested another key or another rule."""
+def _others(entity: Entity) -> list[Column]:
+    """The other fields that ``keys.unique`` lists. In a table with several rows for one thing
+    such a field may be a key of the row, or another key of the thing, which repeats as well.
+    The primary key is not among them: ``key_duplicates`` tests it on the whole table."""
+    keys = [k for k in entity.keys.unique or [] if k not in (entity.keys.primary, _thing(entity))]
+    return [(entity.id, k[0]) for k in keys if len(k) == 1]
+
+
+def _otherwise(entity: Entity, field: str) -> str | None:
+    """What to state in the model when the field does not repeat."""
+    if entity.keys.versions is None:
+        return f"when the table holds one row per {field}, state keys.versions: none"
+    if _thing(entity) is None:
+        return "keys.unique has several keys, so state the key of the thing, keys.version_of"
+    if not entity.keys.version_of:
+        return f"when {field} is not the key of the thing, state keys.version_of"
+    return None
+
+
+def _same_probe(model: Model, entity: Entity, kind: str, fact: str) -> bool:
+    """Whether the model holds the probe of a fact of the entity as ``fact probe generate``
+    writes it now. One written before may have tested another key, rule or join."""
     dialect = source_dialect(model, entity.id)
     if entity.source is None or dialect is None:
         return False
-    docs, _ = probes.generate(
-        {entity.id: entity}, model.sources, {entity.source: dialect}, known=model.entities
-    )
-    kind = "current_row_ties"
-    now = [sqlglot.parse_one(d["sql"], dialect=dialect) for d in docs if d["probe_kind"] == kind]
-    held = [p for p in model.probes.values() if (p.probe_kind, p.fact) == (kind, entity.id)]
+    ends = {t for rel in entity.relationships for t in rel.targets} & model.entities.keys()
+    near = {e: model.entities[e] for e in sorted({entity.id, *ends})}
+    docs, _ = probes.generate(near, model.sources, {entity.source: dialect}, known=model.entities)
+    now = [
+        sqlglot.parse_one(d["sql"], dialect=dialect)
+        for d in docs
+        if (d["probe_kind"], d["fact"]) == (kind, fact)
+    ]
+    held = [p for p in model.probes.values() if (p.probe_kind, p.fact) == (kind, fact)]
     return any(sqlglot.parse_one(p.sql, dialect=p.dialect) in now for p in held)
 
 
@@ -250,24 +251,46 @@ def _rules(model: Model, layer: Layer) -> dict[str, str]:
                 continue
             if stated[entity.id] not in (None, entity.keys.current_row_rule):
                 said[entity.id] = "the layer states another rule than the entity"
-            elif not _same_probe(model, entity):
+            elif not _same_probe(model, entity, "current_row_ties", entity.id):
                 said[entity.id] = "measured by an older probe, run fact probe generate"
     return said
 
 
+@dataclass
+class _Doubt:
+    """Why a field that ``keys.unique`` lists may hold a value more than once, and whether a
+    measured count of its values ends the doubt."""
+
+    reasons: list[str]
+    countable: bool
+
+
 def _repeating(
-    model: Model, entities: list[Entity], links: list[_Join], rules: dict[str, str]
-) -> dict[Column, list[str]]:
-    """Each column the model says holds a value more than once, with every reason it gives. The
-    reasons speak of the whole table, so the measured rule of an entity outweighs them."""
+    model: Model, layer: Layer, links: list[_Join], rules: dict[str, str]
+) -> tuple[dict[Column, list[str]], dict[Column, _Doubt]]:
+    """Each column the model says holds a value more than once, with every reason, and each that
+    may. The reasons speak of the whole table. The measured rule of an entity outweighs them for
+    the key of the thing, which its probe tests. It also ends a doubt about another key, and so
+    does the measured ``fan_out`` of a join to that key. No result ends a doubt where the model
+    does not name the thing, or where the rule is known to leave several rows for one."""
     known: dict[Column, list[str]] = {}
-    for entity in entities:
-        keys = entity.keys
+    doubted: dict[Column, _Doubt] = {}
+    entities = [(model.entities[e.entity], e.picked_by_join) for e in layer.entities]
+    for entity, picked in entities:
+        keys, thing, why = entity.keys, _thing(entity), _several(entity)
+        ties = _measured(model, "current_row_ties", entity.id)
         if keys.expected is not None and keys.primary:
-            why = f"keys.expected.duplicate_keys: {keys.expected.duplicate_keys}"
-            known[entity.id, _key(keys.primary)] = [why]
-        for field, thing in _things(entity).items():
-            known.setdefault((entity.id, field), []).append(thing.why)
+            expected = f"keys.expected.duplicate_keys: {keys.expected.duplicate_keys}"
+            known[entity.id, _key(keys.primary)] = [expected]
+        if thing is not None:
+            reasons = [why] if why and (keys.version_of or thing != keys.primary) else []
+            if reasons or ties:
+                known.setdefault((entity.id, _key(thing)), []).extend([*reasons, *ties])
+        # with a thing and a join that picks the rows, the model says what the join finds
+        if (why and not (picked and thing)) or (ties and not thing):
+            for column in _others(entity):
+                reasons = [*([why] if why else []), *ties]
+                doubted[column] = _Doubt(reasons, countable=thing is not None and not ties)
     for link in links:
         reasons, columns = [], [link.one]
         if link.rel.cardinality != "one_to_many":  # an older probe of one counts the many end
@@ -279,14 +302,19 @@ def _repeating(
             columns.append(link.many)
         for column in columns if reasons else []:
             known.setdefault(column, []).extend(reasons)
-    for entity in entities:
-        ties = _measured(model, "current_row_ties", entity.id)
-        for column in ((entity.id, _key(key)) for key in _tested(entity)):
-            if rules.get(entity.id) == "measured" and _named(entity):
-                known.pop(column, None)
-            elif ties:
-                known.setdefault(column, []).extend(ties)
-    return known
+    for entity, _ in entities:
+        thing = _thing(entity)
+        if thing is not None and rules.get(entity.id) == "measured":
+            known.pop((entity.id, _key(thing)), None)
+            for column in _others(entity):
+                doubted.pop(column, None)
+    counted = status.measured(model, "fan_out") if doubted else set()
+    for link in links:
+        if link.one in doubted and doubted[link.one].countable and link.ref in counted:
+            source, _ = model.relationships[link.ref]
+            if _same_probe(model, source, "fan_out", link.ref):
+                del doubted[link.one]
+    return known, doubted
 
 
 class _Ends:
@@ -294,28 +322,29 @@ class _Ends:
     entities of one name, and a name belongs to one column. The many end is ``foreign``. The
     other end is ``primary`` on the key of the entity and ``unique`` on another field that is a
     key by ``keys.unique``. It is ``foreign``, with a note, on a column the model says repeats
-    or that no key declares, and for a join of unknown cardinality, which has a name of its own
-    so that it takes nothing from the other joins to a key."""
+    or may repeat or that no key declares, and for a join of unknown cardinality, which has a
+    name of its own so that it takes nothing from the other joins to a key. ``ids`` holds the
+    name of each entity."""
 
-    def __init__(self, model: Model, layer: Layer, out: Export) -> None:
+    def __init__(self, model: Model, layer: Layer, ids: dict[str, str], out: Export) -> None:
+        self.ids = ids
         self.out = out
         self.entities = {e.entity: model.entities[e.entity] for e in layer.entities}
         self.found: dict[str, list[dict[str, str]]] = {e: [] for e in self.entities}
         links = _joins(model, layer, out)
         self.rules = _rules(model, layer)
-        self.known = _repeating(model, list(self.entities.values()), links, self.rules)
+        self.known, self.doubted = _repeating(model, layer, links, self.rules)
         measures = layer.measures or []
-        self.taken = {_name(e) for e in self.entities} | {_name(m.id) for m in measures}
+        self.taken = {*ids.values()} | {_name(m.id) for m in measures}
         self.taken |= {_name(f.address) for e in self.entities.values() for f in e.fields}
         self.taken |= {_period(m.time.field) for m in measures if m.time is not None}
         self.names: dict[tuple[Column, bool], str] = {}
         for entity_id, entity in self.entities.items():
             if entity.keys.primary:
                 column = (entity_id, _key(entity.keys.primary))
-                self.names[column, False] = _name(entity_id)
-                self._add(
-                    column, _name(entity_id), "foreign" if column in self.known else "primary"
-                )
+                self.names[column, False] = ids[entity_id]
+                kind = "foreign" if column in self.known else "primary"
+                self._add(column, ids[entity_id], kind)
         readers: dict[tuple[Column, bool], list[_Join]] = {
             (column, False): [] for column in self.known if (column, False) in self.names
         }
@@ -341,7 +370,7 @@ class _Ends:
     def _link(self, link: _Join) -> tuple[Column, bool] | None:
         """The end the join is written to; None when it is left out."""
         one = link.one
-        safe = one not in self.known and self._declared(one)
+        safe = one not in self.known and one not in self.doubted and self._declared(one)
         unknown = safe and link.rel.cardinality == "unknown"
         name = self._named(one, unknown)
         if not self._add(link.many, name, "foreign"):
@@ -355,7 +384,9 @@ class _Ends:
         """The name of the joins to a column. No entity, field, measure or join to another
         column of the layer has it: MetricFlow joins two entities of one name."""
         if (column, unknown) not in self.names:
-            name = f"{_name(column[0])}_{_name(column[1])}" + ("_unknown" if unknown else "")
+            name = f"{self.ids[column[0]]}_{_name(column[1])}" + ("_unknown" if unknown else "")
+            if not _allowed(name):
+                name = _folded(name)
             while name in self.taken:
                 name += "_key"
             self.taken.add(name)
@@ -364,11 +395,19 @@ class _Ends:
 
     def _note(self, column: Column, unknown: bool, links: list[_Join]) -> None:
         entity_id, field = column
+        entity, said = self.entities[entity_id], self.rules.get(entity_id)
         refs = ", ".join(sorted(link.ref for link in links))
+        remedy = f"model a table with one row per {field}, join to it"
         if column in self.known:
             reasons = "; ".join(sorted(set(self.known[column])))
             because = f"the model knows that it repeats ({reasons})"
-            remedy = f"model a table with one row per {field}, join to it"
+        elif column in self.doubted:
+            doubt = self.doubted[column]
+            because = f"it may repeat ({'; '.join(sorted(set(doubt.reasons)))})"
+            counted = [n.ref for n in links if n.rel.cardinality in ("many_to_one", "one_to_one")]
+            if doubt.countable and counted:
+                probe = f"the fan_out probe of {' or '.join(sorted(counted))}"
+                remedy = f"take in a result of {probe}, which tests that it holds a value once,"
         elif unknown:
             because = f"the model does not say that it holds a value once ({refs} is unknown)"
             remedy = f"measure it, state the cardinality of {refs}"
@@ -387,17 +426,19 @@ class _Ends:
                 f". MetricFlow refuses a query that reads another field of {entity_id} through "
                 f"{readers}; for that, {remedy} and export again"
             )
-            entity, said = self.entities[entity_id], self.rules.get(entity_id)
-            thing = _things(entity).get(field)
-            tested = _named(entity) and [field] in _tested(entity) and column in self.known
-            if tested and said not in (None, "out of range"):
+            thing = _thing(entity)
+            tested = column in self.doubted or (column in self.known and thing == [field])
+            if tested and thing is not None and said not in (None, "out of range"):
                 text += (
                     f"; or take in a result of the current_row_ties probe of {entity_id}, which "
-                    f"tests that the current-row rule leaves one row per {field} (now: {said})"
+                    f"tests that the current-row rule leaves one row per {', '.join(thing)} "
+                    f"(now: {said})"
                 )
-            alone = thing is not None and self.known.get(column) == [thing.why]
-            if thing is not None and thing.otherwise and (alone or not _named(entity)):
-                text += f"; {thing.otherwise}"
+            why = _several(entity)
+            alone = why is not None and self.known.get(column) == [why]
+            unnamed = why is not None and thing is None and column in _others(entity)
+            if (alone or unnamed) and (otherwise := _otherwise(entity, field)):
+                text += f"; {otherwise}"
         self.out.warnings.append(text)
         name = self.names[column, unknown]
         (end,) = [e for e in self.found[entity_id] if e["name"] == name]
@@ -414,46 +455,56 @@ def _outside(node: exp.Expr) -> bool:
 
 def _where(model: Model, entity: Entity, rule: str) -> tuple[str, str]:
     """The alias of the table and the condition of the dbt model that holds the rows of a rule.
-    The condition is the rule as it is written, in the SQL of the source; only a table that a
-    subquery of it reads gives way to the dbt model of its entity."""
+    The condition is the rule as it is written, in the SQL of the source; only the name of a
+    table that a subquery of it reads gives way to the dbt model of its entity."""
     dialect = source_dialect(model, entity.id)
-    if re.search(r"\{[{%#]", rule):
+    text = rule.strip().rstrip(";").rstrip()
+    if re.search(r"\{[{%#]", text):
         raise _Refused("dbt would read its braces as Jinja")
     try:
-        tree = sqlglot.condition(rule, dialect=dialect)
+        tree = sqlglot.condition(text, dialect=dialect)
     except sqlglot.errors.SqlglotError as error:
         raise _Refused("it does not read as a condition") from error
-    if not tree.find(exp.Column):
+    if isinstance(tree, exp.Block):
+        raise _Refused("it holds several statements")
+    columns = list(tree.find_all(exp.Column))
+    if not columns:
         raise _Refused("it names no column")
     if any(_outside(n) for n in tree.find_all(exp.Window, exp.AggFunc)):
         raise _Refused("it needs several rows, and a condition reads one")
     if tree.find(exp.Placeholder, exp.Parameter):
         raise _Refused("it has a parameter")
-    tables = list(tree.find_all(exp.Table))
-    inner = {t.alias_or_name.lower() for t in tables}
-    alias = ""
-    for column in tree.find_all(exp.Column):
+    near = [e for e in model.entities.values() if e.source == entity.source]
+    ids = {e.physical_name.lower(): e.id for e in [*near, entity]}
+    given = {cte.alias.lower() for cte in tree.find_all(exp.CTE)}
+    if held := sorted(given & {name.rpartition(".")[2] for name in ids}):
+        raise _Refused(f"its WITH gives the name of the table {held[0]} to another result")
+    local = list(tree.find_all(exp.Table, exp.DerivedTable))
+    inner = {n.lower() for t in local for n in (t.alias_or_name, *t.alias_column_names)}
+    own = {}  # the names the rule gives its table
+    for column in columns:
         owner = column.parts[0]
         name = owner.name.lower()
         if len(column.parts) == 1 or (name in inner and not _outside(column)):
             continue
-        if name == entity.id:
-            alias = " " + owner.sql(dialect)
+        if name in (entity.id, entity.physical_name.rpartition(".")[2].lower()):
+            own[name] = " " + owner.sql(dialect)
         elif name not in {f.name.lower() for f in entity.fields}:  # a path of a nested field
             raise _Refused(f"it reads {owner.name}, which is not {entity.id}")
-    near = [e for e in model.entities.values() if e.source == entity.source]
-    ids = {e.physical_name.lower(): e.id for e in [*near, entity]}
-    refs = {}
-    for i, table in enumerate(tables):
+    if len(own) > 1:
+        raise _Refused(f"it gives its table two names, {' and '.join(sorted(own))}")
+    owners = {part.name.lower() for column in columns for part in column.parts[:-1]}
+    tables = [t for t in tree.find_all(exp.Table) if t.db or t.name.lower() not in given]
+    for table in sorted(tables, key=lambda t: t.parts[0].meta.get("start", 0), reverse=True):
         read = ids.get(".".join(p.name for p in table.parts).lower())
-        if read is None:
+        if read is None or not isinstance(table.this, exp.Identifier):  # else a function
             raise _Refused(f"it reads the table {table.sql(dialect)}, which is no entity here")
-        refs[f"fact_ref_{i}"] = "{{ ref('" + read + "') }}"
-        table.replace(exp.to_table(f"fact_ref_{i}", alias=table.alias_or_name))
-    condition = tree.sql(dialect) if tables or ";" in rule else rule.strip()
-    for name, ref in refs.items():
-        condition = re.sub(rf"\b{name}\b", ref, condition)
-    return alias, condition
+        start, end = table.parts[0].meta["start"], table.this.meta["end"] + 1
+        ref = "{{ ref('" + read + "') }}"
+        if not table.alias and table.name.lower() in owners:
+            ref += " " + table.this.sql(dialect)
+        text = text[:start] + ref + text[end:]
+    return "".join(own.values()), text
 
 
 def _read_by_rule(
@@ -486,10 +537,12 @@ def _read_by_rule(
         with_it = [f"join {ref}" for ref in sorted(ends) if entity_id in ends[ref]]
         with_it += [f"measure {m.id}" for m in layer.measures or [] if m.grain.entity == entity_id]
         what = f"not exported, with {', '.join(with_it)}" if with_it else "not exported"
-        out.warnings.append(
-            f"entity {entity_id}: {what}: its current-row rule has no sure form in "
-            f"dbt, because {why}"
+        out.left_out.append(
+            f"entity {entity_id}: {what}: its current-row rule has no sure form in dbt, because "
+            f"{why}; write the rule as an SQL condition on one row of {entity_id}, or model a "
+            "view that holds its current rows"
         )
+    out.warnings += out.left_out
     kept = {
         "entities": [e for e in layer.entities if e.entity not in refused],
         "joins": [ref for ref in layer.joins or [] if not ends[ref] & set(refused)],
@@ -503,11 +556,19 @@ def _period(time_field: str) -> str:
     return _name(time_field.split(".", 1)[1]) + "_period"
 
 
+def _entity_names(layer: Layer, out: Export) -> dict[str, str]:
+    """The name of each entity of the layer in the file. MetricFlow joins entities by name, so no
+    two have one."""
+    entities = [{"id": e.entity, "name": _name(e.entity)} for e in layer.entities]
+    _settle(entities, "entity", "an entity", {}, out)
+    return {e["id"]: e["name"] for e in entities}
+
+
 def _names(models: list[dict[str, Any]], out: Export) -> dict[Column, str]:
     """Settle the names of the measures and the dimensions of a file, and return the dimension
     of each (semantic model, field). dbt refuses the whole file when a name is an entity in one
     semantic model and a measure or a dimension in any of them, or a time dimension in one and a
-    categorical one in another. An entity keeps its name: its joins and the names of its
+    categorical one in another. An entity keeps the name it has: its joins and the names of its
     dimensions in a query depend on it."""
     taken = {e["name"]: "an entity" for sm in models for e in sm["entities"]}
     _settle([m for sm in models for m in sm["measures"]], "measure", "a measure", taken, out)
@@ -533,12 +594,15 @@ def export(model: Model, layer_id: str) -> Export:
     concepts = {c.id: c for c in layer.concepts or []}
     models: list[dict[str, Any]] = []
     metrics: list[dict[str, Any]] = []
-    filters: dict[str, tuple[str, list[str]]] = {}  # metric -> the entity and its predicates
+    filters: dict[str, tuple[str, list[str]]] = {}  # measure ID -> its entity and predicates
+    written: dict[str, dict[str, Any]] = {}  # measure ID -> the measure in the file
     layer, current = _read_by_rule(model, layer, out)
-    ends = _Ends(model, layer, out).found
+    ids = _entity_names(layer, out)
+    ends = _Ends(model, layer, ids, out).found
     for item in layer.entities:
         entity = model.entities[item.entity]
-        name = _name(entity.id)
+        name = ids[entity.id]
+        measures: dict[str, dict[str, Any]] = {}
         sm: dict[str, Any] = {
             "name": name,
             "description": entity.meaning or entity.grain,
@@ -610,15 +674,13 @@ def export(model: Model, layer_id: str) -> Export:
             meta: dict[str, Any] = {"factmodel_suppressed": measure.suppressed or "not_stated"}
             if measure.hazards:
                 meta["factmodel_hazards"] = list(measure.hazards)
-            sm["measures"].append(
-                {
-                    "name": _name(measure.id),
-                    "description": measure.meaning.strip(),
-                    "agg": AGG[measure.aggregation],
-                    "expr": unqualified(measure.expression),
-                    "config": {"meta": meta},
-                }
-            )
+            measures[measure.id] = {
+                "name": _name(measure.id),
+                "description": measure.meaning.strip(),
+                "agg": AGG[measure.aggregation],
+                "expr": unqualified(measure.expression),
+                "config": {"meta": meta},
+            }
             metric: dict[str, Any] = {
                 "name": _name(measure.id),
                 "label": measure.id,
@@ -639,15 +701,16 @@ def export(model: Model, layer_id: str) -> Export:
                             f"metric {measure.id}: required concept {cid} has no fixed value;"
                             " the query must set it"
                         )
-            filters[metric["name"]] = (entity.id, predicates)
+            filters[measure.id] = (entity.id, predicates)
             metrics.append(metric)
-        if sm["measures"]:
+        if measures:
             if time_dim is None:
                 out.warnings.append(
                     f"semantic model {name}: no time dimension; measures not exported"
                 )
-                sm["measures"] = []
+                measures = {}
             else:
+                sm["measures"] = list(measures.values())
                 sm["defaults"] = {"agg_time_dimension": time_dim}
         if not sm["entities"]:
             out.warnings.append(f"semantic model {name}: no primary key; not exported")
@@ -661,16 +724,21 @@ def export(model: Model, layer_id: str) -> Export:
                 f"entity {entity.id}: read through the dbt model {read}, which keeps the rows of "
                 f"the current-row rule; add {read}.sql to the project"
             )
+        written |= measures
         models.append(sm)
-    exported = {m["name"]: m for sm in models for m in sm["measures"]}
-    metrics = [m for m in metrics if m["type_params"]["measure"] in exported]
+    metrics = [m for m in metrics if m["label"] in written]
     fields = _names(models, out)
     for metric in metrics:
-        metric["type_params"]["measure"] = exported[metric["type_params"]["measure"]]["name"]
-        entity_id, predicates = filters[metric["name"]]
+        metric["type_params"]["measure"] = written[metric["label"]]["name"]
+        entity_id, predicates = filters[metric["label"]]
         if predicates:
-            metric["filter"] = " AND ".join(_filter(p, entity_id, fields) for p in predicates)
-    metrics += _derived(layer, {m["name"] for m in metrics}, out)
+            name = ids[entity_id]
+            metric["filter"] = " AND ".join(_filter(p, entity_id, name, fields) for p in predicates)
+    taken: dict[str, str] = {}  # a metric may have the name of an entity or a measure
+    _settle(metrics, "metric", "a metric", taken, out)
+    derived = _derived(layer, {m["label"]: m["name"] for m in metrics}, out)
+    _settle(derived, "metric", "a metric", taken, out)
+    metrics += derived
     for hazard in layer.hazards or []:
         found = model.hazards.get(hazard)
         if found is not None:
@@ -722,13 +790,14 @@ def _rewrite(tree: exp.Expr, known: dict[tuple[str, str], str]) -> tuple[exp.Exp
     return tree.transform(swap), used, unmatched
 
 
-def _derived(layer: Any, available: set[str], out: Export) -> list[dict[str, Any]]:
+def _derived(layer: Any, written: dict[str, str], out: Export) -> list[dict[str, Any]]:
     """A derived metric for each formula measure (aggregation none) whose aggregates are all
-    exported measures: each aggregate is replaced by the metric that computes it."""
+    exported measures: each aggregate is replaced by the metric that computes it. ``written``
+    holds the metric of each measure."""
     known: dict[tuple[str, str], str] = {}
     for measure in layer.measures or []:
-        if measure.aggregation in AGG and _name(measure.id) in available:
-            known[(measure.aggregation, unqualified(measure.expression))] = _name(measure.id)
+        if measure.aggregation in AGG and measure.id in written:
+            known[(measure.aggregation, unqualified(measure.expression))] = written[measure.id]
     derived = []
     for measure in layer.measures or []:
         if measure.aggregation != "none":

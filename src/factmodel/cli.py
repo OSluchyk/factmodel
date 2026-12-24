@@ -1173,6 +1173,8 @@ def export_command(
         f"# Export notes: layer {layer} to {target}\n\nWhat the target cannot hold:\n\n{notes}",
     )
     typer.echo(f"{layer} -> {target}: {len(result.files)} file(s), {len(result.warnings)} note(s)")
+    for note in result.left_out:
+        typer.echo(note, err=True)
 
 
 propose_app = typer.Typer(

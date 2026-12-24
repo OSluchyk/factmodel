@@ -9,11 +9,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from factmodel.export import Export, dbt
-from tests.export.test_dbt_joins import _copy, _field, _parse
-from tests.export.test_export import LAYERS
+from tests.export.test_dbt_joins import _copy, _ends, _field, _link, _parse
+from tests.export.test_export import LAYERS, ROOT, dbt_parse
 
 Edit = Callable[[dict[str, Any]], None]
 
@@ -135,4 +136,124 @@ def test_a_measure_takes_no_name_of_an_entity_and_the_metric_keeps_it(tmp_path: 
         "invoice_line, a measure: written as measure_invoice_line, because an entity has that name"
         in result.warnings
     )
+    _parse(result, "chinook", tmp_path)
+
+
+def test_a_metric_takes_no_name_dbt_refuses_and_a_formula_reads_the_new_one(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        names = {"revenue": "metric_time", "tracks_bought": "a-b"}
+        for measure in data["measures"]:
+            measure["id"] = names.get(measure["id"], measure["id"])
+        (line,) = [m for m in data["measures"] if m["id"] == "metric_time"]
+        double = f"SUM({line['expression']}) * 2"
+        data["measures"] += [
+            line | {"id": "day", "expression": double, "aggregation": "none"},
+            line | {"id": "a_b", "expression": "invoice_line.UnitPrice"},
+        ]
+
+    result = dbt.export(_copy(tmp_path, "chinook", layer=layer), LAYERS["chinook"])
+    metrics = _metrics(result)
+    assert {n: m["label"] for n, m in metrics.items()} == {
+        "a_b": "a-b",
+        "customers_active": "customers_active",
+        "metric_a_b": "a_b",
+        "metric_day": "day",
+        "metric_metric_time": "metric_time",
+    }
+    assert metrics["metric_metric_time"]["type_params"] == {"measure": "measure_metric_time"}
+    assert metrics["metric_day"]["type_params"] == {
+        "expr": "metric_metric_time * 2",
+        "metrics": [{"name": "metric_metric_time"}],
+    }
+    measures = {m["name"]: m["expr"] for m in _models(result)["invoice_line"]["measures"]}
+    assert measures[metrics["a_b"]["type_params"]["measure"]] == "Quantity"
+    assert measures[metrics["metric_a_b"]["type_params"]["measure"]] == "UnitPrice"
+    assert (
+        "day, a metric: written as metric_day, because dbt does not allow that name"
+        in result.warnings
+    )
+    _parse(result, "chinook", tmp_path)
+
+
+@pytest.mark.parametrize(("entity", "name"), [("day", "entity_day"), ("t", "entity_t")])
+def test_an_entity_takes_no_name_dbt_refuses(entity: str, name: str, tmp_path: Path) -> None:
+    """A calendar table is often called ``day``."""
+
+    def calendar(data: dict[str, Any]) -> None:
+        text = (ROOT / "examples/chinook/physical/entities/genre.yaml").read_text(encoding="utf-8")
+        data.update(yaml.safe_load(text.replace("genre.", f"{entity}.")))
+        data.update(id=entity, physical_name="Calendar")
+        data["keys"] |= {"unique": [["Name"]]}
+        data["evidence"] = ["ev-genre-catalog"]
+        del data["records"]
+
+    def track(data: dict[str, Any]) -> None:
+        to = {"to": entity, "cardinality": "many_to_one"}
+        link = _link(data, "to-genre")
+        data["relationships"] += [
+            link | to | {"key": "by-id", "join": f"track.GenreId = {entity}.GenreId"},
+            link | to | {"key": "by-name", "join": f"track.Name = {entity}.Name"},
+        ]
+
+    def layer(data: dict[str, Any]) -> None:
+        predicate = f"{entity}.Name = 'x'"
+        data["concepts"].append({"id": "one", "meaning": "One.", "predicate": predicate})
+        data["entities"].append(
+            {"entity": entity, "current_row_rule": None, "default_filters": ["one"]}
+        )
+        data["joins"] += ["track.by-id", "track.by-name"]
+        (line,) = [m for m in data["measures"] if m["id"] == "revenue"]
+        grain = {"entity": entity, "fields": ["GenreId"]}
+        data["measures"].append(
+            line | {"id": "n", "expression": f"{entity}.GenreId", "grain": grain}
+        )
+
+    model = _copy(tmp_path, "chinook", **{entity: calendar}, track=track, layer=layer)
+    result = dbt.export(model, LAYERS["chinook"])
+    calendar_model = _models(result)[name]
+    assert calendar_model["model"] == f"ref('{entity}')"
+    assert _ends(result, "chinook")[name] == {
+        name: ("primary", "GenreId"),
+        f"{name}_name": ("unique", "Name"),
+    }
+    assert _ends(result, "chinook")["track"][name] == ("foreign", "GenreId")
+    assert _metrics(result)["metric_n"]["filter"] == f"{{{{ Dimension('{name}__name') }}}} = 'x'"
+    assert (
+        f"{entity}, an entity: written as {name}, because dbt does not allow that name"
+        in result.warnings
+    )
+    names = {"invoice_line", "invoice", "track", "genre", entity}
+    dbt_parse(result, sorted(names), tmp_path)
+
+
+def test_a_join_takes_no_name_dbt_refuses(tmp_path: Path) -> None:
+    """dbt keeps two underscores together for itself."""
+
+    def genre(data: dict[str, Any]) -> None:
+        data["fields"].append(_field("_code"))
+        data["keys"]["unique"] = [["_code"]]
+
+    def track(data: dict[str, Any]) -> None:
+        data["fields"].append(_field("_code"))
+        _link(data, "to-genre")["join"] = "track._code = genre._code"
+
+    model = _copy(tmp_path, "chinook", genre=genre, track=track)
+    result = dbt.export(model, LAYERS["chinook"])
+    ends = _ends(result, "chinook")
+    assert ends["genre"]["genre_code"] == ("unique", "_code")
+    assert ends["track"]["genre_code"] == ("foreign", "_code")
+    _parse(result, "chinook", tmp_path)
+
+
+def test_a_measure_with_no_time_leaves_no_metric(tmp_path: Path) -> None:
+    """MetricFlow needs a time dimension for each measure."""
+
+    def layer(data: dict[str, Any]) -> None:
+        for measure in data["measures"]:
+            measure.pop("time", None)
+
+    result = dbt.export(_copy(tmp_path, "chinook", layer=layer), LAYERS["chinook"])
+    assert _metrics(result) == {}
+    assert not any(sm.get("measures") for sm in _models(result).values())
+    assert any("no time dimension; measures not exported" in w for w in result.warnings)
     _parse(result, "chinook", tmp_path)

@@ -653,6 +653,21 @@ def _fact(model: Model, kind: str, element: str) -> str | None:
     return entity_id
 
 
+def measured(model: Model, probe_kind: str) -> set[str]:
+    """The facts whose probes of one kind have a result ``measurement`` calls ``measured``."""
+    try:
+        probes = _probes(model)
+    except (joins.JoinError, sqlglot.errors.SqlglotError, ValueError):
+        return set()
+    newest = _newest(model, probes)
+    treat = bool(model.config and model.config.treat_synthetic_as_representative)
+    tests: dict[str, list[Probe]] = {}
+    for probe in probes.values():
+        if probe.probe_kind == probe_kind:
+            tests.setdefault(probe.fact, []).append(probe)
+    return {fact for fact, found in tests.items() if _measure(found, newest, treat) == "measured"}
+
+
 def measurement(model: Model) -> list[LayerMeasure]:
     """Each layer, ``draft`` and ``reviewed``, with what it uses of the data in one class each."""
     try:

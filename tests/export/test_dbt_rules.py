@@ -5,13 +5,16 @@ The key of a thing is unique there when it is measured that the rule leaves one 
 A rule that dbt cannot hold leaves the entity out.
 """
 
+import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from typer.testing import CliRunner
 
 from factmodel import probes
+from factmodel.cli import app
 from factmodel.export import Export, dbt
 from factmodel.model.loader import Model, load_model
 from tests.export.test_dbt_joins import _copy, _ends, _field, _link, _parse
@@ -66,24 +69,31 @@ def by_rule(
 
 def measure(root: Path, ties: int, rows_read: int = 8) -> None:
     """Write the ``current_row_ties`` probe of the model as it is now, and a result of it."""
+    record(root, "current-row-ties-genre", {"tied_keys": ties, "rows_read": rows_read})
+
+
+def record(root: Path, probe_id: str, measurement: dict[str, int]) -> None:
+    """Write a probe of the model as it is now, and one result of it."""
     model = load_model(root)
     docs, _ = probes.generate(model.entities, model.sources, {"chinook-sqlite": "sqlite"})
-    (probe,) = [d for d in docs if d["id"] == "current-row-ties-genre"]
-    record = {
-        "id": "ev-current-row-ties-genre-2026-10-23",
+    (probe,) = [d for d in docs if d["id"] == probe_id]
+    result = {
+        "id": f"ev-{probe_id}-2026-10-23",
         "source": "chinook-sqlite",
         "pin": "sqlite:chinook@2026-10-23",
-        "measurement": {"tied_keys": ties, "rows_read": rows_read},
+        "measurement": measurement,
         "status": "confirmed",
         "read_on": "2026-10-23",
-        "probe": "current-row-ties-genre",
+        "probe": probe_id,
         "environment": "local",
         "data_quality": "synthetic",
     }
-    evidence = root / "evidence" / "probes" / "current-row-ties-genre@2026-10-23.yaml"
     for path, data in (
-        (root / "probes" / "current-row-ties-genre.yaml", probe),
-        (evidence, {"kind": "evidence", "records": [record]}),
+        (root / "probes" / f"{probe_id}.yaml", probe),
+        (
+            root / "evidence" / "probes" / f"{probe_id}@2026-10-23.yaml",
+            {"kind": "evidence", "records": [result]},
+        ),
     ):
         path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
@@ -232,6 +242,163 @@ def test_version_of_names_the_thing_in_either_order(unique: list[str], tmp_path:
     assert result.warnings == [READ]
 
 
+# another key beside the key of the thing, which the fact table joins by
+SECOND_KEY = {
+    "primary": ["GenreSk"],
+    "versions": "per_change",
+    "version_of": ["GenreId"],
+    "unique": [["GenreId"], ["GenreCode"]],
+    "current_row_rule": "valid_to IS NULL",
+}
+COUNT = (
+    "; for that, take in a result of the fan_out probe of track.to-genre, which tests that it "
+    "holds a value once, and export again"
+)
+
+
+def by_code(tmp_path: Path, ties: int | None, fan_out: int | None, **stated: Any) -> Export:
+    """The export of a layer whose tracks meet their genre by ``GenreCode``."""
+    keys = SECOND_KEY | stated
+    keys = {k: v for k, v in keys.items() if v is not None or k == "current_row_rule"}
+
+    def genre(data: dict[str, Any]) -> None:
+        data["fields"] += [
+            _field(name) for name in ("GenreSk", "GenreCode", "valid_from", "valid_to")
+        ]
+        data["keys"] = keys
+
+    def track(data: dict[str, Any]) -> None:
+        data["fields"].append(_field("GenreCode"))
+        _link(data, "to-genre")["join"] = "track.GenreCode = genre.GenreCode"
+
+    def layer(data: dict[str, Any]) -> None:
+        (item,) = [e for e in data["entities"] if e["entity"] == "genre"]
+        item["current_row_rule"] = keys["current_row_rule"]
+
+    root = _copy(tmp_path, "chinook", genre=genre, track=track, layer=layer).root
+    if ties is not None:
+        measure(root, ties)
+    if fan_out is not None:
+        record(root, "fan-out-track-to-genre", {"max_fan_out": fan_out, "rows_read": 8})
+    return dbt.export(load_model(root), LAYERS["chinook"])
+
+
+@pytest.mark.parametrize(
+    ("ties", "fan_out", "why", "end"),
+    [
+        (None, None, "may repeat (keys.versions: per_change)", COUNT + PROBE.format("not run")),
+        (
+            2,
+            None,
+            "may repeat (keys.versions: per_change; probe current-row-ties-genre measured "
+            "tied_keys 2)",
+            "join to it and export again",
+        ),
+        (
+            2,
+            1,
+            "may repeat (keys.versions: per_change; probe current-row-ties-genre measured "
+            "tied_keys 2)",
+            "join to it and export again",
+        ),
+        (
+            0,
+            2,
+            "repeats (probe fan-out-track-to-genre measured max_fan_out 2)",
+            "join to it and export again",
+        ),
+    ],
+    ids=["not run", "ties", "ties, and the count in range", "the count out of range"],
+)
+def test_another_key_of_the_thing_is_foreign_until_a_result_says_that_it_holds_once(
+    ties: int | None, fan_out: int | None, why: str, end: str, tmp_path: Path
+) -> None:
+    """Two open versions of one genre hold one code twice, as they do its ID."""
+    result = by_code(tmp_path, ties, fan_out)
+    assert _ends(result, "chinook")["genre"]["genre_genrecode"] == ("foreign", "GenreCode")
+    (note,) = [w for w in result.warnings if w != READ]
+    assert f"{why}. MetricFlow refuses" in note
+    assert note.endswith(end)
+    _parse(result, "chinook", tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("ties", "fan_out", "stated"),
+    [
+        (0, None, {}),
+        (None, 1, {}),
+        (None, 1, {"current_row_rule": None}),
+        (None, None, {"versions": "none", "version_of": None, "unique": [["GenreCode"]]}),
+    ],
+    ids=["the rule", "the count", "the count, with no rule", "one row per thing"],
+)
+def test_another_key_of_the_thing_is_unique_where_that_is_measured(
+    ties: int | None, fan_out: int | None, stated: dict[str, Any], tmp_path: Path
+) -> None:
+    result = by_code(tmp_path, ties, fan_out, **stated)
+    assert _ends(result, "chinook")["genre"]["genre_genrecode"] == ("unique", "GenreCode")
+    assert not [w for w in result.warnings if w != READ]
+
+
+def test_a_count_of_another_join_ends_no_doubt(tmp_path: Path) -> None:
+    """The probe is the one of the join by the code, its result the one of the join by the ID."""
+    by_code(tmp_path, None, 1)
+    record_file = Path("evidence", "probes", "fan-out-track-to-genre@2026-10-23.yaml")
+    shutil.copy(ROOT / "examples" / "chinook" / record_file, tmp_path / "chinook" / record_file)
+    result = dbt.export(load_model(tmp_path / "chinook"), LAYERS["chinook"])
+    assert _ends(result, "chinook")["genre"]["genre_genrecode"] == ("foreign", "GenreCode")
+    (note,) = [w for w in result.warnings if w != READ]
+    assert note.endswith(COUNT + PROBE.format("not run"))
+
+
+def test_the_primary_key_is_in_no_doubt(tmp_path: Path) -> None:
+    """``key_duplicates`` tests it on the whole table, in ``keys.unique`` or not."""
+    keys = {
+        "primary": ["GenreId"],
+        "unique": [["GenreId"], ["Name"]],
+        "versions": "per_change",
+        "current_row_rule": "valid_to IS NULL",
+    }
+    result = dbt.export(by_rule(tmp_path, keys=keys), LAYERS["chinook"])
+    assert _ends(result, "chinook")["genre"]["genre"] == ("primary", "GenreId")
+    assert result.warnings == [READ]
+
+
+def test_another_key_may_repeat_in_a_table_read_whole(tmp_path: Path) -> None:
+    result = by_code(tmp_path, None, None, current_row_rule=None)
+    assert _ends(result, "chinook")["genre"]["genre_genrecode"] == ("foreign", "GenreCode")
+    (note,) = result.warnings
+    assert note.endswith(COUNT)
+
+
+def test_a_count_ends_no_doubt_where_the_model_does_not_name_the_thing(tmp_path: Path) -> None:
+    result = by_code(tmp_path, 0, 1, version_of=None)
+    assert _ends(result, "chinook")["genre"]["genre_genrecode"] == ("foreign", "GenreCode")
+    (note,) = [w for w in result.warnings if w != READ]
+    assert note.endswith("so state the key of the thing, keys.version_of")
+
+
+def test_a_join_that_picks_the_rows_trusts_a_key_of_the_row(tmp_path: Path) -> None:
+    """The layer says that the join finds one row of the whole table (D-053)."""
+
+    def track(data: dict[str, Any]) -> None:
+        data["fields"].append(_field("GenreSk"))
+        _link(data, "to-genre")["join"] = "track.GenreSk = genre.GenreSk"
+
+    def genre(data: dict[str, Any]) -> None:
+        data["fields"] += [_field(name) for name in ("GenreSk", "valid_to")]
+        data["keys"] = VERSIONS | {"unique": [["GenreSk"]]}
+
+    def layer(data: dict[str, Any]) -> None:
+        (item,) = [e for e in data["entities"] if e["entity"] == "genre"]
+        item |= {"rows": "picked_by_join", "current_row_rule": None}
+
+    model = _copy(tmp_path, "chinook", genre=genre, track=track, layer=layer)
+    result = dbt.export(model, LAYERS["chinook"])
+    assert _ends(result, "chinook")["genre"]["genre_genresk"] == ("unique", "GenreSk")
+    assert result.warnings == []
+
+
 def test_a_join_that_picks_the_rows_reads_the_whole_table(tmp_path: Path) -> None:
     result = dbt.export(by_rule(tmp_path, picked=True, ties=0), LAYERS["chinook"])
     genre = _models(result)["genre"]
@@ -286,29 +453,54 @@ OWN = "{{ ref('genre') }}"
         ("genre.valid_to IS NULL", f"{OWN} genre", "genre.valid_to IS NULL"),
         ('"genre"."valid_to" IS NULL', f'{OWN} "genre"', '"genre"."valid_to" IS NULL'),
         ("valid_to  IS NULL -- open", OWN, "valid_to  IS NULL -- open"),
-        ("valid_to  IS NULL;", OWN, "valid_to IS NULL"),
+        ("valid_to  IS NULL ;", OWN, "valid_to  IS NULL"),
         (
             "valid_from = (SELECT MAX(valid_from) FROM Genre)",
             OWN,
-            f"valid_from = (SELECT MAX(valid_from) FROM {OWN} AS Genre)",
+            f"valid_from = (SELECT MAX(valid_from) FROM {OWN})",
         ),
         (
             "valid_from = (SELECT MAX(g.valid_from) FROM Genre g WHERE g.GenreId = genre.GenreId)",
             f"{OWN} genre",
-            f"valid_from = (SELECT MAX(g.valid_from) FROM {OWN} AS g "
-            "WHERE g.GenreId = genre.GenreId)",
+            f"valid_from = (SELECT MAX(g.valid_from) FROM {OWN} g WHERE g.GenreId = genre.GenreId)",
         ),
         (
             "Name IN (SELECT Name FROM Track)",
             OWN,
-            "Name IN (SELECT Name FROM {{ ref('track') }} AS Track)",
+            "Name IN (SELECT Name FROM {{ ref('track') }})",
         ),
         (
             "genre.valid_from = (SELECT MAX(valid_from) FROM Genre)",
             f"{OWN} genre",
-            f"genre.valid_from = (SELECT MAX(valid_from) FROM {OWN} AS Genre)",
+            f"genre.valid_from = (SELECT MAX(valid_from) FROM {OWN} Genre)",
         ),
         ("valid_to.day IS NULL", OWN, "valid_to.day IS NULL"),
+        (
+            "GenreSk IN (SELECT r.GenreSk FROM (SELECT GenreSk, RANK() OVER (PARTITION BY GenreId "
+            "ORDER BY valid_from DESC) AS k FROM Genre) AS r WHERE r.k = 1)",
+            OWN,
+            "GenreSk IN (SELECT r.GenreSk FROM (SELECT GenreSk, RANK() OVER (PARTITION BY GenreId "
+            f"ORDER BY valid_from DESC) AS k FROM {OWN}) AS r WHERE r.k = 1)",
+        ),
+        (
+            "GenreSk IN (WITH r AS (SELECT MAX(GenreSk) AS k FROM Genre GROUP BY GenreId) "
+            "SELECT k FROM r)",
+            OWN,
+            f"GenreSk IN (WITH r AS (SELECT MAX(GenreSk) AS k FROM {OWN} GROUP BY GenreId) "
+            "SELECT k FROM r)",
+        ),
+        (
+            "GenreId IN (SELECT t.GenreId FROM (Track t JOIN InvoiceLine l ON l.TrackId = "
+            "t.TrackId))",
+            OWN,
+            "GenreId IN (SELECT t.GenreId FROM ({{ ref('track') }} t JOIN {{ ref('invoice_line') "
+            "}} l ON l.TrackId = t.TrackId))",
+        ),
+        (
+            "GenreId IN (SELECT GenreId FROM Track TABLESAMPLE (10 PERCENT))",
+            OWN,
+            "GenreId IN (SELECT GenreId FROM {{ ref('track') }} TABLESAMPLE (10 PERCENT))",
+        ),
     ],
     ids=[
         "with the entity",
@@ -320,6 +512,10 @@ OWN = "{{ ref('genre') }}"
         "another",
         "newest load with the entity",
         "a nested field",
+        "a subquery with a name",
+        "a result of a WITH",
+        "a join in brackets",
+        "a sample",
     ],
 )
 def test_the_rule_keeps_its_meaning(rule: str, source: str, condition: str, tmp_path: Path) -> None:
@@ -329,6 +525,12 @@ def test_the_rule_keeps_its_meaning(rule: str, source: str, condition: str, tmp_
     assert result.warnings == [READ]
     assert _models(result)["genre"]["config"]["meta"]["factmodel_current_row_rule"] == rule
     _parse(result, "chinook", tmp_path)
+
+
+REMEDY = (
+    "write the rule as an SQL condition on one row of {}, or model a view that holds its current "
+    "rows"
+)
 
 
 @pytest.mark.parametrize(
@@ -348,8 +550,30 @@ def test_the_rule_keeps_its_meaning(rule: str, source: str, condition: str, tmp_
             "GenreId IN (SELECT id FROM live)",
             "it reads the table live, which is no entity here",
         ),
+        (
+            "GenreId IN (SELECT GenreId FROM Track(1))",
+            "it reads the table TRACK(1), which is no entity here",
+        ),
+        (
+            "GenreId IN (WITH track AS (SELECT * FROM Track WHERE UnitPrice > 1) "
+            "SELECT GenreId FROM track)",
+            "its WITH gives the name of the table track to another result",
+        ),
+        ("valid_to IS NULL; valid_from IS NULL", "it holds several statements"),
     ],
-    ids=["prose", "no column", "window", "aggregate", "parameter", "jinja", "owner", "table"],
+    ids=[
+        "prose",
+        "no column",
+        "window",
+        "aggregate",
+        "parameter",
+        "jinja",
+        "owner",
+        "table",
+        "a function",
+        "a WITH named as a table",
+        "two statements",
+    ],
 )
 def test_a_rule_with_no_sure_form_leaves_the_entity_out(
     rule: str, why: str, tmp_path: Path
@@ -362,9 +586,32 @@ def test_a_rule_with_no_sure_form_leaves_the_entity_out(
     assert _ends(result, "chinook")["track"] == {"track": ("primary", "TrackId")}
     assert result.warnings == [
         "entity genre: not exported, with join track.to-genre: its current-row rule has no sure "
-        f"form in dbt, because {why}"
+        f"form in dbt, because {why}; {REMEDY.format('genre')}"
     ]
+    assert result.left_out == result.warnings
     _parse(result, "chinook", tmp_path)
+
+
+def test_the_rule_may_name_its_table_by_the_physical_name(tmp_path: Path) -> None:
+    def genre(rule: str) -> Any:
+        def edit(data: dict[str, Any]) -> None:
+            data["physical_name"] = "dim.Genres"
+            data["fields"].append(_field("valid_to"))
+            data["keys"] = ONE_KEY | {"current_row_rule": rule}
+
+        return edit
+
+    def exported(name: str, rule: str) -> Export:
+        model = _copy(tmp_path / name, "chinook", genre=genre(rule), layer=lambda data: None)
+        return dbt.export(model, LAYERS["chinook"])
+
+    one = exported("one", "Genres.valid_to IS NULL")
+    assert one.files["genre_current.sql"] == (
+        f"select *\nfrom {OWN} Genres\nwhere Genres.valid_to IS NULL\n"
+    )
+    two = exported("two", "Genres.valid_to IS NULL AND genre.Name <> ''")
+    (note,) = two.left_out
+    assert "because it gives its table two names, genre and genres; " in note
 
 
 def test_a_subquery_reads_the_entity_of_the_same_source(tmp_path: Path) -> None:
@@ -380,13 +627,13 @@ def test_a_subquery_reads_the_entity_of_the_same_source(tmp_path: Path) -> None:
     keys = VERSIONS | {"current_row_rule": "Name IN (SELECT Title FROM Album)"}
     result = dbt.export(by_rule(tmp_path / "a", keys=keys, album=elsewhere), LAYERS["chinook"])
     (note,) = result.warnings
-    assert note.endswith("it reads the table Album, which is no entity here")
+    assert "because it reads the table Album, which is no entity here; " in note
 
     keys |= {"current_row_rule": "valid_from = (SELECT MAX(valid_from) FROM Genre)"}
     result = dbt.export(
         by_rule(tmp_path / "b", keys=keys, media_type=same_table), LAYERS["chinook"]
     )
-    assert result.files["genre_current.sql"].endswith(f"FROM {OWN} AS Genre)\n")
+    assert result.files["genre_current.sql"].endswith(f"FROM {OWN})\n")
 
 
 def test_a_measure_whose_rule_has_no_sure_form_is_not_exported(tmp_path: Path) -> None:
@@ -404,9 +651,21 @@ def test_a_measure_whose_rule_has_no_sure_form_is_not_exported(tmp_path: Path) -
     assert result.warnings == [
         "entity invoice_line: not exported, with join invoice_line.to-invoice, join "
         "invoice_line.to-track, measure revenue, measure tracks_bought: its current-row rule has "
-        "no sure form in dbt, because it does not read as a condition"
+        "no sure form in dbt, because it does not read as a condition; "
+        + REMEDY.format("invoice_line")
     ]
     _parse(result, "chinook", tmp_path)
+
+
+def test_the_command_names_an_entity_it_leaves_out(tmp_path: Path) -> None:
+    """A script that reads only the exit code and the error output sees it."""
+    root = by_rule(tmp_path, keys=VERSIONS | {"current_row_rule": "the newest row per genre"}).root
+    args = ["export", "--root", str(root), "--target", "dbt", "--layer", LAYERS["chinook"]]
+    done = CliRunner().invoke(app, [*args, "--out", str(tmp_path / "out")])
+    assert done.exit_code == 0
+    assert done.stdout == f"{LAYERS['chinook']} -> dbt: 1 file(s), 1 note(s)\n"
+    assert done.stderr.startswith("entity genre: not exported, with join track.to-genre: ")
+    assert done.stderr in (tmp_path / "out" / "EXPORT_NOTES.md").read_text(encoding="utf-8")
 
 
 def test_a_formula_over_an_entity_left_out_is_not_exported(tmp_path: Path) -> None:

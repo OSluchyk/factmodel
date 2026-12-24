@@ -21,6 +21,7 @@ from factmodel.model.types import Layer
 class Export:
     files: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    left_out: list[str] = field(default_factory=list)  # the warnings about an entity not exported
 
 
 class ExportError(ValueError):

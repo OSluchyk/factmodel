@@ -209,6 +209,30 @@ def _target_filtered(join: str, source: str, target: str) -> bool:
         return True
 
 
+def rows_of_source(model: Model, entity: str, match: EvidenceRecord) -> int | None:
+    """The rows of the source of a join when its ``join_match`` record was made: the newest
+    ``row_count`` record of the entity on the same source and pin. None when there is none."""
+    rows = _newest(
+        model,
+        [
+            r
+            for r in _records(model, "row_count", entity, entity)
+            if (r.source, r.pin) == (match.source, match.pin)
+        ],
+    )
+    return _number(dict(rows.measurement), "row_count") if rows and rows.measurement else None
+
+
+def contradicts(model: Model, entity: str, match: EvidenceRecord) -> str | None:
+    """Why the counts of a ``join_match`` record contradict each other, or None (D-049): among
+    themselves, or with the rows of the source entity on the same source and pin."""
+    from factmodel.probes.build import join_contradiction  # the probes module reads this package
+
+    if match.measurement is None:
+        return None
+    return join_contradiction(dict(match.measurement), rows_of_source(model, entity, match))
+
+
 def unmatched(model: Model, ref: str) -> Unmatched:
     """The rows of a join's two sides that find no partner, from the ``join_match`` record
     that speaks for the relationship (D-039). A source row finds none when its key is null,
@@ -225,15 +249,7 @@ def unmatched(model: Model, ref: str) -> Unmatched:
     if match is None or match.measurement is None:
         return Unmatched()
     measured = dict(match.measurement)
-    rows = _newest(
-        model,
-        [
-            r
-            for r in _records(model, "row_count", source.id, source.id)
-            if (r.source, r.pin) == (match.source, match.pin)
-        ],
-    )
-    total = _number(dict(rows.measurement), "row_count") if rows and rows.measurement else None
+    total = rows_of_source(model, source.id, match)
     keyed = _number(measured, "source_rows")
     left = _number(measured, "orphans_left")
     # the rows without a partner are among the keyed rows, and those among the rows of the

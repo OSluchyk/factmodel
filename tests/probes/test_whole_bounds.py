@@ -105,6 +105,9 @@ def test_fact_status_does_not_call_a_count_equal_to_its_bound_out_of_range(
     # one more row without a genre than the bound allows is out of range
     _swap(path, (f"orphans_left: {BIG}\n", f"orphans_left: {BIG + 1}\n"))
     _swap(path, (f"source_rows: {BIG}\n", f"source_rows: {BIG + 1}\n"))
+    # and the track table holds that row, or the counts would contradict each other (D-049)
+    rows = probes / "row-count-track@2026-10-23.yaml"
+    _swap(rows, (f"row_count: {BIG}\n", f"row_count: {BIG + 1}\n"))
     over = runner.invoke(app, ["status", "--root", str(root)]).output
     assert "out of range 1," in over
     assert "out of range: join track.to-genre" in over

@@ -785,11 +785,14 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     (
         "That two numbers called the same are equal.",
         "`same_rows` takes two numbers of size 1 or more as the same to six decimal places, "
-        "smaller ones to 7 significant digits, one below 1e-12 as 0, and NaN as NaN (D-030). The "
-        "script the owner runs compares in the engine, with `EXCEPT`.",
+        "smaller ones to 7 significant digits, one below 1e-12 as 0, and NaN as NaN (D-030). A "
+        "column one side returns as floats is compared as floats, so 9007199254740993 beside the "
+        "`DOUBLE` 9007199254740992 passes. The script the owner runs compares in the engine, with "
+        "`EXCEPT`.",
         "Read the numbers of an item where a small difference matters.",
     ): [
         f"{HERE}::test_numbers_the_rule_calls_the_same_pass",
+        f"{HERE}::test_a_float_that_cannot_hold_the_number_beside_it_passes",
         "equivalence/test_small_numbers.py::test_which_numbers_are_the_same",
     ],
     (
@@ -1456,6 +1459,19 @@ def test_numbers_the_rule_calls_the_same_pass(tmp_path: Path) -> None:
     """The consumer adds 1e-7 to every sum: past the sixth decimal place, so the same."""
     root, url = toy._model(tmp_path)
     _edit(root, SUM, f"({SUM} + 0.0000001)", "consumers/right/compile.py")
+    assert set(toy._outcomes(_proven(root, url)).values()) == {"pass"}
+    assert run_gate(root).passed
+
+
+def test_a_float_that_cannot_hold_the_number_beside_it_passes(tmp_path: Path) -> None:
+    """The reference gives 2**53 + 1 as an integer, the consumer as a float: 2**53."""
+    root, url = toy._model(tmp_path)
+    with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
+        conn.execute("DELETE FROM employment WHERE area_code = 'A1' AND year = 2024")
+        conn.execute("INSERT INTO employment VALUES ('A1', 'I1', 2024, 9007199254740993, NULL)")
+        cast = "SELECT CAST(SUM(employment) AS REAL) FROM employment WHERE year = 2024"
+        assert conn.execute(f"{cast} AND area_code = 'A1'").fetchone() == (float(2**53),)
+    _edit(root, SUM, f"CAST({SUM} AS REAL)", "consumers/right/compile.py")
     assert set(toy._outcomes(_proven(root, url)).values()) == {"pass"}
     assert run_gate(root).passed
 

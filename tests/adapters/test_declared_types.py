@@ -34,7 +34,7 @@ CASES = [
     ("postgres", "integer[]", "integer", "integer", True, []),
     ("postgres", "numeric(10, 2)", "numeric(10, 2)", "decimal", False, []),
     ("postgres", "jsonb", "jsonb", "json", False, []),
-    ("postgres", "uuid", "uuid", "other", False, []),
+    ("postgres", "uuid", "uuid", "uuid", False, []),
     ("duckdb", "HUGEINT", "HUGEINT", "integer", False, []),  # the class of sqlglot's INT128
     ("duckdb", "UBIGINT", "UBIGINT", "integer", False, []),
     ("duckdb", "TIMESTAMP_NS", "TIMESTAMP_NS", "timestamp", False, []),
@@ -66,7 +66,7 @@ CASES = [
     ("tsql", "BIT", "BIT", "boolean", False, []),
     ("tsql", "INT IDENTITY(1,1) NOT NULL", "INT", "integer", False, []),
     ("tsql", "MONEY", "MONEY", "decimal", False, []),
-    ("tsql", "UNIQUEIDENTIFIER", "UNIQUEIDENTIFIER", "other", False, []),
+    ("tsql", "UNIQUEIDENTIFIER", "UNIQUEIDENTIFIER", "uuid", False, []),
     # inline constraints end the type wherever they stand
     ("sqlite", "INTEGER PRIMARY KEY AUTOINCREMENT", "INTEGER", "integer", False, []),
     ("sqlite", "TEXT PRIMARY KEY", "TEXT", "text", False, []),

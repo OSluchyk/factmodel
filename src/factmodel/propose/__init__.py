@@ -478,10 +478,12 @@ def _versions(session: Session, tables: Sequence[SnapshotObject], stats: Mapping
                         found.append((n, k, lt[(s.field, e)], c, s, e))
         if not found:
             continue
-        top = max(f[0] for f in found)
-        best = max((f for f in found if f[0] == top), key=lambda f: (f[1], f[2]))
-        same = [f for f in found if (f[0], f[4].field, f[5]) == (top, best[4].field, best[5])]
-        out.append(Versions(obj.name, tuple(f[3].field for f in same), best[4].field, best[5], best[3].row_count, best[3].distinct, top, best[1], best[4].row_count - best[4].non_null))
+        # the identifier is the column with the most rows that follow: another column that joins
+        # two identifiers, or splits one, loses some; on a tie, the fewest that do not follow
+        most = max((f[1], -f[0], f[2]) for f in found)
+        best = next(f for f in found if (f[1], -f[0], f[2]) == most)
+        same = [f for f in found if (f[1], f[0], f[4].field, f[5]) == (best[1], best[0], best[4].field, best[5])]
+        out.append(Versions(obj.name, tuple(f[3].field for f in same), best[4].field, best[5], best[3].row_count, best[3].distinct, best[0], best[1], best[4].row_count - best[4].non_null))
     return out
 
 

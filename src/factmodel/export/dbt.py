@@ -68,6 +68,8 @@ Column = tuple[str, str]  # (entity ID, field, or the expression of a key of sev
 ALLOWED = re.compile(r"[a-z]((?!__)[a-z0-9_])*[a-z0-9]")
 GRANULARITIES = "nanosecond microsecond millisecond second minute hour day week month quarter year"
 RESERVED = {*GRANULARITIES.split(), "metric_time", "mf_internal_uuid"}
+NO_ALIAS = "a table in its subquery has no alias, and here dbt needs one"
+REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
 
 def _name(text: str) -> str:
@@ -453,10 +455,43 @@ def _outside(node: exp.Expr) -> bool:
     return node.find_ancestor(exp.Query) is None
 
 
+def _beside(query: exp.Expr, select: exp.Select) -> bool:
+    """Whether a query stands in the FROM or the WITH of another, where the tables of that one
+    are seen by some engines and not by others. A LATERAL sees them."""
+    node, beside = query, False
+    while node is not select and node.parent is not None:
+        if isinstance(node, exp.Lateral):
+            return False
+        in_from = isinstance(node.parent, exp.From) or (
+            isinstance(node.parent, exp.Join) and node.arg_key == "this"
+        )
+        beside = beside or in_from or isinstance(node.parent, exp.With)
+        node = node.parent
+    return beside
+
+
+def _in_a_subquery(column: exp.Column, name: str) -> bool:
+    """Whether the owner of a column is a table of a subquery around it, nearest first, and so
+    not the row the rule speaks of."""
+    node: exp.Expr = column
+    while (select := node.find_ancestor(exp.Select)) is not None:
+        for table in select.find_all(exp.Table, exp.DerivedTable):
+            if table.find_ancestor(exp.Select) is not select:
+                continue
+            if name in {n.lower() for n in (table.alias_or_name, *table.alias_column_names)}:
+                if node is not column and _beside(node, select):
+                    raise _Refused(f"it reads {name} in a subquery beside a table of that name")
+                return True
+        node = select
+    return False
+
+
 def _where(model: Model, entity: Entity, rule: str) -> tuple[str, str]:
     """The alias of the table and the condition of the dbt model that holds the rows of a rule.
     The condition is the rule as it is written, in the SQL of the source; only the name of a
-    table that a subquery of it reads gives way to the dbt model of its entity."""
+    table that a subquery of it reads gives way to the dbt model of its entity. That name stays
+    as the alias of the model, which would go by the ID of the entity and so could take the place
+    of the row the rule speaks of."""
     dialect = source_dialect(model, entity.id)
     text = rule.strip().rstrip(";").rstrip()
     if re.search(r"\{[{%#]", text):
@@ -479,13 +514,11 @@ def _where(model: Model, entity: Entity, rule: str) -> tuple[str, str]:
     given = {cte.alias.lower() for cte in tree.find_all(exp.CTE)}
     if held := sorted(given & {name.rpartition(".")[2] for name in ids}):
         raise _Refused(f"its WITH gives the name of the table {held[0]} to another result")
-    local = list(tree.find_all(exp.Table, exp.DerivedTable))
-    inner = {n.lower() for t in local for n in (t.alias_or_name, *t.alias_column_names)}
     own = {}  # the names the rule gives its table
     for column in columns:
         owner = column.parts[0]
         name = owner.name.lower()
-        if len(column.parts) == 1 or (name in inner and not _outside(column)):
+        if len(column.parts) == 1 or _in_a_subquery(column, name):
             continue
         if name in (entity.id, entity.physical_name.rpartition(".")[2].lower()):
             own[name] = " " + owner.sql(dialect)
@@ -493,18 +526,31 @@ def _where(model: Model, entity: Entity, rule: str) -> tuple[str, str]:
             raise _Refused(f"it reads {owner.name}, which is not {entity.id}")
     if len(own) > 1:
         raise _Refused(f"it gives its table two names, {' and '.join(sorted(own))}")
-    owners = {part.name.lower() for column in columns for part in column.parts[:-1]}
     tables = [t for t in tree.find_all(exp.Table) if t.db or t.name.lower() not in given]
     for table in sorted(tables, key=lambda t: t.parts[0].meta.get("start", 0), reverse=True):
         read = ids.get(".".join(p.name for p in table.parts).lower())
         if read is None or not isinstance(table.this, exp.Identifier):  # else a function
             raise _Refused(f"it reads the table {table.sql(dialect)}, which is no entity here")
         start, end = table.parts[0].meta["start"], table.this.meta["end"] + 1
-        ref = "{{ ref('" + read + "') }}"
-        if not table.alias and table.name.lower() in owners:
-            ref += " " + table.this.sql(dialect)
-        text = text[:start] + ref + text[end:]
+        if not table.alias and table.args.get("when"):  # AT (...) stands before the alias
+            raise _Refused(NO_ALIAS)
+        alias = "" if table.alias else " " + table.this.sql(dialect)
+        text = text[:start] + "{{ ref('" + read + "') }}" + alias + text[end:]
+        if alias:
+            table.set("alias", exp.TableAlias(this=table.this.copy()))
+        table.set("this", exp.to_identifier(f"ref_{read}"))
+        table.set("db", None)
+        table.set("catalog", None)
+    if not _reads_as(REF.sub(r"ref_\1", text), tree, dialect):
+        raise _Refused(NO_ALIAS)
     return "".join(own.values()), text
+
+
+def _reads_as(text: str, tree: exp.Expr, dialect: str | None) -> bool:
+    try:
+        return sqlglot.condition(text, dialect=dialect) == tree
+    except sqlglot.errors.SqlglotError:
+        return False
 
 
 def _read_by_rule(

@@ -6,6 +6,7 @@ A rule that dbt cannot hold leaves the entity out.
 """
 
 import shutil
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -450,6 +451,25 @@ OWN = "{{ ref('genre') }}"
 @pytest.mark.parametrize(
     ("rule", "source", "condition"),
     [
+        (
+            "GenreId IN (SELECT GenreId FROM Track AT (VERSION => 3) AS t)",
+            OWN,
+            "GenreId IN (SELECT GenreId FROM {{ ref('track') }} AT (VERSION => 3) AS t)",
+        ),
+        (
+            "GenreId IN (SELECT q.a FROM (SELECT GenreId, valid_to FROM Genre) AS q(a, b) "
+            "WHERE b.day = 1)",
+            OWN,
+            f"GenreId IN (SELECT q.a FROM (SELECT GenreId, valid_to FROM {OWN} Genre) AS q(a, b) "
+            "WHERE b.day = 1)",
+        ),
+        (
+            "GenreId IN (SELECT q.GenreId FROM Genre CROSS JOIN LATERAL (SELECT GenreId FROM "
+            "Track t WHERE t.Name = Genre.Name) q)",
+            OWN,
+            f"GenreId IN (SELECT q.GenreId FROM {OWN} Genre CROSS JOIN LATERAL (SELECT GenreId "
+            "FROM {{ ref('track') }} t WHERE t.Name = Genre.Name) q)",
+        ),
         ("genre.valid_to IS NULL", f"{OWN} genre", "genre.valid_to IS NULL"),
         ('"genre"."valid_to" IS NULL', f'{OWN} "genre"', '"genre"."valid_to" IS NULL'),
         ("valid_to  IS NULL -- open", OWN, "valid_to  IS NULL -- open"),
@@ -457,7 +477,7 @@ OWN = "{{ ref('genre') }}"
         (
             "valid_from = (SELECT MAX(valid_from) FROM Genre)",
             OWN,
-            f"valid_from = (SELECT MAX(valid_from) FROM {OWN})",
+            f"valid_from = (SELECT MAX(valid_from) FROM {OWN} Genre)",
         ),
         (
             "valid_from = (SELECT MAX(g.valid_from) FROM Genre g WHERE g.GenreId = genre.GenreId)",
@@ -467,7 +487,7 @@ OWN = "{{ ref('genre') }}"
         (
             "Name IN (SELECT Name FROM Track)",
             OWN,
-            "Name IN (SELECT Name FROM {{ ref('track') }})",
+            "Name IN (SELECT Name FROM {{ ref('track') }} Track)",
         ),
         (
             "genre.valid_from = (SELECT MAX(valid_from) FROM Genre)",
@@ -480,13 +500,13 @@ OWN = "{{ ref('genre') }}"
             "ORDER BY valid_from DESC) AS k FROM Genre) AS r WHERE r.k = 1)",
             OWN,
             "GenreSk IN (SELECT r.GenreSk FROM (SELECT GenreSk, RANK() OVER (PARTITION BY GenreId "
-            f"ORDER BY valid_from DESC) AS k FROM {OWN}) AS r WHERE r.k = 1)",
+            f"ORDER BY valid_from DESC) AS k FROM {OWN} Genre) AS r WHERE r.k = 1)",
         ),
         (
             "GenreSk IN (WITH r AS (SELECT MAX(GenreSk) AS k FROM Genre GROUP BY GenreId) "
             "SELECT k FROM r)",
             OWN,
-            f"GenreSk IN (WITH r AS (SELECT MAX(GenreSk) AS k FROM {OWN} GROUP BY GenreId) "
+            f"GenreSk IN (WITH r AS (SELECT MAX(GenreSk) AS k FROM {OWN} Genre GROUP BY GenreId) "
             "SELECT k FROM r)",
         ),
         (
@@ -499,10 +519,13 @@ OWN = "{{ ref('genre') }}"
         (
             "GenreId IN (SELECT GenreId FROM Track TABLESAMPLE (10 PERCENT))",
             OWN,
-            "GenreId IN (SELECT GenreId FROM {{ ref('track') }} TABLESAMPLE (10 PERCENT))",
+            "GenreId IN (SELECT GenreId FROM {{ ref('track') }} Track TABLESAMPLE (10 PERCENT))",
         ),
     ],
     ids=[
+        "a version",
+        "a field of a named column",
+        "a LATERAL",
         "with the entity",
         "quoted",
         "a comment",
@@ -560,6 +583,29 @@ REMEDY = (
             "its WITH gives the name of the table track to another result",
         ),
         ("valid_to IS NULL; valid_from IS NULL", "it holds several statements"),
+        (
+            "GenreId IN (SELECT q.GenreId FROM (SELECT GenreId FROM Track WHERE Name = genre.Name) "
+            "q JOIN Genre ON q.GenreId = genre.GenreId)",
+            "it reads genre in a subquery beside a table of that name",
+        ),
+        (
+            "GenreId IN (SELECT q.GenreId FROM Genre JOIN (SELECT GenreId FROM Track WHERE Name = "
+            "genre.Name) q ON q.GenreId = genre.GenreId)",
+            "it reads genre in a subquery beside a table of that name",
+        ),
+        (
+            "GenreId IN (WITH q AS (SELECT GenreId FROM Track WHERE Name = genre.Name) "
+            "SELECT q.GenreId FROM Genre JOIN q ON q.GenreId = genre.GenreId)",
+            "it reads genre in a subquery beside a table of that name",
+        ),
+        (
+            "GenreId IN (SELECT GenreId FROM Track FOR SYSTEM_TIME AS OF '2026-01-01')",
+            "a table in its subquery has no alias, and here dbt needs one",
+        ),
+        (
+            "GenreId IN (SELECT GenreId FROM Track AT (VERSION => 3))",
+            "a table in its subquery has no alias, and here dbt needs one",
+        ),
     ],
     ids=[
         "prose",
@@ -573,6 +619,11 @@ REMEDY = (
         "a function",
         "a WITH named as a table",
         "two statements",
+        "a table beside a subquery",
+        "a table before a subquery",
+        "a table beside a WITH",
+        "a point in time",
+        "a version",
     ],
 )
 def test_a_rule_with_no_sure_form_leaves_the_entity_out(
@@ -614,6 +665,43 @@ def test_the_rule_may_name_its_table_by_the_physical_name(tmp_path: Path) -> Non
     assert "because it gives its table two names, genre and genres; " in note
 
 
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "valid_from = (SELECT MAX(valid_from) FROM dim_genre WHERE GenreId = genre.GenreId)",
+        "valid_from = (SELECT m.last FROM (SELECT GenreId, MAX(valid_from) AS last FROM dim_genre "
+        "GROUP BY GenreId) m WHERE m.GenreId = dim_genre.GenreId)",
+        "GenreSk IN (SELECT dim_genre.GenreSk FROM dim_genre) AND NOT EXISTS (SELECT 1 FROM "
+        "dim_genre n WHERE n.GenreId = dim_genre.GenreId AND n.valid_from > dim_genre.valid_from)",
+        "GenreSk IN (SELECT n.GenreSk FROM dim_genre n JOIN dim_genre ON EXISTS (SELECT 1 FROM "
+        "dim_genre o WHERE o.GenreId = dim_genre.GenreId) GROUP BY n.GenreId "
+        "HAVING n.valid_from = MAX(n.valid_from))",
+    ],
+    ids=["the entity outside", "the table outside", "both places", "in an ON"],
+)
+def test_the_dbt_model_keeps_the_rows_of_the_rule(rule: str, tmp_path: Path) -> None:
+    """A dbt model goes by the ID of its entity, and the table of the source has another name."""
+
+    def genre(data: dict[str, Any]) -> None:
+        data["physical_name"] = "dim_genre"
+        data["fields"] += [_field(name) for name in ("GenreSk", "valid_from")]
+        data["keys"] = VERSIONS | {"current_row_rule": rule}
+
+    def layer(data: dict[str, Any]) -> None:
+        (item,) = [e for e in data["entities"] if e["entity"] == "genre"]
+        item["current_row_rule"] = rule
+
+    result = dbt.export(_copy(tmp_path, "chinook", genre=genre, layer=layer), LAYERS["chinook"])
+    query = result.files["genre_current.sql"].replace(OWN, "main.genre")
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE dim_genre (GenreSk, GenreId, Name, valid_from)")
+    rows = [(1, 1, "Rock", 1), (2, 1, "Rock", 5), (3, 2, "Jazz", 1), (4, 2, "Jazz", 3)]
+    db.executemany("INSERT INTO dim_genre VALUES (?, ?, ?, ?)", [*rows, (5, 3, "Folk", 2)])
+    db.execute("CREATE VIEW genre AS SELECT * FROM dim_genre")
+    kept = db.execute(f"SELECT GenreSk FROM ({query}) ORDER BY GenreSk").fetchall()
+    assert kept == [(2,), (4,), (5,)]
+
+
 def test_a_subquery_reads_the_entity_of_the_same_source(tmp_path: Path) -> None:
     """A table of that name in another source is another table, and the table of the rule itself
     is the entity of the rule, whatever other entity describes it."""
@@ -633,7 +721,7 @@ def test_a_subquery_reads_the_entity_of_the_same_source(tmp_path: Path) -> None:
     result = dbt.export(
         by_rule(tmp_path / "b", keys=keys, media_type=same_table), LAYERS["chinook"]
     )
-    assert result.files["genre_current.sql"].endswith(f"FROM {OWN})\n")
+    assert result.files["genre_current.sql"].endswith(f"FROM {OWN} Genre)\n")
 
 
 def test_a_measure_whose_rule_has_no_sure_form_is_not_exported(tmp_path: Path) -> None:

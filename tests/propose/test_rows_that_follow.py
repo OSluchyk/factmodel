@@ -60,12 +60,20 @@ def _seconds(rows: Sequence[Row], end: str) -> list[Row]:
 
 def _mixed() -> list[Row]:
     """Three things of three versions; of six ends four lie a day before the next start and
-    two on it. No way holds for 95%."""
+    two on it. No way holds for 90%."""
     rows = _chain(3, 3, 100, 1, None)
     return [
         (sk, thing, since, _day(100) if (sk, thing) in ((1, 1), (4, 2)) else until)
         for sk, thing, since, until in rows
     ]
+
+
+def _mixed_moments() -> list[Row]:
+    """Four things of three versions; of eight next rows four start on the end of the row
+    before, and four a second after it."""
+    on_the_end = _seconds(_chain(4, 3, 100, 0, None), "00:00:00")
+    last_second = _seconds(_chain(4, 3, 100, 1, None), "23:59:59")
+    return [(a if a[0] % 3 == 1 else b) for a, b in zip(on_the_end, last_second, strict=True)]
 
 
 def _together() -> list[Row]:
@@ -110,6 +118,7 @@ TABLES: dict[str, tuple[str, list[Row]]] = {
         ],
     ),
     "mixed_ends": (HISTORY, _mixed()),
+    "mixed_moments": (MOMENTS, _mixed_moments()),
     "start_together": (HISTORY, _together()),
     # stays in a hospital: a start, an end, a key, no overlap; the next stay is months later
     "stay": (
@@ -121,17 +130,19 @@ TABLES: dict[str, tuple[str, list[Row]]] = {
     ),
     # every row starts and ends on one day, the next day has the next row
     "daily": (HISTORY, [(sk, t, since, since) for sk, t, since, _ in _chain(4, 30, 1, 0, None)]),
-    # versions with an inclusive end, of 20 things; two of them last one day and end on it
+    # versions with an inclusive end, of 20 things; three of them last one day and end on it
     "one_day_versions": (
         HISTORY,
         [
-            (sk, thing, _day(99) if sk in (1, 3) else since, until)
+            (sk, thing, _day(99) if sk in (1, 3, 5) else since, until)
             for sk, thing, since, until in _chain(20, 2, 100, 1, "9999-12-31")
         ],
     ),
     # a gap of two days, or an overlap of a day, is no way of its own
     "gap_of_two_days": (HISTORY, _chain(4, 3, 100, 2, None)),
     "overlap_of_a_day": (HISTORY, _chain(4, 3, 100, -1, None)),
+    # one thing of 99 has a second row, and that row has no start: no row has a next row
+    "no_row_left": (HISTORY, [*_chain(99, 1, 100, 0, "2020-03-01"), (100, 1, None, "2020-03-01")]),
     # nothing repeats, so no row has a next row
     "one_row_each": (HISTORY, _chain(12, 1, 100, 0, "2020-03-01")),
 }
@@ -248,11 +259,13 @@ def test_the_three_engines_name_the_same_tables_with_the_same_counts(
     [
         "more_null_starts",
         "mixed_ends",
+        "mixed_moments",
         "stay",
         "daily",
         "one_day_versions",
         "gap_of_two_days",
         "overlap_of_a_day",
+        "no_row_left",
         "one_row_each",
     ],
 )
@@ -345,7 +358,7 @@ def _history(rows: int = 200, ids: int = 100, nulls: int = 0) -> list[propose.Co
 
 
 def test_the_share_is_a_bound_that_includes_its_own_value() -> None:
-    for adjacent, named in ((95, True), (94, False)):
+    for adjacent, named in ((90, True), (89, False)):
         counts = {("id", "a"): {"transitions": 100, "at_end_0": adjacent}}
         found, ids, _ = _asked(_history(), {("a", "b"): 200}, counts)
         assert (found is not None) is named
@@ -353,9 +366,9 @@ def test_the_share_is_a_bound_that_includes_its_own_value() -> None:
 
 
 def test_as_many_rows_before_their_end_as_the_share_asks_for_are_enough() -> None:
-    counts = {("id", "a"): {"transitions": 100, "at_end_0": 95}}
-    found, _, _ = _asked(_history(), {("a", "b"): 95}, counts)
-    assert found is not None and found.adjacent == 95
+    counts = {("id", "a"): {"transitions": 100, "at_end_0": 90}}
+    found, _, _ = _asked(_history(), {("a", "b"): 90}, counts)
+    assert found is not None and found.adjacent == 90
 
 
 def test_the_columns_that_are_a_key_on_their_own_are_shown() -> None:
@@ -374,10 +387,10 @@ def test_the_columns_that_are_a_key_on_their_own_are_shown() -> None:
 def test_each_way_is_counted_apart() -> None:
     both = {"transitions": 100, "at_end_0": 50, "day_after_end_0": 50}
     assert _asked(_history(), {("a", "b"): 200}, {("id", "a"): both})[0] is None
-    one = {"transitions": 100, "at_end_0": 5, "day_after_end_0": 95}
+    one = {"transitions": 100, "at_end_0": 10, "day_after_end_0": 90}
     found, _, _ = _asked(_history(), {("a", "b"): 200}, {("id", "a"): one})
     assert found is not None
-    assert (found.next_start, found.adjacent) == ("day_after_end", 95)
+    assert (found.next_start, found.adjacent) == ("day_after_end", 90)
 
 
 def test_the_share_of_null_starts_is_a_bound_that_includes_its_own_value() -> None:
@@ -404,8 +417,8 @@ def test_a_table_without_the_columns_costs_no_query() -> None:
 
 
 def test_no_query_is_sent_where_the_counts_leave_the_share_out_of_reach() -> None:
-    # 100 rows have a next row, so 95 have to start before their end
-    assert _asked(_history(), {("a", "b"): 94})[1] == ["before-t"]
+    # 100 rows have a next row, so 90 have to start before their end
+    assert _asked(_history(), {("a", "b"): 89})[1] == ["before-t"]
     # an identifier of two values and two starts: at most two rows are followed
     few = [_column("id", "text", 200, 200, 2), _column("a", "date", 200, 200, 2), _history()[2]]
     assert _asked(few, {("a", "b"): 200})[1] == ["before-t"]
@@ -416,6 +429,14 @@ def test_a_table_whose_query_failed_is_not_named_and_the_query_is() -> None:
     for refused in ("before-t", "next-t-id-a"):
         found, _, failed = _asked(_history(), before, counts, refused)
         assert found is None and failed == [refused]
+
+
+def test_a_query_that_failed_for_one_identifier_leaves_the_others_to_speak() -> None:
+    columns = [_column("batch", "text", 200, 200, 100), *_history()]
+    counts = {("id", "a"): {"transitions": 100, "at_end_0": 100}}
+    found, _, failed = _asked(columns, {("a", "b"): 200}, counts, "next-t-batch-a")
+    assert found is not None and found.fields == ("id",)
+    assert failed == ["next-t-batch-a"]
 
 
 def test_the_identifier_is_the_column_with_the_most_rows_that_are_followed() -> None:
@@ -575,6 +596,45 @@ def test_a_history_is_named_however_few_of_its_identifiers_are_referred_to(
     assert [(v["object"], v["fields"]) for v in doc["rows_per_version"]] == [
         ("person_version", ["thing"])
     ]
+
+
+def test_an_inclusion_in_any_of_the_identifiers_named_together_is_listed(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A thing has a number and a code, and the counts do not tell them apart. One table holds
+    the number, the other the code."""
+    history = [
+        (sk, thing, f"code {thing}", since, until)
+        for sk, thing, since, until in _chain(100, 2, 100, 0, None)
+    ]
+    columns = (
+        "(sk INTEGER NOT NULL, thing INTEGER NOT NULL, code TEXT NOT NULL, since DATE, until DATE)"
+    )
+    numbers = [(1000 + i, i % 90 + 1) for i in range(300)]
+    codes = [(5000 + i, f"code {i % 90 + 1}") for i in range(300)]
+    root = _model(
+        tmp_path,
+        monkeypatch,
+        _script(
+            {
+                "thing_version": (columns, history),
+                "by_number": ("(n_no INTEGER NOT NULL, n_thing INTEGER NOT NULL)", numbers),
+                "by_code": ("(c_no INTEGER NOT NULL, c_code TEXT NOT NULL)", codes),
+            }
+        ),
+    )
+    done = _propose(root, "joins")
+    assert done.exit_code == 0, done.output
+    doc = _joins(root)
+    assert [v["fields"] for v in doc["rows_per_version"]] == [["thing", "code"]]
+    listed = {
+        (r["from"], *r["fields"], r["to"], *r["to_fields"], r["reason"])
+        for r in doc["targets_that_repeat"]
+    }
+    assert listed >= {
+        ("by_number", "n_thing", "thing_version", "thing", "row_per_version"),
+        ("by_code", "c_code", "thing_version", "code", "row_per_version"),
+    }
 
 
 def test_a_table_of_events_is_not_named_by_its_attributes(tmp_path: Path, monkeypatch: Any) -> None:

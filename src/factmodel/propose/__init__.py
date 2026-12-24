@@ -479,7 +479,7 @@ NEXT_START = {
     DAY_AFTER_END: "the day after the {end} of the row before",
     SECOND_AFTER_END: "within a second after the {end} of the row before",
 }
-ADJACENT = Fraction(95, 100)
+ADJACENT = Fraction(90, 100)
 NULL_STARTS = Fraction(1, 100)
 
 

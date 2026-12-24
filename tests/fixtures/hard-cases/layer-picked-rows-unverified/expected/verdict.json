@@ -1,0 +1,7 @@
+{
+  "failed": [],
+  "project": "written",
+  "status_contains": [
+    "unverified: by-title-swapped: employment.in-area: areas is read, and the join is not written as the layer declares it"
+  ]
+}

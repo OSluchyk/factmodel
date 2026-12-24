@@ -1,0 +1,11 @@
+id: by-title-swapped
+request:
+  kind: total
+  by: area
+  form: swapped
+reference: >-
+  SELECT areas.area_title, SUM(employment.employment)
+  FROM employment LEFT JOIN areas
+  ON employment.area_code = areas.area_code AND areas.valid_from <= employment.year AND (areas.valid_to IS NULL OR employment.year < areas.valid_to)
+  GROUP BY areas.area_title
+mode: same_rows

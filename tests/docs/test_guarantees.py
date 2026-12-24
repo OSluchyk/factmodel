@@ -86,6 +86,7 @@ CONSISTENT = "gate/test_accepted_consistency.py"
 NOT_CHECKED = "gate/test_not_checked.py"
 LOADER = "model/test_loader.py"
 PICKED = "gate/test_rows_picked_by_a_join.py"
+UNPICKED = "equivalence/test_reference_without_its_picking_join.py"
 ARRAYS = "model/test_an_array_is_not_one_value.py"
 
 ADMISSIONS = (
@@ -425,6 +426,18 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         [
             f"{DROPPED}::test_a_proof_made_before_fails_the_gate_with_dropped_reference_alone",
             f"{DROPPED}::test_the_eleven_references_of_0_7_4_are_errors",
+        ],
+    ),
+    (
+        "For each `reviewed` layer an accepted run that counts as passed no item whose "
+        "reference reads an entity with `rows: picked_by_join` and only entities of the model, "
+        "and not the entity that the join which picks its rows comes from.",
+        "layers",
+    ): (
+        "missing_picking_join",
+        [
+            f"{HARD}[layer-picked-rows-without-the-join]",
+            f"{UNPICKED}::test_a_run_accepted_without_the_check_fails_the_gate",
         ],
     ),
     (
@@ -785,16 +798,25 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "That the join that picks the rows of an entity finds one row, and that every query reads "
         "the entity through it.",
         "For an entity with `rows: picked_by_join` the gate reads the cardinality of the join, "
-        "which is an authored statement. A query that reads the entity without the join, and a "
-        "measure whose grain is that entity, read every version of it, and no stage looks for "
-        "either.",
+        "which is an authored statement. It reads the references of a corpus in the repository "
+        "and stops one that cannot hold the join (D-062). It does not stop a reference that has "
+        "the join in another form, a join without the dates among them: the trace does not "
+        "compare conditions, so the item is unverified and a `not checked` line names it. It "
+        "does not see a reference that holds the join in one place and reads the entity alone "
+        "in another, one with a condition beside the join, or one that keeps the versions no "
+        "row meets, by an outer join or `NOT EXISTS`. No stage reads the consumer's own SQL, or "
+        "a measure whose grain is that entity: read alone, it reads every version.",
         "Run the `fan_out` and `join_match` probes of the join and read the join in `fact "
-        "status`. In the corpus, ask a question whose answer changes when another version is "
-        "read.",
+        "status`, which also lists the unverified references: write the join there as the layer "
+        "declares it. In the corpus, ask a question whose answer changes when another version "
+        "is read.",
     ): [
         f"{PICKED}::test_the_gate_does_not_measure_the_join_that_picks",
-        f"{PICKED}::test_no_stage_sees_a_query_or_a_measure_that_reads_every_version",
+        f"{PICKED}::test_no_stage_sees_a_measure_that_reads_every_version",
         f"{PICKED}::test_status_judges_the_entity_by_the_probes_of_the_join",
+        f"{UNPICKED}::test_an_unverified_reference_passes_the_gate_and_is_named",
+        f"{UNPICKED}::test_the_known_limit_one_place_right_and_another_alone",
+        f"{UNPICKED}::test_the_known_limit_a_join_that_keeps_every_version",
     ],
     (
         "That nothing is open.",

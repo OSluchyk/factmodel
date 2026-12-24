@@ -22,15 +22,17 @@ class RuleError(ValueError):
     """Why no query over the table of the entity can apply the rule."""
 
 
+def _folded(name: exp.Identifier, dialect: str, quoted: bool = False) -> str:
+    """The name as the engine reads it."""
+    name = exp.to_identifier(name.name, quoted=quoted or bool(name.args.get("quoted")))
+    return str(Dialect.get_or_raise(dialect).normalize_identifier(name).name)
+
+
 def _is(one: exp.Identifier, other: exp.Identifier, dialect: str, quoted: bool = False) -> bool:
     """Whether two names are one for the engine: as they are written, or once both are quoted,
     as a probe writes them."""
 
-    def folded(name: exp.Identifier) -> str:
-        name = exp.to_identifier(name.name, quoted=quoted or bool(name.args.get("quoted")))
-        return str(Dialect.get_or_raise(dialect).normalize_identifier(name).name)
-
-    return folded(one) == folded(other)
+    return _folded(one, dialect, quoted) == _folded(other, dialect, quoted)
 
 
 def _names(select: exp.Select, before: exp.Expr | None = None) -> Iterator[list[exp.Identifier]]:
@@ -151,7 +153,7 @@ def name_of_the_table(
     spelled = list(dict.fromkeys(parts[n - 1].name for _, parts, n in own))
     if len({name.lower() for name in spelled}) > 1:
         raise RuleError(f"it gives its table two names, {' and '.join(sorted(spelled))}")
-    for name in spelled:
+    for name in [*spelled, *(_folded(parts[n - 1], dialect) for _, parts, n in own)]:
         alias = exp.to_identifier(name, quoted=True)
         if _is(alias, exp.to_identifier(ALIAS), dialect, quoted=True):
             return ALIAS

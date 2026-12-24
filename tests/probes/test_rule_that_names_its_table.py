@@ -143,12 +143,16 @@ def test_the_name_of_the_table_is_read_in_any_letters(
     assert _counted(engine, "genres.vt IS NULL OR genres.vt = 0", table="Genres") == NEWEST
 
 
-@pytest.mark.parametrize("before", ["", '"Genre".vf > 0 AND '], ids=["", "and in two spellings"])
+@pytest.mark.parametrize(
+    ("before", "name"),
+    [("", "genre"), ('"Genre".vf > 0 AND ', "genre"), ("", "Genre")],
+    ids=["", "and in two spellings", "and in other letters"],
+)
 def test_a_quoted_name_is_another_name_where_the_engine_says_so(
-    engine: tuple[str, Callable[[str], Any]], before: str
+    engine: tuple[str, Callable[[str], Any]], before: str, name: str
 ) -> None:
     """PostgreSQL tells the table ``"Genre"`` from ``genre``; the other two do not."""
-    rule = before + 'vf = (SELECT MAX(vf) FROM "Genre" WHERE gid = genre.gid)'
+    rule = before + f'vf = (SELECT MAX(vf) FROM "Genre" WHERE gid = {name}.gid)'
     expected = NEWEST if engine[0] == "postgres" else ALL
     assert _counted(engine, rule, table="Genre") == expected
 

@@ -147,6 +147,19 @@ def _target(source: Source, database: str | None) -> str:
     return name or source.id
 
 
+def _keep_uuid_names(engine: Any) -> None:
+    """SQLite takes any word as the type of a column, and SQLAlchemy gives a column of a word
+    it does not know the type ``NUMERIC``: a column declared ``UUID`` would be a ``decimal``.
+    The names of the class ``uuid`` keep their own type here."""
+    if engine.dialect.name != "sqlite":
+        return
+    from sqlalchemy.dialects.mssql import UNIQUEIDENTIFIER
+    from sqlalchemy.types import UUID
+
+    names = {"UUID": UUID, "UNIQUEIDENTIFIER": UNIQUEIDENTIFIER}
+    engine.dialect.ischema_names = {**engine.dialect.ischema_names, **names}
+
+
 def _type_text(sql_type: Any) -> str:
     try:
         return str(sql_type)
@@ -306,6 +319,7 @@ class SqlAdapter:
                 )
             try:
                 insp = inspect(engine)
+                _keep_uuid_names(engine)
                 tables, views = insp.get_table_names(), insp.get_view_names()
                 objects = [_object(insp, t, "table", enforced) for t in sorted(tables)]
                 objects += [_object(insp, v, "view", enforced) for v in sorted(views)]

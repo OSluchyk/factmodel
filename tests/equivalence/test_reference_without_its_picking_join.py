@@ -663,7 +663,8 @@ def test_a_layer_of_its_own_reads_every_version(tmp_path: Path, url: str) -> Non
 def test_the_entity_itself_cannot_be_read_whole(
     tmp_path: Path, item: dict[str, Any], code: str
 ) -> None:
-    """A layer on the entity with the rule cannot say that it reads every version of it."""
+    """A layer that reads every version of the entity says so with ``rows: all_versions``
+    (D-063). The two ways to write it without the value fail."""
     root = _model(tmp_path)
     _change(
         root,

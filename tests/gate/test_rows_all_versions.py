@@ -147,11 +147,49 @@ def test_a_consumer_that_applies_a_rule_loses_the_closed_versions(tmp_path: Path
     }
 
 
-def test_a_change_of_the_value_ends_the_accepted_run(tmp_path: Path, url: str) -> None:
-    root = _history(tmp_path)
+def _accept(root: Path) -> None:
     _cli("equivalence", "run", "--root", str(root), "--layer", "history")
     _cli("equivalence", "accept", "--root", str(root), "--layer", "history")
     _change(root, HISTORY, lambda d: d.update(status="reviewed"))
+
+
+def test_no_stage_sees_queries_that_apply_the_rule_all_the_same(tmp_path: Path, url: str) -> None:
+    """A known limit. The consumer and every reference leave the closed version out, which the
+    layer says they do not: they agree, and nothing compares them with the layer."""
+    root = _history(tmp_path)
+    ruled = {k: v.replace(" FROM person", f" FROM person WHERE {RULE}") for k, v in ASKS.items()}
+    for name, query in ruled.items():
+        path = f"semantic/history/corpus/{name}.yaml"
+        _change(root, path, lambda d, query=query: d.update(reference=query))
+    compiled = f"def compile(request, layer):\n    return {ruled!r}[request['asks']]\n"
+    (root / "consumers" / "history" / "compile.py").write_text(compiled, encoding="utf-8")
+    _accept(root)
+    assert _codes(root) == []
+
+
+def test_the_value_ends_the_check_of_a_reference_without_the_join(tmp_path: Path, url: str) -> None:
+    """A known limit, and the reason ``fact status`` names the entity. The layer of the visits
+    has a reference that reads the persons alone: an error with the join that picks (D-062), and
+    none once the layer says that every version is read."""
+    root = _model(tmp_path)
+    _change(root, PERSON, lambda d: d["keys"].update(unique=[VERSION]))
+    alone = {"reference": ASKS["versions-by-state"], "id": "alone", "request": {"by": "state"}}
+    _write(root, "semantic/visits/corpus/alone.yaml", alone | {"mode": "same_predicate"})
+    where = {"url": url, "source": "stats-db", "dialect": "sqlite", "ran_on": "2026-12-24"}
+
+    def outcome() -> str:
+        items = harness.run(root, load_model(root), "visits", **where).items
+        return next(i.outcome for i in items if i.id == "alone")
+
+    assert outcome() == "error"
+    _change(root, LAYER, lambda d: d["entities"].__setitem__(1, EVERY))
+    assert outcome() == "fail"  # the consumer writes another query; the reference is not judged
+    assert any("every version is read: 1" in line for line in status(root).lines())
+
+
+def test_a_change_of_the_value_ends_the_accepted_run(tmp_path: Path, url: str) -> None:
+    root = _history(tmp_path)
+    _accept(root)
     assert _codes(root) == []
     copied = {"entity": "person", "current_row_rule": RULE}
     _change(root, HISTORY, lambda d: d.update(entities=[copied]))

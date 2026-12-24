@@ -54,7 +54,7 @@ The ways were: the value alone; the value first and roles after it; all of it in
 - A layer with no `rows` reads, checks, runs and exports as before, and its accepted run stands.
 - The way out of D-062 is one line in a layer of its own: `rows: all_versions`.
 - The value can be written only to silence D-062. The files cannot show the intent. `fact status` names each such entity, and the grain of its measures must name a version.
-- `all_versions` says which rows are read, not that the count is right. The visits of a person joined to every version are repeated, and D-060 speaks of that; one version joined to ten visits is ten rows, and a measure there needs its own grain.
+- `all_versions` says which rows are read, not that the count is right. The visits of a person joined to every version are repeated, and D-060 speaks of that; one version joined to ten visits is ten rows, and D-064 asks about a measure that counts it at the grain of a visit.
 - No check sees a consumer that applies the current-row rule to such an entity, or a reference that does. The comparison shows the first when an item of the corpus needs a closed version.
 - An earlier version of the framework refuses a layer that uses `rows`.
 

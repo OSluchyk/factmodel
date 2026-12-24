@@ -50,6 +50,6 @@ Fields are written as the entity's columns, so a field name equals its column na
 | Required concepts, hazards, evidence status | Text in `ai_context.instructions`, and JSON in `custom_extensions` on the model, each dataset and each metric | Neither document names a key for them. |
 | Concept with no required flag, value vocabulary, values table | Nothing beyond the field's `dimension` | |
 
-The framework's keys in `custom_extensions`: on the model `layer_status`, `consumer`, `required_concepts`, `hazards`; on a dataset `evidence_status`, `current_row_rule`, `default_filters`, and `rows: picked_by_join` with a null rule for an entity whose rows a join picks (D-053); on a metric `aggregation`, `grain`, and `suppressed` and `hazards` when set.
+The framework's keys in `custom_extensions`: on the model `layer_status`, `consumer`, `required_concepts`, `hazards`; on a dataset `evidence_status`, `current_row_rule`, `default_filters`, and `rows` with a null rule for an entity whose rows a join picks (`picked_by_join`, D-053) or of which every version is read (`all_versions`, D-063); on a metric `aggregation`, `grain`, and `suppressed` and `hazards` when set.
 
 When Ossie releases 0.2.0 or publishes a JSON Schema, a new pin needs one read of that document.

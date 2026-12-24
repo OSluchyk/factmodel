@@ -909,6 +909,11 @@ def equivalence_run(
             f"empty, not a pass (D-043): {', '.join(result.empty())}; ask a question the data "
             "answers, or mark the item expect: empty when no value is the right answer"
         )
+    if result.picked is not None and result.picked.unverified:
+        typer.echo(
+            f"unverified (D-062): {', '.join(result.picked.unverified)}; the trace cannot tell "
+            "whether the reference reads an entity through the join that picks its rows"
+        )
     if result.regressions:
         typer.echo(f"regressions against the accepted run: {', '.join(result.regressions)}")
     if result.unexplained():

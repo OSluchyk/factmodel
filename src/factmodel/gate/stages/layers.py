@@ -25,6 +25,10 @@ layer and the D-023 checks against it are skipped.
 D-034: the accepted run of a reviewed layer may not count as passed an item whose reference may
 drop rows by a join to an entity it reads no field of (``dropped_reference``).
 
+D-062: nor one whose reference reads an entity whose rows a join of the layer picks, and does
+not read the entity that join comes from (``missing_picking_join``). Where the trace cannot tell,
+a ``not checked`` line names the items and nothing fails.
+
 D-060: a reviewed layer answers every join that repeats one of its measures, with a required
 ``distinct`` concept on the entity whose rows multiply or a hazard the measure names
 (``unanswered_repeat``). The pairs are those ``fact status`` lists. The model files alone are
@@ -87,6 +91,12 @@ HINTS = {
         "of the relationship where every row finds a partner; or record a finding on the item; "
         "then run fact equivalence run and fact equivalence accept (D-034)"
     ),
+    "missing_picking_join": (
+        "read the entity through the join that picks its rows, as the layer declares it; for a "
+        "question about every version, make a layer of its own on an entity with one row per "
+        "version; or record a finding on the item; then run fact equivalence run and fact "
+        "equivalence accept (D-062)"
+    ),
     "second_path": (
         "keep one path to the entity: a layer names a field as <entity>.<field> and cannot say "
         "which of two roles it means (D-029)"
@@ -143,6 +153,11 @@ PINNED = (
     "that no item the accepted run counts as passed has a reference that repeats rows (D-029)",
     "that no item the accepted run counts as passed has a reference that may drop rows (D-034)",
 )
+# one more, for a layer with an entity whose rows a join picks
+PINNED_PICKED = (
+    "that no item the accepted run counts as passed has a reference that reads an entity "
+    "without the join that picks its rows (D-062)"
+)
 ACCEPTED = Path("equivalence") / "accepted.json"
 SHOWN = 5  # item ids named in one message
 Issue = Callable[[str, list[str | int], str], LoadIssue]
@@ -182,7 +197,7 @@ def accepted_not_told(root: Path, layer_id: str) -> list[str]:
     return harness.passes_not_told(_runs(root).get(layer_id, {}))
 
 
-def _untested(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
+def _untested(ctx: GateContext, layer: Layer, path: str, issue: Issue) -> Iterator[LoadIssue]:
     """D-023 checks: entries name elements of the layer; a reviewed layer explains every
     enforced element that its accepted run does not test."""
     forms = {(kind, element_id): form for kind, element_id, form in tracing.forms(layer, ctx.model)}
@@ -219,7 +234,7 @@ def _untested(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssu
             f"for {len(not_told)} passing items ({shown}) (D-043)"
         )
         yield issue("no_reference_read", ["status"], message)
-    yield from _repeated_references(ctx, layer, issue)
+    yield from _repeated_references(ctx, layer, path, issue)
     tested = accepted_tested(ctx.root, layer.id)
     if tested is None:
         message = f"the accepted run of {layer.id!r} holds no coverage (D-023)"
@@ -267,10 +282,13 @@ def _consistent(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIs
         yield issue("inconsistent_accepted", ["status"], message)
 
 
-def _repeated_references(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
+def _repeated_references(
+    ctx: GateContext, layer: Layer, path: str, issue: Issue
+) -> Iterator[LoadIssue]:
     """D-029: the accepted run may not count as passed an item whose reference aggregates a
     measure where a join repeats the rows of its grain. D-034: nor one whose reference joins an
     entity it reads no field of by an inner join the model does not show to keep every row.
+    D-062: nor one whose reference reads an entity without the join that picks its rows.
     Files only: the corpus text, the outcomes of the accepted run and, for D-034, the newest
     ``join_match`` results. A corpus named by a pin is not opened."""
     folder = prints.corpus_folder(ctx.root, ctx.model, layer)
@@ -286,7 +304,7 @@ def _repeated_references(ctx: GateContext, layer: Layer, issue: Issue) -> Iterat
         corpus = read_corpus(folder)
     except CorpusError:
         return  # the fingerprint check has said that the corpus does not read
-    dropped = []
+    dropped, unpicked, unverified = [], [], []
     for item in corpus:
         if item.id not in passed:
             continue
@@ -303,7 +321,24 @@ def _repeated_references(ctx: GateContext, layer: Layer, issue: Issue) -> Iterat
                 f"rows: {'; '.join(traced.dropped)}"
             )
             dropped.append(issue("dropped_reference", ["status"], message))
+        if traced.unpicked:
+            message = (
+                f"the accepted run counts {item.id!r} as passed, and its reference misses the "
+                f"join that picks its rows: {'; '.join(traced.unpicked)}"
+            )
+            unpicked.append(issue("missing_picking_join", ["status"], message))
+        if traced.unverified:
+            unverified.append(item.id)
     yield from dropped
+    yield from unpicked
+    if unverified:
+        shown = ", ".join(unverified[:SHOWN]) + (", ..." if len(unverified) > SHOWN else "")
+        what = (
+            f"that the reference of {len(unverified)} passing items ({shown}) of layer "
+            f"{layer.id!r} reads an entity through the join that picks its rows (D-062)"
+        )
+        why = "the trace cannot tell; fact status says why for each"
+        ctx.skip(STAGE, path, what, why)
 
 
 def _unanswered(ctx: GateContext, layer: Layer, path: str, issue: Issue) -> Iterator[LoadIssue]:
@@ -342,7 +377,7 @@ def _not_opened(ctx: GateContext, layer: Layer, path: str) -> None:
         f"the corpus of layer {layer.id!r} is named by pin {consumer.corpus.pin!r} and the "
         "gate does not open it"
     )
-    for what in PINNED:
+    for what in PINNED + ((PINNED_PICKED,) if tracing.picked_entities(layer) else ()):
         ctx.skip(STAGE, path, what, why)
 
 
@@ -581,7 +616,7 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
         yield issue("not_accepted", ["status"], message)
     if layer.status == "reviewed" and layer.id in _accepted(ctx.root):
         _not_opened(ctx, layer, path)
-    yield from _untested(ctx, layer, issue)
+    yield from _untested(ctx, layer, path, issue)
 
 
 def run(ctx: GateContext) -> list[LoadIssue] | None:

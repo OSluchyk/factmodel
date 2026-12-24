@@ -410,24 +410,19 @@ def test_a_reviewed_layer_passes_every_stage_and_a_change_of_rows_ends_its_run(
     assert [code for code, _ in _issues(root)] == ["stale_accepted"]
 
 
-def test_no_stage_sees_a_query_or_a_measure_that_reads_every_version(
-    tmp_path: Path, url: str
-) -> None:
-    """The limit that docs/guarantees.md states: two persons, and the count says three. Nothing
-    joins the entity in the query, so nothing picks its rows, and the reference agrees."""
+def test_no_stage_sees_a_measure_that_reads_every_version(tmp_path: Path, url: str) -> None:
+    """The limit that docs/guarantees.md states: two persons, and the measure counts three
+    versions when a consumer reads it alone. The layer holds it with a reason for no corpus
+    item, so no reference is wrong; one that counted ``person`` alone would be an error
+    (D-062, ``tests/equivalence/test_reference_without_its_picking_join.py``)."""
     root = _model(tmp_path)
     people = _measure("people", "person.person_id", "count", "sk") | {"hazards": ["H-0001"]}
+    untested = {"kind": "measure", "id": "people", "reason": "No question asks for it yet."}
     _change(root, LAYER, lambda d: d["measures"].append(people))
-    _change(root, LAYER, lambda d: d.update(hazards=["H-0001"]))
+    _change(root, LAYER, lambda d: d.update(hazards=["H-0001"], untested=[untested]))
     _write(root, "registers/hazards/H-0001.yaml", MANY_VISITS)
-    query = "SELECT COUNT(person.person_id) FROM person"
-    path = root / "consumers" / "visits" / "compile.py"
-    body = f'    if request["by"] == "nobody":\n        return "{query}"\n    rules ='
-    path.write_text(path.read_text(encoding="utf-8").replace("    rules =", body), encoding="utf-8")
-    item = {"id": "people", "request": {"by": "nobody"}, "reference": query, "mode": "same_rows"}
-    _write(root, "semantic/visits/corpus/people.yaml", item)
     with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
-        assert conn.execute(query).fetchall() == [(3,)]
+        assert conn.execute("SELECT COUNT(person.person_id) FROM person").fetchall() == [(3,)]
         assert conn.execute("SELECT COUNT(DISTINCT person_id) FROM person").fetchall() == [(2,)]
     _cli("equivalence", "run", "--root", str(root), "--layer", "visits")
     _cli("equivalence", "accept", "--root", str(root), "--layer", "visits")

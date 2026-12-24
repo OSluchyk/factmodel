@@ -18,7 +18,10 @@ from sqlglot import exp
 from factmodel import probes as probes_module
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.core import derived, fan_out
+from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import harness
+from factmodel.equivalence import trace as tracing
+from factmodel.equivalence.corpus import CorpusError, read_corpus
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
 from factmodel.model.loader import Model, inspect_model
@@ -130,6 +133,27 @@ class RepeatedMeasures:
         return f"{self.layer} ({self.status}): {self.pairs} pairs; no answer {len(self.open)}"
 
 
+@dataclass(frozen=True)
+class PickedRows:
+    """How the references of a layer read the entities whose rows a join picks (D-062). Read
+    from the files; nothing is run. The gate fails a ``reviewed`` layer whose accepted run
+    counts as passed a reference without the join; one that is unverified fails nothing."""
+
+    layer: str
+    status: str
+    reads: harness.PickedReads | None  # None when the corpus was not read
+    why: str | None  # why it was not
+
+    def line(self) -> str:
+        head = f"{self.layer} ({self.status}): "
+        if self.reads is None:
+            return head + f"not checked: {self.why}"
+        return head + (
+            f"{self.reads.items} references; without the join {len(self.reads.missing)}; "
+            f"unverified {len(self.reads.unverified)}"
+        )
+
+
 @dataclass
 class Status:
     issues: int = 0
@@ -144,6 +168,7 @@ class Status:
     accepted_runs: list[AcceptedRun] = field(default_factory=list)
     versions: list[str] = field(default_factory=list)
     repeated: list[RepeatedMeasures] = field(default_factory=list)
+    picked: list[PickedRows] = field(default_factory=list)
     alignments: list[str] = field(default_factory=list)
 
     @property
@@ -193,6 +218,20 @@ class Status:
             for item in self.repeated
             if item.open
         ]
+        for rows in self.picked:
+            if rows.reads is not None and rows.reads.missing:
+                actions.append(
+                    f"correct the {len(rows.reads.missing)} references of layer {rows.layer} that "
+                    "read an entity without the join that picks its rows: read it through that "
+                    "join; for a question about every version, make a layer of its own on an "
+                    "entity with one row per version"
+                )
+            if rows.reads is not None and rows.reads.unverified:
+                actions.append(
+                    f"write the join that picks the rows as layer {rows.layer} declares it in "
+                    f"the {len(rows.reads.unverified)} unverified references, or check by hand "
+                    "that each reads the right rows"
+                )
         if self.no_row_count:
             actions.append(
                 f"run the probes of {len(self.no_row_count)} confirmed records again, with "
@@ -244,6 +283,16 @@ class Status:
         for item in self.repeated:
             out.append(f"  {item.line()}")
             out += [f"    no answer: {pair}" for pair in item.open]
+        if self.picked:  # only a model with a layer that lets a join pick rows has the block
+            out.append(f"layers with an entity whose rows a join picks: {len(self.picked)}")
+        for rows in self.picked:
+            out.append(f"  {rows.line()}")
+            if rows.reads is not None:
+                for kind, found in (
+                    ("without the join", rows.reads.missing),
+                    ("unverified", rows.reads.unverified),
+                ):
+                    out += [f"    {kind}: {k}: {'; '.join(why)}" for k, why in found.items()]
         if self.alignments:  # only a model that compared two sources has the block
             out.append(f"sources compared (fact sync --against): {len(self.alignments)}")
             out += [f"  {line}" for line in self.alignments]
@@ -255,6 +304,32 @@ class Status:
         out.append("next actions:" if actions else "next actions: none")
         out += [f"  - {action}" for action in actions]
         return out
+
+
+def picked(root: Path, model: Model) -> list[PickedRows]:
+    """Each layer with an entity whose rows a join picks, with the references of its corpus
+    that do not read it through that join, or that cannot be told to (D-062). The corpus is
+    read as it is now, for a ``draft`` layer too; one named by a pin is not opened."""
+    out = []
+    for layer_id, layer in sorted(model.layers.items()):
+        if not tracing.picked_entities(layer):
+            continue
+        folder = prints.corpus_folder(root, model, layer)
+        reads, why = None, None
+        if prints.pinned(model, layer):
+            why = "the corpus is named by a pin and is not opened"
+        elif folder is None or not folder.is_dir():
+            why = "the layer has no corpus"
+        else:
+            try:
+                items = read_corpus(folder)
+            except CorpusError:
+                why = "the corpus does not read"
+            else:
+                traced = {i.id: tracing.trace(i.reference, layer, model) for i in items}
+                reads = harness.picked_reads(layer, model, traced)
+        out.append(PickedRows(layer_id, layer.status, reads, why))
+    return out
 
 
 def _same_version(pin: str, current: str, source_kind: str) -> bool:
@@ -299,6 +374,7 @@ def status(root: Path) -> Status:
     out.accepted_runs = accepted_runs(root, model)
     out.versions = versions(model)
     out.repeated = repeated(model)
+    out.picked = picked(root, model)
     out.alignments = alignment.summaries(root.resolve())
     return out
 

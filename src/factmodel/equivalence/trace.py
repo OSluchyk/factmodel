@@ -65,6 +65,11 @@ class Trace:
     # '<join>: <why>': an inner join to an entity the query reads no field of, where the model
     # does not show that the join keeps every row (D-034)
     dropped: tuple[str, ...] = ()
+    # '<join>: <why>': an entity whose rows this join picks is read, and the entity the join
+    # comes from is not (D-062)
+    unpicked: tuple[str, ...] = ()
+    # '<join>: <why>': the trace cannot tell whether such an entity is read through its join
+    unverified: tuple[str, ...] = ()
     outside_layer: tuple[str, ...] = ()
     unknown_tables: int = 0
     unresolved: int = 0
@@ -120,6 +125,8 @@ class _Names:
     entities: dict[str, str]
     fields: dict[str, dict[str, str]]
     schema: dict[str, object]
+    # last part of a physical name that two entities have and no entity id is -> their ids
+    shared: dict[str, list[str]]
 
     @classmethod
     def of(cls, model: Model) -> "_Names":
@@ -129,6 +136,7 @@ class _Names:
         physical: dict[str, list[str]] = {}
         for e, entity in model.entities.items():
             physical.setdefault(entity.physical_name.split(".")[-1].lower(), []).append(e)
+        shared = {n: ids for n, ids in physical.items() if n not in entities and len(ids) > 1}
         for name, ids in physical.items():
             if name not in entities and len(ids) == 1:
                 entities[name] = ids[0]
@@ -140,7 +148,7 @@ class _Names:
             key: {f.name.lower(): "TEXT" for f in model.entities[e].fields}
             for key, e in entities.items()
         }
-        return cls(entities, fields, schema)
+        return cls(entities, fields, schema, shared)
 
     def column(self, table: str, name: str) -> Column | None:
         entity = self.entities.get(table.lower())
@@ -972,13 +980,101 @@ def _read_entities(
     return used
 
 
+def picked_entities(layer: Layer) -> list[str]:
+    """The entities of the layer whose rows a join picks (D-053), in layer order."""
+    return list(dict.fromkeys(e.entity for e in layer.entities if e.picked_by_join))
+
+
+def _not_followed(tree: exp.Expr, scopes: list[Scope], read: list[Scope]) -> set[str]:
+    """The names of the tables that stand in the text and in no SELECT the trace reads, other
+    than those of a CTE no query reads: what the trace cannot say the query does not read."""
+    seen = {
+        id(table)
+        for scope in read
+        for table in scope.tables
+        if isinstance(scope.sources.get(table.alias_or_name), exp.Table | Scope)
+    }
+    kept = {id(scope) for scope in read}
+    unread = {id(s.expression) for s in scopes if s.is_cte and id(s) not in kept}
+    out = set()
+    for table in tree.find_all(exp.Table):
+        node: exp.Expr | None = table
+        while node is not None and id(node) not in unread:
+            node = node.parent
+        if id(table) not in seen and node is None:
+            out.add(table.name.lower())
+    return out
+
+
+def _picked(
+    layer: Layer,
+    model: Model,
+    names: _Names,
+    tables: set[str],
+    unknown: set[str],
+    lost: set[str],
+    joins: tuple[set[str], set[str]],
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """How the query reads each entity whose rows a join of the layer picks (D-062): what it
+    is known to miss, and what cannot be told. ``joins`` holds the joins of the query as
+    declared and otherwise, ``unknown`` the tables of no entity and ``lost`` those the trace
+    does not follow. An entity the query does not read asks nothing. One it reads needs the
+    join that picks its rows, as the layer declares it. The join in another form may pick the
+    same rows or others; the trace does not compare conditions, so that is not known. Without
+    the entity the join comes from there is no such join, and that is known when every table
+    of the query is an entity of the model. The whole query is read at once: a query that
+    holds the join in one place and reads the entity alone in another misses nothing here."""
+    missing, unverified = set(), set()
+    for entity in picked_entities(layer):
+        refs = fan_out.joins_to(model, layer, entity)
+        ref = refs[0] if len(refs) == 1 else None
+        if entity not in tables:
+            if any(entity in (names.entities.get(n), *names.shared.get(n, ())) for n in lost):
+                why = f"the reference names {entity} in a part the trace does not follow"
+            elif any(entity in names.shared.get(n, ()) for n in unknown):
+                why = f"the reference names a table that {entity} and another entity describe"
+            else:
+                continue
+            unverified.add(f"{ref or entity}: {why}")
+        elif ref is None or join_form(ref, model) != "condition":
+            why = "no one join" if ref is None else "a join whose condition the trace cannot read"
+            unverified.add(f"{ref or entity}: {entity} is read, and {why} picks its rows")
+        elif ref in joins[0]:
+            continue
+        elif ref in joins[1]:
+            unverified.add(
+                f"{ref}: {entity} is read, and the join is not written as the layer declares it"
+            )
+        elif unknown or lost:
+            unverified.add(
+                f"{ref}: {entity} is read, and the reference also names a table the trace "
+                "cannot attribute"
+            )
+        else:
+            missing.add(f"{ref}: {entity} is read, and {ref.partition('.')[0]} is not")
+    return tuple(sorted(missing)), tuple(sorted(unverified))
+
+
+def _nothing_read(layer: Layer, model: Model) -> tuple[str, ...]:
+    """What cannot be told of a text the trace reads no query in: whether it reads an entity
+    whose rows a join picks (D-062)."""
+    found = []
+    for entity in picked_entities(layer):
+        refs = fan_out.joins_to(model, layer, entity)
+        found.append(
+            f"{refs[0] if len(refs) == 1 else entity}: the trace cannot read the reference, so "
+            f"it does not know whether {entity} is read"
+        )
+    return tuple(sorted(found))
+
+
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``. SQL that does not parse gives ``parsed=False``."""
     names = _Names.of(model)
     try:
         tree = sqlglot.parse_one(sql)
     except Exception:  # SQL sqlglot cannot read; the error text may quote literals
-        return Trace(parsed=False)
+        return Trace(parsed=False, unverified=_nothing_read(layer, model))
     # the model is read case-insensitively, so quoting and case carry no meaning here
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())
@@ -994,10 +1090,10 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
     except Exception:  # a column the schema does not know: trace as written, attribute less
         qualified = tree
     try:
-        scopes = traverse_scope(qualified)
-    except Exception:
-        return Trace(parsed=False)
-    scopes = _read_scopes(scopes)
+        every = traverse_scope(qualified)
+        scopes = _read_scopes(every)
+    except Exception:  # also two tables of one SELECT under one alias
+        return Trace(parsed=False, unverified=_nothing_read(layer, model))
     resolver = _Resolver(names, scopes)
 
     tables: set[str] = set()
@@ -1077,6 +1173,12 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
     measures = [m.id for m in layer.measures or [] if _measure_used(m, used, aggs, names)]
     repeated = _repeated(scopes, resolver, names, layer, model)
     dropped = _dropped(scopes, resolver, names, layer, model)
+    if every:
+        lost = _not_followed(qualified, every, scopes)
+        joins = (set(as_declared), set(otherwise))
+        unpicked, unverified = _picked(layer, model, names, tables, unknown, lost, joins)
+    else:  # a statement that is no query
+        unpicked, unverified = (), _nothing_read(layer, model)
     return Trace(
         parsed=True,
         entities=tuple(sorted(tables & layer_entities)),
@@ -1088,6 +1190,8 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
         measures_weak=tuple(sorted(measures)),
         repeated=repeated,
         dropped=dropped,
+        unpicked=unpicked,
+        unverified=unverified,
         outside_layer=tuple(sorted(tables - layer_entities)),
         unknown_tables=len(unknown),
         unresolved=unresolved,

@@ -1,0 +1,9 @@
+{
+  "failed": [
+    "layers"
+  ],
+  "project": "written",
+  "status_contains": [
+    "without the join: titles: employment.in-area: areas is read, and employment is not"
+  ]
+}

@@ -1,0 +1,5 @@
+id: titles
+request:
+  kind: titles
+reference: SELECT COUNT(DISTINCT areas.area_title) FROM areas
+mode: same_rows

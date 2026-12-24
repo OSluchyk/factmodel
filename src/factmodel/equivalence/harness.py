@@ -68,6 +68,9 @@ class RunResult:
     threshold: float = DEFAULT_THRESHOLD
     # what the corpus exercises of the layer (report only: no verdict reads it)
     coverage: tracing.Coverage | None = None
+    # item id -> how its reference reads an entity whose rows a join of the layer picks, where
+    # that is wrong or not verified; None when the layer has no such entity (D-062)
+    picked: "PickedReads | None" = None
     # item id -> what only one side uses, for items that do not pass
     differences: dict[str, str] = field(default_factory=dict)
     # (kind, id) of the layer's untested entries (D-023), to mark them in the report
@@ -546,9 +549,49 @@ def _drops(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
     return ItemResult(item.id, item.mode, "error", detail)
 
 
+def _unpicked(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
+    """A reference that reads an entity whose rows a join of the layer picks, and not through
+    that join, reads every version of it: the item is an error, whatever the consumer gives
+    and whatever the query aggregates (D-062)."""
+    if not traced.unpicked:
+        return None
+    detail = "the reference misses the join that picks its rows: " + "; ".join(traced.unpicked)
+    return ItemResult(item.id, item.mode, "error", detail)
+
+
 def _unsound(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
-    """The error of an item whose reference is no answer of the platform (D-029, D-034)."""
-    return _repeats(item, traced) or _drops(item, traced)
+    """The error of an item whose reference is no answer of the platform (D-029, D-034,
+    D-062)."""
+    return _unpicked(item, traced) or _repeats(item, traced) or _drops(item, traced)
+
+
+@dataclass(frozen=True)
+class PickedReads:
+    """How the references of a corpus read the entities whose rows a join of the layer picks
+    (D-062). An item that is in neither map reads each such entity through its join as the
+    layer declares it, or reads none."""
+
+    entities: dict[str, str]  # entity -> the join that picks its rows, or '-' when not one does
+    items: int  # the items whose reference is in ``missing``, in ``unverified`` or as declared
+    missing: dict[str, tuple[str, ...]]  # item id -> '<join>: <why>'
+    unverified: dict[str, tuple[str, ...]]
+
+
+def picked_reads(
+    layer: Layer, model: Model, traced: dict[str, tracing.Trace]
+) -> PickedReads | None:
+    """``traced`` holds the trace of each item's reference. None when no join of the layer
+    picks the rows of an entity."""
+    entities = {}
+    for entity in tracing.picked_entities(layer):
+        refs = fan_out.joins_to(model, layer, entity)
+        entities[entity] = refs[0] if len(refs) == 1 else "-"
+    if not entities:
+        return None
+    missing = {k: t.unpicked for k, t in sorted(traced.items()) if t.unpicked}
+    unverified = {k: t.unverified for k, t in sorted(traced.items()) if t.unverified}
+    reading = {k for k, t in traced.items() if entities.keys() & set(t.entities)}
+    return PickedReads(entities, len(reading | set(missing) | set(unverified)), missing, unverified)
 
 
 def _cover(
@@ -563,6 +606,7 @@ def _cover(
         if (refs := fan_out.measures(model, s.layer).get(m.id))
     }
     result.answers = fan_out.answers(model, s.layer)
+    result.picked = picked_reads(s.layer, model, traced)
     result.reasons = {(u.kind, u.id) for u in s.layer.untested or []}
     none_read = set(result.no_row())
     result.coverage = tracing.coverage(
@@ -793,6 +837,8 @@ def report(result: RunResult) -> str:
             lines.append(f"- {i.id}: differs from the reference in: {result.differences[i.id]}")
     if result.coverage is not None:
         lines += _coverage_lines(result.coverage, result.reasons)
+    if result.picked is not None:
+        lines += _picked_lines(result.picked)
     if result.repeating:
         lines += [
             "",
@@ -835,6 +881,32 @@ def _answer_lines(answers: list[fan_out.Answer]) -> list[str]:
     ]
     for a in sorted(answers, key=lambda a: (a.measure, a.join)):
         lines.append(f"| {a.measure} | {a.join} | {a.multiplier} | {a.text} |")
+    return lines
+
+
+def _picked_lines(picked: PickedReads) -> list[str]:
+    """How the references read each entity whose rows a join picks. An item without the join is
+    an error of the run; one that is not verified keeps its outcome (D-062)."""
+    pairs = ", ".join(f"{entity} by {ref}" for entity, ref in picked.entities.items())
+    lines = [
+        "",
+        "## Entities whose rows a join picks (D-062)",
+        "",
+        f"Picked: {pairs}. A reference reads such an entity through that join, as the layer "
+        "declares it. One that does not read the entity the join comes from is an error. One "
+        "that has the join in another form, or that the trace cannot read, is unverified: its "
+        "outcome stands, and whether it reads the right rows is not known.",
+        "",
+        f"References that read one: {picked.items}; without the join: {len(picked.missing)}; "
+        f"unverified: {len(picked.unverified)}",
+    ]
+    found = [
+        f"| {item_id} | {kind} | {'; '.join(why)} |"
+        for kind, items in (("without the join", picked.missing), ("unverified", picked.unverified))
+        for item_id, why in items.items()
+    ]
+    if found:
+        lines += ["", "| Item | Reference | Why |", "| --- | --- | --- |", *found]
     return lines
 
 

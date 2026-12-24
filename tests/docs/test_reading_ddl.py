@@ -580,14 +580,20 @@ LIMITS: dict[tuple[str, str], list[str]] = {
     ],
     (
         (
-            "A type the files create named with a word that sqlglot reads as syntax: DuckDB "
-            "`CREATE TYPE autoincrement AS ENUM (...)`"
+            "PostgreSQL and DuckDB: a line of an index or a key of another engine that sqlglot "
+            "reads as a column, such as `KEY k (c(10))`, `INDEX ix (id)` or `SHARD KEY (id)`"
         ),
         (
-            "A column of it has the type `UNKNOWN`, class `other`, and nothing is listed. Give "
-            "the type another name, or correct the `type` in the draft."
+            "It is held as a column named by its first word, and its table is listed under "
+            "`read_in_part`: the text does not tell it from a column of a type of an extension. "
+            "When the name of the index is a type that takes no word in parentheses and the list "
+            "names columns, `INDEX date (id)`, it is no column and the table is listed. Read the "
+            "file with the dialect of its engine."
         ),
-    ): [f"{MADE}::test_a_type_named_after_a_word_of_syntax_stays_unknown"],
+    ): [
+        f"{CHECKS}::test_an_item_that_may_be_an_index_is_held_and_its_table_is_listed",
+        f"{CHECKS}::test_the_index_of_another_engine_is_no_column",
+    ],
 }
 
 

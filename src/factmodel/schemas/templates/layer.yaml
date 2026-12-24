@@ -23,13 +23,14 @@ properties:
         entity: {$ref: "#/$defs/slug"}
         rows:
           description: >-
-            What picks the rows of the entity the layer reads (D-053): its current-row rule, as
-            when the key is absent, or the one join of the layer that reaches it.
+            Which rows of the entity the layer reads: those its current-row rule leaves, as when
+            the key is absent, the one that the join of the layer finds (D-053), or every row
+            (D-063).
           $vocab: layer_rows
         current_row_rule:
           description: >-
             Copied from the entity by reference; the gate checks it is equal. Null with rows
-            picked_by_join: a consumer applies no current-row rule to the entity.
+            picked_by_join or all_versions: a consumer applies no current-row rule to the entity.
           oneOf:
             - {$ref: "#/$defs/text"}
             - {type: "null"}

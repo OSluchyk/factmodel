@@ -35,7 +35,7 @@ This changes what `candidates` holds: until now, every inclusion at or above the
 - A real reference can stand under `low_in_target`: one that uses only the first rows of its target. Measured: 6 of 339. Three of them have one or two distinct values; the others are subsets that were loaded first, such as `country_area.area` in `area.id`.
 - Coincidences stay under `candidates`, mostly codes in a lookup table of about the same size (`artist.gender` in `gender.child_order`), and keys of two tables that grew alike. On AdventureWorks 664 of 2,513 stay, 85 of them real.
 - One value far above the others, such as 999999 for "unknown", keeps a coincidence under `candidates` when that value is in the target too.
-- More queries: at most 1,120 on MusicBrainz (12% of the search) and 1,044 on TPC-DS (7%). On a database of many small tables the share is larger: 31% on AdventureWorks.
+- More queries: 1,044 on TPC-DS (7% on top of the search), 34 on Synthea (0.5%), at most 1,120 on MusicBrainz (12%, computed). On a database of small tables the share is larger: 19% on AdventureWorks, 31% on Sakila.
 
 ## Evidence
 
@@ -55,3 +55,6 @@ Single-column candidates. The bounds were chosen on the first three databases an
 - A real reference is a declared single-column foreign key, or for Synthea a line of the data set's own list, that is among the candidates.
 - Among the real references that start at the low end and are not set apart, the largest share above is 0.20. The bound is 0.50.
 - With the order of item 4 the real target is first for its source column for 298 of the 339.
+- `fact propose joins` as changed here wrote these lists for seven of the eight databases on DuckDB. On Chinook, Northwind, Sakila and TPC-H it wrote the same two lists, with the same counts in the same order, on PostgreSQL 16 and on SQLite.
+- MusicBrainz was not run again with the changed command. Its row applies the rule to the 1,244 candidates of an earlier run: the values below and above were counted for 762 of them, and taken from the smallest and the largest value for the 482 whose target is a large dense key. None of those 482 has a share above between 0.3 and 0.7.
+- `tests/propose/test_low_in_target.py`: the same tables on the three engines, both bounds inside and outside, the type classes, a query that fails, the order, and the absent list. `tests/examples/test_tpch.py` holds the 21 coincidences of TPC-H, each with its reason, against both lists.

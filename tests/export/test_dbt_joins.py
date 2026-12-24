@@ -265,9 +265,10 @@ SEVERAL_ROWS = {"primary": ["GenreId", "Name"], "unique": [["GenreId"]], "curren
 def test_the_key_of_a_thing_with_several_rows_is_foreign(
     stated: dict[str, Any], why: str, otherwise: str, tmp_path: Path
 ) -> None:
-    """Such a key holds a value once only under the current-row rule, and the export does not
-    carry the rule. The first unique key names the thing when ``version_of`` does not."""
-    result = dbt.export(_versioned(tmp_path, stated), LAYERS["chinook"])
+    """Such a key holds a value once only under the current-row rule, which a layer that lets a
+    join pick the rows does not apply (D-053). The only unique key names the thing when
+    ``version_of`` does not."""
+    result = dbt.export(_versioned(tmp_path, stated, picked=True), LAYERS["chinook"])
     assert _ends(result, "chinook")["genre"]["genre_genreid"] == ("foreign", "GenreId")
     (note,) = result.warnings
     assert f"the model knows that it repeats ({why})" in note
@@ -290,10 +291,10 @@ def test_a_key_of_the_whole_table_is_trusted(
     result = dbt.export(_versioned(tmp_path, stated), LAYERS["chinook"])
     kind, column = _ends(result, "chinook")["genre"][name]
     assert (kind, column) == ("primary" if name == "genre" else "unique", "GenreId")
-    assert result.warnings == []
+    assert not [w for w in result.warnings if "foreign" in w]
 
 
-def _versioned(tmp_path: Path, stated: dict[str, Any]) -> Model:
+def _versioned(tmp_path: Path, stated: dict[str, Any], picked: bool = False) -> Model:
     def genre(data: dict[str, Any]) -> None:
         data["fields"].append(_field("valid_to"))
         data["keys"] = SEVERAL_ROWS | stated
@@ -301,6 +302,8 @@ def _versioned(tmp_path: Path, stated: dict[str, Any]) -> Model:
     def layer(data: dict[str, Any]) -> None:
         item = next(e for e in data["entities"] if e["entity"] == "genre")
         item["current_row_rule"] = (SEVERAL_ROWS | stated)["current_row_rule"]
+        if picked:
+            item |= {"rows": "picked_by_join", "current_row_rule": None}
 
     return _copy(tmp_path, "chinook", genre=genre, layer=layer)
 

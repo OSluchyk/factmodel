@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 import sqlglot
 from sqlglot import exp
 
+from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.core.status import effective_status
 from factmodel.model import uses
 from factmodel.model.loader import Model
@@ -20,6 +21,7 @@ from factmodel.model.types import Layer
 class Export:
     files: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    left_out: list[str] = field(default_factory=list)  # the warnings about an entity not exported
 
 
 class ExportError(ValueError):
@@ -53,3 +55,15 @@ def unqualified(expression: str, dialect: str | None = None) -> str:
 def status_of(model: Model, entity_id: str) -> str:
     entity = model.entities[entity_id]
     return effective_status(entity.evidence, model.evidence)
+
+
+def source_dialect(model: Model, entity_id: str) -> str | None:
+    source = model.sources.get(model.entities[entity_id].source or "")
+    if source is None:
+        return None
+    try:
+        return dialect_for(source.engine, source.dialect)
+    except UnknownDialect as error:
+        raise ExportError(str(error)) from error
+    except AdapterError:
+        return None

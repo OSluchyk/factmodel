@@ -110,6 +110,38 @@ def test_a_pair_built_for_one_class_gives_that_class_and_no_other(
     assert [(c.kind, c.element) for c in found] == [(kind, element)]
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "kind"),
+    [
+        (None, {"repeated_rows": 2}, changes.MEANING),
+        ({"repeated_rows": 2}, None, changes.MEANING),
+        ({"orphans_left": 1}, {"orphans_left": 1, "repeated_rows": 2}, changes.MEANING),
+        ({"repeated_rows": 2}, {"repeated_rows": 3}, changes.OTHER),
+        (None, {"orphans_left": 1}, changes.OTHER),
+    ],
+)
+def test_rows_newly_stated_to_meet_more_than_one_are_another_meaning_of_the_join(
+    first: Path, tmp_path: Path, before: Any, after: Any, kind: str
+) -> None:
+    """The key changes what the cardinality promises (D-056); its number does not."""
+
+    def state(bound: Any) -> Callable[[dict[str, Any]], None]:
+        def edit(data: dict[str, Any]) -> None:
+            link = next(r for r in data["relationships"] if r["key"] == "to-industry")
+            link.pop("expected", None)
+            if bound:
+                link["expected"] = {**bound, "reason": "Known."}
+
+        return edit
+
+    old = _next(first, tmp_path / "old", QTRLY, state(before))
+    new = _next(first, tmp_path / "new", QTRLY, state(after))
+    _, _, found = changes.compare(new, old)
+    assert [(c.kind, c.element, c.what.split(".")[0]) for c in found] == [
+        (kind, "join qtrly.to-industry", "expected")
+    ]
+
+
 def test_two_equal_releases_give_an_empty_list_that_says_what_it_means(
     first: Path, tmp_path: Path
 ) -> None:

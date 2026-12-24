@@ -2,9 +2,11 @@
 
 Files only. A join repeats the rows of the entity on its "one" side: the target of a
 ``many_to_one``, the source of a ``one_to_many``, both ends of a ``many_to_many`` or an
-``unknown``. An entity is also repeated when an entity reached from it through the joins is
-repeated further on (two children of one parent repeat each other). A self-reference and a
-target set are not evaluated: they are listed apart, never counted as safe.
+``unknown``. A ``many_to_one`` or ``one_to_one`` that states source rows known to meet more
+than one target row repeats the rows of its source too (D-056). An entity is also repeated
+when an entity reached from it through the joins is repeated further on (two children of one
+parent repeat each other). A self-reference and a target set are not evaluated: they are
+listed apart, never counted as safe.
 """
 
 from collections.abc import Iterable
@@ -27,6 +29,8 @@ class Edge:
     source: str
     target: str
     cardinality: str
+    # the model states source rows that meet more than one target row (D-056)
+    repeats_source: bool = False
 
 
 def edges(model: Model, refs: Iterable[str]) -> tuple[list[Edge], list[str]]:
@@ -41,7 +45,8 @@ def edges(model: Model, refs: Iterable[str]) -> tuple[list[Edge], list[str]]:
         if len(rel.targets) != 1 or rel.targets[0] == source.id:
             skipped.append(ref)
             continue
-        found.append(Edge(ref, source.id, rel.targets[0], rel.cardinality))
+        stated = rel.rows_with_more_than_one is not None
+        found.append(Edge(ref, source.id, rel.targets[0], rel.cardinality, stated))
     return found, skipped
 
 
@@ -50,6 +55,8 @@ def repeats(entity: str, edge: Edge) -> bool:
     if entity not in (edge.source, edge.target):
         return False
     if edge.cardinality in ("many_to_many", "unknown"):
+        return True
+    if edge.repeats_source and entity == edge.source:
         return True
     if edge.cardinality == "many_to_one":
         return entity == edge.target

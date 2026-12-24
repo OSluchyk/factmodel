@@ -54,7 +54,7 @@ PAGE = (ROOT / "docs" / "guarantees.md").read_text(encoding="utf-8")
 CASES = ROOT / "tests" / "fixtures" / "hard-cases"
 
 HERE = "docs/test_guarantees.py"
-STATUS_ARRAYS = (
+STATUS_LISTS = (
     "`fact status` lists the fields, keys, joins, rollups and current-row rules of each "
     "`reviewed` layer that rest on no measurement, and counts them for a draft."
 )
@@ -468,14 +468,14 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         'It is text. "Not written yet." passes, and so does a wrong sentence. A field needs no '
         "evidence of its own.",
         "Read it. A draft lists what is still open under `extensions.draft.placeholders`. "
-        + STATUS_ARRAYS,
+        + STATUS_LISTS,
     ): [f"{HERE}::test_a_wrong_or_a_missing_meaning_passes", *MEASURED],
     (
         "That a fact is proven.",
         "Evidence marked `inferred` passes as `confirmed` does, and a key or a join needs no "
         "probe.",
         "Look at the `status` of the evidence. Run `fact probe generate` and take the results "
-        "in. " + STATUS_ARRAYS,
+        "in. " + STATUS_LISTS,
     ): [f"{HERE}::test_a_model_that_proves_nothing_passes", *MEASURED],
     (
         "Who wrote `confirmed` or `reviewed`.",

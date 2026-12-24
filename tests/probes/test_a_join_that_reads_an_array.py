@@ -23,7 +23,7 @@ ROWS = [
 ]
 JOIN = "ARRAY_CONTAINS(event.tags, label.id)"
 JOIN_MATCH = {"source_rows": 4, "orphans_left": 2, "target_rows": 3, "orphans_right": 1}
-FAN_OUT = {"max_fan_out": 2, "rows_read": 1}
+FAN_OUT = {"max_fan_out": 2, "rows_read": 1, "repeated_rows": 2}
 
 
 def _entity(eid: str, fields: list[dict[str, Any]], **more: Any) -> Entity:

@@ -1,8 +1,8 @@
 # Test vector - spec/ALGORITHMS.md, scope.
 algorithm: scope
 case: non-unique-target
-description: Basis unique_target on a many_to_many link is rejected; measured_fanout on the same 
-  link is admitted.
+description: Basis unique_target on a many_to_many link is rejected, and on a many_to_one link that
+  states rows with more than one target row; measured_fanout on a many_to_many link is admitted.
 input:
   files:
   - kind: model-config
@@ -191,6 +191,43 @@ input:
         - ev-confirmed
       evidence:
       - ev-confirmed
+  - kind: entity
+    id: parcels
+    physical_name: shop.parcels
+    grain: one row per parcels row
+    class: data
+    status: draft
+    keys:
+      primary:
+      - id
+      current_row_rule: null
+    evidence:
+    - ev-confirmed
+    fields:
+    - name: id
+      type: INT64
+      nullable: false
+      meaning: Identifier.
+    - name: addresses_id
+      type: INT64
+      nullable: true
+      meaning: The addresses row this row points to.
+    relationships:
+    - key: to-address
+      to: addresses
+      join: parcels.addresses_id = addresses.id
+      meaning: Link from parcels to addresses.
+      mechanism: inferred_join
+      cardinality: many_to_one
+      expected:
+        repeated_rows: 2
+        reason: Two address rows share an ID.
+      scope_admission:
+        basis: unique_target
+        evidence:
+        - ev-confirmed
+      evidence:
+      - ev-confirmed
 expected:
   scope:
   - entity: addresses
@@ -199,6 +236,11 @@ expected:
     via: '-'
     reachable: true
   - entity: deliveries
+    subject_scope: none
+    basis: '-'
+    via: '-'
+    reachable: true
+  - entity: parcels
     subject_scope: none
     basis: '-'
     via: '-'
@@ -215,4 +257,6 @@ expected:
     reachable: true
   rejections:
   - fact: deliveries.to-address
+    reason: non_unique_target
+  - fact: parcels.to-address
     reason: non_unique_target

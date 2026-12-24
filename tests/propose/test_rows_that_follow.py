@@ -69,10 +69,17 @@ def _mixed() -> list[Row]:
 
 
 def _together() -> list[Row]:
-    """Two rows of a thing start on one day and only one of them ends where the next starts.
-    Which of them the engine reads last must not decide the count."""
-    rows = [(1, 1, _day(0), _day(10)), (2, 1, _day(0), _day(50)), (3, 1, _day(10), None)]
-    return rows + [(sk + 3, thing + 1, *dates) for sk, thing, *dates in _chain(60, 2, 9, 0, None)]
+    """Two rows of a thing start on one day, and only one of them ends where the next starts.
+    The other ends later or is open, so it is read last, in whatever order they were loaded."""
+    first = [
+        [(_day(0), _day(10)), (_day(0), _day(50)), (_day(10), None)],
+        [(_day(0), _day(50)), (_day(0), _day(10)), (_day(10), None)],
+        [(_day(0), None), (_day(0), _day(10)), (_day(10), None)],
+        [(_day(0), _day(10)), (_day(0), None), (_day(10), None)],
+    ]
+    rows = [(thing, *dates) for thing, many in enumerate(first, start=1) for dates in many]
+    rows += [(thing + 4, *dates) for _, thing, *dates in _chain(192, 2, 9, 0, None)]
+    return [(sk, *row) for sk, row in enumerate(rows, start=1)]
 
 
 # table -> (columns, rows). Each table is a case of its own; no table refers to another.
@@ -83,6 +90,8 @@ TABLES: dict[str, tuple[str, list[Row]]] = {
     "inclusive_end": (HISTORY, _chain(4, 3, 100, 1, "9999-12-31")),
     # the end is the last second of a day
     "last_second": (MOMENTS, _seconds(_chain(4, 3, 100, 1, "9999-12-31"), "23:59:59")),
+    # the end is the last tenth of a second of a day
+    "last_fraction": (MOMENTS, _seconds(_chain(4, 3, 100, 1, None), "23:59:59.900")),
     "same_moment": (MOMENTS, _seconds(_chain(4, 3, 100, 0, None), "00:00:00")),
     # 200 rows, two of them without a start: 1% exactly. The rows left still follow
     "null_starts": (
@@ -112,6 +121,14 @@ TABLES: dict[str, tuple[str, list[Row]]] = {
     ),
     # every row starts and ends on one day, the next day has the next row
     "daily": (HISTORY, [(sk, t, since, since) for sk, t, since, _ in _chain(4, 30, 1, 0, None)]),
+    # versions with an inclusive end, of 20 things; two of them last one day and end on it
+    "one_day_versions": (
+        HISTORY,
+        [
+            (sk, thing, _day(99) if sk in (1, 3) else since, until)
+            for sk, thing, since, until in _chain(20, 2, 100, 1, "9999-12-31")
+        ],
+    ),
     # a gap of two days, or an overlap of a day, is no way of its own
     "gap_of_two_days": (HISTORY, _chain(4, 3, 100, 2, None)),
     "overlap_of_a_day": (HISTORY, _chain(4, 3, 100, -1, None)),
@@ -197,8 +214,9 @@ def _hint(database: tuple[str, str], table: str) -> propose.VersionsHint | None:
         ("same_moment", "at_end", 8, 8, 0),
         # the first row of thing 1 and the second of thing 2 have no start
         ("null_starts", "at_end", 98, 98, 2),
-        # of the two rows that start together the one with the later end is read last
-        ("start_together", "at_end", 60, 62, 0),
+        ("last_fraction", "second_after_end", 8, 8, 0),
+        # neither of the two rows that start together is followed by the next start
+        ("start_together", "at_end", 192, 200, 0),
     ],
 )
 def test_the_three_engines_name_the_same_tables_with_the_same_counts(
@@ -232,6 +250,7 @@ def test_the_three_engines_name_the_same_tables_with_the_same_counts(
         "mixed_ends",
         "stay",
         "daily",
+        "one_day_versions",
         "gap_of_two_days",
         "overlap_of_a_day",
         "one_row_each",
@@ -331,6 +350,25 @@ def test_the_share_is_a_bound_that_includes_its_own_value() -> None:
         found, ids, _ = _asked(_history(), {("a", "b"): 200}, counts)
         assert (found is not None) is named
         assert ids == ["before-t", "next-t-id-a"]
+
+
+def test_as_many_rows_before_their_end_as_the_share_asks_for_are_enough() -> None:
+    counts = {("id", "a"): {"transitions": 100, "at_end_0": 95}}
+    found, _, _ = _asked(_history(), {("a", "b"): 95}, counts)
+    assert found is not None and found.adjacent == 95
+
+
+def test_the_columns_that_are_a_key_on_their_own_are_shown() -> None:
+    columns = [
+        _column("sk", "integer", 200, 200, 200),
+        _column("code", "text", 200, 200, 200),
+        _column("old_code", "text", 200, 199, 199),  # unique, and null once
+        _column("price", "decimal", 200, 200, 200),
+        *_history(),
+    ]
+    counts = {("id", "a"): {"transitions": 100, "at_end_0": 100}}
+    found, _, _ = _asked(columns, {("a", "b"): 200}, counts)
+    assert found is not None and found.key_columns == ("sk", "code")
 
 
 def test_each_way_is_counted_apart() -> None:
@@ -444,7 +482,8 @@ def test_the_day_is_taken_from_the_next_start_on_every_engine() -> None:
     }
     for dialect, form in forms.items():
         query = propose.next_starts("t", "id", "a", ["b"], False, dialect)
-        assert form in query.sql(dialect=dialect, identify=True), dialect
+        text = query.sql(dialect=dialect, identify=True)
+        assert form in text and "SECOND" not in text.upper(), dialect  # a date has no second
 
 
 # The command -----------------------------------------------------------------------------------

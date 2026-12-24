@@ -38,12 +38,14 @@
           "entity employment",
           "measure (weak) employment"
         ],
+        "tested_by_no_row_only": [],
         "unresolved_items": 0
       },
       "items": {
         "total": {
           "mode": "same_rows",
-          "outcome": "pass"
+          "outcome": "pass",
+          "reference_read": true
         }
       },
       "proven": true,

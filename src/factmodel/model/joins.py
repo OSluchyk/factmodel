@@ -204,6 +204,19 @@ def across(text: str, source: str, target: str, source_alias: str, target_alias:
     return exp.and_(*out)
 
 
+def source_fields(text: str, source: str, target: str) -> list[str]:
+    """The source fields that the conjuncts ``across`` keeps read, sorted (D-051)."""
+    found: set[str] = set()
+    for part in _conjuncts(_tree(text)):
+        if source == target:
+            inner = _comparison(part)
+            if _owner(inner.expression):
+                found |= {col.name for col in inner.this.find_all(exp.Column)}
+        elif _owner(part) != {source}:
+            found |= {col.name for col in part.find_all(exp.Column) if col.table == source}
+    return sorted(found)
+
+
 def aliased(nodes: tuple[exp.Expr, ...], alias: str) -> list[exp.Expr]:
     return [_requalify(n, alias) for n in nodes]
 

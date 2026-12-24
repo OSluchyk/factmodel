@@ -254,3 +254,67 @@ def test_fact_status_does_not_read_the_join_measured_on_its_join_match_alone(
     one = {"fan-out-employment-in-area": {"max_fan_out": 1, "rows_read": 5}}
     layer_model._intake(root, one, "representative", "2026-12-03")
     assert layer_model._classes(root)[join] == "measured"
+
+
+UNTIL = (
+    "visit.person_id = version.person_id AND visit.day >= version.valid_from"
+    " AND (visit.until IS NULL OR visit.until > version.valid_from)"
+)
+
+
+def _open_ended(tmp_path: Path, join: str) -> dict[str, Any]:
+    """Visits with an end day that may be empty, held against the versions of person 1."""
+    entities = {
+        "version": _entity("version", ["sk", "person_id", "valid_from", "valid_to", "kind"]),
+        "visit": _entity("visit", ["id", "person_id", "day", "until"], join),
+    }
+    docs, skipped = generate(entities, {}, {"db": "sqlite"})
+    assert skipped == []
+    probe = next(Probe.model_validate(d) for d in docs if d["probe_kind"] == "fan_out")
+    path = tmp_path / f"{uuid.uuid4().hex}.sqlite"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(
+            "CREATE TABLE version (sk INTEGER, person_id INTEGER, valid_from INTEGER,"
+            " valid_to INTEGER, kind INTEGER);"
+            "CREATE TABLE visit (id INTEGER, person_id INTEGER, day INTEGER, until INTEGER);"
+            "INSERT INTO version VALUES (1, 1, 0, 30, 0), (2, 1, 20, NULL, 0);"
+            # visit 1 ends before the second version begins; visit 2 has no end day
+            "INSERT INTO visit VALUES (1, 1, 25, 15), (2, 1, 25, NULL);"
+        )
+    (result,) = measure(f"sqlite:///{path}", [(probe.id, render(probe, "sqlite") or "")])
+    return dict(result["measurement"])
+
+
+def test_an_empty_source_field_the_join_gives_a_partner_is_counted(tmp_path: Path) -> None:
+    # the join text itself says what an empty end day meets: visit 2 meets both versions
+    assert _open_ended(tmp_path, UNTIL) == {"max_fan_out": 2, "rows_read": 2}
+    by_coalesce = (
+        "visit.person_id = version.person_id AND visit.day >= version.valid_from"
+        " AND COALESCE(visit.until, visit.day) > version.valid_from"
+    )
+    assert _open_ended(tmp_path, by_coalesce) == {"max_fan_out": 2, "rows_read": 2}
+    # in a plain comparison an empty end day meets nothing, and its set reads no row
+    plain = "visit.person_id = version.person_id AND visit.until > version.valid_from"
+    assert _open_ended(tmp_path, plain) == {"max_fan_out": 1, "rows_read": 1}
+
+
+def test_a_self_reference_does_not_ask_the_source_row_for_the_target_field(
+    tmp_path: Path,
+) -> None:
+    # NOT a <= b: only valid_from is read on the source row, so its empty valid_to is no bar
+    entities = {
+        "version": _entity(
+            "version",
+            ["sk", "person_id", "valid_from", "valid_to", "kind"],
+            "version.person_id = version.person_id AND NOT version.valid_from <= version.valid_to",
+            to="version",
+        )
+    }
+    docs, skipped = generate(entities, {}, {"db": "sqlite"})
+    assert skipped == []
+    probe = next(Probe.model_validate(d) for d in docs if d["probe_kind"] == "fan_out")
+    versions = "INSERT INTO version VALUES (1, 1, 0, 10, 0), (2, 1, 5, 8, 0), (3, 1, 20, NULL, 0)"
+    url = _sqlite(tmp_path / "db.sqlite", versions)
+    (result,) = measure(url, [(probe.id, render(probe, "sqlite") or "")])
+    # version 3 begins after the end of both others; version 1 begins after no end
+    assert result["measurement"] == {"max_fan_out": 2, "rows_read": 1}

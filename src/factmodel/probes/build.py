@@ -248,11 +248,14 @@ def fan_out_from(
     equality (D-051): the most target rows that one set of source values meets under ``on``.
 
     ``source_keys`` are the source fields ``on`` reads, over alias ``s``; a source row counts
-    when each holds a value and every source filter holds. ``rows_read`` is the number of
-    distinct sets of source values that met a target row: the ones that could have met two."""
+    when every source filter holds. A field that holds no value is a value of its set: the
+    join text may give such a row a partner (``s.until IS NULL OR ...``), and where it does
+    not, the set meets no row. ``rows_read`` is the number of distinct sets of source values
+    that met a target row: the ones that could have met two."""
     cols = [column("s", k) for k in source_keys]
-    keyed = exp.and_(_not_null(cols), *(f.copy() for f in source_filters))
-    values = exp.select(*cols).distinct().from_(table(source, "s")).where(keyed)
+    values = exp.select(*cols).distinct().from_(table(source, "s"))
+    if source_filters:
+        values = values.where(exp.and_(*(f.copy() for f in source_filters)))
     per_set = (
         exp.select(exp.alias_(_count(), "n"))
         .from_(values.subquery("s"))

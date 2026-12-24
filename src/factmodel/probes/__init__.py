@@ -121,8 +121,9 @@ def _expression_queries(
         return match, None
     if split.other:
         across = joins.across(join, source, target.id, "s", "t")
+        fields = joins.source_fields(join, source, target.id)
         return match, build.fan_out_from(
-            physical, target.physical_name, across, sorted(keyed), source_filters
+            physical, target.physical_name, across, fields, source_filters
         )
     target_keys = joins.aliased(tuple(right for _, right in split.pairs), "t")
     return match, build.fan_out_on(target.physical_name, target_keys, target_filters)

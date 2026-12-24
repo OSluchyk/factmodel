@@ -77,6 +77,7 @@ The records were curated once, for the first public release; the development his
 | [D-052](D-052-a-join-target-that-repeats.md) | An inclusion to a target that repeats is measured in two bounded cases and listed apart | accepted | 2026-12-24 |
 | [D-054](D-054-a-join-with-no-equality-is-counted-from-the-source.md) | A join with no equality between the ends is counted from the source too | accepted | 2026-12-24 |
 | [D-056](D-056-a-join-with-rows-known-to-meet-more-than-one.md) | A join with rows known to meet more than one target row repeats its source | accepted | 2026-12-24 |
+| [D-057](D-057-an-array-is-not-one-value.md) | A key, a join and an anchor name a field with one value per row | accepted | 2026-12-24 |
 | [D-058](D-058-a-column-that-repeats-is-a-foreign-entity-in-dbt.md) | A column known to repeat is a foreign entity in the dbt export | accepted | 2026-12-24 |
 
 D-003 and D-008 were withdrawn before the first release.

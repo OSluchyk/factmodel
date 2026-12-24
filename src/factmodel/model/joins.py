@@ -180,6 +180,30 @@ def condition(
     return exp.and_(*out)
 
 
+def across(text: str, source: str, target: str, source_alias: str, target_alias: str) -> exp.Expr:
+    """The expression without the conjuncts that read the source alone, with entity ids
+    replaced by table aliases: what a source row, already filtered, is held against (D-051)."""
+    out = []
+    for part in _conjuncts(_tree(text)):
+        node = part.copy()
+        if source == target:
+            inner = _comparison(node)
+            if not _owner(inner.expression):
+                continue
+            inner.set("this", _requalify(inner.this, source_alias))
+            inner.set("expression", _requalify(inner.expression, target_alias))
+        else:
+            if _owner(node) == {source}:
+                continue
+            for col in node.find_all(exp.Column):
+                col.set(
+                    "table",
+                    exp.to_identifier(source_alias if col.table == source else target_alias),
+                )
+        out.append(node)
+    return exp.and_(*out)
+
+
 def aliased(nodes: tuple[exp.Expr, ...], alias: str) -> list[exp.Expr]:
     return [_requalify(n, alias) for n in nodes]
 

@@ -72,7 +72,7 @@ fact propose joins --root tpch --source tpch-db --environment local --data-quali
 Output:
 
 ```text
-8 tables, 30 join candidates, 436 queries, 4.1 s: wrote drafts/tpch-db/joins.yaml
+8 tables, 30 join candidates, 469 queries, 4.1 s: wrote drafts/tpch-db/joins.yaml
 ```
 
 Ten of the candidates are foreign keys: the eight of the reference kit and the two the specification lists but the kit leaves out (`lineitem` to `part`, `lineitem` to `supplier`). The rest are coincidences of dense key ranges, and each record says so in its coverage: `l_linenumber` (1 to 7) is included in `n_nationkey` (0 to 24) with coverage 0.28, and `o_shippriority`, always 0, is a region key with coverage 0.2. At scale factor 1 the example finds 31 candidates with 385 queries, the ten foreign keys and 21 coincidences, each listed with its reason. Column names were not used: `l_linenumber = n_nationkey` and `n_regionkey = r_regionkey` are measured the same way, and only the note says that the second pair shares a suffix.

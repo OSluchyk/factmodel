@@ -260,8 +260,9 @@ class Status:
                 )
             if rows.reads is not None and rows.reads.unverified:
                 actions.append(
-                    f"write the join that picks the rows as layer {rows.layer} declares it in "
-                    f"the {len(rows.reads.unverified)} unverified references, or check by hand "
+                    f"write the join that picks the rows as layer {rows.layer} declares it, "
+                    "and keep no row it leaves out, in the "
+                    f"{len(rows.reads.unverified)} unverified references, or check by hand "
                     "that each reads the right rows"
                 )
         if self.no_row_count:

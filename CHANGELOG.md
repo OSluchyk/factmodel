@@ -12,6 +12,14 @@ Newest first. Every entry says what changed and why.
 
   The gate does not stop such a join: `fact check` passes as before. A defect fix (D-018), no schema change.
 
+- **A reference that keeps the versions no fact meets is named as unverified (D-066, #219).** The check of D-062 asked whether a reference holds the join that picks the rows of an entity. A reference can hold it as the layer declares it and keep the rows the join leaves out: `person LEFT JOIN visit`, or `NOT EXISTS` over the join. On 2,000 made-up persons "persons with no visit" gave 4,015 versions for 1,736 persons; the consumer with the same query agreed, the run was proven, the gate passed, and no line named the item. Now such an item is `unverified`, with the reason `the query keeps the rows of person that no row of visit meets`, in `fact equivalence run`, its report, `fact status` and the `not checked` line of the gate. It is a warning: the outcome stands, and no run or gate fails on it.
+
+  What decides is whether such a row can change the answer, not the kind of the join. An inner join, a `LEFT JOIN` from `visit`, and an outer join with a later condition that takes the row out again (`visit.id IS NOT NULL`, `visit.amount > 10`, `COUNT(visit.id) > 0`) are asked nothing. The query is followed on its text, so some right references are named: a sum by state over `person LEFT JOIN visit` is right in its totals and may show a state that no visit meets. A form the check does not read is named with a reason of its own.
+
+  What changes for a model that exists: nothing before a layer states `rows: picked_by_join`, which no released version reads. Ask a question about things without a fact in a layer that reads the entity with `rows: current` or `rows: all_versions`.
+
+  Open limits: a second read of the entity without the join, by another alias, in a branch of a `UNION` or as the list that `EXCEPT` or `NOT IN` takes from, is not seen (#220). The consumer's own SQL is not read.
+
 - **The list of changes between two releases no longer misses a change of a field that shares its name with a nested one (#13).** `fact check --release --previous` and `fact release --previous` looked a field up by its name or its path and took the first that fits. With a nested field `meta.GenreId` written before the top-level `GenreId`, a type that went from INTEGER to BIGINT under a kept join gave `no change of the classes compared`. A join on a nested field, `track.meta.GenreId = genre.GenreId`, was read as a field `GenreId` of an entity `meta`, so no change of that field was listed, in either order.
 
   Now a field is found by its address, the path of a nested field and the name of a top-level one, and a text of a layer or a join is read as the gate reads it. The line names the address: `field track.meta.GenreId (named by join track.to-genre): type`. A nested field that nothing in the layer names stays out of the list. When a top-level field leaves its entity and a nested one of the same name stays, the list says `no longer in the entity`.
@@ -113,7 +121,7 @@ Newest first. Every entry says what changed and why.
 
   What changes for a model that exists: nothing before a layer states `rows: picked_by_join`, which no released version reads. In a layer that does, write the join in each reference as the layer declares it. For a question about every version, make a layer of its own that says `rows: all_versions` on the entity (D-063, above).
 
-  Open limits: the trace does not compare conditions, so a join on the identifier alone, which reads every version, is only named as unverified. It reads the query as a whole: a reference that holds the join in one place and reads the entity alone in another, by a second alias, in a subquery or in a branch of a `UNION`, passes. So does one whose outer join keeps the versions no row meets, one with the join in a `NOT EXISTS`, and one with a condition beside the join. The consumer's own SQL is not read.
+  Open limits: the trace does not compare conditions, so a join on the identifier alone, which reads every version, is only named as unverified. It reads the query as a whole: a reference that holds the join in one place and reads the entity alone in another, by a second alias, in a subquery or in a branch of a `UNION`, passes. So does one with a condition beside the join. The consumer's own SQL is not read.
 
   A reference that gives two tables of one `SELECT` the same alias ended `fact equivalence run` with a traceback. The trace now takes it as SQL it cannot read.
 

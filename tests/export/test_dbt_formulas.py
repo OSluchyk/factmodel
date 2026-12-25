@@ -96,6 +96,11 @@ def test_of_two_equal_measures_the_last_is_read(tmp_path: Path) -> None:
     assert _metric(result) == ("again * 2", ["again"])
 
 
+def test_quotes_on_the_entity_change_no_match(tmp_path: Path) -> None:
+    result = _export(tmp_path, LINE, _formula('SUM("invoice_line".UnitPrice) * 2'))
+    assert _metric(result) == ("line_price * 2", ["line_price"])
+
+
 def test_a_comment_changes_no_match(tmp_path: Path) -> None:
     line = (*LINE[:3], "invoice_line.UnitPrice -- in dollars", LINE[4])
     text = "SUM(/* the price */ invoice_line.UnitPrice) * 2"
@@ -137,8 +142,16 @@ def test_a_formula_wholly_over_another_entity_than_its_grain_is_not_exported(
         # read by their first column
         ("count_distinct", "COUNT(DISTINCT invoice_line.Quantity, invoice_line.InvoiceLineId)"),
         ("min", "MIN(invoice_line.Quantity, invoice_line.UnitPrice)"),
-        # no aggregation of a measure at all
+        # another aggregation, or a call that a measure has no place for
         ("sum", "STDDEV(invoice_line.Quantity)"),
+        ("sum", "SUM(invoice_line.Quantity ORDER BY invoice_line.UnitPrice)"),
+        ("count", "COUNT(DISTINCT invoice_line.Quantity ORDER BY invoice_line.UnitPrice)"),
+        ("max", "MAX(invoice_line.Quantity HAVING MAX invoice_line.UnitPrice)"),
+        ("sum", "SUM(invoice_line.Quantity LIMIT 3)"),
+        ("sum", "SUM(invoice_line.Quantity) IGNORE NULLS"),
+        ("sum", "SUM(invoice_line.Quantity) RESPECT NULLS"),
+        ("sum", "SUM(SUM(invoice_line.Quantity))"),
+        ("sum", "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY invoice_line.Quantity)"),
     ],
 )
 def test_an_aggregate_is_matched_whole(tmp_path: Path, aggregation: str, text: str) -> None:
@@ -244,6 +257,18 @@ NO_FIELD = (
             "COUNT(invoice_line.InvoiceLineId)",
         ),
         (
+            "COUNT(invoice_line.*)",
+            NO_FIELD.format("COUNT(invoice_line.*)"),
+            ("count", "invoice_line.InvoiceLineId"),
+            "COUNT(invoice_line.InvoiceLineId)",
+        ),
+        (
+            "COUNT_BIG(*)",  # not known as an aggregate
+            NO_FIELD.format("COUNT_BIG(*)"),
+            ("count", "invoice_line.InvoiceLineId"),
+            "COUNT(invoice_line.InvoiceLineId)",
+        ),
+        (
             "SUM(1)",
             NO_FIELD.format("SUM(1)"),
             ("count", "invoice_line.InvoiceLineId"),
@@ -259,6 +284,12 @@ def test_the_note_says_what_to_write_instead(
     more = ("added", "invoice_line", *added, "not_applicable")
     followed = _export(tmp_path / "b", LINE, more, _formula(formula.format(instead)))
     assert _metric(followed) == ("line_price / added", ["line_price", "added"])
+
+
+def test_a_field_with_the_name_of_a_metric_is_no_metric(tmp_path: Path) -> None:
+    text = "SUM(invoice_line.UnitPrice) * invoice_line.line_price"
+    why = _why(_export(tmp_path, LINE, _formula(text)))
+    assert why.startswith("invoice_line.line_price stands outside the aggregates ")
 
 
 def test_the_note_names_no_nested_key_field(tmp_path: Path) -> None:

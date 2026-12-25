@@ -798,15 +798,9 @@ def export(model: Model, layer_id: str) -> Export:
     return out
 
 
-# the aggregate call of a measure, as a formula writes it
-CALL = {
-    "sum": "SUM({})",
-    "count": "COUNT({})",
-    "count_distinct": "COUNT(DISTINCT {})",
-    "avg": "AVG({})",
-    "min": "MIN({})",
-    "max": "MAX({})",
-}
+# what may stand in or around an aggregate call and changes what it reads
+INSIDE = (exp.Distinct, exp.Order, exp.Limit, exp.HavingMax)
+AROUND = (exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
 
 
 def _predicates(layer: Layer, measure: Measure) -> list[str]:
@@ -817,12 +811,24 @@ def _predicates(layer: Layer, measure: Measure) -> list[str]:
     return [p for p in found if p and measure.suppressed != "include"]
 
 
-def _call(aggregate: str) -> str:
-    """An aggregate call over the columns of one table, without its comments."""
-    return unqualified(sqlglot.parse_one(aggregate).sql(comments=False))
+def _call(node: exp.Expr) -> str:
+    """The text of an aggregate call over the columns of one table, without its comments."""
+    node = node.copy()
+    for column in node.find_all(exp.Column):
+        column.set("table", None)
+    return node.sql(comments=False)
 
 
-def _no_measure(node: exp.AggFunc, entity: Entity) -> str:
+def _computed(measure: Measure) -> exp.Expr:
+    """The aggregate call that a measure computes, as a formula writes it."""
+    inner = sqlglot.parse_one(measure.expression)
+    if measure.aggregation == "count_distinct":
+        return exp.Count(this=exp.Distinct(expressions=[inner]))
+    kinds = {"sum": exp.Sum, "count": exp.Count, "avg": exp.Avg, "min": exp.Min, "max": exp.Max}
+    return kinds[measure.aggregation](this=inner)
+
+
+def _no_measure(node: exp.Expr, entity: Entity) -> str:
     """Why no measure of the entity gives an aggregate, and what to write instead."""
     aggregate = node.sql(comments=False)
     if node.find(exp.Star) or not node.find(exp.Column):
@@ -831,13 +837,14 @@ def _no_measure(node: exp.AggFunc, entity: Entity) -> str:
             f"a measure has to name a field, and {aggregate} names none; to count the rows, write "
             f"COUNT({entity.id}.{key}) in the formula and add a measure for it"
         )
-    if isinstance(node, exp.Sum | exp.Count | exp.Avg | exp.Min | exp.Max):
-        inner = node.this.expressions[0] if isinstance(node.this, exp.Distinct) else node.this
-        possible = [_call(call.format(inner.sql(comments=False))) for call in CALL.values()]
-        if _call(aggregate) in possible:
-            return f"no measure of {entity.id} gives {aggregate}; add one"
+    inner = node.this
+    if isinstance(node, exp.Count) and isinstance(inner, exp.Distinct):
+        inner = inner.expressions[0] if len(inner.expressions) == 1 else inner
+    known = isinstance(node, exp.Sum | exp.Count | exp.Avg | exp.Min | exp.Max)
+    if known and not (node.expressions or isinstance(inner, INSIDE) or inner.find(exp.AggFunc)):
+        return f"no measure of {entity.id} gives {aggregate}; add one"
     return (
-        f"a measure is the {', '.join(CALL)} of one expression, and {aggregate} is none of them; "
+        f"a measure is the {', '.join(AGG)} of one expression, and {aggregate} is none of them; "
         "write the formula with those where they can say it, this export has no other form for it"
     )
 
@@ -862,15 +869,14 @@ def _over_metrics(
     known: dict[str, list[Measure]] = {}
     for other in layer.measures or []:
         read = {other.grain.entity, *entities_in(other.expression)}
-        if other.aggregation in CALL and read == {grain}:
-            call = _call(CALL[other.aggregation].format(other.expression + "\n"))
-            known.setdefault(call, []).append(other)
+        if other.aggregation in AGG and read == {grain}:
+            known.setdefault(_call(_computed(other)), []).append(other)
     filters = _predicates(layer, measure)
     used: list[exp.Column] = []
 
-    def metric(node: exp.AggFunc) -> str:
+    def metric(node: exp.Expr) -> str:
         aggregate = node.sql(comments=False)
-        same = known.get(_call(aggregate), [])
+        same = known.get(_call(node), [])
         if not same:
             raise _Refused(_no_measure(node, entity))
         same = [other for other in same if _predicates(layer, other) == filters]
@@ -899,7 +905,9 @@ def _over_metrics(
                 "inside the aggregate, as in SUM(CASE WHEN ... THEN ... END), and add a measure "
                 "for that aggregate"
             )
-        if not isinstance(node, exp.AggFunc):
+        if isinstance(node, exp.Star) and node.parent:  # in a function not known to aggregate
+            raise _Refused(_no_measure(node.parent, entity))
+        if not isinstance(node, (exp.AggFunc, *AROUND)):
             return node
         used.append(exp.column(metric(node)))
         return used[-1]

@@ -11,6 +11,7 @@ import sqlglot
 from sqlglot import exp
 
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
+from factmodel.core import roles
 from factmodel.core.status import effective_status
 from factmodel.model import uses
 from factmodel.model.loader import Model
@@ -29,18 +30,14 @@ class ExportError(ValueError):
 
 
 def layer_of(model: Model, layer_id: str) -> Layer:
-    """The layer, when every join, predicate and expression of it reads. A current-row rule is
-    carried as text and not read here, as the gate does not read it either. A layer with a role
-    is refused: an export with one table for two roles would lose which rows each reads."""
+    """The layer, when each name it gives an entity says which rows it means, and every join,
+    predicate and expression of it reads. A current-row rule is carried as text and not read here,
+    as the gate does not read it either."""
     layer = model.layers.get(layer_id)
     if layer is None:
         raise ExportError(f"layer {layer_id!r} not found")
-    if layer.reads_by_role:
-        named = ", ".join(f"{e.role} ({e.entity})" for e in layer.entities if e.role)
-        raise ExportError(
-            f"layer {layer_id!r} reads an entity in a role: {named}; no exporter writes roles "
-            "yet (D-063)"
-        )
+    for code, _, message in roles.unclear(model, layer):
+        raise ExportError(f"layer {layer_id!r}: {message} [{code}]")
     for unread in uses.read(layer, model.entities).unread:
         if not unread.part.startswith("current row rule"):
             raise ExportError(f"layer {layer_id!r}: {unread.part} does not read: {unread.reason}")

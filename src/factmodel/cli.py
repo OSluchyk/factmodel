@@ -914,6 +914,11 @@ def equivalence_run(
             f"unverified (D-062): {', '.join(result.picked.unverified)}; the trace cannot tell "
             "whether the reference reads only the rows of an entity that its join picks"
         )
+    if result.roles is not None and result.roles.unverified:
+        typer.echo(
+            f"unverified (D-063): {', '.join(result.roles.unverified)}; the trace cannot tell "
+            "whether the reference reads only the rows that the current-row rule of a role leaves"
+        )
     if result.regressions:
         typer.echo(f"regressions against the accepted run: {', '.join(result.regressions)}")
     if result.unexplained():

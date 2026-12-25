@@ -1,0 +1,78 @@
+{
+  "layers": {
+    "employment": {
+      "counts": {
+        "all": {
+          "error": 0,
+          "fail": 0,
+          "pass": 3
+        },
+        "same_count": {
+          "error": 0,
+          "fail": 0,
+          "pass": 0
+        },
+        "same_predicate": {
+          "error": 0,
+          "fail": 0,
+          "pass": 0
+        },
+        "same_rows": {
+          "error": 0,
+          "fail": 0,
+          "pass": 3
+        }
+      },
+      "coverage": {
+        "elements": 10,
+        "exercised": 10,
+        "no_passing_item": [],
+        "not_evaluated": [],
+        "not_exercised": [],
+        "not_found_as_written": [],
+        "tested": [
+          "entity employment",
+          "entity area_in_year",
+          "entity current_area",
+          "entity area_version",
+          "join employment.in-area",
+          "join employment.in-current-area",
+          "concept area",
+          "concept area_now",
+          "measure (weak) employment",
+          "measure (weak) versions"
+        ],
+        "tested_by_no_row_only": [],
+        "unresolved_items": 0
+      },
+      "fingerprint": {
+        "consumer": "cfc5e000c7f994c9b4bc58f744f2666944ed141f9f393c18cdc898bdd5d7f005",
+        "corpus": "8760a3c6dca5bdbc62a7f2ca1ce31978d9b54f6590fc73ef94d19f55687a6d04",
+        "layer": "d6419a3d67365125f755dcfb2bb4ee7486e5ee4951c90a5766eeeb4bf3bca337",
+        "physical": "2a88ac129919f68f1828290d8edf130a0acb16a1508609385be42e8db2f31ee2",
+        "scheme": 1
+      },
+      "items": {
+        "by-title": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "by-title-now": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "versions": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        }
+      },
+      "proven": true,
+      "share": 1.0,
+      "threshold": 0.9,
+      "unexplained": []
+    }
+  }
+}

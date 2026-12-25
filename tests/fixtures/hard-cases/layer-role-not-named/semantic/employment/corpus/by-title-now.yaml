@@ -1,0 +1,10 @@
+id: by-title-now
+request:
+  kind: total
+  by: area_now
+reference: >-
+  SELECT current_area.area_title, SUM(employment.employment)
+  FROM employment LEFT JOIN areas AS current_area
+  ON employment.area_code = current_area.area_code AND current_area.valid_to IS NULL
+  GROUP BY current_area.area_title
+mode: same_rows

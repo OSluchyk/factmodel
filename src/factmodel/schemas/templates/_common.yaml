@@ -30,6 +30,12 @@ $defs:
     description: "<entity-id>.<field name or path>"
     type: string
     pattern: "^[a-z0-9][a-z0-9_-]{0,63}(\\.[^\\s.]+)+$"
+  role:
+    description: >-
+      A name a layer reads an entity by. It is the alias of the table in SQL, so it is a plain SQL
+      name (D-063).
+    type: string
+    pattern: "^[a-z][a-z0-9_]{0,63}$"
   relationship_ref:
     description: "<entity-id>.<relationship-key> (D-002)"
     type: string

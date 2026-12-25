@@ -140,7 +140,7 @@ class _Join:
 
 def _joins(model: Model, layer: Layer, out: Export) -> list[_Join]:
     found = []
-    for ref in layer.joins or []:
+    for ref in layer.join_names:
         entity, rel = model.relationships[ref]
         parsed = joins.parse(rel.join) if isinstance(rel.join, str) else None
         if parsed is None or parsed.expression or len(parsed.columns) != 2:
@@ -585,7 +585,7 @@ def _read_by_rule(
             name += "_rows"
         source = "{{ ref('" + entity.id + "') }}" + alias
         read[entity.id] = rule, name, f"select *\nfrom {source}\nwhere {condition}\n"
-    joined = {ref: model.relationships[ref] for ref in layer.joins or []}
+    joined = {ref: model.relationships[ref] for ref in layer.join_names}
     ends = {ref: {source.id, *rel.targets} for ref, (source, rel) in joined.items()}
     for entity_id, why in refused.items():
         with_it = [f"join {ref}" for ref in sorted(ends) if entity_id in ends[ref]]
@@ -599,7 +599,7 @@ def _read_by_rule(
     out.warnings += out.left_out
     kept = {
         "entities": [e for e in layer.entities if e.entity not in refused],
-        "joins": [ref for ref in layer.joins or [] if not ends[ref] & set(refused)],
+        "joins": [ref for ref in layer.join_names if not ends[ref] & set(refused)],
         "measures": [m for m in layer.measures or [] if m.grain.entity not in refused],
     }
     return layer.model_copy(update=kept), read

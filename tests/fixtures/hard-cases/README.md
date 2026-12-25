@@ -45,6 +45,11 @@ Small model repositories for what public datasets do not show. Each folder holds
 | [`layer-rows-all-versions`](layer-rows-all-versions/README.md) | - (D-063) | pass |
 | [`layer-rows-not-versions`](layer-rows-not-versions/README.md) | - (D-063) | layers |
 | [`layer-version-grain`](layer-version-grain/README.md) | - (D-063) | layers |
+| [`layer-roles`](layer-roles/README.md) | - (D-053, D-063) | pass |
+| [`layer-role-conflict`](layer-role-conflict/README.md) | - (D-053) | layers |
+| [`layer-role-unknown`](layer-role-unknown/README.md) | - (D-053) | layers |
+| [`layer-role-without-its-rule`](layer-role-without-its-rule/README.md) | - (D-063) | layers |
+| [`layer-role-not-named`](layer-role-not-named/README.md) | - (D-063) | layers |
 | [`layer-repeat-answered`](layer-repeat-answered/README.md) | - (D-060) | pass |
 | [`layer-repeat-unanswered`](layer-repeat-unanswered/README.md) | - (D-060) | layers |
 | [`layer-other-grain-answered`](layer-other-grain-answered/README.md) | - (D-064) | pass |

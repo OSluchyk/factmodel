@@ -30,7 +30,7 @@ You read a release (or a model repository) as a consumer: you write SQL, a promp
 
 ## Rules
 
-- Apply the current-row rule of every entity that lists one. An entity whose line says `rows picked by <join>` has none in this layer: read it through that join only, never alone (D-053).
+- Apply the current-row rule of every entity that lists one. An entity whose line says `rows picked by <join>` has none in this layer: read it through that join only, never alone (D-053). A line `<role> (role of <entity>)` is one of the ways the layer reads that entity: give the table the role as its alias, and apply the rows, the joins and the filters of that line to it alone.
 - Apply every required concept and every default filter the layer lists; a measure with `suppressed: exclude` reports its companion next to it.
 - Never join through an `unresolved` relationship and never sum a measure whose aggregation is `none`.
 - A fact you cannot find in the release is not in the model: ask the owner, never guess.

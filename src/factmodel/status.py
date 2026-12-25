@@ -25,7 +25,7 @@ from factmodel.equivalence.corpus import CorpusError, read_corpus
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
 from factmodel.model.loader import Model, inspect_model
-from factmodel.model.types import EvidenceRecord, Layer, Probe
+from factmodel.model.types import EvidenceRecord, Layer, LayerEntity, Probe
 from factmodel.probes.build import ROWS_READ, rows_read
 from factmodel.probes.intake import in_range
 from factmodel.sync import alignment
@@ -176,6 +176,29 @@ class PickedRows:
         )
 
 
+@dataclass(frozen=True)
+class RolesRead:
+    """How the references of a layer read the entities it reads in roles (D-063). Read from the
+    files; nothing is run. The gate fails a ``reviewed`` layer whose accepted run counts as passed
+    a reference that names no role, or reads one without its current-row rule; one that is
+    unverified fails nothing."""
+
+    layer: str
+    status: str
+    roles: tuple[str, ...]  # '<role> (role of <entity>)'
+    reads: harness.RoleReads | None  # None when the corpus was not read
+    why: str | None  # why it was not
+
+    def line(self) -> str:
+        head = f"{self.layer} ({self.status}): "
+        if self.reads is None:
+            return head + f"references not checked: {self.why}"
+        return head + (
+            f"references that name no role {len(self.reads.unnamed)}; without the rule "
+            f"{len(self.reads.missing)}; unverified {len(self.reads.unverified)}"
+        )
+
+
 @dataclass
 class Status:
     issues: int = 0
@@ -193,6 +216,7 @@ class Status:
     repeated: list[RepeatedMeasures] = field(default_factory=list)
     other_grain: list[OtherGrain] = field(default_factory=list)
     picked: list[PickedRows] = field(default_factory=list)
+    roles: list[RolesRead] = field(default_factory=list)
     alignments: list[str] = field(default_factory=list)
 
     @property
@@ -255,8 +279,8 @@ class Status:
                 actions.append(
                     f"correct the {len(rows.reads.missing)} references of layer {rows.layer} that "
                     "read an entity without the join that picks its rows: read it through that "
-                    "join; for a question about every version, make a layer of its own that "
-                    "says rows: all_versions on the entity"
+                    "join; for a question about every version, make a layer or a role of its "
+                    "own that says rows: all_versions"
                 )
             if rows.reads is not None and rows.reads.unverified:
                 actions.append(
@@ -264,6 +288,21 @@ class Status:
                     "and keep no row it leaves out, in the "
                     f"{len(rows.reads.unverified)} unverified references, or check by hand "
                     "that each reads the right rows"
+                )
+        for read_as in self.roles:
+            if read_as.reads is not None and (
+                wrong := {**read_as.reads.unnamed, **read_as.reads.missing}
+            ):
+                actions.append(
+                    f"correct the {len(wrong)} references of layer {read_as.layer} that do not say "
+                    "which rows they read: give each table of an entity in several roles one of "
+                    "them as its alias, and apply the current-row rule of a role that has one"
+                )
+            if read_as.reads is not None and read_as.reads.unverified:
+                actions.append(
+                    f"write the current-row rule of a role as layer {read_as.layer} writes it, and "
+                    f"keep no row it leaves out, in the {len(read_as.reads.unverified)} unverified "
+                    "references, or check by hand that each reads the right rows"
                 )
         if self.no_row_count:
             actions.append(
@@ -334,6 +373,18 @@ class Status:
                     ("unverified", rows.reads.unverified),
                 ):
                     out += [f"    {kind}: {k}: {'; '.join(why)}" for k, why in found.items()]
+        if self.roles:  # only a model with a layer that names a role has the block
+            out.append(f"layers that read an entity in a role: {len(self.roles)}")
+        for read_as in self.roles:
+            out.append(f"  {read_as.line()}")
+            out += [f"    {role}" for role in read_as.roles]
+            if read_as.reads is not None:
+                for kind, found in (
+                    ("no role", read_as.reads.unnamed),
+                    ("without the rule", read_as.reads.missing),
+                    ("unverified", read_as.reads.unverified),
+                ):
+                    out += [f"    {kind}: {k}: {'; '.join(why)}" for k, why in found.items()]
         if self.alignments:  # only a model that compared two sources has the block
             out.append(f"sources compared (fact sync --against): {len(self.alignments)}")
             out += [f"  {line}" for line in self.alignments]
@@ -347,30 +398,51 @@ class Status:
         return out
 
 
+def _traced(root: Path, model: Model, layer: Layer) -> tuple[dict[str, tracing.Trace], str | None]:
+    """The trace of each reference in the corpus of a layer, and why there is none. The corpus is
+    read as it is now, for a ``draft`` layer too; one named by a pin is not opened."""
+    folder = prints.corpus_folder(root, model, layer)
+    if prints.pinned(model, layer):
+        return {}, "the corpus is named by a pin and is not opened"
+    if folder is None or not folder.is_dir():
+        return {}, "the layer has no corpus"
+    try:
+        items = read_corpus(folder)
+    except CorpusError:
+        return {}, "the corpus does not read"
+    return {i.id: tracing.trace(i.reference, layer, model) for i in items}, None
+
+
 def picked(root: Path, model: Model) -> list[PickedRows]:
     """Each layer with an entity whose rows a join picks, with the references of its corpus
-    that do not read it through that join, or that cannot be told to (D-062). The corpus is
-    read as it is now, for a ``draft`` layer too; one named by a pin is not opened."""
+    that do not read it through that join, or that cannot be told to (D-062)."""
     out = []
     for layer_id, layer in sorted(model.layers.items()):
         if not tracing.picked_entities(layer):
             continue
-        folder = prints.corpus_folder(root, model, layer)
-        reads, why = None, None
-        if prints.pinned(model, layer):
-            why = "the corpus is named by a pin and is not opened"
-        elif folder is None or not folder.is_dir():
-            why = "the layer has no corpus"
-        else:
-            try:
-                items = read_corpus(folder)
-            except CorpusError:
-                why = "the corpus does not read"
-            else:
-                traced = {i.id: tracing.trace(i.reference, layer, model) for i in items}
-                reads = harness.picked_reads(layer, model, traced)
+        traced, why = _traced(root, model, layer)
+        reads = harness.picked_reads(layer, model, traced) if why is None else None
         out.append(PickedRows(layer_id, layer.status, reads, why))
     return out
+
+
+def roles_read(root: Path, model: Model) -> list[RolesRead]:
+    """Each layer that names a role, with its roles and the references of its corpus that name
+    none, that read one without its current-row rule, or that cannot be told to (D-063)."""
+    out = []
+    for layer_id, layer in sorted(model.layers.items()):
+        if not layer.reads_by_role:
+            continue
+        traced, why = _traced(root, model, layer)
+        reads = harness.role_reads(layer, traced) if why is None else None
+        named = tuple(_named(item) for item in layer.entities if item.role)
+        out.append(RolesRead(layer_id, layer.status, named, reads, why))
+    return out
+
+
+def _named(item: LayerEntity) -> str:
+    """An item of a layer by the name the layer reads it by, with the entity of a role."""
+    return f"{item.role} (role of {item.entity})" if item.role else item.entity
 
 
 def _same_version(pin: str, current: str, source_kind: str) -> bool:
@@ -415,7 +487,7 @@ def status(root: Path) -> Status:
     out.accepted_runs = accepted_runs(root, model)
     out.versions = versions(model)
     out.every_version = [
-        f"{layer_id}: {item.entity}"
+        f"{layer_id}: {_named(item)}"
         for layer_id, layer in sorted(model.layers.items())
         for item in layer.entities
         if item.all_versions
@@ -423,6 +495,7 @@ def status(root: Path) -> Status:
     out.repeated = repeated(model)
     out.other_grain = other_grain(model)
     out.picked = picked(root, model)
+    out.roles = roles_read(root, model)
     out.alignments = alignment.summaries(root.resolve())
     return out
 
@@ -442,7 +515,7 @@ def versions(model: Model) -> list[str]:
             rule = item.current_row_rule or entity.keys.current_row_rule
             if entity.keys.versioned and not rule:
                 out.append(
-                    f"{layer_id}: {item.entity} holds more than one row per thing "
+                    f"{layer_id}: {_named(item)} holds more than one row per thing "
                     f"(versions: {entity.keys.versions}) and has no current-row rule"
                 )
     return out
@@ -690,14 +763,15 @@ def _tests(probes: Mapping[str, Probe], kind: str, fact: str | None) -> list[Pro
 
 def _elements(model: Model, layer: Layer) -> tuple[list[tuple[str, str]], list[layer_uses.Unread]]:
     """(kind, id) of each field, key, join, rollup and current-row rule the layer uses, once,
-    and the parts not read. The rule of an entity whose rows a join picks, or of which the
-    layer reads every version, is not used."""
+    and the parts not read. Each is one of the files: a role has the fields, the rule and the probes
+    of its entity, and a join between roles those of its relationship. The rule of an entity whose
+    rows a join picks, or of which the layer reads every version, is not used."""
     read = layer_uses.read(layer, model.entities)
     found = [("field", ref) for ref in dict.fromkeys(u.field for u in read.uses)]
     unread = list(read.unread)
     not_read = {u.part for u in unread}
     # a join the reader cannot read is not read, and neither is its target key
-    readable = [ref for ref in layer.joins or [] if f"join {ref}" not in {u.part for u in unread}]
+    readable = [ref for ref in layer.relationships if f"join {ref}" not in not_read]
     for ref in readable:
         key = _target_key(model, ref)
         if key is None:
@@ -714,7 +788,7 @@ def _elements(model: Model, layer: Layer) -> tuple[list[tuple[str, str]], list[l
             continue  # the join above picks its rows and has probes of its own, or all are read
         entity = model.entities.get(item.entity)
         rule = item.current_row_rule or (entity.keys.current_row_rule if entity else None)
-        if rule and f"current row rule of {item.entity}" not in not_read:
+        if rule and f"current row rule of {item.name}" not in not_read:
             found.append(("current row rule", item.entity))
     return list(dict.fromkeys(found)), unread
 

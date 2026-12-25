@@ -1,0 +1,46 @@
+kind: layer
+id: employment
+purpose: Employment by the title an area had in the year of the row, and by the one it has now.
+consumer: employment-sql
+status: draft
+entities:
+- entity: employment
+  current_row_rule: null
+- entity: areas
+  role: area_in_year
+  rows: picked_by_join
+  current_row_rule: null
+- entity: areas
+  role: current_area
+  rows: current
+  current_row_rule: valid_to IS NULL
+- entity: areas
+  role: area_version
+  rows: all_versions
+  current_row_rule: null
+joins:
+- {join: employment.in-area, to: area_in_year}
+- {join: employment.in-current-area, to: area_now}
+concepts:
+- id: area
+  meaning: The title the area had in the year of the row.
+  field: area_in_year.area_title
+- id: area_now
+  meaning: The title the area has now.
+  field: current_area.area_title
+measures:
+- id: employment
+  meaning: Employees, summed over the rows selected.
+  expression: employment.employment
+  aggregation: sum
+  grain: {entity: employment, fields: [area_code, industry_code, year]}
+  time: {field: employment.year, granularity: year}
+  suppressed: not_applicable
+  hazards: [H-0001]
+- id: versions
+  meaning: Changes of areas the table keeps.
+  expression: area_version.area_code
+  aggregation: count
+  grain: {entity: area_version, fields: [area_code, valid_from]}
+  suppressed: not_applicable
+hazards: [H-0001]

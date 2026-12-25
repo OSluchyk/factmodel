@@ -1,0 +1,435 @@
+"""How a query reads an entity that the layer reads in roles (D-063, items 9 and 10).
+
+``bind`` writes each table of such an entity under the name of its role, so the trace reads a role
+as an entity of its own. A role is the alias of its table. Where the layer reads an entity in one
+way only, its table is read that way under any alias. A table under an alias that names none of
+several roles does not say which rows it means, and is left as it is.
+
+``rules`` asks of each table in a role that is read by the current-row rule whether the query
+applies the rule to it. A rule written as the model has it is followed through the query like the
+join of a picked entity (``unmet``): it counts only where a row it leaves out can not reach the
+answer. A query that tests no field of the rule does not apply it. Any other form is not judged.
+"""
+
+from collections.abc import Callable, Iterable, Iterator
+from itertools import count
+from typing import Protocol
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.optimizer.scope import Scope
+
+from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
+from factmodel.model.types import Layer, LayerEntity
+
+SAID = "factmodel_said"  # on a table that ``bind`` renamed: what the query names it
+IN_A_RULE = "factmodel_rule"  # on a table that stands in the current-row rule of its entity
+ROW = "row_of_the_role"  # stands for the table a rule is about, in the text of a condition
+# a column under one of these can decide which rows a query reads or what it makes of them
+DECIDING = (
+    *(exp.Where, exp.Join, exp.Having, exp.Qualify, exp.Filter, exp.Window),
+    *(exp.Predicate, exp.Connector, exp.Not, exp.Case, exp.If, exp.Nullif),
+    *(exp.ArgMax, exp.ArgMin, exp.Intersect, exp.Except),
+)
+# with one of these a SELECT gives the first rows of its order
+FIRST_ROWS = ("limit", "offset", "distinct")
+
+# what a query does with the current-row rule of a role
+APPLIED = ""
+NO_RULE = "it is read, and no condition is on a field of its current-row rule"
+OTHERWISE = "it is read, and its current-row rule is not applied to the table as the model has it"
+KEPT = "it is read, and the query keeps rows that its current-row rule leaves out"
+UNFOLLOWED = (
+    "it is read, and the trace cannot tell whether the query keeps rows its rule leaves out"
+)
+HIDDEN = "it is named in a part of the reference the trace does not follow"
+UNREAD_RULE = "it is read, and the trace cannot read its current-row rule"
+
+EntityOf = Callable[[exp.Table], str | None]
+IsTableOf = Callable[[exp.Table, str], bool]  # whether a table of that name is that of an entity
+
+
+class Columns(Protocol):
+    """What the trace knows of the columns of a query."""
+
+    def source(self, scope: Scope, name: str) -> object | None:
+        """The table, or the query, that a name stands for in a SELECT."""
+
+    def places(self, scope: Scope, column: exp.Column) -> frozenset[tuple[int, str]] | None:
+        """The tables, by ``id``, and their fields a column takes its value from; None when that
+        is not known."""
+
+
+def bind(
+    tree: exp.Expr,
+    layer: Layer,
+    entity_of: EntityOf,
+    is_table_of: IsTableOf,
+    said: Callable[[exp.Table], object],
+) -> tuple[str, ...]:
+    """Name each table of ``tree`` by the role it is read in, in place, and give the entities of
+    the tables whose role the query does not say. ``said`` is what the query names a table; it is
+    kept on each table that gets another name. A CTE or another table whose own name is that of a
+    role gets another one, so that the name stands for the role alone."""
+    items: dict[str, list[LayerEntity]] = {}
+    for item in layer.entities:
+        items.setdefault(item.entity, []).append(item)
+    taken = {item.name for item in layer.entities}
+    fresh = _fresh({ident.name for ident in tree.find_all(exp.Identifier)} | taken)
+    renamed: dict[int, str] = {}  # a CTE -> its name
+    unnamed = set()
+    for table in list(tree.find_all(exp.Table)):
+        alias = table.alias_or_name
+        cte = _cte_of(table)
+        if cte is not None:
+            if cte.alias in taken and id(cte) not in renamed:
+                renamed[id(cte)] = fresh(cte.alias)
+            if id(cte) in renamed:
+                _rename(table, renamed[id(cte)], alias)
+            continue
+        entity = entity_of(table)
+        listed = items.get(entity or "", [])
+        named = any(item.role for item in listed)
+        role = None
+        if in_a_rule := named and _in_its_rule(table, listed, entity_of, is_table_of):
+            table.meta[IN_A_RULE] = True
+        else:
+            role = next((item for item in listed if item.name == alias), None)
+            if role is None and len(listed) == 1:
+                role = listed[0]
+        if role is not None and role.role is None and table.name == role.entity:
+            continue  # the item is read by the entity id, as the table is
+        name = role.name if role is not None else entity
+        if role is None and not in_a_rule:
+            if named:
+                unnamed.add(entity or "")
+                continue
+            if table.name not in taken:
+                continue
+            if entity is None or entity in taken:
+                name = fresh(table.name)
+        table.meta[SAID] = said(table)
+        _rename(table, name or "", alias)
+    for cte in tree.find_all(exp.CTE):
+        if id(cte) in renamed:
+            cte.args["alias"].set("this", exp.to_identifier(renamed[id(cte)]))
+    return tuple(sorted(unnamed))
+
+
+def _fresh(used: set[str]) -> Callable[[str], str]:
+    """A name no other table or CTE of the query has, for each call."""
+
+    def name(base: str) -> str:
+        found = next(n for i in count(1) if (n := f"{base}_{i}") not in used)
+        used.add(found)
+        return found
+
+    return name
+
+
+def _rename(table: exp.Table, name: str, alias: str) -> None:
+    """The table under another name, and its columns under the one the query gives them."""
+    if not table.alias:
+        table.set("alias", exp.TableAlias(this=exp.to_identifier(alias)))
+    table.set("this", exp.to_identifier(name))
+    table.set("db", None)
+    table.set("catalog", None)
+
+
+def _with(node: exp.Expr) -> exp.With | None:
+    found = node.args.get("with_") or node.args.get("with")
+    return found if isinstance(found, exp.With) else None
+
+
+def _cte_of(table: exp.Table) -> exp.CTE | None:
+    """The CTE a table names, or None: the nearest of that name in a query around it, and in a
+    WITH only one written before it, or the one it stands in where the WITH is recursive."""
+    if table.args.get("db") is not None:
+        return None
+    node: exp.Expr = table
+    while (parent := node.parent) is not None:
+        seen: list[exp.CTE] = []
+        if isinstance(parent, exp.With):
+            at = next(i for i, cte in enumerate(parent.expressions) if cte is node)
+            seen = parent.expressions[: at + 1 if parent.args.get("recursive") else at]
+        elif (around := _with(parent)) is not None and around is not node:
+            seen = around.expressions
+        for cte in seen:
+            if cte.alias == table.name:
+                return cte
+        node = parent
+    return None
+
+
+def _in_its_rule(
+    table: exp.Table, items: list[LayerEntity], entity_of: EntityOf, is_table_of: IsTableOf
+) -> bool:
+    """Whether a table stands in a subquery that the current-row rule of its entity holds, as in
+    ``day = (SELECT MAX(day) FROM person)``: it is part of the rule, and reads no role. The same
+    subquery at another place, as a value or beside another field, is a question of its own."""
+    select = table.find_ancestor(exp.Select)
+    rules = (_rule(item, is_table_of) for item in items)
+    parts = [inner for rule in rules if rule is not None for inner in rule.find_all(exp.Select)]
+    if select is None or not parts:
+        return False
+    query = table.root()
+    at = next(i for i, found in enumerate(query.find_all(exp.Select)) if found is select)
+    # a table of the entity further out has an alias by now: it is named by its role
+    names = {alias.name.lower() for alias in query.find_all(exp.TableAlias)}
+    copy = _by_column(query.copy(), lambda named: named.name.lower() in names)
+    select = list(copy.find_all(exp.Select))[at]
+    fields, text = _tested_by(select), _text(select, lambda _: True, entity_of)
+    return any(
+        fields & _tested_by(inner) and _text(inner, lambda _: True, entity_of) == text
+        for inner in parts
+    )
+
+
+def _tested_by(select: exp.Select) -> frozenset[str]:
+    """The fields of the queries around a subquery that the comparison it stands in reads."""
+    test = select.find_ancestor(exp.Predicate, exp.Select)
+    if test is None or isinstance(test, exp.Select):
+        return frozenset()
+    return frozenset(c.name.lower() for c in test.find_all(exp.Column) if not _inner(c, test))
+
+
+def _rule(item: LayerEntity, is_table_of: IsTableOf) -> exp.Expr | None:
+    """The current-row rule of an item; None when it has none or does not parse."""
+    try:
+        tree = sqlglot.parse_one(item.current_row_rule or "")
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+        return None
+    return _by_column(tree, lambda table: is_table_of(table, item.entity))
+
+
+def _by_column(tree: exp.Expr, outer: Callable[[exp.Table], bool]) -> exp.Expr:
+    """``tree`` with each nested field written as the trace writes the fields of a query: the
+    column that holds it, of its table, and the path below. ``person.meta.valid_to`` parses as a
+    column of the table ``person.meta``, and ``meta.valid_to`` as one of a table ``meta``. A name
+    that is no table of a query around the column, and not one ``outer`` knows, is a column."""
+    for column in list(tree.find_all(exp.Column)):
+        parts = [part.name for part in column.parts]
+        around = {n for select in _selects_around(column) for n in _tables(select)}
+        table, path = "", parts
+        for size in range(1, len(parts)):
+            named = exp.table_(parts[size - 1], db=".".join(parts[: size - 1]) or None)
+            if named.name.lower() in around or outer(named):
+                table, path = named.name, parts[size:]
+                break
+        written: exp.Expr = exp.column(path[0], table=table or None)
+        for name in path[1:]:
+            written = exp.Dot(this=written, expression=exp.to_identifier(name))
+        if column is tree:
+            return written
+        column.replace(written)
+    return tree
+
+
+def _path(column: exp.Column) -> Iterator[str]:
+    """The names of a field: its column, and those below it. Under an alias that is the name of
+    the column, ``meta.valid_to`` in a query is a column of the table."""
+    node: exp.Expr = column
+    yield column.name.lower()
+    while isinstance(node.parent, exp.Dot):
+        node = node.parent
+        yield node.expression.name.lower()
+
+
+def _selects_around(node: exp.Expr) -> Iterator[exp.Select]:
+    select = node.find_ancestor(exp.Select)
+    while select is not None:
+        yield select
+        select = select.find_ancestor(exp.Select)
+
+
+def _tables(select: exp.Select) -> set[str]:
+    """The names of the tables that stand in FROM and JOIN of a SELECT."""
+    source = select.args.get("from_") or select.args.get("from")
+    tables = [source.this] if source is not None else []
+    tables += [join.this for join in select.args.get("joins") or []]
+    return {t.alias_or_name.lower() for t in tables}
+
+
+def _inner(column: exp.Column, top: exp.Expr) -> bool:
+    """Whether a column is one of a query inside ``top``: a table of that query has its name, or
+    it has no table and stands in one."""
+    node: exp.Expr | None = column
+    while node is not None:
+        if isinstance(node, exp.Select) and (
+            not column.table or column.table.lower() in _tables(node)
+        ):
+            return True
+        if node is top:
+            return False
+        node = node.parent
+    return False
+
+
+def _text(part: exp.Expr, own: Callable[[exp.Column], bool], entity_of: EntityOf) -> str | None:
+    """A condition in one spelling, or None when it reads a table that is not the one it is about.
+    The columns ``own`` says yes to are those of that table. A query inside keeps its columns with
+    no table, its tables under their entity ids and its results with no name."""
+    copy = part.copy()
+    pairs = zip(part.find_all(exp.Column), list(copy.find_all(exp.Column)), strict=True)
+    for column, written in pairs:
+        if _inner(column, part):
+            written.set("table", None)
+        elif own(column):
+            written.set("table", exp.to_identifier(ROW))
+        else:
+            return None
+    for table in list(copy.find_all(exp.Table)):
+        table.replace(exp.table_(entity_of(table) or table.name))
+    for select in copy.find_all(exp.Select):
+        select.set("expressions", [e.unalias() for e in select.expressions])
+    return spelled(copy)
+
+
+def spelled(node: exp.Expr) -> str:
+    """The text of a condition in lower case, with the sides of = and <> in one order."""
+
+    def sort_sides(n: exp.Expr) -> exp.Expr:
+        if isinstance(n, exp.EQ | exp.NEQ):
+            left, right = sorted((n.this, n.expression), key=lambda s: s.sql())
+            return n.__class__(this=left, expression=right)
+        return n
+
+    for ident in node.find_all(exp.Identifier):
+        ident.set("this", ident.name.lower())
+        ident.set("quoted", False)
+    while isinstance(node, exp.Paren):
+        node = node.this
+    return node.transform(sort_sides).sql()
+
+
+def rules(
+    items: Iterable[LayerEntity],
+    every: list[Scope],
+    scopes: list[Scope],
+    columns: Columns,
+    entity_of: EntityOf,
+    is_table_of: IsTableOf,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """'<role>: <why>' for each role of ``items`` that has a current-row rule and that the query
+    reads without it, and for each of which that cannot be told. Every table of the role in the
+    query is judged on its own: one that reads the rows of the rule vouches for no other.
+    ``every`` holds the SELECTs of the query, and ``scopes`` those it reads."""
+    missing, unverified = [], []
+    followed = {id(column) for at in every for column in at.columns}
+    for item in items:
+        found = {
+            _applied(item, scope, alias, table, scopes, followed, columns, entity_of, is_table_of)
+            for scope in scopes
+            for alias, table in joined(scope).items()
+            if isinstance(table, exp.Table) and table.name == item.name and _in_role(table)
+        }
+        if NO_RULE in found:
+            missing.append(f"{item.name}: {NO_RULE}")
+        else:
+            unverified += [f"{item.name}: {why}" for why in sorted(found - {APPLIED})]
+    return tuple(sorted(missing)), tuple(sorted(unverified))
+
+
+def _in_role(table: exp.Table) -> bool:
+    return SAID in table.meta and IN_A_RULE not in table.meta
+
+
+def _applied(
+    item: LayerEntity,
+    scope: Scope,
+    alias: str,
+    table: exp.Table,
+    scopes: list[Scope],
+    followed: set[int],
+    columns: Columns,
+    entity_of: EntityOf,
+    is_table_of: IsTableOf,
+) -> str:
+    """What the query does with the current-row rule of a role, for one table that is read in it."""
+    tree = _rule(item, is_table_of)
+    if tree is None:
+        return UNREAD_RULE
+    fields = {f for c in tree.find_all(exp.Column) if not _inner(c, tree) for f in _path(c)}
+    asked = frozenset(_text(part, lambda _: True, entity_of) or "" for part in conjuncts(tree))
+
+    def own(at: Scope) -> Callable[[exp.Column], bool]:
+        return lambda column: columns.source(at, column.table) is table
+
+    texts: dict[int, str] = {}
+    for at in scopes:
+        where = at.expression.args.get("where")
+        conditions = [j.args.get("on") for j in at.find_all(exp.Join)]
+        for condition in [*conditions, where.this if where is not None else None]:
+            for part in conjuncts(condition) if condition is not None else ():
+                text = _text(part, own(at), entity_of)
+                if text is not None:
+                    texts[id(part)] = text
+    if asked <= set(texts.values()):
+        try:
+            kept = Walk(scopes, texts, [asked], {alias}).keeps(scope, alias)
+        except Unfollowed:
+            return UNFOLLOWED
+        return KEPT if kept else APPLIED
+    query = table.root()
+    if not fields or _joined_by_name(query, fields) or table.alias_column_names:
+        return OTHERWISE
+    own_fields = {(id(table), field) for field in fields}
+    for at in scopes:
+        for column in [*filter(_decides, at.columns), *_ordered_by_name(at)]:
+            places = columns.places(at, column)
+            if places is None or places & own_fields:
+                return OTHERWISE
+    for column in query.find_all(exp.Column):
+        if id(column) not in followed and column.name in fields and _decides(column):
+            return OTHERWISE  # in a part the trace does not follow, so of a table it cannot say
+    return NO_RULE
+
+
+def _joined_by_name(tree: exp.Expr, fields: set[str]) -> bool:
+    """Whether a join of the query compares fields by their name alone and may compare one of
+    ``fields``: NATURAL, or a USING the trace could not write out."""
+    return any(
+        (join.args.get("method") or "").upper() == "NATURAL"
+        or any(ident.name in fields for ident in join.args.get("using") or [])
+        for join in tree.find_all(exp.Join)
+    )
+
+
+def _decides(column: exp.Column) -> bool:
+    """Whether a column can decide which rows its query reads or what it makes of them. One that
+    a derived table or a CTE only gives out does not: the query that reads it there says."""
+    node: exp.Expr = column
+    while (parent := node.parent) is not None:
+        if isinstance(parent, DECIDING):
+            return True
+        if isinstance(parent, exp.Order) and _takes_first_rows(parent.parent):
+            return True
+        if isinstance(parent, exp.CTE):
+            return False
+        if isinstance(parent, exp.Subquery) and isinstance(parent.parent, exp.From | exp.Join):
+            return False
+        node = parent
+    return False
+
+
+def _takes_first_rows(ordered: exp.Expr | None) -> bool:
+    """Whether an order may decide which rows are read: not that of the whole answer."""
+    if ordered is None or ordered.parent is not None:
+        return True
+    return any(map(ordered.args.get, FIRST_ROWS))
+
+
+def _ordered_by_name(scope: Scope) -> list[exp.Column]:
+    """The columns behind the names by which a SELECT orders what it gives out, where it takes the
+    first rows of that order. ``Scope.columns`` leaves such a name out: it is no field."""
+    select = scope.expression
+    order = select.args.get("order")
+    if not isinstance(select, exp.Select) or order is None or not _takes_first_rows(select):
+        return []
+    names = {column.name for column in order.find_all(exp.Column)}
+    return [
+        column
+        for projection in select.selects
+        if projection.alias_or_name in names
+        for column in projection.find_all(exp.Column)
+    ]

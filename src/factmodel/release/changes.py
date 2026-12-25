@@ -22,6 +22,7 @@ import sqlglot
 from sqlglot.errors import SqlglotError
 
 from factmodel.gate.runner import GateContext, on_one_line
+from factmodel.model import joins, uses
 
 REMOVED = "removed"
 MEANING = "same ID, other meaning"
@@ -252,16 +253,25 @@ def _keys(
     return out
 
 
+def _columns(text: str) -> set[tuple[str, str]]:
+    """Every (entity, field address) a text names. The equality form is read as the gate reads
+    it: a side may hold the path of a nested field, which SQL takes for a table and its schema,
+    or a word SQL does not take for a column."""
+    if joins.EQUALITY.match(text):
+        return set(joins.parse(text).columns)
+    try:
+        tree = sqlglot.parse_one(text)
+    except (SqlglotError, RecursionError):
+        return set()
+    return {(c.table, c.name) for c in tree.find_all(sqlglot.exp.Column) if c.table}
+
+
 def _refs(element: dict[str, Any]) -> set[tuple[str, str]]:
-    """Every (entity, field) a measure or a concept names."""
+    """Every (entity, field address) a measure, a concept or a relationship names."""
     out: set[tuple[str, str]] = set()
     for key in SQL:
         if isinstance(element.get(key), str):
-            try:
-                tree = sqlglot.parse_one(element[key])
-            except (SqlglotError, RecursionError):
-                continue
-            out |= {(c.table, c.name) for c in tree.find_all(sqlglot.exp.Column) if c.table}
+            out |= _columns(element[key])
     texts = [
         element.get("field"),
         (element.get("time") or {}).get("field"),
@@ -269,16 +279,17 @@ def _refs(element: dict[str, Any]) -> set[tuple[str, str]]:
     ]
     for text in texts:
         if isinstance(text, str) and FIELD_REF.match(text):
-            entity, _, name = text.partition(".")
-            out.add((entity, name))
+            out.add(uses.split(text))
     grain = element.get("grain") or {}
     out |= {(str(grain.get("entity")), str(f)) for f in grain.get("fields") or []}
     return out
 
 
-def _field(release: Release, entity: str, name: str) -> dict[str, Any] | None:
+def _field(release: Release, entity: str, address: str) -> dict[str, Any] | None:
+    """The field at an address: the path of a nested field, the name of a top-level one. The
+    bare name of a nested field is no address (D-050): a top-level field may have it too."""
     for f in release.entities.get(entity, {}).get("fields") or []:
-        if isinstance(f, dict) and name in (f.get("name"), f.get("path")):
+        if isinstance(f, dict) and (f.get("path") or f.get("name")) == address:
             return f
     return None
 

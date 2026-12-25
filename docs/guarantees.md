@@ -18,7 +18,7 @@ Every line of both lists is held by a test in `tests/docs/test_guarantees.py`: a
 | No array where one value per row is meant: no field marked `repeated`, and none inside one, as a field of a key, an end of a join, the anchor field, `first_period` or `discriminator`. A join may read an array with a function. | `references` |
 | An anchor entity of class `data` when the profile names a subject, and no anchor and no scope when it names none. | `references` |
 | A SQL dialect for the engine of every source. | `references` |
-| No fact that rests on retracted evidence alone, or on a fingerprinted probe result made before its probe changed, and no measurement that is not a finite number. | `evidence` |
+| No fact that rests on retracted evidence alone, or on a fingerprinted result of a probe the model holds, made before that probe changed, and no measurement that is not a finite number. | `evidence` |
 | No computed value written by hand, and join tables of the layers as `fact project` writes them. | `derived-not-authored` |
 | A label from the profile for every relationship. | `projection` |
 | Scope admissions that can carry scope: by a resolved join to one row of an entity that is not reference data, with evidence that is `confirmed` or `inferred`. | `scope` |

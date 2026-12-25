@@ -174,6 +174,39 @@ def parts(text: str, source: str, target: str) -> Parts:
     return Parts(tuple(pairs), tuple(sources), tuple(targets), tuple(other))
 
 
+def nothing_compared(text: str, source: str, target: str) -> str | None:
+    """What a join lacks when none of its conditions reads both ends, and what to write; None
+    for any other join.
+
+    Such a join holds filters of one end and constants alone (``a.kind = 0 AND b.kind = 0``):
+    every row that passes on one end meets every row that passes on the other. A condition
+    that reads both ends in any form compares them, an equality inside ``OR`` or a range too
+    (D-054). JoinError when the join does not read."""
+    parsed = parse(text)
+    if source == target:
+        if parsed.expression:
+            split = parts(text, source, target)
+            compared = bool(split.pairs or split.other)
+        else:
+            compared = True  # each condition holds the source row against the target row
+        lacks = f"no condition of the join compares one row of {source} with another"
+        write = "a field of the source row on the left and one of the target row on the right"
+    else:
+        if parsed.expression:
+            read = [_owner(part) for part in _conjuncts(_tree(text))]
+        elif parsed.entities <= {source, target}:
+            ends = [entity for entity, _ in parsed.columns]
+            read = [set(pair) for pair in zip(ends[::2], ends[1::2], strict=True)]
+        else:
+            return None  # a text of the equality form that names no entity on a side
+        compared = any({source, target} <= entities for entities in read)
+        lacks = f"no condition of the join compares {source} with {target}"
+        write = "a field of each"
+    if compared:
+        return None
+    return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
+
+
 def condition(
     text: str, source: str, target: str, source_alias: str, target_alias: str
 ) -> exp.Expr:

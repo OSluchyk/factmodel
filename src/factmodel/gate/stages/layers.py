@@ -623,7 +623,7 @@ def _check(ctx: GateContext, given: Layer, path: str) -> Iterator[LoadIssue]:
     consumer = ctx.model.consumers.get(given.consumer)
     if consumer is None or given.id not in consumer.layers:
         yield issue("missing_consumer", ["consumer"], f"no consumer {given.consumer!r} lists it")
-    unclear = [issue(*said) for said in roles.unclear(ctx.model, given)]
+    unclear = [issue(code, loc, said) for code, loc, said in roles.unclear(ctx.model, given)]
     if unclear:
         yield from unclear
         return  # a name that means two things, or none, makes no layer to check

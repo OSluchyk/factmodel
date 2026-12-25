@@ -8,6 +8,8 @@ Newest first. Every entry says what changed and why.
 
   In `fact status` the join is `no probe applies` with the same text, and so is a rollup over it. The probes and the results of the join as it was before stay in the model, and they do not count for it. A constant beside the filters (`AND 1 = 1`) and a comparison inside one table (`track.GenreId = track.GenreId AND genre.GenreId = genre.GenreId`) change nothing: the join still compares nothing. The last form did not stop the command before; its reason was `the join is not an equality between the two ends`. A join with one condition that reads both ends, in any form, is counted as before (D-054).
 
+  `fact export --target dbt` reads `fact status`, so a file it wrote for a model with such a join may change. The current-row rule of another entity did not read as measured, because nothing did, and the key it keeps to one row was written as `foreign` with the note that it repeats. It is `unique` now, as it is in a model without such a join.
+
   The gate does not stop such a join: `fact check` passes as before. A defect fix (D-018), no schema change.
 
 - **The list of changes between two releases no longer misses a change of a field that shares its name with a nested one (#13).** `fact check --release --previous` and `fact release --previous` looked a field up by its name or its path and took the first that fits. With a nested field `meta.GenreId` written before the top-level `GenreId`, a type that went from INTEGER to BIGINT under a kept join gave `no change of the classes compared`. A join on a nested field, `track.meta.GenreId = genre.GenreId`, was read as a field `GenreId` of an entity `meta`, so no change of that field was listed, in either order.

@@ -18,6 +18,7 @@ from factmodel.model.loader import inspect_model
 from factmodel.model.types import Entity
 from factmodel.probes import Skipped, generate, probe_id
 from factmodel.status import Element, LayerMeasure, status
+from tests import test_status_measurement as measured
 from tests.gate.test_layers import _edit
 
 ROOT = Path(__file__).parents[2]
@@ -276,3 +277,50 @@ def test_a_rollup_over_such_a_hierarchy_is_named_once_and_has_no_probe(tmp_path:
 def test_status_goes_on_past_a_rollup_over_a_hierarchy_that_does_not_read(tmp_path: Path) -> None:
     root, _, _, over = _qcew(tmp_path, "<> 'x")
     assert over <= _elements(root).keys()
+
+
+# a rollup over a hierarchy between two tables, which the gate allows, on a hard case
+
+IN_INDUSTRY = "join: employment.industry_code = industries.industry_code"
+ROLLUP = ("rollup", "employment over employment.in-industry")
+
+
+def _with_rollup(tmp_path: Path) -> Path:
+    root = measured._model(tmp_path)
+    line = "  suppressed: not_applicable\n"
+    rollups = "  rollups:\n  - {hierarchy: employment.in-industry, field: industry_code}\n"
+    _edit(root, line, line + rollups, measured.LAYER)
+    return root
+
+
+def test_a_rollup_over_two_tables_that_are_not_compared_has_no_probe(tmp_path: Path) -> None:
+    root = _with_rollup(tmp_path)
+    probe = root / "probes" / "rollup-employment-employment-in-industry.yaml"
+    _cli("probe", "generate", "--root", str(root))
+    assert probe.is_file()
+    assert _elements(root)[ROLLUP].measure == "not run"
+    probe.unlink()
+
+    join = "employment.industry_code = '10' AND industries.industry_code = '10'"
+    _edit(root, IN_INDUSTRY, f"join: {join}", measured.ENTITY)
+    reason = joins.nothing_compared(join, "employment", "industries")
+    assert reason is not None
+    out = _cli("probe", "generate", "--root", str(root))
+    assert out.count(f"  skipped employment.in-industry: {reason}\n") == 1
+    assert not probe.exists()
+    element = _elements(root)[ROLLUP]
+    assert (element.measure, element.reason) == ("no probe applies", reason)
+
+
+def test_status_goes_on_past_a_rollup_over_a_target_set(tmp_path: Path) -> None:
+    """The gate refuses such a hierarchy. It holds a join per target, so no text to judge."""
+    root = _with_rollup(tmp_path)
+    _edit(
+        root,
+        f"to: industries\n  {IN_INDUSTRY}",
+        "to: [industries, areas]\n  join:\n"
+        "    industries: employment.industry_code = industries.industry_code\n"
+        "    areas: employment.industry_code = areas.area_code",
+        measured.ENTITY,
+    )
+    assert _elements(root)[ROLLUP] == Element(*ROLLUP, "no probe applies")

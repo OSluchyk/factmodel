@@ -807,6 +807,8 @@ duckdb: 'duckdb -noheader -list "${DUCKDB_DB:?set DUCKDB_DB to the database file
 
 **Probes written by hand.** `fact probe generate` never writes over a file under `probes/` that does not begin with the generated header, whatever its kind, and says which files it kept. A probe of the model that names the same kind and fact as a probe the command would write tests that fact, whatever its ID: the command writes no second probe for it, and `fact status` counts it. A `rollup` probe names its hierarchy and not its measure, so it is matched by its ID only.
 
+**Probes of facts as they were.** `fact probe generate` removes a file it wrote before when it writes no probe of that kind and fact for the model now (a `rollup`: of that ID), and names the file with the reason: its query is the one of the fact before a change, and a result of it would be cited from the fact as it is now. The evidence records and their citations stay. It removes only files that begin with the generated header; one that someone edited under that header is removed too, because nothing in the file tells that it was edited, so take the header off a probe to keep it as your own. `--source` and `--set` limit the files removed as they limit the files written. The files of an entity whose source has no dialect stay, and no file is removed while a file of the model does not load.
+
 **What a layer rests on.** `fact status` lists, for every layer, `draft` and `reviewed`, the elements it uses of the data, each in exactly one class by the probe evidence that tests it. It is read-only; no gate stage reads it.
 
 | Element | Written as | Tested by |

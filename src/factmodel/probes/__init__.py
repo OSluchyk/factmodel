@@ -44,6 +44,14 @@ class Kept:
     reason: str
 
 
+@dataclass(frozen=True)
+class Old:
+    """A probe ``generate`` wrote before and does not write for the model as it is now."""
+
+    probe: Probe
+    reason: str
+
+
 def nested_dialects() -> frozenset[str]:
     """Dialects that can read a nested path (``vocabulary-map:dialect_nested_paths``)."""
     return vocabulary.flag_map("dialect_nested_paths")
@@ -441,6 +449,41 @@ def _not_kept(
     return out
 
 
+# the part of an entity a skipped line names, for the kinds whose fact is the entity itself
+_PART = {"key_duplicates": " key", "current_row_ties": " current_row_rule"}
+
+
+def written_before(
+    entities: Mapping[str, Entity],
+    sources: Mapping[str, Source],
+    dialect_of: Mapping[str, str],
+    layers: Mapping[str, Layer],
+    existing: Mapping[str, Probe],
+    generated: frozenset[str],
+) -> list[Old]:
+    """The generated probes of the model (``generated``, the IDs of the files that begin with
+    the generated header) that test nothing ``generate`` tests now, sorted by ID: the query of
+    each is the one of a fact as it was (#237).
+
+    A probe is matched as in ``generate``: by kind and fact, a rollup by its ID. ``entities``
+    and ``layers`` are those of the whole model, because a part of them does not show every fact
+    of its entities. A probe of an entity with no dialect is not judged: nothing is written for
+    such an entity, whatever its facts are."""
+    docs, skipped = generate(entities, sources, dialect_of, layers=layers)
+    ids = {doc["id"] for doc in docs}
+    tested = {(doc["probe_kind"], doc["fact"]) for doc in docs if doc["probe_kind"] != "rollup"}
+    reasons = {item.fact: item.reason for item in skipped}
+    old = []
+    for pid, probe in sorted(existing.items()):
+        if pid not in generated or pid in ids or (probe.probe_kind, probe.fact) in tested:
+            continue
+        if probe.entity in entities and probe.entity in reasons:  # it has no dialect
+            continue
+        fact = f"{probe.fact}{_PART.get(probe.probe_kind, '')}"
+        old.append(Old(probe, reasons.get(fact, "no fact of the model gets this probe now")))
+    return old
+
+
 def _layer_fields(
     layers: Mapping[str, Layer],
     entities: Mapping[str, Entity],
@@ -540,12 +583,21 @@ def _rollups(
 
 def written_by_hand(folder: Path) -> frozenset[str]:
     """IDs of the probe files in ``folder`` that do not start with the generated header."""
-    if not folder.is_dir():
-        return frozenset()
+    return _files(folder) - with_the_header(folder)
+
+
+def with_the_header(folder: Path) -> frozenset[str]:
+    """IDs of the probe files in ``folder`` that start with the generated header."""
     return frozenset(
-        path.stem
-        for path in folder.glob("*.yaml")
-        if not path.read_text(encoding="utf-8").startswith(GENERATED_HEADER)
+        stem
+        for stem in _files(folder)
+        if (folder / f"{stem}.yaml").read_text(encoding="utf-8").startswith(GENERATED_HEADER)
+    )
+
+
+def _files(folder: Path) -> frozenset[str]:
+    return (
+        frozenset(path.stem for path in folder.glob("*.yaml")) if folder.is_dir() else frozenset()
     )
 
 

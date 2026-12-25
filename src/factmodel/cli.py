@@ -36,7 +36,7 @@ from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
 from factmodel.io.yaml_strict import load
-from factmodel.model.loader import ModelFileError, inspect_model
+from factmodel.model.loader import LoadResult, ModelFileError, inspect_model
 from factmodel.model.types import Probe, Snapshot, Source
 from factmodel.probes import intake as probe_intake_module
 from factmodel.probes import script as probe_script
@@ -565,11 +565,13 @@ def probe_generate(
     ] = None,
     root: RootOption = Path("."),
 ) -> None:
-    """Write probes/<probe-id>.yaml for every fact data can confirm."""
+    """Write probes/<probe-id>.yaml for every fact data can confirm, and remove the files it
+    wrote before for facts that get no such probe now."""
     if probe_set not in (None, "volatile"):
         typer.echo(f"unknown set {probe_set!r}; the only set is volatile", err=True)
         raise typer.Exit(2)
-    model = inspect_model(root).model
+    result = inspect_model(root)
+    model = result.model
     entities = {
         k: e for k, e in model.entities.items() if source_id is None or e.source == source_id
     }
@@ -605,13 +607,46 @@ def probe_generate(
             typer.echo(f"  kept probes/{one.id}.yaml: {one.reason}")
         else:
             typer.echo(f"  kept probes/{one.by}.yaml: it {one.reason}; {one.id} is not written")
+    _remove_old_probes(result, root / "probes", source_id, probe_set == "volatile")
+
+
+def _remove_old_probes(
+    result: LoadResult, folder: Path, source_id: str | None, volatile: bool
+) -> None:
+    """Remove the generated files of facts that get no such probe now, and name each (#237).
+    ``source_id`` and ``volatile`` limit the files as they limit the ones the command writes."""
+    model = result.model
+    old = [
+        item
+        for item in probes_module.written_before(
+            model.entities,
+            model.sources,
+            _dialects(model),
+            model.layers,
+            model.probes,
+            probes_module.with_the_header(folder),
+        )
+        if source_id is None or _source_of(model, item.probe) == source_id
+        if item.probe.volatile or not volatile
+    ]
+    if old and (result.stage("yaml") or result.stage("schema")):
+        # the facts of a file that does not load are missing from the model, not gone
+        typer.echo("  removed no probe file: a file of the model does not load, see fact check")
+        return
+    for item in old:
+        (folder / f"{item.probe.id}.yaml").unlink()
+        typer.echo(f"  removed probes/{item.probe.id}.yaml: {item.reason}")
+
+
+def _source_of(model: Any, probe: Probe) -> str | None:
+    entity = model.entities.get(probe.entity or "")
+    return entity.source if entity is not None else None
 
 
 def _probes_by_source(model: Any, source_id: str | None) -> dict[str, list[Probe]]:
     grouped: dict[str, list[Probe]] = {}
     for probe in model.probes.values():
-        entity = model.entities.get(probe.entity or "")
-        owner = entity.source if entity is not None else None
+        owner = _source_of(model, probe)
         if owner and (source_id is None or owner == source_id):
             grouped.setdefault(owner, []).append(probe)
     return grouped

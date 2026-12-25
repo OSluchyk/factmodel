@@ -19,8 +19,10 @@ from pathlib import Path
 from typing import Any
 
 import sqlglot
+from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+from factmodel.adapters.base import AdapterError, dialect_for
 from factmodel.gate.runner import GateContext, on_one_line
 from factmodel.model import joins, uses
 
@@ -62,7 +64,7 @@ NOT_COMPARED = (
     "the data and every probe result",
     "evidence records, findings, escalations and decisions",
     "the corpus and the accepted run of a layer",
-    "fields of an entity that no kept measure, concept or join names",
+    "fields of an entity that no kept measure, concept, join, current-row rule or key names",
     "the pin of a source",
     "derived files (generated/)",
     "a key whose meaning changed between two framework versions",
@@ -266,7 +268,7 @@ def _columns(text: str) -> set[tuple[str, str]]:
         tree = sqlglot.parse_one(text)
     except (SqlglotError, RecursionError):
         return set()
-    return {(c.table, c.name) for c in tree.find_all(sqlglot.exp.Column) if c.table}
+    return {(c.table, c.name) for c in tree.find_all(exp.Column) if c.table}
 
 
 def _refs(element: dict[str, Any]) -> set[tuple[str, str]]:
@@ -303,6 +305,68 @@ def _join_refs(join: str, relationship: dict[str, Any]) -> set[tuple[str, str]]:
     return out | {(source, str(relationship[k])) for k in SOURCE_FIELDS if relationship.get(k)}
 
 
+def _key_refs(entity: str, document: dict[str, Any]) -> set[tuple[str, str]]:
+    """Every (entity, field address) that the keys of an entity name."""
+    keys = document.get("keys") or {}
+    lists = [keys.get("primary"), keys.get("version_of"), *(keys.get("unique") or [])]
+    return {(entity, str(address)) for fields in lists for address in fields or []}
+
+
+def _written(column: exp.Column) -> list[str]:
+    """The names a text writes for a column and the fields it opens in it. A fifth name, and a
+    field of a column in parentheses, stand outside the column in the tree."""
+    names = [part.name for part in column.parts]
+    node: exp.Expr = column
+    while isinstance(node.parent, exp.Dot | exp.Paren) and node.parent.this is node:
+        node = node.parent
+        if isinstance(node, exp.Dot):
+            names.append(node.expression.name)
+    return names
+
+
+def _rule_refs(entity: str, rule: Any, old: Release, new: Release) -> set[tuple[str, str]]:
+    """Every (entity, field address) that a current-row rule names of its entity, read in the
+    dialect of the source as its probe reads it. A column stands bare or behind a name of the
+    table: the ID of the entity, the table with or without its schema, ``t``, or an alias a
+    subquery gives it. A bare column of a subquery counts too: the text does not say whose it
+    is. The gate does not ask that the entity lists the field, so one that left it is found by
+    the previous release."""
+    if not isinstance(rule, str):
+        return set()
+    before, document = old.entities.get(entity, {}), new.entities.get(entity, {})
+    source = new.sources.get(str(document.get("source")), {})
+    try:
+        dialect = dialect_for(source.get("engine"), source.get("dialect"))
+    except AdapterError:
+        dialect = None
+    try:
+        tree = sqlglot.parse_one(rule, dialect=dialect)
+    except (SqlglotError, RecursionError):
+        return set()
+    listed = [*(before.get("fields") or []), *(document.get("fields") or [])]
+    addresses = [str(f.get("path") or f.get("name")) for f in listed if isinstance(f, dict)]
+    known = {a.lower(): a for a in addresses} | {a: a for a in addresses}
+    table = str(document.get("physical_name")).lower().split(".")
+    names = {entity, "t", *(".".join(table[n:]) for n in range(len(table)))}
+    for read in tree.find_all(exp.Table):
+        if read.alias and ".".join(part.name for part in read.parts).lower() in names:
+            names.add(read.alias.lower())
+    out = set()
+    for column in tree.find_all(exp.Column):
+        parts = _written(column)
+        tried = [
+            ".".join(parts[n:end])
+            for n in range(len(parts))
+            if n == 0 or ".".join(parts[:n]).lower() in names
+            for end in range(len(parts), n, -1)
+        ]
+        # a first name alone comes last: it is a field that holds the rest, if no table is meant
+        tried.sort(key=lambda address: address == parts[0])
+        found = [known[a] for address in tried for a in (address, address.lower()) if a in known]
+        out |= {(entity, address) for address in found[:1]}
+    return out
+
+
 def _field(release: Release, entity: str, address: str) -> dict[str, Any] | None:
     """The field at an address: the path of a nested field, the name of a top-level one. The
     bare name of a nested field is no address (D-050): a top-level field may have it too."""
@@ -315,9 +379,9 @@ def _field(release: Release, entity: str, address: str) -> dict[str, Any] | None
 def _field_changes(
     layer: str, named: dict[tuple[str, str], list[str]], old: Release, new: Release
 ) -> list[Change]:
-    """The changes of every field that a kept measure, concept or join names, each field once,
-    with the elements that name it. Of a field that holds a named one, only whether it is an
-    array is compared: that says how many values of the named one a row has (D-057)."""
+    """The changes of every field that a kept measure, concept, join, current-row rule or key
+    names, each field once, with what names it. Of a field that holds a named one, only whether
+    it is an array is compared: that says how many values of the named one a row has (D-057)."""
     out = []
     around: dict[tuple[str, str], list[str]] = {}
     for (entity, name), elements in sorted(named.items()):
@@ -478,6 +542,11 @@ def _layer(
                     out += _keys(layer, element, picked_old, picked_new, statements=STATEMENTS)
                     registered(element, name)
                     out += _source(layer, element, e_old.get("source"), e_new, old, new)
+                    # the rule of the layer: null where the layer reads by none (D-053, D-063)
+                    for ref in _rule_refs(name, now_item.get("current_row_rule"), old, new):
+                        named.setdefault(ref, []).append(f"current-row rule of {name}")
+                    for ref in _key_refs(name, e_new):
+                        named.setdefault(ref, []).append(f"key of {name}")
                 else:
                     for ref in _refs(after[name]):
                         named.setdefault(ref, []).append(element)

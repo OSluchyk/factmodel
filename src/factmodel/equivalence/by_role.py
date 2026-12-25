@@ -370,19 +370,40 @@ def _applied(
         except Unfollowed:
             return UNFOLLOWED
         return KEPT if kept else APPLIED
-    query = table.root()
-    if not fields or _joined_by_name(query, fields) or table.alias_column_names:
+    if not fields or may_test(table, fields, scopes, followed, columns):
         return OTHERWISE
-    own_fields = {(id(table), field) for field in fields}
+    return NO_RULE
+
+
+def may_test(
+    table: exp.Table,
+    fields: set[str],
+    scopes: list[Scope],
+    followed: set[int],
+    columns: Columns,
+    declared: set[str] | None = None,
+) -> bool:
+    """Whether a condition of the query may be on one of ``fields`` of a table: on the table
+    itself, or on what a derived table or a CTE gives out of it. ``followed`` holds the columns of
+    every SELECT of the query, by ``id``. With ``declared``, the fields of its entity, a column
+    that is none of them counts too: nothing is known of it."""
+    query = table.root()
+    if _joined_by_name(query, fields) or table.alias_column_names:
+        return True
     for at in scopes:
         for column in [*filter(_decides, at.columns), *_ordered_by_name(at)]:
             places = columns.places(at, column)
-            if places is None or places & own_fields:
-                return OTHERWISE
-    for column in query.find_all(exp.Column):
-        if id(column) not in followed and column.name in fields and _decides(column):
-            return OTHERWISE  # in a part the trace does not follow, so of a table it cannot say
-    return NO_RULE
+            if places is None or any(
+                field in fields or (declared is not None and field not in declared)
+                for place, field in places
+                if place == id(table)
+            ):
+                return True
+    # in a part the trace does not follow, so of a table it cannot say
+    return any(
+        id(column) not in followed and column.name in fields and _decides(column)
+        for column in query.find_all(exp.Column)
+    )
 
 
 def _joined_by_name(tree: exp.Expr, fields: set[str]) -> bool:

@@ -48,6 +48,10 @@ from tests.gate.test_rows_picked_by_a_join import (
 
 ALONE = f"{AS_OF}: person is read, and visit is not"
 OTHERWISE = f"{AS_OF}: person is read, and the join is not written as the layer declares it"
+NO_DATES = (
+    f"{AS_OF}: person is read, and no condition there is on a field by which the join picks its "
+    "rows (valid_from, valid_to)"
+)
 STAGING = (
     f"{AS_OF}: person is read, and the reference also names a table the trace cannot attribute"
 )
@@ -192,15 +196,18 @@ OTHER_FORMS = {
         f"JOIN person ON {V} GROUP BY person.state",
         True,
     ),
-    # wrong: the first version of the check does not tell them from the forms above
-    "no date in the condition": (
-        BY_STATE.format("visit JOIN person ON visit.person_id = person.person_id"),
+    # wrong: a condition is on one of the dates, and the trace does not compare conditions
+    "one end of the range": (
+        BY_STATE.format(
+            "visit JOIN person ON visit.person_id = person.person_id AND "
+            "visit.day >= person.valid_from"
+        ),
         False,
     ),
-    "no condition": (BY_STATE.format("visit, person"), False),
-    "two queries": (
-        "SELECT person.state, COUNT(*) FROM person GROUP BY person.state "
-        "UNION ALL SELECT 'visits', COUNT(*) FROM visit",
+    "the open version": (
+        BY_STATE.format(
+            "visit JOIN person ON visit.person_id = person.person_id AND person.valid_to IS NULL"
+        ),
         False,
     ),
 }
@@ -228,8 +235,7 @@ def test_a_reference_with_the_join_in_another_form_is_unverified_and_keeps_its_o
         ("VALUES (1)", NOT_READ),
         ("(SELECT COUNT(*) FROM person)", NOT_FOLLOWED),
         ("SELECT COUNT(*) FROM person JOIN staging ON staging.id = person.sk", STAGING),
-        ("SELECT COUNT(*) FROM person, generate_series(1, 3)", STAGING),
-        ("SELECT COUNT(*) FROM person CROSS JOIN LATERAL (clinic) AS c", STAGING),
+        ("SELECT COUNT(*) FROM person, staging WHERE staging.day >= person.valid_from", STAGING),
         ("SELECT COUNT(*) FROM person, visit AS person", NOT_READ),
     ],
 )
@@ -258,7 +264,7 @@ def test_an_entity_read_by_its_rule_is_not_asked_about(tmp_path: Path, url: str)
     root = _model(tmp_path, COPIED)
     query = ALONE_FORMS["count"]
     assert _traced(root, query) == ((), ())
-    assert _traced(root, OTHER_FORMS["no condition"][0]) == ((), ())
+    assert _traced(root, BY_STATE.format("visit, person")) == ((), ())
     assert _traced(root, "SELECT COUNT(* FROM person") == ((), ())
     _asks(root, "asked", query)
     result = _run(root, url)
@@ -293,8 +299,8 @@ def test_each_picked_entity_is_judged_by_its_own_join(tmp_path: Path) -> None:
     picked = {"entity": "clinic", "rows": "picked_by_join", "current_row_rule": None}
     _change(root, LAYER, lambda d: d["entities"].__setitem__(2, picked))
     query = f"SELECT person.state, clinic.name FROM visit JOIN person ON {RANGE}, clinic"
-    why = f"{CLINIC}: clinic is read, and the join is not written as the layer declares it"
-    assert _traced(root, query) == ((), (why,))
+    why = "no condition there is on a field by which the join picks its rows (valid_to)"
+    assert _traced(root, query) == ((f"{CLINIC}: clinic is read, and {why}",), ())
     assert _traced(root, "SELECT COUNT(*) FROM person, clinic") == (
         (f"{CLINIC}: clinic is read, and visit is not", ALONE),
         (),
@@ -381,19 +387,10 @@ def test_the_table_of_a_picked_entity_under_the_id_of_another_is_named(tmp_path:
     assert _traced(root, "SELECT COUNT(*) FROM hr.people") == ((), (why,))
 
 
-def test_the_known_limit_one_place_right_and_another_alone(tmp_path: Path, url: str) -> None:
-    """The query is read as a whole: the join in one place hides the entity read alone in
-    another, in a second SELECT or by a second alias."""
-    root = _model(tmp_path)
-    for query in (
-        f"{DECLARED['in ON']} UNION ALL SELECT 'all', COUNT(*) FROM person",
-        f"SELECT person.state, COUNT(other.sk) FROM visit JOIN person ON {RANGE}, person AS other "
-        "GROUP BY person.state",
-        # a condition beside the declared one is not judged
-        f"{DECLARED['in WHERE'].replace(' GROUP', ' AND person.valid_to IS NULL GROUP')}",
-    ):
-        assert _rows(url, query) != OF_THE_DAY
-        assert _traced(root, query) == ((), ())
+def test_the_known_limit_a_condition_beside_the_declared_one(tmp_path: Path, url: str) -> None:
+    query = DECLARED["in WHERE"].replace(" GROUP", " AND person.valid_to IS NULL GROUP")
+    assert _rows(url, query) != OF_THE_DAY
+    assert _traced(_model(tmp_path), query) == ((), ())
 
 
 # --- the run -----------------------------------------------------------------------------------
@@ -539,13 +536,13 @@ def test_a_corpus_named_by_a_pin_is_said_to_be_not_checked(tmp_path: Path, url: 
 def test_status_names_both_kinds_for_a_draft_layer_with_no_run(tmp_path: Path) -> None:
     root = _model(tmp_path)
     _asks(root, "alone", ALONE_FORMS["max"])
-    _asks(root, "by-id", OTHER_FORMS["no date in the condition"][0])
+    _asks(root, "swapped", OTHER_FORMS["sides swapped"][0])
     lines = status(root).lines()
     at = lines.index("layers with an entity whose rows a join picks: 1")
     assert lines[at + 1 : at + 4] == [
         "  visits (draft): 3 references; without the join 1; unverified 1",
         f"    without the join: alone: {ALONE}",
-        f"    unverified: by-id: {OTHERWISE}",
+        f"    unverified: swapped: {OTHERWISE}",
     ]
     actions = status(root).next_actions
     assert any(a.startswith("correct the 1 references of layer visits that read") for a in actions)

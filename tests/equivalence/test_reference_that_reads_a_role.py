@@ -377,6 +377,9 @@ OTHER = {
         "SELECT DISTINCT ON (current_person.person_id) current_person.sk, current_person.valid_to "
         f"AS closed FROM {CUR} ORDER BY current_person.person_id, closed DESC"
     ),
+    "the first row for each value of a condition": (
+        f"SELECT DISTINCT ON (valid_to IS NULL) valid_to FROM {CUR}"
+    ),
     "an order inside and the first rows outside": (
         f"SELECT x.sk FROM (SELECT current_person.sk FROM {CUR} ORDER BY current_person.valid_to "
         "NULLS FIRST) x LIMIT 1"

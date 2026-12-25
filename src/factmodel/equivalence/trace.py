@@ -72,7 +72,7 @@ class Trace:
     # does not show that the join keeps every row (D-034)
     dropped: tuple[str, ...] = ()
     # '<join>: <why>': an entity whose rows this join picks is read, and the entity the join
-    # comes from is not (D-062)
+    # comes from is not (D-062), or no condition is on a field by which the join picks (D-068)
     unpicked: tuple[str, ...] = ()
     # '<join>: <why>': the trace cannot tell whether such an entity is read through its join, or
     # the query keeps rows of it that the join leaves out (D-066)
@@ -1071,17 +1071,29 @@ def _not_followed(tree: exp.Expr, scopes: list[Scope], read: list[Scope]) -> lis
     return out
 
 
-def _keeps_unmet(
-    ref: str, scopes: list[Scope], resolver: _Resolver, names: _Names, model: Model
-) -> bool | None:
-    """Whether the query keeps rows of the target of ``ref`` that no row of its source meets
-    (D-066). Each table of the target that stands beside a table of the source in the whole
-    condition of the join is followed on its own (``unmet``); one read without that condition is
-    not judged. None when no two tables hold the condition, or the walk does not read the query."""
+@dataclass(frozen=True)
+class _Reads:
+    """Each table of the target of a join in a query, and what the conditions there say of it."""
+
+    tables: list[tuple[Scope, str, exp.Table]]  # its SELECT, and its alias there
+    # by the ``id`` of the table: the whole declared condition, once with each table of the source
+    needs: dict[int, list[frozenset[str]]]
+    texts: dict[int, str]  # each condition of the query, by its ``id``, as ``needs`` writes it
+    partners: set[str]  # the aliases of the tables of the source
+
+    def held(self, table: exp.Table) -> bool:
+        """Whether the query holds the whole declared condition for this table."""
+        texts = set(self.texts.values())
+        return any(need <= texts for need in self.needs[id(table)])
+
+
+def _reads(ref: str, resolver: _Resolver, model: Model) -> _Reads:
+    """How the query of ``resolver`` reads the target of ``ref``."""
+    names, scopes = resolver.names, resolver.scopes
     owner, relationship = model.relationships[ref]
     target = relationship.targets[0]
     label: dict[int, str] = {}
-    places: list[tuple[Scope, str, str]] = []  # a table of the target: its SELECT, alias, label
+    tables: list[tuple[Scope, str, exp.Table]] = []
     others: dict[str, str] = {}  # the label of a table of the source -> its alias
     for scope in scopes:
         beside = joined(scope)
@@ -1090,7 +1102,7 @@ def _keeps_unmet(
                 name = label.setdefault(id(source), f"t{len(label)}")
                 entity = names.entities.get(source.name.lower())
                 if entity == target and alias in beside:
-                    places.append((scope, alias, name))
+                    tables.append((scope, alias, source))
                 elif entity == owner.id:
                     others[name] = alias
     texts: dict[int, str] = {}
@@ -1112,25 +1124,71 @@ def _keeps_unmet(
         (part, _model_columns(part, names) or {})
         for part in conjuncts(sqlglot.parse_one(str(relationship.join)))
     ]
-    answers: list[bool | None] = []
-    for scope, alias, name in places:
-        needs = []
+    needs: dict[int, list[frozenset[str]]] = {}
+    for _, _, source in tables:
         for other in others:
-            here = {target: name, owner.id: other}
+            here = {target: label[id(source)], owner.id: other}
             parts = [
                 _canonical(part, {k: (here[entity], f) for k, (entity, f) in columns.items()})
                 for part, columns in declared
             ]
-            needs.append(frozenset(p for p in parts if p is not None))
-        if not any(need <= set(texts.values()) for need in needs):
+            needs.setdefault(id(source), []).append(frozenset(p for p in parts if p is not None))
+        needs.setdefault(id(source), [])
+    return _Reads(tables, needs, texts, set(others.values()))
+
+
+def _keeps_unmet(reads: _Reads, scopes: list[Scope]) -> bool | None:
+    """Whether the query keeps rows of the target of a join that no row of its source meets
+    (D-066). Each table of the target that stands beside a table of the source in the whole
+    condition of the join is followed on its own (``unmet``). None when no two tables hold the
+    condition, or the walk does not read the query."""
+    answers: list[bool | None] = []
+    for scope, alias, table in reads.tables:
+        if not reads.held(table):
             continue
+        needs = reads.needs[id(table)]
         try:
-            answers.append(Walk(scopes, texts, needs, set(others.values())).keeps(scope, alias))
+            answers.append(Walk(scopes, reads.texts, needs, reads.partners).keeps(scope, alias))
         except Unfollowed:
             answers.append(None)
     if True in answers:
         return True
     return None if None in answers or not answers else False
+
+
+def _picking_fields(ref: str, model: Model, names: _Names) -> tuple[list[str], set[str]]:
+    """The fields of the target by which a join picks one of its rows, to name them, and every
+    column a condition may pick one by in another form (D-068). The first are those the declared
+    condition does not just compare with a field of the source, and all of them where it holds
+    equalities alone. The others are the first with the fields of each declared key that are not
+    the identifier; where the join holds equalities alone, all but the fields that name the thing
+    (``keys.version_of``). A nested field stands there as the column it is in."""
+    relationship = model.relationships[ref][1]
+    target = relationship.targets[0]
+    same: set[str] = set()
+    other: set[str] = set()
+    for part in conjuncts(sqlglot.parse_one(str(relationship.join))):
+        columns = _model_columns(part, names) or {}
+        fields = {f.lower() for entity, f in columns.values() if entity == target}
+        plain = isinstance(part, exp.EQ) and all(
+            isinstance(side, exp.Column) for side in (part.this, part.expression)
+        )
+        (same if plain and len(fields) == 1 else other).update(fields)
+    entity = model.entities[target]
+    declared = {(f.path or f.name).lower() for f in entity.fields}
+    if not other:
+        thing = {f.lower() for f in entity.keys.version_of or []}
+        return sorted(same), _columns_of(declared - thing)
+    keys = _keys(model)[target]
+    if entity.keys.expected is not None:  # its primary key is known to repeat
+        keys = [key for key in keys if key != {f.lower() for f in entity.keys.primary}]
+    if any(key <= same for key in keys):
+        return sorted(other), _columns_of(declared)
+    return sorted(other), _columns_of(other.union(*keys) - same)
+
+
+def _columns_of(fields: set[str]) -> set[str]:
+    return {re.split(r"[.\[]", f, maxsplit=1)[0] for f in fields}
 
 
 def _picked(
@@ -1139,34 +1197,38 @@ def _picked(
     tables: set[_Table],
     lost: set[_Table],
     joins: tuple[set[str], set[str]],
-    keeps: Callable[[str], bool | None],
+    every: list[Scope],
+    resolver: _Resolver,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """How the query reads each entity whose rows a join of the layer picks (D-062): what it
     is known to miss, and what cannot be told. ``joins`` holds the joins of the query as
     declared and otherwise, ``tables`` the tables it reads and ``lost`` those the trace does not
     follow. An entity the query does not read asks nothing. One it reads needs the join that
-    picks its rows, as the layer declares it. The join in another form may pick the same rows or
-    others; the trace does not compare conditions, so that is not known. Without the entity the
-    join comes from there is no such join. That is known when every table of the query is the
-    table of an entity of the model and none may be the table of that entity. Where the join is as
-    declared, ``keeps`` says whether the query keeps rows of the entity it leaves out (D-066). The
-    whole query is read at once: a query that holds the join in one place and reads the entity
-    alone in another misses nothing here."""
+    picks its rows, as the layer declares it, and each table of it needs that join for itself
+    (D-068). Without the entity the join comes from there is no such join. That is known when
+    every table of the query is the table of an entity of the model and none may be the table of
+    that entity. Nor is there one for a table with no condition on a field by which the join
+    picks. The join in another form may pick the same rows or others; the trace does not compare
+    conditions, so that is not known. Where each table has the join as declared, the query may
+    still keep rows of the entity it leaves out (D-066)."""
     missing, unverified = set(), set()
     listed = {e.entity for e in layer.entities}
     read = {t.entity for t in tables}
+    followed = {id(column) for at in every for column in at.columns}
     for entity in picked_entities(layer):
         refs = fan_out.joins_to(model, layer, entity)
         ref = refs[0] if len(refs) == 1 else None
         own = model.entities[entity].physical_name
         source = ref.partition(".")[0] if ref is not None else entity
+        # a table read in a role says which: another role of its entity is not read there
+        hidden = any(
+            t.entity == entity or (_same_table(t.name, own) and not t.in_role) for t in lost
+        )
+        not_followed = f"the reference names {entity} in a part the trace does not follow"
         if entity not in read:
             # an entity the layer lists is read as its own item says, though the table is one
-            # a table read in a role says which: another role of its entity is not read there
-            if any(
-                t.entity == entity or (_same_table(t.name, own) and not t.in_role) for t in lost
-            ):
-                why = f"the reference names {entity} in a part the trace does not follow"
+            if hidden:
+                why = not_followed
             elif any(
                 _same_table(t.name, own) and not (t.in_role or (t.by_id and t.entity in listed))
                 for t in tables
@@ -1175,36 +1237,58 @@ def _picked(
             else:
                 continue
             unverified.add(f"{ref or entity}: {why}")
-        elif ref is None or join_form(ref, model) != "condition":
+            continue
+        if ref is None or join_form(ref, model) != "condition":
             why = "no one join" if ref is None else "a join whose condition the trace cannot read"
             unverified.add(f"{ref or entity}: {entity} is read, and {why} picks its rows")
-        elif ref in joins[0]:
-            kept = keeps(ref)
+            continue
+        described = any(
+            _same_table(t.name, model.entities[source].physical_name) and not t.in_role
+            for t in tables
+        )
+        if source not in read and not described and not lost and all(t.known for t in tables):
+            missing.add(f"{ref}: {entity} is read, and {source} is not")
+            continue
+        reads = _reads(ref, resolver, model)
+        picking, fields = _picking_fields(ref, model, resolver.names)
+        declared = _columns_of({(f.path or f.name).lower() for f in model.entities[entity].fields})
+        others = [table for _, _, table in reads.tables if not reads.held(table)]
+        alone = [
+            table
+            for table in others
+            if resolver.names.table(table).known
+            and not by_role.may_test(table, fields, resolver.scopes, followed, resolver, declared)
+        ]
+        if alone:
+            again = " a second time" if len(alone) < len(reads.tables) else ""
+            missing.add(
+                f"{ref}: {entity} is read{again}, and no condition there is on a field by which "
+                f"the join picks its rows ({', '.join(picking)})"
+            )
+        elif ref in joins[0] and not others:
+            kept = _keeps_unmet(reads, resolver.scopes)
             rows = f"the rows of {entity} that no row of {source} meets"
             if kept is None:
                 why = f"the trace cannot tell whether the query keeps {rows}"
                 unverified.add(f"{ref}: {entity} is read, and {why}")
             elif kept:
                 unverified.add(f"{ref}: {entity} is read, and the query keeps {rows}")
-        elif ref in joins[1]:
+            elif hidden:
+                unverified.add(f"{ref}: {not_followed}")
+        elif source in read:
             unverified.add(
                 f"{ref}: {entity} is read, and the join is not written as the layer declares it"
             )
-        elif any(
-            _same_table(t.name, model.entities[source].physical_name) and not t.in_role
-            for t in tables
-        ):
+        elif described:
             unverified.add(
                 f"{ref}: {entity} is read, and the reference names a table that {source} and "
                 "another entity describe"
             )
-        elif lost or not all(t.known for t in tables):
+        else:
             unverified.add(
                 f"{ref}: {entity} is read, and the reference also names a table the trace "
                 "cannot attribute"
             )
-        else:
-            missing.add(f"{ref}: {entity} is read, and {source} is not")
     return tuple(sorted(missing)), tuple(sorted(unverified))
 
 
@@ -1374,7 +1458,8 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
             named,
             lost,
             joins,
-            lambda ref: _keeps_unmet(ref, scopes, resolver, names, model),
+            every,
+            resolver,
         )
         no_rule, rule_unverified = by_role.rules(
             ruled, every, scopes, resolver, said.entity_of, said.is_table_of

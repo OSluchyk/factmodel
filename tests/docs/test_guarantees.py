@@ -91,6 +91,7 @@ EVERY = "gate/test_rows_all_versions.py"
 ROLES = "gate/test_roles_of_an_entity.py"
 BY_ROLE = "equivalence/test_reference_that_reads_a_role.py"
 UNPICKED = "equivalence/test_reference_without_its_picking_join.py"
+EACH_READ = "equivalence/test_each_read_of_a_picked_entity.py"
 KEPT = "equivalence/test_reference_that_keeps_unmet_rows.py"
 ARRAYS = "model/test_an_array_is_not_one_value.py"
 
@@ -881,15 +882,15 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "the entity through it.",
         "For an entity with `rows: picked_by_join` the gate reads the cardinality of the join, "
         "which is an authored statement. It reads the references of a corpus in the repository "
-        "and stops one that cannot hold the join (D-062). It does not stop a reference that has "
-        "the join in another form, a join without the dates among them: the trace does not "
-        "compare conditions, so the item is unverified and a `not checked` line names it. Nor "
-        "does it stop one that keeps the versions no row meets, by an outer join or `NOT "
-        "EXISTS`: it is unverified too, and so are some right ones, such as a sum by state over "
-        "an outer join (D-066). It does not see a reference that holds the join in one place "
-        "and reads the entity alone in another, or one with a condition beside the join. No "
-        "stage reads the consumer's own SQL, or a measure whose grain is that entity: read "
-        "alone, it reads every version.",
+        "and stops one that cannot hold the join, and one that reads the entity, once or a "
+        "second time, with no condition on a field by which the join picks, the dates of a "
+        "version for one (D-062, D-068). It does not stop a reference that has the join in "
+        "another form, or a condition on a date that picks nothing: the trace does not compare "
+        "conditions, so the item is unverified and a `not checked` line names it. Nor does it "
+        "stop one that keeps the versions no row meets, by an outer join or `NOT EXISTS`: it is "
+        "unverified too, and so are some right ones, such as a sum by state over an outer join "
+        "(D-066). It does not see a condition beside the join. No stage reads the consumer's own "
+        "SQL, or a measure whose grain is that entity: read alone, it reads every version.",
         "Run the `fan_out` and `join_match` probes of the join and read the join in `fact "
         "status`, which also lists the unverified references: write the join there as the layer "
         "declares it, and ask a question about things without a fact in a layer that reads the "
@@ -900,7 +901,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{PICKED}::test_no_stage_sees_a_measure_that_reads_every_version",
         f"{PICKED}::test_status_judges_the_entity_by_the_probes_of_the_join",
         f"{UNPICKED}::test_an_unverified_reference_passes_the_gate_and_is_named",
-        f"{UNPICKED}::test_the_known_limit_one_place_right_and_another_alone",
+        f"{UNPICKED}::test_the_known_limit_a_condition_beside_the_declared_one",
+        f"{EACH_READ}::test_the_run_and_the_gate_stop_such_a_reference",
+        f"{EACH_READ}::test_the_known_limit_a_condition_on_a_date_that_picks_nothing",
         f"{KEPT}::test_a_reference_that_keeps_unmet_rows_passes_the_gate_and_is_named",
         f"{KEPT}::test_the_known_limit_a_right_reference_is_named",
     ],

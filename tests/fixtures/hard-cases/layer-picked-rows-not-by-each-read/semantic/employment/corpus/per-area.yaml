@@ -1,0 +1,10 @@
+id: per-area
+request:
+  kind: average
+  per: area
+reference: >-
+  SELECT SUM(employment.employment) / (SELECT COUNT(*) FROM areas)
+  FROM employment JOIN areas
+  ON employment.area_code = areas.area_code AND employment.year >= areas.valid_from AND (areas.valid_to IS NULL OR employment.year < areas.valid_to)
+  WHERE areas.area_title IS NOT NULL
+mode: same_rows

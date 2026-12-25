@@ -142,6 +142,7 @@ CODES = {
     "layer-free-sql-join": ["schema", "missing_relationship"],
     "layer-missing-hazard": ["missing_hazard"],
     "layer-other-grain-unanswered": ["unanswered_grain"],
+    "layer-picked-rows-not-by-each-read": ["missing_picking_join"] * 2,
     "layer-picked-rows-without-the-join": ["missing_picking_join"],
     "layer-repeat-unanswered": ["unanswered_repeat"],
     "layer-role-conflict": ["role_conflict"],

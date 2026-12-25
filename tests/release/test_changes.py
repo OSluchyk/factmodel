@@ -283,6 +283,34 @@ def test_an_id_that_repeats_stops_the_comparison(first: Path, tmp_path: Path) ->
     ]
 
 
+def _in_a_role(data: dict[str, Any]) -> None:
+    """The layer reads ``qtrly`` in one role, and no join of it needs to say so."""
+    (item,) = (e for e in data["entities"] if e["entity"] == "qtrly")
+    item["role"] = "quarter"
+
+
+def _join_with_ends(data: dict[str, Any]) -> None:
+    data["joins"][0] = {"join": data["joins"][0]}
+
+
+@pytest.mark.parametrize("edit", [_in_a_role, _join_with_ends])
+def test_a_layer_that_names_roles_stops_the_comparison(
+    first: Path, tmp_path: Path, edit: Callable[[dict[str, Any]], None]
+) -> None:
+    """The type of a field the layer reads changes too. The list knows an entity by its id, so it
+    would say that nothing changed."""
+    old, new = _next(first, tmp_path / "a", LAYER, edit), _next(first, tmp_path / "b", LAYER, edit)
+    data = load(new / QTRLY).data
+    _field_type(data)
+    (new / QTRLY).write_text(dump_yaml(data), encoding="utf-8")
+    why = "layer employment-wages names roles, and the list does not tell them apart"
+    assert changes.lines(new, old) == [f"CHANGES  not compared: the previous release: {why}"]
+    assert changes.lines(new, first) == [f"CHANGES  not compared: the release: {why}"]
+    assert changes.lines(first, old) == [f"CHANGES  not compared: the previous release: {why}"]
+    said, reason = changes.notes(new, old)
+    assert reason == f"the previous release: {why}" and "not compared" in said
+
+
 def test_releases_of_two_schema_major_versions_are_not_compared(
     first: Path, tmp_path: Path
 ) -> None:

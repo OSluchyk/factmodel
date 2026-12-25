@@ -5,7 +5,7 @@ the value tables a request needs)."""
 
 from collections.abc import Sequence
 
-from factmodel.core import fan_out
+from factmodel.core import fan_out, roles
 from factmodel.core.derived import LAYER_JOINS, shipped_unmatched, unmatched
 from factmodel.model.loader import Model
 
@@ -29,6 +29,7 @@ def _unmatched_line(
     """The rows of each side that find no row on the other, as ``joins.tsv`` holds them: from
     the evidence where the folder has ``evidence/``, else from the layer's shipped
     ``generated/joins.tsv`` (a release that does not export the evidence, issue #49)."""
+    ref = model.origin(ref)
     if (model.root / "evidence").is_dir():
         found, missing = unmatched(model, ref), "no join_match evidence"
     else:
@@ -48,6 +49,9 @@ def layer(model: Model, layer_id: str) -> list[str]:
     if found is None:
         raise LookupError_(f"layer {layer_id!r} not found")
     out = [f"layer {found.id} ({found.status}): {found.purpose}", f"consumer: {found.consumer}"]
+    layer_path = next((f.path for f in model.files if f.obj is found), "")
+    names = {e.name: e.entity for e in found.entities if e.role}
+    model, found = roles.view(model, found)
     out.append("entities:")
     for item in found.entities:
         entity = model.entities.get(item.entity)
@@ -59,10 +63,12 @@ def layer(model: Model, layer_id: str) -> list[str]:
             rule = f"{rule}, rows picked by {by}"
         elif item.all_versions:
             rule = f"{rule}, every version is read"
-        out.append(f"  {item.entity} = {physical}; current row: {rule}; default filters: {filters}")
+        role = f" (role of {names[item.entity]})" if item.entity in names else ""
+        out.append(
+            f"  {item.entity}{role} = {physical}; current row: {rule}; default filters: {filters}"
+        )
     out.append("joins:")
-    layer_path = next((f.path for f in model.files if f.obj is found), "")
-    for ref in found.joins or []:
+    for ref in found.join_names:
         pair = model.relationships.get(ref)
         if pair is not None:
             rel = pair[1]

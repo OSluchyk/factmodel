@@ -122,18 +122,22 @@ UNMATCHED_COLUMNS = ("source_rows_without_target", "target_rows_without_source",
 
 
 def layer_join_rows(model: Model, layer: Layer) -> list[list[str]]:
-    """The rows of a layer's join table, one per relationship key the layer lists, in the
-    columns of ``LAYER_JOIN_COLUMNS``."""
+    """The rows of a layer's join table, one per join the layer lists, in the columns of
+    ``LAYER_JOIN_COLUMNS``. The relationship key and the condition are those of the files; an end
+    the layer reads in a role is ``<entity> as <role>`` (D-053, item 10)."""
     rows = []
-    for ref in layer.joins or []:
+    for join in layer.joins or []:
+        ref = join if isinstance(join, str) else join.join
         pair = model.relationships.get(ref)
         if pair is None:
             continue
         source, rel = pair
-        join = rel.join if isinstance(rel.join, str) else _cell(None)
-        rows.append(
-            [ref, source.id, ", ".join(rel.targets), join, rel.cardinality, _cell(rel.status)]
-        )
+        near, far = source.id, ", ".join(rel.targets)
+        if not isinstance(join, str):
+            near += f" as {join.source}" if join.source not in (None, near) else ""
+            far += f" as {join.target}" if join.target not in (None, far) else ""
+        text = rel.join if isinstance(rel.join, str) else _cell(None)
+        rows.append([ref, near, far, text, rel.cardinality, _cell(rel.status)])
     return rows
 
 
@@ -240,16 +244,18 @@ def unmatched(model: Model, ref: str) -> Unmatched:
     the source's rows less the probe's ``source_rows``, plus ``orphans_left``, with the rows of the
     newest ``row_count`` record of the source on the same pin. A target row finds none when no
     source row points to it (``orphans_right``). A side of which the record read no row holds
-    no count (D-037)."""
+    no count (D-037). A join between roles has the counts of its relationship: the probes stand
+    on the entities (D-053, item 11)."""
     pair = model.relationships.get(ref)
     if pair is None:
         return Unmatched()
     source, rel = pair
-    match = _newest(model, _records(model, "join_match", source.id, ref))
+    owner = model.origin(source.id)
+    match = _newest(model, _records(model, "join_match", owner, model.origin(ref)))
     if match is None or match.measurement is None:
         return Unmatched()
     measured = dict(match.measurement)
-    total = rows_of_source(model, source.id, match)
+    total = rows_of_source(model, owner, match)
     keyed = _number(measured, "source_rows")
     left = _number(measured, "orphans_left")
     # the rows without a partner are among the keyed rows, and those among the rows of the

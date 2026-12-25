@@ -1,0 +1,13 @@
+# reason: the object form of a join names the relationship
+# expect: $.joins[0]
+kind: layer
+id: visits
+purpose: Visits by the state of the person now.
+consumer: visits-sql
+status: draft
+entities:
+  - entity: person
+    role: current_person
+    current_row_rule: null
+joins:
+  - {from: visit, to: current_person}

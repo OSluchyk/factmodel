@@ -210,12 +210,7 @@ def _keys(**keys: Any) -> Callable[[Path], None]:
     return lambda root: _change(root, PERSON, edit)
 
 
-def _also(item: dict[str, Any]) -> Callable[[Path], None]:
-    return lambda root: _change(root, HISTORY, lambda d: d["entities"].append(item))
-
-
 NO_VERSIONS = "'person' has no current-row rule and states no versions"
-TWICE = "'person' is listed more than once"
 
 
 @pytest.mark.parametrize(
@@ -236,15 +231,9 @@ TWICE = "'person' is listed more than once"
             NO_VERSIONS,
             id="one row per thing",
         ),
-        pytest.param(_also({"entity": "person", "current_row_rule": RULE}), TWICE, id="twice"),
-        pytest.param(
-            _also({"entity": "person", "rows": "current", "current_row_rule": RULE}),
-            TWICE,
-            id="twice, the other said",
-        ),
     ],
 )
-def test_the_entity_has_versions_and_is_listed_once(
+def test_the_entity_has_versions(
     tmp_path: Path, edit: Callable[[Path], None], why: str | None
 ) -> None:
     root = _history(tmp_path)
@@ -256,10 +245,20 @@ def test_the_entity_has_versions_and_is_listed_once(
     assert why is None or found[0][1].startswith(why)
 
 
-def test_a_layer_that_lists_it_twice_with_the_value_fails_for_each(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "item",
+    [
+        EVERY,
+        {"entity": "person", "current_row_rule": RULE},
+        {"entity": "person", "rows": "current", "current_row_rule": RULE},
+    ],
+)
+def test_a_layer_that_lists_it_twice_names_a_role_for_each(
+    tmp_path: Path, item: dict[str, Any]
+) -> None:
     root = _history(tmp_path)
-    _also(EVERY)(root)
-    assert _codes(root) == ["rows_not_versions"] * 2
+    _change(root, HISTORY, lambda d: d["entities"].append(item))
+    assert _codes(root) == ["role_conflict"] * 2
 
 
 @pytest.mark.parametrize("rule", [RULE, "valid_to IS NOT NULL"])

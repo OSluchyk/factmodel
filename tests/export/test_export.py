@@ -14,9 +14,10 @@ import sqlglot
 from typer.testing import CliRunner
 
 from factmodel.cli import app
+from factmodel.core import roles
 from factmodel.export import Export, dbt, ossie
 from factmodel.io.yaml_strict import loads
-from factmodel.model.loader import load_model
+from factmodel.model.loader import Model, load_model
 
 ROOT = Path(__file__).resolve().parents[2]
 LAYERS = {"qcew": "employment-wages", "chinook": "customer-purchases"}
@@ -154,7 +155,11 @@ def _read(version: str, dialect: str) -> str | None:
 @pytest.mark.parametrize("version", sorted(ossie.SPECS))
 @pytest.mark.parametrize("example", sorted(LAYERS))
 def test_ossie_export_uses_only_the_pinned_structure(example: str, version: str) -> None:
-    model, layer = _model(example), LAYERS[example]
+    pinned(_model(example), LAYERS[example], version)
+
+
+def pinned(model: Model, layer: str, version: str) -> tuple[dict[str, Any], list[str]]:
+    """The model the Ossie export writes and its notes, checked against the pinned document."""
     result = ossie.export(model, layer, version)
     named = NAMED[version]
     doc = loads(result.files[f"{layer}.ossie.yaml"], "x").data
@@ -166,7 +171,7 @@ def test_ossie_export_uses_only_the_pinned_structure(example: str, version: str)
         assert "semantic_model" not in doc and doc["version"] == "0.2.0.dev0"
     assert set(doc) <= named["model"] and {"name", "datasets"} <= set(doc) and doc["datasets"]
     assert set(doc["ai_context"]) == {"instructions"}
-    found = model.layers[layer]
+    _, found = roles.view(model, model.layers[layer])  # a role is an entity of its own (D-063)
     assert [d["name"] for d in doc["datasets"]] == [e.entity for e in found.entities]
     fields: dict[str, set[str]] = {}
     for dataset in doc["datasets"]:
@@ -187,7 +192,7 @@ def test_ossie_export_uses_only_the_pinned_structure(example: str, version: str)
         assert set(rel["from_columns"]) <= fields[rel["from"]]
         assert set(rel["to_columns"]) <= fields[rel["to"]]
         held.add(rel["name"].replace("__", "."))
-    assert held, "every example layer has an equality join"
+    assert held, "each layer read here has an equality join"
     assert [m["name"] for m in doc["metrics"]] == [m.id for m in found.measures or []]
     for metric in doc["metrics"]:
         assert set(metric) <= named["metric"] and set(metric["expression"]) == {"dialects"}
@@ -203,14 +208,16 @@ def test_ossie_export_uses_only_the_pinned_structure(example: str, version: str)
         if concept.required:
             assert f"- {concept.id}:" in instructions
             assert concept.id in extension["required_concepts"]  # type: ignore[operator]
-    joins_text = instructions.split("Untested by the equivalence corpus")[0]  # D-023 reasons
-    for ref in found.joins or []:
+    _, _, joins_text = instructions.partition("Joins the relationships list cannot hold:\n")
+    joins_text = joins_text.split("Untested by the equivalence corpus")[0]  # D-023 reasons
+    for ref in found.join_names:
         assert (ref in held) != (ref in joins_text)  # a key or text, never both or neither
     for hazard in found.hazards or []:
         assert f"Hazard {hazard}" in instructions
     assert "Evidence status:" in instructions
     spec = ossie.SPECS[version]
     assert any(spec.url in w and version in w for w in result.warnings)
+    return doc, result.warnings
 
 
 def test_ossie_defaults_to_the_released_version(tmp_path: Path) -> None:

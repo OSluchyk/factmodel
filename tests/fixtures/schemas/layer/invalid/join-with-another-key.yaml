@@ -1,0 +1,13 @@
+# reason: a join names a relationship and the role of each end, and no condition of its own
+# expect: $.joins[0]
+kind: layer
+id: visits
+purpose: Visits by the state of the person now.
+consumer: visits-sql
+status: draft
+entities:
+  - entity: person
+    role: current_person
+    current_row_rule: null
+joins:
+  - {join: visit.to-person, to: current_person, on: visit.person_id = person.person_id}

@@ -12,7 +12,9 @@ properties:
   consumer: {$ref: "#/$defs/slug"}
   status: {$vocab: review_status}
   entities:
-    description: The physical entities the layer reads.
+    description: >-
+      The physical entities the layer reads. An entity may stand more than once, each time in a
+      role of its own (D-053).
     type: array
     minItems: 1
     items:
@@ -21,6 +23,11 @@ properties:
       required: [entity, current_row_rule]
       properties:
         entity: {$ref: "#/$defs/slug"}
+        role:
+          description: >-
+            The name the layer reads the entity by, in its joins, concepts, measures and corpus.
+            Absent: the entity id.
+          $ref: "#/$defs/role"
         rows:
           description: >-
             Which rows of the entity the layer reads: those its current-row rule leaves, as when
@@ -40,9 +47,25 @@ properties:
           items: {$ref: "#/$defs/slug"}
           uniqueItems: true
   joins:
-    description: Physical relationship references only, never free SQL.
+    description: >-
+      Physical relationship references only, never free SQL. The object form names the role each
+      end is read in (D-053).
     type: array
-    items: {$ref: "#/$defs/relationship_ref"}
+    items:
+      type: [string, object]
+      if: {type: string}
+      then: {$ref: "#/$defs/relationship_ref"}
+      else:
+        additionalProperties: false
+        required: [join]
+        properties:
+          join: {$ref: "#/$defs/relationship_ref"}
+          from:
+            description: The role of the source. Absent, the id of the source entity.
+            $ref: "#/$defs/slug"
+          to:
+            description: The role of the target. Absent, the id of the target entity.
+            $ref: "#/$defs/slug"
     uniqueItems: true
   concepts:
     type: array
@@ -64,7 +87,9 @@ properties:
       properties:
         kind: {$vocab: layer_element_kind}
         id:
-          description: The entity id, the join ref, the concept id or the measure id.
+          description: >-
+            The role or entity id, the join ref, the concept id or the measure id. A join from a
+            role is <role>.<relationship-key>.
           $ref: "#/$defs/text"
         reason:
           description: What needs the element and what would test it; may cite a probe or evidence id.
@@ -164,11 +189,13 @@ $defs:
       id: {$ref: "#/$defs/slug"}
       meaning: {$ref: "#/$defs/text"}
       expression:
-        description: An expression over <entity>.<field> columns, parsed by sqlglot (neutral dialect).
+        description: >-
+          An expression over <entity>.<field> columns, parsed by sqlglot (neutral dialect). An
+          entity the layer reads in a role is named by the role.
         $ref: "#/$defs/text"
       aggregation: {$vocab: measure_aggregation}
       grain:
-        description: The entity a result row is at, and its key fields.
+        description: The entity, or its role, that a result row is at, and its key fields.
         type: object
         additionalProperties: false
         required: [entity, fields]

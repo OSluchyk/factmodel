@@ -597,6 +597,14 @@ def _layer(
     return out
 
 
+def _names_roles(layer: dict[str, Any]) -> bool:
+    """Whether an entity of a layer has a role, or a join says which role an end of it is in. The
+    list knows an entity by its id alone, so what it says of such a layer may be untrue."""
+    items, joins_ = layer.get("entities") or [], layer.get("joins") or []
+    named = any(isinstance(item, dict) and item.get("role") for item in items)
+    return named or any(isinstance(join, dict) for join in joins_)
+
+
 def compare(release: Path, previous: Path) -> tuple[Release, Release, list[Change]]:
     """The previous release, the release and the changes from the one to the other. Both are
     folders ``fact release`` wrote; ChangesError when they cannot be compared."""
@@ -607,6 +615,11 @@ def compare(release: Path, previous: Path) -> tuple[Release, Release, list[Chang
             f"schema major versions differ ({majors[0]} and {majors[1]}): "
             "releases are not compared across them"
         )
+    for name, side in ((THE_PREVIOUS, old), (THE_RELEASE, new)):
+        for layer, data in side.layers.items():
+            if _names_roles(data):
+                why = "names roles, and the list does not tell them apart"
+                raise ChangesError(f"{name}: layer {layer} {why}")
     out: list[Change] = []
     for layer in sorted(set(old.layers) | set(new.layers)):
         if layer not in new.layers:

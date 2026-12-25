@@ -1,0 +1,10 @@
+id: by-title
+request:
+  kind: total
+  by: area
+reference: >-
+  SELECT area_in_year.area_title, SUM(employment.employment)
+  FROM employment LEFT JOIN areas AS area_in_year
+  ON employment.area_code = area_in_year.area_code AND employment.year >= area_in_year.valid_from AND (area_in_year.valid_to IS NULL OR employment.year < area_in_year.valid_to)
+  GROUP BY area_in_year.area_title
+mode: same_rows

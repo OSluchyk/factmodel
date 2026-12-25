@@ -1,0 +1,11 @@
+# reason: a role is the alias of its table, and an alias with a hyphen needs quotes
+# expect: $.entities[0].role
+kind: layer
+id: visits
+purpose: Visits by the state of the person now.
+consumer: visits-sql
+status: draft
+entities:
+  - entity: person
+    role: current-person
+    current_row_rule: null

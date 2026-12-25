@@ -266,10 +266,6 @@ def _target_set(root: Path) -> None:
     _joins(AS_OF)(root)
 
 
-def _listed_twice(root: Path) -> None:
-    _change(root, LAYER, lambda d: d["entities"].append(COPIED))
-
-
 def _from_the_other_side(root: Path) -> None:
     """The relationship is written on the versions: the person is its source, not its target."""
     link = _link("of-visit", "visit", ON[BY_KEY], "one_to_one")
@@ -304,7 +300,6 @@ REFUSED: dict[str, tuple[Callable[[Path], None], str]] = {
     "one_to_many": (_relationship(cardinality="one_to_many"), "is one_to_many"),
     "unknown": (_joins("visit.to-every-version", CLINIC), "is unknown"),
     "a set of targets": (_target_set, "has a set of targets"),
-    "listed twice": (_listed_twice, "'person' is listed more than once"),
 }
 
 
@@ -316,6 +311,14 @@ def test_a_join_that_does_not_pick_one_row_fails(tmp_path: Path, name: str) -> N
     ((code, message),) = _issues(root)
     assert code == "rows_not_picked"
     assert text in message
+
+
+def test_an_entity_listed_twice_needs_a_role_on_each_item(tmp_path: Path) -> None:
+    """Two ways to read one entity under one name say nothing (D-053, item 8)."""
+    root = _model(tmp_path)
+    _change(root, LAYER, lambda d: d["entities"].append(COPIED))
+    message = "'person' is listed 2 times, here with no role"
+    assert _issues(root) == [("role_conflict", message)] * 2
 
 
 def test_two_joins_from_one_entity_also_give_two_paths(tmp_path: Path) -> None:

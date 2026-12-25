@@ -1,0 +1,9 @@
+{
+  "failed": [
+    "layers"
+  ],
+  "project": "written",
+  "status_contains": [
+    "no role: titles: areas: it is read under a name that is none of its roles: area_in_year, current_area, area_version"
+  ]
+}

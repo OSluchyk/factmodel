@@ -9,7 +9,7 @@ a construct the probe needs (``unsupported_on_dialect``); a probe is never rende
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -41,6 +41,14 @@ class Kept:
 
     id: str
     by: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class Old:
+    """A probe ``generate`` wrote before and does not write for the model as it is now."""
+
+    probe: Probe
     reason: str
 
 
@@ -441,6 +449,45 @@ def _not_kept(
     return out
 
 
+# the part of an entity a skipped line names, for the kinds whose fact is the entity itself
+_PART = {"key_duplicates": " key", "current_row_ties": " current_row_rule"}
+
+
+def written_before(
+    entities: Mapping[str, Entity],
+    sources: Mapping[str, Source],
+    dialect_of: Mapping[str, str],
+    layers: Mapping[str, Layer],
+    existing: Mapping[str, Probe],
+    generated: Container[str],
+) -> list[Old]:
+    """The generated probes of the model (``generated``, the IDs of the files that begin with
+    the generated header) that test nothing ``generate`` tests now, sorted by ID: the query of
+    each is the one of a fact as it was (#237).
+
+    A probe is matched as in ``generate``: by kind and fact, a rollup by its ID. ``entities``
+    and ``layers`` are those of the whole model, because a part of them does not show every fact
+    of its entities. A probe of an entity with no dialect is not judged: nothing is written for
+    such an entity, whatever its facts are. Nor is a ``null_rate`` while a part of a layer does
+    not read: that part may read its field."""
+    docs, skipped = generate(entities, sources, dialect_of, layers=layers)
+    ids = {doc["id"] for doc in docs}
+    tested = {(doc["probe_kind"], doc["fact"]) for doc in docs if doc["probe_kind"] != "rollup"}
+    reasons = {item.fact: item.reason for item in skipped}
+    unread = any(layer_uses.read(layer, entities).unread for layer in layers.values())
+    old = []
+    for pid, probe in sorted(existing.items()):
+        if pid not in generated or pid in ids or (probe.probe_kind, probe.fact) in tested:
+            continue
+        if probe.entity in entities and probe.entity in reasons:  # it has no dialect
+            continue
+        if probe.probe_kind == "null_rate" and unread:
+            continue
+        fact = f"{probe.fact}{_PART.get(probe.probe_kind, '')}"
+        old.append(Old(probe, reasons.get(fact, "no fact of the model gets this probe now")))
+    return old
+
+
 def _layer_fields(
     layers: Mapping[str, Layer],
     entities: Mapping[str, Entity],
@@ -488,12 +535,14 @@ def _rollups(
     probes: list[dict[str, Any]],
     skipped: list[Skipped],
 ) -> None:
-    """One rollup probe per hierarchy a layer measure declares (D-020)."""
+    """One rollup probe per hierarchy a layer measure declares (D-020). A grain in a role is the
+    entity of that role: a probe stands on the entity (D-053, item 11)."""
     concepts = {c.id: c for c in layer.concepts or []}
+    items = {item.name: item.entity for item in layer.entities}
     for measure in layer.measures or []:
         for rollup in measure.rollups or []:
             fact = rollup.hierarchy
-            entity = entities.get(measure.grain.entity)
+            entity = entities.get(items.get(measure.grain.entity, measure.grain.entity))
             owner_id, _, key = fact.partition(".")
             owner = entities.get(owner_id)
             rel = next((r for r in owner.relationships if r.key == key), None) if owner else None
@@ -540,11 +589,12 @@ def written_by_hand(folder: Path) -> frozenset[str]:
     """IDs of the probe files in ``folder`` that do not start with the generated header."""
     if not folder.is_dir():
         return frozenset()
-    return frozenset(
-        path.stem
-        for path in folder.glob("*.yaml")
-        if not path.read_text(encoding="utf-8").startswith(GENERATED_HEADER)
-    )
+    return frozenset(path.stem for path in folder.glob("*.yaml") if not is_generated(path))
+
+
+def is_generated(path: Path) -> bool:
+    """Whether the file starts with the generated header."""
+    return path.read_text(encoding="utf-8").startswith(GENERATED_HEADER)
 
 
 def render(probe: Probe, dialect: str) -> str | None:

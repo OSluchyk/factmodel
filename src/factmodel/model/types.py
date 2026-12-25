@@ -59,6 +59,7 @@ FieldName = Annotated[str, _matches("field_name")]
 FieldPath = Annotated[str, _matches("field_path")]
 FieldAddress = Annotated[str, _matches("field_address")]
 FieldRef = Annotated[str, _matches("field_ref")]
+Role = Annotated[str, _matches("role")]
 RelationshipRef = Annotated[str, _matches("relationship_ref")]
 ModelRef = Annotated[str, _matches("model_ref")]
 Join = Annotated[str, _matches("join")]
@@ -548,11 +549,31 @@ class Profile(Strict):
 # Layers, consumers, release ---------------------------------------------------------------
 
 
+class LayerJoin(Strict):
+    """A relationship a layer joins by, with the role each end is read in (D-053)."""
+
+    join: RelationshipRef
+    source: Slug | None = Field(default=None, alias="from")
+    target: Slug | None = Field(default=None, alias="to")
+
+    @property
+    def name(self) -> str:
+        """How the layer names the join: ``<role of the source>.<relationship key>``."""
+        entity, _, key = self.join.partition(".")
+        return f"{self.source or entity}.{key}"
+
+
 class LayerEntity(Strict):
     entity: Slug
+    role: Role | None = None
     rows: LayerRows | None = None
     current_row_rule: Text | None
     default_filters: Annotated[list[Slug], Unique] | None = None
+
+    @property
+    def name(self) -> str:
+        """The name the layer reads the entity by: its role, or its id."""
+        return self.role or self.entity
 
     @property
     def picked_by_join(self) -> bool:
@@ -657,7 +678,7 @@ class Layer(Strict):
     consumer: Slug
     status: ReviewStatus
     entities: Annotated[list[LayerEntity], Field(min_length=1)]
-    joins: Annotated[list[RelationshipRef], Unique] | None = None
+    joins: Annotated[list[RelationshipRef | LayerJoin], Unique] | None = None
     concepts: list[Concept] | None = None
     measures: list[Measure] | None = None
     untested: Annotated[list[UntestedElement], Field(min_length=1)] | None = None
@@ -665,6 +686,22 @@ class Layer(Strict):
     evidence: EvidenceRefs | None = None
     records: EvidenceRecords | None = None
     extensions: Extensions | None = None
+
+    @property
+    def reads_by_role(self) -> bool:
+        """Whether an item of the layer has a role (D-053)."""
+        return any(e.role for e in self.entities)
+
+    @property
+    def join_names(self) -> list[str]:
+        """The joins as the layer names them, in its order: a relationship key, with the role in
+        place of the source entity where the join has one."""
+        return [j if isinstance(j, str) else j.name for j in self.joins or []]
+
+    @property
+    def relationships(self) -> list[str]:
+        """The keys of the relationships the layer joins by, as the model names them, each once."""
+        return list(dict.fromkeys(j if isinstance(j, str) else j.join for j in self.joins or []))
 
 
 class Corpus(Strict):

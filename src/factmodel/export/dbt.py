@@ -119,6 +119,14 @@ def _filter(predicate: str, entity: str, name: str, fields: dict[Column, str]) -
     return tree_sql
 
 
+def _all_of(conditions: list[str]) -> str:
+    """The condition that holds where each of them does. One alone keeps its text. Of several
+    each has its own parentheses, and a line break ends the comment it may close with."""
+    if len(conditions) == 1:
+        return conditions[0]
+    return " AND ".join(f"({c}\n)" if "--" in c else f"({c})" for c in conditions)
+
+
 @dataclass(frozen=True)
 class _Join:
     """A join of the layer that is one equality of two fields, read towards the end where a row
@@ -776,7 +784,7 @@ def export(model: Model, layer_id: str) -> Export:
         entity_id, predicates = filters[metric["label"]]
         if predicates:
             name = ids[entity_id]
-            metric["filter"] = " AND ".join(_filter(p, entity_id, name, fields) for p in predicates)
+            metric["filter"] = _all_of([_filter(p, entity_id, name, fields) for p in predicates])
     taken: dict[str, str] = {}  # a metric may have the name of an entity or a measure
     _settle(metrics, "metric", "a metric", taken, out)
     derived = _derived(model, layer, {m["label"]: m["name"] for m in metrics}, out)

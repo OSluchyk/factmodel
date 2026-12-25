@@ -393,6 +393,32 @@ def test_a_form_that_may_pick_by_another_field_is_no_error(tmp_path: Path, query
     assert missed == () and unverified in (OTHERWISE, STAGING)
 
 
+APART = "(visit.number - person.number)"
+RIGHT_AND_AN_ERROR = {
+    "whole numbers divided": (
+        f"SELECT person.state, SUM(visit.amount * (1 / (1 + {APART} * {APART}))) FROM visit "
+        f"JOIN person ON {BY_ID} GROUP BY person.state"
+    ),
+    "a constant for each time": " UNION ALL ".join(
+        BY_STATE.format(f"visit JOIN person ON {BY_ID} AND {part}")
+        for part in (
+            "visit.day < 30 AND person.number = 1",
+            "visit.day >= 30 AND person.number = 2",
+            "visit.day >= 30 AND person.person_id = 2",
+        )
+    ),
+}
+
+
+@pytest.mark.parametrize("name", RIGHT_AND_AN_ERROR)
+def test_the_known_limit_a_right_choice_that_is_an_error(tmp_path: Path, name: str) -> None:
+    query = RIGHT_AND_AN_ERROR[name]
+    with sqlite3.connect(":memory:") as conn:
+        conn.executescript(ROWS + NUMBERED)
+        assert sorted(conn.execute(query).fetchall()) == OF_THE_DAY
+    assert _traced(_numbered(tmp_path), query) == ((NO_DATES,), ())
+
+
 # --- the current-row rule of another entity -------------------------------------------------------
 
 

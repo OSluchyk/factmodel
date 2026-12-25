@@ -260,6 +260,39 @@ def test_a_picked_entity_with_no_role_is_held_to_the_same(tmp_path: Path, url: s
     assert _ask(result, url, "amount", "person.state") == OF_THE_DAY
 
 
+@pytest.mark.parametrize(
+    ("joins", "by"),
+    [([], "no join picks"), (["visit.to-version", BY_KEY], " pick its rows")],
+    ids=["none", "two"],
+)
+def test_a_picked_entity_with_no_role_and_no_one_join_is_left_out(
+    joins: list[str], by: str, tmp_path: Path
+) -> None:
+    picked = {k: v for k, v in AT.items() if k != "role"}
+    result = dbt.export(visits(tmp_path, picked, joins=joins), "visits")
+    (why,) = result.left_out
+    assert why.startswith("entity person: not exported") and by in why
+    assert set(_models(result)) == {"visit"}
+
+
+def test_a_measure_over_a_picked_entity_with_no_role_is_not_exported(tmp_path: Path) -> None:
+    picked = {k: v for k, v in AT.items() if k != "role"}
+
+    def layer(data: dict[str, Any]) -> None:
+        then = {"id": "then", "expression": "person.sk", "aggregation": "count"}
+        then["grain"] = {"entity": "person", "fields": ["sk"]}
+        then["time"] = {"field": "person.valid_from", "granularity": "day"}
+        data["measures"].append(data["measures"][0] | then)
+
+    result = dbt.export(visits(tmp_path, picked, joins=[BY_KEY], layer=layer), "visits")
+    metrics = yaml.safe_load(result.files["visits.yml"])["metrics"]
+    assert [metric["name"] for metric in metrics] == ["amount"]
+    assert [w for w in result.warnings if w.startswith("measure ")] == [
+        "measure then: its grain is person, whose rows a join picks, and a metric reads every row "
+        "of the table; not exported"
+    ]
+
+
 def test_a_measure_or_a_formula_over_picked_rows_is_not_exported(tmp_path: Path) -> None:
     """A metric reads every row of its table, also the versions that no visit meets."""
 
@@ -705,6 +738,17 @@ def test_each_role_is_a_dataset_over_the_table_of_its_entity(version: str, tmp_p
         "every row"
         for name, rows in (("person_at_visit", found), ("current_person", f"the rows where {RULE}"))
     ]
+
+
+def test_a_picked_role_that_no_join_reaches_names_no_join(tmp_path: Path) -> None:
+    """The gate stops the layer; the export of a draft says what is known."""
+    result = ossie.export(visits(tmp_path, joins=[TO_NOW]), "visits")
+    found = "the row that a join finds, never the table alone"
+    (doc,) = yaml.safe_load(result.files["visits.ossie.yaml"])["semantic_model"]
+    told = doc["ai_context"]["instructions"]
+    assert f"- person_at_visit, a role of person: {found}\n" in told
+    (note,) = [w for w in result.warnings if w.startswith("dataset person_at_visit:")]
+    assert f"it stands for {found}, which is text" in note
 
 
 @pytest.mark.parametrize(

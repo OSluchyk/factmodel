@@ -192,7 +192,8 @@ def _rows(model: Model, layer: Layer, item: LayerEntity) -> str:
     """Which rows of its table a dataset stands for, as a person says it."""
     if item.picked_by_join:
         by = " and ".join(fan_out.joins_to(model, layer, item.entity))
-        return f"the row that the join {by} finds, never the table alone"
+        join = f"the join {by}" if by else "a join"
+        return f"the row that {join} finds, never the table alone"
     if item.all_versions:
         return EVERY_ROW
     rule = item.current_row_rule or model.entities[item.entity].keys.current_row_rule

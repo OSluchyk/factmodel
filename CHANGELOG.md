@@ -12,7 +12,7 @@ Newest first. Every entry says what changed and why.
 
   A layer whose names mean two things, or none, is refused by both exports with the message of the gate: `the role 'current_person' is given twice [role_conflict]`. That holds for an entity listed twice with no role too.
 
-  Changed for a layer with no role: an entity with `rows: picked_by_join` and a join by a range was written without its join, and is now left out with the reason. `rows` is not in a released version. Every other layer without a role gives the same YAML and SQL as before.
+  Changed in dbt for a layer with no role that reads an entity with `rows: picked_by_join`. The semantic model of that entity was written in every case. Now it is left out with the reason where a join by a range picks its rows, where two joins do, and where the layer has no join to it. A measure at its grain was a metric over every version, and is now left out too. `rows` is not in a released version. A layer with no role, no such entity and no entity listed twice gives the same YAML and SQL as before.
 
   Open limit: in a layer with no role a join that repeats the current-row rule is still left out of the dbt export, with its note. Write the join as the equality alone; the rule stays on the item of the layer.
 

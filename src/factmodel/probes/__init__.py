@@ -53,12 +53,6 @@ def known_dialects() -> list[str]:
     return sorted(set(vocabulary.text_map("engine_dialect").values()))
 
 
-# why a relationship that promises one target row has no fan_out probe (D-051)
-NO_COMPARISON = (
-    "no conjunct of the join compares the two ends, so the rows it meets are not counted"
-)
-
-
 # why a stated number of source rows that meet more than one target row is not the bound
 NOT_ONE = "the bound is for a relationship that promises one target row"
 NESTED_BOUND = "the join reads a nested field, so the source rows are not counted"
@@ -91,15 +85,15 @@ def _expression_queries(
     physical: str,
     first_period: str | None = None,
     from_source: bool = False,
-) -> tuple[exp.Select, exp.Select | None]:
-    """``join_match`` and ``fan_out`` for an expression join (D-017).
+) -> tuple[exp.Select, exp.Select]:
+    """``join_match`` and ``fan_out`` for an expression join (D-017) that compares its ends
+    (``joins.nothing_compared``).
 
     Conjuncts that read one end only filter that end's rows. ``fan_out`` groups the target by
     the target side of each equality between the ends. A join that also compares the ends in
     another way (a range of dates) is counted from the source (D-051), with or without an
     equality beside it (D-054), and so is any join with ``from_source``: one that states how
-    many source rows meet more than one target row. A join in which no conjunct compares the
-    ends gets no ``fan_out``.
+    many source rows meet more than one target row.
     """
     on = joins.condition(join, source, target.id, "s", "t")
     split = joins.parts(join, source, target.id)
@@ -130,8 +124,6 @@ def _expression_queries(
         source_filters,
         target_filters,
     )
-    if not split.pairs and not split.other:
-        return match, None
     if split.other or from_source:
         across = joins.across(join, source, target.id, "s", "t")
         fields = joins.source_fields(join, source, target.id)
@@ -335,8 +327,12 @@ def generate(
                 continue
             try:
                 parsed = joins.parse(rel.join)
+                lacks = joins.nothing_compared(rel.join, entity_id, target.id)
             except joins.JoinError as error:
                 skipped.append(Skipped(ref, str(error)))
+                continue
+            if lacks is not None:
+                skipped.append(Skipped(ref, lacks))
                 continue
             one = rel.cardinality in ("many_to_one", "one_to_one")
             repeated = rel.expected.repeated_rows if rel.expected else None
@@ -385,9 +381,7 @@ def generate(
                     nested,
                 )
             )
-            if one and fan is None:
-                skipped.append(Skipped(f"{ref} fan_out", NO_COMPARISON))
-            elif one and fan is not None:
+            if one:
                 # a stated number of source rows that meet more than one is the bound (D-056)
                 bound = (
                     {"max_fan_out": {"max": 1}}
@@ -516,6 +510,7 @@ def _rollups(
                 continue
             concept = concepts.get(rollup.suppressed) if rollup.suppressed else None
             try:
+                lacks = joins.nothing_compared(rel.join, owner_id, rel.targets[0])
                 hierarchy = joins.condition(rel.join, owner_id, rel.targets[0], "c", "p")
                 suppressed = (
                     sqlglot.condition(concept.predicate) if concept and concept.predicate else None
@@ -524,6 +519,10 @@ def _rollups(
             except (joins.JoinError, sqlglot.errors.ParseError, sqlglot.errors.TokenError) as error:
                 why = str(error).splitlines()[0]
                 skipped.append(Skipped(fact, f"measure {measure.id}: a text does not read: {why}"))
+                continue
+            if lacks is not None:  # no parent has children of its own to sum
+                if Skipped(fact, lacks) not in skipped:
+                    skipped.append(Skipped(fact, lacks))
                 continue
             for col in hierarchy.find_all(exp.Column):
                 col.set("this", exp.to_identifier(rollup.field))

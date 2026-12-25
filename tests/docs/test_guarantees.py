@@ -814,9 +814,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     ],
     (
         "That `fact status` reads every part of a layer.",
-        "The target key of a join whose target side is not bare columns, and a join, predicate, "
-        "expression or current-row rule that does not tokenize or parse, is listed as `not read` "
-        "and is in no class.",
+        "The target key of a join whose target side is not bare columns or that compares no field "
+        "of it, and a join, predicate, expression or current-row rule that does not tokenize or "
+        "parse, is listed as `not read` and is in no class.",
         "Read the `not read` lines of the layer.",
     ): [
         f"{HERE}::test_a_reviewed_layer_with_a_key_status_does_not_read_passes",

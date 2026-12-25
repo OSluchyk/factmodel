@@ -104,6 +104,11 @@ ROLES: dict[str, tuple[str, tuple[str, ...]]] = {
         "SELECT COUNT(current_person.sk) FROM current_person",
         ("current_person",),
     ),
+    "a CTE with the name of the role, read by the next CTE": (
+        f"WITH current_person AS (SELECT * FROM {CUR} WHERE {OPEN}), x AS (SELECT "
+        "current_person.sk FROM current_person) SELECT COUNT(x.sk) FROM x",
+        ("current_person",),
+    ),
     "a CTE with the name of another role": (
         f"WITH person_version AS (SELECT current_person.sk FROM {CUR} WHERE {OPEN}) "
         "SELECT COUNT(person_version.sk) FROM person_version",
@@ -211,6 +216,14 @@ def test_another_table_named_as_a_role_is_not_the_role(tmp_path: Path) -> None:
     assert known.fields == ("clinic.name",) and known.no_rule == ()
 
 
+def test_the_table_of_an_entity_whose_id_is_a_role_is_not_the_role(tmp_path: Path) -> None:
+    """The gate refuses such a layer (``role_conflict``); a draft may still hold it."""
+    root = _with_roles(tmp_path, EVERY | {"role": "clinic"}, joins=[])
+    model = load_model(root)
+    found = tracing.trace("SELECT COUNT(clinic.name) FROM clinic", model.layers["visits"], model)
+    assert found.entities == ()
+
+
 def test_the_physical_name_reads_as_the_entity_id_does(tmp_path: Path) -> None:
     root = _with_roles(tmp_path)
     _change(root, PERSON, lambda d: d.update(physical_name="dwh.dim_person"))
@@ -312,6 +325,10 @@ MISSING = {
 OTHER = {
     "another text of the rule": f"{ONLY} WHERE COALESCE(current_person.valid_to, 999) = 999",
     "NOT": f"{ONLY} WHERE NOT current_person.valid_to IS NOT NULL",
+    "in a subquery of a comparison": (
+        "SELECT COUNT(visit.id) FROM visit WHERE visit.day < (SELECT MAX(current_person.valid_to) "
+        f"FROM {CUR} HAVING COUNT(*) > 0)"
+    ),
     "beside OR": f"{ONLY} WHERE ({OPEN} OR current_person.state = 'MA')",
     "its opposite": f"{ONLY} WHERE current_person.valid_to IS NOT NULL",
     "in CASE": f"SELECT SUM(CASE WHEN {OPEN} THEN 1 ELSE 0 END) FROM {CUR}",
@@ -546,6 +563,14 @@ RULES: dict[str, tuple[str, str, str]] = {
         "current_person.valid_from >= (SELECT MAX(p2.valid_from) FROM person p2 "
         "WHERE p2.person_id = current_person.person_id)",
     ),
+    "the last day of the person, by a subquery in a subquery": (
+        "valid_from = (SELECT MAX(p.valid_from) FROM person p WHERE EXISTS (SELECT 1 FROM person q "
+        "WHERE q.sk = p.sk AND q.person_id = person.person_id))",
+        "current_person.valid_from = (SELECT MAX(a.valid_from) FROM person a WHERE EXISTS "
+        "(SELECT 1 FROM person b WHERE b.sk = a.sk AND b.person_id = current_person.person_id))",
+        "current_person.valid_from >= (SELECT MAX(a.valid_from) FROM person a WHERE EXISTS "
+        "(SELECT 1 FROM person b WHERE b.sk = a.sk AND b.person_id = current_person.person_id))",
+    ),
     "the last day of the person, in a list": (
         "(person_id, valid_from) IN (SELECT person_id, MAX(valid_from) FROM person "
         "GROUP BY person_id)",
@@ -612,6 +637,152 @@ def test_the_table_of_a_rule_does_not_read_the_role_named_as_the_entity(tmp_path
     model = load_model(root)
     found = tracing.trace(f"{ONLY} WHERE {written}", model.layers["visits"], model)
     assert (found.entities, found.unknown_tables) == (("current_person",), 0)
+    assert (found.no_role, found.no_rule, found.rule_unverified) == ((), (), ())
+
+
+ENDED = "current_person.meta.ended"
+SINCE = "current_person.meta.since"
+NESTED: dict[str, tuple[str, dict[str, str]]] = {
+    # the rule of the entity, on a nested field -> references, and what the trace says of each
+    "by its path": (
+        "meta.ended IS NULL",
+        {
+            f"{ONLY} WHERE {ENDED} IS NULL": "",
+            f"{ONLY} WHERE Meta.Ended IS NULL": "",
+            f"SELECT SUM(visit.amount) FROM visit JOIN {CUR} ON {SAME_PERSON} "
+            f"AND {ENDED} IS NULL": "",
+            f"{ONLY} WHERE NOT {ENDED} IS NOT NULL": OTHERWISE,
+            f"SELECT COUNT(x.sk) FROM (SELECT * FROM {CUR}) x WHERE x.meta.ended IS NULL": (
+                OTHERWISE
+            ),
+            f"{ONLY} LEFT JOIN visit ON {SAME_PERSON} AND {ENDED} IS NULL": KEPT,
+            # another field of the same record: known by its column alone
+            f"{ONLY} WHERE current_person.meta.since = 1": OTHERWISE,
+            f"{ONLY} WHERE current_person.state = 'TX'": WITHOUT,
+            f"SELECT {ENDED} FROM {CUR}": WITHOUT,
+        },
+    ),
+    "with the entity id": ("person.meta.ended IS NULL", {f"{ONLY} WHERE {ENDED} IS NULL": ""}),
+    "with the name of the table": (
+        "dim_person.meta.ended IS NULL",
+        {f"{ONLY} WHERE {ENDED} IS NULL": ""},
+    ),
+    "with the name of the table and its schema": (
+        "dwh.dim_person.meta.ended IS NULL",
+        {f"{ONLY} WHERE {ENDED} IS NULL": ""},
+    ),
+    "a truth value": (
+        "meta.is_open",
+        {f"{ONLY} WHERE current_person.meta.is_open": "", ONLY: WITHOUT},
+    ),
+    "four names deep": (
+        "person.meta.a.b.ended IS NULL",
+        {f"{ONLY} WHERE current_person.meta.a.b.ended IS NULL": ""},
+    ),
+    "in a subquery": (
+        "meta.since = (SELECT MAX(meta.since) FROM person)",
+        {
+            f"{ONLY} WHERE {SINCE} = (SELECT MAX(p.meta.since) FROM person p)": "",
+            f"{ONLY} WHERE {SINCE} = (SELECT MAX(person.meta.since) FROM person)": "",
+            f"{ONLY} WHERE {SINCE} = (SELECT MAX(meta.since) FROM dwh.dim_person)": "",
+        },
+    ),
+    "in a subquery of the same person": (
+        "meta.since = (SELECT MAX(p.meta.since) FROM person p WHERE p.meta.id = person.meta.id)",
+        {
+            f"{ONLY} WHERE {SINCE} = (SELECT MAX(q.meta.since) FROM person q "
+            "WHERE q.meta.id = current_person.meta.id)": "",
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("name", NESTED)
+def test_a_rule_on_a_nested_field(tmp_path: Path, name: str) -> None:
+    rule, queries = NESTED[name]
+    root = _with_roles(tmp_path)
+
+    def nest(entity: dict[str, Any]) -> None:
+        plain = entity["fields"][-1]
+        entity["fields"] += [{**plain, "name": "meta", "type": "STRUCT"}]
+        entity["fields"] += [
+            {**plain, "name": name, "path": f"meta.{name}"}
+            for name in ("ended", "since", "is_open")
+        ]
+        entity["keys"]["current_row_rule"] = rule
+        entity["physical_name"] = "dwh.dim_person"
+
+    _change(root, PERSON, nest)
+    _change(root, LAYER, lambda d: d["entities"][2].update(current_row_rule=rule))
+    model = load_model(root)
+    for query, said in queries.items():
+        found = tracing.trace(query, model.layers["visits"], model)
+        assert found.no_role == (), query
+        assert (*found.no_rule, *found.rule_unverified) == ((said,) if said else ()), query
+
+
+def test_a_role_with_the_name_of_the_record_that_holds_the_field(tmp_path: Path) -> None:
+    """``meta.ended`` is a field of the record, and may be read as one of the table ``meta``."""
+    rule = "meta.ended IS NULL"
+    root = _with_roles(tmp_path, NOW | {"role": "meta", "current_row_rule": rule}, joins=[])
+
+    def nest(entity: dict[str, Any]) -> None:
+        plain = entity["fields"][-1]
+        entity["fields"] += [{**plain, "name": "meta", "type": "STRUCT"}]
+        entity["fields"] += [{**plain, "name": "ended", "path": "meta.ended"}]
+        entity["keys"]["current_row_rule"] = rule
+
+    _change(root, PERSON, nest)
+    model = load_model(root)
+    said = []
+    for where in ("meta.meta.ended IS NULL", rule, "meta['ended'] IS NULL", "meta.state = 'TX'"):
+        query = f"SELECT COUNT(*) FROM person AS meta WHERE {where}"
+        found = tracing.trace(query, model.layers["visits"], model)
+        said.append([w.replace("meta:", "current_person:") for w in found.no_rule])
+        said[-1] += [w.replace("meta:", "current_person:") for w in found.rule_unverified]
+    assert said == [[], [OTHERWISE], [OTHERWISE], [WITHOUT]]
+
+
+def test_a_field_that_only_a_subquery_of_the_rule_reads_is_none_of_the_rule(
+    tmp_path: Path,
+) -> None:
+    rule = "valid_from = (SELECT MAX(p.sk) FROM person p)"
+    root = _with_roles(tmp_path)
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    _change(root, LAYER, lambda d: d["entities"][2].update(current_row_rule=rule))
+    model = load_model(root)
+    for field, said in (("sk", [WITHOUT]), ("valid_from", [])):
+        found = tracing.trace(
+            f"{ONLY} WHERE current_person.{field} = 1", model.layers["visits"], model
+        )
+        assert list(found.no_rule) == said
+
+
+def test_a_rule_that_names_a_table_two_entities_describe(tmp_path: Path) -> None:
+    root = _with_roles(tmp_path)
+    rule = "dim_person.valid_to IS NULL"
+    _change(root, PERSON, lambda d: d.update(physical_name="dwh.dim_person"))
+    _change(
+        root, "physical/entities/clinic.yaml", lambda d: d.update(physical_name="dwh.dim_person")
+    )
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    _change(root, LAYER, lambda d: d["entities"][2].update(current_row_rule=rule))
+    model = load_model(root)
+    found = tracing.trace(f"{ONLY} WHERE {OPEN}", model.layers["visits"], model)
+    assert (found.no_role, found.no_rule, found.rule_unverified) == ((), (), ())
+
+
+def test_the_rule_beside_a_table_in_brackets_that_has_no_alias(tmp_path: Path) -> None:
+    """A role may be the id of its own entity, so its table needs no alias."""
+    rule, *_ = RULES["the last day of the person"]
+    root = _with_roles(tmp_path, NOW | {"role": "person", "current_row_rule": rule}, joins=[])
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    model = load_model(root)
+    query = (
+        f"SELECT COUNT(person.sk) FROM visit JOIN (clinic JOIN person ON 1 = 1) ON person.{rule}"
+    )
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert (found.entities, found.outside_layer) == (("person", "visit"), ("clinic",))
     assert (found.no_role, found.no_rule, found.rule_unverified) == ((), (), ())
 
 

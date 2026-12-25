@@ -210,6 +210,12 @@ class _Names:
         said = node.meta.get(by_role.SAID)
         return said.entity if isinstance(said, _Table) else self.entities.get(node.name.lower())
 
+    def is_table_of(self, node: exp.Table, entity: str) -> bool:
+        """Whether a table of this name is that of ``entity``, by its id or its physical name,
+        which another entity may have too."""
+        written = ".".join(part.name for part in node.parts)
+        return self.entity_of(node) == entity or _same_table(written, self.physical[entity])
+
     def column(self, table: str, name: str) -> Column | None:
         entity = self.entities.get(table.lower())
         if entity is None:
@@ -1255,7 +1261,7 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
         ident.set("quoted", False)
     unnamed: tuple[str, ...] = ()
     if written.reads_by_role:
-        unnamed = by_role.bind(tree, written, said.entity_of, said.table)
+        unnamed = by_role.bind(tree, written, said.entity_of, said.is_table_of, said.table)
         names = _Names.of(model)
     try:
         qualified = qualify(
@@ -1370,7 +1376,9 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
             joins,
             lambda ref: _keeps_unmet(ref, scopes, resolver, names, model),
         )
-        no_rule, rule_unverified = by_role.rules(ruled, every, scopes, resolver, said.entity_of)
+        no_rule, rule_unverified = by_role.rules(
+            ruled, every, scopes, resolver, said.entity_of, said.is_table_of
+        )
         hidden = [e for e in ruled if any(t.in_role and t.entity == e.name for t in lost)]
         rule_unverified += tuple(f"{e.name}: {by_role.HIDDEN}" for e in hidden)
     else:  # a statement that is no query

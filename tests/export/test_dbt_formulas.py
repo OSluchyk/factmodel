@@ -104,10 +104,7 @@ def test_a_comment_changes_no_match(tmp_path: Path) -> None:
 
 def test_the_metric_of_another_entity_does_not_stand_in(tmp_path: Path) -> None:
     result = _export(tmp_path, TRACK, _formula("SUM(invoice_line.UnitPrice) * 2"))
-    assert _why(result) == (
-        "no measure of invoice_line gives SUM(invoice_line.UnitPrice); add one, if its call is "
-        "one of the layer's aggregations"
-    )
+    assert _why(result) == "no measure of invoice_line gives SUM(invoice_line.UnitPrice); add one"
 
 
 def test_a_formula_over_two_entities_is_not_exported(tmp_path: Path) -> None:
@@ -132,27 +129,32 @@ def test_a_formula_wholly_over_another_entity_than_its_grain_is_not_exported(
 
 
 @pytest.mark.parametrize(
-    ("aggregation", "expression", "text"),
+    ("aggregation", "text"),
     [
         # read as the count of the values, 3 for 10
-        ("count_distinct", "Quantity", "SUM(DISTINCT invoice_line.Quantity)"),
-        ("sum", "Quantity", "SUM(DISTINCT invoice_line.Quantity)"),
+        ("count_distinct", "SUM(DISTINCT invoice_line.Quantity)"),
+        ("sum", "SUM(DISTINCT invoice_line.Quantity)"),
         # read by their first column
-        (
-            "count_distinct",
-            "Quantity",
-            "COUNT(DISTINCT invoice_line.Quantity, invoice_line.InvoiceLineId)",
-        ),
-        ("min", "Quantity", "MIN(invoice_line.Quantity, invoice_line.UnitPrice)"),
-        ("count", "Quantity", "COUNT(DISTINCT invoice_line.Quantity)"),
+        ("count_distinct", "COUNT(DISTINCT invoice_line.Quantity, invoice_line.InvoiceLineId)"),
+        ("min", "MIN(invoice_line.Quantity, invoice_line.UnitPrice)"),
+        # no aggregation of a measure at all
+        ("sum", "STDDEV(invoice_line.Quantity)"),
     ],
 )
-def test_an_aggregate_is_matched_whole(
-    tmp_path: Path, aggregation: str, expression: str, text: str
-) -> None:
-    near = ("near", "invoice_line", aggregation, f"invoice_line.{expression}", "not_applicable")
-    result = _export(tmp_path, near, _formula(f"{text} * 1"))
-    assert _why(result).startswith(f"no measure of invoice_line gives {text}; add one")
+def test_an_aggregate_is_matched_whole(tmp_path: Path, aggregation: str, text: str) -> None:
+    near = ("near", "invoice_line", aggregation, "invoice_line.Quantity", "not_applicable")
+    assert _why(_export(tmp_path, near, _formula(f"{text} * 1"))) == (
+        "a measure is the sum, count, count_distinct, avg, min, max of one expression, and "
+        f"{text} is none of them; write the formula with those where they can say it, this export "
+        "has no other form for it"
+    )
+
+
+def test_a_count_is_not_a_count_of_distinct_values(tmp_path: Path) -> None:
+    count = ("near", "invoice_line", "count", "invoice_line.Quantity", "not_applicable")
+    text = "COUNT(DISTINCT invoice_line.Quantity)"
+    result = _export(tmp_path, count, _formula(f"{text} * 1"))
+    assert _why(result) == f"no measure of invoice_line gives {text}; add one"
 
 
 @pytest.mark.parametrize(
@@ -208,31 +210,81 @@ def test_a_formula_reads_the_metric_with_its_own_filters(tmp_path: Path) -> None
     )
 
 
+FILTERED = "SUM(invoice_line.UnitPrice) FILTER (WHERE invoice_line.Quantity > 2)"
+CASE = "CASE WHEN invoice_line.Quantity > 2 THEN invoice_line.UnitPrice END"
+NO_FIELD = (
+    "a measure has to name a field, and {} names none; to count the rows, write "
+    "COUNT(invoice_line.InvoiceLineId) in the formula and add a measure for it"
+)
+
+
 @pytest.mark.parametrize(
-    ("text", "why"),
+    ("text", "why", "added", "instead"),
     [
         (
-            "SUM(invoice_line.UnitPrice) FILTER (WHERE invoice_line.Quantity > 2) * 1",
-            "a derived metric cannot hold SUM(invoice_line.UnitPrice) FILTER(WHERE "
-            "invoice_line.Quantity > 2); put a condition inside the aggregate, as in "
-            "SUM(CASE WHEN ... THEN ... END), and add a measure for that aggregate",
+            FILTERED,
+            f"a derived metric cannot hold {FILTERED.replace(' (', '(')}; write the condition "
+            "inside the aggregate, as in SUM(CASE WHEN ... THEN ... END), and add a measure for "
+            "that aggregate",
+            ("sum", CASE),
+            f"SUM({CASE})",
         ),
         (
-            "SUM(invoice_line.UnitPrice) OVER () * 1",
-            "a derived metric cannot hold SUM(invoice_line.UnitPrice) OVER (); put a condition",
+            "invoice_line.Quantity",
+            "invoice_line.Quantity stands outside the aggregates that a measure can give, and a "
+            "metric gives one number for many rows; write it inside an aggregate, as in "
+            "MAX(invoice_line.Quantity), and add a measure for that aggregate",
+            ("max", "invoice_line.Quantity"),
+            "MAX(invoice_line.Quantity)",
         ),
         (
-            "SUM(invoice_line.UnitPrice) * invoice_line.Quantity",
-            "invoice_line.Quantity stands outside the aggregates that a measure can give",
+            "COUNT(*)",
+            NO_FIELD.format("COUNT(*)"),
+            ("count", "invoice_line.InvoiceLineId"),
+            "COUNT(invoice_line.InvoiceLineId)",
         ),
         (
-            "SUM(invoice_line.UnitPrice) / ANY_VALUE(invoice_line.Quantity)",
-            "no measure of invoice_line gives ANY_VALUE(invoice_line.Quantity); add one",
+            "SUM(1)",
+            NO_FIELD.format("SUM(1)"),
+            ("count", "invoice_line.InvoiceLineId"),
+            "COUNT(invoice_line.InvoiceLineId)",
         ),
     ],
 )
-def test_nothing_but_metrics_stays_in_a_derived_metric(tmp_path: Path, text: str, why: str) -> None:
-    assert _why(_export(tmp_path, LINE, _formula(text))).startswith(why)
+def test_the_note_says_what_to_write_instead(
+    tmp_path: Path, text: str, why: str, added: tuple[str, str], instead: str
+) -> None:
+    formula = "SUM(invoice_line.UnitPrice) / {}"
+    assert _why(_export(tmp_path / "a", LINE, _formula(formula.format(text)))) == why
+    more = ("added", "invoice_line", *added, "not_applicable")
+    followed = _export(tmp_path / "b", LINE, more, _formula(formula.format(instead)))
+    assert _metric(followed) == ("line_price / added", ["line_price", "added"])
+
+
+def test_the_note_names_no_nested_key_field(tmp_path: Path) -> None:
+    # an expression of a layer cannot read a field by its path
+    def line(data: dict[str, Any]) -> None:
+        data["fields"].append(data["fields"][0] | {"name": "id", "path": "line.id"})
+        data["keys"]["primary"] = ["line.id"]
+
+    def layer(data: dict[str, Any]) -> None:
+        formula = copy.deepcopy(next(m for m in data["measures"] if m["id"] == "revenue"))
+        text = "SUM(invoice_line.Quantity) / COUNT(*)"
+        data["measures"].append(formula | {"id": "ratio", "aggregation": "none"})
+        data["measures"][-1]["expression"] = text
+
+    model = _copy(tmp_path, "chinook", layer=layer, invoice_line=line)
+    assert "COUNT(invoice_line.<field of the key>)" in _why(dbt.export(model, LAYERS["chinook"]))
+
+
+def test_a_window_belongs_in_the_query(tmp_path: Path) -> None:
+    share = "SUM(SUM(invoice_line.UnitPrice)) OVER ()"
+    result = _export(tmp_path, LINE, _formula(f"SUM(invoice_line.UnitPrice) / {share}"))
+    assert _why(result) == (
+        f"a derived metric cannot hold {share}, because a window runs over the groups of a result "
+        "and a metric gives one number for each; add a measure for the aggregate and write the "
+        "window in the query that reads its metric"
+    )
 
 
 def test_a_measure_that_is_not_exported_is_named(tmp_path: Path) -> None:
@@ -247,8 +299,9 @@ def test_a_measure_that_is_not_exported_is_named(tmp_path: Path) -> None:
     result = dbt.export(_copy(tmp_path, "chinook", layer=layer), LAYERS["chinook"])
     assert _why(result) == (
         "measure revenue, which gives SUM(invoice_line.UnitPrice * invoice_line.Quantity), is not "
-        "exported"
+        "exported; the note on its semantic model says why"
     )
+    assert any(w.startswith("semantic model invoice_line: ") for w in result.warnings)
 
 
 def test_a_value_read_at_its_grain_keeps_its_note() -> None:

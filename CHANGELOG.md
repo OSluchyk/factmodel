@@ -10,7 +10,11 @@ Newest first. Every entry says what changed and why.
 
   An entity or a role with `rows: picked_by_join` is exported to dbt when one join of one field with one field picks its rows, such as the key of the version stored in the visit. A join by a range of dates is left out with the entity, its joins, measures and concepts, and `fact export` prints that on the error output. MetricFlow has a form for such a table, a period of validity, and it is not used: it looks the version up by the time of the metric. The amounts of the lines of a visit, by the state on the day of the visit, came out by the state on the day of each line. A measure whose grain is a picked entity is not exported either, because a metric reads every row of its table.
 
+  A layer whose names mean two things, or none, is refused by both exports with the message of the gate: `the role 'current_person' is given twice [role_conflict]`. That holds for an entity listed twice with no role too.
+
   Changed for a layer with no role: an entity with `rows: picked_by_join` and a join by a range was written without its join, and is now left out with the reason. `rows` is not in a released version. Every other layer without a role gives the same YAML and SQL as before.
+
+  Open limit: in a layer with no role a join that repeats the current-row rule is still left out of the dbt export, with its note. Write the join as the equality alone; the rule stays on the item of the layer.
 
 - **`fact probe generate` removes the files it wrote for facts that get no such probe any more (#237).** Change a join to a form that gets no probe, such as `track.GenreId = genre.GenreId AND track.GenreId = track.MediaTypeId`, and the files of the join as it was stayed in `probes/`. `fact probe run` ran them, `fact probe intake` cited the results from the changed join, and `fact status` called it `measured`, on numbers of the old query. Now the command removes such a file and says which and why: `removed probes/fan-out-track-to-genre.yaml: the join is not an equality between the two ends`. `fact status` then shows the join as `no probe applies`, and `generated/joins.tsv` as `not measured`. The same holds for a `fan_out` after the cardinality became `many_to_many`, for a list of values, a current-row rule, a measure or an entity that is gone, and for a field no layer reads any more.
 

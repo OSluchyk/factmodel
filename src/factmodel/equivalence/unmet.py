@@ -326,6 +326,8 @@ class Walk:
         group = scope.expression.args.get("group")
         if not _by_values(group) if group is not None else _aggregates(scope):
             return False  # one row over nothing
+        if group is None and any(map(_of_one_row, scope.find_all(exp.Max, exp.Min))):
+            return False  # one row on DuckDB, none on SQLite
         return not self._rows(scope, outer, None)
 
     # --- values and conditions ----------------------------------------------------------------
@@ -474,15 +476,20 @@ def _aggregates(scope: Scope) -> list[exp.Expr]:
     """The aggregates of a SELECT, and each function whose name does not say that it is none."""
     return [
         node
-        for node in scope.find_all(exp.AggFunc, exp.Anonymous)
+        for node in scope.find_all(exp.AggFunc, exp.List, exp.Anonymous)
         if isinstance(node.find_ancestor(exp.Select, exp.Where, exp.Join), exp.Select)
         and not _of_one_row(node)
     ]
 
 
 def _of_one_row(node: exp.Expr) -> bool:
-    """MAX or MIN of several values, which on SQLite reads one row and aggregates nothing."""
-    return isinstance(node, exp.Max | exp.Min) and bool(node.expressions)
+    """MAX or MIN of several values, which SQLite computes within a row. In a SELECT with groups
+    it may be the N largest of a group (DuckDB), except over another aggregate."""
+    if not isinstance(node, exp.Max | exp.Min) or not node.expressions:
+        return False
+    select = node.find_ancestor(exp.Select)
+    grouped = select is not None and select.args.get("group") is not None
+    return not grouped or any(v.find(exp.AggFunc) for v in (node.this, *node.expressions))
 
 
 def _by_values(group: exp.Expr) -> bool:

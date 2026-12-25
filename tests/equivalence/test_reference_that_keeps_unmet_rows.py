@@ -45,6 +45,7 @@ UNTOLD = (
 ID, START, END = RANGE.split(" AND ")
 LEFT = f"person LEFT JOIN visit ON {RANGE}"
 MET = f"(SELECT 1 FROM visit WHERE {RANGE})"
+VISITED = "GROUP BY person.state HAVING COUNT(visit.id) > 0"
 PER_PERSON = (
     f"SELECT person.sk, COUNT(visit.id) AS n, SUM(visit.amount) AS a FROM {LEFT} GROUP BY person.sk"
 )
@@ -193,7 +194,10 @@ KEEPS = {
     "the empty place, another value": f"SELECT r.code FROM {STATES} LEFT JOIN {BY_CODE} "
     "WHERE COALESCE(t.n, 5) = 5",
     "a maximum of two values": f"SELECT MAX(visit.id, visit.day) FROM {LEFT}",
+    "a minimum of two values": f"SELECT MIN(visit.id, visit.day) FROM {LEFT}",
     "a condition on a maximum": f"SELECT person.sk FROM {LEFT} WHERE MAX(person.sk, 1) > 0",
+    "a maximum over no row": "SELECT person.sk FROM person WHERE "
+    f"(SELECT MAX(COALESCE(SUM(visit.amount), 0), 1) FROM visit WHERE {RANGE}) > 0",
     "the parts in two places": f"SELECT person.sk FROM person LEFT JOIN visit ON {ID} AND {START} "
     f"WHERE {END}",
 }
@@ -254,7 +258,7 @@ LEAVES = {
     "a count of distinct": f"SELECT COUNT(DISTINCT visit.person_id) FROM {LEFT}",
     "a formula": f"SELECT SUM(visit.amount) * 1.0 / COUNT(visit.id) FROM {LEFT}",
     "a filter": f"SELECT COUNT(*) FILTER (WHERE visit.amount > 5) FROM {LEFT}",
-    "having": f"SELECT person.state FROM {LEFT} GROUP BY person.state HAVING COUNT(visit.id) > 0",
+    "having": f"SELECT person.state FROM {LEFT} {VISITED}",
     "having a sum": f"SELECT person.state, SUM(visit.amount) FROM {LEFT} GROUP BY person.state "
     "HAVING SUM(visit.amount) > 5",
     "an outer query": f"SELECT AVG(t.n) FROM ({PER_PERSON}) AS t WHERE t.n > 0",
@@ -292,6 +296,7 @@ LEAVES = {
     f"ON {RANGE}",
     "a maximum of two empty values": f"SELECT person.sk FROM {LEFT} "
     "WHERE MAX(visit.id, visit.day) > 0",
+    "a maximum over a count": f"SELECT person.state, MAX(COUNT(visit.id), 1) FROM {LEFT} {VISITED}",
     "the condition in where": "SELECT person.sk FROM person LEFT JOIN visit ON 1 = 1 "
     f"WHERE {RANGE}",
     "the last part in where": f"SELECT person.sk FROM person LEFT JOIN visit ON {ID} "
@@ -316,6 +321,7 @@ def test_a_reference_that_reads_only_the_rows_of_the_join_is_asked_nothing(
         (f"SELECT person.sk FROM person ANTI JOIN visit ON {RANGE}", (KEPT,)),
         (f"SELECT COUNT(*) FROM person LEFT ANTI JOIN visit ON {RANGE}", (KEPT,)),
         (f"SELECT person.sk FROM person SEMI JOIN visit ON {RANGE}", ()),
+        (f"SELECT person.sk FROM person LEFT SEMI JOIN visit ON {RANGE}", ()),
         (f"SELECT visit.id FROM visit ANTI JOIN person ON {RANGE}", ()),
         (f"SELECT visit.id FROM visit SEMI JOIN person ON {RANGE}", ()),
         # = ANY over no row is false, and <> ALL is true
@@ -351,6 +357,15 @@ def test_a_reference_that_reads_only_the_rows_of_the_join_is_asked_nothing(
         (f"SELECT person.sk, COUNT(visit.id) FROM {LEFT}", (KEPT,)),
         (f"SELECT MAX(visit.id, person.sk), COUNT(visit.id) FROM {LEFT}", (KEPT,)),
         (f"SELECT COUNT(visit.id) FILTER (WHERE person.sk > 0) FROM {LEFT}", ()),
+        # two aggregates of DuckDB: every value of a group, and its two largest
+        (f"SELECT person.state, LIST(person.sk) FROM {LEFT} {VISITED}", (KEPT,)),
+        (f"SELECT person.state, MAX(person.sk, 2) FROM {LEFT} {VISITED}", (KEPT,)),
+        (f"SELECT person.state, MIN(person.sk, 2) FROM {LEFT} {VISITED}", (KEPT,)),
+        (
+            "SELECT person.sk FROM person WHERE EXISTS "
+            f"(SELECT MAX(visit.id, 2) FROM visit WHERE {RANGE})",
+            (KEPT,),
+        ),
         # the tables around a LATERAL are not read again inside it
         (
             f"SELECT l.s FROM person JOIN visit ON {RANGE} "

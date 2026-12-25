@@ -10,7 +10,9 @@ the followed row is not. A table that an outer join leaves empty beside it holds
 column, a subquery that would need the other row returns none, and a ``COUNT`` over nothing is 0. A
 condition that cannot be true for the row under these values takes it out. A value the text does not
 give is ``ANY``, and a condition on it may be true: the walk can say that a row stays where the data
-would take it out, not the reverse. A form it does not read raises ``Unfollowed``.
+would take it out, and is built not to say the reverse. A row can also change the answer by the
+place it takes: an empty row of an outer join that it may stand in for is followed as well. A form
+the walk does not read raises ``Unfollowed``.
 """
 
 import operator
@@ -213,17 +215,24 @@ class Walk:
                 raise Unfollowed
             added = _aliases(join.this)
             out: list[_Row] = []
+            # an outer join gives a row with one side empty where no other meets it: a row that
+            # the followed one meets loses that place, so the empty one is not the same without it
+            moved = False
             for row in rows:
                 here = replace(around, row=around.row.beside(row))
+                met = False
                 for other in self._relation(join.this, here, carrier):
                     on = join.args.get("on")
                     both = self._held(row.beside(other), on, around.scope, around.outer)
                     if both is not None:  # an ANTI JOIN reads the row it leaves out
                         out.append(both)
+                        met = met or both.bears
                 if kind == "ANTI" or (side in ("LEFT", "FULL") and kind != "SEMI"):
-                    out.append(row.without(added))
+                    out.append(replace(row.without(added), bears=row.bears or met))
+                moved = moved or met
             if side in ("RIGHT", "FULL"):
-                out += [r.without(aliases) for r in self._relation(join.this, around, carrier)]
+                alone = (r.without(aliases) for r in self._relation(join.this, around, carrier))
+                out += [replace(r, bears=r.bears or moved) for r in alone]
             aliases |= added
             rows = self._fewer(out)
         return rows
@@ -277,7 +286,7 @@ class Walk:
                 return MIXED
             if group is None:
                 # one row in any case; a column beside the aggregates is of any row, on SQLite
-                return MIXED if _bare_column(select) else None
+                return MIXED if _bare_column(select, aggregates) else None
             if not _by_values(group):
                 return MIXED
             having = select.args.get("having")
@@ -343,6 +352,9 @@ class Walk:
             return node.this if node.is_string else _number(node.this)
         if isinstance(node, exp.Filter):
             return self._value(node.this, frame)
+        if _of_one_row(node):
+            given = [self._value(v, frame) for v in (node.this, *node.expressions)]
+            return None if all(v is None for v in given) else ANY
         if isinstance(node, exp.AggFunc):
             value = self._aggregate(node, frame)
             return ANY if value is MIXED else value
@@ -435,8 +447,11 @@ class Walk:
         query = node.args.get("query")
         if query is not None and self._none(query, frame):
             return frozenset({False})
-        listed = query is not None or node.expressions
-        return UNKNOWN if listed and self._value(node.this, frame) is None else MAYBE
+        if self._value(node.this, frame) is not None:
+            return MAYBE
+        if query is not None:
+            return NOT_TRUE  # NULL IN a subquery is false when the subquery returns no row
+        return UNKNOWN if node.expressions else MAYBE
 
 
 def _aliases(node: exp.Expr) -> set[str]:
@@ -461,7 +476,13 @@ def _aggregates(scope: Scope) -> list[exp.Expr]:
         node
         for node in scope.find_all(exp.AggFunc, exp.Anonymous)
         if isinstance(node.find_ancestor(exp.Select, exp.Where, exp.Join), exp.Select)
+        and not _of_one_row(node)
     ]
+
+
+def _of_one_row(node: exp.Expr) -> bool:
+    """MAX or MIN of several values, which on SQLite reads one row and aggregates nothing."""
+    return isinstance(node, exp.Max | exp.Min) and bool(node.expressions)
 
 
 def _by_values(group: exp.Expr) -> bool:
@@ -469,9 +490,12 @@ def _by_values(group: exp.Expr) -> bool:
     return group.find(exp.Rollup, exp.Cube, exp.GroupingSets) is None
 
 
-def _bare_column(select: exp.Select) -> bool:
+def _bare_column(select: exp.Select, aggregates: list[exp.Expr]) -> bool:
+    """Whether the result of a SELECT holds a column that stands in no aggregate."""
+    whole = [a.parent if isinstance(a.parent, exp.Filter) else a for a in aggregates]
+    inside = {id(column) for node in whole for column in node.find_all(exp.Column)}
     return any(
-        column.find_ancestor(exp.AggFunc, exp.Anonymous, exp.Filter, exp.Select) is select
+        id(column) not in inside and column.find_ancestor(exp.Select) is select
         for projection in select.selects
         for column in projection.find_all(exp.Column)
     )

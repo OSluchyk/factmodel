@@ -48,6 +48,11 @@ MET = f"(SELECT 1 FROM visit WHERE {RANGE})"
 PER_PERSON = (
     f"SELECT person.sk, COUNT(visit.id) AS n, SUM(visit.amount) AS a FROM {LEFT} GROUP BY person.sk"
 )
+# a list that holds no row, and states of which one has versions but no visit, and one neither
+NONE = "(SELECT v.id FROM visit AS v WHERE v.amount > 5000)"
+STATES = "(SELECT 'TX' AS code UNION ALL SELECT 'NY' UNION ALL SELECT 'WY') AS r"
+GROUPS = f"(SELECT person.state, COUNT(visit.id) AS n FROM {LEFT} GROUP BY person.state) AS t"
+BY_CODE = f"{GROUPS} ON t.state = r.code"
 
 
 @pytest.fixture
@@ -173,6 +178,22 @@ KEEPS = {
     f"(SELECT SUM(visit.amount) FROM visit WHERE {RANGE}) IS NULL",
     "a subquery with a row over nothing": "SELECT person.sk FROM person WHERE EXISTS "
     f"(SELECT MAX(visit.id) FROM visit WHERE {RANGE})",
+    # NULL NOT IN a list with no row is true
+    "not in an empty list": f"SELECT person.sk FROM {LEFT} WHERE visit.id NOT IN {NONE}",
+    "not, in an empty list": f"SELECT person.sk FROM {LEFT} WHERE NOT (visit.id IN {NONE})",
+    "in an empty list, not null": f"SELECT person.sk FROM {LEFT} "
+    f"WHERE (visit.id IN {NONE}) IS NOT NULL",
+    # a row that is kept takes the place of the empty one: NY is a state with none, until then
+    "the empty place, left": f"SELECT r.code FROM {STATES} LEFT JOIN {BY_CODE} WHERE t.n IS NULL",
+    "the empty place, full": f"SELECT r.code FROM {STATES} FULL JOIN {BY_CODE} WHERE t.n IS NULL",
+    "the empty place, right": f"SELECT r.code FROM {GROUPS} RIGHT JOIN {STATES} "
+    "ON t.state = r.code WHERE t.n IS NULL",
+    "the empty place, counted": "SELECT COUNT(*) FILTER (WHERE t.n IS NULL) FROM "
+    f"{STATES} LEFT JOIN {BY_CODE}",
+    "the empty place, another value": f"SELECT r.code FROM {STATES} LEFT JOIN {BY_CODE} "
+    "WHERE COALESCE(t.n, 5) = 5",
+    "a maximum of two values": f"SELECT MAX(visit.id, visit.day) FROM {LEFT}",
+    "a condition on a maximum": f"SELECT person.sk FROM {LEFT} WHERE MAX(person.sk, 1) > 0",
     "the parts in two places": f"SELECT person.sk FROM person LEFT JOIN visit ON {ID} AND {START} "
     f"WHERE {END}",
 }
@@ -192,6 +213,8 @@ LEAVES = {
     "inner": BY_STATE.format(f"person JOIN visit ON {RANGE}"),
     "in where": f"SELECT person.sk FROM person, visit WHERE {RANGE}",
     "left from the other side": BY_STATE.format(f"visit LEFT JOIN person ON {RANGE}"),
+    "left after another left": "SELECT visit.id, person.sk FROM visit LEFT JOIN clinic "
+    f"ON {ON[CLINIC]} LEFT JOIN person ON {RANGE}",
     "right to the other side": BY_STATE.format(f"person RIGHT JOIN visit ON {RANGE}"),
     "a key that is there": f"SELECT person.sk FROM {LEFT} WHERE visit.id IS NOT NULL",
     "not null, said with not": f"SELECT person.sk FROM {LEFT} WHERE NOT (visit.id IS NULL)",
@@ -260,6 +283,15 @@ LEAVES = {
     "FROM visit",
     "visits without a version": "SELECT COUNT(*) FROM visit WHERE NOT EXISTS "
     f"(SELECT 1 FROM person WHERE {RANGE})",
+    "in an empty list": f"SELECT person.sk FROM {LEFT} WHERE visit.id IN {NONE}",
+    "the place of a row that is met": f"SELECT r.code FROM {STATES} LEFT JOIN {BY_CODE} "
+    "AND t.n > 0 WHERE t.n IS NULL",
+    "a group that is met beside it": f"SELECT r.code, t.n FROM {STATES} LEFT JOIN {BY_CODE} "
+    "WHERE t.n > 0",
+    "full, the other side counted": "SELECT COUNT(visit.id) FROM person FULL JOIN visit "
+    f"ON {RANGE}",
+    "a maximum of two empty values": f"SELECT person.sk FROM {LEFT} "
+    "WHERE MAX(visit.id, visit.day) > 0",
     "the condition in where": "SELECT person.sk FROM person LEFT JOIN visit ON 1 = 1 "
     f"WHERE {RANGE}",
     "the last part in where": f"SELECT person.sk FROM person LEFT JOIN visit ON {ID} "
@@ -317,6 +349,8 @@ def test_a_reference_that_reads_only_the_rows_of_the_join_is_asked_nothing(
         ),
         # SQLite reads a column beside an aggregate from any row
         (f"SELECT person.sk, COUNT(visit.id) FROM {LEFT}", (KEPT,)),
+        (f"SELECT MAX(visit.id, person.sk), COUNT(visit.id) FROM {LEFT}", (KEPT,)),
+        (f"SELECT COUNT(visit.id) FILTER (WHERE person.sk > 0) FROM {LEFT}", ()),
         # the tables around a LATERAL are not read again inside it
         (
             f"SELECT l.s FROM person JOIN visit ON {RANGE} "
@@ -385,6 +419,16 @@ def test_the_known_limit_a_right_reference_is_named(tmp_path: Path, url: str, qu
 def test_the_known_limit_the_entity_read_a_second_time(tmp_path: Path, query: str) -> None:
     """The rows are kept by a read of the entity without the join, which is not judged."""
     assert _reads_unmet(query)
+    assert _traced(_model(tmp_path), query) == ((), ())
+
+
+def test_the_known_limit_a_column_of_any_row_of_a_group(tmp_path: Path) -> None:
+    """SQLite reads a column that GROUP BY does not name from any row of the group, also from one
+    that no visit meets. Such an answer is not defined, with or without that row."""
+    query = (
+        f"SELECT person.state, person.sk, COUNT(visit.id) FROM {LEFT} GROUP BY person.state "
+        "HAVING COUNT(visit.id) > 0"
+    )
     assert _traced(_model(tmp_path), query) == ((), ())
 
 

@@ -174,8 +174,8 @@ def _in_its_rule(
         return False
     query = table.root()
     at = next(i for i, found in enumerate(query.find_all(exp.Select)) if found is select)
-    names = {t.alias_or_name.lower() for t in query.find_all(exp.Table)}
-    names |= {alias.name.lower() for alias in query.find_all(exp.TableAlias)}
+    # a table of the entity further out has an alias by now: it is named by its role
+    names = {alias.name.lower() for alias in query.find_all(exp.TableAlias)}
     copy = _by_column(query.copy(), lambda named: named.name.lower() in names)
     select = list(copy.find_all(exp.Select))[at]
     fields, text = _tested_by(select), _text(select, lambda _: True, entity_of)

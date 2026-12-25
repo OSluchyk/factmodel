@@ -4,6 +4,12 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **A join that compares nothing no longer stops `fact probe generate` and empties `fact status` (#194).** `track.GenreId = 1 AND genre.GenreId = 1` names both tables, so it reads, and no condition of it compares one with the other: every track that passes meets every genre that passes. `fact probe generate` ended in a traceback on such a join and wrote no probe at all. `fact status` caught the same error and showed 0 elements for every layer of the model, in place of 19 in Chinook, with `next actions: none`. Now both name the join, say what to write, and go on with the rest: `skipped track.to-genre: no condition of the join compares track with genre; write one that reads a field of each, such as track.<field> = genre.<field>`.
+
+  In `fact status` the join is `no probe applies` with the same text, and so is a rollup over it. The probes and the results of the join as it was before stay in the model, and they do not count for it. A constant beside the filters (`AND 1 = 1`) and a comparison inside one table (`track.GenreId = track.GenreId AND genre.GenreId = genre.GenreId`) change nothing: the join still compares nothing. The last form did not stop the command before; its reason was `the join is not an equality between the two ends`. A join with one condition that reads both ends, in any form, is counted as before (D-054).
+
+  The gate does not stop such a join: `fact check` passes as before. A defect fix (D-018), no schema change.
+
 - **A number too large no longer stops `fact probe intake` (#162).** A whole number that a float cannot hold, such as a 1 with 400 zeros, ended the command in a traceback. One of more than 4,300 digits did so before any probe was looked at, because Python does not read a whole number of that length. The output did not name the probe, and the lines after the number were not taken in. Now only the line of that number is rejected, the record of the day stays as it is, and the next lines are taken in: `rejected join-match-track-to-genre: not a finite non-negative number under target_rows`. The digit limit of Python stays as it is, and the output does not print the number.
 
   The limit is 1e300. No table has so many rows, and the largest float, 1.8e308, is too near for counts that are added: three counts of a `rollup` could each fit a float while their sum did not. A whole number up to the limit is kept exactly, also above 2^53. A header that holds a number of more than 4,300 digits stops the command with a message that names the key.

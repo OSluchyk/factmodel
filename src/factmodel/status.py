@@ -532,6 +532,21 @@ def _target_key(model: Model, ref: str) -> tuple[str, tuple[str, ...]] | None:
     return target, tuple(r.name for _, r in split.pairs)
 
 
+def _nothing_compared(model: Model, kind: str, element: str) -> str | None:
+    """Why no probe can test a join of the layer, or a rollup over it: none of its conditions
+    reads both ends (``joins.nothing_compared``). None for any other element. The model may
+    still hold the probes of the join as it was before; they say nothing of it now."""
+    if kind not in ("join", "rollup"):
+        return None
+    pair = model.relationships.get(element.rpartition(" over ")[2])
+    if pair is None or not isinstance(text := pair[1].join, str):
+        return None  # a target set holds a join per target, and an unresolved link may hold none
+    try:
+        return joins.nothing_compared(text, pair[0].id, pair[1].targets[0])
+    except joins.JoinError:
+        return None
+
+
 # why an element is ``not run`` when its probe has records, all made before the probe changed
 PROBE_CHANGED = "the probe changed since its last result"
 # why a join is ``not run`` when the newest record of its join_match probe counts nothing (D-049)
@@ -685,7 +700,9 @@ def _elements(model: Model, layer: Layer) -> tuple[list[tuple[str, str]], list[l
     for ref in readable:
         key = _target_key(model, ref)
         if key is None:
-            unread.append(layer_uses.Unread(f"target key of join {ref}", "not bare columns"))
+            nothing = _nothing_compared(model, "join", ref) is not None
+            reason = "the join compares no field of it" if nothing else "not bare columns"
+            unread.append(layer_uses.Unread(f"target key of join {ref}", reason))
         else:
             found.append(("key", f"{key[0]}({', '.join(key[1])})"))
     found += [("join", ref) for ref in readable]
@@ -748,9 +765,10 @@ def measurement(model: Model) -> list[LayerMeasure]:
         found, unread = _elements(model, layer)
         elements = []
         for kind, element in found:
-            tests = _tests(probes, kind, _fact(model, kind, element))
+            lacks = _nothing_compared(model, kind, element)
+            tests = [] if lacks else _tests(probes, kind, _fact(model, kind, element))
             measure = _measure(tests, newest, treat)
-            why = ""
+            why = lacks or ""
             if measure == "not run" and any(p.id in changed for p in tests):
                 why = PROBE_CHANGED
             elif measure == "not run" and any(p.id in contradicting for p in tests):

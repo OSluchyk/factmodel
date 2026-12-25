@@ -824,14 +824,17 @@ def test_a_field_a_join_names_outside_one_condition_is_compared(
                 {
                     "id": "sent_values",
                     "meaning": "As sent.",
-                    "values_table": {"entity": "qtrly", "columns": ["sent"]},
+                    "values_table": {"entity": "qtrly", "columns": ["own_code", "sent"]},
                 }
             ),
             "concept sent_values",
         ),
         (
             lambda data: _measure(data, "total_wages").update(
-                rollups=[{"hierarchy": "area_titles.in-state", "field": "sent"}]
+                rollups=[
+                    {"hierarchy": "area_titles.in-state", "field": field}
+                    for field in ("own_code", "sent")
+                ]
             ),
             "measure total_wages",
         ),
@@ -891,6 +894,59 @@ def test_nothing_else_of_a_field_that_holds_a_named_one_is_compared(
 ) -> None:
     fields = _next(first, tmp_path / "v1", QTRLY, ITEMS)
     assert _pair(fields, tmp_path, _concept("sent", "items.part.code"), edit, LAYER) == []
+
+
+def test_an_array_that_holds_fields_of_several_elements_names_them_all(
+    first: Path, tmp_path: Path
+) -> None:
+    fields = _next(first, tmp_path / "v1", QTRLY, ITEMS)
+    both = _all(
+        _concept("sent", "items.part.code"),
+        _concept("again", "items.part.code"),
+        _concept("price", "items.price"),
+    )
+    (found,) = _pair(fields, tmp_path, both, _repeat("items"), LAYER)
+    holds = "holds a field named by concept again, concept price, concept sent"
+    assert found.element == f"field qtrly.items ({holds})"
+
+
+def test_a_field_that_left_says_nothing_of_the_array_around_it(first: Path, tmp_path: Path) -> None:
+    """The line that it left says more."""
+
+    def leave(data: dict[str, Any]) -> None:
+        data["fields"] = [f for f in data["fields"] if f.get("path") != "items.price"]
+
+    fields = _next(first, tmp_path / "v1", QTRLY, ITEMS)
+    concept = _next(fields, tmp_path / "v1n", LAYER, _concept("price", "items.price"))
+    new = _next(concept, tmp_path / "v2", QTRLY, _all(_repeat("items"), leave))
+    assert [(c.element, c.what) for c in changes.compare(new, concept)[2]] == [
+        ("field qtrly.items.price (named by concept price)", "no longer in the entity")
+    ]
+
+
+@pytest.mark.parametrize("came", [True, False])
+def test_an_array_that_one_release_does_not_list_is_said_to_be_so(
+    first: Path, tmp_path: Path, came: bool
+) -> None:
+    """Nothing wrote that it was no array."""
+    without = _next(first, tmp_path / "v1", QTRLY, _with("items.sku"))
+    without = _next(without, tmp_path / "v1n", LAYER, _concept("sent", "items.sku"))
+    listed = _next(without, tmp_path / "v2n", QTRLY, _with("items", repeated=True))
+    old, new = (without, listed) if came else (listed, without)
+    (found,) = changes.compare(new, old)[2]
+    assert found.element == "field qtrly.items (holds a field named by concept sent)"
+    said = ("(not listed)", "true")
+    assert (found.what, (found.before, found.after)) == ("repeated", said if came else said[::-1])
+
+
+def test_a_named_field_that_comes_to_say_it_is_no_array_is_no_change(
+    first: Path, tmp_path: Path
+) -> None:
+    def state(data: dict[str, Any]) -> None:
+        _named_field(data)["repeated"] = False
+
+    stated = _next(first, tmp_path / "v1", QTRLY, state)
+    assert changes.compare(stated, first)[2] == changes.compare(first, stated)[2] == []
 
 
 def test_an_array_that_is_named_itself_is_listed_once(first: Path, tmp_path: Path) -> None:
@@ -956,48 +1012,93 @@ def test_a_layer_that_reads_by_no_rule_reads_no_field_of_it(
     assert _pair(ruled, tmp_path, _ruled(None, rows=rows), _retype("sent"), LAYER) == []
 
 
-FIELDS = ["id", "valid_from", "valid_to", "Closed_At", "day", "genre", "meta", "meta.valid_to"]
-FIELDS += ["a.b.c.d.e"]
+def test_a_field_of_another_entity_that_the_rule_reads_is_compared(
+    first: Path, tmp_path: Path
+) -> None:
+    """The layer needs no join to it, and does not hold it."""
+    rule = "own_code IN (SELECT s.size_code FROM size_titles s WHERE s.size_title IS NOT NULL)"
+    old = _next(first, tmp_path / "ruled", LAYER, _ruled(rule))
+    sizes = "physical/entities/size_titles.yaml"
+    new = _next(old, tmp_path / "new", sizes, _retype("size_title"))
+    assert changes.compare(new, old)[2] == [
+        changes.Change(
+            changes.MEANING,
+            "employment-wages",
+            "field size_titles.size_title (named by current-row rule of qtrly)",
+            "type",
+            "VARCHAR",
+            "INTEGER",
+        )
+    ]
+
+
+def test_a_field_the_rule_reads_of_an_entity_that_left_the_layer_is_compared(
+    first: Path, tmp_path: Path
+) -> None:
+    """The line about the entity does not say that the rule still reads it."""
+
+    def leave(data: dict[str, Any]) -> None:
+        data["entities"] = [e for e in data["entities"] if e["entity"] != "area_titles"]
+
+    rule = _ruled("area_fips IN (SELECT a.area_fips FROM area_titles a WHERE a.area_title <> '')")
+    old = _next(first, tmp_path / "ruled", LAYER, rule)
+    left = _next(old, tmp_path / "left", LAYER, leave)
+    areas = "physical/entities/area_titles.yaml"
+    found = changes.compare(_next(left, tmp_path / "new", areas, _retype("area_title")), old)[2]
+    assert [(c.kind, c.element, c.what) for c in found] == [
+        (changes.REMOVED, "entity area_titles", "no longer in the layer"),
+        (
+            changes.MEANING,
+            "field area_titles.area_title (named by current-row rule of qtrly)",
+            "type",
+        ),
+    ]
+
+
+def test_the_rule_and_the_key_of_the_newer_release_say_which_fields_are_read(
+    first: Path, tmp_path: Path
+) -> None:
+    """A field that only the older ones name is read no more."""
+
+    def keyed(address: str) -> Edit:
+        return lambda data: data["keys"].update(unique=[[address]])
+
+    names = ("rule_was", "rule_is", "key_was", "key_is")
+    old = _next(first, tmp_path / "v1", QTRLY, _all(*map(_with, names), keyed("key_was")))
+    old = _next(old, tmp_path / "v1r", LAYER, _ruled("rule_was IS NULL"))
+    new = _next(old, tmp_path / "v2", QTRLY, _all(*map(_retype, names), keyed("key_is")))
+    new = _next(new, tmp_path / "v2r", LAYER, _ruled("rule_is IS NULL"))
+    found = changes.compare(new, old)[2]
+    assert [c.element for c in found if c.what == "type"] == [
+        "field qtrly.key_is (named by key of qtrly)",
+        "field qtrly.rule_is (named by current-row rule of qtrly)",
+    ]
+
+
+# "x" is a text in MySQL and a name elsewhere
+MYSQL = '"x" = 1 OR `valid_to` IS NULL'
 
 
 @pytest.mark.parametrize(
-    ("rule", "addresses"),
+    ("source", "rule", "found"),
     [
-        ("valid_to IS NULL", {"valid_to"}),
-        ("genre.valid_to IS NULL", {"valid_to"}),
-        ("dim_genre.valid_to IS NULL", {"valid_to"}),
-        ("shop.dim_genre.valid_to IS NULL", {"valid_to"}),
-        ("t.VALID_TO IS NULL", {"valid_to"}),
-        ("closed_at IS NULL", {"Closed_At"}),
-        ("`valid_to` IS NULL", {"valid_to"}),
-        ("meta.valid_to IS NULL", {"meta.valid_to"}),
-        ("genre.meta.valid_to IS NULL", {"meta.valid_to"}),
-        ("(meta).valid_to IS NULL", {"meta.valid_to"}),
-        ("genre.a.b.c.d.e IS NULL", {"a.b.c.d.e"}),
-        ("meta.other IS NULL", {"meta"}),
-        ("genre.other IS NULL", {"genre"}),
-        (
-            "valid_from = (SELECT MAX(g.valid_from) FROM shop.dim_genre g WHERE g.id = genre.id)",
-            {"valid_from", "id"},
-        ),
-        ("id IN (SELECT g.id FROM genre g WHERE g.valid_to IS NULL)", {"id", "valid_to"}),
-        ("id IN (SELECT l.id FROM loads l WHERE l.day = 1)", {"id"}),
-        ("left_long_ago IS NULL", set()),
-        ("valid_to IS NULL)", set()),
-        ("'", set()),
-        ("-- none", set()),
-        ("(" * 3000 + "valid_to" + ")" * 3000, set()),
-        (None, set()),
-        (7, set()),
+        ({"engine": "mysql"}, MYSQL, {("genre", "valid_to")}),
+        ({"engine": "a-new-one", "dialect": "mysql"}, MYSQL, {("genre", "valid_to")}),
+        ({"engine": "a-new-one"}, "valid_to IS NULL", {("genre", "valid_to")}),
+        ({"engine": "mysql"}, None, set()),
+        ({"engine": "mysql"}, 7, set()),
     ],
 )
-def test_the_fields_a_current_row_rule_names(rule: Any, addresses: set[str]) -> None:
-    fields = [{"name": a.split(".")[-1]} | ({"path": a} if "." in a else {}) for a in FIELDS]
-    genre = {"physical_name": "shop.dim_genre", "source": "shop", "fields": fields}
-    source = {"shop": {"engine": "mysql"}}
-    release = changes.Release(Path(), {}, {}, {"genre": genre}, {}, source)
-    found = changes._rule_refs("genre", rule, release, release)
-    assert found == {("genre", address) for address in addresses}
+def test_a_rule_is_read_in_the_dialect_of_the_newer_source(
+    source: dict[str, str], rule: Any, found: set[tuple[str, str]]
+) -> None:
+    fields = [{"name": "valid_to"}, {"name": "x"}]
+    genre = {"physical_name": "genre", "source": "shop", "fields": fields}
+    old, new = (
+        changes.Release(Path(), {}, {}, {"genre": genre}, {}, {"shop": read})
+        for read in ({"engine": "duckdb"}, source)
+    )
+    assert changes._rule_refs("genre", rule, old, new) == found
 
 
 @pytest.mark.parametrize("address", ["sent", "meta.sent"])

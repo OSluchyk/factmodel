@@ -6,12 +6,14 @@ Newest first. Every entry says what changed and why.
 
 - **The list of changes between two releases names a changed field that a layer reads through its current-row rule, a key, a discriminator or a set of targets (#232).** The type of `valid_to` went from DATE to VARCHAR under the rule `valid_to IS NULL`, and the list said `no change of the classes compared`. Now it reads `field genre.valid_to (named by current-row rule of genre): type`. Compared from now on:
 
-  - The fields of the current-row rule a layer applies. An entity read with `rows: all_versions` or `picked_by_join` has none.
+  - The fields of the current-row rule a layer applies, those of another entity that a subquery of it reads among them: `field track.composer (named by current-row rule of genre)`. An entity read with `rows: all_versions` or `picked_by_join` has none.
   - The fields of `keys.primary`, `keys.unique` and `keys.version_of` of an entity of the layer, `named by key of genre`.
   - More of what a kept join, concept or measure names. The last line of the list promised these fields and the list missed them: the `discriminator` and the `first_period` of a relationship, the condition of each target when `to` is a set, the columns of a values table bound to an entity and the field of a rollup.
   - Whether a field around a named nested one is an array, because a row then holds many values of the named one (D-057): `field track.items (holds a field named by concept sku): repeated`. Nothing else of the field around it is compared.
 
-  The last line of the list and `docs/guarantees.md` say which fields are still left out. A bare column of a subquery in a rule counts as a field of the entity, since the text does not say whose it is.
+  The last line of the list and `docs/guarantees.md` say which fields are still left out. A column of a rule belongs to the nearest table that holds it, as in SQL. Where the text does not say whose it is, every entity of the rule that lists it counts. The gate does not refuse a rule that does not parse; of such a rule each word that is a field counts.
+
+  A field that comes to say `repeated: false` is no longer listed under `same ID, other meaning`: that is what a field without the key says.
 
   What changes for a model that exists: a list may hold more lines, and a line about a field that is part of a key names the key too. Over the 21 pairs of successive models in the history of the three examples no list holds one line more. No verdict and no exit code changes, no schema change.
 

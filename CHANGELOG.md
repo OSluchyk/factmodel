@@ -10,7 +10,7 @@ Newest first. Every entry says what changed and why.
 
   Another order of the keys in `keys.unique` stays `text only`. The dbt export read the first of them until D-061 and does not now; a test holds the two together.
 
-  What changes for a model that exists: a list without nested fields is as before, with one exception. A join on a field whose name SQL does not read as a column, such as `not`, `select` or `order-date`, now has its changes listed too. A defect fix (D-018), no schema change.
+  What changes for a model that exists: a list without nested fields is as before, with one exception. In a join or a predicate of the form `a.b = c.d`, SQL does not read every entity ID or field name as a name: `web-events`, `not`, `select` and `order-date` are such. A field named there was left out of the comparison, and its changes are listed now. A defect fix (D-018), no schema change.
 
 - **The `current_row_ties` probe runs for a rule that names its entity (#217).** With `current_row_rule: genre.valid_to IS NULL` the probe read the table as `t` and kept `genre` in the rule, so the engine answered `no such column: genre.valid_to`. A rule with a subquery that compares a row with the current one (`valid_from = (SELECT MAX(g.valid_from) FROM genre_history g WHERE g.genre_id = genre.genre_id)`) has to give a name, and the only one that ran was `t`, the alias inside the probe; the dbt export asks for a result of that probe (D-061). Now the probe reads the table under the name the rule gives it, the ID of the entity or the name of the table; a table of a subquery with that name still comes first, as in the engine.
 

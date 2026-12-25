@@ -695,10 +695,35 @@ def test_a_nested_field_a_concept_names_is_compared(
     ]
 
 
-@pytest.mark.parametrize("name", ["not", "select", "order-date", "group"])
-def test_a_field_named_by_a_word_of_sql_is_read_from_a_join(name: str) -> None:
-    join = f"qtrly.{name} = industry_titles.{name}"
-    assert changes._refs({"join": join}) == {("qtrly", name), ("industry_titles", name)}
+@pytest.mark.parametrize("key", ["join", "predicate"])
+@pytest.mark.parametrize(
+    ("entity", "name"),
+    [
+        ("industry_titles", "not"),
+        ("industry_titles", "select"),
+        ("industry_titles", "order-date"),
+        ("industry-titles", "industry_code"),
+        ("2024", "industry_code"),
+    ],
+)
+def test_a_name_sql_does_not_read_as_one_is_read_from_a_condition(
+    key: str, entity: str, name: str
+) -> None:
+    named = changes._refs({key: f"qtrly.{name} = {entity}.{name}"})
+    assert named == {("qtrly", name), (entity, name)}
+
+
+def test_every_condition_of_a_join_is_read() -> None:
+    join = (
+        "qtrly.industry_code = industry_titles.industry_code "
+        "AND qtrly.own_code = industry_titles.meta.own_code"
+    )
+    assert changes._refs({"join": join}) == {
+        ("qtrly", "industry_code"),
+        ("industry_titles", "industry_code"),
+        ("qtrly", "own_code"),
+        ("industry_titles", "meta.own_code"),
+    }
 
 
 def test_a_nested_field_does_not_stand_for_a_field_that_left(first: Path, tmp_path: Path) -> None:

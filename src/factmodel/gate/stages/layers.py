@@ -27,7 +27,8 @@ drop rows by a join to an entity it reads no field of (``dropped_reference``).
 
 D-062: nor one whose reference reads an entity whose rows a join of the layer picks, and does
 not read the entity that join comes from (``missing_picking_join``). Where the trace cannot tell,
-a ``not checked`` line names the items and nothing fails.
+or the reference keeps rows the join leaves out (D-066), a ``not checked`` line names the items and
+nothing fails.
 
 D-060: a reviewed layer answers every join that repeats one of its measures, with a required
 ``distinct`` concept on the entity whose rows multiply or a hazard the measure names
@@ -365,7 +366,7 @@ def _repeated_references(
         shown = ", ".join(unverified[:SHOWN]) + (", ..." if len(unverified) > SHOWN else "")
         what = (
             f"that the reference of {len(unverified)} passing items ({shown}) of layer "
-            f"{layer.id!r} reads an entity through the join that picks its rows (D-062)"
+            f"{layer.id!r} reads only the rows of an entity that its join picks (D-062)"
         )
         why = "the trace cannot tell; fact status says why for each"
         ctx.skip(STAGE, path, what, why)

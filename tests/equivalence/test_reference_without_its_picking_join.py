@@ -396,32 +396,6 @@ def test_the_known_limit_one_place_right_and_another_alone(tmp_path: Path, url: 
         assert _traced(root, query) == ((), ())
 
 
-def test_the_known_limit_a_join_that_keeps_every_version(tmp_path: Path, url: str) -> None:
-    """The join is there as declared and does not pick: an outer join keeps the versions no
-    visit meets, and ``NOT EXISTS`` keeps only those. The side a join keeps is not judged."""
-    root = _model(tmp_path)
-    with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
-        conn.execute("INSERT INTO person VALUES (4, 2, -50, 0, 'NY')")
-    states = {
-        f"SELECT person.state FROM person LEFT JOIN visit ON {RANGE}": "NY",
-        f"SELECT person.state FROM visit RIGHT JOIN person ON {RANGE}": "NY",
-        f"SELECT person.state FROM visit FULL JOIN person ON {RANGE}": "NY",
-        "SELECT person.state FROM person WHERE NOT EXISTS "
-        f"(SELECT 1 FROM visit WHERE {RANGE})": "NY",
-    }
-    for query, state in states.items():
-        assert (state,) in _rows(url, query)
-        assert _traced(root, query) == ((), ())
-    # the same join where the versions no visit meets go away
-    for query in (
-        f"SELECT person.state FROM person JOIN visit ON {RANGE}",
-        f"SELECT person.state FROM person LEFT JOIN visit ON {RANGE} WHERE visit.id IS NOT NULL",
-        f"SELECT person.state FROM person WHERE EXISTS (SELECT 1 FROM visit WHERE {RANGE})",
-    ):
-        assert {state for (state,) in _rows(url, query)} == {"CA", "MA", "TX"}
-        assert _traced(root, query) == ((), ())
-
-
 # --- the run -----------------------------------------------------------------------------------
 
 

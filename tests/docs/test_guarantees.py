@@ -89,6 +89,7 @@ LOADER = "model/test_loader.py"
 PICKED = "gate/test_rows_picked_by_a_join.py"
 EVERY = "gate/test_rows_all_versions.py"
 UNPICKED = "equivalence/test_reference_without_its_picking_join.py"
+KEPT = "equivalence/test_reference_that_keeps_unmet_rows.py"
 ARRAYS = "model/test_an_array_is_not_one_value.py"
 
 ADMISSIONS = (
@@ -852,22 +853,26 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "which is an authored statement. It reads the references of a corpus in the repository "
         "and stops one that cannot hold the join (D-062). It does not stop a reference that has "
         "the join in another form, a join without the dates among them: the trace does not "
-        "compare conditions, so the item is unverified and a `not checked` line names it. It "
-        "does not see a reference that holds the join in one place and reads the entity alone "
-        "in another, one with a condition beside the join, or one that keeps the versions no "
-        "row meets, by an outer join or `NOT EXISTS`. No stage reads the consumer's own SQL, or "
-        "a measure whose grain is that entity: read alone, it reads every version.",
+        "compare conditions, so the item is unverified and a `not checked` line names it. Nor "
+        "does it stop one that keeps the versions no row meets, by an outer join or `NOT "
+        "EXISTS`: it is unverified too, and so are some right ones, such as a sum by state over "
+        "an outer join (D-066). It does not see a reference that holds the join in one place "
+        "and reads the entity alone in another, or one with a condition beside the join. No "
+        "stage reads the consumer's own SQL, or a measure whose grain is that entity: read "
+        "alone, it reads every version.",
         "Run the `fan_out` and `join_match` probes of the join and read the join in `fact "
         "status`, which also lists the unverified references: write the join there as the layer "
-        "declares it. In the corpus, ask a question whose answer changes when another version "
-        "is read.",
+        "declares it, and ask a question about things without a fact in a layer that reads the "
+        "entity in another way. In the corpus, ask a question whose answer changes when another "
+        "version is read.",
     ): [
         f"{PICKED}::test_the_gate_does_not_measure_the_join_that_picks",
         f"{PICKED}::test_no_stage_sees_a_measure_that_reads_every_version",
         f"{PICKED}::test_status_judges_the_entity_by_the_probes_of_the_join",
         f"{UNPICKED}::test_an_unverified_reference_passes_the_gate_and_is_named",
         f"{UNPICKED}::test_the_known_limit_one_place_right_and_another_alone",
-        f"{UNPICKED}::test_the_known_limit_a_join_that_keeps_every_version",
+        f"{KEPT}::test_a_reference_that_keeps_unmet_rows_passes_the_gate_and_is_named",
+        f"{KEPT}::test_the_known_limit_a_right_reference_is_named",
     ],
     (
         "That a layer means it when it says that every version is read.",

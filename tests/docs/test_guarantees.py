@@ -253,8 +253,9 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         [f"{LACKS}[engine without a dialect]"],
     ),
     (
-        "No fact that rests on retracted evidence alone, or on a fingerprinted probe result made "
-        "before its probe changed, and no measurement that is not a finite number.",
+        "No fact that rests on retracted evidence alone, or on a fingerprinted result of a probe "
+        "the model holds, made before that probe changed, and no measurement that is not a finite "
+        "number.",
         "evidence",
     ): (
         "retracted_only non_finite_measurement probe_changed",

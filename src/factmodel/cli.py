@@ -607,15 +607,18 @@ def probe_generate(
             typer.echo(f"  kept probes/{one.id}.yaml: {one.reason}")
         else:
             typer.echo(f"  kept probes/{one.by}.yaml: it {one.reason}; {one.id} is not written")
-    _remove_old_probes(result, root / "probes", source_id, probe_set == "volatile")
+    _remove_old_probes(result, source_id, probe_set == "volatile")
 
 
-def _remove_old_probes(
-    result: LoadResult, folder: Path, source_id: str | None, volatile: bool
-) -> None:
+def _remove_old_probes(result: LoadResult, source_id: str | None, volatile: bool) -> None:
     """Remove the generated files of facts that get no such probe now, and name each (#237).
     ``source_id`` and ``volatile`` limit the files as they limit the ones the command writes."""
     model = result.model
+    generated = {
+        file.obj.id: file.path
+        for file in model.files
+        if isinstance(file.obj, Probe) and probes_module.is_generated(model.root / file.path)
+    }
     old = [
         item
         for item in probes_module.written_before(
@@ -624,18 +627,31 @@ def _remove_old_probes(
             _dialects(model),
             model.layers,
             model.probes,
-            probes_module.with_the_header(folder),
+            generated,
         )
         if source_id is None or _source_of(model, item.probe) == source_id
         if item.probe.volatile or not volatile
     ]
-    if old and (result.stage("yaml") or result.stage("schema")):
-        # the facts of a file that does not load are missing from the model, not gone
-        typer.echo("  removed no probe file: a file of the model does not load, see fact check")
+    if old and _leaves_out_a_file(result):
+        typer.echo(
+            "  removed no probe file: a file of the model does not load or repeats an ID, "
+            "see fact check"
+        )
         return
     for item in old:
-        (folder / f"{item.probe.id}.yaml").unlink()
-        typer.echo(f"  removed probes/{item.probe.id}.yaml: {item.reason}")
+        path = generated[item.probe.id]
+        (model.root / path).unlink()
+        typer.echo(f"  removed {path}: {item.reason}")
+
+
+def _leaves_out_a_file(result: LoadResult) -> bool:
+    """Whether the model lacks what a file of it says: the file does not load, for whatever
+    reason, or gives an ID that another one gives first. Its facts are hidden, not gone."""
+    return (
+        bool(result.stage("yaml"))
+        or any(file.obj is None for file in result.model.files)
+        or any(i.code in ("duplicate_id", "duplicate_relationship_key") for i in result.issues)
+    )
 
 
 def _source_of(model: Any, probe: Probe) -> str | None:

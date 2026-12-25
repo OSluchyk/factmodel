@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from factmodel.gate.runner import run_gate
+from factmodel.model.loader import inspect_model
 from factmodel.probes import GENERATED_HEADER
 from tests import test_status_measurement as measured
 from tests.gate.test_layers import _edit
@@ -80,7 +81,7 @@ def test_a_join_that_gets_its_probe_again_gets_the_same_files(tmp_path: Path) ->
     committed = _probe_files(root)
     _edit(root, f"join: {chinook.GENRE}", "join: track.GenreId =", "physical/entities/track.yaml")
     gone, _ = _generate(root)
-    assert gone > OF_THE_JOIN  # and those of the fields that only the join reads
+    assert gone == OF_THE_JOIN
     _edit(root, "join: track.GenreId =", f"join: {chinook.GENRE}", "physical/entities/track.yaml")
     assert _generate(root) == (set(), {})
     assert _probe_files(root) == committed
@@ -187,6 +188,20 @@ def test_a_generated_file_someone_edited_goes_and_is_named(tmp_path: Path) -> No
     assert path.name in _generate(root)[1]
 
 
+def test_a_generated_file_under_another_name_goes_too(tmp_path: Path) -> None:
+    """The model holds the probe by the ID in the file, whatever the file is called."""
+    root = chinook._chinook(tmp_path, ONE_SIDED)
+    probes = root / "probes"
+    (probes / "old").mkdir()
+    (probes / "join-match-track-to-genre.yaml").rename(probes / "mine.yaml")
+    (probes / "fan-out-track-to-genre.yaml").rename(probes / "old" / "fan-out.yaml")
+    out = _cli("probe", "generate", "--root", str(root))
+    assert _removed(out).keys() == {"mine.yaml", "old/fan-out.yaml"}
+    assert not (probes / "mine.yaml").exists() and not (probes / "old" / "fan-out.yaml").exists()
+    join = next(e for e in chinook._layer(root).elements if e.id == chinook.REF)
+    assert join.measure == "no probe applies"
+
+
 def test_a_file_that_stands_for_the_probe_of_its_fact_stays(tmp_path: Path) -> None:
     """A probe is matched by its kind and fact, whatever its ID, so the command writes no second
     one for the fact. Without this one the fact would have none."""
@@ -207,21 +222,92 @@ def test_an_entity_with_no_dialect_keeps_its_files(tmp_path: Path) -> None:
     assert _generate(root) == (set(), {})
 
 
-@pytest.mark.parametrize("line", ["bad: [", "no_such_key: 1"])
-def test_nothing_goes_while_a_file_of_the_model_does_not_load(tmp_path: Path, line: str) -> None:
-    """The layer is not in the model then, and every field it reads would look unread."""
+def _nothing_goes(root: Path) -> None:
+    before = _probe_files(root)
+    out = _cli("probe", "generate", "--root", str(root))
+    told = (
+        "  removed no probe file: a file of the model does not load or repeats an ID, "
+        "see fact check\n"
+    )
+    assert out.endswith(told)
+    assert _probe_files(root).keys() >= before.keys()
+
+
+@pytest.mark.parametrize(
+    ("rel", "line"),
+    [
+        (measured.LAYER, "bad: ["),
+        (measured.LAYER, "no_such_key: 1"),
+        (measured.LAYER, "label: x"),
+        (measured.ENTITY, "bad: ["),
+        (measured.ENTITY, "no_such_key: 1"),
+        (measured.ENTITY, "label: x"),  # a derived key: the finding is not one of the schema
+        (measured.ENTITY, "  scope_basis: x"),  # of the last relationship
+    ],
+)
+def test_nothing_goes_while_a_file_of_the_model_does_not_load(
+    tmp_path: Path, rel: str, line: str
+) -> None:
+    """What the file says is not in the model then, and every probe of it would look old."""
+    root = measured._model(tmp_path)
+    measured._generate(root)
+    path = root / rel
+    text = path.read_text(encoding="utf-8")
+    path.write_text(f"{text}{line}\n", encoding="utf-8")
+    _nothing_goes(root)
+    path.write_text(text, encoding="utf-8")
+    assert _generate(root) == (set(), {})
+
+
+@pytest.mark.parametrize(
+    ("rel", "part", "copy"),
+    [
+        (measured.ENTITY, "relationships", "physical/entities/employment copy.yaml"),
+        (measured.LAYER, "measures", "semantic/a-copy/layer.yaml"),
+    ],
+)
+def test_nothing_goes_while_two_files_give_one_id(
+    tmp_path: Path, rel: str, part: str, copy: str
+) -> None:
+    """The first file by its path stands in the model, here a copy that says less."""
+    root = measured._model(tmp_path)
+    measured._generate(root)
+    head, _, tail = (root / rel).read_text(encoding="utf-8").partition(f"\n{part}:\n")
+    rest = [x for x in tail.splitlines() if not x.startswith(("-", " "))]
+    (root / copy).parent.mkdir(exist_ok=True)
+    (root / copy).write_text("\n".join([head, *rest, ""]), encoding="utf-8")
+    assert all(file.obj is not None for file in inspect_model(root).model.files)  # both load
+    _nothing_goes(root)
+    (root / copy).unlink()
+    assert _generate(root) == (set(), {})
+
+
+def test_nothing_goes_while_two_relationships_have_one_key(tmp_path: Path) -> None:
+    """The layer reads its join from the first of them, so the fields of the other look unread."""
+    root = measured._model(tmp_path)
+    _edit(root, "[area_code, industry_code, year]", "[industry_code, year]", measured.LAYER)
+    measured._generate(root)
+    other = (
+        "relationships:\n- key: in-area\n  to: areas\n"
+        "  join: employment.industry_code = areas.area_title\n  meaning: Another one.\n"
+        "  mechanism: inferred_join\n  cardinality: many_to_one\n  evidence: [ev-confirmed]\n"
+    )
+    _edit(root, "relationships:\n", other, measured.ENTITY)
+    _nothing_goes(root)
+
+
+def test_the_null_rates_stay_while_a_part_of_a_layer_does_not_read(tmp_path: Path) -> None:
+    """The part may be the one that reads their field. A probe of another kind still goes."""
     root = measured._model(tmp_path)
     measured._generate(root)
     committed = _probe_files(root)
-    path = root / measured.LAYER
-    text = path.read_text(encoding="utf-8")
-    path.write_text(f"{text}{line}\n", encoding="utf-8")
-    out = _cli("probe", "generate", "--root", str(root))
-    told = "  removed no probe file: a file of the model does not load, see fact check\n"
-    assert told in out
+    _edit(root, "expression: ", "expression: (", measured.LAYER)
+    _edit(root, "many_to_one", "many_to_many", measured.ENTITY)
+    assert _generate(root)[0] == {"fan-out-employment-in-area.yaml"}
+    _edit(root, "expression: (", "expression: ", measured.LAYER)
+    _edit(root, "many_to_many", "many_to_one", measured.ENTITY)
+    assert _generate(root) == (set(), {})
     assert _probe_files(root) == committed
-    path.write_text(text, encoding="utf-8")
-    assert "removed" not in _cli("probe", "generate", "--root", str(root))
 
 
 def test_a_file_that_does_not_load_is_no_news_where_nothing_would_go(tmp_path: Path) -> None:

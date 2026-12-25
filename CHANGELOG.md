@@ -4,6 +4,14 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **The list of changes between two releases no longer misses a change of a field that shares its name with a nested one (#13).** `fact check --release --previous` and `fact release --previous` looked a field up by its name or its path and took the first that fits. With a nested field `meta.GenreId` written before the top-level `GenreId`, a type that went from INTEGER to BIGINT under a kept join gave `no change of the classes compared`. A join on a nested field, `track.meta.GenreId = genre.GenreId`, was read as a field `GenreId` of an entity `meta`, so no change of that field was listed, in either order.
+
+  Now a field is found by its address, the path of a nested field and the name of a top-level one, and a text of a layer or a join is read as the gate reads it. The line names the address: `field track.meta.GenreId (named by join track.to-genre): type`. A nested field that nothing in the layer names stays out of the list. When a top-level field leaves its entity and a nested one of the same name stays, the list says `no longer in the entity`.
+
+  Another order of the keys in `keys.unique` stays `text only`. The dbt export read the first of them until D-061 and does not now; a test holds the two together.
+
+  What changes for a model that exists: a list without nested fields is as before, with one exception. In a join or a predicate of the form `a.b = c.d`, SQL does not read every entity ID or field name as a name: `web-events`, `not`, `select` and `order-date` are such. A field named there was left out of the comparison, and its changes are listed now. A defect fix (D-018), no schema change.
+
 - **A number too large no longer stops `fact probe intake` (#162).** A whole number that a float cannot hold, such as a 1 with 400 zeros, ended the command in a traceback. One of more than 4,300 digits did so before any probe was looked at, because Python does not read a whole number of that length. The output did not name the probe, and the lines after the number were not taken in. Now only the line of that number is rejected, the record of the day stays as it is, and the next lines are taken in: `rejected join-match-track-to-genre: not a finite non-negative number under target_rows`. The digit limit of Python stays as it is, and the output does not print the number.
 
   The limit is 1e300. No table has so many rows, and the largest float, 1.8e308, is too near for counts that are added: three counts of a `rollup` could each fit a float while their sum did not. A whole number up to the limit is kept exactly, also above 2^53. A header that holds a number of more than 4,300 digits stops the command with a message that names the key.

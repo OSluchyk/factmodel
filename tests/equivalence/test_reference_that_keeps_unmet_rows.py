@@ -383,9 +383,6 @@ def test_forms_that_the_rows_do_not_judge(
 @pytest.mark.parametrize(
     "query",
     [
-        # the parts of the condition stand in two SELECTs, and no pair of tables holds them all
-        f"SELECT (SELECT COUNT(*) FROM person JOIN visit ON {ID} AND {START}) AS a, "
-        f"(SELECT COUNT(*) FROM person JOIN visit ON {END}) AS b",
         f"SELECT person.sk FROM {LEFT} LATERAL VIEW EXPLODE(visit.amount) t AS x",
         f"SELECT person.sk FROM {LEFT} CROSS JOIN clinic PIVOT(MAX(name) FOR valid_from IN (0))",
         # the columns of a table of no entity are not known, so neither is this condition
@@ -421,20 +418,6 @@ def test_the_known_limit_a_right_reference_is_named(tmp_path: Path, url: str, qu
     _asks(root, "asked", query)
     result = _run(root, url)
     assert {i.outcome for i in result.items} == {"pass"} and result.proven()
-
-
-@pytest.mark.parametrize(
-    "query",
-    [
-        f"SELECT person.sk FROM person EXCEPT SELECT person.sk FROM person JOIN visit ON {RANGE}",
-        "SELECT p.sk FROM person AS p WHERE p.sk NOT IN "
-        f"(SELECT person.sk FROM person JOIN visit ON {RANGE})",
-    ],
-)
-def test_the_known_limit_the_entity_read_a_second_time(tmp_path: Path, query: str) -> None:
-    """The rows are kept by a read of the entity without the join, which is not judged."""
-    assert _reads_unmet(query)
-    assert _traced(_model(tmp_path), query) == ((), ())
 
 
 def test_the_known_limit_a_column_of_any_row_of_a_group(tmp_path: Path) -> None:

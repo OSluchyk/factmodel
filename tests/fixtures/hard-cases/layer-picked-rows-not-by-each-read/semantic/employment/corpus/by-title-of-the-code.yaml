@@ -1,0 +1,10 @@
+id: by-title-of-the-code
+request:
+  kind: total
+  by: area
+reference: >-
+  SELECT areas.area_title, SUM(employment.employment)
+  FROM employment LEFT JOIN areas
+  ON employment.area_code = areas.area_code
+  GROUP BY areas.area_title
+mode: same_rows

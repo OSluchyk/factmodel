@@ -551,9 +551,9 @@ def _drops(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
 
 
 def _unpicked(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
-    """A reference that reads an entity whose rows a join of the layer picks, and not through
-    that join, reads every version of it: the item is an error, whatever the consumer gives
-    and whatever the query aggregates (D-062)."""
+    """A reference that reads an entity whose rows a join of the layer picks, and in some place
+    not through that join, reads every version of it there: the item is an error, whatever the
+    consumer gives and whatever the query aggregates (D-062, D-068)."""
     if not traced.unpicked:
         return None
     detail = "the reference misses the join that picks its rows: " + "; ".join(traced.unpicked)

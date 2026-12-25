@@ -26,7 +26,8 @@ D-034: the accepted run of a reviewed layer may not count as passed an item whos
 drop rows by a join to an entity it reads no field of (``dropped_reference``).
 
 D-062: nor one whose reference reads an entity whose rows a join of the layer picks, and does
-not read the entity that join comes from (``missing_picking_join``). Where the trace cannot tell,
+not read the entity that join comes from, or in some place has no condition on a field by which
+the join picks (D-068, ``missing_picking_join``). Where the trace cannot tell,
 or the reference keeps rows the join leaves out (D-066), a ``not checked`` line names the items and
 nothing fails.
 
@@ -143,10 +144,10 @@ HINTS = {
         "then run fact equivalence run and fact equivalence accept (D-034)"
     ),
     "missing_picking_join": (
-        "read the entity through the join that picks its rows, as the layer declares it; for a "
-        "question about every version, make a layer or a role of its own that says rows: "
-        "all_versions; or record a finding on the item; then run fact equivalence run and fact "
-        "equivalence accept (D-062)"
+        "read the entity through the join that picks its rows, as the layer declares it, in each "
+        "place where the reference reads it; for a question about every version, make a layer or "
+        "a role of its own that says rows: all_versions; or record a finding on the item; then "
+        "run fact equivalence run and fact equivalence accept (D-062, D-068)"
     ),
     "missing_current_rule": (
         "apply the current-row rule of the role in the reference, as the layer writes it, in ON "

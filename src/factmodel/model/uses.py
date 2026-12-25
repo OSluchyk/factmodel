@@ -14,6 +14,9 @@ The parts, by kind:
 - ``current row rule``: the columns of a layer entity's rule, a bare column read as a field of
   that entity;
 - ``join``: the columns of the condition of each join of the layer.
+
+A field is one of an entity of the files: where the layer reads the entity in a role (D-053), the
+role is read as the entity it names, so a field two roles read is one field.
 """
 
 from collections.abc import Mapping
@@ -81,9 +84,10 @@ def read(layer: Layer, entities: Mapping[str, Entity]) -> Read:
     """Every field the layer reads, in layer order, once per part that reads it."""
     uses: list[Use] = []
     unread: list[Unread] = []
+    items = {item.name: item.entity for item in layer.entities}
 
     def add(kind: str, part: str, found: list[tuple[str, str]]) -> None:
-        uses.extend(Use(entity, address, kind, part) for entity, address in found)
+        uses.extend(Use(items.get(name, name), address, kind, part) for name, address in found)
 
     def expression(kind: str, part: str, text: str) -> None:
         try:
@@ -93,12 +97,12 @@ def read(layer: Layer, entities: Mapping[str, Entity]) -> Read:
 
     for item in layer.entities:
         if item.current_row_rule:
-            part = f"current row rule of {item.entity}"
+            part = f"current row rule of {item.name}"
             try:
                 add("current row rule", part, _rule_columns(item.current_row_rule, item.entity))
             except joins.JoinError as error:
                 unread.append(Unread(part, str(error)))
-    for ref in layer.joins or []:
+    for ref in layer.relationships:
         owner_id, _, key = ref.partition(".")
         owner = entities.get(owner_id)
         rel = next((r for r in owner.relationships if r.key == key), None) if owner else None

@@ -131,6 +131,14 @@ class Model:
     triggers: Mapping[str, t.Trigger] = field(default_factory=dict)
     tenants: t.Tenants | None = None
     allowlist: t.ReleaseAllowlist | None = None
+    # in the view of a layer that reads entities by role (core/roles.py): role -> entity id, and
+    # join name -> relationship key
+    origins: Mapping[str, str] = field(default_factory=dict)
+
+    def origin(self, name: str) -> str:
+        """The entity id or relationship key of the files that a name of this model stands for:
+        the name itself, but for a role of a layer and a join between roles."""
+        return self.origins.get(name, name)
 
     @property
     def relationships(self) -> dict[str, tuple[t.Entity, t.Relationship]]:
@@ -626,11 +634,18 @@ class _Checker:
                         self._need_entity(name, doc, ["tenants", i, axis, env, "entities", j], ref)
 
     def _layer(self, name: str, doc: Document) -> None:
-        """IDs a layer names resolve (D-019); the layers gate stage checks the rest."""
+        """IDs a layer names resolve (D-019); the layers gate stage checks the rest. A field of
+        an entity the layer reads in a role is named by the role (D-053). A role that is the id
+        of another entity says two things: the gate names it, and its fields are not read here."""
         data = doc.data
+        reads: dict[str, str] = {}
         for i, item in enumerate(data.get("entities", []) or []):
             self._need_entity(name, doc, ["entities", i, "entity"], item.get("entity"))
-        for i, ref in enumerate(data.get("joins", []) or []):
+            if item.get("role") is not None:
+                reads[item["role"]] = item.get("entity")
+        unclear = {r for r, entity in reads.items() if r in self.entities and r != entity}
+        for i, join in enumerate(data.get("joins", []) or []):
+            ref = join.get("join") if isinstance(join, dict) else join
             if ref not in self.relationships:
                 self.add(
                     "missing_relationship",
@@ -650,14 +665,18 @@ class _Checker:
             )
             grain = measure.get("grain") or {}
             entity = grain.get("entity")
-            if isinstance(entity, str) and self._need_entity(
-                name, doc, ["measures", i, "grain", "entity"], entity
-            ):
+            if not isinstance(entity, str) or entity in unclear:
+                continue
+            entity = reads.get(entity, entity)
+            if self._need_entity(name, doc, ["measures", i, "grain", "entity"], entity):
                 for j, fld in enumerate(grain.get("fields", []) or []):
                     self._need_field(name, doc, ["measures", i, "grain", "fields", j], entity, fld)
         for loc, ref in refs:
             if isinstance(ref, str):
                 entity, _, address = ref.partition(".")
+                if entity in unclear:
+                    continue
+                entity = reads.get(entity, entity)
                 if self._need_entity(name, doc, loc, entity):
                     self._need_field(name, doc, loc, entity, address)
 

@@ -1,6 +1,6 @@
 # Exporters: round-trip notes
 
-`fact export --target <ossie|dbt> --layer <id> --out <dir>` writes a layer for another tool and `EXPORT_NOTES.md`, the list of what the target cannot hold. Nothing is dropped silently. This page lists those limits for each target, and what each export was checked against.
+`fact export --target <ossie|dbt> --layer <id> --out <dir>` writes a layer for another tool and `EXPORT_NOTES.md`, the list of what the target cannot hold. Nothing is dropped silently. This page lists those limits for each target, and what each export was checked against. A layer that reads an entity in a role (`role`, D-063) is refused for both targets, with its roles named: no exporter writes them yet.
 
 ## dbt (MetricFlow semantic models and metrics)
 

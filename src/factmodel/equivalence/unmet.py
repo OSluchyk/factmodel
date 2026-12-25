@@ -87,15 +87,22 @@ def joined(scope: Scope) -> dict[str, exp.Table | Scope]:
 @dataclass(frozen=True)
 class _Row:
     """One kind of row between the tables of a SELECT: the values known in it, as (alias, column,
-    value) with the column ``*`` for a table that is not there, the conditions that hold in it, and
-    whether the followed row is in it."""
+    value) with the column ``*`` for a table that is not there, the conditions that hold in it,
+    whether it is another row with the followed one than without it, and whether that is by the
+    place alone: ``gone`` is an empty row that the followed one stands in for."""
 
     known: frozenset[tuple[str, str, object]] = frozenset()
     facts: frozenset[str] = frozenset()
     bears: bool = False
+    gone: bool = False
 
     def beside(self, other: "_Row") -> "_Row":
-        return _Row(self.known | other.known, self.facts | other.facts, self.bears or other.bears)
+        return _Row(
+            self.known | other.known,
+            self.facts | other.facts,
+            self.bears or other.bears,
+            self.gone or other.gone,
+        )
 
     def without(self, aliases: Iterable[str]) -> "_Row":
         return replace(self, known=self.known | {(a, "*", None) for a in aliases})
@@ -228,11 +235,15 @@ class Walk:
                         out.append(both)
                         met = met or both.bears
                 if kind == "ANTI" or (side in ("LEFT", "FULL") and kind != "SEMI"):
-                    out.append(replace(row.without(added), bears=row.bears or met))
+                    gone = row.gone or (met and not row.bears)
+                    out.append(replace(row.without(added), bears=row.bears or met, gone=gone))
                 moved = moved or met
             if side in ("RIGHT", "FULL"):
                 alone = (r.without(aliases) for r in self._relation(join.this, around, carrier))
-                out += [replace(r, bears=r.bears or moved) for r in alone]
+                out += [
+                    replace(r, bears=r.bears or moved, gone=r.gone or (moved and not r.bears))
+                    for r in alone
+                ]
             aliases |= added
             rows = self._fewer(out)
         return rows
@@ -257,14 +268,17 @@ class Walk:
         self, row: _Row, condition: exp.Expr | None, scope: Scope, outer: _Frame | None
     ) -> _Row | None:
         """The row when the condition may be true for it, with the parts that then hold; None when
-        it cannot be, or when the parts are all a row of ``needs`` asks."""
+        it cannot be, or when the parts are all a row of ``needs`` asks. An empty row in the place
+        of the followed one holds no part for it: ``valid_to IS NULL`` is true there too."""
         if condition is None:
             return row
         parts = list(conjuncts(condition))
         facts = row.facts | {self.texts[id(p)] for p in parts if id(p) in self.texts}
+        gone = row.gone
         if outer is not None:
             facts |= outer.row.facts
-        if any(need <= facts for need in self.needs):
+            gone = gone or outer.row.gone
+        if not gone and any(need <= facts for need in self.needs):
             return None
         row = replace(row, facts=facts)
         frame = _Frame(scope, row, outer)

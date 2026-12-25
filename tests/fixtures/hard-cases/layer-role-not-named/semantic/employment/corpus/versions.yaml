@@ -1,0 +1,6 @@
+id: versions
+request:
+  kind: versions
+reference: >-
+  SELECT COUNT(area_version.area_code) FROM areas AS area_version
+mode: same_rows

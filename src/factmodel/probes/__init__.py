@@ -488,12 +488,14 @@ def _rollups(
     probes: list[dict[str, Any]],
     skipped: list[Skipped],
 ) -> None:
-    """One rollup probe per hierarchy a layer measure declares (D-020)."""
+    """One rollup probe per hierarchy a layer measure declares (D-020). A grain in a role is the
+    entity of that role: a probe stands on the entity (D-053, item 11)."""
     concepts = {c.id: c for c in layer.concepts or []}
+    items = {item.name: item.entity for item in layer.entities}
     for measure in layer.measures or []:
         for rollup in measure.rollups or []:
             fact = rollup.hierarchy
-            entity = entities.get(measure.grain.entity)
+            entity = entities.get(items.get(measure.grain.entity, measure.grain.entity))
             owner_id, _, key = fact.partition(".")
             owner = entities.get(owner_id)
             rel = next((r for r in owner.relationships if r.key == key), None) if owner else None

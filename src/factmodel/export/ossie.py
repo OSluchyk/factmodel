@@ -284,7 +284,7 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
             }
         )
     relationships, unheld, held = [], [], []
-    for ref in layer.joins or []:
+    for ref in layer.join_names:
         found = _relationship(model, ref, set(members))
         if found is None:
             unheld.append(ref)

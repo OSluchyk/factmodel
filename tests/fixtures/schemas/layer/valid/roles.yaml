@@ -1,0 +1,26 @@
+kind: layer
+id: visits
+purpose: Visits by the state of the person on the day of the visit and by the one of now.
+consumer: visits-sql
+status: draft
+entities:
+  - entity: visit
+    current_row_rule: null
+  - entity: person
+    role: person_at_visit
+    rows: picked_by_join
+    current_row_rule: null
+  - entity: person
+    role: current_person
+    current_row_rule: valid_to IS NULL
+  - entity: person
+    role: manager
+    current_row_rule: valid_to IS NULL
+joins:
+  - {join: visit.to-version, to: person_at_visit}
+  - {join: visit.to-person, to: current_person}
+  - {join: person.to-manager, from: current_person, to: manager}
+  - visit.to-clinic
+untested:
+  - {kind: entity, id: manager, reason: No question asks for the manager yet.}
+  - {kind: join, id: current_person.to-manager, reason: No question asks for the manager yet.}

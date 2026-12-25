@@ -51,6 +51,16 @@ rule applies, so its ``current_row_rule`` is null too, and the entity has a rule
 key of it, so that a row of the grain is a version (``version_grain``). Where each declared key
 holds a nested field, which a grain cannot name, a ``not checked`` line says so.
 
+D-053 and D-063: an item of ``entities`` may name a role, and the layer then reads the entity by
+that name: each check above holds for each role apart (``core/roles.py``). A role is given once
+and is not the id of another entity, an entity listed more than once has a role on every item,
+and a relationship joins once from each role (``role_conflict``). A join names roles the layer
+has, of the entities it joins (``unknown_role``). The accepted run of a reviewed layer may not
+count as passed an item whose reference reads such an entity under a name that is none of its
+roles (``unknown_role``), or a role with a current-row rule and no condition on a field of the
+rule (``missing_current_rule``). Where the trace cannot tell, a ``not checked`` line names the
+items.
+
 D-043: an item that compares results passes only on a reference that read a row, or by
 ``expect: empty`` on one that read none. An item of the accepted run that says another thing is
 part of the D-021 check (``inconsistent_accepted``). A reviewed layer whose accepted run holds a
@@ -62,7 +72,7 @@ import json
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from factmodel.core import fan_out
+from factmodel.core import fan_out, roles
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import harness
 from factmodel.equivalence import trace as tracing
@@ -87,12 +97,22 @@ HINTS = {
     ),
     "rows_not_versions": (
         "rows: all_versions is for an entity that has a current-row rule or states keys.versions "
-        "per_change or per_snapshot, listed once in the layer; for any other, leave rows out "
-        "(D-063)"
+        "per_change or per_snapshot; for any other, leave rows out (D-063)"
     ),
     "version_grain": (
         "name in grain.fields every field of keys.primary, or of one key of keys.unique: the "
         "layer reads every version of the entity, so a row of the grain is a version (D-063)"
+    ),
+    "role_conflict": (
+        "give each item of an entity the layer lists more than once a role of its own, which is "
+        "no id of another entity, and list a relationship once for each role of its source "
+        "(D-053, D-063)"
+    ),
+    "unknown_role": (
+        "in the layer, name in from and to of a join a role that an item of the joined entity "
+        "has; in a reference, give the table the role as its alias, as in JOIN person AS "
+        "person_at_visit, or record a finding on the item, then run fact equivalence run and "
+        "fact equivalence accept (D-063)"
     ),
     "unknown_concept": "name a concept of this layer",
     "unresolved_join": "resolve the relationship first; a layer never joins an unresolved link",
@@ -124,13 +144,20 @@ HINTS = {
     ),
     "missing_picking_join": (
         "read the entity through the join that picks its rows, as the layer declares it; for a "
-        "question about every version, make a layer of its own that says rows: all_versions on "
-        "the entity; or record a finding on the item; then run fact equivalence run and fact "
+        "question about every version, make a layer or a role of its own that says rows: "
+        "all_versions; or record a finding on the item; then run fact equivalence run and fact "
         "equivalence accept (D-062)"
     ),
+    "missing_current_rule": (
+        "apply the current-row rule of the role in the reference, as the layer writes it, in ON "
+        "or in WHERE; for a question about every version, read a role that says rows: "
+        "all_versions; or record a finding on the item; then run fact equivalence run and fact "
+        "equivalence accept (D-063)"
+    ),
     "second_path": (
-        "keep one path to the entity: a layer names a field as <entity>.<field> and cannot say "
-        "which of two roles it means (D-029)"
+        "keep one path to the entity, or list the entity once for each path, each item with a "
+        "role of its own, and name the role in the join: {join: <relationship>, to: <role>} "
+        "(D-029, D-053)"
     ),
     "outside_layer": "read only entities the layer lists under entities",
     "bad_expression": "write <entity>.<field> columns of the layer's entities (D-017 form)",
@@ -188,6 +215,11 @@ PINNED = (
 PINNED_PICKED = (
     "that no item the accepted run counts as passed has a reference that reads an entity "
     "without the join that picks its rows (D-062)"
+)
+# one more, for a layer that reads an entity in a role
+PINNED_ROLES = (
+    "that no item the accepted run counts as passed has a reference that names no role of an "
+    "entity, or reads a role without its current-row rule (D-063)"
 )
 ACCEPTED = Path("equivalence") / "accepted.json"
 SHOWN = 5  # item ids named in one message
@@ -320,6 +352,7 @@ def _repeated_references(
     measure where a join repeats the rows of its grain. D-034: nor one whose reference joins an
     entity it reads no field of by an inner join the model does not show to keep every row.
     D-062: nor one whose reference reads an entity without the join that picks its rows.
+    D-063: nor one whose reference names no role, or reads a role without its current-row rule.
     Files only: the corpus text, the outcomes of the accepted run and, for D-034, the newest
     ``join_match`` results. A corpus named by a pin is not opened."""
     folder = prints.corpus_folder(ctx.root, ctx.model, layer)
@@ -336,6 +369,7 @@ def _repeated_references(
     except CorpusError:
         return  # the fingerprint check has said that the corpus does not read
     dropped, unpicked, unverified = [], [], []
+    by_role, rule_unverified = [], []
     for item in corpus:
         if item.id not in passed:
             continue
@@ -360,16 +394,35 @@ def _repeated_references(
             unpicked.append(issue("missing_picking_join", ["status"], message))
         if traced.unverified:
             unverified.append(item.id)
+        if traced.no_role:
+            message = (
+                f"the accepted run counts {item.id!r} as passed, and its reference does not say "
+                f"in which role it reads: {'; '.join(traced.no_role)}"
+            )
+            by_role.append(issue("unknown_role", ["status"], message))
+        if traced.no_rule:
+            message = (
+                f"the accepted run counts {item.id!r} as passed, and its reference misses the "
+                f"rule that picks its rows: {'; '.join(traced.no_rule)}"
+            )
+            by_role.append(issue("missing_current_rule", ["status"], message))
+        if traced.rule_unverified:
+            rule_unverified.append(item.id)
     yield from dropped
     yield from unpicked
-    if unverified:
-        shown = ", ".join(unverified[:SHOWN]) + (", ..." if len(unverified) > SHOWN else "")
-        what = (
-            f"that the reference of {len(unverified)} passing items ({shown}) of layer "
-            f"{layer.id!r} reads only the rows of an entity that its join picks (D-062)"
-        )
-        why = "the trace cannot tell; fact status says why for each"
-        ctx.skip(STAGE, path, what, why)
+    yield from by_role
+    for ids, what in (
+        (unverified, "an entity that its join picks (D-062)"),
+        (rule_unverified, "a role that its current-row rule leaves (D-063)"),
+    ):
+        if ids:
+            shown = ", ".join(ids[:SHOWN]) + (", ..." if len(ids) > SHOWN else "")
+            unknown = (
+                f"that the reference of {len(ids)} passing items ({shown}) of layer "
+                f"{layer.id!r} reads only the rows of {what}"
+            )
+            why = "the trace cannot tell; fact status says why for each"
+            ctx.skip(STAGE, path, unknown, why)
 
 
 def _unanswered(ctx: GateContext, layer: Layer, path: str, issue: Issue) -> Iterator[LoadIssue]:
@@ -389,7 +442,8 @@ def _unanswered(ctx: GateContext, layer: Layer, path: str, issue: Issue) -> Iter
             )
             yield issue("unanswered_repeat", ["measures", at[answer.measure]], message)
     if any(fan_out.row_sensitive(m) for m in layer.measures or []):
-        for ref in fan_out.edges(ctx.model, layer.joins or [])[1]:
+        model, seen = roles.view(ctx.model, layer)
+        for ref in fan_out.edges(model, seen.join_names)[1]:
             what = (
                 f"that the layer answers for each measure that the join {ref!r}, or a join "
                 "reached only through it, repeats (D-060)"
@@ -425,7 +479,9 @@ def _not_opened(ctx: GateContext, layer: Layer, path: str) -> None:
         f"the corpus of layer {layer.id!r} is named by pin {consumer.corpus.pin!r} and the "
         "gate does not open it"
     )
-    for what in PINNED + ((PINNED_PICKED,) if tracing.picked_entities(layer) else ()):
+    picked = (PINNED_PICKED,) if tracing.picked_entities(layer) else ()
+    named = (PINNED_ROLES,) if layer.reads_by_role else ()
+    for what in (*PINNED, *picked, *named):
         ctx.skip(STAGE, path, what, why)
 
 
@@ -495,7 +551,8 @@ def inherited_hazards(model: Model, layer: Layer) -> dict[str, str]:
             if (entity_id, fld.path or fld.name) in used:
                 for hazard in fld.hazards or []:
                     found.setdefault(hazard, f"{entity_id}.{fld.path or fld.name}")
-    for ref in layer.joins or []:
+    joined = layer.relationships
+    for ref in joined:
         pair = model.relationships.get(ref)
         if pair is not None:
             for hazard in pair[1].hazards or []:
@@ -503,7 +560,7 @@ def inherited_hazards(model: Model, layer: Layer) -> dict[str, str]:
     for register in model.hazards.values():
         if _active(register):
             for ref in register.applies_to:
-                if ref in entities or ref in (layer.joins or []):
+                if ref in entities or ref in joined:
                     found.setdefault(register.id, ref)
     return {h: src for h, src in found.items() if h in model.hazards and _active(model.hazards[h])}
 
@@ -517,8 +574,6 @@ def _not_picked(model: Model, layer: Layer, item: LayerEntity) -> str | None:
     None when one does. A join that states source rows known to meet more than one target row
     picks them too: the layer still answers for the rows it repeats (D-056)."""
     name = item.entity
-    if sum(1 for e in layer.entities if e.entity == name) > 1:
-        return f"{name!r} is listed more than once: the layer reads an entity in one way"
     entity = model.entities.get(name)
     if entity is not None and entity.keys.current_row_rule is None:
         return f"{name!r} has no current-row rule, so a join has no rule to stand in for"
@@ -541,8 +596,6 @@ def _not_picked(model: Model, layer: Layer, item: LayerEntity) -> str | None:
 def _not_versions(model: Model, layer: Layer, item: LayerEntity) -> str | None:
     """Why an item that says ``rows: all_versions`` has no versions to read (D-063), or None."""
     name = item.entity
-    if sum(1 for e in layer.entities if e.entity == name) > 1:
-        return f"{name!r} is listed more than once: the layer reads an entity in one way"
     entity = model.entities.get(name)
     if entity is None or entity.keys.current_row_rule is not None or entity.keys.versioned:
         return None
@@ -560,16 +613,79 @@ def _grain_keys(entity: Entity) -> list[list[str]] | None:
     return named if named or not keys else None
 
 
-def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
-    model = ctx.model
+def _names(model: Model, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
+    """Each name of a layer that does not say which rows it means (D-053, item 8, and D-063,
+    items 8 and 11)."""
+    items = {item.name: item.entity for item in layer.entities}
+    times: dict[str, int] = {}
+    for item in layer.entities:
+        times[item.entity] = times.get(item.entity, 0) + 1
+    seen: set[str] = set()
+    for i, item in enumerate(layer.entities):
+        if item.role is None and times[item.entity] > 1:
+            message = f"{item.entity!r} is listed {times[item.entity]} times, here with no role"
+            yield issue("role_conflict", ["entities", i], message)
+        elif item.role not in (None, item.entity) and item.role in model.entities:
+            message = f"the role {item.role!r} of {item.entity!r} is the id of another entity"
+            yield issue("role_conflict", ["entities", i, "role"], message)
+        elif item.role is not None and item.role in seen:
+            message = f"the role {item.role!r} is given twice"
+            yield issue("role_conflict", ["entities", i, "role"], message)
+        seen.add(item.name)
+    joined: set[str] = set()
+    for i, (join, name) in enumerate(zip(layer.joins or [], layer.join_names, strict=True)):
+        if name in joined:
+            message = f"{name!r} is listed twice: a relationship joins once from each role"
+            yield issue("role_conflict", ["joins", i], message)
+        joined.add(name)
+        pair = model.relationships.get(join if isinstance(join, str) else join.join)
+        if pair is None or isinstance(join, str):
+            continue
+        source, rel = pair
+        if rel.is_target_set and join.target is not None:
+            message = f"{join.join!r} has a set of targets, and ``to`` names one role"
+            yield issue("unknown_role", ["joins", i, "to"], message)
+        ends = [("from", join.source, source.id)]
+        ends += [] if rel.is_target_set else [("to", join.target, rel.targets[0])]
+        for key, role, entity_id in ends:
+            if role is None:
+                continue
+            if role not in items:
+                message = f"{join.join!r} names the role {role!r}, which no entity of the layer has"
+            elif items[role] != entity_id:
+                message = f"{join.join!r} joins {entity_id!r}, and {role!r} reads {items[role]!r}"
+            else:
+                continue
+            yield issue("unknown_role", ["joins", i, key], message)
+
+
+def _check(ctx: GateContext, given: Layer, path: str) -> Iterator[LoadIssue]:
+    """Every check of one layer. ``layer`` and ``model`` are the view of ``given`` in which each
+    role is an entity; items and joins keep their places in the file."""
 
     def issue(code: str, loc: list[str | int], message: str) -> LoadIssue:
         return ctx.issue(STAGE, code, path, loc, message, HINTS[code])
 
-    consumer = model.consumers.get(layer.consumer)
-    if consumer is None or layer.id not in consumer.layers:
-        yield issue("missing_consumer", ["consumer"], f"no consumer {layer.consumer!r} lists it")
+    consumer = ctx.model.consumers.get(given.consumer)
+    if consumer is None or given.id not in consumer.layers:
+        yield issue("missing_consumer", ["consumer"], f"no consumer {given.consumer!r} lists it")
+    unclear = list(_names(ctx.model, given, issue))
+    if unclear:
+        yield from unclear
+        return  # a name that means two things, or none, makes no layer to check
+    model, layer = roles.view(ctx.model, given)
     entities = {e.entity for e in layer.entities}
+    read_as: dict[str, list[str]] = {}
+    for item in given.entities:
+        if item.name != item.entity:
+            read_as.setdefault(item.entity, []).append(item.name)
+
+    def absent(name: str) -> str:
+        """That a name is no entity of the layer, and which roles stand for it where some do."""
+        said = f"{name!r} is not among the layer's entities"
+        named = ", ".join(read_as.get(name, []))
+        return f"{said}: the layer reads it as {named}" if named else said
+
     concepts = {c.id for c in layer.concepts or []}
     every_version = {e.entity for e in layer.entities if e.all_versions}
     for i, item in enumerate(layer.entities):
@@ -595,7 +711,7 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
             if ref not in concepts:
                 loc: list[str | int] = ["entities", i, "default_filters", j]
                 yield issue("unknown_concept", loc, f"concept {ref!r} not in this layer")
-    for i, ref in enumerate(layer.joins or []):
+    for i, ref in enumerate(layer.join_names):
         pair = model.relationships.get(ref)
         if pair is None:
             continue
@@ -604,11 +720,17 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
             yield issue("unresolved_join", ["joins", i], f"relationship {ref!r} is unresolved")
         ends = {source.id, *rel.targets}
         if not ends <= entities:
-            missing = ", ".join(sorted(ends - entities))
-            yield issue("join_outside_layer", ["joins", i], f"{ref!r} reaches {missing}")
+            missing = [
+                f"{end}, which the layer reads as {', '.join(read_as[end])}"
+                if end in read_as
+                else end
+                for end in sorted(ends - entities)
+            ]
+            message = f"{ref!r} reaches {'; '.join(missing) if read_as else ', '.join(missing)}"
+            yield issue("join_outside_layer", ["joins", i], message)
 
     for ref, entity_id in fan_out.second_paths(model, layer):
-        i = (layer.joins or []).index(ref)
+        i = layer.join_names.index(ref)
         again = "itself" if model.relationships[ref][0].id == entity_id else "a second time"
         message = f"{ref!r} reaches {entity_id!r} {again}: the layer reads it in two roles"
         yield issue("second_path", ["joins", i], message)
@@ -621,14 +743,14 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
             return
         for entity, address in columns:
             if entity not in entities:
-                yield issue("outside_layer", loc, f"{entity!r} is not among the layer's entities")
+                yield issue("outside_layer", loc, absent(entity))
             elif address not in _fields(model, entity):
                 yield issue("bad_expression", loc, f"{entity}.{address} is not a field")
 
     def within(loc: list[str | int], ref: str) -> Iterator[LoadIssue]:
         entity = layer_uses.split(ref)[0]
         if entity not in entities:
-            yield issue("outside_layer", loc, f"{entity!r} is not among the layer's entities")
+            yield issue("outside_layer", loc, absent(entity))
 
     for i, concept in enumerate(layer.concepts or []):
         if concept.field:
@@ -646,12 +768,11 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
                     yield issue("bad_values_table", [*loc, "rows", j], message)
             if table.entity is not None:
                 if table.entity not in entities:
-                    message = f"{table.entity!r} is not among the layer's entities"
-                    yield issue("outside_layer", [*loc, "entity"], message)
+                    yield issue("outside_layer", [*loc, "entity"], absent(table.entity))
                 else:
-                    absent = [c for c in table.columns if c not in _fields(model, table.entity)]
-                    if absent:
-                        message = f"{table.entity} has no field {', '.join(absent)}"
+                    lacks = [c for c in table.columns if c not in _fields(model, table.entity)]
+                    if lacks:
+                        message = f"{table.entity} has no field {', '.join(lacks)}"
                         yield issue("bad_values_table", [*loc, "columns"], message)
     measures = {m.id for m in layer.measures or []}
     listed = set(layer.hazards or [])
@@ -684,7 +805,7 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
                 yield issue("measure_hazard", ["measures", i, "hazards", j], message)
         for j, rollup in enumerate(measure.rollups or []):
             loc = ["measures", i, "rollups", j]
-            pair = model.relationships.get(rollup.hierarchy)
+            pair = ctx.model.relationships.get(rollup.hierarchy)
             if pair is None or pair[1].status is not None or pair[1].is_target_set:
                 message = f"hierarchy {rollup.hierarchy!r} is missing, unresolved or a target set"
                 yield issue("bad_rollup", [*loc, "hierarchy"], message)
@@ -698,18 +819,18 @@ def _check(ctx: GateContext, layer: Layer, path: str) -> Iterator[LoadIssue]:
         if measure.suppressed == "exclude" and measure.companion not in measures:
             message = f"measure {measure.id!r} excludes suppressed cells but names no companion"
             yield issue("missing_companion", ["measures", i], message)
-    for hazard, origin in sorted(inherited_hazards(model, layer).items()):
+    for hazard, origin in sorted(inherited_hazards(ctx.model, given).items()):
         if hazard not in listed:
             message = f"the layer inherits {hazard} from {origin} but does not list it"
             yield issue("missing_hazard", ["hazards"] if listed else ["id"], message)
-    yield from _unanswered(ctx, layer, path, issue)
-    yield from _another_grain(ctx, layer, issue)
+    yield from _unanswered(ctx, given, path, issue)
+    yield from _another_grain(ctx, given, issue)
     if layer.status == "reviewed" and layer.id not in _accepted(ctx.root):
         message = f"layer {layer.id!r} is reviewed but no accepted equivalence run proves it"
         yield issue("not_accepted", ["status"], message)
     if layer.status == "reviewed" and layer.id in _accepted(ctx.root):
-        _not_opened(ctx, layer, path)
-    yield from _untested(ctx, layer, path, issue)
+        _not_opened(ctx, given, path)
+    yield from _untested(ctx, given, path, issue)
 
 
 def run(ctx: GateContext) -> list[LoadIssue] | None:

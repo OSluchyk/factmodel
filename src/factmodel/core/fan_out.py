@@ -10,6 +10,9 @@ listed apart, never counted as safe.
 
 A measure can also stand at the wrong end of such a join: its grain is one entity, and every
 field it reads is of another, whose rows the join repeats (D-064, ``at_another_grain``).
+
+Where a layer reads an entity in roles, each role is an entity here and each join is named from
+the role of its source (``core/roles.py``).
 """
 
 from collections.abc import Iterable
@@ -18,6 +21,7 @@ from dataclasses import dataclass
 import sqlglot
 from sqlglot import exp
 
+from factmodel.core import roles
 from factmodel.model import joins as conditions
 from factmodel.model.loader import Model
 from factmodel.model.types import Layer, Measure
@@ -157,7 +161,8 @@ def row_sensitive(measure: Measure) -> bool:
 def measures(model: Model, layer: Layer) -> dict[str, list[str]]:
     """Measure id -> the joins of the layer that repeat the rows of its grain, for every
     measure a repeated row changes. A measure no join repeats is not in the map."""
-    found, _ = edges(model, layer.joins or [])
+    model, layer = roles.view(model, layer)
+    found, _ = edges(model, layer.join_names)
     out: dict[str, list[str]] = {}
     for measure in layer.measures or []:
         if not row_sensitive(measure):
@@ -208,7 +213,9 @@ def _distinct_on(layer: Layer, entity: str) -> tuple[list[str], list[str]]:
 
 
 def _named(model: Model, measure: Measure, applies_to: set[str]) -> tuple[str, ...]:
-    """The active hazards the measure names that apply to one of ``applies_to``."""
+    """The active hazards the measure names that apply to one of ``applies_to``. A hazard stands
+    on an entity or a relationship, so it applies to each role of it (D-053, item 11)."""
+    applies_to = {model.origin(name) for name in applies_to}
     return tuple(
         sorted(
             hazard_id
@@ -229,7 +236,8 @@ def answers(model: Model, layer: Layer) -> list[Answer]:
     ``applies_to`` holds the join or that entity. Files only: it says that an answer is
     stated, not that the answer removes the repetition. ``fact status``, ``fact lookup
     --layer``, the equivalence report and the gate (D-060) all read this list."""
-    found, _ = edges(model, layer.joins or [])
+    model, layer = roles.view(model, layer)
+    found, _ = edges(model, layer.join_names)
     out: list[Answer] = []
     for measure in layer.measures or []:
         if not row_sensitive(measure):
@@ -322,6 +330,7 @@ def at_another_grain(model: Model, layer: Layer) -> list[AtAnotherGrain]:
     join of the layer leads from one to the other, nothing says that a row counts once, and the
     entry stands with no join. An entity the layer does not list is left out: the gate stops it
     as ``outside_layer``. Files only."""
+    model, layer = roles.view(model, layer)
     listed = {e.entity for e in layer.entities}
     found = [
         Edge(
@@ -331,7 +340,7 @@ def at_another_grain(model: Model, layer: Layer) -> list[AtAnotherGrain]:
             pair[1].cardinality,
             pair[1].rows_with_more_than_one is not None,
         )
-        for ref in layer.joins or []
+        for ref in layer.join_names
         if (pair := model.relationships.get(ref)) is not None
         for target in pair[1].targets
     ]
@@ -350,10 +359,12 @@ def at_another_grain(model: Model, layer: Layer) -> list[AtAnotherGrain]:
 
 def joins_to(model: Model, layer: Layer, entity: str) -> list[str]:
     """Refs of the joins of the layer that reach ``entity`` as their target from another
-    entity: what may pick its rows (D-053). A target set that holds the entity is among them."""
+    entity: what may pick its rows (D-053). A target set that holds the entity is among them.
+    ``entity`` is the name the layer reads it by, and another role of it is another entity."""
+    model, layer = roles.view(model, layer)
     return [
         ref
-        for ref in layer.joins or []
+        for ref in layer.join_names
         if (pair := model.relationships.get(ref)) is not None
         and entity in pair[1].targets
         and pair[0].id != entity
@@ -362,7 +373,9 @@ def joins_to(model: Model, layer: Layer, entity: str) -> list[str]:
 
 def second_paths(model: Model, layer: Layer) -> list[tuple[str, str]]:
     """(join, entity) for every join of the layer that reaches an entity the joins before it
-    already reach: a second path, or a self-reference (one entity in two roles)."""
+    already reach: a second path, or a self-reference. Each role is an entity of its own (D-053,
+    item 7), so a self-reference between two roles is a join as any other."""
+    model, layer = roles.view(model, layer)
     parent: dict[str, str] = {}
 
     def find(node: str) -> str:
@@ -371,7 +384,7 @@ def second_paths(model: Model, layer: Layer) -> list[tuple[str, str]]:
         return node
 
     out: list[tuple[str, str]] = []
-    for ref in layer.joins or []:
+    for ref in layer.join_names:
         pair = model.relationships.get(ref)
         if pair is None:
             continue

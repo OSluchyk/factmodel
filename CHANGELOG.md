@@ -4,6 +4,29 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **A layer can read one entity in several roles (`role`, D-053, D-063, #17).** A layer names a field as `<entity>.<field>`, so it could read an entity in one way only. The state of a person on the day of a visit beside the state now, or the title of an employee beside the title of the manager, needed two layers, and a second join to the entity failed with `second_path`. Now an entity may stand in a layer more than once, each time with a name and rows of its own:
+
+  ```yaml
+  entities:
+  - {entity: visit, current_row_rule: null}
+  - {entity: person, role: person_at_visit, rows: picked_by_join, current_row_rule: null}
+  - {entity: person, role: current_person, current_row_rule: valid_to IS NULL}
+  joins:
+  - {join: visit.to-version, to: person_at_visit}
+  - {join: visit.to-person, to: current_person}
+  concepts:
+  - {id: state_on_the_day, field: person_at_visit.state}
+  - {id: state_now, field: current_person.state}
+  ```
+
+  "The amount of visits of persons who have moved since" is then one question of one layer. Each rule of a layer holds for each role: the rows it reads, the joins that reach it, the grain, the answers for a join that repeats rows, the coverage. Hazards, probes and evidence stay on the entity, so a role adds none. A role is a plain SQL name, because it is the alias of its table in a query. A role that no join reaches is allowed, for a count of every version.
+
+  The stage `layers` fails with the new code `role_conflict` when a role is given twice, is the id of another entity, or is missing on an entity listed more than once, and with `unknown_role` when a join names a role that the entity does not have. In a corpus, two forms of a reference are an `error`: a table of such an entity under a name that is none of its roles, and a role read with no condition on a field of its current-row rule. The second counts versions where persons are asked for, and a consumer with the same mistake agrees with it. An accepted run that counts such an item as passed fails with `unknown_role` or `missing_current_rule`. A rule written in another form, or kept beside an outer join that brings the closed versions back, is named as unverified, as for a join that picks (D-062): in `fact equivalence run`, its report, `fact status` and a `not checked` line. `fact status` and `fact lookup --layer` name each role with its entity.
+
+  What changes for a model that exists: a layer that lists one entity twice with no role passed when both items applied the rule, and fails now; `fact migrate` names it. Any other layer without a role reads, runs and exports as before, and its accepted run stands.
+
+  Open limits: both exports refuse a layer with a role and name its roles. The list of changes between two releases (`fact check --release --previous`, `fact release --previous`) is not made when a layer of one of them has a role or a join written as `{join, from, to}`, and one line says so. A reference that finds the current row by a field the rule does not name, such as the newest `valid_from` for a rule on `valid_to`, is an `error` though it may be right: write the rule, or record a finding. A reference that leaves out the rule of an entity with no role is still not asked about (#216).
+
 - **Several default filters of an entity keep their meaning in the dbt export (#236).** The filter of a metric joined their predicates with `AND` and no parentheses. `AND` binds before `OR`, so of `Quantity > 4 OR UnitPrice > 3` and `InvoiceId > 3` the second held only beside `UnitPrice`, and MetricFlow gave 37 where the layer gives 22, with no note. A comment at the end of a predicate (`-- ...`) took the next filter with it. Now each of several predicates stands in its own parentheses, and a line break ends such a comment. Export a layer again when an entity of it has two default filters with predicates and one of them holds an `OR` or a comment. The filter of an entity with one predicate is written as before.
 
 - **A join that compares nothing no longer stops `fact probe generate` and empties `fact status` (#194).** `track.GenreId = 1 AND genre.GenreId = 1` names both tables, so it reads, and no condition of it compares one with the other: every track that passes meets every genre that passes. `fact probe generate` ended in a traceback on such a join and wrote no probe at all. `fact status` caught the same error and showed 0 elements for every layer of the model, in place of 19 in Chinook, with `next actions: none`. Now both name the join, say what to write, and go on with the rest: `skipped track.to-genre: no condition of the join compares track with genre; write one that reads a field of each, such as track.<field> = genre.<field>`.

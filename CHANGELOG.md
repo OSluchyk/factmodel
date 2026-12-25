@@ -4,6 +4,12 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **The list of changes between two releases names every field that a kept measure, concept or join names (#232).** The last line of the list says that only other fields are left out. It left out more: the `discriminator` and the `first_period` of a relationship, the condition of each target when `to` is a set, the columns of a values table bound to an entity and the field of a rollup. A type that went from INTEGER to VARCHAR under one of these gave `no change of the classes compared`. Now it reads `field track.owner_id (named by join track.to-owner): type`.
+
+  A nested field also changes when a field around it becomes an array, because a row then holds many values of it (D-057). That is listed as `field track.items (holds a field named by concept sku): repeated`. Nothing else of the field around it is compared.
+
+  What changes for a model that exists: a list may hold more lines. Over the 21 pairs of successive models in the history of the three examples it holds none more. A defect fix (D-018), no schema change.
+
 - **The list of changes between two releases no longer misses a change of a field that shares its name with a nested one (#13).** `fact check --release --previous` and `fact release --previous` looked a field up by its name or its path and took the first that fits. With a nested field `meta.GenreId` written before the top-level `GenreId`, a type that went from INTEGER to BIGINT under a kept join gave `no change of the classes compared`. A join on a nested field, `track.meta.GenreId = genre.GenreId`, was read as a field `GenreId` of an entity `meta`, so no change of that field was listed, in either order.
 
   Now a field is found by its address, the path of a nested field and the name of a top-level one, and a text of a layer or a join is read as the gate reads it. The line names the address: `field track.meta.GenreId (named by join track.to-genre): type`. A nested field that nothing in the layer names stays out of the list. When a top-level field leaves its entity and a nested one of the same name stays, the list says `no longer in the entity`.

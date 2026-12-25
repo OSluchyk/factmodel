@@ -53,6 +53,9 @@ COMPUTED = frozenset(
 SOURCE_KEYS = ("engine", "dialect")
 # what picks the rows of an entity of a layer that does not say it (vocabulary layer_rows)
 ROWS = "current"
+# keys of a relationship that name a field of its source: the one that picks the target of a
+# row, and the one that holds the first period of a self-reference
+SOURCE_FIELDS = ("discriminator", "first_period")
 # keys of an entity file that say what the data holds; see _keys
 STATEMENTS = ("keys",)
 NOT_COMPARED = (
@@ -267,7 +270,8 @@ def _columns(text: str) -> set[tuple[str, str]]:
 
 
 def _refs(element: dict[str, Any]) -> set[tuple[str, str]]:
-    """Every (entity, field address) a measure, a concept or a relationship names."""
+    """Every (entity, field address) a measure or a concept names, and the condition of a
+    relationship."""
     out: set[tuple[str, str]] = set()
     for key in SQL:
         if isinstance(element.get(key), str):
@@ -282,7 +286,21 @@ def _refs(element: dict[str, Any]) -> set[tuple[str, str]]:
             out.add(uses.split(text))
     grain = element.get("grain") or {}
     out |= {(str(grain.get("entity")), str(f)) for f in grain.get("fields") or []}
+    out |= {(str(grain.get("entity")), str(r.get("field"))) for r in element.get("rollups") or []}
+    table = element.get("values_table") or {}
+    out |= {(str(table.get("entity")), str(c)) for c in table.get("columns") or []}
     return out
+
+
+def _join_refs(join: str, relationship: dict[str, Any]) -> set[tuple[str, str]]:
+    """Every (entity, field address) a kept join names: in its condition, or in the condition of
+    each target of a set, and in the keys that name a field of its source."""
+    out = _refs(relationship)
+    conditions = relationship.get("join")
+    if isinstance(conditions, dict):
+        out = out.union(*(_columns(str(text)) for text in conditions.values()))
+    source = join.partition(".")[0]
+    return out | {(source, str(relationship[k])) for k in SOURCE_FIELDS if relationship.get(k)}
 
 
 def _field(release: Release, entity: str, address: str) -> dict[str, Any] | None:
@@ -298,8 +316,10 @@ def _field_changes(
     layer: str, named: dict[tuple[str, str], list[str]], old: Release, new: Release
 ) -> list[Change]:
     """The changes of every field that a kept measure, concept or join names, each field once,
-    with the elements that name it."""
+    with the elements that name it. Of a field that holds a named one, only whether it is an
+    array is compared: that says how many values of the named one a row has (D-057)."""
     out = []
+    around: dict[tuple[str, str], list[str]] = {}
     for (entity, name), elements in sorted(named.items()):
         before, after = _field(old, entity, name), _field(new, entity, name)
         if before is None:
@@ -309,6 +329,15 @@ def _field_changes(
             out.append(Change(MEANING, layer, element, "no longer in the entity"))
             continue
         out += _keys(layer, element, before, after, skip=("name", "path"))
+        steps = name.split(".")
+        for end in range(1, len(steps)):
+            around.setdefault((entity, ".".join(steps[:end])), []).extend(elements)
+    for (entity, name), elements in sorted(around.items()):
+        was, now = (bool((_field(r, entity, name) or {}).get("repeated")) for r in (old, new))
+        if was != now and (entity, name) not in named:
+            holds = f"holds a field named by {', '.join(sorted(set(elements)))}"
+            element = f"field {entity}.{name} ({holds})"
+            out.append(Change(MEANING, layer, element, "repeated", _shown(was), _shown(now)))
     return out
 
 
@@ -472,7 +501,7 @@ def _layer(
             if _repeats_source(r_old) != _repeats_source(r_new):
                 found = [replace(c, kind=MEANING) if c.what == "expected" else c for c in found]
             out += found
-            for ref in _refs(r_new):
+            for ref in _join_refs(join, r_new):
                 named.setdefault(ref, []).append(element)
             registered(element, join)
     gone = {c.element.removeprefix("entity ") for c in out if c.kind == REMOVED}

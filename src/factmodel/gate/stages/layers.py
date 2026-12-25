@@ -614,52 +614,6 @@ def _grain_keys(entity: Entity) -> list[list[str]] | None:
     return named if named or not keys else None
 
 
-def _names(model: Model, layer: Layer, issue: Issue) -> Iterator[LoadIssue]:
-    """Each name of a layer that does not say which rows it means (D-053, item 8, and D-063,
-    items 8 and 11)."""
-    items = {item.name: item.entity for item in layer.entities}
-    times: dict[str, int] = {}
-    for item in layer.entities:
-        times[item.entity] = times.get(item.entity, 0) + 1
-    seen: set[str] = set()
-    for i, item in enumerate(layer.entities):
-        if item.role is None and times[item.entity] > 1:
-            message = f"{item.entity!r} is listed {times[item.entity]} times, here with no role"
-            yield issue("role_conflict", ["entities", i], message)
-        elif item.role not in (None, item.entity) and item.role in model.entities:
-            message = f"the role {item.role!r} of {item.entity!r} is the id of another entity"
-            yield issue("role_conflict", ["entities", i, "role"], message)
-        elif item.role is not None and item.role in seen:
-            message = f"the role {item.role!r} is given twice"
-            yield issue("role_conflict", ["entities", i, "role"], message)
-        seen.add(item.name)
-    joined: set[str] = set()
-    for i, (join, name) in enumerate(zip(layer.joins or [], layer.join_names, strict=True)):
-        if name in joined:
-            message = f"{name!r} is listed twice: a relationship joins once from each role"
-            yield issue("role_conflict", ["joins", i], message)
-        joined.add(name)
-        pair = model.relationships.get(join if isinstance(join, str) else join.join)
-        if pair is None or isinstance(join, str):
-            continue
-        source, rel = pair
-        if rel.is_target_set and join.target is not None:
-            message = f"{join.join!r} has a set of targets, and ``to`` names one role"
-            yield issue("unknown_role", ["joins", i, "to"], message)
-        ends = [("from", join.source, source.id)]
-        ends += [] if rel.is_target_set else [("to", join.target, rel.targets[0])]
-        for key, role, entity_id in ends:
-            if role is None:
-                continue
-            if role not in items:
-                message = f"{join.join!r} names the role {role!r}, which no entity of the layer has"
-            elif items[role] != entity_id:
-                message = f"{join.join!r} joins {entity_id!r}, and {role!r} reads {items[role]!r}"
-            else:
-                continue
-            yield issue("unknown_role", ["joins", i, key], message)
-
-
 def _check(ctx: GateContext, given: Layer, path: str) -> Iterator[LoadIssue]:
     """Every check of one layer. ``layer`` and ``model`` are the view of ``given`` in which each
     role is an entity; items and joins keep their places in the file."""
@@ -670,7 +624,7 @@ def _check(ctx: GateContext, given: Layer, path: str) -> Iterator[LoadIssue]:
     consumer = ctx.model.consumers.get(given.consumer)
     if consumer is None or given.id not in consumer.layers:
         yield issue("missing_consumer", ["consumer"], f"no consumer {given.consumer!r} lists it")
-    unclear = list(_names(ctx.model, given, issue))
+    unclear = [issue(code, loc, said) for code, loc, said in roles.unclear(ctx.model, given)]
     if unclear:
         yield from unclear
         return  # a name that means two things, or none, makes no layer to check

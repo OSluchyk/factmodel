@@ -20,7 +20,7 @@ from factmodel.core import fan_out, roles
 from factmodel.core.derived import Unmatched, layer_join_rows, unmatched
 from factmodel.equivalence import harness
 from factmodel.equivalence import trace as tracing
-from factmodel.export import ExportError, dbt, ossie
+from factmodel.export import dbt, ossie
 from factmodel.gate.runner import run_gate
 from factmodel.gate.stages.layers import PINNED_PICKED, PINNED_ROLES, inherited_hazards
 from factmodel.model.loader import inspect_model, load_model
@@ -1004,19 +1004,6 @@ def test_a_role_adds_no_probe_and_takes_none(tmp_path: Path, name: str) -> None:
     ((was,), (now,)) = measurement(before), measurement(after)
     assert now.elements == was.elements and now.elements
     assert [c for c, _ in _issues(root)] == []
-
-
-@pytest.mark.parametrize("export", [ossie.export, dbt.export])
-def test_both_exports_refuse_a_layer_with_a_role(
-    tmp_path: Path, export: Callable[..., object]
-) -> None:
-    model = load_model(_with_roles(tmp_path))
-    with pytest.raises(ExportError, match=r"person_at_visit \(person\), current_person \(person\)"):
-        export(model, "visits")
-    # one role is refused too: the export has no place for its name
-    model = load_model(_with_roles(tmp_path / "one", NOW, joins=[TO_NOW]))
-    with pytest.raises(ExportError, match="no exporter writes roles yet"):
-        export(model, "visits")
 
 
 def test_an_entity_with_one_role_may_be_read_under_any_alias(tmp_path: Path) -> None:

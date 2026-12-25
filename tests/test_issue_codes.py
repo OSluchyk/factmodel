@@ -4,10 +4,10 @@ not trusted).
 The codes are read from the syntax tree of ``src/factmodel``: string constants passed as the
 code to ``LoadIssue``, to ``issue`` calls, to ``self.add`` and to ``_issue``, and the keys of
 every ``HINTS`` map. A code passed as a variable is resolved where the source keeps it: the
-privacy patterns and the scope rejection reasons. Any other variable call site fails this test
-until it is resolved here. Whether a test produces each code is checked by
-``tests/codes_plugin.py`` on a full run with ``FACT_ALL_CODES=1``: a code is counted when a test
-makes an issue with it, not when its name appears in a test.
+privacy patterns, the scope rejection reasons and the codes of the unclear names of a layer. Any
+other variable call site fails this test until it is resolved here. Whether a test produces each
+code is checked by ``tests/codes_plugin.py`` on a full run with ``FACT_ALL_CODES=1``: a code is
+counted when a test makes an issue with it, not when its name appears in a test.
 """
 
 import ast
@@ -21,6 +21,7 @@ CALLS = {"LoadIssue": 1, ".issue": 1, "issue": 0, "self.add": 0, "_issue": 1}
 RESOLVED = {
     ("gate/stages/privacy.py", "code"),  # the keys of PATTERNS
     ("gate/stages/scope.py", "rejection.reason"),  # the reasons of core/scope.py
+    ("gate/stages/layers.py", "code"),  # the codes ``unclear`` of core/roles.py yields
 }
 
 
@@ -89,6 +90,9 @@ def source_codes() -> tuple[set[str], list[str]]:
                     for ret in ast.walk(node):
                         if isinstance(ret, ast.Return) and ret.value is not None:
                             codes |= _strings(ret.value)
+            if rel == "core/roles.py" and isinstance(node, ast.Yield):
+                assert isinstance(node.value, ast.Tuple)
+                codes |= _strings(node.value.elts[0])
             if not isinstance(node, ast.Call):
                 continue
             position = CALLS.get(_callee(node) or "")

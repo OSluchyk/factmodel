@@ -642,8 +642,8 @@ def test_a_rule_with_no_sure_form_leaves_the_entity_out(
     assert set(_models(result)) == {"invoice_line", "invoice", "track"}
     assert _ends(result, "chinook")["track"] == {"track": ("primary", "TrackId")}
     assert result.warnings == [
-        "entity genre: not exported, with join track.to-genre: its current-row rule has no sure "
-        f"form in dbt, because {why}; {REMEDY.format('genre')}"
+        "entity genre: not exported, with join track.to-genre, concept genre: its current-row rule "
+        f"has no sure form in dbt, because {why}; {REMEDY.format('genre')}"
     ]
     assert result.left_out == result.warnings
     _parse(result, "chinook", tmp_path)
@@ -758,7 +758,7 @@ def test_the_command_names_an_entity_it_leaves_out(tmp_path: Path) -> None:
     done = CliRunner().invoke(app, [*args, "--out", str(tmp_path / "out")])
     assert done.exit_code == 0
     assert done.stdout == f"{LAYERS['chinook']} -> dbt: 1 file(s), 1 note(s)\n"
-    assert done.stderr.startswith("entity genre: not exported, with join track.to-genre: ")
+    assert done.stderr.startswith("entity genre: not exported, with join track.to-genre, concept")
     assert done.stderr in (tmp_path / "out" / "EXPORT_NOTES.md").read_text(encoding="utf-8")
 
 

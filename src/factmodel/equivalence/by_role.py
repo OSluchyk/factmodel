@@ -11,7 +11,7 @@ join of a picked entity (``unmet``): it counts only where a row it leaves out ca
 answer. A query that tests no field of the rule does not apply it. Any other form is not judged.
 """
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from itertools import count
 from typing import Protocol
 
@@ -74,6 +74,8 @@ def bind(
     items: dict[str, list[LayerEntity]] = {}
     for item in layer.entities:
         items.setdefault(item.entity, []).append(item)
+    in_roles = {item.entity for item in layer.entities if item.role}
+    in_rules = _in_a_rule(tree, layer, in_roles, entity_of, is_table_of)
     taken = {item.name for item in layer.entities}
     fresh = _fresh({ident.name for ident in tree.find_all(exp.Identifier)} | taken)
     renamed: dict[int, str] = {}  # a CTE -> its name
@@ -89,9 +91,8 @@ def bind(
             continue
         entity = entity_of(table)
         listed = items.get(entity or "", [])
-        named = any(item.role for item in listed)
         role = None
-        if in_a_rule := named and _in_its_rule(table, listed, entity_of, is_table_of):
+        if in_a_rule := id(table) in in_rules:
             table.meta[IN_A_RULE] = True
         else:
             role = next((item for item in listed if item.name == alias), None)
@@ -101,7 +102,7 @@ def bind(
             continue  # the item is read by the entity id, as the table is
         name = role.name if role is not None else entity
         if role is None and not in_a_rule:
-            if named:
+            if entity in in_roles:
                 unnamed.add(entity or "")
                 continue
             if table.name not in taken:
@@ -161,36 +162,56 @@ def _cte_of(table: exp.Table) -> exp.CTE | None:
     return None
 
 
-def _in_its_rule(
-    table: exp.Table, items: list[LayerEntity], entity_of: EntityOf, is_table_of: IsTableOf
-) -> bool:
-    """Whether a table stands in a subquery that the current-row rule of its entity holds, as in
-    ``day = (SELECT MAX(day) FROM person)``: it is part of the rule, and reads no role. The same
-    subquery at another place, as a value or beside another field, is a question of its own."""
-    select = table.find_ancestor(exp.Select)
-    rules = (_rule(item, is_table_of) for item in items)
-    parts = [inner for rule in rules if rule is not None for inner in rule.find_all(exp.Select)]
-    if select is None or not parts:
-        return False
-    query = table.root()
-    at = next(i for i, found in enumerate(query.find_all(exp.Select)) if found is select)
-    # a table of the entity further out has an alias by now: it is named by its role
-    names = {alias.name.lower() for alias in query.find_all(exp.TableAlias)}
-    copy = _by_column(query.copy(), lambda named: named.name.lower() in names)
-    select = list(copy.find_all(exp.Select))[at]
-    fields, text = _tested_by(select), _text(select, lambda _: True, entity_of)
-    return any(
-        fields & _tested_by(inner) and _text(inner, lambda _: True, entity_of) == text
-        for inner in parts
-    )
+def _in_a_rule(
+    tree: exp.Expr,
+    layer: Layer,
+    in_roles: Collection[str],
+    entity_of: EntityOf,
+    is_table_of: IsTableOf,
+) -> set[int]:
+    """The tables of the entities ``in_roles``, by ``id``, that stand in a subquery that a
+    current-row rule of the layer holds, as in ``day = (SELECT MAX(day) FROM person)``: each is
+    part of the rule, and reads no role. The same subquery at another place, as a value or beside
+    another field, is a question of its own."""
+    rules = [
+        (_tested_by(inner), _text(inner, lambda _: True, entity_of))
+        for item in layer.entities
+        if (rule := _rule(item, is_table_of)) is not None
+        for inner in rule.find_all(exp.Select)
+    ]
+    asked: list[tuple[exp.Table, exp.Select]] = []
+    for table in tree.find_all(exp.Table) if rules else ():
+        select = table.find_ancestor(exp.Select)
+        if select is not None and _test(select) is not None and entity_of(table) in in_roles:
+            asked.append((table, select))
+    if not asked:
+        return set()
+    names = {table.alias_or_name.lower() for table in tree.find_all(exp.Table)}
+    names |= {alias.name.lower() for alias in tree.find_all(exp.TableAlias)}
+    copy = _by_column(tree.copy(), lambda named: named.name.lower() in names)
+    pairs = zip(tree.find_all(exp.Select), copy.find_all(exp.Select), strict=True)
+    written = {id(select): other for select, other in pairs}
+    out = set()
+    for table, select in asked:
+        other = written[id(select)]
+        fields, text = _tested_by(other), _text(other, lambda _: True, entity_of)
+        if any(fields & tested and text == held for tested, held in rules):
+            out.add(id(table))
+    return out
 
 
 def _tested_by(select: exp.Select) -> frozenset[str]:
     """The fields of the queries around a subquery that the comparison it stands in reads."""
-    test = select.find_ancestor(exp.Predicate, exp.Select)
-    if test is None or isinstance(test, exp.Select):
+    test = _test(select)
+    if test is None:
         return frozenset()
     return frozenset(c.name.lower() for c in test.find_all(exp.Column) if not _inner(c, test))
+
+
+def _test(select: exp.Select) -> exp.Expr | None:
+    """The comparison a subquery stands in, if any."""
+    found = select.find_ancestor(exp.Predicate, exp.Select)
+    return None if isinstance(found, exp.Select) else found
 
 
 def _rule(item: LayerEntity, is_table_of: IsTableOf) -> exp.Expr | None:

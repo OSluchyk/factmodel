@@ -55,7 +55,7 @@ Newest first. Every entry says what changed and why.
 
   What changes for a model that exists: nothing before a layer states `rows: picked_by_join`, which no released version reads. Ask a question about things without a fact in a layer that reads the entity with `rows: current` or `rows: all_versions`.
 
-  Open limits: a second read of the entity without the join, by another alias, in a branch of a `UNION` or as the list that `EXCEPT` or `NOT IN` takes from, is not seen (#220). The consumer's own SQL is not read.
+  A second read of the entity without the join, by another alias, in a branch of a `UNION` or as the list that `EXCEPT` or `NOT IN` takes from, is an error by D-068. The consumer's own SQL is not read.
 
 - **The list of changes between two releases no longer misses a change of a field that shares its name with a nested one (#13).** `fact check --release --previous` and `fact release --previous` looked a field up by its name or its path and took the first that fits. With a nested field `meta.GenreId` written before the top-level `GenreId`, a type that went from INTEGER to BIGINT under a kept join gave `no change of the classes compared`. A join on a nested field, `track.meta.GenreId = genre.GenreId`, was read as a field `GenreId` of an entity `meta`, so no change of that field was listed, in either order.
 
@@ -154,11 +154,11 @@ Newest first. Every entry says what changed and why.
 
 - **A reference that reads an entity without the join that picks its rows is an error (D-062, #212).** With `rows: picked_by_join` a layer drops the current-row rule of a table of versions and says that a join picks the version (D-053). Nothing held a query to that. With three versions of two persons, a reference `SELECT COUNT(person_id) FROM person` gives 3; a consumer with the same mistake agreed with it, the run was proven and the gate passed. Now such an item is an `error` in every mode, whatever the consumer gives and whatever the query aggregates: `the reference misses the join that picks its rows: visit.to-version: person is read, and visit is not`. The accepted run of a `reviewed` layer that counts one as passed fails the stage `layers` with the new code `missing_picking_join`, and `fact bench` does not score such an item.
 
-  A reference that has the join in another form (the sides of a comparison swapped, a cast, `COALESCE`, `USING`, the identifier without the dates), that names a table two entities describe, or that the trace cannot read, is **unverified**. It keeps the outcome its comparison gives and fails nothing. `fact equivalence run`, a new section of its report and a new block of `fact status` name it with the reason, and the gate prints a `not checked` line. The block and the section are printed only for a layer with such an entity.
+  A reference that has the join in another form (the sides of a comparison swapped, a cast, `COALESCE`, `USING`), that names a table two entities describe, or that the trace cannot read, is **unverified**. It keeps the outcome its comparison gives and fails nothing. `fact equivalence run`, a new section of its report and a new block of `fact status` name it with the reason, and the gate prints a `not checked` line. The block and the section are printed only for a layer with such an entity.
 
   What changes for a model that exists: nothing before a layer states `rows: picked_by_join`, which no released version reads. In a layer that does, write the join in each reference as the layer declares it. For a question about every version, make a layer of its own that says `rows: all_versions` on the entity (D-063, above).
 
-  Open limits: the trace does not compare conditions, so a join on the identifier alone, which reads every version, is only named as unverified. It reads the query as a whole: a reference that holds the join in one place and reads the entity alone in another, by a second alias, in a subquery or in a branch of a `UNION`, passes. So does one with a condition beside the join. The consumer's own SQL is not read.
+  Open limits: the trace does not compare conditions, so a reference with a condition beside the join passes. A join on the identifier alone, and a second read of the entity without the join, are errors by D-068. The consumer's own SQL is not read.
 
   A reference that gives two tables of one `SELECT` the same alias ended `fact equivalence run` with a traceback. The trace now takes it as SQL it cannot read.
 

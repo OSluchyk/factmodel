@@ -377,6 +377,9 @@ OTHER = {
         "SELECT DISTINCT ON (current_person.person_id) current_person.sk, current_person.valid_to "
         f"AS closed FROM {CUR} ORDER BY current_person.person_id, closed DESC"
     ),
+    "the first row for each value of a condition": (
+        f"SELECT DISTINCT ON (valid_to IS NULL) valid_to FROM {CUR}"
+    ),
     "an order inside and the first rows outside": (
         f"SELECT x.sk FROM (SELECT current_person.sk FROM {CUR} ORDER BY current_person.valid_to "
         "NULLS FIRST) x LIMIT 1"
@@ -812,6 +815,7 @@ def test_the_subquery_of_a_rule_at_another_place_is_a_question_of_its_own(tmp_pa
     assert last in written
     for query in (
         f"SELECT visit.id, {last} FROM visit",
+        f"SELECT {last}, current_person.valid_from FROM person AS current_person WHERE {written}",
         f"SELECT COUNT(visit.id) FROM visit WHERE visit.day > {last}",
         f"{ONLY} WHERE {written} AND current_person.sk < {last}",
         f"{ONLY} WHERE {written} AND current_person.valid_from > {last.replace('MAX', 'MIN')}",
@@ -821,6 +825,39 @@ def test_the_subquery_of_a_rule_at_another_place_is_a_question_of_its_own(tmp_pa
     named = last.replace("person)", "person AS current_person)")
     found = tracing.trace(f"SELECT visit.id, {named} FROM visit", layer, model)
     assert (found.no_role, found.no_rule) == ((), (WITHOUT,))
+
+
+def test_the_table_of_a_rule_on_the_rows_of_a_derived_table(tmp_path: Path) -> None:
+    rule, *_ = RULES["the last day of the person"]
+    root = _with_roles(tmp_path)
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    _change(root, LAYER, lambda d: d["entities"][2].update(current_row_rule=rule))
+    model = load_model(root)
+    last = rule.replace("person.person_id", "d.person_id")
+    rows = f"(SELECT * FROM {CUR}) AS d"
+    for query in (
+        f"SELECT COUNT(*) FROM {rows} WHERE d.{last}",
+        f"SELECT COUNT(*) FROM visit JOIN (clinic JOIN {rows} ON 1 = 1) ON d.{last}",
+    ):
+        found = tracing.trace(query, model.layers["visits"], model)
+        assert (found.no_role, found.no_rule) == ((), ()), query
+
+
+def test_a_rule_that_reads_another_entity_reads_it_in_no_role(tmp_path: Path) -> None:
+    rule = "valid_from >= (SELECT MIN(p.valid_from) FROM person p)"
+    root = _with_roles(tmp_path)
+    clinic = {"entity": "clinic", "current_row_rule": rule}
+    path = "physical/entities/clinic.yaml"
+    _change(root, path, lambda d: d["keys"].update(current_row_rule=rule))
+    _change(root, LAYER, lambda d: d["entities"].append(clinic))
+    model = load_model(root)
+    query = f"SELECT COUNT(clinic.name) FROM clinic WHERE clinic.{rule}"
+    for text, nameless in (
+        (query, ()),
+        (query.replace("valid_from >=", "valid_to >="), (NAMELESS,)),
+    ):
+        found = tracing.trace(text, model.layers["visits"], model)
+        assert found.no_role == nameless, text
 
 
 def test_a_role_in_a_part_that_is_not_followed_is_named(read: tuple[Layer, Model]) -> None:

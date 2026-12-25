@@ -269,6 +269,29 @@ def test_a_join_that_does_not_read_is_as_the_file_has_it(tmp_path: Path) -> None
 BOSS = "person.boss_sk = person.sk"
 
 
+def test_a_join_that_is_not_resolved_has_no_condition(tmp_path: Path) -> None:
+    """The loader keeps a relationship that says ``unresolved`` and has no join."""
+    link = {
+        "key": "to-other",
+        "to": "person",
+        "cardinality": "unknown",
+        "status": "unresolved",
+        "meaning": "Another person.",
+        "mechanism": "inferred_join",
+        "missing": "No key.",
+        "evidence": ["ev-confirmed"],
+    }
+    other = {"join": "visit.to-other", "to": "person_version"}
+    root = _with_roles(tmp_path, AT, NOW, EVERY, joins=[TO_AT, TO_NOW, other])
+    _change(root, VISIT, lambda d: d["relationships"].append(link))
+    model = inspect_model(root).model
+    seen, _ = roles.view(model, model.layers["visits"])
+    assert seen.relationships["visit.to-other"][1].join is None
+    assert [code for code, *_ in _issues(root)] == ["unresolved_join"]
+    assert status(root).roles
+    assert "visit.to-other" in "\n".join(lookup.layer(model, "visits"))
+
+
 def _with_a_manager(tmp_path: Path) -> Path:
     """The case of a self-reference: a person, and the person that manages them."""
     root = _with_roles(tmp_path)

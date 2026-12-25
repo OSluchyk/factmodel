@@ -1,0 +1,10 @@
+{
+  "failed": [
+    "layers"
+  ],
+  "project": "written",
+  "status_contains": [
+    "without the join: by-title-of-the-code: employment.in-area: areas is read, and no condition there is on a field by which the join picks its rows (valid_from, valid_to)",
+    "without the join: per-area: employment.in-area: areas is read a second time, and no condition there is on a field by which the join picks its rows (valid_from, valid_to)"
+  ]
+}

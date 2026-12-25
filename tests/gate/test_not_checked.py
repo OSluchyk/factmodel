@@ -178,11 +178,12 @@ def test_no_example_prints_a_line(example: str) -> None:
     assert not [line for line in report.lines() if "not checked" in line]
 
 
-def test_only_the_fixture_made_for_it_prints_a_line() -> None:
+def test_only_the_fixtures_made_for_it_print_a_line() -> None:
     roots = [FIXTURES / "clean", *sorted(p for p in CASES.iterdir() if p.is_dir())]
     assert len(roots) > 20
     lines = {root.name: len(found) for root in roots if (found := run_gate(root).not_checked)}
-    assert lines == {"layer-picked-rows-unverified": 1}  # the case that shows such a line
+    # the cases that show such a line
+    assert lines == {"layer-picked-rows-unverified": 1, "layer-picked-rows-kept": 1}
 
 
 # --- registers: a text file that does not read ----------------------------------------------

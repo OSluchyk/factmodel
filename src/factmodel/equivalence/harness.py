@@ -569,7 +569,7 @@ def _unsound(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
 class PickedReads:
     """How the references of a corpus read the entities whose rows a join of the layer picks
     (D-062). An item that is in neither map reads each such entity through its join as the
-    layer declares it, or reads none."""
+    layer declares it and keeps no row the join leaves out (D-066), or reads none."""
 
     entities: dict[str, str]  # entity -> the join that picks its rows, or '-' when not one does
     items: int  # the items whose reference is in ``missing``, in ``unverified`` or as declared
@@ -894,8 +894,9 @@ def _picked_lines(picked: PickedReads) -> list[str]:
         "",
         f"Picked: {pairs}. A reference reads such an entity through that join, as the layer "
         "declares it. One that does not read the entity the join comes from is an error. One "
-        "that has the join in another form, or that the trace cannot read, is unverified: its "
-        "outcome stands, and whether it reads the right rows is not known.",
+        "that has the join in another form, that keeps rows the join leaves out (D-066), or that "
+        "the trace cannot read, is unverified: its outcome stands, and whether it reads the right "
+        "rows is not known.",
         "",
         f"References that read one: {picked.items}; without the join: {len(picked.missing)}; "
         f"unverified: {len(picked.unverified)}",

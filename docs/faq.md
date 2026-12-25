@@ -60,4 +60,4 @@ Use `pypi:factmodel-<version>.tar.gz` for the source archive. The release notes 
 
 **Where do release notes live?** In the model repository (`release/RELEASE_NOTES.md`), append-only. `fact release` adds a section per new version and copies the file into the release.
 
-**What does dbt not hold?** Measures read at their grain, distinct rules, value tables and value vocabularies, listed in each export's `EXPORT_NOTES.md`. A formula over exported metrics becomes a derived metric (`docs/exporters/round-trip-notes.md`).
+**What does dbt not hold?** Measures read at their grain, distinct rules, value tables and value vocabularies, listed in each export's `EXPORT_NOTES.md`. A formula over the exported metrics of one entity becomes a derived metric, one that reads two entities does not (`docs/exporters/round-trip-notes.md`).

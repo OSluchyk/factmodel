@@ -7,8 +7,8 @@ its concepts use, a time dimension from a measure's ``time``, and the layer's me
 measure becomes a simple metric; a required predicate concept that the measure must apply
 becomes the metric's filter. An entity with a current-row rule is read through a dbt model that
 keeps the rows of the rule (``_read_by_rule``, D-061). A formula measure (aggregation ``none``)
-becomes a derived metric when every aggregate in it is an exported measure. Evidence status,
-hazards and the layer status travel in ``config.meta``.
+becomes a derived metric when every aggregate in it is an exported measure of the same entity
+with the same filters. Evidence status, hazards and the layer status travel in ``config.meta``.
 
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
 a layer). Round-trip notes (what MetricFlow cannot hold, reported as warnings): a time field
@@ -47,7 +47,7 @@ from factmodel.export import (
 )
 from factmodel.model import joins
 from factmodel.model.loader import Model
-from factmodel.model.types import Entity, Layer, Relationship
+from factmodel.model.types import Entity, Layer, Measure, Relationship
 from factmodel.probes import intake
 from factmodel.repo import dump_yaml
 
@@ -448,7 +448,7 @@ class _Ends:
 
 
 class _Refused(ValueError):
-    """Why a current-row rule has no form in dbt that is sure to keep its meaning."""
+    """Why a current-row rule or a formula has no form in dbt that is sure to keep its meaning."""
 
 
 def _outside(node: exp.Expr) -> bool:
@@ -734,20 +734,17 @@ def export(model: Model, layer_id: str) -> Export:
                 "type": "simple",
                 "type_params": {"measure": _name(measure.id)},
             }
-            predicates = []
             for item2 in layer.entities:
                 if item2.entity != entity.id:
                     continue
                 for cid in item2.default_filters or []:
                     concept = concepts[cid]
-                    if concept.predicate and measure.suppressed != "include":
-                        predicates.append(concept.predicate)
-                    elif concept.required and not concept.predicate:
+                    if concept.required and not concept.predicate:
                         out.warnings.append(
                             f"metric {measure.id}: required concept {cid} has no fixed value;"
                             " the query must set it"
                         )
-            filters[measure.id] = (entity.id, predicates)
+            filters[measure.id] = (entity.id, _predicates(layer, measure))
             metrics.append(metric)
         if measures:
             if time_dim is None:
@@ -782,7 +779,7 @@ def export(model: Model, layer_id: str) -> Export:
             metric["filter"] = " AND ".join(_filter(p, entity_id, name, fields) for p in predicates)
     taken: dict[str, str] = {}  # a metric may have the name of an entity or a measure
     _settle(metrics, "metric", "a metric", taken, out)
-    derived = _derived(layer, {m["label"]: m["name"] for m in metrics}, out)
+    derived = _derived(model, layer, {m["label"]: m["name"] for m in metrics}, out)
     _settle(derived, "metric", "a metric", taken, out)
     metrics += derived
     for hazard in layer.hazards or []:
@@ -801,67 +798,155 @@ def export(model: Model, layer_id: str) -> Export:
     return out
 
 
-AGG_NODES = {exp.Sum: "sum", exp.Count: "count", exp.Avg: "avg", exp.Min: "min", exp.Max: "max"}
+# what may stand in or around an aggregate call and changes what it reads
+INSIDE = (exp.Distinct, exp.Order, exp.Limit, exp.HavingMax)
+AROUND = (exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
 
 
-def _signature(node: exp.Expr) -> tuple[str, str] | None:
-    """(aggregation, unqualified inner expression) of an aggregate call, else None."""
-    for kind, agg in AGG_NODES.items():
-        if isinstance(node, kind):
-            inner = node.this
-            if isinstance(inner, exp.Distinct):
-                agg, inner = "count_distinct", inner.expressions[0]
-            return agg, unqualified(inner.sql())
-    return None
+def _predicates(layer: Layer, measure: Measure) -> list[str]:
+    """The conditions of the default filters that the measure applies."""
+    concepts = {c.id: c for c in layer.concepts or []}
+    filters = [e.default_filters or [] for e in layer.entities if e.entity == measure.grain.entity]
+    found = [concepts[cid].predicate for ids in filters for cid in ids]
+    return [p for p in found if p and measure.suppressed != "include"]
 
 
-def _rewrite(tree: exp.Expr, known: dict[tuple[str, str], str]) -> tuple[exp.Expr, list[str], bool]:
-    """Replace each aggregate call by the metric that computes it; report what was used and
-    whether some aggregate had no metric."""
-    used: list[str] = []
-    unmatched = False
+def _call(node: exp.Expr) -> str:
+    """The text of an aggregate call over the columns of one table, without its comments."""
+    node = node.copy()
+    for column in node.find_all(exp.Column):
+        column.set("table", None)
+    return node.sql(comments=False)
+
+
+def _computed(measure: Measure) -> exp.Expr:
+    """The aggregate call that a measure computes, as a formula writes it."""
+    inner = sqlglot.parse_one(measure.expression)
+    if measure.aggregation == "count_distinct":
+        return exp.Count(this=exp.Distinct(expressions=[inner]))
+    kinds = {"sum": exp.Sum, "count": exp.Count, "avg": exp.Avg, "min": exp.Min, "max": exp.Max}
+    return kinds[measure.aggregation](this=inner)
+
+
+def _no_measure(node: exp.Expr, entity: Entity) -> str:
+    """Why no measure of the entity gives an aggregate, and what to write instead."""
+    aggregate = node.sql(comments=False)
+    if node.find(exp.Star) or not node.find(exp.Column):
+        key = next((f for f in entity.keys.primary if "." not in f), "<field of the key>")
+        return (
+            f"a measure has to name a field, and {aggregate} names none; to count the rows, write "
+            f"COUNT({entity.id}.{key}) in the formula and add a measure for it"
+        )
+    inner = node.this
+    if isinstance(node, exp.Count) and isinstance(inner, exp.Distinct):
+        inner = inner.expressions[0] if len(inner.expressions) == 1 else inner
+    known = isinstance(node, exp.Sum | exp.Count | exp.Avg | exp.Min | exp.Max)
+    if known and not (node.expressions or isinstance(inner, INSIDE) or inner.find(exp.AggFunc)):
+        return f"no measure of {entity.id} gives {aggregate}; add one"
+    return (
+        f"a measure is the {', '.join(AGG)} of one expression, and {aggregate} is none of them; "
+        "write the formula with those where they can say it, this export has no other form for it"
+    )
+
+
+def _over_metrics(
+    entity: Entity, layer: Layer, measure: Measure, tree: exp.Expr, written: dict[str, str]
+) -> tuple[str, list[str]]:
+    """A formula with each aggregate replaced by the metric that computes it, and those metrics.
+    A metric computes an aggregate when its measure has the entity of the formula's grain, the
+    same call and the same filters. ``_Refused`` when no derived metric is sure to keep the
+    formula: one that reads two entities is computed over their joined rows, and a metric over
+    the rows of its own table."""
+    grain = entity.id
+    if others := sorted(entities_in(measure.expression) - {grain}):
+        named = " and ".join(others)
+        raise _Refused(
+            f"it reads {named} at the grain of {grain}, where a metric of {named} reads each row "
+            f"of {named} once, also a row that meets no row of {grain} or several; bring the "
+            f"field into the table of {grain} and write the formula over {grain} alone, or, where "
+            "the data gives the same number both ways, write the derived metric by hand"
+        )
+    known: dict[str, list[Measure]] = {}
+    for other in layer.measures or []:
+        read = {other.grain.entity, *entities_in(other.expression)}
+        if other.aggregation in AGG and read == {grain}:
+            known.setdefault(_call(_computed(other)), []).append(other)
+    filters = _predicates(layer, measure)
+    used: list[exp.Column] = []
+
+    def metric(node: exp.Expr) -> str:
+        aggregate = node.sql(comments=False)
+        same = known.get(_call(node), [])
+        if not same:
+            raise _Refused(_no_measure(node, entity))
+        same = [other for other in same if _predicates(layer, other) == filters]
+        if not same:
+            raise _Refused(
+                f"the measure of {aggregate} keeps other rows, because its suppressed is another; "
+                "add one with the suppressed of the formula"
+            )
+        if same[-1].id not in written:
+            raise _Refused(
+                f"measure {same[-1].id}, which gives {aggregate}, is not exported; the note on its "
+                "semantic model says why"
+            )
+        return written[same[-1].id]
 
     def swap(node: exp.Expr) -> exp.Expr:
-        nonlocal unmatched
-        signature = _signature(node)
-        if signature is None:
+        if isinstance(node, exp.Window):
+            raise _Refused(
+                f"a derived metric cannot hold {node.sql(comments=False)}, because a window runs "
+                "over the groups of a result and a metric gives one number for each; add a measure "
+                "for the aggregate and write the window in the query that reads its metric"
+            )
+        if isinstance(node, exp.Filter):
+            raise _Refused(
+                f"a derived metric cannot hold {node.sql(comments=False)}; write the condition "
+                "inside the aggregate, as in SUM(CASE WHEN ... THEN ... END), and add a measure "
+                "for that aggregate"
+            )
+        if isinstance(node, exp.Star) and node.parent:  # in a function not known to aggregate
+            raise _Refused(_no_measure(node.parent, entity))
+        if not isinstance(node, (exp.AggFunc, *AROUND)):
             return node
-        name = known.get(signature)
-        if name is None:
-            unmatched = True
-            return node
-        used.append(name)
-        return exp.column(name)
+        used.append(exp.column(metric(node)))
+        return used[-1]
 
-    return tree.transform(swap), used, unmatched
+    formula = tree.transform(swap)
+    for column in formula.find_all(exp.Column):
+        if not any(column is one for one in used):
+            raise _Refused(
+                f"{column.sql()} stands outside the aggregates that a measure can give, and a "
+                "metric gives one number for many rows; write it inside an aggregate, as in "
+                f"MAX({column.sql()}), and add a measure for that aggregate"
+            )
+    return formula.sql(), list(dict.fromkeys(m.name for m in used))
 
 
-def _derived(layer: Any, written: dict[str, str], out: Export) -> list[dict[str, Any]]:
+def _derived(
+    model: Model, layer: Layer, written: dict[str, str], out: Export
+) -> list[dict[str, Any]]:
     """A derived metric for each formula measure (aggregation none) whose aggregates are all
-    exported measures: each aggregate is replaced by the metric that computes it. ``written``
-    holds the metric of each measure."""
-    known: dict[tuple[str, str], str] = {}
-    for measure in layer.measures or []:
-        if measure.aggregation in AGG and measure.id in written:
-            known[(measure.aggregation, unqualified(measure.expression))] = written[measure.id]
+    exported measures. ``written`` holds the metric of each measure."""
     derived = []
     for measure in layer.measures or []:
-        if measure.aggregation != "none":
+        tree = sqlglot.parse_one(measure.expression)
+        if measure.aggregation != "none" or tree.find(exp.AggFunc) is None:
+            continue  # a value read at its grain keeps the note of the measure loop
+        out.warnings = [w for w in out.warnings if not w.startswith(f"measure {measure.id}:")]
+        try:
+            entity = model.entities[measure.grain.entity]
+            formula, metrics = _over_metrics(entity, layer, measure, tree, written)
+        except _Refused as why:
+            out.warnings.append(f"measure {measure.id}: a formula, not exported: {why}")
             continue
-        rewritten, used, unmatched = _rewrite(sqlglot.parse_one(measure.expression), known)
-        if unmatched or not used or any(rewritten.find_all(*AGG_NODES)):
-            continue  # stays a note from the measure loop
         derived.append(
             {
                 "name": _name(measure.id),
                 "label": measure.id,
                 "description": measure.meaning.strip(),
                 "type": "derived",
-                "type_params": {
-                    "expr": rewritten.sql(),
-                    "metrics": [{"name": n} for n in dict.fromkeys(used)],
-                },
+                "type_params": {"expr": formula, "metrics": [{"name": n} for n in metrics]},
             }
         )
-        out.warnings = [w for w in out.warnings if not w.startswith(f"measure {measure.id}:")]
     return derived

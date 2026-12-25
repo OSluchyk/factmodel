@@ -138,14 +138,17 @@ class _Table:
     schema that is an entity id stands for the physical name of that entity, as ``bind`` writes
     it; any other name runs as written. ``entity`` is what the trace reads it as, by the last
     part of the name. It is ``known`` when it may be the table of that entity: ``raw.visit``
-    reads as the entity ``visit``, which may stand for another table. ``in_role``: the query says
-    how it reads the table, in the role that ``entity`` names, or in the current-row rule of one
-    where ``entity`` is None. So it is the table of no other entity of the layer."""
+    reads as the entity ``visit``, which may stand for another table. It is ``sure`` when it can
+    be no other table: ``raw.visit`` may be that of ``visit`` where the physical name of the
+    entity has no schema, and it is not sure there. ``in_role``: the query says how it reads the
+    table, in the role that ``entity`` names, or in the current-row rule of one where ``entity``
+    is None. So it is the table of no other entity of the layer."""
 
     name: str
     entity: str | None
     by_id: bool
     known: bool
+    sure: bool
     in_role: bool = False
 
 
@@ -208,10 +211,20 @@ class _Names:
         name = node.name.lower()
         entity = self.entities.get(name)
         if entity is not None and entity.lower() == name and not node.db:
-            return _Table(self.physical[entity].lower(), entity, by_id=True, known=True)
+            return _Table(self.physical[entity].lower(), entity, by_id=True, known=True, sure=True)
         written = ".".join(part.name.lower() for part in node.parts)
         known = entity is not None and _same_table(written, self.physical[entity])
-        return _Table(written, entity, by_id=False, known=known)
+        sure = entity is not None and known and self._no_other(written, entity)
+        return _Table(written, entity, by_id=False, known=known, sure=sure)
+
+    def _no_other(self, written: str, entity: str) -> bool:
+        """Whether a name that may be the table of ``entity`` can be no other table. It is the
+        physical name of this entity alone, or the end of it and of no other."""
+        others = [name for e, name in self.physical.items() if e != entity]
+        if written == self.physical[entity].lower():
+            return written not in (p.lower() for p in others)
+        longer = written.count(".") > self.physical[entity].count(".")
+        return not longer and not any(_same_table(written, p) for p in others)
 
     def entity_of(self, node: exp.Table) -> str | None:
         """The entity whose id, or whose physical name, is the last part of the name the query
@@ -1267,7 +1280,7 @@ def _picked(
         alone = [
             table
             for table in others
-            if resolver.names.table(table).known
+            if resolver.names.table(table).sure
             and not conditions.may_pick(table, fields, thing, declared)
         ]
         if alone:

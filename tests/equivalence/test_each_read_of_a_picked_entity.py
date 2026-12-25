@@ -6,8 +6,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from factmodel.equivalence import harness
+from factmodel.equivalence import trace as tracing
+from factmodel.model.loader import load_model
 from tests.equivalence.test_reference_without_its_picking_join import (
     BY_STATE,
     DECLARED,
@@ -27,6 +30,7 @@ from tests.gate.test_rows_picked_by_a_join import (
     AS_OF,
     BY_KEY,
     CLINIC,
+    COPIED,
     LAYER,
     OF_THE_DAY,
     PERSON,
@@ -37,6 +41,7 @@ from tests.gate.test_rows_picked_by_a_join import (
     _joins,
     _model,
     _run,
+    _write,
 )
 
 __all__ = ["url"]
@@ -345,6 +350,10 @@ PICKS_NOTHING = {
     "the order of the answer": BESIDE.format("visit.id - person.number AS n") + " ORDER BY n",
     "the first rows by one, then by the other": BESIDE.format("visit.id")
     + " ORDER BY visit.id, person.number LIMIT 1",
+    "the first rows by a value of one": BESIDE.format("person.start_day AS s")
+    + " ORDER BY s LIMIT 1",
+    "the order of the answer by its own name": BESIDE.format("person.number") + " ORDER BY number",
+    "the largest value": BESIDE.format("MAX(visit.amount * person.number)"),
     "the order of the answer by both": BESIDE.format("visit.id")
     + " ORDER BY visit.id - person.number",
     "a value of a derived table": "SELECT SUM(t.n) FROM ("
@@ -457,6 +466,20 @@ def test_a_table_in_the_rule_of_another_entity_needs_no_join(tmp_path: Path, rul
 # --- the fields a join picks by -------------------------------------------------------------------
 
 
+def test_a_table_in_a_rule_is_counted_as_read_where_no_entity_is_picked(tmp_path: Path) -> None:
+    """Without a role and a picked entity in the layer the table is read like any other, and the
+    coverage counts its entity and its fields."""
+    rule = "day = (SELECT MAX(p.valid_from) FROM person AS p WHERE p.state <> '')"
+    root = _model(tmp_path, COPIED, BY_KEY)
+    _change(root, LAYER, lambda d: d["entities"][0].update(current_row_rule=rule))
+    model = load_model(root)
+    query = f"SELECT COUNT(*) FROM visit WHERE visit.{rule}"
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert found.entities == ("person", "visit")
+    assert {"person.state", "person.valid_from"} <= set(found.fields)
+    assert (found.unpicked, found.unverified) == ((), ())
+
+
 def _missed(ref: str, *fields: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     why = f"no condition there is on a field by which the join picks its rows ({', '.join(fields)})"
     return (f"{ref}: person is read, and {why}",), ()
@@ -560,6 +583,38 @@ def test_a_table_that_may_be_another_is_not_called_alone(tmp_path: Path) -> None
     assert _traced(root, beside.replace("hr.person", "hr.people")) == ((AGAIN,), ())
 
 
+@pytest.mark.parametrize(
+    ("own", "other", "written", "sure"),
+    [
+        ("person", "raw.person", "person", True),
+        ("person", "raw.person", "raw.person", False),
+        ("person", "raw.person", "stage.person", False),
+        ("person", None, "main.person", False),
+        ("main.person", "raw.person", "main.person", True),
+        ("main.person", "raw.person", "raw.person", False),
+        ("main.person", "person", "main.person", True),
+        ("main.person", "main.person", "main.person", False),
+        ("db.main.person", "raw.person", "main.person", True),
+        ("db.main.person", "old.main.person", "main.person", False),
+        ("db.main.person", "main.person", "main.person", False),
+        ("db.main.person", None, "main.person", True),
+        ("db.main.person", None, "MAIN.Person", True),
+    ],
+)
+def test_only_a_table_that_can_be_no_other_is_called_alone(
+    own: str, other: str | None, written: str, sure: bool, tmp_path: Path
+) -> None:
+    """A staging table may have the name of the entity in another schema."""
+    root = _model(tmp_path)
+    _change(root, PERSON, lambda d: d.update(physical_name=own))
+    if other is not None:
+        staged = yaml.safe_load((root / PERSON).read_text(encoding="utf-8"))
+        staged |= {"id": "raw_person", "physical_name": other}
+        _write(root, "physical/entities/raw_person.yaml", staged)
+    beside = f"SELECT COUNT(*) FROM {JOINED} WHERE EXISTS (SELECT 1 FROM {written} AS p)"
+    assert _traced(root, beside) == (((AGAIN,), ()) if sure else ((), (OTHERWISE,)))
+
+
 @pytest.mark.parametrize(("table", "said"), [("visit", OTHERWISE), ("clinic", STAGING)])
 def test_a_part_that_is_not_followed_may_hold_the_join(
     tmp_path: Path, table: str, said: str
@@ -599,6 +654,17 @@ def test_each_table_of_a_role_is_judged_and_no_other_role(
     missing, unverified = _traced(_with_roles(tmp_path), query)
     assert unverified == () and len(missing) == int(missed)
     assert all(m.startswith(OF_THE_ROLE) for m in missing)
+
+
+def test_a_role_is_no_other_table_than_that_of_its_entity(tmp_path: Path) -> None:
+    root = _with_roles(tmp_path)
+    _change(root, PERSON, lambda d: d.update(physical_name="hr.people"))
+    beside = "(SELECT COUNT(*) FROM {} AS person_at_visit)"
+    query = f"SELECT person_at_visit.state, {beside} FROM {AT_VISIT}"
+    missing, unverified = _traced(root, query.format("hr.people"))
+    assert unverified == () and missing[0].startswith(OF_THE_ROLE)
+    missing, unverified = _traced(root, query.format("old.hr.people"))
+    assert (missing, unverified) == ((), (OTHERWISE.replace("person is", "person_at_visit is"),))
 
 
 # --- the run and the gate -------------------------------------------------------------------------

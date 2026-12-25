@@ -27,6 +27,7 @@ from tests.gate.test_rows_picked_by_a_join import (
     AS_OF,
     BY_KEY,
     CLINIC,
+    LAYER,
     OF_THE_DAY,
     PERSON,
     RANGE,
@@ -86,7 +87,9 @@ A_SECOND_TIME = {
         "JOIN every ON every.person_id = visit.person_id"
     ),
     "EXCEPT": (f"SELECT person.person_id FROM person EXCEPT SELECT person.person_id FROM {JOINED}"),
-    "a list": f"{EVERY} WHERE person.state IN (SELECT state FROM person WHERE person_id = 1)",
+    "a list": (
+        f"{EVERY} WHERE person.person_id IN (SELECT person_id FROM person WHERE state = 'MA')"
+    ),
     "by the identifier": (
         f"SELECT other.state, COUNT(*) FROM {JOINED} JOIN person AS other "
         "ON other.person_id = person.person_id GROUP BY other.state"
@@ -220,13 +223,209 @@ def test_the_known_limit_a_condition_on_a_date_that_picks_nothing(tmp_path: Path
     assert _traced(_model(tmp_path), query) == ((), (OTHERWISE,))
 
 
-def test_the_known_limit_a_choice_by_arithmetic(tmp_path: Path) -> None:
-    """The dates decide what is summed, and no condition says so."""
-    query = (
-        "SELECT SUM(visit.amount * GREATEST(0, SIGN(visit.day - person.valid_from))) "
-        f"FROM visit JOIN person ON {BY_ID}"
+# --- another field that tells the versions apart --------------------------------------------------
+
+NUMBERED = """
+ALTER TABLE person ADD COLUMN start_day INTEGER; ALTER TABLE person ADD COLUMN end_day INTEGER;
+ALTER TABLE person ADD COLUMN number INTEGER; ALTER TABLE visit ADD COLUMN number INTEGER;
+UPDATE person SET start_day = valid_from, end_day = valid_to, number = 1 + (sk = 2);
+UPDATE visit SET number = 1 + (person_sk = 2);
+"""
+LATER = "p.person_id = visit.person_id AND p.start_day <= visit.day"
+SINCE = (
+    "SELECT t.state, SUM(t.amount) FROM (SELECT person.state, visit.amount, {} FROM visit "
+    f"JOIN person ON {BY_ID}) AS t WHERE {{}} GROUP BY t.state"
+)
+BY_ANOTHER_FIELD = {
+    "other dates": BY_STATE.format(
+        f"visit JOIN person ON {BY_ID} AND visit.day >= person.start_day "
+        "AND (person.end_day IS NULL OR visit.day < person.end_day)"
+    ),
+    "the number": BY_STATE.format(f"visit JOIN person ON {BY_ID} AND visit.number = person.number"),
+    "the number, by USING": BY_STATE.format("visit JOIN person USING (person_id, number)"),
+    "the number, in a row of values": BY_STATE.format(
+        "visit JOIN person ON (visit.person_id, visit.number) = (person.person_id, person.number)"
+    ),
+    "the number, in a list": BY_STATE.format(
+        f"visit JOIN person ON {BY_ID} WHERE person.number IN (visit.number, -1)"
+    ),
+    "the number, one for each time": BY_STATE.format(
+        f"visit JOIN person ON {BY_ID} WHERE (visit.day < 30 AND person.number = 1) OR "
+        "(visit.day >= 30 AND person.number = CASE visit.person_id WHEN 1 THEN 2 ELSE 1 END)"
+    ),
+    "the number, in CASE": (
+        "SELECT person.state, SUM(CASE person.number WHEN visit.number THEN visit.amount END) "
+        f"FROM visit JOIN person ON {BY_ID} GROUP BY person.state"
+    ),
+    "the number of dates before": BY_STATE.format(
+        f"visit JOIN person ON {BY_ID} AND person.number = "
+        f"(SELECT COUNT(*) FROM person AS p WHERE {LATER})"
+    ),
+    "the number by a window": SINCE.format(
+        "visit.number, RANK() OVER (PARTITION BY visit.id ORDER BY person.start_day) AS n",
+        "t.n = t.number",
+    ),
+    "the last date by a subquery": BY_STATE.format(
+        f"visit JOIN person ON {BY_ID} AND person.start_day = "
+        f"(SELECT MAX(p.start_day) FROM person AS p WHERE {LATER})"
+    ),
+    "the last date by LIMIT": (
+        "SELECT t.state, SUM(t.amount) FROM (SELECT visit.amount, (SELECT p.state FROM person AS "
+        f"p WHERE {LATER} ORDER BY p.start_day DESC LIMIT 1) AS state FROM visit) AS t "
+        "GROUP BY t.state"
+    ),
+    "the shortest time since": (
+        "SELECT t.state, SUM(t.amount) FROM (SELECT visit.amount, (SELECT p.state FROM person AS p "
+        "WHERE p.person_id = visit.person_id ORDER BY IIF(visit.day < p.start_day, 999, visit.day "
+        "- p.start_day) LIMIT 1) AS state FROM visit) AS t GROUP BY t.state"
+    ),
+    "a time worked out before": SINCE.format(
+        "visit.day - person.start_day AS since, visit.day - person.end_day AS over",
+        "t.since >= 0 AND COALESCE(t.over, -1) < 0",
+    ),
+    "arithmetic": (
+        "SELECT person.state, SUM(visit.amount * MAX(0, SIGN(visit.day - person.start_day + 1)) "
+        "* MAX(0, SIGN(COALESCE(person.end_day, 999) - visit.day))) FROM visit JOIN person "
+        f"ON {BY_ID} GROUP BY person.state"
+    ),
+    "arithmetic with the dates of the join": (
+        "SELECT person.state, SUM(visit.amount * (visit.day / MAX(visit.day, person.valid_from)) "
+        "* (visit.day < COALESCE(person.valid_to, 999))) FROM visit JOIN person "
+        f"ON {BY_ID} GROUP BY person.state"
+    ),
+}
+
+
+def _numbered(tmp_path: Path) -> Path:
+    root = _model(tmp_path)
+
+    def more(*names: str) -> Any:
+        return lambda d: d["fields"].extend({**d["fields"][-1], "name": n} for n in names)
+
+    _change(root, PERSON, more("start_day", "end_day", "number"))
+    _change(root, VISIT, more("number"))
+    return root
+
+
+@pytest.mark.parametrize("name", BY_ANOTHER_FIELD)
+def test_a_right_reference_by_another_field_is_no_error(tmp_path: Path, name: str) -> None:
+    query = BY_ANOTHER_FIELD[name]
+    with sqlite3.connect(":memory:") as conn:
+        conn.executescript(ROWS + NUMBERED)
+        assert sorted(conn.execute(query).fetchall()) == OF_THE_DAY
+    assert _traced(_numbered(tmp_path), query) == ((), (OTHERWISE,))
+
+
+BESIDE = f"SELECT {{}} FROM visit JOIN person ON {BY_ID}"
+PICKS_NOTHING = {
+    "a value of its own": BESIDE.format("visit.id") + " AND person.number = 1",
+    "no end": BESIDE.format("visit.id") + " AND person.end_day IS NULL",
+    "beside a condition on the visit": BESIDE.format("visit.id")
+    + " WHERE (visit.number = 1 AND person.number = 1)",
+    "beside a subquery on the visit": BESIDE.format("visit.id")
+    + " WHERE person.number = 1 AND EXISTS (SELECT 1 FROM visit AS v WHERE v.id = visit.id)",
+    "given out by EXISTS": "SELECT COUNT(*) FROM visit WHERE EXISTS "
+    f"(SELECT person.number + visit.number FROM person WHERE {BY_ID})",
+    "the identifier worked out": "SELECT visit.id FROM visit JOIN person "
+    "ON ABS(visit.person_id - person.person_id) = 0",
+    "two fields of one row": BESIDE.format("visit.id") + " AND person.number < person.end_day",
+    "a factor": BESIDE.format("SUM(visit.amount * (1 + person.number) / 2)"),
+    "a time between": BESIDE.format("AVG(DATE_DIFF('day', person.start_day, visit.day))"),
+    "a value or none": BESIDE.format("ROUND(SUM(COALESCE(visit.amount * person.number, 0)), 2)"),
+    "a value of a type": BESIDE.format("CAST(visit.amount * person.number AS REAL)"),
+    "a label": BESIDE.format("COUNT(DISTINCT visit.id || '-' || CAST(person.number AS TEXT))"),
+    "a pair": BESIDE.format("COUNT(DISTINCT (visit.id, person.number))"),
+    "a sum of some rows": BESIDE.format("SUM(CASE WHEN person.number = 1 THEN visit.amount END)"),
+    "a sum with FILTER": BESIDE.format("SUM(visit.amount) FILTER (WHERE person.number = 1)"),
+    "a sum of one with FILTER": BESIDE.format("SUM(person.number) FILTER (WHERE visit.id > 1)"),
+    "a sum over a window": BESIDE.format("SUM(visit.amount) OVER (PARTITION BY person.number)"),
+    "grouped by both": BESIDE.format("COUNT(*)") + " GROUP BY visit.id, person.number",
+    "grouped by a value of both": BESIDE.format("COUNT(*)") + " GROUP BY visit.id + person.number",
+    "ROLLUP": BESIDE.format("COUNT(*)") + " GROUP BY ROLLUP (visit.id, person.number)",
+    "the order of the answer": BESIDE.format("visit.id - person.number AS n") + " ORDER BY n",
+    "the first rows by one, then by the other": BESIDE.format("visit.id")
+    + " ORDER BY visit.id, person.number LIMIT 1",
+    "the order of the answer by both": BESIDE.format("visit.id")
+    + " ORDER BY visit.id - person.number",
+    "a value of a derived table": "SELECT SUM(t.n) FROM ("
+    + BESIDE.format("visit.amount * person.number AS n")
+    + ") AS t",
+    "a value of a CTE": "WITH t AS ("
+    + BESIDE.format("visit.amount * person.number AS n")
+    + ") SELECT SUM(t.n) FROM t",
+    "beside another query": BESIDE.format("person.number")
+    + " UNION ALL SELECT visit.id FROM visit",
+}
+
+
+@pytest.mark.parametrize("name", PICKS_NOTHING)
+def test_a_field_that_meets_no_other_table_in_a_condition_picks_nothing(
+    tmp_path: Path, name: str
+) -> None:
+    assert _traced(_numbered(tmp_path), PICKS_NOTHING[name]) == ((NO_DATES,), ())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        BESIDE.format("ARG_MAX(person.state, visit.day)"),
+        BESIDE.format("SUM(visit.amount * (person.number % visit.number))"),
+        BESIDE.format("MAX(visit.number, person.number)"),
+        BESIDE.format("SUM(visit.amount * SIGN(person.number - version))"),
+        BESIDE.format("DISTINCT ON (start_day <= day) start_day"),
+        BESIDE.format("visit.id, visit.day - person.start_day AS n") + " ORDER BY n LIMIT 1",
+        BESIDE.format("visit.id") + " ORDER BY visit.day - person.start_day LIMIT 1",
+        BESIDE.format("RANK() OVER (PARTITION BY visit.id ORDER BY visit.day - person.start_day)"),
+        BESIDE.format("visit.id") + " WHERE visit.day - person.start_day",
+        BESIDE.format("visit.id") + " GROUP BY visit.id, visit.day "
+        "HAVING MAX(person.start_day) <= visit.day",
+        "SELECT person_id, number FROM person INTERSECT SELECT person_id, number FROM visit",
+        "SELECT COUNT(*) FROM visit JOIN person USING (person_id, number) JOIN clinic USING (none)",
+        f"{EVERY} WHERE person.state IN (SELECT state FROM person WHERE person_id = 1)",
+        "SELECT visit.id FROM visit, person, LATERAL GENERATE_SERIES(person.start_day, 9) AS g(d)",
+        "SELECT l.state FROM visit CROSS JOIN LATERAL (SELECT p.state FROM person AS p WHERE "
+        f"{LATER} ORDER BY p.start_day DESC LIMIT 1) AS l",
+        BESIDE.format("SUM(visit.day - person.valid_from)"),
+    ],
+)
+def test_a_form_that_may_pick_by_another_field_is_no_error(tmp_path: Path, query: str) -> None:
+    missed, (unverified,) = _traced(_numbered(tmp_path), query)
+    assert missed == () and unverified in (OTHERWISE, STAGING)
+
+
+# --- the current-row rule of another entity -------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "name IN (SELECT p.state FROM person AS p)",
+        "clinic.valid_from >= (SELECT MIN(p.valid_from) FROM person AS p)",
+        "clinic_id > (SELECT COUNT(*) FROM person AS p)",
+    ],
+)
+def test_a_table_in_the_rule_of_another_entity_needs_no_join(tmp_path: Path, rule: str) -> None:
+    """The layer has no role, and the rule of ``clinic`` reads ``person``."""
+    root = _model(tmp_path)
+    _change(
+        root, "physical/entities/clinic.yaml", lambda d: d["keys"].update(current_row_rule=rule)
     )
-    assert _traced(_model(tmp_path), query) == ((NO_DATES,), ())
+    ruled = {"entity": "clinic", "current_row_rule": rule}
+    _change(
+        root,
+        LAYER,
+        lambda d: d.update(
+            entities=[ruled if e["entity"] == "clinic" else e for e in d["entities"]]
+        ),
+    )
+    inner = rule[rule.index("(") :]
+    written = f"{JOINED} JOIN clinic ON visit.clinic_id = clinic.clinic_id"
+    asked = f"SELECT SUM(visit.amount) FROM {written} WHERE {rule}"
+    assert _traced(root, asked) == ((), ())
+    assert _traced(root, f"SELECT clinic.name FROM clinic WHERE {rule}") == ((), ())
+    # the same subquery beside another field, or as a value, reads the entity
+    assert _traced(root, asked.replace(rule, f"visit.id < {inner}")) != ((), ())
+    assert _traced(root, f"SELECT {inner} FROM {written}") != ((), ())
 
 
 # --- the fields a join picks by -------------------------------------------------------------------
@@ -272,7 +471,7 @@ def test_a_declared_key_picks_a_row_too(tmp_path: Path) -> None:
     """A condition on a field of a key that is not the identifier may pick one row. A key the
     file says repeats picks none."""
     root = _model(tmp_path)
-    of_sk = BY_STATE.format("visit JOIN person ON visit.person_sk = person.sk")
+    of_sk = BY_STATE.format(f"visit JOIN person ON {BY_ID} AND person.sk = 1")
     of_state = BY_STATE.format(f"visit JOIN person ON {BY_ID} AND person.state = 'TX'")
     assert _traced(root, of_sk) == ((), (OTHERWISE,))
     assert _traced(root, of_state) == ((NO_DATES,), ())
@@ -283,6 +482,19 @@ def test_a_declared_key_picks_a_row_too(tmp_path: Path) -> None:
     bound = {"duplicate_keys": 1, "reason": "A version was loaded twice."}
     _change(root, PERSON, lambda d: d["keys"].update(expected=bound))
     assert _traced(root, of_sk) == ((NO_DATES,), ())
+
+
+def test_the_identifier_is_known_where_the_join_compares_another_field(tmp_path: Path) -> None:
+    """The join goes by a number and the day; ``version_of`` says that a person is the thing."""
+    root = _numbered(tmp_path)
+    by_number = RANGE.replace(BY_ID, "visit.number = person.number")
+    _change(root, VISIT, lambda d: d["relationships"][0].update(join=by_number))
+    keys = [["person_id", "valid_from"], ["number", "valid_from"]]
+    _change(root, PERSON, lambda d: d["keys"].update(unique=keys))
+    assert _traced(root, NO_CONDITION["the identifier alone"]) == ((NO_DATES,), ())
+    assert _traced(root, BY_ANOTHER_FIELD["the number"]) == ((NO_DATES,), ())
+    _change(root, PERSON, lambda d: d["keys"].pop("version_of"))
+    assert _traced(root, NO_CONDITION["the identifier alone"]) == ((), (OTHERWISE,))
 
 
 def test_an_entity_with_one_row_for_each_identifier_by_its_own_key(tmp_path: Path) -> None:
@@ -308,8 +520,9 @@ def test_a_nested_field_is_known_by_its_column(tmp_path: Path) -> None:
 
     _change(root, PERSON, nest)
     query = f"SELECT person.sk FROM visit JOIN person ON {BY_ID} AND "
-    assert _traced(root, f"{query}person.ref.code = visit.person_sk") == ((), (OTHERWISE,))
+    assert _traced(root, f"{query}person.ref.code = 7") == ((), (OTHERWISE,))
     assert _traced(root, f"{query}person.home.city = 'Rome'") == ((NO_DATES,), ())
+    assert _traced(root, f"{query}person.home.city = visit.id") == ((), (OTHERWISE,))
 
 
 def test_a_table_that_may_be_another_is_not_called_alone(tmp_path: Path) -> None:

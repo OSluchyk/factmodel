@@ -279,6 +279,20 @@ MISSING = {
     "the field in an order alone": (
         f"SELECT current_person.sk FROM {CUR} ORDER BY current_person.valid_to"
     ),
+    "the field in an order alone, by another name of it": (
+        f"SELECT current_person.sk, current_person.valid_to AS closed FROM {CUR} ORDER BY closed"
+    ),
+    "the field in the order of a UNION": (
+        f"SELECT current_person.valid_to FROM {CUR} UNION ALL SELECT 0 ORDER BY valid_to"
+    ),
+    "the first rows of an order by another field": (
+        f"SELECT current_person.sk AS k, current_person.valid_to AS closed FROM {CUR} "
+        "ORDER BY k LIMIT 2"
+    ),
+    "in INTERSECT, by another field": (
+        f"SELECT COUNT(x.sk) FROM (SELECT current_person.sk FROM {CUR} INTERSECT SELECT "
+        "visit.person_sk FROM visit) x"
+    ),
     "the rule on another role": (
         "SELECT COUNT(current_person.sk) FROM person AS person_version JOIN person AS "
         "current_person ON person_version.person_id = current_person.person_id "
@@ -327,6 +341,47 @@ OTHER = {
     ),
     "the first rows of an order by what the query gives out": (
         f"SELECT current_person.sk, current_person.valid_to FROM {CUR} ORDER BY valid_to LIMIT 1"
+    ),
+    "the rows after the first of an order": (
+        f"SELECT current_person.sk FROM {CUR} ORDER BY current_person.valid_to NULLS FIRST OFFSET 1"
+    ),
+    "the first rows of the order of a UNION": (
+        f"SELECT current_person.valid_to FROM {CUR} UNION ALL SELECT 0 ORDER BY valid_to LIMIT 1"
+    ),
+    "the first rows of an order by another name of it": (
+        f"SELECT current_person.sk, current_person.valid_to AS closed FROM {CUR} "
+        "ORDER BY closed NULLS FIRST LIMIT 1"
+    ),
+    "the first rows of an order by its place": (
+        f"SELECT current_person.sk, current_person.valid_to AS closed FROM {CUR} "
+        "ORDER BY 2 NULLS FIRST LIMIT 1"
+    ),
+    "the first row for each person": (
+        "SELECT DISTINCT ON (current_person.person_id) current_person.sk, current_person.valid_to "
+        f"AS closed FROM {CUR} ORDER BY current_person.person_id, closed DESC"
+    ),
+    "an order inside and the first rows outside": (
+        f"SELECT x.sk FROM (SELECT current_person.sk FROM {CUR} ORDER BY current_person.valid_to "
+        "NULLS FIRST) x LIMIT 1"
+    ),
+    "an order by another name of it inside and the first rows outside": (
+        f"SELECT x.sk FROM (SELECT current_person.sk, current_person.valid_to AS closed FROM {CUR} "
+        "ORDER BY closed NULLS FIRST) x LIMIT 1"
+    ),
+    "the row with the greatest value": (
+        f"SELECT ARG_MAX(current_person.sk, COALESCE(current_person.valid_to, 999)) FROM {CUR}"
+    ),
+    "the row with the least value": (
+        f"SELECT ARG_MIN(current_person.sk, COALESCE(current_person.valid_to, -1)) FROM {CUR}"
+    ),
+    "in NULLIF": f"SELECT COUNT(NULLIF(1, COALESCE(current_person.valid_to, 1))) FROM {CUR}",
+    "in INTERSECT": f"SELECT current_person.valid_to FROM {CUR} INTERSECT SELECT NULL",
+    "in EXCEPT": (
+        f"SELECT current_person.sk, current_person.valid_to FROM {CUR} EXCEPT SELECT "
+        "person_version.sk, person_version.valid_to + 0 FROM person AS person_version"
+    ),
+    "under a name the query gives the column": (
+        "SELECT COUNT(k) FROM person AS current_person(k, p, f, t, s) WHERE t IS NULL"
     ),
     "joined by its name": f"SELECT COUNT(*) FROM {CUR} NATURAL JOIN person AS person_version",
     "joined by each name of a table that is not known": (

@@ -28,7 +28,8 @@ ROW = "row_of_the_role"  # stands for the table a rule is about, in the text of 
 # a column under one of these can decide which rows a query reads or what it makes of them
 DECIDING = (
     *(exp.Where, exp.Join, exp.Having, exp.Qualify, exp.Filter, exp.Window),
-    *(exp.Predicate, exp.Connector, exp.Not, exp.Case, exp.If),
+    *(exp.Predicate, exp.Connector, exp.Not, exp.Case, exp.If, exp.Nullif),
+    *(exp.ArgMax, exp.ArgMin, exp.Intersect, exp.Except),
 )
 # with one of these a SELECT gives the first rows of its order
 FIRST_ROWS = ("limit", "offset", "distinct")
@@ -308,11 +309,11 @@ def _applied(
             return UNFOLLOWED
         return KEPT if kept else APPLIED
     query = table.root()
-    if not fields or _joined_by_name(query, fields):
+    if not fields or _joined_by_name(query, fields) or table.alias_column_names:
         return OTHERWISE
     own_fields = {(id(table), field) for field in fields}
     for at in scopes:
-        for column in filter(_decides, at.columns):
+        for column in [*filter(_decides, at.columns), *_ordered_by_name(at)]:
             places = columns.places(at, column)
             if places is None or places & own_fields:
                 return OTHERWISE
@@ -339,13 +340,34 @@ def _decides(column: exp.Column) -> bool:
     while (parent := node.parent) is not None:
         if isinstance(parent, DECIDING):
             return True
-        if isinstance(parent, exp.Order):
-            select = parent.parent
-            if not isinstance(select, exp.Select) or any(map(select.args.get, FIRST_ROWS)):
-                return True
+        if isinstance(parent, exp.Order) and _takes_first_rows(parent.parent):
+            return True
         if isinstance(parent, exp.CTE):
             return False
         if isinstance(parent, exp.Subquery) and isinstance(parent.parent, exp.From | exp.Join):
             return False
         node = parent
     return False
+
+
+def _takes_first_rows(ordered: exp.Expr | None) -> bool:
+    """Whether an order may decide which rows are read: not that of the whole answer."""
+    if ordered is None or ordered.parent is not None:
+        return True
+    return any(map(ordered.args.get, FIRST_ROWS))
+
+
+def _ordered_by_name(scope: Scope) -> list[exp.Column]:
+    """The columns behind the names by which a SELECT orders what it gives out, where it takes the
+    first rows of that order. ``Scope.columns`` leaves such a name out: it is no field."""
+    select = scope.expression
+    order = select.args.get("order")
+    if not isinstance(select, exp.Select) or order is None or not _takes_first_rows(select):
+        return []
+    names = {column.name for column in order.find_all(exp.Column)}
+    return [
+        column
+        for projection in select.selects
+        if projection.alias_or_name in names
+        for column in projection.find_all(exp.Column)
+    ]

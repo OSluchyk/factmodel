@@ -26,7 +26,7 @@ from factmodel.model import joins
 from factmodel.model import uses as layer_uses
 from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import EvidenceRecord, Layer, LayerEntity, Probe
-from factmodel.probes.build import ROWS_READ, rows_read
+from factmodel.probes.build import ROWS_READ, null_rate_contradiction, rows_read
 from factmodel.probes.intake import in_range
 from factmodel.sync import alignment
 
@@ -659,15 +659,21 @@ def _changed(model: Model, probes: Mapping[str, Probe]) -> set[str]:
 def _contradicting(
     model: Model, probes: Mapping[str, Probe], newest: Mapping[str, EvidenceRecord]
 ) -> set[str]:
-    """The ``join_match`` probes whose newest record holds counts that contradict each other
-    (D-049). Such a record counts nothing, so its probe reads as one with no result."""
+    """The ``join_match`` (D-049) and ``null_rate`` probes (D-070) whose newest record holds
+    counts that contradict each other. Such a record counts nothing, so its probe reads as one
+    with no result."""
+
+    def contradicts(probe: Probe, record: EvidenceRecord) -> bool:
+        if probe.probe_kind == "null_rate":
+            return bool(null_rate_contradiction(dict(record.measurement or {})))
+        if probe.probe_kind != "join_match" or probe.entity is None:
+            return False
+        return bool(derived.contradicts(model, probe.entity, record))
+
     return {
         probe_id
         for probe_id, record in newest.items()
-        if (probe := probes.get(probe_id)) is not None
-        and probe.probe_kind == "join_match"
-        and probe.entity is not None
-        and derived.contradicts(model, probe.entity, record)
+        if (probe := probes.get(probe_id)) is not None and contradicts(probe, record)
     }
 
 

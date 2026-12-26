@@ -129,6 +129,16 @@ def test_a_line_without_the_count_its_bound_reads_is_refused(
     ) in output
 
 
+def test_the_count_of_each_bound_is_asked_for(tmp_path: Path) -> None:
+    root = _chinook(tmp_path)
+    expected = {"duplicate_keys": {"max": 0}, "rows_read": {"min": 1}}
+    _by_hand(root, KEY, _sql(root, KEY), expected=expected)
+    before = _files(root)
+    output = _take(root, (KEY, {"duplicate_keys": 0}), NEXT)
+    _only_the_next_line_was_taken_in(root, before, output)
+    assert f"  rejected {KEY}: the result holds no rows_read, which the query" in output
+
+
 def test_a_line_of_an_older_script_without_a_bound_count_is_refused(tmp_path: Path) -> None:
     """A line without a fingerprint may come from a query that did not return the count yet,
     such as the ``repeated_rows`` of a ``fan_out``. It cannot be judged, so it is no finding."""
@@ -289,6 +299,30 @@ def test_a_null_of_a_probe_that_read_no_row_says_that_it_read_no_row(
     refused = _take(root, (probe, {rows: 0, key: False}))
     assert f"not a number under {key}" in refused
     assert _files(root) == before
+
+
+def test_a_bounded_null_of_a_rollup_that_compared_no_parent_is_no_row(tmp_path: Path) -> None:
+    """Five parents, and none of them had a value to compare (D-036): the largest difference
+    over them is a null, as over no row."""
+    root = _chinook(tmp_path)
+    counts = {"parents_compared": 5, "exact": 0, "within_rounding": 0, "beyond": 0}
+    doc = {
+        "kind": "probe",
+        "id": "rollup-track",
+        "fact": "track",
+        "probe_kind": "rollup",
+        "entity": "track",
+        "expected": {"beyond": {"max": 0}, "largest_difference": {"max": 0.5}},
+        "dialect": "sqlite",
+        "sql": "SELECT 5 AS parents_compared, 0 AS exact, 0 AS within_rounding, 0 AS beyond, "
+        "NULL AS largest_difference",
+    }
+    (root / "probes" / "rollup-track.yaml").write_text(dump(doc), encoding="utf-8")
+    for line in ({**counts, "largest_difference": None}, counts):
+        output = _take(root, ("rollup-track", line))
+        assert "0 failed, 0 rejected" in output and "read no row rollup-track\n" in output
+    refused = _take(root, ("rollup-track", {**counts, "exact": 1, "largest_difference": None}))
+    assert "rejected rollup-track: not a number under largest_difference, so" in refused
 
 
 def test_a_bounded_rate_over_no_row_may_be_null(tmp_path: Path) -> None:

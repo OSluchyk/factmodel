@@ -56,6 +56,7 @@ from factmodel.probes.build import (
     ROLLUP_COMPARED,
     ROWS_READ,
     join_contradiction,
+    null_rate_contradiction,
     rollup_without_a_value,
     rows_read,
 )
@@ -259,12 +260,13 @@ def missing_count(probe: Probe, measurement: dict[str, float | int]) -> str | No
 def contradiction(
     kind: str, measurement: Mapping[str, float | int], rows_of_source: float | int | None
 ) -> str | None:
-    """Why the counts of a ``join_match`` result contradict each other, or None (issue #160,
-    D-049). ``rows_of_source`` is the ``row_count`` of the source entity that intake takes in
-    from the same results file, when it holds one."""
-    if kind != "join_match":
-        return None
-    return join_contradiction(measurement, rows_of_source)
+    """Why the counts of a ``join_match`` (D-049) or a ``null_rate`` result (D-070) contradict
+    each other, or None. ``rows_of_source`` is the ``row_count`` of the source entity that
+    intake takes in from the same results file, when it holds one; only a join is compared
+    with it."""
+    if kind == "join_match":
+        return join_contradiction(measurement, rows_of_source)
+    return null_rate_contradiction(measurement) if kind == "null_rate" else None
 
 
 def derived(kind: str, measurement: dict[str, float | int]) -> dict[str, float | int]:

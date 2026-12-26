@@ -24,6 +24,7 @@ Small model repositories for what public datasets do not show. Each folder holds
 | [`deleted-finding`](deleted-finding/README.md) | - | registers |
 | [`authored-scope`](authored-scope/README.md) | - | derived-not-authored |
 | [`polymorphic-missing-target`](polymorphic-missing-target/README.md) | polymorphic | references |
+| [`join-compares-nothing`](join-compares-nothing/README.md) | - (D-067) | references |
 | [`duplicate-key`](duplicate-key/README.md) | - | yaml |
 | [`stale-generated`](stale-generated/README.md) | nullable-fk | generated-fresh |
 | [`trigger-without-follow-up`](trigger-without-follow-up/README.md) | - | triggers |

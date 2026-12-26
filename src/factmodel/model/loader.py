@@ -59,8 +59,8 @@ HINTS = {
     ),
     "nothing_compared": (
         "compare a field of the source row with one of the target row; when each source row "
-        "meets one fixed row, let the source name it: CASE WHEN <condition on the source> "
-        "THEN <value> END = <target>.<key> (D-067)"
+        "meets one fixed row, keep the conditions and let the source name the row: AND CASE "
+        "WHEN <condition on the source> THEN <value> END = <target>.<field> (D-067)"
     ),
     "missing_anchor": "set anchor_entity to the entity that holds the profile's subjects (D-012)",
     "anchor_without_subject": "remove anchor_entity; the profile names no subject (D-015)",

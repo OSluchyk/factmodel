@@ -110,7 +110,8 @@ def test_a_join_in_which_no_condition_reads_both_ends_is_refused(tmp_path: Path,
         f"join {join!r}: no condition of the join compares a with b; "
         "write one that reads a field of each, such as a.<field> = b.<field>"
     )
-    assert "CASE WHEN <condition on the source> THEN <value> END = <target>.<key>" in issue.hint
+    assert "keep the conditions" in issue.hint
+    assert "CASE WHEN <condition on the source> THEN <value> END = <target>.<field>" in issue.hint
 
 
 @pytest.mark.parametrize("join", SOMETHING)
@@ -172,7 +173,7 @@ def test_the_gate_and_the_projection_refuse_it_and_say_what_to_write(tmp_path: P
         assert result.exit_code == 1, result.output
         said = " ".join(result.output.split())
         assert "such as a.<field> = b.<field>" in said
-        assert "let the source name it" in said
+        assert "let the source name the row" in said
     assert not (root / "generated").exists()
 
 
@@ -182,69 +183,124 @@ CREATE TABLE b (id INTEGER PRIMARY KEY, kind INTEGER);
 INSERT INTO a VALUES (1, 1), (2, 1), (3, 2), (4, NULL), (5, 0);
 INSERT INTO b VALUES (1, 1), (2, 2), (3, 1), (4, NULL);
 """
-FIXED = "CASE WHEN a.kind > 0 THEN 1 END = b.id"
+
+
+def _rows(tmp_path: Path) -> Path:
+    db = tmp_path / "db.sqlite"
+    conn = sqlite3.connect(db)
+    try:
+        conn.executescript(ROWS)
+    finally:
+        conn.close()
+    return db
+
+
+def _met(db: Path, join: str) -> list[tuple[int, int]]:
+    conn = sqlite3.connect(db)
+    try:
+        query = f"SELECT a.id, b.id FROM a JOIN b ON {join} ORDER BY 1, 2"
+        return conn.execute(query).fetchall()
+    finally:
+        conn.close()
+
+
+def _counted(tmp_path: Path, db: Path, join: str) -> dict[str, dict[str, Any]]:
+    """What the two probes of the join count, by probe kind."""
+    model = load_model(_model(tmp_path, join=join))
+    docs, skipped = generate(model.entities, model.sources, {"db": "sqlite"})
+    assert skipped == []
+    probes = {d["probe_kind"]: Probe.model_validate(d) for d in docs if d["fact"] == "a.link"}
+    assert set(probes) == {"join_match", "fan_out"}
+    queries = [(kind, render(probe, "sqlite") or "") for kind, probe in probes.items()]
+    return {r["probe"]: r["measurement"] for r in measure(f"sqlite:///{db}", queries)}
+
+
+def _named(value: int, field: str) -> str:
+    """The source names the value: what a join to one fixed row adds to its conditions."""
+    return f"CASE WHEN a.kind > 0 THEN {value} END = b.{field}"
 
 
 # what D-067 gives in place of a join: the rows both find, and what its two probes count
 @pytest.mark.parametrize(
-    ("refused", "written", "rows", "match", "fan_out"),
+    ("refused", "added", "rows", "match", "fan_out"),
     [
-        (
+        (  # the fixed row by its key
             "a.kind > 0 AND b.id = 1",
-            f"a.kind > 0 AND {FIXED}",
+            _named(1, "id"),
             [(1, 1), (2, 1), (3, 1)],
-            {"source_rows": 3, "orphans_left": 0, "orphans_right": 3, "target_rows": 4},
+            {"source_rows": 3, "orphans_left": 0, "orphans_right": 0, "target_rows": 1},
             1,
         ),
-        (  # without the filter each row that fails it counts as one without a target
-            "a.kind > 0 AND b.id = 1",
-            FIXED,
-            [(1, 1), (2, 1), (3, 1)],
-            {"source_rows": 4, "orphans_left": 1, "orphans_right": 3, "target_rows": 4},
+        (  # by a field that is no key: the value stands on one row, and another one on two
+            "a.kind > 0 AND b.kind = 2",
+            _named(2, "kind"),
+            [(1, 2), (2, 2), (3, 2)],
+            {"source_rows": 3, "orphans_left": 0, "orphans_right": 0, "target_rows": 1},
             1,
         ),
         (  # the fixed value stands on two rows, and the probe says so
             "a.kind > 0 AND b.kind = 1",
-            "a.kind > 0 AND CASE WHEN a.kind > 0 THEN 1 END = b.kind",
+            _named(1, "kind"),
             [(1, 1), (1, 3), (2, 1), (2, 3), (3, 1), (3, 3)],
-            {"source_rows": 3, "orphans_left": 0, "orphans_right": 2, "target_rows": 4},
+            {"source_rows": 3, "orphans_left": 0, "orphans_right": 0, "target_rows": 2},
             2,
         ),
-        (
+        (  # no row holds the fixed value: every source row is without a target
+            "a.kind > 0 AND b.kind = 7",
+            _named(7, "kind"),
+            [],
+            {"source_rows": 3, "orphans_left": 3, "orphans_right": 0, "target_rows": 0},
+            0,
+        ),
+        (  # one value on both ends, on two rows of the target
             "a.kind = 1 AND b.kind = 1",
-            "a.kind = b.kind AND a.kind = 1",
+            "a.kind = b.kind",
             [(1, 1), (1, 3), (2, 1), (2, 3)],
-            {"source_rows": 2, "orphans_left": 0, "orphans_right": 2, "target_rows": 4},
+            {"source_rows": 2, "orphans_left": 0, "orphans_right": 0, "target_rows": 2},
             2,
+        ),
+        (  # and on one
+            "a.kind = 2 AND b.kind = 2",
+            "a.kind = b.kind",
+            [(3, 2)],
+            {"source_rows": 1, "orphans_left": 0, "orphans_right": 0, "target_rows": 1},
+            1,
         ),
     ],
 )
 def test_what_to_write_keeps_the_rows_and_gets_the_probes(
     tmp_path: Path,
     refused: str,
-    written: str,
+    added: str,
     rows: list[tuple[int, int]],
     match: dict[str, int],
     fan_out: int,
 ) -> None:
-    db = tmp_path / "db.sqlite"
-    conn = sqlite3.connect(db)
-    try:
-        conn.executescript(ROWS)
-        for text in (refused, written):
-            query = f"SELECT a.id, b.id FROM a JOIN b ON {text} ORDER BY 1, 2"
-            assert conn.execute(query).fetchall() == rows, text
-    finally:
-        conn.close()
+    written = f"{refused} AND {added}"
+    db = _rows(tmp_path)
+    assert _met(db, refused) == _met(db, written) == rows
     assert _only(_model(tmp_path / "refused", join=refused)).code == "nothing_compared"
-    model = load_model(_model(tmp_path / "written", join=written))
-    docs, skipped = generate(model.entities, model.sources, {"db": "sqlite"})
-    assert skipped == []
-    probes = {d["probe_kind"]: Probe.model_validate(d) for d in docs if d["fact"] == "a.link"}
-    assert set(probes) == {"join_match", "fan_out"}
-    queries = [(kind, render(probe, "sqlite") or "") for kind, probe in probes.items()]
-    counted = {r["probe"]: r["measurement"] for r in measure(f"sqlite:///{db}", queries)}
+    counted = _counted(tmp_path / "written", db, written)
     assert counted["join_match"] == match
+    assert counted["fan_out"]["max_fan_out"] == fan_out
+
+
+@pytest.mark.parametrize(
+    ("kept", "orphans_left", "fan_out"),
+    [
+        ("a.kind > 0 AND b.kind = 2", 0, 1),
+        ("b.kind = 2", 1, 1),  # the row with kind 0 counts as one without a target
+        ("a.kind > 0", 0, 2),  # the two rows with kind 1 count, which no row of a meets
+    ],
+)
+def test_a_filter_that_is_dropped_changes_what_the_probes_count(
+    tmp_path: Path, kept: str, orphans_left: int, fan_out: int
+) -> None:
+    db = _rows(tmp_path)
+    join = f"{kept} AND {_named(2, 'kind')}"
+    assert _met(db, join) == [(1, 2), (2, 2), (3, 2)]
+    counted = _counted(tmp_path, db, join)
+    assert counted["join_match"]["orphans_left"] == orphans_left
     assert counted["fan_out"]["max_fan_out"] == fan_out
 
 
@@ -252,8 +308,8 @@ def test_the_text_of_a_fixed_row_keeps_the_source_on_the_left_of_a_self_referenc
     tmp_path: Path,
 ) -> None:
     """The hint is one text for both forms: a self-reference reads the source on the left."""
-    text = "a.kind > 0 AND CASE WHEN a.kind > 0 THEN 1 END = a.id"
+    text = "a.kind > 0 AND 1 = a.id AND CASE WHEN a.kind > 0 THEN 1 END = a.id"
     assert inspect_model(_model(tmp_path, to="a", join=text)).issues == ()
     assert joins.condition(text, "a", "a", "s", "t").sql() == (
-        "s.kind > 0 AND CASE WHEN s.kind > 0 THEN 1 END = t.id"
+        "s.kind > 0 AND 1 = t.id AND CASE WHEN s.kind > 0 THEN 1 END = t.id"
     )

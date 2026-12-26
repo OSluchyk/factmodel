@@ -41,6 +41,16 @@ def test_a_field_whose_record_contradicts_itself_is_not_run(
     assert "take in the results for 1 elements of layer customer-purchases" in after
 
 
+def test_an_inferred_record_is_read_by_the_same_rule(tmp_path: Path) -> None:
+    root = _chinook(tmp_path)
+    _swap(root, NAME, "status: confirmed", "status: inferred")
+    assert "measured 18, inferred only 1," in _status(root)
+    _swap(root, NAME, "non_null: 8", "non_null: 9")
+    after = _status(root)
+    assert "measured 18, inferred only 0," in after and "not run 1," in after
+    assert WHY in after
+
+
 def test_a_record_that_contradicts_itself_is_not_judged_by_its_bound(tmp_path: Path) -> None:
     root = _chinook(tmp_path)
     probe = "probes/null-rate-genre-name.yaml"

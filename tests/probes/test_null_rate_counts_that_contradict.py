@@ -53,6 +53,26 @@ def test_counts_that_contradict_are_refused_and_the_record_stays(
     ) in output
 
 
+def test_a_file_that_holds_the_line_alone_is_refused_too(tmp_path: Path) -> None:
+    """The rule needs no ``row_count`` line of the entity in the file."""
+    root = _chinook(tmp_path)
+    before = _files(root)
+    output = _take(root, (NULL_RATE, {"row_count": 8, "non_null": 9}))
+    assert output.startswith("0 in range, 0 out of range, 0 failed, 1 rejected; 0 files written\n")
+    assert _files(root) == before
+
+
+@pytest.mark.parametrize("rows", [7, 9])
+def test_the_row_count_line_of_the_entity_is_not_compared(tmp_path: Path, rows: int) -> None:
+    """Item 6 of D-070: the other count is of another moment."""
+    root = _chinook(tmp_path)
+    counts = {"row_count": 8, "non_null": 8}
+    output = _take(root, ("row-count-genre", {"row_count": rows}), (NULL_RATE, counts))
+    assert "2 in range, 0 out of range, 0 failed, 0 rejected" in output
+    record = _record(root / _probe_file(NULL_RATE))
+    assert (record["status"], record["measurement"]) == ("confirmed", {**counts, "null_rate": 0.0})
+
+
 def test_counts_that_contradict_are_not_judged_by_a_bound(tmp_path: Path) -> None:
     root = _chinook(tmp_path)
     _by_hand(root, NULL_RATE, _sql(root, NULL_RATE), expected={"null_rate": {"max": 0.1}})

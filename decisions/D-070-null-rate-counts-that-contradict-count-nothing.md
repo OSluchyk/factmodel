@@ -34,7 +34,7 @@ Three ways were open: read a `null_rate` as D-049 reads a join; refuse the resul
 
 ## Consequences
 
-- A model whose newest `null_rate` record of a field holds such counts reads `not run` for that field where it read `measured`, `out of range` or `read no row`. The next action that counts `not run` elements names it: run the probe and take the result in.
+- A model whose newest `null_rate` record of a field holds such counts reads `not run` for that field where it read `measured`, `inferred only`, `out of range` or `read no row`. On synthetic data, which confirms nothing unless the model says so, that is `inferred only`. The next action that counts `not run` elements names it: run the probe and take the result in.
 - A line with 0 rows and 3 rows with a value was recorded as a probe that read no row. It is rejected now.
 - The 67 `null_rate` records of the three examples hold no such counts, and their `fact status` output is unchanged.
 - The counts of the other kinds of probe are not compared with each other: `duplicate_keys` above `rows_read` is still judged by its bound.

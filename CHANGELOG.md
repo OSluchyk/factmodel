@@ -4,6 +4,8 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- Show how semantic layers share one physical layer and group CLI commands by task so readers can build, validate and maintain a database model.
+
 - **A `null_rate` result whose counts contradict each other counts nothing (D-070, #225).** The probe counts the rows of a table and the rows where a field has a value. A line with 9 rows with a value of 8 was taken in as `confirmed`, with a share of missing values of -0.125, the fact cited it, and the gate passed; so was a line with 7.5 rows. Now `fact probe intake` rejects such a line, the record of the day stays as it is, and the next lines are taken in: `rejected null-rate-genre-genre-id: the counts contradict each other (non_null is 9, above row_count, 8), so the result counts nothing`. The rule is the one of D-049 for a join.
 
   What changes for a model that exists: a record of this kind, written by hand or taken in before, no longer makes its field `measured`. `fact status` lists the field as `not run` with the reason `(the counts of its record contradict each other)`; run the probe and take the result in. The gate does not fail for it. A probe that `fact probe generate` writes returns no such counts, and no record of the three examples holds any. No schema change.

@@ -971,9 +971,10 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "compares the layers, the entity files they name, the engine and dialect of their "
         "sources and the hazard register of the two releases. It does not compare the data, the"
         " pin of a source, a probe result or another evidence record, the corpus and the "
-        "accepted run of a layer, a field that no measure, concept or join of a layer names, or"
-        " a derived file. A key that kept its value while a framework version changed what the "
-        "value means looks the same, and a renamed element reads as one removed and one added.",
+        "accepted run of a layer, a field that no measure, concept, join or current-row rule of a "
+        "layer and no key of its entities names, or a derived file. A key that kept its value "
+        "while a framework version changed what the value means looks the same, and a renamed "
+        "element reads as one removed and one added.",
         "Read `no change of the classes compared` as that and no more, and read the notes of the "
         "release. The list changes no verdict: a measure with another expression passes.",
     ): [

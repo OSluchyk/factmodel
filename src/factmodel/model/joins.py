@@ -228,6 +228,20 @@ def condition(
     return exp.and_(*out)
 
 
+def equality(text: str, source: str, target: str, source_alias: str, target_alias: str) -> str:
+    """The equality form with its two ends under other names. It takes an id with a hyphen and a
+    nested field as they stand, which SQL reads as something else."""
+    names = {source: source_alias, target: target_alias}
+    out = []
+    for part in text.split(" AND "):
+        sides = []
+        for alias, side in zip((source_alias, target_alias), part.split(" = "), strict=True):
+            entity, _, field = side.partition(".")
+            sides.append(f"{alias if source == target else names.get(entity, entity)}.{field}")
+        out.append(" = ".join(sides))
+    return " AND ".join(out)
+
+
 def across(text: str, source: str, target: str, source_alias: str, target_alias: str) -> exp.Expr:
     """The expression without the conjuncts that read the source alone, with entity ids
     replaced by table aliases: what a source row, already filtered, is held against (D-051)."""

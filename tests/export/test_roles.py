@@ -116,10 +116,14 @@ def _ends(result: Export) -> dict[str, dict[str, tuple[str, str]]]:
 
 
 def _rows_of(result: Export, sm: dict[str, Any]) -> str:
-    """The rows a semantic model reads, as a subquery."""
-    name = sm["model"].removeprefix("ref('").removesuffix("')")
-    text = result.files.get(f"{name}.sql", f"select * from {name}")
-    return "(" + text.replace("{{ ref('", "").replace("') }}", "") + ")"
+    """The rows a semantic model reads, as a subquery. A dbt model may read another one."""
+
+    def rows(name: str) -> str:
+        if (text := result.files.get(f"{name}.sql")) is None:
+            return name
+        return "(" + re.sub(r"\{\{ ref\('(\w+)'\) \}\}", lambda ref: rows(ref[1]), text) + ")"
+
+    return rows(sm["model"].removeprefix("ref('").removesuffix("')"))
 
 
 def _ask(result: Export, url: str, measure: str, by: str | None = None) -> list[tuple[Any, ...]]:
@@ -141,12 +145,13 @@ def _ask(result: Export, url: str, measure: str, by: str | None = None) -> list[
             (e["expr"], ones[e["name"]]) for e in source["entities"] if e["name"] in ones
         ]
         (expr,) = [d["expr"] for d in target["dimensions"] if d["name"] == dimension]
+        key = " || '|' || ".join(f"a.{field}" for field in left.split(" || '|' || "))
         text = (
             f"select b.{expr}, {value} {text} left join {_rows_of(result, target)} b "
-            f"on a.{left} = b.{right} group by b.{expr}"
+            f"on {key} = b.{right} group by b.{expr}"
         )
     with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
-        return sorted(conn.execute(text).fetchall())
+        return sorted(conn.execute(text).fetchall(), key=repr)
 
 
 def _parses(result: Export, tmp_path: Path, *names: str) -> None:
@@ -204,8 +209,11 @@ def test_one_role_alone_reads_its_own_rows_too(tmp_path: Path, url: str) -> None
     assert _ask(result, url, "amount", "current_person.state") == AMOUNTS_NOW
 
 
-def test_a_role_picked_by_the_day_is_left_out_with_all_that_reads_it(tmp_path: Path) -> None:
-    """One row per visit and day is no equality of two fields. Nothing else of the layer is lost."""
+def test_a_role_that_is_left_out_takes_all_that_reads_it(tmp_path: Path) -> None:
+    """A join that may find several persons picks none. Nothing else of the layer is lost."""
+
+    def visit(data: dict[str, Any]) -> None:
+        data["relationships"][0]["cardinality"] = "many_to_many"
 
     def layer(data: dict[str, Any]) -> None:
         said = {"meaning": "C.", "id": "from-tx", "predicate": "person_at_visit.state = 'TX'"}
@@ -216,13 +224,13 @@ def test_a_role_picked_by_the_day_is_left_out_with_all_that_reads_it(tmp_path: P
         data["measures"][-1]["expression"] = "person_at_visit.sk"
         data["measures"][-1]["time"] = {"field": "person_at_visit.valid_from", "granularity": "day"}
 
-    result = dbt.export(visits(tmp_path, joins=[TO_AT, TO_NOW], layer=layer), "visits")
+    model = visits(tmp_path, joins=[TO_AT, TO_NOW], visit=visit, layer=layer)
+    result = dbt.export(model, "visits")
     (why,) = result.left_out
     assert why == (
         "entity person_at_visit: not exported, with join visit.to-version, measure then, concept "
-        "state-at-visit, concept from-tx, concept pairs: visit.to-version picks its rows, and this "
-        "export holds only one join that compares one field with one field; join by a field that "
-        "names the version, such as its key stored in the other table"
+        "state-at-visit, concept from-tx, concept pairs: visit.to-version is many_to_many, and a "
+        "join that picks rows finds one at most"
     )
     assert [w for w in result.warnings if "visit.to-version" in w] == [why]
     assert set(result.files) == {"visits.yml", "current_person.sql", "person_version.sql"}
@@ -236,8 +244,9 @@ def test_a_picked_role_with_no_join_or_two_is_left_out(joins: Any, tmp_path: Pat
     """The gate stops both layers; the export of a draft does not guess."""
     result = dbt.export(visits(tmp_path, joins=joins), "visits")
     (why,) = result.left_out
-    by = "visit.to-stored-version and visit.to-version pick" if len(joins) > 1 else "no join picks"
-    assert f": {by} its rows, and this export" in why
+    two = "visit.to-stored-version and visit.to-version pick its rows; leave one of them"
+    none = "no join of the layer picks its rows; add the one that does"
+    assert f": {two if len(joins) > 1 else none}" in why
     assert "person_at_visit" not in _models(result)
 
 
@@ -247,14 +256,6 @@ def test_a_picked_entity_with_no_role_is_held_to_the_same(tmp_path: Path, url: s
     def layer(data: dict[str, Any]) -> None:
         data["concepts"] = [{"id": "state", "meaning": "S.", "field": "person.state"}]
 
-    by_day = visits(tmp_path / "day", picked, joins=["visit.to-version"], layer=layer)
-    result = dbt.export(by_day, "visits")
-    (why,) = result.left_out
-    assert why.startswith(
-        "entity person: not exported, with join visit.to-version, concept state: visit.to-version "
-        "picks its rows"
-    )
-    assert set(_models(result)) == {"visit"}
     result = dbt.export(visits(tmp_path / "key", picked, joins=[BY_KEY], layer=layer), "visits")
     assert (result.left_out, set(result.files)) == ([], {"visits.yml"})
     assert _ask(result, url, "amount", "person.state") == OF_THE_DAY
@@ -262,7 +263,7 @@ def test_a_picked_entity_with_no_role_is_held_to_the_same(tmp_path: Path, url: s
 
 @pytest.mark.parametrize(
     ("joins", "by"),
-    [([], "no join picks"), (["visit.to-version", BY_KEY], " pick its rows")],
+    [([], "no join of the layer picks"), (["visit.to-version", BY_KEY], " pick its rows")],
     ids=["none", "two"],
 )
 def test_a_picked_entity_with_no_role_and_no_one_join_is_left_out(
@@ -580,9 +581,9 @@ def test_a_rule_with_no_sure_form_leaves_out_the_roles_that_apply_it(
 
     items = [AT, NOW | {"current_row_rule": rule}, EVERY]
     both = visits(tmp_path / "both", *items, joins=[TO_AT, TO_NOW], ties=None, person=person)
-    assert [why.partition(", concept")[0] for why in dbt.export(both, "visits").left_out] == [
+    left_out = dbt.export(both, "visits").left_out
+    assert [why.partition(", concept")[0] for why in left_out] == [
         "entity current_person: not exported, with join visit.to-current, measure persons",
-        "entity person_at_visit: not exported, with join visit.to-version",
     ]
     result = dbt.export(visits(tmp_path, *items, ties=None, person=person), "visits")
     (why,) = result.left_out
@@ -684,12 +685,12 @@ def test_a_layer_whose_names_mean_two_things_is_refused(
 
 
 def test_the_command_writes_the_files_and_names_what_it_leaves_out(tmp_path: Path) -> None:
-    root = visits(tmp_path, joins=[TO_AT, TO_NOW]).root
+    root = visits(tmp_path, joins=[TO_NOW]).root
     out = tmp_path / "out"
     args = ["export", "--root", str(root), "--layer", "visits", "--out", str(out)]
     done = CliRunner().invoke(app, [*args, "--target", "dbt"])
     assert done.exit_code == 0, done.output
-    assert done.stderr.startswith("entity person_at_visit: not exported, with join visit.to-ver")
+    assert done.stderr.startswith("entity person_at_visit: not exported, with concept state-at")
     names = {"visits.yml", "current_person.sql", "person_version.sql", "EXPORT_NOTES.md"}
     assert {path.name for path in out.iterdir()} == names
     done = CliRunner().invoke(app, [*args, "--target", "ossie"])

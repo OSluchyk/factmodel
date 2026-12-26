@@ -89,5 +89,6 @@ The records were curated once, for the first public release; the development his
 | [D-064](D-064-a-measure-that-counts-another-entity-than-its-grain.md) | A reviewed layer says that it is meant when a measure reads another entity and no field of its grain | accepted | 2026-12-24 |
 | [D-066](D-066-a-reference-that-keeps-rows-the-join-leaves-out.md) | A reference that keeps rows the picking join leaves out is named | accepted | 2026-12-24 |
 | [D-068](D-068-each-read-of-a-picked-entity-needs-the-join.md) | Each read of a picked entity needs the join for itself | accepted | 2026-12-25 |
+| [D-069](D-069-the-dbt-export-makes-the-join-that-picks-a-version.md) | The dbt export makes the join that picks a version in a dbt model | accepted | 2026-12-26 |
 
 D-003 and D-008 were withdrawn before the first release.

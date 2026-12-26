@@ -6,9 +6,11 @@ ends of each equality join the layer lists (``_Ends``), categorical dimensions f
 its concepts use, a time dimension from a measure's ``time``, and the layer's measures. Every
 measure becomes a simple metric; a required predicate concept that the measure must apply
 becomes the metric's filter. An entity with a current-row rule is read through a dbt model that
-keeps the rows of the rule (``_read_by_rule``, D-061). A formula measure (aggregation ``none``)
-becomes a derived metric when every aggregate in it is an exported measure of the same entity
-with the same filters. Evidence status, hazards and the layer status travel in ``config.meta``.
+keeps the rows of the rule (D-061), and one whose rows a join picks through a dbt model that makes
+the join, where MetricFlow cannot make it (D-069), see ``_tables``. A formula measure
+(aggregation ``none``) becomes a derived metric when every aggregate in it is an exported measure
+of the same entity with the same filters. Evidence status, hazards and the layer status travel in
+``config.meta``.
 
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
 a layer). Round-trip notes (what MetricFlow cannot hold, reported as warnings): a time field
@@ -29,7 +31,7 @@ the join that would repeat the rows of a measure's grain (D-029).
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import sqlglot
@@ -49,8 +51,8 @@ from factmodel.export import (
 )
 from factmodel.model import joins
 from factmodel.model.loader import Model
-from factmodel.model.types import Concept, Entity, Layer, Measure, Relationship
-from factmodel.probes import intake
+from factmodel.model.types import Concept, Entity, Keys, Layer, Measure, Relationship
+from factmodel.probes import build, intake
 from factmodel.repo import dump_yaml
 
 AGG = {
@@ -145,21 +147,37 @@ class _Join:
 @dataclass(frozen=True)
 class _Table:
     """The dbt model through which the layer reads an entity, where it is not that of the entity:
-    its name, its text and the current-row rule it applies. ``conditions`` holds the conditions of
-    the rule as a join writes them."""
+    its name, its text, what it ``keeps`` and the current-row rule it applies. ``conditions``
+    holds the conditions of the rule as a join writes them. ``picked`` stands where the text makes
+    the join that picks the rows (D-069)."""
 
     name: str
     text: str
+    keeps: str
     rule: str | None = None
     conditions: frozenset[str] = frozenset()
+    picked: "_Picked | None" = None
+
+
+@dataclass(frozen=True)
+class _Picked:
+    """The join ``fact`` that a dbt model makes: ``key`` is the column that holds, in each row,
+    the key ``of`` the row that found it."""
+
+    fact: str
+    key: str
+    of: Column
 
 
 def _equality(model: Model, ref: str, read: dict[str, _Table]) -> tuple[Column, ...] | None:
     """The two fields a join compares where it is one equality, else None. A condition beside it
-    that the dbt model of an end applies says nothing more, so it is left out."""
+    that the dbt model of an end applies says nothing more, so it is left out. A join that a dbt
+    model makes is the equality of the key in that model."""
     _, rel = model.relationships[ref]
     if not isinstance(rel.join, str):
         return None
+    if (table := read.get(rel.targets[0])) is not None and table.picked is not None:
+        return table.picked.of, (rel.targets[0], table.picked.key)
     parsed = joins.parse(rel.join)
     if parsed.expression:
         held = {condition for table in read.values() for condition in table.conditions}
@@ -309,17 +327,28 @@ class _Doubt:
 
 
 def _repeating(
-    whole: Model, model: Model, layer: Layer, links: list[_Join], rules: dict[str, str]
+    whole: Model,
+    model: Model,
+    layer: Layer,
+    tables: dict[str, _Table],
+    links: list[_Join],
+    rules: dict[str, str],
 ) -> tuple[dict[Column, list[str]], dict[Column, _Doubt]]:
     """Each column the model says holds a value more than once, with every reason, and each that
     may. The reasons speak of the whole table. The measured rule of an entity outweighs them for
     the key of the thing, which its probe tests. It also ends a doubt about another key, and so
     does the measured ``fan_out`` of a join to that key. No result ends a doubt where the model
-    does not name the thing, or where the rule is known to leave several rows for one."""
+    does not name the thing, or where the rule is known to leave several rows for one. The key in a
+    dbt model that makes the join is in doubt until the ``fan_out`` of the join is measured: the
+    cardinality is a statement, and nothing else of the entity speaks of that key (D-069)."""
     known: dict[Column, list[str]] = {}
     doubted: dict[Column, _Doubt] = {}
     entities = [(model.entities[e.entity], e.picked_by_join) for e in layer.entities]
     for entity, picked in entities:
+        if (table := tables.get(entity.id)) is not None and table.picked is not None:
+            reason = f"no measurement shows that {table.picked.fact} finds one row at most"
+            doubted[entity.id, table.picked.key] = _Doubt([reason], countable=True)
+            continue
         keys, thing, why = entity.keys, _thing(entity), _several(entity)
         ties = _measured(model, "current_row_ties", entity.id)
         if keys.expected is not None and keys.primary:
@@ -379,13 +408,14 @@ class _Ends:
         out: Export,
     ) -> None:
         self.origin = model.origin
+        self.tables = tables
         self.ids = ids
         self.out = out
         self.entities = {e.entity: model.entities[e.entity] for e in layer.entities}
         self.found: dict[str, list[dict[str, str]]] = {e: [] for e in self.entities}
         links = _joins(model, layer, tables, out)
         self.rules = _rules(whole, model, layer)
-        self.known, self.doubted = _repeating(whole, model, layer, links, self.rules)
+        self.known, self.doubted = _repeating(whole, model, layer, tables, links, self.rules)
         measures = layer.measures or []
         self.taken = {*ids.values()} | {_name(m.id) for m in measures}
         self.taken |= {_name(f.address) for e in self.entities.values() for f in e.fields}
@@ -395,7 +425,8 @@ class _Ends:
             if entity.keys.primary:
                 column = (entity_id, _key(entity.keys.primary))
                 self.names[column, False] = ids[entity_id]
-                kind = "foreign" if column in self.known else "primary"
+                repeats = column in self.known or column in self.doubted
+                kind = "foreign" if repeats else "primary"
                 self._add(column, ids[entity_id], kind)
         readers: dict[tuple[Column, bool], list[_Join]] = {
             (column, False): [] for column in self.known if (column, False) in self.names
@@ -449,7 +480,10 @@ class _Ends:
         entity_id, field = column
         entity, said = self.entities[entity_id], self.rules.get(entity_id)
         refs = ", ".join(sorted({link.fact for link in links}))
+        table = self.tables.get(entity_id)
         remedy = f"model a table with one row per {field}, join to it"
+        if table is not None and table.picked is not None:
+            remedy = f"write {table.picked.fact} so that it finds one row at most, measure it"
         if column in self.known:
             reasons = "; ".join(sorted(set(self.known[column])))
             because = f"the model knows that it repeats ({reasons})"
@@ -623,13 +657,22 @@ def _conditions(entity: Entity, name: str, rule: str) -> frozenset[str]:
     return frozenset(found)
 
 
+def _file(name: str, whole: Model, read: dict[str, _Table]) -> str:
+    """The name of a dbt model that no entity and no other dbt model of the export has."""
+    while name in whole.entities or name in {table.name for table in read.values()}:
+        name += "_rows"
+    return name
+
+
 def _tables(
     whole: Model, model: Model, layer: Layer, asked: Layer, out: Export
-) -> tuple[Layer, dict[str, _Table]]:
-    """The dbt model of each entity the layer reads by a current-row rule or in a role; dbt takes
-    one semantic model for a dbt model, and two roles are two of them. An entity whose rows dbt
-    cannot hold leaves the layer with its joins and measures: a number that reads it would count
-    other rows than the layer says. ``asked`` is the layer as its file is."""
+) -> tuple[Model, Layer, dict[str, _Table]]:
+    """The dbt model of each entity the layer reads by a current-row rule, in a role or through a
+    join that picks its rows and that MetricFlow cannot make; dbt takes one semantic model for a
+    dbt model, and two roles are two of them. An entity whose rows dbt cannot hold leaves the
+    layer with its joins and measures: a number that reads it would count other rows than the
+    layer says. ``asked`` is the layer as its file is. In the model that is returned the key of an
+    entity is that of its dbt model."""
     read: dict[str, _Table] = {}
     refused: dict[str, str] = {}
     in_role = {e.role for e in asked.entities if e.role}
@@ -653,22 +696,12 @@ def _tables(
                 )
                 continue
             where = f"where {condition}\n"
-        file = name if name in in_role else f"{entity.id}_current"
-        while file in whole.entities or file in {table.name for table in read.values()}:
-            file += "_rows"
+        file = _file(name if name in in_role else f"{entity.id}_current", whole, read)
         text = "select *\nfrom {{ ref('" + entity.id + "') }}" + f"{alias}\n{where}"
         said = _conditions(entity, name, rule) if rule is not None and in_role else frozenset()
-        read[name] = _Table(file, text, rule, said)
-    for item in layer.entities:
-        if item.picked_by_join:
-            by = fan_out.joins_to(model, layer, item.entity)
-            if len(by) != 1 or _equality(model, by[0], read) is None:
-                picks = "pick" if len(by) > 1 else "picks"
-                refused[item.entity] = (
-                    f"{' and '.join(by) or 'no join'} {picks} its rows, and this export holds only "
-                    "one join that compares one field with one field; join by a field that names "
-                    "the version, such as its key stored in the other table"
-                )
+        keeps = "every row" if rule is None else "the rows of the current-row rule"
+        read[name] = _Table(file, text, keeps, rule, said)
+    model = _pick(whole, model, layer, read, refused)
     ends = {ref: model.relationships[ref] for ref in layer.join_names}
     lost = [ref for ref, (one, rel) in ends.items() if {one.id, *rel.targets} & refused.keys()]
     for name, reason in refused.items():
@@ -685,7 +718,103 @@ def _tables(
         "joins": [ref for ref in layer.join_names if ref not in lost],
         "measures": [m for m in layer.measures or [] if m.grain.entity not in refused],
     }
-    return layer.model_copy(update=kept), read
+    return model, layer.model_copy(update=kept), read
+
+
+def _pick(
+    whole: Model, model: Model, layer: Layer, read: dict[str, _Table], refused: dict[str, str]
+) -> Model:
+    """Add to ``read`` the dbt model of each entity whose rows a join picks where MetricFlow cannot
+    make that join, and to ``refused`` why there is none. The model comes back with the key that
+    each of them has there."""
+    picked = {
+        item.entity: fan_out.joins_to(model, layer, item.entity)
+        for item in layer.entities
+        if item.picked_by_join
+    }
+    while picked:
+        # a join from an entity that a join picks reads the rows picked, so that one goes first
+        waits = {n: {model.relationships[r][0].id for r in by} for n, by in picked.items()}
+        free = [name for name, sources in waits.items() if not sources & picked.keys()]
+        name = next(iter(free or picked))
+        by = picked.pop(name)
+        if len(by) == 1 and _equality(model, by[0], read) is not None:
+            continue
+        try:
+            if not free:
+                raise _Refused(f"{by[0]} comes from an entity whose rows are picked from {name}")
+            table, key = _made(whole, model, layer, name, by, read, refused)
+        except _Refused as why:
+            refused[name] = str(why)
+            continue
+        read[name] = table
+        keyed = model.entities[name].model_copy(update={"keys": Keys(primary=[key])})
+        model = replace(model, entities={**model.entities, name: keyed})
+    return model
+
+
+def _made(
+    whole: Model,
+    model: Model,
+    layer: Layer,
+    name: str,
+    by: list[str],
+    read: dict[str, _Table],
+    refused: dict[str, str],
+) -> tuple[_Table, str]:
+    """The dbt model of an entity whose rows a join picks, with that join made in it (D-069), and
+    its key: the rows the join finds, each with the key of the row that found it. The join is
+    written as the ``fan_out`` probe writes it, because that probe says whether a row finds one at
+    most."""
+    if not by:
+        raise _Refused("no join of the layer picks its rows; add the one that does")
+    if len(by) > 1:
+        raise _Refused(f"{' and '.join(by)} pick its rows; leave one of them in the layer")
+    (ref,) = by
+    source, rel = model.relationships[ref]
+    entity, keys, first = whole.entities[model.origin(name)], source.keys, read.get(source.id)
+    carried = None if first is None or first.picked is None else first.picked.key
+    twice = [] if carried else _measured(model, "key_duplicates", source.id)
+    assert isinstance(rel.join, str)  # layer_of refuses a layer with a set of targets
+    if rel.cardinality not in ("many_to_one", "one_to_one"):
+        raise _Refused(f"{ref} is {rel.cardinality}, and a join that picks rows finds one at most")
+    if source.id not in {item.entity for item in layer.entities} - refused.keys():
+        raise _Refused(f"{ref} picks its rows, and {source.id} is not exported")
+    if source.source != entity.source:
+        raise _Refused(f"{ref} picks its rows from another source than that of {source.id}")
+    if not keys.primary or keys.expected is not None or twice:
+        why = f"no key of {source.id} names one row of it{f' ({twice[0]})' if twice else ''}"
+        raise _Refused(f"{ref} picks its rows, and {why}")
+    parsed = joins.parse(rel.join)
+    dialect = source_dialect(whole, entity.id)
+    near, far = (exp.to_identifier(n, quoted=True).sql(dialect) for n in (source.id, name))
+    if carried:
+        value = f"{near}.{carried}"
+    else:
+        columns = [build.column(source.id, field) for field in keys.primary]
+        value = _key([column.sql(dialect, identify=True) for column in columns])
+    if parsed.expression:
+        condition = joins.condition(rel.join, source.id, name, source.id, name)
+    else:
+        sides = [build.column(end, field) for end, field in parsed.columns]
+        equal = zip(sides[::2], sides[1::2], strict=True)
+        condition = exp.and_(*(exp.EQ(this=a, expression=b) for a, b in equal))
+    on = condition.sql(dialect, identify=True)
+    if re.search(r"\{[{%#]", value + on):
+        raise _Refused(f"{ref} picks its rows, and dbt would read its braces as Jinja")
+    key, fields = f"key_of_{_name(source.id)}", {f.name.lower() for f in entity.fields}
+    while key in fields:
+        key += "_2"
+    file = read[name].name if name in read else _file(f"{entity.id}_at_{source.id}", whole, read)
+    text = (
+        f"select {value} as {key}, {far}.*\n"
+        f"from {{{{ ref('{first.name if first else source.id}') }}}} {near}\n"
+        f"join {{{{ ref('{entity.id}') }}}} {far}\n  on {on}\n"
+    )
+    fact = model.origin(ref)
+    keeps = f"the row that {fact} finds for each row of {source.id}"
+    made = _Picked(fact, key, (source.id, _key(keys.primary)))
+    return _Table(file, text, keeps, picked=made), key
 
 
 def _reads(concept: Concept) -> set[str]:
@@ -743,7 +872,7 @@ def export(model: Model, layer_id: str) -> Export:
     metrics: list[dict[str, Any]] = []
     filters: dict[str, tuple[str, list[str]]] = {}  # measure ID -> its entity and predicates
     written: dict[str, dict[str, Any]] = {}  # measure ID -> the measure in the file
-    layer, tables = _tables(whole, model, layer, asked, out)
+    model, layer, tables = _tables(whole, model, layer, asked, out)
     ids = _entity_names(layer, out)
     ends = _Ends(whole, model, layer, tables, ids, out).found
     for item in layer.entities:
@@ -872,11 +1001,10 @@ def export(model: Model, layer_id: str) -> Export:
                 meta["factmodel_role_of"] = origin
             if table.rule is not None:
                 meta["factmodel_current_row_rule"] = table.rule
-            what = "every row" if table.rule is None else "the rows of the current-row rule"
             out.files[f"{table.name}.sql"] = table.text
             out.warnings.append(
-                f"entity {entity.id}: read through the dbt model {table.name}, which keeps {what}; "
-                f"add {table.name}.sql to the project"
+                f"entity {entity.id}: read through the dbt model {table.name}, which keeps "
+                f"{table.keeps}; add {table.name}.sql to the project"
             )
         written |= measures
         models.append(sm)

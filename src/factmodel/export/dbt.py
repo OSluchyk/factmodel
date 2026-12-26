@@ -162,11 +162,14 @@ class _Table:
 @dataclass(frozen=True)
 class _Picked:
     """The join ``fact`` that a dbt model makes: ``key`` is the column that holds, in each row,
-    the key ``of`` the row that found it."""
+    the key ``of`` the row that found it. It holds a value once where each probe of ``needs``, a
+    kind and a fact, finds that: a key that repeats is no fault of the join, and ``fan_out`` does
+    not see it."""
 
     fact: str
     key: str
     of: Column
+    needs: tuple[tuple[str, str], ...]
 
 
 def _equality(model: Model, ref: str, read: dict[str, _Table]) -> tuple[Column, ...] | None:
@@ -237,6 +240,16 @@ def _measured(model: Model, kind: str, fact: str) -> list[str]:
 
 def _key(fields: list[str]) -> str:
     return " || '|' || ".join(fields)
+
+
+def _one_text(columns: list[str], dialect: str | None) -> str:
+    """The value of one column, or those of several as a text that no other values give. A bar in a
+    value is doubled, so the one bar before a comma ends a value: ``_key`` gives one text for
+    ``a, b|c`` and ``a|b, c``, and here two rows would each find what the other found."""
+    if len(columns) == 1:
+        return columns[0]
+    text = exp.DataType.build("text").sql(dialect)
+    return " || '|,' || ".join(f"replace(cast({c} as {text}), '|', '||')" for c in columns)
 
 
 def _several(entity: Entity) -> str | None:
@@ -320,10 +333,22 @@ def _rules(whole: Model, model: Model, layer: Layer) -> dict[str, str]:
 @dataclass
 class _Doubt:
     """Why a field that ``keys.unique`` lists may hold a value more than once, and whether a
-    measured count of its values ends the doubt."""
+    measured count of its values ends the doubt. ``probes`` are those that end it together."""
 
     reasons: list[str]
-    countable: bool
+    countable: bool = False
+    probes: str = ""
+
+
+def _missing(whole: Model, picked: _Picked) -> str:
+    """The probes of a join in a dbt model with no result that ``fact status`` calls ``measured``
+    for the probe as it is written now."""
+    return " and ".join(
+        f"the {kind} probe of {fact}"
+        for kind, fact in picked.needs
+        if fact not in status.measured(whole, kind)
+        or not _same_probe(whole, whole.entities[fact.partition(".")[0]], kind, fact)
+    )
 
 
 def _repeating(
@@ -339,15 +364,16 @@ def _repeating(
     the key of the thing, which its probe tests. It also ends a doubt about another key, and so
     does the measured ``fan_out`` of a join to that key. No result ends a doubt where the model
     does not name the thing, or where the rule is known to leave several rows for one. The key in a
-    dbt model that makes the join is in doubt until the ``fan_out`` of the join is measured: the
-    cardinality is a statement, and nothing else of the entity speaks of that key (D-069)."""
+    dbt model that makes the join is in doubt until its probes are measured: the cardinality is a
+    statement, and nothing else of the entity speaks of that key (D-069)."""
     known: dict[Column, list[str]] = {}
     doubted: dict[Column, _Doubt] = {}
     entities = [(model.entities[e.entity], e.picked_by_join) for e in layer.entities]
     for entity, picked in entities:
         if (table := tables.get(entity.id)) is not None and table.picked is not None:
-            reason = f"no measurement shows that {table.picked.fact} finds one row at most"
-            doubted[entity.id, table.picked.key] = _Doubt([reason], countable=True)
+            if missing := _missing(whole, table.picked):
+                reason = f"{missing} {'are' if ' and ' in missing else 'is'} not measured"
+                doubted[entity.id, table.picked.key] = _Doubt([reason], probes=missing)
             continue
         keys, thing, why = entity.keys, _thing(entity), _several(entity)
         ties = _measured(model, "current_row_ties", entity.id)
@@ -494,6 +520,8 @@ class _Ends:
             if doubt.countable and counted:
                 probe = f"the fan_out probe of {' or '.join(sorted(counted))}"
                 remedy = f"take in a result of {probe}, which tests that it holds a value once,"
+            if doubt.probes:
+                remedy = f"take in a result of {doubt.probes}"
         elif unknown:
             because = f"the model does not say that it holds a value once ({refs} is unknown)"
             remedy = f"measure it, state the cardinality of {refs}"
@@ -736,12 +764,15 @@ def _pick(
         # a join from an entity that a join picks reads the rows picked, so that one goes first
         waits = {n: {model.relationships[r][0].id for r in by} for n, by in picked.items()}
         free = [name for name, sources in waits.items() if not sources & picked.keys()]
-        name = next(iter(free or picked))
+        name, passed = next(iter(free or picked)), set[str]()
+        while not free and name not in passed:  # each waits, so the way back ends in a circle
+            passed.add(name)
+            name = min(waits[name] & picked.keys())
         by = picked.pop(name)
         if len(by) == 1 and _equality(model, by[0], read) is not None:
             continue
         try:
-            if not free:
+            if not free and len(by) == 1:
                 raise _Refused(f"{by[0]} comes from an entity whose rows are picked from {name}")
             table, key = _made(whole, model, layer, name, by, read, refused)
         except _Refused as why:
@@ -773,7 +804,7 @@ def _made(
     (ref,) = by
     source, rel = model.relationships[ref]
     entity, keys, first = whole.entities[model.origin(name)], source.keys, read.get(source.id)
-    carried = None if first is None or first.picked is None else first.picked.key
+    carried = first.picked if first else None
     twice = [] if carried else _measured(model, "key_duplicates", source.id)
     assert isinstance(rel.join, str)  # layer_of refuses a layer with a set of targets
     if rel.cardinality not in ("many_to_one", "one_to_one"):
@@ -789,10 +820,10 @@ def _made(
     dialect = source_dialect(whole, entity.id)
     near, far = (exp.to_identifier(n, quoted=True).sql(dialect) for n in (source.id, name))
     if carried:
-        value = f"{near}.{carried}"
+        value = f"{near}.{carried.key}"
     else:
         columns = [build.column(source.id, field) for field in keys.primary]
-        value = _key([column.sql(dialect, identify=True) for column in columns])
+        value = _one_text([column.sql(dialect, identify=True) for column in columns], dialect)
     if parsed.expression:
         condition = joins.condition(rel.join, source.id, name, source.id, name)
     else:
@@ -811,9 +842,10 @@ def _made(
         f"from {{{{ ref('{first.name if first else source.id}') }}}} {near}\n"
         f"join {{{{ ref('{entity.id}') }}}} {far}\n  on {on}\n"
     )
-    fact = model.origin(ref)
+    fact, of = model.origin(ref), (source.id, _one_text(keys.primary, dialect))
     keeps = f"the row that {fact} finds for each row of {source.id}"
-    made = _Picked(fact, key, (source.id, _key(keys.primary)))
+    before = carried.needs if carried else (("key_duplicates", model.origin(source.id)),)
+    made = _Picked(fact, key, of, (*before, ("fan_out", fact)))
     return _Table(file, text, keeps, picked=made), key
 
 

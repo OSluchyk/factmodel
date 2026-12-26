@@ -134,9 +134,9 @@ def _ask(result: Export, url: str, measure: str, by: str | None = None) -> list[
     distinct = found["agg"] == "count_distinct"
     call = {"count_distinct": "count", "sum_boolean": "sum"}.get(found["agg"], found["agg"])
     value = f"{call}({'distinct ' if distinct else ''}a.{found['expr']})"
-    text = f"from {_rows_of(result, source)} a"
+    rows = _rows_of(result, source)
     if by is None:
-        text = f"select {value} {text}"
+        text = f"select {value} from {rows} a"
     else:
         name, dimension = by.split(".")
         target = models[name]
@@ -145,10 +145,9 @@ def _ask(result: Export, url: str, measure: str, by: str | None = None) -> list[
             (e["expr"], ones[e["name"]]) for e in source["entities"] if e["name"] in ones
         ]
         (expr,) = [d["expr"] for d in target["dimensions"] if d["name"] == dimension]
-        key = " || '|' || ".join(f"a.{field}" for field in left.split(" || '|' || "))
         text = (
-            f"select b.{expr}, {value} {text} left join {_rows_of(result, target)} b "
-            f"on {key} = b.{right} group by b.{expr}"
+            f"select b.{expr}, {value} from (select *, {left} as join_key from {rows}) a "
+            f"left join {_rows_of(result, target)} b on a.join_key = b.{right} group by b.{expr}"
         )
     with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
         return sorted(conn.execute(text).fetchall(), key=repr)

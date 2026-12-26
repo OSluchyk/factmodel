@@ -16,12 +16,22 @@ from factmodel.export import Export, ExportError, dbt
 from factmodel.model import joins
 from factmodel.model.loader import Model, load_model
 from tests.equivalence.test_rows_that_meet_more_than_one import _entity, _link
-from tests.export.test_roles import _ask, _ends, _models, _parses, _rows_of, record, visits
+from tests.export.test_roles import (
+    STORED,
+    _ask,
+    _ends,
+    _models,
+    _parses,
+    _rows_of,
+    record,
+    visits,
+)
 from tests.gate.test_roles_of_an_entity import AT, TO_AT, TO_NOW, VISITS
 from tests.gate.test_rows_picked_by_a_join import (
     AS_OF,
     LAYER,
     OF_THE_DAY,
+    PERSON,
     RANGE,
     VISIT,
     _change,
@@ -50,8 +60,10 @@ FOREIGN = (
 ).format
 
 
-def _measured(model: Model, probe: str = "fan-out-visit-to-version", **counts: int) -> Model:
-    record(model.root, probe, COUNTS | counts)
+def _measured(model: Model, key: str = "visit", join: str = "to-version", **counts: int) -> Model:
+    """The model with a result of both probes the key of a dbt model needs."""
+    record(model.root, f"key-duplicates-{key}", {"duplicate_keys": 0, "rows_read": 4})
+    record(model.root, f"fan-out-{key}-{join}", COUNTS | counts)
     return load_model(model.root)
 
 
@@ -114,18 +126,32 @@ def test_a_one_to_one_join_picks_the_rows_too(tmp_path: Path, url: str) -> None:
     assert _ask(result, url, "amount", "person_at_visit.state") == OF_THE_DAY
 
 
-def test_a_join_that_is_not_measured_gives_no_key(tmp_path: Path) -> None:
-    """``many_to_one`` is a statement: two versions of a day would count a visit twice."""
-    result = dbt.export(visits(tmp_path, joins=[TO_AT, TO_NOW]), "visits")
+BY_KEY = "the key_duplicates probe of visit"
+BY_JOIN = "the fan_out probe of visit.to-version"
+
+
+@pytest.mark.parametrize(
+    ("held", "missing", "verb"),
+    [
+        ([], f"{BY_KEY} and {BY_JOIN}", "are"),
+        (["fan-out-visit-to-version"], BY_KEY, "is"),
+        (["key-duplicates-visit"], BY_JOIN, "is"),
+    ],
+    ids=["none", "join", "key"],
+)
+def test_a_join_that_is_not_measured_gives_no_key(
+    held: list[str], missing: str, verb: str, tmp_path: Path
+) -> None:
+    """``many_to_one`` is a statement: two versions of a day would count a visit twice. So would
+    two visits of one key, and the ``fan_out`` of the join does not see them. A probe that is
+    written and has no result says nothing."""
+    model = _measured(visits(tmp_path, joins=[TO_AT, TO_NOW]))
+    for probe in {"fan-out-visit-to-version", "key-duplicates-visit"} - {*held}:
+        (model.root / f"evidence/probes/{probe}@2026-12-24.yaml").unlink()
+    result = dbt.export(load_model(model.root), "visits")
     assert _ends(result)["person_at_visit"] == {"person_at_visit": ("foreign", "key_of_visit")}
-    assert (
-        FOREIGN(
-            "it may repeat (no measurement shows that visit.to-version finds one row at most)",
-            "take in a result of the fan_out probe of visit.to-version, which tests that it holds "
-            "a value once,",
-        )
-        in result.warnings
-    )
+    because = f"it may repeat ({missing} {verb} not measured)"
+    assert FOREIGN(because, f"take in a result of {missing}") in result.warnings
     assert _models(result)["person_at_visit"]["primary_entity"] == "person_at_visit"
     _parses(result, tmp_path)
 
@@ -160,6 +186,13 @@ def test_a_join_with_rows_known_to_find_two_versions_gives_no_key(tmp_path: Path
 def test_a_measurement_of_another_join_counts_for_nothing(tmp_path: Path) -> None:
     model = _measured(visits(tmp_path, joins=[TO_AT, TO_NOW]))
     _change(model.root, VISIT, _with_join(RANGE.replace("visit.day <", "visit.day <=")))
+    result = dbt.export(load_model(model.root), "visits")
+    assert _ends(result)["person_at_visit"] == {"person_at_visit": ("foreign", "key_of_visit")}
+
+
+def test_a_measurement_of_another_key_counts_for_nothing(tmp_path: Path) -> None:
+    model = _measured(visits(tmp_path, joins=[TO_AT, TO_NOW]))
+    _change(model.root, VISIT, lambda data: data["keys"].update(primary=["person_id"]))
     result = dbt.export(load_model(model.root), "visits")
     assert _ends(result)["person_at_visit"] == {"person_at_visit": ("foreign", "key_of_visit")}
 
@@ -225,6 +258,10 @@ def test_the_join_is_written_for_the_database_of_the_source(tmp_path: Path) -> N
     _change(model.root, "sources/stats-db.yaml", lambda data: data.update(dialect="bigquery"))
     text = dbt.export(load_model(model.root), "visits").files["person_at_visit.sql"]
     assert text == THE_JOIN.replace('"', "`")
+    _change(model.root, VISIT, lambda data: data["keys"].update(primary=["person_id", "day"]))
+    result = dbt.export(load_model(model.root), "visits")
+    assert "cast(`visit`.`person_id` as STRING)" in result.files["person_at_visit.sql"]
+    assert "cast(person_id as STRING)" in _ends(result)["visit"]["person_at_visit"][1]
 
 
 def test_an_id_with_a_hyphen_is_read_as_a_name(tmp_path: Path) -> None:
@@ -255,10 +292,34 @@ def test_a_key_of_several_fields_is_one_value(tmp_path: Path, url: str) -> None:
         data["keys"]["primary"] = ["person_id", "day"]
 
     result = dbt.export(_measured(visits(tmp_path, joins=[TO_AT, TO_NOW], visit=visit)), "visits")
-    assert result.files["person_at_visit.sql"].startswith(
-        """select "visit"."person_id" || '|' || "visit"."day" as key_of_visit, """
-    )
-    assert _ends(result)["visit"]["person_at_visit"] == ("foreign", "person_id || '|' || day")
+    one = "replace(cast({} as TEXT), '|', '||') || '|,' || replace(cast({} as TEXT), '|', '||')"
+    value = one.format('"visit"."person_id"', '"visit"."day"')
+    text = result.files["person_at_visit.sql"]
+    assert text.startswith(f"select {value} as key_of_visit, ")
+    assert _ends(result)["visit"]["person_at_visit"] == ("foreign", one.format("person_id", "day"))
+    assert _ask(result, url, "amount", "person_at_visit.state") == OF_THE_DAY
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [(("a", "b|c"), ("a|b", "c")), (("a|", "b"), ("a", "|b")), (("a|,", "b"), ("a", ",|,b"))],
+)
+def test_two_keys_of_several_fields_are_never_one_text(
+    first: tuple[str, str], second: tuple[str, str], tmp_path: Path, url: str
+) -> None:
+    """Two visits of one text would each find the version of both."""
+
+    def visit(data: dict[str, Any]) -> None:
+        for name in ("site", "no"):
+            data["fields"].append(data["fields"][0] | {"name": name, "type": "TEXT"})
+        data["keys"]["primary"] = ["site", "no"]
+
+    with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
+        conn.executescript("ALTER TABLE visit ADD site TEXT; ALTER TABLE visit ADD no TEXT")
+        conn.execute("UPDATE visit SET site = id, no = id")
+        conn.execute("UPDATE visit SET site = ?, no = ? WHERE id = 1", first)
+        conn.execute("UPDATE visit SET site = ?, no = ? WHERE id = 2", second)
+    result = dbt.export(_measured(visits(tmp_path, joins=[TO_AT, TO_NOW], visit=visit)), "visits")
     assert _ask(result, url, "amount", "person_at_visit.state") == OF_THE_DAY
 
 
@@ -348,13 +409,15 @@ def test_a_version_found_from_a_version(
     _change(model.root, LAYER, lambda data: data.update(joins=joins))
     # the key of the visit has no say: the line that found the revision names it
     record(model.root, "key-duplicates-visit", {"duplicate_keys": 1, "rows_read": 4})
-    model = _measured(_measured(load_model(model.root)), "fan-out-line-to-visit")
+    record(model.root, "fan-out-visit-to-version", COUNTS)
+    model = _measured(load_model(model.root), "line", "to-visit")
     result = dbt.export(model, "visits")
     assert result.left_out == []
     assert _ends(result)[name] == {
         name: ("primary", "key_of_line"),
         "person_at_visit": ("foreign", "key_of_line"),
     }
+    assert [*_ends(result)["person_at_visit"].values()] == [("primary", f"key_of_{name}")]
     text = result.files["person_at_visit.sql"]
     assert text.startswith(f'select "{name}".key_of_line as key_of_{name}, "person_at_visit".*\n')
     file = role or "visit_at_line"
@@ -366,6 +429,19 @@ def test_a_version_found_from_a_version(
     )
     with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
         assert sorted(conn.execute(query).fetchall()) == [("MA", 7), ("TX", 5)]
+    own = model.root / "evidence/probes/fan-out-visit-to-version@2026-12-24.yaml"
+    held = own.read_text()
+    own.unlink()
+    result = dbt.export(load_model(model.root), "visits")
+    assert _ends(result)[name][name] == ("primary", "key_of_line")
+    assert [*_ends(result)["person_at_visit"].values()] == [("foreign", f"key_of_{name}")]
+    own.write_text(held)
+    (model.root / "evidence/probes/key-duplicates-line@2026-12-24.yaml").unlink()
+    result = dbt.export(load_model(model.root), "visits")
+    assert _ends(result)[name][name] == ("foreign", "key_of_line")
+    assert [*_ends(result)["person_at_visit"].values()] == [("foreign", f"key_of_{name}")]
+    said = "(the key_duplicates probe of line is not measured)"
+    assert len([note for note in result.warnings if said in note]) == 2
 
 
 # --- what stays out -----------------------------------------------------------------------------
@@ -458,9 +534,49 @@ def test_a_join_from_an_entity_outside_the_layer_picks_nothing(tmp_path: Path) -
     assert _why(result).endswith(": visit.to-version picks its rows, and visit is not exported")
 
 
-def test_two_entities_that_pick_each_other_are_left_out(tmp_path: Path) -> None:
-    """The gate stops the layer; the export of a draft does not guess where to begin."""
+@pytest.mark.parametrize("first", ["visit", "person_at_visit", "line"])
+def test_entities_that_pick_each_other_are_left_out(first: str, tmp_path: Path) -> None:
+    """The gate stops the layer; the export of a draft does not guess where to begin. The line
+    waits for the circle and is no part of it, wherever it stands in the layer."""
 
+    def person(data: dict[str, Any]) -> None:
+        back = "person.person_id = visit.person_id AND person.valid_from <= visit.day"
+        data["relationships"] = [_link("to-visit", "visit", back, "many_to_one")]
+
+    def visit(data: dict[str, Any]) -> None:
+        data["keys"]["current_row_rule"] = "day > 0"
+        on = "visit.id = line.visit_id AND line.no > visit.day"
+        data["relationships"].append(_link("to-line", "line", on, "many_to_one"))
+
+    model = visits(tmp_path, AT, joins=[TO_AT])
+    line = _entity("line", ["no", "visit_id"])
+    line["keys"]["current_row_rule"] = "no > 0"
+    _write(model.root, "physical/entities/line.yaml", line)
+
+    def layer(data: dict[str, Any]) -> None:
+        picked = {"rows": "picked_by_join", "current_row_rule": None}
+        items = {"visit": VISITS | picked, "person_at_visit": AT}
+        items["line"] = {"entity": "line"} | picked
+        data["entities"] = [items.pop(first), *items.values()]
+        back = {"join": "person.to-visit", "from": "person_at_visit"}
+        data["joins"] = [TO_AT, back, "visit.to-line"]
+
+    for path, edit in ((PERSON, person), (VISIT, visit), (LAYER, layer)):
+        _change(model.root, path, edit)
+    result = dbt.export(load_model(model.root), "visits")
+    why = {w.partition(":")[0].removeprefix("entity "): w for w in result.left_out}
+    circle = ("person_at_visit", "visit")
+    (begun,) = [name for name in circle if "whose rows are picked from" in why[name]]
+    (other,) = {*circle} - {begun}
+    refs = {"visit": "person_at_visit.to-visit", "person_at_visit": "visit.to-version"}
+    said = f": {refs[begun]} comes from an entity whose rows are picked from {begun}"
+    assert why[begun].endswith(said)
+    assert why[other].endswith(f": {refs[other]} picks its rows, and {begun} is not exported")
+    assert why["line"].endswith(": visit.to-line picks its rows, and visit is not exported")
+    assert _models(result) == {}
+
+
+def test_two_joins_are_named_before_a_circle(tmp_path: Path) -> None:
     def person(data: dict[str, Any]) -> None:
         back = "person.person_id = visit.person_id AND person.valid_from <= visit.day"
         data["relationships"] = [_link("to-visit", "visit", back, "many_to_one")]
@@ -469,17 +585,15 @@ def test_two_entities_that_pick_each_other_are_left_out(tmp_path: Path) -> None:
         data["keys"]["current_row_rule"] = "day > 0"
 
     def layer(data: dict[str, Any]) -> None:
-        data["entities"][0]["rows"] = "picked_by_join"
+        picked = VISITS | {"rows": "picked_by_join", "current_row_rule": None}
+        data["entities"] = [AT, picked]
 
-    joins = [TO_AT, {"join": "person.to-visit", "from": "person_at_visit"}]
+    joins = [STORED, TO_AT, {"join": "person.to-visit", "from": "person_at_visit"}]
     edits = {"person": person, "visit": visit, "layer": layer}
     result = dbt.export(visits(tmp_path, AT, joins=joins, **edits), "visits")
-    assert [why.partition(":")[0] for why in result.left_out] == [
-        "entity visit",
-        "entity person_at_visit",
-    ]
-    assert "comes from an entity whose rows are picked from visit" in result.left_out[0]
-    assert _models(result) == {}
+    two = "visit.to-stored-version and visit.to-version pick its rows; leave one of them"
+    assert [why for why in result.left_out if two in why and "entity person_at_visit" in why]
+    assert not [why for why in result.left_out if "comes from an entity" in why]
 
 
 # --- the names of a join in a role --------------------------------------------------------------

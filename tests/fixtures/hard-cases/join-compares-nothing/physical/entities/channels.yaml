@@ -1,0 +1,17 @@
+kind: entity
+id: channels
+physical_name: shop.channels
+grain: one row per channels row
+class: reference
+status: draft
+keys:
+  primary:
+  - code
+  current_row_rule: null
+evidence:
+- ev-confirmed
+fields:
+- name: code
+  type: STRING
+  nullable: false
+  meaning: The code of the channel.

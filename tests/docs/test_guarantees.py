@@ -94,6 +94,7 @@ UNPICKED = "equivalence/test_reference_without_its_picking_join.py"
 EACH_READ = "equivalence/test_each_read_of_a_picked_entity.py"
 KEPT = "equivalence/test_reference_that_keeps_unmet_rows.py"
 ARRAYS = "model/test_an_array_is_not_one_value.py"
+UNCOMPARED = "model/test_a_join_that_compares_nothing.py"
 
 ADMISSIONS = (
     "target_set wrong_mechanism reference_end weak_evidence no_current_row_rule non_unique_target"
@@ -218,6 +219,18 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             f"{LACKS}[join that does not read]",
             f"{LACKS}[join on a third entity]",
             f"{LACKS}[no such field]",
+        ],
+    ),
+    (
+        "Joins that compare: at least one condition of each that reads a field of both ends.",
+        "references",
+    ): (
+        "nothing_compared",
+        [
+            f"{LACKS}[join that compares nothing]",
+            f"{UNCOMPARED}::test_a_join_in_which_no_condition_reads_both_ends_is_refused",
+            f"{UNCOMPARED}::test_a_join_with_one_condition_that_reads_both_ends_passes",
+            f"{UNCOMPARED}::test_each_join_of_a_target_set_is_read",
         ],
     ),
     (
@@ -1199,6 +1212,10 @@ WITHOUT: dict[str, tuple[Callable[[Path], None], set[tuple[str, str]]]] = {
     "join on a third entity": (
         _swap(ORDERS, "orders.users_id = users.id", "orders.users_id = products.id"),
         {("references", "bad_join")},
+    ),
+    "join that compares nothing": (
+        _swap(ORDERS, "orders.users_id = users.id", "orders.users_id > 0 AND users.id > 0"),
+        {("references", "nothing_compared")},
     ),
     "no anchor": (
         _swap("factmodel.yaml", "anchor_entity: users\n", ""),

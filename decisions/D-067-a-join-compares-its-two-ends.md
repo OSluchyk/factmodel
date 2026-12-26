@@ -1,0 +1,54 @@
+# D-067 A join compares its two ends
+
+Date: 2026-12-26 · Status: accepted
+Platform that forced it: SQLite (`examples/chinook`)
+
+## Context
+
+An expression join names both of its entities (D-017), and the gate asked no more. So `track.GenreId > 0 AND genre.GenreId > 0` passed: it names both tables, and each condition reads one of them. Nothing says which track belongs to which genre, so every track that passes meets every genre that passes. In the seeded Chinook example the sales by genre come out as follows:
+
+| The join | Each genre | Sum of the genres |
+| --- | --- | --- |
+| `track.GenreId = genre.GenreId` | 224.01 to 309.34 | 2,130.33 |
+| `track.GenreId > 0 AND genre.GenreId > 0` | 2,130.33 | 17,042.64 |
+
+All sales are 2,156.07; four tracks have no genre. A new equivalence run on that model passed its 31 items of 31 and, once it was accepted, the gate passed: the consumer and the references hold join texts of their own.
+
+`fact probe generate` writes no `join_match` and no `fan_out` for such a join and names it, and `fact status` shows it as `no probe applies` (#194). Both are lines to read. No command failed on them.
+
+One form of such a join gives right rows: the target is held to one fixed row, as in `track.GenreId > 0 AND genre.GenreId = 1`. The gate cannot tell it from the wrong ones. Whether `genre.GenreId = 1` keeps one row or many is a fact about the data, and no probe counts it, because the join has none.
+
+Three ways were open: stop such a join wherever the model holds one; stop it in a `reviewed` layer only; leave it at the lines of the two commands.
+
+## Decision
+
+1. The `join` of a relationship holds at least one condition that reads a field of both ends. Any form counts, the same as for the probes (D-051, D-054): an equality, a range, an equality inside `OR`, a function of both. For a self-reference the condition holds the source row, on the left, against the target row, on the right (D-017).
+2. A join with no such condition is a `nothing_compared` finding of the `references` stage, a new code. The message names the two ends and what to write. This holds for every relationship of the model, whether a layer reads it or not and whatever the `status` of its entity: a join of its own, each join of a target set, and the join of an `unresolved` relationship, which may leave `join` out instead.
+3. What to write in its place:
+
+   | What is meant | Write |
+   | --- | --- |
+   | Each source row belongs to the target row with the same value. | The equality: `track.GenreId = genre.GenreId`. |
+   | One value on both ends: `a.kind = 1 AND b.kind = 1`. | The comparison and the value once: `a.kind = b.kind AND a.kind = 1`. |
+   | Each source row that passes belongs to one fixed row: `track.GenreId > 0 AND genre.GenreId = 1`. | The source names the row, and the filter stays: `track.GenreId > 0 AND CASE WHEN track.GenreId > 0 THEN 1 END = genre.GenreId`. |
+   | Every row of one end with every row of the other. | No relationship. It links nothing; the query that needs it writes it. |
+
+4. This narrows D-017: that the text names the source and the target is needed, and no longer enough.
+
+## Consequences
+
+- A model that holds such a join passed the gate and now fails it, and the stages that need `references` are skipped. `fact project` and `fact release` refuse it, as they do for a join that does not read.
+- The texts of the second and the third row of that table give the same rows as the joins they replace, and get both probes. So the fixed row is no longer taken on trust: `fan_out` counts the target rows of each value of that key, the fixed one among them, and `join_match` the source rows that find no such row.
+- In the text of the fixed row the first filter is not needed for the rows. Without it `join_match` counts each source row that fails the condition as one without a target.
+- The dbt export writes a join of field equalities only, so it leaves out the text of the fixed row with its note, as it left out the join before.
+- The gate asks that the ends are compared, not that the comparison is right. `track.GenreId <> genre.GenreId`, or an equality beside `OR 1 = 1`, passes; its `fan_out` probe counts what it repeats.
+- The rule reads the `join` of relationships. The join text of a consumer or of a reference query is not read by it.
+- `fact probe generate` and `fact status` do not read the findings of the gate; they name the join as before.
+- Not one of the 53 joins in the examples and the 175 in the hard cases was such a join. No schema change and no key.
+
+## Evidence
+
+- Owner decision, 2026-12-26: stop such a join wherever it stands in the model, in a layer or not.
+- The sales by genre: the queries above on the seeded example (`examples/chinook/seed/seed.py`), 2026-12-26.
+- `tests/model/test_a_join_that_compares_nothing.py`: the forms that are refused and those that pass, an entity no layer reads, each join of a target set, a self-reference and an `unresolved` relationship; the two texts give the rows of the joins they replace, and their probes count them, also a fixed value that stands on two rows, on SQLite.
+- Hard case `join-compares-nothing`.

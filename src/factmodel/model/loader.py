@@ -57,6 +57,11 @@ HINTS = {
         "write <source>.<field> = <target>.<field>, or a condition whose columns are all "
         "<entity>.<field> of the two ends (D-017)"
     ),
+    "nothing_compared": (
+        "compare a field of the source row with one of the target row; when each source row "
+        "meets one fixed row, let the source name it: CASE WHEN <condition on the source> "
+        "THEN <value> END = <target>.<key> (D-067)"
+    ),
     "missing_anchor": "set anchor_entity to the entity that holds the profile's subjects (D-012)",
     "anchor_without_subject": "remove anchor_entity; the profile names no subject (D-015)",
     "no_subject": "remove it; the profile names no subject, so nothing is scoped (D-015)",
@@ -609,6 +614,7 @@ class _Checker:
             parsed = joins.parse(join)
             if source == target and parsed.expression:
                 joins.condition(join, source, target, "s", "t")
+            lacks = joins.nothing_compared(join, source, target)
         except joins.JoinError as error:
             self.add("bad_join", name, doc, loc, f"join {join!r}: {error}")
             return
@@ -618,6 +624,8 @@ class _Checker:
                 "bad_join", name, doc, loc, f"join {join!r} must use {source!r} and {target!r}"
             )
             return
+        if lacks is not None:
+            self.add("nothing_compared", name, doc, loc, f"join {join!r}: {lacks}")
         for entity, address in dict.fromkeys(parsed.columns):
             if (entity, address) in parsed.values:
                 self._need_value(name, doc, loc, entity, address)

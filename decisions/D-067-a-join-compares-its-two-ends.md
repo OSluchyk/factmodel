@@ -40,10 +40,10 @@ Three ways were open: stop such a join wherever the model holds one; stop it in 
 - A model that holds such a join passed the gate and now fails it, and the stages that need `references` are skipped. `fact project` and `fact release` refuse it, as they do for a join that does not read.
 - The texts of the second and the third row of that table give the same rows as the joins they replace, and get both probes. So the fixed row is no longer taken on trust: `fan_out` counts the target rows of each value of that key, the fixed one among them, and `join_match` the source rows that find no such row.
 - In the text of the fixed row the first filter is not needed for the rows. Without it `join_match` counts each source row that fails the condition as one without a target.
-- The dbt export writes a join of field equalities only, so it leaves out the text of the fixed row with its note, as it left out the join before.
+- The dbt export writes a join of one equality between two fields, so it leaves out the text of the fixed row with its note, as it left out the join before.
 - The gate asks that the ends are compared, not that the comparison is right. `track.GenreId <> genre.GenreId`, or an equality beside `OR 1 = 1`, passes; its `fan_out` probe counts what it repeats.
 - The rule reads the `join` of relationships. The join text of a consumer or of a reference query is not read by it.
-- `fact probe generate` and `fact status` do not read the findings of the gate; they name the join as before.
+- `fact probe generate` and `fact status` name the join as before. The next actions of `fact status` now say to run `fact check`.
 - Not one of the 53 joins in the examples and the 175 in the hard cases was such a join. No schema change and no key.
 
 ## Evidence

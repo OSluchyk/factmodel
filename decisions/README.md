@@ -90,6 +90,7 @@ The records were curated once, for the first public release; the development his
 | [D-066](D-066-a-reference-that-keeps-rows-the-join-leaves-out.md) | A reference that keeps rows the picking join leaves out is named | accepted | 2026-12-24 |
 | [D-067](D-067-a-join-compares-its-two-ends.md) | A join compares its two ends | accepted | 2026-12-26 |
 | [D-068](D-068-each-read-of-a-picked-entity-needs-the-join.md) | Each read of a picked entity needs the join for itself | accepted | 2026-12-25 |
+| [D-069](D-069-the-dbt-export-makes-the-join-that-picks-a-version.md) | The dbt export makes the join that picks a version in a dbt model | accepted | 2026-12-26 |
 | [D-070](D-070-null-rate-counts-that-contradict-count-nothing.md) | A null_rate record whose counts contradict each other counts nothing | accepted | 2026-12-26 |
 
 D-003 and D-008 were withdrawn before the first release.

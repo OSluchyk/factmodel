@@ -328,8 +328,8 @@ def test_releases_of_two_schema_major_versions_are_not_compared(
 
 
 def test_what_the_list_does_not_compare_gives_an_empty_list(first: Path, tmp_path: Path) -> None:
-    """A changed evidence record, a field no measure, concept or join of the layer names, a
-    removed corpus item and a derived file of another form are not in the list."""
+    """A changed evidence record, a field no measure, concept, join, current-row rule or key
+    names, a removed corpus item and a derived file of another form are not in the list."""
     out = tmp_path / "v2"
     shutil.copytree(first, out)
     entity = load(out / QTRLY).data
@@ -761,6 +761,365 @@ def test_a_nested_field_does_not_stand_for_a_field_that_left(first: Path, tmp_pa
     (found,) = _pair(first, tmp_path, _nest("meta.industry_code", False), leave)
     assert (found.kind, found.what) == (changes.MEANING, "no longer in the entity")
     assert found.element.startswith("field qtrly.industry_code (named by ")
+
+
+def _with(address: str, **keys: Any) -> Edit:
+    """Adds a field that nothing in the model names."""
+
+    def edit(data: dict[str, Any]) -> None:
+        name = address.split(".")[-1]
+        field = {"name": name, "type": "VARCHAR", "nullable": True, "meaning": "As sent."}
+        data["fields"].append(field | ({"path": address} if address != name else {}) | keys)
+
+    return edit
+
+
+def _link(key: str, **keys: Any) -> Edit:
+    def edit(data: dict[str, Any]) -> None:
+        next(r for r in data["relationships"] if r["key"] == key).update(keys)
+
+    return edit
+
+
+def _targets(address: str) -> dict[str, Any]:
+    return {
+        "to": ["industry_titles", "size_titles"],
+        "join": {
+            "industry_titles": "qtrly.industry_code = industry_titles.industry_code",
+            "size_titles": f"qtrly.{address} = size_titles.size_code",
+        },
+    }
+
+
+@pytest.mark.parametrize("address", ["sent", "meta.sent"])
+@pytest.mark.parametrize(
+    "keys",
+    [lambda a: {"discriminator": a}, lambda a: {"first_period": a}, _targets],
+    ids=["discriminator", "first_period", "set of targets"],
+)
+def test_a_field_a_join_names_outside_one_condition_is_compared(
+    first: Path, tmp_path: Path, keys: Callable[[str], dict[str, Any]], address: str
+) -> None:
+    both = _all(_with(address), _link("to-industry", **keys(address)))
+    assert _pair(first, tmp_path / "kept", both, _retype(address)) == [
+        changes.Change(
+            changes.MEANING,
+            "employment-wages",
+            f"field qtrly.{address} (named by join qtrly.to-industry)",
+            "type",
+            "VARCHAR",
+            "INTEGER",
+        )
+    ]
+    # the layer has no join to the sizes
+    other = _all(_with(address), _link("to-size", **keys(address)))
+    assert _pair(first, tmp_path / "other", other, _retype(address)) == []
+
+
+@pytest.mark.parametrize(
+    ("edit", "element"),
+    [
+        (
+            lambda data: data["concepts"].append(
+                {
+                    "id": "sent_values",
+                    "meaning": "As sent.",
+                    "values_table": {"entity": "qtrly", "columns": ["own_code", "sent"]},
+                }
+            ),
+            "concept sent_values",
+        ),
+        (
+            lambda data: _measure(data, "total_wages").update(
+                rollups=[
+                    {"hierarchy": "area_titles.in-state", "field": field}
+                    for field in ("own_code", "sent")
+                ]
+            ),
+            "measure total_wages",
+        ),
+    ],
+    ids=["values table", "rollup"],
+)
+def test_a_field_of_a_values_table_or_a_rollup_is_compared(
+    first: Path, tmp_path: Path, edit: Edit, element: str
+) -> None:
+    sent = _next(first, tmp_path / "v1", QTRLY, _with("sent"))
+    found = _pair(sent, tmp_path, edit, _retype("sent"), LAYER)
+    assert [(c.kind, c.element, c.what) for c in found] == [
+        (changes.MEANING, f"field qtrly.sent (named by {element})", "type")
+    ]
+
+
+def _repeat(address: str) -> Edit:
+    def edit(data: dict[str, Any]) -> None:
+        (field,) = [f for f in data["fields"] if (f.get("path") or f["name"]) == address]
+        field["repeated"] = not field.get("repeated", False)
+
+    return edit
+
+
+def _concept(name: str, address: str) -> Edit:
+    concept = {"id": name, "meaning": "As sent.", "field": f"qtrly.{address}"}
+    return lambda data: data["concepts"].append(concept)
+
+
+ITEMS = _all(*map(_with, ("items", "items.part", "items.part.code", "items.price")))
+
+
+@pytest.mark.parametrize("address", ["items", "items.part"])
+def test_an_array_that_comes_to_hold_a_named_field_is_listed(
+    first: Path, tmp_path: Path, address: str
+) -> None:
+    """A row then has many values of the named field, or none (D-057)."""
+    fields = _next(first, tmp_path / "v1", QTRLY, ITEMS)
+    concept = _concept("sent", "items.part.code")
+    element = f"field qtrly.{address} (holds a field named by concept sent)"
+    assert _pair(fields, tmp_path, concept, _repeat(address), LAYER) == [
+        changes.Change(changes.MEANING, "employment-wages", element, "repeated", "false", "true")
+    ]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        _retype("items"),
+        _repeat("items.price"),
+        lambda data: data["fields"][-4].update(repeated=False),
+    ],
+    ids=["another type", "an array beside", "the default written out"],
+)
+def test_nothing_else_of_a_field_that_holds_a_named_one_is_compared(
+    first: Path, tmp_path: Path, edit: Edit
+) -> None:
+    fields = _next(first, tmp_path / "v1", QTRLY, ITEMS)
+    assert _pair(fields, tmp_path, _concept("sent", "items.part.code"), edit, LAYER) == []
+
+
+def test_an_array_that_holds_fields_of_several_elements_names_them_all(
+    first: Path, tmp_path: Path
+) -> None:
+    fields = _next(first, tmp_path / "v1", QTRLY, ITEMS)
+    both = _all(
+        _concept("sent", "items.part.code"),
+        _concept("again", "items.part.code"),
+        _concept("price", "items.price"),
+    )
+    (found,) = _pair(fields, tmp_path, both, _repeat("items"), LAYER)
+    holds = "holds a field named by concept again, concept price, concept sent"
+    assert found.element == f"field qtrly.items ({holds})"
+
+
+def test_a_field_that_left_says_nothing_of_the_array_around_it(first: Path, tmp_path: Path) -> None:
+    """The line that it left says more."""
+
+    def leave(data: dict[str, Any]) -> None:
+        data["fields"] = [f for f in data["fields"] if f.get("path") != "items.price"]
+
+    fields = _next(first, tmp_path / "v1", QTRLY, ITEMS)
+    concept = _next(fields, tmp_path / "v1n", LAYER, _concept("price", "items.price"))
+    new = _next(concept, tmp_path / "v2", QTRLY, _all(_repeat("items"), leave))
+    assert [(c.element, c.what) for c in changes.compare(new, concept)[2]] == [
+        ("field qtrly.items.price (named by concept price)", "no longer in the entity")
+    ]
+
+
+@pytest.mark.parametrize("came", [True, False])
+def test_an_array_that_one_release_does_not_list_is_said_to_be_so(
+    first: Path, tmp_path: Path, came: bool
+) -> None:
+    """Nothing wrote that it was no array."""
+    without = _next(first, tmp_path / "v1", QTRLY, _with("items.sku"))
+    without = _next(without, tmp_path / "v1n", LAYER, _concept("sent", "items.sku"))
+    listed = _next(without, tmp_path / "v2n", QTRLY, _with("items", repeated=True))
+    old, new = (without, listed) if came else (listed, without)
+    (found,) = changes.compare(new, old)[2]
+    assert found.element == "field qtrly.items (holds a field named by concept sent)"
+    said = ("(not listed)", "true")
+    assert (found.what, (found.before, found.after)) == ("repeated", said if came else said[::-1])
+
+
+def test_a_named_field_that_comes_to_say_it_is_no_array_is_no_change(
+    first: Path, tmp_path: Path
+) -> None:
+    def state(data: dict[str, Any]) -> None:
+        _named_field(data)["repeated"] = False
+
+    stated = _next(first, tmp_path / "v1", QTRLY, state)
+    assert changes.compare(stated, first)[2] == changes.compare(first, stated)[2] == []
+
+
+def test_an_array_that_is_named_itself_is_listed_once(first: Path, tmp_path: Path) -> None:
+    fields = _next(first, tmp_path / "v1", QTRLY, ITEMS)
+    both = _all(_concept("sent", "items"), _concept("sent_price", "items.price"))
+    (found,) = _pair(fields, tmp_path, both, _repeat("items"), LAYER)
+    assert (found.element, found.what) == ("field qtrly.items (named by concept sent)", "repeated")
+
+
+def _ruled(rule: str | None, **item: Any) -> Edit:
+    """States the current-row rule of an entity on the item of the layer."""
+
+    def edit(data: dict[str, Any]) -> None:
+        next(e for e in data["entities"] if e["entity"] == "qtrly").update(
+            {"current_row_rule": rule, **item}
+        )
+
+    return edit
+
+
+def _with_rule(first: Path, tmp_path: Path, address: str, rule: str) -> Path:
+    def key(data: dict[str, Any]) -> None:
+        data["keys"]["current_row_rule"] = rule
+
+    return _next(first, tmp_path / "ruled", QTRLY, _all(_with(address), key))
+
+
+@pytest.mark.parametrize("address", ["sent", "meta.sent"])
+def test_a_field_the_current_row_rule_names_is_compared(
+    first: Path, tmp_path: Path, address: str
+) -> None:
+    rule = f"{address} IS NULL"
+    ruled = _with_rule(first, tmp_path, address, rule)
+    assert _pair(ruled, tmp_path, _ruled(rule), _retype(address), LAYER) == [
+        changes.Change(
+            changes.MEANING,
+            "employment-wages",
+            f"field qtrly.{address} (named by current-row rule of qtrly)",
+            "type",
+            "VARCHAR",
+            "INTEGER",
+        )
+    ]
+
+
+def test_a_field_of_the_rule_that_left_the_entity_is_listed(first: Path, tmp_path: Path) -> None:
+    """The gate does not ask that the entity lists the fields of its rule."""
+
+    def leave(data: dict[str, Any]) -> None:
+        data["fields"].remove(_named_field(data, "sent"))
+
+    ruled = _with_rule(first, tmp_path, "sent", "qtrly.sent IS NULL")
+    (found,) = _pair(ruled, tmp_path, _ruled("qtrly.sent IS NULL"), leave, LAYER)
+    assert (found.kind, found.what) == (changes.MEANING, "no longer in the entity")
+    assert found.element == "field qtrly.sent (named by current-row rule of qtrly)"
+
+
+@pytest.mark.parametrize("rows", ["all_versions", "picked_by_join"])
+def test_a_layer_that_reads_by_no_rule_reads_no_field_of_it(
+    first: Path, tmp_path: Path, rows: str
+) -> None:
+    ruled = _with_rule(first, tmp_path, "sent", "sent IS NULL")
+    assert _pair(ruled, tmp_path, _ruled(None, rows=rows), _retype("sent"), LAYER) == []
+
+
+def test_a_field_of_another_entity_that_the_rule_reads_is_compared(
+    first: Path, tmp_path: Path
+) -> None:
+    """The layer needs no join to it, and does not hold it."""
+    rule = "own_code IN (SELECT s.size_code FROM size_titles s WHERE s.size_title IS NOT NULL)"
+    old = _next(first, tmp_path / "ruled", LAYER, _ruled(rule))
+    sizes = "physical/entities/size_titles.yaml"
+    new = _next(old, tmp_path / "new", sizes, _retype("size_title"))
+    assert changes.compare(new, old)[2] == [
+        changes.Change(
+            changes.MEANING,
+            "employment-wages",
+            "field size_titles.size_title (named by current-row rule of qtrly)",
+            "type",
+            "VARCHAR",
+            "INTEGER",
+        )
+    ]
+
+
+def test_a_field_the_rule_reads_of_an_entity_that_left_the_layer_is_compared(
+    first: Path, tmp_path: Path
+) -> None:
+    """The line about the entity does not say that the rule still reads it."""
+
+    def leave(data: dict[str, Any]) -> None:
+        data["entities"] = [e for e in data["entities"] if e["entity"] != "area_titles"]
+
+    rule = _ruled("area_fips IN (SELECT a.area_fips FROM area_titles a WHERE a.area_title <> '')")
+    old = _next(first, tmp_path / "ruled", LAYER, rule)
+    left = _next(old, tmp_path / "left", LAYER, leave)
+    areas = "physical/entities/area_titles.yaml"
+    found = changes.compare(_next(left, tmp_path / "new", areas, _retype("area_title")), old)[2]
+    assert [(c.kind, c.element, c.what) for c in found] == [
+        (changes.REMOVED, "entity area_titles", "no longer in the layer"),
+        (
+            changes.MEANING,
+            "field area_titles.area_title (named by current-row rule of qtrly)",
+            "type",
+        ),
+    ]
+
+
+def test_the_rule_and_the_key_of_the_newer_release_say_which_fields_are_read(
+    first: Path, tmp_path: Path
+) -> None:
+    """A field that only the older ones name is read no more."""
+
+    def keyed(address: str) -> Edit:
+        return lambda data: data["keys"].update(unique=[[address]])
+
+    names = ("rule_was", "rule_is", "key_was", "key_is")
+    old = _next(first, tmp_path / "v1", QTRLY, _all(*map(_with, names), keyed("key_was")))
+    old = _next(old, tmp_path / "v1r", LAYER, _ruled("rule_was IS NULL"))
+    new = _next(old, tmp_path / "v2", QTRLY, _all(*map(_retype, names), keyed("key_is")))
+    new = _next(new, tmp_path / "v2r", LAYER, _ruled("rule_is IS NULL"))
+    found = changes.compare(new, old)[2]
+    assert [c.element for c in found if c.what == "type"] == [
+        "field qtrly.key_is (named by key of qtrly)",
+        "field qtrly.rule_is (named by current-row rule of qtrly)",
+    ]
+
+
+# "x" is a text in MySQL and a name elsewhere
+MYSQL = '"x" = 1 OR `valid_to` IS NULL'
+
+
+@pytest.mark.parametrize(
+    ("source", "rule", "found"),
+    [
+        ({"engine": "mysql"}, MYSQL, {("genre", "valid_to")}),
+        ({"engine": "a-new-one", "dialect": "mysql"}, MYSQL, {("genre", "valid_to")}),
+        ({"engine": "a-new-one"}, "valid_to IS NULL", {("genre", "valid_to")}),
+        ({"engine": "mysql"}, None, set()),
+        ({"engine": "mysql"}, 7, set()),
+    ],
+)
+def test_a_rule_is_read_in_the_dialect_of_the_newer_source(
+    source: dict[str, str], rule: Any, found: set[tuple[str, str]]
+) -> None:
+    fields = [{"name": "valid_to"}, {"name": "x"}]
+    genre = {"physical_name": "genre", "source": "shop", "fields": fields}
+    old, new = (
+        changes.Release(Path(), {}, {}, {"genre": genre}, {}, {"shop": read})
+        for read in ({"engine": "duckdb"}, source)
+    )
+    assert changes._rule_refs("genre", rule, old, new) == found
+
+
+@pytest.mark.parametrize("address", ["sent", "meta.sent"])
+@pytest.mark.parametrize(
+    "keys",
+    [
+        lambda a: {"primary": [a]},
+        lambda a: {"unique": [["area_fips"], ["own_code", a]]},
+        lambda a: {"versions": "per_change", "version_of": [a]},
+    ],
+    ids=["primary", "unique", "version_of"],
+)
+def test_a_field_a_key_names_is_compared(
+    first: Path, tmp_path: Path, keys: Callable[[str], dict[str, Any]], address: str
+) -> None:
+    def key(data: dict[str, Any]) -> None:
+        data["keys"].update(keys(address))
+
+    (found,) = _pair(first, tmp_path, _all(_with(address), key), _retype(address))
+    assert (found.kind, found.what) == (changes.MEANING, "type")
+    assert found.element == f"field qtrly.{address} (named by key of qtrly)"
 
 
 @pytest.mark.parametrize("thing", [None, ["GenreId"]], ids=["no thing", "version_of"])

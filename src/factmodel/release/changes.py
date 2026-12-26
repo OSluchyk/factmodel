@@ -19,10 +19,13 @@ from pathlib import Path
 from typing import Any
 
 import sqlglot
+from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
+from factmodel.adapters.base import AdapterError, dialect_for
 from factmodel.gate.runner import GateContext, on_one_line
 from factmodel.model import joins, uses
+from factmodel.release import rule_fields
 
 REMOVED = "removed"
 MEANING = "same ID, other meaning"
@@ -53,13 +56,16 @@ COMPUTED = frozenset(
 SOURCE_KEYS = ("engine", "dialect")
 # what picks the rows of an entity of a layer that does not say it (vocabulary layer_rows)
 ROWS = "current"
+# keys of a relationship that name a field of its source: the one that picks the target of a
+# row, and the one that holds the first period of a self-reference
+SOURCE_FIELDS = ("discriminator", "first_period")
 # keys of an entity file that say what the data holds; see _keys
 STATEMENTS = ("keys",)
 NOT_COMPARED = (
     "the data and every probe result",
     "evidence records, findings, escalations and decisions",
     "the corpus and the accepted run of a layer",
-    "fields of an entity that no kept measure, concept or join names",
+    "fields of an entity that no kept measure, concept, join, current-row rule or key names",
     "the pin of a source",
     "derived files (generated/)",
     "a key whose meaning changed between two framework versions",
@@ -263,11 +269,12 @@ def _columns(text: str) -> set[tuple[str, str]]:
         tree = sqlglot.parse_one(text)
     except (SqlglotError, RecursionError):
         return set()
-    return {(c.table, c.name) for c in tree.find_all(sqlglot.exp.Column) if c.table}
+    return {(c.table, c.name) for c in tree.find_all(exp.Column) if c.table}
 
 
 def _refs(element: dict[str, Any]) -> set[tuple[str, str]]:
-    """Every (entity, field address) a measure, a concept or a relationship names."""
+    """Every (entity, field address) a measure or a concept names, and the condition of a
+    relationship."""
     out: set[tuple[str, str]] = set()
     for key in SQL:
         if isinstance(element.get(key), str):
@@ -282,7 +289,42 @@ def _refs(element: dict[str, Any]) -> set[tuple[str, str]]:
             out.add(uses.split(text))
     grain = element.get("grain") or {}
     out |= {(str(grain.get("entity")), str(f)) for f in grain.get("fields") or []}
+    out |= {(str(grain.get("entity")), str(r.get("field"))) for r in element.get("rollups") or []}
+    table = element.get("values_table") or {}
+    out |= {(str(table.get("entity")), str(c)) for c in table.get("columns") or []}
     return out
+
+
+def _join_refs(join: str, relationship: dict[str, Any]) -> set[tuple[str, str]]:
+    """Every (entity, field address) a kept join names: in its condition, or in the condition of
+    each target of a set, and in the keys that name a field of its source."""
+    out = _refs(relationship)
+    conditions = relationship.get("join")
+    if isinstance(conditions, dict):
+        out = out.union(*(_columns(str(text)) for text in conditions.values()))
+    source = join.partition(".")[0]
+    return out | {(source, str(relationship[k])) for k in SOURCE_FIELDS if relationship.get(k)}
+
+
+def _key_refs(entity: str, document: dict[str, Any]) -> set[tuple[str, str]]:
+    """Every (entity, field address) that the keys of an entity name."""
+    keys = document.get("keys") or {}
+    lists = [keys.get("primary"), keys.get("version_of"), *(keys.get("unique") or [])]
+    return {(entity, str(address)) for fields in lists for address in fields or []}
+
+
+def _rule_refs(entity: str, rule: Any, old: Release, new: Release) -> set[tuple[str, str]]:
+    """Every (entity, field address) that a current-row rule names, read in the dialect of the
+    source as its probe reads it. The gate does not ask that an entity lists the fields of its
+    rule, so one that left is found by the previous release."""
+    if not isinstance(rule, str):
+        return set()
+    source = new.sources.get(str(new.entities.get(entity, {}).get("source")), {})
+    try:
+        dialect = dialect_for(source.get("engine"), source.get("dialect"))
+    except AdapterError:
+        dialect = None
+    return rule_fields.fields(rule, entity, dialect, old.entities, new.entities)
 
 
 def _field(release: Release, entity: str, address: str) -> dict[str, Any] | None:
@@ -297,9 +339,16 @@ def _field(release: Release, entity: str, address: str) -> dict[str, Any] | None
 def _field_changes(
     layer: str, named: dict[tuple[str, str], list[str]], old: Release, new: Release
 ) -> list[Change]:
-    """The changes of every field that a kept measure, concept or join names, each field once,
-    with the elements that name it."""
+    """The changes of every field that a kept measure, concept, join, current-row rule or key
+    names, each field once, with what names it. Of a field that holds a named one, only whether
+    it is an array is compared: that says how many values of the named one a row has (D-057)."""
+
+    def array(field: dict[str, Any] | None) -> bool:
+        """A field that does not say it is none (D-057)."""
+        return bool(field and field.get("repeated"))
+
     out = []
+    around: dict[tuple[str, str], list[str]] = {}
     for (entity, name), elements in sorted(named.items()):
         before, after = _field(old, entity, name), _field(new, entity, name)
         if before is None:
@@ -308,7 +357,18 @@ def _field_changes(
         if after is None:
             out.append(Change(MEANING, layer, element, "no longer in the entity"))
             continue
-        out += _keys(layer, element, before, after, skip=("name", "path"))
+        same = ["repeated"] if array(before) == array(after) else []
+        out += _keys(layer, element, before, after, skip=["name", "path", *same])
+        steps = name.split(".")
+        for end in range(1, len(steps)):
+            around.setdefault((entity, ".".join(steps[:end])), []).extend(elements)
+    for (entity, name), elements in sorted(around.items()):
+        was, now = (_field(r, entity, name) for r in (old, new))
+        if array(was) != array(now) and (entity, name) not in named:
+            holds = f"holds a field named by {', '.join(sorted(set(elements)))}"
+            element = f"field {entity}.{name} ({holds})"
+            said = [_shown(array(f)) if f else "(not listed)" for f in (was, now)]
+            out.append(Change(MEANING, layer, element, "repeated", *said))
     return out
 
 
@@ -413,6 +473,7 @@ def _layer(
     applied, applies = _hazards_on(old, active=False), _hazards_on(new, active=False)
     refs: set[str] = set()
     named: dict[tuple[str, str], list[str]] = {}
+    ruled: dict[tuple[str, str], list[str]] = {}
 
     def registered(element: str, ref: str) -> None:
         refs.add(ref)
@@ -449,6 +510,11 @@ def _layer(
                     out += _keys(layer, element, picked_old, picked_new, statements=STATEMENTS)
                     registered(element, name)
                     out += _source(layer, element, e_old.get("source"), e_new, old, new)
+                    # the rule of the layer: null where the layer reads by none (D-053, D-063)
+                    for ref in _rule_refs(name, now_item.get("current_row_rule"), old, new):
+                        ruled.setdefault(ref, []).append(f"current-row rule of {name}")
+                    for ref in _key_refs(name, e_new):
+                        named.setdefault(ref, []).append(f"key of {name}")
                 else:
                     for ref in _refs(after[name]):
                         named.setdefault(ref, []).append(element)
@@ -472,11 +538,13 @@ def _layer(
             if _repeats_source(r_old) != _repeats_source(r_new):
                 found = [replace(c, kind=MEANING) if c.what == "expected" else c for c in found]
             out += found
-            for ref in _refs(r_new):
+            for ref in _join_refs(join, r_new):
                 named.setdefault(ref, []).append(element)
             registered(element, join)
     gone = {c.element.removeprefix("entity ") for c in out if c.kind == REMOVED}
     kept_fields = {ref: by for ref, by in named.items() if ref[0] not in gone}
+    for ref, by in ruled.items():  # a rule may read an entity that the layer does not hold
+        kept_fields.setdefault(ref, []).extend(by)
     out += _field_changes(layer, kept_fields, old, new)
     listed, listed_now = _untested(layer, a), _untested(layer, b)
     kept = {

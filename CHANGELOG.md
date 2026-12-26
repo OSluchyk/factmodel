@@ -8,6 +8,19 @@ Newest first. Every entry says what changed and why.
 
   What changes for a model that exists: a record of this kind, written by hand or taken in before, no longer makes its field `measured`. `fact status` lists the field as `not run` with the reason `(the counts of its record contradict each other)`; run the probe and take the result in. The gate does not fail for it. A probe that `fact probe generate` writes returns no such counts, and no record of the three examples holds any. No schema change.
 
+- **The list of changes between two releases names a changed field that a layer reads through its current-row rule, a key, a discriminator or a set of targets (#232).** The type of `valid_to` went from DATE to VARCHAR under the rule `valid_to IS NULL`, and the list said `no change of the classes compared`. Now it reads `field genre.valid_to (named by current-row rule of genre): type`. Compared from now on:
+
+  - The fields of the current-row rule a layer applies, those of another entity that a subquery of it reads among them: `field track.composer (named by current-row rule of genre)`. An entity read with `rows: all_versions` or `picked_by_join` has none.
+  - The fields of `keys.primary`, `keys.unique` and `keys.version_of` of an entity of the layer, `named by key of genre`.
+  - More of what a kept join, concept or measure names. The last line of the list promised these fields and the list missed them: the `discriminator` and the `first_period` of a relationship, the condition of each target when `to` is a set, the columns of a values table bound to an entity and the field of a rollup.
+  - Whether a field around a named nested one is an array, because a row then holds many values of the named one (D-057): `field track.items (holds a field named by concept sku): repeated`. Nothing else of the field around it is compared.
+
+  The last line of the list and `docs/guarantees.md` say which fields are still left out. A column of a rule belongs to the nearest table that holds it, as in SQL. Where the text does not say whose it is, every entity of the rule that lists it counts. The gate does not refuse a rule that does not parse; of such a rule each word that is a field counts.
+
+  A field that comes to say `repeated: false` is no longer listed under `same ID, other meaning`: that is what a field without the key says.
+
+  What changes for a model that exists: a list may hold more lines, and a line about a field that is part of a key names the key too. Over the 21 pairs of successive models in the history of the three examples no list holds one line more. No verdict and no exit code changes, no schema change.
+
 - **Both exports write the roles of a layer (D-063, #17).** `fact export` refused a layer that reads an entity in a role. Now each role is a table of its own in the other tool, with the rows the layer gives it.
 
   In dbt a role is a semantic model over a dbt model of the same name, which the export writes: `current_person.sql` keeps the rows of the current-row rule, `person_version.sql` every row. So the amount of visits by the state of a person now and by the state on the day are two answers of one MetricFlow project. The key of a person is unique in a role that applies the rule where the `current_row_ties` probe of the entity is measured. In a layer with roles a join may repeat conditions of the rule beside its equality, as `visit.person_id = person.person_id AND person.valid_to IS NULL`: the dbt model holds them already, so the join is exported. In Ossie a role is a dataset over the table of its entity. Ossie datasets have no filter, so the rows a role stands for are text in `ai_context` and keys in `custom_extensions`, and a note per role says that a tool which reads neither counts every row.

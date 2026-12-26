@@ -134,6 +134,7 @@ CODES = {
     "named-finding-missing": ["unknown_register_id"],
     "duplicate-key": ["yaml"],
     "evidence-not-finite": ["non_finite_measurement"],
+    "join-compares-nothing": ["nothing_compared"],
     "key-not-unique-unique-basis": ["residue", "non_unique_target"],
     "layer-accepted-inconsistent": ["inconsistent_accepted"] * 2,
     "layer-accepted-no-fingerprint": ["no_fingerprint"],

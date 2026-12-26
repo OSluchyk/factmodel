@@ -12,6 +12,14 @@ Newest first. Every entry says what changed and why.
 
   Fixed on the way: in a layer with roles, a join of one field with one field lost its text where a field was nested (`visit.payload.sk = person.sk`) or the id of an entity had a hyphen, and the exports wrote a join by a field that is not there, or none.
 
+- **`fact check` stops a join that compares nothing between its two tables (D-067, #194).** `track.GenreId > 0 AND genre.GenreId > 0` names both tables, and no condition of it reads both, so every track that passes meets every genre that passes. In the seeded Chinook example each of the 8 genres then gets all sales of tracks with a genre, 2,130.33, and their sum is 17,042.64 for 2,156.07 sold. The gate passed. Now the stage `references` fails with the new code `nothing_compared`: `join '...': no condition of the join compares track with genre; write one that reads a field of each, such as track.<field> = genre.<field>`. It does so for every relationship of the model, in a layer or not: a draft entity, each join of a target set, a self-reference in which no condition holds one row against another, and a join written on an `unresolved` relationship, which may leave `join` out.
+
+  What changes for a model that exists: one that holds such a join passed and now fails `fact check`, and `fact project`, `fact release` and `fact sync --against` refuse it. A release that holds one fails `fact check --release`, also when an older version wrote it. `fact migrate` does not name the join, nor, until it is changed, the layers that a rule of the stage `layers` stops: run `fact check` first.
+
+  A join to one fixed row is stopped too, though its rows are right: in `track.GenreId > 0 AND genre.GenreId = 1` the gate cannot tell whether one row or many have that value. Keep both conditions and let the source name the value: `track.GenreId > 0 AND genre.GenreId = 1 AND CASE WHEN track.GenreId > 0 THEN 1 END = genre.GenreId`. The rows are the same, and the join gets both of its probes, so the one row is counted and not assumed. Without the filter of the target `fan_out` counts the rows of every value of the field, and a right join can read as out of range. For one value on both ends (`a.kind = 1 AND b.kind = 1`) add `AND a.kind = b.kind`.
+
+  A join with one condition that reads both ends, in any form, passes as before; whether it is the right condition is for the probes to say. No join of the examples and of the other hard cases is of this form, and no schema changes.
+
 - **The list of changes between two releases names a changed field that a layer reads through its current-row rule, a key, a discriminator or a set of targets (#232).** The type of `valid_to` went from DATE to VARCHAR under the rule `valid_to IS NULL`, and the list said `no change of the classes compared`. Now it reads `field genre.valid_to (named by current-row rule of genre): type`. Compared from now on:
 
   - The fields of the current-row rule a layer applies, those of another entity that a subquery of it reads among them: `field track.composer (named by current-row rule of genre)`. An entity read with `rows: all_versions` or `picked_by_join` has none.
@@ -82,7 +90,7 @@ Newest first. Every entry says what changed and why.
 
   `fact export --target dbt` reads `fact status`, so a file it wrote for a model with such a join may change. The current-row rule of another entity did not read as measured, because nothing did, and the key it keeps to one row was written as `foreign` with the note that it repeats. It is `unique` now, as it is in a model without such a join.
 
-  The gate does not stop such a join: `fact check` passes as before. A defect fix (D-018), no schema change.
+  A defect fix (D-018), no schema change. What the gate says of such a join is the entry on D-067 above.
 
 - **A formula in the dbt export reads the metrics of its own entity, or is not exported (#218).** A formula (`aggregation: none`, as in `SUM(invoice_line.UnitPrice) * 2`) becomes a derived metric over the metrics of its aggregates. The export looked for those metrics by the text of the aggregate without the entity, so where `track` has a `UnitPrice` too it could take the metric of `track`. MetricFlow then answered 140 where the layer gives 20, and no note said so. Now an aggregate is read only from a measure of the entity the formula has as its grain.
 

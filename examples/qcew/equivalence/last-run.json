@@ -79,7 +79,7 @@
       "fingerprint": {
         "consumer": "dd689d1bd06ddeb274654078b016981aef90ccc67bb2d304e2b32bef68acfacd",
         "corpus": "f3904d7a12a19c4f606dc86187a3270215b3bcc72e3d942f99b60d95a7efaa64",
-        "layer": "302452cf7037e43b16b091f74f7ec6b7fbcc954dd82fdf232c1ed236cc705129",
+        "layer": "70510b908d1fb0463bbd15c6c0b2c4064c85b2ba9e167eaab4b9e3df36994b36",
         "physical": "47f2eba90deaf4671f137aec38a54aac58e0cbafeec325f0f8c362dc39711b82",
         "scheme": 1
       },
@@ -301,7 +301,7 @@
         }
       },
       "proven": true,
-      "ran_on": "2026-12-22",
+      "ran_on": "2026-12-24",
       "share": 1.0,
       "source": "qcew-sqlite",
       "threshold": 0.9,

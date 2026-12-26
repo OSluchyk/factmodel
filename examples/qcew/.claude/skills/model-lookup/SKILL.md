@@ -18,7 +18,7 @@ You read a release (or a model repository) as a consumer: you write SQL, a promp
 
 1. Check what you read: `fact check --release <dir>` must pass; `cat <dir>/VERSION` gives the release, the source commit and the schema version to pin. A line `not checked: ... (the release was written by framework ...)` means another version of the framework wrote the release: its derived files were not compared with what your version derives. The release is still read; to check those files too, run the check with the version `VERSION` names. When you move from one release to a newer one, run `fact check --release <new dir> --previous <old dir>` and read the list under `CHANGES` first: an element under `removed` or `same ID, other meaning` changes what your queries return. `no change of the classes compared` does not say that the data is the same.
 2. The layer, resolved: `fact lookup --root <dir> --layer <id>`. It prints:
-   - each entity with its physical name, current-row rule and default filters;
+   - each entity with its physical name, current-row rule (or the join that picks its rows) and default filters;
    - each relationship key with its join condition, cardinality and mechanism;
    - each concept (required ones marked) with its predicate, value list or distinct rule;
    - each measure with aggregation, expression, grain, time, suppressed handling, companion, and the quote of its formula source;
@@ -30,6 +30,7 @@ You read a release (or a model repository) as a consumer: you write SQL, a promp
 
 ## Rules
 
+- Apply the current-row rule of every entity that lists one. An entity whose line says `rows picked by <join>` has none in this layer: read it through that join only, never alone (D-053). A line `<role> (role of <entity>)` is one of the ways the layer reads that entity: give the table the role as its alias, and apply the rows, the joins and the filters of that line to it alone.
 - Apply every required concept and every default filter the layer lists; a measure with `suppressed: exclude` reports its companion next to it.
 - Never join through an `unresolved` relationship and never sum a measure whose aggregation is `none`.
 - A fact you cannot find in the release is not in the model: ask the owner, never guess.

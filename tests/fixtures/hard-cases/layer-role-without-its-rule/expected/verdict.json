@@ -1,0 +1,9 @@
+{
+  "failed": [
+    "layers"
+  ],
+  "project": "written",
+  "status_contains": [
+    "without the rule: by-title-now: current_area: it is read, and no condition is on a field of its current-row rule"
+  ]
+}

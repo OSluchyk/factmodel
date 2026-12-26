@@ -5,7 +5,7 @@ the value tables a request needs)."""
 
 from collections.abc import Sequence
 
-from factmodel.core import fan_out
+from factmodel.core import fan_out, roles
 from factmodel.core.derived import LAYER_JOINS, shipped_unmatched, unmatched
 from factmodel.model.loader import Model
 
@@ -29,6 +29,7 @@ def _unmatched_line(
     """The rows of each side that find no row on the other, as ``joins.tsv`` holds them: from
     the evidence where the folder has ``evidence/``, else from the layer's shipped
     ``generated/joins.tsv`` (a release that does not export the evidence, issue #49)."""
+    ref = model.origin(ref)
     if (model.root / "evidence").is_dir():
         found, missing = unmatched(model, ref), "no join_match evidence"
     else:
@@ -48,20 +49,30 @@ def layer(model: Model, layer_id: str) -> list[str]:
     if found is None:
         raise LookupError_(f"layer {layer_id!r} not found")
     out = [f"layer {found.id} ({found.status}): {found.purpose}", f"consumer: {found.consumer}"]
+    layer_path = next((f.path for f in model.files if f.obj is found), "")
+    names = {e.name: e.entity for e in found.entities if e.role}
+    model, found = roles.view(model, found)
     out.append("entities:")
     for item in found.entities:
         entity = model.entities.get(item.entity)
         physical = entity.physical_name if entity else "?"
         filters = ", ".join(item.default_filters or []) or "-"
         rule = item.current_row_rule or "none"
-        out.append(f"  {item.entity} = {physical}; current row: {rule}; default filters: {filters}")
+        if item.picked_by_join:
+            by = ", ".join(fan_out.joins_to(model, found, item.entity)) or "no join of the layer"
+            rule = f"{rule}, rows picked by {by}"
+        elif item.all_versions:
+            rule = f"{rule}, every version is read"
+        role = f" (role of {names[item.entity]})" if item.entity in names else ""
+        out.append(
+            f"  {item.entity}{role} = {physical}; current row: {rule}; default filters: {filters}"
+        )
     out.append("joins:")
-    layer_path = next((f.path for f in model.files if f.obj is found), "")
-    for ref in found.joins or []:
+    for ref in found.join_names:
         pair = model.relationships.get(ref)
         if pair is not None:
             rel = pair[1]
-            out.append(f"  {ref}: {rel.join} ({rel.cardinality}, {rel.mechanism})")
+            out.append(f"  {ref}: {rel.join} ({rel.cardinality_text}, {rel.mechanism})")
             out.append(f"    {_unmatched_line(model, layer_path, ref, pair[0].id, rel.targets)}")
     out.append("concepts:")
     for concept in found.concepts or []:
@@ -81,6 +92,7 @@ def layer(model: Model, layer_id: str) -> list[str]:
     out.append("measures:")
     repeated = fan_out.measures(model, found)
     answers = fan_out.answers(model, found)
+    other_grain = fan_out.at_another_grain(model, found)
     for measure in found.measures or []:
         grain = f"{measure.grain.entity}({', '.join(measure.grain.fields)})"
         extra = []
@@ -104,6 +116,12 @@ def layer(model: Model, layer_id: str) -> list[str]:
                 for a in answers
                 if a.measure == measure.id
             ]
+        extra += [
+            f"reads {o.entity} and no field of its grain {o.grain}: {o.text}, so it may "
+            f"count one row of {o.entity} many times: {o.answer}"
+            for o in other_grain
+            if o.measure == measure.id
+        ]
         out.append(
             f"  {measure.id}: {measure.aggregation}({measure.expression.strip()}) at {grain}"
         )
@@ -131,7 +149,8 @@ def entity(model: Model, entity_id: str) -> list[str]:
     for rel in found.relationships:
         status = f" [{rel.status}]" if rel.status else ""
         out.append(
-            f"  {found.id}.{rel.key} -> {rel.to}{status}: {rel.join or '-'} ({rel.cardinality})"
+            f"  {found.id}.{rel.key} -> {rel.to}{status}: {rel.join or '-'} "
+            f"({rel.cardinality_text})"
         )
     return out
 

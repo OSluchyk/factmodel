@@ -68,6 +68,10 @@ class RunResult:
     threshold: float = DEFAULT_THRESHOLD
     # what the corpus exercises of the layer (report only: no verdict reads it)
     coverage: tracing.Coverage | None = None
+    # item id -> how its reference reads an entity whose rows a join of the layer picks, where
+    # that is wrong or not verified; None when the layer has no such entity (D-062)
+    picked: "PickedReads | None" = None
+    roles: "RoleReads | None" = None
     # item id -> what only one side uses, for items that do not pass
     differences: dict[str, str] = field(default_factory=dict)
     # (kind, id) of the layer's untested entries (D-023), to mark them in the report
@@ -75,7 +79,8 @@ class RunResult:
     # measure id -> (aggregation, grain entity, the layer's joins that repeat its rows, the
     # hazards it names): what a consumer must not aggregate plainly (D-029; report only)
     repeating: dict[str, tuple[str, str, list[str], list[str]]] = field(default_factory=dict)
-    # what the layer states about each such measure and join (report only)
+    # what the layer states about each such measure and join: no outcome of the run reads it,
+    # the gate does for a reviewed layer (D-060)
     answers: list[fan_out.Answer] = field(default_factory=list)
     # the scheme and the four hashes of the files the run read (D-027)
     fingerprint: dict[str, Any] | None = None
@@ -545,9 +550,98 @@ def _drops(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
     return ItemResult(item.id, item.mode, "error", detail)
 
 
+def _unpicked(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
+    """A reference that reads an entity whose rows a join of the layer picks, and in some place
+    not through that join, reads every version of it there: the item is an error, whatever the
+    consumer gives and whatever the query aggregates (D-062, D-068)."""
+    if not traced.unpicked:
+        return None
+    detail = "the reference misses the join that picks its rows: " + "; ".join(traced.unpicked)
+    return ItemResult(item.id, item.mode, "error", detail)
+
+
+def _unnamed(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
+    """A reference that reads an entity the layer reads in several roles, under a name that is
+    none of them, does not say which rows it means: the item is an error (D-063)."""
+    if not traced.no_role:
+        return None
+    detail = "the reference does not say in which role it reads: " + "; ".join(traced.no_role)
+    return ItemResult(item.id, item.mode, "error", detail)
+
+
+def _unruled(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
+    """A reference that reads a role with a current-row rule and no condition on a field of that
+    rule reads every row of the table: the item is an error (D-063)."""
+    if not traced.no_rule:
+        return None
+    detail = "the reference misses the rule that picks its rows: " + "; ".join(traced.no_rule)
+    return ItemResult(item.id, item.mode, "error", detail)
+
+
 def _unsound(item: CorpusItem, traced: tracing.Trace) -> ItemResult | None:
-    """The error of an item whose reference is no answer of the platform (D-029, D-034)."""
-    return _repeats(item, traced) or _drops(item, traced)
+    """The error of an item whose reference is no answer of the platform (D-029, D-034,
+    D-062, D-063)."""
+    return (
+        _unnamed(item, traced)
+        or _unruled(item, traced)
+        or _unpicked(item, traced)
+        or _repeats(item, traced)
+        or _drops(item, traced)
+    )
+
+
+@dataclass(frozen=True)
+class PickedReads:
+    """How the references of a corpus read the entities whose rows a join of the layer picks
+    (D-062). An item that is in neither map reads each such entity through its join as the
+    layer declares it and keeps no row the join leaves out (D-066), or reads none."""
+
+    entities: dict[str, str]  # entity -> the join that picks its rows, or '-' when not one does
+    items: int  # the items whose reference is in ``missing``, in ``unverified`` or as declared
+    missing: dict[str, tuple[str, ...]]  # item id -> '<join>: <why>'
+    unverified: dict[str, tuple[str, ...]]
+
+
+def picked_reads(
+    layer: Layer, model: Model, traced: dict[str, tracing.Trace]
+) -> PickedReads | None:
+    """``traced`` holds the trace of each item's reference. None when no join of the layer
+    picks the rows of an entity."""
+    entities = {}
+    for entity in tracing.picked_entities(layer):
+        refs = fan_out.joins_to(model, layer, entity)
+        entities[entity] = refs[0] if len(refs) == 1 else "-"
+    if not entities:
+        return None
+    missing = {k: t.unpicked for k, t in sorted(traced.items()) if t.unpicked}
+    unverified = {k: t.unverified for k, t in sorted(traced.items()) if t.unverified}
+    reading = {k for k, t in traced.items() if entities.keys() & set(t.entities)}
+    return PickedReads(entities, len(reading | set(missing) | set(unverified)), missing, unverified)
+
+
+@dataclass(frozen=True)
+class RoleReads:
+    """How the references of a corpus read the roles of a layer (D-063). An item in no map names
+    the role of each table that has one, and applies the current-row rule of each role read by
+    it, or reads none."""
+
+    rules: dict[str, str]  # role -> its current-row rule, for each role read by one
+    unnamed: dict[str, tuple[str, ...]]  # item id -> '<entity>: <why>'
+    missing: dict[str, tuple[str, ...]]  # item id -> '<role>: <why>'
+    unverified: dict[str, tuple[str, ...]]
+
+
+def role_reads(layer: Layer, traced: dict[str, tracing.Trace]) -> RoleReads | None:
+    """``traced`` holds the trace of each item's reference. None when the layer names no role."""
+    if not layer.reads_by_role:
+        return None
+    items = sorted(traced.items())
+    return RoleReads(
+        {e.name: e.current_row_rule or "" for e in tracing.ruled_roles(layer)},
+        {k: t.no_role for k, t in items if t.no_role},
+        {k: t.no_rule for k, t in items if t.no_rule},
+        {k: t.rule_unverified for k, t in items if t.rule_unverified},
+    )
 
 
 def _cover(
@@ -562,6 +656,8 @@ def _cover(
         if (refs := fan_out.measures(model, s.layer).get(m.id))
     }
     result.answers = fan_out.answers(model, s.layer)
+    result.picked = picked_reads(s.layer, model, traced)
+    result.roles = role_reads(s.layer, traced)
     result.reasons = {(u.kind, u.id) for u in s.layer.untested or []}
     none_read = set(result.no_row())
     result.coverage = tracing.coverage(
@@ -792,6 +888,10 @@ def report(result: RunResult) -> str:
             lines.append(f"- {i.id}: differs from the reference in: {result.differences[i.id]}")
     if result.coverage is not None:
         lines += _coverage_lines(result.coverage, result.reasons)
+    if result.picked is not None:
+        lines += _picked_lines(result.picked)
+    if result.roles is not None:
+        lines += _role_lines(result.roles)
     if result.repeating:
         lines += [
             "",
@@ -812,8 +912,9 @@ def report(result: RunResult) -> str:
 
 
 def _answer_lines(answers: list[fan_out.Answer]) -> list[str]:
-    """What the layer states about each join that repeats a measure. Report only: no outcome,
-    share, verdict or gate code reads it."""
+    """What the layer states about each join that repeats a measure. No outcome, share or
+    verdict of the run reads it; the gate fails a reviewed layer on a pair with no answer
+    (D-060)."""
     if not answers:
         return []
     open_ = sum(1 for a in answers if not a.answered)
@@ -833,6 +934,66 @@ def _answer_lines(answers: list[fan_out.Answer]) -> list[str]:
     ]
     for a in sorted(answers, key=lambda a: (a.measure, a.join)):
         lines.append(f"| {a.measure} | {a.join} | {a.multiplier} | {a.text} |")
+    return lines
+
+
+def _picked_lines(picked: PickedReads) -> list[str]:
+    """How the references read each entity whose rows a join picks. An item without the join is
+    an error of the run; one that is not verified keeps its outcome (D-062)."""
+    pairs = ", ".join(f"{entity} by {ref}" for entity, ref in picked.entities.items())
+    lines = [
+        "",
+        "## Entities whose rows a join picks (D-062)",
+        "",
+        f"Picked: {pairs}. A reference reads such an entity through that join, as the layer "
+        "declares it. One that does not read the entity the join comes from is an error. One "
+        "that has the join in another form, that keeps rows the join leaves out (D-066), or that "
+        "the trace cannot read, is unverified: its outcome stands, and whether it reads the right "
+        "rows is not known.",
+        "",
+        f"References that read one: {picked.items}; without the join: {len(picked.missing)}; "
+        f"unverified: {len(picked.unverified)}",
+    ]
+    found = [
+        f"| {item_id} | {kind} | {'; '.join(why)} |"
+        for kind, items in (("without the join", picked.missing), ("unverified", picked.unverified))
+        for item_id, why in items.items()
+    ]
+    if found:
+        lines += ["", "| Item | Reference | Why |", "| --- | --- | --- |", *found]
+    return lines
+
+
+def _role_lines(roles: RoleReads) -> list[str]:
+    """How the references read the roles of the layer. An item that names no role, or leaves out
+    the rule of one, is an error of the run; one that is not verified keeps its outcome."""
+    rules = ", ".join(f"{role} by {rule}" for role, rule in roles.rules.items()) or "none"
+    lines = [
+        "",
+        "## Roles the layer reads an entity in (D-063)",
+        "",
+        "A reference names the role of a table by its alias. Where the layer reads the entity "
+        "more than once, an alias that is none of its roles is an error. A role read by a "
+        f"current-row rule: {rules}. A reference that reads one with no condition on a field of "
+        "its rule is an error. One that applies the rule in another form, that keeps rows the "
+        "rule leaves out, or that the trace cannot read, is unverified: its outcome stands, and "
+        "whether it reads the right rows is not known.",
+        "",
+        f"References that name no role: {len(roles.unnamed)}; without the rule: "
+        f"{len(roles.missing)}; unverified: {len(roles.unverified)}",
+    ]
+    kinds = (
+        ("no role", roles.unnamed),
+        ("without the rule", roles.missing),
+        ("unverified", roles.unverified),
+    )
+    found = [
+        f"| {item_id} | {kind} | {'; '.join(why)} |"
+        for kind, items in kinds
+        for item_id, why in items.items()
+    ]
+    if found:
+        lines += ["", "| Item | Reference | Why |", "| --- | --- | --- |", *found]
     return lines
 
 

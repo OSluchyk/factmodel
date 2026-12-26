@@ -1,0 +1,34 @@
+kind: entity
+id: areas
+physical_name: stats.areas
+source: stats-db
+grain: one row per change of an area
+class: reference
+status: draft
+keys:
+  primary:
+  - area_code
+  - valid_from
+  current_row_rule: valid_to IS NULL
+  versions: per_change
+  version_of:
+  - area_code
+evidence:
+- ev-confirmed
+fields:
+- name: area_code
+  type: TEXT
+  nullable: false
+  meaning: Area code.
+- name: area_title
+  type: TEXT
+  nullable: false
+  meaning: Area title.
+- name: valid_from
+  type: INTEGER
+  nullable: false
+  meaning: First year the row holds.
+- name: valid_to
+  type: INTEGER
+  nullable: true
+  meaning: First year the row no longer holds; null on the current row.

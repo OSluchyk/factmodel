@@ -77,6 +77,10 @@ _CLASSES: dict[str, tuple[str, ...]] = {
         "ENUM8",
         "ENUM16",
     ),
+    "uuid": (
+        "UUID",
+        "UNIQUEIDENTIFIER",  # the name SQL Server gives it
+    ),
     "date": ("DATE", "DATE32"),
     "time": ("TIME", "TIMETZ", "TIME_NS"),
     "timestamp": (
@@ -165,7 +169,6 @@ OTHER: tuple[str, ...] = (
     "UNION",  # one of several types, decided per value
     "UNKNOWN",  # the type is not known
     "USER-DEFINED",  # a type the engine's user defined
-    "UUID",  # an identifier with its own type; text or binary by engine
     "VECTOR",  # an embedding: an array of fixed length
     "XML",  # a document
     "YEAR",  # a year: neither a date nor a count

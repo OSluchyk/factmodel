@@ -12,7 +12,7 @@ REACH_HINT = "connect the entity to the anchor, or record an owner decision abou
 
 def _layer_entities(layer: Layer, relationships: dict[str, tuple[str, ...]]) -> set[str]:
     found: set[str] = set()
-    for ref in layer.joins or []:
+    for ref in layer.relationships:
         source = ref.partition(".")[0]
         found |= {source, *relationships.get(ref, ())}
     found |= {e.entity for e in layer.entities}

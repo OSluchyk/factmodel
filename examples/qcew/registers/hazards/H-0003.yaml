@@ -1,0 +1,20 @@
+kind: hazard
+id: H-0003
+title: One area holds many rows of the quarterly and of the annual table
+status: active
+description: >-
+  A row of qtrly or annual is a cell of area, ownership, industry, size and period, so one area code
+  stands on many rows of both tables: 486,100 quarterly and 110,366 annual rows for 44 area codes on
+  the published rows. area_titles joins both tables, so a query that reaches annual from qtrly
+  through it, or qtrly from annual, meets every cell of the area for each cell and counts each many
+  times: on the seeded rows the establishments of qtrly come out more than seven times too high.
+  Distinct area codes (distinct_areas) do not help here: the rows that multiply are cells, not
+  duplicates. Aggregate each table on its own, to one row per area, before the two are joined.
+applies_to:
+- qtrly
+- annual
+evidence:
+- ev-doc-grain
+- ev-row-count-qtrly-2026-11-28
+- ev-row-count-annual-2026-11-28
+- ev-measure-area-titles-file-2026-11-28

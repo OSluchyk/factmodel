@@ -1,0 +1,25 @@
+kind: layer
+id: area-history
+purpose: The changes of areas, each as the row that holds it.
+consumer: area-history-sql
+status: draft
+entities:
+- entity: areas
+  rows: all_versions
+  current_row_rule: null
+joins: []
+concepts:
+- id: title
+  meaning: A title an area has or had.
+  field: areas.area_title
+measures:
+- id: rows-kept
+  meaning: Rows the table holds, one for each change of an area.
+  expression: areas.area_title
+  aggregation: count
+  grain: {entity: areas, fields: [area_code]}
+- id: areas-ever
+  meaning: Areas the table has ever held.
+  expression: areas.area_code
+  aggregation: count_distinct
+  grain: {entity: areas, fields: [area_code, valid_from]}

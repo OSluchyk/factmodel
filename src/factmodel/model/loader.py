@@ -41,6 +41,11 @@ HINTS = {
     "missing_entity": "add the entity or fix the ID",
     "missing_relationship": "use <entity-id>.<relationship-key> of an existing relationship",
     "missing_field": "name a field of the entity (its name, or its path when nested)",
+    "repeated_field": (
+        "name a field that holds one value per row; for the elements of an array, write an entity "
+        "of their own, on a view or table with one row per element; a join may also read the "
+        "array with a function (D-057)"
+    ),
     "missing_evidence": "add the evidence record (inline under records:, or in evidence/)",
     "unregistered_source": "register the source in sources/ (fact source add)",
     "missing_profile": "add profiles/<id>/profile.yaml or fix profile in factmodel.yaml",
@@ -51,6 +56,11 @@ HINTS = {
     "bad_join": (
         "write <source>.<field> = <target>.<field>, or a condition whose columns are all "
         "<entity>.<field> of the two ends (D-017)"
+    ),
+    "nothing_compared": (
+        "compare a field of the source row with one of the target row; when each source row "
+        "meets one fixed row, keep the conditions and let the source name the row: AND CASE "
+        "WHEN <condition on the source> THEN <value> END = <target>.<field> (D-067)"
     ),
     "missing_anchor": "set anchor_entity to the entity that holds the profile's subjects (D-012)",
     "anchor_without_subject": "remove anchor_entity; the profile names no subject (D-015)",
@@ -126,6 +136,14 @@ class Model:
     triggers: Mapping[str, t.Trigger] = field(default_factory=dict)
     tenants: t.Tenants | None = None
     allowlist: t.ReleaseAllowlist | None = None
+    # in the view of a layer that reads entities by role (core/roles.py): role -> entity id, and
+    # join name -> relationship key
+    origins: Mapping[str, str] = field(default_factory=dict)
+
+    def origin(self, name: str) -> str:
+        """The entity id or relationship key of the files that a name of this model stands for:
+        the name itself, but for a role of a layer and a join between roles."""
+        return self.origins.get(name, name)
 
     @property
     def relationships(self) -> dict[str, tuple[t.Entity, t.Relationship]]:
@@ -323,6 +341,16 @@ class _Checker:
             }
             for entity_id, (_, doc) in self.entities.items()
         }
+        # the fields of an entity that hold an array (``repeated: true``)
+        self.arrays = {
+            entity_id: {
+                address
+                for f in _maps(doc.data.get("fields"))
+                if f.get("repeated") is True
+                and isinstance(address := f.get("path") or f.get("name"), str)
+            }
+            for entity_id, (_, doc) in self.entities.items()
+        }
         # the paths of the nested fields of an entity, by the name of each: for the message
         self.nested: dict[str, dict[str, list[str]]] = {}
         for entity_id, (_, doc) in self.entities.items():
@@ -440,6 +468,24 @@ class _Checker:
             message += f"; the nested field of that name is written by its path, {named}"
         self.add("missing_field", name, doc, loc, message)
 
+    def _need_value(
+        self, name: str, doc: Document, loc: list[str | int], entity: str, addr: str
+    ) -> None:
+        """The field exists and a row holds one value of it (D-057): neither the field nor a
+        field on its path is an array."""
+        self._need_field(name, doc, loc, entity, addr)
+        if addr not in self.fields.get(entity, ()):
+            return
+        steps = addr.split(".")
+        for end in range(1, len(steps) + 1):
+            held = ".".join(steps[:end])
+            if held not in self.arrays[entity]:
+                continue
+            what = "is an array" if held == addr else f"lies in the array {held!r}"
+            message = f"field {addr!r} of entity {entity!r} {what} (repeated: true)"
+            self.add("repeated_field", name, doc, loc, f"{message}, not one value per row")
+            return
+
     def _records(self, name: str, doc: Document) -> None:
         for i, record in enumerate(doc.data.get("records", []) or []):
             successor = record.get("superseded_by") if isinstance(record, dict) else None
@@ -508,10 +554,10 @@ class _Checker:
         entity_id = data.get("id")
         anchor = data.get("anchor_reference")
         if isinstance(anchor, dict) and isinstance(anchor.get("field"), str):
-            self._need_field(name, doc, ["anchor_reference", "field"], entity_id, anchor["field"])
+            self._need_value(name, doc, ["anchor_reference", "field"], entity_id, anchor["field"])
         keys = data.get("keys")
         for place, addr in _key_fields(keys):
-            self._need_field(name, doc, ["keys", *place], entity_id, addr)
+            self._need_value(name, doc, ["keys", *place], entity_id, addr)
         if anchor is not None and self.has_subject is False:
             message = "anchor_reference in a model whose profile names no subject"
             self.add("no_subject", name, doc, ["anchor_reference"], message)
@@ -551,9 +597,9 @@ class _Checker:
                 self._join(name, doc, join_loc, join, entity_id, target)
             period = rel.get("first_period")
             if isinstance(period, str):
-                self._need_field(name, doc, ["relationships", i, "first_period"], entity_id, period)
+                self._need_value(name, doc, ["relationships", i, "first_period"], entity_id, period)
             if rel.get("discriminator"):
-                self._need_field(
+                self._need_value(
                     name,
                     doc,
                     ["relationships", i, "discriminator"],
@@ -568,6 +614,7 @@ class _Checker:
             parsed = joins.parse(join)
             if source == target and parsed.expression:
                 joins.condition(join, source, target, "s", "t")
+            lacks = joins.nothing_compared(join, source, target)
         except joins.JoinError as error:
             self.add("bad_join", name, doc, loc, f"join {join!r}: {error}")
             return
@@ -577,8 +624,13 @@ class _Checker:
                 "bad_join", name, doc, loc, f"join {join!r} must use {source!r} and {target!r}"
             )
             return
+        if lacks is not None:
+            self.add("nothing_compared", name, doc, loc, f"join {join!r}: {lacks}")
         for entity, address in dict.fromkeys(parsed.columns):
-            self._need_field(name, doc, loc, entity, address)
+            if (entity, address) in parsed.values:
+                self._need_value(name, doc, loc, entity, address)
+            else:
+                self._need_field(name, doc, loc, entity, address)
 
     def _tenants(self, name: str, doc: Document) -> None:
         for i, tenant in enumerate(doc.data.get("tenants", []) or []):
@@ -590,11 +642,18 @@ class _Checker:
                         self._need_entity(name, doc, ["tenants", i, axis, env, "entities", j], ref)
 
     def _layer(self, name: str, doc: Document) -> None:
-        """IDs a layer names resolve (D-019); the layers gate stage checks the rest."""
+        """IDs a layer names resolve (D-019); the layers gate stage checks the rest. A field of
+        an entity the layer reads in a role is named by the role (D-053). A role that is the id
+        of another entity says two things: the gate names it, and its fields are not read here."""
         data = doc.data
+        reads: dict[str, str] = {}
         for i, item in enumerate(data.get("entities", []) or []):
             self._need_entity(name, doc, ["entities", i, "entity"], item.get("entity"))
-        for i, ref in enumerate(data.get("joins", []) or []):
+            if item.get("role") is not None:
+                reads[item["role"]] = item.get("entity")
+        unclear = {r for r, entity in reads.items() if r in self.entities and r != entity}
+        for i, join in enumerate(data.get("joins", []) or []):
+            ref = join.get("join") if isinstance(join, dict) else join
             if ref not in self.relationships:
                 self.add(
                     "missing_relationship",
@@ -614,14 +673,18 @@ class _Checker:
             )
             grain = measure.get("grain") or {}
             entity = grain.get("entity")
-            if isinstance(entity, str) and self._need_entity(
-                name, doc, ["measures", i, "grain", "entity"], entity
-            ):
+            if not isinstance(entity, str) or entity in unclear:
+                continue
+            entity = reads.get(entity, entity)
+            if self._need_entity(name, doc, ["measures", i, "grain", "entity"], entity):
                 for j, fld in enumerate(grain.get("fields", []) or []):
                     self._need_field(name, doc, ["measures", i, "grain", "fields", j], entity, fld)
         for loc, ref in refs:
             if isinstance(ref, str):
                 entity, _, address = ref.partition(".")
+                if entity in unclear:
+                    continue
+                entity = reads.get(entity, entity)
                 if self._need_entity(name, doc, loc, entity):
                     self._need_field(name, doc, loc, entity, address)
 

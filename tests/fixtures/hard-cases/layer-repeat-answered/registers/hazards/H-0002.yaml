@@ -1,0 +1,11 @@
+kind: hazard
+id: H-0002
+title: Two areas are listed under two titles
+status: active
+description: >-
+  A row of employment in one of these areas meets two rows of areas. Take one title for an area
+  before the join, or sum before it.
+applies_to:
+- employment.in-area
+evidence:
+- ev-confirmed

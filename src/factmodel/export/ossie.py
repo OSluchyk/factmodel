@@ -34,11 +34,11 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError
 
-from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
-from factmodel.core import fan_out
-from factmodel.export import Export, ExportError, layer_of, status_of
+from factmodel.core import fan_out, roles
+from factmodel.export import Export, ExportError, layer_of, source_dialect, status_of
 from factmodel.model import joins
 from factmodel.model.loader import Model
+from factmodel.model.types import Layer, LayerEntity
 from factmodel.repo import dump_yaml
 
 
@@ -102,6 +102,7 @@ DATATYPES = (
         "DateTimeTz",
     ),
 )
+EVERY_ROW = "every row"
 SWAP = {"many_to_one": False, "one_to_one": False, "one_to_many": True}
 
 
@@ -151,20 +152,8 @@ def _concept_fields(layer: Any) -> set[tuple[str, str]]:
     return found
 
 
-def _source_dialect(model: Model, entity_id: str) -> str | None:
-    source = model.sources.get(model.entities[entity_id].source or "")
-    if source is None:
-        return None
-    try:
-        return dialect_for(source.engine, source.dialect)
-    except UnknownDialect as error:
-        raise ExportError(str(error)) from error
-    except AdapterError:
-        return None
-
-
 def _dialects(model: Model, entity_ids: list[str]) -> list[str]:
-    found = {_source_dialect(model, entity_id) for entity_id in entity_ids}
+    found = {source_dialect(model, entity_id) for entity_id in entity_ids}
     return sorted(d for d in found if d) or list(FALLBACK_DIALECTS)
 
 
@@ -176,8 +165,8 @@ def _relationship(model: Model, ref: str, members: set[str]) -> dict[str, Any] |
     entity, rel = pair
     if not isinstance(rel.join, str) or not isinstance(rel.to, str) or rel.to not in members:
         return None
-    if rel.cardinality not in SWAP:
-        return None
+    if rel.cardinality not in SWAP or rel.rows_with_more_than_one is not None:
+        return None  # the columns of the target are no key of it (D-056)
     parsed = joins.parse(rel.join)
     if parsed.expression:
         return None
@@ -199,8 +188,24 @@ def _relationship(model: Model, ref: str, members: set[str]) -> dict[str, Any] |
     }
 
 
+def _rows(model: Model, layer: Layer, item: LayerEntity) -> str:
+    """Which rows of its table a dataset stands for, as a person says it."""
+    if item.picked_by_join:
+        by = " and ".join(fan_out.joins_to(model, layer, item.entity))
+        join = f"the join {by}" if by else "a join"
+        return f"the row that {join} finds, never the table alone"
+    if item.all_versions:
+        return EVERY_ROW
+    rule = item.current_row_rule or model.entities[item.entity].keys.current_row_rule
+    return f"the rows where {rule}" if rule else EVERY_ROW
+
+
 def _instructions(
-    model: Model, layer: Any, unheld: list[str], repeated: dict[str, list[str]]
+    model: Model,
+    layer: Layer,
+    in_role: dict[str, str],
+    unheld: list[str],
+    repeated: dict[str, list[str]],
 ) -> str:
     lines = [f"Layer {layer.id} ({layer.status}). {layer.purpose}"]
     required = [c for c in layer.concepts or [] if c.required]
@@ -213,12 +218,18 @@ def _instructions(
                 else f"fix {concept.field}"
             )
             lines.append(f"- {concept.id}: {form}. {concept.meaning.strip()}")
+    if in_role:
+        lines.append("Datasets that read one entity in a role, and the rows each stands for:")
+        for item in layer.entities:
+            if item.entity in in_role:
+                rows = _rows(model, layer, item)
+                lines.append(f"- {item.entity}, a role of {in_role[item.entity]}: {rows}")
     if unheld:
         lines.append("Joins the relationships list cannot hold:")
         for ref in unheld:
             pair = model.relationships.get(ref)
             if pair is not None:
-                lines.append(f"- {ref}: {pair[1].join} ({pair[1].cardinality})")
+                lines.append(f"- {ref}: {pair[1].join} ({pair[1].cardinality_text})")
     if repeated:
         lines.append("Aggregate over each row of the grain once (a relationship repeats them):")
         measures = {m.id: m for m in layer.measures or []}
@@ -242,7 +253,9 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
     spec = SPECS.get(spec_version)
     if spec is None:
         raise ExportError(f"unknown Ossie version {spec_version!r}; one of {', '.join(SPECS)}")
-    layer = layer_of(model, layer_id)
+    asked = layer_of(model, layer_id)
+    model, layer = roles.view(model, asked)  # below, a role is an entity of its own (D-063)
+    in_role = {e.role: e.entity for e in asked.entities if e.role}
     out = Export()
     members = [e.entity for e in layer.entities]
     dialects = _dialects(model, members)
@@ -255,7 +268,14 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
     datasets = []
     for item in layer.entities:
         entity = model.entities[item.entity]
-        own = _source_dialect(model, entity.id)
+        own = source_dialect(model, entity.id)
+        reads: dict[str, Any] = {
+            "current_row_rule": item.current_row_rule or entity.keys.current_row_rule
+        }
+        if not item.read_by_rule:  # a rule of the entity does not apply here (D-053, D-063)
+            reads = {"current_row_rule": None, "rows": item.rows}
+        if entity.id in in_role:
+            reads["role_of"] = in_role[entity.id]
         fields = []
         for fld in entity.fields:
             address = fld.path or fld.name
@@ -285,14 +305,14 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
                     spec,
                     {
                         "evidence_status": status_of(model, entity.id),
-                        "current_row_rule": item.current_row_rule or entity.keys.current_row_rule,
+                        **reads,
                         "default_filters": list(item.default_filters or []),
                     },
                 ),
             }
         )
     relationships, unheld, held = [], [], []
-    for ref in layer.joins or []:
+    for ref in layer.join_names:
         found = _relationship(model, ref, set(members))
         if found is None:
             unheld.append(ref)
@@ -329,7 +349,7 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
     document |= {
         "name": layer.id,
         "description": layer.purpose,
-        "ai_context": {"instructions": _instructions(model, layer, unheld, repeated)},
+        "ai_context": {"instructions": _instructions(model, layer, in_role, unheld, repeated)},
         "datasets": datasets,
     }
     if relationships:
@@ -363,6 +383,13 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
             "written once, as neutral ANSI_SQL"
         ),
         "no JSON Schema is published for the pinned version; structural tests only",
+    ]
+    out.warnings += [
+        f"dataset {item.entity}: a role of {in_role[item.entity]}, over its whole table; it stands "
+        f"for {rows}, which is text in ai_context and in custom_extensions, and a tool that does "
+        "not read them reads every row"
+        for item in layer.entities
+        if item.entity in in_role and (rows := _rows(model, layer, item)) != EVERY_ROW
     ]
     if not spec.datatype:
         out.warnings.append("field types: the document has no datatype key; not written")

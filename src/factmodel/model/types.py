@@ -59,6 +59,7 @@ FieldName = Annotated[str, _matches("field_name")]
 FieldPath = Annotated[str, _matches("field_path")]
 FieldAddress = Annotated[str, _matches("field_address")]
 FieldRef = Annotated[str, _matches("field_ref")]
+Role = Annotated[str, _matches("role")]
 RelationshipRef = Annotated[str, _matches("relationship_ref")]
 ModelRef = Annotated[str, _matches("model_ref")]
 Join = Annotated[str, _matches("join")]
@@ -110,6 +111,7 @@ EvidenceStatus = Annotated[str, _in("evidence_status")]
 FileKind = Annotated[str, _in("file_kind")]
 FindingStatus = Annotated[str, _in("finding_status")]
 HazardStatus = Annotated[str, _in("hazard_status")]
+LayerRows = Annotated[str, _in("layer_rows")]
 Mechanism = Annotated[str, _in("mechanism")]
 ObjectType = Annotated[str, _in("object_type")]
 ProbeKind = Annotated[str, _in("probe_kind")]
@@ -225,11 +227,19 @@ class KeyBound(Strict):
     reason: Text
 
 
-class OrphanBound(Strict):
-    """D-025: source rows of a relationship known to have no target row, and why."""
+class JoinBound(Strict):
+    """Source rows of a relationship known to have no target row (``orphans_left``, D-025),
+    or known to meet more than one (``repeated_rows``, D-056), and why."""
 
-    orphans_left: Annotated[int, Field(ge=1)]
+    orphans_left: Annotated[int, Field(ge=1)] | None = None
+    repeated_rows: Annotated[int, Field(ge=1)] | None = None
     reason: Text
+
+    @model_validator(mode="after")
+    def _one_bound(self) -> Self:
+        if self.orphans_left is None and self.repeated_rows is None:
+            raise ValueError("expected needs orphans_left or repeated_rows")
+        return self
 
 
 class Keys(Strict):
@@ -287,7 +297,7 @@ class Relationship(Strict):
     missing: Text | None = None
     hazards: HazardRefs | None = None
     evidence: EvidenceRefs | None = None
-    expected: OrphanBound | None = None
+    expected: JoinBound | None = None
     first_period: FieldAddress | None = None
 
     @model_validator(mode="after")
@@ -311,6 +321,22 @@ class Relationship(Strict):
     @property
     def is_target_set(self) -> bool:
         return not isinstance(self.to, str)
+
+    @property
+    def rows_with_more_than_one(self) -> int | None:
+        """The source rows known to meet more than one target row, on a relationship whose
+        cardinality promises one (D-056). None where it states none, or promises none."""
+        if self.expected is None or self.cardinality not in ("many_to_one", "one_to_one"):
+            return None
+        return self.expected.repeated_rows
+
+    @property
+    def cardinality_text(self) -> str:
+        """The cardinality in words, with the rows known to break it."""
+        known = self.rows_with_more_than_one
+        if known is None:
+            return self.cardinality
+        return f"{self.cardinality}, {known} source rows known to meet more than one target row"
 
 
 class Entity(Strict):
@@ -523,10 +549,48 @@ class Profile(Strict):
 # Layers, consumers, release ---------------------------------------------------------------
 
 
+class LayerJoin(Strict):
+    """A relationship a layer joins by, with the role each end is read in (D-053)."""
+
+    join: RelationshipRef
+    source: Slug | None = Field(default=None, alias="from")
+    target: Slug | None = Field(default=None, alias="to")
+
+    @property
+    def name(self) -> str:
+        """How the layer names the join: ``<role of the source>.<relationship key>``."""
+        entity, _, key = self.join.partition(".")
+        return f"{self.source or entity}.{key}"
+
+
 class LayerEntity(Strict):
     entity: Slug
+    role: Role | None = None
+    rows: LayerRows | None = None
     current_row_rule: Text | None
     default_filters: Annotated[list[Slug], Unique] | None = None
+
+    @property
+    def name(self) -> str:
+        """The name the layer reads the entity by: its role, or its id."""
+        return self.role or self.entity
+
+    @property
+    def picked_by_join(self) -> bool:
+        """Whether the join that reaches the entity picks its rows, so that no current-row rule
+        is applied to them (D-053)."""
+        return self.rows == "picked_by_join"
+
+    @property
+    def all_versions(self) -> bool:
+        """Whether the layer reads every row of the entity on purpose, so that no current-row
+        rule is applied to them (D-063)."""
+        return self.rows == "all_versions"
+
+    @property
+    def read_by_rule(self) -> bool:
+        """Whether the current-row rule of the entity, when it has one, picks the rows read."""
+        return not (self.picked_by_join or self.all_versions)
 
 
 class ValuesTable(Strict):
@@ -614,7 +678,7 @@ class Layer(Strict):
     consumer: Slug
     status: ReviewStatus
     entities: Annotated[list[LayerEntity], Field(min_length=1)]
-    joins: Annotated[list[RelationshipRef], Unique] | None = None
+    joins: Annotated[list[RelationshipRef | LayerJoin], Unique] | None = None
     concepts: list[Concept] | None = None
     measures: list[Measure] | None = None
     untested: Annotated[list[UntestedElement], Field(min_length=1)] | None = None
@@ -622,6 +686,22 @@ class Layer(Strict):
     evidence: EvidenceRefs | None = None
     records: EvidenceRecords | None = None
     extensions: Extensions | None = None
+
+    @property
+    def reads_by_role(self) -> bool:
+        """Whether an item of the layer has a role (D-053)."""
+        return any(e.role for e in self.entities)
+
+    @property
+    def join_names(self) -> list[str]:
+        """The joins as the layer names them, in its order: a relationship key, with the role in
+        place of the source entity where the join has one."""
+        return [j if isinstance(j, str) else j.name for j in self.joins or []]
+
+    @property
+    def relationships(self) -> list[str]:
+        """The keys of the relationships the layer joins by, as the model names them, each once."""
+        return list(dict.fromkeys(j if isinstance(j, str) else j.join for j in self.joins or []))
 
 
 class Corpus(Strict):

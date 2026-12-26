@@ -1,0 +1,8 @@
+{
+  "failed": [],
+  "project": "written",
+  "status_contains": [
+    "layers that read an entity in a role: 1\n  employment (reviewed): references that name no role 0; without the rule 0; unverified 0\n",
+    "    current_area (role of areas)\n"
+  ]
+}

@@ -74,6 +74,23 @@ The records were curated once, for the first public release; the development his
 | [D-049](D-049-join-counts-that-contradict.md) | A join record whose counts contradict each other counts nothing, in every place that reads it | accepted | 2026-12-23 |
 | [D-050](D-050-a-key-on-a-nested-field.md) | A key may name a nested field, by its path | accepted | 2026-12-24 |
 | [D-051](D-051-a-join-by-a-range-is-counted-from-the-source.md) | The rows a join by a range meets are counted from the source | accepted | 2026-12-24 |
+| [D-052](D-052-a-join-target-that-repeats.md) | An inclusion to a target that repeats is measured in two bounded cases and listed apart | accepted | 2026-12-24 |
+| [D-053](D-053-a-role-in-a-layer-and-rows-the-join-picks.md) | A role in a layer, and an entity whose rows the join picks | accepted | 2026-12-24 |
 | [D-054](D-054-a-join-with-no-equality-is-counted-from-the-source.md) | A join with no equality between the ends is counted from the source too | accepted | 2026-12-24 |
+| [D-055](D-055-join-candidates-at-the-low-end-of-a-key.md) | A join candidate at the low end of its target key is listed apart | accepted | 2026-12-24 |
+| [D-056](D-056-a-join-with-rows-known-to-meet-more-than-one.md) | A join with rows known to meet more than one target row repeats its source | accepted | 2026-12-24 |
+| [D-057](D-057-an-array-is-not-one-value.md) | A key, a join and an anchor name a field with one value per row | accepted | 2026-12-24 |
+| [D-058](D-058-a-column-that-repeats-is-a-foreign-entity-in-dbt.md) | A column known to repeat is a foreign entity in the dbt export | accepted | 2026-12-24 |
+| [D-059](D-059-a-row-per-version-is-seen-in-the-dates.md) | A table with a row per version is named by dates that follow each other | accepted | 2026-12-24 |
+| [D-060](D-060-a-layer-answers-a-join-that-repeats-a-measure.md) | A reviewed layer answers every join that repeats one of its measures | accepted | 2026-12-24 |
+| [D-061](D-061-the-dbt-export-applies-the-current-row-rule.md) | The dbt export applies the current-row rule of a layer, or leaves the entity out | accepted | 2026-12-24 |
+| [D-062](D-062-a-reference-reads-a-picked-entity-through-its-join.md) | A reference reads an entity through the join that picks its rows | accepted | 2026-12-24 |
+| [D-063](D-063-a-layer-reads-every-version-on-purpose.md) | A layer may read every version of an entity, and what a role adds | accepted | 2026-12-24 |
+| [D-064](D-064-a-measure-that-counts-another-entity-than-its-grain.md) | A reviewed layer says that it is meant when a measure reads another entity and no field of its grain | accepted | 2026-12-24 |
+| [D-066](D-066-a-reference-that-keeps-rows-the-join-leaves-out.md) | A reference that keeps rows the picking join leaves out is named | accepted | 2026-12-24 |
+| [D-067](D-067-a-join-compares-its-two-ends.md) | A join compares its two ends | accepted | 2026-12-26 |
+| [D-068](D-068-each-read-of-a-picked-entity-needs-the-join.md) | Each read of a picked entity needs the join for itself | accepted | 2026-12-25 |
+| [D-069](D-069-the-dbt-export-makes-the-join-that-picks-a-version.md) | The dbt export makes the join that picks a version in a dbt model | accepted | 2026-12-26 |
+| [D-070](D-070-null-rate-counts-that-contradict-count-nothing.md) | A null_rate record whose counts contradict each other counts nothing | accepted | 2026-12-26 |
 
 D-003 and D-008 were withdrawn before the first release.

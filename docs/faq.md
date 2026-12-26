@@ -28,13 +28,13 @@
 
 **Should drafts keep the engine's constraint names?** Yes, in `extensions.draft.constraint_name`.
 
-**The catalog declares no key. Where do keys come from?** `fact propose keys` and `fact propose joins` measure the rows (counts only) and write candidates to `drafts/`, each with its measurement as `inferred` evidence. A candidate becomes a key or a relationship only when a person accepts it; an inclusion between two columns is often a coincidence of value ranges, so the record also carries the target's coverage (`spec/ALGORITHMS.md`, section 4).
+**The catalog declares no key. Where do keys come from?** `fact propose keys` and `fact propose joins` measure the rows (counts only) and write candidates to `drafts/`, each with its measurement as `inferred` evidence. A candidate becomes a key or a relationship only when a person accepts it; an inclusion between two columns is often a coincidence of value ranges, so the record also carries the target's coverage, and an inclusion that uses only the first values of the target key, as any column of small numbers does, is listed apart from the candidates (`spec/ALGORITHMS.md`, section 4).
 
 ## Change and versions
 
 **When does a change need a decision record?** When it removes or renames a key, changes the meaning of a key or value, or changes an algorithm's result. Additive changes need a CHANGELOG entry and a ledger line; defect fixes a CHANGELOG entry (D-018).
 
-**Why are the schemas at 2.x after a 1.0.0 freeze?** The semantic layer contract v1 replaced the 1.0.0 placeholders (D-019, 2.0.0); rollups (2.1.0), value tables (2.2.0), the `untested` layer key (2.3.0, D-023) a stated bound and first period on a relationship (2.4.0, D-025, D-026) and the fingerprint of the probe on a probe record (2.5.0, D-033) were added later.
+**Why are the schemas at 2.x after a 1.0.0 freeze?** The semantic layer contract v1 replaced the 1.0.0 placeholders (D-019, 2.0.0); rollups (2.1.0), value tables (2.2.0), the `untested` layer key (2.3.0, D-023) a stated bound and first period on a relationship (2.4.0, D-025, D-026) and the fingerprint of the probe on a probe record (2.5.0, D-033) and a stated number of source rows that meet more than one target row and layer entities whose rows a join picks or that a layer reads in several roles (2.6.0, D-056, D-053) were added later.
 
 **How do I migrate a model?** `fact migrate` reports versions and compatibility. Its registry holds one documented slot (1.0.0 to 2.0.0, no automatic step); no model has needed a migration yet. `fact migrate --stamp-probe-fingerprints` is the one step that writes: it gives each probe record from before schemas 2.5.0 the fingerprint of its probe as the probe is now (D-033).
 
@@ -60,4 +60,4 @@ Use `pypi:factmodel-<version>.tar.gz` for the source archive. The release notes 
 
 **Where do release notes live?** In the model repository (`release/RELEASE_NOTES.md`), append-only. `fact release` adds a section per new version and copies the file into the release.
 
-**What does dbt not hold?** Measures read at their grain, distinct rules, value tables and value vocabularies, listed in each export's `EXPORT_NOTES.md`. A formula over exported metrics becomes a derived metric (`docs/exporters/round-trip-notes.md`).
+**What does dbt not hold?** Measures read at their grain, distinct rules, value tables and value vocabularies, listed in each export's `EXPORT_NOTES.md`. A formula over the exported metrics of one entity becomes a derived metric, one that reads two entities does not (`docs/exporters/round-trip-notes.md`).

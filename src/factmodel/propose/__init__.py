@@ -4,15 +4,21 @@ Both commands read a snapshot of a source and measure the live source through th
 adapter, counts only. ``keys`` tests single columns and column pairs of every table that
 declares no primary key for uniqueness and non-null. ``joins`` tests every type-compatible
 column pair across tables for inclusion: the share of the source column's distinct non-null
-values that exist in the target column, where the target column (or pair) is unique.
+values that exist in the target column, where the target column (or pair) is unique. An
+inclusion to a target that repeats is measured for two bounded kinds of target and listed
+apart from the candidates (D-052). An inclusion that uses only the low end of its target key is
+listed apart too (D-055). A column whose type class may carry no key is not measured, and is
+named under ``skipped_by_type``.
 Candidates go to ``drafts/<source>/keys.yaml`` and ``drafts/<source>/joins.yaml``, each with a
 measurement record (``status: inferred``), never into ``physical/``: a person, not this code,
 turns a candidate into a key or a relationship. The method is a brute-force check with two
 prunings, adequate for tens of tables (``spec/ALGORITHMS.md``, section 4).
 """
 
+import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from itertools import combinations
 from typing import Any
 
@@ -20,7 +26,7 @@ from sqlglot import exp
 
 from factmodel import vocabulary
 from factmodel.core.drafts import slug
-from factmodel.model.types import Snapshot, SnapshotObject
+from factmodel.model.types import Snapshot, SnapshotField, SnapshotObject
 from factmodel.probes import build
 
 KEYS_FILE = "keys.yaml"
@@ -31,6 +37,13 @@ HEADER = "# written by fact propose - a proposal, not a model file; the gate nev
 def key_classes() -> frozenset[str]:
     """Type classes a key or a join column may have (``vocabulary:key_type_class``)."""
     return frozenset(vocabulary.load()["key_type_class"])
+
+
+def _may_carry_a_key(f: SnapshotField) -> bool:
+    """Whether the type of a column lets it be tried as a key or a join column. A list of
+    UUIDs does not: PostgreSQL and DuckDB do not compare it with one UUID."""
+    cls = f.type_class or "other"
+    return cls in key_classes() and not (cls == "uuid" and f.repeated)
 
 
 # Queries (neutral sqlglot ASTs, rendered per dialect, counts only) ---------------------------
@@ -92,6 +105,117 @@ def inclusion(
     return exp.select(_scalar(total, "source_distinct"), _scalar(included, "included"))
 
 
+def outside_range(source: str, source_field: str, target: str, target_field: str) -> exp.Select:
+    """How many target rows lie below the smallest source value, and how many above the largest.
+    The database compares: no value of the source leaves it."""
+
+    def rows(beyond: type[exp.Binary], bound: type[exp.AggFunc]) -> exp.Select:
+        end = exp.select(bound(this=build.column("s", source_field)))
+        end = end.from_(build.table(source, "s"))
+        where = beyond(this=build.column("t", target_field), expression=exp.Subquery(this=end))
+        return exp.select(_count()).from_(build.table(target, "t")).where(where)
+
+    return exp.select(
+        _scalar(rows(exp.LT, exp.Min), "below"), _scalar(rows(exp.GT, exp.Max), "above")
+    )
+
+
+# SQLite keeps a date as the text that was loaded, with or without a time of day.
+_SQLITE_TEXT = "%Y-%m-%d %H:%M:%f"
+
+
+def _moment(value: exp.Expr, dialect: str) -> exp.Expr:
+    """A date or a timestamp in a form that compares; on SQLite one text form for both, and
+    the value itself where SQLite reads no date in it."""
+    if dialect != "sqlite":
+        return value
+    text = exp.Anonymous(this="STRFTIME", expressions=[exp.Literal.string(_SQLITE_TEXT), value])
+    return exp.Coalesce(this=text, expressions=[value.copy()])
+
+
+def _one_before(value: exp.Expr, unit: str, dialect: str) -> exp.Expr:
+    """The value one day or one second earlier."""
+    if dialect == "sqlite":
+        shift = [exp.Literal.string(_SQLITE_TEXT), value, exp.Literal.string(f"-1 {unit}")]
+        return exp.Anonymous(this="STRFTIME", expressions=shift)
+    if dialect == "tsql":
+        return exp.Anonymous(
+            this="DATEADD", expressions=[exp.var(unit), exp.Neg(this=exp.Literal.number(1)), value]
+        )
+    one = exp.Literal.number(1) if dialect == "bigquery" else exp.Literal.string("1")
+    return exp.Sub(this=value, expression=exp.Interval(this=one, unit=exp.var(unit.upper())))
+
+
+def starts_before_end(
+    physical: str, pairs: Sequence[tuple[str, str]], dialect: str = ""
+) -> exp.Select:
+    """For every pair of date columns, the rows whose first lies before the second."""
+    counts: list[exp.Expr] = []
+    for i, names in enumerate(pairs):
+        start, end = (_moment(build.column("t", n), dialect) for n in names)
+        one, zero = exp.Literal.number(1), exp.Literal.number(0)
+        before = exp.If(this=exp.LT(this=start, expression=end), true=one)
+        counts.append(exp.alias_(exp.Sum(this=exp.Case(ifs=[before], default=zero)), f"before_{i}"))
+    return exp.select(*counts).from_(build.table(physical, "t"))
+
+
+def next_starts(
+    physical: str,
+    identifier: str,
+    start: str,
+    ends: Sequence[str],
+    timestamps: bool,
+    dialect: str = "",
+) -> exp.Select:
+    """The rows of one identifier in the order of their start: how many have a next row
+    (``transitions``), and, for every end column and every way of ``NEXT_START``, how many of
+    them start before their end and are followed that way (``<way>_<i>``).
+
+    Rows that start together are ordered by their end, an open end last, so that every engine
+    counts the same. A row that ends when it starts is not counted: a daily table with two
+    equal dates would pass for versions of one day. The day or the second is taken from the
+    next start, never added to the end: an end such as 9999-12-31 has no day after it.
+    """
+    identity = build.column("t", identifier)
+    s = _moment(build.column("t", start), dialect)
+    inner: list[exp.Expr] = [exp.alias_(s, "s")]
+    for i, name in enumerate(ends):
+        e = _moment(build.column("t", name), dialect)
+        order = [exp.Ordered(this=x.copy(), nulls_first=False) for x in (s, e)]
+        lead = exp.Window(
+            this=exp.Lead(this=s.copy()),
+            partition_by=[identity.copy()],
+            order=exp.Order(expressions=order),
+        )
+        inner += [exp.alias_(e, f"e{i}"), exp.alias_(lead, f"n{i}")]
+    rows = exp.select(*inner).from_(build.table(physical, "t"))
+    rows = rows.where(_not_null([identity, build.column("t", start)]))
+
+    def col(name: str) -> exp.Expr:
+        return exp.column(name, table="r")
+
+    def flag(condition: exp.Expr, then: exp.Expr | None = None) -> exp.Expr:
+        one, zero = exp.Literal.number(1), exp.Literal.number(0)
+        return exp.Case(ifs=[exp.If(this=condition, true=then or one)], default=zero)
+
+    ways: list[tuple[str, str, type[exp.Binary]]] = [(DAY_AFTER_END, "day", exp.EQ)]
+    if timestamps:
+        ways.append((SECOND_AFTER_END, "second", exp.LTE))
+    out = [exp.alias_(exp.Count(this=col("n0")), "transitions")]
+    for i in range(len(ends)):
+        end, following = col(f"e{i}"), col(f"n{i}")
+        valid = exp.GT(this=end, expression=col("s"))
+        same = flag(exp.and_(valid, exp.EQ(this=following, expression=end)))
+        out.append(exp.alias_(exp.Sum(this=same), f"{AT_END}_{i}"))
+        later = exp.and_(valid, exp.GT(this=following, expression=end))
+        for way, unit, compare in ways:
+            # a CASE inside the CASE: a start that is not after an end is not shifted
+            near = compare(this=_one_before(following.copy(), unit, dialect), expression=end.copy())
+            total = exp.Sum(this=flag(later.copy(), flag(near)))
+            out.append(exp.alias_(total, f"{way}_{i}"))
+    return exp.select(*out).from_(rows.subquery("r"))
+
+
 # Measurements ---------------------------------------------------------------------------------
 
 
@@ -128,6 +252,14 @@ class Session:
     failed: list[str] = field(default_factory=list)
     # targets propose_joins could not use: (table, column, non-null rows, distinct values)
     not_unique: list[tuple[str, str, int, int]] = field(default_factory=list)
+    # inclusions to a target that repeats (D-052), and the tables that may hold a row per
+    # version (D-059)
+    repeats: list["RepeatingTarget"] = field(default_factory=list)
+    versions: list["VersionsHint"] = field(default_factory=list)
+    # inclusions that use only the low end of a target key (D-055)
+    low: list["LowInTarget"] = field(default_factory=list)
+    # columns that were not measured because of their type
+    by_type: list["SkippedType"] = field(default_factory=list)
 
     def one(self, query_id: str, query: exp.Select) -> dict[str, float] | None:
         sql = query.sql(dialect=self.dialect, identify=True)
@@ -146,13 +278,41 @@ def _tables(snap: Snapshot) -> list[SnapshotObject]:
 
 def _candidate_fields(obj: SnapshotObject) -> list[tuple[str, str]]:
     """Top-level fields whose type class may carry a key: (name, type class)."""
-    classes = key_classes()
-    out = []
-    for f in obj.fields:
-        cls = f.type_class or "other"
-        if f.path is None and cls in classes:
-            out.append((f.name, cls))
-    return out
+    return [
+        (f.name, f.type_class or "other")
+        for f in obj.fields
+        if f.path is None and _may_carry_a_key(f)
+    ]
+
+
+@dataclass(frozen=True)
+class SkippedType:
+    """The columns of one type that the command did not measure: the type class is none of
+    ``vocabulary:key_type_class``, or the column holds a list of UUIDs."""
+
+    type_class: str
+    type: str
+    repeated: bool
+    columns: tuple[str, ...]
+
+    @property
+    def says(self) -> str:
+        """The class; for ``other``, which says nothing, the name of the type itself."""
+        name = self.type_class
+        if name == "other":
+            name = re.split(r"[(<]", self.type, maxsplit=1)[0].strip() or name
+        return f"array of {name}" if self.repeated else name
+
+
+def skipped_by_type(objects: Sequence[SnapshotObject]) -> list[SkippedType]:
+    """The top-level columns of these tables that are left out for their type, by type."""
+    found: dict[tuple[str, str, bool], list[str]] = {}
+    for obj in objects:
+        for f in obj.fields:
+            if f.path is None and not _may_carry_a_key(f):
+                key = (f.type_class or "other", f.type, bool(f.repeated))
+                found.setdefault(key, []).append(f"{obj.name}.{f.name}")
+    return [SkippedType(*key, tuple(sorted(found[key]))) for key in sorted(found)]
 
 
 def stats_of(session: Session, obj: SnapshotObject) -> dict[str, ColumnStats]:
@@ -201,6 +361,9 @@ def propose_keys(
         raise ValueError("--max-columns is 1 or 2")
     candidates: list[KeyCandidate] = []
     skipped: list[str] = []
+    session.by_type = skipped_by_type(
+        [o for o in _tables(snap) if not _declared(o, ["primary_key"])]
+    )
     for obj in sorted(_tables(snap), key=lambda o: o.name):
         if _declared(obj, ["primary_key"]):
             skipped.append(f"{obj.name}: declares a primary key")
@@ -301,21 +464,260 @@ def unique_pairs(
     return out
 
 
+# Targets that repeat (D-052) ---------------------------------------------------------------------
+
+NEARLY_UNIQUE = "nearly_unique"
+ROW_PER_VERSION = "row_per_version"
+DUPLICATE_SHARE = 0.01
+# Type classes of the key vocabulary that name a thing, and those that say when.
+_IDENTIFIERS = frozenset({"integer", "text"})
+_DATES = frozenset({"date", "timestamp"})
+
+
+@dataclass(frozen=True)
+class RepeatingTarget:
+    """An inclusion at or above the threshold to a target column that is not unique. Not a
+    candidate: the counts do not say how many target rows a source row finds."""
+
+    source: str
+    source_field: str
+    target: str
+    target_field: str
+    source_distinct: int
+    included: int
+    target_non_null: int
+    target_distinct: int
+    reason: str
+
+    @property
+    def inclusion(self) -> float:
+        return round(self.included / self.source_distinct, 6) if self.source_distinct else 0.0
+
+    @property
+    def coverage(self) -> float:
+        return round(self.included / self.target_distinct, 6) if self.target_distinct else 0.0
+
+    @property
+    def duplicate_rows(self) -> int:
+        return self.target_non_null - self.target_distinct
+
+
+def nearly_unique(column: ColumnStats, share: float) -> bool:
+    """Not unique, and the rows beyond the first of each value are at most the share."""
+    # the share as the decimal the person wrote, so that an exact share is inside the bound
+    bound = Fraction(str(share)) * column.non_null
+    return 0 < column.non_null - column.distinct <= bound
+
+
+# Rows that follow each other (D-059) -------------------------------------------------------------
+
+# How the next row of one identifier starts, seen from the end of the row before it. Each way
+# is counted apart: a table keeps one of them.
+AT_END = "at_end"  # the end is the first moment the row does not hold
+DAY_AFTER_END = "day_after_end"  # the end is the last day the row holds
+SECOND_AFTER_END = "second_after_end"  # the end is its last second; timestamps only
+NEXT_START = {
+    AT_END: "on the {end} of the row before",
+    DAY_AFTER_END: "the day after the {end} of the row before",
+    SECOND_AFTER_END: "within a second after the {end} of the row before",
+}
+ADJACENT = Fraction(90, 100)
+NULL_STARTS = Fraction(1, 100)
+
+
+@dataclass(frozen=True)
+class VersionsHint:
+    """A table where the rows of one identifier follow each other in time, as versions do.
+
+    ``transitions`` counts the rows that have a next row of the same identifier, ``adjacent``
+    those of them that the next row follows in the way ``next_start`` names. ``fields`` holds
+    one column, or several that the counts do not tell apart. ``key_columns`` are the integer
+    and text columns that are a key on their own, such as a surrogate key: shown, never asked
+    for."""
+
+    object: str
+    fields: tuple[str, ...]
+    start: str
+    end: str
+    next_start: str
+    transitions: int
+    adjacent: int
+    row_count: int
+    distinct: int
+    null_starts: int
+    key_columns: tuple[str, ...]
+
+
+def rows_that_follow(
+    session: Session, table: str, columns: Mapping[str, ColumnStats]
+) -> VersionsHint | None:
+    """The identifier and the pair of dates by which the rows of a table follow each other, or
+    ``None``.
+
+    An identifier is an ``integer`` or ``text`` column that is never null and repeats. A pair
+    is two ``date`` columns or two ``timestamp`` columns, in either order; the start is null on
+    at most ``NULL_STARTS`` of the rows, and those rows are left out. The table is named when
+    the next row follows in one way of ``NEXT_START`` for at least ``ADJACENT`` of the rows
+    that have a next row. Of several findings the one with the most rows that are followed
+    speaks, then the one with the fewest that are not. Pairs of dates that the counts do not
+    tell apart go by name, so the order of the columns plays no part.
+
+    One query for the pairs of a table, then one for each identifier and start whose counts
+    leave the share open.
+    """
+    dates = [c for c in columns.values() if c.type_class in _DATES and c.non_null]
+    named = [
+        c
+        for c in columns.values()
+        if c.type_class in _IDENTIFIERS and c.distinct < c.non_null == c.row_count
+    ]
+    pairs = [
+        (s, e)
+        for s in dates
+        if s.row_count - s.non_null <= NULL_STARTS * s.row_count
+        for e in dates
+        if s is not e and s.type_class == e.type_class
+    ]
+    if not pairs or not named:
+        return None
+    got = session.one(
+        f"before-{slug(table)}",
+        starts_before_end(table, [(s.field, e.field) for s, e in pairs], session.dialect),
+    )
+    if got is None:
+        return None
+    ends: dict[str, list[tuple[str, int]]] = {}
+    for i, (s, e) in enumerate(pairs):
+        ends.setdefault(s.field, []).append((e.field, int(got[f"before_{i}"] or 0)))
+    found: list[VersionsHint] = []
+    keys = tuple(c.field for c in columns.values() if c.key and c.type_class in _IDENTIFIERS)
+    for c in named:
+        for start, candidates in ends.items():
+            s = columns[start]
+            # no fewer rows than this have a next row; each start of an identifier but its
+            # first is the start of at most one row that follows
+            least = ADJACENT * (s.non_null - c.distinct)
+            if c.distinct * (s.distinct - 1) < least:
+                continue
+            open_ends = [end for end, before in candidates if before and before >= least]
+            if not open_ends:
+                continue
+            got = session.one(
+                f"next-{slug(table)}-{slug(c.field)}-{slug(start)}",
+                next_starts(
+                    table,
+                    c.field,
+                    start,
+                    open_ends,
+                    s.type_class == "timestamp",
+                    session.dialect,
+                ),
+            )
+            if got is None:
+                continue
+            transitions = int(got["transitions"])
+            for i, end in enumerate(open_ends):
+                for way in NEXT_START:
+                    adjacent = int(got.get(f"{way}_{i}") or 0)
+                    if adjacent and adjacent >= ADJACENT * transitions:
+                        found.append(
+                            VersionsHint(
+                                table,
+                                (c.field,),
+                                start,
+                                end,
+                                way,
+                                transitions,
+                                adjacent,
+                                c.row_count,
+                                c.distinct,
+                                s.row_count - s.non_null,
+                                keys,
+                            )
+                        )
+    if not found:
+        return None
+
+    def rank(v: VersionsHint) -> tuple[Any, ...]:
+        return (-v.adjacent, v.transitions, v.start, v.end, v.next_start)
+
+    best = min(found, key=rank)
+    return replace(best, fields=tuple(v.fields[0] for v in found if rank(v) == rank(best)))
+
+
+# Candidates at the low end of their target key (D-055) --------------------------------------------
+
+LOW_BELOW = Fraction(1, 100)
+LOW_ABOVE = Fraction(1, 2)
+# The type classes the rule judges. A class added to the key vocabulary later is not judged,
+# and costs no query, until it is added here.
+_RANGED = frozenset({"integer", "decimal", "date", "time", "timestamp"})
+
+
+@dataclass(frozen=True)
+class LowInTarget:
+    """An inclusion that starts at the first values of the target key and stops before its
+    middle, as every column of small numbers does. ``below`` and ``above`` count the target
+    values outside the range of the source values."""
+
+    candidate: JoinCandidate
+    below: int
+    above: int
+
+
+def low_in_target(
+    session: Session, candidate: JoinCandidate, type_class: str
+) -> LowInTarget | None:
+    """The candidate with its two counts when it is low in its target, else ``None``.
+
+    One query, and none where the answer is known: a type class outside ``_RANGED``, or a
+    source that holds more than half of the target values, which leaves fewer than half above
+    it. ``None`` too when the query failed: the candidate stays where it was.
+    """
+    total = candidate.target_distinct
+    if type_class not in _RANGED or candidate.included > (1 - LOW_ABOVE) * total:
+        return None
+    source, target = candidate.source, candidate.target
+    a, b = candidate.source_fields[0], candidate.target_fields[0]
+    got = session.one(
+        f"range-{slug(source)}-{slug(a)}-{slug(target)}-{slug(b)}",
+        outside_range(source, a, target, b),
+    )
+    if got is None:
+        return None
+    below, above = int(got["below"]), int(got["above"])
+    if below > LOW_BELOW * total or above < LOW_ABOVE * total:
+        return None
+    return LowInTarget(candidate, below, above)
+
+
 def propose_joins(
     snap: Snapshot,
     session: Session,
     threshold: float = 0.999,
     keys: Mapping[str, Sequence[Sequence[str]]] | None = None,
+    duplicate_share: float = DUPLICATE_SHARE,
 ) -> tuple[list[JoinCandidate], list[str]]:
     """Inclusions at or above the threshold from every column to every unique column of
     another table of the same type class, and from column pairs to unique column pairs.
 
     Pruning: a source with more distinct values than the target divided by the threshold
     cannot reach it; a pair is tried only when each of its columns is included on its own.
+
+    A target column that repeats is measured in two cases (D-052): its duplicate rows are at
+    most ``duplicate_share`` of its rows, or the rows of one of its values follow each other in
+    time (``rows_that_follow``, D-059). Such inclusions go to ``session.repeats``, never to the
+    candidates, and the tables of the second case to ``session.versions``.
+
+    An inclusion of one column that uses only the low end of its target key (D-055,
+    ``low_in_target``) goes to ``session.low``, not to the candidates.
     """
     if not 0 < threshold <= 1:
         raise ValueError("--threshold is a share between 0 and 1")
+    if not 0 <= duplicate_share < 1:
+        raise ValueError("--duplicate-share is a share from 0 up to, not including, 1")
     tables = sorted(_tables(snap), key=lambda o: o.name)
+    session.by_type = skipped_by_type(tables)
     stats = {obj.name: stats_of(session, obj) for obj in tables}
     skipped = [
         f"{name}: no column of a key type class, or the query failed"
@@ -335,6 +737,11 @@ def propose_joins(
                 for c in columns.values()
                 if c.distinct < c.non_null <= 2 * c.distinct
             ]
+    for obj in tables:
+        hint = rows_that_follow(session, obj.name, stats[obj.name])
+        if hint is not None:
+            session.versions.append(hint)
+    versioned = {(v.object, f) for v in session.versions for f in v.fields}
     candidates: list[JoinCandidate] = []
     cache: dict[tuple[str, str, str, str], tuple[int, int] | None] = {}
 
@@ -354,27 +761,52 @@ def propose_joins(
                 continue
             for a in stats[src.name].values():
                 for b in stats[tgt.name].values():
-                    if not b.unique or a.type_class != b.type_class or a.distinct == 0:
+                    if a.type_class != b.type_class or a.distinct == 0:
                         continue
                     if b.distinct < threshold * a.distinct:
                         continue
+                    reason = None
+                    if not b.unique:
+                        if (tgt.name, b.field) in versioned:
+                            reason = ROW_PER_VERSION
+                        elif nearly_unique(b, duplicate_share):
+                            reason = NEARLY_UNIQUE
+                        else:
+                            continue
                     got = single(a, b)
                     if got is None:
                         continue
                     total, included = got
-                    if total and included / total >= threshold:
-                        candidates.append(
-                            JoinCandidate(
+                    if reason and total and included / total >= threshold:
+                        session.repeats.append(
+                            RepeatingTarget(
                                 src.name,
-                                (a.field,),
+                                a.field,
                                 tgt.name,
-                                (b.field,),
+                                b.field,
                                 total,
                                 included,
+                                b.non_null,
                                 b.distinct,
-                                a.unique,
+                                reason,
                             )
                         )
+                    elif total and included / total >= threshold:
+                        candidate = JoinCandidate(
+                            src.name,
+                            (a.field,),
+                            tgt.name,
+                            (b.field,),
+                            total,
+                            included,
+                            b.distinct,
+                            a.unique,
+                        )
+                        low = low_in_target(session, candidate, a.type_class)
+                        if low is None:
+                            candidates.append(candidate)
+                        else:
+                            session.low.append(low)
             for b_pair in pairs.get(tgt.name, []):
                 b1, b2 = (stats[tgt.name].get(f) for f in b_pair)
                 if b1 is None or b2 is None:
@@ -534,6 +966,20 @@ def _record(
     }
 
 
+def _types_skipped(session: Session) -> dict[str, Any]:
+    """The list ``skipped_by_type`` of both files; absent when every column was measured."""
+    items = [
+        {
+            "type_class": t.type_class,
+            "type": t.type,
+            **({"repeated": True} if t.repeated else {}),
+            "columns": list(t.columns),
+        }
+        for t in session.by_type
+    ]
+    return {"skipped_by_type": items} if items else {}
+
+
 def keys_document(
     snap: Snapshot,
     candidates: Sequence[KeyCandidate],
@@ -618,10 +1064,23 @@ def keys_document(
         "max_columns": max_columns,
         "queries": session.queries,
         "skipped": list(skipped) + [f"query failed: {q}" for q in session.failed],
+        **_types_skipped(session),
         "objects": list(objects.values()),
         **({"named": named_items} if named_items else {}),
         "records": records,
     }
+
+
+def _reading_order(c: JoinCandidate) -> tuple[Any, ...]:
+    """By source column, then the target it covers best; on a tie the smaller target."""
+    return (c.source, c.source_fields, -c.coverage, c.target_distinct, c.target, c.target_fields)
+
+
+def _join_text(c: JoinCandidate) -> str:
+    return " AND ".join(
+        f"{slug(c.source)}.{a} = {slug(c.target)}.{b}"
+        for a, b in zip(c.source_fields, c.target_fields, strict=True)
+    )
 
 
 def joins_document(
@@ -636,9 +1095,7 @@ def joins_document(
 ) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
-    for c in sorted(
-        candidates, key=lambda c: (c.source, c.source_fields, c.target, c.target_fields)
-    ):
+    for c in sorted(candidates, key=_reading_order):
         src, tgt = slug(c.source), slug(c.target)
         record_id = _evidence_id(
             "join",
@@ -646,9 +1103,6 @@ def joins_document(
             *(slug(f) for f in c.source_fields),
             tgt,
             *(slug(f) for f in c.target_fields),
-        )
-        join = " AND ".join(
-            f"{src}.{a} = {tgt}.{b}" for a, b in zip(c.source_fields, c.target_fields, strict=True)
         )
         notes = "; ".join(
             name_note(a, b) for a, b in zip(c.source_fields, c.target_fields, strict=True)
@@ -659,10 +1113,11 @@ def joins_document(
                 "fields": list(c.source_fields),
                 "to": tgt,
                 "to_fields": list(c.target_fields),
-                "join": join,
+                "join": _join_text(c),
                 "mechanism": "inferred_join",
                 "cardinality": c.cardinality,
                 "inclusion": c.inclusion,
+                "coverage": c.coverage,
                 "status": "inferred",
                 "note": notes,
                 "evidence": [record_id],
@@ -686,6 +1141,74 @@ def joins_document(
                 "target; a candidate, not a relationship",
             )
         )
+    repeats: list[dict[str, Any]] = []
+    for r in sorted(
+        session.repeats, key=lambda r: (r.target, r.target_field, r.source, r.source_field)
+    ):
+        src, tgt = slug(r.source), slug(r.target)
+        record_id = _evidence_id("repeat", src, slug(r.source_field), tgt, slug(r.target_field))
+        repeats.append(
+            {
+                "from": src,
+                "fields": [r.source_field],
+                "to": tgt,
+                "to_fields": [r.target_field],
+                "reason": r.reason,
+                "inclusion": r.inclusion,
+                "duplicate_rows": r.duplicate_rows,
+                "status": "inferred",
+                "note": name_note(r.source_field, r.target_field),
+                "evidence": [record_id],
+            }
+        )
+        records.append(
+            _record(
+                record_id,
+                snap,
+                pin,
+                day,
+                meta,
+                {
+                    "source_distinct": r.source_distinct,
+                    "included": r.included,
+                    "inclusion": r.inclusion,
+                    "target_distinct": r.target_distinct,
+                    "coverage": r.coverage,
+                    "target_non_null": r.target_non_null,
+                    "target_duplicate_rows": r.duplicate_rows,
+                },
+                "fact propose joins: distinct non-null source values found in a target "
+                "that repeats; not a candidate, the counts do not say how many target rows "
+                "a source row finds",
+            )
+        )
+    versions = [
+        {
+            "object": v.object,
+            "fields": list(v.fields),
+            "start": v.start,
+            "end": v.end,
+            "next_start": v.next_start,
+            "transitions": v.transitions,
+            "adjacent": v.adjacent,
+            "row_count": v.row_count,
+            "distinct": v.distinct,
+            "null_starts": v.null_starts,
+            "key_columns": list(v.key_columns),
+        }
+        for v in session.versions
+    ]
+    low = [
+        {
+            "join": _join_text(x.candidate),
+            "source_distinct": x.candidate.source_distinct,
+            "included": x.candidate.included,
+            "target_distinct": x.candidate.target_distinct,
+            "target_below": x.below,
+            "target_above": x.above,
+        }
+        for x in sorted(session.low, key=lambda x: _reading_order(x.candidate))
+    ]
     return {
         "proposal": "joins",
         "source": snap.source,
@@ -696,6 +1219,7 @@ def joins_document(
         "threshold": threshold,
         "queries": session.queries,
         "skipped": list(skipped) + [f"query failed: {q}" for q in session.failed],
+        **_types_skipped(session),
         **(
             {
                 "targets_not_unique": [
@@ -712,9 +1236,68 @@ def joins_document(
             if session.not_unique
             else {}
         ),
+        **({"targets_that_repeat": repeats} if repeats else {}),
+        **({"rows_per_version": versions} if versions else {}),
         "candidates": items,
+        **({"low_in_target": low} if low else {}),
         "records": records,
     }
+
+
+def _n(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def type_line(session: Session) -> str:
+    """What both commands print about the columns listed under ``skipped_by_type``."""
+    counts: dict[str, int] = {}
+    for t in session.by_type:
+        counts[t.says] = counts.get(t.says, 0) + len(t.columns)
+    types = ", ".join(f"{name} {n}" for name, n in sorted(counts.items()))
+    return (
+        f"{_n(sum(counts.values()), 'column', 'columns')} not measured because of the type, "
+        f"listed under skipped_by_type: {types}"
+    )
+
+
+def low_line(session: Session) -> str:
+    """What ``fact propose joins`` prints about the inclusions listed under ``low_in_target``."""
+    return (
+        f"{_n(len(session.low), 'inclusion uses', 'inclusions use')} only the low end of the "
+        "target key, listed under low_in_target, not proposed"
+    )
+
+
+def repeat_lines(session: Session) -> list[str]:
+    """What ``fact propose joins`` prints about targets that repeat: one line per target
+    column, then one per table that may hold a row per version."""
+    lines: list[str] = []
+    by_target: dict[tuple[str, str], list[RepeatingTarget]] = {}
+    for r in session.repeats:
+        by_target.setdefault((r.target, r.target_field), []).append(r)
+    for (table, column), found in sorted(by_target.items()):
+        first = found[0]
+        kind = "nearly unique" if first.reason == NEARLY_UNIQUE else "row per version shape"
+        lines.append(
+            f"target that repeats {table}.{column}: {kind}, "
+            f"{_n(first.duplicate_rows, 'duplicate row', 'duplicate rows')} of "
+            f"{first.target_non_null}; "
+            f"{_n(len(found), 'column of another table is', 'columns of other tables are')} "
+            "included in it, listed under targets_that_repeat, not proposed"
+        )
+    for v in session.versions:
+        names = ", ".join(v.fields)
+        lines.append(
+            f"{v.object} may hold a row per version: {names} "
+            f"{'repeats' if len(v.fields) == 1 else 'repeat'} "
+            f"({v.distinct} values in {v.row_count} rows), and in the order of {v.start} "
+            f"{v.adjacent} of {_n(v.transitions, 'next row starts', 'next rows start')} "
+            f"{NEXT_START[v.next_start].format(end=v.end)}; "
+            f"{_n(v.null_starts, 'row', 'rows')} without {v.start} left out; if so, state "
+            "keys.versions and keys.version_of on the entity and join by the date; other "
+            "periods that follow each other give the same counts"
+        )
+    return lines
 
 
 def keys_from_document(doc: Mapping[str, Any] | None) -> dict[str, list[list[str]]]:

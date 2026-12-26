@@ -193,6 +193,7 @@ measures:
   rollups:
   - {hierarchy: area_titles.in-state, field: area_fips, suppressed: suppressed}
   - {hierarchy: industry_titles.parent, field: industry_code, suppressed: suppressed}
+  hazards: [H-0003]
 - id: employment_avg
   meaning: Average employment over the three months of the quarter.
   expression: (qtrly.month1_emplvl + qtrly.month2_emplvl + qtrly.month3_emplvl) / 3.0
@@ -201,6 +202,7 @@ measures:
   time: {field: qtrly.qtr, granularity: quarter}
   suppressed: exclude
   companion: suppressed_cells
+  hazards: [H-0003]
 - id: total_wages
   meaning: Total wages paid in the quarter.
   expression: qtrly.total_qtrly_wages
@@ -209,6 +211,7 @@ measures:
   time: {field: qtrly.qtr, granularity: quarter}
   suppressed: exclude
   companion: suppressed_cells
+  hazards: [H-0003]
 - id: avg_weekly_wage
   meaning: >-
     Average weekly wage by the documented formula: wages over the mean of the three monthly
@@ -220,7 +223,7 @@ measures:
   grain: {entity: qtrly, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
   time: {field: qtrly.qtr, granularity: quarter}
   formula_source: ev-doc-m1
-  hazards: [H-0002]
+  hazards: [H-0002, H-0003]
   suppressed: exclude
   companion: suppressed_cells
 - id: establishments
@@ -232,6 +235,7 @@ measures:
   grain: {entity: qtrly, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
   time: {field: qtrly.qtr, granularity: quarter}
   suppressed: include
+  hazards: [H-0003]
 - id: oty_employment_change
   meaning: >-
     Change in third-month employment against the same quarter a year earlier. BLS withholds
@@ -243,12 +247,14 @@ measures:
   time: {field: qtrly.qtr, granularity: quarter}
   suppressed: exclude
   companion: suppressed_oty_cells
+  hazards: [H-0003]
 - id: suppressed_cells
   meaning: Quarterly cells in the selection that BLS withheld; reported next to every measure.
   expression: CASE WHEN qtrly.disclosure_code = 'N' THEN 1 ELSE 0 END
   aggregation: sum
   grain: {entity: qtrly, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
   suppressed: include
+  hazards: [H-0003]
 - id: suppressed_oty_cells
   meaning: >-
     Quarterly records in the selection whose over-the-year change BLS withheld; reported
@@ -259,6 +265,7 @@ measures:
   aggregation: sum
   grain: {entity: qtrly, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
   suppressed: include
+  hazards: [H-0003]
 - id: annual_employment
   meaning: >-
     Annual average employment, read at its own grain only. Annual averages do not add up
@@ -278,6 +285,7 @@ measures:
   aggregation: sum
   grain: {entity: annual, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
   suppressed: include
+  hazards: [H-0003]
 untested:
 - kind: entity
   id: industry_titles
@@ -301,4 +309,4 @@ untested:
     annual_employment names a rollup over area_titles.in-state. The consumer answers county
     breakdowns only for summed measures, and annual_employment is read at its own grain
     (H-0001); an item for annual employment by county in a state would test it.
-hazards: [H-0001, H-0002]
+hazards: [H-0001, H-0002, H-0003]

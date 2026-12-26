@@ -1,0 +1,5 @@
+id: total
+request:
+  kind: total
+reference: SELECT SUM(employment.employment) FROM employment
+mode: same_rows

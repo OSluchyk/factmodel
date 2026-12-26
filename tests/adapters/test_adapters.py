@@ -45,7 +45,9 @@ def _by_name(snap: Any) -> dict[str, Any]:
         ("text[]", "array"),
         ("STRUCT<a INT64>", "struct"),
         ("GEOGRAPHY", "geography"),
-        ("UUID", "other"),
+        ("UUID", "uuid"),
+        ("uniqueidentifier", "uuid"),
+        ("INET", "other"),
     ],
 )
 def test_type_class(text: str, expected: str) -> None:

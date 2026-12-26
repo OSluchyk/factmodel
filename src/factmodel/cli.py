@@ -36,7 +36,7 @@ from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
 from factmodel.io.yaml_strict import load
-from factmodel.model.loader import ModelFileError, inspect_model
+from factmodel.model.loader import LoadResult, ModelFileError, inspect_model
 from factmodel.model.types import Probe, Snapshot, Source
 from factmodel.probes import intake as probe_intake_module
 from factmodel.probes import script as probe_script
@@ -565,11 +565,13 @@ def probe_generate(
     ] = None,
     root: RootOption = Path("."),
 ) -> None:
-    """Write probes/<probe-id>.yaml for every fact data can confirm."""
+    """Write probes/<probe-id>.yaml for every fact data can confirm, and remove the files it
+    wrote before for facts that get no such probe now."""
     if probe_set not in (None, "volatile"):
         typer.echo(f"unknown set {probe_set!r}; the only set is volatile", err=True)
         raise typer.Exit(2)
-    model = inspect_model(root).model
+    result = inspect_model(root)
+    model = result.model
     entities = {
         k: e for k, e in model.entities.items() if source_id is None or e.source == source_id
     }
@@ -605,13 +607,62 @@ def probe_generate(
             typer.echo(f"  kept probes/{one.id}.yaml: {one.reason}")
         else:
             typer.echo(f"  kept probes/{one.by}.yaml: it {one.reason}; {one.id} is not written")
+    _remove_old_probes(result, source_id, probe_set == "volatile")
+
+
+def _remove_old_probes(result: LoadResult, source_id: str | None, volatile: bool) -> None:
+    """Remove the generated files of facts that get no such probe now, and name each (#237).
+    ``source_id`` and ``volatile`` limit the files as they limit the ones the command writes."""
+    model = result.model
+    generated = {
+        file.obj.id: file.path
+        for file in model.files
+        if isinstance(file.obj, Probe) and probes_module.is_generated(model.root / file.path)
+    }
+    old = [
+        item
+        for item in probes_module.written_before(
+            model.entities,
+            model.sources,
+            _dialects(model),
+            model.layers,
+            model.probes,
+            generated,
+        )
+        if source_id is None or _source_of(model, item.probe) == source_id
+        if item.probe.volatile or not volatile
+    ]
+    if old and _leaves_out_a_file(result):
+        typer.echo(
+            "  removed no probe file: a file of the model does not load or repeats an ID, "
+            "see fact check"
+        )
+        return
+    for item in old:
+        path = generated[item.probe.id]
+        (model.root / path).unlink()
+        typer.echo(f"  removed {path}: {item.reason}")
+
+
+def _leaves_out_a_file(result: LoadResult) -> bool:
+    """Whether the model lacks what a file of it says: the file does not load, for whatever
+    reason, or gives an ID that another one gives first. Its facts are hidden, not gone."""
+    return (
+        bool(result.stage("yaml"))
+        or any(file.obj is None for file in result.model.files)
+        or any(i.code in ("duplicate_id", "duplicate_relationship_key") for i in result.issues)
+    )
+
+
+def _source_of(model: Any, probe: Probe) -> str | None:
+    entity = model.entities.get(probe.entity or "")
+    return entity.source if entity is not None else None
 
 
 def _probes_by_source(model: Any, source_id: str | None) -> dict[str, list[Probe]]:
     grouped: dict[str, list[Probe]] = {}
     for probe in model.probes.values():
-        entity = model.entities.get(probe.entity or "")
-        owner = entity.source if entity is not None else None
+        owner = _source_of(model, probe)
         if owner and (source_id is None or owner == source_id):
             grouped.setdefault(owner, []).append(probe)
     return grouped
@@ -909,6 +960,16 @@ def equivalence_run(
             f"empty, not a pass (D-043): {', '.join(result.empty())}; ask a question the data "
             "answers, or mark the item expect: empty when no value is the right answer"
         )
+    if result.picked is not None and result.picked.unverified:
+        typer.echo(
+            f"unverified (D-062): {', '.join(result.picked.unverified)}; the trace cannot tell "
+            "whether the reference reads only the rows of an entity that its join picks"
+        )
+    if result.roles is not None and result.roles.unverified:
+        typer.echo(
+            f"unverified (D-063): {', '.join(result.roles.unverified)}; the trace cannot tell "
+            "whether the reference reads only the rows that the current-row rule of a role leaves"
+        )
     if result.regressions:
         typer.echo(f"regressions against the accepted run: {', '.join(result.regressions)}")
     if result.unexplained():
@@ -1168,6 +1229,8 @@ def export_command(
         f"# Export notes: layer {layer} to {target}\n\nWhat the target cannot hold:\n\n{notes}",
     )
     typer.echo(f"{layer} -> {target}: {len(result.files)} file(s), {len(result.warnings)} note(s)")
+    for note in result.left_out:
+        typer.echo(note, err=True)
 
 
 propose_app = typer.Typer(
@@ -1284,6 +1347,8 @@ def propose_keys_command(
     )
     for item in skipped:
         typer.echo(f"  skipped {item}")
+    if session.by_type:
+        typer.echo(f"  {propose_module.type_line(session)}")
     for key in measured:
         verdict = "unique" if key.unique else "not unique"
         nulls = key.row_count - key.non_null
@@ -1301,6 +1366,16 @@ def propose_joins_command(
     threshold: Annotated[
         float, typer.Option("--threshold", min=0.0, max=1.0, help="Least inclusion share.")
     ] = 0.999,
+    duplicate_share: Annotated[
+        float,
+        typer.Option(
+            "--duplicate-share",
+            min=0.0,
+            max=1.0,
+            help="Largest share of duplicate rows of a target that repeats and is still "
+            "measured; such a target is listed apart, never proposed.",
+        ),
+    ] = propose_module.DUPLICATE_SHARE,
     environment: EnvironmentOption = "prod",
     data_quality: DataQualityOption = "unknown",
     date: DateOption = None,
@@ -1308,13 +1383,19 @@ def propose_joins_command(
 ) -> None:
     """Measure, for every type-compatible column pair across tables, the share of the source
     column's distinct values that exist in a unique target column; write the candidates at or
-    above the threshold to drafts/<source>/joins.yaml."""
+    above the threshold to drafts/<source>/joins.yaml. An inclusion to a target that repeats
+    a little, or whose rows follow each other in time as versions do, is listed apart, and the
+    table of such rows is named. So is an inclusion that uses only the low end of the target
+    key, as any column of small numbers does."""
     snap, session, pin, day = _propose_setup(root, source_id, snapshot, date, data_quality)
     keys_path = root / "drafts" / source_id / propose_module.KEYS_FILE
-    keys = propose_module.keys_from_document(load(keys_path).data) if keys_path.is_file() else {}
+    keys_doc = load(keys_path).data if keys_path.is_file() else None
+    keys = propose_module.keys_from_document(keys_doc)
     start = time.perf_counter()
     try:
-        candidates, skipped = propose_module.propose_joins(snap, session, threshold, keys)
+        candidates, skipped = propose_module.propose_joins(
+            snap, session, threshold, keys, duplicate_share
+        )
     except ValueError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from error
@@ -1330,10 +1411,16 @@ def propose_joins_command(
         f"{_queries_run(session)}, "
         f"{time.perf_counter() - start:.1f} s: {note}"
     )
+    if session.low:
+        typer.echo(f"  {propose_module.low_line(session)}")
     for item in skipped:
         typer.echo(f"  skipped {item}")
+    if session.by_type:
+        typer.echo(f"  {propose_module.type_line(session)}")
     for table, column, non_null, distinct in session.not_unique:
         typer.echo(
             f"  skipped target {table}.{column}: not unique, "
             f"{_n(non_null - distinct, 'duplicate row')} of {non_null}; no join to it is proposed"
         )
+    for line in propose_module.repeat_lines(session):
+        typer.echo(f"  {line}")

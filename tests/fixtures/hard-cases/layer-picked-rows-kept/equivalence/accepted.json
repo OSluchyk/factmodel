@@ -1,0 +1,73 @@
+{
+  "layers": {
+    "employment": {
+      "counts": {
+        "all": {
+          "error": 0,
+          "fail": 0,
+          "pass": 3
+        },
+        "same_count": {
+          "error": 0,
+          "fail": 0,
+          "pass": 0
+        },
+        "same_predicate": {
+          "error": 0,
+          "fail": 0,
+          "pass": 0
+        },
+        "same_rows": {
+          "error": 0,
+          "fail": 0,
+          "pass": 3
+        }
+      },
+      "coverage": {
+        "elements": 5,
+        "exercised": 5,
+        "no_passing_item": [],
+        "not_evaluated": [],
+        "not_exercised": [],
+        "not_found_as_written": [],
+        "tested": [
+          "entity employment",
+          "entity areas",
+          "join employment.in-area",
+          "concept area",
+          "measure (weak) employment"
+        ],
+        "tested_by_no_row_only": [],
+        "unresolved_items": 0
+      },
+      "fingerprint": {
+        "consumer": "cfc5e000c7f994c9b4bc58f744f2666944ed141f9f393c18cdc898bdd5d7f005",
+        "corpus": "40ac78e565654f5f7eeb4e2e6aae62dd703c06a52613068ccd2a3f633a169fa6",
+        "layer": "45222083e67c01dd960b227be6b352253d60b68ba5a83950e7e6f931ff2acd35",
+        "physical": "501f416d9f9ab6f3dc2638d2f1fb6ae0f86555315d15e09a5409f5b08a041488",
+        "scheme": 1
+      },
+      "items": {
+        "areas-with-none": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "by-title": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        },
+        "by-title-above-ten": {
+          "mode": "same_rows",
+          "outcome": "pass",
+          "reference_read": true
+        }
+      },
+      "proven": true,
+      "share": 1.0,
+      "threshold": 0.9,
+      "unexplained": []
+    }
+  }
+}

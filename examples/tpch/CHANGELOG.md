@@ -2,6 +2,12 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-24 - Schemas 2.6.0
+
+**Why.** FactModel lets a relationship state how many source rows meet more than one target row (`expected.repeated_rows`), so its schemas are at 2.6.0. This example states no such bound, and no other file changes.
+
+- `factmodel.yaml`: `schema_version` 2.6.0.
+
 ## 2026-12-22 - The records keep no fingerprint until the probes run again
 
 **Why.** FactModel ties a probe result to the probe that made it (D-033). The records of this example were made before, and its data is not at hand to run the probes again; a stamp would name a query that did not make them.

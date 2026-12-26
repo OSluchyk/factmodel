@@ -3,9 +3,11 @@ each check it has and did not make for a layer or a file, with the reason. A lin
 a verdict or the exit code.
 
 The checks a stage leaves out today: the five checks of an accepted run that read the corpus,
-for a corpus named by a pin (``layers``); the look-up of register IDs in a YAML or Markdown file
-that is not UTF-8 text (``registers``); and the two comparisons with the previous release when
-none is given, or the one of the notes when the previous release has none (``release``).
+for a corpus named by a pin (``layers``); whether a layer answers for a join with a set of
+targets or of an entity to itself (``layers``, in ``test_unanswered_repeat.py``); the look-up of
+register IDs in a YAML or Markdown file that is not UTF-8 text (``registers``); and the two
+comparisons with the previous release when none is given, or the one of the notes when the
+previous release has none (``release``).
 """
 
 import importlib.util
@@ -176,11 +178,12 @@ def test_no_example_prints_a_line(example: str) -> None:
     assert not [line for line in report.lines() if "not checked" in line]
 
 
-def test_no_fixture_of_the_suite_prints_a_line() -> None:
+def test_only_the_fixtures_made_for_it_print_a_line() -> None:
     roots = [FIXTURES / "clean", *sorted(p for p in CASES.iterdir() if p.is_dir())]
     assert len(roots) > 20
-    for root in roots:
-        assert run_gate(root).not_checked == [], root.name
+    lines = {root.name: len(found) for root in roots if (found := run_gate(root).not_checked)}
+    # the cases that show such a line
+    assert lines == {"layer-picked-rows-unverified": 1, "layer-picked-rows-kept": 1}
 
 
 # --- registers: a text file that does not read ----------------------------------------------

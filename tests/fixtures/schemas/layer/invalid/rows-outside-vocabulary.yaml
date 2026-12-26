@@ -1,0 +1,11 @@
+# reason: a way to pick the rows of an entity that the vocabulary does not hold
+# expect: $.entities[0].rows
+kind: layer
+id: visits
+purpose: Visits by the state in which the person lived on the day of the visit.
+consumer: visits-sql
+status: draft
+entities:
+  - entity: person_version
+    rows: as_of
+    current_row_rule: null

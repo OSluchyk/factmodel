@@ -28,6 +28,8 @@ class Join:
     expression: bool
     # (entity, field address) of every column, in order of appearance
     columns: tuple[tuple[str, str], ...]
+    # those read as one value: all but the direct arguments of a function (D-057)
+    values: tuple[tuple[str, str], ...]
 
     @property
     def entities(self) -> set[str]:
@@ -43,16 +45,29 @@ def parse(text: str, what: str = "join") -> Join:
             for side in condition.split(" = "):
                 entity, _, address = side.partition(".")
                 columns.append((entity, address))
-        return Join(text, False, tuple(columns))
+        return Join(text, False, tuple(columns), tuple(columns))
     tree = _tree(text, what)
-    columns = []
+    columns, values = [], []
     for col in tree.find_all(exp.Column):
         if not col.table or col.args.get("db") is not None:
             raise JoinError(f"column {col.sql()!r} must be <entity>.<field>")
         columns.append((col.table, col.name))
+        if not _argument(col):
+            values.append((col.table, col.name))
     if not columns:
         raise JoinError(f"the {what} names no column")
-    return Join(text, True, tuple(columns))
+    return Join(text, True, tuple(columns), tuple(values))
+
+
+def _argument(col: exp.Column) -> bool:
+    """Whether the column is itself an argument of a function. sqlglot types ``AND``, ``OR``,
+    ``CASE`` and each ``WHEN`` of it as functions too; they are none here."""
+    parent = col.parent
+    while isinstance(parent, exp.Paren):
+        parent = parent.parent
+    if isinstance(parent, exp.If) and isinstance(parent.parent, exp.Case):
+        return False  # a WHEN; the function IF(...) has no CASE above it
+    return isinstance(parent, exp.Func) and not isinstance(parent, exp.Connector | exp.Case)
 
 
 def _tree(text: str, what: str = "join") -> exp.Expr:
@@ -159,6 +174,39 @@ def parts(text: str, source: str, target: str) -> Parts:
     return Parts(tuple(pairs), tuple(sources), tuple(targets), tuple(other))
 
 
+def nothing_compared(text: str, source: str, target: str) -> str | None:
+    """What a join lacks when none of its conditions reads both ends, and what to write; None
+    for any other join.
+
+    Such a join holds filters of one end and constants alone (``a.kind = 0 AND b.kind = 0``):
+    every row that passes on one end meets every row that passes on the other. A condition
+    that reads both ends in any form compares them, an equality inside ``OR`` or a range too
+    (D-054). JoinError when the join does not read."""
+    parsed = parse(text)
+    if source == target:
+        if parsed.expression:
+            split = parts(text, source, target)
+            compared = bool(split.pairs or split.other)
+        else:
+            compared = True  # each condition holds the source row against the target row
+        lacks = f"no condition of the join compares one row of {source} with another"
+        write = "a field of the source row on the left and one of the target row on the right"
+    else:
+        if parsed.expression:
+            read = [_owner(part) for part in _conjuncts(_tree(text))]
+        elif parsed.entities <= {source, target}:
+            ends = [entity for entity, _ in parsed.columns]
+            read = [set(pair) for pair in zip(ends[::2], ends[1::2], strict=True)]
+        else:
+            return None  # a text of the equality form that names no entity on a side
+        compared = any({source, target} <= entities for entities in read)
+        lacks = f"no condition of the join compares {source} with {target}"
+        write = "a field of each"
+    if compared:
+        return None
+    return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
+
+
 def condition(
     text: str, source: str, target: str, source_alias: str, target_alias: str
 ) -> exp.Expr:
@@ -178,6 +226,20 @@ def condition(
         inner.set("expression", _requalify(inner.expression, target_alias))
         out.append(node)
     return exp.and_(*out)
+
+
+def equality(text: str, source: str, target: str, source_alias: str, target_alias: str) -> str:
+    """The equality form with its two ends under other names. It takes an id with a hyphen and a
+    nested field as they stand, which SQL reads as something else."""
+    names = {source: source_alias, target: target_alias}
+    out = []
+    for part in text.split(" AND "):
+        sides = []
+        for alias, side in zip((source_alias, target_alias), part.split(" = "), strict=True):
+            entity, _, field = side.partition(".")
+            sides.append(f"{alias if source == target else names.get(entity, entity)}.{field}")
+        out.append(" = ".join(sides))
+    return " AND ".join(out)
 
 
 def across(text: str, source: str, target: str, source_alias: str, target_alias: str) -> exp.Expr:

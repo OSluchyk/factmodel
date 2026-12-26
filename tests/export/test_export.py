@@ -7,15 +7,17 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 import sqlglot
 from typer.testing import CliRunner
 
 from factmodel.cli import app
-from factmodel.export import dbt, ossie
+from factmodel.core import roles
+from factmodel.export import Export, dbt, ossie
 from factmodel.io.yaml_strict import loads
-from factmodel.model.loader import load_model
+from factmodel.model.loader import Model, load_model
 
 ROOT = Path(__file__).resolve().parents[2]
 LAYERS = {"qcew": "employment-wages", "chinook": "customer-purchases"}
@@ -63,10 +65,10 @@ def test_dbt_export_shape(example: str) -> None:
         assert result.warnings == []
 
 
-@pytest.mark.skipif(shutil.which("dbt") is None, reason="dbt-core not installed")
-@pytest.mark.parametrize("example", sorted(LAYERS))
-def test_dbt_parse_accepts_the_export(example: str, tmp_path: Path) -> None:
-    model, layer = _model(example), LAYERS[example]
+def dbt_parse(result: Export, names: list[str], tmp_path: Path) -> dict[str, Any]:
+    """The manifest ``dbt parse`` writes for an export, over a stub model for each name."""
+    if shutil.which("dbt") is None:
+        pytest.skip("dbt-core not installed")
     project = tmp_path / "project"
     (project / "models").mkdir(parents=True)
     (project / "dbt_project.yml").write_text(
@@ -76,13 +78,13 @@ def test_dbt_parse_accepts_the_export(example: str, tmp_path: Path) -> None:
         "fm:\n  target: dev\n  outputs:\n    dev:\n      type: duckdb\n"
         f"      path: {tmp_path / 'x.duckdb'}\n"
     )
-    for item in model.layers[layer].entities:
-        (project / "models" / f"{item.entity}.sql").write_text("select 1 as x\n")
+    for name in names:
+        (project / "models" / f"{name}.sql").write_text("select 1 as x\n")
     (project / "models" / "metricflow_time_spine.sql").write_text(
         "select cast('2024-01-01' as date) as date_day\n"
     )
     (project / "models" / "time_spine.yml").write_text(TIME_SPINE)
-    for name, text in dbt.export(model, layer).files.items():
+    for name, text in result.files.items():
         (project / "models" / name).write_text(text)
     env = {**os.environ, "DBT_SEND_ANONYMOUS_USAGE_STATS": "false", "DO_NOT_TRACK": "1"}
     args = ["dbt", "parse", "--no-version-check", "--project-dir", str(project)]
@@ -90,8 +92,16 @@ def test_dbt_parse_accepts_the_export(example: str, tmp_path: Path) -> None:
         [*args, "--profiles-dir", str(project)], capture_output=True, text=True, env=env
     )
     assert done.returncode == 0, done.stdout[-2000:]
-    manifest = json.loads((project / "target" / "semantic_manifest.json").read_text())
-    exported = loads(dbt.export(model, layer).files[f"{layer}.yml"], "x").data
+    manifest = (project / "target" / "semantic_manifest.json").read_text()
+    return cast(dict[str, Any], json.loads(manifest))
+
+
+@pytest.mark.parametrize("example", sorted(LAYERS))
+def test_dbt_parse_accepts_the_export(example: str, tmp_path: Path) -> None:
+    model, layer = _model(example), LAYERS[example]
+    result = dbt.export(model, layer)
+    manifest = dbt_parse(result, [e.entity for e in model.layers[layer].entities], tmp_path)
+    exported = loads(result.files[f"{layer}.yml"], "x").data
     assert len(manifest["metrics"]) == len(exported["metrics"])
     assert len(manifest["semantic_models"]) == len(exported["semantic_models"])
 
@@ -145,7 +155,11 @@ def _read(version: str, dialect: str) -> str | None:
 @pytest.mark.parametrize("version", sorted(ossie.SPECS))
 @pytest.mark.parametrize("example", sorted(LAYERS))
 def test_ossie_export_uses_only_the_pinned_structure(example: str, version: str) -> None:
-    model, layer = _model(example), LAYERS[example]
+    pinned(_model(example), LAYERS[example], version)
+
+
+def pinned(model: Model, layer: str, version: str) -> tuple[dict[str, Any], list[str]]:
+    """The model the Ossie export writes and its notes, checked against the pinned document."""
     result = ossie.export(model, layer, version)
     named = NAMED[version]
     doc = loads(result.files[f"{layer}.ossie.yaml"], "x").data
@@ -157,7 +171,7 @@ def test_ossie_export_uses_only_the_pinned_structure(example: str, version: str)
         assert "semantic_model" not in doc and doc["version"] == "0.2.0.dev0"
     assert set(doc) <= named["model"] and {"name", "datasets"} <= set(doc) and doc["datasets"]
     assert set(doc["ai_context"]) == {"instructions"}
-    found = model.layers[layer]
+    _, found = roles.view(model, model.layers[layer])  # a role is an entity of its own (D-063)
     assert [d["name"] for d in doc["datasets"]] == [e.entity for e in found.entities]
     fields: dict[str, set[str]] = {}
     for dataset in doc["datasets"]:
@@ -178,7 +192,7 @@ def test_ossie_export_uses_only_the_pinned_structure(example: str, version: str)
         assert set(rel["from_columns"]) <= fields[rel["from"]]
         assert set(rel["to_columns"]) <= fields[rel["to"]]
         held.add(rel["name"].replace("__", "."))
-    assert held, "every example layer has an equality join"
+    assert held, "each layer read here has an equality join"
     assert [m["name"] for m in doc["metrics"]] == [m.id for m in found.measures or []]
     for metric in doc["metrics"]:
         assert set(metric) <= named["metric"] and set(metric["expression"]) == {"dialects"}
@@ -194,14 +208,16 @@ def test_ossie_export_uses_only_the_pinned_structure(example: str, version: str)
         if concept.required:
             assert f"- {concept.id}:" in instructions
             assert concept.id in extension["required_concepts"]  # type: ignore[operator]
-    joins_text = instructions.split("Untested by the equivalence corpus")[0]  # D-023 reasons
-    for ref in found.joins or []:
+    _, _, joins_text = instructions.partition("Joins the relationships list cannot hold:\n")
+    joins_text = joins_text.split("Untested by the equivalence corpus")[0]  # D-023 reasons
+    for ref in found.join_names:
         assert (ref in held) != (ref in joins_text)  # a key or text, never both or neither
     for hazard in found.hazards or []:
         assert f"Hazard {hazard}" in instructions
     assert "Evidence status:" in instructions
     spec = ossie.SPECS[version]
     assert any(spec.url in w and version in w for w in result.warnings)
+    return doc, result.warnings
 
 
 def test_ossie_defaults_to_the_released_version(tmp_path: Path) -> None:

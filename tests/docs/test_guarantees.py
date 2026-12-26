@@ -26,7 +26,6 @@ from typer.testing import CliRunner
 import factmodel
 from factmodel.adapters.git import GitAdapter
 from factmodel.cli import app
-from factmodel.core import fan_out
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import compare, harness
 from factmodel.equivalence import fingerprint as prints
@@ -45,6 +44,7 @@ from factmodel.sync import sync
 from tests import test_status_measurement as measured
 from tests.equivalence import test_harness as toy
 from tests.equivalence.test_dropped_reference import chinook_0_7_4
+from tests.equivalence.test_repeated_measure_answers import answered
 from tests.equivalence.test_repeated_reference import chinook
 from tests.gate.test_gate import _copy_clean, _project, _write
 from tests.gate.test_layers import _edit
@@ -76,6 +76,8 @@ HARD = "hard_cases/test_hard_cases.py::test_each_case_gives_exactly_its_codes"
 PRINTS = "equivalence/test_fingerprint.py"
 SECOND = "gate/test_second_path.py"
 REPEATED = "equivalence/test_repeated_reference.py"
+UNANSWERED = "gate/test_unanswered_repeat.py"
+OTHER_GRAIN = "gate/test_unanswered_grain.py"
 DROPPED = "equivalence/test_dropped_reference.py"
 DROPPED_GRID = "equivalence/test_dropped_grid.py"
 NO_ROW = "equivalence/test_reference_read_no_row.py"
@@ -84,6 +86,15 @@ CORPUS_GATE = "equivalence/test_corpus_in_the_gate.py"
 CONSISTENT = "gate/test_accepted_consistency.py"
 NOT_CHECKED = "gate/test_not_checked.py"
 LOADER = "model/test_loader.py"
+PICKED = "gate/test_rows_picked_by_a_join.py"
+EVERY = "gate/test_rows_all_versions.py"
+ROLES = "gate/test_roles_of_an_entity.py"
+BY_ROLE = "equivalence/test_reference_that_reads_a_role.py"
+UNPICKED = "equivalence/test_reference_without_its_picking_join.py"
+EACH_READ = "equivalence/test_each_read_of_a_picked_entity.py"
+KEPT = "equivalence/test_reference_that_keeps_unmet_rows.py"
+ARRAYS = "model/test_an_array_is_not_one_value.py"
+UNCOMPARED = "model/test_a_join_that_compares_nothing.py"
 
 ADMISSIONS = (
     "target_set wrong_mechanism reference_end weak_evidence no_current_row_rule non_unique_target"
@@ -211,6 +222,32 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
+        "Joins that compare: at least one condition of each that reads a field of both ends.",
+        "references",
+    ): (
+        "nothing_compared",
+        [
+            f"{LACKS}[join that compares nothing]",
+            f"{UNCOMPARED}::test_a_join_in_which_no_condition_reads_both_ends_is_refused",
+            f"{UNCOMPARED}::test_a_join_with_one_condition_that_reads_both_ends_passes",
+            f"{UNCOMPARED}::test_each_join_of_a_target_set_is_read",
+        ],
+    ),
+    (
+        "No array where one value per row is meant: no field marked `repeated`, and none inside "
+        "one, as a field of a key, an end of a join, the anchor field, `first_period` or "
+        "`discriminator`. A join may read an array with a function.",
+        "references",
+    ): (
+        "repeated_field",
+        [
+            f"{LACKS}[array as a key]",
+            f"{ARRAYS}::test_a_field_in_an_array_is_refused_where_one_value_is_needed",
+            f"{ARRAYS}::test_the_target_end_of_a_join_is_held_to_it_too",
+            f"{ARRAYS}::test_a_join_may_read_an_array_with_a_function",
+        ],
+    ),
+    (
         "An anchor entity of class `data` when the profile names a subject, and no anchor and no "
         "scope when it names none.",
         "references",
@@ -229,8 +266,9 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         [f"{LACKS}[engine without a dialect]"],
     ),
     (
-        "No fact that rests on retracted evidence alone, or on a fingerprinted probe result made "
-        "before its probe changed, and no measurement that is not a finite number.",
+        "No fact that rests on retracted evidence alone, or on a fingerprinted result of a probe "
+        "the model holds, made before that probe changed, and no measurement that is not a finite "
+        "number.",
         "evidence",
     ): (
         "retracted_only non_finite_measurement probe_changed",
@@ -293,6 +331,34 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
+        "For an entity of a layer that says a join picks its rows (`rows: picked_by_join`): a "
+        "current-row rule of the entity that the layer does not list, and exactly one join of the "
+        "layer that reaches the entity and is declared to find at most one row of it.",
+        "layers",
+    ): (
+        "rows_not_picked current_row_rule",
+        [
+            f"{HARD}[layer-rows-not-picked]",
+            f"{PICKED}::test_a_join_that_does_not_pick_one_row_fails",
+            f"{PICKED}::test_a_rule_beside_picked_rows_fails",
+        ],
+    ),
+    (
+        "For an entity of which a layer reads every version (`rows: all_versions`): a "
+        "current-row rule of the entity that the layer does not list, or stated versions, and in "
+        "each measure whose grain is that entity a declared key of it, where a grain can name one.",
+        "layers",
+    ): (
+        "rows_not_versions version_grain current_row_rule",
+        [
+            f"{HARD}[layer-rows-not-versions]",
+            f"{HARD}[layer-version-grain]",
+            f"{EVERY}::test_the_entity_has_versions",
+            f"{EVERY}::test_a_rule_beside_the_value_fails",
+            f"{EVERY}::test_the_grain_names_a_version",
+        ],
+    ),
+    (
         "In each layer every active hazard it inherits, and for a measure that leaves out "
         "suppressed cells the measure that counts them.",
         "layers",
@@ -305,12 +371,27 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
-        "Joins that reach each entity of a layer once: none to an entity the joins before it "
-        "reach, and none from an entity to itself, in a `draft` layer too.",
+        "In a layer that reads an entity in roles, names that say which rows they mean: a role "
+        "on every item of an entity listed more than once, no role given twice or equal to the "
+        "id of another entity, and in each join only roles of the entities it joins, in a "
+        "`draft` layer too.",
+        "layers",
+    ): (
+        "role_conflict unknown_role",
+        [
+            f"{HARD}[layer-role-conflict]",
+            f"{HARD}[layer-role-unknown]",
+            f"{ROLES}::test_a_name_that_does_not_say_which_rows_it_means_fails",
+        ],
+    ),
+    (
+        "Joins that reach each entity of a layer once, or each role of it: none to one the joins "
+        "before it reach, and none from one to itself, in a `draft` layer too.",
         "layers",
     ): (
         "second_path",
         [
+            f"{ROLES}::test_a_check_of_the_layer_holds_for_each_role",
             f"{SECOND}::test_a_self_reference",
             f"{SECOND}::test_a_triangle_in_any_order[straight join last]",
             f"{SECOND}::test_the_same_hierarchy_under_joins_fails",
@@ -374,6 +455,30 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
+        "In each `reviewed` layer a stated answer for each join that repeats the rows a measure "
+        "sums, counts or averages: a required `distinct` concept on the entity whose rows "
+        "multiply, or a hazard the measure names.",
+        "layers",
+    ): (
+        "unanswered_repeat",
+        [
+            f"{UNANSWERED}::test_the_copy_that_says_nothing_fails_with_this_code_alone",
+            f"{HARD}[layer-repeat-unanswered]",
+        ],
+    ),
+    (
+        "In each `reviewed` layer a hazard named by each measure that reads another "
+        "entity and no field of its grain, where the joins repeat the rows of that "
+        "entity: it says that one row is meant to count many times.",
+        "layers",
+    ): (
+        "unanswered_grain",
+        [
+            f"{OTHER_GRAIN}::test_the_wrong_total_is_proven_and_only_this_code_stops_it",
+            f"{HARD}[layer-other-grain-unanswered]",
+        ],
+    ),
+    (
         "For each `reviewed` layer an accepted run that counts as passed no item whose "
         "reference joins an entity it reads no field of, by an inner join that the model does "
         "not show to keep every row.",
@@ -383,6 +488,31 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         [
             f"{DROPPED}::test_a_proof_made_before_fails_the_gate_with_dropped_reference_alone",
             f"{DROPPED}::test_the_eleven_references_of_0_7_4_are_errors",
+        ],
+    ),
+    (
+        "For each `reviewed` layer an accepted run that counts as passed no item whose "
+        "reference reads an entity with `rows: picked_by_join` and only entities of the model, "
+        "and not the entity that the join which picks its rows comes from.",
+        "layers",
+    ): (
+        "missing_picking_join",
+        [
+            f"{HARD}[layer-picked-rows-without-the-join]",
+            f"{UNPICKED}::test_a_run_accepted_without_the_check_fails_the_gate",
+        ],
+    ),
+    (
+        "For each `reviewed` layer an accepted run that counts as passed no item whose "
+        "reference reads an entity listed more than once under a name that is none of its roles, "
+        "or a role with a current-row rule and no condition on a field of that rule.",
+        "layers",
+    ): (
+        "unknown_role missing_current_rule",
+        [
+            f"{HARD}[layer-role-not-named]",
+            f"{HARD}[layer-role-without-its-rule]",
+            f"{ROLES}::test_the_accepted_run_may_not_count_such_a_reference_as_passed",
         ],
     ),
     (
@@ -644,15 +774,41 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     ): [f"{CONSISTENT}::test_a_regression_is_not_computed_again"],
     (
         "That a measure is right under every join of its layer.",
-        "The equivalence report, `fact lookup --layer` and `fact status` list the joins that "
-        "repeat the rows of its grain and say whether the layer states an answer for each; the "
-        "gate passes a layer that states none, and a stated answer is not tried on rows.",
-        'Read the section "Measures a join of the layer repeats" of the report, the `repeated by` '
-        "lines of `fact lookup --layer` or the line `pairs of a measure and a join that repeats "
-        "it, with no answer in the layer` of `fact status`, and answer each pair in the layer: a "
-        "required `distinct` concept on the entity whose rows multiply, or a hazard the measure "
-        "names.",
-    ): [f"{HERE}::test_a_layer_whose_joins_repeat_a_measure_passes"],
+        "The gate asks a `reviewed` layer to state an answer for each join that repeats the rows "
+        "of the grain, and reads no more of it (D-060). A required `distinct` concept over the "
+        "whole key of a fact table removes no row and passes, and so does a hazard about "
+        "something else that applies to the entity whose rows multiply. No command tries an "
+        "answer on rows, or looks whether a consumer applies it. The gate reads the cardinality "
+        "and not the rules of the layer, so a `many_to_many` join to a table of versions needs an "
+        "answer although the current-row rule leaves one row. A layer that is not `reviewed` "
+        "passes with no answer.",
+        'Read the section "Measures a join of the layer repeats" of the report, or the `repeated '
+        "by` lines of `fact lookup --layer`, and check that each answer removes the repetition "
+        "or tells a consumer how to avoid it. `fact status` lists the pairs with no answer, of a "
+        "draft too.",
+    ): [
+        f"{UNANSWERED}::test_an_answer_is_not_tried_on_rows",
+        f"{UNANSWERED}::test_a_rule_that_leaves_one_row_is_not_read[the current-row rule]",
+        f"{UNANSWERED}::test_a_draft_is_not_stopped",
+    ],
+    (
+        "That the grain a measure states is the one it counts at.",
+        "The gate asks for a hazard when a measure reads another entity, whose rows the joins "
+        "repeat, and no field of its grain, and reads no more of the hazard: one about "
+        "something else passes (D-064). It does not see a measure that reads any field of its "
+        "grain too, such as `SUM(person.points) / COUNT(DISTINCT visit.id)`; `COUNT(*)` alone, "
+        "at the grain of a visit, that is meant as a count of persons; or `SUM(DISTINCT "
+        "person.points)`, which counts two persons with the same points once. It reads the "
+        "declared cardinality of the joins. A layer that is not `reviewed` passes with no "
+        "hazard.",
+        "Read the measures in `fact lookup --layer`, each with its expression and its grain, and "
+        "ask of each which rows it counts once. Count things with `count_distinct` over their "
+        "key. `fact status` lists the measures the gate asks about, of a draft too.",
+    ): [
+        f"{OTHER_GRAIN}::test_a_wrong_count_the_rule_does_not_see",
+        f"{OTHER_GRAIN}::test_a_hazard_about_something_else_passes",
+        f"{OTHER_GRAIN}::test_a_draft_is_not_stopped_and_fact_status_lists_it",
+    ],
     (
         "That the consumer's own SQL repeats no rows.",
         "It is compared with the reference only: the harness reads the reference for a join that "
@@ -691,18 +847,21 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     (
         "That two numbers called the same are equal.",
         "`same_rows` takes two numbers of size 1 or more as the same to six decimal places, "
-        "smaller ones to 7 significant digits, one below 1e-12 as 0, and NaN as NaN (D-030). The "
-        "script the owner runs compares in the engine, with `EXCEPT`.",
+        "smaller ones to 7 significant digits, one below 1e-12 as 0, and NaN as NaN (D-030). A "
+        "column one side returns as floats is compared as floats, so 9007199254740993 beside the "
+        "`DOUBLE` 9007199254740992 passes. The script the owner runs compares in the engine, with "
+        "`EXCEPT`.",
         "Read the numbers of an item where a small difference matters.",
     ): [
         f"{HERE}::test_numbers_the_rule_calls_the_same_pass",
+        f"{HERE}::test_a_float_that_cannot_hold_the_number_beside_it_passes",
         "equivalence/test_small_numbers.py::test_which_numbers_are_the_same",
     ],
     (
         "That `fact status` reads every part of a layer.",
-        "The target key of a join whose target side is not bare columns, and a join, predicate, "
-        "expression or current-row rule that does not tokenize or parse, is listed as `not read` "
-        "and is in no class.",
+        "The target key of a join whose target side is not bare columns or that compares no field "
+        "of it, and a join, predicate, expression or current-row rule that does not tokenize or "
+        "parse, is listed as `not read` and is in no class.",
         "Read the `not read` lines of the layer.",
     ): [
         f"{HERE}::test_a_reviewed_layer_with_a_key_status_does_not_read_passes",
@@ -718,8 +877,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     (
         "That an entity that holds more than one row per thing has a rule that picks the "
         "right rows.",
-        "`keys.versions` is an authored statement, and no stage reads it: an entity that "
-        "states `per_change` or `per_snapshot` and has no current-row rule passes. An entity "
+        "`keys.versions` is an authored statement. The gate reads it only for `rows: "
+        "all_versions`, and tests it nowhere: an entity that states `per_change` or "
+        "`per_snapshot` and has no current-row rule passes. An entity "
         "that states `none` may have a rule that leaves rows out (soft-deleted rows), and no "
         "stage checks that its table holds one row per thing. Where a rule exists, the gate "
         "does not check that it leaves one row per thing.",
@@ -730,6 +890,72 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "test_entity_versions.py::test_status_lists_a_versioned_entity_without_a_rule",
         "test_entity_versions.py::test_status_does_not_list_a_rule_with_versions_none",
         "test_entity_versions.py::test_the_ties_probe_groups_by_version_of",
+    ],
+    (
+        "That the join that picks the rows of an entity finds one row, and that every query reads "
+        "the entity through it.",
+        "For an entity with `rows: picked_by_join` the gate reads the cardinality of the join, "
+        "which is an authored statement. It reads the references of a corpus in the repository "
+        "and stops one that cannot hold the join, and one that reads the entity, once or a "
+        "second time, with no condition on a field by which the join picks, the dates of a "
+        "version for one, and none that ties another field of it to another table (D-062, D-068). "
+        "It does not stop a reference that has the join in another form, or a condition that "
+        "picks nothing on a date or with a field of another table: the trace does not compare "
+        "conditions, so the item is unverified and a `not checked` line names it. Nor does it "
+        "stop one that keeps the versions no row meets, by an outer join or `NOT EXISTS`: it is "
+        "unverified too, and so are some right ones, such as a sum by state over an outer join "
+        "(D-066). It does not see a condition beside the join. No stage reads the consumer's own "
+        "SQL, or a measure whose grain is that entity: read alone, it reads every version.",
+        "Run the `fan_out` and `join_match` probes of the join and read the join in `fact "
+        "status`, which also lists the unverified references: write the join there as the layer "
+        "declares it, and ask a question about things without a fact in a layer that reads the "
+        "entity in another way. In the corpus, ask a question whose answer changes when another "
+        "version is read.",
+    ): [
+        f"{PICKED}::test_the_gate_does_not_measure_the_join_that_picks",
+        f"{PICKED}::test_no_stage_sees_a_measure_that_reads_every_version",
+        f"{PICKED}::test_status_judges_the_entity_by_the_probes_of_the_join",
+        f"{UNPICKED}::test_an_unverified_reference_passes_the_gate_and_is_named",
+        f"{UNPICKED}::test_the_known_limit_a_condition_beside_the_declared_one",
+        f"{EACH_READ}::test_the_run_and_the_gate_stop_such_a_reference",
+        f"{EACH_READ}::test_the_known_limit_a_condition_on_a_date_that_picks_nothing",
+        f"{KEPT}::test_a_reference_that_keeps_unmet_rows_passes_the_gate_and_is_named",
+        f"{KEPT}::test_the_known_limit_a_right_reference_is_named",
+    ],
+    (
+        "That every query reads an entity by its current-row rule.",
+        "The gate reads the references of a corpus in the repository, and only for an entity "
+        "with a `role`: it stops one with no condition on a field of the rule (D-063). It does "
+        "not stop one that has the rule in another form, or that keeps rows the rule leaves out: "
+        "the item is unverified and a `not checked` line names it. Of an entity with no role it "
+        "asks nothing: a reference that reads every version of it passes. No stage reads the "
+        "consumer's own SQL.",
+        "Write the rule in each reference as the layer writes it. Read `fact status`, which "
+        "lists the unverified references of a layer with roles. In the corpus, ask a question "
+        "whose answer changes when a closed version is read.",
+    ): [
+        f"{ROLES}::test_a_rule_in_another_form_is_a_line_and_no_finding",
+        f"{ROLES}::test_a_reference_without_the_rule_of_an_entity_with_no_role_passes",
+        f"{ROLES}::test_status_names_the_roles_and_the_references_that_do_not_say_which_rows",
+        f"{BY_ROLE}::test_a_rule_that_keeps_the_rows_is_named",
+    ],
+    (
+        "That a layer means it when it says that every version is read.",
+        "`rows: all_versions` is an authored statement. It also ends the check of a reference "
+        "that misses the join that picks rows (D-062), so it can be written only to silence that "
+        "check. No stage reads whether a consumer or a reference applies the current-row rule "
+        "all the same, or leaves out versions in another way. The grain of a measure holds a key "
+        "as it is declared, also one whose repeats are stated (`keys.expected`), and a key on a "
+        "nested field cannot be named there.",
+        "Read the line `layer entities of which every version is read` of `fact status`, and ask "
+        "why each layer under it needs the closed versions. Put into its corpus a question that "
+        "the current versions alone answer wrongly.",
+    ): [
+        f"{EVERY}::test_the_value_ends_the_check_of_a_reference_without_the_join",
+        f"{EVERY}::test_no_stage_sees_queries_that_apply_the_rule_all_the_same",
+        f"{EVERY}::test_status_names_the_entity_and_asks_no_rule_of_it",
+        f"{EVERY}::test_a_key_on_a_nested_field_cannot_be_named_by_a_grain",
+        f"{EVERY}::test_a_key_with_stated_duplicates_is_taken_as_declared",
     ],
     (
         "That nothing is open.",
@@ -758,9 +984,10 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "compares the layers, the entity files they name, the engine and dialect of their "
         "sources and the hazard register of the two releases. It does not compare the data, the"
         " pin of a source, a probe result or another evidence record, the corpus and the "
-        "accepted run of a layer, a field that no measure, concept or join of a layer names, or"
-        " a derived file. A key that kept its value while a framework version changed what the "
-        "value means looks the same, and a renamed element reads as one removed and one added.",
+        "accepted run of a layer, a field that no measure, concept, join or current-row rule of a "
+        "layer and no key of its entities names, or a derived file. A key that kept its value "
+        "while a framework version changed what the value means looks the same, and a renamed "
+        "element reads as one removed and one added.",
         "Read `no change of the classes compared` as that and no more, and read the notes of the "
         "release. The list changes no verdict: a measure with another expression passes.",
     ): [
@@ -947,6 +1174,10 @@ WITHOUT: dict[str, tuple[Callable[[Path], None], set[tuple[str, str]]]] = {
         _swap(ORDERS, "orders.users_id = users.id", "orders.nothing = users.id"),
         {("references", "missing_field")},
     ),
+    "array as a key": (
+        _swap(USERS, "- name: id\n", "- name: id\n  repeated: true\n"),
+        {("references", "repeated_field")},
+    ),
     "no such relationship": (
         lambda root: _write(
             root, "registers/findings/F-0001.yaml", {**FINDING, "about": ["orders.nothing"]}
@@ -981,6 +1212,10 @@ WITHOUT: dict[str, tuple[Callable[[Path], None], set[tuple[str, str]]]] = {
     "join on a third entity": (
         _swap(ORDERS, "orders.users_id = users.id", "orders.users_id = products.id"),
         {("references", "bad_join")},
+    ),
+    "join that compares nothing": (
+        _swap(ORDERS, "orders.users_id = users.id", "orders.users_id > 0 AND users.id > 0"),
+        {("references", "nothing_compared")},
     ),
     "no anchor": (
         _swap("factmodel.yaml", "anchor_entity: users\n", ""),
@@ -1200,6 +1435,7 @@ def test_a_reference_in_a_form_the_check_misses_is_proven(tmp_path: Path) -> Non
     """The Chinook copy with ``invoice_total``: its two references sum the invoice total in a
     CTE and then join the lines. Reference and consumer agree on the seeded rows, both wrong."""
     root, url = chinook(tmp_path)
+    answered(root)
     corpus = root / "semantic" / "customer-purchases" / "corpus"
     for path in corpus.glob("3[23]-*.yaml"):
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -1228,6 +1464,7 @@ def test_a_right_reference_the_check_flags_is_answered_with_a_finding(tmp_path: 
     ``error``. A finding on each item answers it, and a reason why the measure is untested
     (D-023); the layer is then proven and passes."""
     root, url = chinook(tmp_path)
+    answered(root)
     corpus = root / "semantic" / "customer-purchases" / "corpus"
     for path in corpus.glob("3[23]-*.yaml"):
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -1261,21 +1498,12 @@ def _codes(root: Path) -> list[tuple[str, str]]:
     return [(s.name, i.code) for s in run_gate(root).stages for i in s.issues]
 
 
-def test_a_layer_whose_joins_repeat_a_measure_passes() -> None:
-    qcew = ROOT / "examples" / "qcew"
-    layer = load_model(qcew).layers["employment-wages"]
-    assert layer.status == "reviewed"
-    assert len(fan_out.measures(load_model(qcew), layer)) == 9
-    answers = fan_out.answers(load_model(qcew), layer)
-    assert sum(1 for a in answers if not a.answered) == 9
-    assert run_gate(qcew).passed
-
-
 def test_a_consumer_whose_sql_repeats_rows_passes(tmp_path: Path) -> None:
     """The Chinook copy with ``invoice_total``: the references are right, with no join, and in
     ``same_count``. The consumer sums the invoice total over the joined lines, 3.64 times too
     much, and the item passes."""
     root, url = chinook(tmp_path)
+    answered(root)
     corpus = root / "semantic" / "customer-purchases" / "corpus"
     for path in corpus.glob("3[23]-*.yaml"):
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -1341,6 +1569,19 @@ def test_numbers_the_rule_calls_the_same_pass(tmp_path: Path) -> None:
     """The consumer adds 1e-7 to every sum: past the sixth decimal place, so the same."""
     root, url = toy._model(tmp_path)
     _edit(root, SUM, f"({SUM} + 0.0000001)", "consumers/right/compile.py")
+    assert set(toy._outcomes(_proven(root, url)).values()) == {"pass"}
+    assert run_gate(root).passed
+
+
+def test_a_float_that_cannot_hold_the_number_beside_it_passes(tmp_path: Path) -> None:
+    """The reference gives 2**53 + 1 as an integer, the consumer as a float: 2**53."""
+    root, url = toy._model(tmp_path)
+    with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
+        conn.execute("DELETE FROM employment WHERE area_code = 'A1' AND year = 2024")
+        conn.execute("INSERT INTO employment VALUES ('A1', 'I1', 2024, 9007199254740993, NULL)")
+        cast = "SELECT CAST(SUM(employment) AS REAL) FROM employment WHERE year = 2024"
+        assert conn.execute(f"{cast} AND area_code = 'A1'").fetchone() == (float(2**53),)
+    _edit(root, SUM, f"CAST({SUM} AS REAL)", "consumers/right/compile.py")
     assert set(toy._outcomes(_proven(root, url)).values()) == {"pass"}
     assert run_gate(root).passed
 

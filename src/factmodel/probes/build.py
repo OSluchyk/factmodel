@@ -84,6 +84,17 @@ def _rows(count: float | int) -> str:
     return str(int(count)) if float(count).is_integer() else str(count)
 
 
+def _no_count(key: str, measurement: Mapping[str, float | int]) -> str | None:
+    """Why the value under the key is no count of rows, or None. A key the measurement does not
+    hold is not named."""
+    value = measurement.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not math.isfinite(value) or value < 0 or value != int(value):
+        return f"{key} is {value}, not a whole number of rows"
+    return None
+
+
 def join_contradiction(
     measurement: Mapping[str, float | int], rows_of_source: float | int | None
 ) -> str | None:
@@ -95,11 +106,8 @@ def join_contradiction(
     caller knows that count. A measurement that says otherwise counts nothing: one rule for
     ``fact probe intake``, the join table of a layer and ``fact status``."""
     for key in JOIN_COUNTS:
-        value = measurement.get(key)
-        if value is None:
-            continue
-        if isinstance(value, bool) or not math.isfinite(value) or value < 0 or value != int(value):
-            return f"{key} is {value}, not a whole number of rows"
+        if why := _no_count(key, measurement):
+            return why
     pairs = [
         ("orphans_left", "source_rows", measurement.get("source_rows")),
         ("orphans_right", "target_rows", measurement.get("target_rows")),
@@ -109,6 +117,19 @@ def join_contradiction(
         some = measurement.get(part)
         if some is not None and every is not None and some > every:
             return f"{part} is {_rows(some)}, above {whole}, {_rows(every)}"
+    return None
+
+
+def null_rate_contradiction(measurement: Mapping[str, float | int]) -> str | None:
+    """Why the counts of a ``null_rate`` measurement contradict each other, or None (D-070):
+    both are whole numbers that are not negative, and the rows with a value (``non_null``) are
+    among the rows (``row_count``). One rule for ``fact probe intake`` and ``fact status``."""
+    for key in METRICS["null_rate"]:
+        if why := _no_count(key, measurement):
+            return why
+    rows, some = measurement.get("row_count"), measurement.get("non_null")
+    if rows is not None and some is not None and some > rows:
+        return f"non_null is {_rows(some)}, above row_count, {_rows(rows)}"
     return None
 
 
@@ -244,30 +265,52 @@ def fan_out_from(
     source_keys: Sequence[str],
     source_filters: Sequence[exp.Expr] = (),
 ) -> exp.Select:
-    """``fan_out`` counted from the source, for a join that compares the ends by more than
-    equality (D-051): the most target rows that one set of source values meets under ``on``.
+    """``fan_out`` counted from the source (D-051): the most target rows that one set of source
+    values meets under ``on``, and the source rows that meet more than one.
 
     ``source_keys`` are the source fields ``on`` reads, over alias ``s``; a source row counts
     when every source filter holds. A field that holds no value is a value of its set: the
     join text may give such a row a partner (``s.until IS NULL OR ...``), and where it does
     not, the set meets no row. ``rows_read`` is the number of distinct sets of source values
-    that met a target row: the ones that could have met two."""
+    that met a target row: the ones that could have met two. ``repeated_rows`` is the number
+    of source rows whose set met more than one."""
     cols = [column("s", k) for k in source_keys]
-    values = exp.select(*cols).distinct().from_(table(source, "s"))
+    # the count stands beside the source fields: a name one of them has, in any letter case,
+    # would be read for the other
+    taken = {k.rpartition(".")[2].lower() for k in source_keys}
+    count = "c"
+    while count in taken:
+        count += "c"
+    values = exp.select(*cols, exp.alias_(_count(), count)).from_(table(source, "s"))
     if source_filters:
         values = values.where(exp.and_(*(f.copy() for f in source_filters)))
+    values = values.group_by(*(c.copy() for c in cols))
     per_set = (
-        exp.select(exp.alias_(_count(), "n"))
+        exp.select(
+            exp.alias_(_count(), "n"),
+            exp.alias_(exp.Max(this=exp.column(count, table="s")), "c"),
+        )
         .from_(values.subquery("s"))
         .join(table(target, "t"), on=on)
         .group_by(*(c.copy() for c in cols))
     )
-    most = exp.Coalesce(
-        this=exp.Max(this=exp.column("n", table="f")), expressions=[exp.Literal.number(0)]
+    zero = exp.Literal.number(0)
+    most = exp.Coalesce(this=exp.Max(this=exp.column("n", table="f")), expressions=[zero])
+    more_than_one = exp.GT(this=exp.column("n", table="f"), expression=exp.Literal.number(1))
+    repeated = exp.Coalesce(
+        this=exp.Sum(
+            this=exp.Case(
+                ifs=[exp.If(this=more_than_one, true=exp.column("c", table="f"))],
+                default=zero.copy(),
+            )
+        ),
+        expressions=[zero.copy()],
     )
-    return exp.select(exp.alias_(most, "max_fan_out"), exp.alias_(_count(), "rows_read")).from_(
-        per_set.subquery("f")
-    )
+    return exp.select(
+        exp.alias_(most, "max_fan_out"),
+        exp.alias_(_count(), "rows_read"),
+        exp.alias_(repeated, "repeated_rows"),
+    ).from_(per_set.subquery("f"))
 
 
 def null_rate(physical: str, field: str) -> exp.Select:
@@ -281,17 +324,20 @@ def row_count(physical: str) -> exp.Select:
     return exp.select(exp.alias_(_count(), "row_count")).from_(table(physical, "t"))
 
 
-def current_row_ties(physical: str, keys: Sequence[str], rule: exp.Expr) -> exp.Select:
-    cols = [column("t", k) for k in keys]
+def current_row_ties(
+    physical: str, keys: Sequence[str], rule: exp.Expr, alias: str = "t"
+) -> exp.Select:
+    """``alias`` is the name under which the rule reads the table."""
+    cols = [column(alias, k) for k in keys]
     inner = (
         exp.select(*cols)
-        .from_(table(physical, "t"))
+        .from_(table(physical, alias))
         .where(rule)
         .group_by(*cols)
         .having(exp.GT(this=_count(), expression=exp.Literal.number(1)))
     )
     # the rows the rule keeps: the ones that could have tied
-    read = exp.select(_count()).from_(table(physical, "t")).where(rule.copy())
+    read = exp.select(_count()).from_(table(physical, alias)).where(rule.copy())
     return exp.select(exp.alias_(_count(), "tied_keys"), _scalar(read, "rows_read")).from_(
         inner.subquery("d")
     )

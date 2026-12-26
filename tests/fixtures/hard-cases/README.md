@@ -24,6 +24,7 @@ Small model repositories for what public datasets do not show. Each folder holds
 | [`deleted-finding`](deleted-finding/README.md) | - | registers |
 | [`authored-scope`](authored-scope/README.md) | - | derived-not-authored |
 | [`polymorphic-missing-target`](polymorphic-missing-target/README.md) | polymorphic | references |
+| [`join-compares-nothing`](join-compares-nothing/README.md) | - (D-067) | references |
 | [`duplicate-key`](duplicate-key/README.md) | - | yaml |
 | [`stale-generated`](stale-generated/README.md) | nullable-fk | generated-fresh |
 | [`trigger-without-follow-up`](trigger-without-follow-up/README.md) | - | triggers |
@@ -37,6 +38,24 @@ Small model repositories for what public datasets do not show. Each folder holds
 | [`layer-free-sql-join`](layer-free-sql-join/README.md) | - (D-019) | schema, references |
 | [`layer-missing-hazard`](layer-missing-hazard/README.md) | - (D-019) | layers |
 | [`layer-unresolved-join`](layer-unresolved-join/README.md) | - (D-019) | layers |
+| [`layer-rows-picked-by-join`](layer-rows-picked-by-join/README.md) | - (D-053) | pass |
+| [`layer-rows-not-picked`](layer-rows-not-picked/README.md) | - (D-053) | layers |
+| [`layer-picked-rows-without-the-join`](layer-picked-rows-without-the-join/README.md) | - (D-062) | layers |
+| [`layer-picked-rows-not-by-each-read`](layer-picked-rows-not-by-each-read/README.md) | - (D-068) | layers |
+| [`layer-picked-rows-unverified`](layer-picked-rows-unverified/README.md) | - (D-062) | pass |
+| [`layer-picked-rows-kept`](layer-picked-rows-kept/README.md) | - (D-066) | pass |
+| [`layer-rows-all-versions`](layer-rows-all-versions/README.md) | - (D-063) | pass |
+| [`layer-rows-not-versions`](layer-rows-not-versions/README.md) | - (D-063) | layers |
+| [`layer-version-grain`](layer-version-grain/README.md) | - (D-063) | layers |
+| [`layer-roles`](layer-roles/README.md) | - (D-053, D-063) | pass |
+| [`layer-role-conflict`](layer-role-conflict/README.md) | - (D-053) | layers |
+| [`layer-role-unknown`](layer-role-unknown/README.md) | - (D-053) | layers |
+| [`layer-role-without-its-rule`](layer-role-without-its-rule/README.md) | - (D-063) | layers |
+| [`layer-role-not-named`](layer-role-not-named/README.md) | - (D-063) | layers |
+| [`layer-repeat-answered`](layer-repeat-answered/README.md) | - (D-060) | pass |
+| [`layer-repeat-unanswered`](layer-repeat-unanswered/README.md) | - (D-060) | layers |
+| [`layer-other-grain-answered`](layer-other-grain-answered/README.md) | - (D-064) | pass |
+| [`layer-other-grain-unanswered`](layer-other-grain-unanswered/README.md) | - (D-064) | layers |
 | [`layer-accepted-inconsistent`](layer-accepted-inconsistent/README.md) | - (D-021) | layers |
 | [`layer-untested`](layer-untested/README.md) | - (D-023) | pass |
 | [`layer-untested-unknown`](layer-untested-unknown/README.md) | - (D-023) | layers |

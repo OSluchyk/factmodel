@@ -84,6 +84,17 @@ def _rows(count: float | int) -> str:
     return str(int(count)) if float(count).is_integer() else str(count)
 
 
+def _no_count(key: str, measurement: Mapping[str, float | int]) -> str | None:
+    """Why the value under the key is no count of rows, or None. A key the measurement does not
+    hold is not named."""
+    value = measurement.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not math.isfinite(value) or value < 0 or value != int(value):
+        return f"{key} is {value}, not a whole number of rows"
+    return None
+
+
 def join_contradiction(
     measurement: Mapping[str, float | int], rows_of_source: float | int | None
 ) -> str | None:
@@ -95,11 +106,8 @@ def join_contradiction(
     caller knows that count. A measurement that says otherwise counts nothing: one rule for
     ``fact probe intake``, the join table of a layer and ``fact status``."""
     for key in JOIN_COUNTS:
-        value = measurement.get(key)
-        if value is None:
-            continue
-        if isinstance(value, bool) or not math.isfinite(value) or value < 0 or value != int(value):
-            return f"{key} is {value}, not a whole number of rows"
+        if why := _no_count(key, measurement):
+            return why
     pairs = [
         ("orphans_left", "source_rows", measurement.get("source_rows")),
         ("orphans_right", "target_rows", measurement.get("target_rows")),
@@ -109,6 +117,19 @@ def join_contradiction(
         some = measurement.get(part)
         if some is not None and every is not None and some > every:
             return f"{part} is {_rows(some)}, above {whole}, {_rows(every)}"
+    return None
+
+
+def null_rate_contradiction(measurement: Mapping[str, float | int]) -> str | None:
+    """Why the counts of a ``null_rate`` measurement contradict each other, or None (D-070):
+    both are whole numbers that are not negative, and the rows with a value (``non_null``) are
+    among the rows (``row_count``). One rule for ``fact probe intake`` and ``fact status``."""
+    for key in METRICS["null_rate"]:
+        if why := _no_count(key, measurement):
+            return why
+    rows, some = measurement.get("row_count"), measurement.get("non_null")
+    if rows is not None and some is not None and some > rows:
+        return f"non_null is {_rows(some)}, above row_count, {_rows(rows)}"
     return None
 
 

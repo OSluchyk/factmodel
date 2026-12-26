@@ -136,6 +136,28 @@ def test_a_large_whole_number_is_taken_in_exactly(tmp_path: Path, count: int) ->
     assert _record(root / _probe_file(JOIN))["measurement"]["target_rows"] == count
 
 
+@pytest.mark.parametrize(
+    ("number", "said"),
+    [
+        ("1" + "0" * 300, "1 in range, 0 out of range, 0 failed, 0 rejected"),
+        ("11" + "0" * 299, "0 in range, 0 out of range, 0 failed, 1 rejected"),
+    ],
+    ids=["10^300", "1.1 * 10^300"],
+)
+def test_the_limit_is_10_to_the_300(tmp_path: Path, number: str, said: str) -> None:
+    root = _chinook(tmp_path)
+    path = root.parent / "results.jsonl"
+    path.write_text(
+        json.dumps(HEADER)
+        + f'\n{{"probe": "row-count-genre", "measurement": {{"row_count": {number}}}}}\n',
+        encoding="utf-8",
+    )
+    for record in (root / "evidence" / "probes").glob("row-count-genre@*.yaml"):
+        record.unlink()  # it names a fingerprint, and the line does not
+    out = CliRunner().invoke(app, ["probe", "intake", str(path), "--root", str(root)])
+    assert out.output.startswith(said), out.output
+
+
 ROLLUP = """\
 kind: probe
 id: rollup-track

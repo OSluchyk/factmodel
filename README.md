@@ -8,7 +8,7 @@ The **physical layer** describes the database once. It records tables, columns, 
 
 Each **semantic layer** builds on that shared foundation for a specific use case. It defines the business terms, measures and filters that a report, application or AI agent needs.
 
-![Sales, customer and catalog metrics share one physical model of a store database.](https://raw.githubusercontent.com/OSluchyk/factmodel/main/docs/assets/model-layers.svg)
+![Sales, customer and catalog metrics share one physical model of a store database.](https://raw.githubusercontent.com/OSluchyk/factmodel/d307b60c3fd9804e724caa8c82c9902837aef510/docs/assets/model-layers.svg)
 
 For example, a sales report needs monthly revenue, while a catalog report needs tracks sold by genre. Both use the same link between invoices and line items. You define that relationship once in the physical layer and test each report against its own expected answers.
 

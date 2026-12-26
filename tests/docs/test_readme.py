@@ -35,9 +35,9 @@ def _prose(text: str) -> str:
 
 
 def _first_screen() -> str:
-    """From the top to the section after "What it is not"."""
+    """From the introduction through the wage example."""
     text = _text()
-    return text[: text.index("\n## Next\n")]
+    return text[: text.index("\n## Getting started\n")]
 
 
 def _links() -> list[str]:
@@ -109,13 +109,13 @@ def test_the_two_wages_are_the_measurement_and_the_hazard() -> None:
     published, formula, average = rows[1][1], rows[2][1], rows[3][1]
     (count,) = re.findall(r"over the (\d+) county rows", rows[3][0])
     assert published == formula
-    sentence = (
-        f"The {count} county rows of Maryland average a weekly wage of {average:,} for private "
-        f"employment in the first quarter of 2025. BLS publishes {published:,} for the state. "
-        f"The model holds the formula that gives {formula:,}, and the reason an average of the "
-        "rows does not"
-    )
-    assert sentence in " ".join(_first_screen().split())
+    screen = " ".join(_first_screen().split())
+    assert (
+        f"For Maryland in the first quarter of 2025, averaging the {count} county rows gives "
+        f"a weekly wage of ${average:,} for private employment. The US Bureau of Labor "
+        f"Statistics (BLS) reports ${published:,} statewide."
+    ) in screen
+    assert f"That gives the same ${formula:,} as BLS." in screen
     hazard = " ".join(HAZARD.read_text(encoding="utf-8").split())
     assert f"the state row says {published:,}" in hazard
     assert f"the plain average of the {count} county values is {average:,}" in hazard
@@ -127,10 +127,10 @@ def test_the_two_wages_are_the_measurement_and_the_hazard() -> None:
 
 def test_every_number_of_the_first_screen_is_bound() -> None:
     """Outside the demo block and the sentence on wages the first screen names no number."""
-    screen = _prose(_first_screen())
-    wages = screen[screen.index("On published data the gap") :]
-    wages = wages[: wages.index("\n\n")]
-    rest = screen.replace(wages, "")
+    screen = re.sub(r"^[1-4]\. \*\*", "", _prose(_first_screen()), flags=re.M)
+    wages = screen[screen.index("For Maryland") :]
+    wages = wages.split(" See [the calculation]")[0]
+    rest = LINK.sub("", screen.replace(wages, ""))
     assert re.findall(r"\d", rest) == []
 
 
@@ -151,10 +151,11 @@ def test_the_package_says_what_a_reader_gets() -> None:
     assert summary.startswith("An evidence-backed semantic layer for text-to-SQL and AI agents:")
     assert len(summary) <= 200
     screen = " ".join(_first_screen().split())
-    assert "is an evidence-backed semantic layer for text-to-SQL:" in screen
+    assert "build, validate and maintain a semantic model of your database" in screen
+    assert "One physical layer, many semantic layers" in screen
     for words in ("measured on your data", "known answers", "in CI"):
         assert words in summary
-    for words in ("probes measure each one on your data", "reproduces known answers", "in CI"):
+    for words in ("probes", "on your data", "as evidence", "known answers", "in CI"):
         assert words in screen
     for words in (
         "semantic layer",
@@ -174,3 +175,9 @@ def test_the_preview_picture_is_1280_by_640() -> None:
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
     assert (width, height) == (1280, 640)
+
+
+def test_readme_lists_each_cli_command_once() -> None:
+    commands = re.findall(r"^## (fact .+)$", _hooks().cli_reference(), re.M)
+    listed = re.findall(r"^\| `(fact [^`]+)` \|", _text(), re.M)
+    assert sorted(listed) == sorted(commands)

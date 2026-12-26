@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="466" viewBox="0 0 1080 466" role="img" aria-labelledby="title desc">
+  <title id="title">One physical layer supports many semantic layers</title>
+  <desc id="desc">Sales, customer analytics and catalog analytics define their own measures using the same tables, keys and relationships in a store database.</desc>
+  <rect width="1080" height="466" rx="20" fill="#f4f7fb"/>
+  <g font-family="Arial, Helvetica, sans-serif" text-anchor="middle" fill="#142742">
+    <text x="540" y="43" font-size="19" font-weight="bold" letter-spacing="2">SEMANTIC LAYERS</text>
+    <g fill="none" stroke="#57758a" stroke-width="3">
+      <path d="M540 374V337 M540 227V180 M192 180V203H888V180"/>
+    </g>
+    <path d="M184 181l8-11 8 11z M532 181l8-11 8 11z M880 181l8-11 8 11z M532 339l8-11 8 11z" fill="#57758a"/>
+    <rect x="32" y="64" width="320" height="104" rx="14" fill="#d7f4ea" stroke="#76c4ac"/>
+    <rect x="380" y="64" width="320" height="104" rx="14" fill="#dfebff" stroke="#8aafe8"/>
+    <rect x="728" y="64" width="320" height="104" rx="14" fill="#ece5ff" stroke="#b7a0ed"/>
+    <g font-size="25" font-weight="bold">
+      <text x="192" y="107" fill="#095d4b">Sales</text>
+      <text x="540" y="107" fill="#204f99">Customers</text>
+      <text x="888" y="107" fill="#5c3d99">Catalog</text>
+    </g>
+    <g font-size="21">
+      <text x="192" y="140">Monthly revenue</text>
+      <text x="540" y="140">Repeat purchase rate</text>
+      <text x="888" y="140">Tracks sold by genre</text>
+    </g>
+    <rect x="32" y="226" width="1016" height="102" rx="14" fill="#183452"/>
+    <text x="540" y="268" fill="white" font-size="26" font-weight="bold">Shared physical layer</text>
+    <text x="540" y="301" fill="#d9ebff" font-size="22">Tables, columns, keys and relationships</text>
+    <rect x="32" y="374" width="1016" height="66" rx="14" fill="white" stroke="#b7c9db"/>
+    <text x="540" y="415" font-size="22"><tspan font-weight="bold">Store database</tspan>   ·   Customers, invoices, line items, tracks and genres</text>
+  </g>
+</svg>

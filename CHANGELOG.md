@@ -4,6 +4,8 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- Show how semantic layers share one physical layer and group CLI commands by task so readers can build, validate and maintain a database model.
+
 - **A join with no equality between the ends gets the `fan_out` probe too (D-054, #193).** D-051 left out a join in which no conjunct is an equality with the source on one side and the target on the other: a value against a table of bands, an equality inside `OR`, an equality with both ends on one side, `IS NOT DISTINCT FROM`. Written `many_to_one`, such a join got only a skipped line from `fact probe generate` and read `measured` in `fact status` on its `join_match` result, so a value that lies in two bands was seen by no command. It now gets the probe of D-051, counted from the source, with the bound of one target row. The line `skipped <entity>.<key> fan_out` is no longer printed for it.
 
   What changes for a model that exists: a `many_to_one` or `one_to_one` relationship with such a join gets one more probe, and `fact status` reads the join `not run` until its result is taken in. The query holds each distinct set of source values against every target row that passes the filters of the target, so it is slow when both tables are large.

@@ -1,15 +1,31 @@
 # FactModel
 
-An agent can write SQL that runs and returns a wrong number. FactModel is an evidence-backed semantic layer for text-to-SQL: AI agents draft the keys, joins and measures, probes measure each one on your data, a layer counts only when it reproduces known answers, and `fact check` fails in CI when the data no longer agrees. It exports to dbt and Apache Ossie.
+**FactModel helps you build, validate and maintain a semantic model of your database.** The framework gives teams and AI agents a shared way to describe what the database contains, how its tables relate and how to calculate business metrics. The model lives in Git alongside the evidence that supports it.
 
-## See it in a minute
+## One physical layer, many semantic layers
+
+The **physical layer** describes the database once. It records tables, columns, keys, relationships and what each row represents.
+
+Each **semantic layer** builds on that shared foundation for a specific use case. It defines the business terms, measures and filters that a report, application or AI agent needs.
+
+![Sales, customer and catalog metrics share one physical model of a store database.](https://raw.githubusercontent.com/OSluchyk/factmodel/main/docs/assets/model-layers.svg)
+
+For example, a sales report needs monthly revenue, while a catalog report needs tracks sold by genre. Both use the same link between invoices and line items. You define that relationship once in the physical layer and test each report against its own expected answers.
+
+## Build, validate and maintain the model
+
+1. **Build.** Capture the database schema with `fact snapshot` and generate draft entities with `fact draft`. Review the keys and relationships, then define a semantic layer for each use case.
+2. **Validate.** Run SQL tests called probes on your data and save the results as evidence. Use `fact equivalence run` to compare the answers each layer produces with known answers. Run `fact check` in CI to validate the model files and recorded evidence.
+3. **Maintain.** Take a new snapshot and run `fact sync` to see what changed since the previous snapshot and where the model differs. Review stale evidence with `fact status`. Rerun probes and affected layers' tests after changes to the schema or data.
+
+## Try the demo
 
 ```bash
 pip install factmodel
 fact demo
 ```
 
-`fact demo` writes the Chinook example and a SQLite file of synthetic rows into `factmodel-demo`, and asks three questions. Each is written two ways, with the number each gives on those rows. The first:
+The demo creates a Chinook model and a SQLite database with synthetic data in `factmodel-demo`. It compares two queries for each question. The first query sums invoice totals after joining invoices to line items. An invoice with three items counts three times. The revenue measure sums the value of each line item once.
 
 ```text
 The Chinook example on seeded rows (synthetic), in factmodel-demo
@@ -32,39 +48,81 @@ The Chinook example on seeded rows (synthetic), in factmodel-demo
      its lines. The measure revenue is sum at the grain of invoice_line.
 ```
 
-It ends with two commands that open the model it wrote: `fact check` and `fact lookup`.
+Run the commands the demo prints at the end. `fact check` validates the model and its recorded evidence. `fact lookup` shows the definitions an agent can use to answer questions about purchases.
 
-## On published data
+## Example from published wage data
 
-On published data the gap is as plain. The 25 county rows of Maryland average a weekly wage of 1,274 for private employment in the first quarter of 2025. BLS publishes 1,586 for the state. The model holds the formula that gives 1,586, and the reason an average of the rows does not ([the measurement](https://github.com/OSluchyk/factmodel/blob/v0.9.0/examples/qcew/measurements/avg-weekly-wage-average-of-rows.txt), [the hazard](https://github.com/OSluchyk/factmodel/blob/v0.9.0/examples/qcew/registers/hazards/H-0002.yaml)).
+A simple average gives every county the same weight, regardless of how many people work there. For Maryland in the first quarter of 2025, averaging the 25 county rows gives a weekly wage of $1,274 for private employment. The US Bureau of Labor Statistics (BLS) reports $1,586 statewide.
 
-## What it is
+The QCEW model combines county wage and employment totals before calculating the weekly wage. That gives the same $1,586 as BLS. See [the calculation](https://github.com/OSluchyk/factmodel/blob/v0.9.0/examples/qcew/measurements/avg-weekly-wage-average-of-rows.txt) and [the formula](https://github.com/OSluchyk/factmodel/blob/v0.9.0/examples/qcew/registers/hazards/H-0002.yaml).
 
-- **A check in CI** (the gate): `fact check` reads every file of the model against its schema and twelve rules, and fails on a fact without evidence.
-- **Data tests that return counts** (probes): generated from the model, run on the platform by someone with access, and turned into evidence.
-- **A set of questions with known answers** (the corpus): a semantic layer counts as right only when its consumer answers them as the platform does.
+## Getting started
 
-## What it is not
+FactModel requires Python 3.12 or later and is tested on Linux and macOS. For a live database, run `pip install "factmodel[sql]"`, with `[duckdb]` or `[postgres]` for those engines.
 
-It is not a query engine and not a semantic layer server. It writes no SQL for your users. It is files in a repository, a command that checks them, and instructions for the agent that drafts them.
-
-## Next
-
-Python 3.12 or later, tested on Linux and macOS. `fact demo` needs no extra. Reading a live database needs one: `pip install "factmodel[sql]"`, with `[duckdb]` or `[postgres]` for those engines.
-
-- The [quickstart](https://osluchyk.github.io/factmodel/docs/quickstart/) builds a model of the eight TPC-H tables on DuckDB, from proposed keys and joins to a green gate. The [quickstart on SQLite](https://osluchyk.github.io/factmodel/docs/quickstart-sqlite/) takes two tables to a first green gate in ten commands.
-- The [tutorial](https://osluchyk.github.io/factmodel/docs/tutorial/chinook/) walks the Chinook model, and the [tutorial on QCEW](https://osluchyk.github.io/factmodel/docs/tutorial/qcew/) the rows BLS publishes.
+- The [quickstart](https://osluchyk.github.io/factmodel/docs/quickstart/) builds a model of the eight TPC-H tables on DuckDB, from proposed keys and joins to a model that passes `fact check`. The [quickstart on SQLite](https://osluchyk.github.io/factmodel/docs/quickstart-sqlite/) takes two tables to a passing model in ten commands.
+- The [tutorial](https://osluchyk.github.io/factmodel/docs/tutorial/chinook/) explains the Chinook model. The [QCEW tutorial](https://osluchyk.github.io/factmodel/docs/tutorial/qcew/) uses published BLS data.
 - [What `fact check` tells you, and what it does not](https://osluchyk.github.io/factmodel/docs/guarantees/).
 
-## What it does
+## CLI commands
 
-- **Snapshots** read a source's metadata into one engine-neutral file ([spec](https://osluchyk.github.io/factmodel/spec/SPEC/)).
-- **Adapters**: `export` (you run the export SQL), `sql` (SQLAlchemy; tested on SQLite, PostgreSQL and DuckDB) and `git` (DDL at a commit: [reading DDL](https://osluchyk.github.io/factmodel/docs/adapters/reading-ddl/)). Third parties add their own ([adapter packaging](https://osluchyk.github.io/factmodel/docs/adapters/packaging/)).
-- **Drafts and proposals** turn a snapshot into entity drafts, and measure a live source for key and join candidates when the catalog declares none ([algorithms](https://osluchyk.github.io/factmodel/spec/ALGORITHMS/)).
-- **Probes** are generated from the model, rendered per dialect, and turned into evidence; `fact status` names what of a layer rests on no measurement.
-- **Sync and drift** compare snapshots with each other and with the model, and classify every change.
-- **Semantic layers** are proven by a consumer against a corpus, then released and exported to dbt and Apache Ossie ([exporters](https://osluchyk.github.io/factmodel/docs/exporters/round-trip-notes/)).
-- **Three example models**: [Chinook](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/chinook) (retail, SQLite and PostgreSQL), [QCEW](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/qcew) (BLS employment and wages on the published rows) and [TPC-H](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/tpch) (DuckDB).
+Run `fact --help` to browse commands or add `--help` to any command to see its arguments. The [CLI reference](https://osluchyk.github.io/factmodel/reference/cli/) lists all options.
+
+### Start a model and connect sources
+
+| Command | Purpose |
+| --- | --- |
+| `fact demo` | Try the Chinook example locally with SQLite. |
+| `fact init` | Create a model repository with configuration, agent instructions and CI checks. |
+| `fact adapters` | List installed adapters and supported database engines. |
+| `fact source add` | Register a data source and its access method. |
+| `fact export-sql` | Print the SQL a database owner can run to export metadata. |
+| `fact snapshot` | Capture a version of the source metadata. |
+
+### Build the physical layer
+
+| Command | Purpose |
+| --- | --- |
+| `fact draft` | Generate draft entities from a snapshot. |
+| `fact propose keys` | Find potential keys by checking uniqueness and missing values. |
+| `fact propose joins` | Find potential joins by measuring how often values match across tables. |
+| `fact quote` | Cite a passage from a file at a specific Git revision as evidence. |
+| `fact project` | Recompute derived files after editing the model. |
+
+### Validate facts against data
+
+| Command | Purpose |
+| --- | --- |
+| `fact probe generate` | Generate tests for facts you can verify with data. |
+| `fact probe run` | Run the tests through the SQL adapter and save the counts. |
+| `fact probe render` | Write a script for the database owner to run instead. |
+| `fact probe intake` | Record the results as evidence and flag unexpected counts. |
+| `fact check` | Validate model files and recorded evidence locally or in CI. |
+
+### Test a semantic layer
+
+| Command | Purpose |
+| --- | --- |
+| `fact equivalence run` | Compare results from the tool using the layer with reference results. |
+| `fact equivalence script` | Prepare a comparison script for the database owner. |
+| `fact equivalence accept` | Record the owner's approval of the latest run. |
+| `fact bench` | Compare SQL generated by AI models with and without the semantic layer. |
+
+### Maintain and share the model
+
+| Command | Purpose |
+| --- | --- |
+| `fact sync` | Compare the latest snapshot with the previous snapshot and the model. |
+| `fact status` | Show open issues, stale evidence and next steps. |
+| `fact migrate` | Check compatibility with the installed framework and schemas. |
+| `fact lookup` | Inspect a layer, entity or known hazard in a model or release. |
+| `fact release` | Build a versioned copy of the model with release notes. |
+| `fact export` | [Export a layer to dbt or Apache Ossie](https://osluchyk.github.io/factmodel/docs/exporters/round-trip-notes/). |
+
+## Sources and examples
+
+- **Adapters** read exported metadata, connect to SQLite, PostgreSQL or DuckDB through SQLAlchemy, or read [DDL from Git](https://osluchyk.github.io/factmodel/docs/adapters/reading-ddl/). You can also [package your own adapter](https://osluchyk.github.io/factmodel/docs/adapters/packaging/).
+- **Example models** include [Chinook](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/chinook) (retail, SQLite and PostgreSQL), [QCEW](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/qcew) (BLS employment and wages on the published rows) and [TPC-H](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/tpch) (DuckDB).
 
 ## Documentation
 

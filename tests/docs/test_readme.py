@@ -2,6 +2,7 @@
 the site: every link absolute, every number bound to what gives it, the install line the one
 the package answers to."""
 
+import hashlib
 import importlib.util
 import re
 import tomllib
@@ -16,13 +17,15 @@ from tests.docs.blocks import FENCE
 ROOT = Path(__file__).resolve().parents[2]
 README = ROOT / "README.md"
 KEPT = ROOT / "tests" / "fixtures" / "demo" / "output.txt"
-QCEW = ROOT / "examples" / "qcew"
-WAGES = QCEW / "measurements" / "avg-weekly-wage-average-of-rows"
-HAZARD = QCEW / "registers" / "hazards" / "H-0002.yaml"
 SITE_URL = "https://osluchyk.github.io/factmodel/"
 GITHUB = re.compile(r"https://github\.com/OSluchyk/factmodel/(blob|tree)/([^/]+)/(.+)")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 AUTOLINK = re.compile(r"<([a-z]+:[^>\s]+)>")
+RAW = re.compile(r"https://raw\.githubusercontent\.com/OSluchyk/factmodel/([0-9a-f]{40})/(.+)")
+# the picture as the commit in its address holds it: after a change of the file, name the
+# commit that holds the new one in the README, and its digest here
+DIAGRAM = "15c06353d29d99f0d415f0db1a56130eb011f7c77cb12540922bd4bfd2aae0f8"
+DIAGRAM_COMMIT = "6c95d851cbfd694af326e44ff370ac5370c803d9"
 
 
 def _text() -> str:
@@ -35,9 +38,9 @@ def _prose(text: str) -> str:
 
 
 def _first_screen() -> str:
-    """From the top to the section after "What it is not"."""
+    """From the introduction through the steps that build, use and maintain a model."""
     text = _text()
-    return text[: text.index("\n## Next\n")]
+    return text[: text.index("\n## Connect a database\n")]
 
 
 def _links() -> list[str]:
@@ -51,15 +54,6 @@ def _hooks() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def _wage_rows() -> dict[int, tuple[str, int]]:
-    """``n -> (what, avg_weekly_wage)`` of the kept measurement."""
-    rows = {}
-    for line in (WAGES.with_suffix(".txt")).read_text(encoding="utf-8").splitlines()[2:]:
-        n, what, value = (part.strip() for part in line.split("|"))
-        rows[int(n)] = (what, int(value))
-    return rows
 
 
 def test_every_link_is_absolute() -> None:
@@ -104,40 +98,21 @@ def test_the_demo_block_is_the_first_question_of_the_kept_text() -> None:
     assert shown.rstrip("\n") == kept[: kept.index("\n2. ")].rstrip("\n")
 
 
-def test_the_two_wages_are_the_measurement_and_the_hazard() -> None:
-    rows = _wage_rows()
-    published, formula, average = rows[1][1], rows[2][1], rows[3][1]
-    (count,) = re.findall(r"over the (\d+) county rows", rows[3][0])
-    assert published == formula
-    sentence = (
-        f"The {count} county rows of Maryland average a weekly wage of {average:,} for private "
-        f"employment in the first quarter of 2025. BLS publishes {published:,} for the state. "
-        f"The model holds the formula that gives {formula:,}, and the reason an average of the "
-        "rows does not"
-    )
-    assert sentence in " ".join(_first_screen().split())
-    hazard = " ".join(HAZARD.read_text(encoding="utf-8").split())
-    assert f"the state row says {published:,}" in hazard
-    assert f"the plain average of the {count} county values is {average:,}" in hazard
-    # the words of the sentence are the filter of the measurement
-    sql = WAGES.with_suffix(".sql").read_text(encoding="utf-8")
-    for words in ("substr(area_fips, 1, 2) = '24'", "own_code = '5'", "year = '2025'", "qtr = '1'"):
-        assert words in sql
-
-
 def test_every_number_of_the_first_screen_is_bound() -> None:
-    """Outside the demo block and the sentence on wages the first screen names no number."""
-    screen = _prose(_first_screen())
-    wages = screen[screen.index("On published data the gap") :]
-    wages = wages[: wages.index("\n\n")]
-    rest = screen.replace(wages, "")
-    assert re.findall(r"\d", rest) == []
+    """Outside the demo block the first screen names no number."""
+    screen = re.sub(r"^[1-3]\. (?=\*\*)", "", _prose(_first_screen()), flags=re.M)
+    assert re.findall(r"\d", LINK.sub("", screen)) == []
 
 
 def test_no_sentence_says_how_often_an_agent_is_wrong() -> None:
     screen = _first_screen().lower()
     for words in ("%", "percent", "how often", "accuracy", "makes it right", "fixes"):
         assert words not in screen
+
+
+def test_the_text_does_not_address_the_reader() -> None:
+    """The tool or the model is the subject of a sentence, a step is an imperative."""
+    assert re.findall(r"\b(?:you|your|yours|yourself)\b", _prose(_text()), re.I) == []
 
 
 def test_the_pypi_text_is_this_file() -> None:
@@ -151,11 +126,14 @@ def test_the_package_says_what_a_reader_gets() -> None:
     assert summary.startswith("An evidence-backed semantic layer for text-to-SQL and AI agents:")
     assert len(summary) <= 200
     screen = " ".join(_first_screen().split())
-    assert "is an evidence-backed semantic layer for text-to-SQL:" in screen
     for words in ("measured on your data", "known answers", "in CI"):
         assert words in summary
-    for words in ("probes measure each one on your data", "reproduces known answers", "in CI"):
-        assert words in screen
+    # the purpose is the first paragraph, what the tool does the first list
+    purpose = _text().split("\n\n")[1]
+    for words in ("semantic model of a database", "AI agents", "text-to-SQL", "metric"):
+        assert words in purpose
+    for words in ("on the data", "known answers", "in CI", "dbt or Apache Ossie"):
+        assert words in screen[: screen.index("## Try it")]
     for words in (
         "semantic layer",
         "semantic model",
@@ -174,3 +152,48 @@ def test_the_preview_picture_is_1280_by_640() -> None:
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
     assert (width, height) == (1280, 640)
+
+
+def test_the_diagram_is_the_file_of_the_commit_it_names() -> None:
+    """The test of the links reads github.com only, and a wrong address shows an empty frame."""
+    pictures = re.findall(r"!\[[^\]]+\]\(([^)\s]+)\)", _text())
+    assert len(pictures) == 1
+    found = RAW.fullmatch(pictures[0])
+    assert found, f"not a file at a commit: {pictures[0]}"
+    commit, path = found.groups()
+    assert commit == DIAGRAM_COMMIT
+    assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == DIAGRAM
+
+
+def test_the_diagram_names_the_steps_and_the_databases_of_the_page() -> None:
+    picture = (ROOT / "docs" / "assets" / "how-it-works.svg").read_text(encoding="utf-8")
+    words = re.findall(r"<text[^>]*>([^<]+)</text>", picture)
+    drawn = [words[at + 1] for at, word in enumerate(words) if re.fullmatch(r"\d", word)]
+    assert drawn == re.findall(r"^[1-3]\. \*\*(.+?)\.\*\*", _first_screen(), re.M)
+    assert len(drawn) == 6
+    databases = " ".join(words[words.index("Database") + 1 : words.index("Use case")])
+    assert databases.split(", ") == re.findall(r'^\| (\w+) \| `pip install "', _text(), re.M)
+
+
+def test_the_install_lines_name_the_extras_of_their_database() -> None:
+    """An engine extra holds its driver only, so each line names ``sql`` too."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    rows = re.findall(r'^\| (\w+) \| `pip install "factmodel\[([^\]]+)\]"` \|$', _text(), re.M)
+    assert rows == [("SQLite", "sql"), ("PostgreSQL", "sql,postgres"), ("DuckDB", "sql,duckdb")]
+    for _, extras in rows:
+        assert set(extras.split(",")) <= set(project["optional-dependencies"])
+
+
+def _commands() -> list[str]:
+    return re.findall(r"^## (fact .+)$", _hooks().cli_reference(), re.M)
+
+
+def test_readme_lists_each_cli_command_once() -> None:
+    listed = re.findall(r"^\| `(fact [^`]+)` \|", _text(), re.M)
+    assert sorted(listed) == sorted(_commands())
+
+
+def test_every_command_the_text_names_is_one_of_the_cli() -> None:
+    named = set(re.findall(r"`(fact [^`]+)`", _prose(_text())))
+    assert "fact probe run" in named
+    assert named - {"fact --help"} - set(_commands()) == set()

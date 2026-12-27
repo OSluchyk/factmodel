@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="748" viewBox="0 0 640 748" role="img" aria-labelledby="title desc">
+  <title id="title">How to build and use a model with FactModel</title>
+  <desc id="desc">A model is YAML files in Git and has two kinds of layers. The physical layer starts from a database: SQLite, PostgreSQL or DuckDB. It holds tables, keys and joins, one layer for all use cases. Its steps: 1, FactModel reads the schema; 2, a person or an AI agent reviews the drafts; 3, FactModel tests them on the data. A semantic layer starts from a use case: its questions and known answers. It holds terms and metrics, one layer for each use case, and uses the physical layer. Its steps: 1, a person or an AI agent picks tables and joins; 2, a person or an AI agent defines the metrics; 3, FactModel compares the answers of the layer with the known answers. Then AI agents and people write SQL from the model, and a semantic layer can be exported to dbt or Apache Ossie.</desc>
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#57758a"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: Arial, Helvetica, sans-serif; font-size: 20px; fill: #142742; }
+    .name { font-size: 23px; font-weight: 700; }
+    .number { font-weight: 700; }
+    .light { fill: #ffffff; }
+    .label { fill: #3d566b; }
+    .middle { text-anchor: middle; }
+    .line { stroke: #57758a; stroke-width: 2.5; fill: none; }
+    .tool { fill: #dfebff; stroke: #6f94cf; stroke-width: 2; }
+    .person { fill: #fff0d2; stroke: #d3a03c; stroke-width: 2; }
+  </style>
+  <rect width="640" height="748" rx="16" fill="#f4f7fb"/>
+
+  <rect x="24" y="24" width="284" height="108" rx="12" fill="#d7f4ea" stroke="#5fae93" stroke-width="2"/>
+  <text x="166" y="57" class="name middle">Database</text>
+  <text x="166" y="87" class="middle">SQLite, PostgreSQL,</text>
+  <text x="166" y="114" class="middle">DuckDB</text>
+  <rect x="332" y="24" width="284" height="108" rx="12" fill="#d7f4ea" stroke="#5fae93" stroke-width="2"/>
+  <text x="474" y="57" class="name middle">Use case</text>
+  <text x="474" y="87" class="middle">questions and</text>
+  <text x="474" y="114" class="middle">known answers</text>
+  <path d="M166 136V168" class="line" marker-end="url(#head)"/>
+  <path d="M474 136V168" class="line" marker-end="url(#head)"/>
+
+  <rect x="24" y="174" width="592" height="402" rx="12" fill="#ffffff" stroke="#9fb3c4" stroke-width="2"/>
+  <text x="44" y="208" class="name">Model</text>
+  <text x="596" y="208" class="label" text-anchor="end">YAML files in Git</text>
+
+  <rect x="40" y="224" width="264" height="292" rx="12" fill="#183452"/>
+  <text x="172" y="258" class="name light middle">Physical layer</text>
+  <text x="172" y="287" class="light middle">tables, keys and joins</text>
+  <text x="172" y="313" class="light middle">one for all use cases</text>
+  <rect x="50" y="330" width="244" height="46" rx="8" class="tool"/>
+  <text x="62" y="360" class="number">1</text>
+  <text x="84" y="360">Read the schema</text>
+  <rect x="50" y="388" width="244" height="46" rx="8" class="person"/>
+  <text x="62" y="418" class="number">2</text>
+  <text x="84" y="418">Review the drafts</text>
+  <rect x="50" y="446" width="244" height="46" rx="8" class="tool"/>
+  <text x="62" y="476" class="number">3</text>
+  <text x="84" y="476">Test on the data</text>
+
+  <path d="M307 280H330" class="line" marker-end="url(#head)"/>
+
+  <rect x="352" y="296" width="232" height="220" rx="12" fill="#ece5ff" stroke="#8f7bc8" stroke-width="2"/>
+  <rect x="344" y="260" width="248" height="248" rx="12" fill="#ece5ff" stroke="#8f7bc8" stroke-width="2"/>
+  <rect x="336" y="224" width="264" height="276" rx="12" fill="#ece5ff" stroke="#8f7bc8" stroke-width="2"/>
+  <text x="468" y="258" class="name middle">Semantic layer</text>
+  <text x="468" y="287" class="middle">terms and metrics</text>
+  <text x="468" y="313" class="middle">one for each use case</text>
+  <rect x="346" y="330" width="244" height="46" rx="8" class="person"/>
+  <text x="358" y="360" class="number">1</text>
+  <text x="380" y="360">Pick tables and joins</text>
+  <rect x="346" y="388" width="244" height="46" rx="8" class="person"/>
+  <text x="358" y="418" class="number">2</text>
+  <text x="380" y="418">Define the metrics</text>
+  <rect x="346" y="446" width="244" height="46" rx="8" class="tool"/>
+  <text x="358" y="476" class="number">3</text>
+  <text x="380" y="476">Compare the answers</text>
+
+  <rect x="96" y="534" width="24" height="24" rx="5" class="tool"/>
+  <text x="130" y="553">FactModel</text>
+  <rect x="276" y="534" width="24" height="24" rx="5" class="person"/>
+  <text x="310" y="553">a person or an AI agent</text>
+
+  <path d="M320 580V612" class="line" marker-end="url(#head)"/>
+
+  <rect x="24" y="618" width="592" height="106" rx="12" fill="#ffffff" stroke="#57758a" stroke-width="2"/>
+  <text x="320" y="651" class="name middle">Use the model</text>
+  <text x="320" y="681" class="middle">AI agents and people write SQL from the model</text>
+  <text x="320" y="708" class="middle">Semantic layers are exported to dbt or Apache Ossie</text>
+</svg>

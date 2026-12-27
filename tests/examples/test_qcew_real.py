@@ -326,6 +326,23 @@ def test_every_count_in_a_document_is_in_a_committed_file(path: str) -> None:
         assert missing <= profiled, f"{file.name}: {sorted(missing - profiled)}"
 
 
+def test_the_hazard_on_the_average_wage_states_the_measurement() -> None:
+    """H-0002: the state row, the formula and the plain average of the county rows."""
+    measured = MEASUREMENTS / "avg-weekly-wage-average-of-rows.sql"
+    lines = measured.with_suffix(".txt").read_text(encoding="utf-8").splitlines()[2:]
+    published, formula, average = (int(line.split("|")[2]) for line in lines)
+    assert published == formula
+    (count,) = re.findall(r"over the (\d+) county rows", lines[2])
+    hazard = (QCEW / "registers" / "hazards" / "H-0002.yaml").read_text(encoding="utf-8")
+    text = " ".join(hazard.split())
+    assert "private employment in Maryland in 2025 Q1" in text
+    assert f"the state row says {published:,}" in text
+    assert f"the plain average of the {count} county values is {average:,}" in text
+    sql = measured.read_text(encoding="utf-8")
+    for words in ("substr(area_fips, 1, 2) = '24'", "own_code = '5'", "year = '2025'", "qtr = '1'"):
+        assert words in sql
+
+
 @pytest.mark.opt_in("FACT_DSN_QCEW_REAL")
 @pytest.mark.skipif(
     not os.environ.get("FACT_DSN_QCEW_REAL", "").startswith("duckdb:///"),

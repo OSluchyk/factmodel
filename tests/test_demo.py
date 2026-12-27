@@ -49,6 +49,10 @@ NO_GENRE = (
 )
 FACT = "from factmodel.cli import app; app()"
 NUMBER = r"([\d,]+(?:\.\d+)?)"
+BILLED = (
+    "SELECT SUM(Total) FROM Invoice "
+    "WHERE InvoiceDate >= '2024-01-01' AND InvoiceDate < '2025-01-01'"
+)
 
 
 def _demo(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -111,7 +115,10 @@ def test_each_number_is_the_query_run_here(tmp_path: Path) -> None:
     assert _numbers(kept) == [(round(a, 2), round(b, 2)) for a, b in _answers(db)]
     conn = sqlite3.connect(db)
     tracks, lines = (conn.execute(q).fetchone()[0] for q in NO_GENRE)
+    (billed,) = conn.execute(BILLED).fetchone()
     conn.close()
+    # what the README says of the second number: the invoice totals, summed without a join
+    assert round(billed, 2) == _numbers(kept)[0][1]
     assert f"On these rows {tracks} tracks have no genre; {lines} lines of 2024" in " ".join(
         kept.split()
     )

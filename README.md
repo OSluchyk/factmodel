@@ -53,20 +53,38 @@ The demo ends with two commands to try next: `fact check` checks the files of th
 
 ## How it works
 
-A model has two parts:
+A model has two kinds of layers:
 
 - The **physical layer** describes what is in the database: tables, columns, keys, joins and what one row means. A model has one.
-- A **semantic layer** describes what the numbers mean for one use case, such as sales reports. A model can have many, each with its own test questions, and all of them use the same physical layer.
+- A **semantic layer** describes what the numbers mean for one use case, such as sales reports. A model can have many, and all of them use the same physical layer.
 
-The diagram shows the demo model. It has one semantic layer, and the dashed box stands for more.
+![A database is the source of the physical layer: read the schema, review the drafts, test on the data. A use case is the source of a semantic layer: pick tables and joins, define the metrics, compare the answers. AI agents and people then write SQL from the model, and semantic layers are exported to dbt or Apache Ossie.](https://raw.githubusercontent.com/OSluchyk/factmodel/6c95d851cbfd694af326e44ff370ac5370c803d9/docs/assets/how-it-works.svg)
 
-![FactModel reads the schema of a database and runs tests on its data. The model has a physical layer and semantic layers. AI agents and people write SQL from it, and dbt and Apache Ossie get an exported layer.](https://raw.githubusercontent.com/OSluchyk/factmodel/7d619d9cf55b6105eda5788ebc4388b89ebf419e/docs/assets/how-it-works.svg)
+### Build the physical layer
 
-The work has three steps:
+The physical layer starts from the database. `fact init` creates the model and `fact source add` registers the database.
 
-1. **Build.** `fact init` creates the model and `fact source add` registers the database. `fact snapshot` reads the schema and `fact draft` writes draft files. Review the drafts and copy them to `physical/entities/`, then add a semantic layer for each use case. Run `fact project` after each change to the model: it updates the generated files.
-2. **Test.** `fact probe generate` writes SQL tests, called probes. `fact probe run` runs them on the data and `fact probe intake` saves the results as evidence. `fact equivalence run` compares the numbers of a semantic layer with known answers. `fact check` fails when files contradict each other or a fact has no evidence.
-3. **Maintain.** After a schema change, take a new snapshot and run `fact sync` to see what changed and where the model differs. `fact status` lists open issues and old evidence to measure again.
+1. **Read the schema.** `fact snapshot` saves the schema and `fact draft` writes a draft file for each table.
+2. **Review the drafts.** A person or an AI agent copies the drafts to `physical/entities/`, writes what one row and each column mean, and adds the joins that the schema does not declare. Run `fact project` after each change to the model: it updates the generated files.
+3. **Test on the data.** `fact probe generate` writes SQL tests, called probes. `fact probe run` runs them and `fact probe intake` saves the results as evidence.
+
+### Build a semantic layer
+
+A schema does not say how a business metric is calculated. A semantic layer starts from a use case: a list of its questions, with a known answer for each. A known answer is a SQL query whose result is already trusted. Each question is a file with its known answer. FactModel does not write a draft of this layer. A person writes it, or an AI agent with the [`layer-build` skill](https://osluchyk.github.io/factmodel/skills/layer-build/) that `fact init` adds to the model.
+
+1. **Pick tables and joins.** Take from the physical layer only what the questions need.
+2. **Define the metrics.** Give each metric a formula, and each term of the questions, such as country or period, a column or a filter. Then add a small function, called the consumer, that turns a question into SQL with these definitions.
+3. **Compare the answers.** `fact equivalence run` runs the SQL of the consumer for each question and compares the result with the known answer. If they differ, correct the layer. The owner of the use case approves the result with `fact equivalence accept`.
+
+Each use case has its own layer because one word can have two meanings. In a sales report, an active customer is one who bought something. In a support report, it is one who sent a request.
+
+The Chinook tutorial [adds a small semantic layer](https://osluchyk.github.io/factmodel/docs/tutorial/chinook/#6-add-a-semantic-layer-a-consumer-and-a-corpus) with all its files.
+
+### Use and maintain the model
+
+- **Use.** `fact lookup` shows the definitions to an agent or a person who writes SQL. `fact export` writes a semantic layer for dbt or Apache Ossie.
+- **Check.** `fact check` fails when files contradict each other or a fact has no evidence.
+- **Maintain.** After a schema change, take a new snapshot and run `fact sync` to see what changed and where the model differs. `fact status` lists open issues and old evidence to measure again.
 
 ## Connect a database
 

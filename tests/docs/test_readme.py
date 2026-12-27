@@ -25,7 +25,7 @@ RAW = re.compile(r"https://raw\.githubusercontent\.com/OSluchyk/factmodel/([0-9a
 # the picture as the commit in its address holds it: after a change of the file, name the
 # commit that holds the new one in the README, and its digest here
 DIAGRAM = "15c06353d29d99f0d415f0db1a56130eb011f7c77cb12540922bd4bfd2aae0f8"
-DIAGRAM_COMMIT = "7d619d9cf55b6105eda5788ebc4388b89ebf419e"
+DIAGRAM_COMMIT = "6c95d851cbfd694af326e44ff370ac5370c803d9"
 
 
 def _text() -> str:
@@ -38,7 +38,7 @@ def _prose(text: str) -> str:
 
 
 def _first_screen() -> str:
-    """From the introduction through the three steps of the work."""
+    """From the introduction through the steps that build, use and maintain a model."""
     text = _text()
     return text[: text.index("\n## Connect a database\n")]
 
@@ -163,6 +163,16 @@ def test_the_diagram_is_the_file_of_the_commit_it_names() -> None:
     commit, path = found.groups()
     assert commit == DIAGRAM_COMMIT
     assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == DIAGRAM
+
+
+def test_the_diagram_names_the_steps_and_the_databases_of_the_page() -> None:
+    picture = (ROOT / "docs" / "assets" / "how-it-works.svg").read_text(encoding="utf-8")
+    words = re.findall(r"<text[^>]*>([^<]+)</text>", picture)
+    drawn = [words[at + 1] for at, word in enumerate(words) if re.fullmatch(r"\d", word)]
+    assert drawn == re.findall(r"^[1-3]\. \*\*(.+?)\.\*\*", _first_screen(), re.M)
+    assert len(drawn) == 6
+    databases = " ".join(words[words.index("Database") + 1 : words.index("Use case")])
+    assert databases.split(", ") == re.findall(r'^\| (\w+) \| `pip install "', _text(), re.M)
 
 
 def test_the_install_lines_name_the_extras_of_their_database() -> None:

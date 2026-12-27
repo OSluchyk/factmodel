@@ -22,7 +22,9 @@ pip install factmodel
 fact demo
 ```
 
-The demo needs no database. It writes a model of a music store (Chinook) and a SQLite file with synthetic rows into `factmodel-demo`. It asks three questions and answers each with two queries: one that the database schema allows, and one that follows the model. The first question:
+The demo uses Chinook, a sample database of a digital music store. A customer buys tracks and gets an invoice. The invoice table holds one total for each invoice. The invoice line table holds one row for each track sold, with its price and quantity. The rows are synthetic.
+
+`fact demo` writes the model and the data, a SQLite file, into the folder `factmodel-demo`. It asks three questions about sales and answers each with two queries: one that the database schema allows, and one that follows the model. The first question is how much customers paid in one year:
 
 ```text
 The Chinook example on seeded rows (synthetic), in factmodel-demo
@@ -45,7 +47,7 @@ The Chinook example on seeded rows (synthetic), in factmodel-demo
      its lines. The measure revenue is sum at the grain of invoice_line.
 ```
 
-The first query adds the invoice total once for every line, so an invoice with three lines counts three times. The model records that an invoice has many lines and defines revenue as a sum over the lines, so each line counts once.
+The first number is wrong. The query joins each invoice to its lines and adds the invoice total once for every line, so an invoice with three tracks counts three times. The second number is right: it equals the sum of the invoice totals without the join. The model records that an invoice has many lines, and it defines revenue as price times quantity, summed over the lines.
 
 The demo ends with two commands to try next: `fact check` checks the files of the model, and `fact lookup` shows the definitions an agent reads.
 
@@ -56,21 +58,17 @@ A model has two parts:
 - The **physical layer** describes what is in the database: tables, columns, keys, joins and what one row means. A model has one.
 - A **semantic layer** describes what the numbers mean for one use case, such as sales reports. A model can have many, and all of them use the same physical layer.
 
+The diagram shows a model of a music store with three semantic layers: sales, customers and catalog. The demo model has one semantic layer.
+
 ![Three semantic layers, for sales, customers and catalog, use one physical layer that describes a store database.](https://raw.githubusercontent.com/OSluchyk/factmodel/d307b60c3fd9804e724caa8c82c9902837aef510/docs/assets/model-layers.svg)
 
-For example, monthly revenue and tracks sold by genre both start from the lines of an invoice. The physical layer says once how a line links to its invoice and to its track. Each semantic layer has its own test questions.
+In this store, monthly revenue and tracks sold by genre both start from the invoice lines. The physical layer says once how a line links to its invoice and to its track. Each semantic layer has its own test questions.
 
 The work has three steps:
 
 1. **Build.** `fact init` creates the model and `fact source add` registers the database. `fact snapshot` reads the schema and `fact draft` writes draft files. Review the drafts and copy them to `physical/entities/`, then add a semantic layer for each use case. Run `fact project` after each change to the model: it updates the generated files.
 2. **Test.** `fact probe generate` writes SQL tests, called probes. `fact probe run` runs them on the data and `fact probe intake` saves the results as evidence. `fact equivalence run` compares the numbers of a semantic layer with known answers. `fact check` fails when files contradict each other or a fact has no evidence.
 3. **Maintain.** After a schema change, take a new snapshot and run `fact sync` to see what changed and where the model differs. `fact status` lists open issues and old evidence to measure again.
-
-## An example on published data
-
-A simple average can also give a wrong number. For Maryland in the first quarter of 2025, averaging the 25 county rows gives a weekly wage of $1,274 for private employment. The US Bureau of Labor Statistics (BLS) reports $1,586 statewide. The simple average gives a small county the same weight as a large one.
-
-The example model of this data (QCEW) calculates the wage from total wages and total employment. That gives the same $1,586 as BLS. See [the calculation](https://github.com/OSluchyk/factmodel/blob/v0.9.0/examples/qcew/measurements/avg-weekly-wage-average-of-rows.txt) and [the formula](https://github.com/OSluchyk/factmodel/blob/v0.9.0/examples/qcew/registers/hazards/H-0002.yaml).
 
 ## Connect a database
 
@@ -84,10 +82,10 @@ FactModel requires Python 3.12 or later and is tested on Linux and macOS. Each d
 
 Guides:
 
-- [Quickstart on SQLite](https://osluchyk.github.io/factmodel/docs/quickstart-sqlite/): two tables, from an empty folder to a model that passes `fact check` in ten commands.
-- [Quickstart on DuckDB](https://osluchyk.github.io/factmodel/docs/quickstart/): eight tables that declare no keys. FactModel proposes the keys and joins from the rows.
-- [Chinook tutorial](https://osluchyk.github.io/factmodel/docs/tutorial/chinook/): a model from an empty folder to tests, a semantic layer, a release and exports.
-- [QCEW tutorial](https://osluchyk.github.io/factmodel/docs/tutorial/qcew/): loads the data BLS publishes into a finished example model, tests the model on it and answers one question.
+- [Quickstart on SQLite](https://osluchyk.github.io/factmodel/docs/quickstart-sqlite/): a database with two tables, regions and sales. Ten commands lead from an empty folder to a model that passes `fact check`.
+- [Quickstart on DuckDB](https://osluchyk.github.io/factmodel/docs/quickstart/): the eight tables of the TPC-H benchmark, with customers, orders and suppliers. The tables declare no keys, and FactModel proposes the keys and joins from the rows.
+- [Chinook tutorial](https://osluchyk.github.io/factmodel/docs/tutorial/chinook/): the music store of the demo, from an empty folder to tests, a semantic layer, a release and exports.
+- [QCEW tutorial](https://osluchyk.github.io/factmodel/docs/tutorial/qcew/): jobs and wages in Delaware and Maryland by area and industry, published by the US Bureau of Labor Statistics (BLS). The tutorial loads the data into a finished example model, tests the model on it and answers one question.
 - [What `fact check` checks, and what it does not](https://osluchyk.github.io/factmodel/docs/guarantees/).
 
 ## CLI commands
@@ -157,9 +155,9 @@ Other sources can be added with an adapter: see [adapter packaging](https://oslu
 
 Three example models are in the repository:
 
-- [Chinook](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/chinook): a music store, on SQLite and PostgreSQL.
-- [QCEW](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/qcew): employment and wages published by BLS.
-- [TPC-H](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/tpch): the eight tables of the TPC-H benchmark, on DuckDB.
+- [Chinook](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/chinook): the music store of the demo, on SQLite and PostgreSQL.
+- [QCEW](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/qcew): jobs and wages in Delaware and Maryland, published by BLS, on DuckDB.
+- [TPC-H](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/tpch): customers, orders and suppliers of the TPC-H benchmark, on DuckDB.
 
 ## Documentation
 

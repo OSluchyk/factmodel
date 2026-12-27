@@ -17,9 +17,6 @@ from tests.docs.blocks import FENCE
 ROOT = Path(__file__).resolve().parents[2]
 README = ROOT / "README.md"
 KEPT = ROOT / "tests" / "fixtures" / "demo" / "output.txt"
-QCEW = ROOT / "examples" / "qcew"
-WAGES = QCEW / "measurements" / "avg-weekly-wage-average-of-rows"
-HAZARD = QCEW / "registers" / "hazards" / "H-0002.yaml"
 SITE_URL = "https://osluchyk.github.io/factmodel/"
 GITHUB = re.compile(r"https://github\.com/OSluchyk/factmodel/(blob|tree)/([^/]+)/(.+)")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
@@ -41,7 +38,7 @@ def _prose(text: str) -> str:
 
 
 def _first_screen() -> str:
-    """From the introduction through the wage example."""
+    """From the introduction through the three steps of the work."""
     text = _text()
     return text[: text.index("\n## Connect a database\n")]
 
@@ -57,15 +54,6 @@ def _hooks() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
-
-
-def _wage_rows() -> dict[int, tuple[str, int]]:
-    """``n -> (what, avg_weekly_wage)`` of the kept measurement."""
-    rows = {}
-    for line in (WAGES.with_suffix(".txt")).read_text(encoding="utf-8").splitlines()[2:]:
-        n, what, value = (part.strip() for part in line.split("|"))
-        rows[int(n)] = (what, int(value))
-    return rows
 
 
 def test_every_link_is_absolute() -> None:
@@ -110,39 +98,10 @@ def test_the_demo_block_is_the_first_question_of_the_kept_text() -> None:
     assert shown.rstrip("\n") == kept[: kept.index("\n2. ")].rstrip("\n")
 
 
-def test_the_two_wages_are_the_measurement_and_the_hazard() -> None:
-    rows = _wage_rows()
-    published, formula, average = rows[1][1], rows[2][1], rows[3][1]
-    (count,) = re.findall(r"over the (\d+) county rows", rows[3][0])
-    assert published == formula
-    screen = " ".join(_first_screen().split())
-    assert (
-        f"For Maryland in the first quarter of 2025, averaging the {count} county rows gives "
-        f"a weekly wage of ${average:,} for private employment. The US Bureau of Labor "
-        f"Statistics (BLS) reports ${published:,} statewide."
-    ) in screen
-    assert f"That gives the same ${formula:,} as BLS." in screen
-    hazard = " ".join(HAZARD.read_text(encoding="utf-8").split())
-    assert f"the state row says {published:,}" in hazard
-    assert f"the plain average of the {count} county values is {average:,}" in hazard
-    # the words of the sentence are the filter of the measurement
-    sql = WAGES.with_suffix(".sql").read_text(encoding="utf-8")
-    for words in ("substr(area_fips, 1, 2) = '24'", "own_code = '5'", "year = '2025'", "qtr = '1'"):
-        assert words in sql
-
-
 def test_every_number_of_the_first_screen_is_bound() -> None:
-    """Outside the demo block and the two sentences on wages the first screen names no number."""
+    """Outside the demo block the first screen names no number."""
     screen = re.sub(r"^[1-3]\. (?=\*\*)", "", _prose(_first_screen()), flags=re.M)
-    rest = LINK.sub("", screen)
-    # the sentences test_the_two_wages_are_the_measurement_and_the_hazard holds word for word
-    for sentence in (
-        r"For Maryland in .*? statewide\.",
-        r"That gives the same \$[\d,]+ as BLS\.",
-    ):
-        rest, found = re.subn(sentence, "", rest)
-        assert found == 1, sentence
-    assert re.findall(r"\d", rest) == []
+    assert re.findall(r"\d", LINK.sub("", screen)) == []
 
 
 def test_no_sentence_says_how_often_an_agent_is_wrong() -> None:

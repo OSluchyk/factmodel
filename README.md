@@ -6,7 +6,7 @@ It is for teams whose queries run without an error and still return a wrong numb
 
 ## What you can do with it
 
-- **Describe your database.** Read its schema and get draft tables, keys and joins as YAML files in Git.
+- **Describe your database.** Read its schema and get draft tables, keys and joins as YAML files that you keep in Git.
 - **Test the description on your data.** Generated SQL tests count duplicate keys, missing values and rows that a join loses or repeats.
 - **Define each metric once.** A semantic layer holds the terms, measures and filters of one use case. You test it on questions whose answers you already know.
 - **Give the definitions to an AI agent.** The agent looks up joins, measures and known pitfalls instead of guessing them from column names.
@@ -62,7 +62,7 @@ For example, monthly revenue and tracks sold by genre both start from the lines 
 
 You work in three steps:
 
-1. **Build.** `fact init` creates the model and `fact source add` registers your database. `fact snapshot` reads the schema and `fact draft` writes draft files. You or an agent review the drafts, then add a semantic layer for each use case.
+1. **Build.** `fact init` creates the model and `fact source add` registers your database. `fact snapshot` reads the schema and `fact draft` writes draft files. You or an agent review the drafts and copy them to `physical/entities/`, then add a semantic layer for each use case. Run `fact project` after each change to the model: it updates the generated files.
 2. **Test.** `fact probe generate` writes SQL tests, called probes. `fact probe run` runs them on your data and `fact probe intake` saves the results as evidence. `fact equivalence run` compares the numbers of a semantic layer with the answers you know. `fact check` fails when files contradict each other or a fact has no evidence.
 3. **Maintain.** After a schema change, take a new snapshot and run `fact sync` to see what changed and where the model differs. `fact status` lists open issues and old evidence to measure again.
 
@@ -86,7 +86,8 @@ Then follow a guide:
 
 - [Quickstart on SQLite](https://osluchyk.github.io/factmodel/docs/quickstart-sqlite/): two tables, from an empty folder to a model that passes `fact check` in ten commands.
 - [Quickstart on DuckDB](https://osluchyk.github.io/factmodel/docs/quickstart/): eight tables that declare no keys. FactModel proposes the keys and joins from the rows.
-- [Chinook tutorial](https://osluchyk.github.io/factmodel/docs/tutorial/chinook/): a full model with tests, a semantic layer, a release and exports. The [QCEW tutorial](https://osluchyk.github.io/factmodel/docs/tutorial/qcew/) does it on published BLS data.
+- [Chinook tutorial](https://osluchyk.github.io/factmodel/docs/tutorial/chinook/): a model from an empty folder to tests, a semantic layer, a release and exports.
+- [QCEW tutorial](https://osluchyk.github.io/factmodel/docs/tutorial/qcew/): loads the data BLS publishes into a finished example model, tests the model on it and answers one question.
 - [What `fact check` tells you, and what it does not](https://osluchyk.github.io/factmodel/docs/guarantees/).
 
 ## CLI commands

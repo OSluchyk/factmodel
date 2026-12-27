@@ -201,17 +201,25 @@ def test_the_diagram_is_the_file_of_the_commit_it_names() -> None:
     assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == DIAGRAM
 
 
-def test_the_install_lines_name_extras_the_package_has() -> None:
+def test_the_install_lines_name_the_extras_of_their_database() -> None:
     """An engine extra holds its driver only, so each line names ``sql`` too."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    lines = re.findall(r'pip install "factmodel\[([^\]]+)\]"', _text())
-    assert len(lines) == 3
-    for extras in (line.split(",") for line in lines):
-        assert "sql" in extras
-        assert set(extras) <= set(project["optional-dependencies"])
+    rows = re.findall(r'^\| (\w+) \| `pip install "factmodel\[([^\]]+)\]"` \|$', _text(), re.M)
+    assert rows == [("SQLite", "sql"), ("PostgreSQL", "sql,postgres"), ("DuckDB", "sql,duckdb")]
+    for _, extras in rows:
+        assert set(extras.split(",")) <= set(project["optional-dependencies"])
+
+
+def _commands() -> list[str]:
+    return re.findall(r"^## (fact .+)$", _hooks().cli_reference(), re.M)
 
 
 def test_readme_lists_each_cli_command_once() -> None:
-    commands = re.findall(r"^## (fact .+)$", _hooks().cli_reference(), re.M)
     listed = re.findall(r"^\| `(fact [^`]+)` \|", _text(), re.M)
-    assert sorted(listed) == sorted(commands)
+    assert sorted(listed) == sorted(_commands())
+
+
+def test_every_command_the_text_names_is_one_of_the_cli() -> None:
+    named = set(re.findall(r"`(fact [^`]+)`", _prose(_text())))
+    assert "fact probe run" in named
+    assert named - {"fact --help"} - set(_commands()) == set()

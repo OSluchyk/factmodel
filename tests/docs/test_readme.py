@@ -2,6 +2,7 @@
 the site: every link absolute, every number bound to what gives it, the install line the one
 the package answers to."""
 
+import hashlib
 import importlib.util
 import re
 import tomllib
@@ -23,6 +24,11 @@ SITE_URL = "https://osluchyk.github.io/factmodel/"
 GITHUB = re.compile(r"https://github\.com/OSluchyk/factmodel/(blob|tree)/([^/]+)/(.+)")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 AUTOLINK = re.compile(r"<([a-z]+:[^>\s]+)>")
+RAW = re.compile(r"https://raw\.githubusercontent\.com/OSluchyk/factmodel/([0-9a-f]{40})/(.+)")
+# the picture as the commit in its address holds it: after a change of the file, name the
+# commit that holds the new one in the README, and its digest here
+DIAGRAM = "64cfedc916e2c70f5dc16dc127c6069bedb7e0f97b55616433a4aa2f55940a43"
+DIAGRAM_COMMIT = "d307b60c3fd9804e724caa8c82c9902837aef510"
 
 
 def _text() -> str:
@@ -37,7 +43,7 @@ def _prose(text: str) -> str:
 def _first_screen() -> str:
     """From the introduction through the wage example."""
     text = _text()
-    return text[: text.index("\n## Getting started\n")]
+    return text[: text.index("\n## Start with your own database\n")]
 
 
 def _links() -> list[str]:
@@ -126,11 +132,16 @@ def test_the_two_wages_are_the_measurement_and_the_hazard() -> None:
 
 
 def test_every_number_of_the_first_screen_is_bound() -> None:
-    """Outside the demo block and the sentence on wages the first screen names no number."""
-    screen = re.sub(r"^[1-4]\. \*\*", "", _prose(_first_screen()), flags=re.M)
-    wages = screen[screen.index("For Maryland") :]
-    wages = wages.split(" See [the calculation]")[0]
-    rest = LINK.sub("", screen.replace(wages, ""))
+    """Outside the demo block and the two sentences on wages the first screen names no number."""
+    screen = re.sub(r"^[1-3]\. (?=\*\*)", "", _prose(_first_screen()), flags=re.M)
+    rest = LINK.sub("", screen)
+    # the sentences test_the_two_wages_are_the_measurement_and_the_hazard holds word for word
+    for sentence in (
+        r"For Maryland in .*? statewide\.",
+        r"That gives the same \$[\d,]+ as BLS\.",
+    ):
+        rest, found = re.subn(sentence, "", rest)
+        assert found == 1, sentence
     assert re.findall(r"\d", rest) == []
 
 
@@ -151,12 +162,14 @@ def test_the_package_says_what_a_reader_gets() -> None:
     assert summary.startswith("An evidence-backed semantic layer for text-to-SQL and AI agents:")
     assert len(summary) <= 200
     screen = " ".join(_first_screen().split())
-    assert "build, validate and maintain a semantic model of your database" in screen
-    assert "One physical layer, many semantic layers" in screen
     for words in ("measured on your data", "known answers", "in CI"):
         assert words in summary
-    for words in ("probes", "on your data", "as evidence", "known answers", "in CI"):
-        assert words in screen
+    # the purpose is the first paragraph, what a reader can do with it the first list
+    purpose = _text().split("\n\n")[1]
+    for words in ("semantic model of your database", "AI agents", "text-to-SQL", "metric"):
+        assert words in purpose
+    for words in ("on your data", "answers you already know", "in CI", "dbt or Apache Ossie"):
+        assert words in screen[: screen.index("## Try it")]
     for words in (
         "semantic layer",
         "semantic model",
@@ -175,6 +188,27 @@ def test_the_preview_picture_is_1280_by_640() -> None:
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
     assert (width, height) == (1280, 640)
+
+
+def test_the_diagram_is_the_file_of_the_commit_it_names() -> None:
+    """The test of the links reads github.com only, and a wrong address shows an empty frame."""
+    pictures = re.findall(r"!\[[^\]]+\]\(([^)\s]+)\)", _text())
+    assert len(pictures) == 1
+    found = RAW.fullmatch(pictures[0])
+    assert found, f"not a file at a commit: {pictures[0]}"
+    commit, path = found.groups()
+    assert commit == DIAGRAM_COMMIT
+    assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == DIAGRAM
+
+
+def test_the_install_lines_name_extras_the_package_has() -> None:
+    """An engine extra holds its driver only, so each line names ``sql`` too."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    lines = re.findall(r'pip install "factmodel\[([^\]]+)\]"', _text())
+    assert len(lines) == 3
+    for extras in (line.split(",") for line in lines):
+        assert "sql" in extras
+        assert set(extras) <= set(project["optional-dependencies"])
 
 
 def test_readme_lists_each_cli_command_once() -> None:

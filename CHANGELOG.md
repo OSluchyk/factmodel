@@ -4,7 +4,9 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
-- Show how semantic layers share one physical layer and group CLI commands by task so readers can build, validate and maintain a database model.
+- **The README says in its first lines what FactModel is for and what it can do.** It began with what goes wrong without it, and a reader met the words gate, probe and corpus before learning what the tool does. Now the first paragraph names the purpose, a list says what you can do, and the demo follows. After it: how one physical layer serves many semantic layers, with a diagram, the three steps of the work with their commands, and all commands grouped by task. The section "What it is not" is one sentence now.
+
+  The install line for a live database was easy to misread: `factmodel[postgres]` alone installs no SQLAlchemy, so no connection opens. A table gives the whole line for each database. New tests hold the diagram to the commit its address names, the install lines to the extras of the package and the command tables to the CLI.
 
 - **A `null_rate` result whose counts contradict each other counts nothing (D-070, #225).** The probe counts the rows of a table and the rows where a field has a value. A line with 9 rows with a value of 8 was taken in as `confirmed`, with a share of missing values of -0.125, the fact cited it, and the gate passed; so was a line with 7.5 rows. Now `fact probe intake` rejects such a line, the record of the day stays as it is, and the next lines are taken in: `rejected null-rate-genre-genre-id: the counts contradict each other (non_null is 9, above row_count, 8), so the result counts nothing`. The rule is the one of D-049 for a join.
 

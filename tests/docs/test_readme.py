@@ -43,7 +43,7 @@ def _prose(text: str) -> str:
 def _first_screen() -> str:
     """From the introduction through the wage example."""
     text = _text()
-    return text[: text.index("\n## Start with your own database\n")]
+    return text[: text.index("\n## Connect a database\n")]
 
 
 def _links() -> list[str]:
@@ -151,6 +151,11 @@ def test_no_sentence_says_how_often_an_agent_is_wrong() -> None:
         assert words not in screen
 
 
+def test_the_text_does_not_address_the_reader() -> None:
+    """The tool or the model is the subject of a sentence, a step is an imperative."""
+    assert re.findall(r"\b(?:you|your|yours|yourself)\b", _prose(_text()), re.I) == []
+
+
 def test_the_pypi_text_is_this_file() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert project["readme"] == "README.md"
@@ -164,11 +169,11 @@ def test_the_package_says_what_a_reader_gets() -> None:
     screen = " ".join(_first_screen().split())
     for words in ("measured on your data", "known answers", "in CI"):
         assert words in summary
-    # the purpose is the first paragraph, what a reader can do with it the first list
+    # the purpose is the first paragraph, what the tool does the first list
     purpose = _text().split("\n\n")[1]
-    for words in ("semantic model of your database", "AI agents", "text-to-SQL", "metric"):
+    for words in ("semantic model of a database", "AI agents", "text-to-SQL", "metric"):
         assert words in purpose
-    for words in ("on your data", "answers you already know", "in CI", "dbt or Apache Ossie"):
+    for words in ("on the data", "known answers", "in CI", "dbt or Apache Ossie"):
         assert words in screen[: screen.index("## Try it")]
     for words in (
         "semantic layer",

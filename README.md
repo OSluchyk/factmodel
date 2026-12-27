@@ -1,19 +1,19 @@
 # FactModel
 
-**FactModel is a command-line tool for building and testing a semantic model of your database: its tables, its joins and how each business metric is calculated.** People and AI agents read the model when they write SQL (text-to-SQL), so they all use the same joins and the same definitions.
+**FactModel is a command-line tool for building and testing a semantic model of a database: its tables, its joins and how each business metric is calculated.** People and AI agents read the model when they write SQL (text-to-SQL), to see which joins and definitions to use.
 
-It is for teams whose queries run without an error and still return a wrong number, for example because a join counts the same invoice several times.
+Its tests find errors that the database does not report, such as a join that counts the same invoice several times.
 
-## What you can do with it
+## What it does
 
-- **Describe your database.** Read its schema and get draft tables, keys and joins as YAML files that you keep in Git.
-- **Test the description on your data.** Generated SQL tests count duplicate keys, missing values and rows that a join loses or repeats.
-- **Define each metric once.** A semantic layer holds the terms, measures and filters of one use case. You test it on questions whose answers you already know.
-- **Give the definitions to an AI agent.** The agent looks up joins, measures and known pitfalls instead of guessing them from column names.
-- **Notice changes.** Compare the model with the database after a schema change, and run `fact check` in CI.
-- **Use a layer in other tools.** Export it to dbt or Apache Ossie.
+- **Describes a database.** It reads the schema and writes draft tables, keys and joins as YAML files, to be kept in Git.
+- **Tests the description on the data.** Generated SQL tests count duplicate keys, missing values and rows that a join loses or repeats.
+- **Holds the definition of each metric.** A semantic layer holds the terms, measures and filters of one use case. It is tested on questions with known answers.
+- **Gives the definitions to AI agents.** An agent looks up joins, measures and known pitfalls with `fact lookup`.
+- **Reports changes.** `fact sync` compares the model with a new snapshot of the schema. `fact check` checks the files of the model in CI.
+- **Exports to other tools.** A semantic layer can be exported to dbt or Apache Ossie.
 
-FactModel does not run queries for your users. Your agent, report or application does that, with the definitions from the model.
+FactModel does not answer the questions of end users. An agent, a report or an application does that, with the definitions from the model.
 
 ## Try it
 
@@ -22,7 +22,7 @@ pip install factmodel
 fact demo
 ```
 
-You need no database. The demo writes a model of a music store (Chinook) and a SQLite file with synthetic rows into `factmodel-demo`. It asks three questions and answers each with two queries: one that the database schema allows, and one that follows the model. The first question:
+The demo needs no database. It writes a model of a music store (Chinook) and a SQLite file with synthetic rows into `factmodel-demo`. It asks three questions and answers each with two queries: one that the database schema allows, and one that follows the model. The first question:
 
 ```text
 The Chinook example on seeded rows (synthetic), in factmodel-demo
@@ -53,28 +53,28 @@ The demo ends with two commands to try next: `fact check` checks the files of th
 
 A model has two parts:
 
-- The **physical layer** describes what is in the database: tables, columns, keys, joins and what one row means. You describe it once.
-- A **semantic layer** describes what the numbers mean for one use case, such as sales reports. You can have many, and all of them use the same physical layer.
+- The **physical layer** describes what is in the database: tables, columns, keys, joins and what one row means. A model has one.
+- A **semantic layer** describes what the numbers mean for one use case, such as sales reports. A model can have many, and all of them use the same physical layer.
 
 ![Three semantic layers, for sales, customers and catalog, use one physical layer that describes a store database.](https://raw.githubusercontent.com/OSluchyk/factmodel/d307b60c3fd9804e724caa8c82c9902837aef510/docs/assets/model-layers.svg)
 
 For example, monthly revenue and tracks sold by genre both start from the lines of an invoice. The physical layer says once how a line links to its invoice and to its track. Each semantic layer has its own test questions.
 
-You work in three steps:
+The work has three steps:
 
-1. **Build.** `fact init` creates the model and `fact source add` registers your database. `fact snapshot` reads the schema and `fact draft` writes draft files. You or an agent review the drafts and copy them to `physical/entities/`, then add a semantic layer for each use case. Run `fact project` after each change to the model: it updates the generated files.
-2. **Test.** `fact probe generate` writes SQL tests, called probes. `fact probe run` runs them on your data and `fact probe intake` saves the results as evidence. `fact equivalence run` compares the numbers of a semantic layer with the answers you know. `fact check` fails when files contradict each other or a fact has no evidence.
+1. **Build.** `fact init` creates the model and `fact source add` registers the database. `fact snapshot` reads the schema and `fact draft` writes draft files. Review the drafts and copy them to `physical/entities/`, then add a semantic layer for each use case. Run `fact project` after each change to the model: it updates the generated files.
+2. **Test.** `fact probe generate` writes SQL tests, called probes. `fact probe run` runs them on the data and `fact probe intake` saves the results as evidence. `fact equivalence run` compares the numbers of a semantic layer with known answers. `fact check` fails when files contradict each other or a fact has no evidence.
 3. **Maintain.** After a schema change, take a new snapshot and run `fact sync` to see what changed and where the model differs. `fact status` lists open issues and old evidence to measure again.
 
 ## An example on published data
 
-Averages can go wrong too. For Maryland in the first quarter of 2025, averaging the 25 county rows gives a weekly wage of $1,274 for private employment. The US Bureau of Labor Statistics (BLS) reports $1,586 statewide. The simple average gives a small county the same weight as a large one.
+A simple average can also give a wrong number. For Maryland in the first quarter of 2025, averaging the 25 county rows gives a weekly wage of $1,274 for private employment. The US Bureau of Labor Statistics (BLS) reports $1,586 statewide. The simple average gives a small county the same weight as a large one.
 
 The example model of this data (QCEW) calculates the wage from total wages and total employment. That gives the same $1,586 as BLS. See [the calculation](https://github.com/OSluchyk/factmodel/blob/v0.9.0/examples/qcew/measurements/avg-weekly-wage-average-of-rows.txt) and [the formula](https://github.com/OSluchyk/factmodel/blob/v0.9.0/examples/qcew/registers/hazards/H-0002.yaml).
 
-## Start with your own database
+## Connect a database
 
-You need Python 3.12 or later. FactModel is tested on Linux and macOS. To connect to a database, install the extra for it:
+FactModel requires Python 3.12 or later and is tested on Linux and macOS. Each database needs its own install line:
 
 | Database | Install |
 | --- | --- |
@@ -82,13 +82,13 @@ You need Python 3.12 or later. FactModel is tested on Linux and macOS. To connec
 | PostgreSQL | `pip install "factmodel[sql,postgres]"` |
 | DuckDB | `pip install "factmodel[sql,duckdb]"` |
 
-Then follow a guide:
+Guides:
 
 - [Quickstart on SQLite](https://osluchyk.github.io/factmodel/docs/quickstart-sqlite/): two tables, from an empty folder to a model that passes `fact check` in ten commands.
 - [Quickstart on DuckDB](https://osluchyk.github.io/factmodel/docs/quickstart/): eight tables that declare no keys. FactModel proposes the keys and joins from the rows.
 - [Chinook tutorial](https://osluchyk.github.io/factmodel/docs/tutorial/chinook/): a model from an empty folder to tests, a semantic layer, a release and exports.
 - [QCEW tutorial](https://osluchyk.github.io/factmodel/docs/tutorial/qcew/): loads the data BLS publishes into a finished example model, tests the model on it and answers one question.
-- [What `fact check` tells you, and what it does not](https://osluchyk.github.io/factmodel/docs/guarantees/).
+- [What `fact check` checks, and what it does not](https://osluchyk.github.io/factmodel/docs/guarantees/).
 
 ## CLI commands
 
@@ -113,9 +113,9 @@ Run `fact --help` to browse commands or add `--help` to any command to see its a
 | `fact propose keys` | Find potential keys by checking uniqueness and missing values. |
 | `fact propose joins` | Find potential joins by measuring how often values match across tables. |
 | `fact quote` | Cite a passage from a file at a specific Git revision as evidence. |
-| `fact project` | Update the generated files after you edit the model. |
+| `fact project` | Update the generated files after a change to the model. |
 
-### Test the description on your data
+### Test the description on the data
 
 | Command | Purpose |
 | --- | --- |
@@ -129,7 +129,7 @@ Run `fact --help` to browse commands or add `--help` to any command to see its a
 
 | Command | Purpose |
 | --- | --- |
-| `fact equivalence run` | Compare the results a semantic layer gives with the answers you know. |
+| `fact equivalence run` | Compare the results a semantic layer gives with known answers. |
 | `fact equivalence script` | Prepare a comparison script for the database owner. |
 | `fact equivalence accept` | Record the owner's approval of the latest run. |
 | `fact bench` | Compare SQL generated by AI models with and without the semantic layer. |
@@ -150,10 +150,10 @@ Run `fact --help` to browse commands or add `--help` to any command to see its a
 FactModel is tested on SQLite, PostgreSQL and DuckDB. It is built to read other databases too, but those are not verified yet. There are three ways to read a schema:
 
 - **Connect to the database** (`sql`): any database with a SQLAlchemy dialect.
-- **Read an export** (`export`): you run the SQL that `fact export-sql` prints, and FactModel gets no login. The [BigQuery guide](https://osluchyk.github.io/factmodel/docs/adopters/bigquery/) shows how.
+- **Read an export** (`export`): the database owner runs the SQL that `fact export-sql` prints, and FactModel gets no login. The [BigQuery guide](https://osluchyk.github.io/factmodel/docs/adopters/bigquery/) shows how.
 - **Read `CREATE TABLE` files in Git** (`git`): see [reading DDL](https://osluchyk.github.io/factmodel/docs/adapters/reading-ddl/).
 
-You can also [write your own adapter](https://osluchyk.github.io/factmodel/docs/adapters/packaging/).
+Other sources can be added with an adapter: see [adapter packaging](https://osluchyk.github.io/factmodel/docs/adapters/packaging/).
 
 Three example models are in the repository:
 

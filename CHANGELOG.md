@@ -4,7 +4,7 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
-- **The README says in its first lines what FactModel is for and what it can do.** It began with what goes wrong without it, and a reader met the words gate, probe and corpus before learning what the tool does. Now the first paragraph names the purpose, a list says what you can do, and the demo follows. After it: how one physical layer serves many semantic layers, with a diagram, the three steps of the work with their commands, and all commands grouped by task. The section "What it is not" is one sentence now.
+- **The README says in its first lines what FactModel is for and what it can do.** It began with what goes wrong without it, and a reader met the words gate, probe and corpus before learning what the tool does. Now the first paragraph names the purpose, a list says what the tool does, and the demo follows. No sentence addresses the reader. After it: how one physical layer serves many semantic layers, with a diagram, the three steps of the work with their commands, and all commands grouped by task. The section "What it is not" is one sentence now.
 
   The install line for a live database was easy to misread: `factmodel[postgres]` alone installs no SQLAlchemy, so no connection opens. A table gives the whole line for each database. New tests hold the diagram to the commit its address names, the install lines to the extras of the package, and every command the page names to the CLI.
 

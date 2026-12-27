@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="736" viewBox="0 0 640 736" role="img" aria-labelledby="title desc">
+  <title id="title">How FactModel works, on the demo model</title>
+  <desc id="desc">FactModel reads the schema of a database, here Chinook, a digital music store. The model is YAML files in Git. Its physical layer holds tables, keys, joins and what one row means; four of its tables are shown: invoice, invoice line, track and genre. The semantic layer customer purchases uses the physical layer and defines revenue, tracks bought and active customers. More semantic layers can use the same physical layer. Tests run on the data of the database. AI agents and people write SQL from the model, and dbt and Apache Ossie get an exported semantic layer.</desc>
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10z" fill="#57758a"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: Arial, Helvetica, sans-serif; font-size: 20px; fill: #142742; }
+    .name { font-size: 23px; font-weight: 700; }
+    .light { fill: #ffffff; }
+    .label { fill: #3d566b; }
+    .middle { text-anchor: middle; }
+    .line { stroke: #57758a; stroke-width: 2.5; fill: none; }
+  </style>
+  <rect width="640" height="736" rx="16" fill="#f4f7fb"/>
+
+  <rect x="24" y="24" width="592" height="84" rx="12" fill="#d7f4ea" stroke="#5fae93" stroke-width="2"/>
+  <text x="320" y="58" class="name middle">Database</text>
+  <text x="320" y="88" class="middle">Chinook, a digital music store</text>
+
+  <path d="M72 112V168" class="line" marker-end="url(#head)"/>
+  <text x="90" y="147" class="label">FactModel reads the schema</text>
+  <path d="M384 112V168" class="line" marker-start="url(#head)" marker-end="url(#head)"/>
+  <text x="402" y="147" class="label">tests run on the data</text>
+
+  <rect x="24" y="174" width="592" height="418" rx="12" fill="#ffffff" stroke="#9fb3c4" stroke-width="2"/>
+  <text x="44" y="210" class="name">Model</text>
+  <text x="596" y="210" class="label" text-anchor="end">YAML files in Git</text>
+
+  <rect x="44" y="228" width="552" height="160" rx="12" fill="#183452"/>
+  <text x="320" y="262" class="name light middle">Physical layer</text>
+  <text x="320" y="292" class="light middle">tables, keys, joins, what one row means</text>
+  <path d="M152 340H176M302 340H326M424 340H448" stroke="#ffffff" stroke-width="2.5"/>
+  <g fill="#dfebff">
+    <rect x="60" y="316" width="92" height="48" rx="8"/>
+    <rect x="176" y="316" width="126" height="48" rx="8"/>
+    <rect x="326" y="316" width="98" height="48" rx="8"/>
+    <rect x="448" y="316" width="98" height="48" rx="8"/>
+  </g>
+  <text x="106" y="347" class="middle">invoice</text>
+  <text x="239" y="347" class="middle">invoice line</text>
+  <text x="375" y="347" class="middle">track</text>
+  <text x="497" y="347" class="middle">genre</text>
+  <text x="571" y="345" class="light middle">…</text>
+
+  <path d="M178 392V426" class="line" marker-end="url(#head)"/>
+  <path d="M462 392V426" class="line" marker-end="url(#head)"/>
+
+  <rect x="44" y="432" width="268" height="140" rx="12" fill="#ece5ff" stroke="#8f7bc8" stroke-width="2"/>
+  <text x="178" y="464" class="name middle">Semantic layer</text>
+  <text x="178" y="492" class="middle">customer purchases:</text>
+  <text x="178" y="520" class="middle">revenue, tracks bought,</text>
+  <text x="178" y="548" class="middle">active customers</text>
+
+  <rect x="328" y="432" width="268" height="140" rx="12" fill="#ffffff" stroke="#8f7bc8" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="462" y="478" class="name middle">More semantic layers</text>
+  <text x="462" y="508" class="middle">one for each</text>
+  <text x="462" y="536" class="middle">use case</text>
+
+  <path d="M178 596V628" class="line" marker-end="url(#head)"/>
+  <path d="M462 596V628" class="line" marker-end="url(#head)"/>
+
+  <rect x="24" y="634" width="288" height="78" rx="12" fill="#dfebff" stroke="#6f94cf" stroke-width="2"/>
+  <text x="168" y="666" class="name middle">AI agents and people</text>
+  <text x="168" y="694" class="middle">write SQL from the model</text>
+  <rect x="328" y="634" width="288" height="78" rx="12" fill="#dfebff" stroke="#6f94cf" stroke-width="2"/>
+  <text x="472" y="666" class="name middle">dbt and Apache Ossie</text>
+  <text x="472" y="694" class="middle">get an exported layer</text>
+</svg>

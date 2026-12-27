@@ -24,8 +24,8 @@ AUTOLINK = re.compile(r"<([a-z]+:[^>\s]+)>")
 RAW = re.compile(r"https://raw\.githubusercontent\.com/OSluchyk/factmodel/([0-9a-f]{40})/(.+)")
 # the picture as the commit in its address holds it: after a change of the file, name the
 # commit that holds the new one in the README, and its digest here
-DIAGRAM = "64cfedc916e2c70f5dc16dc127c6069bedb7e0f97b55616433a4aa2f55940a43"
-DIAGRAM_COMMIT = "d307b60c3fd9804e724caa8c82c9902837aef510"
+DIAGRAM = "84738a6403e564c3648c9f3ca43ce4a9a53cd8ec80cf24a9d432efa027d9c3a9"
+DIAGRAM_COMMIT = "7d619d9cf55b6105eda5788ebc4388b89ebf419e"
 
 
 def _text() -> str:

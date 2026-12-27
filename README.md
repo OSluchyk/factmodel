@@ -56,13 +56,11 @@ The demo ends with two commands to try next: `fact check` checks the files of th
 A model has two parts:
 
 - The **physical layer** describes what is in the database: tables, columns, keys, joins and what one row means. A model has one.
-- A **semantic layer** describes what the numbers mean for one use case, such as sales reports. A model can have many, and all of them use the same physical layer.
+- A **semantic layer** describes what the numbers mean for one use case, such as sales reports. A model can have many, each with its own test questions, and all of them use the same physical layer.
 
-The diagram shows a model of a music store with three semantic layers: sales, customers and catalog. The demo model has one semantic layer.
+The diagram shows the demo model. It has one semantic layer, and the dashed box stands for more.
 
-![Three semantic layers, for sales, customers and catalog, use one physical layer that describes a store database.](https://raw.githubusercontent.com/OSluchyk/factmodel/d307b60c3fd9804e724caa8c82c9902837aef510/docs/assets/model-layers.svg)
-
-In this store, monthly revenue and tracks sold by genre both start from the invoice lines. The physical layer says once how a line links to its invoice and to its track. Each semantic layer has its own test questions.
+![FactModel reads the schema of a database and runs tests on its data. The model has a physical layer and semantic layers. AI agents and people write SQL from it, and dbt and Apache Ossie get an exported layer.](https://raw.githubusercontent.com/OSluchyk/factmodel/7d619d9cf55b6105eda5788ebc4388b89ebf419e/docs/assets/how-it-works.svg)
 
 The work has three steps:
 

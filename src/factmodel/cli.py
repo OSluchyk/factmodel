@@ -332,6 +332,29 @@ def export_sql(
     typer.echo(ExportAdapter().export_sql(source))
 
 
+UNREAD_SHOWN = 10  # places of statements not read that the refusal of an empty read names
+
+
+def _holds_an_object(snap: Snapshot) -> None:
+    """Refuse a read that holds neither a table nor a view (D-072). The statements a file
+    source could not read are named here, since no snapshot is left that lists them."""
+    if snap.objects:
+        return
+    said = (
+        f"source {snap.source!r}: the read holds no object, neither a table nor a view; "
+        "no snapshot was written and current_pin is kept. Usual causes: a wrong address or "
+        "schema, or a user without rights"
+    )
+    unread = (snap.extensions or {}).get(NOT_READ) or []
+    if unread:
+        more = len(unread) - UNREAD_SHOWN
+        said += (
+            f"\n{len(unread)} {'statement was' if len(unread) == 1 else 'statements were'} "
+            f"not read: {', '.join(unread[:UNREAD_SHOWN])}{f' and {more} more' if more > 0 else ''}"
+        )
+    raise AdapterError(said)
+
+
 @app.command("snapshot")
 def snapshot_command(
     source_id: Annotated[str, typer.Option("--source", help="Source ID.")],
@@ -343,7 +366,8 @@ def snapshot_command(
 ) -> None:
     """Read a source's metadata through its adapter into sources/snapshots/; set current_pin.
 
-    A second, different read on the same day gets the next file and pin suffix (_2, _3, ...)."""
+    A second, different read on the same day gets the next file and pin suffix (_2, _3, ...).
+    A read with no table and no view writes nothing, keeps current_pin and exits 1."""
     source = _source(root, source_id)
     try:
         if from_export is not None:
@@ -352,6 +376,7 @@ def snapshot_command(
             snap = registry.get(source.adapter).snapshot(source, root.resolve())
         if date is not None:
             snap = with_date(snap, date)
+        _holds_an_object(snap)
         path, changed, snap = repo.write_snapshot(root, snap)
         if snap.pin is not None:
             repo.set_current_pin(root, source.id, snap.pin)

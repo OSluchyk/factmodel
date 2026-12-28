@@ -293,8 +293,12 @@ STATEMENTS: dict[str, list[str]] = {
             "A dialect sqlglot does not know",
             "`location` is a folder inside the repository, at a commit",
             "A revision that does not exist",
+            "The files create no table and no view that is held",
         )
     },
+    "a second line names the statements that were not read, at most ten": [
+        "adapters/test_snapshot_with_no_object.py::test_a_git_source_whose_files_create_nothing"
+    ],
     "A string, a quoted name or a comment that is never closed": [
         f"{HERE}::test_each_message_that_stops_a_snapshot_is_the_one_the_page_gives",
         f"{HERE}::test_a_quoted_name_or_a_comment_that_is_never_closed_stops",
@@ -622,7 +626,7 @@ def test_every_item_and_row_of_the_page_names_a_test_that_exists() -> None:
         if line.startswith("- ")
         or (line.startswith("| ") and not line.startswith(("| ---", "| List", "| Cause", "| In ")))
     ]
-    assert len(lines) == 10 + 6 + 15 + 13 + 12 + 19 + 4
+    assert len(lines) == 10 + 6 + 15 + 14 + 12 + 19 + 4
     for line in lines:
         assert line in limits or any(words in line for words in STATEMENTS), f"no test for: {line}"
 
@@ -809,6 +813,7 @@ STOPS: list[tuple[dict[str, str | bytes], dict[str, Any]]] = [
     ({"ddl/shop.sql": A}, {"dialect": "nope"}),
     ({"ddl/shop.sql": A}, {"location": "../shop-schema/ddl"}),
     ({"ddl/shop.sql": A}, {"revision": "nope"}),
+    ({"ddl/shop.sql": "CREATE SEQUENCE s;\n"}, {}),
 ]
 
 

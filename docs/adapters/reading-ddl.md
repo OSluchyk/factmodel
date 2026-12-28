@@ -35,7 +35,7 @@ Read the lines the command prints, then sections 2 and 5 of this page: they say 
 
 ## 2. What it says it did not hold
 
-A snapshot that lost something still ends with exit code 0. What was lost is listed under `extensions`, and `fact snapshot` prints one line for each list. A list that would be empty is not written.
+A snapshot that lost something still ends with exit code 0, as long as it holds one table or view (section 3). What was lost is listed under `extensions`, and `fact snapshot` prints one line for each list. A list that would be empty is not written.
 
 | List | An entry | The line, for two entries | Written by |
 | --- | --- | --- | --- |
@@ -83,6 +83,9 @@ The command prints one message, exits with code 1 and writes no snapshot. The pl
 | A dialect sqlglot does not know | `dialect 'nope' is not one sqlglot knows; set dialect on the source to one it does` |
 | `location` is a folder inside the repository, at a commit | `location is a folder inside the repository <repository>; set location to <repository> and put the folder in include` |
 | A revision that does not exist | `git rev-parse --verify nope^{commit} failed: fatal: Needed a single revision` |
+| The files create no table and no view that is held | `source 'shop-ddl': the read holds no object, neither a table nor a view; no snapshot was written and current_pin is kept. Usual causes: a wrong address or schema, or a user without rights` |
+
+When the files create no table and no view, a second line names the statements that were not read, at most ten: `1 statement was not read: ddl/shop.sql:1`.
 
 ## 4. What it passes over without a word
 

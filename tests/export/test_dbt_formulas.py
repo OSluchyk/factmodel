@@ -186,7 +186,10 @@ def test_every_aggregation_of_a_measure_is_found(
 ) -> None:
     near = ("near", "invoice_line", aggregation, "invoice_line.Quantity", "not_applicable")
     formula = _formula(f"{text} / NULLIF({text}, 0)")
-    assert _metric(_export(tmp_path, near, formula)) == ("near / 1.0 / NULLIF(near, 0)", ["near"])
+    assert _metric(_export(tmp_path, near, formula)) == (
+        "near / EXP(0) / NULLIF(near, 0)",
+        ["near"],
+    )
 
 
 def test_a_required_filter_is_applied_to_the_measures_of_its_entity(tmp_path: Path) -> None:
@@ -283,7 +286,7 @@ def test_the_note_says_what_to_write_instead(
     assert _why(_export(tmp_path / "a", LINE, _formula(formula.format(text)))) == why
     more = ("added", "invoice_line", *added, "not_applicable")
     followed = _export(tmp_path / "b", LINE, more, _formula(formula.format(instead)))
-    assert _metric(followed) == ("line_price / 1.0 / added", ["line_price", "added"])
+    assert _metric(followed) == ("line_price / EXP(0) / added", ["line_price", "added"])
 
 
 def test_a_field_with_the_name_of_a_metric_is_no_metric(tmp_path: Path) -> None:

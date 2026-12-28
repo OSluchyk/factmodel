@@ -34,6 +34,10 @@ MEASURES = {
     "twice_divided": (f"{Q} / {P} / 2", 1.283333),
     "after_a_product": (f"10 - {Q} * {P} / 4", 24.5),
     "dear_lines": (f"CASE WHEN {Q} / {P} > 0.5 THEN 1 ELSE 0 END", 2),
+    "rounded_up": (f"CEIL({Q} / {P} * 3)", 9),  # 10 with NUMERIC
+    "rounded_down": (f"FLOOR(({Q} - 1) / {P} * {P})", 4),  # 3 with NUMERIC
+    "large": (f"{Q} / {P} * 10000000000", 25666666666.666664),
+    "in_its_own_type": (f"CAST({Q} AS DECIMAL(10, 2)) / {P}", 2.566667),
     "safely": (f"SAFE_DIVIDE({Q} + 1, {P})", 3.6),
 }
 FORMULAS = {
@@ -43,6 +47,7 @@ FORMULAS = {
         9.428571,
         ["revenue", "units", "lines_n"],
     ),
+    "units_rounded_down": (f"FLOOR({UNITS} / {LINES_N} * 3)", 7, ["units", "lines_n"]),
     "of_a_ratio": (f"SUM({Q} / {P}) / {LINES_N}", 0.8555556, ["per_price", "lines_n"]),
 }
 DEAR = f"{Q} / {P} > 0.5"
@@ -50,6 +55,8 @@ FILTERS = {
     DEAR: 5,
     f"{Q} / ({P} / 2) > 1.5": 3,
     f"{Q}/{P} > 0.5 -- not 1/2": 5,
+    f"CEIL({Q} / {P} * 3) > 2": 3,  # 5 with NUMERIC
+    f"CAST({Q} AS DECIMAL(10, 2)) / {P} > 0.5 AND {Q} / {P} < 1": 2,
     f"{P} > 2 AND '1/2' <> '/' AND {Q} / {P} > 0.5": 2,
 }
 ENGINES = [
@@ -149,13 +156,13 @@ def test_a_division_stays_where_it_is(tmp_path: Path) -> None:
     _parse(result, "chinook", tmp_path)
     doc = yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"])
     measures, metrics = _measures(doc), _metrics(doc)
-    assert measures["per_price"] == "SUM(Quantity / 1.0 / UnitPrice)"
-    assert measures["per_half_price"] == "SUM(Quantity / 1.0 / (UnitPrice / 1.0 / 2))"
+    assert measures["per_price"] == "SUM(Quantity / EXP(0) / UnitPrice)"
+    assert measures["per_half_price"] == "SUM(Quantity / EXP(0) / (UnitPrice / EXP(0) / 2))"
     formula = metrics["revenue_per_avg"]
     assert formula["type"] == "derived"
-    assert formula["type_params"]["expr"] == "revenue / 1.0 / (units / 1.0 / lines_n)"
+    assert formula["type_params"]["expr"] == "revenue / EXP(0) / (units / EXP(0) / lines_n)"
     line = "{{{{ Dimension('invoice_line__{}') }}}}"
-    dear = f"{line.format('quantity')} / 1.0 / {line.format('unitprice')} > 0.5"
+    dear = f"{line.format('quantity')} / EXP(0) / {line.format('unitprice')} > 0.5"
     assert metrics["revenue"]["filter"] == dear
 
 
@@ -178,14 +185,13 @@ def test_the_text_does_not_depend_on_the_engine_of_the_source(tmp_path: Path) ->
 @pytest.mark.parametrize(
     ("text", "written"),
     [
+        (f"CAST({Q} AS DECIMAL) / {P}", "CAST(Quantity AS DECIMAL) / UnitPrice"),
         (f"{Q} DIV {P}", "CAST(Quantity / UnitPrice AS BIGINT)"),
         (f"{Q} % {P}", "Quantity % UnitPrice"),
         (f"{Q} * {P}", "Quantity * UnitPrice"),
     ],
 )
-def test_what_is_no_division_with_a_fraction_keeps_its_text(
-    tmp_path: Path, text: str, written: str
-) -> None:
+def test_what_needs_no_other_form_keeps_its_text(tmp_path: Path, text: str, written: str) -> None:
     def layer(data: dict[str, Any]) -> None:
         next(m for m in data["measures"] if m["id"] == "revenue")["expression"] = text
 

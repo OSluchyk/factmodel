@@ -73,6 +73,7 @@ ALLOWED = re.compile(r"[a-z]((?!__)[a-z0-9_])*[a-z0-9]")
 GRANULARITIES = "nanosecond microsecond millisecond second minute hour day week month quarter year"
 RESERVED = {*GRANULARITIES.split(), "metric_time", "mf_internal_uuid"}
 NO_ALIAS = "a table in its subquery has no alias, and here dbt needs one"
+ONE, MARK = "EXP(0)", "factmodel_one"  # see _with_fractions
 REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
 
@@ -112,17 +113,25 @@ def _settle(
         out.warnings.append(f"{name}, {what}: written as {new}, because {why}")
 
 
+def _keeps_type(node: exp.Expr) -> bool:
+    """Whether a side of a division is cast to a type with a fraction. The layer then runs it in
+    that type, and in any other case in double precision."""
+    return any(side.is_type(*exp.DataType.REAL_TYPES) for side in (node.this, node.expression))
+
+
 def _with_fractions(tree: exp.Expr) -> exp.Expr:
-    """The expression with each ``a / b`` as ``a / 1.0 / b``. In a layer a division keeps its
-    fraction; PostgreSQL drops it between two whole numbers. The 1.0 stands after the left side,
-    which the operator before it has closed already, so nothing is grouped in another way. ``DIV``
-    is another node and stays a division of whole numbers."""
+    """The expression with each ``a / b`` as ``a / EXP(0) / b``. In a layer a division keeps its
+    fraction, in double precision; PostgreSQL drops it between two whole numbers. EXP(0) is 1 in
+    double precision. A 1.0 is a NUMERIC there, and FLOOR(1 / 1.0 / 3 * 3) is 0 where the layer
+    has 1. A cast would say the same, but no name of the type is known to every engine. EXP(0)
+    stands after the left side, which the operator before it has closed already, so nothing is
+    grouped in another way. ``DIV`` is another node and stays a division of whole numbers."""
     tree = tree.copy()
-    for node in list(tree.find_all(exp.Div, exp.SafeDivide)):
+    for node in [n for n in tree.find_all(exp.Div, exp.SafeDivide) if not _keeps_type(n)]:
         left = node.this
         if isinstance(node, exp.SafeDivide) and isinstance(left, exp.Binary):
             left = exp.Paren(this=left)  # an argument, which no operator has closed
-        node.set("this", exp.Div(this=left, expression=exp.Literal.number("1.0")))
+        node.set("this", exp.Div(this=left, expression=sqlglot.parse_one(ONE)))
     return tree
 
 
@@ -131,7 +140,15 @@ def _text_with_fractions(text: str) -> str:
     what sqlglot makes of its other parts is not sure to run where the filter did."""
     slashes = [t.start for t in sqlglot.tokenize(text) if t.token_type == TokenType.SLASH]
     for at in reversed(slashes):
-        text = f"{text[:at]}/ 1.0 /{text[at + 1 :]}"
+        before, after = text[:at], text[at + 1 :]
+        # a mark in place of EXP(0) shows which division of the tree this one is
+        marked = sqlglot.parse_one(f"{before}/ {MARK} /{after}")
+        (mark,) = [c for c in marked.find_all(exp.Column) if c.name == MARK]
+        inner = mark.parent
+        assert isinstance(inner, exp.Div)
+        assert isinstance(inner.parent, exp.Div)
+        if not _keeps_type(exp.Div(this=inner.this.copy(), expression=inner.parent.expression)):
+            text = f"{before}/ {ONE} /{after}"
     return text
 
 

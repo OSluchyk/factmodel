@@ -62,6 +62,10 @@ roles (``unknown_role``), or a role with a current-row rule and no condition on 
 rule (``missing_current_rule``). Where the trace cannot tell, a ``not checked`` line names the
 items.
 
+D-075: nor may it count as passed an item whose reference reads an entity the layer lists once,
+with no role, by its current-row rule, and in some place has no condition on a field of the rule
+(``missing_current_rule`` too). Where the trace cannot tell, a ``not checked`` line names the items.
+
 D-043: an item that compares results passes only on a reference that read a row, or by
 ``expect: empty`` on one that read none. An item of the accepted run that says another thing is
 part of the D-021 check (``inconsistent_accepted``). A reviewed layer whose accepted run holds a
@@ -150,10 +154,11 @@ HINTS = {
         "run fact equivalence run and fact equivalence accept (D-062, D-068)"
     ),
     "missing_current_rule": (
-        "apply the current-row rule of the role in the reference, as the layer writes it, in ON "
-        "or in WHERE; for a question about every version, read a role that says rows: "
-        "all_versions; or record a finding on the item; then run fact equivalence run and fact "
-        "equivalence accept (D-063)"
+        "apply the current-row rule of the entity or the role in the reference, as the layer "
+        "writes it, in ON or in WHERE, in each place where the reference reads it; for a question "
+        "about every version, make a layer or a role of its own that says rows: all_versions; or "
+        "record a finding on the item; then run fact equivalence run and fact equivalence accept "
+        "(D-063, D-075)"
     ),
     "second_path": (
         "keep one path to the entity, or list the entity once for each path, each item with a "
@@ -221,6 +226,11 @@ PINNED_PICKED = (
 PINNED_ROLES = (
     "that no item the accepted run counts as passed has a reference that names no role of an "
     "entity, or reads a role without its current-row rule (D-063)"
+)
+# one more, for a layer with an entity with no role that is read by its current-row rule
+PINNED_RULED = (
+    "that no item the accepted run counts as passed has a reference that reads an entity "
+    "without its current-row rule (D-075)"
 )
 ACCEPTED = Path("equivalence") / "accepted.json"
 SHOWN = 5  # item ids named in one message
@@ -354,6 +364,7 @@ def _repeated_references(
     entity it reads no field of by an inner join the model does not show to keep every row.
     D-062: nor one whose reference reads an entity without the join that picks its rows.
     D-063: nor one whose reference names no role, or reads a role without its current-row rule.
+    D-075: nor one whose reference reads an entity with no role without its current-row rule.
     Files only: the corpus text, the outcomes of the accepted run and, for D-034, the newest
     ``join_match`` results. A corpus named by a pin is not opened."""
     folder = prints.corpus_folder(ctx.root, ctx.model, layer)
@@ -370,7 +381,7 @@ def _repeated_references(
     except CorpusError:
         return  # the fingerprint check has said that the corpus does not read
     dropped, unpicked, unverified = [], [], []
-    by_role, rule_unverified = [], []
+    by_role, rule_unverified, entity_unverified = [], [], []
     for item in corpus:
         if item.id not in passed:
             continue
@@ -401,20 +412,23 @@ def _repeated_references(
                 f"in which role it reads: {'; '.join(traced.no_role)}"
             )
             by_role.append(issue("unknown_role", ["status"], message))
-        if traced.no_rule:
+        if missed := traced.no_rule + traced.entity_no_rule:
             message = (
                 f"the accepted run counts {item.id!r} as passed, and its reference misses the "
-                f"rule that picks its rows: {'; '.join(traced.no_rule)}"
+                f"rule that picks its rows: {'; '.join(missed)}"
             )
             by_role.append(issue("missing_current_rule", ["status"], message))
         if traced.rule_unverified:
             rule_unverified.append(item.id)
+        if traced.entity_rule_unverified:
+            entity_unverified.append(item.id)
     yield from dropped
     yield from unpicked
     yield from by_role
     for ids, what in (
         (unverified, "an entity that its join picks (D-062)"),
         (rule_unverified, "a role that its current-row rule leaves (D-063)"),
+        (entity_unverified, "an entity that its current-row rule leaves (D-075)"),
     ):
         if ids:
             shown = ", ".join(ids[:SHOWN]) + (", ..." if len(ids) > SHOWN else "")
@@ -482,7 +496,8 @@ def _not_opened(ctx: GateContext, layer: Layer, path: str) -> None:
     )
     picked = (PINNED_PICKED,) if tracing.picked_entities(layer) else ()
     named = (PINNED_ROLES,) if layer.reads_by_role else ()
-    for what in (*PINNED, *picked, *named):
+    ruled = (PINNED_RULED,) if tracing.ruled_entities(layer) else ()
+    for what in (*PINNED, *picked, *named, *ruled):
         ctx.skip(STAGE, path, what, why)
 
 

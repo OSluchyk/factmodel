@@ -22,6 +22,7 @@ its function occurs.
 """
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -84,6 +85,10 @@ class Trace:
     # item 10), and the trace cannot tell whether it is
     no_rule: tuple[str, ...] = ()
     rule_unverified: tuple[str, ...] = ()
+    # '<entity>: <why>': the same of an entity the layer lists once, with no role, and reads by
+    # its current-row rule (D-075)
+    entity_no_rule: tuple[str, ...] = ()
+    entity_rule_unverified: tuple[str, ...] = ()
     outside_layer: tuple[str, ...] = ()
     unknown_tables: int = 0
     unresolved: int = 0
@@ -1335,10 +1340,38 @@ def ruled_roles(layer: Layer) -> list[LayerEntity]:
     return [e for e in layer.entities if e.role and e.current_row_rule]
 
 
+def ruled_entities(layer: Layer) -> list[LayerEntity]:
+    """The items of the layer that have no role and whose rows the current-row rule picks, each of
+    an entity the layer lists once: a reference that reads one applies the rule too (D-075)."""
+    times = Counter(e.entity for e in layer.entities)
+    return [
+        e
+        for e in layer.entities
+        if e.role is None and e.current_row_rule and e.read_by_rule and times[e.entity] == 1
+    ]
+
+
 def _role_not_read(items: Iterable[LayerEntity]) -> tuple[str, ...]:
     """The same of the roles that a current-row rule picks the rows of."""
     why = "the trace cannot read the reference, so it does not know whether it is read"
     return tuple(sorted(f"{item.name}: {why}" for item in items))
+
+
+def _described_twice(
+    items: Iterable[LayerEntity], model: Model, layer: Layer, tables: set[_Table]
+) -> tuple[str, ...]:
+    """The same of the entities whose table the query names, where another entity describes it too
+    and the name does not say which of the two is read."""
+    listed = {e.entity for e in layer.entities}
+    return tuple(
+        f"{item.entity}: the reference names a table that it and another entity describe"
+        for item in items
+        if any(
+            _same_table(t.name, model.entities[item.entity].physical_name)
+            and not (t.in_role or (t.by_id and t.entity in listed))
+            for t in tables
+        )
+    )
 
 
 def _roles_of(layer: Layer, entity: str) -> str:
@@ -1350,10 +1383,25 @@ def _roles_of(layer: Layer, entity: str) -> str:
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``, each entity by the name the layer reads it by. SQL that
     does not parse gives ``parsed=False``."""
+    found = _trace(sql, layer, model, ruled_roles(layer))
+    if not (items := ruled_entities(layer)):
+        return found
+    # read apart, so that what the trace says of the use of the layer stays as it is
+    named = by_role.named_by_id(layer, items)
+    ruled = [e for e in named.entities if e.entity in {item.entity for item in items}]
+    seen = _trace(sql, named, model, ruled, by_id=True)
+    return replace(found, entity_no_rule=seen.no_rule, entity_rule_unverified=seen.rule_unverified)
+
+
+def _trace(
+    sql: str, layer: Layer, model: Model, ruled: list[LayerEntity], by_id: bool = False
+) -> Trace:
+    """``trace`` with the items of the layer whose current-row rule is asked about. ``by_id`` says
+    that these have the id of their entity as a role, which the query does not know: a table that
+    may be another one is then not taken for theirs."""
     written, files = layer, model
     model, layer = roles.view(files, written)
     said = names = _Names.of(files)
-    ruled = ruled_roles(written)
 
     def unread() -> Trace:
         nothing, no_rule = _nothing_read(layer, model), _role_not_read(ruled)
@@ -1490,10 +1538,13 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
             resolver,
         )
         no_rule, rule_unverified = by_role.rules(
-            ruled, scopes, conditions, resolver, said.entity_of, said.is_table_of
+            *(ruled, scopes, conditions, resolver, said.entity_of, said.is_table_of),
+            in_doubt=lambda table: by_id and not names.table(table).sure,
         )
         hidden = [e for e in ruled if any(t.in_role and t.entity == e.name for t in lost)]
         rule_unverified += tuple(f"{e.name}: {by_role.HIDDEN}" for e in hidden)
+        if by_id:
+            rule_unverified += _described_twice(ruled, files, layer, named | lost)
     # an entity the layer reads in roles only is read by none of them, not outside the layer
     outside = tables - layer_entities - {e.entity for e in written.entities}
     return Trace(

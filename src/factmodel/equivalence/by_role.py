@@ -1,4 +1,5 @@
-"""How a query reads an entity that the layer reads in roles (D-063, items 9 and 10).
+"""How a query reads an entity that the layer reads in roles (D-063, items 9 and 10), or by its
+current-row rule with no role (D-075).
 
 ``bind`` writes each table of such an entity under the name of its role, so the trace reads a role
 as an entity of its own. A role is the alias of its table. Where the layer reads an entity in one
@@ -9,6 +10,9 @@ several roles does not say which rows it means, and is left as it is.
 applies the rule to it. A rule written as the model has it is followed through the query like the
 join of a picked entity (``unmet``): it counts only where a row it leaves out can not reach the
 answer. A query that tests no field of the rule does not apply it. Any other form is not judged.
+
+An entity with no role that is read by its rule is asked the same: ``named_by_id`` gives it the
+role of its own id, under which every table of it is read.
 
 ``Conditions`` holds what the conditions of a query read. It says for a table in a role whether one
 may be on a field of its rule, and for one whose rows a join picks whether the query may pick them
@@ -61,6 +65,10 @@ UNFOLLOWED = (
     "it is read, and the trace cannot tell whether the query keeps rows its rule leaves out"
 )
 HIDDEN = "it is named in a part of the reference the trace does not follow"
+IN_DOUBT = (
+    "a table that may be another one is read, and no condition is on a field of the current-row "
+    "rule"
+)
 UNREAD_RULE = "it is read, and the trace cannot read its current-row rule"
 
 EntityOf = Callable[[exp.Table], str | None]
@@ -79,6 +87,18 @@ class Columns(Protocol):
 
     def places(self, scope: Scope, column: exp.Column) -> Places:
         """Where a column takes its value from."""
+
+
+def named_by_id(layer: Layer, items: Iterable[LayerEntity]) -> Layer:
+    """The layer with the id of its entity as the role of each of ``items``, which have none: any
+    table of the entity is then in that role, whatever its alias. Its entities alone are kept."""
+    names = {item.entity for item in items}
+    entities = [
+        item.model_copy(update={"role": item.entity}) if item.entity in names else item
+        for item in layer.entities
+    ]
+    left_out = {"joins": None, "concepts": None, "measures": None}
+    return layer.model_copy(update={"entities": entities, **left_out})
 
 
 def bind(
@@ -417,19 +437,27 @@ def rules(
     columns: Columns,
     entity_of: EntityOf,
     is_table_of: IsTableOf,
+    in_doubt: Callable[[exp.Table], bool],
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """'<role>: <why>' for each role of ``items`` that has a current-row rule and that the query
     reads without it, and for each of which that cannot be told. Every table of the role in the
     query is judged on its own: one that reads the rows of the rule vouches for no other.
-    ``scopes`` holds the SELECTs the query reads."""
+    ``scopes`` holds the SELECTs the query reads. A table ``in_doubt`` may be that of no item, so
+    it is not known to miss the rule."""
     missing, unverified = [], []
     for item in items:
-        found = {
-            _applied(item, scope, alias, table, scopes, conditions, columns, entity_of, is_table_of)
-            for scope in scopes
-            for alias, table in joined(scope).items()
-            if isinstance(table, exp.Table) and table.name == item.name and _in_role(table)
-        }
+        found = set()
+        for scope in scopes:
+            for alias, table in joined(scope).items():
+                if not (
+                    isinstance(table, exp.Table) and table.name == item.name and _in_role(table)
+                ):
+                    continue
+                why = _applied(
+                    *(item, scope, alias, table, scopes, conditions, columns),
+                    *(entity_of, is_table_of),
+                )
+                found.add(IN_DOUBT if why == NO_RULE and in_doubt(table) else why)
         if NO_RULE in found:
             missing.append(f"{item.name}: {NO_RULE}")
         else:

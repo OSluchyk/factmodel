@@ -17,10 +17,11 @@ repeats one of their measures. Since D-034 it names the reviewed layers whose ac
 counts as passed an item whose reference may drop rows by a join to an entity it reads no field
 of. Since D-043 it names the reviewed layers whose accepted run does not say, for a passing
 item that compares results, whether its reference read a row. Since D-053 it names the layers
-that list an entity twice with no role. Since invariant 12 of the agent rules (#14) the report
-also names each agent file of the model that lacks the rule that text read from a source is
-quoted, never followed: ``fact init`` writes the rule, and a model's own ``AGENTS.md`` and
-skills are never rewritten by the framework.
+that list an entity twice with no role. Since D-075 it names the reviewed layers whose accepted
+run counts as passed an item whose reference reads an entity without its current-row rule. Since
+invariant 12 of the agent rules (#14) the report also names each agent file of the model that
+lacks the rule that text read from a source is quoted, never followed: ``fact init`` writes the
+rule, and a model's own ``AGENTS.md`` and skills are never rewritten by the framework.
 
 Since schemas 2.5.0 (D-033) a probe record names the fingerprint of the probe that made it. The
 report counts the probe records that name none: the newest record of each probe, as ``fact
@@ -129,6 +130,9 @@ class MigrateReport:
     # reviewed layers whose accepted run does not say, for a passing item that compares
     # results, whether its reference read a row (D-043): run and accept again
     reread: tuple[str, ...] = ()
+    # reviewed layers whose accepted run passed a reference that reads an entity without its
+    # current-row rule (D-075)
+    without_rule: tuple[str, ...] = ()
 
     @property
     def compatible(self) -> bool:
@@ -230,6 +234,15 @@ class MigrateReport:
                 "with its join_match probe, or record a finding, then run fact equivalence run "
                 "and fact equivalence accept"
             )
+        for layer in self.without_rule:
+            out.append(
+                f"correct the corpus (D-075): layer {layer} is reviewed and its accepted run "
+                "counts as passed an item whose reference reads an entity with no condition on a "
+                "field of its current-row rule; fact status names each. Apply the rule as the "
+                "layer writes it, ask about every version in a layer that says rows: "
+                "all_versions, or record a finding, then run fact equivalence run and fact "
+                "equivalence accept"
+            )
         for name in self.without_source_rule:
             out.append(
                 f"add the agent rule (invariant 12): {name} does not hold the line "
@@ -294,6 +307,7 @@ def report(root: Path) -> MigrateReport:
                 if layer.status == "reviewed" and accepted_not_told(root, layer.id)
             )
         ),
+        without_rule=stopped.get("missing_current_rule", ()),
     )
 
 
@@ -358,12 +372,13 @@ STOPPING = (
     "second_path",
     "role_conflict",
     "dropped_reference",
+    "missing_current_rule",
 )
 
 
 def _stopped(root: Path, files: Any) -> dict[str, tuple[str, ...]]:
     """Code -> the layers the ``layers`` stage stops with it, for the two codes of D-029 and
-    the codes of D-060, D-064, D-053 and D-034."""
+    the codes of D-060, D-064, D-053, D-034 and D-075."""
     layers = {f.path: f.obj.id for f in files if isinstance(f.obj, Layer)}
     found: dict[str, set[str]] = {}
     for stage in run_gate(root, only="layers").stages:

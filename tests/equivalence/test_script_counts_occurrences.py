@@ -231,11 +231,16 @@ def _by_hand(root: Path, name: str, measurement: dict[str, int]) -> tuple[str, s
 OLD = {"consumer_rows": 3, "reference_rows": 3, "only_consumer": 0, "only_reference": 0}
 
 
+@pytest.mark.parametrize("counted", [(3, 3), (5, 1)])
 @pytest.mark.parametrize("name", ["ms-rows", "ms-reorder", "star-diff", "star-rows"])
-def test_output_of_an_older_script_proves_no_rows(tmp_path: Path, name: str) -> None:
+def test_output_of_an_older_script_decides_no_rows(
+    tmp_path: Path, name: str, counted: tuple[int, int]
+) -> None:
     root = _model(tmp_path, [name])
     _source(root, "sqlite")
-    outcome, detail = _by_hand(root, name, OLD)
+    outcome, detail = _by_hand(
+        root, name, OLD | dict(zip(harness.ROW_COUNTS, counted, strict=True))
+    )
     assert (outcome, detail) == ("error", harness.OLD_SCRIPT)
     assert "write the script again" in detail
 

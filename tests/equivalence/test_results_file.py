@@ -57,10 +57,13 @@ def _refused(root: Path, content: bytes, message: str) -> None:
     assert _written(root) == before
 
 
-def _counts(consumer_rows: str, reference_rows: str = "1") -> bytes:
+def _counts(
+    consumer_rows: str, reference_rows: str = "1", names: tuple[str, str] = harness.OLD_COUNTS
+) -> bytes:
+    mine, theirs = names
     return (
         f'{{"item": "{ITEM}", "measurement": {{"consumer_rows": {consumer_rows}, '
-        f'"reference_rows": {reference_rows}, "consumer_unmatched": 0, "reference_unmatched": 0}}}}'
+        f'"reference_rows": {reference_rows}, "{mine}": 0, "{theirs}": 0}}}}'
     ).encode()
 
 
@@ -115,13 +118,16 @@ def test_a_line_separator_inside_a_text_ends_no_line(root: Path) -> None:
     ],
 )
 def test_a_row_count_of_any_size_is_a_count(root: Path, consumer_rows: str, row: str) -> None:
-    done = _run(root, b"\n".join([_stamp(root), b"", _counts(consumer_rows), READ, b""]))
+    # a line with a value that is no count is no result, whichever script wrote it
+    names = harness.OLD_COUNTS if "no result" in row else harness.UNMATCHED
+    counts = _counts(consumer_rows, names=names)
+    done = _run(root, b"\n".join([_stamp(root), b"", counts, READ, b""]))
     assert done.exception is None or isinstance(done.exception, SystemExit), repr(done.exception)
     assert _row(root) == f"| {ITEM} | same_rows | {row} |  |"
 
 
 def test_equal_counts_of_any_size_pass(root: Path) -> None:
-    _run(root, b"\n".join([_stamp(root), _counts(BIG, BIG), READ]))
+    _run(root, b"\n".join([_stamp(root), _counts(BIG, BIG, harness.UNMATCHED), READ]))
     assert f"| pass | {BIG} vs {BIG} rows |" in _row(root)
 
 

@@ -1,0 +1,97 @@
+"""``SAFE_DIVIDE`` in a default filter of the dbt export.
+
+PostgreSQL and DuckDB have no function of that name. The filter goes into the file as it is
+written, so the call has to become the ``CASE`` that it stands for. Here the exported filter runs
+as SQL over whole numbers, one divisor of them zero, and is compared with the layer and with the
+sums beside the predicate.
+"""
+
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from factmodel.equivalence import compare
+from factmodel.export import dbt
+from tests.export.test_dbt_divisions import ENGINES, P, Q, _run
+from tests.export.test_dbt_joins import _copy
+from tests.export.test_export import LAYERS
+
+LINES = (
+    "(SELECT 1 AS InvoiceLineId, 2 AS Quantity, 3 AS UnitPrice UNION ALL SELECT 2, 3, 2 "
+    "UNION ALL SELECT 3, 2, 5 UNION ALL SELECT 4, 4, 0) AS invoice_line"
+)
+DEAR = f"SAFE_DIVIDE({Q}, {P}) > 0.5"
+GROUPED = f"SAFE_DIVIDE({Q} + 1, {P} - 2) > 0.5"
+# the predicate, SUM(Quantity) and SUM(Quantity * UnitPrice) of the rows it keeps
+FILTERS: dict[str, tuple[int | None, int | None]] = {
+    DEAR: (5, 12),
+    GROUPED: (4, 16),
+    f"safe_divide ( {Q}, {P} ) > 0.5": (5, 12),
+    f"NOT SAFE_DIVIDE({Q}, {P}) > 0.5": (2, 10),
+    f"SAFE_DIVIDE({Q}, {P}) IS NULL": (4, 0),
+    f"1 - SAFE_DIVIDE({Q}, {P}) * 2 < 0": (5, 12),
+    f"SAFE_DIVIDE(SAFE_DIVIDE({Q}, {P}), SAFE_DIVIDE({P}, {Q})) > 0.2": (5, 12),
+    f"SAFE_DIVIDE({Q}, {P}) > 0.5 AND SAFE_DIVIDE({P}, {Q}) > 1": (2, 6),
+    f"SAFE_DIVIDE(COALESCE({Q}, 0), GREATEST({P}, 1)) > 1": (7, 6),
+    f"SAFE_DIVIDE({Q} / 2, {P}) > 0.25": (5, 12),
+    f"SAFE_DIVIDE(CAST({Q} AS DECIMAL(10, 2)), {P}) > 0.5": (5, 12),
+    f"SAFE_DIVIDE({Q}, -- the units, sold\n {P} -- the price\n) > 0.5": (5, 12),
+    f"SAFE_DIVIDE({Q}, {P}) > 0.5 AND 'SAFE_DIVIDE(1, 2)' <> ','": (5, 12),
+}
+
+
+def _exported(tmp_path: Path, predicate: str) -> tuple[dict[str, str], str]:
+    """The filter of each metric that has one, under a default filter of Chinook, and the notes."""
+
+    def layer(data: dict[str, Any]) -> None:
+        concept = {"id": "dear", "meaning": "x", "required": True, "predicate": predicate}
+        data["concepts"].append(concept)
+        (line,) = [e for e in data["entities"] if e["entity"] == "invoice_line"]
+        line["default_filters"] = ["dear"]
+
+    result = dbt.export(_copy(tmp_path, "chinook", layer=layer), LAYERS["chinook"])
+    doc = yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"])
+    return {m["name"]: m["filter"] for m in doc["metrics"] if "filter" in m}, "\n".join(
+        result.warnings
+    )
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("predicate", FILTERS)
+def test_the_filter_keeps_the_rows_of_the_layer(
+    tmp_path: Path, predicate: str, engine: str
+) -> None:
+    filters, notes = _exported(tmp_path, predicate)
+    assert set(filters) == {"revenue", "tracks_bought"}
+    assert notes == ""
+    sql = f"SELECT SUM({Q}), SUM({Q} * {P}) FROM {LINES} WHERE "
+    layer = _run(engine, compare.render(compare.bind(f"{sql}{predicate}", {}), engine))
+    assert layer == [FILTERS[predicate]]
+    for text in filters.values():
+        assert "Dimension" in text
+        kept = re.sub(r"{{ Dimension\('invoice_line__(\w+)'\) }}", r"invoice_line.\1", text)
+        assert _run(engine, f"{sql}{kept}") == layer
+
+
+@pytest.mark.parametrize(
+    ("predicate", "written"),
+    [
+        (DEAR, "CASE WHEN {p} <> 0 THEN {q} / EXP(0) / {p} ELSE NULL END > 0.5"),
+        (
+            GROUPED,
+            "CASE WHEN ({p} - 2) <> 0 THEN ({q} + 1) / EXP(0) / ({p} - 2) ELSE NULL END > 0.5",
+        ),
+        (
+            f"SAFE_DIVIDE(CAST({Q} AS DECIMAL), {P}) > 0.5",
+            "CASE WHEN {p} <> 0 THEN CAST({q} AS DECIMAL) / {p} ELSE NULL END > 0.5",
+        ),
+        (f"{Q}  <>  1 -- not SAFE_DIVIDE(1, 2)", "{q}  <>  1 -- not SAFE_DIVIDE(1, 2)"),
+    ],
+)
+def test_only_the_call_gets_another_text(tmp_path: Path, predicate: str, written: str) -> None:
+    line = "{{{{ Dimension('invoice_line__{}') }}}}"
+    text = written.format(q=line.format("quantity"), p=line.format("unitprice"))
+    assert _exported(tmp_path, predicate)[0] == {"revenue": text, "tracks_bought": text}

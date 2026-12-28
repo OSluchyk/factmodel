@@ -32,6 +32,7 @@ the join that would repeat the rows of a measure's grain (D-029).
 
 import re
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from typing import Any
 
 import sqlglot
@@ -74,6 +75,8 @@ GRANULARITIES = "nanosecond microsecond millisecond second minute hour day week 
 RESERVED = {*GRANULARITIES.split(), "metric_time", "mf_internal_uuid"}
 NO_ALIAS = "a table in its subquery has no alias, and here dbt needs one"
 ONE, MARK = "EXP(0)", "factmodel_one"  # see _with_fractions
+OPENING = (TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.L_BRACE)
+CLOSING = (TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.R_BRACE)
 REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
 
@@ -152,9 +155,49 @@ def _text_with_fractions(text: str) -> str:
     return text
 
 
+def _argument(text: str) -> str:
+    """An argument as a side of an operator. What another operator could split has parentheses, a
+    cast has none, so that ``_keeps_type`` sees it, and a line break ends a comment."""
+    text = text.strip()
+    if "--" in text:
+        return f"({text}\n)"
+    whole = isinstance(sqlglot.parse_one(text), (exp.Column, exp.Literal, exp.Paren, exp.Cast))
+    return text if whole else f"({text})"
+
+
+def _text_with_guards(text: str) -> str:
+    """Each ``SAFE_DIVIDE(a, b)`` of the text as the ``CASE`` that sqlglot makes of it in a measure.
+    The rest stays as it is written, see ``_text_with_fractions``. The last call comes first, so
+    one inside another is done before the outer one is read."""
+    while True:
+        tokens = sqlglot.tokenize(text)
+        calls = [
+            i
+            for i, (name, after) in enumerate(pairwise(tokens))
+            if name.token_type == TokenType.VAR
+            and name.text.upper() == "SAFE_DIVIDE"
+            and after.token_type == TokenType.L_PAREN
+            and (i == 0 or tokens[i - 1].token_type != TokenType.DOT)
+        ]
+        if not calls:
+            return text
+        depth = 0
+        cuts: list[int] = []  # the opening parenthesis, the comma and the closing parenthesis
+        for token in tokens[calls[-1] + 1 :]:
+            depth += (token.token_type in OPENING) - (token.token_type in CLOSING)
+            if not cuts or depth == 0 or (depth == 1 and token.token_type == TokenType.COMMA):
+                cuts.append(token.start)
+            if depth == 0:
+                break
+        start, comma, end = cuts
+        above, below = _argument(text[start + 1 : comma]), _argument(text[comma + 1 : end])
+        case = f"CASE WHEN {below} <> 0 THEN {above} / {below} ELSE NULL END"
+        text = f"{text[: tokens[calls[-1]].start]}{case}{text[end + 1 :]}"
+
+
 def _filter(predicate: str, entity: str, name: str, fields: dict[Column, str]) -> str:
     """The predicate over the dimensions of the entity, whose semantic model has the name."""
-    tree_sql = _text_with_fractions(predicate)
+    tree_sql = _text_with_fractions(_text_with_guards(predicate))
     columns = {c for c in joins.parse(predicate).columns if c[0] == entity}
     for _, field in sorted(columns, key=lambda c: -len(c[1])):
         dimension = f"{name}__{fields[name, field]}"

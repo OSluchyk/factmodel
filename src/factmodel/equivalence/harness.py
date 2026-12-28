@@ -418,6 +418,9 @@ def setup(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -
         if consumer.corpus is None:
             raise EquivalenceError(f"consumer {consumer.id!r} names no corpus; pass --corpus")
         corpus = layer_dir / consumer.corpus.location
+    for item in layer.entities:
+        if item.entity not in model.entities:
+            raise EquivalenceError(f"layer {layer_id!r}: entity {item.entity!r} not found")
     tables = {e.entity: model.entities[e.entity].physical_name for e in layer.entities}
     return Setup(layer, layer_dir, consumer, read_corpus(corpus), tables, corpus)
 

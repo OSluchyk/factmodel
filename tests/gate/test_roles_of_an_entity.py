@@ -811,30 +811,17 @@ def test_a_rule_in_another_form_is_a_line_and_no_finding(tmp_path: Path, url: st
     ]
 
 
-def test_a_reference_without_the_rule_of_an_entity_with_no_role_passes(
+def test_a_reference_without_the_rule_of_an_entity_with_no_role_is_an_error(
     tmp_path: Path, url: str
 ) -> None:
-    """The known limit (D-063, item 10): the reference and the consumer count three versions of
-    two persons, and only an entity with a role is asked about."""
+    """The reference and the consumer count three versions of two persons: an entity with no role
+    is asked what a role is asked (D-075)."""
     root = _with_roles(tmp_path, {"entity": "person", "current_row_rule": RULE}, joins=[])
-    for old in (root / "semantic/visits/corpus").iterdir():
-        old.unlink()
     count = "SELECT COUNT(person.sk) FROM person"
-    _item(root, "persons", count)
-    (root / "consumers" / "visits" / "compile.py").write_text(
-        f"def compile(request, layer):\n    return {count!r}\n", encoding="utf-8"
-    )
+    _item(root, "persons-now", count)
     assert _rows(url, count) == [(3,)]
-    reason = "No question asks for it yet."
-    unused = [("entity", "visit"), ("concept", "day"), ("measure", "amount")]
-    _change(
-        root,
-        LAYER,
-        lambda d: d.update(untested=[{"kind": k, "id": i, "reason": reason} for k, i in unused]),
-    )
-    _accept(root)
-    assert _issues(root) == []
-    assert not [n for n in run_gate(root).not_checked if "D-063" in n.what]
+    (item,) = (i for i in _run(root, url).items if i.id == "persons-now")
+    assert item.outcome == "error" and "person: it is read, and no condition" in item.detail
 
 
 def test_a_corpus_named_by_a_pin_is_not_opened(tmp_path: Path, url: str) -> None:

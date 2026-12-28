@@ -1,0 +1,205 @@
+"""How a reference reads an entity that its layer lists once, with no role, by its current-row rule
+(D-075).
+
+Such an entity is asked what a role is asked (D-063, item 10). The forms of a query are those of
+``test_reference_that_reads_a_role``, with the entity in place of the role: under the alias they
+have, with no alias, and by the physical name of the table.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from factmodel.equivalence import harness
+from factmodel.equivalence import trace as tracing
+from factmodel.equivalence.corpus import CorpusItem
+from factmodel.model.loader import Model, load_model
+from factmodel.model.types import Layer
+from tests.equivalence.test_reference_that_reads_a_role import (
+    APPLIED,
+    KEEPS,
+    KEPT,
+    MISSING,
+    OTHER,
+    OTHERWISE,
+    RULES,
+    WITHOUT,
+)
+from tests.gate.test_roles_of_an_entity import AT, EVERY, NOW, TO_AT, _with_roles
+from tests.gate.test_rows_picked_by_a_join import LAYER, PERSON, RULE, _change
+
+BY_RULE = {"entity": "person", "current_row_rule": RULE}
+# these also read ``person AS person_version``: here a second read of the entity, with no rule
+TWO_READS = (
+    "in WHERE after the LEFT JOIN to it, in brackets beside another",
+    "in a subquery of the WHERE after the LEFT JOIN to it",
+)
+SAID = {
+    **{("applied", name): ((), ()) for name in APPLIED},
+    **{("missing", name): ((WITHOUT,), ()) for name in MISSING},
+    **{("other", name): ((), (OTHERWISE,)) for name in OTHER},
+    **{("keeps", name): ((), (KEPT,)) for name in KEEPS},
+    **{("keeps", name): ((WITHOUT,), ()) for name in TWO_READS},
+}
+FORMS = {"applied": APPLIED, "missing": MISSING, "other": OTHER, "keeps": KEEPS}
+
+
+def _of(name: str) -> str:
+    return name.replace("current_person", "person")
+
+
+def _asked(query: str, layer: Layer, model: Model) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    found = tracing.trace(query, layer, model)
+    assert (found.no_role, found.no_rule, found.rule_unverified) == ((), (), ())
+    return found.entity_no_rule, found.entity_rule_unverified
+
+
+def _load(root: Path) -> tuple[Layer, Model]:
+    model = load_model(root)
+    return model.layers["visits"], model
+
+
+@pytest.fixture(scope="module")
+def read(tmp_path_factory: pytest.TempPathFactory) -> tuple[Layer, Model]:
+    return _load(_with_roles(tmp_path_factory.mktemp("by-rule"), BY_RULE, joins=[]))
+
+
+@pytest.fixture(scope="module")
+def by_physical_name(tmp_path_factory: pytest.TempPathFactory) -> tuple[Layer, Model]:
+    root = _with_roles(tmp_path_factory.mktemp("physical"), BY_RULE, joins=[])
+    _change(root, PERSON, lambda d: d.update(physical_name="dwh.dim_person"))
+    return _load(root)
+
+
+@pytest.mark.parametrize(("table", "name"), SAID)
+def test_each_form_is_classed_as_for_a_role(
+    read: tuple[Layer, Model], by_physical_name: tuple[Layer, Model], table: str, name: str
+) -> None:
+    query = FORMS[table][name]
+    missing, unverified = SAID[table, name]
+    expected = (tuple(map(_of, missing)), tuple(map(_of, unverified)))
+    assert _asked(query, *read) == expected
+    assert _asked(query.replace("current_person", "p"), *read) == expected
+    for written in ("dwh.dim_person AS", "dim_person AS"):
+        assert _asked(query.replace("person AS", written), *by_physical_name) == expected
+    if "current_person(" not in query:  # it names the columns by its alias
+        no_alias = query.replace("person AS current_person", "person")
+        assert _asked(_of(no_alias), *read) == expected
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"SELECT COUNT(*) FROM person WHERE {RULE} UNION ALL SELECT COUNT(*) FROM person",
+        "SELECT COUNT(*) FROM person a CROSS JOIN person b WHERE a.valid_to IS NULL",
+        f"SELECT COUNT(*), (SELECT COUNT(*) FROM person) FROM person WHERE {RULE}",
+    ],
+)
+def test_a_read_with_the_rule_vouches_for_no_other(read: tuple[Layer, Model], query: str) -> None:
+    assert _asked(query, *read) == ((_of(WITHOUT),), ())
+
+
+def test_a_cte_with_the_name_of_the_entity_is_not_its_table(read: tuple[Layer, Model]) -> None:
+    query = "WITH person AS (SELECT * FROM person{}) SELECT COUNT(person.sk) FROM person"
+    assert _asked(query.format(f" WHERE {RULE}"), *read) == ((), ())
+    assert _asked(query.format(""), *read) == ((_of(WITHOUT),), ())
+
+
+@pytest.mark.parametrize("name", RULES)
+def test_a_subquery_of_the_rule_is_part_of_it(tmp_path: Path, name: str) -> None:
+    """``valid_from = (SELECT MAX(valid_from) FROM person)`` reads the entity whole, and the use of
+    the layer that the trace gives does not change by it."""
+    rule, written, other = RULES[name]
+    root = _with_roles(tmp_path, BY_RULE | {"current_row_rule": rule}, joins=[])
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    layer, model = _load(root)
+    query = "SELECT COUNT(person.sk) FROM person"
+    assert _asked(f"{query} WHERE {_of(written)}", layer, model) == ((), ())
+    assert _asked(f"{query} WHERE {_of(other)}", layer, model) == ((), (_of(OTHERWISE),))
+    assert _asked(query, layer, model) == ((_of(WITHOUT),), ())
+
+
+def test_a_table_that_may_be_another_one_is_not_known_to_miss_the_rule(
+    by_physical_name: tuple[Layer, Model],
+) -> None:
+    ((said,), wrong) = reversed(_asked("SELECT COUNT(*) FROM raw.person", *by_physical_name))
+    assert wrong == () and said.startswith("person: a table that may be another one is read")
+    ruled = f"SELECT COUNT(*) FROM raw.person WHERE {RULE}"
+    assert _asked(ruled, *by_physical_name) == ((), ())
+
+
+def test_a_table_two_entities_describe_is_unverified(tmp_path: Path) -> None:
+    root = _with_roles(tmp_path, BY_RULE, {"entity": "clinic", "current_row_rule": None}, joins=[])
+    for path in (PERSON, "physical/entities/clinic.yaml"):
+        _change(root, path, lambda d: d.update(physical_name="dwh.shared"))
+    layer, model = _load(root)
+    why = "person: the reference names a table that it and another entity describe"
+    assert _asked("SELECT COUNT(*) FROM dwh.shared", layer, model) == ((), (why,))
+    # the id of a listed entity says which of the two is read
+    assert _asked("SELECT COUNT(*) FROM clinic", layer, model) == ((), ())
+
+
+@pytest.mark.parametrize("query", ["SELECT COUNT( FROM person", "DELETE FROM person"])
+def test_a_reference_the_trace_cannot_read_is_unverified(
+    read: tuple[Layer, Model], query: str
+) -> None:
+    why = "the trace cannot read the reference, so it does not know whether it is read"
+    assert _asked(query, *read) == ((), (f"person: {why}",))
+
+
+def test_a_part_the_trace_does_not_follow_is_unverified(read: tuple[Layer, Model]) -> None:
+    why = "it is named in a part of the reference the trace does not follow"
+    assert _asked("(SELECT COUNT(*) FROM person)", *read) == ((), (f"person: {why}",))
+
+
+def test_a_reference_that_does_not_read_the_entity_is_asked_nothing(
+    read: tuple[Layer, Model],
+) -> None:
+    assert _asked("SELECT SUM(visit.amount) FROM visit", *read) == ((), ())
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"entity": "person", "current_row_rule": None},
+        {"entity": "person", "rows": "all_versions", "current_row_rule": None},
+        {"entity": "person", "rows": "picked_by_join", "current_row_rule": None},
+    ],
+)
+def test_an_entity_that_is_not_read_by_a_rule_is_asked_nothing(
+    tmp_path: Path, item: dict[str, object]
+) -> None:
+    layer, model = _load(_with_roles(tmp_path, item, joins=["visit.to-version"]))
+    assert tracing.ruled_entities(layer) == []
+    assert _asked("SELECT COUNT(*) FROM person", layer, model) == ((), ())
+    assert harness.rule_reads(layer, {}) is None
+
+
+def test_an_entity_beside_the_roles_of_another_is_asked(tmp_path: Path) -> None:
+    """A role and an entity without one are named apart, each with its own rule."""
+    root = _with_roles(tmp_path, AT, NOW, EVERY, joins=[TO_AT])
+    clinic = {"entity": "clinic", "current_row_rule": RULE}
+    _change(root, LAYER, lambda d: d["entities"].append(clinic))
+    layer, model = _load(root)
+    assert [e.entity for e in tracing.ruled_entities(layer)] == ["clinic"]
+    found = tracing.trace("SELECT COUNT(*) FROM clinic, person AS current_person", layer, model)
+    assert found.no_rule == (WITHOUT,)
+    assert found.entity_no_rule == (WITHOUT.replace("current_person", "clinic"),)
+    assert found.entities == ("clinic", "current_person")
+
+
+def test_an_entity_listed_twice_is_not_asked(tmp_path: Path) -> None:
+    """The names of the layer do not say which rows they mean (``role_conflict``)."""
+    layer, model = _load(_with_roles(tmp_path, BY_RULE, BY_RULE, joins=[]))
+    assert _asked("SELECT COUNT(*) FROM person", layer, model) == ((), ())
+
+
+def test_the_picking_join_is_named_before_the_rule_of_an_entity() -> None:
+    item = CorpusItem(id="asked", request={}, reference="SELECT 1", mode="same_rows")
+    both = tracing.Trace(parsed=True, unpicked=("join",), entity_no_rule=("rule",))
+    first, second = (
+        harness._unsound(item, found)
+        for found in (both, tracing.Trace(parsed=True, entity_no_rule=("rule",), dropped=("d",)))
+    )
+    assert first is not None and first.detail.endswith(": join")
+    assert second is not None and second.detail.endswith(": rule")

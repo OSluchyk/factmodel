@@ -374,7 +374,7 @@ def _repeated_references(
     for item in corpus:
         if item.id not in passed:
             continue
-        traced = tracing.trace(item.reference, layer, ctx.model)
+        traced = tracing.trace(item.reference, layer, ctx.model, item.request)
         if traced.repeated:
             message = (
                 f"the accepted run counts {item.id!r} as passed, and its reference repeats "

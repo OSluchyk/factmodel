@@ -22,7 +22,7 @@ its function occurs.
 """
 
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -745,8 +745,25 @@ def _still_repeating(
     return out
 
 
+def _named_values(value: object) -> Iterator[str]:
+    """Every text a request holds as a value, however deep."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for inner in value.values():
+            yield from _named_values(inner)
+    elif isinstance(value, list | tuple):
+        for inner in value:
+            yield from _named_values(inner)
+
+
 def _repeated(
-    scopes: list[Scope], resolver: _Resolver, names: _Names, layer: Layer, model: Model
+    scopes: list[Scope],
+    resolver: _Resolver,
+    names: _Names,
+    layer: Layer,
+    model: Model,
+    request: Mapping[str, Any] | None = None,
 ) -> tuple[str, ...]:
     """Measures the query aggregates in a SELECT whose own joins, written as declared, repeat
     the rows of the measure's grain (D-029). Read scope by scope: the aggregate, both ends of
@@ -757,10 +774,14 @@ def _repeated(
     repeats nothing. A join that states source rows known to meet more than one target row
     repeats the rows of its source too (D-056), unless this SELECT keeps the target to one row
     for each value the join holds it equal to, or per group, by a key the model does not say
-    repeats (``_keys``). Anything else (another derived
+    repeats (``_keys``). An aggregate is held against every measure that computes it, or, when a
+    measure the request names computes it and its grain is read in the SELECT, against the
+    measures the request names only. The keys of a request are the consumer's, so a measure is
+    named by any value that is its id. Anything else (another derived
     table, a table of an outer query, COUNT(*), one entity named twice) is not evaluated and
     never reported."""
     wanted = [(m, _aggregates(m, names)) for m in layer.measures or [] if fan_out.row_sensitive(m)]
+    asked = set(_named_values(request))
     candidates, _ = fan_out.edges(model, layer.join_names)
     conditions: dict[str, list[str] | None] = {}
     many_columns: dict[str, frozenset[str]] = {}
@@ -855,9 +876,10 @@ def _repeated(
                 s.alias_or_name.lower() for s in select.selects if any(n is node for n in s.walk())
             )
             joins = again if _summed_again(scope, scopes, outputs) else alone
-            for measure, aggregates in wanted:
-                if (kind, columns) not in aggregates or measure.grain.entity not in entities:
-                    continue
+            computing = [
+                m for m, a in wanted if (kind, columns) in a and m.grain.entity in entities
+            ]
+            for measure in [m for m in computing if m.id in asked] or computing:
                 refs = fan_out.repeating(measure.grain.entity, joins)
                 if refs:
                     found.add(f"{measure.id} over {', '.join(refs)}")
@@ -1347,9 +1369,10 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
-def trace(sql: str, layer: Layer, model: Model) -> Trace:
+def trace(sql: str, layer: Layer, model: Model, request: Mapping[str, Any] | None = None) -> Trace:
     """What ``sql`` uses of ``layer``, each entity by the name the layer reads it by. SQL that
-    does not parse gives ``parsed=False``."""
+    does not parse gives ``parsed=False``. ``request``: what the SQL answers, read only to tell
+    which measure an aggregate belongs to (``_repeated``)."""
     written, files = layer, model
     model, layer = roles.view(files, written)
     said = names = _Names.of(files)
@@ -1466,7 +1489,7 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
         for node in scope.find_all(exp.AggFunc):
             aggs.add((type(node), isinstance(node.this, exp.Distinct)))
     measures = [m.id for m in layer.measures or [] if _measure_used(m, used, aggs, names)]
-    repeated = _repeated(scopes, resolver, names, layer, model)
+    repeated = _repeated(scopes, resolver, names, layer, model, request)
     dropped = _dropped(scopes, resolver, names, layer, model)
     unpicked: tuple[str, ...] = ()
     unverified: tuple[str, ...] = ()

@@ -482,7 +482,7 @@ def run(
     s = setup(root, model, layer_id, corpus)
     fn = load_compile(root, s.consumer)
     result = _result(s, source, dialect, ran_on)
-    traced = {i.id: tracing.trace(i.reference, s.layer, model) for i in s.items}
+    traced = {i.id: tracing.trace(i.reference, s.layer, model, i.request) for i in s.items}
     reached: bool | None = None  # whether the engine answers; asked once, when first needed
     for item in s.items:
         found = _unsound(item, traced[item.id]) or _one(fn, item, s, url, dialect)
@@ -1241,7 +1241,7 @@ def from_results(
     measured = {r["item"]: r for r in rows if isinstance(r, dict) and "item" in r}
     values = {r["reference"]: r for r in rows if isinstance(r, dict) and "reference" in r}
     result = _result(s, source, dialect, ran_on)
-    traced = {i.id: tracing.trace(i.reference, s.layer, model) for i in s.items}
+    traced = {i.id: tracing.trace(i.reference, s.layer, model, i.request) for i in s.items}
     for item in s.items:
         found = _unsound(item, traced[item.id]) or _measured(fn, item, s, measured.get(item.id))
         read = _measured_read(item, measured.get(item.id), values.get(item.id))

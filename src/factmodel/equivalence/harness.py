@@ -807,9 +807,11 @@ def _no_result(fn: Compile, item: CorpusItem, s: Setup) -> str:
 
 def _count(value: object) -> bool:
     """A row count: a non-negative integer (an integral float from a JSON engine counts)."""
-    if isinstance(value, bool) or not isinstance(value, int | float):
+    if isinstance(value, bool):
         return False
-    return math.isfinite(value) and value >= 0 and float(value).is_integer()
+    if isinstance(value, int):
+        return value >= 0  # of any size: a float does not hold every whole number
+    return isinstance(value, float) and math.isfinite(value) and value >= 0 and value.is_integer()
 
 
 def regressions(root: Path, result: RunResult) -> list[str]:
@@ -1175,6 +1177,35 @@ def script(
     return "\n".join(lines) + "\n"
 
 
+def _result_lines(results: Path) -> list[Any]:
+    """The JSON value of each line of the output of the script, blank lines left out. A line
+    that cannot be read, or that names its item or reference by anything but a text, stops the
+    run with the file and the number of the line in it."""
+    rows = []
+    # split as bytes: a line that is not UTF-8 keeps its number, and a line separator of
+    # Unicode inside a text ends no line
+    for number, line in enumerate(results.read_bytes().splitlines(), start=1):
+        if not line.strip():
+            continue
+        where = f"{results.name}: line {number}"
+        try:
+            row = json.loads(line.decode("utf-8"))
+        except UnicodeDecodeError as error:
+            raise EquivalenceError(f"{where} is not UTF-8 text") from error
+        except json.JSONDecodeError as error:
+            raise EquivalenceError(f"{where} is not JSON") from error
+        except ValueError as error:  # more digits than Python reads
+            raise EquivalenceError(f"{where} holds a number too long to read") from error
+        except RecursionError as error:
+            raise EquivalenceError(f"{where} is nested too deep to read") from error
+        if isinstance(row, dict):
+            for key, what in (("item", "an item"), ("reference", "a reference")):
+                if key in row and not isinstance(row[key], str):
+                    raise EquivalenceError(f"{where} holds {what} that is not an ID")
+        rows.append(row)
+    return rows
+
+
 def from_results(
     root: Path,
     model: Model,
@@ -1192,7 +1223,7 @@ def from_results(
     parts, since both read that folder."""
     s = setup(root, model, layer_id, corpus)
     fn = load_compile(root, s.consumer)
-    rows = [json.loads(line) for line in results.read_text(encoding="utf-8").splitlines() if line]
+    rows = _result_lines(results)
     current = prints.fingerprint(root, model, layer_id, s.corpus)
     first = rows[0] if rows and isinstance(rows[0], dict) else {}
     again = "write the script again with fact equivalence script and run it"

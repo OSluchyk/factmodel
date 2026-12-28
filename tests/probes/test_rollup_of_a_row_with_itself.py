@@ -1,0 +1,211 @@
+"""A rollup over a hierarchy that one grain field cannot stand for: no probe is written.
+
+``fact probe generate`` puts the grain field of a rollup in the place of every column of the
+hierarchy. Where the parent code is in a column of its own, or in another table, both sides of
+the join became the same field: each row was joined to itself, and every parent was ``exact``.
+"""
+
+import json
+import shutil
+import sqlite3
+from pathlib import Path
+
+import pytest
+import sqlglot
+
+from factmodel.adapters.sql import measure
+from factmodel.io.yaml_strict import load
+from factmodel.model import joins
+from factmodel.probes import GENERATED_HEADER
+from tests import test_status_measurement as measured
+from tests.gate.test_layers import _edit
+
+HARD_CASE = Path(__file__).parents[1] / "fixtures" / "hard-cases" / "layer-minimal"
+AREAS = "physical/entities/areas.yaml"
+SUPPRESSED = "  suppressed: not_applicable\n"
+
+TWO_FIELDS = (
+    "the hierarchy reads more than one field of areas (area_code, area_title), so the one grain "
+    "field of a rollup cannot stand for both the parent and the child"
+)
+ITSELF = (
+    "the hierarchy holds a code against itself once the one grain field of a rollup stands for "
+    "both the parent and the child, so each parent would be compared with itself"
+)
+IN_A_COLUMN = "areas.area_title = areas.area_code"
+FILTER = "substr(areas.area_code, 1, 2) = areas.area_code AND areas.area_title <> 'x'"
+COMPUTED = "substr(areas.area_code, 1, 2) = areas.area_code AND length(areas.area_code) > 2"
+CASES = [
+    pytest.param("areas.in-state", IN_A_COLUMN, TWO_FIELDS, id="A: the parent in a column"),
+    pytest.param("employment.in-area", None, ITSELF, id="B: the parent in another table"),
+    pytest.param("areas.in-state", FILTER, TWO_FIELDS, id="C: a filter of another column"),
+]
+
+
+def _with_rollup(tmp_path: Path, hierarchy: str, join: str | None) -> Path:
+    """The hard case with a rollup of ``employment`` over ``hierarchy``; ``join`` is that of the
+    relationship ``in-state`` of the areas, when it is given one."""
+    root = tmp_path / "model"
+    shutil.copytree(HARD_CASE, root)
+    if join is not None:
+        path = root / AREAS
+        relationship = (
+            f"relationships:\n- key: in-state\n  to: areas\n  join: {json.dumps(join)}\n"
+            "  meaning: The state of an area.\n  mechanism: inferred_join\n"
+            "  cardinality: many_to_one\n  evidence:\n  - ev-confirmed\n"
+        )
+        path.write_text(path.read_text(encoding="utf-8") + relationship, encoding="utf-8")
+    rollups = f"  rollups:\n  - {{hierarchy: {hierarchy}, field: area_code}}\n"
+    _edit(root, SUPPRESSED, SUPPRESSED + rollups, measured.LAYER)
+    return root
+
+
+def _probe_file(root: Path, hierarchy: str) -> Path:
+    return root / "probes" / f"rollup-employment-{hierarchy.replace('.', '-')}.yaml"
+
+
+def _generate(root: Path) -> str:
+    return measured._cli("probe", "generate", "--root", str(root))
+
+
+def _element(root: Path, hierarchy: str) -> str:
+    return measured._classes(root)[("rollup", f"employment over {hierarchy}")]
+
+
+def _old_probe(root: Path, hierarchy: str) -> Path:
+    """The file the command wrote before: each row joined to itself."""
+    path = _probe_file(root, hierarchy)
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        f"{GENERATED_HEADER}\nkind: probe\nid: {path.stem}\nprobe_kind: rollup\n"
+        f"entity: employment\nfact: {hierarchy}\nexpected:\n  beyond:\n    max: 0\n"
+        "volatile: true\ndialect: postgres\nsql: SELECT COUNT(*) AS parents_compared, 0 AS beyond "
+        "FROM stats.employment AS p JOIN stats.employment AS c ON c.area_code = p.area_code\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.parametrize(("hierarchy", "join", "reason"), CASES)
+def test_such_a_hierarchy_is_skipped_with_the_reason(
+    tmp_path: Path, hierarchy: str, join: str | None, reason: str
+) -> None:
+    root = _with_rollup(tmp_path, hierarchy, join)
+    out = _generate(root)
+    assert out.count(f"  skipped {hierarchy}: {reason}\n") == 1
+    assert "1 fact skipped\n" in out
+    assert not list((root / "probes").glob("rollup-*.yaml"))
+    # the probes of the relationship itself stay
+    assert (root / "probes" / f"join-match-{hierarchy.replace('.', '-')}.yaml").is_file()
+    assert _element(root, hierarchy) == "no probe applies"
+
+
+def test_two_measures_over_such_a_hierarchy_name_it_once(tmp_path: Path) -> None:
+    root = _with_rollup(tmp_path, "areas.in-state", IN_A_COLUMN)
+    text = (root / measured.LAYER).read_text(encoding="utf-8")
+    block = text[text.index("- id: employment\n") : text.index("hazards: [H-0001]\nhazards:")]
+    again = block.replace("- id: employment\n", "- id: employment_again\n")
+    end = "hazards: [H-0001]\nhazards:"
+    _edit(root, end, f"hazards: [H-0001]\n{again}{end}", measured.LAYER)
+    out = _generate(root)
+    assert out.count("  skipped areas.in-state: ") == 1
+    assert not list((root / "probes").glob("rollup-*.yaml"))
+    second = ("rollup", "employment_again over areas.in-state")
+    assert measured._classes(root)[second] == "no probe applies"
+
+
+@pytest.mark.parametrize(("hierarchy", "join", "reason"), CASES)
+def test_the_file_written_before_is_removed_and_its_result_counts_nothing(
+    tmp_path: Path, hierarchy: str, join: str | None, reason: str
+) -> None:
+    root = _with_rollup(tmp_path, hierarchy, join)
+    probe = _old_probe(root, hierarchy)
+    counts = {"parents_compared": 3, "exact": 3, "within_rounding": 0, "beyond": 0}
+    record = measured._record("ev-rollup-before", probe.stem, counts, "2026-12-01")
+    measured._records(root, "before", [record])
+    assert _element(root, hierarchy) == "measured"  # what the defect did
+    assert f"  removed probes/{probe.name}: {reason}\n" in _generate(root)
+    assert not probe.exists()
+    assert _element(root, hierarchy) == "no probe applies"
+    out = measured._cli("status", "--root", str(root))
+    assert "no probe applies 1; not read 0\n" in out
+
+
+@pytest.mark.parametrize(("hierarchy", "join", "reason"), CASES)
+def test_a_probe_written_by_hand_is_kept_and_counted(
+    tmp_path: Path, hierarchy: str, join: str | None, reason: str
+) -> None:
+    root = _with_rollup(tmp_path, hierarchy, join)
+    probe = _old_probe(root, hierarchy)
+    text = probe.read_text(encoding="utf-8").removeprefix(f"{GENERATED_HEADER}\n")
+    probe.write_text(text, encoding="utf-8")
+    out = _generate(root)
+    assert f"  kept probes/{probe.name}: written by hand\n" in out
+    assert f"skipped {hierarchy}" not in out
+    assert probe.read_text(encoding="utf-8") == text
+    assert _element(root, hierarchy) == "not run"
+
+
+def test_a_parent_computed_from_the_code_is_summed(tmp_path: Path) -> None:
+    root = _with_rollup(tmp_path, "areas.in-state", COMPUTED)
+    _edit(
+        root,
+        "fields: [area_code, industry_code, year]",
+        "fields: [area_code, year]",
+        measured.LAYER,
+    )
+    assert "0 facts skipped\n" in _generate(root)
+    sql = load(_probe_file(root, "areas.in-state")).data["sql"]
+    path = tmp_path / "stats.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE employment (area_code TEXT, year INTEGER, employment INTEGER)")
+        rows = [("S1", 999), ("S1a", 4), ("S1b", 6), ("S2", 5), ("S2a", 5)]
+        conn.executemany("INSERT INTO employment VALUES (?, 2025, ?)", rows)
+    query = sqlglot.parse_one(sql.replace('"stats".', ""), read="postgres").sql("sqlite")
+    (result,) = measure(f"sqlite:///{path}", [("rollup", query)])
+    got = result["measurement"]
+    assert (got["parents_compared"], got["exact"], got["beyond"]) == (2, 1, 1)
+
+
+# the rule, on the text of a join: ``a`` is the child and ``b`` the parent, or both are ``a``
+
+ONE_CODE = [
+    ("a.code = b.code", "b"),
+    ("b.id = a.code", "b"),
+    ("a.code = a.code", "a"),
+    ("(a.code = a.code) AND length(a.code) > 2", "a"),
+    ("a.code IS NOT DISTINCT FROM a.code AND 1 = 1", "a"),
+    ("UPPER(a.code) = TRIM(b.code) AND a.code <> 'x'", "b"),
+    ("CAST(a.code AS TEXT) = b.id AND a.code <> 0", "b"),
+    ("substr(a.code, 1, 2) = b.code AND a.code = b.code", "b"),
+]
+COMPUTED_CODE = [
+    ("substr(a.code, 1, 2) = a.code", "a"),
+    ("substr(a.code,1,2) = a.code", "a"),  # it has the shape of the equality form
+    ("substr(a.code, 1, 2) = b.id", "b"),
+    ("CAST(a.code AS CHAR(2)) = a.code AND a.code <> 'x'", "a"),
+    ("TRIM(TRAILING '0' FROM a.code) = a.code", "a"),
+    ("a.code > a.code AND substr(a.code, 1, 2) = a.code", "a"),
+]
+MORE_FIELDS = [
+    ("a.parent = a.code", "a"),
+    ("a.code = b.code AND a.year = b.year", "b"),
+    ("substr(a.code, 1, 2) = b.code AND b.kind = 'state'", "b"),
+    ("substr(a.code, 1, 2) = a.code AND a.kind = 'county'", "a"),
+]
+
+
+@pytest.mark.parametrize(("join", "target"), ONE_CODE)
+def test_a_code_held_against_itself_is_not_one_field(join: str, target: str) -> None:
+    assert joins.not_one_field(join, "a", target) == ITSELF
+
+
+@pytest.mark.parametrize(("join", "target"), COMPUTED_CODE)
+def test_a_code_computed_from_the_code_is_one_field(join: str, target: str) -> None:
+    assert joins.not_one_field(join, "a", target) is None
+
+
+@pytest.mark.parametrize(("join", "target"), MORE_FIELDS)
+def test_a_second_field_of_an_end_is_named(join: str, target: str) -> None:
+    reason = joins.not_one_field(join, "a", target)
+    assert reason is not None and reason.startswith("the hierarchy reads more than one field of ")

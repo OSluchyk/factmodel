@@ -337,6 +337,7 @@ def _two_sources(tmp_path: Path) -> Path:
     )
     industries = "physical/entities/industries.yaml"
     _edit(root, "source: stats-db\n", "source: codes-db\n", industries)
+    measured.computed_parent(root)
     line = "  suppressed: not_applicable\n"
     rollups = "  rollups:\n  - {hierarchy: industries.parent, field: industry_code}\n"
     _edit(root, line, line + rollups, measured.LAYER)

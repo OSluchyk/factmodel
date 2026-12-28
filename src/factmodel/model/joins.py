@@ -207,6 +207,53 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
     return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
 
 
+def _code(node: exp.Expr) -> exp.Expr:
+    """What is left of an operand without what keeps a code the same code: parentheses, upper
+    or lower case, spaces trimmed, a cast to text of any length. ``CAST(x AS CHAR(2))`` and
+    ``TRIM(TRAILING '0' FROM x)`` compute another code, so they stay."""
+    while True:
+        text = isinstance(node, exp.Cast) and node.to.sql() in ("TEXT", "VARCHAR")
+        trim = isinstance(node, exp.Trim) and node.expression is None
+        if not (text or trim or isinstance(node, exp.Paren | exp.Upper | exp.Lower)):
+            return node
+        node = node.this
+
+
+def not_one_field(text: str, source: str, target: str) -> str | None:
+    """Why a hierarchy cannot be read over one field that holds the code of the child and of
+    the parent, as a rollup reads it (D-020); None when it can.
+
+    A rollup puts its grain field in the place of every column of the join. That is right only
+    where the join computes the code of the parent from the code of the child, from one field of
+    each end. JoinError when the join does not read."""
+    parsed = parse(text)
+    # a text of the equality form that names no entity on a side (``LOWER(a``) is read as SQL
+    plain = not parsed.expression and parsed.entities <= {source, target}
+    columns = parsed.columns
+    if not plain:
+        columns = tuple((col.table, col.name) for col in _tree(text).find_all(exp.Column))
+    for entity in (source, target):
+        fields = sorted({field for owner, field in columns if owner == entity})
+        if len(fields) > 1:
+            return (
+                f"the hierarchy reads more than one field of {entity} ({', '.join(fields)}), so "
+                "the one grain field of a rollup cannot stand for both the parent and the child"
+            )
+    # in the plain form each condition holds a field against a field
+    if not plain and not any(
+        isinstance(part, exp.EQ | exp.NullSafeEQ)
+        and isinstance(left := _code(part.this), exp.Column)
+        and isinstance(right := _code(part.expression), exp.Column)
+        and {left.table, right.table} == {source, target}
+        for part in _conjuncts(_tree(text))
+    ):
+        return None
+    return (
+        "the hierarchy holds a code against itself once the one grain field of a rollup stands "
+        "for both the parent and the child, so each parent would be compared with itself"
+    )
+
+
 def condition(
     text: str, source: str, target: str, source_alias: str, target_alias: str
 ) -> exp.Expr:

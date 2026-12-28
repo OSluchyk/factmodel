@@ -237,6 +237,7 @@ UPDATE person SET start_day = valid_from, end_day = valid_to, number = 1 + (sk =
 UPDATE visit SET number = 1 + (person_sk = 2);
 """
 LATER = "p.person_id = visit.person_id AND p.start_day <= visit.day"
+SHORTEST = "IIF(visit.day < p.start_day, 999, visit.day - p.start_day)"
 SINCE = (
     "SELECT t.state, SUM(t.amount) FROM (SELECT person.state, visit.amount, {} FROM visit "
     f"JOIN person ON {BY_ID}) AS t WHERE {{}} GROUP BY t.state"
@@ -280,9 +281,9 @@ BY_ANOTHER_FIELD = {
         "GROUP BY t.state"
     ),
     "the shortest time since": (
-        "SELECT t.state, SUM(t.amount) FROM (SELECT visit.amount, (SELECT p.state FROM person AS p "
-        "WHERE p.person_id = visit.person_id ORDER BY IIF(visit.day < p.start_day, 999, visit.day "
-        "- p.start_day) LIMIT 1) AS state FROM visit) AS t GROUP BY t.state"
+        "SELECT t.state, SUM(t.amount) FROM (SELECT visit.amount, (SELECT n.state FROM (SELECT "
+        f"p.state, {SHORTEST} AS since FROM person AS p WHERE p.person_id = visit.person_id) AS n "
+        "ORDER BY n.since LIMIT 1) AS state FROM visit) AS t GROUP BY t.state"
     ),
     "a time worked out before": SINCE.format(
         "visit.day - person.start_day AS since, visit.day - person.end_day AS over",
@@ -395,6 +396,9 @@ def test_a_field_that_meets_no_other_table_in_a_condition_picks_nothing(
         "SELECT l.state FROM visit CROSS JOIN LATERAL (SELECT p.state FROM person AS p WHERE "
         f"{LATER} ORDER BY p.start_day DESC LIMIT 1) AS l",
         BESIDE.format("SUM(visit.day - person.valid_from)"),
+        # SQLite 3.50 and older refuse a column of the outer query in this ORDER BY: trace only
+        "SELECT visit.amount, (SELECT p.state FROM person AS p WHERE p.person_id = "
+        f"visit.person_id ORDER BY {SHORTEST} LIMIT 1) AS state FROM visit",
     ],
 )
 def test_a_form_that_may_pick_by_another_field_is_no_error(tmp_path: Path, query: str) -> None:

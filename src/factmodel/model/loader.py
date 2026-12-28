@@ -92,19 +92,40 @@ class ModelLoadError(ValueError):
         super().__init__("\n".join(str(issue) for issue in self.issues))
 
 
+# the stages that say why a file that is YAML gives no object
+FILE_STAGES = frozenset({"schema", "derived-not-authored"})
+# what the line of a file says of it, by the code of its issue; any other is "does not load"
+FILE_STATES = {
+    "yaml": "does not read",
+    "duplicate_id": "repeats an ID",
+    "duplicate_relationship_key": "repeats a relationship key",
+}
+MESSAGE = 240  # a message of the schema check may quote a whole file: a line holds this much
+
+
+def _file_line(issue: LoadIssue) -> str:
+    message = " ".join(issue.message.split())
+    if len(message) > MESSAGE:
+        message = f"{message[:MESSAGE]}..."
+    return (
+        f"the model file {issue.file} {FILE_STATES.get(issue.code, 'does not load')}: "
+        f"line {issue.line}, column {issue.column}: {message} (fix: {issue.hint}); "
+        "nothing is done, run fact check after the fix"
+    )
+
+
 class ModelFileError(ValueError):
     """A model file that is not UTF-8 text or holds a value Python refuses. One line per file,
     each with the file name. Only the gate loads a model that has such a file."""
 
     def __init__(self, issues: Sequence[LoadIssue]) -> None:
         self.issues = list(issues)
-        super().__init__(
-            "\n".join(
-                f"the model file {i.file} does not read: line {i.line}, column {i.column}: "
-                f"{i.message} (fix: {i.hint}); nothing is done, run fact check after the fix"
-                for i in self.issues
-            )
-        )
+        super().__init__("\n".join(_file_line(issue) for issue in self.issues))
+
+
+class LeftOutError(ModelFileError):
+    """A model that lacks what a file of it says (D-073): the file does not load, or repeats an
+    ID or a relationship key. ``whole_model`` raises it."""
 
 
 @dataclass(frozen=True)
@@ -158,9 +179,22 @@ class Model:
 class LoadResult:
     model: Model
     issues: tuple[LoadIssue, ...]
+    not_read: tuple[LoadIssue, ...] = ()  # of ``issues``: the files that ModelFileError names
 
     def stage(self, name: str) -> list[LoadIssue]:
         return [issue for issue in self.issues if issue.stage == name]
+
+    def left_out(self) -> list[LoadIssue]:
+        """The first issue of each file whose facts the model lacks: the file does not load, for
+        whatever reason, or gives an ID or a relationship key that is given before it. Its facts
+        are hidden, not gone."""
+        no_object = {file.path for file in self.model.files if file.obj is None}
+        first: dict[str, LoadIssue] = {}
+        for issue in self.issues:
+            refused = issue.file in no_object and issue.stage in FILE_STAGES
+            if refused or issue.code in FILE_STATES:
+                first.setdefault(issue.file, issue)
+        return [first[name] for name in sorted(first)]
 
 
 class _Issues:
@@ -204,7 +238,8 @@ def _rel(root: Path, path: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
-def _read(root: Path, issues: _Issues, report_not_read: bool) -> list[tuple[str, Document]]:
+def _read(root: Path, issues: _Issues) -> tuple[list[tuple[str, Document]], list[LoadIssue]]:
+    """The documents of the model files, and the issues of those no reader can take in."""
     docs = []
     not_read = []
     for path in discover(root):
@@ -220,9 +255,7 @@ def _read(root: Path, issues: _Issues, report_not_read: bool) -> list[tuple[str,
                 not_read.append(issue)
             continue
         docs.append((name, doc))
-    if not_read and not report_not_read:
-        raise ModelFileError(not_read)
-    return docs
+    return docs, not_read
 
 
 def _check_schema(name: str, doc: Document, issues: _Issues) -> bool:
@@ -805,7 +838,9 @@ def inspect_model(root: Path, report_not_read: bool = False) -> LoadResult:
     passes ``report_not_read`` and reports such a file as an issue of the ``yaml`` stage."""
     root = root.resolve()
     issues = _Issues()
-    docs = _read(root, issues, report_not_read)
+    docs, not_read = _read(root, issues)
+    if not_read and not report_not_read:
+        raise ModelFileError(not_read)
     config_doc = next((doc for name, doc in docs if name == CONFIG_FILE), None)
     if config_doc is None and not any(i.file == CONFIG_FILE for i in issues.items):
         issues.add("schema", "missing_config", None, CONFIG_FILE, [], f"{CONFIG_FILE} not found")
@@ -850,7 +885,21 @@ def inspect_model(root: Path, report_not_read: bool = False) -> LoadResult:
         tenants=next((f.obj for f in files if isinstance(f.obj, t.Tenants)), None),
         allowlist=next((f.obj for f in files if isinstance(f.obj, t.ReleaseAllowlist)), None),
     )
-    return LoadResult(model, tuple(issues.items))
+    return LoadResult(model, tuple(issues.items), tuple(not_read))
+
+
+def whole_model(root: Path) -> LoadResult:
+    """The model for a command that uses it: ``inspect_model``, refused when the model lacks
+    what a file of it says (D-073). Raises LeftOutError, or ModelFileError when one of the files
+    is not text any reader can take in; both name every such file. Any other issue, such as a
+    reference to nothing, is left to the gate."""
+    result = inspect_model(root, report_not_read=True)
+    left_out = result.left_out()
+    if result.not_read:
+        raise ModelFileError(left_out)
+    if left_out:
+        raise LeftOutError(left_out)
+    return result
 
 
 def load_model(root: Path) -> Model:

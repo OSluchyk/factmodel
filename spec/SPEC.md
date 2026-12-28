@@ -224,6 +224,8 @@ One command, `fact`, with a few verbs. It is a small Python package run through 
 | `fact export --target ossie\|dbt --layer <id> --out <dir>` | Export a semantic layer to another tool, with `EXPORT_NOTES.md` listing what the target cannot hold (`docs/exporters/round-trip-notes.md`) |
 | `fact status` | Open findings, fired triggers, stale evidence, what each layer uses of the data by the evidence that measures it, the pairs of a measure and a join that repeats it that have no answer in the layer, the measures that read another entity and no field of the one of their grain, next actions |
 
+A command that uses the model stops when a file of it does not load or repeats an ID or a relationship key: one line per file on standard error, exit 1, nothing written (D-073). The model would lack what the file says, and the command would answer for a model that is not there. `fact check`, `fact project` and `fact migrate` keep their own reports, and `fact sync --against` exits 2, as whenever it cannot compare. A finding of the gate that leaves out no file, such as a reference to nothing, stops no command.
+
 Probe scripts are plain shell with SQL inside, so the owner can read them before running.
 
 ## Repository layout

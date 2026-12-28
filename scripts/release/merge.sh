@@ -53,6 +53,8 @@ state="$(
     git rev-parse HEAD
     git status --porcelain=v1 -uall
     git diff HEAD
+    # a new file is only a name in the two lines above: its content counts too
+    git ls-files --others --exclude-standard -z | xargs -0 shasum -a 256
   } | shasum -a 256 | cut -d' ' -f1
 )"
 if [ "$(cat "$WORK/checked" 2>/dev/null)" = "$state" ]; then

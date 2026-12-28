@@ -202,10 +202,13 @@ def test_ci_runs_once_per_commit() -> None:
     assert "tags" not in on["push"]
     assert on["pull_request"] is None
     assert "schedule" in on and "workflow_dispatch" in on
-    # a new push cancels the run before it; the night's run and a push are apart
-    assert flow["concurrency"]["cancel-in-progress"] is True
+    # a new push to a pull request cancels the run before it; each merge commit of main keeps its
+    # own run, so its group names the commit
+    stop = "${{ github.event_name == 'pull_request' }}"
+    assert flow["concurrency"]["cancel-in-progress"] == stop
     group = flow["concurrency"]["group"]
-    assert "github.ref" in group and "github.event_name" in group
+    assert "github.event_name == 'push' && github.sha || github.ref" in group
+    assert group.startswith("ci-${{ github.event_name }}-")
 
 
 def test_the_pull_request_job_is_the_locked_suite_with_postgresql_and_the_gates() -> None:

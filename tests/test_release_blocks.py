@@ -218,3 +218,23 @@ def test_the_release_block_takes_its_notes_from_the_notes_script() -> None:
     notes = text.index('bash scripts/release/notes.sh "$VERSION" CHANGELOG.md')
     # the notes are made before the tag is pushed: a section they cannot be made from leaves no tag
     assert notes < text.index('git push origin "$TAG"') < text.index("gh release create")
+
+
+@needs_bash_and_git
+def test_the_merge_block_checks_again_after_an_edit_to_a_new_file(tmp_path: Path) -> None:
+    """The state it compares holds the content of an untracked file, not only its name."""
+    text = _text("merge.sh")
+    block = text[text.index('state="$(') : text.index('if [ "$(cat "$WORK/checked"')]
+
+    def run(*command: str) -> str:
+        done = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=True)
+        return done.stdout
+
+    run("git", "init", "-q")
+    who = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    run("git", *who, "commit", "-q", "--allow-empty", "-m", "start")
+    states = []
+    for content in ("one\n", "two\n", "one\n"):
+        (tmp_path / "new file.txt").write_text(content, encoding="utf-8")
+        states.append(run("bash", "-c", f'set -euo pipefail\n{block}\necho "$state"'))
+    assert states[0] != states[1] and states[0] == states[2]

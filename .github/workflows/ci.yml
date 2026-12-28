@@ -14,11 +14,12 @@ on:
     - cron: "17 2 * * *"  # each night, so a merge of the day is checked before the next release
   workflow_dispatch:
 
-# A new push to a pull request (or to main) cancels the run of the commit before it. The event is
-# in the group, so the night's run never cancels the run of a push to main, nor the reverse.
+# A new push to a pull request cancels the run of the commit before it. A push to main cancels
+# nothing: each merge commit is in a group of its own (its SHA), so each keeps its own result.
+# The event is in the group, so the night's run is apart from the others.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:

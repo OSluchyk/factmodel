@@ -4,6 +4,8 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **Each merge commit of `main` keeps its own CI result, and the merge block sees an edit to a new file.** A second merge cancelled the check of the first, so that commit never got a result, though a release tags such a commit. Now only a new push to a pull request cancels a run. The merge block skipped its checks when only the content of an untracked file had changed, because it read the name of such a file and not its text.
+
 - **A test of the trace no longer needs a new SQLite.** The case `the shortest time since` runs its query to show that the answer is right, and the query named a column of the outer query in the `ORDER BY` of a subquery. SQLite 3.50.4 and older refuse that with `no such column: visit.day`, and the SQLite that comes with Python 3.12 or 3.14 can be that old, so the suite failed there on a right checkout. Now the subquery works the time out under a name and orders by the name: the same rows, on old and new SQLite. The trace still reads the old form in a test that runs no SQL. The tool does not change.
 
 - **The tests of `fact bench` pass in a folder whose path has a space.** Six of them wrote the command for `--agent` as the path of Python and the path of a script with a space between, and quoted neither. In a clone under a folder such as `my models` the command was cut at the space, and the tests failed with `the program '/.../my' is not found or cannot be run`. Now they quote both paths. The tool does not change: `--agent` takes a quoted path, as before.

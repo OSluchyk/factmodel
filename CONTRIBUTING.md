@@ -31,7 +31,7 @@ Optional: `uv run pre-commit install` runs ruff and the file hygiene hooks on ev
 CI (`.github/workflows/ci.yml`) runs once per commit:
 
 - **Pull request** (job `check`): the locked dependencies, the whole suite with PostgreSQL and the DuckDB shell on every core (`pytest -q -n auto -rs`, a skip fails), the package, the site and the three gates. A new push to the branch cancels the run before it.
-- **Push to `main`** (job `check`): the same, on the merge commit. That is the commit a release tags.
+- **Push to `main`** (job `check`): the same, on the merge commit. That is the commit a release tags. A later merge does not cancel it.
 - **Each night and on demand** (Actions, ci, Run workflow; jobs `heavy` and `fresh`): the suite with `FACT_NAME_GRID=1` and `FACT_ALL_CODES=1`, where a skip fails too, and the suite on the newest dependencies and Python 3.13, which names its skipped tests and lets them pass (it has no PostgreSQL). Nightly, not weekly, so a merge of the day is checked by the grids before the next release; the release block reads the last of these runs.
 - A pushed branch without a pull request, and a tag, run nothing.
 

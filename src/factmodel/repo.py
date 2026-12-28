@@ -184,7 +184,8 @@ def write_text_if_changed(path: Path, text: str) -> bool:
 
 
 def _write_if_changed(path: Path, text: str) -> bool:
-    if path.is_file() and path.read_text(encoding="utf-8") == text:
+    # surrogateescape: a file that is not UTF-8 text is another text, and is replaced
+    if path.is_file() and path.read_text(encoding="utf-8", errors="surrogateescape") == text:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")

@@ -250,6 +250,8 @@ class Session:
     dialect: str
     queries: int = 0
     failed: list[str] = field(default_factory=list)
+    # the tables the failed queries read, by their slug, as a draft names them (D-078)
+    failed_on: set[str] = field(default_factory=set)
     # targets propose_joins could not use: (table, column, non-null rows, distinct values)
     not_unique: list[tuple[str, str, int, int]] = field(default_factory=list)
     # inclusions to a target that repeats (D-052), and the tables that may hold a row per
@@ -267,6 +269,8 @@ class Session:
         result = self.run([(query_id, sql)])[0]
         if "error" in result:
             self.failed.append(query_id)
+            for table in query.find_all(exp.Table):
+                self.failed_on.add(slug(".".join(part.name for part in table.parts)))
             return None
         measurement: dict[str, float] = result["measurement"]
         return measurement
@@ -1242,6 +1246,56 @@ def joins_document(
         **({"low_in_target": low} if low else {}),
         "records": records,
     }
+
+
+# A draft that a run with failed queries does not replace (D-078) ----------------------------------
+
+
+def _entries(doc: Mapping[str, Any], name: str) -> list[Mapping[str, Any]]:
+    found = doc.get(name)
+    return [e for e in found if isinstance(e, Mapping)] if isinstance(found, list) else []
+
+
+def _results(doc: Any) -> dict[tuple[str, ...], set[str]]:
+    """The results a draft holds: what each one is about, without its counts, and the slugs of
+    the tables it names. A record is judged with the entry that cites it."""
+    out: dict[tuple[str, ...], set[str]] = {}
+    if not isinstance(doc, Mapping):
+        return out
+
+    def add(tables: set[str], *about: Any) -> None:
+        out[tuple(str(part) for part in about)] = tables
+
+    for name in ("candidates", "targets_that_repeat"):
+        for e in _entries(doc, name):
+            ends = {str(e.get("from")), str(e.get("to"))}
+            add(ends, name, *(e.get(k) for k in ("from", "fields", "to", "to_fields")))
+    for e in _entries(doc, "low_in_target"):
+        # the entry names its tables in the text of the join only: a.x = b.y
+        join = str(e.get("join"))
+        add({end.partition(".")[0] for end in join.split(" = ")}, "low_in_target", join)
+    for e in _entries(doc, "objects"):
+        for c in _entries(e, "candidates"):
+            add({slug(str(e.get("object")))}, "objects", e.get("object"), c.get("fields"))
+    for name, keys in (
+        ("named", ("object", "fields")),
+        ("targets_not_unique", ("object", "field")),
+        ("rows_per_version", ("object", "fields", "start", "end")),
+    ):
+        for e in _entries(doc, name):
+            add({slug(str(e.get("object")))}, name, *(e.get(k) for k in keys))
+    return out
+
+
+def results_lost(earlier: Any, doc: Mapping[str, Any], session: Session) -> int:
+    """How many results of an earlier draft name a table that a failed query of this run read,
+    and are not in the document of this run."""
+    now = _results(doc)
+    return sum(
+        1
+        for about, tables in _results(earlier).items()
+        if about not in now and tables & session.failed_on
+    )
 
 
 def _n(n: int, one: str, many: str) -> str:

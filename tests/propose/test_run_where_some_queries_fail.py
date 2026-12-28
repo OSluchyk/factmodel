@@ -1,0 +1,280 @@
+"""A run of ``fact propose`` in which some queries failed returns 1, and does not replace a
+draft that holds a result the failed queries took away (D-078).
+
+The loss is judged in every list of results of the draft. A run that loses none writes its
+draft, and a run without a failed query replaces the draft whatever it held.
+"""
+
+import sqlite3
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from factmodel import propose
+from factmodel.adapters import sql as sql_adapter
+from factmodel.io.yaml_strict import load
+from factmodel.probes import build
+from tests.propose.test_propose import _model, _propose, app, runner
+
+COMMANDS = ["keys", "joins"]
+KEPT = "; the draft is kept, not written"
+WROTE = ": wrote drafts/shop/{}.yaml; the failed queries gave no result"
+
+
+def _path(root: Path, command: str) -> Path:
+    return root / "drafts" / "shop" / f"{command}.yaml"
+
+
+def _doc(root: Path, command: str) -> dict[str, Any]:
+    found: dict[str, Any] = load(_path(root, command)).data
+    return found
+
+
+def _sql(tmp_path: Path, script: str) -> None:
+    with sqlite3.connect(tmp_path / "shop.db") as conn:
+        conn.executescript(script)
+
+
+def _fail(monkeypatch: Any, refused: Callable[[int, str], bool]) -> None:
+    """Let the queries that ``refused`` picks, by their number from 1 and their id, fail."""
+    measure = sql_adapter.measure
+    sent = 0
+
+    def run(url: str, queries: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        nonlocal sent
+        sent += 1
+        if refused(sent, queries[0][0]):
+            return [{"probe": queries[0][0], "error": "connection lost"}]
+        return measure(url, queries)
+
+    monkeypatch.setattr(sql_adapter, "measure", run)
+
+
+def _kept(root: Path, command: str, before: bytes, done: Any, *failed: str) -> None:
+    assert done.exit_code == 1 and done.stdout == ""
+    first, *named = done.stderr.splitlines()
+    assert f"drafts/shop/{command}.yaml holds " in first and first.endswith(KEPT)
+    assert named == [f"  failed {query_id}" for query_id in failed]
+    assert _path(root, command).read_bytes() == before
+
+
+def _written(root: Path, command: str, done: Any, *failed: str) -> None:
+    assert done.exit_code == 1
+    assert f"wrote drafts/shop/{command}.yaml" in done.stdout.splitlines()[0]
+    first, *named = done.stderr.splitlines()
+    assert f"{len(failed)} failed{WROTE.format(command)}" in first and KEPT not in first
+    assert named == [f"  failed {query_id}" for query_id in failed]
+    skipped = _doc(root, command)["skipped"]
+    assert [s for s in skipped if s.startswith("query failed")] == [
+        f"query failed: {query_id}" for query_id in failed
+    ]
+
+
+# --- a result would be lost ---------------------------------------------------------------------
+
+# 0 and 4 are in nation, from its first value to its last: a candidate, and in no other list
+LINK = "CREATE TABLE link (l INTEGER NOT NULL); INSERT INTO link VALUES (0),(4),(4),(4),(4);"
+# 1 and 9 are in dense only, at its low end: in low_in_target, and in no other list
+FEW = """
+CREATE TABLE "Few Rows" (f INTEGER NOT NULL);
+INSERT INTO "Few Rows" VALUES (1),(9),(9),(9),(9);
+CREATE TABLE dense (d INTEGER NOT NULL);
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100)
+INSERT INTO dense SELECT i FROM n;
+"""
+
+
+def _naming(doc: dict[str, Any], table: str) -> set[str]:
+    """The lists of a draft that name a table, by its slug."""
+    lists = set(doc) - {"skipped", "records"}
+    return {name for name in lists if isinstance(doc[name], list) and table in str(doc[name])}
+
+
+@pytest.mark.parametrize(
+    ("extra", "table", "name", "only_in"),
+    [(LINK, "link", "link", "candidates"), (FEW, "Few Rows", "few_rows", "low_in_target")],
+)
+def test_a_result_in_one_list_of_the_joins_keeps_the_draft(
+    tmp_path: Path, monkeypatch: Any, extra: str, table: str, name: str, only_in: str
+) -> None:
+    root = _model(tmp_path, monkeypatch, extra)
+    assert _propose(root, "joins").exit_code == 0
+    assert _naming(_doc(root, "joins"), name) == {only_in}
+    before = _path(root, "joins").read_bytes()
+    _sql(tmp_path, f'DROP TABLE "{table}"')
+    done = _propose(root, "joins")
+    _kept(root, "joins", before, done, f"stats-{name}")
+    assert " holds 1 result of an earlier run " in done.stderr
+    doc = _doc(root, "joins")
+    records = {r["id"] for r in doc["records"]}
+    assert {i for c in doc["candidates"] for i in c["evidence"]} <= records
+
+
+def test_a_named_key_keeps_the_draft_where_no_key_was_proposed(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(
+        "tests.propose.test_propose.DDL",
+        "CREATE TABLE a (a_id INTEGER PRIMARY KEY); CREATE TABLE b (b_id INTEGER PRIMARY KEY);",
+    )
+    monkeypatch.setattr("tests.propose.test_propose._rows", lambda conn: None)
+    root = _model(tmp_path, monkeypatch, "INSERT INTO a VALUES (1); INSERT INTO b VALUES (1);")
+    named = ("--key", "a:a_id", "--key", "b:b_id")
+    assert _propose(root, "keys", *named).exit_code == 0
+    doc = _doc(root, "keys")
+    assert doc["objects"] == [] and len(doc["named"]) == len(doc["records"]) == 2
+    before = _path(root, "keys").read_bytes()
+    _sql(tmp_path, "DROP TABLE b")
+    _kept(root, "keys", before, _propose(root, "keys", *named), "rows-b", "named-b-b_id")
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_connection_lost_in_the_middle_keeps_the_draft(
+    tmp_path: Path, monkeypatch: Any, command: str
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    assert _propose(root, command).exit_code == 0
+    before = _path(root, command).read_bytes()
+    _fail(monkeypatch, lambda sent, _: sent > 3)
+    done = _propose(root, command)
+    assert done.exit_code == 1 and done.stderr.splitlines()[0].endswith(KEPT)
+    assert _path(root, command).read_bytes() == before
+
+
+def test_an_inclusion_that_moves_to_the_candidates_is_lost_where_it_was(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    root = _model(tmp_path, monkeypatch, FEW)
+    assert _propose(root, "joins").exit_code == 0
+    before = _path(root, "joins").read_bytes()
+    failed = "range-few_rows-f-dense-d"
+    _fail(monkeypatch, lambda _, query_id: query_id == failed)
+    _kept(root, "joins", before, _propose(root, "joins"), failed)
+
+
+# --- no result would be lost --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_without_an_earlier_draft_the_run_writes_its_own(
+    tmp_path: Path, monkeypatch: Any, command: str
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    _sql(tmp_path, "DROP TABLE nation")
+    _written(root, command, _propose(root, command), "stats-nation")
+    again = _propose(root, command)
+    assert again.exit_code == 1 and KEPT not in again.stderr
+    assert (
+        f"unchanged drafts/shop/{command}.yaml, an earlier run wrote the same results"
+        in again.stderr.splitlines()[0]
+    )
+
+
+def test_a_draft_that_does_not_name_the_failed_table_is_replaced(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    assert _propose(root, "keys", "--key", "region:r_name").exit_code == 0
+    _sql(tmp_path, "DROP TABLE orphan")  # it has no key, so the draft does not name it
+    done = _propose(root, "keys", "--key", "region:r_name", "--key", "orphan:o_nationkey")
+    failed = ("stats-orphan", "rows-orphan", "named-orphan-o_nationkey")
+    _written(root, "keys", done, *failed)
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize(
+    "held",
+    [
+        b"candidates: [\n",
+        b"- nation\n",
+        b"nation\n",
+        b"",
+        b"\xff\xfe nation\n",
+        b"candidates: nation\nobjects: [nation]\nnamed: {nation: 1}\nlow_in_target:\n",
+    ],
+    ids=["not YAML", "a list", "a text", "empty", "not UTF-8", "lists of another shape"],
+)
+def test_a_draft_that_does_not_read_holds_no_result(
+    tmp_path: Path, monkeypatch: Any, command: str, held: bytes
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    _path(root, command).parent.mkdir(parents=True)
+    _path(root, command).write_bytes(held)
+    _sql(tmp_path, "DROP TABLE nation")
+    _written(root, command, _propose(root, command), "stats-nation")
+
+
+# --- a run without a failed query ---------------------------------------------------------------
+
+
+def test_a_shorter_list_without_a_failed_query_replaces_the_draft(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    keys = ("--key", "region:r_name", "--key", "nation:n_name")
+    assert _propose(root, "keys", *keys).exit_code == 0
+    assert _propose(root, "joins").exit_code == 0
+    whole = len(_doc(root, "joins")["candidates"])
+    done = _propose(root, "keys", *keys[:2])
+    assert done.exit_code == 0 and done.stderr == ""
+    assert len(_doc(root, "keys")["named"]) == 1
+    # a table that is gone: with a new snapshot the command asks nothing of it
+    _sql(tmp_path, "DROP TABLE nation")
+    args = ["snapshot", "--root", str(root), "--source", "shop", "--date", "2026-11-03"]
+    assert runner.invoke(app, args).exit_code == 0
+    done = _propose(root, "joins")
+    assert done.exit_code == 0 and done.stderr == ""
+    assert len(_doc(root, "joins")["candidates"]) < whole
+
+
+# --- what is the same result --------------------------------------------------------------------
+
+JOIN = {"from": "a", "fields": ["x"], "to": "b", "to_fields": ["y"]}
+VERSIONS = {"object": "a", "fields": ["x", "z"], "start": "s", "end": "e"}
+RESULTS: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
+    ("candidates", JOIN, {"to_fields": ["z"]}),
+    ("targets_that_repeat", JOIN, {"fields": ["z"]}),
+    ("low_in_target", {"join": "a.x = b.y"}, {"join": "a.x = b.z"}),
+    ("targets_not_unique", {"object": "a", "field": "x"}, {"field": "z"}),
+    ("rows_per_version", VERSIONS, {"end": "f"}),
+    ("rows_per_version", VERSIONS, {"start": "t"}),
+    ("rows_per_version", VERSIONS, {"fields": ["x"]}),
+    ("objects", {"object": "a", "candidates": [{"fields": ["x"]}]}, {"candidates": []}),
+    ("named", {"object": "a", "fields": ["x"]}, {"fields": ["x", "z"]}),
+]
+
+
+def _failed_on(*tables: str) -> propose.Session:
+    session = propose.Session(run=lambda q: [{"error": "gone"} for _ in q], dialect="sqlite")
+    for table in tables:
+        session.one("q", build.row_count(table))
+    return session
+
+
+@pytest.mark.parametrize(("name", "entry", "other"), RESULTS)
+def test_each_list_is_compared_by_what_an_entry_is_about(
+    name: str, entry: dict[str, Any], other: dict[str, Any]
+) -> None:
+    session = _failed_on("a")
+    earlier = {name: [entry | {"row_count": 3}]}
+    assert propose.results_lost(earlier, {name: [entry | {"row_count": 5}]}, session) == 0
+    assert propose.results_lost(earlier, {name: [entry | other]}, session) == 1
+    assert propose.results_lost(earlier, {}, session) == 1
+    # a table whose name only holds the other name, and one that no entry names
+    assert propose.results_lost(earlier, {}, _failed_on("aa", "c")) == 0
+
+
+def test_either_end_of_a_join_counts_and_another_list_does_not_stand_in() -> None:
+    session = _failed_on("b")
+    for name in ("candidates", "targets_that_repeat"):
+        assert propose.results_lost({name: [JOIN]}, {}, session) == 1
+    low = {"low_in_target": [{"join": "a.x = b.y"}]}
+    assert propose.results_lost(low, {"candidates": [JOIN]}, session) == 1
+
+
+def test_a_failed_query_names_every_table_it_read_as_a_draft_does() -> None:
+    session = _failed_on("main.OrderLine")
+    session.one("q", propose.inclusion("Order Details", ["x"], "Track", ["y"]))
+    assert session.failed_on == {"main_order_line", "order_details", "track"}

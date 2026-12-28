@@ -35,7 +35,7 @@ from factmodel.export import ExportError
 from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
-from factmodel.io.yaml_strict import load
+from factmodel.io.yaml_strict import YamlLoadError, load
 from factmodel.model.loader import LoadResult, ModelFileError, inspect_model
 from factmodel.model.types import Probe, Snapshot, Source
 from factmodel.probes import intake as probe_intake_module
@@ -1283,10 +1283,46 @@ def _queries_run(session: propose_module.Session) -> str:
     return _n(session.queries, "query", "queries") + failed
 
 
-def _write_proposal(root: Path, source_id: str, name: str, doc: dict[str, Any]) -> str:
+def _name_failed_queries(session: propose_module.Session) -> None:
+    for query_id in session.failed:
+        typer.echo(f"  failed {query_id}", err=True)
+
+
+def _write_proposal(
+    root: Path, source_id: str, name: str, doc: dict[str, Any], session: propose_module.Session
+) -> str:
+    """Write the draft and say so. End the command when the earlier draft holds a result that
+    the failed queries of this run took away (D-078)."""
     path = root / "drafts" / source_id / name
+    shown = path.relative_to(root).as_posix()
+    if session.failed and path.is_file():
+        try:
+            earlier = load(path).data
+        except YamlLoadError:
+            earlier = None  # it holds no result a person can read
+        lost = propose_module.results_lost(earlier, doc, session)
+        if lost:
+            typer.echo(
+                f"{_queries_run(session)}: {shown} holds {_n(lost, 'result')} of an earlier run "
+                "on the tables of the failed queries that this run does not have; the draft is "
+                "kept, not written",
+                err=True,
+            )
+            _name_failed_queries(session)
+            raise typer.Exit(1)
     changed = repo.write_text_if_changed(path, propose_module.HEADER + "\n" + repo.dump_yaml(doc))
-    return f"{'wrote' if changed else 'unchanged'} {path.relative_to(root).as_posix()}"
+    return f"{'wrote' if changed else 'unchanged'} {shown}"
+
+
+def _stop_when_a_query_failed(session: propose_module.Session, note: str) -> None:
+    """A run in which a query failed is not a success, whatever it wrote (D-078)."""
+    if not session.failed:
+        return
+    if note.startswith("unchanged"):
+        note += ", an earlier run wrote the same results"
+    typer.echo(f"{_queries_run(session)}: {note}; the failed queries gave no result", err=True)
+    _name_failed_queries(session)
+    raise typer.Exit(1)
 
 
 SnapshotOption = Annotated[
@@ -1339,7 +1375,7 @@ def propose_keys_command(
         snap, candidates, skipped, session, pin, day, meta, max_columns, measured
     )
     tables = len([o for o in snap.objects if o.object_type == "table"])
-    note = _write_proposal(root, source_id, propose_module.KEYS_FILE, doc)
+    note = _write_proposal(root, source_id, propose_module.KEYS_FILE, doc, session)
     typer.echo(
         f"{_n(tables, 'table')}, {_n(len(candidates), 'key candidate')}, "
         f"{_queries_run(session)}, "
@@ -1357,6 +1393,7 @@ def propose_keys_command(
             f"{_n(key.duplicate_rows, 'duplicate row')}, {_n(key.row_count, 'row')}"
             + (f", {_n(nulls, 'row')} with a null" if nulls else "")
         )
+    _stop_when_a_query_failed(session, note)
 
 
 @propose_app.command("joins")
@@ -1405,7 +1442,7 @@ def propose_joins_command(
         snap, candidates, skipped, session, pin, day, meta, threshold
     )
     tables = len([o for o in snap.objects if o.object_type == "table"])
-    note = _write_proposal(root, source_id, propose_module.JOINS_FILE, doc)
+    note = _write_proposal(root, source_id, propose_module.JOINS_FILE, doc, session)
     typer.echo(
         f"{_n(tables, 'table')}, {_n(len(candidates), 'join candidate')}, "
         f"{_queries_run(session)}, "
@@ -1424,3 +1461,4 @@ def propose_joins_command(
         )
     for line in propose_module.repeat_lines(session):
         typer.echo(f"  {line}")
+    _stop_when_a_query_failed(session, note)

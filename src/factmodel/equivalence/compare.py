@@ -91,6 +91,14 @@ def value_query(theirs: exp.Expr) -> exp.Select:
 
 
 def render(tree: exp.Expr, dialect: str) -> str:
+    """The text for an engine. In a layer ``a / b`` keeps its fraction. Where the engine drops it
+    between two whole numbers, sqlglot casts the left side, unless a side is cast to a type with
+    a fraction. It writes a chain in one pass and looks at the last division only, so the chain
+    before such a cast gets parentheses: then each division is looked at."""
+    tree = tree.copy()
+    for node in list(tree.find_all(exp.Div)):
+        if isinstance(node.this, exp.Div) and node.expression.is_type(*exp.DataType.REAL_TYPES):
+            node.set("this", exp.Paren(this=node.this))
     return tree.sql(dialect=dialect, identify=True)
 
 

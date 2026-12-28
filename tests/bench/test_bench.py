@@ -3,6 +3,7 @@ layer's consumer and a command that prints a fixed query."""
 
 import importlib.util
 import json
+import shlex
 import shutil
 import sqlite3
 import sys
@@ -158,7 +159,7 @@ def test_the_arms_differ_in_the_layer_alone() -> None:
 def test_a_command_answers_and_its_answers_are_kept(db: Path, tmp_path: Path) -> None:
     script = Path(__file__).with_name("agent_stub.py")
     kept = tmp_path / "answers.jsonl"
-    source = bench.recording(command_source(f"{sys.executable} {script}"), kept)
+    source = bench.recording(command_source(shlex.join([sys.executable, str(script)])), kept)
     first = _run(db, {"m": source}, runs=1)
     cell = first.cell("m", "schema")
     assert cell.reported and cell.input_tokens == 7 * 31 and cell.output_tokens == 3 * 31
@@ -219,8 +220,8 @@ def test_the_command_asks_a_command_and_keeps_its_answers(
 ) -> None:
     script = Path(__file__).with_name("agent_stub.py")
     first = _fact(
-        db, monkeypatch, tmp_path, "--model", "m", "--agent", f"{sys.executable} {script}",
-        "--runs", "1",
+        db, monkeypatch, tmp_path, "--model", "m",
+        "--agent", shlex.join([sys.executable, str(script)]), "--runs", "1",
     )  # fmt: skip
     assert first.exit_code == 0, first.output
     answers = tmp_path / "bench" / LAYER / "answers" / f"chinook-sqlite@{DAY}.jsonl"
@@ -289,7 +290,7 @@ def test_a_file_of_kept_answers_that_is_no_text_is_named(
 def test_an_answer_nested_too_deep_is_no_answer(db: Path, tmp_path: Path) -> None:
     script = tmp_path / "deep.py"
     script.write_text("import sys\nsys.stdin.read()\nprint('[' * 200000)\n")
-    result = _run(db, {"m": command_source(f"{sys.executable} {script}")}, runs=1)
+    result = _run(db, {"m": command_source(shlex.join([sys.executable, str(script)]))}, runs=1)
     assert result.cell("m", "schema").count("error") == 31
     kept = tmp_path / "answers.jsonl"
     kept.write_text("[" * 200000 + "\n")
@@ -305,7 +306,7 @@ def test_a_run_that_does_not_end_keeps_the_answers_of_the_day(
     db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script = Path(__file__).with_name("agent_stub.py")
-    asked = ["--model", "m", "--agent", f"{sys.executable} {script}", "--runs", "1"]
+    asked = ["--model", "m", "--agent", shlex.join([sys.executable, str(script)]), "--runs", "1"]
     assert _fact(db, monkeypatch, tmp_path, *asked).exit_code == 0
     answers = tmp_path / "bench" / LAYER / "answers" / f"chinook-sqlite@{DAY}.jsonl"
     before = answers.read_text()
@@ -327,7 +328,7 @@ def test_a_run_that_stops_on_a_missing_question_keeps_the_answers_of_the_day(
     monkeypatch.setenv("FACT_DSN_CHINOOK_SQLITE", f"sqlite:///{db}")
     script = Path(__file__).with_name("agent_stub.py")
     args = ["bench", "--root", str(root), "--layer", LAYER, "--date", DAY, "--runs", "1"]
-    args += ["--model", "m", "--agent", f"{sys.executable} {script}"]
+    args += ["--model", "m", "--agent", shlex.join([sys.executable, str(script)])]
     assert runner.invoke(app, args).exit_code == 0
     answers = bench.answers_path(root, LAYER, "chinook-sqlite", DAY)
     before = answers.read_text()
@@ -347,7 +348,9 @@ def test_a_release_holds_no_file_of_the_bench(
     monkeypatch.setenv("FACT_DSN_CHINOOK_SQLITE", f"sqlite:///{db}")
     script = Path(__file__).with_name("agent_stub.py")
     args = ["bench", "--root", str(root), "--layer", LAYER, "--date", DAY, "--runs", "1"]
-    done = runner.invoke(app, [*args, "--model", "m", "--agent", f"{sys.executable} {script}"])
+    done = runner.invoke(
+        app, [*args, "--model", "m", "--agent", shlex.join([sys.executable, str(script)])]
+    )
     assert done.exit_code == 0, done.output
     written = sorted(p.relative_to(root).as_posix() for p in (root / "bench").rglob("*.json*"))
     assert written == [

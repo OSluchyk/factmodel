@@ -40,6 +40,7 @@ from factmodel.model.loader import LoadResult, ModelFileError, inspect_model
 from factmodel.model.types import Probe, Snapshot, Source
 from factmodel.probes import intake as probe_intake_module
 from factmodel.probes import script as probe_script
+from factmodel.probes.cited import leaves_out_a_file
 from factmodel.release import build as release_build
 from factmodel.release.check import check as release_check
 from factmodel.schemas.build import SCHEMA_VERSION
@@ -632,7 +633,7 @@ def _remove_old_probes(result: LoadResult, source_id: str | None, volatile: bool
         if source_id is None or _source_of(model, item.probe) == source_id
         if item.probe.volatile or not volatile
     ]
-    if old and _leaves_out_a_file(result):
+    if old and leaves_out_a_file(result):
         typer.echo(
             "  removed no probe file: a file of the model does not load or repeats an ID, "
             "see fact check"
@@ -642,16 +643,6 @@ def _remove_old_probes(result: LoadResult, source_id: str | None, volatile: bool
         path = generated[item.probe.id]
         (model.root / path).unlink()
         typer.echo(f"  removed {path}: {item.reason}")
-
-
-def _leaves_out_a_file(result: LoadResult) -> bool:
-    """Whether the model lacks what a file of it says: the file does not load, for whatever
-    reason, or gives an ID that another one gives first. Its facts are hidden, not gone."""
-    return (
-        bool(result.stage("yaml"))
-        or any(file.obj is None for file in result.model.files)
-        or any(i.code in ("duplicate_id", "duplicate_relationship_key") for i in result.issues)
-    )
 
 
 def _source_of(model: Any, probe: Probe) -> str | None:

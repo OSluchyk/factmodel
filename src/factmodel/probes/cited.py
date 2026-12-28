@@ -18,7 +18,7 @@ from sqlglot import exp
 
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.model import joins
-from factmodel.model.loader import Model
+from factmodel.model.loader import LoadResult, Model
 from factmodel.model.types import EvidenceRecord, Probe
 from factmodel.probes import (
     Skipped,
@@ -93,6 +93,16 @@ KEY_GONE = "the key gets no probe now"
 LEFT_OUT = "a file of the model does not load or repeats an ID"
 
 
+def leaves_out_a_file(result: LoadResult) -> bool:
+    """Whether the model lacks what a file of it says: the file does not load, for whatever
+    reason, or gives an ID that another one gives first. Its facts are hidden, not gone."""
+    return (
+        bool(result.stage("yaml"))
+        or any(file.obj is None for file in result.model.files)
+        or any(i.code in ("duplicate_id", "duplicate_relationship_key") for i in result.issues)
+    )
+
+
 def dialects(model: Model) -> dict[str, str]:
     """Source ID to its SQL dialect. A source without one is left out: ``fact probe generate``
     writes no probe for its entities either."""
@@ -106,22 +116,22 @@ def dialects(model: Model) -> dict[str, str]:
 
 
 class Citations:
-    """What each cited record of a probe is worth for the model as it is now. ``left_out`` says
-    that a file of the model does not load or repeats an ID: what the file says is hidden then,
-    not gone, and each record is compared with the probe file, where there is one."""
+    """What each cited record of a probe is worth for the model as it is now. While the model
+    lacks what a file of it says (``leaves_out_a_file``), each record is compared with the probe
+    file, where there is one: a fact that looks gone may only be hidden."""
 
-    def __init__(self, model: Model, left_out: bool = False) -> None:
-        self.model = model
+    def __init__(self, result: LoadResult) -> None:
+        self.model = model = result.model
         self.dialect_of = dialects(model)
         self.by_hand = frozenset(
             file.obj.id
             for file in model.files
             if isinstance(file.obj, Probe) and not is_generated(model.root / file.path)
         )
-        self.stopped = LEFT_OUT if left_out else None
+        self.stopped = LEFT_OUT if leaves_out_a_file(result) else None
         docs: list[dict[str, Any]] = []
         skipped: list[Skipped] = []
-        if not left_out:
+        if self.stopped is None:
             try:
                 docs, skipped = generate(
                     model.entities, model.sources, self.dialect_of, layers=model.layers
@@ -364,7 +374,12 @@ def _base(col: exp.Column) -> tuple[exp.Table, list[str]] | None:
 def _text(node: exp.Expr, names: bool) -> str | None:
     """The part with each column under the name of its table, or None when it reads only what the
     query makes itself. ``names`` keeps the alias too: it tells the two ends of a table that is
-    joined with itself apart, where both queries use the same aliases."""
+    joined with itself apart, where both queries use the same aliases. The query under an
+    ``EXISTS`` is read by itself, so only the test is said here."""
+    if isinstance(node, exp.Exists):
+        return "EXISTS"
+    if isinstance(node, exp.Not) and isinstance(node.this, exp.Exists):
+        return "NOT EXISTS"
     columns = list(node.find_all(exp.Column))
     bases = [_base(col) for col in columns]
     if (columns and not any(bases)) or (not columns and node.find(exp.AggFunc, exp.Star)):
@@ -397,9 +412,7 @@ def _pieces(node: exp.Expr) -> Iterator[exp.Expr]:
     elif isinstance(node, exp.Case) and _flag(node):
         yield from _pieces(node.args["ifs"][0].this)
         yield node.args["ifs"][0].args["true"]
-    elif not isinstance(node, exp.Literal | exp.Star | exp.Subquery | exp.Exists) and not (
-        isinstance(node, exp.Not) and isinstance(node.this, exp.Exists)
-    ):
+    elif not isinstance(node, exp.Literal | exp.Star | exp.Subquery):
         yield node
 
 

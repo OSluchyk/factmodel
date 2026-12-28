@@ -266,18 +266,21 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         [f"{LACKS}[engine without a dialect]"],
     ),
     (
-        "No fact that rests on retracted evidence alone, or on a fingerprinted result of a probe "
-        "the model holds, made before that probe changed, and no measurement that is not a finite "
-        "number.",
+        "No fact that rests on retracted evidence alone, or on the measurement of a join, a key, "
+        "a list of values, a rule or a rollup as it was before it changed, where the record names "
+        "the query that made it or the fact gets no such probe any more, and no measurement that "
+        "is not a finite number.",
         "evidence",
     ): (
-        "retracted_only non_finite_measurement probe_changed",
+        "retracted_only non_finite_measurement probe_changed probe_gone",
         [
             f"{STAGE}[evidence]",
             f"{HARD}[evidence-not-finite]",
             f"{HARD}[probe-changed-join]",
             f"{HARD}[probe-changed-current-row-rule]",
             f"{HARD}[probe-changed-values]",
+            "probes/test_citation_of_a_fact_as_it_was.py::"
+            "test_the_verdict_does_not_depend_on_the_last_generation",
         ],
     ),
     (

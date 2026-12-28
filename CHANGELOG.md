@@ -4,6 +4,16 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **`fact check` holds a cited measurement against the fact as it is now, not against the probe file (D-076, #243).** The gate compared a record with the probe file of the model, and that file is as old as the last `fact probe generate`. In the seeded Chinook example the join of `track` to `genre` was measured, and then by mistake got `AND track.GenreId = track.MediaTypeId`. 34 tracks found a genre where 296 did, the join still cited the old count as `confirmed`, and the gate passed. Such a join gets no probe, so no command would ever have said it. Now the gate makes the probes in memory, writes no file, and says the same whichever command ran last.
+
+  What turns red in a model that exists, at its next check:
+  - A join, a list of values, a current-row rule or a rollup that cites a measurement and gets no such probe any more fails with the new code `probe_gone`, with the reason. The entry of #237 below said to judge such citations by hand; that no longer holds.
+  - A join, a key, a rule, a list or a bound that changed since its measurement fails with `probe_changed` also before `fact probe generate` is run.
+
+  The fix is to take the citation off, or to run the probe again and take the result in. The record stays. The count of missing values of a field, or of the rows of a table, stays valid while the field or the table is the same.
+
+  An upgrade of FactModel alone stops nothing. When a new release writes the query of the same fact in other words, `fact status` lists the citations and the gate passes. Once `fact probe generate` has written the files again, the old words are gone and these citations fail with `probe_changed` until the probes are run again, as before. A probe written by hand keeps its rule, for its own kind. A citation the gate cannot judge is listed by `fact status` too. No schema change.
+
 - **CI shares the tests among four machines.** The suite ran on one machine and took 18 to 35 minutes, nearly all of the time a pull request waited. Now the job `tests` runs four parts at once, `static` runs the checks that need no test, and `check` passes only when both passed, so its name and its meaning stay. The part of a test comes from its id (`FACT_TEST_PART=2/4`, `tests/parts_plugin.py`), so each test runs in exactly one part and a new test needs no entry. A change needs only the tests of what it touches before it is pushed: the whole suite runs on the pull request, and the work is done when `check` passed there.
 
 - **`fact equivalence run --results` names the line it cannot read.** A script that is stopped in the middle, or a message of the database shell in its output, leaves a line that is not JSON, and the command ended in a Python traceback that named neither the file nor the line. The same happened for a line that is not UTF-8 text, a number of more than 4,300 digits, and an `item` or `reference` that is not a text. Now the command stops with exit 1 and one message, such as `results.jsonl: line 3 is not JSON`, and the report and the last run stay as they are. The number is that of the line in the file, blank lines counted.

@@ -44,7 +44,7 @@ HINTS = {
 
 def run(ctx: GateContext) -> list[LoadIssue]:
     evidence = ctx.model.evidence
-    citations = Citations(ctx.model, left_out=ctx.blocked)
+    citations = Citations(ctx.result)
     issues: list[LoadIssue] = []
     for name, doc in ctx.documents():
         for location, refs in evidence_lists(doc.data, []):

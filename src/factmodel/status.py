@@ -23,7 +23,7 @@ from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import CorpusError, read_corpus
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
-from factmodel.model.loader import Model, inspect_model
+from factmodel.model.loader import LoadResult, Model, inspect_model
 from factmodel.model.types import EvidenceRecord, Layer, LayerEntity, Probe
 from factmodel.probes.build import ROWS_READ, null_rate_contradiction, rows_read
 from factmodel.probes.cited import Citations, dialects, evidence_lists
@@ -490,7 +490,7 @@ def status(root: Path) -> Status:
     )
     out.no_row_count = no_row_count(model)
     out.no_fingerprint = no_fingerprint(model)
-    out.not_judged = not_judged(model)
+    out.not_judged = not_judged(result)
     out.layers = measurement(model)
     out.accepted_runs = accepted_runs(root, model)
     out.versions = versions(model)
@@ -686,16 +686,16 @@ def no_fingerprint(model: Model) -> list[str]:
     )
 
 
-def not_judged(model: Model) -> list[str]:
+def not_judged(result: LoadResult) -> list[str]:
     """The cited probe records of which the model does not say whether they are of the fact as
     it is now, each with its probe and the reason (D-076). The gate does not fail on them."""
     refs = {
         ref
-        for f in model.files
+        for f in result.model.files
         for _, cited in evidence_lists(f.document.data, [])
         for ref in cited
     }
-    return [str(item) for item in Citations(model).not_judged(sorted(refs))]
+    return [str(item) for item in Citations(result).not_judged(sorted(refs))]
 
 
 def _read_no_row(probe: Probe, record: EvidenceRecord | None) -> bool:

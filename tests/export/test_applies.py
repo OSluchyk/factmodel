@@ -99,6 +99,72 @@ def test_a_note_names_the_metric_whose_predicate_is_not_applied(
     _parse(result, "qcew", tmp_path)
 
 
+def test_a_predicate_with_or_is_one_condition_of_the_filter(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed_oty")["predicate"] = (
+            "qtrly.oty_disclosure_code = 'N' OR qtrly.oty_disclosure_code IS NULL"
+        )
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    rows = "VALUES (NULL, NULL, 7), (NULL, 'N', 0), ('N', NULL, 11), ('-', 'N', 0)"
+    condition = re.sub(r"{{ Dimension\('qtrly__(\w+)'\) }}", r"\1", _metrics(result)[OTY]["filter"])
+    sql = f"SELECT * FROM ({rows}) t(disclosure_code, oty_disclosure_code, chg) WHERE {condition}"
+    assert sorted(duckdb.execute(sql).fetchall(), key=str) == [(None, "N", 0), (None, None, 7)]
+
+
+@pytest.mark.parametrize(
+    ("predicate", "condition"),
+    [
+        (
+            "qtrly.area_fips <> 'qtrly.area_fips'",
+            "{{ Dimension('qtrly__area_fips') }} <> 'qtrly.area_fips'",
+        ),
+        (
+            "qtrly.area_fips <> 'it''s qtrly.qtr' AND qtrly.qtr = '1'",
+            "{{ Dimension('qtrly__area_fips') }} <> 'it''s qtrly.qtr' "
+            "AND {{ Dimension('qtrly__qtr') }} = '1'",
+        ),
+        (
+            "qtrly.oty_disclosure_code /* qtrly.qtr */ IS NULL",
+            "{{ Dimension('qtrly__oty_disclosure_code') }} /* qtrly.qtr */ IS NULL",
+        ),
+    ],
+)
+def test_the_filter_names_a_dimension_for_a_column_and_keeps_a_literal(
+    tmp_path: Path, predicate: str, condition: str
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed_oty")["predicate"] = predicate
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    assert _metrics(result)[OTY]["filter"] == f"({DISCLOSED}) AND ({condition})"
+    assert _not_applied(result) == []
+    _parse(result, "qcew", tmp_path)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},  # a value read at its grain
+        {"aggregation": "none", "expression": "SUM(annual.annual_avg_emplvl)"},  # no such measure
+        {"aggregation": "sum", "expression": "annual.annual_avg_emplvl + qtrly.month3_emplvl"},
+    ],
+)
+def test_a_note_names_the_predicate_of_a_metric_that_is_not_exported(
+    tmp_path: Path, change: dict[str, str]
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        measure = _find(data, "measures", "annual_employment")
+        measure |= {"applies": "disclosed_annual"} | change
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    assert "annual_employment" not in _metrics(result)
+    assert _not_applied(result) == [
+        "metric annual_employment: the predicate of disclosed_annual is not applied, because the "
+        "metric is not exported"
+    ]
+
+
 def test_a_formula_reads_the_metric_with_the_same_predicate(tmp_path: Path) -> None:
     def layer(data: dict[str, Any]) -> None:
         for name, applies in (("same", "disclosed_oty"), ("other", None)):

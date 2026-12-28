@@ -7,7 +7,7 @@ Newest first. Every entry says why, not only what.
 **Why.** The layer could not say which predicate goes with `oty_employment_change`, so the consumer kept the pair in its code and the dbt export did not know of it: its metric counted a withheld change as 0. FactModel now has a key for it (`applies`, D-071, schemas 2.7.0).
 
 - `semantic/employment-wages/layer.yaml`: `oty_employment_change` says `applies: disclosed_oty`. The other measures that leave out withheld cells need no more than the default filters and name nothing.
-- `consumers/measure-sql/compile.py`: reads the predicate from the layer, and its own table is gone. It writes the same SQL as before for every request of the corpus.
+- `consumers/measure-sql/compile.py`: reads the predicate from the layer, and its own table is gone. It writes the same SQL as before for every request of the corpus. A predicate with an `OR` is put in parentheses, so that it frees no row from the default filters and the request; no predicate of the layer has one today.
 - `registers/findings/F-0013.yaml`: resolved. The withheld change on a disclosed cell stays in the data; a layer can now say what to do with it.
 - `factmodel.yaml`: `schema_version` 2.7.0.
 - `.claude/skills/layer-build` and `model-lookup`: copied from the framework, which describes the key.

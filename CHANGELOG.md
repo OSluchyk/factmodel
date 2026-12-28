@@ -9,7 +9,7 @@ Newest first. Every entry says what changed and why.
   Now a measure may say `applies: <concept>`, a predicate concept that adds to the default filters. A measure without the key behaves as before, and no model has to change.
 
   - The gate fails with the new code `bad_applies` (stage `layers`) when the concept is not in the layer, has no predicate or reads another entity than the one of the measure's grain, when the measure does not say `suppressed: exclude`, or when its companion is at another entity. It does not ask that the companion counts every row the predicate leaves out.
-  - The dbt export adds the predicate to the filter of the metric. Where it cannot, `EXPORT_NOTES.md` names the metric and says that the predicate is not applied. An Ossie metric has no filter: the key is in `custom_extensions`, the predicate in `ai_context`, and a note says so.
+  - The dbt export adds the predicate to the filter of the metric. Where it cannot, or where the metric is not exported at all, `EXPORT_NOTES.md` names the metric and says that the predicate is not applied. The filter of a metric names a dimension for each column only: before, a literal or a comment that held the text of a column, such as `'qtrly.area_fips'`, was rewritten too, with no note. An Ossie metric has no filter: the key is in `custom_extensions`, the predicate in `ai_context`, and a note says so.
   - `fact lookup --layer` shows the concept under the measure.
   - QCEW: `oty_employment_change` names `disclosed_oty`, the consumer reads it from the layer, and finding F-0013 is resolved. The corpus was run and accepted again on the seeded rows, with every outcome equal. The exported dbt metric changes: export the layer again.
 

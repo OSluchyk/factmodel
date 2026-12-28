@@ -36,7 +36,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
 
 from factmodel import probes, status, vocabulary
 from factmodel.adapters.types import type_class
@@ -113,15 +113,26 @@ def _settle(
         out.warnings.append(f"{name}, {what}: written as {new}, because {why}")
 
 
+def _columns(predicate: str, entity: str) -> list[tuple[int, int, str]]:
+    """Where the text writes a field as ``<entity>.<field>``, with no quotes and no spaces: the
+    start, the end and the field of each. The same letters in a literal or a comment are none."""
+    found = []
+    tokens = sqlglot.tokenize(predicate)
+    for owner, dot, field in zip(tokens, tokens[1:], tokens[2:], strict=False):
+        together = owner.end + 1 == dot.start and dot.end + 1 == field.start
+        written = predicate[owner.start : field.end + 1]
+        if dot.token_type == TokenType.DOT and together and written == f"{entity}.{field.text}":
+            found.append((owner.start, field.end + 1, field.text))
+    return found
+
+
 def _filter(predicate: str, entity: str, name: str, fields: dict[Column, str]) -> str:
     """The predicate over the dimensions of the entity, whose semantic model has the name."""
-    tree_sql = predicate
-    columns = {c for c in joins.parse(predicate).columns if c[0] == entity}
-    for _, field in sorted(columns, key=lambda c: -len(c[1])):
+    text = predicate
+    for start, end, field in reversed(_columns(predicate, entity)):
         dimension = f"{name}__{fields[name, field]}"
-        ref = "{{ Dimension('" + dimension + "') }}"
-        tree_sql = re.sub(rf"\b{re.escape(entity)}\.{re.escape(field)}\b", ref, tree_sql)
-    return tree_sql
+        text = text[:start] + "{{ Dimension('" + dimension + "') }}" + text[end:]
+    return text
 
 
 def _all_of(conditions: list[str]) -> str:
@@ -905,6 +916,7 @@ def export(model: Model, layer_id: str) -> Export:
     metrics: list[dict[str, Any]] = []
     filters: dict[str, tuple[str, list[str]]] = {}  # measure ID -> its entity and predicates
     written: dict[str, dict[str, Any]] = {}  # measure ID -> the measure in the file
+    stated = layer.measures or []
     model, layer, tables = _tables(whole, model, layer, asked, out)
     ids = _entity_names(layer, out)
     ends = _Ends(whole, model, layer, tables, ids, out).found
@@ -1057,6 +1069,13 @@ def export(model: Model, layer_id: str) -> Export:
     derived = _derived(model, layer, {m["label"]: m["name"] for m in metrics}, out)
     _settle(derived, "metric", "a metric", taken, out)
     metrics += derived
+    exported = {m["label"] for m in metrics}
+    for measure in stated:
+        if measure.applies is not None and measure.id not in exported:
+            out.warnings.append(
+                f"metric {measure.id}: the predicate of {measure.applies} is not applied, because "
+                "the metric is not exported"
+            )
     for hazard in layer.hazards or []:
         found = model.hazards.get(hazard)
         if found is not None:
@@ -1106,9 +1125,8 @@ def _not_applied(layer: Layer, measure: Measure) -> str | None:
         return f"it reads {', '.join(others)}, and the metric reads {measure.grain.entity} alone"
     if measure.suppressed == "include":
         return "suppressed: include keeps every row"
-    # ``_filter`` finds a field by its text
-    rest = re.sub(rf"\b{re.escape(measure.grain.entity)}\.\w+\b", "x", concept.predicate)
-    if any(column.table for column in sqlglot.parse_one(rest).find_all(exp.Column)):
+    columns = list(sqlglot.parse_one(concept.predicate).find_all(exp.Column))
+    if len(_columns(concept.predicate, measure.grain.entity)) != len(columns):
         return "it does not write each field as <entity>.<field>, with no quotes and no spaces"
     return None
 

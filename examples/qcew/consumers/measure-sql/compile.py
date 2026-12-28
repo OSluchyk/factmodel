@@ -22,6 +22,9 @@ ownership codes that are overlapping totals, and the join condition behind ``qtr
 
 from typing import Any
 
+import sqlglot
+from sqlglot import exp
+
 # own_code 8 and 9 are totals over other ownership codes (the ownership title file); the level
 # matrix has a row for each level they are published at
 OWNERSHIP_TOTALS = {"8": "total_government", "9": "total_ui_covered"}
@@ -119,6 +122,14 @@ def _checked_level(request: dict[str, Any], layer: Any, geography: str, annual: 
     return row["agglvl_code"]
 
 
+def _condition(predicate: str) -> str:
+    """The predicate as one condition among others. An OR at its top would free a row from the
+    conditions beside it, and a comment at its end would hide them."""
+    tree = sqlglot.parse_one(predicate)
+    alone = isinstance(tree, exp.Connector) and not isinstance(tree, exp.And)
+    return f"({predicate}\n)" if alone or "--" in predicate else predicate
+
+
 def _predicates(layer: Any, measure: Any) -> list[str]:
     """What leaves withheld cells out: the predicate concepts among the default filters of the
     measure's entity, and the concept the measure applies on top of them, when it names one."""
@@ -127,7 +138,7 @@ def _predicates(layer: Any, measure: Any) -> list[str]:
     ids = [f for f in filters if _get(layer.concepts, f).predicate is not None]
     if measure.applies is not None and measure.applies not in ids:
         ids.append(measure.applies)
-    return [_get(layer.concepts, i).predicate for i in ids]
+    return [_condition(_get(layer.concepts, i).predicate) for i in ids]
 
 
 def compile(request: dict[str, Any], layer: Any) -> str:
@@ -181,7 +192,7 @@ def _by_area(
     lvl = request.get("level") or _checked_level(request, layer, "county", entity == "annual")
     where = " AND ".join(
         [
-            kind.predicate.replace("qtrly.", f"{entity}."),
+            _condition(kind.predicate.replace("qtrly.", f"{entity}.")),
             f"substr({entity}.area_fips, 1, 2) = {_quote(areas['state'])}",
             *filters,
             f"{entity}.agglvl_code = {_quote(lvl)}",

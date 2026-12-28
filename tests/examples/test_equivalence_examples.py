@@ -26,8 +26,9 @@ ROOT = Path(__file__).resolve().parents[2]
 runner = CliRunner()
 DAY = "2026-11-22"
 # the day each accepted run was made (Chinook again in 0.8.0, D-031; QCEW again when its seed
-# gained the rows seven references read, and when its layer answered the joins that repeat, D-060)
-RAN_ON = {"qcew": "2026-12-24", "chinook": "2026-12-20"}
+# gained the rows seven references read, when its layer answered the joins that repeat, D-060, and
+# when a measure named the predicate it applies, D-071)
+RAN_ON = {"qcew": "2026-12-28", "chinook": "2026-12-20"}
 CASES = {
     "qcew": ("employment-wages", "qcew-sqlite", "qcew-duckdb"),
     "chinook": ("customer-purchases", "chinook-sqlite", "chinook-pg"),

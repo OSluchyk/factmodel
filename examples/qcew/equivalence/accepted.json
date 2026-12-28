@@ -3,7 +3,7 @@
     "employment-wages": {
       "consumer": "measure-sql",
       "consumer_files": {
-        "consumers/measure-sql/compile.py": "6a975569381f1e325de6754ff728cb5fa87f0efffd9f378b21a287f6c08240f5"
+        "consumers/measure-sql/compile.py": "703946f83184e36e1dbc37b446c17b92a467cb62b470437f0555093a373c0172"
       },
       "counts": {
         "all": {
@@ -77,9 +77,9 @@
       },
       "dialect": "sqlite",
       "fingerprint": {
-        "consumer": "dd689d1bd06ddeb274654078b016981aef90ccc67bb2d304e2b32bef68acfacd",
+        "consumer": "2e87b02bcccd12333606d6bc122d47cf69206cbd999bf292635b6a3fd3e817aa",
         "corpus": "f3904d7a12a19c4f606dc86187a3270215b3bcc72e3d942f99b60d95a7efaa64",
-        "layer": "70510b908d1fb0463bbd15c6c0b2c4064c85b2ba9e167eaab4b9e3df36994b36",
+        "layer": "0aa2bdf9ade48a6ef957ac50dbe5bb1454d839cb8c033a967d31903f137f269f",
         "physical": "47f2eba90deaf4671f137aec38a54aac58e0cbafeec325f0f8c362dc39711b82",
         "scheme": 1
       },
@@ -301,7 +301,7 @@
         }
       },
       "proven": true,
-      "ran_on": "2026-12-24",
+      "ran_on": "2026-12-28",
       "share": 1.0,
       "source": "qcew-sqlite",
       "threshold": 0.9,

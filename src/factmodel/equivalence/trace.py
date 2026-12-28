@@ -1680,6 +1680,7 @@ def references(
             for r in m.rollups or []
             if r.suppressed == element_id
         ]
+        out += [f"applied by measure {m.id}" for m in measures if m.applies == element_id]
     else:
         out += [f"companion of measure {m.id}" for m in measures if m.companion == element_id]
     return tuple(sorted(set(out)))

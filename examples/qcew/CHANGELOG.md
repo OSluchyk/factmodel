@@ -2,6 +2,18 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-28 - The over-the-year measure names its predicate
+
+**Why.** The layer could not say which predicate goes with `oty_employment_change`, so the consumer kept the pair in its code and the dbt export did not know of it: its metric counted a withheld change as 0. FactModel now has a key for it (`applies`, D-071, schemas 2.7.0).
+
+- `semantic/employment-wages/layer.yaml`: `oty_employment_change` says `applies: disclosed_oty`. The other measures that leave out withheld cells need no more than the default filters and name nothing.
+- `consumers/measure-sql/compile.py`: reads the predicate from the layer, and its own table is gone. It writes the same SQL as before for every request of the corpus.
+- `registers/findings/F-0013.yaml`: resolved. The withheld change on a disclosed cell stays in the data; a layer can now say what to do with it.
+- `factmodel.yaml`: `schema_version` 2.7.0.
+- `.claude/skills/layer-build` and `model-lookup`: copied from the framework, which describes the key.
+- `equivalence/accepted.json`, `equivalence/last-run.json`, `generated/equivalence-employment-wages.md`: the run on the seed made and accepted again, because the layer and the consumer changed (D-027). The outcomes are the same: 40 pass, 3 error (the known gaps). The run on the published rows is not made again and is from before this change.
+- `scripts/reproduce.sh`: the seeded run is dated 2026-12-28.
+
 ## 2026-12-24 - The layer answers the path from one fact table to the other
 
 **Why.** FactModel now fails a reviewed layer that says nothing of a join that repeats one of its measures (D-060). Nine pairs of this layer had no answer: the eight measures of `qtrly` over the join from `annual`, and the one of `annual` over the join from `qtrly`, both through the area list. No corpus item and no query of the consumer takes that path, so nothing here returned a wrong number; a consumer that joins the two tables by area would.

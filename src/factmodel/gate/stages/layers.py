@@ -6,6 +6,11 @@ joins are resolved relationships between entities the layer reads; concepts and 
 and use only the layer's fields; every inherited hazard is listed; a measure that excludes
 suppressed cells names its companion; a reviewed layer has an accepted equivalence run.
 
+D-071: the concept a measure names under ``applies`` is a predicate concept of the layer that reads
+only the entity of the measure's grain, the measure excludes suppressed cells, and its companion
+is at the same entity (``bad_applies``). Whether the companion counts the rows the predicate leaves
+out is not checked: some of them may be no withheld cell.
+
 D-021: the verdict of an accepted run follows from its items. The stage computes it again from
 the items, with the harness's own functions, and a run that says another thing than its items
 give proves nothing: the D-023 and D-029 checks against it are skipped.
@@ -82,7 +87,7 @@ from factmodel.gate.runner import GateContext
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
 from factmodel.model.loader import LoadIssue, Model
-from factmodel.model.types import Entity, Hazard, Layer, LayerEntity
+from factmodel.model.types import Entity, Hazard, Layer, LayerEntity, Measure
 
 STAGE = "layers"
 HINTS = {
@@ -165,6 +170,11 @@ HINTS = {
     "missing_hazard": "list the hazard under hazards; the layer inherits it",
     "measure_hazard": "list the measure's hazards under the layer's hazards too",
     "missing_companion": "name the measure that counts the suppressed cells in companion",
+    "bad_applies": (
+        "name in applies a predicate concept of this layer that reads only the entity of the "
+        "measure's grain, on a measure with suppressed: exclude and a companion at the same "
+        "entity; leave applies out when the default filters are enough (D-071)"
+    ),
     "missing_evidence": "cite an existing evidence record",
     "not_accepted": "run fact equivalence run and fact equivalence accept, or keep status draft",
     "unknown_untested": "name an element of this layer, once, with its kind (D-023)",
@@ -614,6 +624,38 @@ def _grain_keys(entity: Entity) -> list[list[str]] | None:
     return named if named or not keys else None
 
 
+def _not_applicable(layer: Layer, measure: Measure) -> Iterator[str]:
+    """What is wrong with the concept a measure names under ``applies`` (D-071). A predicate that
+    does not read is left to ``bad_expression``."""
+    if measure.applies is None:
+        return
+    name, grain = measure.applies, measure.grain.entity
+    concept = next((c for c in layer.concepts or [] if c.id == name), None)
+    if concept is None:
+        yield f"measure {measure.id!r} applies {name!r}, which is no concept of this layer"
+    elif concept.predicate is None:
+        yield f"measure {measure.id!r} applies {name!r}, which has no predicate"
+    else:
+        try:
+            read = {entity for entity, _ in layer_uses.columns(concept.predicate, "predicate")}
+        except joins.JoinError:
+            read = set()
+        if others := sorted(read - {grain}):
+            yield (
+                f"measure {measure.id!r} at the grain of {grain!r} applies {name!r}, which reads "
+                f"{', '.join(others)}"
+            )
+    if measure.suppressed != "exclude":
+        said = measure.suppressed or "not stated"
+        yield f"measure {measure.id!r} applies {name!r}, and its suppressed is {said}, not exclude"
+    companion = next((m for m in layer.measures or [] if m.id == measure.companion), None)
+    if companion is not None and companion.grain.entity != grain:
+        yield (
+            f"measure {measure.id!r} applies {name!r} at the grain of {grain!r}, and its companion "
+            f"{companion.id!r} is at the grain of {companion.grain.entity!r}"
+        )
+
+
 def _check(ctx: GateContext, given: Layer, path: str) -> Iterator[LoadIssue]:
     """Every check of one layer. ``layer`` and ``model`` are the view of ``given`` in which each
     role is an entity; items and joins keep their places in the file."""
@@ -774,6 +816,8 @@ def _check(ctx: GateContext, given: Layer, path: str) -> Iterator[LoadIssue]:
         if measure.suppressed == "exclude" and measure.companion not in measures:
             message = f"measure {measure.id!r} excludes suppressed cells but names no companion"
             yield issue("missing_companion", ["measures", i], message)
+        for message in _not_applicable(layer, measure):
+            yield issue("bad_applies", ["measures", i, "applies"], message)
     for hazard, origin in sorted(inherited_hazards(ctx.model, given).items()):
         if hazard not in listed:
             message = f"the layer inherits {hazard} from {origin} but does not list it"

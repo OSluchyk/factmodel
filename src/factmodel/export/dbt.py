@@ -5,7 +5,8 @@ installed). One semantic model per layer entity: a primary entity on its key, an
 ends of each equality join the layer lists (``_Ends``), categorical dimensions for the fields
 its concepts use, a time dimension from a measure's ``time``, and the layer's measures. Every
 measure becomes a simple metric; a required predicate concept that the measure must apply
-becomes the metric's filter. An entity with a current-row rule is read through a dbt model that
+becomes the metric's filter, and so does the concept the measure names under ``applies``
+(D-071). An entity with a current-row rule is read through a dbt model that
 keeps the rows of the rule (D-061), and one whose rows a join picks through a dbt model that makes
 the join, where MetricFlow cannot make it (D-069), see ``_tables``. A formula measure
 (aggregation ``none``) becomes a derived metric when every aggregate in it is an exported measure
@@ -1042,6 +1043,9 @@ def export(model: Model, layer_id: str) -> Export:
         models.append(sm)
     metrics = [m for m in metrics if m["label"] in written]
     fields = _names(models, out)
+    for measure in layer.measures or []:
+        if measure.id in written:
+            _note_not_applied(layer, measure, out)
     for metric in metrics:
         metric["type_params"]["measure"] = written[metric["label"]]["name"]
         entity_id, predicates = filters[metric["label"]]
@@ -1075,11 +1079,46 @@ AROUND = (exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
 
 
 def _predicates(layer: Layer, measure: Measure) -> list[str]:
-    """The conditions of the default filters that the measure applies."""
+    """The conditions of the default filters that the measure applies, and that of the concept it
+    names under ``applies`` (D-071), each once."""
+    if measure.suppressed == "include":
+        return []
     concepts = {c.id: c for c in layer.concepts or []}
     filters = [e.default_filters or [] for e in layer.entities if e.entity == measure.grain.entity]
-    found = [concepts[cid].predicate for ids in filters for cid in ids]
-    return [p for p in found if p and measure.suppressed != "include"]
+    ids = [cid for found in filters for cid in found]
+    if measure.applies is not None and _not_applied(layer, measure) is None:
+        ids.append(measure.applies)
+    return [p for cid in dict.fromkeys(ids) if (p := concepts[cid].predicate)]
+
+
+def _not_applied(layer: Layer, measure: Measure) -> str | None:
+    """Why the filter of a metric cannot hold the concept its measure names under ``applies``, or
+    None when it holds it or the measure names none. The gate refuses each of these layers, and
+    an export does not ask the gate."""
+    if measure.applies is None:
+        return None
+    concept = next((c for c in layer.concepts or [] if c.id == measure.applies), None)
+    if concept is None:
+        return "it is no concept of the layer"
+    if concept.predicate is None:
+        return "it has no predicate"
+    if others := sorted(_reads(concept) - {measure.grain.entity}):
+        return f"it reads {', '.join(others)}, and the metric reads {measure.grain.entity} alone"
+    if measure.suppressed == "include":
+        return "suppressed: include keeps every row"
+    # ``_filter`` finds a field by its text
+    rest = re.sub(rf"\b{re.escape(measure.grain.entity)}\.\w+\b", "x", concept.predicate)
+    if any(column.table for column in sqlglot.parse_one(rest).find_all(exp.Column)):
+        return "it does not write each field as <entity>.<field>, with no quotes and no spaces"
+    return None
+
+
+def _note_not_applied(layer: Layer, measure: Measure, out: Export) -> None:
+    if (why := _not_applied(layer, measure)) is not None:
+        out.warnings.append(
+            f"metric {measure.id}: the predicate of {measure.applies} is not applied, because "
+            f"{why}; the metric counts the rows it should leave out"
+        )
 
 
 def _call(node: exp.Expr) -> str:
@@ -1150,12 +1189,15 @@ def _over_metrics(
         same = known.get(_call(node), [])
         if not same:
             raise _Refused(_no_measure(node, entity))
-        same = [other for other in same if _predicates(layer, other) == filters]
-        if not same:
+        by_filter = [other for other in same if _predicates(layer, other) == filters]
+        if not by_filter:
+            included = (same[-1].suppressed == "include", measure.suppressed == "include")
+            key = "applies" if included[0] == included[1] else "suppressed"
             raise _Refused(
-                f"the measure of {aggregate} keeps other rows, because its suppressed is another; "
-                "add one with the suppressed of the formula"
+                f"the measure of {aggregate} keeps other rows, because its {key} is another; "
+                f"add one with the {key} of the formula"
             )
+        same = by_filter
         if same[-1].id not in written:
             raise _Refused(
                 f"measure {same[-1].id}, which gives {aggregate}, is not exported; the note on its "
@@ -1214,6 +1256,7 @@ def _derived(
         except _Refused as why:
             out.warnings.append(f"measure {measure.id}: a formula, not exported: {why}")
             continue
+        _note_not_applied(layer, measure, out)
         derived.append(
             {
                 "name": _name(measure.id),

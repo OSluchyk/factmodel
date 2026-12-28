@@ -101,6 +101,21 @@ def test_over_the_year_measure_has_its_own_predicate_and_companion(
     assert withheld.endswith("AS suppressed_oty_cells")
     measure = next(m for m in layer.measures if m.id == "oty_employment_change")
     assert measure.companion == "suppressed_oty_cells"
+    assert measure.applies == "disclosed_oty"
+
+
+def test_the_consumer_takes_the_predicate_of_a_measure_from_the_layer(
+    consumer: tuple[Any, Any],
+) -> None:
+    compile_request, layer = consumer
+    request = _request(measure="oty_employment_change")
+    bare = [m.model_copy(update={"applies": None}) for m in layer.measures]
+    without = compile_request(request, layer.model_copy(update={"measures": bare}))
+    assert "qtrly.oty_disclosure_code IS NULL" not in without.partition(") AS value, ")[0]
+    # no id of a measure or of a concept of that pair in the code
+    code = (QCEW / "consumers" / "measure-sql" / "compile.py").read_text(encoding="utf-8")
+    ids = [m.id for m in layer.measures] + ["disclosed_oty", "suppressed_oty"]
+    assert [name for name in ids if name in code] == []
 
 
 def test_cbsa_kind_agrees_with_the_titles_of_the_committed_area_list(

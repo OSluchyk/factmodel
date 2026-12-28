@@ -16,7 +16,6 @@ import sqlglot
 from sqlglot import exp
 
 from factmodel import probes as probes_module
-from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.core import derived, fan_out
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import harness
@@ -27,6 +26,7 @@ from factmodel.model import uses as layer_uses
 from factmodel.model.loader import Model, inspect_model
 from factmodel.model.types import EvidenceRecord, Layer, LayerEntity, Probe
 from factmodel.probes.build import ROWS_READ, null_rate_contradiction, rows_read
+from factmodel.probes.cited import Citations, dialects, evidence_lists
 from factmodel.probes.intake import in_range
 from factmodel.sync import alignment
 
@@ -209,6 +209,7 @@ class Status:
     active_hazards: list[str] = field(default_factory=list)
     no_row_count: list[str] = field(default_factory=list)
     no_fingerprint: list[str] = field(default_factory=list)
+    not_judged: list[str] = field(default_factory=list)
     layers: list[LayerMeasure] = field(default_factory=list)
     accepted_runs: list[AcceptedRun] = field(default_factory=list)
     versions: list[str] = field(default_factory=list)
@@ -390,6 +391,12 @@ class Status:
             out += [f"  {line}" for line in self.alignments]
         out.append(f"confirmed probe records without a row count: {len(self.no_row_count)}")
         out.append(f"probe records without a probe fingerprint: {len(self.no_fingerprint)}")
+        if self.not_judged:  # only a model that cites such a record has the block
+            out.append(
+                "cited probe records that the gate cannot hold against the fact as it is now, "
+                f"and does not stop: {len(self.not_judged)}"
+            )
+            out += [f"  {item}" for item in self.not_judged]
         out.append(f"hazards (permanent, not issues): {len(self.active_hazards)}")
         out += [f"  {item}" for item in self.active_hazards]
         actions = self.next_actions
@@ -483,6 +490,7 @@ def status(root: Path) -> Status:
     )
     out.no_row_count = no_row_count(model)
     out.no_fingerprint = no_fingerprint(model)
+    out.not_judged = not_judged(model)
     out.layers = measurement(model)
     out.accepted_runs = accepted_runs(root, model)
     out.versions = versions(model)
@@ -572,16 +580,6 @@ def accepted_runs(root: Path, model: Model) -> list[AcceptedRun]:
                 tuple(map(str, listed)) if isinstance(listed, list) else None,
             )
         )
-    return out
-
-
-def _dialects(model: Model) -> dict[str, str]:
-    out = {}
-    for source in model.sources.values():
-        try:
-            out[source.id] = dialect_for(source.engine, source.dialect)
-        except (UnknownDialect, AdapterError):
-            continue  # fact probe generate writes no probe for its entities either
     return out
 
 
@@ -688,6 +686,18 @@ def no_fingerprint(model: Model) -> list[str]:
     )
 
 
+def not_judged(model: Model) -> list[str]:
+    """The cited probe records of which the model does not say whether they are of the fact as
+    it is now, each with its probe and the reason (D-076). The gate does not fail on them."""
+    refs = {
+        ref
+        for f in model.files
+        for _, cited in evidence_lists(f.document.data, [])
+        for ref in cited
+    }
+    return [str(item) for item in Citations(model).not_judged(sorted(refs))]
+
+
 def _read_no_row(probe: Probe, record: EvidenceRecord | None) -> bool:
     """Whether the newest record of the probe says it read no row (D-032)."""
     if record is None or record.measurement is None:
@@ -741,7 +751,7 @@ def _probes(model: Model) -> dict[str, Probe]:
     (one written by hand under another ID tests its fact too)."""
     docs: list[dict[str, Any]]
     docs, _ = probes_module.generate(
-        model.entities, model.sources, _dialects(model), layers=model.layers, existing=model.probes
+        model.entities, model.sources, dialects(model), layers=model.layers, existing=model.probes
     )
     found: dict[str, Probe] = {}
     for doc in docs:

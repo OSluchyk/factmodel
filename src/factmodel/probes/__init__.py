@@ -488,6 +488,13 @@ def written_before(
     return old
 
 
+def null_rate_doc(entity: Entity, address: str, dialect: str) -> dict[str, Any]:
+    """The ``null_rate`` probe of a field, whether or not a layer reads it."""
+    pid, ref = probe_id("null_rate", entity.id, address), f"{entity.id}.{address}"
+    query = build.null_rate(entity.physical_name, address)
+    return _doc("null_rate", pid, entity.id, ref, query, dialect, None, "." in address)
+
+
 def _layer_fields(
     layers: Mapping[str, Layer],
     entities: Mapping[str, Entity],
@@ -516,10 +523,7 @@ def _layer_fields(
                 reason = "nested field on this dialect"
             else:
                 have.add(pid)
-                query = build.null_rate(entity.physical_name, address)
-                probes.append(
-                    _doc("null_rate", pid, entity_id, ref, query, dialect, None, "." in address)
-                )
+                probes.append(null_rate_doc(entity, address, dialect))
                 continue
             if (ref, reason) not in told:
                 told.add((ref, reason))

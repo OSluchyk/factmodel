@@ -48,9 +48,9 @@ def entities_in(expression: str) -> set[str]:
     return {c.table for c in sqlglot.parse_one(expression).find_all(exp.Column) if c.table}
 
 
-def unqualified(expression: str, dialect: str | None = None) -> str:
+def unqualified(expression: str | exp.Expr, dialect: str | None = None) -> str:
     """The expression with entity qualifiers removed (columns of one table)."""
-    tree = sqlglot.parse_one(expression)
+    tree = sqlglot.maybe_parse(expression)
     for col in tree.find_all(exp.Column):
         col.set("table", None)
     return tree.sql(dialect=dialect)

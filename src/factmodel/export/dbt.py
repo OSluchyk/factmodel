@@ -35,7 +35,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
 
 from factmodel import probes, status, vocabulary
 from factmodel.adapters.types import type_class
@@ -112,9 +112,32 @@ def _settle(
         out.warnings.append(f"{name}, {what}: written as {new}, because {why}")
 
 
+def _with_fractions(tree: exp.Expr) -> exp.Expr:
+    """The expression with each ``a / b`` as ``a / 1.0 / b``. In a layer a division keeps its
+    fraction; PostgreSQL drops it between two whole numbers. The 1.0 stands after the left side,
+    which the operator before it has closed already, so nothing is grouped in another way. ``DIV``
+    is another node and stays a division of whole numbers."""
+    tree = tree.copy()
+    for node in list(tree.find_all(exp.Div, exp.SafeDivide)):
+        left = node.this
+        if isinstance(node, exp.SafeDivide) and isinstance(left, exp.Binary):
+            left = exp.Paren(this=left)  # an argument, which no operator has closed
+        node.set("this", exp.Div(this=left, expression=exp.Literal.number("1.0")))
+    return tree
+
+
+def _text_with_fractions(text: str) -> str:
+    """``_with_fractions`` in the text as it is written. A filter goes into the file unparsed, and
+    what sqlglot makes of its other parts is not sure to run where the filter did."""
+    slashes = [t.start for t in sqlglot.tokenize(text) if t.token_type == TokenType.SLASH]
+    for at in reversed(slashes):
+        text = f"{text[:at]}/ 1.0 /{text[at + 1 :]}"
+    return text
+
+
 def _filter(predicate: str, entity: str, name: str, fields: dict[Column, str]) -> str:
     """The predicate over the dimensions of the entity, whose semantic model has the name."""
-    tree_sql = predicate
+    tree_sql = _text_with_fractions(predicate)
     columns = {c for c in joins.parse(predicate).columns if c[0] == entity}
     for _, field in sorted(columns, key=lambda c: -len(c[1])):
         dimension = f"{name}__{fields[name, field]}"
@@ -992,7 +1015,7 @@ def export(model: Model, layer_id: str) -> Export:
                 "name": _name(measure.id),
                 "description": measure.meaning.strip(),
                 "agg": AGG[measure.aggregation],
-                "expr": unqualified(measure.expression),
+                "expr": unqualified(_with_fractions(sqlglot.parse_one(measure.expression))),
                 "config": {"meta": meta},
             }
             metric: dict[str, Any] = {
@@ -1191,7 +1214,7 @@ def _over_metrics(
                 "metric gives one number for many rows; write it inside an aggregate, as in "
                 f"MAX({column.sql()}), and add a measure for that aggregate"
             )
-    return formula.sql(), list(dict.fromkeys(m.name for m in used))
+    return _with_fractions(formula).sql(), list(dict.fromkeys(m.name for m in used))
 
 
 def _derived(

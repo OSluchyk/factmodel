@@ -1,0 +1,194 @@
+"""A division in the dbt export keeps its fraction, as it does in the layer (#235).
+
+In a layer ``a / b`` keeps the fraction. PostgreSQL drops it between two whole numbers, so the text
+of the export has to hold a form that does not. Here the exported text of a measure, a formula and
+a filter runs as SQL over whole numbers, and its number is compared with that of the layer and
+with the value beside the expression.
+"""
+
+import copy
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pytest
+import yaml
+
+from factmodel.equivalence import compare, harness
+from factmodel.export import dbt
+from factmodel.model.loader import Model
+from tests.export.test_dbt_joins import _copy, _notes, _parse
+from tests.export.test_export import LAYERS
+
+LINES = (
+    "(SELECT 1 AS InvoiceLineId, 2 AS Quantity, 3 AS UnitPrice UNION ALL SELECT 2, 3, 2 "
+    "UNION ALL SELECT 3, 2, 5) AS invoice_line"
+)
+Q, P = "invoice_line.Quantity", "invoice_line.UnitPrice"
+UNITS, LINES_N = f"SUM({Q})", "COUNT(invoice_line.InvoiceLineId)"
+MEASURES = {
+    "per_price": (f"{Q} / {P}", 2.566667),
+    "per_half_price": (f"{Q} / ({P} / 2)", 5.133333),
+    "twice_divided": (f"{Q} / {P} / 2", 1.283333),
+    "after_a_product": (f"10 - {Q} * {P} / 4", 24.5),
+    "dear_lines": (f"CASE WHEN {Q} / {P} > 0.5 THEN 1 ELSE 0 END", 2),
+    "safely": (f"SAFE_DIVIDE({Q} + 1, {P})", 3.6),
+}
+FORMULAS = {
+    "units_per_line": (f"{UNITS} / {LINES_N}", 2.333333, ["units", "lines_n"]),
+    "revenue_per_avg": (
+        f"SUM({P} * {Q}) / ({UNITS} / {LINES_N})",
+        9.428571,
+        ["revenue", "units", "lines_n"],
+    ),
+    "of_a_ratio": (f"SUM({Q} / {P}) / {LINES_N}", 0.8555556, ["per_price", "lines_n"]),
+}
+DEAR = f"{Q} / {P} > 0.5"
+FILTERS = {
+    DEAR: 5,
+    f"{Q} / ({P} / 2) > 1.5": 3,
+    f"{Q}/{P} > 0.5 -- not 1/2": 5,
+    f"{P} > 2 AND '1/2' <> '/' AND {Q} / {P} > 0.5": 2,
+}
+ENGINES = [
+    "duckdb",
+    pytest.param(
+        "postgres",
+        marks=pytest.mark.skipif("FACT_PG_DSN" not in os.environ, reason="needs FACT_PG_DSN"),
+    ),
+]
+
+
+def _model(tmp_path: Path, predicate: str | None = None) -> Model:
+    """Chinook with the measures and the formulas, and with a default filter."""
+
+    def layer(data: dict[str, Any]) -> None:
+        revenue = next(m for m in data["measures"] if m["id"] == "revenue")
+        rows = [("units", "sum", Q), ("lines_n", "count", "invoice_line.InvoiceLineId")]
+        rows += [(name, "sum", text) for name, (text, _) in MEASURES.items()]
+        rows += [(name, "none", text) for name, (text, _, _) in FORMULAS.items()]
+        for name, aggregation, text in rows:
+            measure = copy.deepcopy(revenue) | {"id": name, "meaning": name}
+            data["measures"].append(measure | {"aggregation": aggregation, "expression": text})
+        if predicate is not None:
+            concept = {"id": "dear", "meaning": "x", "required": True, "predicate": predicate}
+            data["concepts"].append(concept)
+            (line,) = [e for e in data["entities"] if e["entity"] == "invoice_line"]
+            line["default_filters"] = ["dear"]
+
+    return _copy(tmp_path, "chinook", layer=layer)
+
+
+def _file(model: Model) -> dict[str, Any]:
+    result = dbt.export(model, LAYERS["chinook"])
+    for name in (*MEASURES, *FORMULAS):
+        assert _notes(result, f"measure {name}:") == []
+    doc: dict[str, Any] = yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"])
+    return doc
+
+
+def _measures(doc: dict[str, Any]) -> dict[str, str]:
+    """The aggregate that MetricFlow computes for each measure of the invoice line."""
+    (line,) = [sm for sm in doc["semantic_models"] if sm["name"] == "invoice_line"]
+    return {m["name"]: f"{m['agg'].upper()}({m['expr']})" for m in line["measures"]}
+
+
+def _metrics(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {m["name"]: m for m in doc["metrics"]}
+
+
+def _run(engine: str, sql: str) -> list[tuple[Any, ...]]:
+    if engine == "duckdb":
+        return duckdb.execute(sql).fetchall()
+    rows = harness._fetch(os.environ["FACT_PG_DSN"], sql)
+    assert rows is not None, sql
+    return rows
+
+
+def _same(engine: str, exported: str, layer: str, value: float) -> None:
+    """The exported text as it is, the layer as the harness runs it, and the value, by D-030."""
+    right = _run(engine, compare.render(compare.bind(layer, {}), engine))
+    assert compare.same_rows(_run(engine, exported), right)
+    assert float(right[0][0]) == pytest.approx(value, abs=1e-6)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", MEASURES)
+def test_a_measure_gives_the_number_of_the_layer(tmp_path: Path, name: str, engine: str) -> None:
+    text, value = MEASURES[name]
+    exported = _measures(_file(_model(tmp_path)))[name]
+    _same(engine, f"SELECT {exported} FROM {LINES}", f"SELECT SUM({text}) FROM {LINES}", value)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", FORMULAS)
+def test_a_formula_gives_the_number_of_the_layer(tmp_path: Path, name: str, engine: str) -> None:
+    text, value, reads = FORMULAS[name]
+    doc = _file(_model(tmp_path))
+    params, measures = _metrics(doc)[name]["type_params"], _measures(doc)
+    assert [m["name"] for m in params["metrics"]] == reads
+    inner = ", ".join(f"{measures[metric]} AS {metric}" for metric in reads)
+    exported = f"SELECT {params['expr']} FROM (SELECT {inner} FROM {LINES}) AS metrics"
+    _same(engine, exported, f"SELECT {text} FROM {LINES}", value)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("predicate", FILTERS)
+def test_a_filter_keeps_the_rows_of_the_layer(tmp_path: Path, predicate: str, engine: str) -> None:
+    text = _metrics(_file(_model(tmp_path, predicate)))["units"]["filter"]
+    kept = re.sub(r"{{ Dimension\('invoice_line__(\w+)'\) }}", r"invoice_line.\1", text)
+    assert "Dimension" in text
+    sql = f"SELECT SUM({Q}) FROM {LINES} WHERE "
+    _same(engine, f"{sql}{kept}", f"{sql}{predicate}", FILTERS[predicate])
+
+
+def test_a_division_stays_where_it_is(tmp_path: Path) -> None:
+    result = dbt.export(_model(tmp_path, DEAR), LAYERS["chinook"])
+    _parse(result, "chinook", tmp_path)
+    doc = yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"])
+    measures, metrics = _measures(doc), _metrics(doc)
+    assert measures["per_price"] == "SUM(Quantity / 1.0 / UnitPrice)"
+    assert measures["per_half_price"] == "SUM(Quantity / 1.0 / (UnitPrice / 1.0 / 2))"
+    formula = metrics["revenue_per_avg"]
+    assert formula["type"] == "derived"
+    assert formula["type_params"]["expr"] == "revenue / 1.0 / (units / 1.0 / lines_n)"
+    line = "{{{{ Dimension('invoice_line__{}') }}}}"
+    dear = f"{line.format('quantity')} / 1.0 / {line.format('unitprice')} > 0.5"
+    assert metrics["revenue"]["filter"] == dear
+
+
+def test_the_text_does_not_depend_on_the_engine_of_the_source(tmp_path: Path) -> None:
+    model = _model(tmp_path, DEAR)
+    source = model.entities["invoice_line"].source
+    assert source is not None
+    found = []
+    for engine in ("postgres", "duckdb", "sqlite"):
+        model.sources[source] = model.sources[source].model_copy(
+            update={"engine": engine, "dialect": None}
+        )
+        doc = _file(model)
+        filters = {name: m.get("filter") for name, m in _metrics(doc).items()}
+        formulas = {name: m["type_params"].get("expr") for name, m in _metrics(doc).items()}
+        found.append((_measures(doc), formulas, filters))
+    assert found[0] == found[1] == found[2]
+
+
+@pytest.mark.parametrize(
+    ("text", "written"),
+    [
+        (f"{Q} DIV {P}", "CAST(Quantity / UnitPrice AS BIGINT)"),
+        (f"{Q} % {P}", "Quantity % UnitPrice"),
+        (f"{Q} * {P}", "Quantity * UnitPrice"),
+    ],
+)
+def test_what_is_no_division_with_a_fraction_keeps_its_text(
+    tmp_path: Path, text: str, written: str
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        next(m for m in data["measures"] if m["id"] == "revenue")["expression"] = text
+
+    result = dbt.export(_copy(tmp_path, "chinook", layer=layer), LAYERS["chinook"])
+    doc = yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"])
+    assert _measures(doc)["revenue"] == f"SUM({written})"

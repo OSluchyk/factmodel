@@ -92,5 +92,6 @@ The records were curated once, for the first public release; the development his
 | [D-068](D-068-each-read-of-a-picked-entity-needs-the-join.md) | Each read of a picked entity needs the join for itself | accepted | 2026-12-25 |
 | [D-069](D-069-the-dbt-export-makes-the-join-that-picks-a-version.md) | The dbt export makes the join that picks a version in a dbt model | accepted | 2026-12-26 |
 | [D-070](D-070-null-rate-counts-that-contradict-count-nothing.md) | A null_rate record whose counts contradict each other counts nothing | accepted | 2026-12-26 |
+| [D-074](D-074-one-to-one-against-its-own-counts.md) | A one_to_one relationship is held against its own counts | accepted | 2026-12-28 |
 
 D-003 and D-008 were withdrawn before the first release.

@@ -78,6 +78,7 @@ SECOND = "gate/test_second_path.py"
 REPEATED = "equivalence/test_repeated_reference.py"
 UNANSWERED = "gate/test_unanswered_repeat.py"
 OTHER_GRAIN = "gate/test_unanswered_grain.py"
+ONE_TO_ONE = "gate/test_contradicted_one_to_one.py"
 DROPPED = "equivalence/test_dropped_reference.py"
 DROPPED_GRID = "equivalence/test_dropped_grid.py"
 NO_ROW = "equivalence/test_reference_read_no_row.py"
@@ -479,6 +480,14 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
+        "In each `reviewed` layer no join declared `one_to_one` whose `join_match` record "
+        "counts more source rows with a partner than target rows with one.",
+        "layers",
+    ): (
+        "contradicted_one_to_one",
+        [f"{ONE_TO_ONE}::test_the_wrong_total_is_proven_and_only_this_code_stops_it"],
+    ),
+    (
         "For each `reviewed` layer an accepted run that counts as passed no item whose "
         "reference joins an entity it reads no field of, by an inner join that the model does "
         "not show to keep every row.",
@@ -808,6 +817,25 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{OTHER_GRAIN}::test_a_wrong_count_the_rule_does_not_see",
         f"{OTHER_GRAIN}::test_a_hazard_about_something_else_passes",
         f"{OTHER_GRAIN}::test_a_draft_is_not_stopped_and_fact_status_lists_it",
+    ],
+    (
+        "That a join declared `one_to_one` meets one source row for each target row.",
+        "The gate compares this promise only with the counts of the `join_match` record "
+        "that speaks for the relationship (D-074). A relationship without usable counts is "
+        "not checked: a `not checked` line names it for a `reviewed` layer. Equal counts "
+        "pass and are no proof by themselves: two source rows and two target rows of one "
+        "key count the same, and each meets two. They prove the promise only together with "
+        "a `fan_out` result in range on the same data. A layer that is not `reviewed` "
+        "passes with counts that contradict it.",
+        "Run the `join_match` and `fan_out` probes of the relationship on the same data and"
+        " take both results in. `fact status` names each `one_to_one` relationship that its"
+        " counts contradict, of a draft too, and each one of a layer that could not be "
+        "compared.",
+    ): [
+        f"{ONE_TO_ONE}::test_counts_that_cannot_be_compared_are_named_and_stop_nothing",
+        f"{ONE_TO_ONE}::test_equal_counts_where_both_ends_repeat_pass",
+        f"{ONE_TO_ONE}::test_it_stops_no_true_declaration_and_equal_counts_prove_it_only_with_a_fan_out",
+        f"{ONE_TO_ONE}::test_a_draft_is_not_stopped_and_fact_status_names_the_join",
     ],
     (
         "That the consumer's own SQL repeats no rows.",

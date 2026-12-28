@@ -318,35 +318,43 @@ NESTED = {"name": "from", "path": "ctx.from", "type": "INTEGER", "nullable": Fal
 
 
 @pytest.mark.parametrize(
-    ("primary", "unique", "fields", "said"),
+    ("primary", "unique", "fields", "declared"),
     [
-        ([["ctx.from"]], None, ["sk"], "not checked"),
-        ([["person_id", "ctx.from"]], None, ["person_id"], "not checked"),
-        ([["ctx.from"]], [["person_id", "ctx.from"]], ["person_id"], "not checked"),
-        ([["ctx.from"]], [["sk"]], ["sk"], "names a version"),
-        ([["ctx.from"]], [["sk"]], ["person_id"], "which are: (sk)"),
+        (["ctx.from"], None, ["sk"], "(ctx.from)"),
+        (["person_id", "ctx.from"], None, ["person_id"], "(person_id, ctx.from)"),
+        (
+            ["ctx.from"],
+            [["person_id", "ctx.from"]],
+            ["person_id"],
+            "(ctx.from) or (person_id, ctx.from)",
+        ),
+        (["ctx.from"], [["sk"]], ["person_id"], "(ctx.from) or (sk)"),
+        (["ctx.from"], [["sk"]], ["sk"], None),
+        (["ctx.from"], [["sk"]], ["ctx.from"], None),
+        (["ctx.from"], None, ["ctx.from"], None),
+        (["person_id", "ctx.from"], None, ["ctx.from", "person_id"], None),
     ],
 )
-def test_a_key_on_a_nested_field_cannot_be_named_by_a_grain(
+def test_a_grain_names_a_key_on_a_nested_field_by_its_path(
     tmp_path: Path,
-    primary: list[list[str]],
+    primary: list[str],
     unique: list[list[str]] | None,
     fields: list[str],
-    said: str,
+    declared: str | None,
 ) -> None:
-    """``grain.fields`` takes a name and no path (D-050). Where every key holds a path no grain
-    could pass, so the gate does not ask, and says so."""
+    """A nested key is asked for as any other, and no ``not checked`` line stands for it
+    (D-077)."""
     root = _history(tmp_path)
     _change(root, PERSON, lambda d: d["fields"].append(NESTED | {"meaning": "The first day."}))
-    _keys(primary=primary[0], unique=unique)(root)
+    _keys(primary=primary, unique=unique)(root)
     _change(root, HISTORY, lambda d: d.update(measures=[_at(fields)]))
     found = _issues(root)
-    lines = [n for n in run_gate(root).not_checked if "names a version of 'person'" in n.what]
-    assert len(lines) == (1 if said == "not checked" else 0)
-    if said.startswith("which"):
-        assert [code for code, _ in found] == ["version_grain"] and found[0][1].endswith(said)
-    else:
+    assert not [n for n in run_gate(root).not_checked if "names a version" in n.what]
+    if declared is None:
         assert found == []
+    else:
+        assert [code for code, _ in found] == ["version_grain"]
+        assert found[0][1].endswith(f"which are: {declared}")
 
 
 def test_a_key_with_stated_duplicates_is_taken_as_declared(tmp_path: Path) -> None:

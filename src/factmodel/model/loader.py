@@ -679,6 +679,12 @@ class _Checker:
             if self._need_entity(name, doc, ["measures", i, "grain", "entity"], entity):
                 for j, fld in enumerate(grain.get("fields", []) or []):
                     self._need_field(name, doc, ["measures", i, "grain", "fields", j], entity, fld)
+                for j, rollup in enumerate(measure.get("rollups", []) or []):
+                    fld = rollup.get("field")
+                    # any other name that is no field is no grain field either: ``bad_rollup``
+                    if isinstance(fld, str) and ("." in fld or fld in self.nested.get(entity, {})):
+                        loc: list[str | int] = ["measures", i, "rollups", j, "field"]
+                        self._need_field(name, doc, loc, entity, fld)
         for loc, ref in refs:
             if isinstance(ref, str):
                 entity, _, address = ref.partition(".")

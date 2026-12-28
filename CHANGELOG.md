@@ -4,6 +4,14 @@ Newest first. Every entry says what changed and why.
 
 ## Unreleased
 
+- **A measure names a nested field in its grain, by its path (D-077, #228).** The key of an entity may be `[ctx.user_id, ctx.since]` (D-050), and a measure could not state that grain. `[user_id, since]` failed with the advice to write the path, the path failed the schema, and a field that is no key passed. Now `grain.fields` and the `field` of a rollup take the path, as the keys do.
+
+  In a layer that reads every version of an entity (`rows: all_versions`) the grain must name a version, and the gate now asks that of a nested key too: `version_grain` names each declared key by its paths. The `not checked` line that stood for nested keys is gone.
+
+  The `rollup` probe of such a grain reads the path one segment at a time (`c.ctx.code`). It is written only for a dialect that reads nested paths; for any other `fact probe generate` lists the hierarchy as skipped, with the reason `nested field on this dialect`. Over a hierarchy that itself joins on nested fields the probe named a column that is not there; now it reads the field of the rollup, as over any other.
+
+  What changes for a model that exists: nothing for one on a release. A layer on the unreleased `rows: all_versions` whose grain is no key, over an entity with nested keys only, passed with the `not checked` line and now fails. Schemas stay 2.6.0. The columns of a `values_table` still take no path.
+
 - **CI shares the tests among four machines.** The suite ran on one machine and took 18 to 35 minutes, nearly all of the time a pull request waited. Now the job `tests` runs four parts at once, `static` runs the checks that need no test, and `check` passes only when both passed, so its name and its meaning stay. The part of a test comes from its id (`FACT_TEST_PART=2/4`, `tests/parts_plugin.py`), so each test runs in exactly one part and a new test needs no entry. A change needs only the tests of what it touches before it is pushed: the whole suite runs on the pull request, and the work is done when `check` passed there.
 
 - **`fact equivalence run --results` names the line it cannot read.** A script that is stopped in the middle, or a message of the database shell in its output, leaves a line that is not JSON, and the command ended in a Python traceback that named neither the file nor the line. The same happened for a line that is not UTF-8 text, a number of more than 4,300 digits, and an `item` or `reference` that is not a text. Now the command stops with exit 1 and one message, such as `results.jsonl: line 3 is not JSON`, and the report and the last run stay as they are. The number is that of the line in the file, blank lines counted.

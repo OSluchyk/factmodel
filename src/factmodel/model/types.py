@@ -635,7 +635,7 @@ class Concept(Strict):
 
 class MeasureGrain(Strict):
     entity: Slug
-    fields: Annotated[list[FieldName], Field(min_length=1), Unique]
+    fields: Annotated[list[FieldAddress], Field(min_length=1), Unique]
 
 
 class MeasureTime(Strict):
@@ -645,7 +645,7 @@ class MeasureTime(Strict):
 
 class Rollup(Strict):
     hierarchy: RelationshipRef
-    field: FieldName
+    field: FieldAddress
     suppressed: Slug | None = None
 
 

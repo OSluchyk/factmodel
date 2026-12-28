@@ -540,6 +540,11 @@
       "description": "A free map for adopters; never read by the core.",
       "type": "object"
     },
+    "field_address": {
+      "description": "A field's name, or its dotted path when nested.",
+      "type": "string",
+      "pattern": "^[^\\s.]+(\\.[^\\s.]+)*$"
+    },
     "field_name": {
       "description": "An engine column name or one segment of a nested path.",
       "type": "string",
@@ -595,7 +600,7 @@
           ]
         },
         "grain": {
-          "description": "The entity, or its role, that a result row is at, and its key fields.",
+          "description": "The entity, or its role, that a result row is at, and its key fields, a nested field by its path.",
           "type": "object",
           "additionalProperties": false,
           "required": [
@@ -611,7 +616,7 @@
               "minItems": 1,
               "uniqueItems": true,
               "items": {
-                "$ref": "#/$defs/field_name"
+                "$ref": "#/$defs/field_address"
               }
             }
           }
@@ -671,8 +676,8 @@
                 "$ref": "#/$defs/relationship_ref"
               },
               "field": {
-                "description": "The grain field that holds the hierarchy's code.",
-                "$ref": "#/$defs/field_name"
+                "description": "The grain field that holds the hierarchy's code, as the grain names it.",
+                "$ref": "#/$defs/field_address"
               },
               "suppressed": {
                 "description": "The layer concept whose predicate marks a suppressed row.",

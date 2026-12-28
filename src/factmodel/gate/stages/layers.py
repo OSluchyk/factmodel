@@ -606,12 +606,9 @@ def _not_versions(model: Model, layer: Layer, item: LayerEntity) -> str | None:
     )
 
 
-def _grain_keys(entity: Entity) -> list[list[str]] | None:
-    """The declared keys of an entity that ``grain.fields`` can name, or None when it has keys
-    and each holds a nested field: a grain takes a name and no path (D-050)."""
-    keys = [key for key in (entity.keys.primary, *(entity.keys.unique or [])) if key]
-    named = [key for key in keys if not any("." in address for address in key)]
-    return named if named or not keys else None
+def _declared_keys(entity: Entity) -> list[list[str]]:
+    """The declared keys of an entity, a nested field by its path as ``grain.fields`` names it."""
+    return [key for key in (entity.keys.primary, *(entity.keys.unique or [])) if key]
 
 
 def _check(ctx: GateContext, given: Layer, path: str) -> Iterator[LoadIssue]:
@@ -737,12 +734,8 @@ def _check(ctx: GateContext, given: Layer, path: str) -> Iterator[LoadIssue]:
             yield from within(["measures", i, "grain", "entity"], f"{measure.grain.entity}.x")
         entity = model.entities.get(measure.grain.entity)
         if entity is not None and entity.id in every_version:
-            keys = _grain_keys(entity)
-            if keys is None:
-                what = f"that the grain of {measure.id!r} names a version of {entity.id!r} (D-063)"
-                why = "each declared key of it holds a nested field, and a grain names no path"
-                ctx.skip(STAGE, path, what, why)
-            elif not any(set(key) <= set(measure.grain.fields) for key in keys):
+            keys = _declared_keys(entity)
+            if not any(set(key) <= set(measure.grain.fields) for key in keys):
                 declared = " or ".join(f"({', '.join(key)})" for key in keys) or "none"
                 message = (
                     f"the grain of {measure.id!r} holds no declared key of {entity.id!r}, which "

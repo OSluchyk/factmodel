@@ -32,6 +32,20 @@ ACCEPTED = Path("equivalence") / "accepted.json"
 OUTCOMES = ("pass", "fail", "error", "empty")
 NOT_TOLD = "the run could not tell whether the reference read a row"
 EXPECTED_EMPTY = "the item expects an empty answer and the reference read a row"
+# the counts the script prints for an item: the rows of each side and, where it compares the rows
+# of ``same_rows``, the distinct rows of each side the other does not hold the same number of
+# times. A script written before those two counted distinct rows only, under OLD_COUNTS.
+ROW_COUNTS = ("consumer_rows", "reference_rows")
+UNMATCHED = ("consumer_unmatched", "reference_unmatched")
+OLD_COUNTS = ("only_consumer", "only_reference")
+OLD_SCRIPT = (
+    "an older script made this result and did not count repeated rows; "
+    "write the script again with fact equivalence script and run it"
+)
+NOT_COMPARED = (
+    "the script cannot tell whether the rows are the same: the SQL of the {} does not say how "
+    "many columns it returns (SELECT *)"
+)
 PROVING_MODES = ("same_rows", "same_predicate")  # D-021: equal counts do not prove answers
 DEFAULT_THRESHOLD = 0.9
 
@@ -779,17 +793,41 @@ def _measured(fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | Non
             return ItemResult(item.id, item.mode, "error", "SQL does not parse")
         return ItemResult(item.id, item.mode, "pass" if same else "fail", "predicate")
     m = (row or {}).get("measurement")
-    keys = ["consumer_rows", "reference_rows"]
-    if item.mode == "same_rows":
-        keys += ["only_consumer", "only_reference"]
-    if not isinstance(m, dict) or not all(_count(m.get(k)) for k in keys):
+    if not isinstance(m, dict) or not all(_count(m.get(k)) for k in ROW_COUNTS):
         return ItemResult(item.id, item.mode, "error", _no_result(fn, item, s))
-    counts = Counter({k: int(m[k]) for k in keys})
-    same = counts["consumer_rows"] == counts["reference_rows"]
+    mine, theirs = (int(m[k]) for k in ROW_COUNTS)
+    same = mine == theirs
     if item.mode == "same_rows":
-        same = same and counts["only_consumer"] == 0 and counts["only_reference"] == 0
-    detail = f"{counts['consumer_rows']} vs {counts['reference_rows']} rows"
+        if all(_count(m.get(k)) for k in OLD_COUNTS) and not any(k in m for k in UNMATCHED):
+            return ItemResult(item.id, item.mode, "error", OLD_SCRIPT)
+        widths = _widths(fn, item, s)
+        if widths is None:
+            return ItemResult(item.id, item.mode, "error", _no_result(fn, item, s))
+        if None not in widths and widths[0] == widths[1]:
+            if not all(_count(m.get(k)) for k in UNMATCHED):
+                return ItemResult(item.id, item.mode, "error", "no result")
+            same = same and all(int(m[k]) == 0 for k in UNMATCHED)
+        elif same and mine > 0:  # no rows are the same rows, whatever their columns
+            if None in widths:
+                sides = zip(("consumer", "reference"), widths, strict=True)
+                unknown = " and of the ".join(side for side, width in sides if width is None)
+                return ItemResult(item.id, item.mode, "error", NOT_COMPARED.format(unknown))
+            same = False
+    detail = f"{mine} vs {theirs} rows"
     return ItemResult(item.id, item.mode, "pass" if same else "fail", detail)
+
+
+def _widths(fn: Compile, item: CorpusItem, s: Setup) -> tuple[int | None, int | None] | None:
+    """The number of columns of the consumer's SQL and of the reference, as the script read
+    them; None when there is no SQL that parses."""
+    try:
+        sql = _compile(fn, item, s.layer)
+        if sql is None:
+            return None
+        mine, theirs = (compare.width(compare.bind(q, s.tables)) for q in (sql, item.reference))
+        return mine, theirs
+    except Exception:  # SQL sqlglot cannot parse
+        return None
 
 
 def _no_result(fn: Compile, item: CorpusItem, s: Setup) -> str:
@@ -1100,7 +1138,8 @@ def script(
     root: Path, model: Model, layer_id: str, dialect: str, corpus: Path | None = None
 ) -> str:
     """A shell script that runs both sides of every executable item on a live engine and prints
-    counts only: rows on each side and rows only one side has (EXCEPT, so duplicates collapse)."""
+    counts only: the rows on each side and, for ``same_rows``, the distinct rows of each side that
+    the other does not hold the same number of times."""
     s = setup(root, model, layer_id, corpus)
     fn = load_compile(root, s.consumer)
     default = vocabulary.text_map("dialect_runner").get(dialect)
@@ -1138,7 +1177,6 @@ def script(
         "  fi",
         "}",
     ]
-    keys = ["consumer_rows", "reference_rows", "only_consumer", "only_reference"]
 
     def quote(query: str, names: list[str]) -> str:
         if strategy is not None:
@@ -1164,16 +1202,14 @@ def script(
         if not parsed:
             continue  # said above; fact equivalence run --results reads the item as an error
         try:
-            query = compare.render(
-                compare.count_query(
-                    compare.bind(sql, s.tables), compare.bind(item.reference, s.tables)
-                ),
-                dialect,
+            counts = compare.count_query(
+                compare.bind(sql, s.tables), compare.bind(item.reference, s.tables), item.mode
             )
+            query = quote(compare.render(counts, dialect), counts.named_selects)
         except Exception:  # SQL sqlglot cannot parse
             lines.append(f"# {item.id}: the consumer's SQL does not parse")
             continue
-        lines.append(f"run_item {item.id} {quote(query, keys)}")
+        lines.append(f"run_item {item.id} {query}")
     return "\n".join(lines) + "\n"
 
 

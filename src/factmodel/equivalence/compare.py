@@ -30,9 +30,26 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     return tree
 
 
-def count_query(mine: exp.Expr, theirs: exp.Expr) -> exp.Select:
-    """Counts only: rows on each side, and rows only one side has (EXCEPT, so duplicates
-    collapse). Built as an AST so every dialect gets its own set-operation syntax."""
+def width(tree: exp.Expr) -> int | None:
+    """The number of columns a query returns, or None when its SQL does not say: it selects ``*``
+    or ``COLUMNS(...)``, or puts two queries together by the names of their columns."""
+    if isinstance(tree, exp.Subquery):
+        return width(tree.this)
+    if isinstance(tree, exp.SetOperation):
+        left = width(tree.this)
+        return left if left == width(tree.expression) and not tree.args.get("by_name") else None
+    if not isinstance(tree, exp.Select) or not tree.selects:
+        return None
+    if any(column.is_star or column.find(exp.Columns) for column in tree.selects):
+        return None
+    return len(tree.selects)
+
+
+def count_query(mine: exp.Expr, theirs: exp.Expr, mode: str = "same_rows") -> exp.Select:
+    """Counts only: the rows on each side and, for ``same_rows`` on two sides of one known width,
+    the distinct rows of each side that the other does not hold the same number of times. Where a
+    width is not known or the two differ, no query compares the rows, and the reader of the
+    counts decides. Built as an AST so every dialect gets its own set-operation syntax."""
 
     def wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
         return exp.Subquery(this=source.copy(), alias=exp.TableAlias(this=exp.to_identifier(alias)))
@@ -42,16 +59,32 @@ def count_query(mine: exp.Expr, theirs: exp.Expr) -> exp.Select:
         return exp.Subquery(this=inner)
 
     def side(source: exp.Expr, alias: str) -> exp.Select:
-        # an operand of EXCEPT is a plain SELECT: a side that starts with WITH stays valid
+        # an operand of a set operation is a plain SELECT: a side that starts with WITH stays valid
         return exp.select(exp.Star()).from_(wrapped(source, alias))
 
-    only_mine = exp.except_(side(mine, "m"), side(theirs, "t"), distinct=True)
-    only_theirs = exp.except_(side(theirs, "t"), side(mine, "m"), distinct=True)
-    return exp.select(
+    query = exp.select(
         exp.alias_(count(mine, "c"), "consumer_rows"),
         exp.alias_(count(theirs, "r"), "reference_rows"),
-        exp.alias_(count(only_mine, "d"), "only_consumer"),
-        exp.alias_(count(only_theirs, "e"), "only_reference"),
+    )
+    columns = width(mine)
+    if mode != "same_rows" or columns is None or columns != width(theirs):
+        return query
+
+    def grouped(source: exp.Expr, other: exp.Expr) -> exp.Select:
+        # no row of the other side, but its types: two values that are one value in the common
+        # type of a column are counted together, as EXCEPT compares them
+        none = side(other, "o").where(exp.false())
+        typed = exp.union(side(source, "s"), none, distinct=False)
+        rows = exp.select(exp.Star(), exp.alias_(exp.Count(this=exp.Star()), "times"))
+        return rows.from_(wrapped(typed, "g")).group_by(
+            *(exp.Literal.number(i) for i in range(1, columns + 1))
+        )
+
+    only_mine = exp.except_(grouped(mine, theirs), grouped(theirs, mine), distinct=True)
+    only_theirs = exp.except_(grouped(theirs, mine), grouped(mine, theirs), distinct=True)
+    return query.select(
+        exp.alias_(count(only_mine, "d"), "consumer_unmatched"),
+        exp.alias_(count(only_theirs, "e"), "reference_unmatched"),
     )
 
 

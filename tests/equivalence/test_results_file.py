@@ -60,7 +60,7 @@ def _refused(root: Path, content: bytes, message: str) -> None:
 def _counts(consumer_rows: str, reference_rows: str = "1") -> bytes:
     return (
         f'{{"item": "{ITEM}", "measurement": {{"consumer_rows": {consumer_rows}, '
-        f'"reference_rows": {reference_rows}, "only_consumer": 0, "only_reference": 0}}}}'
+        f'"reference_rows": {reference_rows}, "consumer_unmatched": 0, "reference_unmatched": 0}}}}'
     ).encode()
 
 

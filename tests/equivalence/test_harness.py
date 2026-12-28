@@ -428,16 +428,30 @@ def test_a_second_run_writes_no_file(tmp_path: Path) -> None:
     ("item", "measurement", "outcome"),
     [
         ("total-2024", {}, "error"),
-        ("total-2024", {"consumer_rows": 2, "only_consumer": 0, "only_reference": 0}, "error"),
-        ("total-2024", {"consumer_rows": 2, "reference_rows": 2, "only_consumer": 0}, "error"),
         (
             "total-2024",
-            {"consumer_rows": 2, "reference_rows": 2, "only_consumer": 0, "only_reference": -1},
+            {"consumer_rows": 2, "consumer_unmatched": 0, "reference_unmatched": 0},
+            "error",
+        ),
+        ("total-2024", {"consumer_rows": 2, "reference_rows": 2, "consumer_unmatched": 0}, "error"),
+        (
+            "total-2024",
+            {
+                "consumer_rows": 2,
+                "reference_rows": 2,
+                "consumer_unmatched": 0,
+                "reference_unmatched": -1,
+            },
             "error",
         ),
         (
             "total-2024",
-            {"consumer_rows": 2, "reference_rows": 2, "only_consumer": 0, "only_reference": 0},
+            {
+                "consumer_rows": 2,
+                "reference_rows": 2,
+                "consumer_unmatched": 0,
+                "reference_unmatched": 0,
+            },
             "pass",
         ),
         ("count-2025", {}, "error"),

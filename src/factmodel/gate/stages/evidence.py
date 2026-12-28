@@ -54,9 +54,14 @@ def run(ctx: GateContext) -> list[LoadIssue]:
                 hint = HINTS["retracted_only"]
                 issues.append(ctx.issue(STAGE, "retracted_only", name, location, message, hint))
             for item in citations.outdated(known):
-                code = "probe_changed" if item.gone is None else "probe_gone"
-                message, hint = _message(item), HINTS[code]
-                issues.append(ctx.issue(STAGE, code, name, location, message, hint))
+                message = _message(item)
+                if item.gone is None:
+                    hint = HINTS["probe_changed"]
+                    issue = ctx.issue(STAGE, "probe_changed", name, location, message, hint)
+                else:
+                    hint = HINTS["probe_gone"]
+                    issue = ctx.issue(STAGE, "probe_gone", name, location, message, hint)
+                issues.append(issue)
         issues += list(_non_finite(ctx, name, doc.data))
     return issues
 

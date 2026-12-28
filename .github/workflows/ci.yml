@@ -1,8 +1,9 @@
 name: ci
 
 # One run per commit (CONTRIBUTING.md, "From a change to a release"):
-# - a pull request runs `check` on each push to its branch; a pushed branch runs nothing more;
-# - a push to main runs `check` on the merge commit, the commit a release tags;
+# - a pull request runs `static`, `tests` and `check` on each push to its branch; a pushed
+#   branch runs nothing more;
+# - a push to main runs the same on the merge commit, the commit a release tags;
 # - a tag runs nothing: the release block tags a commit of main whose run passed.
 # The heavy runs (every word as a name, every issue code, the newest dependencies) run each
 # night and on demand (Actions, ci, Run workflow), not on each pull request.
@@ -22,26 +23,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
+  # A commit is good when `check` passed. It is the last job, and the only one a reader needs.
+  static:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    services:
-      # Reference engine for the PostgreSQL tests (D-011): synthetic rows only, no password.
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s
-          --health-retries 30
-    env:
-      FACT_PG_DSN: postgresql://postgres@localhost:5432/postgres
-      # tests/examples/test_tpch.py builds TPC-H at scale factor 0.01 here.
-      # Scale factor 1 is the example's documented run (examples/tpch/README.md) and is
-      # reproduced locally with examples/tpch/scripts/reproduce.sh.
-      FACT_TPCH_SF: "0.01"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # every action is pinned by commit, its version in the comment (Dependabot keeps them current)
@@ -56,21 +41,6 @@ jobs:
         run: uv run ruff format --check .
       - name: Types
         run: uv run mypy src
-      # the shell that runs a rendered DuckDB probe script, named by version and digest
-      - name: DuckDB shell
-        run: |
-          scripts/ci/duckdb-shell.sh "$RUNNER_TEMP/duckdb-shell"
-          echo "$RUNNER_TEMP/duckdb-shell" >> "$GITHUB_PATH"
-      # the whole suite, examples on PostgreSQL and DuckDB included, on every core of the runner;
-      # -rs names each skipped test and why
-      - name: Tests
-        run: uv run pytest -q -n auto -rs
-        env:
-          # the job provides every tool a test asks for, so a skip fails unless the test is
-          # marked as one that waits for a variable (tests/skips_plugin.py)
-          FACT_REQUIRE_TOOLS: "1"
-          DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
-          DO_NOT_TRACK: "1"
       - name: Build and check the package
         run: uv build && uv run twine check dist/*
       - name: Documentation site
@@ -83,6 +53,70 @@ jobs:
         run: uv run fact check --root examples/qcew
       - name: TPC-H gate
         run: uv run fact check --root examples/tpch
+
+  # The whole suite, examples on PostgreSQL and DuckDB included, shared among four machines
+  # (tests/parts_plugin.py). Each part runs on every core of its machine.
+  tests:
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false  # a failure in one part does not hide those in the others
+      matrix:
+        part: [1, 2, 3, 4]
+    services:
+      # Reference engine for the PostgreSQL tests (D-011): synthetic rows only, no password.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 3s
+          --health-retries 30
+    env:
+      FACT_TEST_PART: ${{ matrix.part }}/4
+      FACT_PG_DSN: postgresql://postgres@localhost:5432/postgres
+      # tests/examples/test_tpch.py builds TPC-H at scale factor 0.01 here.
+      # Scale factor 1 is the example's documented run (examples/tpch/README.md) and is
+      # reproduced locally with examples/tpch/scripts/reproduce.sh.
+      FACT_TPCH_SF: "0.01"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: uv sync --locked
+      # the shell that runs a rendered DuckDB probe script, named by version and digest
+      - name: DuckDB shell
+        run: |
+          scripts/ci/duckdb-shell.sh "$RUNNER_TEMP/duckdb-shell"
+          echo "$RUNNER_TEMP/duckdb-shell" >> "$GITHUB_PATH"
+      # -rs names each skipped test and why
+      - name: Tests
+        run: uv run pytest -q -n auto -rs
+        env:
+          # the job provides every tool a test asks for, so a skip fails unless the test is
+          # marked as one that waits for a variable (tests/skips_plugin.py)
+          FACT_REQUIRE_TOOLS: "1"
+          DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+          DO_NOT_TRACK: "1"
+
+  check:
+    # without the condition a failed job would skip this one, and a skipped job counts as passed
+    if: "!cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request')"
+    needs: [static, tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job of the commit passed
+        run: |
+          echo "static: $STATIC, tests: $TESTS"
+          [ "$STATIC" = success ]
+          [ "$TESTS" = success ]
+        env:
+          STATIC: ${{ needs.static.result }}
+          TESTS: ${{ needs.tests.result }}
 
   # The locked suite with PostgreSQL and the grids: every word of the language as a name
   # (FACT_NAME_GRID) and every issue code produced by a test (FACT_ALL_CODES).
@@ -117,7 +151,7 @@ jobs:
       - name: Tests with the grids
         run: uv run pytest -q -n auto -rs
         env:
-          # as in `check`: a skip fails unless the test waits for a variable
+          # as in `tests`: a skip fails unless the test waits for a variable
           FACT_REQUIRE_TOOLS: "1"
           DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
           DO_NOT_TRACK: "1"

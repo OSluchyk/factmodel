@@ -185,7 +185,7 @@ def test_the_installed_package_runs_the_gate_the_fingerprint_and_the_ddl_reader(
 
 
 def test_ci_checks_the_wheel_and_the_sdist() -> None:
-    (step,) = [s for s in _flow("ci.yml")["jobs"]["check"]["steps"] if "twine" in s.get("run", "")]
+    (step,) = [s for s in _flow("ci.yml")["jobs"]["static"]["steps"] if "twine" in s.get("run", "")]
     assert step["run"] == "uv build && uv run twine check dist/*"
 
 
@@ -211,16 +211,18 @@ def test_ci_runs_once_per_commit() -> None:
     assert group.startswith("ci-${{ github.event_name }}-")
 
 
-def test_the_pull_request_job_is_the_locked_suite_with_postgresql_and_the_gates() -> None:
-    job = _flow("ci.yml")["jobs"]["check"]
-    assert job["if"] == "github.event_name == 'push' || github.event_name == 'pull_request'"
+def test_a_pull_request_runs_the_locked_suite_with_postgresql_and_the_gates() -> None:
+    jobs = _flow("ci.yml")["jobs"]
+    static, job = jobs["static"], jobs["tests"]
+    for each in (static, job):
+        assert each["if"] == "github.event_name == 'push' || github.event_name == 'pull_request'"
+        assert _step(each, "Install")["run"] == "uv sync --locked"
     assert "postgres" in job["services"] and "FACT_PG_DSN" in job["env"]
-    assert _step(job, "Install")["run"] == "uv sync --locked"
     tests = _step(job, "Tests")
     assert tests["run"] == "uv run pytest -q -n auto -rs"
     # the grids are the night's
     assert "FACT_NAME_GRID" not in str(job) and "FACT_ALL_CODES" not in str(job)
-    runs = _runs(job)
+    runs = _runs(static)
     for example in ("chinook", "qcew", "tpch"):
         assert f"uv run fact check --root examples/{example}" in runs
     assert "mkdocs build --strict" in runs

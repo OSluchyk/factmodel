@@ -285,6 +285,9 @@ def _tests(job: Any) -> Any:
 
 
 def _env(job: Any) -> dict[str, str]:
+    """The variables a job gives its tests: none when it runs no test."""
+    if not any("pytest" in s.get("run", "") for s in job["steps"]):
+        return {}
     return {**job.get("env", {}), **_tests(job).get("env", {})}
 
 
@@ -313,8 +316,9 @@ def provided(job: Any) -> set[str]:
 
 def test_every_job_names_its_skipped_tests() -> None:
     jobs = _jobs()
-    assert set(jobs) == {"check", "heavy", "fresh"}
-    for name, job in jobs.items():
+    assert set(jobs) == {"static", "tests", "check", "heavy", "fresh"}
+    for name in ("tests", "heavy", "fresh"):
+        job = jobs[name]
         assert re.search(r"pytest -q -n auto -rs$", _tests(job)["run"]), name
 
 
@@ -322,7 +326,7 @@ def test_a_job_that_requires_the_tools_provides_each_of_them() -> None:
     jobs = _jobs()
     requiring = {n for n, job in jobs.items() if skips_plugin.VARIABLE in _env(job)}
     # the two jobs on the locked dependencies; `fresh` has no PostgreSQL and reports only
-    assert requiring == {"check", "heavy"}
+    assert requiring == {"tests", "heavy"}
     needed = {p for p in REASONS.values() if p in PROVIDERS}
     assert needed == PROVIDERS
     for name in sorted(requiring):
@@ -336,7 +340,7 @@ def test_a_job_that_requires_the_tools_provides_each_of_them() -> None:
 def test_a_job_that_loses_a_provider_is_seen() -> None:
     """The check above is not true of any workflow: a job that loses a step or its service, or
     that gets its shell after the tests, is told apart."""
-    job = _jobs()["check"]
+    job = _jobs()["tests"]
     assert provided(job) == PROVIDERS
     (shell,) = [s for s in job["steps"] if s.get("name") == "DuckDB shell"]
     others = [s for s in job["steps"] if s is not shell]

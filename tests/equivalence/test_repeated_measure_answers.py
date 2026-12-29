@@ -180,7 +180,7 @@ def test_the_qcew_layer_answers_its_own_area_join_and_the_other() -> None:
     which holds many rows for an area: H-0003 says so, and answers that join alone."""
     model = load_model(ROOT / "examples" / "qcew")
     found = fan_out.answers(model, model.layers["employment-wages"])
-    assert len(found) == 18 and len({a.measure for a in found}) == 9
+    assert len(found) == 20 and len({a.measure for a in found}) == 10
     quarterly = {a.measure for a in found} - {"suppressed_cells_annual"}
     assert {(a.measure, a.join, a.multiplier, a.text) for a in found} == {
         *(
@@ -290,15 +290,15 @@ def test_status_counts_the_pairs_with_no_answer(tmp_path: Path) -> None:
 
 
 def test_the_headline_counts_pairs_not_measures(tmp_path: Path) -> None:
-    """QCEW without its answers: nine measures, each over two joins."""
+    """QCEW without its answers: ten measures, each over two joins."""
     root = qcew_without_answers(tmp_path)
     (item,) = status_module.repeated(load_model(root))
-    assert len(item.open) == 18
-    assert len({pair.split(" over ")[0] for pair in item.open}) == 9
+    assert len(item.open) == 20
+    assert len({pair.split(" over ")[0] for pair in item.open}) == 10
     out = runner.invoke(app, ["status", "--root", str(root)]).output
     assert (
-        "pairs of a measure and a join that repeats it, with no answer in the layer: 18\n"
-        "  employment-wages (reviewed): 18 pairs; no answer 18\n"
+        "pairs of a measure and a join that repeats it, with no answer in the layer: 20\n"
+        "  employment-wages (reviewed): 20 pairs; no answer 20\n"
     ) in out
 
 

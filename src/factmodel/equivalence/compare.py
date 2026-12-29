@@ -8,7 +8,6 @@ from typing import Any
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.dialects.sqlite import SQLite
 
 
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
@@ -91,49 +90,43 @@ def value_query(theirs: exp.Expr) -> exp.Select:
     return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
 
 
-# what sqlglot reads ``UNNEST(...)`` and ``GENERATE_SERIES(...)`` as in a SELECT list
-ROWS = (exp.Unnest, exp.Explode, exp.GenerateSeries)
-# What gives a number made of the numbers inside it. Of VALUES only these arguments do.
-ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod, exp.Neg, exp.Paren, exp.Abs)
-CHOICES = (exp.Coalesce, exp.Nullif, exp.Greatest, exp.Least, exp.Sum, exp.Avg, exp.Min, exp.Max)
-VALUES = {
-    exp.Case: ("ifs", "default"),
-    exp.If: ("true", "false"),
-    exp.Filter: ("this",),
-    exp.Window: ("this",),
+# Types that sqlglot reads as types with a fraction and writes for SQLite by a name SQLite does not
+# know. The three left out are written as REAL.
+NOT_REAL_ON_SQLITE = exp.DataType.REAL_TYPES - {
+    exp.DType.DOUBLE,
+    exp.DType.FLOAT,
+    exp.DType.DECIMAL,
 }
 
 
-def _round_as_a_double(node: exp.Expr) -> None:
-    """Where the number of a chain is cast to a whole number, cast it to a double first: 2.5
-    becomes 2 as in DuckDB, and as a decimal PostgreSQL makes it 3."""
-    parent = node.parent
-    while parent is not None and (
-        isinstance(parent, ARITHMETIC + CHOICES) or node.arg_key in VALUES.get(type(parent), ())
-    ):
-        node, parent = parent, parent.parent
-    if isinstance(parent, exp.Cast) and parent.to.is_type(*exp.DataType.INTEGER_TYPES):
-        parent.set("this", exp.cast(node, exp.DType.DOUBLE, copy=False))
+# what sqlglot reads ``UNNEST(...)`` and ``GENERATE_SERIES(...)`` as in a SELECT list
+ROWS = (exp.Unnest, exp.Explode, exp.GenerateSeries)
 
 
-def _keep_fractions(tree: exp.Expr, sqlite: bool) -> None:
-    """Keep the fraction in each chain of divisions that sqlglot leaves as it is.
+def _cast_divided_to_real(tree: exp.Expr) -> None:
+    """For SQLite, cast a side of a division to REAL where it is cast to a type SQLite has not.
 
-    In a layer ``a / b`` keeps its fraction. For an engine that drops it between two whole
-    numbers sqlglot casts the left side, unless a side is cast to a type with a fraction. It
-    writes a chain in one pass and looks at its last division only, so in ``a / 2 / CAST(b AS
-    DECIMAL)`` it leaves ``a / 2`` as it is. It is enough to change the first division, and that
-    adds no level to a long chain.
+    In a layer ``a / b`` keeps its fraction. sqlglot adds no cast when a side is already cast to a
+    type with a fraction, such as BIGDECIMAL, but SQLite keeps a whole number whole there. Only a
+    side of a division changes: elsewhere a whole number that a float cannot hold stays exact."""
+    for division in tree.find_all(exp.Div, exp.SafeDivide):
+        if division.args.get("typed"):  # read in a dialect where whole numbers drop the fraction
+            continue
+        for side in (division.this, division.expression):
+            if isinstance(side, exp.Cast) and side.to.this in NOT_REAL_ON_SQLITE:
+                side.set("to", exp.DataType.build("double"))
 
-    The types of ``a`` and ``b`` are not known here, and only a whole number may change its type:
-    PostgreSQL has ``%`` and ``ROUND(x, 2)`` for a decimal and not for a double, and a REAL
-    divided by a REAL is rounded to a REAL. There ``COALESCE`` with ``NULLIF(1.0, 1.0)``, a
-    decimal that is NULL, makes a whole number a decimal and leaves a REAL, a double and a
-    decimal what they are. It stands around the divisor, because the number before it may be an
-    interval. SQLite has one type with a fraction, so a factor of 1.0 does it; so it has to on
-    PostgreSQL for a divisor that returns rows, which ``COALESCE`` refuses."""
+
+def _bare_divisions(tree: exp.Expr) -> list[exp.Div]:
+    """The divisions that sqlglot leaves without a cast though both sides can be whole numbers.
+
+    For an engine that drops the fraction it casts the left side of a division, unless a side is
+    cast to a type with a fraction. It writes a chain in one pass and looks at its last division
+    only, so in ``a / 2 / CAST(b AS DECIMAL)`` it leaves ``a / 2`` as it is. The first division of
+    a chain is enough: with a fraction there, each later one has it too."""
     real = exp.DataType.REAL_TYPES
-    for first in list(tree.find_all(exp.Div)):
+    bare = []
+    for first in tree.find_all(exp.Div):
         if isinstance(first.this, exp.Div) or first.args.get("typed"):  # typed: as the engine does
             continue
         if first.this.is_type(*real) or first.expression.is_type(*real):
@@ -142,25 +135,38 @@ def _keep_fractions(tree: exp.Expr, sqlite: bool) -> None:
         while isinstance(node.parent, exp.Div) and node.arg_key == "this":
             node = node.parent
             if node.expression.is_type(*real):
-                if sqlite or first.expression.find(*ROWS):
-                    # on the right, so that ``a % 5 / 2`` stays grouped as it is
-                    one = exp.Literal.number("1.0")
-                    first.set("this", exp.Mul(this=first.this, expression=one))
-                else:
-                    one = exp.Literal.number("1.0")  # sqlglot reads the type of this as before
-                    none = exp.Nullif(this=one, expression=one.copy())
-                    divisor = exp.Coalesce(this=first.expression, expressions=[none])
-                    first.set("expression", divisor)
-                if not sqlite:
-                    _round_as_a_double(node)
+                bare.append(first)
                 break
+    return bare
+
+
+def _keep_fractions(tree: exp.Expr, dialect: str) -> None:
+    """Make a whole number one with a fraction in each bare division, and change no other number.
+
+    The types are not known here. On PostgreSQL a REAL divided by a REAL is rounded to a REAL, and
+    ``%`` takes a decimal and no double, so a cast would change queries that are right. Beside
+    ``NULLIF(1.0, 1.0)``, a decimal that is NULL, a whole number becomes a decimal, and a REAL, a
+    double and a decimal stay what they are. That is done to the divisor, because the number
+    before it may be an interval. SQLite has one type with a fraction, and a factor does it."""
+    for division in _bare_divisions(tree):
+        divisor = division.expression
+        one = exp.Literal.number("1.0")
+        if dialect == "sqlite":
+            # on the right, so that ``a % 5 / 2`` stays grouped as it is
+            division.set("this", exp.Mul(this=division.this, expression=one))
+        elif not divisor.unnest().is_string:  # a number in quotes takes the type of the other side
+            null = exp.Nullif(this=one, expression=one.copy())
+            # COALESCE refuses a function that returns rows; GREATEST passes over a NULL as well
+            pick = exp.Greatest if divisor.find(*ROWS) else exp.Coalesce
+            division.set("expression", pick(this=divisor, expressions=[null]))
 
 
 def render(tree: exp.Expr, dialect: str) -> str:
-    engine = sqlglot.Dialect.get_or_raise(dialect)
-    if engine.TYPED_DIVISION:
+    if sqlglot.Dialect.get_or_raise(dialect).TYPED_DIVISION:
         tree = tree.copy()
-        _keep_fractions(tree, sqlite=isinstance(engine, SQLite))
+        if dialect == "sqlite":
+            _cast_divided_to_real(tree)
+        _keep_fractions(tree, dialect)
     return tree.sql(dialect=dialect, identify=True)
 
 

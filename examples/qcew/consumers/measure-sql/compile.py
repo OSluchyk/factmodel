@@ -10,7 +10,9 @@ message is the reason. Refused are a cell BLS publishes at no aggregation level,
 after the last one in which the level holds records (``records_through`` in the level matrix),
 a C area the layer does not list as an MSA or a MicroSA, and a breakdown other than the
 counties of a state. A cell that has no record for another reason still comes back as no
-value and no withheld cell: the consumer sees the request, not the rows.
+value and no withheld cell: the consumer sees the request, not the rows. For
+``establishments`` the companion ``no_record_cells`` says so: it counts the rows that are no
+record (F-0002), where the companion of the other quarterly measures counts withheld cells.
 
 What it takes from the layer: every measure expression and its companion, the predicate
 concepts among the default filters of the measure's entity, the level matrix with its
@@ -190,7 +192,8 @@ def _by_area(
             f"{entity}.agglvl_code = {_quote(lvl)}",
         ]
     )
-    # suppressed: include reads every cell as stored; exclude leaves the withheld cells out
+    # suppressed: include reads every row by the measure's expression; exclude leaves the
+    # withheld cells out
     value = f"SUM({measure.expression})"
     if excluded:
         value = f"SUM(CASE WHEN {' AND '.join(excluded)} THEN {measure.expression} END)"

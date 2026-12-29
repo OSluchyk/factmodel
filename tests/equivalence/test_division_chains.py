@@ -32,6 +32,8 @@ CHAINS: dict[str, tuple[str, tuple[float, ...]]] = {
     "after a product": (f"SUM(a * 1 / 2 / {D})", (77 / 60,)),
     "after a remainder": (f"SUM(a % 5 / 2 / {D})", (77 / 60,)),
     "a chain in a chain": (f"SUM(a / 2 / {D} * 3 / b / {D})", (1 / 9 + 9 / 16 + 3 / 125,)),
+    "in a divisor": (f"SUM(a / (c / 4 / {D}))", (44,)),
+    "divided again": (f"SUM(a / 2 / {D} / 2 / c)", (77 / 240,)),
     "in a condition": (f"SUM(CASE WHEN a / 2 / {D} > 0.6 THEN 1 ELSE 0 END)", (1,)),
 }
 # these were right before, and stay so
@@ -146,28 +148,80 @@ def test_a_quotient_of_reals_is_rounded_to_a_real(divisor: str) -> None:
 
 
 @pytest.mark.parametrize("engine", [e for e in ENGINES if e != "sqlite"])
-@pytest.mark.parametrize(
-    ("number", "whole"),
-    [
-        ("{}", 2),
-        ("-{}", -2),
-        ("({} + 1) * 1", 4),
-        ("COALESCE({}, 0)", 2),
-        ("CASE WHEN {} > 1 THEN {} ELSE 0 END", 2),
-        ("SUM({})", 2),
-        ("SUM({}) OVER (PARTITION BY {})", 2),
-        ("{} > 1", 1),
-    ],
-)
-def test_a_half_is_cast_to_the_even_whole_number(number: str, whole: int, engine: str) -> None:
-    text = number.replace("{}", f"(5 / 2 / {BY_1})")
-    assert _run(engine, f"SELECT CAST({text} AS INTEGER)") == [(whole,)]
-
-
-@pytest.mark.parametrize("engine", [e for e in ENGINES if e != "sqlite"])
 def test_a_divisor_can_return_rows(engine: str) -> None:
     rows = _run(engine, f"SELECT 3 / UNNEST(ARRAY[1, 2]) / {BY_1}")
     assert compare.same_rows(rows, [(3,), (1.5,)])
+    reals = f"CAST(1000 AS REAL) / UNNEST(ARRAY[CAST(3 AS REAL)]) / {BY_1}"
+    assert compare.same_rows(_run(engine, f"SELECT {reals} AS x"), [(REAL_1000_3,)])
+
+
+@pytest.mark.parametrize("engine", ["duckdb", "sqlite"])
+def test_a_chain_by_a_type_that_sqlite_does_not_know(engine: str) -> None:
+    rows = _run(engine, f"SELECT SUM(a / 2 / CAST(b AS BIGDECIMAL)) FROM {ROWS}")
+    assert compare.same_rows(rows, [(77 / 60,)])
+
+
+REAL_1000_3 = 333.3333435058594  # 1000 / 3 rounded to a REAL
+A_B = "(SELECT 4 AS a, 2 AS b) AS t"
+# the query, its row on PostgreSQL, SQLite and DuckDB: right or not, that is what it was before
+KEPT: dict[str, tuple[str, tuple[Any, ...], tuple[Any, ...], tuple[Any, ...]]] = {
+    "remainder": ("(12 / 2 / CAST(2 AS DECIMAL(10, 2))) % 2", (1,), (1,), (1,)),
+    "reals": (f"r / x / {BY_1} FROM {REALS}", (REAL_1000_3,), (1000 / 3,), (REAL_1000_3,)),
+    "reals in a condition": (
+        f"COUNT(*) FROM {REALS} WHERE r / x / {BY_1} > CAST(333.33334 AS DOUBLE)",
+        (1,),
+        (0,),
+        (1,),
+    ),
+    "in nullif": (f"CAST(NULLIF(2.5, 4 / 2 / {BY_1}) AS INTEGER)", (3,), (2,), (3,)),
+    "in nullif, columns": (
+        f"CAST(NULLIF(2.5, a / b / {BY_1}) AS INTEGER) FROM {A_B}",
+        (3,),
+        (2,),
+        (3,),
+    ),
+    "doubles": (
+        f"d / x / {BY_1} FROM (SELECT CAST(1000 AS DOUBLE) AS d, CAST(3 AS DOUBLE) AS x) AS t",
+        *[(1000 / 3,)] * 3,
+    ),
+    "a decimal": (
+        f"CAST(NULLIF(1.25, n / 2 / {BY_1}) AS INTEGER), n / 2 / {BY_1} "
+        "FROM (SELECT CAST(5 AS DECIMAL(10, 2)) AS n) AS t",
+        *[(1, 2.5)] * 3,
+    ),
+    "a whole number by a real": (
+        f"a / x / {BY_1} FROM (SELECT 1000 AS a, CAST(3 AS REAL) AS x) AS t",
+        (1000 / 3,),
+        (1000 / 3,),
+        (REAL_1000_3,),
+    ),
+    "a real by a number in quotes": (
+        f"r / '3' / {BY_1} FROM {REALS}",
+        (REAL_1000_3,),
+        (1000 / 3,),
+        (REAL_1000_3,),
+    ),
+}
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", KEPT)
+def test_what_is_no_division_of_whole_numbers_keeps_its_value(name: str, engine: str) -> None:
+    selected, *rows = KEPT[name]
+    row = rows[["postgres", "sqlite", "duckdb"].index(engine)]
+    assert compare.same_rows(_run(engine, f"SELECT {selected}"), [row])
+
+
+def test_no_cast_is_written_around_a_chain() -> None:
+    """A half that becomes a whole number may be rounded as after one division by a decimal."""
+    tree = compare.bind(f"SELECT CAST(5 / 2 / {BY_1} AS INTEGER) AS x", {})
+    by_1 = "CAST(1 AS DECIMAL(10, 2))"
+    assert compare.render(tree, "postgres") == (
+        f'SELECT CAST(5 / COALESCE(2, NULLIF(1.0, 1.0)) / {by_1} AS INT) AS "x"'
+    )
+    assert compare.render(tree, "sqlite") == (
+        'SELECT CAST(5 * 1.0 / 2 / CAST(1 AS REAL(10, 2)) AS INTEGER) AS "x"'
+    )
 
 
 @pytest.mark.skipif("FACT_PG_DSN" not in os.environ, reason="needs FACT_PG_DSN")

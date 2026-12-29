@@ -18,7 +18,7 @@ import yaml
 
 from factmodel.equivalence import compare, harness
 from factmodel.export import dbt
-from factmodel.model.loader import Model
+from factmodel.model.loader import Model, load_model
 from tests.export.test_dbt_joins import _copy, _notes, _parse
 from tests.export.test_export import LAYERS
 
@@ -149,6 +149,26 @@ def test_a_filter_keeps_the_rows_of_the_layer(tmp_path: Path, predicate: str, en
     assert "Dimension" in text
     sql = f"SELECT SUM({Q}) FROM {LINES} WHERE "
     _same(engine, f"{sql}{kept}", f"{sql}{predicate}", FILTERS[predicate])
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", ["factmodel_one", "FACTMODEL_ONE", "factmodel_one_", "exp"])
+def test_no_name_of_a_field_gets_in_the_way(tmp_path: Path, name: str, engine: str) -> None:
+    # the export puts a word of its own into a filter while it reads it, and a field had that name
+    _model(tmp_path, DEAR)
+    for path in (tmp_path / "chinook").rglob("*.yaml"):
+        text = path.read_text(encoding="utf-8")
+        path.write_text(re.sub(r"\bQuantity\b", name, text), encoding="utf-8")
+    metrics = _metrics(_file(load_model(tmp_path / "chinook")))
+    lines = LINES.replace("Quantity", name)
+    for metric, value in (("revenue", 12), ("units", 5)):
+        text = metrics[metric]["filter"]
+        (dimension,) = set(re.findall(r"Dimension\('invoice_line__(\w+)'\)", text)) - {"unitprice"}
+        assert dimension.endswith(name.lower().rstrip("_"))
+        kept = text.replace(f"{{{{ Dimension('invoice_line__{dimension}') }}}}", name)
+        kept = kept.replace("{{ Dimension('invoice_line__unitprice') }}", "UnitPrice")
+        amount = f"{name} * UnitPrice" if metric == "revenue" else name
+        assert _run(engine, f"SELECT SUM({amount}) FROM {lines} WHERE {kept}") == [(value,)]
 
 
 def test_a_division_stays_where_it_is(tmp_path: Path) -> None:

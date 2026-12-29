@@ -73,7 +73,7 @@ ALLOWED = re.compile(r"[a-z]((?!__)[a-z0-9_])*[a-z0-9]")
 GRANULARITIES = "nanosecond microsecond millisecond second minute hour day week month quarter year"
 RESERVED = {*GRANULARITIES.split(), "metric_time", "mf_internal_uuid"}
 NO_ALIAS = "a table in its subquery has no alias, and here dbt needs one"
-ONE, MARK = "EXP(0)", "factmodel_one"  # see _with_fractions
+ONE = "EXP(0)"  # see _with_fractions
 REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
 
@@ -139,12 +139,14 @@ def _text_with_fractions(text: str) -> str:
     """``_with_fractions`` in the text as it is written. A filter goes into the file unparsed, and
     what sqlglot makes of its other parts is not sure to run where the filter did."""
     slashes = [t.start for t in sqlglot.tokenize(text) if t.token_type == TokenType.SLASH]
+    mark = "one"
+    while mark in text.lower():  # no name in the text may be the mark
+        mark += "_"
     for at in reversed(slashes):
         before, after = text[:at], text[at + 1 :]
-        # a mark in place of EXP(0) shows which division of the tree this one is
-        marked = sqlglot.parse_one(f"{before}/ {MARK} /{after}")
-        (mark,) = [c for c in marked.find_all(exp.Column) if c.name == MARK]
-        inner = mark.parent
+        # the mark in place of EXP(0) shows which division of the tree this one is
+        marked = sqlglot.parse_one(f"{before}/ {mark} /{after}")
+        inner = next(c.parent for c in marked.find_all(exp.Column) if c.name == mark)
         assert isinstance(inner, exp.Div)
         assert isinstance(inner.parent, exp.Div)
         if not _keeps_type(exp.Div(this=inner.this.copy(), expression=inner.parent.expression)):

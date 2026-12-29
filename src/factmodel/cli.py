@@ -1289,8 +1289,8 @@ def _write_proposal(
         try:
             lost = propose_module.results_lost(load(path).data, doc, session)
         except Exception:
-            # a file made by hand can fail in the YAML library, or later in a value of it, with
-            # an error of any kind: it does not read, so it holds no result
+            # a file made by hand can fail in the YAML library, or later in one value of it,
+            # with an error of any kind: the whole file counts as one that does not read
             lost = 0
         if lost:
             typer.echo(

@@ -170,38 +170,49 @@ def _of_two_numbers(tree: exp.Expr) -> str | None:
     return None
 
 
+def _loses_a_cast(node: exp.Expr) -> bool:
+    """Whether a node is ``ROUND(x, n)`` with a division in x, and x is no cast to a decimal."""
+    if not isinstance(node, exp.Round) or node.args.get("decimals") is None:
+        return False
+    x = node.this.unnest()
+    cast = type(x) is exp.Cast and x.is_type(*DECIMALS)  # PostgreSQL has no TRY_CAST
+    return not cast and x.find(exp.Div, exp.SafeDivide) is not None
+
+
 def _rounded(tree: exp.Expr) -> str | None:
     """``ROUND(x, n)`` with a division in x. The export divides in double precision, for which
     PostgreSQL has no such ROUND; a quotient in NUMERIC can round to another number than that of the
-    layer, and a cast that the export adds can do so on DuckDB. A cast to a decimal type around all
-    of x that the layer has itself is one number for both, so that form is exported."""
-    for node in tree.find_all(exp.Round):
-        x = node.this.unnest()
-        cast = type(x) is exp.Cast and x.is_type(*DECIMALS)
-        if node.args.get("decimals") is None or cast or not x.find(exp.Div, exp.SafeDivide):
-            continue
-        kept = node.copy()
-        kept.set("this", exp.cast(x.copy(), "DECIMAL(38, 15)"))
-        return (
-            f"{node.sql(comments=False)} rounds a division to a number of digits, and PostgreSQL "
-            "has no such ROUND for double precision, in which the export divides. To keep it, "
-            f"write the cast in the layer: {kept.sql(comments=False)}. The cast can change how the "
-            "value is rounded, in the layer as well as in the export"
-        )
-    return None
+    layer, and a cast that the export adds can do so on DuckDB. With a cast to a decimal type around
+    all of x in the layer, the export has the number of the layer on each engine."""
+    node = next(filter(_loses_a_cast, tree.find_all(exp.Round)), None)
+    if node is None:
+        return None
+    kept = node.copy()
+    for lost in [n for n in kept.find_all(exp.Round) if _loses_a_cast(n)]:
+        x = lost.this.unnest()
+        x = x.this if isinstance(x, exp.TryCast) else x
+        lost.set("this", exp.Cast(this=x, to=exp.DataType.build("DECIMAL(38, 15)")))
+    return (
+        f"{node.sql(comments=False)} rounds a division to a number of digits, and PostgreSQL "
+        "has no such ROUND for double precision, in which the export divides. To keep it, "
+        f"write the cast in the layer: {kept.sql(comments=False)}. The cast can change how the "
+        "value is rounded, in the layer as well as in the export"
+    )
 
 
 def _loose(tree: exp.Expr) -> str | None:
-    """A side of a division that starts with ``~`` or ``@``. sqlglot reads ``a / ~b + 1`` as
+    """A ``~`` or ``@`` in a division with no parentheses around it. sqlglot reads ``a / ~b + 1`` as
     ``(a / ~b) + 1``, and both engines as ``a / ~(b + 1)``, so a 1 beside b would regroup it."""
-    for node in tree.find_all(exp.Div):
-        for side in (node.this, node.expression):
-            if isinstance(side, exp.BitwiseNot | exp.Parameter):
-                text = side.sql(comments=False)
-                return (
-                    f"{node.sql(comments=False)} has {text} as a side of a division, and the "
-                    f"engines read more than that after its sign; write ({text})"
-                )
+    for sign in tree.find_all(exp.BitwiseNot, exp.Parameter):
+        node = sign.parent
+        while isinstance(node, exp.Binary | exp.Neg) and not isinstance(node, exp.Div):
+            node = node.parent
+        if isinstance(node, exp.Div):
+            text = sign.sql(comments=False)
+            return (
+                f"{node.sql(comments=False)} has {text} in a division, and the engines read "
+                f"more than that after its sign; write ({text})"
+            )
     return None
 
 
@@ -214,11 +225,9 @@ def _with_fractions(tree: exp.Expr) -> exp.Expr:
     beside the divisor: beside the dividend of ``a / SIGN(1) / b`` it would make a double of a whole
     number that DuckDB divides by a REAL in single precision. Only a number in quotes has it before
     the slash, ``a * SIGN(1) / '2.5'``: it has no type of its own, and DuckDB would read it as the
-    whole number that SIGN(1) is. ``DIV`` is another node, which this leaves alone. An aggregate
-    keeps its text: its measure has the divisions in it."""
+    whole number that SIGN(1) is. ``DIV`` is another node, which this leaves alone."""
     tree = tree.copy()
-    inside = (exp.AggFunc, exp.Window, exp.Filter)
-    found = [n for n in tree.find_all(exp.Div, exp.SafeDivide) if not n.find_ancestor(*inside)]
+    found = list(tree.find_all(exp.Div, exp.SafeDivide))
     for node in [n for n in found if not _keeps_its_text(n.this, n.expression)]:
         one, a, b = sqlglot.parse_one(ONE), node.this, node.expression
         # nothing has closed an argument of SAFE_DIVIDE
@@ -1392,7 +1401,7 @@ def _over_metrics(
         used.append(exp.column(metric(node)))
         return used[-1]
 
-    formula = _with_fractions(tree).transform(swap)
+    formula = tree.transform(swap)
     for column in formula.find_all(exp.Column):
         if not any(column is one for one in used):
             raise _Refused(
@@ -1400,7 +1409,7 @@ def _over_metrics(
                 "metric gives one number for many rows; write it inside an aggregate, as in "
                 f"MAX({column.sql()}), and add a measure for that aggregate"
             )
-    return formula.sql(), list(dict.fromkeys(m.name for m in used))
+    return _with_fractions(formula).sql(), list(dict.fromkeys(m.name for m in used))
 
 
 def _derived(

@@ -409,6 +409,25 @@ def test_a_metric_with_such_a_filter_is_not_exported(tmp_path: Path) -> None:
     ]
 
 
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        (f"CASE WHEN {Q} / {P} >= AVG({Q} / {P}) OVER () THEN {Q} ELSE 0 END", 3),
+        (f"CASE WHEN ROW_NUMBER() OVER (ORDER BY {Q} / {P}) = 1 THEN {P} ELSE 0 END", 5),
+        (f"({Q} / {P}) / SUM({Q} / {P}) OVER ()", 1),
+    ],
+)
+def test_a_division_in_a_window_keeps_its_fraction(
+    tmp_path: Path, text: str, value: float, engine: str
+) -> None:
+    # MetricFlow computes the measure of a joined or filtered metric in a subquery
+    doc = _file(_model(tmp_path, more=[("windowed", "sum", text)]))
+    exported = _measures(doc)["windowed"].removeprefix("SUM")
+    sql = f"SELECT SUM(x) FROM (SELECT {{}} AS x FROM {LINES}) AS t"
+    _same(engine, sql.format(exported), sql.format(text), value)
+
+
 PRICED = "ROUND(CAST({} AS DECIMAL(38, 15)), {})".format
 
 
@@ -461,6 +480,26 @@ def test_a_rounded_division_is_not_exported(tmp_path: Path, x: str, digits: int)
     assert "price" in _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
 
 
+@pytest.mark.parametrize(
+    ("text", "advice"),
+    [
+        (f"ROUND(TRY_CAST({Q} / {P} AS DECIMAL(9, 4)), 2)", PRICED(f"{Q} / {P}", 2)),
+        (
+            f"ROUND(SAFE_DIVIDE({Q}, {P}), 2)",
+            PRICED(f"CASE WHEN {P} <> 0 THEN {Q} / {P} ELSE NULL END", 2),
+        ),
+        (f"ROUND(ROUND({Q} / {P}, 2) * 2, 1)", PRICED(PRICED(f"{Q} / {P}", 2) + " * 2", 1)),
+    ],
+)
+def test_the_advice_of_the_note_is_enough(tmp_path: Path, text: str, advice: str) -> None:
+    notes = []
+    for i, expression in enumerate((text, advice)):
+        model = _model(tmp_path / str(i), more=[("price", "sum", expression)])
+        notes.append(_notes(dbt.export(model, LAYERS["chinook"]), "measure price:"))
+    assert f"write the cast in the layer: {advice}. The cast" in notes[0][0]
+    assert notes[1] == []
+
+
 def test_a_chain_inside_such_a_cast_is_not_exported(tmp_path: Path) -> None:
     more = [("price", "sum", PRICED(CHAIN, 2))]
     result = dbt.export(_model(tmp_path, more=more), LAYERS["chinook"])
@@ -477,8 +516,19 @@ def test_the_cast_that_the_note_advises_can_change_the_rounded_number(engine: st
     assert found == [0.14 if engine == "duckdb" else 0.15, 0.15]
 
 
-@pytest.mark.parametrize(("text", "side"), [(f"{Q} / ~{P} + 1", f"~{P}"), (f"~{Q} / {P}", f"~{Q}")])
+@pytest.mark.parametrize(
+    ("text", "side"),
+    [
+        (f"{Q} / ~{P} + 1", f"~{P}"),
+        (f"~{Q} / {P}", f"~{Q}"),
+        (f"{Q} * ~{P} / 2", f"~{P}"),
+        (f"{Q} / -~{P}", f"~{P}"),
+    ],
+)
 def test_a_side_whose_sign_reads_more_is_not_exported(tmp_path: Path, text: str, side: str) -> None:
+    more = [("signed", "sum", text)]
+    result = dbt.export(_model(tmp_path / "c", more=more), LAYERS["chinook"])
+    assert _notes(result, "measure signed:")[0].endswith(f"write ({side})")
     result = dbt.export(_model(tmp_path, f"{text} > 0"), LAYERS["chinook"])
     (note,) = _notes(result, "concept dear:")
     assert note.endswith(f"the engines read more than that after its sign; write ({side})")

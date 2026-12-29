@@ -73,6 +73,8 @@ grep -q "^## $VERSION - " CHANGELOG.md || fail "CHANGELOG.md has no heading '## 
 if grep -q '^## Unreleased' CHANGELOG.md; then
   fail "CHANGELOG.md still has '## Unreleased': its entries belong under ## $VERSION"
 fi
+LEFT="$(git ls-files changelog.d | grep -v '/README\.md$' || true)"
+test -z "$LEFT" || fail "changelog.d still has entries, gather them with changelog.py: $LEFT"
 echo "factmodel $VERSION"
 
 step "5. the three gates"

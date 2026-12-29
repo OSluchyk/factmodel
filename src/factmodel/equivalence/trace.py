@@ -661,11 +661,13 @@ def _one_per_group(
 ADDING = (exp.Sum, exp.Avg, exp.Count)
 
 
-def _summed_again(scope: Scope, scopes: list[Scope], carried: frozenset[str]) -> bool:
+def _summed_again(
+    scope: Scope, scopes: list[Scope], carried: frozenset[str], distinct: bool = False
+) -> bool:
     """An outer query reads an output of this scope named in ``carried`` (one that holds the
     aggregate of a measure) into a SUM, AVG or COUNT of its own, directly or through outer
     queries that pass it on: the groups of this scope are added up again, so each row its joins
-    repeat counts once per group."""
+    repeat counts once per group. ``distinct``: into one over DISTINCT values too."""
     if not carried or not isinstance(scope.expression, exp.Select):
         return False
     for outer in scopes:
@@ -680,7 +682,7 @@ def _summed_again(scope: Scope, scopes: list[Scope], carried: frozenset[str]) ->
 
             for node in _aggregate_nodes(outer):
                 kind = _kind(node)
-                if kind is None or kind[0] not in ADDING or kind[1]:
+                if kind is None or kind[0] not in ADDING or (kind[1] and not distinct):
                     continue
                 if any(mine(col) for col in _value_columns(node)):
                     return True
@@ -691,7 +693,7 @@ def _summed_again(scope: Scope, scopes: list[Scope], carried: frozenset[str]) ->
                 for select in outer.expression.selects
                 if any(mine(col) for col in select.find_all(exp.Column))
             )
-            if _summed_again(outer, scopes, passed):
+            if _summed_again(outer, scopes, passed, distinct):
                 return True
     return False
 
@@ -819,9 +821,9 @@ def _strict_columns(node: object) -> Iterator[exp.Column]:
 
 
 Place = tuple[int, str, str]  # (id of the SELECT's scope, alias in it, column), lower case
-# columns an expression written out over its queries may hold: a CTE that names a column twice
+# nodes an expression written out over its queries may hold: a CTE that names a column twice
 # doubles it at each level
-_WIDEST = 500
+_WIDEST = 3000
 
 
 class _Rows:
@@ -834,6 +836,7 @@ class _Rows:
         self.queries: list[Scope] = []  # the SELECT itself first
         self.tables: dict[tuple[int, str], str] = {}  # (scope, alias) -> entity
         self.passed: dict[tuple[int, str], Scope] = {}
+        self.picked: set[tuple[int, str]] = set()  # queries joined by a key each gives once
         self._facts: list[tuple[_Spot, Scope, exp.Expr]] | None = None
         self._there: set[tuple[int, str]] | None = None
         self._named: dict[tuple[int, str], exp.Expr | None] = {}  # (scope, output) -> expanded
@@ -875,7 +878,7 @@ class _Rows:
     def expand(self, scope: Scope, node: exp.Expr) -> exp.Expr | None:
         """A copy of the node with each column written as entity.field, lower case, and the
         expression a derived table or CTE names in place of its name. None when a column is not
-        one of a table these rows come from, or the text grows past ``_WIDEST`` columns."""
+        one of a table these rows come from, or the text grows past ``_WIDEST`` nodes."""
         copy, size = node.copy(), 0
         for col in list(copy.find_all(exp.Column)):
             entity = self.tables.get((id(scope), col.table))
@@ -895,7 +898,7 @@ class _Rows:
                 new = known.copy() if known is not None else None
             if new is None:
                 return None
-            size += 1 if isinstance(new, exp.Column) else len(list(new.find_all(exp.Column)))
+            size += 1 if isinstance(new, exp.Column) else sum(1 for _ in new.walk())
             if size > _WIDEST:
                 return None
             if col is copy:
@@ -947,9 +950,15 @@ class _Rows:
                 before.append(added)
         return out
 
-    def implied(self, query: Scope, part: exp.Expr) -> Iterator[tuple[Scope, exp.Expr]]:
+    def implied(
+        self, query: Scope, part: exp.Expr, seen: set[int]
+    ) -> Iterator[tuple[Scope, exp.Expr]]:
         """A condition that holds, and what it says of the queries it reads through: ``f = 1``
-        where a CTE writes ``CASE WHEN <condition> THEN 1 ELSE 0 END AS f``, or ``f`` alone."""
+        where a CTE writes ``CASE WHEN <condition> THEN 1 ELSE 0 END AS f``, or ``f`` alone.
+        ``seen``: the parts read before, each read once."""
+        if id(part) in seen:
+            return
+        seen.add(id(part))
         yield query, part
         wanted: exp.Expr | None = None
         read: exp.Expr = part
@@ -965,7 +974,7 @@ class _Rows:
         if wanted is None or (isinstance(wanted, exp.Boolean) and wanted.this is True):
             if read is not part and isinstance(read, exp.Predicate | exp.And | exp.Column):
                 for inner in conjuncts(read):
-                    yield from self.implied(query, inner)
+                    yield from self.implied(query, inner, seen)
                 return
             wanted = wanted or exp.true()
         branch = read.args["ifs"][0] if isinstance(read, exp.Case) else read
@@ -977,16 +986,18 @@ class _Rows:
         constant = other is None or isinstance(other, exp.Literal | exp.Boolean | exp.Null)
         if branch.args.get("true") == wanted and constant and other != wanted:
             for inner in conjuncts(branch.this):
-                yield from self.implied(query, inner)
+                yield from self.implied(query, inner, seen)
 
     def facts(self) -> list[tuple["_Spot", Scope, exp.Expr]]:
         """Each part of a condition with the place it stands in, and the query its columns are
         named in. What a flag column says is read only where the condition holds in each row."""
         if self._facts is None:
-            self._facts = []
+            self._facts, seen = [], set[int]()
             for spot in self.spots():
                 for part in conjuncts(spot.condition):
-                    parts = [(spot.query, part)] if spot.side else self.implied(spot.query, part)
+                    parts = (
+                        [(spot.query, part)] if spot.side else self.implied(spot.query, part, seen)
+                    )
                     self._facts += [(spot, query, inner) for query, inner in parts]
         return self._facts
 
@@ -1003,7 +1014,9 @@ class _Rows:
                 if not spot.holds("", there):
                     continue
                 values: list[object] = []
-                asked = part.this if isinstance(part, exp.Not) else part
+                asked = part.this.unnest() if isinstance(part, exp.Not) else part
+                if asked is not part and isinstance(asked, exp.In) and asked.args.get("query"):
+                    continue  # NULL NOT IN (<no row>) is true
                 if isinstance(asked, exp.Is):
                     if isinstance(part, exp.Not) == isinstance(asked.expression, exp.Null):
                         values = [asked.this]
@@ -1013,8 +1026,12 @@ class _Rows:
                     nulls = isinstance(asked, exp.NullSafeEQ | exp.NullSafeNEQ)
                     values = [] if nulls else [asked.this, asked.expression]
                 todo = [(query, col) for value in values for col in _strict_columns(value)]
+                seen: set[Place] = set()
                 while todo:
                     scope, col = todo.pop()
+                    if (id(scope), col.table, col.name) in seen:
+                        continue
+                    seen.add((id(scope), col.table, col.name))
                     there.add((id(scope), col.table))
                     found = self._projection(scope, col)
                     if found is not None:
@@ -1043,7 +1060,12 @@ class _Rows:
                     if start is None:
                         continue
                     holds = spot.holds(col.table, there)
-                    read = list(other.find_all(exp.Column))
+                    # an ORDER BY in a subquery may name its output, with no table
+                    read = [
+                        c
+                        for c in other.find_all(exp.Column)
+                        if c.table or c.find_ancestor(exp.Order) is None
+                    ]
                     if all(c.table and c.table not in here for c in read) and (
                         not read or query is self.queries[0]
                     ):
@@ -1152,7 +1174,39 @@ class _Rows:
                 found = _one_key(source, output, base, first, self.names, keys)
                 if found is not None:
                     out.setdefault(of, []).append(found)
+                    if read is not None:
+                        self.picked.add(read[:2])
         return out
+
+    def alone(self, declared: list[fan_out.Edge], keys: Keys) -> bool:
+        """Whether nothing but the declared joins can repeat a row: these lead to every entity, and
+        any other query or table is joined by columns of which it holds each value once
+        (``_once``). Asked after ``one_per``."""
+        led = {next(iter(self.tables.values()))} if self.tables else set()
+        for _ in declared:
+            led |= {
+                end for e in declared if {e.source, e.target} & led for end in (e.source, e.target)
+            }
+        if led != set(self.tables.values()):
+            return False
+        steps, _, fixed = self._equal()
+        for query in self.queries:
+            for alias, (_, source) in query.selected_sources.items():
+                at = (id(query), alias)
+                if at in self.tables or at in self.passed or at in self.picked:
+                    continue
+                pairs = [(start, end) for start, ends in steps.items() for end in ends]
+                tied = {
+                    one[2]
+                    for start, end in pairs
+                    for one, other in ((start, end), (end, start))
+                    if one[:2] == at != other[:2]
+                }
+                tied |= {place[2] for place in fixed if place[:2] == at}
+                once = _once(source, self.names, keys) if isinstance(source, Scope) else []
+                if not any(names <= tied for names in once):
+                    return False
+        return True
 
     def fields(self, query: Scope, node: exp.Expr, entity: str) -> str | None:
         """The column of ``entity`` that has the value of this column in each row it is in."""
@@ -1228,11 +1282,7 @@ class _Rows:
         while isinstance(outer, exp.Filter | exp.IgnoreNulls | exp.RespectNulls):
             outer = outer.parent
         if isinstance(outer, exp.Window):
-            by = list(outer.args.get("partition_by") or [])
-            for window in select.args.get("windows") or []:
-                if outer.alias and window.name.lower() == outer.alias.lower():
-                    by += window.args.get("partition_by") or []
-            return [by], False
+            return [_partition(outer, select)], False
         group = select.args.get("group")
         if group is None:
             return [[]], False
@@ -1323,6 +1373,52 @@ class _Spot:
         return {"": True, "LEFT": added, "RIGHT": before}.get(self.side, added and before)
 
 
+def _once(source: Scope, names: _Names, keys: Keys) -> list[set[str]]:
+    """The sets of outputs of a query of which it gives each set of values once: those of its GROUP
+    BY or its DISTINCT, a key of the one table it reads, the MIN or MAX of such a key per group, or
+    none where it gives one row. Empty when the text does not show any."""
+    select = source.expression
+    if not isinstance(select, exp.Select):
+        return []
+    limit = select.args.get("limit")
+    if isinstance(limit, exp.Limit) and _literal(limit.expression, 1):
+        return [set()]
+    group = select.args.get("group")
+    if group is not None and any(
+        group.args.get(k) for k in ("rollup", "cube", "grouping_sets", "totals", "all")
+    ):
+        return []
+    outputs = {s.unalias(): s.alias_or_name.lower() for s in select.selects}
+    out = []
+    if group is not None:
+        by = {outputs.get(e) for e in group.expressions}
+        if None not in by:
+            out.append({name for name in by if name is not None})
+    elif select.args.get("distinct"):
+        out.append(set(outputs.values()))
+    elif outputs and all(isinstance(s, exp.AggFunc) and not s.expressions for s in outputs):
+        return [set()]
+    # each row of the one table gives at most one row here, and is in one group
+    rows = _Rows(source, names, deep=True)
+    if rows.twice or len(rows.tables) != 1 or select.find(exp.Lateral, exp.Unnest, exp.UDTF):
+        return out
+    if any(
+        (id(q), a) not in {*rows.tables, *rows.passed}
+        for q in rows.queries
+        for a in q.selected_sources
+    ):
+        return out
+    entity = next(iter(rows.tables.values()))
+    held: dict[str, str] = {}
+    for node, name in outputs.items():
+        least = isinstance(node, exp.Min | exp.Max) and not node.expressions
+        base = rows.expand(source, node.this if least else node)
+        found = names.column(base.table, base.name) if isinstance(base, exp.Column) else None
+        if found is not None and (group is None or frozenset({found[1].lower()}) in keys[entity]):
+            held[found[1].lower()] = name
+    return out + [{held[f] for f in key} for key in keys[entity] if key <= set(held)]
+
+
 def _one_value(part: exp.Expr) -> Iterator[tuple[exp.Expr, exp.Expr]]:
     """The two sides a condition holds equal, also written as an IN of one value or a BETWEEN of
     twice the same, and each pair of two tuples."""
@@ -1330,12 +1426,15 @@ def _one_value(part: exp.Expr) -> Iterator[tuple[exp.Expr, exp.Expr]]:
     right: exp.Expr
     if isinstance(part, exp.EQ | exp.NullSafeEQ):
         left, right = _same_value(part.this), _same_value(part.expression)
-    elif isinstance(part, exp.In) and len(part.expressions) == 1 and not part.args.get("query"):
+    elif isinstance(part, exp.In) and len(set(part.expressions)) == 1:
         left, right = _same_value(part.this), _same_value(part.expressions[0])
     elif isinstance(part, exp.In) and isinstance(part.args.get("query"), exp.Query | exp.Subquery):
         query = part.args["query"].unnest()
         single = isinstance(query, exp.Select) and not query.args.get("group")
-        if not single or not all(
+        limit = query.args.get("limit")
+        if isinstance(limit, exp.Limit) and _literal(limit.expression, 1):
+            pass
+        elif not single or not all(
             isinstance(s.unalias(), exp.AggFunc) and not s.unalias().expressions
             for s in query.selects
         ):
@@ -1374,7 +1473,17 @@ def _own_conditions(node: exp.Expr, rows: _Rows) -> list[tuple[Scope, exp.Expr]]
     empty = other is None or isinstance(other, exp.Null)
     if isinstance(branch, exp.If) and (empty or (isinstance(node, exp.Sum) and _literal(other, 0))):
         parts += conjuncts(branch.this)
-    return [found for part in parts for found in rows.implied(scope, part)]
+    seen: set[int] = set()
+    return [found for part in parts for found in rows.implied(scope, part, seen)]
+
+
+def _partition(window: exp.Window, select: exp.Expr) -> list[exp.Expr]:
+    """The PARTITION BY of a window, its own or that of the named WINDOW it uses."""
+    by = list(window.args.get("partition_by") or [])
+    for named in select.args.get("windows") or []:
+        if window.alias and named.name.lower() == window.alias.lower():
+            by += named.args.get("partition_by") or []
+    return by
 
 
 def _is_first(part: exp.Expr) -> list[exp.Column]:
@@ -1416,6 +1525,8 @@ def _one_key(
     if isinstance(node, exp.Column) and node.table in source.selected_sources:
         inner = source.selected_sources[node.table][1]
         if isinstance(inner, Scope) and (id(source), node.table) not in rows.passed:
+            if select.args.get("joins"):
+                return None  # another table may repeat the key
             first = [
                 c.name.lower()
                 for spot, at, part in rows.facts()
@@ -1447,9 +1558,7 @@ def _one_key(
             None,
         )
         if window is not None:
-            by = list(window.args.get("partition_by") or [])
-            if window.alias:
-                return None
+            by = _partition(window, select)
         elif not isinstance(limit, exp.Limit) or not _literal(limit.expression, 1):
             return None
     base = rows.expand(source, node)
@@ -1498,6 +1607,67 @@ def _distinct_sums(layer: Layer, names: _Names) -> set[tuple[type[exp.Expr], fro
     return out
 
 
+def _selects(scope: Scope) -> list[exp.Expr]:
+    return scope.expression.selects if isinstance(scope.expression, exp.Select) else []
+
+
+def _starless(every: list[Scope], names: _Names) -> list[Scope]:
+    """The scopes of a copy of the query in which each ``*`` that was left names its columns, and
+    each column its table: a CTE with two columns of one name, as ``SELECT *`` over a join gives,
+    is not written out before. Of two columns of one name the first is taken."""
+    try:
+        copy = traverse_scope(every[-1].expression.copy())
+    except Exception:  # what the first reading took and a second does not
+        return every
+
+    def held(source: object) -> list[str] | None:
+        if isinstance(source, exp.Table):
+            return list(names.fields.get(source.name.lower(), {})) or None
+        found = (
+            [s.alias_or_name.lower() for s in _selects(source)] if isinstance(source, Scope) else []
+        )
+        return None if not found or "*" in found else found
+
+    for scope in copy:  # an inner query before the one that reads it
+        select = scope.expression
+        if not isinstance(select, exp.Select):
+            continue
+        sources = {alias: held(source) for alias, (_, source) in scope.selected_sources.items()}
+        for col in scope.columns:
+            if not col.table and not isinstance(col.this, exp.Star):
+                having = [
+                    a
+                    for a, columns in sources.items()
+                    if columns is None or col.name.lower() in columns
+                ]
+                if len(having) == 1:
+                    col.set("table", exp.to_identifier(having[0]))
+        out: list[exp.Expr] = []
+        for item in select.selects:
+            star = item if isinstance(item, exp.Star) else item.this if item.is_star else None
+            of = [item.table] if isinstance(item, exp.Column) and item.table else list(sources)
+            columns = [(alias, sources.get(alias)) for alias in of]
+            if (
+                not isinstance(star, exp.Star)
+                or star.args.get("replace")
+                or star.args.get("rename")
+            ):
+                out.append(item)
+                continue
+            if any(known is None for _, known in columns):
+                out.append(item)
+                continue
+            left_out = {e.name.lower() for e in star.args.get("except_") or []}
+            taken = {s.alias_or_name.lower() for s in out}
+            for alias, known in columns:
+                for name in known or []:
+                    if name not in taken and name not in left_out:
+                        taken.add(name)
+                        out.append(exp.alias_(exp.column(name, table=alias), name))
+        select.set("expressions", out)
+    return traverse_scope(copy[-1].expression)
+
+
 def _repeated(
     scopes: list[Scope], every: list[Scope], names: _Names, layer: Layer, model: Model
 ) -> tuple[str, ...]:
@@ -1537,6 +1707,9 @@ def _repeated(
         )
         if e.repeats_source:
             shared_columns[e.ref] = _shared_columns(e, text)
+    if any(isinstance(s, exp.Star) or s.is_star for q in every for s in _selects(q)):
+        every = _starless(every, names)
+        scopes = _read_scopes(every)
     keys = _keys(model)
     of_distinct = _distinct_sums(layer, names)
     found: set[str] = set()
@@ -1573,9 +1746,11 @@ def _repeated(
         more = rows.one_per(keys, every)
         for entity in rows.empty(keys):
             more.setdefault(entity, []).append(frozenset())
+        # what one row for each key is worth ends where another query beside it repeats the rows
+        sure = rows.alone(declared, keys)
         kept = [_one_row(select, held, base, names, keys, summed_again=x) for x in (False, True)]
-        kept = [_both(k, more) for k in kept]
-        for entity in entities:
+        kept = [_both(k, more) if sure else k for k in kept]
+        for entity in entities if sure else ():
             # what the groups leave one value of parts the rows no further
             kept[0][entity] = [
                 frozenset(f for f in fields if not rows.grouped(entity, frozenset({f}), keys))
@@ -1612,7 +1787,8 @@ def _repeated(
                     continue
                 refs = fan_out.repeating(measure.grain.entity, joins)
                 # the average of one value is that value, however often its row stands there
-                if refs and (distinct or (kind[0] is exp.Avg and not summed_again)):
+                average = kind[0] is exp.Avg and not _summed_again(scope, scopes, outputs, True)
+                if refs and (distinct or average):
                     grain = measure.grain
                     one = [frozenset(f.lower() for f in grain.fields), *keys[grain.entity]]
                     if rows.one_in_each_group(node, grain.entity, one, keys, summed_again):

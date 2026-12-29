@@ -770,6 +770,36 @@ RIGHT_IN_ANOTHER_FORM = {
     "one line in all": (
         f"WITH x AS (SELECT i.Total b {J} WHERE l.InvoiceLineId=1) SELECT SUM(b) FROM x"
     ),
+    "IN of the same value twice": (f"SELECT SUM(DISTINCT i.Total) {J} WHERE i.InvoiceId IN (1,1)"),
+    "IN of a query with LIMIT 1": (
+        f"SELECT SUM(DISTINCT i.Total) {J} WHERE i.InvoiceId IN (SELECT InvoiceId FROM "
+        "invoice ORDER BY 1 LIMIT 1)"
+    ),
+    "the row a ROW_NUMBER over a named window numbers 1": (
+        "WITH r AS (SELECT InvoiceLineId k, ROW_NUMBER() OVER w n FROM invoice_line "
+        "WINDOW w AS (PARTITION BY InvoiceId ORDER BY InvoiceLineId)), x AS (SELECT "
+        f"i.Total b {J} JOIN r ON r.k=l.InvoiceLineId WHERE r.n=1) SELECT SUM(b) FROM x"
+    ),
+    "a first line beside a query with one row per customer": (
+        "WITH a AS (SELECT InvoiceId iid, MIN(InvoiceLineId) k FROM invoice_line GROUP BY"
+        " InvoiceId), c AS (SELECT CustomerId c, COUNT(*) n FROM invoice GROUP BY "
+        f"CustomerId), x AS (SELECT i.Total b {J} JOIN a ON a.k=l.InvoiceLineId JOIN c ON "
+        "c.c=i.CustomerId) SELECT SUM(b) FROM x"
+    ),
+    "a first line beside a query that ranks the customers": (
+        "WITH r AS (SELECT CustomerId c, RANK() OVER (ORDER BY BillingCountry) n, InvoiceId id "
+        f"FROM invoice), x AS (SELECT i.Total b {J} LEFT JOIN r ON r.id=i.InvoiceId WHERE "
+        "(l.InvoiceId,l.InvoiceLineId) IN (SELECT "
+        "InvoiceId,MIN(InvoiceLineId) FROM invoice_line GROUP BY InvoiceId)) SELECT "
+        "SUM(b) FROM x"
+    ),
+    "a first line beside another query of the first lines": (
+        f"WITH x AS (SELECT i.Total b {J} LEFT JOIN (SELECT MIN(InvoiceLineId) k FROM "
+        "invoice_line GROUP BY InvoiceId) f ON f.k=l.InvoiceLineId WHERE "
+        "(l.InvoiceId,l.InvoiceLineId) IN (SELECT "
+        "InvoiceId,MIN(InvoiceLineId) FROM invoice_line GROUP BY InvoiceId)) SELECT "
+        "SUM(b) FROM x"
+    ),
 }
 WRONG_IN_ANOTHER_FORM = {
     "a named window no function uses": (
@@ -823,6 +853,47 @@ WRONG_IN_ANOTHER_FORM = {
         f"WITH x AS (SELECT CAST(i.InvoiceId AS DATE) AS id,i.Total AS b {J}) SELECT "
         "SUM(DISTINCT b) FROM x GROUP BY id"
     ),
+    "a first line that its own query repeats": (
+        "WITH a AS (SELECT InvoiceId iid, MIN(InvoiceLineId) k FROM invoice_line GROUP BY"
+        " InvoiceId), f AS (SELECT a.k, m.TrackId tr FROM a JOIN invoice_line m ON "
+        f"m.InvoiceId=a.iid) SELECT SUM(i.Total) {J} JOIN f ON f.k=l.InvoiceLineId"
+    ),
+    "a first line beside a query that repeats the invoice": (
+        "WITH a AS (SELECT InvoiceId iid, MIN(InvoiceLineId) k FROM invoice_line GROUP BY"
+        " InvoiceId), m AS (SELECT DISTINCT InvoiceId x2, TrackId t2 FROM invoice_line) "
+        f"SELECT SUM(i.Total) {J} JOIN a ON a.k=l.InvoiceLineId JOIN m ON m.x2=i.InvoiceId"
+    ),
+    "a first line beside a CROSS JOIN of two rows": (
+        "WITH a AS (SELECT InvoiceId iid, MIN(InvoiceLineId) k FROM invoice_line GROUP BY"
+        f" InvoiceId) SELECT SUM(i.Total) {J} JOIN a ON a.k=l.InvoiceLineId CROSS JOIN "
+        "(SELECT 1 a UNION ALL SELECT 2) z"
+    ),
+    "one line beside a table no condition ties to it": (
+        f"SELECT SUM(i.Total) {J} JOIN (SELECT TrackId g FROM track) z ON z.g>0 WHERE "
+        "l.InvoiceLineId=1"
+    ),
+    "no line beside a table no condition ties to it": (
+        f"SELECT SUM(i.Total) {NO_LINE} JOIN (SELECT TrackId g FROM track) z ON z.g>0 "
+        "WHERE l.InvoiceId IS NULL"
+    ),
+    "NOT IN of a query that may be empty": (
+        f"SELECT SUM(DISTINCT i.Total) {NO_LINE} WHERE l.InvoiceLineId NOT IN (SELECT "
+        "InvoiceLineId FROM invoice_line WHERE UnitPrice>100) GROUP BY l.InvoiceId"
+    ),
+    "SELECT * of SELECT *": (
+        f"WITH x AS (SELECT * {J}), y AS (SELECT * FROM x) SELECT SUM(Total) FROM y"
+    ),
+    "SELECT * of SELECT *, through three queries": (
+        f"WITH x AS (SELECT i.*, l.* {J}), y AS (SELECT * FROM x), z AS (SELECT * FROM y) "
+        "SELECT BillingCountry, SUM(Total) FROM z GROUP BY BillingCountry"
+    ),
+    "a first line beside a query that ranks the lines of its invoice": (
+        "WITH r AS (SELECT InvoiceId id, RANK() OVER (ORDER BY UnitPrice) n FROM invoice_line), "
+        f"x AS (SELECT i.Total b {J} LEFT JOIN r ON r.id=i.InvoiceId WHERE "
+        "(l.InvoiceId,l.InvoiceLineId) IN (SELECT "
+        "InvoiceId,MIN(InvoiceLineId) FROM invoice_line GROUP BY InvoiceId)) SELECT "
+        "SUM(b) FROM x"
+    ),
 }
 
 
@@ -862,6 +933,10 @@ ONE_LINE_EACH = [
     "one line by LIMIT 1",
     "the row a ROW_NUMBER numbers 1, joined",
     "the row a ROW_NUMBER numbers 1, by IN",
+    "the row a ROW_NUMBER over a named window numbers 1",
+    "a first line beside a query with one row per customer",
+    "a first line beside a query that ranks the customers",
+    "a first line beside another query of the first lines",
 ]
 
 
@@ -875,6 +950,19 @@ def test_the_average_of_one_invoice_is_right_however_often_it_stands(copy: Path)
     assert _repeats_of(copy, AVG, text.format("AVG")) == ()
     assert _repeats_of(copy, SUM, text.format("SUM")) == FLAG
     assert _repeats_of(copy, AVG, f"SELECT AVG(i.Total) AS value {J}") == FLAG
+    # one AVG for each invoice, then the distinct ones: equal averages count once
+    each = f"SELECT AVG(DISTINCT v) FROM (SELECT AVG(i.Total) v {J} GROUP BY i.InvoiceId)"
+    assert _repeats_of(copy, AVG, each) == FLAG
+
+
+@pytest.mark.parametrize("flag", ["CASE WHEN f=1 AND f=1 THEN 1 ELSE 0 END", "f+f"])
+def test_a_flag_column_named_twice_at_each_level_is_read_in_bounded_work(
+    copy: Path, flag: str
+) -> None:
+    chain = [f"x0 AS (SELECT i.Total b, 1 f {J})"]
+    chain += [f"x{n} AS (SELECT b, {flag} f FROM x{n - 1} WHERE f>0)" for n in range(1, 30)]
+    text = f"WITH {', '.join(chain)} SELECT SUM(b) FROM x29 WHERE f=1"
+    assert _repeats_of(copy, SUM, text) == FLAG
 
 
 EVIDENCE = "ev-invoice_line-to-invoice"

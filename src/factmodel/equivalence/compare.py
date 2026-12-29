@@ -172,30 +172,38 @@ def count_columns(tree: exp.Expr) -> frozenset[int]:
     return frozenset(i for i, column in enumerate(tree.selects) if plain(column.unalias()))
 
 
-def value_query(theirs: exp.Expr) -> exp.Select:
-    """One count: the distinct rows of the reference that hold a value. 0 says the reference
-    read no row: it returned none, or one with NULL in every column, or 0 in a column that is
-    a ``COUNT``, as an aggregate over no row does. Such a row is taken out with EXCEPT, which
-    needs the number of columns; a reference that selects ``*`` has no number to read here,
-    and then every row is counted. Where the SQL names its columns and one can stand for more
-    (``width``), the row of NULL is what an outer join that meets nothing makes of the reference."""
+def value_query(theirs: exp.Expr, dialect: str = "") -> exp.Select | None:
+    """One count: the rows of the reference that hold a value, each distinct row once. 0 says
+    the reference read no row: it returned none, or one with NULL in every column, or 0 in a
+    column that is a ``COUNT``, as an aggregate over no row does. Where the SQL says how many
+    columns there are (``width``), such a row is written out and taken out with EXCEPT. Where it
+    does not, the engine makes the row of NULL: an outer join that meets nothing gives NULL in
+    each column of the reference. PostgreSQL has types EXCEPT cannot compare, such as ``json``,
+    and says of a whole row that it is NULL, so there each row that is not is counted.
+
+    None when no query can tell: the place of a ``COUNT`` beside a ``*`` is not known."""
 
     def wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
         return exp.Subquery(this=source.copy(), alias=exp.TableAlias(this=exp.to_identifier(alias)))
 
+    counts = count_columns(theirs)
+    if counts and theirs.is_star:
+        return None
     rows: exp.Query = exp.select(exp.Star()).from_(wrapped(theirs, "v"))
     selects = theirs.selects if isinstance(theirs, exp.Query) else []
-    if selects and not theirs.is_star:
-        counts = count_columns(theirs)
+    if counts or (selects and width(theirs) == len(selects)):
         nothing = exp.select(
             *(exp.Literal.number(0) if i in counts else exp.Null() for i in range(len(selects)))
         )
-        if width(theirs) != len(selects) and not counts:
-            one = exp.select(exp.alias_(exp.Literal.number(1), "one"))
-            nothing = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier("n")))
-            nothing = nothing.from_(wrapped(one, "o")).join(
-                wrapped(theirs, "n"), on=exp.false(), join_type="left"
-            )
+        rows = exp.except_(rows, nothing, distinct=True)
+    elif dialect == "postgres":
+        rows = rows.where(sqlglot.parse_one("NOT ROW(v.*) IS NULL", dialect=dialect))
+    else:
+        one = exp.select(exp.alias_(exp.Literal.number(1), "one"))
+        nothing = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier("n")))
+        nothing = nothing.from_(wrapped(one, "o")).join(
+            wrapped(theirs, "n"), on=exp.false(), join_type="left"
+        )
         rows = exp.except_(rows, nothing, distinct=True)
     inner = exp.select(exp.Count(this=exp.Star())).from_(wrapped(rows, "w"))
     return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))

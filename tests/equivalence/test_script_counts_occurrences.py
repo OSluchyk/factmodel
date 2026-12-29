@@ -8,6 +8,9 @@ import os
 import shutil
 import subprocess
 import sys
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -168,6 +171,118 @@ BY_NAME = {
 ON = {"sqlite": ITEMS | CASES, "duckdb": ITEMS | CASES | STRUCTS | BY_NAME, "postgres": ITEMS}
 
 
+# whether the reference read a row (D-043), where its SQL does not say how many columns it returns.
+# item: mode, the consumer's SQL, the reference, the outcome of a local run, whether it read a row
+NULLS = "SELECT NULL AS a, NULL AS b"
+ROWS_TWO = "SELECT 1 AS x UNION ALL SELECT 2 AS x"
+READS: dict[str, tuple[str, str, str, str, bool]] = {
+    "null-star-two": ("same_count", ONE, star(NULLS), "empty", False),
+    "null-star-one": ("same_count", ONE, star("SELECT NULL AS a"), "empty", False),
+    "null-qstar": ("same_count", ONE, f"SELECT s.* FROM ({NULLS}) AS s", "empty", False),
+    "null-values": ("same_count", ONE, "VALUES (NULL, NULL)", "empty", False),
+    "null-values-rows": ("same_rows", "SELECT NULL AS x", "VALUES (NULL)", "empty", False),
+    "val-star": ("same_count", ONE, star("SELECT NULL AS a, 1 AS b"), "pass", True),
+    "val-values": ("same_count", ONE, "VALUES (NULL, 1)", "pass", True),
+    "zero-star": ("same_count", ONE, star("SELECT 0 AS a"), "pass", True),
+    "empty-text-star": ("same_count", ONE, star("SELECT NULL AS a, '' AS b"), "pass", True),
+    "count-star": (
+        "same_count",
+        ONE,
+        star("SELECT COUNT(*) AS n FROM genre WHERE 1 = 0"),
+        "pass",
+        True,
+    ),
+    "count-null-star": (
+        "same_count",
+        ONE,
+        star("SELECT COUNT(*) AS n, NULL AS m FROM genre WHERE 1 = 0"),
+        "pass",
+        True,
+    ),
+    "sum-star": (
+        "same_count",
+        ONE,
+        star("SELECT SUM(genre.genre_id) AS n FROM genre WHERE 1 = 0"),
+        "empty",
+        False,
+    ),
+    "null-star-rows": (
+        "same_count",
+        ROWS_TWO,
+        star("SELECT NULL AS a UNION ALL SELECT NULL AS a"),
+        "empty",
+        False,
+    ),
+    "null-values-two": ("same_count", ROWS_TWO, "VALUES (NULL), (NULL)", "empty", False),
+    "one-value-star": (
+        "same_count",
+        ROWS_TWO,
+        star(f"SELECT {NULL} AS a UNION ALL SELECT 2 AS a"),
+        "pass",
+        True,
+    ),
+    "null-star-beside": (
+        "same_count",
+        ONE,
+        "SELECT *, NULL AS c FROM (SELECT NULL AS a) AS s",
+        "empty",
+        False,
+    ),
+    "val-star-beside": (
+        "same_count",
+        ONE,
+        "SELECT *, 1 AS c FROM (SELECT NULL AS a) AS s",
+        "pass",
+        True,
+    ),
+    "null-star-union": (
+        "same_count",
+        ROWS_TWO,
+        f"SELECT NULL AS a, NULL AS b UNION ALL {star(NULLS)}",
+        "empty",
+        False,
+    ),
+    "null-star-with": ("same_count", ONE, f"WITH w AS ({NULLS}) SELECT * FROM w", "empty", False),
+    "null-star-one-name": ("same_count", ONE, star("SELECT NULL AS n, NULL AS n"), "empty", False),
+    "null-star-fail": ("same_count", ROWS_TWO, star(NULLS), "fail", False),
+    "star-table-count": (
+        "same_count",
+        "SELECT * FROM genre",
+        "SELECT * FROM genre",
+        "pass",
+        True,
+    ),
+    "norow-star": ("same_count", ONE + NO_ROW, star("SELECT 1 AS a" + NO_ROW), "empty", False),
+}
+# on DuckDB a column stands for several in other ways than with a star
+READS_DUCKDB = {
+    "null-columns": ("same_count", ONE, f"SELECT COLUMNS(*) FROM ({NULLS}) AS s", "empty", False),
+    "val-columns": (
+        "same_count",
+        ONE,
+        "SELECT COLUMNS(*) FROM (SELECT NULL AS a, 1 AS b) AS s",
+        "pass",
+        True,
+    ),
+}
+# an EXCEPT of PostgreSQL cannot compare these types, and a local run reads them
+READS_POSTGRES = {
+    "json-star": (
+        "same_count",
+        ONE,
+        star("SELECT CAST('{}' AS JSON) AS v, CAST(NULL AS JSON) AS w"),
+        "pass",
+        True,
+    ),
+    "null-json-star": ("same_count", ONE, star("SELECT CAST(NULL AS JSON) AS v"), "empty", False),
+}
+READS_ON = {
+    "sqlite": READS,
+    "duckdb": READS | READS_DUCKDB,
+    "postgres": READS | READS_POSTGRES,
+}
+
+
 def _model(tmp_path: Path, names: list[str]) -> Path:
     root = Path(shutil.copytree(EXAMPLE, tmp_path / "chinook"))
     shutil.rmtree(root / CORPUS)
@@ -191,6 +306,33 @@ def _engine(tmp_path: Path, dialect: str) -> str:
     if dsn is None:
         pytest.skip("needs FACT_PG_DSN")
     return dsn
+
+
+@contextmanager
+def _genre(root: Path, url: str) -> Iterator[None]:
+    """A table of two rows for the entity ``genre``, in a schema of its own on PostgreSQL."""
+    from sqlalchemy import create_engine, text
+
+    schema = f"read_{uuid.uuid4().hex[:8]}" if url.startswith("postgres") else ""
+    name = f"{schema}.genre" if schema else "genre"
+    path = root / "physical" / "entities" / "genre.yaml"
+    model = path.read_text(encoding="utf-8")
+    old = next(x for x in model.splitlines() if x.startswith("physical_name:"))
+    path.write_text(model.replace(old, f"physical_name: {name}"), encoding="utf-8")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            if schema:
+                conn.execute(text(f"CREATE SCHEMA {schema}"))
+            conn.execute(text(f"CREATE TABLE {name} (genre_id INTEGER, name VARCHAR(20))"))
+            conn.execute(text(f"INSERT INTO {name} VALUES (1, 'Rock'), (2, NULL)"))
+        engine.dispose()  # DuckDB lets one process write a file
+        yield
+    finally:
+        if schema:
+            with engine.begin() as conn:
+                conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+        engine.dispose()
 
 
 def _source(root: Path, dialect: str) -> None:
@@ -332,6 +474,84 @@ def test_a_reference_of_null_alone_read_no_row_on_duckdb(
     found = local["items"]["nulls"]
     outcome = ("error" if value else "pass") if expect else ("pass" if value else "empty")
     assert (found["outcome"], found["reference_read"]) == (outcome, value)
+
+
+def _write_reads(root: Path, reads: dict[str, tuple[str, str, str, str, bool]]) -> None:
+    """Each item of ``reads``, and beside it ``<name>-expected``, marked ``expect: empty``."""
+    for name, (mode, sql, reference, *_) in reads.items():
+        item = {"id": name, "request": {"sql": sql}, "reference": reference, "mode": mode}
+        item |= {"finding": "F-0001"}
+        marked = item | {"id": f"{name}-expected", "expect": "empty"}
+        for each in (item, marked):
+            path = root / CORPUS / f"{each['id']}.yaml"
+            path.write_text(json.dumps(each), encoding="utf-8")
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
+def test_the_script_tells_whether_a_reference_read_a_row(
+    tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NULL alone is no value behind ``*`` and in ``VALUES`` too, on both paths (D-043)."""
+    url = _engine(tmp_path, dialect)
+    reads = READS_ON[dialect]
+    root = _model(tmp_path, [])
+    _write_reads(root, reads)
+    _source(root, dialect)
+    monkeypatch.setenv("FACT_DSN_ENGINE", url)
+    with _genre(root, url):
+        local, _ = _run(root)
+        owner, _ = _run(root, "--results", str(_output(root, dialect, url)))
+    expected = {}
+    for name, (*_, outcome, read) in reads.items():
+        expected[name] = (outcome, read)
+        marked = "error" if read else "fail" if outcome == "fail" else "pass"
+        expected[f"{name}-expected"] = (marked, read)
+    found = {k: (v["outcome"], v["reference_read"]) for k, v in local["items"].items()}
+    assert found == expected
+    assert owner["items"] == local["items"]
+    keys = ("counts", "share", "proven")
+    assert {k: owner[k] for k in keys} == {k: local[k] for k in keys}
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
+def test_a_count_beside_a_star_is_an_error_and_never_a_guess(
+    tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A local run reads the place of the ``COUNT`` in the SQL, before the ``*`` is spread."""
+    url = _engine(tmp_path, dialect)
+    group = " GROUP BY s.a, s.b"
+    typed = f"(SELECT {NULL} AS a, {NULL} AS b) AS s"
+    reads = {
+        "star-then-count": ("same_count", ONE, "SELECT s.*, COUNT(s.a) AS n FROM ", "pass", True),
+        "count-then-star": ("same_count", ONE, "SELECT COUNT(s.a) AS n, s.* FROM ", "empty", False),
+        "star-count-fail": (
+            "same_count",
+            ROWS_TWO,
+            "SELECT s.*, COUNT(*) AS n FROM ",
+            "fail",
+            True,
+        ),
+    }
+    reads = {k: (v[0], v[1], v[2] + typed + group, *v[3:]) for k, v in reads.items()}
+    none = f"SELECT s.*, COUNT(*) AS n FROM {typed}{NO_ROW}{group}"
+    reads["star-count-none"] = ("same_count", ONE + NO_ROW, none, "empty", False)
+    root = _model(tmp_path, [])
+    _write_reads(root, reads)
+    _source(root, dialect)
+    monkeypatch.setenv("FACT_DSN_ENGINE", url)
+    local, _ = _run(root)
+    for name, (*_, outcome, read) in reads.items():
+        row = local["items"][name]
+        assert (row["outcome"], row["reference_read"]) == (outcome, read), name
+    owner, details = _run(root, "--results", str(_output(root, dialect, url)))
+    for name in ("star-then-count", "count-then-star"):
+        assert owner["items"][name]["outcome"] == "error"
+        assert "reference_read" not in owner["items"][name]
+        assert details[name] == harness.NOT_TOLD
+    assert owner["items"]["star-count-fail"]["outcome"] == "fail"
+    assert owner["items"]["star-count-none"] == local["items"]["star-count-none"]
 
 
 @pytest.mark.parametrize("counted", [(3, 3), (5, 1)])

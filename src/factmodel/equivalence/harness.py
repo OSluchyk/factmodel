@@ -1192,13 +1192,16 @@ def script(
     for item in s.items:
         parsed = True
         try:
-            values = compare.value_query(compare.bind(item.reference, s.tables))
+            values = compare.value_query(compare.bind(item.reference, s.tables), dialect)
         except Exception:  # SQL sqlglot cannot parse
             parsed = False
             lines.append(f"# {item.id}: the reference does not parse")
         else:
-            counted = quote(compare.render(values, dialect), ["reference_values"])
-            lines.append(f"run_reference {item.id} {counted}")
+            if values is None:
+                lines.append(f"# {item.id}: a COUNT beside * does not say whether a row was read")
+            else:
+                counted = quote(compare.render(values, dialect), ["reference_values"])
+                lines.append(f"run_reference {item.id} {counted}")
         if item.mode == "same_predicate":
             continue
         sql = _compile(fn, item, s.layer)

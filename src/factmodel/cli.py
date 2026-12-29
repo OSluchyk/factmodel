@@ -753,6 +753,14 @@ def probe_run(
         "data_quality": data_quality,
         "ran_on": day,
     }
+    if why := probe_intake_module.refused("pin", header["pin"]):
+        # the pin is built from the source, so no option is wrong
+        typer.echo(
+            f"source {source.id}: its location or database name gives a pin that no evidence "
+            f"record can hold: {why}; no probe run, no file written",
+            err=True,
+        )
+        raise typer.Exit(1)
     prints = {p.id: probes_module.fingerprint(p) for p in probes}
     measured = sql_adapter.measure(url, queries)
     # D-033: each line says which version of the probe made it

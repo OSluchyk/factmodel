@@ -133,7 +133,10 @@ def refused(key: str, value: str) -> str | None:
         return None if value in allowed else f"{value!r} is not one of {', '.join(allowed)}"
     form = pattern(HEADER_FORMS[key])
     # fullmatch: `$` alone would let a line break through at the end
-    return None if re.fullmatch(form, value) else f"{value!r} does not match {form}"
+    if not re.fullmatch(form, value):
+        return f"{value!r} does not match {form}"
+    # half of a character pair, as in a file name that is not UTF-8: no reader takes it as text
+    return f"{value!r} is not Unicode text" if re.search("[\ud800-\udfff]", value) else None
 
 
 def read_results(path: Path) -> tuple[dict[str, str], list[dict[str, Any]]]:

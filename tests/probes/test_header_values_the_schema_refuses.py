@@ -33,6 +33,8 @@ REFUSED = [
     # what `$` of a pattern lets through at the end of a text
     ("environment", "prod\n"),
     ("ran_on", "2026-10-23\n"),
+    # half of a character pair: the form takes it, no reader does
+    ("pin", "sqlite:\ud800@2026-10-23"),
 ]
 OPTIONS = {"--environment": "local", "--data-quality": "synthetic", "--date": "2026-10-23"}
 REFUSED_OPTIONS = [
@@ -139,3 +141,16 @@ def test_run_takes_its_defaults(shop: Path) -> None:
     header = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
     assert (header["environment"], header["data_quality"]) == ("prod", "unknown")
     assert path.name == f"shop@{header['ran_on']}.jsonl"
+
+
+def test_run_refuses_a_pin_the_source_gives_before_it_queries(shop: Path) -> None:
+    source = shop / "sources" / "shop.yaml"
+    source.write_text(source.read_text(encoding="utf-8") + "location: |\n  shop\n", "utf-8")
+    before = _files(shop)
+    result = _run(shop)
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    (line,) = result.stderr.splitlines()
+    assert line.startswith("source shop: ")
+    assert repr("sqlite:shop\n@2026-10-23") in line
+    assert _files(shop) == before

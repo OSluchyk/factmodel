@@ -113,17 +113,12 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
-def _is_a_number_of_rows(node: exp.Expr) -> bool:
-    """Whether a number says how many rows: in LIMIT, OFFSET, FETCH or a ROWS or GROUPS frame.
+def _is_in_a_number_of_rows(node: exp.Expr) -> bool:
+    """Whether it stands in LIMIT, OFFSET, FETCH or a ROWS or GROUPS frame.
 
-    A bound of a RANGE frame is a distance between values. A cast or a rounding makes a whole number
-    of what stands in it, so what is in there is a number as any other."""
-    whole = (exp.Cast, exp.Round, exp.Floor, exp.Ceil)
-    rows = (exp.Limit, exp.Offset, exp.Fetch, exp.WindowSpec)
-    around = node.find_ancestor(*rows, *whole, exp.Query)
-    if isinstance(around, exp.WindowSpec):
-        return around.text("kind").upper() != "RANGE"
-    return isinstance(around, rows)
+    A bound of a RANGE frame is no number of rows but a distance between values."""
+    around = node.find_ancestor(exp.Limit, exp.Offset, exp.Fetch, exp.WindowSpec)
+    return around is not None and around.text("kind").upper() != "RANGE"
 
 
 def _bare_divisions(tree: exp.Expr) -> list[exp.Div]:
@@ -134,7 +129,7 @@ def _bare_divisions(tree: exp.Expr) -> list[exp.Div]:
     only, so in ``a / 2 / CAST(b AS DECIMAL)`` it leaves ``a / 2`` as it is. The first division of
     a chain is enough: with a fraction there, each later one has it too.
 
-    A chain that is a number of rows is left as it is: SQLite stops at one with a fraction."""
+    A chain in a number of rows is left as it is: SQLite stops at one with a fraction."""
     real = exp.DataType.REAL_TYPES
     bare = []
     for first in tree.find_all(exp.Div):
@@ -142,7 +137,7 @@ def _bare_divisions(tree: exp.Expr) -> list[exp.Div]:
             continue
         if first.this.is_type(*real) or first.expression.is_type(*real):
             continue
-        if _is_a_number_of_rows(first):
+        if _is_in_a_number_of_rows(first):
             continue
         node: exp.Expr = first
         while isinstance(node.parent, exp.Div) and node.arg_key == "this":
@@ -161,9 +156,11 @@ def _keep_fractions(tree: exp.Expr, dialect: str) -> None:
     ``%`` takes a decimal and no double, so a cast would change queries that are right. Beside
     ``NULLIF(1.0, 1.0)``, a decimal that is NULL, a whole number becomes a decimal, and a REAL, a
     double and a decimal stay what they are. GREATEST passes over the NULL, and takes a function
-    that returns rows, which COALESCE refuses. That is done to the divisor, because the number
-    before it may be an interval. SQLite has one type with a fraction, and a factor does it. The
-    text for any other engine stays as sqlglot has it."""
+    that returns rows, which COALESCE refuses. ``'0.00'`` takes the type it is added to, and
+    gives a decimal two digits if it has fewer: without them PostgreSQL rounds a quotient over 1e16
+    to a whole number. That is done to the divisor, because the number before it may be an interval.
+    SQLite has one type with a fraction, and a factor does it. The text for any other engine stays
+    as sqlglot has it."""
     for division in _bare_divisions(tree):
         divisor = division.expression
         one = exp.Literal.number("1.0")
@@ -176,7 +173,9 @@ def _keep_fractions(tree: exp.Expr, dialect: str) -> None:
             if divisor.unnest().is_string or isinstance(divisor.unnest(), exp.Null):
                 continue
             null = exp.Nullif(this=one, expression=one.copy())
-            division.set("expression", exp.Greatest(this=divisor, expressions=[null]))
+            typed = exp.Greatest(this=divisor, expressions=[null])
+            scaled = exp.Add(this=typed, expression=exp.Literal.string("0.00"))
+            division.set("expression", exp.Paren(this=scaled))
 
 
 def render(tree: exp.Expr, dialect: str) -> str:

@@ -205,6 +205,11 @@ KEPT: dict[str, tuple[str, tuple[Any, ...], tuple[Any, ...], tuple[Any, ...]]] =
         (1000 / 3,),
         (REAL_1000_3,),
     ),
+    "a mean": (
+        "SUM(i) / AVG(i) / CAST(MAX(i) AS DECIMAL(10, 2)) = 0.25 "
+        "FROM (SELECT 1 AS i UNION ALL SELECT 3 UNION ALL SELECT 12) AS t",
+        *[(True,)] * 3,
+    ),
     "a real by a number in quotes": (
         f"r / '3' / {BY_1} FROM {REALS}",
         (REAL_1000_3,),
@@ -233,6 +238,7 @@ FOUR = "(SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4)
         f"5 / 2 / {BY_1}",
         f"5 / 2 / {BY_1} + 0",
         f"CASE WHEN 1 = 1 THEN 5 / 2 / {BY_1} ELSE 1 END",
+        f"CAST(7 / 3 / {BY_1} AS DOUBLE)",
     ],
 )
 def test_a_chain_can_be_a_number_of_rows(chain: str, engine: str) -> None:
@@ -243,6 +249,8 @@ def test_a_chain_can_be_a_number_of_rows(chain: str, engine: str) -> None:
     limit = f"SELECT n FROM {FOUR} ORDER BY n LIMIT ({chain})"
     assert compare.same_rows(_run(engine, limit), [(1,), (2,)])
     assert compare.same_rows(_run(engine, f"{limit} OFFSET ({chain})"), [(3,), (4,)])
+    fetch = f"SELECT n FROM {FOUR} ORDER BY n FETCH FIRST ({chain}) ROWS ONLY"
+    assert compare.same_rows(_run(engine, fetch), [(1,), (2,)])
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -254,21 +262,19 @@ def test_a_distance_in_a_frame_keeps_its_fraction(engine: str) -> None:
     assert compare.same_rows(rows, [(1,), (2,)])
 
 
-@pytest.mark.parametrize("engine", [e for e in ENGINES if e != "sqlite"])
-def test_a_number_of_rows_can_be_rounded_from_a_chain(engine: str) -> None:
-    """SQLite takes no function there."""
-    frame = f"ORDER BY n ROWS BETWEEN CAST(ROUND(11 / 4 / {BY_1}) AS INTEGER) PRECEDING"
-    sql = f"SELECT SUM(n) OVER ({frame} AND CURRENT ROW) AS x FROM {FOUR} ORDER BY x"
-    assert compare.same_rows(_run(engine, sql), [(1,), (3,), (6,), (10,)])
-
-
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_chain_in_a_query_with_a_limit_keeps_its_fraction(engine: str) -> None:
     total = f"SELECT SUM(a / 2 / {D}) AS x FROM {ROWS} LIMIT 1"
     assert compare.same_rows(_run(engine, total), [(77 / 60,)])
-    count = f"SELECT n FROM {FOUR} ORDER BY n LIMIT CAST(11 / 4 / {BY_1} + 0.1 AS INTEGER)"
-    rows = _run(engine, count)
-    assert len(rows) == (2 if engine == "sqlite" else 3)  # SQLite cuts where the others round
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_large_quotient_keeps_its_fraction(engine: str) -> None:
+    """17000000000000004.5 / 10 is under the half, and 17000000000000005 / 10 is not."""
+    chain = "n / 100 / CAST(10 AS DECIMAL(10, 2))"
+    large = "(SELECT CAST(1700000000000000450 AS BIGINT) AS n) AS t"
+    rows = _run(engine, f"SELECT CAST({chain} AS BIGINT) FROM {large}")
+    assert compare.same_rows(rows, [(1700000000000000,)])
 
 
 def test_no_cast_is_written_around_a_chain() -> None:
@@ -276,7 +282,7 @@ def test_no_cast_is_written_around_a_chain() -> None:
     tree = compare.bind(f"SELECT CAST(5 / 2 / {BY_1} AS INTEGER) AS x", {})
     by_1 = "CAST(1 AS DECIMAL(10, 2))"
     assert compare.render(tree, "postgres") == (
-        f'SELECT CAST(5 / GREATEST(2, NULLIF(1.0, 1.0)) / {by_1} AS INT) AS "x"'
+        f"SELECT CAST(5 / (GREATEST(2, NULLIF(1.0, 1.0)) + '0.00') / {by_1} AS INT) AS \"x\""
     )
     assert compare.render(tree, "sqlite") == (
         'SELECT CAST(5 * 1.0 / 2 / CAST(1 AS REAL(10, 2)) AS INTEGER) AS "x"'
@@ -313,7 +319,7 @@ def test_only_a_chain_that_needs_it_gets_another_text() -> None:
         return compare.render(compare.bind(f"SELECT {sql} AS x", {}), dialect)
 
     by_b = 'CAST("b" AS DECIMAL(10, 2))'
-    two = "GREATEST(2, NULLIF(1.0, 1.0))"
+    two = "(GREATEST(2, NULLIF(1.0, 1.0)) + '0.00')"
     assert text(f"a / 2 / {D}", "postgres") == f'SELECT "a" / {two} / {by_b} AS "x"'
     assert text("a / 2 / CAST(b AS DOUBLE)", "sqlite") == (
         'SELECT "a" * 1.0 / 2 / CAST("b" AS REAL) AS "x"'

@@ -129,6 +129,8 @@ STRUCTS = {
     "struct-count": ("same_count", ONE, STRUCT, "pass", ""),
 }
 # DuckDB puts two queries together by the names of their columns, and the SQL says how many
+ACCENT = 'SELECT 1 AS "É" UNION ALL BY NAME SELECT 2 AS "é"'
+BY_LETTER = 'SELECT 1 AS "A" UNION ALL BY NAME SELECT 2 AS "a"'
 BY_NAME = {
     "by-name-wide": (
         "same_rows",
@@ -151,6 +153,16 @@ BY_NAME = {
         "pass",
         "",
     ),
+    # DuckDB takes A and a as one name, and É and é as two
+    "by-name-accent-one": ("same_rows", ACCENT, rows("1", "2"), "fail", ""),
+    "by-name-accent-two": (
+        "same_rows",
+        ACCENT,
+        rows("1, NULL", "NULL, 2", names="x y"),
+        "pass",
+        "",
+    ),
+    "by-name-letter": ("same_rows", BY_LETTER, rows("1", "2"), "pass", ""),
     "by-name-count": ("same_count", ONE, "SELECT 1 AS a UNION BY NAME SELECT 1 AS a", "pass", ""),
 }
 ON = {"sqlite": ITEMS | CASES, "duckdb": ITEMS | CASES | STRUCTS | BY_NAME, "postgres": ITEMS}
@@ -395,6 +407,11 @@ def test_the_script_prints_counts_only(tmp_path: Path) -> None:
         ("SELECT 1 AS a UNION ALL BY NAME SELECT 2 AS A", 1),
         ("SELECT 1 AS a UNION ALL BY NAME SELECT 2 AS b UNION ALL BY NAME SELECT 3 AS a", 2),
         ("SELECT 1 AS a UNION ALL BY NAME SELECT 2 AS b UNION ALL SELECT 3, 4", 2),
+        (BY_LETTER, 1),
+        (ACCENT, 2),
+        ('SELECT 1 AS "XÉ" UNION ALL BY NAME SELECT 2 AS "xÉ"', 1),
+        ('SELECT 1 AS "Київ" UNION ALL BY NAME SELECT 2 AS "київ"', 2),
+        ('SELECT 1 AS "\u212a" UNION ALL BY NAME SELECT 2 AS "k"', 2),  # the Kelvin sign
         ("SELECT 1 AS a UNION ALL BY NAME SELECT * FROM t", None),
         ("SELECT 1 UNION ALL BY NAME SELECT 2 AS b", None),
         ("SELECT 1 UNION ALL SELECT 2, 3", None),

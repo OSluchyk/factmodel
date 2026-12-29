@@ -1,6 +1,7 @@
 """Bind layer SQL to physical names, normalise it, and compare result sets."""
 
 import math
+import string
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal
@@ -50,10 +51,14 @@ def _expands(column: exp.Expr) -> bool:
     return False
 
 
+# DuckDB folds the letters A-Z of a name and no other: "A" is "a", and "É" is not "é"
+_FOLD = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
+
+
 def _names(tree: exp.Expr) -> list[str] | None:
     """The names of the columns of a query, an empty text for one the engine names, or None when
     the SQL does not say how many there are. ``UNION BY NAME`` returns each name of its two sides
-    once, in any case of letters."""
+    once, and takes two names as one that differ in the case of A-Z only (``_FOLD``)."""
     if isinstance(tree, exp.Subquery):
         return _names(tree.this)
     if isinstance(tree, exp.Values):
@@ -69,7 +74,9 @@ def _names(tree: exp.Expr) -> list[str] | None:
     if not isinstance(tree, exp.Select) or any(_expands(column) for column in tree.selects):
         return None
     named = (exp.Alias, exp.Column)
-    return [c.alias_or_name.lower() if isinstance(c, named) else "" for c in tree.selects] or None
+    return [
+        c.alias_or_name.translate(_FOLD) if isinstance(c, named) else "" for c in tree.selects
+    ] or None
 
 
 def width(tree: exp.Expr) -> int | None:

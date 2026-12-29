@@ -156,6 +156,27 @@ def test_an_export_whose_views_are_empty(root: Path, tmp_path: Path) -> None:
     assert _refused(root, "chinook-sqlite", "--from-export", str(folder)) == []
 
 
+def _ddl(root: Path, tmp_path: Path, name: str, ddl: str) -> None:
+    """Add the git source ``ddl``, a repository with one file."""
+    files = tmp_path / "ddl"
+    files.mkdir()
+    (files / name).write_text(ddl, encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(files)], check=True)
+    doc = {
+        "kind": "source",
+        "id": "ddl",
+        "title": "Schema repository",
+        "source_kind": "git",
+        "access_mode": "agent_read",
+        "adapter": "git",
+        "engine": "sqlite",
+        "location": "../ddl",
+        "revision": "worktree",
+        "include": ["*.sql"],
+    }
+    (root / "sources" / "ddl.yaml").write_text(dump(doc), encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     ("ddl", "said"),
     [
@@ -175,24 +196,15 @@ def test_an_export_whose_views_are_empty(root: Path, tmp_path: Path) -> None:
 def test_a_git_source_whose_files_create_nothing(
     root: Path, tmp_path: Path, ddl: str, said: list[str]
 ) -> None:
-    files = tmp_path / "ddl"
-    files.mkdir()
-    (files / "a.sql").write_text(ddl, encoding="utf-8")
-    subprocess.run(["git", "init", "-q", str(files)], check=True)
-    doc = {
-        "kind": "source",
-        "id": "ddl",
-        "title": "Schema repository",
-        "source_kind": "git",
-        "access_mode": "agent_read",
-        "adapter": "git",
-        "engine": "sqlite",
-        "location": "../ddl",
-        "revision": "worktree",
-        "include": ["*.sql"],
-    }
-    (root / "sources" / "ddl.yaml").write_text(dump(doc), encoding="utf-8")
+    _ddl(root, tmp_path, "a.sql", ddl)
     assert _refused(root, "ddl") == said
+
+
+def test_a_file_name_that_moves_the_cursor_is_escaped(root: Path, tmp_path: Path) -> None:
+    name = "a\x1b[2K\x1b[1Gwrote fake (1 object)\x08.sql"
+    _ddl(root, tmp_path, name, "CREATE TABLE c AS SELECT 1 AS a;\n")
+    said = r"1 statement was not read: 'a\x1b[2K\x1b[1Gwrote fake (1 object)\x08.sql:1'"
+    assert _refused(root, "ddl") == [said]
 
 
 def test_an_empty_snapshot_of_the_day_is_not_taken_up(
@@ -235,11 +247,13 @@ def test_a_read_with_one_view_is_written(
     assert _pin(root) == f"sqlite:chinook@{DAY}"
 
 
-def _plugin(root: Path, monkeypatch: pytest.MonkeyPatch, **response: Any) -> None:
+def _plugin(
+    root: Path, monkeypatch: pytest.MonkeyPatch, called: str = "other", **response: Any
+) -> None:
     """Install an adapter of another package that gives this response, for chinook-sqlite."""
 
     class Plugin:
-        name = "other"
+        name = called
 
         def engines(self) -> list[str]:
             return ["sqlite"]
@@ -256,14 +270,14 @@ def _plugin(root: Path, monkeypatch: pytest.MonkeyPatch, **response: Any) -> Non
             return Snapshot.model_validate({**given, **response})
 
     class Point:
-        name = "other"
+        name = called
 
         def load(self) -> type[Plugin]:
             return Plugin
 
     monkeypatch.setattr(registry, "_entry_points", lambda: [Point()])
     path = root / "sources" / "chinook-sqlite.yaml"
-    path.write_text(path.read_text().replace("adapter: sql\n", "adapter: other\n"))
+    path.write_text(path.read_text().replace("adapter: sql\n", f"adapter: {called}\n"))
 
 
 def test_an_adapter_that_gives_no_source(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -292,12 +306,14 @@ def test_an_adapter_that_gives_no_source(root: Path, monkeypatch: pytest.MonkeyP
     ],
     ids=repr,
 )
+@pytest.mark.parametrize("called", ["other", "git"])
 def test_an_adapter_with_a_value_for_the_statements_not_read(
-    root: Path, monkeypatch: pytest.MonkeyPatch, value: Any
+    root: Path, monkeypatch: pytest.MonkeyPatch, called: str, value: Any
 ) -> None:
-    """Only the line of the git adapter is printed: nothing of another response is."""
+    """Only the line of the built-in git adapter is printed, not one of a package that takes
+    its name."""
     extensions = {"statements_not_read": value}
-    _plugin(root, monkeypatch, source="chinook-sqlite", extensions=extensions)
+    _plugin(root, monkeypatch, called, source="chinook-sqlite", extensions=extensions)
     assert _refused(root, "chinook-sqlite") == []
 
 

@@ -85,7 +85,7 @@ The command prints one message, exits with code 1 and writes no snapshot. The pl
 | A revision that does not exist | `git rev-parse --verify nope^{commit} failed: fatal: Needed a single revision` |
 | The files create no table and no view that is held | `source 'shop-ddl': the read holds no object, neither a table nor a view; no snapshot was written and current_pin is kept. Usual causes: a wrong address or schema, or a user without rights` |
 
-When the files create no table and no view, a second line names the statements that were not read, at most ten: `1 statement was not read: ddl/shop.sql:1`.
+When the files create no table and no view and hold statements that were not read, a second line names these statements, at most ten: `1 statement was not read: ddl/shop.sql:1`.
 
 ## 4. What it passes over without a word
 

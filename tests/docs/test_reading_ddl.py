@@ -296,7 +296,7 @@ STATEMENTS: dict[str, list[str]] = {
             "The files create no table and no view that is held",
         )
     },
-    "a second line names the statements that were not read, at most ten": [
+    "a second line names these statements, at most ten": [
         "adapters/test_snapshot_with_no_object.py::test_a_git_source_whose_files_create_nothing"
     ],
     "A string, a quoted name or a comment that is never closed": [

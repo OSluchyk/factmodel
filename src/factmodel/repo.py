@@ -373,7 +373,8 @@ def check_snapshot_name(path: Path, snap: Snapshot) -> None:
     if wrong:
         raise RepoError(
             f"the snapshot {path.name} does not agree with its name: {'; '.join(wrong)} "
-            "(fix: rename the file to what it holds, or take the snapshot again)"
+            "(fix: correct what is wrong, the name or the content, or remove the file and take "
+            "the snapshot again)"
         )
 
 

@@ -135,7 +135,8 @@ def test_a_renamed_file_names_each_key_in_one_line(root: Path) -> None:
         f"the snapshot {LATER} does not agree with its name: "
         "taken_on is '2026-10-23', the name says '2026-12-23'; "
         "pin is 'sqlite:chinook@2026-10-23', the name says it ends in '@2026-12-23' "
-        "(fix: rename the file to what it holds, or take the snapshot again)"
+        "(fix: correct what is wrong, the name or the content, or remove the file and take "
+        "the snapshot again)"
     )
 
 

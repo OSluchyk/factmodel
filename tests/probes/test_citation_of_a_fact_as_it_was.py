@@ -239,6 +239,33 @@ def test_a_rollup_that_its_measure_does_not_declare_any_more_fails(
 
 
 @each_state
+@pytest.mark.parametrize(
+    ("entity", "declared", "stops"),
+    [("industry_titles", True, 0), ("industry_titles", False, 2), ("qtrly", False, 0)],
+    ids=["the hierarchy has none", "and no rollup", "the grain has none"],
+)
+def test_the_dialect_of_a_rollup_is_the_one_of_the_grain(
+    tmp_path: Path, entity: str, declared: bool, stops: int, state: str
+) -> None:
+    """A code list read from a document has no dialect, and the rollup over it has its probe."""
+    root = tmp_path / "qcew"
+    shutil.copytree(ROOT / "examples" / "qcew", root)
+    path = root / "physical" / "entities" / f"{entity}.yaml"
+    doc = load(path).data
+    del doc["source"]
+    path.write_text(dump(doc), encoding="utf-8")
+    if not declared:
+        for layer in (root / "semantic").rglob("layer.yaml"):
+            text = layer.read_text(encoding="utf-8").splitlines(keepends=True)
+            kept = [x for x in text if "hierarchy: industry_titles.parent" not in x]
+            layer.write_text("".join(kept), encoding="utf-8")
+    STATES[state](root)
+    gone = [i for i in _issues(root) if i.file.startswith("physical/")]
+    assert len(gone) == stops, gone
+    assert {i.code for i in gone} <= {"probe_gone"}
+
+
+@each_state
 def test_a_rollup_of_a_measure_that_is_not_in_the_model_is_not_judged(
     tmp_path: Path, state: str
 ) -> None:

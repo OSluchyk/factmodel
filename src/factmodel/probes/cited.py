@@ -80,7 +80,7 @@ class NotJudged:
 class _Fact:
     kind: str
     fact: str
-    entity: str
+    entities: frozenset[str]  # the ones a probe of it stands on: several for a rollup
 
 
 REWORDED = (
@@ -118,10 +118,14 @@ class Citations:
             for file in model.files
             if isinstance(file.obj, Probe) and not is_generated(model.root / file.path)
         )
+        self.records: dict[str, list[EvidenceRecord]] = {}
+        for record in model.evidence.values():
+            if record.probe is not None:
+                self.records.setdefault(record.probe, []).append(record)
         self.stopped = LEFT_OUT if result.left_out() else None
         docs: list[dict[str, Any]] = []
         skipped: list[Skipped] = []
-        if self.stopped is None:
+        if self.stopped is None and self.records:
             try:
                 docs, skipped = generate(
                     model.entities, model.sources, self.dialect_of, layers=model.layers
@@ -132,10 +136,6 @@ class Citations:
         self.lacks = {item.fact: item.reason for item in skipped}
         self.facts = self._facts()
         self.treat = bool(model.config and model.config.treat_synthetic_as_representative)
-        self.records: dict[str, list[EvidenceRecord]] = {}
-        for record in model.evidence.values():
-            if record.probe is not None:
-                self.records.setdefault(record.probe, []).append(record)
         self._standing: dict[str, set[str]] = {}
 
     def _facts(self) -> dict[str, _Fact]:
@@ -144,29 +144,36 @@ class Citations:
         out: dict[str, _Fact] = {}
         for eid, entity in self.model.entities.items():
             for kind in ("row_count", "key_duplicates", "current_row_ties"):
-                out[probe_id(kind, eid)] = _Fact(kind, eid, eid)
+                out[probe_id(kind, eid)] = _Fact(kind, eid, frozenset({eid}))
             for fld in entity.fields:
                 for kind in ("null_rate", "value_set"):
                     ref = f"{eid}.{fld.address}"
-                    out[probe_id(kind, eid, fld.address)] = _Fact(kind, ref, eid)
+                    out[probe_id(kind, eid, fld.address)] = _Fact(kind, ref, frozenset({eid}))
             for rel in entity.relationships:
                 for kind in ("join_match", "fan_out"):
-                    out[probe_id(kind, eid, rel.key)] = _Fact(kind, f"{eid}.{rel.key}", eid)
-        # a rollup is one of a measure over a hierarchy, also when the measure no longer names it
-        measures = {m.id for layer in self.model.layers.values() for m in layer.measures or []}
+                    fact = _Fact(kind, f"{eid}.{rel.key}", frozenset({eid}))
+                    out[probe_id(kind, eid, rel.key)] = fact
+        # a rollup is one of a measure over a hierarchy, also when the measure no longer names it;
+        # its probe stands on the entity of the grain, which may be read in a role (D-053)
+        measures: dict[str, set[str]] = {}
+        for layer in self.model.layers.values():
+            items = {item.name: item.entity for item in layer.entities}
+            for measure in layer.measures or []:
+                grain = measure.grain.entity
+                measures.setdefault(measure.id, set()).add(items.get(grain, grain))
         for eid, entity in self.model.entities.items():
             for rel in entity.relationships:
-                for measure in measures:
-                    pid = probe_id("rollup", measure, f"{eid}-{rel.key}")
-                    out[pid] = _Fact("rollup", f"{eid}.{rel.key}", eid)
+                for name, grains in measures.items():
+                    pid = probe_id("rollup", name, f"{eid}-{rel.key}")
+                    out[pid] = _Fact("rollup", f"{eid}.{rel.key}", frozenset(grains))
         # a probe the command writes and that is not named above: the anchor on a nested path
         for pid, probe in self.now.items():
-            out.setdefault(pid, _Fact(probe.probe_kind, probe.fact, probe.entity or ""))
+            out.setdefault(pid, _Fact(probe.probe_kind, probe.fact, frozenset()))
         return out
 
-    def _has_dialect(self, entity_id: str) -> bool:
-        entity = self.model.entities.get(entity_id)
-        return entity is not None and entity.source in self.dialect_of
+    def _has_dialect(self, entities: Iterable[str]) -> bool:
+        found = (self.model.entities.get(eid) for eid in entities)
+        return any(entity is not None and entity.source in self.dialect_of for entity in found)
 
     def _to_compare(self, pid: str) -> Probe | str | None:
         """The probe a record of ``pid`` is compared with: the one the model gets now, or the
@@ -177,14 +184,14 @@ class Citations:
             return held if pid in self.by_hand else self.now[pid]
         fact = self.facts.get(pid)
         why = self.stopped or (
-            NO_FACT if fact is None else None if self._has_dialect(fact.entity) else NO_DIALECT
+            NO_FACT if fact is None else None if self._has_dialect(fact.entities) else NO_DIALECT
         )
         if why is not None or fact is None:
             return held or why
         if fact.kind != "null_rate":
             return None
         # no layer reads the field any more; its count is one of the field as it is
-        entity = self.model.entities[fact.entity]
+        entity = self.model.entities[fact.fact.partition(".")[0]]
         address = fact.fact.partition(".")[2]
         return Probe.model_validate(
             null_rate_doc(entity, address, self.dialect_of[entity.source or ""])

@@ -9,6 +9,7 @@ with the value beside the expression.
 import copy
 import os
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,11 @@ MEASURES = {
     "rounded_down": (f"FLOOR(({Q} - 1) / {P} * {P})", 4),  # 3 with NUMERIC
     "large": (f"{Q} / {P} * 10000000000", 25666666666.666664),
     "in_its_own_type": (f"CAST({Q} AS DECIMAL(10, 2)) / {P}", 2.566667),
+    "in_parentheses": (f"({Q} / {P}) / CAST(2 AS DECIMAL)", 1.283333),
+    "cast_in_parentheses": (f"{Q} / {P} / (CAST(2 AS DECIMAL))", 1.283333),
+    "cast_first": (f"{Q} / CAST({P} AS DECIMAL) / 2", 1.283333),
+    "cast_in_the_divisor": (f"{Q} / ({P} / CAST(4 AS DECIMAL))", 10.266667),
+    "times_a_cast": (f"{Q} / {P} * CAST(2 AS DECIMAL)", 5.133333),
     "safely": (f"SAFE_DIVIDE({Q} + 1, {P})", 3.6),
 }
 FORMULAS = {
@@ -68,14 +74,18 @@ ENGINES = [
 ]
 
 
-def _model(tmp_path: Path, predicate: str | None = None) -> Model:
-    """Chinook with the measures and the formulas, and with a default filter."""
+Row = tuple[str, str, str]  # measure ID, aggregation, expression
+
+
+def _model(tmp_path: Path, predicate: str | None = None, more: Sequence[Row] = ()) -> Model:
+    """Chinook with the measures and the formulas, with others, and with a default filter."""
 
     def layer(data: dict[str, Any]) -> None:
         revenue = next(m for m in data["measures"] if m["id"] == "revenue")
         rows = [("units", "sum", Q), ("lines_n", "count", "invoice_line.InvoiceLineId")]
         rows += [(name, "sum", text) for name, (text, _) in MEASURES.items()]
         rows += [(name, "none", text) for name, (text, _, _) in FORMULAS.items()]
+        rows += more
         for name, aggregation, text in rows:
             measure = copy.deepcopy(revenue) | {"id": name, "meaning": name}
             data["measures"].append(measure | {"aggregation": aggregation, "expression": text})
@@ -187,7 +197,7 @@ def test_a_division_stays_where_it_is(tmp_path: Path) -> None:
 
 
 def test_the_text_does_not_depend_on_the_engine_of_the_source(tmp_path: Path) -> None:
-    model = _model(tmp_path, DEAR)
+    model = _model(tmp_path, DEAR, [("chain", "sum", f"{Q} / {P} / CAST(2 AS DECIMAL)")])
     source = model.entities["invoice_line"].source
     assert source is not None
     found = []
@@ -198,8 +208,10 @@ def test_the_text_does_not_depend_on_the_engine_of_the_source(tmp_path: Path) ->
         doc = _file(model)
         filters = {name: m.get("filter") for name, m in _metrics(doc).items()}
         formulas = {name: m["type_params"].get("expr") for name, m in _metrics(doc).items()}
-        found.append((_measures(doc), formulas, filters))
+        notes = _notes(dbt.export(model, LAYERS["chinook"]), "measure chain:")
+        found.append((_measures(doc), formulas, filters, notes))
     assert found[0] == found[1] == found[2]
+    assert len(found[0][3]) == 1
 
 
 @pytest.mark.parametrize(
@@ -218,3 +230,81 @@ def test_what_needs_no_other_form_keeps_its_text(tmp_path: Path, text: str, writ
     result = dbt.export(_copy(tmp_path, "chinook", layer=layer), LAYERS["chinook"])
     doc = yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"])
     assert _measures(doc)["revenue"] == f"SUM({written})"
+
+
+CHAIN = f"{Q} / {P} / CAST(2 AS DECIMAL)"
+WHY = (
+    " divides the result of a division by a value cast to a decimal type, and for that form "
+    "PostgreSQL and DuckDB can give the layer different numbers, so no text keeps its meaning on "
+    "both"
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "chain"),
+    [
+        (CHAIN, CHAIN),
+        (f"{Q} / {P} / {P}::NUMERIC(10, 2)", f"{Q} / {P} / CAST({P} AS DECIMAL(10, 2))"),
+        (f"{Q} * 3 / {P} / CAST(2 AS DECIMAL)", f"{Q} * 3 / {P} / CAST(2 AS DECIMAL)"),
+        (f"{CHAIN} / 3", CHAIN),
+        (f"FLOOR(1 + {CHAIN} * 2)", CHAIN),
+        (f"CASE WHEN {CHAIN} > 1 THEN 1 ELSE 0 END", CHAIN),
+        (f"{Q} / {P} /* a rate */ / CAST(2 AS DECIMAL)", CHAIN),
+    ],
+)
+def test_a_chain_that_ends_in_a_decimal_is_not_exported(
+    tmp_path: Path, text: str, chain: str
+) -> None:
+    more = [("chain", "sum", text), ("ratio", "none", f"{UNITS} / {LINES_N} / {LINES_N}::DECIMAL")]
+    more += [("over_chain", "none", f"SUM({text}) * 2")]
+    result = dbt.export(_model(tmp_path, more=more), LAYERS["chinook"])
+    assert _notes(result, "measure chain:") == [f"measure chain: not exported: {chain}{WHY}"]
+    formula = "a formula, not exported: "
+    assert _notes(result, "measure over_chain:") == [f"measure over_chain: {formula}{chain}{WHY}"]
+    ratio = f"{UNITS} / {LINES_N} / CAST({LINES_N} AS DECIMAL)"
+    assert _notes(result, "measure ratio:") == [f"measure ratio: {formula}{ratio}{WHY}"]
+    doc = yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"])
+    assert "chain" not in _measures(doc)
+    kept = {"revenue", "tracks_bought", "customers_active", "units", "lines_n"}
+    assert set(_metrics(doc)) == {*kept, *MEASURES, *FORMULAS}
+
+
+def test_a_metric_with_such_a_filter_is_not_exported(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        predicates = {"dear": f"{CHAIN} > 0.3", "late": "invoice_line.InvoiceId > 3"}
+        for name, predicate in predicates.items():
+            concept = {"id": name, "meaning": "x", "required": True, "predicate": predicate}
+            data["concepts"].append(concept)
+        (line,) = [e for e in data["entities"] if e["entity"] == "invoice_line"]
+        line["default_filters"] = ["dear", "late"]
+        revenue = next(m for m in data["measures"] if m["id"] == "revenue")
+        rows = [("every_unit", "sum", Q, "include"), ("doubled", "none", f"{UNITS} * 2", "include")]
+        rows += [("tripled", "none", f"SUM({P} * {Q}) * 3", revenue["suppressed"])]
+        for name, aggregation, text, suppressed in rows:
+            measure = copy.deepcopy(revenue) | {"id": name, "expression": text}
+            measure |= {"aggregation": aggregation, "suppressed": suppressed}
+            data["measures"].append(measure)
+
+    result = dbt.export(_copy(tmp_path, "chinook", layer=layer), LAYERS["chinook"])
+    _parse(result, "chinook", tmp_path)
+    metrics = _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
+    # one that keeps the rows of the filter has none, so it stays with what reads it
+    assert set(metrics) == {"customers_active", "every_unit", "doubled"}
+    assert not any("filter" in m for m in metrics.values())
+    assert _notes(result, "concept dear:") == [
+        f"concept dear: not exported as a filter: {CHAIN}{WHY}"
+    ]
+    why = "it applies dear, which is not exported as a filter"
+    for name in ("revenue", "tracks_bought"):
+        assert _notes(result, f"metric {name}:") == [f"metric {name}: not exported: {why}"]
+    assert _notes(result, "measure tripled:") == [
+        f"measure tripled: a formula, not exported: {why}"
+    ]
+
+
+def test_an_export_with_no_measure_left_is_read_by_dbt(tmp_path: Path) -> None:
+    model = _model(tmp_path, f"{CHAIN} > 0.3")
+    result = dbt.export(model, LAYERS["chinook"])
+    _parse(result, "chinook", tmp_path)
+    metrics = _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
+    assert set(metrics) == {"customers_active"}

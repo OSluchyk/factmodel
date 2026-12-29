@@ -9,7 +9,8 @@ becomes the metric's filter. An entity with a current-row rule is read through a
 keeps the rows of the rule (D-061), and one whose rows a join picks through a dbt model that makes
 the join, where MetricFlow cannot make it (D-069), see ``_tables``. A formula measure
 (aggregation ``none``) becomes a derived metric when every aggregate in it is an exported measure
-of the same entity with the same filters. Evidence status, hazards and the layer status travel in
+of the same entity with the same filters. A chain of divisions that ends in a cast to a decimal type
+is not exported (``_of_two_numbers``). Evidence status, hazards and the layer status travel in
 ``config.meta``.
 
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
@@ -74,6 +75,7 @@ GRANULARITIES = "nanosecond microsecond millisecond second minute hour day week 
 RESERVED = {*GRANULARITIES.split(), "metric_time", "mf_internal_uuid"}
 NO_ALIAS = "a table in its subquery has no alias, and here dbt needs one"
 ONE = "EXP(0)"  # see _with_fractions
+DECIMALS = exp.DataType.REAL_TYPES - exp.DataType.FLOAT_TYPES - {exp.DType.UDOUBLE}
 REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
 
@@ -117,6 +119,20 @@ def _keeps_type(node: exp.Expr) -> bool:
     """Whether a side of a division is cast to a type with a fraction. The layer then runs it in
     that type, and in any other case in double precision."""
     return any(side.is_type(*exp.DataType.REAL_TYPES) for side in (node.this, node.expression))
+
+
+def _of_two_numbers(tree: exp.Expr) -> str | None:
+    """Why no text keeps the expression: it holds a chain of divisions, ``a / b / CAST(c AS
+    DECIMAL)``, for which the layer can have another number on PostgreSQL than on DuckDB. The note
+    does not advise parentheses around ``a / b``: they can change the number on PostgreSQL."""
+    for node in tree.find_all(exp.Div):
+        if isinstance(node.this, exp.Div) and node.expression.is_type(*DECIMALS):
+            return (
+                f"{node.sql(comments=False)} divides the result of a division by a value cast to "
+                "a decimal type, and for that form PostgreSQL and DuckDB can give the layer "
+                "different numbers, so no text keeps its meaning on both"
+            )
+    return None
 
 
 def _with_fractions(tree: exp.Expr) -> exp.Expr:
@@ -1027,6 +1043,12 @@ def export(model: Model, layer_id: str) -> Export:
             if entities_in(measure.expression) - {entity.id}:
                 out.warnings.append(f"measure {measure.id}: reads several entities; not exported")
                 continue
+            if why := _of_two_numbers(sqlglot.parse_one(measure.expression)):
+                out.warnings.append(f"measure {measure.id}: not exported: {why}")
+                continue
+            if why := _lost_filter(layer, measure, out):
+                out.warnings.append(f"metric {measure.id}: not exported: {why}")
+                continue
             meta: dict[str, Any] = {"factmodel_suppressed": measure.suppressed or "not_stated"}
             if measure.hazards:
                 meta["factmodel_hazards"] = list(measure.hazards)
@@ -1116,12 +1138,30 @@ INSIDE = (exp.Distinct, exp.Order, exp.Limit, exp.HavingMax)
 AROUND = (exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
 
 
-def _predicates(layer: Layer, measure: Measure) -> list[str]:
-    """The conditions of the default filters that the measure applies."""
+def _applied(layer: Layer, measure: Measure) -> list[tuple[str, str]]:
+    """The default filters that the measure applies, each with its condition."""
     concepts = {c.id: c for c in layer.concepts or []}
     filters = [e.default_filters or [] for e in layer.entities if e.entity == measure.grain.entity]
-    found = [concepts[cid].predicate for ids in filters for cid in ids]
-    return [p for p in found if p and measure.suppressed != "include"]
+    found = [(cid, concepts[cid].predicate) for ids in filters for cid in ids]
+    return [(cid, p) for cid, p in found if p and measure.suppressed != "include"]
+
+
+def _predicates(layer: Layer, measure: Measure) -> list[str]:
+    """The conditions of the default filters that the measure applies."""
+    return [predicate for _, predicate in _applied(layer, measure)]
+
+
+def _lost_filter(layer: Layer, measure: Measure, out: Export) -> str | None:
+    """Why the measure has no metric: a filter it applies has no sure form. Without the filter the
+    metric would count other rows. The filter gets a note of its own."""
+    lost = []
+    for cid, predicate in _applied(layer, measure):
+        if why := _of_two_numbers(sqlglot.parse_one(predicate)):
+            out.warnings.append(f"concept {cid}: not exported as a filter: {why}")
+            lost.append(cid)
+    if not lost:
+        return None
+    return f"it applies {' and '.join(lost)}, which is not exported as a filter"
 
 
 def _call(node: exp.Expr) -> str:
@@ -1251,10 +1291,12 @@ def _derived(
             continue
         out.warnings = [w for w in out.warnings if not w.startswith(f"measure {measure.id}:")]
         try:
+            if why := _of_two_numbers(tree) or _lost_filter(layer, measure, out):
+                raise _Refused(why)
             entity = model.entities[measure.grain.entity]
             formula, metrics = _over_metrics(entity, layer, measure, tree, written)
-        except _Refused as why:
-            out.warnings.append(f"measure {measure.id}: a formula, not exported: {why}")
+        except _Refused as refused:
+            out.warnings.append(f"measure {measure.id}: a formula, not exported: {refused}")
             continue
         derived.append(
             {

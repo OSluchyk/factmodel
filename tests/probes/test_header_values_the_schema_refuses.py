@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner, Result
 
-from factmodel import vocabulary
+from factmodel import cli, vocabulary
 from factmodel.cli import app
 from tests.probes.helpers import EXPECTED, build_model, create_sqlite
 
@@ -51,6 +51,17 @@ def shop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("FACT_TEST_SHOP_DSN", create_sqlite(tmp_path / "shop.db"))
     assert runner.invoke(app, ["probe", "generate", "--root", str(root)]).exit_code == 0
     return root
+
+
+@pytest.fixture
+def no_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail the test when a query is run. A database that cannot be opened is not enough:
+    ``measure`` turns that into error lines, so a check behind it would still pass."""
+
+    def measure(*_: object) -> None:
+        pytest.fail("a query was run")
+
+    monkeypatch.setattr(cli.sql_adapter, "measure", measure)
 
 
 def _files(root: Path) -> dict[Path, bytes]:
@@ -108,6 +119,7 @@ def test_intake_takes_each_data_quality_of_the_vocabulary(shop: Path, quality: s
     assert (shop / "evidence" / "probes" / "row-count-order@2026-10-23.yaml").is_file()
 
 
+@pytest.mark.usefixtures("no_query")
 @pytest.mark.parametrize("database", ["there", "not there"])
 @pytest.mark.parametrize(("option", "value"), REFUSED_OPTIONS)
 def test_run_refuses_an_option_value_before_it_queries(
@@ -143,12 +155,8 @@ def test_run_takes_its_defaults(shop: Path) -> None:
     assert path.name == f"shop@{header['ran_on']}.jsonl"
 
 
-def test_run_refuses_a_pin_the_source_gives_before_it_queries(
-    shop: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # no query can succeed, so a check after the queries would give another line
-    missing = shop.parent / "no-such-folder" / "shop.db"
-    monkeypatch.setenv("FACT_TEST_SHOP_DSN", f"sqlite:///{missing}")
+@pytest.mark.usefixtures("no_query")
+def test_run_refuses_a_pin_the_source_gives_before_it_queries(shop: Path) -> None:
     source = shop / "sources" / "shop.yaml"
     source.write_text(source.read_text(encoding="utf-8") + "location: |\n  shop\n", "utf-8")
     before = _files(shop)

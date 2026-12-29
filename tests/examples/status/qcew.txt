@@ -19,7 +19,7 @@ accepted equivalence runs: 1
   employment-wages: 43 items; reference read no row 0; not recorded 0; elements tested only by items whose reference read no row: 0
 layer entities whose versions and current-row rule do not fit: 0
 pairs of a measure and a join that repeats it, with no answer in the layer: 0
-  employment-wages (reviewed): 18 pairs; no answer 0
+  employment-wages (reviewed): 20 pairs; no answer 0
 confirmed probe records without a row count: 22
 probe records without a probe fingerprint: 74
 hazards (permanent, not issues): 3

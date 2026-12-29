@@ -30,12 +30,15 @@ class ExportError(ValueError):
 
 
 def layer_of(model: Model, layer_id: str) -> Layer:
-    """The layer, when each name it gives an entity says which rows it means, and every join,
-    predicate and expression of it reads. A current-row rule is carried as text and not read here,
-    as the gate does not read it either."""
+    """The layer, when the model holds each entity it lists, each name it gives one says which
+    rows it means, and every join, predicate and expression of it reads. A current-row rule
+    is carried as text and not read here, as the gate does not read it either."""
     layer = model.layers.get(layer_id)
     if layer is None:
         raise ExportError(f"layer {layer_id!r} not found")
+    for item in layer.entities:
+        if item.entity not in model.entities:
+            raise ExportError(f"layer {layer_id!r}: entity {item.entity!r} not found")
     for code, _, message in roles.unclear(model, layer):
         raise ExportError(f"layer {layer_id!r}: {message} [{code}]")
     for unread in uses.read(layer, model.entities).unread:

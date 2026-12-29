@@ -187,7 +187,7 @@ def _records(model: Model, kind: str, entity: str, fact: str) -> list[EvidenceRe
     return out
 
 
-def _number(measurement: Mapping[str, float], key: str) -> int | None:
+def whole_number(measurement: Mapping[str, float], key: str) -> int | None:
     """A count of rows the record holds under the key: a whole number that is not negative.
     None when the key is missing or holds anything else, which counts nothing. A whole number
     of a record is read as it is written, at any size; a number written with a fraction or an
@@ -224,7 +224,7 @@ def rows_of_source(model: Model, entity: str, match: EvidenceRecord) -> int | No
             if (r.source, r.pin) == (match.source, match.pin)
         ],
     )
-    return _number(dict(rows.measurement), "row_count") if rows and rows.measurement else None
+    return whole_number(dict(rows.measurement), "row_count") if rows and rows.measurement else None
 
 
 def contradicts(model: Model, entity: str, match: EvidenceRecord) -> str | None:
@@ -235,6 +235,17 @@ def contradicts(model: Model, entity: str, match: EvidenceRecord) -> str | None:
     if match.measurement is None:
         return None
     return join_contradiction(dict(match.measurement), rows_of_source(model, entity, match))
+
+
+def join_match(model: Model, ref: str) -> EvidenceRecord | None:
+    """The ``join_match`` record that speaks for a relationship (D-033, D-039, D-041), or None.
+    A join between roles has the record of its relationship: the probes stand on the entities
+    (D-053, item 11)."""
+    pair = model.relationships.get(ref)
+    if pair is None:
+        return None
+    owner = model.origin(pair[0].id)
+    return _newest(model, _records(model, "join_match", owner, model.origin(ref)))
 
 
 def unmatched(model: Model, ref: str) -> Unmatched:
@@ -251,13 +262,13 @@ def unmatched(model: Model, ref: str) -> Unmatched:
         return Unmatched()
     source, rel = pair
     owner = model.origin(source.id)
-    match = _newest(model, _records(model, "join_match", owner, model.origin(ref)))
+    match = join_match(model, ref)
     if match is None or match.measurement is None:
         return Unmatched()
     measured = dict(match.measurement)
     total = rows_of_source(model, owner, match)
-    keyed = _number(measured, "source_rows")
-    left = _number(measured, "orphans_left")
+    keyed = whole_number(measured, "source_rows")
+    left = whole_number(measured, "orphans_left")
     # the rows without a partner are among the keyed rows, and those among the rows of the
     # source: a record that says otherwise contradicts itself and holds no count
     without_target = (
@@ -282,12 +293,12 @@ def _without_source(measured: dict[str, float]) -> int | None:
     when the record read no target row, or does not say how many it read and counts none
     without a source (D-037). None too when its counts contradict each other: more rows
     without a source than target rows read, or a count that is no count of rows."""
-    without = _number(measured, "orphans_right")
+    without = whole_number(measured, "orphans_right")
     if without is None:
         return None
     if "target_rows" not in measured:
         return without or None
-    read = _number(measured, "target_rows")
+    read = whole_number(measured, "target_rows")
     if not read or without > read:
         return None
     return without

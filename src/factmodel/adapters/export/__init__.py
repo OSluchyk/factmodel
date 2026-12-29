@@ -21,8 +21,8 @@ The ``table_type`` of a ``TABLES`` row, in any letter case, gives the object typ
 
 Any other kind stops the read. So does a temporary table (``TEMPORARY TABLE``, ``LOCAL
 TEMPORARY``): it belongs to a session, not to the catalog. Export again from a session that has
-no temporary table, or take its row out of ``TABLES`` and its rows out of the other views, as a
-key could otherwise name a table the snapshot does not hold.
+no temporary table. Or take its row out of ``TABLES``, with its rows in the other views and the
+foreign keys to it: a key left there can name a table the snapshot does not hold, or a wrong one.
 
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not

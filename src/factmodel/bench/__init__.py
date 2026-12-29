@@ -288,7 +288,7 @@ def _reference(item: CorpusItem, s: harness.Setup, model: Model, url: str, diale
     """The rows of a reference, or the reason the item is not scored: a reference the harness
     calls an error (it repeats or may drop rows, D-029, D-034), one that does not run, and one
     that read no row, on which any query that also reads none would pass (D-043)."""
-    unsound = harness._unsound(item, tracing.trace(item.reference, s.layer, model, item.request))
+    unsound = harness._unsound(item, tracing.trace(item.reference, s.layer, model))
     if unsound is not None:
         return unsound.detail
     if item.mode == "same_count":

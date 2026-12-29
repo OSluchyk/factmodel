@@ -22,7 +22,7 @@ its function occurs.
 """
 
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -745,25 +745,26 @@ def _still_repeating(
     return out
 
 
-def _named_values(value: object) -> Iterator[str]:
-    """Every text a request holds as a value, however deep."""
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, Mapping):
-        for inner in value.values():
-            yield from _named_values(inner)
-    elif isinstance(value, list | tuple):
-        for inner in value:
-            yield from _named_values(inner)
+def _sums_its_own_rows(
+    aggregate: tuple[Any, frozenset[Column]],
+    wanted: list[tuple[Measure, list[tuple[Any, frozenset[Column]]]]],
+    joins: list[fan_out.Edge],
+) -> bool:
+    """Whether an aggregate is the declared one of a measure that is no formula, over fields of
+    the entity of that measure's grain, whose rows the joins do not repeat. The aggregate then
+    adds each value once, whatever formula at another grain holds it too."""
+    columns = aggregate[1]
+    return any(
+        measure.aggregation != "none"
+        and aggregate in aggregates
+        and {entity for entity, _ in columns} == {measure.grain.entity}
+        and not fan_out.repeating(measure.grain.entity, joins)
+        for measure, aggregates in wanted
+    )
 
 
 def _repeated(
-    scopes: list[Scope],
-    resolver: _Resolver,
-    names: _Names,
-    layer: Layer,
-    model: Model,
-    request: Mapping[str, Any] | None = None,
+    scopes: list[Scope], resolver: _Resolver, names: _Names, layer: Layer, model: Model
 ) -> tuple[str, ...]:
     """Measures the query aggregates in a SELECT whose own joins, written as declared, repeat
     the rows of the measure's grain (D-029). Read scope by scope: the aggregate, both ends of
@@ -774,14 +775,11 @@ def _repeated(
     repeats nothing. A join that states source rows known to meet more than one target row
     repeats the rows of its source too (D-056), unless this SELECT keeps the target to one row
     for each value the join holds it equal to, or per group, by a key the model does not say
-    repeats (``_keys``). An aggregate is held against every measure that computes it, or, when a
-    measure the request names computes it and its grain is read in the SELECT, against the
-    measures the request names only. The keys of a request are the consumer's, so a measure is
-    named by any value that is its id. Anything else (another derived
-    table, a table of an outer query, COUNT(*), one entity named twice) is not evaluated and
-    never reported."""
+    repeats (``_keys``). A formula is not reported for an aggregate that a measure of its own
+    declares at a grain nothing repeats here (``_sums_its_own_rows``). Anything else (another
+    derived table, a table of an outer query, COUNT(*), one entity named twice) is not
+    evaluated and never reported."""
     wanted = [(m, _aggregates(m, names)) for m in layer.measures or [] if fan_out.row_sensitive(m)]
-    asked = set(_named_values(request))
     candidates, _ = fan_out.edges(model, layer.join_names)
     conditions: dict[str, list[str] | None] = {}
     many_columns: dict[str, frozenset[str]] = {}
@@ -876,10 +874,12 @@ def _repeated(
                 s.alias_or_name.lower() for s in select.selects if any(n is node for n in s.walk())
             )
             joins = again if _summed_again(scope, scopes, outputs) else alone
-            computing = [
-                m for m, a in wanted if (kind, columns) in a and m.grain.entity in entities
-            ]
-            for measure in [m for m in computing if m.id in asked] or computing:
+            own_rows = _sums_its_own_rows((kind, columns), wanted, joins)
+            for measure, aggregates in wanted:
+                if (kind, columns) not in aggregates or measure.grain.entity not in entities:
+                    continue
+                if own_rows and measure.aggregation == "none":
+                    continue
                 refs = fan_out.repeating(measure.grain.entity, joins)
                 if refs:
                     found.add(f"{measure.id} over {', '.join(refs)}")
@@ -1369,10 +1369,9 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
-def trace(sql: str, layer: Layer, model: Model, request: Mapping[str, Any] | None = None) -> Trace:
+def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``, each entity by the name the layer reads it by. SQL that
-    does not parse gives ``parsed=False``. ``request``: what the SQL answers, read only to tell
-    which measure an aggregate belongs to (``_repeated``)."""
+    does not parse gives ``parsed=False``."""
     written, files = layer, model
     model, layer = roles.view(files, written)
     said = names = _Names.of(files)
@@ -1489,7 +1488,7 @@ def trace(sql: str, layer: Layer, model: Model, request: Mapping[str, Any] | Non
         for node in scope.find_all(exp.AggFunc):
             aggs.add((type(node), isinstance(node.this, exp.Distinct)))
     measures = [m.id for m in layer.measures or [] if _measure_used(m, used, aggs, names)]
-    repeated = _repeated(scopes, resolver, names, layer, model, request)
+    repeated = _repeated(scopes, resolver, names, layer, model)
     dropped = _dropped(scopes, resolver, names, layer, model)
     unpicked: tuple[str, ...] = ()
     unverified: tuple[str, ...] = ()

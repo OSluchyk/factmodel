@@ -44,12 +44,22 @@ def _dead_link(root: Path) -> None:
     _invoice(root).symlink_to(root / "not-there.yaml")
 
 
-def _listed(root: Path) -> None:
+ENTRY = "- entity: nosuch\n  current_row_rule: null\n"
+
+
+def _list(root: Path, line: str, changed: str) -> None:
     path = root / "semantic" / LAYER / "layer.yaml"
     text = path.read_text(encoding="utf-8")
-    assert text.count("\njoins:\n") == 1  # the list of entities ends there
-    entry = "\n- entity: nosuch\n  current_row_rule: null\njoins:\n"
-    path.write_text(text.replace("\njoins:\n", entry), encoding="utf-8")
+    assert text.count(f"\n{line}") == 1
+    path.write_text(text.replace(f"\n{line}", f"\n{changed}"), encoding="utf-8")
+
+
+def _listed(root: Path) -> None:
+    _list(root, "joins:\n", f"{ENTRY}joins:\n")
+
+
+def _listed_first(root: Path) -> None:
+    _list(root, "entities:\n", f"entities:\n{ENTRY}")
 
 
 CASES: dict[str, tuple[Callable[[Path], None], str]] = {
@@ -73,9 +83,9 @@ def _state(root: Path) -> dict[str, bytes | None]:
     }
 
 
-def _fact(root: Path, command: str) -> Result:
+def _fact(root: Path, command: str, *more: str) -> Result:
     args = [a.format(out=root.parent / "out") for a in COMMANDS[command][0]]
-    return runner.invoke(app, [*args, "--layer", LAYER, "--root", str(root)])
+    return runner.invoke(app, [*args, "--layer", LAYER, "--root", str(root), *more])
 
 
 @pytest.mark.parametrize("dsn", [None, "sqlite:////not/there/chinook.db"], ids=["no-dsn", "dsn"])
@@ -128,3 +138,44 @@ def test_the_entity_is_named_before_a_join_that_it_holds(tmp_path: Path) -> None
     done = _fact(root, "export-dbt")
     assert done.exit_code == 1
     assert done.stderr == f"layer '{LAYER}': entity 'invoice_line' not found\n"
+
+
+@pytest.mark.parametrize(
+    ("command", "more"),
+    [
+        ("export-dbt", []),
+        ("export-ossie", []),
+        ("equivalence-script", []),
+        ("equivalence-run", ["--source", "chinook-sqlite"]),
+        ("bench-consumer", []),
+    ],
+)
+def test_a_missing_first_entity_is_named(
+    command: str, more: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(DSN, raising=False)
+    root = _copy(tmp_path)
+    _listed_first(root)
+    monkeypatch.chdir(root)
+    before = _state(root)
+    done = _fact(root, command, *more)
+    assert (done.exit_code, done.stdout) == (COMMANDS[command][1], "")
+    assert done.stderr == f"layer '{LAYER}': entity 'nosuch' not found\n"
+    assert _state(root) == before
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["equivalence", "run"], ["bench", "--model", "m", "--agent", "cat"], ["bench", "--consumer"]],
+    ids=["equivalence-run", "bench-agent", "bench-consumer"],
+)
+def test_without_a_source_a_missing_first_entity_leaves_none_to_run_on(
+    args: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The source of a layer is that of its first entity."""
+    root = _copy(tmp_path)
+    _listed_first(root)
+    monkeypatch.chdir(root)
+    done = runner.invoke(app, [*args, "--layer", LAYER, "--root", str(root)])
+    assert (done.exit_code, done.output) == (1, "no source to run on; pass --source\n")

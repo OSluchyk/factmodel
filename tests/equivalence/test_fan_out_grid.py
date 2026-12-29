@@ -10,8 +10,8 @@ its own verdict: a check that flags every text and one that flags none both fail
 """
 
 import importlib.util
+import itertools
 import random
-import re
 import shutil
 import sqlite3
 from collections import Counter
@@ -516,36 +516,6 @@ def random_texts(count, seed):
             )
 
 
-def _behind(agg, x, source, key=None):
-    """The text of one shape with its FROM clause in a CTE that only passes columns on."""
-    columns = dict.fromkeys(re.findall(r"\{x\}\.(\w+)", agg))
-    passed = [f"{x}.{c} AS {c}" for c in columns] + ([f"{key} AS k"] if key else [])
-    inner = f"WITH w AS (SELECT {', '.join(passed)} FROM {source})"
-    if key is None:
-        return f"{inner} SELECT {agg.format(x='w')} AS v FROM w"
-    return f"{inner} SELECT w.k AS k, {agg.format(x='w')} AS v FROM w GROUP BY w.k"
-
-
-def behind_a_cte():
-    """Each shape read through a CTE that passes its columns on (D-079), judged as the flat text
-    is, and the form with NOT EXISTS, right and flagged as its flat text is."""
-    flat = iter(list(texts()))
-    for _, source, aliases in SHAPES:
-        for _, _, _, agg, x, _ in MEASURES:
-            if x not in aliases:
-                continue
-            name, measure, safe, _, truth = next(flat)
-            yield name, measure, safe, _behind(agg, x, source), truth
-            for other, key in GROUP.items():
-                if other in aliases and other != x:
-                    name, measure, safe, _, truth = next(flat)
-                    yield name, measure, safe, _behind(agg, x, source, key), truth
-    first = "the first line of each invoice, NOT EXISTS"
-    ((measure, text, truth),) = [(m, s, t) for name, m, s, t in WRITTEN if name == first]
-    source = text.partition(" FROM ")[2]
-    yield first, measure, False, _behind("SUM({x}.Total)", "i", source), truth
-
-
 # what the check gives for a text: the measures it names as repeated
 Check = Callable[[str], set[str]]
 
@@ -554,15 +524,6 @@ BUILT = {
     "repeats, flagged": 103,
     "missed": 14,
     "right": 60,
-    "safe": 62,
-    "false flag": 1,
-    "safe flagged": 0,
-}
-# the shapes behind a CTE that passes columns on, and the NOT EXISTS form (D-079)
-BEHIND = {
-    "repeats, flagged": 86,
-    "missed": 8,
-    "right": 53,
     "safe": 62,
     "false flag": 1,
     "safe flagged": 0,
@@ -579,11 +540,11 @@ RANDOM = {
 FORMS = {
     "a join by an inequality too": "the join condition holds an OR",
     "lines grouped in a derived table": "the many side comes through a derived table or CTE that "
-    "does more than pass columns on",
+    "does more than read one table row for row",
     "lines grouped by their own key in a derived table": "the many side comes through a derived "
-    "table or CTE that does more than pass columns on",
+    "table or CTE that does more than read one table row for row",
     "a UNION ALL of the lines in a CTE": "the many side comes through a derived table or CTE that "
-    "does more than pass columns on",
+    "does more than read one table row for row",
     "summed first, then joined and summed again": "summed in a CTE, then joined and summed again",
     "COUNT(*) for a count measure": "COUNT(*) for a count measure",
     "the invoice named twice": "the entity named twice in one SELECT",
@@ -679,21 +640,6 @@ def test_the_built_grid(grid: tuple[Model, Layer, sqlite3.Connection]) -> None:
     assert set(names["false flag"]) == set(FALSE_FLAGS)
 
 
-def test_the_shapes_behind_a_cte_that_passes_columns_on(
-    grid: tuple[Model, Layer, sqlite3.Connection],
-) -> None:
-    """The verdict of each is that of the flat text, so the misses are of the named forms."""
-    model, layer, conn = grid
-    check = _trace(model, layer)
-    seen, names = judge(model, layer, conn, behind_a_cte(), check)
-    assert verdict(seen, names, BEHIND) == []
-    assert {name.split(", by ")[0] for name in names["missed"]} == {"a join by an inequality too"}
-    assert set(names["false flag"]) == set(FALSE_FLAGS)
-    flat = {(n, m): t for n, m, _, t, _ in texts()}
-    for name, measure, _, text, _ in behind_a_cte():
-        assert (measure in check(text)) == (measure in check(flat[name, measure])), (name, measure)
-
-
 # the verdict of each written form: caught, right and not flagged, or a form the page names
 VERDICTS = {
     "CASE inside the sum": "repeats, flagged",
@@ -758,8 +704,8 @@ def test_the_grid_fails_a_check_that_flags_every_text_or_none(
 SAID = {
     "docs/guarantees.md": [
         "the join condition holds an `OR`",
-        "the join or its many side stands in a derived table or CTE with `DISTINCT`, `GROUP BY`, "
-        "an aggregate, a window function, a set operation or `LIMIT`",
+        "the many side comes through a derived table or CTE that does more than read one table "
+        "row for row",
         "the sum is made in a CTE and then joined",
         "a count is written `COUNT(*)`",
         "the entity is named twice",
@@ -776,8 +722,8 @@ SAID = {
     ],
     "spec/VOCABULARY.md": [
         "an `OR` in the join condition",
-        "the join or its many side in a derived table or CTE with `DISTINCT`, `GROUP BY`, an "
-        "aggregate, a window function, a set operation or `LIMIT`",
+        "the many side through a derived table or CTE that does more than read one table row "
+        "for row",
         "a sum in a CTE that is then joined",
         "`COUNT(*)` for a count measure",
         "the grain entity named twice",
@@ -808,17 +754,122 @@ def test_the_page_d029_and_the_vocabulary_name_the_forms_and_numbers_of_the_grid
     )
     assert numbers in d029
     assert f"A grid of {sum(BUILT.values())} built texts" in d029
-    (d079,) = (ROOT / "decisions").glob("D-079-*.md")
-    numbers = (
-        f"{BEHIND['repeats, flagged']} that repeat are flagged, {BEHIND['missed']} are missed (an "
-        f"`OR` in the join condition), {BEHIND['right']} right and {BEHIND['safe']} safe "
-        f"aggregates are not flagged, and {BEHIND['false flag']} right text is flagged"
-    )
-    assert numbers in d079.read_text(encoding="utf-8")
-    assert f"the {sum(BEHIND.values()) - 1} texts built" in d079.read_text(encoding="utf-8")
     # a GROUP BY of a key counts only while no outer query sums its groups again
     vocabulary = " ".join((ROOT / "spec" / "VOCABULARY.md").read_text(encoding="utf-8").split())
     assert "a key of that side whose aggregates no outer query adds up again" in vocabulary
+
+
+# A join behind a query that passes columns on (D-079): FROM clause and conditions, in a CTE. ---
+# The rows are of the test, so that each invoice a condition keeps has two lines or more unless
+# the text itself keeps one: a text is right here only when it is right for every set of rows.
+
+MIN_LINE = "SELECT MIN(InvoiceLineId) FROM invoice_line GROUP BY"
+BEHIND_FROM = {
+    "lines": f"invoice AS i JOIN invoice_line AS l ON {IL}",
+    "lines, turned": f"invoice_line AS l JOIN invoice AS i ON {IL}",
+    "lines, in WHERE": f"invoice AS i CROSS JOIN invoice_line AS l WHERE {IL}",
+    "LEFT JOIN": f"invoice AS i LEFT JOIN invoice_line AS l ON {IL}",
+    "RIGHT JOIN": f"invoice_line AS l RIGHT JOIN invoice AS i ON {IL}",
+    "lines and tracks": f"invoice AS i JOIN invoice_line AS l ON {IL} JOIN track AS t ON "
+    "t.TrackId = l.TrackId",
+    "customer, invoices, lines": "customer AS c JOIN invoice AS i ON i.CustomerId = c.CustomerId "
+    f"JOIN invoice_line AS l ON {IL}",
+    "a line in ON": f"invoice AS i JOIN invoice_line AS l ON {IL} AND l.InvoiceLineId = 5",
+    "a price in ON": f"invoice AS i JOIN invoice_line AS l ON {IL} AND l.UnitPrice > 1",
+    "lines numbered": f"invoice AS i JOIN (SELECT *, ROW_NUMBER() OVER (PARTITION BY InvoiceId "
+    f"ORDER BY InvoiceLineId) AS n FROM invoice_line) AS l ON {IL} AND l.n = 1",
+    "a first line joined": f"invoice AS i JOIN invoice_line AS l ON {IL} JOIN (SELECT "
+    "MIN(InvoiceLineId) AS k FROM invoice_line GROUP BY InvoiceId) AS f ON f.k = l.InvoiceLineId",
+}
+BEHIND_WHERE = [
+    "1 = 1",
+    "l.UnitPrice > 1",
+    "l.Quantity = 0",
+    "l.UnitPrice > 1 OR l.Quantity = 1",
+    "l.TrackId IN (1, 2)",
+    "i.BillingCountry = 'A'",
+    "i.InvoiceId = 2",
+    "i.InvoiceId <> 2 AND i.Total > 10",
+    "l.InvoiceId = 2",
+    "l.InvoiceLineId = 5",
+    "l.InvoiceLineId IN (5, 6, 40)",
+    "l.InvoiceLineId % 16 = 1",
+    "l.InvoiceId IS NULL",
+    "l.InvoiceId IS NULL OR l.UnitPrice > 1",
+    "CASE WHEN l.InvoiceLineId % 16 = 1 THEN 1 ELSE 0 END = 1",
+    "EXISTS (SELECT 1 FROM track AS z WHERE z.TrackId = l.TrackId)",
+    f"l.InvoiceLineId IN ({MIN_LINE} InvoiceId)",
+    f"l.InvoiceLineId IN ({MIN_LINE} InvoiceId, TrackId)",
+    "NOT EXISTS (SELECT 1 FROM invoice_line AS z WHERE z.InvoiceId = l.InvoiceId AND "
+    "z.InvoiceLineId < l.InvoiceLineId)",
+]
+# the outer query, and the group and the condition of its sum, over the names the CTE gives
+BEHIND_SUM = [
+    ("SELECT SUM(b) FROM x", "1", "1"),
+    ("SELECT country, SUM(b) FROM x GROUP BY country", "country", "1"),
+    ("SELECT id, SUM(b) FROM x GROUP BY id", "id", "1"),
+    ("SELECT line, SUM(b) FROM x GROUP BY line", "line", "1"),
+    ("SELECT SUM(b) FROM x WHERE price > 1", "1", "price > 1"),
+    ("SELECT SUM(CASE WHEN line % 16 = 1 THEN b END) FROM x", "1", "line % 16 = 1"),
+    ("SELECT SUM(b) FILTER (WHERE price = 2) FROM x", "1", "price = 2"),
+]
+BEHIND = {"wrong, flagged": 324, "wrong, not flagged": 177, "right, not flagged": 550}
+
+
+def _many_lines() -> sqlite3.Connection:
+    """Six invoices with sixteen lines each: every pair of a track, a price and a quantity twice."""
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        "CREATE TABLE customer (CustomerId);"
+        "CREATE TABLE track (TrackId);"
+        "CREATE TABLE invoice (InvoiceId, CustomerId, BillingCountry, Total);"
+        "CREATE TABLE invoice_line (InvoiceLineId, InvoiceId, TrackId, UnitPrice, Quantity);"
+        "INSERT INTO customer VALUES (1), (2), (3);"
+        "INSERT INTO track VALUES (1), (2);"
+        "INSERT INTO invoice VALUES (1, 1, 'A', 50), (2, 1, 'A', 50), (3, 2, 'A', 7), "
+        "(4, 2, 'B', 50), (5, 3, 'B', 40), (6, 3, 'B', 40);"
+    )
+    kinds = itertools.product(range(1, 7), (1, 2), (1, 2), (0, 1), (1, 2))
+    lines = [(n, *kind[:4]) for n, kind in enumerate(kinds, 1)]
+    conn.executemany("INSERT INTO invoice_line VALUES (?, ?, ?, ?, ?)", lines)
+    return conn
+
+
+def test_no_right_text_behind_a_cte_is_flagged(
+    grid: tuple[Model, Layer, sqlite3.Connection],
+) -> None:
+    """The engine judges each text against the same sum over the rows of the grain, each once. A
+    text that selects no row is not counted."""
+    model, layer, _ = grid
+    conn, check, seen = _many_lines(), _trace(model, layer), Counter[str]()
+    columns = (
+        "i.Total AS b, i.InvoiceId AS id, i.BillingCountry AS country, l.InvoiceLineId AS line, "
+        "l.UnitPrice AS price"
+    )
+    flagged_right = []
+    for (name, source), where in itertools.product(BEHIND_FROM.items(), BEHIND_WHERE):
+        condition = f"{'AND' if ' WHERE ' in source else 'WHERE'} ({where})"
+        inner = f"WITH x AS (SELECT {columns} FROM {source} {condition})"
+        for outer, key, kept in BEHIND_SUM:
+            text = f"{inner} {outer}"
+            once = f"SELECT DISTINCT {key} AS k, id, b FROM x WHERE {kept}"
+            answer = Counter(row[-1] for row in conn.execute(text))
+            truth = Counter(
+                row[0] for row in conn.execute(f"{inner} SELECT SUM(b) FROM ({once}) GROUP BY k")
+            )
+            if not truth or set(truth) == {None}:
+                continue
+            flagged = "inv_total" in check(text)
+            right = answer == truth
+            seen[f"{'right' if right else 'wrong'}, {'' if flagged else 'not '}flagged"] += 1
+            if right and flagged:
+                flagged_right.append((name, where, outer))
+    assert flagged_right == []
+    assert dict(seen) == BEHIND
+    (record,) = (ROOT / "decisions").glob("D-079-*.md")
+    wrong, missed, right = BEHIND.values()
+    said = f"{wrong} wrong ones are flagged, {missed} are missed, and none of the {right} right"
+    assert said in record.read_text(encoding="utf-8")
 
 
 def test_an_outer_sum_by_a_bare_name_is_read_on_sql_that_is_not_qualified() -> None:

@@ -690,16 +690,25 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "The harness compares the consumer with the reference. When both make one mistake, the "
         "item passes and the layer is proven. A reference that sums a measure where a join "
         "repeats the rows of its grain is an `error`, but not when the join condition holds an "
-        "`OR`, the join or its many side stands in a derived table or CTE with `DISTINCT`, `GROUP "
-        "BY`, an aggregate, a window function, a set operation or `LIMIT`, the sum is made in a "
-        "CTE and then joined, a count is written "
-        "`COUNT(*)`, or the entity is named twice. A `SUM`, `AVG` or `TOTAL` over `DISTINCT` "
-        "values is an `error` there too, unless the query is grouped by the key of the grain; "
-        "another aggregate over `DISTINCT` values, for example `STRING_AGG(DISTINCT ...)`, is not "
-        "(D-079). A right reference is an `error` too when it "
+        "`OR`, the many side comes through a derived table or CTE that does more than read one "
+        "table row for row, the sum is made in a CTE and then joined, a count is written "
+        "`COUNT(*)`, or the entity is named twice. "
+        "A `SUM`, `AVG` or `TOTAL` over `DISTINCT` values is an `error` over such a join too, "
+        "unless the query is grouped by the key of the grain or holds a key to one value; not "
+        "flagged though wrong are groups by the key and one more column that an outer query adds "
+        "up again, a group by the joined column over an outer join, the key of a parent table "
+        "held to one value, the key of the grain `=` a nested query that reads the outer row, and"
+        " another aggregate over `DISTINCT` values, for example `STRING_AGG(DISTINCT ...)`. Where"
+        " the join itself stands in a derived table or CTE that only passes columns on, the check"
+        " adds an `error` only where every source is a table of the model and nothing in the text"
+        " could keep one row of the many side, so it misses for example one line per invoice and "
+        "track in a CTE (150 for 100), `IS NULL ... OR ...` over an outer join in a CTE (230 for "
+        "180), a filter in `WHERE` on the outer-joined side, `LIMIT` in the CTE, and a sum in a "
+        "nested query over a CTE (D-079). "
+        "A right reference is an `error` too when it "
         "keeps the many side to one row per key in another way than a `GROUP BY` of that key or "
         "the key compared with the `MIN` or `MAX` of the key per group, for example with `NOT "
-        "EXISTS`, also inside a CTE that only passes columns on.",
+        "EXISTS`.",
         "Have the reference written by someone who knows the platform and has not seen the "
         "consumer's SQL. Answer a right reference that is an `error` with a finding on the item, "
         "and say why the measure is untested.",
@@ -709,9 +718,8 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{HERE}::test_a_right_reference_the_check_flags_is_answered_with_a_finding",
         "equivalence/test_fan_out_grid.py::test_the_built_grid",
         "equivalence/test_fan_out_grid.py::test_each_written_form_has_its_verdict",
-        "equivalence/test_fan_out_grid.py::test_the_shapes_behind_a_cte_that_passes_columns_on",
-        "equivalence/test_repeated_reference.py::"
-        "test_a_query_that_does_more_than_pass_columns_on_is_not_followed",
+        "equivalence/test_fan_out_grid.py::test_no_right_text_behind_a_cte_is_flagged",
+        "equivalence/test_repeated_reference.py::test_every_other_text_keeps_its_result",
     ],
     (
         "That the reference of a passing item read the rows the question is about.",

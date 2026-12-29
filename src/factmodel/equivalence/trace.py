@@ -661,7 +661,6 @@ def _one_per_group(
 
 
 ADDING = (exp.Sum, exp.Avg, exp.Count)
-COUNT = (exp.Count, False)  # of any column with a value in each row it counts the rows
 
 
 def _summed_again(scope: Scope, scopes: list[Scope], carried: frozenset[str]) -> bool:
@@ -890,14 +889,17 @@ def _repeated(
             if (
                 flat is not None
                 and flat.of_any
-                and any(
-                    any(k == kind and (c == columns or k == COUNT) for k, c in aggregates)
-                    and measure.grain.entity in entities
-                    and not fan_out.repeating(measure.grain.entity, joins)
-                    for measure, aggregates in wanted
+                and (
+                    any(
+                        (kind, columns) in aggregates
+                        and measure.grain.entity in entities
+                        and not fan_out.repeating(measure.grain.entity, joins)
+                        for measure, aggregates in wanted
+                    )
+                    or not any(fan_out.repeating(entity, joins) for entity, _ in columns)
                 )
             ):
-                continue  # the reference is right for that measure
+                continue  # right for that measure, or each value it adds is added once
             for measure, aggregates in wanted:
                 if (kind, columns) not in aggregates or measure.grain.entity not in entities:
                     continue
@@ -919,6 +921,15 @@ class _Asked:
     right: Callable[[Measure, exp.Expr], bool]  # an aggregate not to hold against a measure
     cardinality: dict[str, str] = field(default_factory=dict)  # joins read by a declared key
     of_any: bool = False  # leave out an aggregate that is right for one measure of the layer
+
+
+def _fields_of(rule: str | None) -> set[str]:
+    """The fields a rule of the model reads, lower case; none where it does not parse."""
+    try:
+        tree = sqlglot.parse_one(rule) if rule else None
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+        return set()
+    return {c.name.lower() for c in tree.find_all(exp.Column)} if tree is not None else set()
 
 
 def _over_distinct(node: exp.Expr) -> bool:
@@ -970,6 +981,13 @@ class _FlatRows:
                 frozenset(f.lower() for f in key)
                 for key in [entity.keys.primary, *(entity.keys.unique or [])]
             ]
+            for entity in model.entities.values()
+        }
+        # the fields a condition may pick one row by: those of a key, a nested one by each part of
+        # its path, and those of the rule that picks the current row of a table with versions
+        self.picking = {
+            entity.id: {part for key in self.keys[entity.id] for f in key for part in f.split(".")}
+            | _fields_of(entity.keys.current_row_rule)
             for entity in model.entities.values()
         }
         self.pairs: list[tuple[Place, Place]] = []
@@ -1030,15 +1048,21 @@ class _FlatRows:
         return node
 
     def keys_of(self, columns: Iterable[exp.Column]) -> set[str | None]:
-        """The entities a field of a declared key of which these columns are. None: a column of
-        no table of the query, or the number an engine gives a row."""
+        """The entities one row of which these columns may pick: by a field of a declared key or
+        of the current-row rule, or by a column the conditions hold equal to one. None: a column
+        of no table of the query, or the number an engine gives a row."""
         found: set[str | None] = set()
         for column in columns:
             name, entity = column.name.lower(), self.entities.get(column.table)
             if entity is None or (name in _ROW_IDS and self.names.column(entity, name) is None):
                 found.add(None)
-            elif any(name in key for key in self.keys[entity]):
+            elif name in self.picking[entity]:
                 found.add(entity)
+            else:
+                equal = (
+                    (self.entities[t] or "", f) for t, f in self.with_equals([(column.table, name)])
+                )
+                found |= {e for e, f in equal if f in self.picking.get(e, ())}
         return found
 
     def holds_grain(self, places: Iterable[Place], measure: Measure) -> bool:
@@ -1180,8 +1204,6 @@ def _repeated_distinct(scopes: list[Scope], names: _Names, layer: Layer, model: 
             rows = _FlatRows(scope, names, model)
         except CannotTell:
             continue
-        if not rows.flat.joined:
-            continue
         equal = [c.node for c in rows.flat.conditions if rows.pair(c.node) is not None]
         for node in nodes:
             try:
@@ -1192,7 +1214,8 @@ def _repeated_distinct(scopes: list[Scope], names: _Names, layer: Layer, model: 
             except CannotTell:
                 continue
             for inner in list(plain.find_all(exp.Distinct)):
-                inner.replace(inner.expressions[0])
+                if inner.expressions:
+                    inner.replace(inner.expressions[0])
             columns = [
                 names.column(rows.entities.get(c.table) or "", c.name)
                 for c in _value_columns(plain)
@@ -1266,8 +1289,9 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
         read |= rows.keys_of(condition.node.find_all(exp.Column))
     if None in read:
         return set()
-    grouped = rows.with_equals((c.table, c.name.lower()) for g in group for c in _columns(g))
-    held = rows.with_equals(rows.held()[0])
+    # what an average may be parted or picked by
+    asked_of = {(c.table, c.name.lower()) for a in asked for c in _columns(a.node)}
+    asked_of |= {(c.table, c.name.lower()) for g in group for c in _columns(g)}
 
     def right(measure: Measure, node: exp.Expr) -> bool:
         if read - {measure.grain.entity}:
@@ -1279,12 +1303,12 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
         ):
             return True
         kind = _kind(node)
-        if kind is not None and kind[0] in (exp.Sum, exp.Count):
+        if kind is None or kind[0] is exp.Count:
+            return True  # it may be meant to count the rows of the many side
+        if kind[0] is exp.Sum:
             return False
         # an average of one row of the grain, or of equal values, is right however often it stands
-        own = {(c.table, c.name.lower()) for c in _columns(node)}
-        by_key = any(rows.keys_of([exp.column(name, table=t)]) for t, name in grouped)
-        return by_key or bool(own & (grouped | held)) or rows.holds_grain(held, measure)
+        return bool(read) or any((c.table, c.name.lower()) in asked_of for c in _columns(node))
 
     query = flat.query(
         [o for o in outputs if o.find(exp.AggFunc, exp.Anonymous)],
@@ -1350,9 +1374,9 @@ def _beside(node: exp.Expr) -> list[exp.Expr] | None:
     over, top = node.parent, node
     while over is not None and not isinstance(over, exp.Select):
         plain = isinstance(over, exp.Add | exp.Sub | exp.Mul | exp.Div | exp.Neg | exp.Paren)
-        if not plain and not isinstance(
-            over, exp.Cast | exp.Round | exp.Coalesce | exp.Nullif | exp.Filter
-        ):
+        if isinstance(over, exp.Coalesce | exp.Nullif):  # with a constant, no other value
+            plain = all(n is top or isinstance(n, exp.Literal) for n in over.iter_expressions())
+        if not plain and not isinstance(over, exp.Cast | exp.DataType | exp.Round | exp.Filter):
             return None
         top, over = over, over.parent
     return [n for n in _aggregate_nodes(top) if n is not node]
@@ -1408,7 +1432,14 @@ def _model_joins(
         ]
         if any(ends_one):
             cardinality[ref] = "_to_".join("one" if one else "many" for one in ends_one)
-    if len(held) >= len(rows.flat.tables) or any(len(ways) > 1 for ways in held.values()):
+    ring = set(held)
+    while ring:  # take off each table that one join holds; what is left stands in a ring
+        named = [entity for join in ring for entity in join]
+        loose = {join for join in ring if any(named.count(entity) == 1 for entity in join)}
+        if not loose:
+            return None
+        ring -= loose
+    if any(len(ways) > 1 for ways in held.values()):
         return None
     return equal, cardinality
 

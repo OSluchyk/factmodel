@@ -818,7 +818,7 @@ BEHIND_SUM = [
     ("SELECT id, ROUND(SUM(b), 2) / COUNT(*) FROM x GROUP BY id", "id", "1"),
     ("SELECT id, SUM(b) / COUNT(DISTINCT id) FROM x GROUP BY id", "id", "1"),
 ]
-BEHIND = {"wrong, flagged": 460, "wrong, not flagged": 326, "right, not flagged": 1098}
+BEHIND = {"wrong, flagged": 453, "wrong, not flagged": 333, "right, not flagged": 1098}
 
 
 def _many_lines() -> sqlite3.Connection:

@@ -63,7 +63,6 @@ class Flat:
         # whether every part only gives the rows of tables of the text: no other query, no join
         # or table of a kind this module does not know
         self.plain = True
-        self.joined = True  # whether each join gives a row for each two that meet: no SEMI JOIN
         self._seen: list[Scope] = []
         self._joins = 0
         self.select = scope.expression
@@ -105,7 +104,6 @@ class Flat:
             left_out |= {
                 numbers[m] for m, j in enumerate(holders) if m > n and _side(j) in ("RIGHT", "FULL")
             }
-            self.joined &= _kind(holder) in _KINDS
             self.plain &= _only(holder, _JOIN) and _kind(holder) in _KINDS
             self.plain &= _only(holder.this, _TABLE)
             if isinstance(source, Scope) and _only(holder.this, _TABLE) and self.passes(source):
@@ -114,7 +112,9 @@ class Flat:
                 rows.aliases[alias] = self._outputs(source, inner)
                 continue
             name = f"flat {len(self.tables)}"  # no alias a text gives
-            self.tables[name] = source if isinstance(source, exp.Table) else None
+            # a SEMI JOIN gives no row of its table
+            gives = _kind(holder) in _KINDS
+            self.tables[name] = source if gives and isinstance(source, exp.Table) else None
             self.plain &= isinstance(source, exp.Table)
             self.empty[name] = left_out
             rows.aliases[alias] = name

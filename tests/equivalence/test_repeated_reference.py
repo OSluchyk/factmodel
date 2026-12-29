@@ -523,6 +523,7 @@ OVER_DISTINCT = {
         SUM,
         f"{D} {J} WHERE i.CustomerId = 1",
     ),
+    "beside a SEMI JOIN": (SUM, f"{D} {J} SEMI JOIN track AS t ON t.TrackId = l.TrackId"),
     "a window over all rows": (
         SUM,
         f"SELECT SUM(DISTINCT i.Total) OVER (PARTITION BY i.BillingCountry) {J}",
@@ -753,6 +754,17 @@ NOT_ONLY_REPEATED = {
         SUM,
         _of("id, ROUND(SUM(b) / COUNT(DISTINCT line), 2)", "GROUP BY id"),
     ),
+    "one track, by the table of tracks": (
+        SUM,
+        _cte(
+            f"{J} JOIN track AS t ON t.TrackId = l.TrackId WHERE l.TrackId = 1",
+        ),
+    ),
+    "the average of one invoice, in a CASE": (AVG, _of("AVG(CASE WHEN id = 1 THEN b END)")),
+    "the average of one invoice, in a FILTER": (AVG, _of("AVG(b) FILTER (WHERE id = 1)")),
+    "limit: a count": (("invoice.InvoiceId", "count"), _of("c, COUNT(id)", "GROUP BY c")),
+    "a sum behind another value": (SUM, _of("id, COALESCE(MAX(b), SUM(b))", "GROUP BY id")),
+    "no value to add": (SUM, f"SELECT SUM(DISTINCT) AS value {J}"),
     "whether an invoice has an amount": (SUM, _of("id, SUM(b) > 0", "GROUP BY id")),
     "whether a country has an amount": (SUM, _of("c, SUM(b) IS NOT NULL", "GROUP BY c")),
     "the average of equal amounts": (AVG, _of("b, AVG(b)", "GROUP BY b")),
@@ -929,27 +941,22 @@ def test_a_key_that_keeps_one_line_of_each_invoice(tmp_path: Path) -> None:
     assert _repeats_of(root, SUM, _flat(J)) == FLAG
 
 
-def test_a_count_of_the_lines_by_the_key_of_the_invoice(tmp_path: Path) -> None:
-    """A layer that counts lines has a measure for which the text is right."""
+def test_the_current_row_rule_keeps_one_version(tmp_path: Path) -> None:
     root, _ = chinook(tmp_path)
-    layer = root / "semantic" / LAYER / "layer.yaml"
-    body = layer.read_text(encoding="utf-8")
-    count = MEASURE.replace("aggregation: sum", "aggregation: count")
-    invoices = count.replace("invoice_total", "invoices")
-    invoices = invoices.replace("invoice.Total", "invoice.InvoiceId")
-    lines = count.replace("invoice_total", "lines").replace(
-        "invoice.Total", "invoice_line.InvoiceLineId"
-    )
-    lines = lines.replace("entity: invoice,", "entity: invoice_line,")
-    lines = lines.replace("fields: [InvoiceId]", "fields: [InvoiceLineId]")
-    text = _of("c, COUNT(id)", "GROUP BY c")
-    for measures, found in (
-        (invoices, ("invoices over invoice_line.to-invoice",)),
-        (invoices + lines, ()),
-    ):
-        layer.write_text(body + measures, encoding="utf-8")
-        model = load_model(root)
-        assert tracing.trace(text, model.layers[LAYER], model).repeated == found
+    versions = {"versions": "per_change", "version_of": ["InvoiceId"]}
+    versions |= {"current_row_rule": "Quantity = 1"}
+    text = _cte(f"{J} WHERE l.Quantity = 1")
+    assert _repeats_of(root, SUM, text) == FLAG
+    _change(root, "invoice_line", lambda doc: doc["keys"].update(versions))
+    assert _repeats_of(root, SUM, text) == ()
+    assert _repeats_of(root, SUM, _cte(J)) == FLAG
+
+
+def test_a_sum_of_the_lines_adds_each_line_once(tmp_path: Path) -> None:
+    """A formula at the grain of the invoice may hold a sum of lines: the average of a bill."""
+    root, _ = chinook(tmp_path)
+    bill = ("SUM(invoice_line.UnitPrice) / COUNT(DISTINCT invoice.InvoiceId)", "none")
+    assert _repeats_of(root, bill, _of("SUM(price) / COUNT(DISTINCT id)")) == ()
 
 
 def test_a_measure_of_the_line_with_the_same_sum_keeps_its_reference(tmp_path: Path) -> None:

@@ -800,8 +800,25 @@ RIGHT_IN_ANOTHER_FORM = {
         "InvoiceId,MIN(InvoiceLineId) FROM invoice_line GROUP BY InvoiceId)) SELECT "
         "SUM(b) FROM x"
     ),
+    "the key between two bounds of one value": (
+        f"SELECT SUM(DISTINCT i.Total) {J} WHERE i.InvoiceId >= 1 AND 1 >= i.InvoiceId"
+    ),
+    "groups of one row by HAVING": (
+        f"SELECT i.BillingCountry, SUM(DISTINCT i.Total) {J} GROUP BY i.BillingCountry "
+        "HAVING COUNT(*) = 1"
+    ),
 }
 WRONG_IN_ANOTHER_FORM = {
+    "the key between two bounds of several values": (
+        f"SELECT SUM(DISTINCT i.Total) {J} WHERE i.InvoiceId >= 1 AND i.InvoiceId <= 2"
+    ),
+    "one bound given twice": (
+        f"SELECT SUM(DISTINCT i.Total) {J} WHERE i.InvoiceId >= 1 AND 1 <= i.InvoiceId"
+    ),
+    "groups of several rows by HAVING": (
+        f"SELECT i.BillingCountry, SUM(DISTINCT i.Total) {J} GROUP BY i.BillingCountry "
+        "HAVING COUNT(*) > 1"
+    ),
     "a named window no function uses": (
         f"WITH x AS (SELECT i.Total b {J} WINDOW w AS (PARTITION BY i.InvoiceId)) SELECT "
         "SUM(b) FROM x"

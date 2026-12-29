@@ -1050,8 +1050,19 @@ class _Rows:
         fixed: set[Place] = set()
         there = self._present()
         own = [(_Spot(query, part), query, part) for query, part in more]
+        bounds: set[tuple[Place, exp.Expr, bool]] = set()  # column, value, whether it is the least
         for spot, query, part in [*self.facts(), *own]:
             here = joined(query)
+            if isinstance(part, exp.GTE | exp.LTE):  # ``x >= 1 AND x <= 1``
+                sides = (_same_value(part.this), _same_value(part.expression))
+                for (col, other), least in zip((sides, sides[::-1]), (True, False), strict=True):
+                    if not isinstance(col, exp.Column) or not isinstance(other, exp.Literal):
+                        continue
+                    start, least = self.place(query, col), least == isinstance(part, exp.GTE)
+                    if start is not None and spot.holds(col.table, there):
+                        bounds.add((start, other, least))
+                        if (start, other, not least) in bounds:
+                            fixed.add(start)
             for left, right in _one_value(part):
                 for col, other in ((left, right), (right, left)):
                     if not isinstance(col, exp.Column) or col.table not in here:
@@ -1324,6 +1335,9 @@ class _Rows:
         sets, grouping = self._grouping(node)
         if again and not grouping and any(sets):
             return False  # a window gives its sum on every row
+        having = scope.expression.args.get("having") if grouping and not again else None
+        if having is not None and any(_one_row_counted(p) for p in conjuncts(having.this)):
+            return True
         equal = self._equal(_own_conditions(node, self) if node is not None else ())
         for by in sets:
             held = set() if again and by else set(equal[2])
@@ -1371,6 +1385,18 @@ class _Spot:
         full = {alias} | {name for query, name in there if query == id(self.query)}
         added, before = self.added in full, bool(self.before & full)
         return {"": True, "LEFT": added, "RIGHT": before}.get(self.side, added and before)
+
+
+def _one_row_counted(part: exp.Expr) -> bool:
+    """Whether a HAVING condition keeps the groups of one row, as ``COUNT(*) = 1`` does."""
+    count, value = part.this, part.args.get("expression")
+    if isinstance(part, exp.EQ | exp.GTE | exp.GT) and isinstance(count, exp.Literal):
+        count, value = value, count
+    elif not isinstance(part, exp.EQ | exp.LTE | exp.LT):
+        return False
+    whole = isinstance(count, exp.Count) and isinstance(count.this, exp.Star | exp.Literal)
+    most = 2 if isinstance(part, exp.LT | exp.GT) else 1
+    return whole and isinstance(value, exp.Expr) and _literal(value, most)
 
 
 def _once(source: Scope, names: _Names, keys: Keys) -> list[set[str]]:

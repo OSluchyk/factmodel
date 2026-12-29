@@ -34,7 +34,7 @@ once the model holds a record of the probe that names a fingerprint, such a line
 too, for it would stand in for a result that says which query made it.
 
 A header value that the evidence schema refuses stops intake before it writes: each record
-would hold it, and none would load.
+would hold it.
 """
 
 import hashlib
@@ -125,9 +125,11 @@ def _whole_number(text: str) -> float | int:
         return math.inf
 
 
-def refused(key: str, value: str) -> str | None:
+def refused(key: str, value: Any) -> str | None:
     """Why the evidence schema refuses the value under a header key, or None when it takes it.
-    A record written with such a value does not load."""
+    Each value is a text there: the number 123 is refused, the text "123" is a slug."""
+    if not isinstance(value, str):
+        return f"{json.dumps(value)} is not a text"
     if key == "data_quality":
         allowed = vocabulary.load()["data_quality"]
         return None if value in allowed else f"{value!r} is not one of {', '.join(allowed)}"
@@ -148,13 +150,13 @@ def read_results(path: Path) -> tuple[dict[str, str], list[dict[str, Any]]]:
     if not rows or not all(isinstance(r, dict) for r in rows):
         raise IntakeError(f"{path}: expected JSON objects, one per line")
     header = rows[0]
-    missing = [k for k in HEADER_KEYS if not header.get(k)]
+    missing = [k for k in HEADER_KEYS if header.get(k) in (None, "")]
     if missing:
         raise IntakeError(f"{path}: the header line lacks {missing}")
     too_large = [k for k in HEADER_KEYS if header[k] == math.inf]
     if too_large:
         raise IntakeError(f"{path}: the header line holds a number too large under {too_large}")
-    values = {k: str(header[k]) for k in HEADER_KEYS}
+    values = {k: header[k] for k in HEADER_KEYS}
     wrong = [f"{k} {why}" for k, v in values.items() if (why := refused(k, v))]
     if wrong:
         raise IntakeError(

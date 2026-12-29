@@ -2,4 +2,4 @@
 
   `fact probe run` also returns 1 before it runs a query when the `location` or the database name of the source gives such a pin, for example a `location` with a line break.
 
-  What changes for a script: exit 2 or 1 where it was 0, only for a value that no evidence record can hold. Files that an earlier run wrote with such a value are not repaired.
+  What changes for a script: exit 2 or 1 where it was 0. Two values that gave files that load are refused too, because the schema refuses them as they were written: an empty `--date`, such as an unset shell variable, was taken as today, and is now an error (leave the option out for today); a header value that is no JSON text, such as `"environment": 123`, was turned into the text `123`, and has to be written as `"123"`. Files that an earlier run wrote with such a value are not repaired.

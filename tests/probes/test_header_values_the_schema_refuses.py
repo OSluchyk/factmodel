@@ -7,6 +7,7 @@ exit 0 from both commands. Now each of them names the key and the value and writ
 """
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -36,12 +37,26 @@ REFUSED = [
     # half of a character pair: the form takes it, no reader does
     ("pin", "sqlite:\ud800@2026-10-23"),
 ]
+# the schema asks for a text, so a JSON value that only looks like one is refused as written
+NOT_TEXT = [
+    ("environment", 123, "123"),
+    ("source", 123, "123"),
+    ("ran_on", 20261023, "20261023"),
+    ("pin", ["a@b"], '["a@b"]'),
+    ("environment", True, "true"),
+    ("environment", float("nan"), "NaN"),
+    ("environment", 0, "0"),
+    ("data_quality", {}, "{}"),
+]
 OPTIONS = {"--environment": "local", "--data-quality": "synthetic", "--date": "2026-10-23"}
 REFUSED_OPTIONS = [
     ("--environment", "Prod EU"),
     ("--environment", ""),
     ("--data-quality", "prod"),
+    ("--data-quality", ""),
     ("--date", "23.10.2026"),
+    # an empty shell variable is a value that was given, not a date that was left out
+    ("--date", ""),
 ]
 
 
@@ -68,7 +83,7 @@ def _files(root: Path) -> dict[Path, bytes]:
     return {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
 
 
-def _intake(root: Path, header: dict[str, str]) -> tuple[Result, Path]:
+def _intake(root: Path, header: Mapping[str, object]) -> tuple[Result, Path]:
     path = root.parent / "results.jsonl"
     lines = [header, *({"probe": p, "measurement": m} for p, m in EXPECTED.items())]
     path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
@@ -93,6 +108,33 @@ def test_intake_stops_on_a_header_value_the_schema_refuses(
     assert line.startswith(f"{path}: ")
     assert f"{key} {value!r}" in line
     assert _files(shop) == before
+
+
+@pytest.mark.parametrize(("key", "value", "written"), NOT_TEXT)
+def test_intake_stops_on_a_header_value_that_is_no_text(
+    shop: Path, key: str, value: object, written: str
+) -> None:
+    before = _files(shop)
+    result, _ = _intake(shop, {**HEADER, key: value})
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert f"{key} {written} is not a text" in result.stderr
+    assert _files(shop) == before
+
+
+@pytest.mark.parametrize("key", ["environment", "source"])
+def test_intake_takes_a_text_of_digits(shop: Path, key: str) -> None:
+    result, _ = _intake(shop, {**HEADER, key: "123"})
+    assert result.exit_code == 0, result.output
+    record = (shop / "evidence" / "probes" / "row-count-order@2026-10-23.yaml").read_text("utf-8")
+    assert f"{key}: '123'" in record
+
+
+@pytest.mark.parametrize("value", [None, ""])
+def test_intake_calls_a_null_or_empty_header_value_missing(shop: Path, value: object) -> None:
+    result, path = _intake(shop, {**HEADER, "environment": value})
+    assert result.exit_code == 1
+    assert result.stderr == f"{path}: the header line lacks ['environment']\n"
 
 
 def test_intake_names_every_refused_header_value_in_one_run(shop: Path) -> None:

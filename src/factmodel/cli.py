@@ -716,7 +716,7 @@ def probe_run(
     root: RootOption = Path("."),
 ) -> None:
     """Run a source's probes through the sql adapter (counts only); write probes/results/."""
-    day = date or today()
+    day = today() if date is None else date
     options = {
         "--environment": ("environment", environment),
         "--data-quality": ("data_quality", data_quality),

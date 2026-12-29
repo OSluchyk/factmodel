@@ -937,8 +937,6 @@ def test_a_count_of_the_lines_by_the_key_of_the_invoice(tmp_path: Path) -> None:
     count = MEASURE.replace("aggregation: sum", "aggregation: count")
     invoices = count.replace("invoice_total", "invoices")
     invoices = invoices.replace("invoice.Total", "invoice.InvoiceId")
-        "invoice.Total", "invoice.InvoiceId"
-    )
     lines = count.replace("invoice_total", "lines").replace(
         "invoice.Total", "invoice_line.InvoiceLineId"
     )

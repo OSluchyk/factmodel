@@ -74,7 +74,11 @@ def test_a_probe_written_by_hand_is_kept(tmp_path: Path) -> None:
     root = _model(tmp_path)
     (root / "probes").mkdir()
     hand = root / "probes" / "null-rate-employment-year.yaml"
-    text = "# written by hand\nkind: probe\nid: null-rate-employment-year\n"
+    text = (
+        "# written by hand\nkind: probe\nid: null-rate-employment-year\nprobe_kind: null_rate\n"
+        "entity: employment\nfact: employment.year\ndialect: sqlite\n"
+        "sql: SELECT COUNT(*) AS row_count, COUNT(year) AS non_null FROM employment\n"
+    )
     hand.write_text(text, encoding="utf-8")
     assert written_by_hand(root / "probes") == {"null-rate-employment-year"}
     result = runner.invoke(app, ["probe", "generate", "--root", str(root)])

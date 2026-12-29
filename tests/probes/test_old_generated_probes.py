@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from factmodel.cli import app
 from factmodel.gate.runner import run_gate
 from factmodel.model.loader import inspect_model
 from factmodel.probes import GENERATED_HEADER
@@ -16,7 +17,7 @@ from tests import test_status_measurement as measured
 from tests.gate.test_layers import _edit
 from tests.probes import test_join_that_compares_nothing as chinook
 from tests.probes.helpers import build_model
-from tests.probes.test_join_that_compares_nothing import _cli, _probe_files
+from tests.probes.test_join_that_compares_nothing import _cli, _probe_files, runner
 
 ROOT = Path(__file__).parents[2]
 # reads both tables, and gets no probe: one of its equalities is inside track
@@ -224,13 +225,10 @@ def test_an_entity_with_no_dialect_keeps_its_files(tmp_path: Path) -> None:
 
 def _nothing_goes(root: Path) -> None:
     before = _probe_files(root)
-    out = _cli("probe", "generate", "--root", str(root))
-    told = (
-        "  removed no probe file: a file of the model does not load or repeats an ID, "
-        "see fact check\n"
-    )
-    assert out.endswith(told)
-    assert _probe_files(root).keys() >= before.keys()
+    result = runner.invoke(app, ["probe", "generate", "--root", str(root)])
+    assert result.exit_code == 1 and result.stdout == ""  # it stops before it writes (D-073)
+    assert result.stderr.startswith("the model file ")
+    assert _probe_files(root) == before
 
 
 @pytest.mark.parametrize(
@@ -310,10 +308,12 @@ def test_the_null_rates_stay_while_a_part_of_a_layer_does_not_read(tmp_path: Pat
     assert _probe_files(root) == committed
 
 
-def test_a_file_that_does_not_load_is_no_news_where_nothing_would_go(tmp_path: Path) -> None:
+def test_a_file_that_does_not_load_stops_the_command_where_nothing_would_go(
+    tmp_path: Path,
+) -> None:
     root = _shop(tmp_path)
     (root / "evidence" / "more.yaml").write_text("bad: [\n", encoding="utf-8")
-    assert "removed" not in _cli("probe", "generate", "--root", str(root))
+    _nothing_goes(root)
 
 
 def test_the_set_of_a_maintenance_pack_limits_what_goes(tmp_path: Path) -> None:

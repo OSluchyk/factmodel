@@ -41,6 +41,11 @@ the one of its grain, and the joins between the two repeat the rows of that enti
 names a hazard that applies to the entity or to one of those joins (``unanswered_grain``). The
 model files alone are read here too.
 
+D-074: a join of a reviewed layer declared ``one_to_one`` is not contradicted by the counts of
+its ``join_match`` record: more matched source rows than matched target rows force a target row
+that meets two source rows (``contradicted_one_to_one``). Counts that cannot be compared are a
+``not checked`` line and fail nothing.
+
 D-053: an entity of a layer copies its current-row rule, or says ``rows: picked_by_join``. Then
 no rule applies to it, so its ``current_row_rule`` is null, the entity has a rule that is left
 out, and exactly one join of the layer reaches it as its target, a ``many_to_one`` or a
@@ -78,7 +83,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 
-from factmodel.core import fan_out, roles
+from factmodel.core import fan_out, one_to_one, roles
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import harness
 from factmodel.equivalence import trace as tracing
@@ -142,6 +147,12 @@ HINTS = {
         "average over visits of the age of a patient does, name a hazard that says so on the "
         "measure and the layer, and that applies to the join or to the entity. Then run fact "
         "equivalence run and fact equivalence accept (D-064)"
+    ),
+    "contradicted_one_to_one": (
+        "state the cardinality the rows have, many_to_one when each source row meets one target "
+        "row, and run fact project; or, when the counts are not those of the data of today, run "
+        "the join_match probe again and take the result in. Then run fact equivalence run and "
+        "fact equivalence accept (D-074)"
     ),
     "dropped_reference": (
         "take the join out of the reference, make it a LEFT JOIN, or run the join_match probe "
@@ -507,6 +518,31 @@ def _another_grain(ctx: GateContext, layer: Layer, issue: Issue) -> Iterator[Loa
             yield issue("unanswered_grain", ["measures", at[found.measure]], message)
 
 
+def _contradicted(ctx: GateContext, layer: Layer, path: str, issue: Issue) -> Iterator[LoadIssue]:
+    """D-074: no join of a reviewed layer is declared ``one_to_one`` against its own counts. One
+    finding for each relationship, whatever number of roles it joins. ``fact status`` names the
+    same relationships for every other layer."""
+    if layer.status != "reviewed":
+        return
+    listed = [j if isinstance(j, str) else j.join for j in layer.joins or []]
+    for ref in layer.relationships:
+        side = one_to_one.source_side(ctx.model, ref)
+        if side is None:
+            continue
+        if side.unknown is not None:
+            what = (
+                f"that no target row of the join {ref!r}, declared one_to_one, meets more than "
+                "one source row (D-074)"
+            )
+            ctx.skip(STAGE, path, what, side.unknown)
+        elif side.contradicted:
+            message = (
+                f"layer {layer.id!r} reads {ref!r}, declared one_to_one, and its join_match "
+                f"record counts {side.text}: a target row meets more than one source row"
+            )
+            yield issue("contradicted_one_to_one", ["joins", listed.index(ref)], message)
+
+
 def _not_opened(ctx: GateContext, layer: Layer, path: str) -> None:
     """Say which checks of the accepted run of a reviewed layer are not made, because a pin
     names its corpus and the gate does not open it."""
@@ -818,6 +854,7 @@ def _check(ctx: GateContext, given: Layer, path: str) -> Iterator[LoadIssue]:
             yield issue("missing_hazard", ["hazards"] if listed else ["id"], message)
     yield from _unanswered(ctx, given, path, issue)
     yield from _another_grain(ctx, given, issue)
+    yield from _contradicted(ctx, given, path, issue)
     if layer.status == "reviewed" and layer.id not in _accepted(ctx.root):
         message = f"layer {layer.id!r} is reviewed but no accepted equivalence run proves it"
         yield issue("not_accepted", ["status"], message)

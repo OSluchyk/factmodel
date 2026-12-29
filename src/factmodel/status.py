@@ -17,7 +17,7 @@ from sqlglot import exp
 
 from factmodel import probes as probes_module
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
-from factmodel.core import derived, fan_out
+from factmodel.core import derived, fan_out, one_to_one
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import harness
 from factmodel.equivalence import trace as tracing
@@ -156,6 +156,22 @@ class OtherGrain:
 
 
 @dataclass(frozen=True)
+class OneToOne:
+    """A relationship declared ``one_to_one`` whose ``join_match`` counts contradict it, or, for
+    one a layer reads, cannot be compared (``one_to_one.source_side``). Read from the files;
+    nothing is run. The gate fails a ``reviewed`` layer that reads a contradicted one (D-074)."""
+
+    side: one_to_one.SourceSide
+    layers: tuple[str, ...]  # the layers that read it, as '<layer> (<status>)'
+
+    def line(self) -> str:
+        read_by = f"read by {', '.join(self.layers) or 'no layer'}"
+        if self.side.unknown is not None:
+            return f"source side not compared: {self.side.ref} ({read_by}): {self.side.unknown}"
+        return f"contradicted: {self.side.ref} ({read_by}): {self.side.text}"
+
+
+@dataclass(frozen=True)
 class PickedRows:
     """How the references of a layer read the entities whose rows a join picks (D-062). Read
     from the files; nothing is run. The gate fails a ``reviewed`` layer whose accepted run
@@ -237,6 +253,7 @@ class Status:
     every_version: list[str] = field(default_factory=list)
     repeated: list[RepeatedMeasures] = field(default_factory=list)
     other_grain: list[OtherGrain] = field(default_factory=list)
+    one_to_one: list[OneToOne] = field(default_factory=list)
     picked: list[PickedRows] = field(default_factory=list)
     roles: list[RolesRead] = field(default_factory=list)
     ruled: list[RulesRead] = field(default_factory=list)
@@ -296,6 +313,13 @@ class Status:
             "count many times"
             for other in self.other_grain
             if other.open
+        ]
+        actions += [
+            f"state the cardinality the rows of {found.side.ref} have, or run its join_match "
+            "probe again and take in the result: it is declared one_to_one and its counts "
+            "contradict that"
+            for found in self.one_to_one
+            if found.side.contradicted
         ]
         for rows in self.picked:
             if rows.reads is not None and rows.reads.missing:
@@ -401,6 +425,12 @@ class Status:
             count = sum(len(item.found) for item in self.other_grain)
             out.append(f"measures that read another entity and no field of their grain: {count}")
         out += [f"  {line}" for other in self.other_grain for line in other.lines()]
+        if self.one_to_one:  # only a model that holds such a relationship has the block
+            out.append(
+                "relationships declared one_to_one that their counts contradict or do not tell: "
+                f"{len(self.one_to_one)}"
+            )
+        out += [f"  {item.line()}" for item in self.one_to_one]
         if self.picked:  # only a model with a layer that lets a join pick rows has the block
             out.append(f"layers with an entity whose rows a join picks: {len(self.picked)}")
         for rows in self.picked:
@@ -555,6 +585,7 @@ def status(root: Path) -> Status:
     ]
     out.repeated = repeated(model)
     out.other_grain = other_grain(model)
+    out.one_to_one = declared_one_to_one(model)
     out.picked = picked(root, model)
     out.roles = roles_read(root, model)
     out.ruled = rules_read(root, model)
@@ -606,6 +637,24 @@ def other_grain(model: Model) -> list[OtherGrain]:
         for layer_id, layer in sorted(model.layers.items())
         if (found := fan_out.at_another_grain(model, layer))
     ]
+
+
+def declared_one_to_one(model: Model) -> list[OneToOne]:
+    """Each relationship declared ``one_to_one`` that its counts contradict, read by a layer or
+    not, and each one a layer reads whose counts cannot be compared (D-074)."""
+    out = []
+    for ref in sorted(model.relationships):
+        side = one_to_one.source_side(model, ref)
+        if side is None:
+            continue
+        layers = tuple(
+            f"{layer_id} ({layer.status})"
+            for layer_id, layer in sorted(model.layers.items())
+            if ref in layer.relationships
+        )
+        if side.contradicted or (side.unknown is not None and layers):
+            out.append(OneToOne(side, layers))
+    return out
 
 
 def accepted_runs(root: Path, model: Model) -> list[AcceptedRun]:

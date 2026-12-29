@@ -13,7 +13,8 @@ reviewed layers whose accepted run holds none, or one of another scheme. Since f
 (D-029) the report also names the layers the gate now stops: a reviewed layer whose accepted
 run counts as passed an item whose reference repeats rows, and a layer whose joins reach one
 entity twice. Since D-060 it names the reviewed layers that give no answer for a join that
-repeats one of their measures. Since D-034 it names the reviewed layers whose accepted run
+repeats one of their measures. Since D-074 it names the reviewed layers that read a join declared
+``one_to_one`` against its own counts. Since D-034 it names the reviewed layers whose accepted run
 counts as passed an item whose reference may drop rows by a join to an entity it reads no field
 of. Since D-043 it names the reviewed layers whose accepted run does not say, for a passing
 item that compares results, whether its reference read a row. Since D-053 it names the layers
@@ -118,6 +119,8 @@ class MigrateReport:
     # reviewed layers with a measure that reads another entity and no field of the one of its
     # grain, and does not say that it is meant (D-064)
     another_grain: tuple[str, ...] = ()
+    # reviewed layers that read a join declared one_to_one against its counts (D-074)
+    one_to_one: tuple[str, ...] = ()
     # layers whose joins reach one entity twice (D-029)
     second_path: tuple[str, ...] = ()
     # layers that list one entity twice, or a role, and do not say which rows is meant (D-053)
@@ -216,6 +219,14 @@ class MigrateReport:
                 "says one row is meant to count many times; then run fact equivalence run and "
                 "fact equivalence accept"
             )
+        for layer in self.one_to_one:
+            out.append(
+                f"correct the cardinality (D-074): layer {layer} is reviewed and reads a join "
+                "declared one_to_one whose join_match record counts more matched source rows "
+                "than matched target rows; fact status names each. State the cardinality the "
+                "rows have and run fact project, or run the probe again and take the result in; "
+                "then run fact equivalence run and fact equivalence accept"
+            )
         for layer in self.second_path:
             out.append(
                 f"keep one path (D-029): layer {layer} has joins that reach one entity twice; "
@@ -296,6 +307,7 @@ def report(root: Path) -> MigrateReport:
         stopped.get("repeated_reference", ()),
         stopped.get("unanswered_repeat", ()),
         stopped.get("unanswered_grain", ()),
+        stopped.get("contradicted_one_to_one", ()),
         stopped.get("second_path", ()),
         stopped.get("role_conflict", ()),
         stopped.get("dropped_reference", ()),
@@ -375,6 +387,7 @@ STOPPING = (
     "repeated_reference",
     "unanswered_repeat",
     "unanswered_grain",
+    "contradicted_one_to_one",
     "second_path",
     "role_conflict",
     "dropped_reference",
@@ -384,7 +397,7 @@ STOPPING = (
 
 def _stopped(root: Path, files: Any) -> dict[str, tuple[str, ...]]:
     """Code -> the layers the ``layers`` stage stops with it, for the two codes of D-029 and
-    the codes of D-060, D-064, D-053, D-034 and D-075."""
+    the codes of D-060, D-064, D-074, D-053, D-034 and D-075."""
     layers = {f.path: f.obj.id for f in files if isinstance(f.obj, Layer)}
     found: dict[str, set[str]] = {}
     for stage in run_gate(root, only="layers").stages:

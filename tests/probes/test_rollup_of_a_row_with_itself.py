@@ -265,6 +265,9 @@ COMPUTED_CODE = [
     ("a.code = b.code OR '01' = '1'", "b"),
     ("a.code = b.code OR 'a-b' = 'ab'", "b"),
     ("a.code = b.code OR NOT 'aa' < 'b'", "b"),
+    ("a.code = b.code OR '\u00e9' = 'e'", "b"),
+    ("a.code = b.code OR 1234567890123456789 = 1234567890123456788", "b"),
+    ("a.code = b.code OR 100000 * 100000 = 1", "b"),
     ("a.code = b.code OR 1 = '1'", "b"),
     ("a.code = b.code OR 2 IS TRUE", "b"),
     ("a.code = b.code OR 3 BETWEEN SYMMETRIC 5 AND 1", "b"),
@@ -281,6 +284,12 @@ COMPUTED_CODE = [
     ("TRIM(a.code) = a.code AND length(a.code) > length(a.code)", "a"),
     ("UPPER(a.code) = b.code AND a.code <> b.code", "b"),
     ("(a.code = b.code AND length(a.code) = 9) OR (a.code IS NULL AND b.code = 'US')", "b"),
+    # the null codes belong to US, and no code meets itself
+    ("COALESCE(a.code, 'US') = b.code AND a.code IS NULL", "b"),
+    ("COALESCE(a.code, 'US') = a.code AND a.code IS NULL", "a"),
+    ("COALESCE(a.code, 'US') = b.code AND a.code IS DISTINCT FROM b.code", "b"),
+    ("COALESCE(a.code, 'US') = b.code AND (a.code IS NULL OR a.code <> b.code)", "b"),
+    ("(a.code = b.code OR a.code IS NULL) AND a.code IS DISTINCT FROM b.code", "b"),
     ("CASE a.code WHEN 'C1' THEN 'S1' ELSE a.code END = b.code", "b"),
 ]
 # a function or another operator hides the equality: the probe is written, as VOCABULARY.md says
@@ -319,6 +328,10 @@ def test_a_long_chain_ends_in_no_traceback() -> None:
     assert joins.not_one_field("a.code" + " || ''" * 600 + " = b.code", "a", "b") is None
     ones = " + ".join(["1"] * 400)
     assert joins.not_one_field(f"a.code = b.code OR {ones} = 0", "a", "b") == ITSELF
+    nested = "a.code"
+    for _ in range(25):
+        nested = f"CASE {nested} WHEN '1' THEN b.code WHEN '2' THEN b.code ELSE a.code END"
+    assert joins.not_one_field(f"{nested} = b.code AND a.code <> b.code", "a", "b") is None
     joins.not_one_field("(a.code = b.code)" + " = TRUE" * 900, "a", "b")  # proven or not
 
 

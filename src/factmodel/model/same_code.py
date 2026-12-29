@@ -7,8 +7,10 @@ the logic of the condition proves it, whatever the data: ``c.x = p.x OR 1 = 0``,
 two codes can stand to each other, and the result is every value it may have. What a function gives
 is not known, so it may be anything: a parent computed from a code is never taken for the code.
 
-A null beside a code is let pass where every code meets itself, as in ``COALESCE(c.x, '') =
-COALESCE(p.x, '')``: each parent is still among its own children, so no such hierarchy is right.
+One condition more is said to join a row to itself, though a null may meet a code: one that as a
+whole always holds for two equal codes, as ``COALESCE(c.x, '') = COALESCE(p.x, '')``. Each parent is
+then among its own children, so no such hierarchy is right. It has to be the whole condition: with
+``AND c.x IS NULL`` beside it no code meets itself.
 """
 
 import re
@@ -19,7 +21,8 @@ from enum import Enum
 from sqlglot import exp
 
 # how the code of the child stands to that of the parent
-_NULL_BESIDE_A_CODE = ("child null", "parent null")
+_OTHER_CODE = ("below", "above")
+_NULL_AND_A_CODE = ("child null", "parent null")
 
 
 class _Name(Enum):
@@ -53,21 +56,22 @@ _MOST_VALUES = 20
 
 def only_same_code(condition: exp.Expr) -> bool:
     """Whether the condition, or a part of its ``AND``, can hold for two equal codes and for no
-    two others. Every column is the code of the end its table names, ``c`` or ``p``. False for a
-    condition nested too deep to read."""
+    two others, or the whole always holds for two equal codes and else only for a null and a code.
+    Every column is the code of the end its table names, ``c`` or ``p``. False for a condition
+    nested too deep to read."""
     try:
-        return any(_only_same(part) for part in [condition, *_parts(condition, exp.And)])
+        parts = _parts(condition, exp.And)
+        always = _truth(condition, "equal") == {True} and not _can_hold(condition, _OTHER_CODE)
+        return always or any(
+            _can_hold(part, ("equal",)) and not _can_hold(part, (*_OTHER_CODE, *_NULL_AND_A_CODE))
+            for part in [condition, *parts]
+        )
     except RecursionError:
         return False
 
 
-def _only_same(condition: exp.Expr) -> bool:
-    equal = _truth(condition, "equal")
-    if True not in equal or any(True in _truth(condition, s) for s in ("below", "above")):
-        return False
-    return equal == {True} or not any(
-        True in _truth(condition, state) for state in _NULL_BESIDE_A_CODE
-    )
+def _can_hold(condition: exp.Expr, states: Iterable[str]) -> bool:
+    return any(True in _truth(condition, state) for state in states)
 
 
 def _parts(node: exp.Expr, connector: type[exp.Connector]) -> list[exp.Expr]:
@@ -106,7 +110,7 @@ def _values(node: exp.Expr, state: str) -> _Values:
     node = node.unnest()
     if isinstance(node, exp.Column):
         end = "child" if node.table == "c" else "parent"
-        if state in ("both null", f"{end} null"):
+        if state == f"{end} null":
             return frozenset({None})
         return frozenset({_CHILD if end == "child" else _PARENT})
     if isinstance(node, exp.And):
@@ -186,10 +190,13 @@ def _arithmetic(node: exp.Expr) -> Decimal | None:
 def _case(node: exp.Case | exp.If, state: str) -> _Values:
     """The values of the branches that may be the first to hold."""
     out: _Values = frozenset()
+    simple = node.this if isinstance(node, exp.Case) else None
+    operand = None if simple is None else _values(simple, state)
     for branch in node.args["ifs"] if isinstance(node, exp.Case) else [node]:
-        test = _truth(branch.this, state)
-        if isinstance(node, exp.Case) and node.this is not None:
-            test = _equal(_values(node.this, state), _values(branch.this, state), state)
+        if operand is None:
+            test = _truth(branch.this, state)
+        else:
+            test = _equal(operand, _values(branch.this, state), state)
         if True in test:
             out |= _values(branch.args["true"], state)
         if test == {True}:

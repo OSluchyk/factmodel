@@ -11,6 +11,7 @@ from typing import Any
 
 import duckdb
 import pytest
+import sqlglot
 
 from factmodel.equivalence import compare, harness
 
@@ -27,6 +28,7 @@ CHAINS: dict[str, tuple[str, tuple[float, ...]]] = {
     "the cast in the middle": (f"SUM(a / 2 / {D} / 3)", (77 / 180,)),
     "two casts": (f"SUM(a / 2 / {D} / {D})", (947 / 1800,)),
     "after a product": (f"SUM(a * 1 / 2 / {D})", (77 / 60,)),
+    "a chain in a chain": (f"SUM(a / 2 / {D} * 3 / b / {D})", (1 / 9 + 9 / 16 + 3 / 125,)),
     "in a condition": (f"SUM(CASE WHEN a / 2 / {D} > 0.6 THEN 1 ELSE 0 END)", (1,)),
 }
 # these were right before, and stay so
@@ -74,12 +76,34 @@ def test_a_condition_keeps_the_rows_of_the_layer(engine: str) -> None:
     assert compare.same_rows(rows, [(1,)])
 
 
-def test_only_a_chain_that_needs_it_gets_parentheses() -> None:
-    def text(sql: str) -> str:
-        return compare.render(compare.bind(f"SELECT {sql} AS x", {}), "duckdb")
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("length", [180, 400])
+@pytest.mark.parametrize(
+    "start",
+    ["3 / CAST(2 AS DOUBLE)", "3 / 2 / CAST(1 AS DOUBLE)"],
+    ids=["a cast first", "whole numbers first"],
+)
+def test_a_long_chain_renders(start: str, length: int, engine: str) -> None:
+    """With the recursion limit as Python sets it: a level per division would pass it."""
+    rows = _run(engine, f"SELECT {start}" + " / CAST(1 AS DOUBLE)" * length)
+    assert compare.same_rows(rows, [(1.5,)])
 
-    assert text(f"a / 2 / {D}") == 'SELECT ("a" / 2) / CAST("b" AS DECIMAL(10, 2)) AS "x"'
-    assert text("a / 2 / b") == 'SELECT "a" / 2 / "b" AS "x"'
+
+def test_only_a_chain_that_needs_it_gets_a_cast() -> None:
+    def text(sql: str, dialect: str) -> str:
+        return compare.render(compare.bind(f"SELECT {sql} AS x", {}), dialect)
+
+    by_b = 'CAST("b" AS DECIMAL(10, 2))'
+    cast_a = 'CAST("a" AS DOUBLE PRECISION)'
+    assert text(f"a / 2 / {D}", "postgres") == f'SELECT {cast_a} / 2 / {by_b} AS "x"'
+    assert text(f"a / {D} / {D}", "postgres") == f'SELECT "a" / {by_b} / {by_b} AS "x"'
+    assert text(f"a / 2 / {D}", "duckdb") == f'SELECT "a" / 2 / {by_b} AS "x"'
+
+
+def test_a_division_read_in_the_dialect_of_the_engine_stays_as_it_is() -> None:
+    """There ``a / 2`` of whole numbers has no fraction, and a chain that starts with it neither."""
+    tree = sqlglot.parse_one(f"SELECT 3 / 2 / {D.replace('b', '1')} AS x", dialect="postgres")
+    assert compare.render(tree, "postgres") == 'SELECT 3 / 2 / CAST(1 AS DECIMAL(10, 2)) AS "x"'
 
 
 def test_the_query_that_is_rendered_does_not_change() -> None:

@@ -90,15 +90,33 @@ def value_query(theirs: exp.Expr) -> exp.Select:
     return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
 
 
+def _cast_chains(tree: exp.Expr) -> None:
+    """Cast the first number of each chain of divisions that sqlglot leaves without a cast.
+
+    In a layer ``a / b`` keeps its fraction. For an engine that drops it between two whole
+    numbers sqlglot casts the left side, unless a side is cast to a type with a fraction. It
+    writes a chain in one pass and looks at its last division only, so in ``a / 2 / CAST(b AS
+    DECIMAL)`` it leaves ``a / 2`` as it is. One cast at the start is enough for the whole chain,
+    and adds no level to a long one."""
+    real = exp.DataType.REAL_TYPES
+    for first in list(tree.find_all(exp.Div)):
+        if isinstance(first.this, exp.Div) or first.args.get("typed"):  # typed: as the engine does
+            continue
+        if first.this.is_type(*real) or first.expression.is_type(*real):
+            continue
+        node: exp.Expr = first
+        while isinstance(node.parent, exp.Div) and node.arg_key == "this":
+            node = node.parent
+            if node.expression.is_type(*real):
+                # not of a copy: a chain inside this one is still to come
+                first.set("this", exp.cast(first.this, exp.DType.DOUBLE, copy=False))
+                break
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
-    """The text for an engine. In a layer ``a / b`` keeps its fraction. Where the engine drops it
-    between two whole numbers, sqlglot casts the left side, unless a side is cast to a type with
-    a fraction. It writes a chain in one pass and looks at the last division only, so the chain
-    before such a cast gets parentheses: then each division is looked at."""
-    tree = tree.copy()
-    for node in list(tree.find_all(exp.Div)):
-        if isinstance(node.this, exp.Div) and node.expression.is_type(*exp.DataType.REAL_TYPES):
-            node.set("this", exp.Paren(this=node.this))
+    if sqlglot.Dialect.get_or_raise(dialect).TYPED_DIVISION:
+        tree = tree.copy()
+        _cast_chains(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

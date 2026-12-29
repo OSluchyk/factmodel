@@ -45,6 +45,7 @@ MEASURES = {
     "cast_in_the_divisor": (f"{Q} / ({P} / CAST(4 AS DECIMAL))", 10.266667),
     "times_a_cast": (f"{Q} / {P} * CAST(2 AS DECIMAL)", 5.133333),
     "rounded": (f"ROUND(CAST({Q} / {P} AS DECIMAL(18, 6)), 2)", 2.57),
+    "by_quotes": (f"{Q} / '2.5'", 2.8),  # 2.333333 where DuckDB reads '2.5' as a whole number
     "safely": (f"SAFE_DIVIDE({Q} + 1, {P})", 3.6),
 }
 FORMULAS = {
@@ -55,6 +56,7 @@ FORMULAS = {
         ["revenue", "units", "lines_n"],
     ),
     "units_rounded_down": (f"FLOOR({UNITS} / {LINES_N} * 3)", 7, ["units", "lines_n"]),
+    "units_by_quotes": (f"{UNITS} / '4.5'", 1.555556, ["units"]),
     "of_a_ratio": (f"SUM({Q} / {P}) / {LINES_N}", 0.8555556, ["per_price", "lines_n"]),
 }
 DEAR = f"{Q} / {P} > 0.5"
@@ -64,6 +66,12 @@ FILTERS = {
     f"{Q}/{P} > 0.5 -- not 1/2": 5,
     f"CEIL({Q} / {P} * 3) > 2": 3,  # 5 with NUMERIC
     f"CAST({Q} AS DECIMAL(10, 2)) / {P} > 0.5 AND {Q} / {P} < 1": 2,
+    f"{Q} / '2.5' > 1 AND {Q} / ('1000') < 1": 3,
+    # what stands beside a division keeps its text: a neutral text of these does not run
+    f"CAST({Q} / {P} AS DOUBLE PRECISION) > 0.5": 5,
+    f"ROUND(CAST({Q} / {P} AS DECIMAL(18, 6)), 2) > 0.5 AND STRPOS('a/b', '/') = 2": 5,
+    f"CAST({Q} / {P} AS REAL) > 0.5 AND CURRENT_TIMESTAMP > '2000-01-01'": 5,
+    f"SUBSTRING(CAST({Q} / {P} AS TEXT) FROM 1 FOR 3) = '1.5'": 3,
     f"{P} > 2 AND '1/2' <> '/' AND {Q} / {P} > 0.5": 2,
 }
 ENGINES = [
@@ -239,8 +247,10 @@ ONE_AND = "(SIGN(1) * {})".format
             f"a / {ONE_AND(f'CASE WHEN b > 1 THEN c / {ONE_AND(2)} ELSE 3 END')} > 1",
         ),
         ("a / CAST(b AS DECIMAL) > c / d", f"a / CAST(b AS DECIMAL) > c / {ONE_AND('d')}"),
-        # no end of the divisor found: the text of the tree, as a measure has it
-        ("a / NOT b", f"a / {ONE_AND('NOT b')}"),
+        ("CAST(a / b AS FLOAT8) > c", f"CAST(a / {ONE_AND('b')} AS FLOAT8) > c"),
+        ("SUBSTRING(a / b FROM 1) > c", f"SUBSTRING(a / {ONE_AND('b')} FROM 1) > c"),
+        ("'7' / '2' > c / '2'", "'7' / '2' > c * SIGN(1) / '2'"),
+        ("a / b / '2.5' > c", f"a / {ONE_AND('b')} * SIGN(1) / '2.5' > c"),
     ],
 )
 def test_the_rest_of_a_filter_keeps_its_text(text: str, written: str) -> None:
@@ -387,6 +397,16 @@ def test_a_metric_with_such_a_filter_is_not_exported(tmp_path: Path) -> None:
         assert _notes(result, f"metric {name}:") == [f"metric {name}: not exported: {why}"]
     assert _notes(result, "measure tripled:") == [
         f"measure tripled: a formula, not exported: {why}"
+    ]
+
+
+def test_a_filter_with_a_divisor_that_has_no_clear_end_is_not_exported(tmp_path: Path) -> None:
+    result = dbt.export(_model(tmp_path, f"{Q} / NOT {P}"), LAYERS["chinook"])
+    metrics = _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
+    assert set(metrics) == {"customers_active"}
+    assert _notes(result, "concept dear:") == [
+        "concept dear: not exported as a filter: the export does not find where a divisor in it "
+        "ends, and PostgreSQL would drop the fraction; write parentheses around each division"
     ]
 
 

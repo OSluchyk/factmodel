@@ -180,6 +180,23 @@ def test_the_filter_names_a_dimension_for_a_column_and_for_nothing_else(
     _parse(result, "qcew", tmp_path)
 
 
+def test_an_equality_of_two_names_sql_does_not_read_is_applied(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed_oty")["predicate"] = "qtrly.emp# = qtrly.select"
+
+    def qtrly(data: dict[str, Any]) -> None:
+        for name in ("emp#", "select"):
+            data["fields"].append(data["fields"][-1] | {"name": name, "nullable": True})
+
+    model = _copy(tmp_path, "qcew", layer=layer, qtrly=qtrly)
+    assert "bad_" not in _check(tmp_path / "qcew")
+    result = dbt.export(model, LAYER)
+    # dbt allows no name with an underscore at its end
+    condition = "{{ Dimension('qtrly__qtrly_emp') }} = {{ Dimension('qtrly__select') }}"
+    assert _metrics(result)[OTY]["filter"] == f"({DISCLOSED}) AND ({condition})"
+    assert _not_applied(result) == []
+
+
 def test_a_default_filter_with_a_function_is_exported_where_no_measure_has_the_key(
     tmp_path: Path,
 ) -> None:

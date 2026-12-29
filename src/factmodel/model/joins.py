@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
 from sqlglot.errors import ParseError, TokenError
 
 _SIDE = r"[^\s=]+\.[^\s=]+"
@@ -64,24 +64,39 @@ def _has_more(text: str, what: str) -> bool:
     return True
 
 
-def places(predicate: str) -> list[tuple[int, int, str, str]]:
-    """Each column of a predicate: where its text starts and ends, its entity and its field. The
-    parsed tree says what is a column, so a function, a literal or a comment that reads like one
-    is none, and quotes or spaces in the name of one do not hide it."""
-    if not parse(predicate, "predicate").expression:
-        found = []
-        for side in re.finditer(_SIDE, predicate):
+@dataclass(frozen=True)
+class Predicate:
+    """A predicate as an export writes it: the text of its condition, without the semicolons at
+    its end and what follows them; where each column stands in that text (start, end, entity,
+    field); and whether it is one condition, not several statements or a named value."""
+
+    text: str
+    places: tuple[tuple[int, int, str, str], ...]
+    one: bool
+
+
+def predicate(text: str) -> Predicate:
+    """Read a predicate; the only place that knows both of its forms. The equality form need not
+    be SQL, so it is never parsed. In any other the parsed tree says what is a column: a function,
+    a literal or a comment that reads like one is none, and quotes do not hide one."""
+    if not parse(text, "predicate").expression:
+        sides = []
+        for side in re.finditer(_SIDE, text):
             entity, _, address = side[0].partition(".")
-            found.append((side.start(), side.end(), entity, address))
-        return found
+            sides.append((side.start(), side.end(), entity, address))
+        return Predicate(text, tuple(sides), True)
+    tokens = sqlglot.tokenize(text)
+    while tokens[-1].token_type == TokenType.SEMICOLON:
+        text = text[: tokens.pop().start].rstrip()
+    several = any(token.token_type == TokenType.SEMICOLON for token in tokens)
     # a column is three tokens, its entity, the point and its field
-    tokens = sqlglot.tokenize(predicate)
     at = {token.start: i for i, token in enumerate(tokens)}
+    tree = _tree(text, "predicate")
     places = set()  # the parser may give one column twice
-    for col in _tree(predicate, "predicate").find_all(exp.Column):
+    for col in tree.find_all(exp.Column):
         start = col.args["table"].meta["start"]
         places.add((start, tokens[at[start] + 2].end + 1, col.table, col.name))
-    return sorted(places)
+    return Predicate(text, tuple(sorted(places)), not several and not isinstance(tree, exp.Alias))
 
 
 def _expression(text: str, what: str) -> Join:

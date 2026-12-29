@@ -36,7 +36,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 import sqlglot
-from sqlglot import TokenType, exp
+from sqlglot import exp
 
 from factmodel import probes, status, vocabulary
 from factmodel.adapters.types import type_class
@@ -114,20 +114,11 @@ def _settle(
         out.warnings.append(f"{name}, {what}: written as {new}, because {why}")
 
 
-def _one_condition(predicate: str) -> str:
-    """The predicate without the semicolons at its end and what follows them."""
-    end = len(predicate)
-    for token in reversed(sqlglot.tokenize(predicate)):
-        if token.token_type != TokenType.SEMICOLON:
-            break
-        end = token.start
-    return predicate[:end].strip()
-
-
 def _filter(predicate: str, entity: str, name: str, fields: dict[Column, str]) -> str:
     """The predicate over the dimensions of the entity, whose semantic model has the name."""
-    text = _one_condition(predicate)
-    for start, end, owner, field in reversed(joins.places(text)):
+    read = joins.predicate(predicate)
+    text = read.text
+    for start, end, owner, field in reversed(read.places):
         if owner != entity:
             continue
         dimension = f"{name}__{fields[name, field]}"
@@ -952,7 +943,9 @@ def export(model: Model, layer_id: str) -> Export:
                         f"concept {concept.id}: value vocabulary kept only in the meaning"
                     )
             if concept.predicate:
-                used |= {f for _, _, e, f in joins.places(concept.predicate) if e == entity.id}
+                used |= {
+                    f for _, _, e, f in joins.predicate(concept.predicate).places if e == entity.id
+                }
             if concept.values_table is not None and item is layer.entities[0]:
                 out.warnings.append(f"concept {concept.id}: a values table has no MetricFlow form")
             if concept.distinct and any(d.startswith(f"{entity.id}.") for d in concept.distinct):
@@ -1127,9 +1120,7 @@ def _not_applied(layer: Layer, measure: Measure) -> str | None:
         return "suppressed: include keeps every row"
     if JINJA.search(concept.predicate):
         return "dbt would read its braces as Jinja"
-    text = _one_condition(concept.predicate)
-    several = any(t.token_type == TokenType.SEMICOLON for t in sqlglot.tokenize(text))
-    if several or isinstance(sqlglot.parse_one(text), exp.Alias):
+    if not joins.predicate(concept.predicate).one:
         return "it is not one condition"
     return None
 

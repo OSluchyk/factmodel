@@ -26,14 +26,33 @@ from factmodel.model import joins
         ("a.x.y = a.z", [("a.x.y", "a", "x.y"), ("a.z", "a", "z")]),
         ("a.x-y = a.z", [("a.x-y", "a", "x-y"), ("a.z", "a", "z")]),
         ("a.x:y = a.@z", [("a.x:y", "a", "x:y"), ("a.@z", "a", "@z")]),
+        ("a.x# = a.y#", [("a.x#", "a", "x#"), ("a.y#", "a", "y#")]),
+        ("a.select = a.from", [("a.select", "a", "select"), ("a.from", "a", "from")]),
+        ("a.b.c's = a.x.y", [("a.b.c's", "a", "b.c's"), ("a.x.y", "a", "x.y")]),
+        ("a.b.c = a.x.y;", [("a.b.c", "a", "b.c"), ("a.x.y;", "a", "x.y;")]),
         ("2024.x = 2024.y", [("2024.x", "2024", "x"), ("2024.y", "2024", "y")]),
     ],
 )
 def test_the_place_of_each_column(text: str, columns: list[tuple[str, str, str]]) -> None:
-    found = joins.places(text)
-    assert [(text[start:end], entity, field) for start, end, entity, field in found] == columns
+    found = joins.predicate(text)
+    assert found.one
+    assert [(found.text[start:end], *names) for start, end, *names in found.places] == columns
     read = joins.parse(text, "predicate").columns
     assert set(read) == {(entity, field) for _, entity, field in columns}
+
+
+@pytest.mark.parametrize(
+    ("text", "condition", "one"),
+    [
+        ("a.x IS NULL ; ; -- blank", "a.x IS NULL", True),
+        ("a.x IS NULL -- blank; or not", "a.x IS NULL -- blank; or not", True),
+        ("a.x IS NULL; a.y = 1", "a.x IS NULL; a.y = 1", False),
+        ("a.x IS NULL AS blank", "a.x IS NULL AS blank", False),
+    ],
+)
+def test_the_condition_of_a_predicate(text: str, condition: str, one: bool) -> None:
+    found = joins.predicate(text)
+    assert (found.text, found.one) == (condition, one)
 
 
 def test_a_join_keeps_the_equality_form() -> None:

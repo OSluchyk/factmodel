@@ -17,7 +17,7 @@ from factmodel.core.release import Disposition, ReleaseInput, partition
 from factmodel.equivalence.harness import drops
 from factmodel.gate.runner import run_gate
 from factmodel.io.yaml_strict import YamlLoadError, load
-from factmodel.model.loader import inspect_model
+from factmodel.model.loader import whole_model
 from factmodel.release import changes
 from factmodel.repo import dump_yaml
 from factmodel.schemas.build import SCHEMA_VERSION
@@ -155,10 +155,10 @@ def build(
     if previous is not None and (refused := _previous_refusal(previous, out)) is not None:
         raise ReleaseError(refused)
     day = day or datetime.date.today().isoformat()
+    model = whole_model(root).model
     report = run_gate(root)
     if not report.passed:
         raise ReleaseError(f"the gate fails ({', '.join(report.failed)}); run fact check")
-    model = inspect_model(root).model
     for layer in model.layers.values():
         if layer.status == "reviewed" and (dropped := drops(root, layer.id)):
             message = f"layer {layer.id} dropped against its accepted run: {', '.join(dropped)}"

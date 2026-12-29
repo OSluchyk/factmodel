@@ -175,11 +175,9 @@ def test_a_command_that_loads_the_model_stops_on_a_file_that_is_not_utf8(
     [["status"], ["sync", "--source", SOURCE], ["draft", "--source", SOURCE]],
     ids=" ".join,
 )
-def test_a_file_with_a_yaml_error_is_treated_as_before(root: Path, command: list[str]) -> None:
-    # what these commands do with a model file that has a YAML error is not decided here
-    _append(root, ENTITY, b": : [\n")
-    result = _run(root, *command)
-    assert result.exit_code == 0 and "does not read" not in result.output
+def test_a_file_with_a_yaml_error_is_treated_the_same(root: Path, command: list[str]) -> None:
+    _append(root, ENTITY, b": : [\n")  # D-073
+    _stops_on_the_model_file(root, command, "expected the node content, but found '<stream end>'")
 
 
 def test_every_file_that_does_not_read_has_its_line(root: Path) -> None:

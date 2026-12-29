@@ -187,6 +187,13 @@ QUALIFIED = {
     "WHERE {t}.valid_to IS NULL) d",
     "in a CTE": "WITH now AS (SELECT {t}.* FROM {t} WHERE {t}.valid_to IS NULL) "
     "SELECT COUNT(*) FROM now",
+    "in a join in brackets": "SELECT COUNT(*) FROM (visit JOIN {t} ON {t}.person_id = "
+    "visit.person_id) WHERE {t}.valid_to IS NULL",
+    "in ON in brackets": "SELECT COUNT(*) FROM visit JOIN (clinic JOIN {t} "
+    "ON {t}.valid_to IS NULL) ON {t}.person_id = visit.person_id",
+    "a table in brackets": "SELECT COUNT(*) FROM ({t}) WHERE {t}.valid_to IS NULL",
+    "in EXISTS": "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT 1 FROM {t} "
+    "WHERE {t}.valid_to IS NULL AND {t}.person_id = visit.person_id)",
     "in capitals, quoted": 'SELECT COUNT(*) FROM {t} WHERE {T}."VALID_TO" IS NULL',
 }
 
@@ -223,17 +230,87 @@ def test_a_subquery_of_the_rule_may_name_its_table_in_full(tmp_path: Path) -> No
     assert _asked(query, layer, model) == ((), ())
 
 
-def test_a_field_with_another_schema_is_not_taken_for_one_of_the_near_table(
+BESIDE = {
+    "a condition on no field of the rule": (
+        "SELECT COUNT(*) FROM main.person WHERE EXISTS (SELECT 1 FROM raw.person "
+        "WHERE raw.person.person_id = main.person.person_id)",
+        "missing",
+    ),
+    "the rule on the other table": (
+        "SELECT COUNT(*) FROM main.person WHERE EXISTS (SELECT 1 FROM raw.person "
+        "WHERE raw.person.valid_to IS NULL AND raw.person.person_id = main.person.person_id)",
+        "missing",
+    ),
+    "the rule on the outer table, in the inner query": (
+        "SELECT COUNT(*) FROM main.person WHERE EXISTS (SELECT 1 FROM raw.person "
+        "WHERE main.person.valid_to IS NULL)",
+        "applied",
+    ),
+    "the rule in the inner query": (
+        "SELECT COUNT(*) FROM raw.person WHERE EXISTS (SELECT 1 FROM main.person "
+        "WHERE main.person.valid_to IS NULL AND raw.person.person_id = main.person.person_id)",
+        "applied",
+    ),
+    "the outer field in the inner query": (
+        "SELECT COUNT(*) FROM raw.person WHERE EXISTS (SELECT 1 FROM main.person "
+        "WHERE raw.person.valid_to IS NULL)",
+        "missing",
+    ),
+    "both in one FROM, with the rule": (
+        "SELECT COUNT(*) FROM main.person JOIN raw.person ON raw.person.sk = main.person.sk "
+        "WHERE main.person.valid_to IS NULL",
+        "applied",
+    ),
+    "both in one FROM, with no rule": (
+        "SELECT COUNT(*) FROM main.person JOIN raw.person ON raw.person.sk = main.person.sk "
+        "WHERE raw.person.valid_to IS NULL",
+        "missing",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", BESIDE)
+def test_a_field_is_of_the_table_whose_schema_it_names(tmp_path: Path, name: str) -> None:
+    """``raw.person`` is another table with the same last name."""
+    query, answer = BESIDE[name]
+    layer, model = _tables(_with_roles(tmp_path, BY_RULE, joins=[]), "main.person", "raw.person")
+    expected = (_of(WITHOUT),) if answer == "missing" else ()
+    assert _asked(query, layer, model) == (expected, ())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # ``person`` and ``p`` are tables here, and what follows is a field of them
+        "SELECT COUNT(*) FROM person WHERE person.person.valid_to IS NULL",
+        "SELECT COUNT(*) FROM person JOIN visit p ON p.id = 1 WHERE p.person.valid_to IS NULL",
+        # the schema of the near table is not known to be this one
+        "SELECT COUNT(*) FROM person WHERE raw.person.valid_to IS NULL",
+    ],
+)
+def test_a_name_that_is_no_schema_of_the_table_does_not_apply_the_rule(
+    read: tuple[Layer, Model], query: str
+) -> None:
+    assert _asked(query, *read) != ((), ())
+
+
+def test_a_nested_field_with_the_schema_of_its_table(tmp_path: Path) -> None:
+    rule = "main.person.meta.valid_to IS NULL"
+    root = _with_roles(tmp_path, BY_RULE | {"current_row_rule": rule}, joins=[])
+    _change(root, PERSON, lambda d: d["fields"].append({**d["fields"][-1], "name": "meta"}))
+    layer, model = _tables(root, "main.person", "main.clinic")
+    for written in ("main.person.meta", "person.meta", "meta"):
+        query = f"SELECT COUNT(*) FROM main.person WHERE {written}.valid_to"
+        assert _asked(f"{query} IS NULL", layer, model) == ((), ()), written
+        assert _asked(f"{query} IS NOT NULL", layer, model) == ((), (_of(OTHERWISE),)), written
+
+
+def test_a_role_beside_a_table_with_the_same_last_name_is_judged_as_before(
     tmp_path: Path,
 ) -> None:
-    """The field is of the outer table, and the near one has the same last name."""
-    root = _with_roles(tmp_path, BY_RULE, joins=[])
-    layer, model = _tables(root, "main.person", "raw.person")
-    query = "SELECT COUNT(*) FROM {} WHERE EXISTS (SELECT 1 FROM {} WHERE {}.valid_to IS NULL)"
-    outer = query.format("main.person", "raw.person", "main.person")
-    assert _asked(outer, layer, model) == ((), (_of(OTHERWISE),))
-    inner = query.format("raw.person", "main.person", "raw.person")
-    assert _asked(inner, layer, model) == ((), (_of(OTHERWISE),))
+    layer, model = _tables(_with_roles(tmp_path, NOW, joins=[]), "main.person", "raw.person")
+    query, _ = BESIDE["a condition on no field of the rule"]
+    assert tracing.trace(query, layer, model).no_rule == (WITHOUT,)
 
 
 @pytest.mark.parametrize("clinic", CLINICS)

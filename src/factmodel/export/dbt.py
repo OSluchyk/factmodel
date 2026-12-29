@@ -190,7 +190,7 @@ def _rounded(tree: exp.Expr) -> str | None:
     kept = node.copy()
     for lost in [n for n in kept.find_all(exp.Round) if _loses_a_cast(n)]:
         x = lost.this.unnest()
-        x = x.this if isinstance(x, exp.TryCast) else x
+        x = x.this if isinstance(x, exp.TryCast) and x.is_type(*DECIMALS) else x
         lost.set("this", exp.Cast(this=x, to=exp.DataType.build("DECIMAL(38, 15)")))
     return (
         f"{node.sql(comments=False)} rounds a division to a number of digits, and PostgreSQL "
@@ -202,16 +202,17 @@ def _rounded(tree: exp.Expr) -> str | None:
 
 def _loose(tree: exp.Expr) -> str | None:
     """A ``~`` or ``@`` in a division with no parentheses around it. sqlglot reads ``a / ~b + 1`` as
-    ``(a / ~b) + 1``, and both engines as ``a / ~(b + 1)``, so a 1 beside b would regroup it."""
+    ``(a / ~b) + 1``, and PostgreSQL as ``a / ~(b + 1)``, as DuckDB does for ``~``, so a 1 beside b
+    would regroup it. A function such as POWER(~b, 2) has parentheses of its own."""
     for sign in tree.find_all(exp.BitwiseNot, exp.Parameter):
         node = sign.parent
-        while isinstance(node, exp.Binary | exp.Neg) and not isinstance(node, exp.Div):
+        while isinstance(node, exp.Binary | exp.Neg) and not isinstance(node, exp.Div | exp.Func):
             node = node.parent
         if isinstance(node, exp.Div):
             text = sign.sql(comments=False)
             return (
-                f"{node.sql(comments=False)} has {text} in a division, and the engines read "
-                f"more than that after its sign; write ({text})"
+                f"{node.sql(comments=False)} has {text} in a division, and an engine can "
+                f"read more than that after its sign; write ({text})"
             )
     return None
 

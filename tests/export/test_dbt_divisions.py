@@ -157,6 +157,14 @@ def test_a_measure_gives_the_number_of_the_layer(tmp_path: Path, name: str, engi
 
 
 @pytest.mark.parametrize("engine", ENGINES)
+def test_a_chain_that_ends_in_a_float_keeps_its_fraction(tmp_path: Path, engine: str) -> None:
+    # on PostgreSQL the layer loses the fraction of the first division, so this is that of DuckDB
+    doc = _file(_model(tmp_path, more=[("chain", "sum", f"{Q} / {P} / CAST(2 AS FLOAT)")]))
+    ((value,),) = _run(engine, f"SELECT {_measures(doc)['chain']} FROM {LINES}")
+    assert float(value) == pytest.approx(1.283333, abs=1e-6)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("name", FORMULAS)
 def test_a_formula_gives_the_number_of_the_layer(tmp_path: Path, name: str, engine: str) -> None:
     text, value, reads = FORMULAS[name]
@@ -428,6 +436,12 @@ def test_a_division_in_a_window_keeps_its_fraction(
     _same(engine, sql.format(exported), sql.format(text), value)
 
 
+def test_a_sign_inside_a_function_reads_no_more(tmp_path: Path) -> None:
+    more = [("signed", "sum", f"{Q} / POWER(~{P}, 2)")]
+    doc = _file(_model(tmp_path, more=more))
+    assert _measures(doc)["signed"] == "SUM(Quantity / (SIGN(1) * (POWER(~UnitPrice, 2))))"
+
+
 PRICED = "ROUND(CAST({} AS DECIMAL(38, 15)), {})".format
 
 
@@ -484,6 +498,7 @@ def test_a_rounded_division_is_not_exported(tmp_path: Path, x: str, digits: int)
     ("text", "advice"),
     [
         (f"ROUND(TRY_CAST({Q} / {P} AS DECIMAL(9, 4)), 2)", PRICED(f"{Q} / {P}", 2)),
+        (f"ROUND(TRY_CAST({Q} / {P} AS INT), 2)", PRICED(f"TRY_CAST({Q} / {P} AS INT)", 2)),
         (
             f"ROUND(SAFE_DIVIDE({Q}, {P}), 2)",
             PRICED(f"CASE WHEN {P} <> 0 THEN {Q} / {P} ELSE NULL END", 2),
@@ -523,6 +538,7 @@ def test_the_cast_that_the_note_advises_can_change_the_rounded_number(engine: st
         (f"~{Q} / {P}", f"~{Q}"),
         (f"{Q} * ~{P} / 2", f"~{P}"),
         (f"{Q} / -~{P}", f"~{P}"),
+        (f"{Q} / @2 + 1", "@2"),
     ],
 )
 def test_a_side_whose_sign_reads_more_is_not_exported(tmp_path: Path, text: str, side: str) -> None:
@@ -531,7 +547,7 @@ def test_a_side_whose_sign_reads_more_is_not_exported(tmp_path: Path, text: str,
     assert _notes(result, "measure signed:")[0].endswith(f"write ({side})")
     result = dbt.export(_model(tmp_path, f"{text} > 0"), LAYERS["chinook"])
     (note,) = _notes(result, "concept dear:")
-    assert note.endswith(f"the engines read more than that after its sign; write ({side})")
+    assert note.endswith(f"an engine can read more than that after its sign; write ({side})")
     apart = text.replace(side, f"({side})")
     result = dbt.export(_model(tmp_path / "b", f"{apart} > 0"), LAYERS["chinook"])
     assert _notes(result, "concept dear:") == []

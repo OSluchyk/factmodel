@@ -21,6 +21,9 @@ from tests.adapters.helpers import PG_DSN, needs_pg, source
 runner = CliRunner()
 CHINOOK = Path(__file__).resolve().parents[2] / "examples" / "chinook"
 DAY = "2026-01-01"
+# on one worker with the test that reads the standard views of the whole database: that read
+# stops when two schemas hold a table of one name, as the schemas of these tests do
+pytestmark = pytest.mark.xdist_group("tables_of_the_database")
 
 PLAIN = [
     "CREATE TABLE t (id int PRIMARY KEY, n text)",
@@ -109,7 +112,8 @@ class Live:
         try:
             self.run(
                 # one at a time: two tests that create the extension at once would collide. It
-                # goes in public, since a schema of a test is dropped with all it holds
+                # goes in public, since a schema of a test is dropped with all it holds,
+                # and it stays there, since another test may use it
                 "SELECT pg_advisory_xact_lock(301)",
                 "CREATE EXTENSION IF NOT EXISTS file_fdw SCHEMA public",
                 "CREATE SERVER {server} FOREIGN DATA WRAPPER file_fdw",
@@ -295,14 +299,6 @@ def test_sqlite_is_read_through_its_dialect(
     assert result.output.splitlines() == [
         "unchanged sources/snapshots/chinook-sqlite@2026-10-23.yaml (11 objects)"
     ]
-
-
-def _duckdb(path: Path, ddl: str) -> str:
-    import duckdb
-
-    with duckdb.connect(str(path)) as conn:
-        conn.execute(ddl)
-    return f"duckdb:///{path}"
 
 
 @pytest.mark.skipif(

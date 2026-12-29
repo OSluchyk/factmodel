@@ -57,7 +57,8 @@ STATEMENTS: dict[str, list[str]] = {
     "an external table and a PostgreSQL foreign table are `external`": [
         f"{ITEMS}::test_the_kind_of_an_object_is_read"
     ],
-    "The `sql` adapter gives a materialized view of the live engine as `materialized_view`": [
+    "The `sql` adapter gives a materialized view of the live engine as `materialized_view` "
+    "and a foreign table as `external` too": [
         f"{LIVE}::test_a_materialized_view_is_an_object_of_its_own_type",
         f"{LIVE}::test_a_foreign_table_is_external",
     ],

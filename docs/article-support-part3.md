@@ -1476,7 +1476,7 @@ agglvl_code | agglvl_title               | own_code | areas | row_count | disclo
     - [state, total, total_government, '96', open]
 ```
 
-Establishments by county. The measure reads every cell as stored, because the establishment
+Establishments by county. The measure reads every record as stored, because the establishment
 count stays filled on a withheld row; the breakdown kept disclosed rows only and returned no
 value for Kent County, while the request for Kent County alone returned 1,151:
 
@@ -1492,16 +1492,23 @@ reference: [('10001', 'Kent County, Delaware', 1151), ('10003', 'New Castle Coun
 same:      yes
 ```
 
+The run above is of 2026-11-28. Since 2026-12-29 the layer also tells a row that is no record
+(`disclosure_code` `-`, F-0002) from a published 0: such a row gives no value, and
+`no_record_cells` counts it in a column of its own. The values above stay; each county gains a
+count of 0:
+
 ```yaml
 - id: establishments
   meaning: >-
-    Establishments in the quarter; filled even on suppressed rows (F-0003), so every cell
-    counts as stored, in a single cell and in a breakdown alike.
-  expression: qtrly.qtrly_estabs
+    Establishments in the quarter; filled even on suppressed rows (F-0003), so every record
+    counts as stored, withheld or not, in a single cell and in a breakdown alike. A '-' row is
+    no record (F-0002): it gives no value, never 0, and no_record_cells counts it.
+  expression: CASE WHEN qtrly.disclosure_code = '-' THEN NULL ELSE qtrly.qtrly_estabs END
   aggregation: sum
   grain: {entity: qtrly, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
   time: {field: qtrly.qtr, granularity: quarter}
   suppressed: include
+  companion: no_record_cells
 ```
 
 A withheld change on a disclosed cell. A row has one flag for its levels and another for its

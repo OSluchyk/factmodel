@@ -270,6 +270,9 @@ COMPUTED_CODE = [
     ("a.code = b.code OR 100000 * 100000 = 1", "b"),
     ("a.code = b.code OR 1 = '1'", "b"),
     ("a.code = b.code OR 2 IS TRUE", "b"),
+    ("a.code = b.code OR CASE WHEN length(a.code) = 3 THEN 'x' END IS NULL", "b"),
+    ("a.code = b.code OR COALESCE(NULL, NULL) IS NULL", "b"),
+    ("a.code = b.code OR a.code IN UNNEST(b.code)", "b"),
     ("a.code = b.code OR 3 BETWEEN SYMMETRIC 5 AND 1", "b"),
     ("a.code = b.code OR 0.1 + 0.2 <> 0.3", "b"),
     ("a.code = b.code OR NOT length(a.code) IS NOT DISTINCT FROM 9", "b"),
@@ -292,11 +295,12 @@ COMPUTED_CODE = [
     ("(a.code = b.code OR a.code IS NULL) AND a.code IS DISTINCT FROM b.code", "b"),
     ("CASE a.code WHEN 'C1' THEN 'S1' ELSE a.code END = b.code", "b"),
 ]
-# a function or another operator hides the equality: the probe is written, as VOCABULARY.md says
+# an equality that is not found: the probe is written, as VOCABULARY.md says
 NOT_FOUND = [
     ("UPPER(a.code) = b.code", "b"),
     ("a.code || '' = b.code", "b"),
     ("(a.code, 1) = (b.code, 1)", "b"),
+    ("COALESCE(a.code, '') = COALESCE(b.code, '') AND a.code <> ''", "b"),
     ("REPLACE(a.code, '-', '') = REPLACE(b.code, '-', '')", "b"),
 ]
 MORE_FIELDS = [

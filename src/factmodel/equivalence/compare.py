@@ -90,7 +90,33 @@ def value_query(theirs: exp.Expr) -> exp.Select:
     return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
 
 
+# Types that sqlglot reads as types with a fraction and writes for SQLite by a name SQLite does not
+# know. The three left out are written as REAL.
+NOT_REAL_ON_SQLITE = exp.DataType.REAL_TYPES - {
+    exp.DType.DOUBLE,
+    exp.DType.FLOAT,
+    exp.DType.DECIMAL,
+}
+
+
+def _cast_divided_to_real(tree: exp.Expr) -> None:
+    """For SQLite, cast a side of a division to REAL where it is cast to a type SQLite has not.
+
+    In a layer ``a / b`` keeps its fraction. sqlglot adds no cast when a side is already cast to a
+    type with a fraction, such as BIGDECIMAL, but SQLite keeps a whole number whole there. Only a
+    side of a division changes: elsewhere a whole number that a float cannot hold stays exact."""
+    for division in tree.find_all(exp.Div, exp.SafeDivide):
+        if division.args.get("typed"):  # read in a dialect where whole numbers drop the fraction
+            continue
+        for side in (division.this, division.expression):
+            if isinstance(side, exp.Cast) and side.to.this in NOT_REAL_ON_SQLITE:
+                side.set("to", exp.DataType.build("double"))
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
+    if dialect == "sqlite":
+        tree = tree.copy()
+        _cast_divided_to_real(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

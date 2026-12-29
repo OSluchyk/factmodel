@@ -20,7 +20,7 @@ from typing import Any
 from factmodel.core.status import effective_status
 from factmodel.gate.runner import GateContext
 from factmodel.model.loader import LoadIssue
-from factmodel.probes.cited import Citations, Outdated, evidence_lists
+from factmodel.probes.cited import Citations, Outdated, evidence_lists, place
 
 STAGE = "evidence"
 HINT = "cite the evidence that superseded the retracted record, or mark the fact unresolved"
@@ -53,7 +53,7 @@ def run(ctx: GateContext) -> list[LoadIssue]:
                 message = f"every evidence record cited here is retracted: {', '.join(known)}"
                 hint = HINTS["retracted_only"]
                 issues.append(ctx.issue(STAGE, "retracted_only", name, location, message, hint))
-            for item in citations.outdated(known):
+            for item in citations.outdated(known, place(doc.data, location)):
                 message = _message(item)
                 if item.gone is None:
                     hint = HINTS["probe_changed"]

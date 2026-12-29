@@ -5,6 +5,7 @@ measurement until the file was written again, and for good when the new join get
 """
 
 import itertools
+import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -297,6 +298,152 @@ def test_a_probe_written_by_hand_under_a_like_name_stops_nothing_when_it_goes(
     assert _issues(root) == ()
     (line,) = status(root).not_judged
     assert line.startswith(f"{MATCH} of probe {pid}: no fact of the model has")
+
+
+# --- facts whose probes have one ID
+
+
+def _twin(root: Path, join: str, first: bool = False, evidence: str = "ev-track-to-genre") -> None:
+    """Another relationship of track, ``to_genre``: its probes have the IDs of ``to-genre``."""
+    path = root / TRACK
+    doc = load(path).data
+    (rel,) = (r for r in doc["relationships"] if r["key"] == "to-genre")
+    twin = rel | {"key": "to_genre", "join": join, "evidence": [evidence]}
+    doc["relationships"].insert(0 if first else len(doc["relationships"]), twin)
+    path.write_text(dump(doc), encoding="utf-8")
+
+
+@each_state
+@pytest.mark.parametrize("first", [True, False], ids=["written first", "written last"])
+@pytest.mark.parametrize(
+    ("new", "named"),
+    [
+        (ONE_SIDED, {("probe_gone", TRACK, MATCH), ("probe_gone", TRACK, FAN)}),
+        (OTHER_FIELD, {("probe_changed", TRACK, MATCH)}),
+        (GENRE, set()),
+    ],
+    ids=["no probe", "another join", "no change"],
+)
+def test_a_relationship_does_not_stand_for_another_with_the_same_probe_id(
+    tmp_path: Path, new: str, named: set[tuple[str, str, str]], first: bool, state: str
+) -> None:
+    root = _chinook(tmp_path, new)
+    _twin(root, GENRE, first)
+    STATES[state](root)
+    assert _named(root) == named
+    assert status(root).not_judged == []
+
+
+@each_state
+def test_the_other_relationship_keeps_its_own_measurement(tmp_path: Path, state: str) -> None:
+    """``to-genre`` changed and cites nothing; ``to_genre`` cites the record of its own query."""
+    root = _chinook(tmp_path, ONE_SIDED)
+    _edit(root, f"  - {FAN}\n  - {MATCH}\n", "", TRACK)
+    _twin(root, GENRE, evidence=MATCH)
+    STATES[state](root)
+    assert _issues(root) == ()
+
+
+@each_state
+@pytest.mark.parametrize(
+    ("about", "stops", "listed"),
+    [("track.to-genre", 1, 0), ("track.to_genre", 0, 0), ("track", 0, 1), (None, 0, 1)],
+)
+def test_a_finding_says_which_fact_it_is_about(
+    tmp_path: Path, about: str | None, stops: int, listed: int, state: str
+) -> None:
+    """The gate does not stop a citation that may be about either, and ``fact status`` names it."""
+    root = _chinook(tmp_path, ONE_SIDED)
+    _edit(root, f"  - {FAN}\n  - {MATCH}\n", "", TRACK)
+    _twin(root, GENRE)
+    finding = {
+        "kind": "finding",
+        "id": "F-0900",
+        "title": "t",
+        "status": "open",
+        "opened_on": "2026-10-24",
+        "description": "d",
+        "evidence": [MATCH],
+    } | ({"about": [about]} if about else {})
+    path = root / "registers" / "findings" / "F-0900.yaml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(dump(finding), encoding="utf-8")
+    STATES[state](root)
+    assert [i.code for i in _issues(root)] == ["probe_gone"] * stops
+    lines = status(root).not_judged
+    assert len(lines) == listed
+    for line in lines:
+        assert line.startswith(f"{MATCH} of probe {OF_THE_JOIN[0]}: it holds for some of the facts")
+        assert "track.to-genre, track.to_genre" in line
+    # when neither fact gets the probe, it does not matter which one is meant
+    doc = load(root / TRACK).data
+    doc["relationships"][-1]["join"] = ONE_SIDED
+    (root / TRACK).write_text(dump(doc), encoding="utf-8")
+    assert [i.code for i in _issues(root)] == ["probe_gone"]
+
+
+@each_state
+def test_a_field_does_not_stand_for_another_with_the_same_probe_id(
+    tmp_path: Path, state: str
+) -> None:
+    root = shop._measured(tmp_path)
+    ref = f"ev-{shop.VALUES}-{shop.DAY}"
+
+    def change(doc: dict[str, Any]) -> None:
+        old = next(f for f in doc["fields"] if f["name"] == "EmailHash")
+        assert ref in old["evidence"]
+        doc["fields"].append(old | {"name": "email_hash", "evidence": ["ev-other"]})
+        del old["values"]
+        record = {"id": "ev-other", "source": "shop", "pin": "shop@2026-11-20", "quote": "q"}
+        doc.setdefault("records", []).append(
+            record | {"status": "confirmed", "read_on": "2026-11-20"}
+        )
+
+    shop._edit(root, "customer", change)
+    STATES[state](root)
+    assert ("probe_gone", ref) in {(code, name) for code, _, name in _named(root)}
+
+
+@each_state
+def test_a_table_does_not_stand_for_another_with_the_same_probe_id(
+    tmp_path: Path, state: str
+) -> None:
+    root = shop._measured(tmp_path)
+    ref = f"ev-{shop.RULE}-{shop.DAY}"
+    path = root / "physical" / "entities" / "customer_version.yaml"
+    doc = load(path).data
+    assert doc["id"] == "customer_version"
+    other = doc | {"id": "customer-version", "evidence": ["ev-other"], "relationships": []}
+    other["fields"] = [{k: v for k, v in f.items() if k != "evidence"} for f in doc["fields"]]
+    record = {"id": "ev-other", "source": "shop", "pin": "shop@2026-11-20", "quote": "q"}
+    other["records"] = [record | {"status": "confirmed", "read_on": "2026-11-20"}]
+    path.with_name("customer-version.yaml").write_text(dump(other), encoding="utf-8")
+    _rule_gone(root)
+    STATES[state](root)
+    assert {(code, name) for code, _, name in _named(root)} == {("probe_gone", ref)}
+
+
+@each_state
+def test_a_rollup_of_another_layer_with_the_same_probe_id_is_listed(
+    tmp_path: Path, state: str
+) -> None:
+    """Both layers name the measure alike, and the citation on the hierarchy names neither."""
+    root, pid = _rollup_model(tmp_path)
+    layer = root / measured.LAYER
+    text = layer.read_text(encoding="utf-8")
+    other = root / "semantic" / "other" / "layer.yaml"
+    other.parent.mkdir()
+    other.write_text(re.sub(r"(?m)^id: .*$", "id: other", text, count=1), encoding="utf-8")
+    assert _issues(root) == ()
+    assert status(root).not_judged == []
+    _edit(root, ROLLUPS, "", measured.LAYER)
+    STATES[state](root)
+    assert _issues(root) == ()
+    (line,) = status(root).not_judged
+    assert line.startswith(f"ev-rollup of probe {pid}: it holds for some of the facts")
+    _edit(root, ROLLUPS, "", "semantic/other/layer.yaml")
+    STATES[state](root)
+    assert {(code, ref) for code, _, ref in _named(root)} == {("probe_gone", "ev-rollup")}
 
 
 # --- a count of a field or a table

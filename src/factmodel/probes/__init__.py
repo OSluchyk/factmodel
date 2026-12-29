@@ -411,7 +411,7 @@ def generate(
     fields = (layers or {}, entities, known or entities)
     _layer_fields(*fields, dialect_of, default_dialect, probes, skipped)
     for layer_id in sorted(layers or {}):
-        _rollups(
+        rollups(
             (layers or {})[layer_id],
             entities,
             sources,
@@ -530,7 +530,7 @@ def _layer_fields(
                 skipped.append(Skipped(ref, reason))
 
 
-def _rollups(
+def rollups(
     layer: Layer,
     entities: Mapping[str, Entity],
     sources: Mapping[str, Source],

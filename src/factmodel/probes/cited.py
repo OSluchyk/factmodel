@@ -19,7 +19,7 @@ from sqlglot import exp
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.model import joins
 from factmodel.model.loader import LoadResult, Model
-from factmodel.model.types import EvidenceRecord, Probe
+from factmodel.model.types import EvidenceRecord, Layer, Measure, Probe
 from factmodel.probes import (
     Skipped,
     fingerprint,
@@ -28,6 +28,7 @@ from factmodel.probes import (
     null_rate_doc,
     probe_id,
     results_of,
+    rollups,
 )
 
 FACT_KEYS = ("evidence", "retirement_evidence")
@@ -52,6 +53,35 @@ def evidence_lists(
     elif isinstance(node, list):
         for i, item in enumerate(node):
             yield from evidence_lists(item, [*location, i])
+
+
+@dataclass(frozen=True)
+class Place:
+    """The facts a list of citations is on, and their entities: an entity, one of its fields or
+    relationships, or what a finding or a hazard is about."""
+
+    facts: frozenset[str] = frozenset()
+    entities: frozenset[str] = frozenset()
+
+
+def place(data: Any, location: list[str | int]) -> Place:
+    """The place of the list of citations at ``location`` of a document."""
+    if not isinstance(data, dict):
+        return Place()
+    if data.get("kind") != "entity":
+        refs = [*(data.get("about") or []), *(data.get("applies_to") or [])]
+        facts = frozenset(ref for ref in refs if isinstance(ref, str))
+        return Place(facts, frozenset(ref.partition(".")[0] for ref in facts))
+    eid = str(data.get("id"))
+    head, part = location[0], None
+    if head == "relationships":
+        part = data[head][location[1]].get("key")
+    elif head == "fields":
+        node = data[head][location[1]]
+        part = node.get("path") or node.get("name")
+    elif head == "anchor_reference":
+        part = data[head].get("field")
+    return Place(frozenset({eid if part is None else f"{eid}.{part}"}), frozenset({eid}))
 
 
 @dataclass(frozen=True)
@@ -80,7 +110,11 @@ class NotJudged:
 class _Fact:
     kind: str
     fact: str
-    entities: frozenset[str]  # the ones a probe of it stands on: several for a rollup
+    entity: str  # the one its probe stands on
+    measure: str = ""  # the place of the measure of a rollup in its layer
+
+    def __str__(self) -> str:
+        return f"{self.fact} ({self.measure})" if self.measure else self.fact
 
 
 REWORDED = (
@@ -90,6 +124,7 @@ REWORDED = (
 NO_FACT = "no fact of the model has a generated probe of this ID, so nothing says what it measured"
 NO_DIALECT = "the entity has no SQL dialect, so no probe can be made to compare it with"
 KEY_GONE = "the key gets no probe now"
+SHARED = "it holds for some of the facts whose probes have this ID, and not for all: {}"
 LEFT_OUT = "a file of the model does not load or repeats an ID"
 
 
@@ -132,70 +167,94 @@ class Citations:
                 )
             except (joins.JoinError, sqlglot.errors.SqlglotError, ValueError) as error:
                 self.stopped = f"fact probe generate stops: {error}"
-        self.now = {doc["id"]: Probe.model_validate(doc) for doc in docs}
+        self.now = {
+            (doc["id"], doc["fact"], ""): Probe.model_validate(doc)
+            for doc in docs
+            if doc["probe_kind"] != "rollup"
+        }
+        if docs:
+            self._now_of_rollups()
         self.lacks = {item.fact: item.reason for item in skipped}
         self.facts = self._facts()
         self.treat = bool(model.config and model.config.treat_synthetic_as_representative)
-        self._standing: dict[str, set[str]] = {}
+        self._standing: dict[tuple[str, _Fact | None], set[str]] = {}
 
-    def _facts(self) -> dict[str, _Fact]:
-        """The ID ``fact probe generate`` gives the probe of each kind and fact, whether or not
-        the fact gets that probe now."""
-        out: dict[str, _Fact] = {}
+    def _measures(self) -> Iterator[tuple[str, Layer, Measure]]:
+        for layer_id, layer in sorted(self.model.layers.items()):
+            for i, measure in enumerate(layer.measures or []):
+                yield f"measure {i + 1}, {measure.id}, of layer {layer_id}", layer, measure
+
+    def _now_of_rollups(self) -> None:
+        """The rollup probes of each measure on its own: measures can share the ID of one."""
+        model = self.model
+        for name, layer, measure in self._measures():
+            docs: list[dict[str, Any]] = []
+            alone = layer.model_copy(update={"measures": [measure]})
+            rollups(alone, model.entities, model.sources, self.dialect_of, None, docs, [])
+            for doc in docs:
+                self.now[doc["id"], doc["fact"], name] = Probe.model_validate(doc)
+
+    def _facts(self) -> dict[str, list[_Fact]]:
+        """The facts of each probe ID: the ID ``fact probe generate`` gives the probe of a kind
+        and fact, whether or not the fact gets that probe now. Two facts can have one ID, because
+        it does not tell ``to-genre`` from ``to_genre``."""
+        out: dict[str, list[_Fact]] = {}
+
+        def add(pid: str, fact: _Fact) -> None:
+            if fact not in out.setdefault(pid, []):
+                out[pid].append(fact)
+
         for eid, entity in self.model.entities.items():
             for kind in ("row_count", "key_duplicates", "current_row_ties"):
-                out[probe_id(kind, eid)] = _Fact(kind, eid, frozenset({eid}))
+                add(probe_id(kind, eid), _Fact(kind, eid, eid))
             for fld in entity.fields:
                 for kind in ("null_rate", "value_set"):
-                    ref = f"{eid}.{fld.address}"
-                    out[probe_id(kind, eid, fld.address)] = _Fact(kind, ref, frozenset({eid}))
+                    fact = _Fact(kind, f"{eid}.{fld.address}", eid)
+                    add(probe_id(kind, eid, fld.address), fact)
             for rel in entity.relationships:
                 for kind in ("join_match", "fan_out"):
-                    fact = _Fact(kind, f"{eid}.{rel.key}", frozenset({eid}))
-                    out[probe_id(kind, eid, rel.key)] = fact
+                    add(probe_id(kind, eid, rel.key), _Fact(kind, f"{eid}.{rel.key}", eid))
         # a rollup is one of a measure over a hierarchy, also when the measure no longer names it;
         # its probe stands on the entity of the grain, which may be read in a role (D-053)
-        measures: dict[str, set[str]] = {}
-        for layer in self.model.layers.values():
+        for name, layer, measure in self._measures():
             items = {item.name: item.entity for item in layer.entities}
-            for measure in layer.measures or []:
-                grain = measure.grain.entity
-                measures.setdefault(measure.id, set()).add(items.get(grain, grain))
-        for eid, entity in self.model.entities.items():
-            for rel in entity.relationships:
-                for name, grains in measures.items():
-                    pid = probe_id("rollup", name, f"{eid}-{rel.key}")
-                    out[pid] = _Fact("rollup", f"{eid}.{rel.key}", frozenset(grains))
+            grain = items.get(measure.grain.entity, measure.grain.entity)
+            for eid, entity in self.model.entities.items():
+                for rel in entity.relationships:
+                    pid = probe_id("rollup", measure.id, f"{eid}-{rel.key}")
+                    add(pid, _Fact("rollup", f"{eid}.{rel.key}", grain, name))
         # a probe the command writes and that is not named above: the anchor on a nested path
-        for pid, probe in self.now.items():
-            out.setdefault(pid, _Fact(probe.probe_kind, probe.fact, frozenset()))
+        for (pid, ref, name), probe in self.now.items():
+            add(pid, _Fact(probe.probe_kind, ref, probe.entity or ref.partition(".")[0], name))
         return out
 
-    def _has_dialect(self, entities: Iterable[str]) -> bool:
-        found = (self.model.entities.get(eid) for eid in entities)
-        return any(entity is not None and entity.source in self.dialect_of for entity in found)
+    def _meant(self, pid: str, where: Place) -> list[_Fact]:
+        """The facts a citation of the probe ID can be about: the one it is on, else those of the
+        same entity, else all that have the ID."""
+        facts = self.facts.get(pid, [])
+        return (
+            [fact for fact in facts if fact.fact in where.facts]
+            or [fact for fact in facts if fact.fact.partition(".")[0] in where.entities]
+            or facts
+        )
 
-    def _to_compare(self, pid: str) -> Probe | str | None:
-        """The probe a record of ``pid`` is compared with: the one the model gets now, or the
+    def _to_compare(self, pid: str, fact: _Fact | None) -> Probe | str | None:
+        """The probe a record of ``pid`` is compared with: the one the fact gets now, or the
         file where the ID or the header says that no command makes it. A text says why there is
         none; None says the fact gets no such probe now."""
         held = self.model.probes.get(pid)
-        if pid in self.by_hand or pid in self.now:
-            return held if pid in self.by_hand else self.now[pid]
-        fact = self.facts.get(pid)
-        why = self.stopped or (
-            NO_FACT if fact is None else None if self._has_dialect(fact.entities) else NO_DIALECT
-        )
-        if why is not None or fact is None:
-            return held or why
+        if pid in self.by_hand:
+            return held
+        if fact is not None and (pid, fact.fact, fact.measure) in self.now:
+            return self.now[pid, fact.fact, fact.measure]
+        entity = None if fact is None else self.model.entities.get(fact.entity)
+        dialect = None if entity is None else self.dialect_of.get(entity.source or "")
+        if self.stopped or fact is None or entity is None or dialect is None:
+            return held or self.stopped or (NO_FACT if fact is None else NO_DIALECT)
         if fact.kind != "null_rate":
             return None
         # no layer reads the field any more; its count is one of the field as it is
-        entity = self.model.entities[fact.fact.partition(".")[0]]
-        address = fact.fact.partition(".")[2]
-        return Probe.model_validate(
-            null_rate_doc(entity, address, self.dialect_of[entity.source or ""])
-        )
+        return Probe.model_validate(null_rate_doc(entity, fact.fact.partition(".")[2], dialect))
 
     def _why_gone(self, fact: _Fact) -> str:
         part = {"current_row_ties": " current_row_rule"}.get(fact.kind, "")
@@ -210,10 +269,10 @@ class Citations:
         old = fingerprint(held)
         return old if old != fingerprint(now) and same_definition(held, now) else None
 
-    def _stands(self, pid: str, probe: Probe) -> set[str]:
+    def _stands(self, pid: str, fact: _Fact | None, probe: Probe) -> set[str]:
         """The records that stand as results of the probe (``results_of``), those of the same
         query in other words among them."""
-        if pid not in self._standing:
+        if (pid, fact) not in self._standing:
             records: Iterable[EvidenceRecord] = self.records.get(pid, [])
             old, new = self._reworded(pid, probe), fingerprint(probe)
             if old is not None:
@@ -223,8 +282,8 @@ class Citations:
                     else r
                     for r in records
                 ]
-            self._standing[pid] = {r.id for r in results_of(probe, records, self.treat)}
-        return self._standing[pid]
+            self._standing[pid, fact] = {r.id for r in results_of(probe, records, self.treat)}
+        return self._standing[pid, fact]
 
     def _live(self, refs: Iterable[str]) -> Iterator[tuple[EvidenceRecord, str]]:
         for ref in refs:
@@ -232,45 +291,58 @@ class Citations:
             if record is not None and record.probe is not None and record.status != "retracted":
                 yield record, record.probe
 
-    def outdated(self, refs: Iterable[str]) -> list[Outdated]:
+    def _verdict(
+        self, record: EvidenceRecord, pid: str, fact: _Fact | None
+    ) -> Outdated | NotJudged | None:
+        """What the record is worth for one fact; None when it holds."""
+        probe = self._to_compare(pid, fact)
+        named = record.probe_fingerprint is not None
+        if isinstance(probe, str):
+            return NotJudged(record.id, pid, probe)
+        if probe is None:
+            if fact is None or fact.kind not in OF_THE_TEXT:
+                return NotJudged(record.id, pid, KEY_GONE)
+            return Outdated(record.id, pid, named, self._why_gone(fact))
+        if record.id not in self._stands(pid, fact, probe):
+            return Outdated(record.id, pid, named)
+        if named and record.probe_fingerprint == self._reworded(pid, probe):
+            return NotJudged(record.id, pid, REWORDED)
+        return None
+
+    def _judged(
+        self, record: EvidenceRecord, pid: str, where: Place
+    ) -> Outdated | NotJudged | None:
+        """The verdict on a citation. Where several facts have the probe ID and the place names
+        none of them, the record is outdated only when it is for each."""
+        facts: list[_Fact | None] = [*self._meant(pid, where)] or [None]
+        verdicts = [self._verdict(record, pid, fact) for fact in facts]
+        outdated = [v for v in verdicts if isinstance(v, Outdated)]
+        if len(outdated) == len(verdicts):
+            return next((v for v in outdated if v.gone is None), outdated[0])
+        if outdated:
+            return NotJudged(record.id, pid, SHARED.format(", ".join(map(str, facts))))
+        return next((v for v in verdicts if v is not None), None)
+
+    def outdated(self, refs: Iterable[str], where: Place) -> list[Outdated]:
         """The records of one list of citations that the fact may not rest on: a record of a
         kind that measures its text, when the fact gets no such probe now; and a record that is
         no result of its probe as the model asks for it now, when the list holds none that is."""
         current: set[str] = set()
         found: list[Outdated] = []
         for record, pid in self._live(refs):
-            probe = self._to_compare(pid)
-            named = record.probe_fingerprint is not None
-            if isinstance(probe, str):
-                continue
-            if probe is None:
-                fact = self.facts.get(pid)
-                if fact is not None and fact.kind in OF_THE_TEXT:
-                    found.append(Outdated(record.id, pid, named, self._why_gone(fact)))
-            elif record.id in self._stands(pid, probe):
-                current.add(pid)
+            verdict = self._judged(record, pid, where)
+            if isinstance(verdict, Outdated):
+                found.append(verdict)
             else:
-                found.append(Outdated(record.id, pid, named))
+                current.add(pid)
         return [item for item in found if item.gone is not None or item.probe not in current]
 
-    def not_judged(self, refs: Iterable[str]) -> list[NotJudged]:
+    def not_judged(self, refs: Iterable[str], where: Place) -> list[NotJudged]:
         """The records of ``refs`` that stop nothing only because the model does not say whether
         the fact changed, each with the reason. A record without a fingerprint that has a probe
         to be compared with is counted by ``fact status`` on a line of its own."""
-        out = []
-        for record, pid in self._live(refs):
-            probe = self._to_compare(pid)
-            if isinstance(probe, str):
-                out.append(NotJudged(record.id, pid, probe))
-            elif probe is None:
-                fact = self.facts.get(pid)
-                if fact is not None and fact.kind not in OF_THE_TEXT:
-                    out.append(NotJudged(record.id, pid, KEY_GONE))
-            elif record.probe_fingerprint is not None and (
-                record.probe_fingerprint == self._reworded(pid, probe)
-            ):
-                out.append(NotJudged(record.id, pid, REWORDED))
-        return out
+        found = (self._judged(record, pid, where) for record, pid in self._live(refs))
+        return [verdict for verdict in found if isinstance(verdict, NotJudged)]
 
 
 def same_definition(old: Probe, new: Probe) -> bool:

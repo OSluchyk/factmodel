@@ -26,7 +26,7 @@ from factmodel.model import uses as layer_uses
 from factmodel.model.loader import LoadResult, Model, whole_model
 from factmodel.model.types import EvidenceRecord, Layer, LayerEntity, Probe
 from factmodel.probes.build import ROWS_READ, null_rate_contradiction, rows_read
-from factmodel.probes.cited import Citations, dialects, evidence_lists
+from factmodel.probes.cited import Citations, dialects, evidence_lists, place
 from factmodel.probes.intake import in_range
 from factmodel.sync import alignment
 
@@ -738,13 +738,14 @@ def no_fingerprint(model: Model) -> list[str]:
 def not_judged(result: LoadResult) -> list[str]:
     """The cited probe records of which the model does not say whether they are of the fact as
     it is now, each with its probe and the reason (D-076). The gate does not fail on them."""
-    refs = {
-        ref
-        for f in result.model.files
-        for _, cited in evidence_lists(f.document.data, [])
-        for ref in cited
+    citations = Citations(result)
+    found = {
+        item.record: str(item)
+        for file in result.model.files
+        for location, refs in evidence_lists(file.document.data, [])
+        for item in citations.not_judged(refs, place(file.document.data, location))
     }
-    return [str(item) for item in Citations(result).not_judged(sorted(refs))]
+    return [found[record] for record in sorted(found)]
 
 
 def _read_no_row(probe: Probe, record: EvidenceRecord | None) -> bool:

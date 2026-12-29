@@ -139,8 +139,10 @@ def test_a_renamed_file_names_each_key_in_one_line(root: Path) -> None:
     )
 
 
-def test_the_gate_reads_no_snapshot(root: Path) -> None:
-    _add(root, LATER, f"source: {SOURCE}\n", "source: chinook-ddl\n")
+@pytest.mark.parametrize("wrong", list(WRONG))
+def test_the_gate_reads_no_snapshot(root: Path, wrong: str) -> None:
+    name, old, new, _ = WRONG[wrong]
+    _add(root, name, old, new)
     assert not run_gate(root).failed
 
 
@@ -205,11 +207,19 @@ def test_a_snapshot_that_agrees_gives_its_drift(root: Path) -> None:
 
 
 def test_a_file_no_command_uses_stops_nothing(root: Path) -> None:
-    _add(root, f"{SOURCE}@2026-09-01.yaml", f"source: {SOURCE}\n", "source: chinook-ddl\n")
-    _add(root, f"{SOURCE}@2026-08-01.yaml")
+    """Three files: the latest, the one before it, and an older one that disagrees."""
+    text = (root / SNAPSHOTS / GOOD).read_text(encoding="utf-8")
+    for day, source in (("2026-09-01", "chinook-ddl"), ("2026-10-01", SOURCE)):
+        moved = text.replace("2026-10-23", day)
+        moved = moved.replace(f"source: {SOURCE}\n", f"source: {source}\n")
+        (root / SNAPSHOTS / f"{SOURCE}@{day}.yaml").write_text(moved, encoding="utf-8")
+    code, output = _run(root, "sync", "--source", SOURCE)
+    assert (code, output) == (
+        0,
+        "no drift; 1 file written\n  generated/drift-chinook-sqlite.md\n",
+    )
     assert _run(root, "draft", "--source", SOURCE) == (0, "11 drafts, 0 written\n")
-    _add(root, f"{SOURCE}@2026-10-01.yaml")
-    assert _run(root, "sync", "--source", SOURCE)[0] == 0
+    assert not run_gate(root).failed
 
 
 @pytest.mark.parametrize("pin", ["pin: shop@4f0c2d1e9b7a\n", "pin: shop@release-2026-01-01\n"])

@@ -28,10 +28,10 @@ Three ways were open: a non-zero exit code and a draft that is kept when a resul
 4. Two entries are the same result when they stand in the same list and are about the same thing, whatever their counts: the same join, the same table and columns, in `rows_per_version` also the same `start` and `end`, and in `records` the same `id`. An entry that moved to another list is not the same result.
 5. What an entry names:
    - An entry with an `object` names that table of the snapshot, by its physical name. `OrderLine` is not `order_line`, though both give the entity ID `order_line`.
-   - An entry of `candidates`, `low_in_target` and `targets_that_repeat` holds entity IDs only. It names every table of the snapshot with that ID, so in doubt the draft is kept. Two tables with one ID can give entries that read the same: each of them is a result of its own, and one that is left does not stand in for the other.
+   - An entry of `candidates`, `low_in_target` and `targets_that_repeat` holds entity IDs only. It names every table of the snapshot with that ID, so in doubt the draft is kept. The entries of two tables with one ID can read the same. The draft does not say which table an entry is of, so they are counted: when the new run has fewer of them, a result is lost.
    - A record holds no table. It names the tables of the entry whose `evidence` cites its `id`. A record that no entry cites names no table, and no table is read out of the text of an ID.
 6. A run with a failed query that loses no result writes its draft, says so, and returns 1. When the draft already holds the same text, the command says that it is unchanged and that an earlier run wrote the same results.
-7. A draft that does not read as YAML, is not UTF-8 text, or is not a mapping, holds no result. This is a rule of `fact propose` only: another command treats such a file as before.
+7. An earlier draft that does not read as YAML, is not UTF-8 text, or is not a mapping, holds no result, and the run replaces it. This holds for the draft that the run writes. Any other file that a command reads is treated as before.
 8. A shorter list without a failed query is no loss: the draft is replaced and the command returns 0.
 9. A run in which every query failed is as before: no file, exit 1, and one message that names no query.
 
@@ -39,8 +39,9 @@ Three ways were open: a non-zero exit code and a draft that is kept when a resul
 
 - A script that went on after `fact propose` with some failed queries now stops there.
 - The results of a run whose draft was kept are not written. Run again when the cause is gone. When a table is really gone, take a new snapshot: the command then asks nothing of it, no query fails, and the draft is replaced. Removing the draft by hand lets the next run write its own.
-- A failed range query (D-055) still leaves the inclusion under `candidates`, and a failed query for rows that follow (D-059) still leaves the table to be judged by the others. When the earlier draft held the entry under `low_in_target` or `rows_per_version`, the draft is kept.
+- A failed range query (D-055) still leaves the inclusion under `candidates`, and a failed query for rows that follow (D-059) still leaves the table to be judged by the others. When the earlier draft held an entry under `low_in_target` or `rows_per_version` that the new run does not have there, the draft is kept.
 - A result can be missing for another reason than the failed query, such as rows that changed. When it names a table of a failed query, the run cannot tell, and the draft is kept.
+- When two tables have one entity ID, an entry of the one that is new can stand in for an equal entry of the other that is lost. The draft is then replaced.
 - One exit code, 1, for every run that is not a success; the text says whether the draft was written, was unchanged or was kept.
 - No schema change, no key and no value. What a draft holds is not changed, and `fact probe run` is not changed.
 

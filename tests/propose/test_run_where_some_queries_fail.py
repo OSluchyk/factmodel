@@ -267,6 +267,7 @@ def test_a_record_that_no_entry_cites_is_not_judged(
         b"\xff",
         b"[[nation]]: 1\n",
         b"named: !!bool nation\n",
+        b"records:\n- id: 0x" + b"F" * 3600 + b"\n",
         b"candidates: nation\nobjects: [nation]\nnamed: {nation: 1}\nlow_in_target:\n",
     ],
     ids=[
@@ -277,6 +278,7 @@ def test_a_record_that_no_entry_cites_is_not_judged(
         "not UTF-8",
         "a list as a key",
         "a wrong tag",
+        "a number too long",
         "lists of another shape",
     ],
 )
@@ -396,9 +398,11 @@ def test_a_column_name_with_the_sign_of_a_join_names_no_table() -> None:
     assert propose.results_lost(low, {}, _failed_on("b")) == 1
 
 
-def test_an_object_that_is_no_text_in_the_file_is_read_as_its_text() -> None:
-    earlier = {"named": [{"object": 123, "fields": ["x"]}]}
+def test_a_name_that_is_no_text_in_the_file_is_read_as_its_text() -> None:
+    earlier = {"named": [{"object": 123, "fields": [2024]}]}
+    now = {"named": [{"object": "123", "fields": ["2024"]}]}
     assert propose.results_lost(earlier, {}, _failed_on("123")) == 1
+    assert propose.results_lost(earlier, now, _failed_on("123")) == 0
 
 
 def test_a_record_names_the_tables_of_the_entry_that_cites_it() -> None:

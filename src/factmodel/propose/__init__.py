@@ -1261,24 +1261,27 @@ def _results(doc: Any, failed_on: Collection[str] = ()) -> dict[tuple[str, ...],
     counts, and whether it names one of the tables ``failed_on``.
 
     An entry with an ``object`` names that table. The other entries hold entity IDs, and one
-    ID names every table that has it: entries of two such tables read the same, so they are
-    told apart by their number. A record names the tables of the entries that cite it;
-    a record that no entry cites names none."""
+    ID names every table that has it. The entries of two such tables can read the same and are
+    not told apart: they are numbered, so fewer of them than before is a loss. A record names
+    the tables of the entries that cite it; a record that no entry cites names none."""
     out: dict[tuple[str, ...], bool] = {}
     if not isinstance(doc, Mapping):
         return out
     ids = {slug(table) for table in failed_on}
     cited: set[str] = set()
 
+    def text(part: Any) -> str:
+        return str([str(name) for name in part] if isinstance(part, list) else part)
+
     def numbered(*about: Any) -> tuple[str, ...]:
-        key = tuple(str(part) for part in about)
+        key = tuple(text(part) for part in about)
         number = 1
         while (*key, str(number)) in out:
             number += 1
         return (*key, str(number))
 
     def add(names: bool, entry: Mapping[str, Any], *about: Any) -> None:
-        out[tuple(str(part) for part in about)] = names
+        out[tuple(text(part) for part in about)] = names
         evidence = entry.get("evidence")
         if names and isinstance(evidence, list):
             cited.update(str(record_id) for record_id in evidence)

@@ -1287,10 +1287,11 @@ def _write_proposal(
     shown = path.relative_to(root).as_posix()
     if session.failed and path.is_file():
         try:
-            earlier = load(path).data
-        except Exception:  # the YAML library raises errors of its own kinds for some files
-            earlier = None  # a file that does not read holds no result
-        lost = propose_module.results_lost(earlier, doc, session)
+            lost = propose_module.results_lost(load(path).data, doc, session)
+        except Exception:
+            # a file made by hand can fail in the YAML library, or later in a value of it, with
+            # an error of any kind: it does not read, so it holds no result
+            lost = 0
         if lost:
             typer.echo(
                 f"{_queries_run(session)}: {shown} holds {_n(lost, 'entry', 'entries')} of an "

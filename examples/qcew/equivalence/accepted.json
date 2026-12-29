@@ -3,7 +3,7 @@
     "employment-wages": {
       "consumer": "measure-sql",
       "consumer_files": {
-        "consumers/measure-sql/compile.py": "1e99f3785bae86e212d3ad51567abd8b1399065e373f4eadd69de37fcedb9d63"
+        "consumers/measure-sql/compile.py": "ec70670d8d141cba1620bd095129e77c867a55e529d03f55d9292a55073eafac"
       },
       "counts": {
         "all": {
@@ -79,7 +79,7 @@
       },
       "dialect": "sqlite",
       "fingerprint": {
-        "consumer": "e32b0e3ab7e99422923f42ac68d354fc35d9a52fa5a14aead3cb76f7fe4143f6",
+        "consumer": "4b450f1a5dc693e65b29134f8abaf776862113c0ba7159468582c74522042484",
         "corpus": "43707987b84805779b184d8a62a2d161aaab01b869921292fdd8b5c1f68b917b",
         "layer": "280cf92bb1060c9698702741221aeca4999c2fdcff02c6fb18e343ad4784ac04",
         "physical": "47f2eba90deaf4671f137aec38a54aac58e0cbafeec325f0f8c362dc39711b82",

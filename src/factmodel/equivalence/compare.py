@@ -91,15 +91,16 @@ def value_query(theirs: exp.Expr) -> exp.Select:
 
 
 def _keep_fractions(tree: exp.Expr) -> None:
-    """Multiply by 1.0 the first number of each chain of divisions that sqlglot leaves as it is.
+    """Multiply by one the first number of each chain of divisions that sqlglot leaves as it is.
 
     In a layer ``a / b`` keeps its fraction. For an engine that drops it between two whole
     numbers sqlglot casts the left side, unless a side is cast to a type with a fraction. It
     writes a chain in one pass and looks at its last division only, so in ``a / 2 / CAST(b AS
     DECIMAL)`` it leaves ``a / 2`` as it is. A factor at the start is enough for the whole chain,
-    and adds no level to a long one. It is no cast, because the type of ``a`` is not known here:
-    1.0 makes a whole number a decimal and leaves a decimal or a float what it is, so the chain
-    has the type it had, and ``%`` or ``ROUND`` around it still finds its operator."""
+    and adds no level to a long one. It is no cast, because the type of ``a`` is not known here,
+    and the chain has to keep the type it had: PostgreSQL has ``%`` and ``ROUND(x, 2)`` for a
+    decimal only. Before a decimal divisor the factor is 1.0, which makes a whole number a
+    decimal. Before a float it is a REAL, which leaves a REAL as it is, where 1.0 does not."""
     real = exp.DataType.REAL_TYPES
     for first in list(tree.find_all(exp.Div)):
         if isinstance(first.this, exp.Div) or first.args.get("typed"):  # typed: as the engine does
@@ -110,8 +111,10 @@ def _keep_fractions(tree: exp.Expr) -> None:
         while isinstance(node.parent, exp.Div) and node.arg_key == "this":
             node = node.parent
             if node.expression.is_type(*real):
+                one: exp.Expr = exp.Literal.number("1.0")
+                if node.expression.is_type(*exp.DataType.FLOAT_TYPES):
+                    one = exp.cast(exp.Literal.number(1), exp.DType.FLOAT)
                 # on the right, so that ``a % 5 / 2`` stays grouped as it is
-                one = exp.Literal.number("1.0")
                 first.set("this", exp.Mul(this=first.this, expression=one))
                 break
 

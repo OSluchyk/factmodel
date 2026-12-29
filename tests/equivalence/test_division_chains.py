@@ -80,7 +80,7 @@ def test_a_condition_keeps_the_rows_of_the_layer(engine: str) -> None:
 
 TYPED = (
     "(SELECT CAST(12 AS INTEGER) AS i, CAST(2.5 AS DECIMAL(10, 2)) AS n, "
-    "CAST(12345678901.123456 AS DOUBLE) AS d) AS typed_t"
+    "CAST(12345678901.123456 AS DOUBLE) AS d, CAST(1 AS REAL) AS r) AS typed_t"
 )
 BY_2 = "CAST(2 AS DECIMAL(10, 2))"
 # what stands around a chain, the value; PostgreSQL has these for a decimal and not for a double
@@ -116,6 +116,14 @@ def test_a_chain_has_the_type_of_its_numbers(chain: str, kind: type) -> None:
     assert type(value) is kind
 
 
+@pytest.mark.parametrize("engine", [e for e in ENGINES if e != "sqlite"])
+def test_a_chain_of_reals_stays_a_real(engine: str) -> None:
+    """Equal to the same number in a REAL, which a double precision number is not."""
+    chain = "r / CAST(3 AS REAL) / CAST(3 AS REAL)"
+    sql = f"SELECT r / x / CAST(3 AS REAL) = {chain} FROM (SELECT r, CAST(3 AS REAL) AS x FROM "
+    assert _run(engine, f"{sql}{TYPED}) AS u") == [(True,)]
+
+
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_double_keeps_its_digits(engine: str) -> None:
     rows = _run(engine, f"SELECT d / 1 / CAST(1 AS DECIMAL(10, 2)) FROM {TYPED}")
@@ -141,6 +149,10 @@ def test_only_a_chain_that_needs_it_gets_a_factor() -> None:
 
     by_b = 'CAST("b" AS DECIMAL(10, 2))'
     assert text(f"a / 2 / {D}", "postgres") == f'SELECT "a" * 1.0 / 2 / {by_b} AS "x"'
+    by_double = 'CAST("b" AS DOUBLE PRECISION)'
+    assert text("a / 2 / CAST(b AS DOUBLE)", "postgres") == (
+        f'SELECT "a" * CAST(1 AS REAL) / 2 / {by_double} AS "x"'
+    )
     assert text(f"a / {D} / {D}", "postgres") == f'SELECT "a" / {by_b} / {by_b} AS "x"'
     assert text(f"a / 2 / {D}", "duckdb") == f'SELECT "a" / 2 / {by_b} AS "x"'
 

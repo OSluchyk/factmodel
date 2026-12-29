@@ -690,12 +690,16 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "The harness compares the consumer with the reference. When both make one mistake, the "
         "item passes and the layer is proven. A reference that sums a measure where a join "
         "repeats the rows of its grain is an `error`, but not when the join condition holds an "
-        "`OR`, the many side comes through a derived table or CTE that does more than read one "
-        "table row for row, the sum is made in a CTE and then joined, a count is written "
-        "`COUNT(*)`, or the entity is named twice. A right reference is an `error` too when it "
+        "`OR`, the join or its many side stands in a derived table or CTE with `DISTINCT`, `GROUP "
+        "BY`, an aggregate, a window function, a set operation or `LIMIT`, the sum is made in a "
+        "CTE and then joined, a count is written "
+        "`COUNT(*)`, or the entity is named twice. A `SUM`, `AVG` or `TOTAL` over `DISTINCT` "
+        "values is an `error` there too, unless the query is grouped by the key of the grain; "
+        "another aggregate over `DISTINCT` values, for example `STRING_AGG(DISTINCT ...)`, is not "
+        "(D-079). A right reference is an `error` too when it "
         "keeps the many side to one row per key in another way than a `GROUP BY` of that key or "
         "the key compared with the `MIN` or `MAX` of the key per group, for example with `NOT "
-        "EXISTS`.",
+        "EXISTS`, also inside a CTE that only passes columns on.",
         "Have the reference written by someone who knows the platform and has not seen the "
         "consumer's SQL. Answer a right reference that is an `error` with a finding on the item, "
         "and say why the measure is untested.",
@@ -705,6 +709,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{HERE}::test_a_right_reference_the_check_flags_is_answered_with_a_finding",
         "equivalence/test_fan_out_grid.py::test_the_built_grid",
         "equivalence/test_fan_out_grid.py::test_each_written_form_has_its_verdict",
+        "equivalence/test_fan_out_grid.py::test_the_shapes_behind_a_cte_that_passes_columns_on",
+        "equivalence/test_repeated_reference.py::"
+        "test_a_query_that_does_more_than_pass_columns_on_is_not_followed",
     ],
     (
         "That the reference of a passing item read the rows the question is about.",

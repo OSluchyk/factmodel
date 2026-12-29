@@ -477,6 +477,20 @@ OVER_DISTINCT = {
         f"SELECT i.InvoiceId AS key, SUM(DISTINCT i.Total) AS value {J} "
         "GROUP BY ROLLUP (i.InvoiceId)",
     ),
+    "one of several invoices": (
+        SUM,
+        f"SELECT SUM(DISTINCT i.Total) AS value {J} WHERE i.InvoiceId = ANY(ARRAY[1, 2])",
+    ),
+    "a window over the key, summed again": (
+        SUM,
+        "SELECT SUM(v) AS value FROM (SELECT SUM(DISTINCT i.Total) OVER (PARTITION BY i.InvoiceId) "
+        f"AS v {J}) AS q",
+    ),
+    "one invoice by track, summed again": (
+        SUM,
+        f"SELECT SUM(v) AS value FROM (SELECT SUM(DISTINCT i.Total) AS v {J} WHERE i.InvoiceId = 1 "
+        "GROUP BY l.TrackId) AS q",
+    ),
     "behind a CTE": (
         SUM,
         f"WITH x AS (SELECT i.Total AS b {J}) SELECT SUM(DISTINCT b) AS value FROM x",
@@ -503,6 +517,11 @@ ONE_INVOICE = {
     "invoice AS i, invoice_line AS l WHERE l.InvoiceId = i.InvoiceId GROUP BY l.InvoiceId",
     "by position": f"SELECT i.InvoiceId AS key, SUM(DISTINCT i.Total) AS value {J} GROUP BY 1",
     "by its alias": f"SELECT i.InvoiceId AS k, SUM(DISTINCT i.Total) AS value {J} GROUP BY k",
+    "GROUP BY ALL": f"SELECT i.InvoiceId AS key, SUM(DISTINCT i.Total) AS value {J} GROUP BY ALL",
+    "in parentheses": f"SELECT i.InvoiceId AS key, SUM(DISTINCT i.Total) AS value {J} "
+    "GROUP BY (i.InvoiceId, i.BillingCountry)",
+    "one invoice, summed again": f"SELECT SUM(v) AS value FROM (SELECT SUM(DISTINCT i.Total) AS v "
+    f"{J} WHERE i.InvoiceId = 1) AS q",
     "USING": "SELECT InvoiceId AS key, SUM(DISTINCT i.Total) AS value FROM invoice AS i JOIN "
     "invoice_line AS l USING (InvoiceId) GROUP BY InvoiceId",
     "lines that keep their invoice": "SELECT l.InvoiceId AS key, SUM(DISTINCT i.Total) AS value "
@@ -551,6 +570,9 @@ PASSED_ON = {
     "t.TrackId = l.TrackId) AS q ON q.id = i.InvoiceId",
     "the join condition outside": "SELECT SUM(x.b) AS value FROM (SELECT i.Total AS b, i.InvoiceId "
     "AS a, l.InvoiceId AS c FROM invoice AS i CROSS JOIN invoice_line AS l) AS x WHERE x.a = x.c",
+    "the empty side, by a column that may hold no value": "WITH x AS (SELECT i.Total AS b FROM "
+    "invoice AS i LEFT JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId WHERE l.Quantity IS "
+    "NULL) SELECT SUM(b) AS value FROM x",
     "NOT EXISTS, right and flagged as the flat form": f"WITH x AS (SELECT i.Total AS b {J} "
     f"WHERE {FIRST_LINE}) SELECT SUM(b) AS value FROM x",
     "one CTE read as itself": "WITH x AS (SELECT i.InvoiceId AS id, i.Total AS b FROM invoice AS "
@@ -567,6 +589,7 @@ def test_a_join_behind_a_query_that_passes_columns_on_is_read(copy: Path, text: 
 
 
 ONE_LINE = "l.InvoiceLineId IN (SELECT MIN(InvoiceLineId) FROM invoice_line GROUP BY InvoiceId)"
+NO_LINE = "FROM invoice AS i LEFT JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId"
 NOT_FLAGGED = {
     "distinct lines": "SELECT SUM(i.Total) AS value FROM invoice AS i JOIN (SELECT DISTINCT "
     "InvoiceId FROM invoice_line) AS q ON q.InvoiceId = i.InvoiceId",
@@ -587,6 +610,15 @@ NOT_FLAGGED = {
     "q.InvoiceId = i.InvoiceId",
     "one row of each invoice, grouped after": "WITH x AS (SELECT i.InvoiceId AS id, i.Total AS b "
     f"{J}), y AS (SELECT id, MAX(b) AS b FROM x GROUP BY id) SELECT SUM(b) AS value FROM y",
+    "invoices with no line": f"WITH x AS (SELECT i.* {NO_LINE} WHERE l.InvoiceId IS NULL) "
+    "SELECT SUM(Total) AS value FROM x",
+    "invoices with no line, by the key of the line": f"WITH x AS (SELECT i.Total AS b, "
+    f"l.InvoiceLineId AS n {NO_LINE}) SELECT SUM(b) AS value FROM x WHERE n IS NULL",
+    "invoices with no line, written flat": f"SELECT SUM(i.Total) AS value {NO_LINE} "
+    "WHERE l.InvoiceId IS NULL",
+    "invoices with no line of a track": "SELECT SUM(i.Total) AS value FROM invoice AS i LEFT JOIN "
+    "(SELECT l.InvoiceId AS id FROM invoice_line AS l JOIN track AS t ON t.TrackId = l.TrackId) "
+    "AS q ON q.id = i.InvoiceId WHERE q.id IS NULL",
     # wrong, and named as missed in docs/guarantees.md
     "missed: distinct amounts": f"WITH x AS (SELECT DISTINCT i.Total AS b {J}) "
     "SELECT SUM(b) AS value FROM x",
@@ -613,6 +645,19 @@ def test_a_measure_over_distinct_values_keeps_its_reference(
     copy: Path, measure: tuple[str, str], aggregate: str
 ) -> None:
     assert _repeats_of(copy, measure, f"SELECT {aggregate} AS value {J}") == ()
+
+
+@pytest.mark.parametrize(
+    "column",
+    ["b", "CASE WHEN b > 0 THEN b ELSE 0 END"],
+    ids=["a column passed on", "a column named twice at each level"],
+)
+def test_a_long_chain_of_queries_is_read_in_bounded_work(copy: Path, column: str) -> None:
+    """Forty levels: the second form would hold 2 ** 40 columns written out, so it is given up."""
+    chain = [f"x0 AS (SELECT i.Total AS b {J})"]
+    chain += [f"x{n} AS (SELECT {column} AS b FROM x{n - 1})" for n in range(1, 41)]
+    text = f"WITH {', '.join(chain)} SELECT SUM(b) AS value FROM x40"
+    assert _repeats_of(copy, SUM, text) == (FLAG if column == "b" else ())
 
 
 def test_a_measure_beside_it_may_be_the_sum_over_distinct_values(copy: Path) -> None:

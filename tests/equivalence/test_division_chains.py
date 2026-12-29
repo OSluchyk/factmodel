@@ -145,6 +145,31 @@ def test_a_quotient_of_reals_is_rounded_to_a_real(divisor: str) -> None:
         assert _run(engine, f"SELECT COUNT(*) FROM {REALS} WHERE {over}") == [(1,)]
 
 
+@pytest.mark.parametrize("engine", [e for e in ENGINES if e != "sqlite"])
+@pytest.mark.parametrize(
+    ("number", "whole"),
+    [
+        ("{}", 2),
+        ("-{}", -2),
+        ("({} + 1) * 1", 4),
+        ("COALESCE({}, 0)", 2),
+        ("CASE WHEN {} > 1 THEN {} ELSE 0 END", 2),
+        ("SUM({})", 2),
+        ("SUM({}) OVER (PARTITION BY {})", 2),
+        ("{} > 1", 1),
+    ],
+)
+def test_a_half_is_cast_to_the_even_whole_number(number: str, whole: int, engine: str) -> None:
+    text = number.replace("{}", f"(5 / 2 / {BY_1})")
+    assert _run(engine, f"SELECT CAST({text} AS INTEGER)") == [(whole,)]
+
+
+@pytest.mark.parametrize("engine", [e for e in ENGINES if e != "sqlite"])
+def test_a_divisor_can_return_rows(engine: str) -> None:
+    rows = _run(engine, f"SELECT 3 / UNNEST(ARRAY[1, 2]) / {BY_1}")
+    assert compare.same_rows(rows, [(3,), (1.5,)])
+
+
 @pytest.mark.skipif("FACT_PG_DSN" not in os.environ, reason="needs FACT_PG_DSN")
 def test_an_interval_can_start_a_chain() -> None:
     chain = "(CAST('2026-01-02' AS TIMESTAMP) - CAST('2026-01-01' AS TIMESTAMP)) / 2 / "

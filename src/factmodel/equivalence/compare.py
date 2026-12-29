@@ -91,6 +91,31 @@ def value_query(theirs: exp.Expr) -> exp.Select:
     return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
 
 
+# what sqlglot reads ``UNNEST(...)`` and ``GENERATE_SERIES(...)`` as in a SELECT list
+ROWS = (exp.Unnest, exp.Explode, exp.GenerateSeries)
+# What gives a number made of the numbers inside it. Of VALUES only these arguments do.
+ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod, exp.Neg, exp.Paren, exp.Abs)
+CHOICES = (exp.Coalesce, exp.Nullif, exp.Greatest, exp.Least, exp.Sum, exp.Avg, exp.Min, exp.Max)
+VALUES = {
+    exp.Case: ("ifs", "default"),
+    exp.If: ("true", "false"),
+    exp.Filter: ("this",),
+    exp.Window: ("this",),
+}
+
+
+def _round_as_a_double(node: exp.Expr) -> None:
+    """Where the number of a chain is cast to a whole number, cast it to a double first: 2.5
+    becomes 2 as in DuckDB, and as a decimal PostgreSQL makes it 3."""
+    parent = node.parent
+    while parent is not None and (
+        isinstance(parent, ARITHMETIC + CHOICES) or node.arg_key in VALUES.get(type(parent), ())
+    ):
+        node, parent = parent, parent.parent
+    if isinstance(parent, exp.Cast) and parent.to.is_type(*exp.DataType.INTEGER_TYPES):
+        parent.set("this", exp.cast(node, exp.DType.DOUBLE, copy=False))
+
+
 def _keep_fractions(tree: exp.Expr, sqlite: bool) -> None:
     """Keep the fraction in each chain of divisions that sqlglot leaves as it is.
 
@@ -105,7 +130,8 @@ def _keep_fractions(tree: exp.Expr, sqlite: bool) -> None:
     divided by a REAL is rounded to a REAL. There ``COALESCE`` with ``NULLIF(1.0, 1.0)``, a
     decimal that is NULL, makes a whole number a decimal and leaves a REAL, a double and a
     decimal what they are. It stands around the divisor, because the number before it may be an
-    interval. SQLite has one type with a fraction, so a factor of 1.0 does it."""
+    interval. SQLite has one type with a fraction, so a factor of 1.0 does it; so it has to on
+    PostgreSQL for a divisor that returns rows, which ``COALESCE`` refuses."""
     real = exp.DataType.REAL_TYPES
     for first in list(tree.find_all(exp.Div)):
         if isinstance(first.this, exp.Div) or first.args.get("typed"):  # typed: as the engine does
@@ -116,7 +142,7 @@ def _keep_fractions(tree: exp.Expr, sqlite: bool) -> None:
         while isinstance(node.parent, exp.Div) and node.arg_key == "this":
             node = node.parent
             if node.expression.is_type(*real):
-                if sqlite:
+                if sqlite or first.expression.find(*ROWS):
                     # on the right, so that ``a % 5 / 2`` stays grouped as it is
                     one = exp.Literal.number("1.0")
                     first.set("this", exp.Mul(this=first.this, expression=one))
@@ -125,6 +151,8 @@ def _keep_fractions(tree: exp.Expr, sqlite: bool) -> None:
                     none = exp.Nullif(this=one, expression=one.copy())
                     divisor = exp.Coalesce(this=first.expression, expressions=[none])
                     first.set("expression", divisor)
+                if not sqlite:
+                    _round_as_a_double(node)
                 break
 
 

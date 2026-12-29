@@ -10,6 +10,20 @@ Standard views read by every flavour: ``TABLES``, ``COLUMNS`` (required), ``TABL
 extra files its engine has; engines without a flavour use ``generic``. Whether a key is enforced
 is the engine's value: the views do not say whether it was switched off (D-028).
 
+The ``table_type`` of a ``TABLES`` row, in any letter case, gives the object type:
+
+- ``table``: ``BASE TABLE``, ``TABLE``, ``SNAPSHOT``, ``CLONE``, ``MANAGED``,
+  ``MANAGED_SHALLOW_CLONE``, ``STREAMING_TABLE``, ``EVENT TABLE``;
+- ``view``: ``VIEW``;
+- ``materialized_view``: ``MATERIALIZED VIEW``, ``MATERIALIZED_VIEW``;
+- ``external``: ``EXTERNAL``, ``EXTERNAL TABLE``, ``EXTERNAL_SHALLOW_CLONE``, ``FOREIGN``,
+  ``FOREIGN TABLE``.
+
+Any other kind stops the read. So does a temporary table (``TEMPORARY TABLE``, ``LOCAL
+TEMPORARY``): it belongs to a session, not to the catalog. Export again from a session that has
+no temporary table, or take its row out of ``TABLES`` and its rows out of the other views, as a
+key could otherwise name a table the snapshot does not hold.
+
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
 found, and both keys of a name used twice in one schema with two targets (the views do not say
@@ -56,9 +70,16 @@ OBJECT_TYPES = {
     "TABLE": "table",
     "SNAPSHOT": "table",
     "CLONE": "table",
+    "MANAGED": "table",
+    "MANAGED_SHALLOW_CLONE": "table",
+    "STREAMING_TABLE": "table",
+    "EVENT TABLE": "table",
     "VIEW": "view",
     "MATERIALIZED VIEW": "materialized_view",
+    "MATERIALIZED_VIEW": "materialized_view",
     "EXTERNAL": "external",
+    "EXTERNAL TABLE": "external",
+    "EXTERNAL_SHALLOW_CLONE": "external",
     "FOREIGN": "external",
     "FOREIGN TABLE": "external",
 }

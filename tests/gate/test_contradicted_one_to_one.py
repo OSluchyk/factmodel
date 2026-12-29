@@ -362,18 +362,17 @@ def test_equal_counts_where_both_ends_repeat_pass(root: Path) -> None:
     assert _codes(root) == [] and _not_checked(root) == []
 
 
-def test_a_stated_allowance_met_by_the_fan_out_proves_nothing(root: Path) -> None:
-    """Two source rows and two target rows of one key, with two repeated rows stated (D-056). The
-    generated probes count 2 and 2 and are both in range, and each target row meets two source
-    rows. Only ``max_fan_out`` or ``repeated_rows`` of the result says so."""
-    stated = {"repeated_rows": 2, "reason": "Known."}
-    _declare(root, LINE, "to-invoice", expected=stated)
+def _generated(root: Path, lines: list[int], invoices: list[int]) -> dict[str, int]:
+    """The counts of the two probes ``fact probe generate`` writes for the join, with two repeated
+    rows stated (D-056), over these keys. Both results are in range."""
+    _declare(root, LINE, "to-invoice", expected={"repeated_rows": 2, "reason": "Known."})
     model = load_model(root)
     docs, _ = generate(model.entities, model.sources, {"chinook-sqlite": "sqlite"})
     db = sqlite3.connect(":memory:")
-    for name in ("invoice_line", "invoice"):
-        db.execute(f'CREATE TABLE "{model.entities[name].physical_name}" (InvoiceId INTEGER)')
-        db.execute(f'INSERT INTO "{model.entities[name].physical_name}" VALUES (1), (1)')
+    for name, keys in (("invoice_line", lines), ("invoice", invoices)):
+        table = model.entities[name].physical_name
+        db.execute(f'CREATE TABLE "{table}" (InvoiceId INTEGER)')
+        db.executemany(f'INSERT INTO "{table}" VALUES (?)', [(k,) for k in keys])
     counts: dict[str, int] = {}
     for doc in docs:
         if doc["fact"] == JOIN:
@@ -382,11 +381,29 @@ def test_a_stated_allowance_met_by_the_fan_out_proves_nothing(root: Path) -> Non
             assert in_range(probe, found) is True
             counts |= found
     db.close()
+    return counts
+
+
+def test_a_stated_allowance_met_by_the_fan_out_proves_nothing(root: Path) -> None:
+    """Two source rows and two target rows of one key: 2 and 2 are matched, and each target row
+    meets two source rows. Only ``max_fan_out`` or ``repeated_rows`` of the result says so."""
+    counts = _generated(root, [1, 1], [1, 1])
     assert (counts["source_rows"], counts["target_rows"]) == (2, 2)
     assert (counts["orphans_left"], counts["orphans_right"]) == (0, 0)
     assert (counts["max_fan_out"], counts["repeated_rows"]) == (2, 2)
     _counts(root, **{key: counts[key] for key in build.JOIN_COUNTS})
     assert _issues(root) == []
+
+
+def test_the_proof_says_at_most_one_and_not_exactly_one(root: Path) -> None:
+    """One line and two invoices: 1 and 1 are matched and no row is repeated, so the counts prove
+    the promise. The second invoice meets no line, which ``one_to_one`` allows."""
+    counts = _generated(root, [1], [1, 2])
+    assert counts["source_rows"] - counts["orphans_left"] == 1
+    assert (counts["target_rows"], counts["orphans_right"]) == (2, 1)
+    assert (counts["max_fan_out"], counts["repeated_rows"]) == (1, 0)
+    _counts(root, **{key: counts[key] for key in build.JOIN_COUNTS})
+    assert _issues(root) == [] and _not_checked(root) == []
 
 
 def test_the_examples_have_no_new_line() -> None:

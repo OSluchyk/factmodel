@@ -819,7 +819,7 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{OTHER_GRAIN}::test_a_draft_is_not_stopped_and_fact_status_lists_it",
     ],
     (
-        "That a join declared `one_to_one` meets one source row for each target row.",
+        "That a join declared `one_to_one` meets at most one source row for each target row.",
         "The gate compares this promise only with the counts of the `join_match` record "
         "that speaks for the relationship (D-074). A relationship without usable counts is "
         "not checked: a `not checked` line names it for a `reviewed` layer. Equal counts "
@@ -838,6 +838,7 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{ONE_TO_ONE}::test_counts_that_cannot_be_compared_are_named_and_stop_nothing",
         f"{ONE_TO_ONE}::test_equal_counts_where_both_ends_repeat_pass",
         f"{ONE_TO_ONE}::test_a_stated_allowance_met_by_the_fan_out_proves_nothing",
+        f"{ONE_TO_ONE}::test_the_proof_says_at_most_one_and_not_exactly_one",
         f"{ONE_TO_ONE}::test_it_stops_no_true_declaration_and_equal_counts_prove_it_only_with_a_fan_out",
         f"{ONE_TO_ONE}::test_a_draft_is_not_stopped_and_fact_status_names_the_join",
     ],

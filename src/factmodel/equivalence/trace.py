@@ -751,6 +751,24 @@ def _still_repeating(
     return out
 
 
+def _sums_its_own_rows(
+    aggregate: tuple[Any, frozenset[Column]],
+    wanted: list[tuple[Measure, list[tuple[Any, frozenset[Column]]]]],
+    joins: list[fan_out.Edge],
+) -> bool:
+    """Whether an aggregate is the declared one of a measure that is no formula, over fields of
+    the entity of that measure's grain, whose rows the joins do not repeat. The aggregate then
+    adds each value once, whatever formula at another grain holds it too."""
+    columns = aggregate[1]
+    return any(
+        measure.aggregation != "none"
+        and aggregate in aggregates
+        and {entity for entity, _ in columns} == {measure.grain.entity}
+        and not fan_out.repeating(measure.grain.entity, joins)
+        for measure, aggregates in wanted
+    )
+
+
 def _repeated(
     scopes: list[Scope], resolver: _Resolver, names: _Names, layer: Layer, model: Model
 ) -> tuple[str, ...]:
@@ -763,9 +781,10 @@ def _repeated(
     repeats nothing. A join that states source rows known to meet more than one target row
     repeats the rows of its source too (D-056), unless this SELECT keeps the target to one row
     for each value the join holds it equal to, or per group, by a key the model does not say
-    repeats (``_keys``). Anything else (another derived
-    table, a table of an outer query, COUNT(*), one entity named twice) is not evaluated and
-    never reported."""
+    repeats (``_keys``). A formula is not reported for an aggregate that a measure of its own
+    declares at a grain nothing repeats here (``_sums_its_own_rows``). Anything else (another
+    derived table, a table of an outer query, COUNT(*), one entity named twice) is not
+    evaluated and never reported."""
     wanted = [(m, _aggregates(m, names)) for m in layer.measures or [] if fan_out.row_sensitive(m)]
     candidates, _ = fan_out.edges(model, layer.join_names)
     conditions: dict[str, list[str] | None] = {}
@@ -861,8 +880,11 @@ def _repeated(
                 s.alias_or_name.lower() for s in select.selects if any(n is node for n in s.walk())
             )
             joins = again if _summed_again(scope, scopes, outputs) else alone
+            own_rows = _sums_its_own_rows((kind, columns), wanted, joins)
             for measure, aggregates in wanted:
                 if (kind, columns) not in aggregates or measure.grain.entity not in entities:
+                    continue
+                if own_rows and measure.aggregation == "none":
                     continue
                 refs = fan_out.repeating(measure.grain.entity, joins)
                 if refs:

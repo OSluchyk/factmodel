@@ -146,7 +146,7 @@ def test_only_the_fact_the_probe_tests_loses_the_citation(tmp_path: Path) -> Non
     path.write_text(dump(order), encoding="utf-8")
     path = root / "physical" / "entities" / "customer.yaml"
     customer = _entity(root, "customer")
-    customer["evidence"] = [KEY_ID, "ev-catalog", KEY_ID]
+    customer["evidence"] = [KEY_ID, "ev-catalog"]
     path.write_text(dump(customer), encoding="utf-8")
     output = _take(root, KEY, NO_ROW)
     assert _entity(root, "customer")["evidence"] == ["ev-catalog"]

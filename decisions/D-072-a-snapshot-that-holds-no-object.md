@@ -27,10 +27,10 @@ Three ways were open: write nothing and exit 1; write the file but leave `curren
 - A wrong database that holds one table or view is still written, and its pin is set.
 - An empty snapshot file that a model already holds is not removed, and `fact sync` and `fact draft` read it as before. The schema of a snapshot still allows an empty list of objects.
 - The empty file that SQLite makes on connecting stays where it was made.
-- The places of statements a `git` source could not read are printed with the refusal, at most ten, because no snapshot is left that lists them. The schema leaves the values of `extensions` open, so a value there that is not a list of texts is not printed.
+- The places of statements a `git` source could not read are printed with the refusal, at most ten, because no snapshot is left that lists them. Of the response of another adapter nothing is printed: the schema leaves the values of `extensions` open, so a text there can hold a line of its own.
 
 ## Evidence
 
-- `tests/adapters/test_snapshot_with_no_object.py`: SQLite, DuckDB, PostgreSQL, an export and a `git` source with no object each exit 1 with the files of the model unchanged; an empty snapshot of the day is not taken up; a password in the connection string is not printed; one view is enough to be written; an adapter that gives no `source`, or another value where the `git` adapter lists statements, is refused with the same text.
+- `tests/adapters/test_snapshot_with_no_object.py`: SQLite, DuckDB, PostgreSQL, an export and a `git` source with no object each exit 1 with the files of the model unchanged; an empty snapshot of the day is not taken up; a password in the connection string is not printed; one view is enough to be written; an adapter of another package that gives no `source`, or any value where the `git` adapter lists statements, is refused with the same text and nothing more.
 - On a copy of the Chinook example with `sqlite:///chinok.db`: exit 1, no file, `current_pin` stays `sqlite:chinook@2026-10-23`. Before: `wrote ... (0 objects)`, exit 0, the pin moved.
 - Maintainer decision, 2026-12-28: the first of the three ways.

@@ -273,12 +273,29 @@ def test_an_adapter_that_gives_no_source(root: Path, monkeypatch: pytest.MonkeyP
 
 @pytest.mark.parametrize(
     "value",
-    [{"count": 1}, 3, True, "a.sql:1", [1, 2], ["a.sql:1", None], [{"path": "a.sql"}], [], None],
+    [
+        {"count": 1},
+        3,
+        True,
+        "a.sql:1",
+        [1, 2],
+        ["a.sql:1", None],
+        [{"path": "a.sql"}],
+        [],
+        None,
+        # texts, as the git adapter writes, that would print a line of their own
+        ["a:1\nwrote fake (1 object)"],
+        ["a:1\rwrote fake (1 object)"],
+        ["a:1\u2028unchanged fake (1 object)"],
+        ["\x1b[2Ka:1"],
+        ["a.sql:1"],
+    ],
     ids=repr,
 )
-def test_an_adapter_with_another_value_for_the_statements_not_read(
+def test_an_adapter_with_a_value_for_the_statements_not_read(
     root: Path, monkeypatch: pytest.MonkeyPatch, value: Any
 ) -> None:
+    """Only the line of the git adapter is printed: nothing of another response is."""
     extensions = {"statements_not_read": value}
     _plugin(root, monkeypatch, source="chinook-sqlite", extensions=extensions)
     assert _refused(root, "chinook-sqlite") == []

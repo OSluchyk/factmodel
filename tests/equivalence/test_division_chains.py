@@ -7,6 +7,7 @@ runs over whole numbers on three engines, and its row is compared with the value
 
 import os
 import sqlite3
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -92,6 +93,8 @@ AROUND = [
     (f"ROUND(i / 5 / {BY_2}, 1)", 1.2),
     (f"ROUND(SUM(i) / COUNT(*) / {BY_2}, 1)", 6),
     (f"(n / 2 / {BY_2}) % 2", 0.625),
+    ("ROUND(12 / 5 / CAST(2 AS REAL), 1)", 1.2),
+    ("ROUND(COUNT(*) / 4 / CAST(2 AS DOUBLE), 3)", 0.125),
 ]
 
 
@@ -124,6 +127,30 @@ def test_a_chain_of_reals_stays_a_real(engine: str) -> None:
     assert _run(engine, f"{sql}{TYPED}) AS u") == [(True,)]
 
 
+REALS = "(SELECT CAST(1000 AS REAL) AS r, CAST(3 AS REAL) AS x) AS real_t"
+BY_1 = "CAST(1 AS DECIMAL(10, 2))"
+
+
+@pytest.mark.parametrize("divisor", [BY_1, "CAST(1 AS DOUBLE)", "CAST(1 AS REAL)"])
+def test_a_quotient_of_reals_is_rounded_to_a_real(divisor: str) -> None:
+    """As DuckDB has it: 1000 / 3 is 333.33334, a number that a REAL holds."""
+    ((value,),) = _run("duckdb", f"SELECT CAST(r / x AS DOUBLE) FROM {REALS}")
+    assert value > 333.33334
+    for engine in ("duckdb", *(["postgres"] if "FACT_PG_DSN" in os.environ else [])):
+        chain = f"r / x / {divisor}"
+        assert compare.same_rows(
+            _run(engine, f"SELECT CAST({chain} AS DOUBLE) FROM {REALS}"), [(value,)]
+        )
+        over = f"{chain} > CAST(333.33334 AS DOUBLE)"
+        assert _run(engine, f"SELECT COUNT(*) FROM {REALS} WHERE {over}") == [(1,)]
+
+
+@pytest.mark.skipif("FACT_PG_DSN" not in os.environ, reason="needs FACT_PG_DSN")
+def test_an_interval_can_start_a_chain() -> None:
+    chain = "(CAST('2026-01-02' AS TIMESTAMP) - CAST('2026-01-01' AS TIMESTAMP)) / 2 / "
+    assert _run("postgres", f"SELECT {chain}CAST(3 AS DECIMAL(10, 2))") == [(timedelta(hours=4),)]
+
+
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_double_keeps_its_digits(engine: str) -> None:
     rows = _run(engine, f"SELECT d / 1 / CAST(1 AS DECIMAL(10, 2)) FROM {TYPED}")
@@ -143,15 +170,15 @@ def test_a_long_chain_renders(start: str, length: int, engine: str) -> None:
     assert compare.same_rows(rows, [(1.5,)])
 
 
-def test_only_a_chain_that_needs_it_gets_a_factor() -> None:
+def test_only_a_chain_that_needs_it_gets_another_text() -> None:
     def text(sql: str, dialect: str) -> str:
         return compare.render(compare.bind(f"SELECT {sql} AS x", {}), dialect)
 
     by_b = 'CAST("b" AS DECIMAL(10, 2))'
-    assert text(f"a / 2 / {D}", "postgres") == f'SELECT "a" * 1.0 / 2 / {by_b} AS "x"'
-    by_double = 'CAST("b" AS DOUBLE PRECISION)'
-    assert text("a / 2 / CAST(b AS DOUBLE)", "postgres") == (
-        f'SELECT "a" * CAST(1 AS REAL) / 2 / {by_double} AS "x"'
+    two = "COALESCE(2, NULLIF(1.0, 1.0))"
+    assert text(f"a / 2 / {D}", "postgres") == f'SELECT "a" / {two} / {by_b} AS "x"'
+    assert text("a / 2 / CAST(b AS DOUBLE)", "sqlite") == (
+        'SELECT "a" * 1.0 / 2 / CAST("b" AS REAL) AS "x"'
     )
     assert text(f"a / {D} / {D}", "postgres") == f'SELECT "a" / {by_b} / {by_b} AS "x"'
     assert text(f"a / 2 / {D}", "duckdb") == f'SELECT "a" / 2 / {by_b} AS "x"'

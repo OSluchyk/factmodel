@@ -143,7 +143,12 @@ def test_run_takes_its_defaults(shop: Path) -> None:
     assert path.name == f"shop@{header['ran_on']}.jsonl"
 
 
-def test_run_refuses_a_pin_the_source_gives_before_it_queries(shop: Path) -> None:
+def test_run_refuses_a_pin_the_source_gives_before_it_queries(
+    shop: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # no query can succeed, so a check after the queries would give another line
+    missing = shop.parent / "no-such-folder" / "shop.db"
+    monkeypatch.setenv("FACT_TEST_SHOP_DSN", f"sqlite:///{missing}")
     source = shop / "sources" / "shop.yaml"
     source.write_text(source.read_text(encoding="utf-8") + "location: |\n  shop\n", "utf-8")
     before = _files(shop)
@@ -152,5 +157,6 @@ def test_run_refuses_a_pin_the_source_gives_before_it_queries(shop: Path) -> Non
     assert result.stdout == ""
     (line,) = result.stderr.splitlines()
     assert line.startswith("source shop: ")
+    assert line.endswith("; no probe run, no file written")
     assert repr("sqlite:shop\n@2026-10-23") in line
     assert _files(shop) == before

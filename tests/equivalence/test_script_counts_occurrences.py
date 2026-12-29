@@ -5,6 +5,7 @@ SQLite, DuckDB and PostgreSQL, ``fact equivalence run --results`` beside a local
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -629,10 +630,16 @@ OTHER_TYPES = {
         "list-zero": ("[CAST('-0' AS DOUBLE)]", "[CAST(0 AS DOUBLE)]", "fail", "error"),
         "json": ("CAST('1.0' AS JSON)", "CAST('1.00' AS JSON)", "pass", "error"),
         "json-rest": ("1 AS n, CAST('1' AS JSON)", "2 AS n, CAST('1' AS JSON)", "fail", "fail"),
-        "union-same": (f"CAST(1 AS {UNION})", f"CAST(1 AS {UNION})", "pass", "pass"),
+        "union-same": (f"CAST(1 AS {UNION})", f"CAST(1 AS {UNION})", "pass", "error"),
         "union-member": (f"CAST(1 AS {UNION})", f"CAST('1' AS {UNION})", "fail", "error"),
         "union-list": (f"[CAST(1 AS {UNION})]", f"[CAST('1' AS {UNION})]", "fail", "error"),
         "union-null": (f"CAST('NULL' AS {UNION})", f"CAST(NULL AS {UNION})", "fail", "error"),
+        "union-in-key": (
+            f"MAP([ROW(CAST(1 AS {UNION}))], [1])",
+            f"MAP([ROW(CAST('1' AS {UNION}))], [1])",
+            "fail",
+            "error",
+        ),
         "variant": ("CAST(1 AS VARIANT)", "CAST('1' AS VARIANT)", "fail", "error"),
         "variant-date": (
             "CAST(DATE '2024-01-01' AS VARIANT)",
@@ -702,37 +709,30 @@ def test_a_value_of_another_type_is_the_same_or_not_told(
         assert (details[name] == harness.WRITTEN_DIFFERS) is (outcome == "error")
 
 
-@pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
-@pytest.mark.parametrize("table", ["fact_consumer", "fact_reference", "fact_side"])
-def test_a_table_with_a_name_of_the_script_is_read(
-    tmp_path: Path, dialect: str, table: str
-) -> None:
-    """The names the query gives its parts hide no table of the model."""
-    from sqlalchemy import create_engine
+def test_the_names_of_the_query_are_no_names_of_a_table(dialect: str) -> None:
+    """A table with the name of a part of the query would be hidden by it, so each name is made
+    from the SQL of the two sides."""
+    sides = [sqlglot.parse_one(q) for q in ("SELECT COUNT(*) AS n FROM consumer", "VALUES (3)")]
+    query = compare.count_query(sides[0], sides[1], "same_rows", dialect)
+    names = {cte.alias for cte in query.find_all(sqlglot.exp.CTE)}
+    assert len(names) == 3
+    assert all(re.fullmatch("(consumer|reference|side)_[0-9a-f]{16}", name) for name in names)
 
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
+def test_the_output_is_read_by_the_dialect_of_its_script(tmp_path: Path, dialect: str) -> None:
+    """``run --results`` names no source: the source of the layer is SQLite."""
+    names = ["ms-rows", "ms-reorder", "xw-cols-rows"]
     url = _engine(tmp_path, dialect)
-    counted = sqlglot.parse_one(f"SELECT COUNT(*) AS n FROM {table}")
-    values = sqlglot.parse_one(f"VALUES ((SELECT COUNT(*) FROM {table}))")
-    three = sqlglot.parse_one("SELECT 3 AS n")
-    engine = create_engine(url)
-    with engine.connect() as conn:  # nothing is committed
-        if dialect == "postgres":
-            conn.exec_driver_sql("CREATE SCHEMA script_names")
-            conn.exec_driver_sql("SET LOCAL search_path = script_names")
-        conn.exec_driver_sql(f"CREATE TABLE {table} (x INTEGER)")
-        conn.exec_driver_sql(f"INSERT INTO {table} VALUES (1), (2), (3)")
-        for mine, theirs in (
-            (counted, three),
-            (three, counted),
-            (counted, counted),
-            (values, three),
-        ):
-            query = compare.count_query(mine, theirs, "same_rows", dialect)
-            found = conn.exec_driver_sql(compare.render(query, dialect)).one()
-            assert tuple(found)[:2] == (1, 1) and not any(tuple(found)[2:])
-        conn.rollback()
-        engine.dispose()
+    root = _model(tmp_path, names)
+    results = _output(root, dialect, url)
+    args = ["equivalence", "run", "--root", str(root), "--layer", LAYER, "--date", DAY]
+    runner.invoke(app, [*args, "--results", str(results)])
+    last = json.loads((root / harness.LAST_RUN).read_text(encoding="utf-8"))["layers"][LAYER]
+    found = {k: v["outcome"] for k, v in last["items"].items()}
+    assert found == {name: ITEMS[name][3] for name in names}
 
 
 def _write_reads(

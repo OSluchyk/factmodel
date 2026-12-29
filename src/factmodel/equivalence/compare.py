@@ -1,5 +1,6 @@
 """Bind layer SQL to physical names, normalise it, and compare result sets."""
 
+import hashlib
 import math
 import string
 from collections import Counter
@@ -114,22 +115,20 @@ _KNOWN = {
 }
 # The engines with values of other types; SQLite has none.
 WRITES = frozenset(_KNOWN)
-# DuckDB writes the number 1 and the text '1' alike in a UNION and in a VARIANT. JSON keeps the name
-# of the member of a UNION, and nothing says what a VARIANT, or the UNION that is a key of a MAP,
-# holds: {side} makes such a value differ from every value of the other side.
+# DuckDB writes the number 1 and the text '1' alike in a UNION and in a VARIANT, so the same text
+# proves nothing there: {side} makes such a value differ from every value of the other side.
 _DUCKDB_WRITTEN = (
-    "CASE WHEN STRPOS(TYPEOF({0}), 'VARIANT') > 0 OR STRPOS(TYPEOF({0}), 'MAP(UNION') > 0 "
+    "CASE WHEN STRPOS(TYPEOF({0}), 'VARIANT') > 0 OR STRPOS(TYPEOF({0}), 'UNION(') > 0 "
     "THEN CASE WHEN {0} IS NULL THEN NULL ELSE '{side}' END "
     "ELSE CONCAT(CAST({0} AS TEXT), ' ', CAST(TO_JSON({0}) AS TEXT)) END"
 )
 
 
-def _free(name: str, *trees: exp.Expr) -> str:
-    """A name for a WITH that the SQL of no tree holds: a table of that name would be hidden."""
-    held = " ".join(tree.sql() for tree in trees).lower()
-    while name in held:
-        name += "_"
-    return name
+def _name(part: str, *trees: exp.Expr) -> str:
+    """A name for a WITH, made from the SQL beside it: a table of that name would be hidden, also
+    one that only a macro of the engine reads."""
+    held = "\n".join(tree.sql() for tree in trees)
+    return f"{part}_{hashlib.sha256(held.encode()).hexdigest()[:16]}"
 
 
 def _wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
@@ -138,7 +137,7 @@ def _wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
     a local run has it."""
     inner = source.copy()
     if not isinstance(source, exp.Select | exp.SetOperation):
-        name = _free("fact_side", source)
+        name = _name("side", source)
         inner = exp.select(exp.Star()).from_(name).with_(name, as_=inner)
     return exp.Subquery(this=inner, alias=exp.TableAlias(this=exp.to_identifier(alias)))
 
@@ -228,8 +227,8 @@ def count_query(
         return exp.alias_(count(only, "d"), name)
 
     # each side is read once
-    consumer = _free("fact_consumer", mine, theirs)
-    reference = _free("fact_reference", mine, theirs)
+    consumer = _name("consumer", mine, theirs)
+    reference = _name("reference", mine, theirs)
     by = [f"k{i}" for i in range(len(keys))]
     query = exp.select(
         exp.alias_(count(exp.select(exp.Star()).from_(consumer), "c"), "consumer_rows"),

@@ -26,6 +26,8 @@ from factmodel.model import joins
         ("a.x.y = a.z", [("a.x.y", "a", "x.y"), ("a.z", "a", "z")]),
         ("a.x-y = a.z", [("a.x-y", "a", "x-y"), ("a.z", "a", "z")]),
         ("a.x:y = a.@z", [("a.x:y", "a", "x:y"), ("a.@z", "a", "@z")]),
+        ("a.x = a.pct(90)", [("a.x", "a", "x"), ("a.pct(90)", "a", "pct(90)")]),
+        ("a.x = lower(trim(a.y))", [("a.x", "a", "x"), ("a.y", "a", "y")]),
         ("a.x# = a.y#", [("a.x#", "a", "x#"), ("a.y#", "a", "y#")]),
         ("a.select = a.from", [("a.select", "a", "select"), ("a.from", "a", "from")]),
         ("a.b.c's = a.x.y", [("a.b.c's", "a", "b.c's"), ("a.x.y", "a", "x.y")]),

@@ -16,8 +16,8 @@ from sqlglot.errors import ParseError, TokenError
 
 _SIDE = r"[^\s=]+\.[^\s=]+"
 EQUALITY = re.compile(rf"^{_SIDE} = {_SIDE}( AND {_SIDE} = {_SIDE})*$")
-# what a literal or a call holds, a quote, a parenthesis or a number with a point, and a semicolon
-_MORE = re.compile(r"['\"();]|(?<!\S)[-+]?\d+\.\d+(e[-+]?\d+)?(?!\S)", re.IGNORECASE)
+# what a literal or the call of a column holds, and a semicolon; a field may be named pct(90)
+_MORE = re.compile(r"['\";]|\([^()]*\.|(?<!\S)[-+]?\d+\.\d+(e[-+]?\d+)?(?!\S)", re.IGNORECASE)
 
 
 class JoinError(ValueError):
@@ -76,8 +76,8 @@ class Predicate:
 
 
 def predicate(text: str) -> Predicate:
-    """Read a predicate; the only place that knows both of its forms. The equality form need not
-    be SQL, so it is never parsed. In any other the parsed tree says what is a column: a function,
+    """Read a predicate; the only place that knows both of its forms. The names in
+    the equality form need not be SQL, so its columns are its sides. In the other form the parsed tree says what is a column: a function,
     a literal or a comment that reads like one is none, and quotes do not hide one."""
     if not parse(text, "predicate").expression:
         sides = []

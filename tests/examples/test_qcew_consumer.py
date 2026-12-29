@@ -227,6 +227,17 @@ def test_a_predicate_with_or_frees_no_row_from_the_other_conditions(
     assert answer[-2:] == (7, 1)
 
 
+def test_a_field_name_that_sql_does_not_read_stays_as_written(consumer: tuple[Any, Any]) -> None:
+    compile_request, layer = consumer
+    text = "qtrly.select = qtrly.own_code"
+    concepts = [
+        c.model_copy(update={"predicate": text}) if c.id == "disclosed" else c
+        for c in layer.concepts
+    ]
+    sql = compile_request(_request(), layer.model_copy(update={"concepts": concepts}))
+    assert f"{text}) AS value" in sql
+
+
 def test_cbsa_kind_agrees_with_the_titles_of_the_committed_area_list(
     consumer: tuple[Any, Any],
 ) -> None:

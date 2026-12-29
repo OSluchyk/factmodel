@@ -127,7 +127,11 @@ def _checked_level(request: dict[str, Any], layer: Any, geography: str, annual: 
 def _condition(predicate: str) -> str:
     """The predicate as one condition among others. An OR at its top would free a row from the
     conditions beside it, and a comment or a semicolon would cut them off."""
-    statements = [s for s in sqlglot.parse(predicate) if s and not isinstance(s, exp.Semicolon)]
+    try:
+        parsed = sqlglot.parse(predicate)
+    except sqlglot.ParseError:
+        return predicate  # two fields compared, one with a name such as select
+    statements = [s for s in parsed if s and not isinstance(s, exp.Semicolon)]
     if len(statements) != 1 or isinstance(statements[0], exp.Alias):
         raise ValueError(f"the predicate {predicate!r} is not one condition")
     tree = statements[0]

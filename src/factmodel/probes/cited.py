@@ -154,7 +154,7 @@ OTHER_QUERY = (
 NOT_WRITTEN = (
     "fact probe generate wrote this probe before and writes none now, by the same rule: {}"
 )
-BESIDE = "it is no result of the probe now, and the newer citation beside it is not judged"
+BESIDE = "it is no result of the probe now, and the other citation beside it is not judged"
 KEY_GONE = "the key gets no probe now"
 SHARED = "it holds for some of the facts whose probes have this ID, and not for all: {}"
 ELSEWHERE = "it measured {}, and it is cited on {}"

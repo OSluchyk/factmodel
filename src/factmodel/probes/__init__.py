@@ -494,7 +494,7 @@ def _tie_keys(entity: Entity) -> list[str]:
 
 def unchecked_rule_doc(entity: Entity, dialect: str) -> dict[str, Any] | None:
     """The ``current_row_ties`` probe of an entity as the releases up to 0.9.0 wrote it, with no
-    check of the names in the rule; None when they wrote none either."""
+    check of the names in the rule; None when they wrote none for a valid model."""
     rule, keys = entity.keys.current_row_rule, _tie_keys(entity)
     try:
         condition = sqlglot.condition(rule, dialect=dialect) if rule and keys else None

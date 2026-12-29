@@ -1,0 +1,141 @@
+"""A header value that the evidence schema refuses stops the command before it writes.
+
+``fact probe run`` wrote ``--environment``, ``--data-quality`` and ``--date`` into the header of
+its results file as they were typed, and ``fact probe intake`` copied the header into each
+evidence record. A value the schema refuses gave one record per probe that does not load, with
+exit 0 from both commands. Now each of them names the key and the value and writes nothing.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner, Result
+
+from factmodel import vocabulary
+from factmodel.cli import app
+from tests.probes.helpers import EXPECTED, build_model, create_sqlite
+
+runner = CliRunner()
+HEADER = {
+    "source": "shop",
+    "pin": "sqlite:shop@2026-10-23",
+    "environment": "local",
+    "data_quality": "synthetic",
+    "ran_on": "2026-10-23",
+}
+REFUSED = [
+    ("environment", "Prod EU"),
+    ("data_quality", "prod"),
+    ("ran_on", "23.10.2026"),
+    ("pin", "nopin"),
+    ("source", "Chinook SQLite"),
+    # what `$` of a pattern lets through at the end of a text
+    ("environment", "prod\n"),
+    ("ran_on", "2026-10-23\n"),
+]
+OPTIONS = {"--environment": "local", "--data-quality": "synthetic", "--date": "2026-10-23"}
+REFUSED_OPTIONS = [
+    ("--environment", "Prod EU"),
+    ("--environment", ""),
+    ("--data-quality", "prod"),
+    ("--date", "23.10.2026"),
+]
+
+
+@pytest.fixture
+def shop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = build_model(tmp_path)
+    monkeypatch.setenv("FACT_TEST_SHOP_DSN", create_sqlite(tmp_path / "shop.db"))
+    assert runner.invoke(app, ["probe", "generate", "--root", str(root)]).exit_code == 0
+    return root
+
+
+def _files(root: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+def _intake(root: Path, header: dict[str, str]) -> tuple[Result, Path]:
+    path = root.parent / "results.jsonl"
+    lines = [header, *({"probe": p, "measurement": m} for p, m in EXPECTED.items())]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    return runner.invoke(app, ["probe", "intake", "--root", str(root), str(path)]), path
+
+
+def _run(root: Path, **changed: str) -> Result:
+    options = {**OPTIONS, **changed}
+    call = ["probe", "run", "--root", str(root), "--source", "shop"]
+    return runner.invoke(app, [*call, *(part for pair in options.items() for part in pair)])
+
+
+@pytest.mark.parametrize(("key", "value"), REFUSED)
+def test_intake_stops_on_a_header_value_the_schema_refuses(
+    shop: Path, key: str, value: str
+) -> None:
+    before = _files(shop)
+    result, path = _intake(shop, {**HEADER, key: value})
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    (line,) = result.stderr.splitlines()
+    assert line.startswith(f"{path}: ")
+    assert f"{key} {value!r}" in line
+    assert _files(shop) == before
+
+
+def test_intake_names_every_refused_header_value_in_one_run(shop: Path) -> None:
+    before = _files(shop)
+    result, _ = _intake(shop, {**HEADER, "environment": "Prod EU", "data_quality": "prod"})
+    assert result.exit_code == 1
+    assert "environment 'Prod EU'" in result.stderr
+    assert "data_quality 'prod'" in result.stderr
+    assert "ran_on" not in result.stderr
+    assert _files(shop) == before
+
+
+def test_intake_still_names_a_missing_header_key_first(shop: Path) -> None:
+    header = {k: v for k, v in HEADER.items() if k != "pin"} | {"environment": "Prod EU"}
+    result, path = _intake(shop, header)
+    assert result.exit_code == 1
+    assert result.stderr == f"{path}: the header line lacks ['pin']\n"
+
+
+@pytest.mark.parametrize("quality", vocabulary.load()["data_quality"])
+def test_intake_takes_each_data_quality_of_the_vocabulary(shop: Path, quality: str) -> None:
+    result, _ = _intake(shop, {**HEADER, "data_quality": quality})
+    assert result.exit_code == 0, result.output
+    assert (shop / "evidence" / "probes" / "row-count-order@2026-10-23.yaml").is_file()
+
+
+@pytest.mark.parametrize("database", ["there", "not there"])
+@pytest.mark.parametrize(("option", "value"), REFUSED_OPTIONS)
+def test_run_refuses_an_option_value_before_it_queries(
+    shop: Path, monkeypatch: pytest.MonkeyPatch, option: str, value: str, database: str
+) -> None:
+    if database == "not there":
+        missing = shop.parent / "no-such-folder" / "shop.db"
+        monkeypatch.setenv("FACT_TEST_SHOP_DSN", f"sqlite:///{missing}")
+    before = _files(shop)
+    result = _run(shop, **{option: value})
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    (line,) = result.stderr.splitlines()
+    assert line.startswith(f"{option} {value!r}")
+    assert _files(shop) == before
+
+
+def test_run_names_every_refused_option(shop: Path) -> None:
+    result = _run(shop, **{"--environment": "Prod EU", "--date": "23.10.2026"})
+    assert result.exit_code == 2
+    assert [line.split(" ", 1)[0] for line in result.stderr.splitlines()] == [
+        "--environment",
+        "--date",
+    ]
+
+
+def test_run_takes_its_defaults(shop: Path) -> None:
+    result = runner.invoke(app, ["probe", "run", "--root", str(shop), "--source", "shop"])
+    assert result.exit_code == 0, result.output
+    (path,) = (shop / "probes" / "results").iterdir()
+    header = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+    assert (header["environment"], header["data_quality"]) == ("prod", "unknown")
+    assert path.name == f"shop@{header['ran_on']}.jsonl"

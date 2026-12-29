@@ -17,8 +17,10 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from factmodel.adapters import registry
 from factmodel.cli import app
 from factmodel.io.yaml_strict import load
+from factmodel.model.types import Snapshot
 from tests.adapters.helpers import PG_DSN, needs_pg
 from tests.model.helpers import dump
 
@@ -230,4 +232,69 @@ def test_a_read_with_one_view_is_written(
     result = _snapshot(root, "chinook-sqlite")
     assert result.exit_code == 0, result.output
     assert result.stdout == f"wrote sources/snapshots/chinook-sqlite@{DAY}.yaml (1 object)\n"
+    assert _pin(root) == f"sqlite:chinook@{DAY}"
+
+
+def _plugin(root: Path, monkeypatch: pytest.MonkeyPatch, **response: Any) -> None:
+    """Install an adapter of another package that gives this response, for chinook-sqlite."""
+
+    class Plugin:
+        name = "other"
+
+        def engines(self) -> list[str]:
+            return ["sqlite"]
+
+        def snapshot(self, source: Any, model_root: Path) -> Snapshot:
+            given = {
+                "kind": "snapshot",
+                "engine": "sqlite",
+                "target": "chinook",
+                "taken_on": DAY,
+                "pin": f"sqlite:chinook@{DAY}",
+                "objects": [],
+            }
+            return Snapshot.model_validate({**given, **response})
+
+    class Point:
+        name = "other"
+
+        def load(self) -> type[Plugin]:
+            return Plugin
+
+    monkeypatch.setattr(registry, "_entry_points", lambda: [Point()])
+    path = root / "sources" / "chinook-sqlite.yaml"
+    path.write_text(path.read_text().replace("adapter: sql\n", "adapter: other\n"))
+
+
+def test_an_adapter_that_gives_no_source(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _plugin(root, monkeypatch)
+    assert _refused(root, "chinook-sqlite") == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{"count": 1}, 3, True, "a.sql:1", [1, 2], ["a.sql:1", None], [{"path": "a.sql"}], [], None],
+    ids=repr,
+)
+def test_an_adapter_with_another_value_for_the_statements_not_read(
+    root: Path, monkeypatch: pytest.MonkeyPatch, value: Any
+) -> None:
+    extensions = {"statements_not_read": value}
+    _plugin(root, monkeypatch, source="chinook-sqlite", extensions=extensions)
+    assert _refused(root, "chinook-sqlite") == []
+
+
+def test_an_adapter_with_such_a_value_and_one_object_is_written(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plugin(
+        root,
+        monkeypatch,
+        source="chinook-sqlite",
+        extensions={"statements_not_read": {"count": 1}},
+        objects=[{"name": "only_here", "object_type": "table", "fields": []}],
+    )
+    result = _snapshot(root, "chinook-sqlite")
+    assert result.exit_code == 0, result.output
+    assert f"wrote sources/snapshots/chinook-sqlite@{DAY}.yaml (1 object)" in result.stdout
     assert _pin(root) == f"sqlite:chinook@{DAY}"

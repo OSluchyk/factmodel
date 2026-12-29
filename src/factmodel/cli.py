@@ -335,18 +335,20 @@ def export_sql(
 UNREAD_SHOWN = 10  # places of statements not read that the refusal of an empty read names
 
 
-def _holds_an_object(snap: Snapshot) -> None:
+def _holds_an_object(source_id: str, snap: Snapshot) -> None:
     """Refuse a read that holds neither a table nor a view (D-072). The statements a file
-    source could not read are named here, since no snapshot is left that lists them."""
+    source could not read are named here, since no snapshot is left that lists them. The
+    schema leaves ``source`` out and the values of ``extensions`` open, so an adapter of
+    another package may give neither as the built-in ones do."""
     if snap.objects:
         return
     said = (
-        f"source {snap.source!r}: the read holds no object, neither a table nor a view; "
+        f"source {source_id!r}: the read holds no object, neither a table nor a view; "
         "no snapshot was written and current_pin is kept. Usual causes: a wrong address or "
         "schema, or a user without rights"
     )
-    unread = (snap.extensions or {}).get(NOT_READ) or []
-    if unread:
+    unread = (snap.extensions or {}).get(NOT_READ)
+    if isinstance(unread, list) and unread and all(isinstance(u, str) for u in unread):
         more = len(unread) - UNREAD_SHOWN
         said += (
             f"\n{len(unread)} {'statement was' if len(unread) == 1 else 'statements were'} "
@@ -376,7 +378,7 @@ def snapshot_command(
             snap = registry.get(source.adapter).snapshot(source, root.resolve())
         if date is not None:
             snap = with_date(snap, date)
-        _holds_an_object(snap)
+        _holds_an_object(source.id, snap)
         path, changed, snap = repo.write_snapshot(root, snap)
         if snap.pin is not None:
             repo.set_current_pin(root, source.id, snap.pin)

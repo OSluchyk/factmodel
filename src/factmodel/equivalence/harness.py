@@ -37,9 +37,9 @@ EXPECTED_EMPTY = "the item expects an empty answer and the reference read a row"
 # times. A script written before those two counted distinct rows only, under OLD_COUNTS.
 ROW_COUNTS = ("consumer_rows", "reference_rows")
 UNMATCHED = ("consumer_unmatched", "reference_unmatched")
-# on an engine that has nested values (``compare.NESTS``): the rows that differ in how the engine
-# writes such a value, though it takes the values as equal
-NESTED = "nested_unmatched"
+# on an engine with types it and a local run may compare in two ways (``compare.WRITES``): the
+# rows that differ once a value of such a type is compared as it is written
+WRITTEN = "written_unmatched"
 OLD_COUNTS = ("only_consumer", "only_reference")
 OLD_SCRIPT = (
     "an older script made this result and did not count repeated rows; "
@@ -49,9 +49,10 @@ NOT_COMPARED = (
     "the script cannot tell whether the rows are the same: the SQL of the {} does not say how "
     "many columns it returns (SELECT *, or UNNEST of a struct)"
 )
-NESTED_DIFFERS = (
-    "the script cannot tell whether the rows are the same: the engine takes two lists, structs or "
-    "rows as equal and writes them differently"
+WRITTEN_DIFFERS = (
+    "the script cannot tell whether the rows are the same: they differ only in how the engine "
+    "writes a value of a type it may compare in another way than a local run (a list, a struct, "
+    "json, an interval)"
 )
 PROVING_MODES = ("same_rows", "same_predicate")  # D-021: equal counts do not prove answers
 DEFAULT_THRESHOLD = 0.9
@@ -810,7 +811,7 @@ def _measured(
     mine, theirs = (int(m[k]) for k in ROW_COUNTS)
     same = mine == theirs
     if item.mode == "same_rows":
-        held = tuple(k for k in (*OLD_COUNTS, *UNMATCHED, NESTED) if k in m)
+        held = tuple(k for k in (*OLD_COUNTS, *UNMATCHED, WRITTEN) if k in m)
         whole = all(_count(m[k]) for k in held)
         if whole and held == OLD_COUNTS:
             return ItemResult(item.id, item.mode, "error", OLD_SCRIPT)
@@ -819,14 +820,14 @@ def _measured(
             return ItemResult(item.id, item.mode, "error", _no_result(fn, item, s))
         compared = None not in widths and widths[0] == widths[1]
         printed: tuple[str, ...] = UNMATCHED if compared else ()
-        if compared and dialect in compare.NESTS:
-            printed = (*UNMATCHED, NESTED)
+        if compared and dialect in compare.WRITES:
+            printed = (*UNMATCHED, WRITTEN)
         if not whole or held != printed:  # not a line the script prints
             return ItemResult(item.id, item.mode, "error", "no result")
         if compared:
             same = same and all(int(m[k]) == 0 for k in UNMATCHED)
-            if same and int(m.get(NESTED, 0)) > 0:
-                return ItemResult(item.id, item.mode, "error", NESTED_DIFFERS)
+            if same and int(m.get(WRITTEN, 0)) > 0:
+                return ItemResult(item.id, item.mode, "error", WRITTEN_DIFFERS)
         elif same and mine > 0:  # no rows are the same rows, whatever their columns
             if None in widths:
                 sides = zip(("consumer", "reference"), widths, strict=True)

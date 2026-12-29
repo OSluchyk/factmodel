@@ -283,6 +283,22 @@ READS_DUCKDB = {
         "empty",
         False,
     ),
+    "null-union-union": (
+        "same_count",
+        ONE,
+        "SELECT UNION_VALUE(a := UNION_VALUE(b := CAST(NULL AS INTEGER))) AS x",
+        "empty",
+        False,
+    ),
+    "val-union-list": ("same_count", ONE, "SELECT [UNION_VALUE(k := 1)] AS a", "pass", True),
+    "val-union-text": ("same_count", ONE, "SELECT UNION_VALUE(k := 'NULL') AS a", "pass", True),
+    "val-union-json": (
+        "same_count",
+        ONE,
+        "SELECT UNION_VALUE(j := CAST('null' AS JSON)) AS a",
+        "pass",
+        True,
+    ),
     "val-union": ("same_count", ONE, star("SELECT UNION_VALUE(k := 0) AS a"), "pass", True),
     "text-null": ("same_count", ONE, star("SELECT 'null' AS j"), "pass", True),
     "count-columns": (
@@ -601,40 +617,48 @@ def test_a_text_inside_a_value_is_counted_apart_from_its_collation(dialect: str)
     engine.dispose()
 
 
-NESTED = {
+# of a type the engine and a local run may compare in two ways: two values, the outcome of a local
+# run, and that of the script
+OTHER_TYPES = {
     "duckdb": {
-        "list-same": ("['a', 'b']", "['a', 'b']", "pass"),
-        "list-other": ("[1, 2]", "[1, 3]", "fail"),
-        "list-interval": ("[INTERVAL '1 day']", "[INTERVAL '24 hours']", "error"),
-        "struct-interval": (
-            "{'a': 'x', 'i': INTERVAL '1 day'}",
-            "{'a': 'x', 'i': INTERVAL '24 hours'}",
-            "error",
-        ),
-        "interval": ("INTERVAL '1 day'", "INTERVAL '24 hours'", "pass"),
+        "list-same": ("['a', 'b']", "['a', 'b']", "pass", "pass"),
+        "list-other": ("[1, 2]", "[1, 3]", "fail", "error"),
+        "list-interval": ("[INTERVAL '1 day']", "[INTERVAL '24 hours']", "pass", "error"),
+        "struct-same": ("{'a': 'x', 'i': 1}", "{'a': 'x', 'i': 1}", "pass", "pass"),
+        "list-zero": ("[CAST('-0' AS DOUBLE)]", "[CAST(0 AS DOUBLE)]", "fail", "error"),
+        "json": ("CAST('1.0' AS JSON)", "CAST('1.00' AS JSON)", "pass", "error"),
+        "json-rest": ("1 AS n, CAST('1' AS JSON)", "2 AS n, CAST('1' AS JSON)", "fail", "fail"),
+        "decimal": ("CAST(1.5 AS DECIMAL(9, 2))", "CAST(1.5 AS DECIMAL(9, 1))", "pass", "pass"),
     },
     "postgres": {
-        "list-same": ("ARRAY['a', 'b']", "ARRAY['a', 'b']", "pass"),
-        "list-other": ("ARRAY[1, 2]", "ARRAY[1, 3]", "fail"),
-        "list-interval": ("ARRAY[INTERVAL '1 day']", "ARRAY[INTERVAL '24 hours']", "error"),
-        "row-same": ("ROW(CAST('a' AS TEXT), 1)", "ROW(CAST('a' AS TEXT), 1)", "pass"),
-        "interval": ("INTERVAL '1 day'", "INTERVAL '24 hours'", "pass"),
+        "list-same": ("ARRAY['a', 'b']", "ARRAY['a', 'b']", "pass", "pass"),
+        "list-other": ("ARRAY[1, 2]", "ARRAY[1, 3]", "fail", "error"),
+        "list-interval": ("ARRAY[INTERVAL '1 day']", "ARRAY[INTERVAL '24 hours']", "pass", "error"),
+        "list-from": ("CAST('[0:1]={1,2}' AS INT[])", "ARRAY[1, 2]", "pass", "error"),
+        "row-same": ("ROW('a', 1)", "ROW('a', 1)", "pass", "pass"),
+        "interval-same": ("INTERVAL '1 day'", "INTERVAL '1 day'", "pass", "pass"),
+        "interval-year": ("INTERVAL '1 year'", "INTERVAL '360 days'", "fail", "error"),
+        "jsonb": ("CAST('[1.0]' AS JSONB)", "CAST('[1]' AS JSONB)", "fail", "error"),
+        "json-same": ("CAST('{}' AS JSON)", "CAST('{}' AS JSON)", "pass", "pass"),
+        "xid-same": ("CAST('1' AS XID)", "CAST('1' AS XID)", "pass", "pass"),
         # the scale of a number beside a list is no difference
-        "number-and-list": ("1.50 AS n, ARRAY[1]", "1.5 AS n, ARRAY[1]", "pass"),
+        "number-and-list": ("1.50 AS n, ARRAY[1]", "1.5 AS n, ARRAY[1]", "pass", "pass"),
+        "number-other": ("1.50 AS n, ARRAY[1]", "2.5 AS n, ARRAY[1]", "fail", "fail"),
+        "text-and-quote": ("'a\"b,c' AS n, NULL", "'a\"b,c' AS n, NULL", "pass", "pass"),
     },
 }
 
 
 @pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
-def test_a_nested_value_is_the_same_another_or_not_told(
+def test_a_value_of_another_type_is_the_same_or_not_told(
     tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Equal and written the same is a pass, not equal is a fail, and equal but written in two
-    ways is an error that says so: a local run may say either."""
+    """Written the same is a pass. Written in two ways is an error that says so, whatever the
+    engine takes as equal: a local run says either. A difference beside it is still a fail."""
     url = _engine(tmp_path, dialect)
     root = _model(tmp_path, [])
-    items = NESTED[dialect]
+    items = OTHER_TYPES[dialect]
     reads = {
         k: ("same_rows", f"SELECT {v[0]} AS x", f"SELECT {v[1]} AS x", "", True)
         for k, v in items.items()
@@ -644,14 +668,14 @@ def test_a_nested_value_is_the_same_another_or_not_told(
     monkeypatch.setenv("FACT_DSN_ENGINE", url)
     local, _ = _run(root)
     assert {k: v["outcome"] for k, v in local["items"].items()} == {
-        k: "pass" if v[2] == "error" else v[2] for k, v in items.items()
+        k: v[2] for k, v in items.items()
     }
     owner, details = _run(root, "--results", str(_output(root, dialect, url)))
     assert {k: v["outcome"] for k, v in owner["items"].items()} == {
-        k: v[2] for k, v in items.items()
+        k: v[3] for k, v in items.items()
     }
     for name, (*_, outcome) in items.items():
-        assert (details[name] == harness.NESTED_DIFFERS) is (outcome == "error")
+        assert (details[name] == harness.WRITTEN_DIFFERS) is (outcome == "error")
 
 
 def _write_reads(
@@ -908,6 +932,6 @@ def test_a_text_is_compared_without_its_collation_on_postgres() -> None:
             query = compare.count_query(mine, theirs, "same_rows", "postgres")
             return tuple(conn.execute(text(compare.render(query, "postgres"))).one())
 
-        assert counts(trees[0], trees[1]) == (3, 3, 2, 2, 0)
+        assert counts(trees[0], trees[1]) == (3, 3, 2, 2, 2)
         assert counts(trees[0], trees[2]) == (3, 3, 0, 0, 0)
     engine.dispose()

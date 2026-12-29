@@ -14,7 +14,13 @@ from factmodel import __version__
 from factmodel.core import derived
 from factmodel.core.drafts import EntityDraft
 from factmodel.io.yaml_strict import YamlLoadError, loads
-from factmodel.model.loader import CONFIG_FILE, bundled_profile, inspect_model, load_model
+from factmodel.model.loader import (
+    CONFIG_FILE,
+    bundled_profile,
+    inspect_model,
+    load_model,
+    whole_model,
+)
 from factmodel.model.types import Snapshot, Source
 from factmodel.resources import framework_file, framework_text, shipped_texts
 from factmodel.schemas.build import SCHEMA_VERSION, pattern, schema_for
@@ -149,8 +155,8 @@ def add_source(root: Path, source: dict[str, Any]) -> Path:
 
 
 def source_of(root: Path, source_id: str) -> Source:
-    """The registered source with this ID, as loaded."""
-    model = inspect_model(root).model
+    """The registered source with this ID, as loaded, of a model that lacks no file."""
+    model = whole_model(root).model
     source = model.sources.get(source_id)
     if source is None:
         raise RepoError(f"source {source_id!r} is not registered (or its file is invalid)")

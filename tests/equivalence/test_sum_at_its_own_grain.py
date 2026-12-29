@@ -253,3 +253,26 @@ def test_a_sum_that_two_formulas_share_is_still_an_error(tmp_path: Path) -> None
     root, _ = with_formula(tmp_path, f"SUM(invoice.Total) - SUM({price})")
     _add_measure(root, "half_price", f"SUM({price}) / 2", "none", "invoice_line")
     assert _repeated(root, f"SELECT SUM(l.UnitPrice) AS value {JOINED}") == (OVER,)
+
+
+PRICE = "invoice_line.UnitPrice"
+# the aggregation of the measure over lines, the aggregate the formula and the reference share,
+# and whether the measure declares that aggregate
+DECLARED = {
+    "a count": ("count", "COUNT", True),
+    "an average": ("avg", "AVG", True),
+    "a sum beside an average": ("sum", "AVG", False),
+    "an average beside a count": ("avg", "COUNT", False),
+}
+
+
+@pytest.mark.parametrize(
+    ("aggregation", "shared", "declared"), DECLARED.values(), ids=DECLARED.keys()
+)
+def test_the_measure_declares_the_aggregate_itself(
+    tmp_path: Path, aggregation: str, shared: str, declared: bool
+) -> None:
+    root, _ = with_formula(tmp_path, f"SUM(invoice.Total) - {shared}({PRICE})")
+    _add_measure(root, "of_lines", PRICE, aggregation, "invoice_line")
+    found = _repeated(root, f"SELECT {shared}(l.UnitPrice) AS value {JOINED}")
+    assert found == (() if declared else (OVER,))

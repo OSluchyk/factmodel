@@ -18,7 +18,7 @@ from factmodel.gate.runner import run_gate
 from factmodel.io.yaml_strict import load
 from factmodel.model.loader import LoadIssue, load_model
 from factmodel.model.types import Entity, Probe
-from factmodel.probes import GENERATED_HEADER, build, fingerprint, generate
+from factmodel.probes import GENERATED_HEADER, build, fingerprint, generate, unchecked_rule_doc
 from factmodel.probes.cited import same_definition
 from factmodel.status import status
 from tests import test_status_measurement as measured
@@ -44,6 +44,13 @@ STATES: dict[str, Callable[[Path], object]] = {
     "full": lambda root: _cli("probe", "generate", "--root", str(root)),
 }
 each_state = pytest.mark.parametrize("state", STATES)
+
+
+def _unnamed(root: Path) -> None:
+    """Take the fingerprint off every record, as an older release wrote them."""
+    for path in (root / "evidence").rglob("*.yaml"):
+        text = path.read_text(encoding="utf-8")
+        path.write_text(re.sub(r"(?m)^ *probe_fingerprint: .*\n", "", text), encoding="utf-8")
 
 
 def _issues(root: Path) -> tuple[LoadIssue, ...]:
@@ -276,9 +283,7 @@ def test_a_rollup_of_a_measure_that_is_not_in_the_model_is_not_judged(
     STATES[state](root)
     assert _issues(root) == ()
     listed = status(root).not_judged
-    assert [line.split(":")[0] for line in listed] == (
-        [] if state == "none" else [f"ev-rollup of probe {pid}"]
-    )
+    assert [line.split(":")[0] for line in listed] == [f"ev-rollup of probe {pid}"]
 
 
 @pytest.mark.parametrize("pid", ["rollup-track-to-genre", "rollup-mine-track-to-genre"])
@@ -529,7 +534,206 @@ def test_the_row_count_of_a_table_that_gets_no_probe_any_more_stands(
     assert ref in load_model(root).entities["customer"].evidence
     assert _issues(root) == ()
     listed = [line for line in status(root).not_judged if line.startswith(f"{ref} ")]
-    assert len(listed) == (0 if file else 1)
+    assert len(listed) == 1
+    assert "the entity has no SQL dialect" in listed[0]
+
+
+@each_state
+@pytest.mark.parametrize("files", [True, False], ids=["files kept", "files moved"])
+@pytest.mark.parametrize("join", [GENRE, ONE_SIDED, OTHER_FIELD])
+@pytest.mark.parametrize("named", [True, False], ids=["fingerprint", "no fingerprint"])
+def test_the_file_of_a_probe_does_not_hide_that_a_record_is_not_judged(
+    tmp_path: Path, join: str, files: bool, named: bool, state: str
+) -> None:
+    """The table names no source, so no command can make the probe of its join."""
+    root = _chinook(tmp_path, join)
+    _edit(root, "source: chinook-sqlite\ngrain:", "grain:", TRACK)
+    if not named:
+        _unnamed(root)
+    STATES[state](root)
+    for pid in OF_THE_JOIN:
+        file = root / "probes" / f"{pid}.yaml"
+        assert file.exists()
+        if not files:
+            file.unlink()
+    assert _issues(root) == ()
+    lines = [line for line in status(root).not_judged if line.startswith((MATCH, FAN))]
+    assert lines == [
+        f"{ref} of probe {pid}: the entity has no SQL dialect, so no probe can be made to "
+        "compare it with"
+        for ref, pid in ((FAN, OF_THE_JOIN[1]), (MATCH, OF_THE_JOIN[0]))
+    ]
+
+
+def _newer(root: Path, **more: Any) -> None:
+    """A record of the join as it is now, made after the probe files were written again."""
+    record = load_model(root).evidence[MATCH].model_dump(mode="json", exclude_none=True)
+    named = fingerprint(load_model(root).probes[OF_THE_JOIN[0]])
+    record |= {"id": "ev-newer", "read_on": "2026-10-24", "probe_fingerprint": named} | more
+    path = root / "evidence" / "newer.yaml"
+    path.write_text(dump({"kind": "evidence", "records": [record]}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("files", [True, False], ids=["files kept", "files moved"])
+def test_a_newer_record_that_is_not_judged_does_not_hide_an_older_one(
+    tmp_path: Path, files: bool
+) -> None:
+    root = _chinook(tmp_path, OTHER_FIELD)
+    STATES["full"](root)
+    _newer(root)
+    _edit(root, f"  - {MATCH}\n", f"  - {MATCH}\n  - ev-newer\n", TRACK)
+    assert _issues(root) == ()
+    assert status(root).not_judged == []
+    _edit(root, "source: chinook-sqlite\ngrain:", "grain:", TRACK)
+    if not files:
+        (root / "probes" / f"{OF_THE_JOIN[0]}.yaml").unlink()
+    assert _issues(root) == ()
+    lines = status(root).not_judged
+    for ref in (MATCH, "ev-newer"):
+        assert any(x.startswith(f"{ref} of probe") and "no SQL dialect" in x for x in lines)
+
+
+def test_a_record_with_no_fingerprint_beside_a_file_of_another_query_is_listed(
+    tmp_path: Path,
+) -> None:
+    root = _chinook(tmp_path, OTHER_FIELD)
+    _unnamed(root)
+    assert _issues(root) == ()
+    listed = [line for line in status(root).not_judged if line.startswith(MATCH)]
+    assert len(listed) == 1 and "the file of the probe holds another query" in listed[0]
+
+
+@pytest.mark.parametrize(
+    ("ref", "place"),
+    [
+        ("ev-null-rate-track-genre-id-2026-10-23", "track.MediaTypeId"),
+        (KEY, "genre"),
+        ("ev-row-count-track-2026-10-23", "genre"),
+    ],
+)
+def test_a_count_cited_on_another_field_or_table_is_listed(
+    tmp_path: Path, ref: str, place: str
+) -> None:
+    root = _chinook(tmp_path, GENRE)
+    eid, _, name = place.partition(".")
+    path = root / "physical" / "entities" / f"{eid}.yaml"
+    doc = load(path).data
+    node = next(f for f in doc["fields"] if f["name"] == name) if name else doc
+    node.setdefault("evidence", []).append(ref)
+    path.write_text(dump(doc), encoding="utf-8")
+    assert _issues(root) == ()
+    (line,) = status(root).not_judged
+    assert line.startswith(f"{ref} of probe") and line.endswith(f"and it is cited on {place}")
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["fingerprint", "no fingerprint"])
+def test_a_rule_that_the_generator_refuses_since_an_upgrade_stops_nothing(
+    tmp_path: Path, named: bool
+) -> None:
+    """Up to 0.9.0 a rule could read a column that has the name of another entity."""
+    root = shop._measured(tmp_path)
+    rule = "customer.code = 'A'"
+    shop._edit(root, "customer_version", lambda d: d["keys"].update(current_row_rule=rule))
+    model = load_model(root)
+    doc = unchecked_rule_doc(model.entities["customer_version"], "sqlite")
+    assert doc is not None
+    file = root / "probes" / f"{shop.RULE}.yaml"
+    file.write_text(f"{GENERATED_HEADER}\n{dump(doc)}", encoding="utf-8")
+    ref = f"ev-{shop.RULE}-{shop.DAY}"
+    old = model.evidence[ref].probe_fingerprint
+    assert old is not None
+    now = fingerprint(Probe.model_validate(doc))
+    for path in (root / "evidence").rglob("*.yaml"):
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace(old, now), encoding="utf-8")
+    if not named:
+        _unnamed(root)
+    assert _issues(root) == ()
+    (line,) = (x for x in status(root).not_judged if x.startswith(ref))
+    assert "an older release wrote this probe" in line and "rule has no probe" in line
+    # another rule of this form is another fact
+    rule = "customer.code = 'B'"
+    shop._edit(root, "customer_version", lambda d: d["keys"].update(current_row_rule=rule))
+    assert {(code, name) for code, _, name in _named(root)} == {("probe_gone", ref)}
+
+
+@pytest.mark.parametrize("files", [True, False], ids=["files kept", "files moved"])
+@pytest.mark.parametrize(
+    ("cited", "newer", "code"),
+    [
+        ("both", "rule", None),
+        ("old", "rule", "probe_changed"),
+        ("old", "other", "probe_gone"),
+        ("both", "other", "probe_gone"),
+    ],
+)
+def test_records_of_a_refused_rule_are_held_against_the_query_of_that_rule(
+    tmp_path: Path, cited: str, newer: str, code: str | None, files: bool
+) -> None:
+    """The rule changed under release 0.9.0 and was measured again: the older citation may stay
+    beside the newer one, and does not stand alone (D-033, item 5)."""
+    root = shop._measured(tmp_path)
+    ref = f"ev-{shop.RULE}-{shop.DAY}"
+    rule = "customer.code = 'A'"
+    shop._edit(root, "customer_version", lambda d: d["keys"].update(current_row_rule=rule))
+    model = load_model(root)
+    doc = unchecked_rule_doc(model.entities["customer_version"], "sqlite")
+    assert doc is not None
+    if newer == "other":  # nothing holds the query of the rule: it changed to this form
+        doc["sql"] = doc["sql"].replace("'A'", "'B'")
+    file = root / "probes" / f"{shop.RULE}.yaml"
+    file.write_text(f"{GENERATED_HEADER}\n{dump(doc)}", encoding="utf-8")
+    record = model.evidence[ref].model_dump(mode="json", exclude_none=True)
+    record |= {
+        "id": "ev-newer",
+        "read_on": "2026-12-01",
+        "probe_fingerprint": fingerprint(Probe.model_validate(doc)),
+    }
+    path = root / "evidence" / "newer.yaml"
+    path.write_text(dump({"kind": "evidence", "records": [record]}), encoding="utf-8")
+    if cited == "both":
+        shop._edit(root, "customer_version", lambda d: _beside(d, ref, "ev-newer"))
+    if not files:
+        file.unlink()
+    codes = {c for c, _, name in _named(root) if name == ref}
+    assert codes == ({code} if code else set())
+    listed = {line.split(" ")[0] for line in status(root).not_judged}
+    assert listed == ({ref, "ev-newer"} if code is None else set())
+
+
+def _beside(node: Any, ref: str, new: str) -> None:
+    """Cite ``new`` in each list that cites ``ref``."""
+    if isinstance(node, list) and ref in node:
+        node.append(new)
+    for item in node.values() if isinstance(node, dict) else node:
+        if isinstance(item, dict | list):
+            _beside(item, ref, new)
+
+
+def test_an_anchor_that_moved_to_another_field_is_listed(tmp_path: Path) -> None:
+    root = _chinook(tmp_path, GENRE)
+    path = root / "physical" / "entities" / "invoice.yaml"
+    doc = load(path).data
+    ref = "ev-null-rate-invoice-customer-id-2026-10-23"
+    doc["anchor_reference"]["evidence"].append(ref)
+    path.write_text(dump(doc), encoding="utf-8")
+    assert status(root).not_judged == []
+    doc["anchor_reference"]["field"] = "InvoiceId"
+    path.write_text(dump(doc), encoding="utf-8")
+    assert _issues(root) == ()
+    assert any(line.startswith(f"{ref} of probe") for line in status(root).not_judged)
+
+
+def test_a_record_with_no_fingerprint_and_no_file_is_listed(tmp_path: Path) -> None:
+    root = _chinook(tmp_path, GENRE)
+    _unnamed(root)
+    assert [line for line in status(root).not_judged if line.startswith(MATCH)] == []
+    assert MATCH in status(root).no_fingerprint
+    (root / "probes" / f"{OF_THE_JOIN[0]}.yaml").unlink()
+    assert _issues(root) == ()
+    assert f"{MATCH} of probe {OF_THE_JOIN[0]}: it names no fingerprint and the model holds " in (
+        "\n".join(status(root).not_judged)
+    )
 
 
 # --- a probe written by hand

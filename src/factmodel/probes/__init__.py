@@ -261,9 +261,7 @@ def generate(
                 )
             )
         rule = entity.keys.current_row_rule
-        # the key of the thing when the entity names it: a primary key that holds the
-        # version field can never tie after the rule
-        keys = entity.keys.version_of or (entity.keys.unique or [entity.keys.primary])[0]
+        keys = _tie_keys(entity)
         condition = _rule(entity, rule, dialect, known or entities) if rule and keys else None
         ties_nested = any("." in k for k in keys)
         if isinstance(condition, str):
@@ -486,6 +484,28 @@ def written_before(
         fact = f"{probe.fact}{_PART.get(probe.probe_kind, '')}"
         old.append(Old(probe, reasons.get(fact, "no fact of the model gets this probe now")))
     return old
+
+
+def _tie_keys(entity: Entity) -> list[str]:
+    """The key of the thing when the entity names it: a primary key that holds the version
+    field can never tie after the rule."""
+    return entity.keys.version_of or (entity.keys.unique or [entity.keys.primary])[0]
+
+
+def unchecked_rule_doc(entity: Entity, dialect: str) -> dict[str, Any] | None:
+    """The ``current_row_ties`` probe of an entity as the releases up to 0.9.0 wrote it, with no
+    check of the names in the rule; None when the rule does not read."""
+    rule, keys = entity.keys.current_row_rule, _tie_keys(entity)
+    try:
+        condition = sqlglot.condition(rule, dialect=dialect) if rule and keys else None
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+        return None
+    if condition is None:
+        return None
+    pid, bound = probe_id("current_row_ties", entity.id), {"tied_keys": {"max": 0}}
+    query = build.current_row_ties(entity.physical_name, keys, condition)
+    nested = any("." in k for k in keys)
+    return _doc("current_row_ties", pid, entity.id, entity.id, query, dialect, bound, nested)
 
 
 def null_rate_doc(entity: Entity, address: str, dialect: str) -> dict[str, Any]:

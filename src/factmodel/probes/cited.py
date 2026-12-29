@@ -19,7 +19,7 @@ from sqlglot import exp
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.model import joins
 from factmodel.model.loader import LoadResult, Model
-from factmodel.model.types import EvidenceRecord, Layer, Measure, Probe
+from factmodel.model.types import Entity, EvidenceRecord, Layer, Measure, Probe
 from factmodel.probes import (
     Skipped,
     fingerprint,
@@ -29,6 +29,7 @@ from factmodel.probes import (
     probe_id,
     results_of,
     rollups,
+    unchecked_rule_doc,
 )
 
 FACT_KEYS = ("evidence", "retirement_evidence")
@@ -44,7 +45,10 @@ SECTION = {
     "fan_out": "relationships",
     "rollup": "relationships",
     "value_set": "fields",
+    "null_rate": "fields",
     "current_row_ties": "entity",
+    "key_duplicates": "entity",
+    "row_count": "entity",
 }
 
 
@@ -97,6 +101,7 @@ def place(data: Any, location: list[str | int]) -> Place:
     part = next((part for part in parts if isinstance(part, str)), None)
     if part is None:
         return Place(frozenset(), frozenset({eid}))
+    section = "relationships" if section == "relationships" else "fields"
     return Place(frozenset({f"{eid}.{part}"}), frozenset({eid}), section)
 
 
@@ -108,6 +113,7 @@ class Outdated:
     probe: str
     named: bool  # whether the record names a fingerprint
     gone: str | None = None  # why the fact gets no such probe now; None when it gets one
+    unknown: str | None = None  # why the model does not say what the probe is now
 
 
 @dataclass(frozen=True)
@@ -139,6 +145,11 @@ REWORDED = (
 )
 NO_FACT = "no fact of the model has a generated probe of this ID, so nothing says what it measured"
 NO_DIALECT = "the entity has no SQL dialect, so no probe can be made to compare it with"
+NO_QUERY = "it names no fingerprint and the model holds no file of the probe"
+OTHER_QUERY = (
+    "it names no fingerprint, and the file of the probe holds another query than the fact gets now"
+)
+NOT_WRITTEN = "an older release wrote this probe, and fact probe generate does not: {}"
 KEY_GONE = "the key gets no probe now"
 SHARED = "it holds for some of the facts whose probes have this ID, and not for all: {}"
 ELSEWHERE = "it measured {}, and it is cited on {}"
@@ -182,7 +193,13 @@ class Citations:
                 docs, skipped = generate(
                     model.entities, model.sources, self.dialect_of, layers=model.layers
                 )
-            except (joins.JoinError, sqlglot.errors.SqlglotError, ValueError, IndexError) as error:
+            except (
+                joins.JoinError,
+                sqlglot.errors.SqlglotError,
+                ValueError,
+                IndexError,
+                RecursionError,
+            ) as error:
                 self.stopped = f"fact probe generate stops: {error}"
         self.now = {
             (doc["id"], doc["fact"], ""): Probe.model_validate(doc)
@@ -255,23 +272,29 @@ class Citations:
             or facts
         )
 
-    def _to_compare(self, pid: str, fact: _Fact | None) -> Probe | str | None:
-        """The probe a record of ``pid`` is compared with: the one the fact gets now, or the
-        file where the ID or the header says that no command makes it. A text says why there is
-        none; None says the fact gets no such probe now."""
+    def _to_compare(self, pid: str, fact: _Fact | None) -> tuple[Probe | None, str | None]:
+        """The probe a record of ``pid`` is compared with, and why the model does not say what
+        that probe is now. It is the one the fact gets now, or a file written by hand. Where the
+        model does not say, it is the generated file, if there is one: a record can fail against
+        it, but one that agrees with it only agrees with the fact as it was. For a rule that the
+        command refuses since an upgrade it is the probe of the older release. No probe and no
+        reason: the fact gets no such probe now."""
         held = self.model.probes.get(pid)
         if pid in self.by_hand:
-            return held
+            return held, None
         if fact is not None and (pid, fact.fact, fact.measure) in self.now:
-            return self.now[pid, fact.fact, fact.measure]
+            return self.now[pid, fact.fact, fact.measure], None
         entity = None if fact is None else self.model.entities.get(fact.entity)
         dialect = None if entity is None else self.dialect_of.get(entity.source or "")
         if self.stopped or fact is None or entity is None or dialect is None:
-            return held or self.stopped or (NO_FACT if fact is None else NO_DIALECT)
+            return held, self.stopped or (NO_FACT if fact is None else NO_DIALECT)
+        if fact.kind == "current_row_ties" and (old := self._refused(pid, entity, dialect)):
+            return old, NOT_WRITTEN.format(self._why_gone(fact))
         if fact.kind != "null_rate":
-            return None
+            return None, None
         # no layer reads the field any more; its count is one of the field as it is
-        return Probe.model_validate(null_rate_doc(entity, fact.fact.partition(".")[2], dialect))
+        doc = null_rate_doc(entity, fact.fact.partition(".")[2], dialect)
+        return Probe.model_validate(doc), None
 
     def _why_gone(self, fact: _Fact) -> str:
         part = {"current_row_ties": " current_row_rule"}.get(fact.kind, "")
@@ -312,19 +335,37 @@ class Citations:
         self, record: EvidenceRecord, pid: str, fact: _Fact | None
     ) -> Outdated | NotJudged | None:
         """What the record is worth for one fact; None when it holds."""
-        probe = self._to_compare(pid, fact)
+        probe, unknown = self._to_compare(pid, fact)
         named = record.probe_fingerprint is not None
-        if isinstance(probe, str):
-            return NotJudged(record.id, pid, probe)
+        if probe is not None and record.id not in self._stands(pid, fact, probe):
+            return Outdated(record.id, pid, named, unknown=unknown)
+        if unknown is not None:
+            return NotJudged(record.id, pid, unknown)
         if probe is None:
             if fact is None or fact.kind not in OF_THE_TEXT:
                 return NotJudged(record.id, pid, KEY_GONE)
             return Outdated(record.id, pid, named, self._why_gone(fact))
-        if record.id not in self._stands(pid, fact, probe):
-            return Outdated(record.id, pid, named)
-        if named and record.probe_fingerprint == self._reworded(pid, probe):
-            return NotJudged(record.id, pid, REWORDED)
+        held, reworded = self.model.probes.get(pid), self._reworded(pid, probe)
+        if named:
+            of_the_file = record.probe_fingerprint == reworded
+            return NotJudged(record.id, pid, REWORDED) if of_the_file else None
+        if held is None:
+            return NotJudged(record.id, pid, NO_QUERY)
+        if reworded is None and fingerprint(held) != fingerprint(probe):
+            return NotJudged(record.id, pid, OTHER_QUERY)
         return None
+
+    def _refused(self, pid: str, entity: Entity, dialect: str) -> Probe | None:
+        """The probe of the current-row rule as it is written, when an older release wrote it:
+        the file holds its query, or a record names it. The releases up to 0.9.0 wrote a probe
+        for some rules that ``fact probe generate`` refuses since."""
+        doc = unchecked_rule_doc(entity, dialect)
+        if doc is None:
+            return None
+        probe, held = Probe.model_validate(doc), self.model.probes.get(pid)
+        made = {record.probe_fingerprint for record in self.records.get(pid, [])}
+        known = held is not None and same_definition(held, probe)
+        return probe if known or fingerprint(probe) in made else None
 
     def _judged(
         self, record: EvidenceRecord, pid: str, where: Place
@@ -356,26 +397,37 @@ class Citations:
         text = ELSEWHERE.format(", ".join(sorted(measured)), ", ".join(sorted(where.facts)))
         return NotJudged(record.id, pid, text)
 
+    def _of_the_list(
+        self, refs: Iterable[str], where: Place
+    ) -> tuple[list[Outdated], list[NotJudged]]:
+        """The verdicts on one list of citations that say something. A record that is no result
+        of its probe is passed by when the list holds one that is not outdated (D-033, item 5),
+        and is not judged when the model does not say what the probe is now."""
+        verdicts = [(pid, self._judged(record, pid, where)) for record, pid in self._live(refs)]
+        current = {pid for pid, verdict in verdicts if not isinstance(verdict, Outdated)}
+        outdated: list[Outdated] = []
+        not_judged: list[NotJudged] = []
+        for pid, verdict in verdicts:
+            if isinstance(verdict, NotJudged):
+                not_judged.append(verdict)
+            elif verdict is not None and (verdict.gone is not None or pid not in current):
+                outdated.append(verdict)
+            elif verdict is not None and verdict.unknown is not None:
+                not_judged.append(NotJudged(verdict.record, pid, verdict.unknown))
+        return outdated, not_judged
+
     def outdated(self, refs: Iterable[str], where: Place) -> list[Outdated]:
         """The records of one list of citations that the fact may not rest on: a record of a
         kind that measures its text, when the fact gets no such probe now; and a record that is
         no result of its probe as the model asks for it now, when the list holds none that is."""
-        current: set[str] = set()
-        found: list[Outdated] = []
-        for record, pid in self._live(refs):
-            verdict = self._judged(record, pid, where)
-            if isinstance(verdict, Outdated):
-                found.append(verdict)
-            else:
-                current.add(pid)
-        return [item for item in found if item.gone is not None or item.probe not in current]
+        return self._of_the_list(refs, where)[0]
 
     def not_judged(self, refs: Iterable[str], where: Place) -> list[NotJudged]:
-        """The records of ``refs`` that stop nothing only because the model does not say whether
-        the fact changed, each with the reason. A record without a fingerprint that has a probe
-        to be compared with is counted by ``fact status`` on a line of its own."""
-        found = (self._judged(record, pid, where) for record, pid in self._live(refs))
-        return [verdict for verdict in found if isinstance(verdict, NotJudged)]
+        """The records of one list that stop nothing only because the model does not say whether
+        the fact changed, each with the reason, whether or not the model holds a file of the
+        probe. A record without a fingerprint that only has a file of the same query is not
+        among them: ``fact status`` counts the newest of each probe on a line of its own."""
+        return self._of_the_list(refs, where)[1]
 
 
 def same_definition(old: Probe, new: Probe) -> bool:

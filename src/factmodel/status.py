@@ -740,12 +740,12 @@ def not_judged(result: LoadResult) -> list[str]:
     it is now, each with its probe and the reason (D-076). The gate does not fail on them."""
     citations = Citations(result)
     found = {
-        item.record: str(item)
+        str(item)
         for file in result.model.files
         for location, refs in evidence_lists(file.document.data, [])
         for item in citations.not_judged(refs, place(file.document.data, location))
     }
-    return [found[record] for record in sorted(found)]
+    return sorted(found)
 
 
 def _read_no_row(probe: Probe, record: EvidenceRecord | None) -> bool:

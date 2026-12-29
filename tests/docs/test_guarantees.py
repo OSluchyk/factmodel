@@ -267,10 +267,11 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         [f"{LACKS}[engine without a dialect]"],
     ),
     (
-        "No fact that rests on retracted evidence alone, or on the measurement of a join, a key, "
-        "a list of values, a rule or a rollup as it was before it changed, where the record names "
-        "the query that made it or the fact gets no such probe any more, and no measurement that "
-        "is not a finite number.",
+        "No fact that rests on retracted evidence alone, or on the measurement, by a generated "
+        "probe, of a join, a key, a list of values, a rule or a rollup as it was before it "
+        "changed, where the record names the query that made it or the fact gets no such probe "
+        "any more, unless `fact status` lists it as one the gate cannot hold against the fact; "
+        "and no measurement that is not a finite number.",
         "evidence",
     ): (
         "retracted_only non_finite_measurement probe_changed probe_gone",

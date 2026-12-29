@@ -1,0 +1,9 @@
+- **`fact check` holds a cited measurement against the fact as it is now, not against the probe file (D-076, #243).** The gate compared a record with the probe file of the model, and that file is as old as the last `fact probe generate`. In the seeded Chinook example the join of `track` to `genre` was measured, and then by mistake got `AND track.GenreId = track.MediaTypeId`. 34 tracks found a genre where 296 did, the join still cited the old count as `confirmed`, and the gate passed. Such a join gets no probe, so no command would ever have said it. Now the gate makes the probes in memory, writes no file, and says the same whichever command ran last.
+
+  What turns red in a model that exists, at its next check:
+  - A join, a list of values, a current-row rule or a rollup that cites a measurement and gets no such probe any more fails with the new code `probe_gone`, with the reason. The entry of #237 said to judge such citations by hand; that no longer holds.
+  - A join, a key, a rule, a list or a bound that changed since its measurement fails with `probe_changed` also before `fact probe generate` is run.
+
+  The fix is to take the citation off, or to run the probe again and take the result in. The record stays. The count of missing values of a field, or of the rows of a table, stays valid while the field or the table is the same.
+
+  An upgrade of FactModel alone stops nothing. When a new release adds a count to the query of the same fact, `fact status` lists the citations and the gate passes. Once `fact probe generate` has written the files again, the old queries are gone and these citations fail with `probe_changed` until the probes are run again, as before. A probe written by hand keeps its rule, for its own kind. A citation the gate cannot judge is listed by `fact status` too. No schema change.

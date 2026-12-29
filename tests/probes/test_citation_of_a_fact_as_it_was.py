@@ -68,10 +68,21 @@ def _tree(root: Path) -> dict[str, bytes]:
     [
         (GENRE, ONE_SIDED, {("probe_gone", TRACK, MATCH), ("probe_gone", TRACK, FAN)}),
         (GENRE, OTHER_FIELD, {("probe_changed", TRACK, MATCH)}),
+        (
+            GENRE,
+            f"{GENRE} AND 0",
+            {("probe_changed", TRACK, MATCH), ("probe_changed", TRACK, FAN)},
+        ),
         ("primary:\n  - TrackId", "primary:\n  - GenreId", {("probe_changed", TRACK, KEY)}),
         ("", "", set()),
     ],
-    ids=["a join that gets no probe", "another join", "another key", "no change"],
+    ids=[
+        "a join that gets no probe",
+        "another join",
+        "a join that matches nothing",
+        "another key",
+        "no change",
+    ],
 )
 def test_the_verdict_does_not_depend_on_the_last_generation(
     tmp_path: Path, state: str, old: str, new: str, named: set[tuple[str, str, str]]
@@ -192,11 +203,13 @@ def test_a_record_of_the_text_of_a_fact_that_gets_no_such_probe_fails(
     }
 
 
-def _rollup_model(tmp_path: Path) -> Path:
-    root = measured._model(tmp_path)
+def _rollup_model(tmp_path: Path, measure: str = "employment") -> tuple[Path, str]:
+    """A model with a rollup of the measure and a cited record of its probe, and the probe's ID."""
+    root = measured._model(tmp_path, reviewed=False)
     measured._rollup(root)
+    _edit(root, "- id: employment\n", f"- id: {measure}\n", measured.LAYER)
     STATES["full"](root)
-    pid = "rollup-employment-industries-parent"
+    (pid,) = (p.id for p in load_model(root).probes.values() if p.probe_kind == "rollup")
     record = measured._record("ev-rollup", pid, measured.ROLLUP, "2026-11-20")
     record["probe_fingerprint"] = fingerprint(load_model(root).probes[pid])
     measured._records(root, "rollup", [record])
@@ -205,27 +218,58 @@ def _rollup_model(tmp_path: Path) -> Path:
     doc["relationships"][0]["evidence"].append("ev-rollup")
     path.write_text(dump(doc), encoding="utf-8")
     assert _issues(root) == ()
-    return root
+    return root, pid
 
 
 ROLLUPS = "  rollups:\n  - {hierarchy: industries.parent, field: industry_code}\n"
 
 
-@pytest.mark.parametrize("generated", [False, True], ids=["old files", "generated again"])
-@pytest.mark.parametrize(
-    ("old", "new"),
-    [(ROLLUPS, ""), ("- id: employment\n", "- id: jobs\n")],
-    ids=["no rollup", "a measure with another name"],
-)
-def test_a_rollup_that_no_measure_declares_any_more_fails(
-    tmp_path: Path, old: str, new: str, generated: bool
+@each_state
+@pytest.mark.parametrize("measure", ["employment", "m" * 48], ids=["a name", "a long name"])
+def test_a_rollup_that_its_measure_does_not_declare_any_more_fails(
+    tmp_path: Path, measure: str, state: str
 ) -> None:
-    root = _rollup_model(tmp_path)
-    _edit(root, old, new, measured.LAYER)
-    if generated:
-        STATES["full"](root)
-        assert not (root / "probes" / "rollup-employment-industries-parent.yaml").exists()
+    """The ID of a probe with a long name is cut and ends in a digest."""
+    root, pid = _rollup_model(tmp_path, measure)
+    assert pid.endswith("-industries-parent") == (measure == "employment")
+    _edit(root, ROLLUPS, "", measured.LAYER)
+    STATES[state](root)
+    assert (root / "probes" / f"{pid}.yaml").exists() == (state == "none")
     assert {(code, ref) for code, _, ref in _named(root)} == {("probe_gone", "ev-rollup")}
+
+
+@each_state
+def test_a_rollup_of_a_measure_that_is_not_in_the_model_is_not_judged(
+    tmp_path: Path, state: str
+) -> None:
+    """Nothing in the model says which measure the ID names, so it may be of any origin."""
+    root, pid = _rollup_model(tmp_path)
+    _edit(root, "- id: employment\n", "- id: jobs\n", measured.LAYER)
+    STATES[state](root)
+    assert _issues(root) == ()
+    listed = status(root).not_judged
+    assert [line.split(":")[0] for line in listed] == (
+        [] if state == "none" else [f"ev-rollup of probe {pid}"]
+    )
+
+
+@pytest.mark.parametrize("pid", ["rollup-track-to-genre", "rollup-mine-track-to-genre"])
+def test_a_probe_written_by_hand_under_a_like_name_stops_nothing_when_it_goes(
+    tmp_path: Path, pid: str
+) -> None:
+    root = _chinook(tmp_path, GENRE)
+    file = root / "probes" / f"{OF_THE_JOIN[0]}.yaml"
+    text = file.read_text(encoding="utf-8").removeprefix(GENERATED_HEADER + "\n")
+    mine = root / "probes" / f"{pid}.yaml"
+    mine.write_text(text.replace(f"id: {OF_THE_JOIN[0]}\n", f"id: {pid}\n"), encoding="utf-8")
+    (path,) = (root / "evidence").rglob(f"{OF_THE_JOIN[0]}@*.yaml")
+    record = path.relative_to(root).as_posix()
+    _edit(root, f"probe: {OF_THE_JOIN[0]}\n", f"probe: {pid}\n", record)
+    assert _issues(root) == ()
+    mine.unlink()
+    assert _issues(root) == ()
+    (line,) = status(root).not_judged
+    assert line.startswith(f"{MATCH} of probe {pid}: no fact of the model has")
 
 
 # --- a count of a field or a table
@@ -330,7 +374,7 @@ def test_a_generator_that_writes_other_words_stops_nothing(tmp_path: Path) -> No
     assert _issues(root) == ()
     listed = status(root).not_judged
     assert {line.split()[0] for line in listed} == old
-    assert all("in other words now, and the fact did not change" in line for line in listed)
+    assert all("with other counts now, and the fact did not change" in line for line in listed)
     assert f"  {listed[0]}" in status(root).lines()
 
     # a changed fact is still told from the words
@@ -366,7 +410,7 @@ def test_a_record_without_a_fingerprint_is_counted_as_before(example: str, count
 
 
 def test_a_fact_that_a_broken_file_hides_is_not_gone(tmp_path: Path) -> None:
-    root = _rollup_model(tmp_path)
+    root, _ = _rollup_model(tmp_path)
     path = root / measured.LAYER
     path.write_text(path.read_text(encoding="utf-8") + "no_such_key: 1\n", encoding="utf-8")
     assert _issues(root) == ()
@@ -429,6 +473,11 @@ FACTS = {
             "a.kind = b.kind AND a.id = b.id",
             "a.id = b.id AND a.kind = 1",
             "a.id = b.id AND 1 = 0",
+            "a.id = b.id AND 0",
+            "a.id = b.id AND 1",
+            "a.id = b.id AND NULL",
+            "a.id = b.id AND a.kind",
+            "a.id = b.id AND FALSE",
             "a.id = b.id AND a.kind >= b.kind",
             "a.id = b.id AND a.kind > b.kind",
             "a.id = b.id AND (a.kind = 0 OR b.kind = 0)",
@@ -448,6 +497,9 @@ FACTS = {
         "kind = 2",
         "kind IS NULL",
         "kind IS NOT NULL",
+        "kind = 1 AND 0",
+        "kind = 1 AND 1",
+        "0",
         "kind = 1 AND id > 0",
         "id > 0 AND kind = 1",
         "kind = 1 OR id > 0",
@@ -507,23 +559,15 @@ def test_two_rollups_are_never_one_in_other_words() -> None:
         assert not same_definition(one, two), (one.sql, two.sql)
 
 
-@pytest.mark.parametrize(
-    ("pid", "old", "new"),
-    [
-        ("join-match-a-link", 'AS "s"', 'AS "x"'),
-        ("join-match-a-link", "COUNT(*)", "COUNT(1)"),
-        ("key-duplicates-a", '"d"', '"twice"'),
-        ("value-set-a-kind", "COUNT(CASE", "SUM(CASE"),
-    ],
-)
-def test_one_fact_in_other_words(pid: str, old: str, new: str) -> None:
-    probe = _probes("a.id = b.id AND a.kind = 1")[pid]
-    sql = probe.sql.replace(old, new)
-    if new == 'AS "x"':
-        sql = sql.replace('"s".', '"x".')
-    other = probe.model_copy(update={"sql": sql})
-    assert fingerprint(other) != fingerprint(probe)
-    assert same_definition(other, probe) and same_definition(probe, other)
+def test_one_fact_with_a_count_more_or_less() -> None:
+    probe = _probes("a.id = b.id AND a.kind = 1")["join-match-a-link"]
+    sql = probe.sql.partition(', (SELECT COUNT(*) FROM "b" AS "t") AS "target_rows"')
+    assert sql[1]
+    older = probe.model_copy(update={"sql": sql[0]})
+    assert fingerprint(older) != fingerprint(probe)
+    assert same_definition(older, probe) and same_definition(probe, older)
+    other = older.model_copy(update={"sql": sql[0].replace('"kind" = 1', '"kind" = 2')})
+    assert not same_definition(other, probe)
 
 
 def test_sql_that_does_not_parse_is_no_other_wording() -> None:

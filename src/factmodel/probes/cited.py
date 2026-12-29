@@ -84,23 +84,13 @@ class _Fact:
 
 
 REWORDED = (
-    "fact probe generate writes the query of the probe in other words now, and the fact did not "
-    "change"
+    "fact probe generate writes the query of the probe with other counts now, and the fact did "
+    "not change"
 )
 NO_FACT = "no fact of the model has a generated probe of this ID, so nothing says what it measured"
 NO_DIALECT = "the entity has no SQL dialect, so no probe can be made to compare it with"
 KEY_GONE = "the key gets no probe now"
 LEFT_OUT = "a file of the model does not load or repeats an ID"
-
-
-def leaves_out_a_file(result: LoadResult) -> bool:
-    """Whether the model lacks what a file of it says: the file does not load, for whatever
-    reason, or gives an ID that another one gives first. Its facts are hidden, not gone."""
-    return (
-        bool(result.stage("yaml"))
-        or any(file.obj is None for file in result.model.files)
-        or any(i.code in ("duplicate_id", "duplicate_relationship_key") for i in result.issues)
-    )
 
 
 def dialects(model: Model) -> dict[str, str]:
@@ -117,7 +107,7 @@ def dialects(model: Model) -> dict[str, str]:
 
 class Citations:
     """What each cited record of a probe is worth for the model as it is now. While the model
-    lacks what a file of it says (``leaves_out_a_file``), each record is compared with the probe
+    lacks what a file of it says (``LoadResult.left_out``), each record is compared with the probe
     file, where there is one: a fact that looks gone may only be hidden."""
 
     def __init__(self, result: LoadResult) -> None:
@@ -128,7 +118,7 @@ class Citations:
             for file in model.files
             if isinstance(file.obj, Probe) and not is_generated(model.root / file.path)
         )
-        self.stopped = LEFT_OUT if leaves_out_a_file(result) else None
+        self.stopped = LEFT_OUT if result.left_out() else None
         docs: list[dict[str, Any]] = []
         skipped: list[Skipped] = []
         if self.stopped is None:
@@ -150,7 +140,7 @@ class Citations:
 
     def _facts(self) -> dict[str, _Fact]:
         """The ID ``fact probe generate`` gives the probe of each kind and fact, whether or not
-        the fact gets that probe now. The measure of a rollup is looked up in ``_fact``."""
+        the fact gets that probe now."""
         out: dict[str, _Fact] = {}
         for eid, entity in self.model.entities.items():
             for kind in ("row_count", "key_duplicates", "current_row_ties"):
@@ -162,27 +152,17 @@ class Citations:
             for rel in entity.relationships:
                 for kind in ("join_match", "fan_out"):
                     out[probe_id(kind, eid, rel.key)] = _Fact(kind, f"{eid}.{rel.key}", eid)
-        for layer in self.model.layers.values():
-            for measure in layer.measures or []:
-                for rollup in measure.rollups or []:
-                    ref = rollup.hierarchy
-                    pid = probe_id("rollup", measure.id, ref.replace(".", "-"))
-                    out[pid] = _Fact("rollup", ref, ref.partition(".")[0])
+        # a rollup is one of a measure over a hierarchy, also when the measure no longer names it
+        measures = {m.id for layer in self.model.layers.values() for m in layer.measures or []}
+        for eid, entity in self.model.entities.items():
+            for rel in entity.relationships:
+                for measure in measures:
+                    pid = probe_id("rollup", measure, f"{eid}-{rel.key}")
+                    out[pid] = _Fact("rollup", f"{eid}.{rel.key}", eid)
         # a probe the command writes and that is not named above: the anchor on a nested path
         for pid, probe in self.now.items():
             out.setdefault(pid, _Fact(probe.probe_kind, probe.fact, probe.entity or ""))
         return out
-
-    def _fact(self, pid: str) -> _Fact | None:
-        found = self.facts.get(pid)
-        if found is not None or not pid.startswith("rollup-"):
-            return found
-        # a rollup that no measure declares any more: its ID ends in the hierarchy
-        for eid, entity in self.model.entities.items():
-            for rel in entity.relationships:
-                if pid.endswith("-" + probe_id(eid, rel.key)):
-                    return _Fact("rollup", f"{eid}.{rel.key}", eid)
-        return None
 
     def _has_dialect(self, entity_id: str) -> bool:
         entity = self.model.entities.get(entity_id)
@@ -195,7 +175,7 @@ class Citations:
         held = self.model.probes.get(pid)
         if pid in self.by_hand or pid in self.now:
             return held if pid in self.by_hand else self.now[pid]
-        fact = self._fact(pid)
+        fact = self.facts.get(pid)
         why = self.stopped or (
             NO_FACT if fact is None else None if self._has_dialect(fact.entity) else NO_DIALECT
         )
@@ -257,7 +237,7 @@ class Citations:
             if isinstance(probe, str):
                 continue
             if probe is None:
-                fact = self._fact(pid)
+                fact = self.facts.get(pid)
                 if fact is not None and fact.kind in OF_THE_TEXT:
                     found.append(Outdated(record.id, pid, named, self._why_gone(fact)))
             elif record.id in self._stands(pid, probe):
@@ -276,7 +256,7 @@ class Citations:
             if isinstance(probe, str):
                 out.append(NotJudged(record.id, pid, probe))
             elif probe is None:
-                fact = self._fact(pid)
+                fact = self.facts.get(pid)
                 if fact is not None and fact.kind not in OF_THE_TEXT:
                     out.append(NotJudged(record.id, pid, KEY_GONE))
             elif record.probe_fingerprint is not None and (
@@ -286,162 +266,33 @@ class Citations:
         return out
 
 
-# --- the definition a query holds -------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class _Reads:
-    """What a query asks of the tables, whatever counts it makes of it."""
-
-    tables: frozenset[str]
-    parts: frozenset[str]
-    order: frozenset[tuple[str, str]]
-
-
 def same_definition(old: Probe, new: Probe) -> bool:
     """Whether two generated probes test one fact, written by two versions of the generator.
 
-    They do when both read the same tables by the same conditions, keys, values and sums, each
-    list in the same order, and every bound of the old one is a bound of the new one. A count
-    that one of them makes more of the same rows, another name for a table and another layout
-    are words. The order counts because a probe says it: a key written in another order is
-    another query for ``fact probe generate`` too. SQL that does not parse is never the same.
+    They do when one query returns every count of the other, each made by the same SQL from the
+    same rows, and some more, and every bound of the old one is a bound of the new one. So far
+    a release changed the query of a fact in this way only: it added a count (D-032, D-056).
+    The SQL is compared and not read for its meaning, so a condition that changed, a constant
+    too, is never taken for other words.
     """
     before, after = old.expected or {}, new.expected or {}
     if any(after.get(metric) != bounds for metric, bounds in before.items()):
         return False
+    one, two = _counts(old), _counts(new)
+    if one is None or two is None or one[1] != two[1]:
+        return False
+    return one[0].items() <= two[0].items() or two[0].items() <= one[0].items()
+
+
+def _counts(probe: Probe) -> tuple[dict[str, str], str] | None:
+    """The SQL of each count of a query by its name, and the rest of the query, both without the
+    layout and the dialect; None when it does not parse."""
     try:
-        one = sqlglot.parse_one(old.sql, read=old.dialect)
-        two = sqlglot.parse_one(new.sql, read=new.dialect)
+        query = sqlglot.parse_one(probe.sql, read=probe.dialect)
+        if not isinstance(query, exp.Select):
+            return None
+        counts = {e.alias_or_name: e.sql(identify=True) for e in query.selects}
+        query.set("expressions", [])
+        return counts, query.sql(identify=True)
     except (sqlglot.errors.SqlglotError, ValueError):
-        return False
-    names = _names(one) == _names(two)
-    a, b = _reads(one, names), _reads(two, names)
-    if a.tables != b.tables or a.parts != b.parts:
-        return False
-    turned = {(y, x) for x, y in b.order} - b.order
-    return not (a.order - b.order) & turned
-
-
-def _names(query: exp.Expr) -> set[tuple[str, str]]:
-    return {(t.alias_or_name, _table(t)) for t in query.find_all(exp.Table)}
-
-
-def _table(node: exp.Table) -> str:
-    return ".".join(part.name for part in node.parts)
-
-
-def _sources(select: exp.Select) -> dict[str, exp.Expr]:
-    """Alias to table or subquery, of one FROM with its joins."""
-    first = select.args.get("from_") or select.args.get("from")
-    nodes = [first.this] if first is not None else []
-    nodes += [join.this for join in select.args.get("joins") or []]
-    return {node.alias_or_name: node for node in nodes}
-
-
-def _owner(col: exp.Column, name: str) -> exp.Expr | None:
-    """The table or the subquery that a column names, from its query outwards."""
-    select = col.find_ancestor(exp.Select)
-    while select is not None:
-        found = _sources(select).get(name)
-        if found is not None:
-            return found
-        select = select.find_ancestor(exp.Select)
-    return None
-
-
-def _base(col: exp.Column) -> tuple[exp.Table, list[str]] | None:
-    """The table and the field a column reads, through a subquery that hands the field on; None
-    for a count or another value the query makes itself."""
-    lead, *path = [part.name for part in col.parts]
-    if not path:
-        select = col.find_ancestor(exp.Select)
-        tables = list(_sources(select).values()) if select is not None else []
-        owner, path = (tables[0] if len(tables) == 1 else None), [lead]
-    else:
-        owner = _owner(col, lead)
-    if isinstance(owner, exp.Table):
-        return owner, path
-    if isinstance(owner, exp.Subquery) and isinstance(owner.this, exp.Select):
-        made = next((e for e in owner.this.selects if e.alias_or_name == path[0]), None)
-        made = made.unalias() if made is not None else None
-        if isinstance(made, exp.Column):
-            inner = _base(made)
-            return (inner[0], [*inner[1], *path[1:]]) if inner is not None else None
-    return None
-
-
-def _text(node: exp.Expr, names: bool) -> str | None:
-    """The part with each column under the name of its table, or None when it reads only what the
-    query makes itself. ``names`` keeps the alias too: it tells the two ends of a table that is
-    joined with itself apart, where both queries use the same aliases. The query under an
-    ``EXISTS`` is read by itself, so only the test is said here."""
-    if isinstance(node, exp.Exists):
-        return "EXISTS"
-    if isinstance(node, exp.Not) and isinstance(node.this, exp.Exists):
-        return "NOT EXISTS"
-    columns = list(node.find_all(exp.Column))
-    bases = [_base(col) for col in columns]
-    if (columns and not any(bases)) or (not columns and node.find(exp.AggFunc, exp.Star)):
         return None
-    text = node.copy()
-    for col, base in zip(list(text.find_all(exp.Column)), bases, strict=True):
-        if base is not None:
-            table, path = base
-            owner = _table(table) + (f" {table.alias_or_name}" if names else "")
-            named = exp.column(exp.to_identifier(".".join(path), quoted=True), table=owner)
-            if col is text:
-                text = named
-            else:
-                col.replace(named)
-    return text.sql(identify=True)
-
-
-def _pieces(node: exp.Expr) -> Iterator[exp.Expr]:
-    """The parts of a condition or an output that the fact gave: without the ``AND`` between
-    them and without the count, the sum or the flag the generator puts around them."""
-    if isinstance(node, exp.And):
-        yield from _pieces(node.this)
-        yield from _pieces(node.expression)
-    elif isinstance(node, exp.Paren | exp.Alias | exp.AggFunc):
-        if isinstance(node.this, exp.Expr):
-            yield from _pieces(node.this)
-    elif isinstance(node, exp.Distinct):
-        for item in node.expressions:
-            yield from _pieces(item)
-    elif isinstance(node, exp.Case) and _flag(node):
-        yield from _pieces(node.args["ifs"][0].this)
-        yield node.args["ifs"][0].args["true"]
-    elif not isinstance(node, exp.Literal | exp.Star | exp.Subquery):
-        yield node
-
-
-def _flag(node: exp.Case) -> bool:
-    """``CASE WHEN <condition> THEN 1`` or ``THEN <column>``, with or without ``ELSE 0``."""
-    ifs, default = node.args.get("ifs") or [], node.args.get("default")
-    if node.this is not None or len(ifs) != 1:
-        return False
-    then = ifs[0].args.get("true")
-    return (isinstance(then, exp.Column) or then == exp.Literal.number(1)) and (
-        default is None or default == exp.Literal.number(0)
-    )
-
-
-def _reads(query: exp.Expr, names: bool) -> _Reads:
-    parts: set[str] = set()
-    order: set[tuple[str, str]] = set()
-    for select in query.find_all(exp.Select):
-        group = select.args.get("group")
-        where = select.args.get("where")
-        lists = [[e] for e in select.selects]
-        lists += [[where.this]] if where is not None else []
-        lists += [[j.args["on"]] for j in select.args.get("joins") or [] if j.args.get("on")]
-        lists += [list(group.expressions)] if group is not None else []
-        for nodes in lists:
-            found = [_text(piece, names) for node in nodes for piece in _pieces(node)]
-            chain = [text for text in found if text is not None]
-            parts |= set(chain)
-            order |= {(a, b) for i, a in enumerate(chain) for b in chain[i + 1 :] if a != b}
-    return _Reads(
-        frozenset(_table(t) for t in query.find_all(exp.Table)), frozenset(parts), frozenset(order)
-    )

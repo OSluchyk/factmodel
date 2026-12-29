@@ -23,7 +23,7 @@ from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import CorpusError, read_corpus
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
-from factmodel.model.loader import LoadResult, Model, inspect_model
+from factmodel.model.loader import LoadResult, Model, whole_model
 from factmodel.model.types import EvidenceRecord, Layer, LayerEntity, Probe
 from factmodel.probes.build import ROWS_READ, null_rate_contradiction, rows_read
 from factmodel.probes.cited import Citations, dialects, evidence_lists
@@ -462,7 +462,7 @@ def _same_version(pin: str, current: str, source_kind: str) -> bool:
 
 
 def status(root: Path) -> Status:
-    result = inspect_model(root)
+    result = whole_model(root)
     model = result.model
     out = Status(issues=len(result.issues))
     out.open_findings = sorted(

@@ -36,11 +36,10 @@ from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
 from factmodel.io.yaml_strict import load
-from factmodel.model.loader import LoadResult, ModelFileError, inspect_model
+from factmodel.model.loader import LeftOutError, Model, ModelFileError, inspect_model, whole_model
 from factmodel.model.types import Probe, Snapshot, Source
 from factmodel.probes import intake as probe_intake_module
 from factmodel.probes import script as probe_script
-from factmodel.probes.cited import leaves_out_a_file
 from factmodel.release import build as release_build
 from factmodel.release.check import check as release_check
 from factmodel.schemas.build import SCHEMA_VERSION
@@ -53,8 +52,9 @@ def _n(count: int, one: str, many: str | None = None) -> str:
 
 
 class _Commands(typer.core.TyperGroup):
-    """The commands of ``fact``. A model file that is not text any reader can take in stops a
-    command that loads the model: one line per file, exit 1, whatever the command."""
+    """The commands of ``fact``. A model file that is not text any reader can take in, does not
+    load or repeats an ID stops a command that uses the model: one line per file, exit 1,
+    whatever the command (D-073)."""
 
     def invoke(self, ctx: Any) -> Any:
         try:
@@ -523,6 +523,10 @@ def _align(root: Path, a_id: str, b_id: str, fail_on: str) -> None:
         for source_id in (a_id, b_id):
             repo.source_of(root, source_id)
         result = alignment.align(root.resolve(), a_id, b_id)
+    except LeftOutError as error:
+        typer.echo(str(error), err=True)
+        typer.echo("the model does not load, so what a layer reads is not known", err=True)
+        raise typer.Exit(2) from error
     except (repo.RepoError, alignment.AlignmentError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from error
@@ -571,8 +575,7 @@ def probe_generate(
     if probe_set not in (None, "volatile"):
         typer.echo(f"unknown set {probe_set!r}; the only set is volatile", err=True)
         raise typer.Exit(2)
-    result = inspect_model(root)
-    model = result.model
+    model = whole_model(root).model
     entities = {
         k: e for k, e in model.entities.items() if source_id is None or e.source == source_id
     }
@@ -608,13 +611,12 @@ def probe_generate(
             typer.echo(f"  kept probes/{one.id}.yaml: {one.reason}")
         else:
             typer.echo(f"  kept probes/{one.by}.yaml: it {one.reason}; {one.id} is not written")
-    _remove_old_probes(result, source_id, probe_set == "volatile")
+    _remove_old_probes(model, source_id, probe_set == "volatile")
 
 
-def _remove_old_probes(result: LoadResult, source_id: str | None, volatile: bool) -> None:
+def _remove_old_probes(model: Model, source_id: str | None, volatile: bool) -> None:
     """Remove the generated files of facts that get no such probe now, and name each (#237).
     ``source_id`` and ``volatile`` limit the files as they limit the ones the command writes."""
-    model = result.model
     generated = {
         file.obj.id: file.path
         for file in model.files
@@ -633,12 +635,6 @@ def _remove_old_probes(result: LoadResult, source_id: str | None, volatile: bool
         if source_id is None or _source_of(model, item.probe) == source_id
         if item.probe.volatile or not volatile
     ]
-    if old and leaves_out_a_file(result):
-        typer.echo(
-            "  removed no probe file: a file of the model does not load or repeats an ID, "
-            "see fact check"
-        )
-        return
     for item in old:
         path = generated[item.probe.id]
         (model.root / path).unlink()
@@ -681,7 +677,7 @@ def probe_render(
     root: RootOption = Path("."),
 ) -> None:
     """Write probes/scripts/<source>.<dialect>.sh, plain shell the owner reads, then runs."""
-    model = inspect_model(root).model
+    model = whole_model(root).model
     for owner, probes in sorted(_probes_by_source(model, source_id).items()):
         text, skipped = probe_script.script(owner, dialect, probes)
         path = root / "probes" / "scripts" / f"{owner}.{dialect}.sh"
@@ -721,7 +717,7 @@ def probe_run(
 ) -> None:
     """Run a source's probes through the sql adapter (counts only); write probes/results/."""
     source = _source(root, source_id)
-    model = inspect_model(root).model
+    model = whole_model(root).model
     try:
         url = sql_adapter.connection(source)
         dialect = dialect_for(source.engine, source.dialect)
@@ -851,8 +847,11 @@ def probe_intake(
         typer.echo(f"  no longer cited {line}")
     if out.without_evidence:
         typer.echo(
-            f"{len(out.without_evidence)} left without evidence, so fact check fails for it: "
-            "run the probe where it confirms, cite other evidence, or mark the fact unresolved"
+            f"{len(out.without_evidence)} left without evidence, so fact check fails for it, "
+            "and every command that uses the model but fact probe intake stops until the fact has "
+            "evidence (D-073): cite other evidence, mark a relationship unresolved, or take in a "
+            "result that confirms it from a run made while the model loaded, because fact probe "
+            "run and fact probe render stop too"
         )
     for fact in out.without_evidence:
         typer.echo(f"  without evidence {fact}")
@@ -895,7 +894,7 @@ def equivalence_run(
     root: RootOption = Path("."),
 ) -> None:
     """Compile every corpus item, compare it with its reference, write the report and last run."""
-    model = inspect_model(root).model
+    model = whole_model(root).model
     source = _layer_source(model, layer_id, source_id)
     day = date or today()
     try:
@@ -988,7 +987,7 @@ def equivalence_script(
     root: RootOption = Path("."),
 ) -> None:
     """Write equivalence/scripts/<layer>.<dialect>.sh for an owner-run live comparison."""
-    model = inspect_model(root).model
+    model = whole_model(root).model
     try:
         text = harness.script(root.resolve(), model, layer_id, dialect, corpus)
     except (harness.EquivalenceError, CorpusError) as error:
@@ -1036,7 +1035,7 @@ def bench_command(
 ) -> None:
     """Ask each model the questions of a layer with the schema alone and with the layer, run
     the SQL it gives and compare the rows with the corpus references."""
-    model = inspect_model(root).model
+    model = whole_model(root).model
     day = date or today()
     names = list(models or [])
     base = out if out is not None else root
@@ -1162,7 +1161,7 @@ def lookup_command(
     root: RootOption = Path("."),
 ) -> None:
     """Print a layer (joins resolved), an entity or a hazard from a model or a release."""
-    model = inspect_model(root).model
+    model = whole_model(root).model
     try:
         if layer:
             lines = lookup.layer(model, layer)
@@ -1202,7 +1201,7 @@ def export_command(
     if spec_version is not None and target != "ossie":
         typer.echo("--spec-version applies to --target ossie only", err=True)
         raise typer.Exit(2)
-    model = inspect_model(root).model
+    model = whole_model(root).model
     try:
         if target == "ossie":
             result = export_ossie.export(model, layer, spec_version or export_ossie.DEFAULT_VERSION)

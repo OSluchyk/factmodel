@@ -1,8 +1,8 @@
 """A division keeps its fraction in the SQL the harness runs, also inside a chain.
 
 In a layer ``a / b`` keeps the fraction. PostgreSQL and SQLite drop it between two whole numbers,
-so ``compare.render`` has to write each division of a chain in a form that does not. Each query
-runs over whole numbers on three engines, and its row is compared with the value by D-030.
+so ``compare.render`` has to write each division of a chain in a form that does not, and leave the
+value of any other division as it was. The rows of an engine are compared by D-030.
 """
 
 import os
@@ -133,18 +133,17 @@ REALS = "(SELECT CAST(1000 AS REAL) AS r, CAST(3 AS REAL) AS x) AS real_t"
 BY_1 = "CAST(1 AS DECIMAL(10, 2))"
 
 
+@pytest.mark.parametrize("engine", [e for e in ENGINES if e != "sqlite"])
 @pytest.mark.parametrize("divisor", [BY_1, "CAST(1 AS DOUBLE)", "CAST(1 AS REAL)"])
-def test_a_quotient_of_reals_is_rounded_to_a_real(divisor: str) -> None:
+def test_a_quotient_of_reals_is_rounded_to_a_real(divisor: str, engine: str) -> None:
     """As DuckDB has it: 1000 / 3 is 333.33334, a number that a REAL holds."""
     ((value,),) = _run("duckdb", f"SELECT CAST(r / x AS DOUBLE) FROM {REALS}")
     assert value > 333.33334
-    for engine in ("duckdb", *(["postgres"] if "FACT_PG_DSN" in os.environ else [])):
-        chain = f"r / x / {divisor}"
-        assert compare.same_rows(
-            _run(engine, f"SELECT CAST({chain} AS DOUBLE) FROM {REALS}"), [(value,)]
-        )
-        over = f"{chain} > CAST(333.33334 AS DOUBLE)"
-        assert _run(engine, f"SELECT COUNT(*) FROM {REALS} WHERE {over}") == [(1,)]
+    chain = f"r / x / {divisor}"
+    rows = _run(engine, f"SELECT CAST({chain} AS DOUBLE) FROM {REALS}")
+    assert compare.same_rows(rows, [(value,)])
+    over = f"{chain} > CAST(333.33334 AS DOUBLE)"
+    assert _run(engine, f"SELECT COUNT(*) FROM {REALS} WHERE {over}") == [(1,)]
 
 
 @pytest.mark.parametrize("engine", [e for e in ENGINES if e != "sqlite"])
@@ -153,6 +152,17 @@ def test_a_divisor_can_return_rows(engine: str) -> None:
     assert compare.same_rows(rows, [(3,), (1.5,)])
     reals = f"CAST(1000 AS REAL) / UNNEST(ARRAY[CAST(3 AS REAL)]) / {BY_1}"
     assert compare.same_rows(_run(engine, f"SELECT {reals} AS x"), [(REAL_1000_3,)])
+    # a function that sqlglot has no class for
+    rows = _run(engine, f"SELECT 3 / GENERATE_SUBSCRIPTS(ARRAY[7, 8], 1) / {BY_1}")
+    assert compare.same_rows(rows, [(3,), (1.5,)])
+
+
+@pytest.mark.skipif("FACT_PG_DSN" not in os.environ, reason="needs FACT_PG_DSN")
+def test_a_real_divided_by_null_stays_a_real() -> None:
+    """In double precision the REAL nearest to 0.1 is another number, 0.10000000149011612."""
+    reals = "(SELECT CAST(0.1 AS REAL) AS r) AS t"
+    sql = f"SELECT CAST(COALESCE(r / NULL / CAST(1 AS REAL), r) AS VARCHAR) FROM {reals}"
+    assert _run("postgres", sql) == [("0.1",)]
 
 
 @pytest.mark.parametrize("engine", ["duckdb", "sqlite"])
@@ -206,7 +216,7 @@ KEPT: dict[str, tuple[str, tuple[Any, ...], tuple[Any, ...], tuple[Any, ...]]] =
 
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("name", KEPT)
-def test_what_is_no_division_of_whole_numbers_keeps_its_value(name: str, engine: str) -> None:
+def test_a_control_keeps_the_value_it_had(name: str, engine: str) -> None:
     selected, *rows = KEPT[name]
     row = rows[["postgres", "sqlite", "duckdb"].index(engine)]
     assert compare.same_rows(_run(engine, f"SELECT {selected}"), [row])
@@ -217,7 +227,7 @@ def test_no_cast_is_written_around_a_chain() -> None:
     tree = compare.bind(f"SELECT CAST(5 / 2 / {BY_1} AS INTEGER) AS x", {})
     by_1 = "CAST(1 AS DECIMAL(10, 2))"
     assert compare.render(tree, "postgres") == (
-        f'SELECT CAST(5 / COALESCE(2, NULLIF(1.0, 1.0)) / {by_1} AS INT) AS "x"'
+        f'SELECT CAST(5 / GREATEST(2, NULLIF(1.0, 1.0)) / {by_1} AS INT) AS "x"'
     )
     assert compare.render(tree, "sqlite") == (
         'SELECT CAST(5 * 1.0 / 2 / CAST(1 AS REAL(10, 2)) AS INTEGER) AS "x"'
@@ -254,13 +264,14 @@ def test_only_a_chain_that_needs_it_gets_another_text() -> None:
         return compare.render(compare.bind(f"SELECT {sql} AS x", {}), dialect)
 
     by_b = 'CAST("b" AS DECIMAL(10, 2))'
-    two = "COALESCE(2, NULLIF(1.0, 1.0))"
+    two = "GREATEST(2, NULLIF(1.0, 1.0))"
     assert text(f"a / 2 / {D}", "postgres") == f'SELECT "a" / {two} / {by_b} AS "x"'
     assert text("a / 2 / CAST(b AS DOUBLE)", "sqlite") == (
         'SELECT "a" * 1.0 / 2 / CAST("b" AS REAL) AS "x"'
     )
     assert text(f"a / {D} / {D}", "postgres") == f'SELECT "a" / {by_b} / {by_b} AS "x"'
-    assert text(f"a / 2 / {D}", "duckdb") == f'SELECT "a" / 2 / {by_b} AS "x"'
+    for other in ("duckdb", "trino"):
+        assert text(f"a / 2 / {D}", other) == f'SELECT "a" / 2 / {by_b} AS "x"'
 
 
 def test_a_division_read_in_the_dialect_of_the_engine_stays_as_it_is() -> None:

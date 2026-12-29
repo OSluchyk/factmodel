@@ -241,7 +241,8 @@ class _Names:
         """Whether a table of this name is that of ``entity``, by its id or its physical name,
         which another entity may have too."""
         written = ".".join(part.name for part in node.parts)
-        return self.entity_of(node) == entity or _same_table(written, self.physical[entity])
+        own = self.physical.get(entity)  # none where the model lacks the entity
+        return self.entity_of(node) == entity or (own is not None and _same_table(written, own))
 
     def column(self, table: str, name: str) -> Column | None:
         entity = self.entities.get(table.lower())
@@ -1361,13 +1362,15 @@ def _described_twice(
     items: Iterable[LayerEntity], model: Model, layer: Layer, tables: set[_Table]
 ) -> tuple[str, ...]:
     """The same of the entities whose table the query names, where another entity describes it too
-    and the name does not say which of the two is read."""
+    and the name does not say which of the two is read. An entity the model lacks, which the stage
+    ``references`` names, has no table."""
     listed = {e.entity for e in layer.entities}
     return tuple(
         f"{item.entity}: the reference names a table that it and another entity describe"
         for item in items
-        if any(
-            _same_table(t.name, model.entities[item.entity].physical_name)
+        if (entity := model.entities.get(item.entity)) is not None
+        and any(
+            _same_table(t.name, entity.physical_name)
             and not (t.in_role or (t.by_id and t.entity in listed))
             for t in tables
         )

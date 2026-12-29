@@ -17,7 +17,7 @@ from factmodel.gate.runner import run_gate
 from factmodel.gate.stages.layers import PINNED_RULED
 from factmodel.status import status
 from tests.equivalence.test_reference_without_its_picking_join import _cli
-from tests.gate.test_roles_of_an_entity import _item, _with_roles
+from tests.gate.test_roles_of_an_entity import NOW, _item, _with_roles
 from tests.gate.test_rows_picked_by_a_join import LAYER, PERSON, RULE, _change, _write, url
 
 __all__ = ["url"]  # a fixture
@@ -210,8 +210,9 @@ def test_the_gate_stops_an_accepted_run_until_the_reference_is_corrected(
             f"the accepted run counts '{name}' as passed, and its reference misses the rule that "
             f"picks its rows: {WITHOUT}"
         ) in out
-    codes = [i.code for s in run_gate(root).stages for i in s.issues]
-    assert codes == ["missing_current_rule"] * 2
+    issues = [i for s in run_gate(root).stages for i in s.issues]
+    assert [i.code for i in issues] == ["missing_current_rule"] * 2
+    assert all("rule of the entity" in i.hint and i.hint.endswith("(D-075)") for i in issues)
     (line,) = [
         text for text in _cli("migrate", "--root", str(root)).splitlines() if "D-075" in text
     ]
@@ -250,6 +251,47 @@ def test_a_finding_on_the_item_answers_it(
     _accept(root)
     assert "gate: pass" in _cli("check", "--root", str(root))
     assert migrate.report(root).without_rule == ()
+
+
+def test_a_role_and_an_entity_without_their_rules_are_two_findings(
+    tmp_path: Path, url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In one reference: each has the hint of its own record, and ``fact migrate`` names the layer
+    for the entity until its rule is there."""
+    query = "SELECT COUNT(*) FROM person AS current_person, clinic"
+    root = _with_roles(tmp_path, NOW, joins=[])
+    clinic = {"entity": "clinic", "current_row_rule": RULE}
+    reason = "No question asks for it yet."
+    unused = [("entity", "visit"), ("concept", "state-now"), ("measure", "amount")]
+    unused += [("measure", "persons")]
+    untested = [{"kind": k, "id": i, "reason": reason} for k, i in unused]
+    _change(root, LAYER, lambda d: d["entities"].append(clinic))
+    _change(root, LAYER, lambda d: d.update(untested=untested))
+    for asked, records in (
+        (query, ["(D-063)", "(D-075)"]),
+        (f"{query} WHERE clinic.{RULE}", ["(D-063)"]),
+    ):
+        _change(root, LAYER, lambda d: d.update(status="draft"))
+        _write_asks(root, {"asked": asked})
+        _accept_without_the_check(root, monkeypatch)
+        issues = [i for s in run_gate(root).stages for i in s.issues]
+        assert [i.code for i in issues] == ["missing_current_rule"] * len(records)
+        assert sorted(i.hint[-7:] for i in issues) == records
+        assert migrate.report(root).without_rule == (("visits",) if len(records) == 2 else ())
+
+
+@pytest.mark.parametrize("rule", [RULE, "absent.valid_to IS NULL"])
+def test_status_reads_a_draft_that_lists_an_entity_the_model_lacks(
+    tmp_path: Path, rule: str
+) -> None:
+    """The entity is still to be written: the command says to run ``fact check``."""
+    root = _by_rule(tmp_path, {"read": "SELECT COUNT(*) FROM visit", "it": "SELECT 1 FROM absent"})
+    absent = {"entity": "absent", "current_row_rule": rule}
+    _change(root, LAYER, lambda d: d["entities"].append(absent))
+    out = _cli("status", "--root", str(root))
+    assert "  - run fact check and fix the issues it lists" in out.splitlines()
+    assert "visits (draft): references without the rule 0; unverified 0" in out
+    assert "'absent'" in _cli("check", "--root", str(root), code=1)
 
 
 def test_migrate_names_no_layer_of_a_model_without_such_a_reference() -> None:

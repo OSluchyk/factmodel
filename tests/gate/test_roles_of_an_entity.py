@@ -792,6 +792,10 @@ def test_the_accepted_run_may_not_count_such_a_reference_as_passed(
     assert (code, message) in found
     # without the role the item uses nothing that is counted, so no item speaks for the measure
     rest = [("missing_reason", "persons")] if code == "unknown_role" else []
+    # what is said of a role does not speak of an entity with none (D-075)
+    hints = [i.hint for s in run_gate(root).stages for i in s.issues if i.code == code]
+    assert hints and all("D-063" in hint and "D-075" not in hint for hint in hints)
+    assert migrate.report(root).without_rule == () and status(root).ruled == []
     assert [(c, m.split("'")[1]) for c, m in found if c != code] == rest
 
 

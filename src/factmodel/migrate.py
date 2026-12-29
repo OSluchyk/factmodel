@@ -43,6 +43,7 @@ from factmodel.gate.stages.layers import (
     accepted_fingerprint,
     accepted_not_told,
     accepted_tested,
+    accepted_without_entity_rule,
 )
 from factmodel.model.loader import CONFIG_FILE, inspect_model
 from factmodel.model.types import Layer
@@ -307,7 +308,12 @@ def report(root: Path) -> MigrateReport:
                 if layer.status == "reviewed" and accepted_not_told(root, layer.id)
             )
         ),
-        without_rule=stopped.get("missing_current_rule", ()),
+        # the code stands for a role too, which no release holds (D-063)
+        without_rule=tuple(
+            layer_id
+            for layer_id in stopped.get("missing_current_rule", ())
+            if accepted_without_entity_rule(root, result.model, result.model.layers[layer_id])
+        ),
     )
 
 

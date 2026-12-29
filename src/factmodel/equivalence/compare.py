@@ -90,14 +90,16 @@ def value_query(theirs: exp.Expr) -> exp.Select:
     return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
 
 
-def _cast_chains(tree: exp.Expr) -> None:
-    """Cast the first number of each chain of divisions that sqlglot leaves without a cast.
+def _keep_fractions(tree: exp.Expr) -> None:
+    """Multiply by 1.0 the first number of each chain of divisions that sqlglot leaves as it is.
 
     In a layer ``a / b`` keeps its fraction. For an engine that drops it between two whole
     numbers sqlglot casts the left side, unless a side is cast to a type with a fraction. It
     writes a chain in one pass and looks at its last division only, so in ``a / 2 / CAST(b AS
-    DECIMAL)`` it leaves ``a / 2`` as it is. One cast at the start is enough for the whole chain,
-    and adds no level to a long one."""
+    DECIMAL)`` it leaves ``a / 2`` as it is. A factor at the start is enough for the whole chain,
+    and adds no level to a long one. It is no cast, because the type of ``a`` is not known here:
+    1.0 makes a whole number a decimal and leaves a decimal or a float what it is, so the chain
+    has the type it had, and ``%`` or ``ROUND`` around it still finds its operator."""
     real = exp.DataType.REAL_TYPES
     for first in list(tree.find_all(exp.Div)):
         if isinstance(first.this, exp.Div) or first.args.get("typed"):  # typed: as the engine does
@@ -108,15 +110,16 @@ def _cast_chains(tree: exp.Expr) -> None:
         while isinstance(node.parent, exp.Div) and node.arg_key == "this":
             node = node.parent
             if node.expression.is_type(*real):
-                # not of a copy: a chain inside this one is still to come
-                first.set("this", exp.cast(first.this, exp.DType.DOUBLE, copy=False))
+                # on the right, so that ``a % 5 / 2`` stays grouped as it is
+                one = exp.Literal.number("1.0")
+                first.set("this", exp.Mul(this=first.this, expression=one))
                 break
 
 
 def render(tree: exp.Expr, dialect: str) -> str:
     if sqlglot.Dialect.get_or_raise(dialect).TYPED_DIVISION:
         tree = tree.copy()
-        _cast_chains(tree)
+        _keep_fractions(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

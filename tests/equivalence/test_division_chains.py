@@ -7,6 +7,7 @@ runs over whole numbers on three engines, and its row is compared with the value
 
 import os
 import sqlite3
+from decimal import Decimal
 from typing import Any
 
 import duckdb
@@ -28,6 +29,7 @@ CHAINS: dict[str, tuple[str, tuple[float, ...]]] = {
     "the cast in the middle": (f"SUM(a / 2 / {D} / 3)", (77 / 180,)),
     "two casts": (f"SUM(a / 2 / {D} / {D})", (947 / 1800,)),
     "after a product": (f"SUM(a * 1 / 2 / {D})", (77 / 60,)),
+    "after a remainder": (f"SUM(a % 5 / 2 / {D})", (77 / 60,)),
     "a chain in a chain": (f"SUM(a / 2 / {D} * 3 / b / {D})", (1 / 9 + 9 / 16 + 3 / 125,)),
     "in a condition": (f"SUM(CASE WHEN a / 2 / {D} > 0.6 THEN 1 ELSE 0 END)", (1,)),
 }
@@ -76,6 +78,50 @@ def test_a_condition_keeps_the_rows_of_the_layer(engine: str) -> None:
     assert compare.same_rows(rows, [(1,)])
 
 
+TYPED = (
+    "(SELECT CAST(12 AS INTEGER) AS i, CAST(2.5 AS DECIMAL(10, 2)) AS n, "
+    "CAST(12345678901.123456 AS DOUBLE) AS d) AS typed_t"
+)
+BY_2 = "CAST(2 AS DECIMAL(10, 2))"
+# what stands around a chain, the value; PostgreSQL has these for a decimal and not for a double
+AROUND = [
+    (f"(12 / 2 / {BY_2}) % 2", 1),
+    (f"(i / 2 / {BY_2}) % 2", 1),
+    (f"MOD(i / 2 / {BY_2}, 2)", 1),
+    (f"i / 2 / {BY_2} * 3 % 5", 4),
+    (f"ROUND(i / 5 / {BY_2}, 1)", 1.2),
+    (f"ROUND(SUM(i) / COUNT(*) / {BY_2}, 1)", 6),
+    (f"(n / 2 / {BY_2}) % 2", 0.625),
+]
+
+
+@pytest.mark.parametrize("engine", [e for e in ENGINES if e != "sqlite"])
+@pytest.mark.parametrize(("selected", "value"), AROUND, ids=[a[0] for a in AROUND])
+def test_what_stands_around_a_chain_still_runs(selected: str, value: float, engine: str) -> None:
+    assert compare.same_rows(_run(engine, f"SELECT {selected} FROM {TYPED}"), [(value,)])
+
+
+@pytest.mark.skipif("FACT_PG_DSN" not in os.environ, reason="needs FACT_PG_DSN")
+@pytest.mark.parametrize(
+    ("chain", "kind"),
+    [
+        (f"i / 2 / {BY_2}", Decimal),
+        (f"n / 2 / {BY_2}", Decimal),
+        (f"d / 2 / {BY_2}", float),
+        ("i / 2 / CAST(2 AS DOUBLE)", float),
+    ],
+)
+def test_a_chain_has_the_type_of_its_numbers(chain: str, kind: type) -> None:
+    ((value,),) = _run("postgres", f"SELECT {chain} FROM {TYPED}")
+    assert type(value) is kind
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_double_keeps_its_digits(engine: str) -> None:
+    rows = _run(engine, f"SELECT d / 1 / CAST(1 AS DECIMAL(10, 2)) FROM {TYPED}")
+    assert compare.same_rows(rows, [(12345678901.123456,)])
+
+
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("length", [180, 400])
 @pytest.mark.parametrize(
@@ -89,13 +135,12 @@ def test_a_long_chain_renders(start: str, length: int, engine: str) -> None:
     assert compare.same_rows(rows, [(1.5,)])
 
 
-def test_only_a_chain_that_needs_it_gets_a_cast() -> None:
+def test_only_a_chain_that_needs_it_gets_a_factor() -> None:
     def text(sql: str, dialect: str) -> str:
         return compare.render(compare.bind(f"SELECT {sql} AS x", {}), dialect)
 
     by_b = 'CAST("b" AS DECIMAL(10, 2))'
-    cast_a = 'CAST("a" AS DOUBLE PRECISION)'
-    assert text(f"a / 2 / {D}", "postgres") == f'SELECT {cast_a} / 2 / {by_b} AS "x"'
+    assert text(f"a / 2 / {D}", "postgres") == f'SELECT "a" * 1.0 / 2 / {by_b} AS "x"'
     assert text(f"a / {D} / {D}", "postgres") == f'SELECT "a" / {by_b} / {by_b} AS "x"'
     assert text(f"a / 2 / {D}", "duckdb") == f'SELECT "a" / 2 / {by_b} AS "x"'
 

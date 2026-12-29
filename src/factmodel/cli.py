@@ -333,6 +333,19 @@ def export_sql(
     typer.echo(ExportAdapter().export_sql(source))
 
 
+def _of_source(source: Source, snap: Snapshot) -> Snapshot:
+    """The read as a snapshot of the source it was asked for. The schema lets an adapter leave
+    ``source`` out; a read that names another source belongs to the history of neither."""
+    if snap.source is None:
+        return snap.model_copy(update={"source": source.id})
+    if snap.source != source.id:
+        raise AdapterError(
+            f"source {source.id!r}: the adapter {source.adapter!r} gave a snapshot of the source "
+            f"{snap.source!r}; nothing is written"
+        )
+    return snap
+
+
 @app.command("snapshot")
 def snapshot_command(
     source_id: Annotated[str, typer.Option("--source", help="Source ID.")],
@@ -351,6 +364,7 @@ def snapshot_command(
             snap = ExportAdapter().read(from_export, source)
         else:
             snap = registry.get(source.adapter).snapshot(source, root.resolve())
+        snap = _of_source(source, snap)
         if date is not None:
             snap = with_date(snap, date)
         path, changed, snap = repo.write_snapshot(root, snap)
@@ -372,14 +386,17 @@ def snapshot_command(
     count = len(snap.objects)
     objects = f"{count} object" if count == 1 else f"{count} objects"
     typer.echo(f"{'wrote' if changed else 'unchanged'} {rel} ({objects})")
-    extensions = snap.extensions or {}
-    kept = extensions.get(PARSER_TYPES) or []
+    # as the file holds them; the schema lets an adapter write any value here, and only a list
+    # is counted
+    held = snap.model_dump(mode="json", include={"extensions"})["extensions"] or {}
+    lists = {key: value for key, value in held.items() if isinstance(value, list)}
+    kept = lists.get(PARSER_TYPES)
     if kept:
         typer.echo(
             f"{len(kept)} {'column keeps' if len(kept) == 1 else 'columns keep'} the parser's "
             f"type text (extensions.{PARSER_TYPES})"
         )
-    unread = extensions.get(NOT_READ) or []
+    unread = lists.get(NOT_READ)
     if unread:
         # a table or view that gave no object, a change to a table's columns, or a key the
         # snapshot cannot hold
@@ -387,7 +404,7 @@ def snapshot_command(
             f"{len(unread)} {'statement' if len(unread) == 1 else 'statements'} the snapshot "
             f"does not hold (extensions.{NOT_READ})"
         )
-    lost = extensions.get(KEYS_NOT_READ) or []
+    lost = lists.get(KEYS_NOT_READ)
     if lost:
         # a foreign key name used twice in one schema with two targets, or a key whose target
         # columns are not found
@@ -395,21 +412,21 @@ def snapshot_command(
             f"{len(lost)} foreign {'key' if len(lost) == 1 else 'keys'} the snapshot does not "
             f"hold (extensions.{KEYS_NOT_READ})"
         )
-    partly = extensions.get(IN_PART) or []
+    partly = lists.get(IN_PART)
     if partly:
         # a column cut to what sqlglot reads, or a table that lost an item or was read by items
         typer.echo(
             f"{len(partly)} {'table or column' if len(partly) == 1 else 'tables and columns'} "
             f"read in part (extensions.{IN_PART})"
         )
-    unknown = extensions.get(NOT_KNOWN) or []
+    unknown = lists.get(NOT_KNOWN)
     if unknown:
         # a type no file creates and sqlglot does not know: the class `other` says nothing
         typer.echo(
             f"{len(unknown)} {'column' if len(unknown) == 1 else 'columns'} of a type no file "
             f"creates and sqlglot does not know (extensions.{NOT_KNOWN})"
         )
-    schemas = extensions.get(SCHEMAS) or []
+    schemas = lists.get(SCHEMAS)
     if schemas:
         # a name stands without its schema, so the objects of all of them are read as of one
         typer.echo(f"{len(schemas)} schemas read as one (extensions.{SCHEMAS})")

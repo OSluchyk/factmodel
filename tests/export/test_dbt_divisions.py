@@ -44,6 +44,7 @@ MEASURES = {
     "cast_first": (f"{Q} / CAST({P} AS DECIMAL) / 2", 1.283333),
     "cast_in_the_divisor": (f"{Q} / ({P} / CAST(4 AS DECIMAL))", 10.266667),
     "times_a_cast": (f"{Q} / {P} * CAST(2 AS DECIMAL)", 5.133333),
+    "rounded": (f"ROUND(CAST({Q} / {P} AS DECIMAL(18, 6)), 2)", 2.57),
     "safely": (f"SAFE_DIVIDE({Q} + 1, {P})", 3.6),
 }
 FORMULAS = {
@@ -159,6 +160,48 @@ def test_a_filter_keeps_the_rows_of_the_layer(tmp_path: Path, predicate: str, en
     assert "Dimension" in text
     sql = f"SELECT SUM({Q}) FROM {LINES} WHERE "
     _same(engine, f"{sql}{kept}", f"{sql}{predicate}", FILTERS[predicate])
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    ("text", "written"),
+    [
+        (f"FLOOR({P} / 0.1)", "FLOOR(UnitPrice / 0.1)"),  # 6 for 7 on DuckDB in double precision
+        (f"{P} * 2 / 100", "UnitPrice * 2 / 100"),
+        (f"{Q} / {P}", "Quantity / UnitPrice"),
+        (f"ABS(-{P}) / {P} / 3", "ABS(-UnitPrice) / CAST(1 AS FLOAT) / UnitPrice / 3"),
+        (f"{P} / ({P} + 0.3)", "UnitPrice / CAST(1 AS FLOAT) / (UnitPrice + 0.3)"),
+        (
+            f"CASE WHEN {P} > 1 THEN 1 ELSE 2 END / {Q}",
+            "CASE WHEN UnitPrice > 1 THEN 1 ELSE 2 END / EXP(0) / Quantity",
+        ),
+    ],
+)
+def test_single_precision_stays_as_the_layer_has_it(
+    tmp_path: Path, text: str, written: str, engine: str
+) -> None:
+    def price(data: dict[str, Any]) -> None:
+        next(f for f in data["fields"] if f["name"] == "UnitPrice")["type"] = "REAL"
+
+    def layer(data: dict[str, Any]) -> None:
+        concept = {"id": "dear", "meaning": "x", "required": True, "predicate": f"{text} > 0"}
+        data["concepts"].append(concept)
+        (line,) = [e for e in data["entities"] if e["entity"] == "invoice_line"]
+        line["default_filters"] = ["dear"]
+        next(m for m in data["measures"] if m["id"] == "revenue")["expression"] = text
+
+    model = _copy(tmp_path, "chinook", layer=layer, invoice_line=price)
+    doc = yaml.safe_load(dbt.export(model, LAYERS["chinook"]).files[f"{LAYERS['chinook']}.yml"])
+    assert _measures(doc)["revenue"] == f"SUM({written})"
+    kept = re.sub(r"{{ Dimension\('\w+__(\w+)'\) }}", r"\1", _metrics(doc)["revenue"]["filter"])
+    assert kept == f"{written} > 0".replace("UnitPrice", "unitprice").replace(
+        "Quantity", "quantity"
+    )
+    rows = "(VALUES (29, 0.7), (3, 123456.78), (7, 1.1)) AS v(q, p)"
+    lines = f"(SELECT q AS Quantity, CAST(p AS REAL) AS UnitPrice FROM {rows}) AS invoice_line"
+    layer_sql = compare.render(compare.bind(f"SELECT {text} FROM {lines}", {}), engine)
+    exported = _run(engine, f"SELECT {written} FROM {lines}")
+    assert compare.same_rows(exported, _run(engine, layer_sql))
 
 
 @pytest.mark.parametrize("engine", ENGINES)

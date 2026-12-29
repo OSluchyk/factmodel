@@ -32,6 +32,7 @@ the join that would repeat the rows of a measure's grain (D-029).
 """
 
 import re
+from collections.abc import Set
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -74,7 +75,10 @@ ALLOWED = re.compile(r"[a-z]((?!__)[a-z0-9_])*[a-z0-9]")
 GRANULARITIES = "nanosecond microsecond millisecond second minute hour day week month quarter year"
 RESERVED = {*GRANULARITIES.split(), "metric_time", "mf_internal_uuid"}
 NO_ALIAS = "a table in its subquery has no alias, and here dbt needs one"
-ONE = "EXP(0)"  # see _with_fractions
+# 1 in double precision, and 1 in double precision on PostgreSQL and in single on DuckDB: see
+# _with_fractions and _one
+ONE, ONE_OF_SINGLES = "EXP(0)", "CAST(1 AS FLOAT)"
+SINGLE = re.compile(r"\s*(REAL|FLOAT4?)\b", re.IGNORECASE)
 DECIMALS = exp.DataType.REAL_TYPES - exp.DataType.FLOAT_TYPES - {exp.DType.UDOUBLE}
 REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
@@ -115,10 +119,37 @@ def _settle(
         out.warnings.append(f"{name}, {what}: written as {new}, because {why}")
 
 
-def _keeps_type(node: exp.Expr) -> bool:
-    """Whether a side of a division is cast to a type with a fraction. The layer then runs it in
-    that type, and in any other case in double precision."""
-    return any(side.is_type(*exp.DataType.REAL_TYPES) for side in (node.this, node.expression))
+def _floating(node: exp.Expr | None, floats: Set[str]) -> bool:
+    """Whether a value is sure to be a floating-point number: it is cast to one, or it is computed
+    from a field of ``floats``. Where the shape is not known the answer is no."""
+    if isinstance(node, exp.Cast):
+        return node.is_type(*exp.DataType.FLOAT_TYPES)
+    if isinstance(node, exp.Column):
+        return bool(node.table) and node.name.lower() in floats  # a mark has no table
+    if isinstance(node, exp.Mul | exp.Div | exp.Add | exp.Sub):
+        return _floating(node.left, floats) or _floating(node.right, floats)
+    if isinstance(node, exp.Case):
+        values = [branch.args.get("true") for branch in node.args["ifs"]]
+        return any(_floating(value, floats) for value in (*values, node.args.get("default")))
+    if isinstance(node, exp.Coalesce):
+        return any(_floating(value, floats) for value in (node.this, *node.expressions))
+    same = exp.Paren | exp.Neg | exp.Abs | exp.Min | exp.Max | exp.Floor | exp.Ceil | exp.Nullif
+    return isinstance(node, same) and _floating(node.this, floats)
+
+
+def _one(left: exp.Expr, right: exp.Expr, entity: Entity) -> str | None:
+    """The 1 that stands in a division, or None where it needs none: a side is cast to a type with
+    a fraction, and the layer then runs it in that type, or a side is a floating-point number.
+    EXP(0) would make a double of the single precision in which DuckDB runs the second. PostgreSQL
+    runs only two numbers of single precision in that, and the layer has a double there."""
+    if any(side.is_type(*exp.DataType.REAL_TYPES) for side in (left, right)):
+        return None
+    types = {f.name.lower(): f.type for f in entity.fields}
+    singles = {name for name, text in types.items() if SINGLE.match(text)}
+    if _floating(left, singles) and _floating(right, singles):
+        return ONE_OF_SINGLES
+    floats = {name for name, text in types.items() if type_class(text) == "float"}
+    return None if _floating(left, floats) or _floating(right, floats) else ONE
 
 
 def _of_two_numbers(tree: exp.Expr) -> str | None:
@@ -135,49 +166,58 @@ def _of_two_numbers(tree: exp.Expr) -> str | None:
     return None
 
 
-def _with_fractions(tree: exp.Expr) -> exp.Expr:
-    """The expression with each ``a / b`` as ``a / EXP(0) / b``. In a layer a division keeps its
-    fraction, in double precision; PostgreSQL drops it between two whole numbers. EXP(0) is 1 in
-    double precision. A 1.0 is a NUMERIC there, and FLOOR(1 / 1.0 / 3 * 3) is 0 where the layer
-    has 1. A cast would say the same, but no name of the type is known to every engine. EXP(0)
-    stands after the left side, which the operator before it has closed already, so nothing is
-    grouped in another way. ``DIV`` is another node and stays a division of whole numbers."""
+def _with_fractions(tree: exp.Expr, entity: Entity) -> exp.Expr:
+    """The expression with ``a / b`` as ``a / EXP(0) / b``, where it needs that. In a layer a
+    division keeps its fraction, in double precision; PostgreSQL drops it between two whole
+    numbers. EXP(0) is 1 in double precision. A 1.0 is a NUMERIC there, and FLOOR(1 / 1.0 / 3 * 3)
+    is 0 where the layer has 1. A cast would say the same, but no name of the type is known to
+    every engine. EXP(0) stands after the left side, which the operator before it has closed
+    already, so nothing is grouped in another way. ``DIV`` is another node and stays a division of
+    whole numbers. An aggregate keeps its text: its measure has the divisions in it."""
     tree = tree.copy()
-    for node in [n for n in tree.find_all(exp.Div, exp.SafeDivide) if not _keeps_type(n)]:
+    inside = (exp.AggFunc, exp.Window, exp.Filter)
+    found = [n for n in tree.find_all(exp.Div, exp.SafeDivide) if not n.find_ancestor(*inside)]
+    ones = [_one(node.this, node.expression, entity) for node in found]
+    for node, one in zip(found, ones, strict=True):
+        if one is None:
+            continue
         left = node.this
         if isinstance(node, exp.SafeDivide) and isinstance(left, exp.Binary):
             left = exp.Paren(this=left)  # an argument, which no operator has closed
-        node.set("this", exp.Div(this=left, expression=sqlglot.parse_one(ONE)))
+        node.set("this", exp.Div(this=left, expression=sqlglot.parse_one(one)))
     return tree
 
 
-def _text_with_fractions(text: str) -> str:
+def _text_with_fractions(text: str, entity: Entity) -> str:
     """``_with_fractions`` in the text as it is written. A filter goes into the file unparsed, and
     what sqlglot makes of its other parts is not sure to run where the filter did."""
     slashes = [t.start for t in sqlglot.tokenize(text) if t.token_type == TokenType.SLASH]
     mark = "one"
-    while mark in text.lower():  # no name in the text may be the mark
+    while mark in text.lower():  # no name in the text may be a mark
         mark += "_"
-    for at in reversed(slashes):
-        before, after = text[:at], text[at + 1 :]
-        # the mark in place of EXP(0) shows which division of the tree this one is
-        marked = sqlglot.parse_one(f"{before}/ {mark} /{after}")
-        inner = next(c.parent for c in marked.find_all(exp.Column) if c.name == mark)
+    ends = [0, *(at + 1 for at in slashes)]
+    parts = [text[start:at] for start, at in zip(ends, [*slashes, len(text)], strict=True)]
+    # a mark in place of each 1 shows which division of the tree it stands in
+    marked = parts[0] + "".join(f"/ {mark}{i} /{part}" for i, part in enumerate(parts[1:]))
+    found = {c.name: c.parent for c in sqlglot.parse_one(marked).find_all(exp.Column)}
+    written = parts[0]
+    for i, part in enumerate(parts[1:]):
+        inner = found[f"{mark}{i}"]
         assert isinstance(inner, exp.Div)
         assert isinstance(inner.parent, exp.Div)
-        if not _keeps_type(exp.Div(this=inner.this.copy(), expression=inner.parent.expression)):
-            text = f"{before}/ {ONE} /{after}"
-    return text
+        one = _one(inner.this, inner.parent.expression, entity)
+        written += f"/ {one} /{part}" if one else f"/{part}"
+    return written
 
 
-def _filter(predicate: str, entity: str, name: str, fields: dict[Column, str]) -> str:
+def _filter(predicate: str, entity: Entity, name: str, fields: dict[Column, str]) -> str:
     """The predicate over the dimensions of the entity, whose semantic model has the name."""
-    tree_sql = _text_with_fractions(predicate)
-    columns = {c for c in joins.parse(predicate).columns if c[0] == entity}
+    tree_sql = _text_with_fractions(predicate, entity)
+    columns = {c for c in joins.parse(predicate).columns if c[0] == entity.id}
     for _, field in sorted(columns, key=lambda c: -len(c[1])):
         dimension = f"{name}__{fields[name, field]}"
         ref = "{{ Dimension('" + dimension + "') }}"
-        tree_sql = re.sub(rf"\b{re.escape(entity)}\.{re.escape(field)}\b", ref, tree_sql)
+        tree_sql = re.sub(rf"\b{re.escape(entity.id)}\.{re.escape(field)}\b", ref, tree_sql)
     return tree_sql
 
 
@@ -1043,7 +1083,8 @@ def export(model: Model, layer_id: str) -> Export:
             if entities_in(measure.expression) - {entity.id}:
                 out.warnings.append(f"measure {measure.id}: reads several entities; not exported")
                 continue
-            if why := _of_two_numbers(sqlglot.parse_one(measure.expression)):
+            tree = sqlglot.parse_one(measure.expression)
+            if why := _of_two_numbers(tree):
                 out.warnings.append(f"measure {measure.id}: not exported: {why}")
                 continue
             if why := _lost_filter(layer, measure, out):
@@ -1056,7 +1097,7 @@ def export(model: Model, layer_id: str) -> Export:
                 "name": _name(measure.id),
                 "description": measure.meaning.strip(),
                 "agg": AGG[measure.aggregation],
-                "expr": unqualified(_with_fractions(sqlglot.parse_one(measure.expression))),
+                "expr": unqualified(_with_fractions(tree, entity)),
                 "config": {"meta": meta},
             }
             metric: dict[str, Any] = {
@@ -1110,8 +1151,8 @@ def export(model: Model, layer_id: str) -> Export:
         metric["type_params"]["measure"] = written[metric["label"]]["name"]
         entity_id, predicates = filters[metric["label"]]
         if predicates:
-            name = ids[entity_id]
-            metric["filter"] = _all_of([_filter(p, entity_id, name, fields) for p in predicates])
+            name, entity = ids[entity_id], model.entities[entity_id]
+            metric["filter"] = _all_of([_filter(p, entity, name, fields) for p in predicates])
     taken: dict[str, str] = {}  # a metric may have the name of an entity or a measure
     _settle(metrics, "metric", "a metric", taken, out)
     derived = _derived(model, layer, {m["label"]: m["name"] for m in metrics}, out)
@@ -1161,7 +1202,8 @@ def _lost_filter(layer: Layer, measure: Measure, out: Export) -> str | None:
             lost.append(cid)
     if not lost:
         return None
-    return f"it applies {' and '.join(lost)}, which is not exported as a filter"
+    be = "is" if len(lost) == 1 else "are"
+    return f"it applies {' and '.join(lost)}, which {be} not exported as a filter"
 
 
 def _call(node: exp.Expr) -> str:
@@ -1265,7 +1307,7 @@ def _over_metrics(
         used.append(exp.column(metric(node)))
         return used[-1]
 
-    formula = tree.transform(swap)
+    formula = _with_fractions(tree, entity).transform(swap)
     for column in formula.find_all(exp.Column):
         if not any(column is one for one in used):
             raise _Refused(
@@ -1273,7 +1315,7 @@ def _over_metrics(
                 "metric gives one number for many rows; write it inside an aggregate, as in "
                 f"MAX({column.sql()}), and add a measure for that aggregate"
             )
-    return _with_fractions(formula).sql(), list(dict.fromkeys(m.name for m in used))
+    return formula.sql(), list(dict.fromkeys(m.name for m in used))
 
 
 def _derived(

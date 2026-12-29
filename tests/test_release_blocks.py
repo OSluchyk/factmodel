@@ -91,12 +91,16 @@ def _release(
     night: str = "success",
     version: str = "0.0.1",
     changelog: str = "# Changelog\n\n## 9.9.9 - 2026-01-01\n",
+    entries: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     origin = tmp_path / "origin.git"
     work = tmp_path / "work"
     _git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
     _git(tmp_path, "clone", "-q", str(origin), str(work))
     (work / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+    for name in entries:
+        (work / "changelog.d").mkdir(exist_ok=True)
+        (work / "changelog.d" / name).write_text("- **A change.** Why.\n", encoding="utf-8")
     _git(work, "add", ".")
     _git(work, "commit", "-q", "-m", "one")
     _git(work, "push", "-q", "origin", "HEAD:main")
@@ -158,8 +162,18 @@ def test_the_release_block_stops_on_entries_left_under_unreleased(tmp_path: Path
 
 
 @needs_bash_and_git
+def test_the_release_block_stops_on_entries_left_in_their_files(tmp_path: Path) -> None:
+    done, calls = _release(
+        tmp_path, "success", version="9.9.9", entries=("README.md", "one.md", "two.md")
+    )
+    assert "changelog.d/one.md" in done.stderr and "changelog.d/two.md" in done.stderr
+    assert "README.md" not in done.stderr
+    assert "fact check" not in calls and "gh release" not in calls
+
+
+@needs_bash_and_git
 def test_the_release_block_reaches_the_gates_when_the_version_is_ready(tmp_path: Path) -> None:
-    done, calls = _release(tmp_path, "success", version="9.9.9")
+    done, calls = _release(tmp_path, "success", version="9.9.9", entries=("README.md",))
     assert "factmodel 9.9.9" in done.stdout
     # the stand-in gate fails, so the block stops at the first gate, before tag and release
     assert done.returncode != 0

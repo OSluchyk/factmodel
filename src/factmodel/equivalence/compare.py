@@ -30,10 +30,14 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     return tree
 
 
+def _casts_to_list(node: exp.Expr) -> bool:
+    return isinstance(node, exp.Cast) and bool(node.to.is_type(exp.DataType.Type.ARRAY))
+
+
 def _expands(column: exp.Expr) -> bool:
     """Whether a column of a SELECT can stand for more columns than one: ``*``, ``COLUMNS(...)``,
-    or ``UNNEST`` of anything but a list written out, as DuckDB makes a column of each field of a
-    struct. A subquery in the column is one value."""
+    or ``UNNEST`` of anything but a list written out or cast to one, as DuckDB makes a column of
+    each field of a struct. A subquery in the column is one value."""
     if column.is_star:
         return True
     for node in column.walk(prune=lambda n: isinstance(n, exp.Query)):
@@ -41,22 +45,39 @@ def _expands(column: exp.Expr) -> bool:
             return True
         if isinstance(node, exp.Unnest | exp.Explode):
             of = [node.this] if isinstance(node, exp.Explode) else node.expressions
-            if len(of) != 1 or not isinstance(of[0], exp.Array):
+            if len(of) != 1 or not (isinstance(of[0], exp.Array) or _casts_to_list(of[0])):
                 return True
     return False
 
 
+def _names(tree: exp.Expr) -> list[str] | None:
+    """The names of the columns of a query, an empty text for one the engine names, or None when
+    the SQL does not say how many there are. ``UNION BY NAME`` returns each name of its two sides
+    once, in any case of letters."""
+    if isinstance(tree, exp.Subquery):
+        return _names(tree.this)
+    if isinstance(tree, exp.Values):
+        sizes = {len(row.expressions) for row in tree.expressions if isinstance(row, exp.Tuple)}
+        return [""] * sizes.pop() if len(sizes) == 1 else None
+    if isinstance(tree, exp.SetOperation):
+        left, right = _names(tree.this), _names(tree.expression)
+        if left is None or right is None:
+            return None
+        if not tree.args.get("by_name"):
+            return left if len(left) == len(right) else None
+        return list(dict.fromkeys(left + right)) if all(left + right) else None
+    if not isinstance(tree, exp.Select) or any(_expands(column) for column in tree.selects):
+        return None
+    named = (exp.Alias, exp.Column)
+    return [c.alias_or_name.lower() if isinstance(c, named) else "" for c in tree.selects] or None
+
+
 def width(tree: exp.Expr) -> int | None:
     """The number of columns a query returns, or None when its SQL does not say: a column of it
-    can stand for more than one, or it puts two queries together by the names of their columns."""
-    if isinstance(tree, exp.Subquery):
-        return width(tree.this)
-    if isinstance(tree, exp.SetOperation):
-        left = width(tree.this)
-        return left if left == width(tree.expression) and not tree.args.get("by_name") else None
-    if not isinstance(tree, exp.Select) or not tree.selects:
-        return None
-    return None if any(_expands(column) for column in tree.selects) else len(tree.selects)
+    can stand for more than one, or it puts two queries together by the names of their columns
+    and leaves one to the engine to name."""
+    names = _names(tree)
+    return None if names is None else len(names)
 
 
 # A text in a form no collation reads, NULL for another value: an engine groups 'a' and 'A' under
@@ -148,18 +169,27 @@ def value_query(theirs: exp.Expr) -> exp.Select:
     """One count: the distinct rows of the reference that hold a value. 0 says the reference
     read no row: it returned none, or one with NULL in every column, or 0 in a column that is
     a ``COUNT``, as an aggregate over no row does. Such a row is taken out with EXCEPT, which
-    needs the number of columns; a reference that selects ``*`` has no number to read here
-    (``width``), and then every row is counted."""
+    needs the number of columns; a reference that selects ``*`` has no number to read here,
+    and then every row is counted. Where the SQL names its columns and one can stand for more
+    (``width``), the row of NULL is what an outer join that meets nothing makes of the reference."""
 
     def wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
         return exp.Subquery(this=source.copy(), alias=exp.TableAlias(this=exp.to_identifier(alias)))
 
     rows: exp.Query = exp.select(exp.Star()).from_(wrapped(theirs, "v"))
-    columns = width(theirs)
-    if columns is not None:
+    selects = theirs.selects if isinstance(theirs, exp.Query) else []
+    if selects and not theirs.is_star:
         counts = count_columns(theirs)
-        nothing = [exp.Literal.number(0) if i in counts else exp.Null() for i in range(columns)]
-        rows = exp.except_(rows, exp.select(*nothing), distinct=True)
+        nothing = exp.select(
+            *(exp.Literal.number(0) if i in counts else exp.Null() for i in range(len(selects)))
+        )
+        if width(theirs) != len(selects) and not counts:
+            one = exp.select(exp.alias_(exp.Literal.number(1), "one"))
+            nothing = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier("n")))
+            nothing = nothing.from_(wrapped(one, "o")).join(
+                wrapped(theirs, "n"), on=exp.false(), join_type="left"
+            )
+        rows = exp.except_(rows, nothing, distinct=True)
     inner = exp.select(exp.Count(this=exp.Star())).from_(wrapped(rows, "w"))
     return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
 

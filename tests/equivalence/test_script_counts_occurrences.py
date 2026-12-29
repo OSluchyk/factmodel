@@ -104,6 +104,8 @@ ITEMS: dict[str, tuple[str, str, str, str, str]] = {
     # the row counts alone say that the rows are not the same, or that there is none
     "star-more": ("same_rows", rows("10", "20"), star(rows("10", "10", "20")), "fail", ""),
     "star-none": ("same_rows", ONE + NO_ROW, star(TWO) + NO_ROW, "empty", ""),
+    "values-rows": ("same_rows", "VALUES (1), (2), (2)", rows("1", "1", "2"), "fail", ""),
+    "values-reorder": ("same_rows", rows("2", "1", "2"), "VALUES (1), (2), (2)", "pass", ""),
     "xw-cols-none": ("same_rows", ONE + NO_ROW, TWO + NO_ROW, "empty", ""),
 }
 
@@ -126,7 +128,32 @@ STRUCTS = {
     "struct-other": ("same_rows", ONE, STRUCT, "fail", "reference"),
     "struct-count": ("same_count", ONE, STRUCT, "pass", ""),
 }
-ON = {"sqlite": ITEMS | CASES, "duckdb": ITEMS | CASES | STRUCTS, "postgres": ITEMS}
+# DuckDB puts two queries together by the names of their columns, and the SQL says how many
+BY_NAME = {
+    "by-name-wide": (
+        "same_rows",
+        f"{TWO} UNION ALL BY NAME SELECT 3 AS a, 4 AS b",
+        rows("1", "3", names="a"),
+        "fail",
+        "",
+    ),
+    "by-name-rows": (
+        "same_rows",
+        rows("1", "1", "2").replace("UNION ALL", "UNION ALL BY NAME"),
+        rows("1", "2", "2"),
+        "fail",
+        "",
+    ),
+    "by-name-reorder": (
+        "same_rows",
+        f"{TWO} UNION ALL BY NAME SELECT 4 AS B, 3 AS A",
+        rows("3, 4", "1, 2", names="a b"),
+        "pass",
+        "",
+    ),
+    "by-name-count": ("same_count", ONE, "SELECT 1 AS a UNION BY NAME SELECT 1 AS a", "pass", ""),
+}
+ON = {"sqlite": ITEMS | CASES, "duckdb": ITEMS | CASES | STRUCTS | BY_NAME, "postgres": ITEMS}
 
 
 def _model(tmp_path: Path, names: list[str]) -> Path:
@@ -254,6 +281,47 @@ def _by_hand(root: Path, name: str, measurement: dict[str, Any]) -> tuple[str, s
 OLD = {"consumer_rows": 3, "reference_rows": 3, "only_consumer": 0, "only_reference": 0}
 
 
+NULL_LIST = "(SELECT [CAST(NULL AS INTEGER)] AS xs) AS s"
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("expect", [None, "empty"])
+@pytest.mark.parametrize(
+    ("sql", "reference", "value"),
+    [
+        (ONE, f"SELECT UNNEST(s.xs) AS x FROM {NULL_LIST}", False),
+        (rows("1", "2"), "SELECT NULL AS a UNION ALL BY NAME SELECT NULL AS a", False),
+        (rows("1", "2"), "SELECT NULL AS a UNION ALL BY NAME SELECT NULL AS b", False),
+        (rows("1", "2"), "SELECT NULL AS a UNION ALL BY NAME SELECT 0 AS b", True),
+        (ONE, "SELECT UNNEST(STRUCT_PACK(a := NULL, b := NULL))", False),
+        (ONE, "SELECT UNNEST(STRUCT_PACK(a := NULL, b := 0))", True),
+        (ONE, "SELECT UNNEST([0]) AS x", True),
+    ],
+)
+def test_a_reference_of_null_alone_read_no_row_on_duckdb(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sql: str,
+    reference: str,
+    value: bool,
+    expect: str | None,
+) -> None:
+    """The width of the reference is no reason to take NULL for a value (D-043)."""
+    url = _engine(tmp_path, "duckdb")
+    root = _model(tmp_path, [])
+    item = {"id": "nulls", "request": {"sql": sql}, "reference": reference, "mode": "same_count"}
+    item |= {"finding": "F-0001"} | ({"expect": expect} if expect else {})
+    (root / CORPUS / "nulls.yaml").write_text(json.dumps(item), encoding="utf-8")
+    _source(root, "duckdb")
+    monkeypatch.setenv("FACT_DSN_ENGINE", url)
+    local, _ = _run(root)
+    owner, _ = _run(root, "--results", str(_output(root, "duckdb", url)))
+    assert owner["items"] == local["items"]
+    found = local["items"]["nulls"]
+    outcome = ("error" if value else "pass") if expect else ("pass" if value else "empty")
+    assert (found["outcome"], found["reference_read"]) == (outcome, value)
+
+
 @pytest.mark.parametrize("counted", [(3, 3), (5, 1)])
 @pytest.mark.parametrize("name", ["ms-rows", "ms-reorder", "star-diff", "star-rows"])
 def test_output_of_an_older_script_decides_no_rows(
@@ -323,11 +391,19 @@ def test_the_script_prints_counts_only(tmp_path: Path) -> None:
         ("SELECT (t.c).* FROM t", None),
         ("SELECT COLUMNS('a.*') FROM t", None),
         ("SELECT 1 AS a UNION ALL SELECT * FROM t", None),
-        ("SELECT 1 AS a UNION ALL BY NAME SELECT 2 AS b", None),
-        ("VALUES (1, 2)", None),
+        ("SELECT 1 AS a UNION ALL BY NAME SELECT 2 AS b", 2),
+        ("SELECT 1 AS a UNION ALL BY NAME SELECT 2 AS A", 1),
+        ("SELECT 1 AS a UNION ALL BY NAME SELECT 2 AS b UNION ALL BY NAME SELECT 3 AS a", 2),
+        ("SELECT 1 AS a UNION ALL BY NAME SELECT 2 AS b UNION ALL SELECT 3, 4", 2),
+        ("SELECT 1 AS a UNION ALL BY NAME SELECT * FROM t", None),
+        ("SELECT 1 UNION ALL BY NAME SELECT 2 AS b", None),
+        ("SELECT 1 UNION ALL SELECT 2, 3", None),
+        ("VALUES (1, 2), (3, 4)", 2),
         (STRUCT, None),
         ("SELECT UNNEST(t.a) AS a FROM t", None),
         ("SELECT UNNEST([1, 2]) AS a", 1),
+        ("SELECT UNNEST('{1,2}'::INT[]) AS a", 1),
+        ("SELECT UNNEST(t.a::STRUCT(b INT, c INT)) FROM t", None),
         ("SELECT UNNEST([1, 2], recursive := true) AS a", None),
         ("SELECT (SELECT MAX(u.x) FROM UNNEST(t.a) AS u(x)) AS a FROM t", 1),
     ],

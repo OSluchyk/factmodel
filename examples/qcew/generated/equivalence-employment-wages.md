@@ -6,14 +6,14 @@ Consumer `measure-sql`, source `qcew-sqlite` (sqlite), 2026-12-29.
 
 | Mode | pass | fail | error |
 | --- | --- | --- | --- |
-| same_rows | 39 | 0 | 3 |
+| same_rows | 38 | 0 | 3 |
 | same_count | 0 | 0 | 0 |
 | same_predicate | 2 | 0 | 0 |
-| all | 41 | 0 | 3 |
+| all | 40 | 0 | 3 |
 
 Share passing in same_rows or same_predicate: 1.000; threshold 0.9 (D-021): proven.
 Unexplained failures: none
-Items whose reference read no row: 0 of 44. The reference returned no row, or no value in any row (NULL, or a COUNT of 0): the item compared no value. In same_rows and same_count such an item is empty, not a pass, unless it is marked expect: empty (D-043).
+Items whose reference read no row: 0 of 43. The reference returned no row, or no value in any row (NULL, or a COUNT of 0): the item compared no value. In same_rows and same_count such an item is empty, not a pass, unless it is marked expect: empty (D-043).
 Empty items: none
 Items for which the run could not tell whether the reference read a row: none
 
@@ -53,7 +53,6 @@ Items for which the run could not tell whether the reference read a row: none
 | msa-detail-from-counties-2025q3 | same_rows | error | the consumer gave no SQL | known gap |
 | msa-private-2025q2 | same_rows | pass | 1 vs 1 rows |  |
 | msa-private-2025q3 | same_rows | error | the consumer gave no SQL | known gap |
-| msa-private-establishments-no-record-2025q3 | same_rows | pass | 1 vs 1 rows |  |
 | msa-total-covered-2025q1 | same_rows | pass | 1 vs 1 rows |  |
 | nation-from-states-2025q1 | same_rows | error | the consumer gave no SQL | known gap |
 | new-castle-retail-2025q3 | same_rows | pass | 1 vs 1 rows |  |
@@ -78,7 +77,7 @@ Elements of the layer that the reference SQL of the corpus items uses. Weak matc
 
 | Element | Items | Passing | Join as declared | Join otherwise (weak) |
 | --- | --- | --- | --- | --- |
-| entity qtrly | 41 | 38 |  |  |
+| entity qtrly | 40 | 37 |  |  |
 | entity annual | 3 | 3 |  |  |
 | entity area_titles | 5 | 5 |  |  |
 | entity industry_titles | 0 | 0 |  |  |
@@ -89,25 +88,25 @@ Elements of the layer that the reference SQL of the corpus items uses. Weak matc
 | concept disclosed_annual (as written) | 3 | 3 |  |  |
 | concept suppressed (as written) | 34 | 33 |  |  |
 | concept suppressed_annual (as written) | 3 | 3 |  |  |
-| concept no_record (as written) | 5 | 5 |  |  |
+| concept no_record (as written) | 4 | 4 |  |  |
 | concept disclosed_oty (as written) | 3 | 3 |  |  |
 | concept suppressed_oty (as written) | 0 | 0 |  |  |
-| concept level | 41 | 38 |  |  |
+| concept level | 40 | 37 |  |  |
 | concept level_annual | 3 | 3 |  |  |
-| concept ownership | 41 | 38 |  |  |
+| concept ownership | 40 | 37 |  |  |
 | concept area_kind_county (as written) | 0 | 0 |  |  |
 | concept area_kind_state (as written) | 0 | 0 |  |  |
 | concept area_kind_msa (as written) | 0 | 0 |  |  |
-| concept period | 41 | 38 |  |  |
+| concept period | 40 | 37 |  |  |
 | measure (weak) employment_month3 | 29 | 26 |  |  |
 | measure (weak) employment_avg | 4 | 4 |  |  |
 | measure (weak) total_wages | 6 | 6 |  |  |
 | measure (weak) avg_weekly_wage | 2 | 2 |  |  |
-| measure (weak) establishments | 5 | 5 |  |  |
+| measure (weak) establishments | 4 | 4 |  |  |
 | measure (weak) oty_employment_change | 3 | 3 |  |  |
-| measure (weak) suppressed_cells | 41 | 38 |  |  |
+| measure (weak) suppressed_cells | 40 | 37 |  |  |
 | measure (weak) suppressed_oty_cells | 3 | 3 |  |  |
-| measure (weak) no_record_cells | 41 | 38 |  |  |
+| measure (weak) no_record_cells | 40 | 37 |  |  |
 | measure (weak) annual_employment | 3 | 3 |  |  |
 | measure (weak) suppressed_cells_annual | 3 | 3 |  |  |
 

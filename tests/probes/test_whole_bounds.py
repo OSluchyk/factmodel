@@ -171,8 +171,10 @@ def test_a_bound_that_is_nan_is_refused_and_the_gate_names_it(
     stage = next(s for s in run_gate(root).stages if s.name == "schema")
     assert [(i.file, i.code) for i in stage.issues] == [(f"probes/{PROBE}.yaml", "schema")]
     assert "a bound is a number, and NaN is none" in stage.issues[0].message
-    # the join is not counted as measured on a probe that does not load
-    assert "measured 19," not in _status(root)
+    # the join is not counted as measured on a probe that does not load: no status is given
+    out = runner.invoke(app, ["status", "--root", str(root)])
+    assert out.exit_code == 1 and out.stdout == ""
+    assert f"the model file probes/{PROBE}.yaml does not load: " in out.stderr
 
 
 def test_an_infinite_bound_is_an_open_side_as_before(tmp_path: Path) -> None:

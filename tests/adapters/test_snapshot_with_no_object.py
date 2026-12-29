@@ -18,6 +18,7 @@ import pytest
 from typer.testing import CliRunner
 
 from factmodel.adapters import registry
+from factmodel.adapters.git import GitAdapter
 from factmodel.cli import app
 from factmodel.io.yaml_strict import load
 from factmodel.model.types import Snapshot
@@ -331,3 +332,14 @@ def test_an_adapter_with_such_a_value_and_one_object_is_written(
     assert result.exit_code == 0, result.output
     assert f"wrote sources/snapshots/chinook-sqlite@{DAY}.yaml (1 object)" in result.stdout
     assert _pin(root) == f"sqlite:chinook@{DAY}"
+
+
+@pytest.mark.parametrize("value", [{"count": 1}, 3, "a.sql:1", ["a.sql:1", None]], ids=repr)
+def test_the_built_in_adapter_with_another_response(
+    root: Path, monkeypatch: pytest.MonkeyPatch, value: Any
+) -> None:
+    """A package may hand over the built-in adapter with a method of its own."""
+    _plugin(root, monkeypatch, "git", extensions={"statements_not_read": value})
+    monkeypatch.setattr(GitAdapter, "snapshot", registry.adapters()["git"].snapshot)
+    monkeypatch.setattr(registry, "_instance", lambda loaded: GitAdapter())
+    assert _refused(root, "chinook-sqlite") == []

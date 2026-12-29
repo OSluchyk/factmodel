@@ -350,7 +350,7 @@ def _holds_an_object(source_id: str, snap: Snapshot, ddl: bool) -> None:
         "schema, or a user without rights"
     )
     unread = (snap.extensions or {}).get(NOT_READ) if ddl else None
-    if unread:
+    if isinstance(unread, list) and unread and all(isinstance(p, str) for p in unread):
         # a file name may hold a character that moves the cursor of a terminal
         shown = [p if p.isprintable() else repr(p) for p in unread[:UNREAD_SHOWN]]
         more = len(unread) - UNREAD_SHOWN

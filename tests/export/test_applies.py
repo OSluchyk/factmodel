@@ -85,6 +85,16 @@ def test_a_concept_that_is_a_default_filter_too_is_applied_once(tmp_path: Path) 
             {"predicate": "qtrly.area_fips <> '{{ area }}'"},
             "dbt would read its braces as Jinja",
         ),
+        (
+            {},
+            {"predicate": "qtrly.oty_disclosure_code IS NULL; qtrly.qtr = '1'"},
+            "it is not one condition",
+        ),
+        (
+            {},
+            {"predicate": "qtrly.oty_disclosure_code IS NULL AS blank"},
+            "it is not one condition",
+        ),
     ],
 )
 def test_a_note_names_the_metric_whose_predicate_is_not_applied(
@@ -151,7 +161,7 @@ def test_a_predicate_with_or_is_one_condition_of_the_filter(tmp_path: Path) -> N
             "qtrly.trim({{ Dimension('qtrly__area_fips') }}) IS NULL",
         ),
         (
-            "qtrly.oty_disclosure_code IS NULL;",
+            "qtrly.oty_disclosure_code IS NULL; ; -- no flag",
             "{{ Dimension('qtrly__oty_disclosure_code') }} IS NULL",
         ),
     ],

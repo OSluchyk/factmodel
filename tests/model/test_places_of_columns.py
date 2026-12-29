@@ -12,6 +12,10 @@ from factmodel.model import joins
         ("a.x IS NULL", [("a.x", "a", "x")]),
         ("a.x = 'a.y'", [("a.x", "a", "x")]),
         ("a.x = 1.5", [("a.x", "a", "x")]),
+        ("a.x = a.y;", [("a.x", "a", "x"), ("a.y", "a", "y")]),
+        ("a.x = -1.5e3", [("a.x", "a", "x")]),
+        ("a.null IS NULL", [("a.null", "a", "null")]),
+        ("sort_array(a.x, a.y) > a.z", [("a.x", "a", "x"), ("a.y", "a", "y"), ("a.z", "a", "z")]),
         ("a.x = a.y AND a.z = 'b.c'", [("a.x", "a", "x"), ("a.y", "a", "y"), ("a.z", "a", "z")]),
         ("lower(a.x) = lower(a.y)", [("a.x", "a", "x"), ("a.y", "a", "y")]),
         ('"a"."x y" = a . z', [('"a"."x y"', "a", "x y"), ("a . z", "a", "z")]),
@@ -21,6 +25,7 @@ from factmodel.model import joins
         # the equality form: a path, a hyphen, and a name SQL would split
         ("a.x.y = a.z", [("a.x.y", "a", "x.y"), ("a.z", "a", "z")]),
         ("a.x-y = a.z", [("a.x-y", "a", "x-y"), ("a.z", "a", "z")]),
+        ("a.x:y = a.@z", [("a.x:y", "a", "x:y"), ("a.@z", "a", "@z")]),
         ("2024.x = 2024.y", [("2024.x", "2024", "x"), ("2024.y", "2024", "y")]),
     ],
 )

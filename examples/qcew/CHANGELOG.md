@@ -11,8 +11,7 @@ Newest first. Every entry says why, not only what.
 - `registers/findings/F-0013.yaml`: resolved. The withheld change on a disclosed cell stays in the data; a layer can now say what to do with it.
 - `factmodel.yaml`: `schema_version` 2.7.0.
 - `.claude/skills/layer-build` and `model-lookup`: copied from the framework, which describes the key.
-- `equivalence/accepted.json`, `equivalence/last-run.json`, `generated/equivalence-employment-wages.md`: the run on the seed made and accepted again, because the layer and the consumer changed (D-027). The outcomes are the same: 40 pass, 3 error (the known gaps). The run on the published rows is not made again and is from before this change.
-- `scripts/reproduce.sh`: the seeded run is dated 2026-12-29.
+- `equivalence/accepted.json`, `equivalence/last-run.json`: the run on the seed made and accepted again, because the layer and the consumer changed (D-027). The outcomes are the same: 40 pass, 3 error (the known gaps). The run on the published rows is not made again and is from before this change.
 
 ## 2026-12-29 - A cell with no record is no longer 0 establishments
 

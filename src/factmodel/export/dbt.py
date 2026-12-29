@@ -36,7 +36,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
 
 from factmodel import probes, status, vocabulary
 from factmodel.adapters.types import type_class
@@ -114,15 +114,25 @@ def _settle(
         out.warnings.append(f"{name}, {what}: written as {new}, because {why}")
 
 
+def _one_condition(predicate: str) -> str:
+    """The predicate without the semicolons at its end and what follows them."""
+    end = len(predicate)
+    for token in reversed(sqlglot.tokenize(predicate)):
+        if token.token_type != TokenType.SEMICOLON:
+            break
+        end = token.start
+    return predicate[:end].strip()
+
+
 def _filter(predicate: str, entity: str, name: str, fields: dict[Column, str]) -> str:
     """The predicate over the dimensions of the entity, whose semantic model has the name."""
-    text = predicate
-    for start, end, owner, field in reversed(joins.places(predicate)):
+    text = _one_condition(predicate)
+    for start, end, owner, field in reversed(joins.places(text)):
         if owner != entity:
             continue
         dimension = f"{name}__{fields[name, field]}"
         text = text[:start] + "{{ Dimension('" + dimension + "') }}" + text[end:]
-    return text.strip().rstrip(";").rstrip()
+    return text
 
 
 def _all_of(conditions: list[str]) -> str:
@@ -1117,6 +1127,10 @@ def _not_applied(layer: Layer, measure: Measure) -> str | None:
         return "suppressed: include keeps every row"
     if JINJA.search(concept.predicate):
         return "dbt would read its braces as Jinja"
+    text = _one_condition(concept.predicate)
+    several = any(t.token_type == TokenType.SEMICOLON for t in sqlglot.tokenize(text))
+    if several or isinstance(sqlglot.parse_one(text), exp.Alias):
+        return "it is not one condition"
     return None
 
 

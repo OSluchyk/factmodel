@@ -191,6 +191,7 @@ def test_the_consumer_takes_the_predicate_of_a_measure_from_the_layer(
         "qtrly.oty_disclosure_code = 'N' OR qtrly.oty_disclosure_code IS NULL",
         "qtrly.oty_disclosure_code IS NULL -- no flag",
         "qtrly.oty_disclosure_code IS NULL;",
+        "qtrly.oty_disclosure_code IS NULL; -- no flag",
     ],
 )
 @pytest.mark.parametrize("breakdown", [False, True])

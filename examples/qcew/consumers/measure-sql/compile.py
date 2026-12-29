@@ -126,11 +126,15 @@ def _checked_level(request: dict[str, Any], layer: Any, geography: str, annual: 
 
 def _condition(predicate: str) -> str:
     """The predicate as one condition among others. An OR at its top would free a row from the
-    conditions beside it, and a comment at its end would hide them."""
-    predicate = predicate.strip().rstrip(";").rstrip()
-    tree = sqlglot.parse_one(predicate)
+    conditions beside it, and a comment or a semicolon would cut them off."""
+    statements = [s for s in sqlglot.parse(predicate) if s and not isinstance(s, exp.Semicolon)]
+    if len(statements) != 1 or isinstance(statements[0], exp.Alias):
+        raise ValueError(f"the predicate {predicate!r} is not one condition")
+    tree = statements[0]
     alone = isinstance(tree, exp.Connector) and not isinstance(tree, exp.And)
-    return f"({predicate}\n)" if alone or "--" in predicate else predicate
+    if alone or "--" in predicate or ";" in predicate:
+        return f"({tree.sql(comments=False)})"
+    return predicate
 
 
 def _predicates(layer: Any, measure: Any) -> list[str]:

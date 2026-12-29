@@ -16,8 +16,8 @@ from sqlglot.errors import ParseError, TokenError
 
 _SIDE = r"[^\s=]+\.[^\s=]+"
 EQUALITY = re.compile(rf"^{_SIDE} = {_SIDE}( AND {_SIDE} = {_SIDE})*$")
-# what no plain field name holds: a quote, a parenthesis, an operator, or a number such as 1.5
-_MORE = re.compile(r"[^\w.$\s=-]|(?<!\S)\d+\.\d+(?!\S)")
+# what a literal or a call holds, a quote, a parenthesis or a number with a point, and a semicolon
+_MORE = re.compile(r"['\"();]|(?<!\S)[-+]?\d+\.\d+(e[-+]?\d+)?(?!\S)", re.IGNORECASE)
 
 
 class JoinError(ValueError):
@@ -53,7 +53,8 @@ def parse(text: str, what: str = "join") -> Join:
 
 
 def _has_more(text: str, what: str) -> bool:
-    """Whether a text in the equality form holds more than names of fields and reads as SQL."""
+    """Whether a text in the equality form holds a literal or a call and reads as SQL. One that
+    does not read, as beside a nested field, stays in the equality form."""
     if not _MORE.search(text):
         return False
     try:
@@ -73,10 +74,14 @@ def places(predicate: str) -> list[tuple[int, int, str, str]]:
             entity, _, address = side[0].partition(".")
             found.append((side.start(), side.end(), entity, address))
         return found
-    return sorted(
-        (col.args["table"].meta["start"], col.this.meta["end"] + 1, col.table, col.name)
-        for col in _tree(predicate, "predicate").find_all(exp.Column)
-    )
+    # a column is three tokens, its entity, the point and its field
+    tokens = sqlglot.tokenize(predicate)
+    at = {token.start: i for i, token in enumerate(tokens)}
+    places = set()  # the parser may give one column twice
+    for col in _tree(predicate, "predicate").find_all(exp.Column):
+        start = col.args["table"].meta["start"]
+        places.add((start, tokens[at[start] + 2].end + 1, col.table, col.name))
+    return sorted(places)
 
 
 def _expression(text: str, what: str) -> Join:

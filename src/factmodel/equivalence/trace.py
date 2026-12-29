@@ -259,6 +259,18 @@ class _Names:
         # no entity has a table of this name, or several may have it
         return by_last_part if not may_be or by_last_part in may_be else None
 
+    def full_name(self, node: exp.Table) -> str:
+        """The name of a table with its schema: the physical name of the entity where that is
+        longer than the name in the query and may be the same."""
+        table = self.named(node)
+        own = self.physical[table.entity].lower() if table.entity and table.known else ""
+        return max(table.name, own, key=lambda name: name.count("."))
+
+    def read_as(self, node: exp.Table) -> str | None:
+        """The entity of a table, and for one that may not be its table the name in the query."""
+        table = self.named(node)
+        return table.entity if table.known or table.entity is None else table.name
+
     def is_table_of(self, node: exp.Table, entity: str) -> bool:
         """Whether a table of this name is that of ``entity``, by its id or its physical name,
         which another entity may have too."""
@@ -1466,8 +1478,9 @@ def _trace(
         ident.set("quoted", False)
     unnamed: tuple[str, ...] = ()
     if by_id:
-        in_full.shorten(tree, by_role.is_cte, lambda table: said.named(table).name)
-    by_role.mark_rules(tree, written, said.entity_of, said.is_table_of)
+        in_full.shorten(tree, said.full_name)
+    read_as = said.read_as if by_id else said.entity_of
+    by_role.mark_rules(tree, written, said.entity_of, said.is_table_of, read_as)
     if written.reads_by_role:
         unnamed = by_role.bind(tree, written, said.entity_of, said.named)
         names = _Names.of(model)
@@ -1571,7 +1584,7 @@ def _trace(
     unverified: tuple[str, ...] = ()
     no_rule: tuple[str, ...] = ()
     rule_unverified: tuple[str, ...] = ()
-    if unnamed:
+    if unnamed and not by_id:
         pass  # the item is an error, and which rows it reads is not known
     elif not every:  # a statement that is no query
         unverified, rule_unverified = _nothing_read(layer, model), _role_not_read(ruled)
@@ -1589,7 +1602,7 @@ def _trace(
             resolver,
         )
         no_rule, rule_unverified = by_role.rules(
-            *(ruled, scopes, conditions, resolver, said.entity_of, said.is_table_of),
+            *(ruled, scopes, conditions, resolver, read_as, said.is_table_of),
             in_doubt=lambda table: by_id and not names.table(table).sure,
         )
         hidden = [e for e in ruled if any(t.in_role and t.entity == e.name for t in lost)]

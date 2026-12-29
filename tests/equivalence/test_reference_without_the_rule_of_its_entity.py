@@ -256,6 +256,31 @@ BESIDE = {
         "WHERE raw.person.valid_to IS NULL)",
         "missing",
     ),
+    "the rule on the other table, beside an alias with the last name": (
+        "SELECT COUNT(*) FROM raw.person WHERE EXISTS (SELECT 1 FROM main.person AS person "
+        "WHERE person.sk = raw.person.sk AND raw.person.valid_to IS NULL)",
+        "missing",
+    ),
+    "the rule beside an alias with the last name": (
+        "SELECT COUNT(*) FROM main.person WHERE EXISTS (SELECT 1 FROM raw.person AS person "
+        "WHERE person.sk = main.person.sk AND main.person.valid_to IS NULL)",
+        "applied",
+    ),
+    "the rule beside another table under the last name": (
+        "SELECT COUNT(*) FROM main.person WHERE EXISTS (SELECT 1 FROM visit person "
+        "WHERE person.person_id = main.person.person_id AND main.person.valid_to IS NULL)",
+        "applied",
+    ),
+    "the rule beside a CTE with the last name": (
+        "WITH person AS (SELECT 1 AS k) SELECT COUNT(*) FROM main.person WHERE EXISTS "
+        "(SELECT 1 FROM person WHERE person.k = 1 AND main.person.valid_to IS NULL)",
+        "applied",
+    ),
+    "a table read twice, each by its own name": (
+        "SELECT COUNT(*) FROM main.person WHERE main.person.valid_to IS NULL AND person.sk IN "
+        "(SELECT person.sk FROM main.person)",
+        "missing",
+    ),
     "both in one FROM, with the rule": (
         "SELECT COUNT(*) FROM main.person JOIN raw.person ON raw.person.sk = main.person.sk "
         "WHERE main.person.valid_to IS NULL",
@@ -283,6 +308,8 @@ def test_a_field_is_of_the_table_whose_schema_it_names(tmp_path: Path, name: str
     [
         # ``person`` and ``p`` are tables here, and what follows is a field of them
         "SELECT COUNT(*) FROM person WHERE person.person.valid_to IS NULL",
+        "SELECT COUNT(*) FROM person JOIN visit AS main ON main.id = 1 "
+        "WHERE main.person.valid_to IS NULL",
         "SELECT COUNT(*) FROM person JOIN visit p ON p.id = 1 WHERE p.person.valid_to IS NULL",
         # the schema of the near table is not known to be this one
         "SELECT COUNT(*) FROM person WHERE raw.person.valid_to IS NULL",
@@ -292,6 +319,38 @@ def test_a_name_that_is_no_schema_of_the_table_does_not_apply_the_rule(
     read: tuple[Layer, Model], query: str
 ) -> None:
     assert _asked(query, *read) != ((), ())
+
+
+def test_the_whole_name_may_be_longer_than_the_query_writes_it(tmp_path: Path) -> None:
+    root = _with_roles(tmp_path, BY_RULE, joins=[])
+    layer, model = _tables(root, "lake.dwh.person", "main.clinic")
+    for table in ("person", "dwh.person", "lake.dwh.person"):
+        for name in ("person", "dwh.person", "lake.dwh.person"):
+            query = f"SELECT COUNT(*) FROM {table} WHERE {name}.valid_to IS NULL"
+            assert _asked(query, layer, model) == ((), ()), query
+
+
+def test_a_subquery_over_another_table_is_not_that_of_the_rule(tmp_path: Path) -> None:
+    rule = "valid_from = (SELECT MAX(valid_from) FROM {})"
+    for named in ("person", "main.person"):
+        item = BY_RULE | {"current_row_rule": rule.format(named)}
+        root = _with_roles(tmp_path / named, item, joins=[])
+        layer, model = _tables(root, "main.person", "main.clinic")
+        query = "SELECT COUNT(*) FROM main.person WHERE " + rule
+        assert _asked(query.format("main.person"), layer, model) == ((), ())
+        assert _asked(query.format("raw.person"), layer, model)[1] != ()
+
+
+def test_the_roles_of_another_entity_hide_no_missing_rule(tmp_path: Path) -> None:
+    clinics = [{"entity": "clinic", "role": r, "current_row_rule": None} for r in ("site", "home")]
+    layer, model = _tables(
+        _with_roles(tmp_path, BY_RULE, *clinics, joins=[]), "main.person", "main.site"
+    )
+    query = (
+        "SELECT COUNT(*) FROM main.person JOIN main.site ON main.site.clinic_id = 1 WHERE EXISTS "
+        "(SELECT 1 FROM raw.site WHERE raw.site.clinic_id = main.site.clinic_id)"
+    )
+    assert _asked(query, layer, model) == ((_of(WITHOUT),), ())
 
 
 def test_a_nested_field_with_the_schema_of_its_table(tmp_path: Path) -> None:

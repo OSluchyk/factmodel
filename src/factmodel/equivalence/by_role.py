@@ -117,7 +117,7 @@ def bind(
         items.setdefault(item.entity, []).append(item)
     in_roles = {item.entity for item in layer.entities if item.role}
     taken = {item.name for item in layer.entities}
-    fresh = _fresh({ident.name for ident in tree.find_all(exp.Identifier)} | taken)
+    fresh = fresh_names({ident.name for ident in tree.find_all(exp.Identifier)} | taken)
     renamed: dict[int, str] = {}  # a CTE -> its name
     unnamed = set()
     for table in list(tree.find_all(exp.Table)):
@@ -155,7 +155,7 @@ def bind(
     return tuple(sorted(unnamed))
 
 
-def _fresh(used: set[str]) -> Callable[[str], str]:
+def fresh_names(used: set[str]) -> Callable[[str], str]:
     """A name no other table or CTE of the query has, for each call."""
 
     def name(base: str) -> str:
@@ -204,15 +204,21 @@ def _cte_of(table: exp.Table) -> exp.CTE | None:
     return None
 
 
-def mark_rules(tree: exp.Expr, layer: Layer, entity_of: EntityOf, is_table_of: IsTableOf) -> None:
+def mark_rules(
+    tree: exp.Expr,
+    layer: Layer,
+    entity_of: EntityOf,
+    is_table_of: IsTableOf,
+    read_as: EntityOf,
+) -> None:
     """Mark each table that stands in a subquery that a current-row rule of the layer holds, as in
     ``day = (SELECT MAX(day) FROM person)``, where the layer reads its entity in a role or by a
     join that picks the rows. It is part of the rule, and is not read as the layer reads the
-    entity. The same subquery at another place, as a value or beside another field, is a question
-    of its own."""
+    entity. ``read_as`` names a table in the text of a rule. The same subquery at another place,
+    as a value or beside another field, is a question of its own."""
     entities = {item.entity for item in layer.entities if item.role or item.picked_by_join}
     rules = [
-        (_tested_by(inner), _text(inner, lambda _: True, entity_of))
+        (_tested_by(inner), _text(inner, lambda _: True, read_as))
         for item in layer.entities
         if (rule := _rule(item, is_table_of)) is not None
         for inner in rule.find_all(exp.Select)
@@ -231,7 +237,7 @@ def mark_rules(tree: exp.Expr, layer: Layer, entity_of: EntityOf, is_table_of: I
     written = {id(select): other for select, other in pairs}
     for table, select in asked:
         other = written[id(select)]
-        fields, text = _tested_by(other), _text(other, lambda _: True, entity_of)
+        fields, text = _tested_by(other), _text(other, lambda _: True, read_as)
         if any(fields & tested and text == held for tested, held in rules):
             table.meta[IN_A_RULE] = True
 
@@ -266,7 +272,7 @@ def _by_column(tree: exp.Expr, outer: Callable[[exp.Table], bool]) -> exp.Expr:
     that is no table of a query around the column, and not one ``outer`` knows, is a column."""
     for column in list(tree.find_all(exp.Column)):
         parts = [part.name for part in column.parts]
-        around = {n for select in _selects_around(column) for n in _tables(select)}
+        around = {n for select in selects_around(column) for n in _tables(select)}
         table, path = "", parts
         for size in range(1, len(parts)):
             named = exp.table_(parts[size - 1], db=".".join(parts[: size - 1]) or None)
@@ -292,7 +298,7 @@ def _path(column: exp.Column) -> Iterator[str]:
         yield node.expression.name.lower()
 
 
-def _selects_around(node: exp.Expr) -> Iterator[exp.Select]:
+def selects_around(node: exp.Expr) -> Iterator[exp.Select]:
     select = node.find_ancestor(exp.Select)
     while select is not None:
         yield select

@@ -189,6 +189,10 @@ def test_the_consumer_takes_the_predicate_of_a_measure_from_the_layer(
     [
         "qtrly.oty_disclosure_code IS NULL",
         "qtrly.oty_disclosure_code = 'N' OR qtrly.oty_disclosure_code IS NULL",
+        # a function of SQLite, which another dialect names otherwise
+        "instr(qtrly.oty_disclosure_code, 'N') = 1 OR qtrly.oty_disclosure_code IS NULL",
+        "instr(qtrly.oty_disclosure_code, 'N') = 1 OR qtrly.oty_disclosure_code IS NULL; -- N",
+        "instr(qtrly.oty_disclosure_code, 'N') = 1 OR qtrly.oty_disclosure_code IS NULL -- N",
         "qtrly.oty_disclosure_code IS NULL -- no flag",
         "qtrly.oty_disclosure_code IS NULL;",
         "qtrly.oty_disclosure_code IS NULL; -- no flag",

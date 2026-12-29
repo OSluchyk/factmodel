@@ -125,8 +125,9 @@ def _checked_level(request: dict[str, Any], layer: Any, geography: str, annual: 
 
 
 def _condition(predicate: str) -> str:
-    """The predicate as one condition among others. An OR at its top would free a row from the
-    conditions beside it, and a comment or a semicolon would cut them off."""
+    """The predicate as one condition among others, in its own words: a function stays the one
+    the engine knows. An OR at its top would free a row from the conditions beside it, and a
+    comment or a semicolon at its end would cut them off."""
     try:
         parsed = sqlglot.parse(predicate)
     except sqlglot.errors.SqlglotError:
@@ -134,11 +135,14 @@ def _condition(predicate: str) -> str:
     statements = [s for s in parsed if s and not isinstance(s, exp.Semicolon)]
     if len(statements) != 1 or isinstance(statements[0], exp.Alias):
         raise ValueError(f"the predicate {predicate!r} is not one condition")
-    tree = statements[0]
-    alone = isinstance(tree, exp.Connector) and not isinstance(tree, exp.And)
-    if alone or "--" in predicate or ";" in predicate:
-        return f"({tree.sql(comments=False)})"
-    return predicate
+    text = predicate
+    for token in reversed(sqlglot.tokenize(predicate)):
+        if token.token_type != sqlglot.TokenType.SEMICOLON:
+            break
+        text = predicate[: token.start].rstrip()
+    alone = isinstance(statements[0], exp.Connector) and not isinstance(statements[0], exp.And)
+    # the line break ends a comment
+    return f"({text}\n)" if alone or "--" in text else text
 
 
 def _predicates(layer: Any, measure: Any) -> list[str]:

@@ -1092,14 +1092,18 @@ AROUND = (exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
 
 def _predicates(layer: Layer, measure: Measure) -> list[str]:
     """The conditions of the default filters that the measure applies, and that of the concept it
-    names under ``applies`` (D-071), each once."""
+    names under ``applies`` (D-071), each once. A concept that ``_not_applied`` gives a reason
+    for is not among them, also when it is a default filter: the note speaks for the metric."""
     if measure.suppressed == "include":
         return []
     concepts = {c.id: c for c in layer.concepts or []}
     filters = [e.default_filters or [] for e in layer.entities if e.entity == measure.grain.entity]
     ids = [cid for found in filters for cid in found]
-    if measure.applies is not None and _not_applied(layer, measure) is None:
-        ids.append(measure.applies)
+    if measure.applies is not None:
+        if _not_applied(layer, measure) is None:
+            ids.append(measure.applies)
+        else:
+            ids = [cid for cid in ids if cid != measure.applies]
     return [p for cid in dict.fromkeys(ids) if (p := concepts[cid].predicate)]
 
 

@@ -180,6 +180,23 @@ def test_the_filter_names_a_dimension_for_a_column_and_for_nothing_else(
     _parse(result, "qcew", tmp_path)
 
 
+def test_a_default_filter_the_note_calls_not_applied_is_not_in_the_filter(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "measures", OTY)["applies"] = "disclosed"
+        _find(data, "concepts", "disclosed")["predicate"] = "qtrly.area_fips <> '{{ area }}'"
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    assert _not_applied(result) == [
+        f"metric {OTY}: the predicate of disclosed is not applied, because dbt would read its "
+        "braces as Jinja; the metric counts the rows it should leave out"
+    ]
+    metrics = _metrics(result)
+    assert "filter" not in metrics[OTY]
+    # a metric with no such note keeps its default filter
+    kept = "{{ Dimension('qtrly__area_fips') }} <> '{{ area }}'"
+    assert metrics["employment_month3"]["filter"] == kept
+
+
 def test_an_equality_of_two_names_sql_does_not_read_is_applied(tmp_path: Path) -> None:
     def layer(data: dict[str, Any]) -> None:
         _find(data, "concepts", "disclosed_oty")["predicate"] = "qtrly.emp# = qtrly.select"

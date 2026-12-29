@@ -188,13 +188,14 @@ def test_run_names_every_refused_option(shop: Path) -> None:
     ]
 
 
-def test_run_takes_its_defaults(shop: Path) -> None:
+def test_run_takes_its_defaults(shop: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "today", lambda: "2026-10-24")
     result = runner.invoke(app, ["probe", "run", "--root", str(shop), "--source", "shop"])
     assert result.exit_code == 0, result.output
-    (path,) = (shop / "probes" / "results").iterdir()
+    path = shop / "probes" / "results" / "shop@2026-10-24.jsonl"
     header = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
     assert (header["environment"], header["data_quality"]) == ("prod", "unknown")
-    assert path.name == f"shop@{header['ran_on']}.jsonl"
+    assert header["ran_on"] == "2026-10-24"
 
 
 @pytest.mark.usefixtures("no_query")

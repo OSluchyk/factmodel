@@ -617,6 +617,7 @@ def test_a_text_inside_a_value_is_counted_apart_from_its_collation(dialect: str)
     engine.dispose()
 
 
+UNION = "UNION(k INTEGER, s VARCHAR)"
 # of a type the engine and a local run may compare in two ways: two values, the outcome of a local
 # run, and that of the script
 OTHER_TYPES = {
@@ -628,6 +629,29 @@ OTHER_TYPES = {
         "list-zero": ("[CAST('-0' AS DOUBLE)]", "[CAST(0 AS DOUBLE)]", "fail", "error"),
         "json": ("CAST('1.0' AS JSON)", "CAST('1.00' AS JSON)", "pass", "error"),
         "json-rest": ("1 AS n, CAST('1' AS JSON)", "2 AS n, CAST('1' AS JSON)", "fail", "fail"),
+        "union-same": (f"CAST(1 AS {UNION})", f"CAST(1 AS {UNION})", "pass", "pass"),
+        "union-member": (f"CAST(1 AS {UNION})", f"CAST('1' AS {UNION})", "fail", "error"),
+        "union-list": (f"[CAST(1 AS {UNION})]", f"[CAST('1' AS {UNION})]", "fail", "error"),
+        "union-null": (f"CAST('NULL' AS {UNION})", f"CAST(NULL AS {UNION})", "fail", "error"),
+        "variant": ("CAST(1 AS VARIANT)", "CAST('1' AS VARIANT)", "fail", "error"),
+        "variant-date": (
+            "CAST(DATE '2024-01-01' AS VARIANT)",
+            "CAST('2024-01-01' AS VARIANT)",
+            "pass",
+            "error",
+        ),
+        "enum-other": (
+            "CAST('a' AS ENUM('a', 'b'))",
+            "CAST('b' AS ENUM('a', 'b'))",
+            "fail",
+            "fail",
+        ),
+        "enum-list": (
+            "CAST(['a'] AS ENUM('a', 'b')[])",
+            "CAST(['b'] AS ENUM('a', 'b')[])",
+            "fail",
+            "error",
+        ),
         "decimal": ("CAST(1.5 AS DECIMAL(9, 2))", "CAST(1.5 AS DECIMAL(9, 1))", "pass", "pass"),
     },
     "postgres": {
@@ -676,6 +700,39 @@ def test_a_value_of_another_type_is_the_same_or_not_told(
     }
     for name, (*_, outcome) in items.items():
         assert (details[name] == harness.WRITTEN_DIFFERS) is (outcome == "error")
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
+@pytest.mark.parametrize("table", ["fact_consumer", "fact_reference", "fact_side"])
+def test_a_table_with_a_name_of_the_script_is_read(
+    tmp_path: Path, dialect: str, table: str
+) -> None:
+    """The names the query gives its parts hide no table of the model."""
+    from sqlalchemy import create_engine
+
+    url = _engine(tmp_path, dialect)
+    counted = sqlglot.parse_one(f"SELECT COUNT(*) AS n FROM {table}")
+    values = sqlglot.parse_one(f"VALUES ((SELECT COUNT(*) FROM {table}))")
+    three = sqlglot.parse_one("SELECT 3 AS n")
+    engine = create_engine(url)
+    with engine.connect() as conn:  # nothing is committed
+        if dialect == "postgres":
+            conn.exec_driver_sql("CREATE SCHEMA script_names")
+            conn.exec_driver_sql("SET LOCAL search_path = script_names")
+        conn.exec_driver_sql(f"CREATE TABLE {table} (x INTEGER)")
+        conn.exec_driver_sql(f"INSERT INTO {table} VALUES (1), (2), (3)")
+        for mine, theirs in (
+            (counted, three),
+            (three, counted),
+            (counted, counted),
+            (values, three),
+        ):
+            query = compare.count_query(mine, theirs, "same_rows", dialect)
+            found = conn.exec_driver_sql(compare.render(query, dialect)).one()
+            assert tuple(found)[:2] == (1, 1) and not any(tuple(found)[2:])
+        conn.rollback()
+        engine.dispose()
 
 
 def _write_reads(

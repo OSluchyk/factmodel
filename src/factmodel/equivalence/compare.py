@@ -92,8 +92,8 @@ def width(tree: exp.Expr, dialect: str = "") -> int | None:
 
 # The types whose values an engine takes as equal exactly when a local run does, a text aside: that
 # is compared without its collation, which can take 'a' and 'A' as one. Of a value of another type
-# (a list, a struct, json, an interval) only its text is compared: the engine can take two of them
-# as equal and a local run not, or the other way round, so another text proves nothing.
+# (a list, a struct, json, an interval) only what the engine writes is compared: it can take two of
+# them as equal and a local run not, or the other way round, so another text proves nothing.
 _POSTGRES_TYPE = "CAST(PG_TYPEOF({0}) AS TEXT)"
 _KNOWN = {
     "duckdb": (
@@ -107,12 +107,29 @@ _KNOWN = {
         f"({_POSTGRES_TYPE} IN ('boolean', 'smallint', 'integer', 'bigint', 'numeric', 'real', "
         "'double precision', 'oid', 'date', 'time without time zone', "
         "'timestamp without time zone', 'timestamp with time zone', 'uuid', 'bytea', 'text', "
-        f"'character varying', 'character', 'name') OR STRPOS({_POSTGRES_TYPE}, 'citext') > 0 "
+        f"'character varying', 'character', 'name', 'citext') "
+        f"OR RIGHT({_POSTGRES_TYPE}, 7) = '.citext' "
         "OR CAST(PG_TYPEOF({0}) AS OID) IN (SELECT e.enumtypid FROM pg_catalog.pg_enum AS e))"
     ),
 }
 # The engines with values of other types; SQLite has none.
 WRITES = frozenset(_KNOWN)
+# DuckDB writes the number 1 and the text '1' alike in a UNION and in a VARIANT. JSON keeps the name
+# of the member of a UNION, and nothing says what a VARIANT, or the UNION that is a key of a MAP,
+# holds: {side} makes such a value differ from every value of the other side.
+_DUCKDB_WRITTEN = (
+    "CASE WHEN STRPOS(TYPEOF({0}), 'VARIANT') > 0 OR STRPOS(TYPEOF({0}), 'MAP(UNION') > 0 "
+    "THEN CASE WHEN {0} IS NULL THEN NULL ELSE '{side}' END "
+    "ELSE CONCAT(CAST({0} AS TEXT), ' ', CAST(TO_JSON({0}) AS TEXT)) END"
+)
+
+
+def _free(name: str, *trees: exp.Expr) -> str:
+    """A name for a WITH that the SQL of no tree holds: a table of that name would be hidden."""
+    held = " ".join(tree.sql() for tree in trees).lower()
+    while name in held:
+        name += "_"
+    return name
 
 
 def _wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
@@ -121,7 +138,8 @@ def _wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
     a local run has it."""
     inner = source.copy()
     if not isinstance(source, exp.Select | exp.SetOperation):
-        inner = exp.select(exp.Star()).from_("fact_side").with_("fact_side", as_=inner)
+        name = _free("fact_side", source)
+        inner = exp.select(exp.Star()).from_(name).with_(name, as_=inner)
     return exp.Subquery(this=inner, alias=exp.TableAlias(this=exp.to_identifier(alias)))
 
 
@@ -170,30 +188,36 @@ def count_query(
 
     known = _KNOWN.get(dialect, "")
     keys: list[exp.Expr] = [exp.column(c) for c in names]
-    other: exp.Expr | None = None
+    unlike: list[exp.Expr] = []
     if dialect == "sqlite":
         keys += [sql(f"CASE WHEN TYPEOF({c}) = 'text' THEN HEX({c}) END") for c in names]
     elif dialect == "duckdb":
         keys = [sql(f"CASE WHEN {known.format(c)} THEN {c} END") for c in names]
-        text = "(TYPEOF({0}) = 'VARCHAR' OR STARTS_WITH(TYPEOF({0}), 'ENUM('))"
+        text = (
+            "(TYPEOF({0}) = 'VARCHAR' "
+            "OR (STARTS_WITH(TYPEOF({0}), 'ENUM(') AND RIGHT(TYPEOF({0}), 1) = ')'))"
+        )
         keys.append(row(f"CASE WHEN {text} THEN ENCODE(CAST({{0}} AS TEXT)) END"))
-        other = row(f"CASE WHEN NOT {known} THEN ENCODE(CAST({{0}} AS TEXT)) END")
+        unlike = [
+            row(f"CASE WHEN NOT {known} THEN {_DUCKDB_WRITTEN.replace('{side}', side_)} END")
+            for side_ in ("consumer", "reference")
+        ]
     elif dialect == "postgres":
         # one key for the row: a result has 1664 columns at most. JSONB compares two numbers by
         # their value and two texts by their bytes, and any row of it can be grouped
         keys = [exp.func("TO_JSONB", row(f"CASE WHEN {known} THEN TO_JSON({{0}}) END"))]
-        other = exp.func("TO_JSONB", row(f"CASE WHEN NOT {known} THEN CAST({{0}} AS TEXT) END"))
+        written = row(f"CASE WHEN NOT {known} THEN CAST({{0}} AS TEXT) END")
+        unlike = [exp.func("TO_JSONB", written)] * 2
 
     keyed = [exp.alias_(key, f"k{i}") for i, key in enumerate(keys)]
-    if other is not None:
-        keyed.append(exp.alias_(other, "written"))
+    written_by = [[exp.alias_(other, "written")] for other in unlike] or [[], []]
 
-    def rows(source: exp.Expr, beside: exp.Expr) -> exp.Select:
+    def rows(source: exp.Expr, beside: exp.Expr, written: list[exp.Expr]) -> exp.Select:
         # no row of the other side, but its types: two values that are one value in the common
         # type of a column are counted together, as EXCEPT compares them
         none = side(beside, "o").where(exp.false())
         typed = exp.union(named(source, columns), none, distinct=False)
-        return exp.select(*(key.copy() for key in keyed)).from_(_wrapped(typed, "g"))
+        return exp.select(*(key.copy() for key in [*keyed, *written])).from_(_wrapped(typed, "g"))
 
     def grouped(table: str, by: list[str]) -> exp.Select:
         found = exp.select(*(exp.column(key) for key in by), exp.Count(this=exp.Star()))
@@ -203,8 +227,9 @@ def count_query(
         only = exp.except_(grouped(one, by), grouped(two, by), distinct=True)
         return exp.alias_(count(only, "d"), name)
 
-    # each side is read once and has a name no table of a query has
-    consumer, reference = "fact_consumer", "fact_reference"
+    # each side is read once
+    consumer = _free("fact_consumer", mine, theirs)
+    reference = _free("fact_reference", mine, theirs)
     by = [f"k{i}" for i in range(len(keys))]
     query = exp.select(
         exp.alias_(count(exp.select(exp.Star()).from_(consumer), "c"), "consumer_rows"),
@@ -212,9 +237,11 @@ def count_query(
         unmatched(consumer, reference, by, "consumer_unmatched"),
         unmatched(reference, consumer, by, "reference_unmatched"),
     )
-    if other is not None:
+    if unlike:
         query = query.select(unmatched(consumer, reference, [*by, "written"], "written_unmatched"))
-    return query.with_(consumer, as_=rows(mine, theirs)).with_(reference, as_=rows(theirs, mine))
+    return query.with_(consumer, as_=rows(mine, theirs, written_by[0])).with_(
+        reference, as_=rows(theirs, mine, written_by[1])
+    )
 
 
 def count_columns(tree: exp.Expr) -> frozenset[int]:

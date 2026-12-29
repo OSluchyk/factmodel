@@ -86,6 +86,10 @@ class Flat:
         if any(scope is s for s in self._seen) or select.args.get("from_") is None:
             raise CannotTell
         self._seen.append(scope)
+        asked = [v for k, v in select.args.items() if k not in ("with_", "from_", "joins")]
+        asked += [j.args.get("on") for j in select.args.get("joins") or []]
+        nodes = [n for v in asked for n in (v if isinstance(v, list) else [v])]
+        self.plain &= not any(isinstance(n, exp.Expr) and n.find(exp.Query) for n in nodes)
         sources, joins = joined(scope), list(select.args.get("joins") or [])
         holders = [select.args["from_"], *joins]
         numbers = range(self._joins, self._joins + len(holders))
@@ -210,18 +214,17 @@ class Flat:
 
 
 def tests(node: exp.Expr) -> Iterator[exp.Expr]:
-    """What a value depends on by a test: each comparison, and what a CASE or a FILTER asks."""
-    for found in node.find_all(
-        exp.Predicate, exp.Not, exp.Connector, exp.If, exp.Case, exp.Filter, exp.Coalesce
-    ):
+    """What a value depends on by a test: each comparison, and what a CASE or a FILTER asks. A
+    COALESCE or NULLIF is one where it chooses a value an aggregate reads."""
+    for found in node.find_all(exp.Predicate, exp.Not, exp.Connector, exp.If, exp.Case, exp.Filter):
         if isinstance(found, exp.If | exp.Case):
             if found.this is not None:
                 yield found.this
-        elif isinstance(found, exp.Filter):
-            yield found.expression
         else:
+            yield found.expression if isinstance(found, exp.Filter) else found
+    for found in node.find_all(exp.Coalesce, exp.Nullif, exp.DecodeCase):
+        if isinstance(found, exp.DecodeCase) or found.find_ancestor(exp.AggFunc) is not None:
             yield found
-    yield from node.find_all(exp.Nullif, exp.DecodeCase)
 
 
 def _only(node: exp.Expr, allowed: set[str]) -> bool:

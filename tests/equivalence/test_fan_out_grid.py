@@ -812,8 +812,13 @@ BEHIND_SUM = [
     ("SELECT SUM(b) FROM x WHERE price > 1", "1", "price > 1"),
     ("SELECT SUM(CASE WHEN line % 16 = 1 THEN b END) FROM x", "1", "line % 16 = 1"),
     ("SELECT SUM(b) FILTER (WHERE price = 2) FROM x", "1", "price = 2"),
+    ("SELECT 'L' || line, SUM(b) FROM x GROUP BY 'L' || line", "line", "1"),
+    ("SELECT price + 0, SUM(b) FROM x GROUP BY price + 0", "price", "1"),
+    ("SELECT country, SUM(b) FROM x GROUP BY country HAVING SUM(b) > 60", "country", "1"),
+    ("SELECT id, ROUND(SUM(b), 2) / COUNT(*) FROM x GROUP BY id", "id", "1"),
+    ("SELECT id, SUM(b) / COUNT(DISTINCT id) FROM x GROUP BY id", "id", "1"),
 ]
-BEHIND = {"wrong, flagged": 324, "wrong, not flagged": 177, "right, not flagged": 550}
+BEHIND = {"wrong, flagged": 514, "wrong, not flagged": 272, "right, not flagged": 1098}
 
 
 def _many_lines() -> sqlite3.Connection:
@@ -852,10 +857,12 @@ def test_no_right_text_behind_a_cte_is_flagged(
         inner = f"WITH x AS (SELECT {columns} FROM {source} {condition})"
         for outer, key, kept in BEHIND_SUM:
             text = f"{inner} {outer}"
+            having = " HAVING " + outer.partition(" HAVING ")[2] if " HAVING " in outer else ""
             once = f"SELECT DISTINCT {key} AS k, id, b FROM x WHERE {kept}"
             answer = Counter(row[-1] for row in conn.execute(text))
             truth = Counter(
-                row[0] for row in conn.execute(f"{inner} SELECT SUM(b) FROM ({once}) GROUP BY k")
+                row[0]
+                for row in conn.execute(f"{inner} SELECT SUM(b) FROM ({once}) GROUP BY k{having}")
             )
             if not truth or set(truth) == {None}:
                 continue

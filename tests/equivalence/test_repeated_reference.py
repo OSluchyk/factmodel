@@ -13,8 +13,9 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -455,6 +456,15 @@ def _cte(source: str, output: str = "SUM(b)", columns: str = "i.Total AS b") -> 
     return f"WITH x AS (SELECT {columns} {source}) SELECT {output} AS value FROM x"
 
 
+def _of(output: str, rest: str = "", source: str = J) -> str:
+    """A query over a CTE that passes on what the texts below read."""
+    columns = (
+        "i.Total AS b, i.InvoiceId AS id, i.CustomerId AS cust, i.BillingCountry AS c, "
+        "l.InvoiceLineId AS line, l.TrackId AS track, l.UnitPrice AS price"
+    )
+    return f"WITH x AS (SELECT {columns} {source}) SELECT {output} FROM x {rest}"
+
+
 def _repeats_of(root: Path, measure: tuple[str, str], text: str) -> tuple[str, ...]:
     layer = root / "semantic" / LAYER / "layer.yaml"
     body = layer.read_text(encoding="utf-8")
@@ -538,6 +548,11 @@ RIGHT_OVER_DISTINCT = {
         SUM,
         f"SELECT z.InvoiceId, ({D} {J} WHERE i.InvoiceId = z.InvoiceId) FROM invoice AS z",
     ),
+    "one invoice, by the column of a USING": (
+        SUM,
+        "SELECT SUM(DISTINCT Total) FROM invoice JOIN invoice_line USING (InvoiceId) "
+        "WHERE InvoiceId = 1",
+    ),
     "M1": (OF_DISTINCT, f"{D} {J}"),
     "M2": (SUM, f"{D} {DISTINCT_LINES}"),
     "M3": (SUM, "SELECT SUM(DISTINCT Total) AS value FROM invoice"),
@@ -606,7 +621,30 @@ PASSED_ON = {
         "x",
     ),
     "an ORDER BY in the CTE": (SUM, _cte(f"{J} ORDER BY i.InvoiceDate")),
+    "by an expression that reads no key": (SUM, _of("price + 0, SUM(b)", "GROUP BY price + 0")),
+    "groups of a large sum": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING SUM(b) > 60")),
+    "groups of many rows": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING COUNT(*) > 1")),
+    "each invoice, rounded": (SUM, _of("id, ROUND(SUM(b) * 1.0, 2)", "GROUP BY id")),
+    "each invoice, by its customers": (
+        A_RATIO,
+        _of("id, SUM(b) / NULLIF(COUNT(DISTINCT cust), 0)", "GROUP BY id"),
+    ),
+    "an average by country": (AVG, _of("c, AVG(b)", "GROUP BY c")),
+    "WHERE 1 = 1": (SUM, _cte(f"{J} WHERE 1 = 1")),
+    "a LEFT JOIN with USING, by its column": (
+        SUM,
+        "WITH x AS (SELECT InvoiceId, Total FROM invoice LEFT JOIN invoice_line USING "
+        "(InvoiceId)) SELECT InvoiceId, SUM(Total) FROM x GROUP BY InvoiceId",
+    ),
+    "a total of all groups": (SUM, _of("c, SUM(b)", "GROUP BY ROLLUP (c)")),
 }
+# HAVING, an output and a group: each leaves or gives a sum that the join does not change
+NAMES_A_LINE = [
+    "line + 0",
+    "CAST(line AS TEXT)",
+    "'L-' || line",
+    "(line)",
+]
 NOT_ONLY_REPEATED = {
     "N1": (SUM, _cte(f"{J} {PAIR}")),
     "N2": (SUM, _cte(f"{J} {NO_EARLIER}")),
@@ -646,6 +684,69 @@ NOT_ONLY_REPEATED = {
     "the sum of each invoice by its rows": (
         SUM,
         _cte(J, "id, SUM(b) / COUNT(*)", "i.InvoiceId AS id, i.Total AS b") + " GROUP BY id",
+    ),
+    **{
+        f"groups of one row: {having}": (SUM, _of("c, SUM(b)", f"GROUP BY c HAVING {having}"))
+        for having in [
+            "COUNT(id) = 1",
+            "COUNT(*) IN (1)",
+            "COUNT(*) BETWEEN 1 AND 1",
+            "NOT COUNT(*) > 1",
+            "COUNT(*) - 1 = 0",
+            "(COUNT(*) = 1 OR COUNT(b) = 1)",
+            "SUM(1) = 1",
+            "COUNT(*) < 2",
+            "COUNT(*) = COUNT(DISTINCT id)",
+            "MIN(track) = MAX(track)",
+        ]
+    },
+    **{
+        f"the value of each invoice: {value}": (SUM, _of(f"id, {value}", "GROUP BY id"))
+        for value in [
+            "SUM(b) / COUNT(*)",
+            "ROUND(SUM(b), 2) / COUNT(*)",
+            "COALESCE(SUM(b), 0) / COUNT(*)",
+            "SUM(b) * (1.0 / COUNT(*))",
+            "SUM(b) / SUM(1)",
+            "CASE WHEN COUNT(*) > 1 THEN MAX(b) ELSE SUM(b) END",
+        ]
+    },
+    **{
+        f"by the line: {line}": (SUM, _of(f"{line}, SUM(b)", f"GROUP BY {line}"))
+        for line in NAMES_A_LINE
+    },
+    "a ratio of two sums of each invoice": (
+        ("SUM(invoice.Total) / SUM(invoice.CustomerId)", "none"),
+        _of("id, SUM(b) / SUM(cust)", "GROUP BY id"),
+    ),
+    "the median of each invoice": (
+        ("MEDIAN(invoice.Total)", "none"),
+        _of("id, MEDIAN(b)", "GROUP BY id"),
+    ),
+    "a sum of each invoice only in HAVING": (
+        SUM,
+        _of("id, MAX(b)", "GROUP BY id HAVING SUM(b) > 0"),
+    ),
+    "a sum only in ORDER BY": (
+        SUM,
+        _of("c, COUNT(DISTINCT id)", "GROUP BY c ORDER BY SUM(b) DESC"),
+    ),
+    "the average of one invoice, by a label": (AVG, _of("AVG(b)", "GROUP BY 'I-' || id")),
+    "the average of one invoice, by two bounds": (
+        AVG,
+        _of("AVG(b)", "WHERE id >= 1 AND id <= 1"),
+    ),
+    "the average of one invoice, with USING": (
+        AVG,
+        "WITH x AS (SELECT InvoiceId, Total AS b FROM invoice JOIN invoice_line USING "
+        "(InvoiceId)) SELECT AVG(b) FROM x WHERE InvoiceId = 1",
+    ),
+    "a LEFT JOIN switched off": (SUM, _cte(f"{LJ} AND 1 = 0")),
+    "a LEFT JOIN that meets no line": (SUM, _cte(f"{LJ} AND l.InvoiceId IS NULL")),
+    "the row number of the engine": (SUM, _cte(f"{J} WHERE l.rowid = 1")),
+    "limit: a nested query in a column nobody reads": (
+        SUM,
+        _cte(J, columns="i.Total AS b, (SELECT COUNT(*) FROM track) AS n"),
     ),
     "a CTE read twice": (
         SUM,
@@ -730,8 +831,82 @@ def test_a_key_of_two_columns(tmp_path: Path) -> None:
     columns = "i.Total AS b, l.TrackId AS n"
     assert _repeats_of(root, SUM, _cte(J, columns=columns)) == FLAG
     assert _repeats_of(root, SUM, _cte(J, "SUM(CASE WHEN n = 1 THEN b END)", columns)) == ()
+    assert _repeats_of(root, SUM, _of("id, track, SUM(b)", "GROUP BY id, track")) == ()
+    assert _repeats_of(root, SUM, _of("track, SUM(b)", "WHERE id = 1 GROUP BY track")) == ()
+    assert _repeats_of(root, SUM, _of("track, SUM(b)", "GROUP BY track")) == FLAG
     assert _repeats_of(root, SUM, f"{D} {J} WHERE l.TrackId = 1") == FLAG
     assert _repeats_of(root, SUM, f"{D} {J} WHERE l.TrackId = 1 AND l.InvoiceId = 1") == ()
+
+
+def _change(root: Path, entity: str, change: Callable[[dict[str, Any]], None]) -> None:
+    path = root / "physical" / "entities" / f"{entity}.yaml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    change(doc)
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+
+def _second(root: Path, field: str, on: str, cardinality: str) -> None:
+    """A second relationship from the invoice to its lines, which no layer reads."""
+    owner = "invoice" if field == "FirstLineId" else "invoice_line"
+    new = {"name": field, "type": "INTEGER", "nullable": True, "meaning": "Names one line."}
+    _change(root, owner, lambda doc: doc["fields"].append(new))
+    join = {"key": "one-line", "to": "invoice_line", "join": on, "meaning": "One line."}
+    join |= {"mechanism": "declared_fk", "cardinality": cardinality}
+    join |= {"evidence": ["ev-invoice-to-customer"]}
+    _change(root, "invoice", lambda doc: doc["relationships"].append(join))
+
+
+@pytest.mark.parametrize(
+    "field, on, more",
+    [
+        (
+            "FirstLineId",
+            "invoice.FirstLineId = invoice_line.InvoiceLineId",
+            "l.InvoiceLineId = i.FirstLineId",
+        ),
+        (
+            "IsLead",
+            "invoice.InvoiceId = invoice_line.InvoiceId AND invoice_line.IsLead = 1",
+            "l.IsLead = 1",
+        ),
+    ],
+)
+def test_a_second_relationship_may_keep_one_line(
+    tmp_path: Path, field: str, on: str, more: str
+) -> None:
+    root, _ = chinook(tmp_path)
+    _second(root, field, on, "many_to_one" if field == "FirstLineId" else "one_to_one")
+    assert _repeats_of(root, SUM, _cte(J)) == FLAG
+    assert _repeats_of(root, SUM, _cte(f"{J} AND {more}")) == ()
+    assert _repeats_of(root, SUM, _cte(f"{J} WHERE {more}")) == ()
+
+
+def test_a_join_of_unknown_cardinality_that_reaches_a_key(tmp_path: Path) -> None:
+    """A key of the lines by invoice keeps one line of each, whatever the model says of the
+    join. Without it the join may repeat, as in the flat text."""
+    root, _ = chinook(tmp_path)
+
+    def unknown(doc: dict[str, Any]) -> None:
+        (join,) = (r for r in doc["relationships"] if r["key"] == "to-invoice")
+        join["cardinality"] = "unknown"
+
+    _change(root, "invoice_line", unknown)
+    assert _repeats_of(root, SUM, _cte(J)) == FLAG
+    _change(root, "invoice_line", lambda doc: doc["keys"].update(unique=[["InvoiceId"]]))
+    assert _repeats_of(root, SUM, _cte(J)) == ()
+    assert _repeats_of(root, SUM, _flat(J)) == FLAG
+
+
+def test_a_measure_of_the_line_with_the_same_sum_keeps_its_reference(tmp_path: Path) -> None:
+    root, _ = chinook(tmp_path)
+    layer = root / "semantic" / LAYER / "layer.yaml"
+    other = MEASURE.replace("invoice_total", "billed_by_line")
+    other = other.replace("entity: invoice,", "entity: invoice_line,")
+    other = other.replace("fields: [InvoiceId]", "fields: [InvoiceLineId]")
+    layer.write_text(layer.read_text(encoding="utf-8") + other, encoding="utf-8")
+    model = load_model(root)
+    assert tracing.trace(_cte(J), model.layers[LAYER], model).repeated == ()
+    assert tracing.trace(_flat(J), model.layers[LAYER], model).repeated == FLAG
 
 
 def test_a_formula_with_the_same_distinct_sum_keeps_its_reference(copy: Path) -> None:

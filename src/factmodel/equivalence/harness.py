@@ -44,7 +44,7 @@ OLD_SCRIPT = (
 )
 NOT_COMPARED = (
     "the script cannot tell whether the rows are the same: the SQL of the {} does not say how "
-    "many columns it returns (SELECT *)"
+    "many columns it returns (SELECT *, or UNNEST of a struct)"
 )
 PROVING_MODES = ("same_rows", "same_predicate")  # D-021: equal counts do not prove answers
 DEFAULT_THRESHOLD = 0.9
@@ -798,14 +798,17 @@ def _measured(fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | Non
     mine, theirs = (int(m[k]) for k in ROW_COUNTS)
     same = mine == theirs
     if item.mode == "same_rows":
-        if all(_count(m.get(k)) for k in OLD_COUNTS) and not any(k in m for k in UNMATCHED):
+        held = tuple(k for k in (*OLD_COUNTS, *UNMATCHED) if k in m)
+        whole = all(_count(m[k]) for k in held)
+        if whole and held == OLD_COUNTS:
             return ItemResult(item.id, item.mode, "error", OLD_SCRIPT)
         widths = _widths(fn, item, s)
         if widths is None:
             return ItemResult(item.id, item.mode, "error", _no_result(fn, item, s))
-        if None not in widths and widths[0] == widths[1]:
-            if not all(_count(m.get(k)) for k in UNMATCHED):
-                return ItemResult(item.id, item.mode, "error", "no result")
+        compared = None not in widths and widths[0] == widths[1]
+        if not whole or held != (UNMATCHED if compared else ()):  # not a line the script prints
+            return ItemResult(item.id, item.mode, "error", "no result")
+        if compared:
             same = same and all(int(m[k]) == 0 for k in UNMATCHED)
         elif same and mine > 0:  # no rows are the same rows, whatever their columns
             if None in widths:
@@ -1203,7 +1206,10 @@ def script(
             continue  # said above; fact equivalence run --results reads the item as an error
         try:
             counts = compare.count_query(
-                compare.bind(sql, s.tables), compare.bind(item.reference, s.tables), item.mode
+                compare.bind(sql, s.tables),
+                compare.bind(item.reference, s.tables),
+                item.mode,
+                dialect,
             )
             query = quote(compare.render(counts, dialect), counts.named_selects)
         except Exception:  # SQL sqlglot cannot parse

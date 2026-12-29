@@ -851,8 +851,8 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "column one side returns as floats is compared as floats, so 9007199254740993 beside the "
         "`DOUBLE` 9007199254740992 passes. The script the owner runs compares in the engine: it "
         "groups the rows with the number of times each occurs and compares the groups with "
-        "`EXCEPT`. Where the SQL of a side selects `*` and the row counts do not decide, the item "
-        "is an `error`.",
+        "`EXCEPT`. Where the SQL of a side does not say how many columns it returns (`SELECT *`) "
+        "and the row counts do not decide, the item is an `error`.",
         "Read the numbers of an item where a small difference matters.",
     ): [
         f"{HERE}::test_numbers_the_rule_calls_the_same_pass",

@@ -35,6 +35,7 @@ with create_engine(sys.argv[1]).connect() as conn:
 
 
 NULL = "CAST(NULL AS INTEGER)"
+NOCASE = "'a' COLLATE NOCASE"
 
 
 def rows(*values: str, names: str = "x") -> str:
@@ -107,12 +108,33 @@ ITEMS: dict[str, tuple[str, str, str, str, str]] = {
 }
 
 
+# a collation takes 'a' and 'A' as one, and a local run compares the text itself
+CASES = {
+    "ms-nocase": ("same_rows", rows(NOCASE, "'A'", "'A'"), rows(NOCASE, "'a'", "'A'"), "fail", ""),
+    "nocase-reorder": (
+        "same_rows",
+        rows(NOCASE, "'A'", "'A'"),
+        rows("'A'", NOCASE, "'A'"),
+        "pass",
+        "",
+    ),
+}
+# DuckDB makes a column of each field of a struct, and the SQL does not say how many
+STRUCT = "SELECT UNNEST(STRUCT_PACK(a := 1, b := 2))"
+STRUCTS = {
+    "struct-same": ("same_rows", STRUCT, TWO, "pass", "consumer"),
+    "struct-other": ("same_rows", ONE, STRUCT, "fail", "reference"),
+    "struct-count": ("same_count", ONE, STRUCT, "pass", ""),
+}
+ON = {"sqlite": ITEMS | CASES, "duckdb": ITEMS | CASES | STRUCTS, "postgres": ITEMS}
+
+
 def _model(tmp_path: Path, names: list[str]) -> Path:
     root = Path(shutil.copytree(EXAMPLE, tmp_path / "chinook"))
     shutil.rmtree(root / CORPUS)
     (root / CORPUS).mkdir()
     for name in names:
-        mode, sql, reference, *_ = ITEMS[name]
+        mode, sql, reference, *_ = ON["duckdb"][name]
         item = {"id": name, "request": {"sql": sql}, "reference": reference, "mode": mode}
         text = json.dumps(item | {"finding": "F-0001"})
         (root / CORPUS / f"{name}.yaml").write_text(text, encoding="utf-8")
@@ -179,19 +201,20 @@ def _output(root: Path, dialect: str, url: str) -> Path:
 def test_the_script_gives_the_outcomes_of_a_local_run(
     tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    items = ON[dialect]
     url = _engine(tmp_path, dialect)
-    root = _model(tmp_path, list(ITEMS))
+    root = _model(tmp_path, list(items))
     _source(root, dialect)
     monkeypatch.setenv("FACT_DSN_ENGINE", url)
     local, _ = _run(root)
     assert {k: v["outcome"] for k, v in local["items"].items()} == {
-        name: item[3] for name, item in ITEMS.items()
+        name: item[3] for name, item in items.items()
     }
     owner, details = _run(root, "--results", str(_output(root, dialect, url)))
     assert {k: v["outcome"] for k, v in owner["items"].items()} == {
-        name: "error" if item[4] else item[3] for name, item in ITEMS.items()
+        name: "error" if item[4] else item[3] for name, item in items.items()
     }
-    for name, item in ITEMS.items():
+    for name, item in items.items():
         if item[4]:
             assert details[name] == harness.NOT_COMPARED.format(item[4])
         assert owner["items"][name]["reference_read"] is (item[3] != "empty"), name
@@ -214,7 +237,7 @@ def test_the_verdict_is_the_same_on_both_paths(
     assert {k: owner[k] for k in keys} == {k: local[k] for k in keys}
 
 
-def _by_hand(root: Path, name: str, measurement: dict[str, int]) -> tuple[str, str]:
+def _by_hand(root: Path, name: str, measurement: dict[str, Any]) -> tuple[str, str]:
     """The outcome and the detail of an item from a results file written by hand."""
     stamp = next(x for x in _script(root, "sqlite").splitlines() if '{"fingerprint"' in x)
     lines = [
@@ -255,6 +278,25 @@ def test_output_of_an_older_script_still_counts_rows(
     assert found == (outcome, f"{consumer_rows} vs 3 rows")
 
 
+@pytest.mark.parametrize("name", ["ms-rows", "star-diff", "xw-cols-rows"])
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"only_consumer": 0},
+        {"only_consumer": "bad", "only_reference": 0},
+        {"consumer_unmatched": 1},
+        {"consumer_unmatched": 1, "reference_unmatched": None},
+        {"consumer_unmatched": 1, "reference_unmatched": 1, "only_consumer": 0},
+    ],
+)
+def test_a_damaged_line_is_no_result(tmp_path: Path, name: str, more: dict[str, Any]) -> None:
+    """The two row counts differ, and a line the script does not print still decides nothing."""
+    root = _model(tmp_path, [name])
+    _source(root, "sqlite")
+    found = _by_hand(root, name, {"consumer_rows": 5, "reference_rows": 1} | more)
+    assert found == ("error", "no result")
+
+
 def test_the_script_prints_counts_only(tmp_path: Path) -> None:
     root = _model(tmp_path, list(ITEMS))
     counts = {
@@ -283,6 +325,11 @@ def test_the_script_prints_counts_only(tmp_path: Path) -> None:
         ("SELECT 1 AS a UNION ALL SELECT * FROM t", None),
         ("SELECT 1 AS a UNION ALL BY NAME SELECT 2 AS b", None),
         ("VALUES (1, 2)", None),
+        (STRUCT, None),
+        ("SELECT UNNEST(t.a) AS a FROM t", None),
+        ("SELECT UNNEST([1, 2]) AS a", 1),
+        ("SELECT UNNEST([1, 2], recursive := true) AS a", None),
+        ("SELECT (SELECT MAX(u.x) FROM UNNEST(t.a) AS u(x)) AS a FROM t", 1),
     ],
 )
 def test_the_width_of_a_query(sql: str, columns: int | None) -> None:
@@ -306,3 +353,57 @@ def test_values_that_are_one_in_the_common_type_are_counted_together(url: str) -
     assert left is not None and right is not None and compare.same_rows(left, right)
     counts = harness._fetch(url, compare.render(compare.count_query(whole, floats), dialect))
     assert counts == [(2, 2, 0, 0)]
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
+def test_a_width_the_engine_does_not_give_fails_the_query(
+    dialect: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A form of SQL that ``width`` reads wrongly gives no count, so it decides nothing."""
+    if dialect == "postgres":
+        url = os.environ.get("FACT_PG_DSN") or pytest.skip("needs FACT_PG_DSN")
+    else:
+        pytest.importorskip("duckdb")
+        url = "sqlite://" if dialect == "sqlite" else "duckdb:///:memory:"
+    one, two, both = (sqlglot.parse_one(q) for q in (ONE, TWO, star(TWO)))
+
+    def counts(mine: sqlglot.Expr, theirs: sqlglot.Expr) -> object:
+        query = compare.count_query(mine, theirs, "same_rows", dialect)
+        return harness._fetch(url, compare.render(query, dialect))
+
+    assert counts(one, two) == [(1, 1)]
+    monkeypatch.setattr(compare, "width", lambda tree: 2 if tree is two else 1)
+    assert counts(both, two) is None
+    assert counts(both, one) is None
+
+
+# 'a', 'A', 'A' beside 'a', 'A', 'a' and beside the first in another order
+PAIRS = (("'a'", "'A'"), ("'a'", "'a'"), ("'A'", "'a'"))
+
+
+def test_a_text_is_compared_without_its_collation_on_postgres() -> None:
+    dsn = os.environ.get("FACT_PG_DSN")
+    if dsn is None:
+        pytest.skip("needs FACT_PG_DSN")
+    from sqlalchemy import create_engine, text
+
+    sides = [rows(f"{first} COLLATE nocase", "'A'", second) for first, second in PAIRS]
+    trees = [sqlglot.parse_one(side, dialect="postgres") for side in sides]
+    engine = create_engine(dsn)
+    with engine.connect() as conn:  # nothing is committed
+        conn.execute(text("CREATE SCHEMA script_collation"))
+        conn.execute(
+            text(
+                "CREATE COLLATION script_collation.nocase "
+                "(provider = icu, locale = 'und-u-ks-level2', deterministic = false)"
+            )
+        )
+        conn.execute(text("SET LOCAL search_path = script_collation, public"))
+
+        def counts(mine: sqlglot.Expr, theirs: sqlglot.Expr) -> tuple[int, ...]:
+            query = compare.count_query(mine, theirs, "same_rows", "postgres")
+            return tuple(conn.execute(text(compare.render(query, "postgres"))).one())
+
+        assert counts(trees[0], trees[1]) == (3, 3, 2, 2)
+        assert counts(trees[0], trees[2]) == (3, 3, 0, 0)
+    engine.dispose()

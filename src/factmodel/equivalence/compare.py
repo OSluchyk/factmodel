@@ -30,9 +30,25 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     return tree
 
 
+def _expands(column: exp.Expr) -> bool:
+    """Whether a column of a SELECT can stand for more columns than one: ``*``, ``COLUMNS(...)``,
+    or ``UNNEST`` of anything but a list written out, as DuckDB makes a column of each field of a
+    struct. A subquery in the column is one value."""
+    if column.is_star:
+        return True
+    for node in column.walk(prune=lambda n: isinstance(n, exp.Query)):
+        if isinstance(node, exp.Columns):
+            return True
+        if isinstance(node, exp.Unnest | exp.Explode):
+            of = [node.this] if isinstance(node, exp.Explode) else node.expressions
+            if len(of) != 1 or not isinstance(of[0], exp.Array):
+                return True
+    return False
+
+
 def width(tree: exp.Expr) -> int | None:
-    """The number of columns a query returns, or None when its SQL does not say: it selects ``*``
-    or ``COLUMNS(...)``, or puts two queries together by the names of their columns."""
+    """The number of columns a query returns, or None when its SQL does not say: a column of it
+    can stand for more than one, or it puts two queries together by the names of their columns."""
     if isinstance(tree, exp.Subquery):
         return width(tree.this)
     if isinstance(tree, exp.SetOperation):
@@ -40,16 +56,31 @@ def width(tree: exp.Expr) -> int | None:
         return left if left == width(tree.expression) and not tree.args.get("by_name") else None
     if not isinstance(tree, exp.Select) or not tree.selects:
         return None
-    if any(column.is_star or column.find(exp.Columns) for column in tree.selects):
-        return None
-    return len(tree.selects)
+    return None if any(_expands(column) for column in tree.selects) else len(tree.selects)
 
 
-def count_query(mine: exp.Expr, theirs: exp.Expr, mode: str = "same_rows") -> exp.Select:
+# A text in a form no collation reads, NULL for another value: an engine groups 'a' and 'A' under
+# a collation that takes them as one, and a local run compares the text itself.
+_EXACT_TEXT = {
+    "sqlite": "CASE WHEN TYPEOF({0}) = 'text' THEN HEX({0}) END",
+    "duckdb": "CASE WHEN TYPEOF({0}) = 'VARCHAR' THEN ENCODE(CAST({0} AS TEXT)) END",
+    "postgres": (
+        "CASE WHEN CAST(PG_TYPEOF({0}) AS TEXT) IN ('text', 'character varying', 'character') "
+        "OR STRPOS(CAST(PG_TYPEOF({0}) AS TEXT), 'citext') > 0 "
+        "THEN CONVERT_TO(CONCAT({0}), 'UTF8') END"
+    ),
+}
+
+
+def count_query(
+    mine: exp.Expr, theirs: exp.Expr, mode: str = "same_rows", dialect: str = ""
+) -> exp.Select:
     """Counts only: the rows on each side and, for ``same_rows`` on two sides of one known width,
     the distinct rows of each side that the other does not hold the same number of times. Where a
     width is not known or the two differ, no query compares the rows, and the reader of the
-    counts decides. Built as an AST so every dialect gets its own set-operation syntax."""
+    counts decides. A width read from the SQL is held against the engine: a side that returns
+    another number of columns fails the query. Built as an AST so every dialect gets its own
+    set-operation syntax; ``dialect`` names the functions that read a text without its collation."""
 
     def wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
         return exp.Subquery(this=source.copy(), alias=exp.TableAlias(this=exp.to_identifier(alias)))
@@ -62,22 +93,34 @@ def count_query(mine: exp.Expr, theirs: exp.Expr, mode: str = "same_rows") -> ex
         # an operand of a set operation is a plain SELECT: a side that starts with WITH stays valid
         return exp.select(exp.Star()).from_(wrapped(source, alias))
 
+    def named(source: exp.Expr, columns: int) -> exp.Expr:
+        # no row, but a name for each column, and an error of the engine on another width
+        head = exp.select(*(exp.alias_(exp.Null(), f"c{i}") for i in range(columns)))
+        return exp.union(head.where(exp.false()), side(source, "s"), distinct=False)
+
+    columns, others = width(mine), width(theirs)
+    known = mode == "same_rows" and columns is not None and others is not None
     query = exp.select(
-        exp.alias_(count(mine, "c"), "consumer_rows"),
-        exp.alias_(count(theirs, "r"), "reference_rows"),
+        exp.alias_(count(named(mine, columns or 0) if known else mine, "c"), "consumer_rows"),
+        exp.alias_(count(named(theirs, others or 0) if known else theirs, "r"), "reference_rows"),
     )
-    columns = width(mine)
-    if mode != "same_rows" or columns is None or columns != width(theirs):
+    if not known or columns is None or columns != others:
         return query
+
+    exact = _EXACT_TEXT.get(dialect)
+    keys: list[exp.Expr] = [exp.column(f"c{i}") for i in range(columns)]
+    if exact is not None:
+        keys += [sqlglot.parse_one(exact.format(f"c{i}"), dialect=dialect) for i in range(columns)]
 
     def grouped(source: exp.Expr, other: exp.Expr) -> exp.Select:
         # no row of the other side, but its types: two values that are one value in the common
         # type of a column are counted together, as EXCEPT compares them
         none = side(other, "o").where(exp.false())
-        typed = exp.union(side(source, "s"), none, distinct=False)
-        rows = exp.select(exp.Star(), exp.alias_(exp.Count(this=exp.Star()), "times"))
+        typed = exp.union(named(source, columns), none, distinct=False)
+        # the keys are grouped by position, so that each is written once
+        rows = exp.select(*(key.copy() for key in keys), exp.Count(this=exp.Star()))
         return rows.from_(wrapped(typed, "g")).group_by(
-            *(exp.Literal.number(i) for i in range(1, columns + 1))
+            *(exp.Literal.number(i) for i in range(1, len(keys) + 1))
         )
 
     only_mine = exp.except_(grouped(mine, theirs), grouped(theirs, mine), distinct=True)
@@ -105,19 +148,17 @@ def value_query(theirs: exp.Expr) -> exp.Select:
     """One count: the distinct rows of the reference that hold a value. 0 says the reference
     read no row: it returned none, or one with NULL in every column, or 0 in a column that is
     a ``COUNT``, as an aggregate over no row does. Such a row is taken out with EXCEPT, which
-    needs the number of columns; a reference that selects ``*`` has no number to read here,
-    and then every row is counted."""
+    needs the number of columns; a reference that selects ``*`` has no number to read here
+    (``width``), and then every row is counted."""
 
     def wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
         return exp.Subquery(this=source.copy(), alias=exp.TableAlias(this=exp.to_identifier(alias)))
 
     rows: exp.Query = exp.select(exp.Star()).from_(wrapped(theirs, "v"))
-    selects = theirs.selects if isinstance(theirs, exp.Query) else []
-    if selects and not theirs.is_star:
+    columns = width(theirs)
+    if columns is not None:
         counts = count_columns(theirs)
-        nothing = [
-            exp.Literal.number(0) if i in counts else exp.Null() for i in range(len(selects))
-        ]
+        nothing = [exp.Literal.number(0) if i in counts else exp.Null() for i in range(columns)]
         rows = exp.except_(rows, exp.select(*nothing), distinct=True)
     inner = exp.select(exp.Count(this=exp.Star())).from_(wrapped(rows, "w"))
     return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))

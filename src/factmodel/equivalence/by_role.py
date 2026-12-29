@@ -122,7 +122,7 @@ def bind(
     unnamed = set()
     for table in list(tree.find_all(exp.Table)):
         alias = table.alias_or_name
-        cte = _cte_of(table)
+        cte = cte_of(table)
         if cte is not None:
             if cte.alias in taken and id(cte) not in renamed:
                 renamed[id(cte)] = fresh(cte.alias)
@@ -180,11 +180,7 @@ def _with(node: exp.Expr) -> exp.With | None:
     return found if isinstance(found, exp.With) else None
 
 
-def is_cte(table: exp.Table) -> bool:
-    return _cte_of(table) is not None
-
-
-def _cte_of(table: exp.Table) -> exp.CTE | None:
+def cte_of(table: exp.Table) -> exp.CTE | None:
     """The CTE a table names, or None: the nearest of that name in a query around it, and in a
     WITH only one written before it, or the one it stands in where the WITH is recursive."""
     if table.args.get("db") is not None:

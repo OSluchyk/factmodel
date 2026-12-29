@@ -266,10 +266,16 @@ class _Names:
         own = self.physical[table.entity].lower() if table.entity and table.known else ""
         return max(table.name, own, key=lambda name: name.count("."))
 
-    def read_as(self, node: exp.Table) -> str | None:
-        """The entity of a table, and for one that may not be its table the name in the query."""
+    def may_have(self, node: exp.Table, name: str) -> bool:
+        """Whether a table may have a field of that name: not where its entity lists no such."""
         table = self.named(node)
-        return table.entity if table.known or table.entity is None else table.name
+        known = table.entity is not None and table.known
+        return not known or name in self.fields[(table.entity or "").lower()]
+
+    def read_as(self, node: exp.Table) -> str | None:
+        """The entity of a table, or the name in the query for one that is known to be of none."""
+        table = self.named(node)
+        return table.entity if table.known else table.name
 
     def is_table_of(self, node: exp.Table, entity: str) -> bool:
         """Whether a table of this name is that of ``entity``, by its id or its physical name,
@@ -1478,7 +1484,7 @@ def _trace(
         ident.set("quoted", False)
     unnamed: tuple[str, ...] = ()
     if by_id:
-        in_full.shorten(tree, said.full_name)
+        in_full.shorten(tree, in_full.Tables(said.full_name, said.may_have))
     read_as = said.read_as if by_id else said.entity_of
     by_role.mark_rules(tree, written, said.entity_of, said.is_table_of, read_as)
     if written.reads_by_role:

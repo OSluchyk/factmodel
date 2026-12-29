@@ -281,6 +281,33 @@ BESIDE = {
         "(SELECT person.sk FROM main.person)",
         "missing",
     ),
+    "an unread CTE with the rule": (
+        "WITH person AS (SELECT * FROM main.person WHERE main.person.valid_to IS NULL) "
+        "SELECT COUNT(main.person.sk) FROM main.person",
+        "missing",
+    ),
+    "an unread CTE with another field under the name of the rule": (
+        "WITH person AS (SELECT visit.id AS valid_to FROM visit) "
+        "SELECT COUNT(*) FROM main.person WHERE main.person.valid_to IS NULL",
+        "applied",
+    ),
+    "an alias that is the name of the schema": (
+        "SELECT COUNT(main.visit.id) FROM main.visit WHERE main.visit.person_id IN (SELECT "
+        "main.person_id FROM main.person main WHERE main.person_id = main.visit.person_id)",
+        "missing",
+    ),
+    "the alias is the last name": (
+        "SELECT COUNT(*) FROM main.person AS person WHERE main.person.valid_to IS NULL",
+        "applied",
+    ),
+    "the schema before the alias": (
+        "SELECT COUNT(p.sk) FROM main.person AS p WHERE main.p.valid_to IS NULL",
+        "applied",
+    ),
+    "both in one FROM, with no field": (
+        "SELECT COUNT(*) FROM main.person CROSS JOIN raw.person",
+        "missing",
+    ),
     "both in one FROM, with the rule": (
         "SELECT COUNT(*) FROM main.person JOIN raw.person ON raw.person.sk = main.person.sk "
         "WHERE main.person.valid_to IS NULL",
@@ -321,6 +348,23 @@ def test_a_name_that_is_no_schema_of_the_table_does_not_apply_the_rule(
     assert _asked(query, *read) != ((), ())
 
 
+def test_a_field_that_engines_read_apart_is_unverified(tmp_path: Path) -> None:
+    """SQLite takes ``main.person`` for the alias of the inner table, DuckDB for the outer one."""
+    layer, model = _tables(_with_roles(tmp_path, BY_RULE, joins=[]), "main.person", "main.clinic")
+    query = (
+        "SELECT COUNT(*) FROM main.person WHERE EXISTS (SELECT 1 FROM main.person_status AS person "
+        "WHERE main.person.valid_to IS NULL)"
+    )
+    assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
+
+
+def test_a_table_whose_schema_is_not_known_may_be_the_one_a_field_names(
+    read: tuple[Layer, Model],
+) -> None:
+    query = "SELECT COUNT(*) FROM main.person WHERE {0} AND EXISTS (SELECT 1 FROM person WHERE {0})"
+    assert _asked(query.format("main.person.valid_to IS NULL"), *read) == ((), (_of(OTHERWISE),))
+
+
 def test_the_whole_name_may_be_longer_than_the_query_writes_it(tmp_path: Path) -> None:
     root = _with_roles(tmp_path, BY_RULE, joins=[])
     layer, model = _tables(root, "lake.dwh.person", "main.clinic")
@@ -339,6 +383,14 @@ def test_a_subquery_over_another_table_is_not_that_of_the_rule(tmp_path: Path) -
         query = "SELECT COUNT(*) FROM main.person WHERE " + rule
         assert _asked(query.format("main.person"), layer, model) == ((), ())
         assert _asked(query.format("raw.person"), layer, model)[1] != ()
+
+
+def test_a_table_no_entity_describes_is_known_by_its_whole_name(tmp_path: Path) -> None:
+    rule = "valid_from = (SELECT MAX(day) FROM {})"
+    root = _with_roles(tmp_path, BY_RULE | {"current_row_rule": rule.format("etl.load")}, joins=[])
+    query = "SELECT COUNT(*) FROM person WHERE " + rule
+    assert _asked(query.format("etl.load"), *_load(root)) == ((), ())
+    assert _asked(query.format("raw.load"), *_load(root)) == ((), (_of(OTHERWISE),))
 
 
 def test_the_roles_of_another_entity_hide_no_missing_rule(tmp_path: Path) -> None:

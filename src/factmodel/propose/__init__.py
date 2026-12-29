@@ -16,7 +16,7 @@ prunings, adequate for tens of tables (``spec/ALGORITHMS.md``, section 4).
 """
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import combinations
@@ -250,7 +250,7 @@ class Session:
     dialect: str
     queries: int = 0
     failed: list[str] = field(default_factory=list)
-    # the tables the failed queries read, by their slug, as a draft names them (D-078)
+    # the tables the failed queries read, by their name in the snapshot (D-078)
     failed_on: set[str] = field(default_factory=set)
     # targets propose_joins could not use: (table, column, non-null rows, distinct values)
     not_unique: list[tuple[str, str, int, int]] = field(default_factory=list)
@@ -270,7 +270,7 @@ class Session:
         if "error" in result:
             self.failed.append(query_id)
             for table in query.find_all(exp.Table):
-                self.failed_on.add(slug(".".join(part.name for part in table.parts)))
+                self.failed_on.add(".".join(part.name for part in table.parts))
             return None
         measurement: dict[str, float] = result["measurement"]
         return measurement
@@ -1256,46 +1256,56 @@ def _entries(doc: Mapping[str, Any], name: str) -> list[Mapping[str, Any]]:
     return [e for e in found if isinstance(e, Mapping)] if isinstance(found, list) else []
 
 
-def _results(doc: Any) -> dict[tuple[str, ...], set[str]]:
-    """The results a draft holds: what each one is about, without its counts, and the slugs of
-    the tables it names. A record is judged with the entry that cites it."""
-    out: dict[tuple[str, ...], set[str]] = {}
+def _results(doc: Any, failed_on: Collection[str] = ()) -> dict[tuple[str, ...], bool]:
+    """The entries of every list of results of a draft: what each one is about, without its
+    counts, and whether it names one of the tables ``failed_on``.
+
+    An entry with an ``object`` names that table. The other entries hold entity IDs, and one
+    ID names every table that has it. A record names the tables of the entries that cite it;
+    a record that no entry cites names none."""
+    out: dict[tuple[str, ...], bool] = {}
     if not isinstance(doc, Mapping):
         return out
+    ids = {slug(table) for table in failed_on}
+    cited: set[str] = set()
 
-    def add(tables: set[str], *about: Any) -> None:
-        out[tuple(str(part) for part in about)] = tables
+    def add(names: bool, entry: Mapping[str, Any], *about: Any) -> None:
+        out[tuple(str(part) for part in about)] = names
+        evidence = entry.get("evidence")
+        if names and isinstance(evidence, list):
+            cited.update(str(record_id) for record_id in evidence)
 
     for name in ("candidates", "targets_that_repeat"):
         for e in _entries(doc, name):
-            ends = {str(e.get("from")), str(e.get("to"))}
-            add(ends, name, *(e.get(k) for k in ("from", "fields", "to", "to_fields")))
+            names = not ids.isdisjoint((str(e.get("from")), str(e.get("to"))))
+            add(names, e, name, *(e.get(k) for k in ("from", "fields", "to", "to_fields")))
     for e in _entries(doc, "low_in_target"):
-        # the entry names its tables in the text of the join only: a.x = b.y
+        # the entry names its ends in the text of the join only: a.x = b.y
         join = str(e.get("join"))
-        add({end.partition(".")[0] for end in join.split(" = ")}, "low_in_target", join)
+        ends = {end.partition(".")[0] for end in join.split(" = ")}
+        add(not ids.isdisjoint(ends), e, "low_in_target", join)
     for e in _entries(doc, "objects"):
         for c in _entries(e, "candidates"):
-            add({slug(str(e.get("object")))}, "objects", e.get("object"), c.get("fields"))
+            add(e.get("object") in failed_on, c, "objects", e.get("object"), c.get("fields"))
     for name, keys in (
         ("named", ("object", "fields")),
         ("targets_not_unique", ("object", "field")),
         ("rows_per_version", ("object", "fields", "start", "end")),
     ):
         for e in _entries(doc, name):
-            add({slug(str(e.get("object")))}, name, *(e.get(k) for k in keys))
+            add(e.get("object") in failed_on, e, name, *(e.get(k) for k in keys))
+    for e in _entries(doc, "records"):
+        record_id = str(e.get("id"))
+        out["records", record_id] = record_id in cited
     return out
 
 
 def results_lost(earlier: Any, doc: Mapping[str, Any], session: Session) -> int:
-    """How many results of an earlier draft name a table that a failed query of this run read,
+    """How many entries of an earlier draft name a table that a failed query of this run read,
     and are not in the document of this run."""
     now = _results(doc)
-    return sum(
-        1
-        for about, tables in _results(earlier).items()
-        if about not in now and tables & session.failed_on
-    )
+    found = _results(earlier, list(session.failed_on))
+    return sum(1 for about, names in found.items() if names and about not in now)
 
 
 def _n(n: int, one: str, many: str) -> str:

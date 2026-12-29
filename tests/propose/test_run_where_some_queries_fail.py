@@ -106,7 +106,9 @@ def test_a_result_in_one_list_of_the_joins_keeps_the_draft(
     _sql(tmp_path, f'DROP TABLE "{table}"')
     done = _propose(root, "joins")
     _kept(root, "joins", before, done, f"stats-{name}")
-    assert " holds 1 result of an earlier run " in done.stderr
+    # a candidate has a record, an inclusion at the low end of a key has none
+    held = "2 entries" if only_in == "candidates" else "1 entry"
+    assert f" holds {held} of an earlier run " in done.stderr
     doc = _doc(root, "joins")
     records = {r["id"] for r in doc["records"]}
     assert {i for c in doc["candidates"] for i in c["evidence"]} <= records
@@ -154,6 +156,24 @@ def test_an_inclusion_that_moves_to_the_candidates_is_lost_where_it_was(
     _kept(root, "joins", before, _propose(root, "joins"), failed)
 
 
+def test_a_record_the_run_would_not_write_again_keeps_the_draft(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    named = ("--key", "nation:n_name")
+    assert _propose(root, "keys", *named).exit_code == 0
+    path = _path(root, "keys")
+    text = path.read_text(encoding="utf-8")
+    record = "ev-propose-named-key-nation-n-name"
+    assert text.count(record) == 2  # the record, and the entry that cites it
+    path.write_text(text.replace(record, f"{record}-prior"), encoding="utf-8")
+    before = path.read_bytes()
+    failed = "named-nation-n_regionkey"
+    _fail(monkeypatch, lambda _, query_id: query_id == failed)
+    done = _propose(root, "keys", *named, "--key", "nation:n_regionkey")
+    _kept(root, "keys", before, done, failed)
+
+
 # --- no result would be lost --------------------------------------------------------------------
 
 
@@ -183,6 +203,36 @@ def test_a_draft_that_does_not_name_the_failed_table_is_replaced(
     _written(root, "keys", done, *failed)
 
 
+def test_a_table_with_the_entity_id_of_the_failed_one_is_another_table(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    tables = ("OrderLine", "order_line", "other")
+    ddl = "".join(f"CREATE TABLE {t} (id INTEGER PRIMARY KEY);" for t in tables)
+    monkeypatch.setattr("tests.propose.test_propose.DDL", ddl)
+    monkeypatch.setattr("tests.propose.test_propose._rows", lambda conn: None)
+    rows = "".join(f"INSERT INTO {t} VALUES (1);" for t in tables)
+    root = _model(tmp_path, monkeypatch, rows)
+    done = _propose(root, "keys", "--key", "OrderLine:id", "--key", "other:id")
+    assert done.exit_code == 0
+    _sql(tmp_path, "DROP TABLE order_line")
+    done = _propose(root, "keys", "--key", "order_line:id", "--key", "other:id")
+    _written(root, "keys", done, "rows-order_line", "named-order_line-id")
+    assert [n["object"] for n in _doc(root, "keys")["named"]] == ["other"]
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_record_that_no_entry_cites_is_not_judged(
+    tmp_path: Path, monkeypatch: Any, command: str
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    _path(root, command).parent.mkdir(parents=True)
+    _path(root, command).write_text(
+        "records:\n- id: ev-propose-key-nation-n-nationkey\n", encoding="utf-8"
+    )
+    _sql(tmp_path, "DROP TABLE nation")
+    _written(root, command, _propose(root, command), "stats-nation")
+
+
 @pytest.mark.parametrize("command", COMMANDS)
 @pytest.mark.parametrize(
     "held",
@@ -191,7 +241,7 @@ def test_a_draft_that_does_not_name_the_failed_table_is_replaced(
         b"- nation\n",
         b"nation\n",
         b"",
-        b"\xff\xfe nation\n",
+        b"\xff",
         b"candidates: nation\nobjects: [nation]\nnamed: {nation: 1}\nlow_in_target:\n",
     ],
     ids=["not YAML", "a list", "a text", "empty", "not UTF-8", "lists of another shape"],
@@ -204,6 +254,18 @@ def test_a_draft_that_does_not_read_holds_no_result(
     _path(root, command).write_bytes(held)
     _sql(tmp_path, "DROP TABLE nation")
     _written(root, command, _propose(root, command), "stats-nation")
+
+
+def test_another_command_does_not_replace_a_file_that_is_not_utf_8(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    draft = ["draft", "--root", str(root), "--source", "shop"]
+    assert runner.invoke(app, draft).exit_code == 0
+    path = root / "drafts" / "shop" / "entities" / "nation.yaml"
+    path.write_bytes(b"\xff")
+    assert runner.invoke(app, draft).exit_code == 1
+    assert path.read_bytes() == b"\xff"
 
 
 # --- a run without a failed query ---------------------------------------------------------------
@@ -262,7 +324,7 @@ def test_each_list_is_compared_by_what_an_entry_is_about(
     assert propose.results_lost(earlier, {name: [entry | {"row_count": 5}]}, session) == 0
     assert propose.results_lost(earlier, {name: [entry | other]}, session) == 1
     assert propose.results_lost(earlier, {}, session) == 1
-    # a table whose name only holds the other name, and one that no entry names
+    # tables whose names only look like it, and one that no entry names
     assert propose.results_lost(earlier, {}, _failed_on("aa", "c")) == 0
 
 
@@ -274,7 +336,24 @@ def test_either_end_of_a_join_counts_and_another_list_does_not_stand_in() -> Non
     assert propose.results_lost(low, {"candidates": [JOIN]}, session) == 1
 
 
-def test_a_failed_query_names_every_table_it_read_as_a_draft_does() -> None:
+def test_a_failed_query_names_every_table_it_read_as_the_snapshot_does() -> None:
     session = _failed_on("main.OrderLine")
     session.one("q", propose.inclusion("Order Details", ["x"], "Track", ["y"]))
-    assert session.failed_on == {"main_order_line", "order_details", "track"}
+    assert session.failed_on == {"main.OrderLine", "Order Details", "Track"}
+
+
+def test_an_entity_id_of_a_join_names_every_table_that_has_it() -> None:
+    join = JOIN | {"from": "order_line"}
+    for table in ("OrderLine", "order_line"):
+        for name in ("candidates", "targets_that_repeat"):
+            assert propose.results_lost({name: [join]}, {}, _failed_on(table)) == 1
+        low = {"low_in_target": [{"join": "order_line.x = b.y"}]}
+        assert propose.results_lost(low, {}, _failed_on(table)) == 1
+
+
+def test_a_record_names_the_tables_of_the_entry_that_cites_it() -> None:
+    entry = {"object": "a", "fields": ["x"], "evidence": ["ev-1"]}
+    earlier = {"named": [entry], "records": [{"id": "ev-1"}, {"id": "ev-a"}]}
+    now = {"named": [entry | {"evidence": ["ev-2"]}], "records": [{"id": "ev-2"}]}
+    assert propose.results_lost(earlier, now, _failed_on("a")) == 1
+    assert propose.results_lost(earlier, now, _failed_on("b")) == 0

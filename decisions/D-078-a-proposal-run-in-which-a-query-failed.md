@@ -24,12 +24,16 @@ Three ways were open: a non-zero exit code and a draft that is kept when a resul
 
 1. A run of `fact propose keys` or `joins` in which any query failed returns 1 and names each failed query on standard error, by the ID that `skipped` uses.
 2. Such a run does not replace the earlier draft when that draft holds a result that names a table a failed query read, and the new run has no such result. It writes no file and says that the draft is kept.
-3. The results are the entries of `candidates`, `low_in_target`, `targets_that_repeat`, `targets_not_unique` and `rows_per_version` in `joins.yaml`, and of `objects` (each of its candidates) and `named` in `keys.yaml`. An entry of `records` is judged with the entry that cites it. `skipped` and `skipped_by_type` say what was not measured and are no results.
-4. Two entries are the same result when they stand in the same list and are about the same thing, whatever their counts: the same join, the same table and columns, and in `rows_per_version` also the same `start` and `end`. An entry that moved to another list is not the same result.
-5. A run with a failed query that loses no result writes its draft, says so, and returns 1.
-6. A draft that does not read as YAML, or is not a mapping, holds no result.
-7. A shorter list without a failed query is no loss: the draft is replaced and the command returns 0.
-8. A run in which every query failed is as before: no file, exit 1.
+3. The results are the entries of `candidates`, `low_in_target`, `targets_that_repeat`, `targets_not_unique`, `rows_per_version` and `records` in `joins.yaml`, and of `objects` (each of its candidates), `named` and `records` in `keys.yaml`. `skipped` and `skipped_by_type` say what was not measured and are no results.
+4. Two entries are the same result when they stand in the same list and are about the same thing, whatever their counts: the same join, the same table and columns, in `rows_per_version` also the same `start` and `end`, and in `records` the same `id`. An entry that moved to another list is not the same result.
+5. What an entry names:
+   - An entry with an `object` names that table of the snapshot, by its physical name. `OrderLine` is not `order_line`, though both give the entity ID `order_line`.
+   - An entry of `candidates`, `low_in_target` and `targets_that_repeat` holds entity IDs only. It names every table of the snapshot with that ID, so in doubt the draft is kept.
+   - A record holds no table. It names the tables of the entry whose `evidence` cites its `id`. A record that no entry cites names no table, and no table is read out of the text of an ID.
+6. A run with a failed query that loses no result writes its draft, says so, and returns 1.
+7. A draft that does not read as YAML, is not UTF-8 text, or is not a mapping, holds no result. This is a rule of `fact propose` only: another command treats such a file as before.
+8. A shorter list without a failed query is no loss: the draft is replaced and the command returns 0.
+9. A run in which every query failed is as before: no file, exit 1.
 
 ## Consequences
 
@@ -42,6 +46,6 @@ Three ways were open: a non-zero exit code and a draft that is kept when a resul
 
 ## Evidence
 
-- `tests/propose/test_run_where_some_queries_fail.py`: a result only in `candidates`, only in `low_in_target` and only in `named`; a connection lost in the middle; no earlier draft; a draft that does not name the failed table; drafts that do not read; a shorter list without a failed query; each list by what its entries are about.
+- `tests/propose/test_run_where_some_queries_fail.py`: a result only in `candidates`, only in `low_in_target` and only in `named`; a connection lost in the middle; no earlier draft; a draft that does not name the failed table; two tables with one entity ID; a record with another ID, and one that no entry cites; drafts that do not read; a shorter list without a failed query; each list by what its entries are about.
 - On the copy of the Chinook example above: exit 1 for both commands, both drafts byte for byte as before. With the drafts removed first, both are written, exit 1. After a new snapshot, `341 queries`, exit 0, the draft replaced with 23 candidates.
 - Maintainer decision, 2026-12-28: the first of the three ways.

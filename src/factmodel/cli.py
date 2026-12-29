@@ -1299,18 +1299,23 @@ def _write_proposal(
         try:
             earlier = load(path).data
         except YamlLoadError:
-            earlier = None  # it holds no result a person can read
+            earlier = None  # it holds no result
         lost = propose_module.results_lost(earlier, doc, session)
         if lost:
             typer.echo(
-                f"{_queries_run(session)}: {shown} holds {_n(lost, 'result')} of an earlier run "
-                "on the tables of the failed queries that this run does not have; the draft is "
-                "kept, not written",
+                f"{_queries_run(session)}: {shown} holds {_n(lost, 'entry', 'entries')} of an "
+                "earlier run on the tables of the failed queries that this run does not have; the "
+                "draft is kept, not written",
                 err=True,
             )
             _name_failed_queries(session)
             raise typer.Exit(1)
-    changed = repo.write_text_if_changed(path, propose_module.HEADER + "\n" + repo.dump_yaml(doc))
+    text = propose_module.HEADER + "\n" + repo.dump_yaml(doc)
+    try:
+        changed = repo.write_text_if_changed(path, text)
+    except UnicodeDecodeError:  # the earlier draft is not UTF-8 text
+        path.write_text(text, encoding="utf-8")
+        changed = True
     return f"{'wrote' if changed else 'unchanged'} {shown}"
 
 

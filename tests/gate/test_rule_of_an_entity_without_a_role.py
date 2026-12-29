@@ -254,6 +254,25 @@ def test_a_table_named_in_full_is_judged_beside_one_with_the_same_last_part(
     assert _not_checked(root) == []
 
 
+def test_the_rule_on_a_field_with_the_schema_of_its_table_passes_with_no_line(
+    tmp_path: Path, url: str
+) -> None:
+    rule = "main.person.valid_to IS NULL"
+    qualified = f"SELECT COUNT(*) FROM main.person WHERE {rule}"
+    root = _by_rule(tmp_path, _asks("person.valid_to IS NULL") | {"qualified": qualified})
+    _change(
+        root,
+        PERSON,
+        lambda d: (d.update(physical_name="main.person"), d["keys"].update(current_row_rule=rule)),
+    )
+    _change(root, LAYER, lambda d: d["entities"][1].update(current_row_rule=rule))
+    assert _counted(url, qualified) == [(2,)]
+    _accept(root)
+    assert "References without the rule: 0; unverified: 0" in _report(root)
+    out = _cli("check", "--root", str(root))
+    assert "gate: pass" in out and "D-075" not in out
+
+
 def test_a_finding_on_the_item_answers_it(
     tmp_path: Path, url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

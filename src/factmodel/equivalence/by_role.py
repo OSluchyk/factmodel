@@ -288,6 +288,22 @@ def _path(column: exp.Column) -> Iterator[str]:
         yield node.expression.name.lower()
 
 
+def short_names(tree: exp.Expr, is_of: Callable[[exp.Column, exp.Table], bool]) -> None:
+    """Write ``main.person.valid_to`` as ``person.valid_to``, in place, where the nearest table of
+    that name around the field is ``main.person``. ``is_of`` says whether a field with a schema
+    may be one of a table. A field that names another schema is left as it is: it is not one of
+    the near table."""
+    for column in tree.find_all(exp.Column):
+        if column.args.get("db") is None:
+            continue
+        name = column.table.lower()
+        near = (t for select in _selects_around(column) for t in _sources(select))
+        table = next((t for t in near if t.alias_or_name.lower() == name), None)
+        if isinstance(table, exp.Table) and _cte_of(table) is None and is_of(column, table):
+            column.set("db", None)
+            column.set("catalog", None)
+
+
 def _selects_around(node: exp.Expr) -> Iterator[exp.Select]:
     select = node.find_ancestor(exp.Select)
     while select is not None:
@@ -297,10 +313,13 @@ def _selects_around(node: exp.Expr) -> Iterator[exp.Select]:
 
 def _tables(select: exp.Select) -> set[str]:
     """The names of the tables that stand in FROM and JOIN of a SELECT."""
+    return {t.alias_or_name.lower() for t in _sources(select)}
+
+
+def _sources(select: exp.Select) -> list[exp.Expr]:
     source = select.args.get("from_") or select.args.get("from")
     tables = [source.this] if source is not None else []
-    tables += [join.this for join in select.args.get("joins") or []]
-    return {t.alias_or_name.lower() for t in tables}
+    return tables + [join.this for join in select.args.get("joins") or []]
 
 
 def _inner(column: exp.Column, top: exp.Expr) -> bool:

@@ -178,6 +178,64 @@ def test_a_table_is_told_from_another_by_its_whole_name(
     assert _asked(f"SELECT COUNT(*) FROM {other}", layer, model) == (missing, ())
 
 
+QUALIFIED = {
+    "in WHERE": "SELECT COUNT(*) FROM {t} WHERE {t}.valid_to IS NULL",
+    "beside another field": "SELECT COUNT(*) FROM {t} WHERE {t}.valid_to IS NULL AND {t}.sk > 1",
+    "in ON": "SELECT COUNT(*) FROM visit JOIN {t} ON {t}.person_id = visit.person_id "
+    "AND {t}.valid_to IS NULL",
+    "in a derived table": "SELECT COUNT(*) FROM (SELECT {t}.sk FROM {t} "
+    "WHERE {t}.valid_to IS NULL) d",
+    "in a CTE": "WITH now AS (SELECT {t}.* FROM {t} WHERE {t}.valid_to IS NULL) "
+    "SELECT COUNT(*) FROM now",
+    "in capitals, quoted": 'SELECT COUNT(*) FROM {t} WHERE {T}."VALID_TO" IS NULL',
+}
+
+
+@pytest.mark.parametrize("name", ["main.person", "dwh.dim_person", "lake.dwh.dim_person"])
+@pytest.mark.parametrize("prefix", ["", "person.", "{t}."])
+def test_a_field_with_the_schema_of_its_table_is_a_field_of_it(
+    tmp_path: Path, name: str, prefix: str
+) -> None:
+    """The rule and the reference may each name the table in full."""
+    rule = prefix.format(t=name) + RULE
+    root = _with_roles(tmp_path, BY_RULE | {"current_row_rule": rule}, joins=[])
+    _change(
+        root,
+        PERSON,
+        lambda d: (d.update(physical_name=name), d["keys"].update(current_row_rule=rule)),
+    )
+    layer, model = _load(root)
+    for form in QUALIFIED.values():
+        query = form.format(t=name, T=name.upper())
+        assert _asked(query, layer, model) == ((), ()), query
+    unruled = f"SELECT COUNT({name}.sk) FROM {name}"
+    assert _asked(unruled, layer, model) == ((_of(WITHOUT),), ())
+    other = f"{unruled} WHERE {name}.valid_to IS NOT NULL"
+    assert _asked(other, layer, model) == ((), (_of(OTHERWISE),))
+
+
+def test_a_subquery_of_the_rule_may_name_its_table_in_full(tmp_path: Path) -> None:
+    rule = "valid_from = (SELECT MAX(valid_from) FROM person)"
+    root = _with_roles(tmp_path, BY_RULE | {"current_row_rule": rule}, joins=[])
+    layer, model = _tables(root, "main.person", "main.clinic")
+    p = "main.person"
+    query = f"SELECT COUNT(*) FROM {p} WHERE {p}.valid_from = (SELECT MAX({p}.valid_from) FROM {p})"
+    assert _asked(query, layer, model) == ((), ())
+
+
+def test_a_field_with_another_schema_is_not_taken_for_one_of_the_near_table(
+    tmp_path: Path,
+) -> None:
+    """The field is of the outer table, and the near one has the same last name."""
+    root = _with_roles(tmp_path, BY_RULE, joins=[])
+    layer, model = _tables(root, "main.person", "raw.person")
+    query = "SELECT COUNT(*) FROM {} WHERE EXISTS (SELECT 1 FROM {} WHERE {}.valid_to IS NULL)"
+    outer = query.format("main.person", "raw.person", "main.person")
+    assert _asked(outer, layer, model) == ((), (_of(OTHERWISE),))
+    inner = query.format("raw.person", "main.person", "raw.person")
+    assert _asked(inner, layer, model) == ((), (_of(OTHERWISE),))
+
+
 @pytest.mark.parametrize("clinic", CLINICS)
 def test_a_table_two_entities_may_have_is_never_passed_over(tmp_path: Path, clinic: str) -> None:
     """Where the last part of the shared name is the id of the other entity, too."""

@@ -266,6 +266,11 @@ class _Names:
         own = self.physical.get(entity)  # none where the model lacks the entity
         return self.entity_of(node) == entity or (own is not None and _same_table(written, own))
 
+    def may_be_of(self, column: exp.Column, table: exp.Table) -> bool:
+        """Whether the name a field gives its table, with the schema, may be that of ``table``."""
+        written = ".".join(part.name for part in column.parts[:-1])
+        return _same_table(written, self.named(table).name)
+
     def column(self, table: str, name: str) -> Column | None:
         entity = self.entities.get(table.lower())
         if entity is None:
@@ -352,6 +357,8 @@ class _Resolver:
         ``lineage`` names the entity, and one entity may stand in a query more than once."""
         source = self.source(scope, column.table) if column.table else None
         if isinstance(source, exp.Table):
+            if column.args.get("db") is not None and not self.names.may_be_of(column, source):
+                return None  # it names a table of another schema than the one near it
             return frozenset({(id(source), column.name.lower())})
         select = source.expression if isinstance(source, Scope) else None
         if not isinstance(source, Scope) or not isinstance(select, exp.Select):
@@ -1465,6 +1472,7 @@ def _trace(
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)
     unnamed: tuple[str, ...] = ()
+    by_role.short_names(tree, said.may_be_of)
     by_role.mark_rules(tree, written, said.entity_of, said.is_table_of)
     if written.reads_by_role:
         unnamed = by_role.bind(tree, written, said.entity_of, said.named)

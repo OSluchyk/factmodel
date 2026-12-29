@@ -230,7 +230,7 @@ ONE_CODE = [
     ("a.code || '' = b.code", "b"),
     ("CONCAT(a.code, '') = b.code", "b"),
     ("a.code LIKE b.code", "b"),
-    ("a.code || '' = b.code AND a.code LIKE 'Q7%'", "b"),  # no sample passes the filter
+    ("a.code || '' = b.code AND a.code LIKE 'Q7%'", "b"),
     ("a.code = b.code AND REGEXP_LIKE(a.code, 'x')", "b"),  # SQLite does not run it
 ]
 COMPUTED_CODE = [
@@ -259,6 +259,8 @@ COMPUTED_CODE = [
     ("COALESCE(NULLIF(a.code, 'C1'), 'S1') = b.code", "b"),
     ("substr(a.code, 1, 3) || '00' = b.code", "b"),
     ("CASE WHEN a.code = 'X9' THEN 'ZQ' ELSE a.code END = b.code", "b"),
+    # no sample is as long as the parent, and none meets the filter
+    ("substr(a.code, 1, 30) = b.code AND length(a.code) = 40", "b"),
     ("SPLIT_PART(a.code, '-', 1) = b.code", "b"),  # SQLite does not run it
     ("a.code > a.code AND substr(a.code, 1, 2) = a.code", "a"),
 ]

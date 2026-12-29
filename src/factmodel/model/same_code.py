@@ -31,16 +31,13 @@ _MOST_STEPS = 50_000
 def only_same_code(condition: exp.Expr) -> bool:
     """Whether the condition joins a code to itself and to no other code; upper and lower case
     and spaces at the ends make no other code. Every column is the code of the end its table
-    names, ``c`` or ``p``. False when SQLite cannot run the condition, unless a part of its
-    ``AND`` is the bare equality.
-
-    A part that reads one end only is a filter: it takes pairs away and adds none, so it is left
-    out, and a filter that no sample passes hides nothing."""
+    names, ``c`` or ``p``. False when SQLite cannot run the condition or no sample meets it,
+    unless a part of its ``AND`` is the bare equality."""
     parts = list(condition.flatten()) if isinstance(condition, exp.And) else [condition]
     parts = [part.unnest() for part in parts]
     if any(isinstance(p, exp.EQ) and _bare(p.this) and _bare(p.expression) for p in parts):
         return True
-    joined = exp.and_(*(part for part in parts if len(_ends(part)) == 2)).transform(_cut_to_length)
+    joined = condition.transform(_cut_to_length)
     conn = sqlite3.connect(":memory:")
     try:
         conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 100_000)

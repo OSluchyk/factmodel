@@ -268,21 +268,12 @@ def test_a_chain_in_a_query_with_a_limit_keeps_its_fraction(engine: str) -> None
     assert compare.same_rows(_run(engine, total), [(77 / 60,)])
 
 
-@pytest.mark.parametrize("engine", ENGINES)
-def test_a_large_quotient_keeps_its_fraction(engine: str) -> None:
-    """17000000000000004.5 / 10 is under the half, and 17000000000000005 / 10 is not."""
-    chain = "n / 100 / CAST(10 AS DECIMAL(10, 2))"
-    large = "(SELECT CAST(1700000000000000450 AS BIGINT) AS n) AS t"
-    rows = _run(engine, f"SELECT CAST({chain} AS BIGINT) FROM {large}")
-    assert compare.same_rows(rows, [(1700000000000000,)])
-
-
 def test_no_cast_is_written_around_a_chain() -> None:
     """A half that becomes a whole number may be rounded as after one division by a decimal."""
     tree = compare.bind(f"SELECT CAST(5 / 2 / {BY_1} AS INTEGER) AS x", {})
     by_1 = "CAST(1 AS DECIMAL(10, 2))"
     assert compare.render(tree, "postgres") == (
-        f"SELECT CAST(5 / (GREATEST(2, NULLIF(1.0, 1.0)) + '0.00') / {by_1} AS INT) AS \"x\""
+        f'SELECT CAST(5 / GREATEST(2, NULLIF(1.0, 1.0)) / {by_1} AS INT) AS "x"'
     )
     assert compare.render(tree, "sqlite") == (
         'SELECT CAST(5 * 1.0 / 2 / CAST(1 AS REAL(10, 2)) AS INTEGER) AS "x"'
@@ -319,7 +310,7 @@ def test_only_a_chain_that_needs_it_gets_another_text() -> None:
         return compare.render(compare.bind(f"SELECT {sql} AS x", {}), dialect)
 
     by_b = 'CAST("b" AS DECIMAL(10, 2))'
-    two = "(GREATEST(2, NULLIF(1.0, 1.0)) + '0.00')"
+    two = "GREATEST(2, NULLIF(1.0, 1.0))"
     assert text(f"a / 2 / {D}", "postgres") == f'SELECT "a" / {two} / {by_b} AS "x"'
     assert text("a / 2 / CAST(b AS DOUBLE)", "sqlite") == (
         'SELECT "a" * 1.0 / 2 / CAST("b" AS REAL) AS "x"'

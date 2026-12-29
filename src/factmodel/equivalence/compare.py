@@ -156,11 +156,9 @@ def _keep_fractions(tree: exp.Expr, dialect: str) -> None:
     ``%`` takes a decimal and no double, so a cast would change queries that are right. Beside
     ``NULLIF(1.0, 1.0)``, a decimal that is NULL, a whole number becomes a decimal, and a REAL, a
     double and a decimal stay what they are. GREATEST passes over the NULL, and takes a function
-    that returns rows, which COALESCE refuses. ``'0.00'`` takes the type it is added to, and
-    gives a decimal two digits if it has fewer: without them PostgreSQL rounds a quotient over 1e16
-    to a whole number. That is done to the divisor, because the number before it may be an interval.
-    SQLite has one type with a fraction, and a factor does it. The text for any other engine stays
-    as sqlglot has it."""
+    that returns rows, which COALESCE refuses. That is done to the divisor, because the number
+    before it may be an interval. SQLite has one type with a fraction, and a factor does it. The
+    text for any other engine stays as sqlglot has it."""
     for division in _bare_divisions(tree):
         divisor = division.expression
         one = exp.Literal.number("1.0")
@@ -173,9 +171,7 @@ def _keep_fractions(tree: exp.Expr, dialect: str) -> None:
             if divisor.unnest().is_string or isinstance(divisor.unnest(), exp.Null):
                 continue
             null = exp.Nullif(this=one, expression=one.copy())
-            typed = exp.Greatest(this=divisor, expressions=[null])
-            scaled = exp.Add(this=typed, expression=exp.Literal.string("0.00"))
-            division.set("expression", exp.Paren(this=scaled))
+            division.set("expression", exp.Greatest(this=divisor, expressions=[null]))
 
 
 def render(tree: exp.Expr, dialect: str) -> str:

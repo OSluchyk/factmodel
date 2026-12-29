@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -674,6 +675,206 @@ def test_a_measure_beside_it_may_be_the_sum_over_distinct_values(copy: Path) -> 
     for aggregate, found in (("SUM(DISTINCT i.Total)", ()), ("SUM(i.Total)", FLAG)):
         text = f"SELECT {aggregate} AS value {J}"
         assert tracing.trace(text, model.layers[LAYER], model).repeated == found
+
+
+# the same right and wrong sums in the other forms an analyst writes; each verdict was held against
+# SQLite on two invoices of 50 and three lines
+RIGHT_IN_ANOTHER_FORM = {
+    "the key in parentheses, in the CTE": (
+        f"WITH x AS (SELECT (i.InvoiceId) AS id,i.Total AS b {J}) SELECT SUM(v) FROM "
+        "(SELECT SUM(DISTINCT b) AS v FROM x GROUP BY id)"
+    ),
+    "the key cast to text, in the CTE": (
+        f"WITH x AS (SELECT CAST(i.InvoiceId AS TEXT) AS id,i.Total AS b {J}) SELECT "
+        "SUM(v) FROM (SELECT SUM(DISTINCT b) AS v FROM x GROUP BY id)"
+    ),
+    "a LEFT JOIN whose empty rows WHERE takes out": (
+        f"SELECT SUM(DISTINCT i.Total) {NO_LINE} WHERE l.InvoiceId IS NOT NULL GROUP BY l.InvoiceId"
+    ),
+    "the same, by a comparison": (
+        f"SELECT SUM(DISTINCT i.Total) {NO_LINE} WHERE l.Quantity > 0 GROUP BY l.InvoiceId"
+    ),
+    "the same, on a column a CTE computes": (
+        f"WITH x AS (SELECT i.Total b, l.InvoiceId id, l.Quantity+1 q {NO_LINE}) SELECT "
+        "SUM(DISTINCT b) FROM x WHERE q > 0 GROUP BY id"
+    ),
+    "the same, by a later inner join": (
+        f"SELECT SUM(DISTINCT i.Total) {NO_LINE} JOIN track t ON t.TrackId=l.TrackId "
+        "GROUP BY l.InvoiceId"
+    ),
+    "IN of one value": (f"SELECT SUM(DISTINCT i.Total) {J} WHERE i.InvoiceId IN (1)"),
+    "BETWEEN of one value": (f"SELECT SUM(DISTINCT i.Total) {J} WHERE i.InvoiceId BETWEEN 1 AND 1"),
+    "IN of one aggregate": (
+        f"SELECT SUM(DISTINCT i.Total) {J} WHERE i.InvoiceId IN (SELECT MAX(InvoiceId) "
+        "FROM invoice)"
+    ),
+    "one invoice in FILTER": (f"SELECT SUM(DISTINCT i.Total) FILTER (WHERE i.InvoiceId=1) {J}"),
+    "one invoice in CASE": (f"SELECT SUM(DISTINCT CASE WHEN i.InvoiceId=1 THEN i.Total END) {J}"),
+    "COALESCE of the line and the invoice": (
+        f"SELECT SUM(DISTINCT i.Total) {NO_LINE} GROUP BY COALESCE(l.InvoiceId,i.InvoiceId)"
+    ),
+    "a FULL JOIN with USING": (
+        "SELECT SUM(DISTINCT i.Total) FROM invoice_line l FULL JOIN invoice i USING "
+        "(InvoiceId) GROUP BY InvoiceId"
+    ),
+    "grouping sets that each hold the key": (
+        f"SELECT SUM(DISTINCT i.Total) {J} GROUP BY GROUPING SETS "
+        "((i.InvoiceId),(i.InvoiceId,i.BillingCountry))"
+    ),
+    "a named window over the key": (
+        f"SELECT SUM(DISTINCT i.Total) OVER w {J} WINDOW w AS (PARTITION BY i.InvoiceId)"
+    ),
+    "a pair with the MIN of each group": (
+        f"WITH x AS (SELECT i.Total b {J} WHERE (l.InvoiceId,l.InvoiceLineId) IN (SELECT "
+        "InvoiceId,MIN(InvoiceLineId) FROM invoice_line GROUP BY InvoiceId)) SELECT "
+        "SUM(b) FROM x"
+    ),
+    "a join to the MIN of each group": (
+        f"WITH x AS (SELECT i.Total b {J} JOIN (SELECT MIN(InvoiceLineId) AS first_id "
+        "FROM invoice_line GROUP BY InvoiceId) AS firsts ON "
+        "firsts.first_id=l.InvoiceLineId) SELECT SUM(b) FROM x"
+    ),
+    "a join to the MIN of each group, by both columns": (
+        "WITH m AS (SELECT InvoiceId id, MIN(InvoiceLineId) n FROM invoice_line GROUP "
+        f"BY InvoiceId), x AS (SELECT i.Total b {J} JOIN m ON m.id=l.InvoiceId AND "
+        "m.n=l.InvoiceLineId) SELECT SUM(b) FROM x"
+    ),
+    "a flag column": (
+        "WITH x AS (SELECT i.Total b, CASE WHEN l.InvoiceLineId=(SELECT "
+        "MIN(m.InvoiceLineId) FROM invoice_line m WHERE m.InvoiceId=i.InvoiceId) THEN 1 "
+        f"ELSE 0 END f {J}) SELECT SUM(b) FROM x WHERE f=1"
+    ),
+    "the MIN of the CTE itself": (
+        f"WITH x AS (SELECT i.InvoiceId id, i.Total b, l.InvoiceLineId n {J}) SELECT "
+        "SUM(b) FROM x WHERE n IN (SELECT MIN(n) FROM x GROUP BY id)"
+    ),
+    "the MIN of the CTE itself, correlated": (
+        f"WITH x AS (SELECT i.InvoiceId id, i.Total b, l.InvoiceLineId n {J}) SELECT "
+        "SUM(b) FROM x WHERE n = (SELECT MIN(z.n) FROM x z WHERE z.id=x.id)"
+    ),
+    "one line by LIMIT 1": (
+        f"WITH x AS (SELECT i.Total b {J} WHERE l.InvoiceLineId=(SELECT m.InvoiceLineId "
+        "FROM invoice_line m WHERE m.InvoiceId=i.InvoiceId ORDER BY m.UnitPrice LIMIT "
+        "1)) SELECT SUM(b) FROM x"
+    ),
+    "the row a ROW_NUMBER numbers 1, joined": (
+        "WITH r AS (SELECT InvoiceLineId k, ROW_NUMBER() OVER (PARTITION BY InvoiceId "
+        f"ORDER BY UnitPrice) n FROM invoice_line), x AS (SELECT i.Total b {J} JOIN r ON "
+        "r.k=l.InvoiceLineId WHERE r.n=1) SELECT SUM(b) FROM x"
+    ),
+    "the row a ROW_NUMBER numbers 1, by IN": (
+        f"WITH x AS (SELECT i.Total b {J} WHERE l.InvoiceLineId IN (SELECT k FROM "
+        "(SELECT InvoiceLineId k, ROW_NUMBER() OVER (PARTITION BY InvoiceId ORDER BY "
+        "UnitPrice) n FROM invoice_line) WHERE n=1)) SELECT SUM(b) FROM x"
+    ),
+    "one line in all": (
+        f"WITH x AS (SELECT i.Total b {J} WHERE l.InvoiceLineId=1) SELECT SUM(b) FROM x"
+    ),
+}
+WRONG_IN_ANOTHER_FORM = {
+    "a named window no function uses": (
+        f"WITH x AS (SELECT i.Total b {J} WINDOW w AS (PARTITION BY i.InvoiceId)) SELECT "
+        "SUM(b) FROM x"
+    ),
+    "MAX of two values, for one row": (
+        f"WITH x AS (SELECT MAX(i.Total,0) b {J}) SELECT SUM(b) FROM x"
+    ),
+    "the lines of an unknown quantity, or none": (
+        f"SELECT SUM(DISTINCT i.Total) {NO_LINE} WHERE l.Quantity IS NULL GROUP BY l.InvoiceId"
+    ),
+    "an OR that keeps the empty rows": (
+        f"SELECT SUM(DISTINCT i.Total) {NO_LINE} WHERE l.InvoiceId IS NOT NULL OR "
+        "i.Total>0 GROUP BY l.InvoiceId"
+    ),
+    "IN of two values": (f"SELECT SUM(DISTINCT i.Total) {J} WHERE i.InvoiceId IN (1,2)"),
+    "NOT IN": (f"SELECT SUM(DISTINCT i.Total) {J} WHERE i.InvoiceId NOT IN (1)"),
+    "BETWEEN of two values": (
+        f"SELECT SUM(DISTINCT i.Total) {J} WHERE i.InvoiceId BETWEEN 1 AND 2"
+    ),
+    "a grouping set of all rows": (
+        f"SELECT SUM(DISTINCT i.Total) {J} GROUP BY GROUPING SETS ((i.InvoiceId),())"
+    ),
+    "a LEFT JOIN to the MIN of each group keeps the others": (
+        f"WITH x AS (SELECT i.Total b {J} LEFT JOIN (SELECT MIN(InvoiceLineId) AS k FROM "
+        "invoice_line GROUP BY InvoiceId) f ON f.k=l.InvoiceLineId) SELECT SUM(b) FROM "
+        "x"
+    ),
+    "the first line of each track": (
+        f"WITH x AS (SELECT i.Total b {J} JOIN (SELECT MIN(InvoiceLineId) AS k FROM "
+        "invoice_line GROUP BY TrackId) f ON f.k=l.InvoiceLineId) SELECT SUM(b) FROM x"
+    ),
+    "the other value of a flag column": (
+        "WITH x AS (SELECT i.Total b, CASE WHEN l.InvoiceLineId=(SELECT "
+        "MIN(m.InvoiceLineId) FROM invoice_line m WHERE m.InvoiceId=i.InvoiceId) THEN 1 "
+        f"ELSE 0 END f {J}) SELECT SUM(b) FROM x WHERE f=0"
+    ),
+    "a ROW_NUMBER no condition reads": (
+        "WITH r AS (SELECT InvoiceLineId k, ROW_NUMBER() OVER (PARTITION BY InvoiceId "
+        f"ORDER BY UnitPrice) n FROM invoice_line), x AS (SELECT i.Total b {J} JOIN r ON "
+        "r.k=l.InvoiceLineId) SELECT SUM(b) FROM x"
+    ),
+    "the lines of one invoice": (
+        f"WITH x AS (SELECT i.Total b {J} WHERE i.InvoiceId=1) SELECT SUM(b) FROM x"
+    ),
+    "several invoices in FILTER": (
+        f"SELECT SUM(DISTINCT i.Total) FILTER (WHERE i.InvoiceId>0) {J}"
+    ),
+    "a cast that may merge two keys": (
+        f"WITH x AS (SELECT CAST(i.InvoiceId AS DATE) AS id,i.Total AS b {J}) SELECT "
+        "SUM(DISTINCT b) FROM x GROUP BY id"
+    ),
+}
+
+
+def _engine(text: str) -> list[tuple[object, ...]]:
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        """
+        create table invoice (InvoiceId int, Total real, CustomerId int, BillingCountry text);
+        create table invoice_line
+          (InvoiceLineId int, InvoiceId int, TrackId int, UnitPrice real, Quantity int);
+        create table track (TrackId int, Name text);
+        insert into invoice values (1, 50, 1, 'A'), (2, 50, 2, 'A'), (3, 50, 2, 'A');
+        insert into invoice_line values (1, 1, 1, 1, 1), (2, 1, 2, 1, 1), (3, 2, 1, 1, 1);
+        insert into track values (1, 'x'), (2, 'y');
+        """
+    )
+    return conn.execute(text).fetchall()
+
+
+@pytest.mark.parametrize("text", RIGHT_IN_ANOTHER_FORM.values(), ids=RIGHT_IN_ANOTHER_FORM.keys())
+def test_a_right_sum_in_another_form_is_not_flagged(copy: Path, text: str) -> None:
+    assert _repeats_of(copy, SUM, text) == ()
+
+
+@pytest.mark.parametrize("text", WRONG_IN_ANOTHER_FORM.values(), ids=WRONG_IN_ANOTHER_FORM.keys())
+def test_a_wrong_sum_in_another_form_is_flagged(copy: Path, text: str) -> None:
+    assert _repeats_of(copy, SUM, text) == FLAG
+
+
+ONE_LINE_EACH = [
+    "a pair with the MIN of each group",
+    "a join to the MIN of each group",
+    "a join to the MIN of each group, by both columns",
+    "a flag column",
+    "the MIN of the CTE itself",
+    "the MIN of the CTE itself, correlated",
+    "one line by LIMIT 1",
+    "the row a ROW_NUMBER numbers 1, joined",
+    "the row a ROW_NUMBER numbers 1, by IN",
+]
+
+
+@pytest.mark.parametrize("form", ONE_LINE_EACH)
+def test_one_line_of_each_invoice_gives_the_right_sum(form: str) -> None:
+    assert _engine(RIGHT_IN_ANOTHER_FORM[form]) == [(100.0,)]
+
+
+def test_the_average_of_one_invoice_is_right_however_often_it_stands(copy: Path) -> None:
+    text = f"WITH x AS (SELECT i.InvoiceId AS k, i.Total AS b {J}) SELECT {{}}(b) FROM x GROUP BY k"
+    assert _repeats_of(copy, AVG, text.format("AVG")) == ()
+    assert _repeats_of(copy, SUM, text.format("SUM")) == FLAG
+    assert _repeats_of(copy, AVG, f"SELECT AVG(i.Total) AS value {J}") == FLAG
 
 
 EVIDENCE = "ev-invoice_line-to-invoice"

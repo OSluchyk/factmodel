@@ -35,16 +35,17 @@ def _casts_to_list(node: exp.Expr) -> bool:
     return isinstance(node, exp.Cast) and bool(node.to.is_type(exp.DataType.Type.ARRAY))
 
 
-def _expands(column: exp.Expr) -> bool:
+def _expands(column: exp.Expr, dialect: str) -> bool:
     """Whether a column of a SELECT can stand for more columns than one: ``*``, ``COLUMNS(...)``,
     or ``UNNEST`` of anything but a list written out or cast to one, as DuckDB makes a column of
-    each field of a struct. A subquery in the column is one value."""
+    each field of a struct; on PostgreSQL ``UNNEST`` is one column. A subquery in the column is
+    one value."""
     if column.is_star:
         return True
     for node in column.walk(prune=lambda n: isinstance(n, exp.Query)):
         if isinstance(node, exp.Columns):
             return True
-        if isinstance(node, exp.Unnest | exp.Explode):
+        if isinstance(node, exp.Unnest | exp.Explode) and dialect != "postgres":
             of = [node.this] if isinstance(node, exp.Explode) else node.expressions
             if len(of) != 1 or not (isinstance(of[0], exp.Array) or _casts_to_list(of[0])):
                 return True
@@ -55,23 +56,25 @@ def _expands(column: exp.Expr) -> bool:
 _FOLD = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
 
-def _names(tree: exp.Expr) -> list[str] | None:
+def _names(tree: exp.Expr, dialect: str) -> list[str] | None:
     """The names of the columns of a query, an empty text for one the engine names, or None when
     the SQL does not say how many there are. ``UNION BY NAME`` returns each name of its two sides
     once, and takes two names as one that differ in the case of A-Z only (``_FOLD``)."""
     if isinstance(tree, exp.Subquery):
-        return _names(tree.this)
+        return _names(tree.this, dialect)
     if isinstance(tree, exp.Values):
         sizes = {len(row.expressions) for row in tree.expressions if isinstance(row, exp.Tuple)}
         return [""] * sizes.pop() if len(sizes) == 1 else None
     if isinstance(tree, exp.SetOperation):
-        left, right = _names(tree.this), _names(tree.expression)
+        left, right = _names(tree.this, dialect), _names(tree.expression, dialect)
         if left is None or right is None:
             return None
         if not tree.args.get("by_name"):
             return left if len(left) == len(right) else None
         return list(dict.fromkeys(left + right)) if all(left + right) else None
-    if not isinstance(tree, exp.Select) or any(_expands(column) for column in tree.selects):
+    if not isinstance(tree, exp.Select) or any(
+        _expands(column, dialect) for column in tree.selects
+    ):
         return None
     named = (exp.Alias, exp.Column)
     return [
@@ -79,25 +82,35 @@ def _names(tree: exp.Expr) -> list[str] | None:
     ] or None
 
 
-def width(tree: exp.Expr) -> int | None:
+def width(tree: exp.Expr, dialect: str = "") -> int | None:
     """The number of columns a query returns, or None when its SQL does not say: a column of it
     can stand for more than one, or it puts two queries together by the names of their columns
     and leaves one to the engine to name."""
-    names = _names(tree)
+    names = _names(tree, dialect)
     return None if names is None else len(names)
 
 
-# A text in a form no collation reads, NULL for another value: an engine groups 'a' and 'A' under
-# a collation that takes them as one, and a local run compares the text itself.
+# A text, or a value that can hold one (a list, a struct, a row), in a form no collation reads,
+# and NULL for another value: an engine groups 'a' and 'A' under a collation that takes them as
+# one, and a local run compares the text itself.
 _EXACT_TEXT = {
     "sqlite": "CASE WHEN TYPEOF({0}) = 'text' THEN HEX({0}) END",
-    "duckdb": "CASE WHEN TYPEOF({0}) = 'VARCHAR' THEN ENCODE(CAST({0} AS TEXT)) END",
+    "duckdb": "CASE WHEN STRPOS(TYPEOF({0}), 'VARCHAR') > 0 THEN ENCODE(CAST({0} AS TEXT)) END",
     "postgres": (
-        "CASE WHEN CAST(PG_TYPEOF({0}) AS TEXT) IN ('text', 'character varying', 'character') "
-        "OR STRPOS(CAST(PG_TYPEOF({0}) AS TEXT), 'citext') > 0 "
-        "THEN CONVERT_TO(CONCAT({0}), 'UTF8') END"
+        "CASE WHEN CAST(PG_TYPEOF({0}) AS OID) IN (SELECT t.oid FROM pg_catalog.pg_type AS t "
+        "WHERE t.typcategory IN ('S', 'A', 'C', 'P')) THEN CONVERT_TO(CONCAT({0}), 'UTF8') END"
     ),
 }
+
+
+def _wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
+    """A query as a table. A query in parentheses, or ``VALUES`` with a name, is one everywhere
+    but no statement of every engine: as the body of a WITH it runs only where it runs alone, as
+    a local run has it."""
+    inner = source.copy()
+    if not isinstance(source, exp.Select | exp.SetOperation):
+        inner = exp.select(exp.Star()).from_("fact_side").with_("fact_side", as_=inner)
+    return exp.Subquery(this=inner, alias=exp.TableAlias(this=exp.to_identifier(alias)))
 
 
 def count_query(
@@ -110,23 +123,20 @@ def count_query(
     another number of columns fails the query. Built as an AST so every dialect gets its own
     set-operation syntax; ``dialect`` names the functions that read a text without its collation."""
 
-    def wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
-        return exp.Subquery(this=source.copy(), alias=exp.TableAlias(this=exp.to_identifier(alias)))
-
     def count(source: exp.Expr, alias: str) -> exp.Expr:
-        inner = exp.select(exp.Count(this=exp.Star())).from_(wrapped(source, alias))
+        inner = exp.select(exp.Count(this=exp.Star())).from_(_wrapped(source, alias))
         return exp.Subquery(this=inner)
 
     def side(source: exp.Expr, alias: str) -> exp.Select:
         # an operand of a set operation is a plain SELECT: a side that starts with WITH stays valid
-        return exp.select(exp.Star()).from_(wrapped(source, alias))
+        return exp.select(exp.Star()).from_(_wrapped(source, alias))
 
     def named(source: exp.Expr, columns: int) -> exp.Expr:
         # no row, but a name for each column, and an error of the engine on another width
         head = exp.select(*(exp.alias_(exp.Null(), f"c{i}") for i in range(columns)))
         return exp.union(head.where(exp.false()), side(source, "s"), distinct=False)
 
-    columns, others = width(mine), width(theirs)
+    columns, others = width(mine, dialect), width(theirs, dialect)
     known = mode == "same_rows" and columns is not None and others is not None
     query = exp.select(
         exp.alias_(count(named(mine, columns or 0) if known else mine, "c"), "consumer_rows"),
@@ -147,7 +157,7 @@ def count_query(
         typed = exp.union(named(source, columns), none, distinct=False)
         # the keys are grouped by position, so that each is written once
         rows = exp.select(*(key.copy() for key in keys), exp.Count(this=exp.Star()))
-        return rows.from_(wrapped(typed, "g")).group_by(
+        return rows.from_(_wrapped(typed, "g")).group_by(
             *(exp.Literal.number(i) for i in range(1, len(keys) + 1))
         )
 
@@ -172,41 +182,66 @@ def count_columns(tree: exp.Expr) -> frozenset[int]:
     return frozenset(i for i, column in enumerate(tree.selects) if plain(column.unalias()))
 
 
+# The rows of ``v`` that hold a value, told from each cell as JSON: an engine knows how many
+# columns a row has where the SQL does not say, NULL inside JSON is no value to a local run
+# either, and no two values need to be compared, which PostgreSQL cannot do for each type. A cell
+# has its place in the row, so a 0 in the place of a ``COUNT`` (``{counts}``) is told too.
+_ZERO = "'^(-?0([.]0+)?|false)$'"
+_CELLS = {
+    "duckdb": (
+        "SELECT COUNT(DISTINCT CAST(w.cells AS TEXT)) FROM "
+        "(SELECT LIST_VALUE(*COLUMNS(*)) AS cells FROM "
+        "(SELECT TO_JSON(COLUMNS(*)) FROM v) AS j) AS w "
+        "WHERE EXISTS(SELECT 1 FROM RANGE(1, LEN(w.cells) + 1) AS e(i) "
+        "WHERE COALESCE(JSON_TYPE(LIST_EXTRACT(w.cells, e.i)), 'NULL') <> 'NULL' "
+        "AND NOT (e.i IN ({counts}) "
+        f"AND REGEXP_MATCHES(CAST(LIST_EXTRACT(w.cells, e.i) AS TEXT), {_ZERO})))"
+    ),
+    # json holds the escape of a character no text of PostgreSQL can hold
+    "postgres": (
+        "SELECT COUNT(DISTINCT CAST(ROW_TO_JSON(ROW(v.*)) AS TEXT)) FROM v "
+        "WHERE EXISTS(SELECT 1 FROM JSON_EACH(CAST(REPLACE(CAST(ROW_TO_JSON(ROW(v.*)) AS TEXT), "
+        "'\\u0000', '\\u0001') AS JSON)) AS e WHERE JSON_TYPEOF(e.value) <> 'null' "
+        "AND NOT (CAST(SUBSTRING(e.key, 2) AS INTEGER) IN ({counts}) "
+        f"AND CAST(e.value AS TEXT) ~ {_ZERO}))"
+    ),
+}
+
+
 def value_query(theirs: exp.Expr, dialect: str = "") -> exp.Select | None:
-    """One count: the rows of the reference that hold a value, each distinct row once. 0 says
-    the reference read no row: it returned none, or one with NULL in every column, or 0 in a
-    column that is a ``COUNT``, as an aggregate over no row does. Where the SQL says how many
-    columns there are (``width``), such a row is written out and taken out with EXCEPT. Where it
-    does not, the engine makes the row of NULL: an outer join that meets nothing gives NULL in
-    each column of the reference. PostgreSQL has types EXCEPT cannot compare, such as ``json``,
-    and says of a whole row that it is NULL, so there each row that is not is counted.
+    """One count: the distinct rows of the reference that hold a value. 0 says the reference
+    read no row: it returned none, or one with NULL in every column, or 0 in a column that is
+    a ``COUNT``, as an aggregate over no row does. DuckDB and PostgreSQL look at each cell of a
+    row (``_CELLS``). Elsewhere such a row is taken out with EXCEPT: it is written out where the
+    SQL says how many columns there are (``width``), and where it does not, an outer join that
+    meets nothing gives NULL in each column of the reference.
 
-    None when no query can tell: the place of a ``COUNT`` beside a ``*`` is not known."""
-
-    def wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
-        return exp.Subquery(this=source.copy(), alias=exp.TableAlias(this=exp.to_identifier(alias)))
-
+    None when no query can tell: elsewhere the place of a ``COUNT`` beside a ``*`` is not known."""
     counts = count_columns(theirs)
+    if dialect in _CELLS:
+        places = ", ".join(str(i + 1) for i in sorted(counts)) or "0"
+        inner = sqlglot.parse_one(_CELLS[dialect].replace("{counts}", places), dialect=dialect)
+        for table in list(inner.find_all(exp.Table)):
+            if table.name == "v":
+                table.replace(_wrapped(theirs, "v"))
+        return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
     if counts and theirs.is_star:
         return None
-    rows: exp.Query = exp.select(exp.Star()).from_(wrapped(theirs, "v"))
+    rows: exp.Query = exp.select(exp.Star()).from_(_wrapped(theirs, "v"))
     selects = theirs.selects if isinstance(theirs, exp.Query) else []
-    if counts or (selects and width(theirs) == len(selects)):
+    if counts or (selects and width(theirs, dialect) == len(selects)):
         nothing = exp.select(
             *(exp.Literal.number(0) if i in counts else exp.Null() for i in range(len(selects)))
         )
-        rows = exp.except_(rows, nothing, distinct=True)
-    elif dialect == "postgres":
-        rows = rows.where(sqlglot.parse_one("NOT ROW(v.*) IS NULL", dialect=dialect))
     else:
         one = exp.select(exp.alias_(exp.Literal.number(1), "one"))
         nothing = exp.select(exp.Column(this=exp.Star(), table=exp.to_identifier("n")))
-        nothing = nothing.from_(wrapped(one, "o")).join(
-            wrapped(theirs, "n"), on=exp.false(), join_type="left"
+        nothing = nothing.from_(_wrapped(one, "o")).join(
+            _wrapped(theirs, "n"), on=exp.false(), join_type="left"
         )
-        rows = exp.except_(rows, nothing, distinct=True)
-    inner = exp.select(exp.Count(this=exp.Star())).from_(wrapped(rows, "w"))
-    return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
+    rows = exp.except_(rows, nothing, distinct=True)
+    counted = exp.select(exp.Count(this=exp.Star())).from_(_wrapped(rows, "w"))
+    return exp.select(exp.alias_(exp.Subquery(this=counted), "reference_values"))
 
 
 def render(tree: exp.Expr, dialect: str) -> str:

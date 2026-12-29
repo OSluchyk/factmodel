@@ -124,6 +124,12 @@ CASES = {
         "",
     ),
 }
+# SQLite runs no query in parentheses alone, so an item that has one is an error on both paths
+PARENTHESES = {
+    "paren-count": ("same_count", ONE, "(SELECT 1 AS x, 2 AS y)"),
+    "paren-rows": ("same_rows", ONE, f"({ONE})"),
+    "paren-consumer": ("same_rows", f"({ONE})", ONE),
+}
 # DuckDB makes a column of each field of a struct, and the SQL does not say how many
 STRUCT = "SELECT UNNEST(STRUCT_PACK(a := 1, b := 2))"
 STRUCTS = {
@@ -256,6 +262,36 @@ READS: dict[str, tuple[str, str, str, str, bool]] = {
 }
 # on DuckDB a column stands for several in other ways than with a star
 READS_DUCKDB = {
+    "null-in-json": (
+        "same_count",
+        ONE,
+        "SELECT s.j -> 'a' AS v, NULL AS k FROM (SELECT CAST('{\"a\": null}' AS JSON) AS j) AS s",
+        "empty",
+        False,
+    ),
+    "null-json-qstar": (
+        "same_count",
+        ONE,
+        star("SELECT CAST('null' AS JSON) AS j"),
+        "empty",
+        False,
+    ),
+    "text-null": ("same_count", ONE, star("SELECT 'null' AS j"), "pass", True),
+    "count-columns": (
+        "same_count",
+        ONE,
+        "SELECT COUNT(COLUMNS(*)) FROM (SELECT 1 AS a, 2 AS b) AS s",
+        "pass",
+        True,
+    ),
+    "columns-count": (
+        "same_count",
+        ONE,
+        f"SELECT COLUMNS(*), COUNT(*) AS n FROM ({TWO}) AS s GROUP BY ALL",
+        "pass",
+        True,
+    ),
+    "nested-null": ("same_count", ONE, "SELECT [NULL] AS a, {'x': NULL} AS b", "pass", True),
     "null-columns": ("same_count", ONE, f"SELECT COLUMNS(*) FROM ({NULLS}) AS s", "empty", False),
     "val-columns": (
         "same_count",
@@ -267,6 +303,25 @@ READS_DUCKDB = {
 }
 # an EXCEPT of PostgreSQL cannot compare these types, and a local run reads them
 READS_POSTGRES = {
+    "json": ("same_count", ONE, "SELECT CAST('{}' AS JSON) AS v", "pass", True),
+    "null-json": ("same_count", ONE, "SELECT CAST('null' AS JSON) AS v", "empty", False),
+    "null-jsonb": ("same_count", ONE, "SELECT CAST('null' AS JSONB) AS v", "empty", False),
+    "null-jsonb-values": ("same_count", ONE, "VALUES (CAST('null' AS JSONB))", "empty", False),
+    "count-null-jsonb": (
+        "same_count",
+        ONE,
+        "SELECT COUNT(*) AS n, CAST('null' AS JSONB) AS j FROM genre WHERE 1 = 0",
+        "empty",
+        False,
+    ),
+    "json-no-character": (
+        "same_count",
+        ONE,
+        star("SELECT CAST('\"\\u0000\"' AS JSON) AS v"),
+        "pass",
+        True,
+    ),
+    "point": ("same_count", ONE, "SELECT CAST('(1,2)' AS POINT) AS v", "pass", True),
     "json-star": (
         "same_count",
         ONE,
@@ -476,13 +531,70 @@ def test_a_reference_of_null_alone_read_no_row_on_duckdb(
     assert (found["outcome"], found["reference_read"]) == (outcome, value)
 
 
-def _write_reads(root: Path, reads: dict[str, tuple[str, str, str, str, bool]]) -> None:
-    """Each item of ``reads``, and beside it ``<name>-expected``, marked ``expect: empty``."""
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize(
+    ("dialect", "outcome"), [("sqlite", "error"), ("duckdb", "pass"), ("postgres", "pass")]
+)
+def test_a_query_in_parentheses_runs_where_it_runs_alone(
+    tmp_path: Path, dialect: str, outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = _engine(tmp_path, dialect)
+    root = _model(tmp_path, [])
+    _write_reads(root, {k: (*v, "", True) for k, v in PARENTHESES.items()}, marked=False)
+    _source(root, dialect)
+    monkeypatch.setenv("FACT_DSN_ENGINE", url)
+    local, _ = _run(root)
+    owner, _ = _run(root, "--results", str(_output(root, dialect, url)))
+    for last in (local, owner):
+        assert {v["outcome"] for v in last["items"].values()} == {outcome}
+
+
+@pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
+def test_a_text_inside_a_value_is_compared_without_its_collation(dialect: str) -> None:
+    """A list or a row that holds a text of a collation is compared by the text it holds."""
+    from sqlalchemy import create_engine, text
+
+    if dialect == "postgres":
+        url = os.environ.get("FACT_PG_DSN") or pytest.skip("needs FACT_PG_DSN")
+        setup = [
+            "CREATE SCHEMA script_nested",
+            "SET LOCAL search_path = script_nested, public",
+            "CREATE COLLATION nocase "
+            "(provider = icu, locale = 'und-u-ks-level2', deterministic = false)",
+            "CREATE TABLE t (n INTEGER, b TEXT COLLATE nocase)",
+        ]
+        forms = ["ARRAY[t.b]", "ROW(t.b, 1)"]
+    else:
+        pytest.importorskip("duckdb")
+        url = "duckdb:///:memory:"
+        setup = ["CREATE TABLE t (n INTEGER, b VARCHAR COLLATE NOCASE)"]
+        forms = ["[t.b]", "STRUCT_PACK(q := t.b)"]
+    engine = create_engine(url)
+    with engine.connect() as conn:  # nothing is committed
+        for statement in [*setup, "INSERT INTO t VALUES (1, 'a'), (1, 'A'), (2, 'a'), (2, 'a')"]:
+            conn.execute(text(statement))
+        for form in forms:
+            left, right = (
+                sqlglot.parse_one(f"SELECT {form} AS x FROM t WHERE t.n = {n}", dialect=dialect)
+                for n in (1, 2)
+            )
+            for other, counts in ((right, (2, 2, 2, 1)), (left, (2, 2, 0, 0))):
+                query = compare.count_query(left, other, "same_rows", dialect)
+                found = conn.exec_driver_sql(compare.render(query, dialect)).one()
+                assert tuple(found) == counts, form
+    engine.dispose()
+
+
+def _write_reads(
+    root: Path, reads: dict[str, tuple[str, str, str, str, bool]], marked: bool = True
+) -> None:
+    """Each item of ``reads``, and with ``marked`` beside it ``<name>-expected``, marked
+    ``expect: empty``."""
     for name, (mode, sql, reference, *_) in reads.items():
         item = {"id": name, "request": {"sql": sql}, "reference": reference, "mode": mode}
         item |= {"finding": "F-0001"}
-        marked = item | {"id": f"{name}-expected", "expect": "empty"}
-        for each in (item, marked):
+        expected = item | {"id": f"{name}-expected", "expect": "empty"}
+        for each in (item, expected) if marked else (item,):
             path = root / CORPUS / f"{each['id']}.yaml"
             path.write_text(json.dumps(each), encoding="utf-8")
 
@@ -516,10 +628,11 @@ def test_the_script_tells_whether_a_reference_read_a_row(
 
 @pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
-def test_a_count_beside_a_star_is_an_error_and_never_a_guess(
+def test_a_count_beside_a_star_is_never_a_guess(
     tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A local run reads the place of the ``COUNT`` in the SQL, before the ``*`` is spread."""
+    """A local run reads the place of the ``COUNT`` in the SQL, before the ``*`` is spread. DuckDB
+    and PostgreSQL say what stands in that place, and SQLite does not."""
     url = _engine(tmp_path, dialect)
     group = " GROUP BY s.a, s.b"
     typed = f"(SELECT {NULL} AS a, {NULL} AS b) AS s"
@@ -546,6 +659,9 @@ def test_a_count_beside_a_star_is_an_error_and_never_a_guess(
         row = local["items"][name]
         assert (row["outcome"], row["reference_read"]) == (outcome, read), name
     owner, details = _run(root, "--results", str(_output(root, dialect, url)))
+    if dialect != "sqlite":
+        assert owner["items"] == local["items"]
+        return
     for name in ("star-then-count", "count-then-star"):
         assert owner["items"][name]["outcome"] == "error"
         assert "reference_read" not in owner["items"][name]
@@ -649,6 +765,11 @@ def test_the_width_of_a_query(sql: str, columns: int | None) -> None:
     assert compare.width(sqlglot.parse_one(sql)) == columns
 
 
+def test_unnest_is_one_column_on_postgres() -> None:
+    tree = sqlglot.parse_one("SELECT t.b, UNNEST(t.a) AS a FROM t")
+    assert (compare.width(tree, "postgres"), compare.width(tree, "duckdb")) == (2, None)
+
+
 @pytest.mark.parametrize("url", ["duckdb:///:memory:", "postgres"])
 def test_values_that_are_one_in_the_common_type_are_counted_together(url: str) -> None:
     """Two integers a float cannot tell apart are the same beside floats (D-030), so the rows
@@ -685,7 +806,7 @@ def test_a_width_the_engine_does_not_give_fails_the_query(
         return harness._fetch(url, compare.render(query, dialect))
 
     assert counts(one, two) == [(1, 1)]
-    monkeypatch.setattr(compare, "width", lambda tree: 2 if tree is two else 1)
+    monkeypatch.setattr(compare, "width", lambda tree, dialect: 2 if tree is two else 1)
     assert counts(both, two) is None
     assert counts(both, one) is None
 

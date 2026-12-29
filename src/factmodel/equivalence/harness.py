@@ -787,7 +787,9 @@ def _measured_read(
     return None
 
 
-def _measured(fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | None) -> ItemResult:
+def _measured(
+    fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | None, dialect: str
+) -> ItemResult:
     if item.mode == "same_predicate":
         sql = _compile(fn, item, s.layer)
         try:
@@ -805,7 +807,7 @@ def _measured(fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | Non
         whole = all(_count(m[k]) for k in held)
         if whole and held == OLD_COUNTS:
             return ItemResult(item.id, item.mode, "error", OLD_SCRIPT)
-        widths = _widths(fn, item, s)
+        widths = _widths(fn, item, s, dialect)
         if widths is None:
             return ItemResult(item.id, item.mode, "error", _no_result(fn, item, s))
         compared = None not in widths and widths[0] == widths[1]
@@ -823,14 +825,17 @@ def _measured(fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | Non
     return ItemResult(item.id, item.mode, "pass" if same else "fail", detail)
 
 
-def _widths(fn: Compile, item: CorpusItem, s: Setup) -> tuple[int | None, int | None] | None:
+def _widths(
+    fn: Compile, item: CorpusItem, s: Setup, dialect: str
+) -> tuple[int | None, int | None] | None:
     """The number of columns of the consumer's SQL and of the reference, as the script read
     them; None when there is no SQL that parses."""
     try:
         sql = _compile(fn, item, s.layer)
         if sql is None:
             return None
-        mine, theirs = (compare.width(compare.bind(q, s.tables)) for q in (sql, item.reference))
+        sides = (compare.bind(q, s.tables) for q in (sql, item.reference))
+        mine, theirs = (compare.width(side, dialect) for side in sides)
         return mine, theirs
     except Exception:  # SQL sqlglot cannot parse
         return None
@@ -1291,7 +1296,9 @@ def from_results(
     result = _result(s, source, dialect, ran_on)
     traced = {i.id: tracing.trace(i.reference, s.layer, model) for i in s.items}
     for item in s.items:
-        found = _unsound(item, traced[item.id]) or _measured(fn, item, s, measured.get(item.id))
+        found = _unsound(item, traced[item.id]) or _measured(
+            fn, item, s, measured.get(item.id), dialect
+        )
         read = _measured_read(item, measured.get(item.id), values.get(item.id))
         found = replace(found, reference_read=read)
         result.items.append(_explained(item, _judged(item, found)))

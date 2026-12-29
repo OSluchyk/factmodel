@@ -891,6 +891,8 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{HERE}::test_numbers_the_rule_calls_the_same_pass",
         f"{HERE}::test_a_float_that_cannot_hold_the_number_beside_it_passes",
         "equivalence/test_small_numbers.py::test_which_numbers_are_the_same",
+        "equivalence/test_script_counts_occurrences.py::"
+        "test_the_script_gives_the_outcomes_of_a_local_run",
     ],
     (
         "That `fact status` reads every part of a layer.",

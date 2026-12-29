@@ -32,12 +32,13 @@ the join that would repeat the rows of a measure's grain (D-029).
 """
 
 import re
-from collections.abc import Set
 from dataclasses import dataclass, replace
 from typing import Any
 
 import sqlglot
-from sqlglot import TokenType, exp
+from sqlglot import Token, TokenType, exp
+from sqlglot.errors import ParseError
+from sqlglot.parser import Parser
 
 from factmodel import probes, status, vocabulary
 from factmodel.adapters.types import type_class
@@ -75,11 +76,20 @@ ALLOWED = re.compile(r"[a-z]((?!__)[a-z0-9_])*[a-z0-9]")
 GRANULARITIES = "nanosecond microsecond millisecond second minute hour day week month quarter year"
 RESERVED = {*GRANULARITIES.split(), "metric_time", "mf_internal_uuid"}
 NO_ALIAS = "a table in its subquery has no alias, and here dbt needs one"
-# 1 in double precision, and 1 in double precision on PostgreSQL and in single on DuckDB: see
-# _with_fractions and _one
-ONE, ONE_OF_SINGLES = "EXP(0)", "CAST(1 AS FLOAT)"
-SINGLE = re.compile(r"\s*(REAL|FLOAT4?)\b", re.IGNORECASE)
+# 1 in double precision on PostgreSQL, and the smallest whole number on DuckDB: see _with_fractions
+ONE = "SIGN(1)"
 DECIMALS = exp.DataType.REAL_TYPES - exp.DataType.FLOAT_TYPES - {exp.DType.UDOUBLE}
+# What stands after the divisor of a division: each operator that binds no closer than a division,
+# and what closes the place it stands in
+AFTER_A_DIVISOR = {
+    *(Parser.FACTOR.keys() | Parser.TERM.keys() | Parser.BITWISE.keys() | Parser.COMPARISON.keys()),
+    *(Parser.EQUALITY.keys() | Parser.CONJUNCTION.keys() | Parser.DISJUNCTION.keys()),
+    *Parser.RANGE_PARSERS.keys(),
+    *(TokenType.DPIPE, TokenType.DQMARK, TokenType.NOT, TokenType.ISNULL, TokenType.NOTNULL),
+    *(TokenType.COMMA, TokenType.WHEN, TokenType.THEN, TokenType.ELSE, TokenType.ESCAPE),
+}
+OPENS = {TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.L_BRACE, TokenType.CASE}
+CLOSES = {TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.R_BRACE, TokenType.END}
 REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
 
@@ -119,37 +129,9 @@ def _settle(
         out.warnings.append(f"{name}, {what}: written as {new}, because {why}")
 
 
-def _floating(node: exp.Expr | None, floats: Set[str]) -> bool:
-    """Whether a value is sure to be a floating-point number: it is cast to one, or it is computed
-    from a field of ``floats``. Where the shape is not known the answer is no."""
-    if isinstance(node, exp.Cast):
-        return node.is_type(*exp.DataType.FLOAT_TYPES)
-    if isinstance(node, exp.Column):
-        return bool(node.table) and node.name.lower() in floats  # a mark has no table
-    if isinstance(node, exp.Mul | exp.Div | exp.Add | exp.Sub):
-        return _floating(node.left, floats) or _floating(node.right, floats)
-    if isinstance(node, exp.Case):
-        values = [branch.args.get("true") for branch in node.args["ifs"]]
-        return any(_floating(value, floats) for value in (*values, node.args.get("default")))
-    if isinstance(node, exp.Coalesce):
-        return any(_floating(value, floats) for value in (node.this, *node.expressions))
-    same = exp.Paren | exp.Neg | exp.Abs | exp.Min | exp.Max | exp.Floor | exp.Ceil | exp.Nullif
-    return isinstance(node, same) and _floating(node.this, floats)
-
-
-def _one(left: exp.Expr, right: exp.Expr, entity: Entity) -> str | None:
-    """The 1 that stands in a division, or None where it needs none: a side is cast to a type with
-    a fraction, and the layer then runs it in that type, or a side is a floating-point number.
-    EXP(0) would make a double of the single precision in which DuckDB runs the second. PostgreSQL
-    runs only two numbers of single precision in that, and the layer has a double there."""
-    if any(side.is_type(*exp.DataType.REAL_TYPES) for side in (left, right)):
-        return None
-    types = {f.name.lower(): f.type for f in entity.fields}
-    singles = {name for name, text in types.items() if SINGLE.match(text)}
-    if _floating(left, singles) and _floating(right, singles):
-        return ONE_OF_SINGLES
-    floats = {name for name, text in types.items() if type_class(text) == "float"}
-    return None if _floating(left, floats) or _floating(right, floats) else ONE
+def _keeps_its_fraction(left: exp.Expr, right: exp.Expr) -> bool:
+    """Whether a side is cast to a type with a fraction. The layer then divides in that type."""
+    return any(side.is_type(*exp.DataType.REAL_TYPES) for side in (left, right))
 
 
 def _of_two_numbers(tree: exp.Expr) -> str | None:
@@ -166,53 +148,85 @@ def _of_two_numbers(tree: exp.Expr) -> str | None:
     return None
 
 
-def _with_fractions(tree: exp.Expr, entity: Entity) -> exp.Expr:
-    """The expression with ``a / b`` as ``a / EXP(0) / b``, where it needs that. In a layer a
-    division keeps its fraction, in double precision; PostgreSQL drops it between two whole
-    numbers. EXP(0) is 1 in double precision. A 1.0 is a NUMERIC there, and FLOOR(1 / 1.0 / 3 * 3)
-    is 0 where the layer has 1. A cast would say the same, but no name of the type is known to
-    every engine. EXP(0) stands after the left side, which the operator before it has closed
-    already, so nothing is grouped in another way. ``DIV`` is another node and stays a division of
-    whole numbers. An aggregate keeps its text: its measure has the divisions in it."""
+def _with_fractions(tree: exp.Expr) -> exp.Expr:
+    """The expression with ``a / b`` as ``a / (SIGN(1) * b)``. In a layer a division keeps its
+    fraction, and PostgreSQL drops it between two whole numbers. SIGN(1) is 1 in double precision
+    there, so it divides in that, as the layer does; in NUMERIC, FLOOR(1 / 1.0 / 3 * 3) is 0 where
+    the layer has 1. On DuckDB SIGN(1) is the smallest whole number and changes no type, so the
+    division runs in the precision that it has in the layer. The 1 stands beside the divisor: beside
+    the dividend of ``a / SIGN(1) / b`` it would make a double of a whole number that DuckDB divides
+    by a REAL in single precision. ``DIV`` is another node and stays a division of whole numbers. An
+    aggregate keeps its text: its measure has the divisions in it."""
     tree = tree.copy()
     inside = (exp.AggFunc, exp.Window, exp.Filter)
     found = [n for n in tree.find_all(exp.Div, exp.SafeDivide) if not n.find_ancestor(*inside)]
-    ones = [_one(node.this, node.expression, entity) for node in found]
-    for node, one in zip(found, ones, strict=True):
-        if one is None:
-            continue
-        left = node.this
-        if isinstance(node, exp.SafeDivide) and isinstance(left, exp.Binary):
-            left = exp.Paren(this=left)  # an argument, which no operator has closed
-        node.set("this", exp.Div(this=left, expression=sqlglot.parse_one(one)))
+    for node in [n for n in found if not _keeps_its_fraction(n.this, n.expression)]:
+        by = node.expression
+        if isinstance(by, exp.Binary):  # an argument of SAFE_DIVIDE, which nothing has closed
+            by = exp.Paren(this=by)
+        one = exp.Mul(this=sqlglot.parse_one(ONE), expression=by)
+        node.set("expression", exp.Paren(this=one))
     return tree
 
 
-def _text_with_fractions(text: str, entity: Entity) -> str:
+def _divisor(tokens: list[Token], slash: int) -> tuple[int, int]:
+    """Where the text of the divisor after a slash starts and ends."""
+    first = last = slash + 1
+    while tokens[last].token_type in (TokenType.DASH, TokenType.PLUS):
+        last += 1  # a sign
+    depth = 0
+    for at in range(last, len(tokens)):
+        kind = tokens[at].token_type
+        if tokens[at - 1].token_type != TokenType.DOT:  # a field may have the name of a keyword
+            if depth == 0 and kind in AFTER_A_DIVISOR | CLOSES:
+                break
+            depth += (kind in OPENS) - (kind in CLOSES)
+        last = at
+    return tokens[first].start, tokens[last].end + 1
+
+
+def _text_with_fractions(text: str) -> str:
     """``_with_fractions`` in the text as it is written. A filter goes into the file unparsed, and
-    what sqlglot makes of its other parts is not sure to run where the filter did."""
-    slashes = [t.start for t in sqlglot.tokenize(text) if t.token_type == TokenType.SLASH]
+    what sqlglot makes of its other parts is not sure to run where the filter did. Only where the
+    end of a divisor is not found does it get that text, which is the one a measure has."""
+    tokens = sqlglot.tokenize(text)
+    slashes = [i for i, token in enumerate(tokens) if token.token_type == TokenType.SLASH]
+    ends = [_divisor(tokens, i) for i in slashes]
     mark = "one"
     while mark in text.lower():  # no name in the text may be a mark
         mark += "_"
-    ends = [0, *(at + 1 for at in slashes)]
-    parts = [text[start:at] for start, at in zip(ends, [*slashes, len(text)], strict=True)]
+
+    def written(ones: dict[int, str]) -> str:
+        added = [(ends[i][0], 1, f"({one} * ") for i, one in ones.items()]
+        added += [(ends[i][1], 0, ")") for i in ones]
+        parts, start = [], 0
+        for at, _, what in sorted(added):
+            parts += [text[start:at], what]
+            start = at
+        return "".join([*parts, text[start:]])
+
     # a mark in place of each 1 shows which division of the tree it stands in
-    marked = parts[0] + "".join(f"/ {mark}{i} /{part}" for i, part in enumerate(parts[1:]))
-    found = {c.name: c.parent for c in sqlglot.parse_one(marked).find_all(exp.Column)}
-    written = parts[0]
-    for i, part in enumerate(parts[1:]):
-        inner = found[f"{mark}{i}"]
-        assert isinstance(inner, exp.Div)
-        assert isinstance(inner.parent, exp.Div)
-        one = _one(inner.this, inner.parent.expression, entity)
-        written += f"/ {one} /{part}" if one else f"/{part}"
-    return written
+    meant = sqlglot.parse_one(text)
+    try:
+        tree = sqlglot.parse_one(written({i: f"{mark}{i}" for i in range(len(slashes))}))
+    except ParseError:
+        return _with_fractions(meant).sql()
+    ones = {}
+    for paren in list(tree.find_all(exp.Paren)):
+        product, division = paren.this, paren.parent
+        if not isinstance(product, exp.Mul) or not isinstance(division, exp.Div):
+            continue
+        if isinstance(product.this, exp.Column) and product.this.name.startswith(mark):
+            division.set("expression", product.expression)
+            if not _keeps_its_fraction(division.this, division.expression):
+                ones[int(product.this.name.removeprefix(mark))] = ONE
+    # without the marks it is the tree of the text only where each divisor was found as it is read
+    return written(ones) if tree == meant else _with_fractions(meant).sql()
 
 
 def _filter(predicate: str, entity: Entity, name: str, fields: dict[Column, str]) -> str:
     """The predicate over the dimensions of the entity, whose semantic model has the name."""
-    tree_sql = _text_with_fractions(predicate, entity)
+    tree_sql = _text_with_fractions(predicate)
     columns = {c for c in joins.parse(predicate).columns if c[0] == entity.id}
     for _, field in sorted(columns, key=lambda c: -len(c[1])):
         dimension = f"{name}__{fields[name, field]}"
@@ -1097,7 +1111,7 @@ def export(model: Model, layer_id: str) -> Export:
                 "name": _name(measure.id),
                 "description": measure.meaning.strip(),
                 "agg": AGG[measure.aggregation],
-                "expr": unqualified(_with_fractions(tree, entity)),
+                "expr": unqualified(_with_fractions(tree)),
                 "config": {"meta": meta},
             }
             metric: dict[str, Any] = {
@@ -1307,7 +1321,7 @@ def _over_metrics(
         used.append(exp.column(metric(node)))
         return used[-1]
 
-    formula = _with_fractions(tree, entity).transform(swap)
+    formula = _with_fractions(tree).transform(swap)
     for column in formula.find_all(exp.Column):
         if not any(column is one for one in used):
             raise _Refused(

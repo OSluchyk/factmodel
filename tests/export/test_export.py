@@ -56,7 +56,8 @@ def test_dbt_export_shape(example: str) -> None:
         derived = metrics["avg_weekly_wage"]  # a formula over exported metrics (M3 answer Q4)
         assert derived["type"] == "derived"
         assert (
-            derived["type_params"]["expr"] == "total_wages / EXP(0) / employment_avg / EXP(0) / 13"
+            derived["type_params"]["expr"]
+            == "total_wages / (SIGN(1) * employment_avg) / (SIGN(1) * 13)"
         )
         assert not any("avg_weekly_wage" in w for w in result.warnings)
         assert any("annual_employment: aggregation none" in w for w in result.warnings)

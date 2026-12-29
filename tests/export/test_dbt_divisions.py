@@ -162,50 +162,95 @@ def test_a_filter_keeps_the_rows_of_the_layer(tmp_path: Path, predicate: str, en
     _same(engine, f"{sql}{kept}", f"{sql}{predicate}", FILTERS[predicate])
 
 
+# DuckDB runs these in single precision where the price is a REAL. A 1 in double precision would
+# give another number, whatever function the price stands in.
+SINGLES = [
+    f"FLOOR(GREATEST({P}, 0) / 100 * 100)",
+    f"FLOOR(ROUND({P}) / 100 * 100)",
+    f"FLOOR({P} / 0.1)",
+    f"GREATEST({P}, 0) / 3",
+    f"GREATEST(0, {P}) / {P}",
+    f"{Q} / {P}",
+    f"{Q} / GREATEST({P}, 0) / 3",
+    f"{P} * 2 / 100",
+    f"ABS(-{P}) / {P} / 3",
+    f"{P} / ({P} + 0.3)",
+    f"GREATEST(CAST({Q} AS FLOAT), 0) / 7",
+    f"CASE WHEN {P} > 1 THEN 1 ELSE 2 END / {Q}",
+]
+
+
 @pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize(
-    ("text", "written"),
-    [
-        (f"FLOOR({P} / 0.1)", "FLOOR(UnitPrice / 0.1)"),  # 6 for 7 on DuckDB in double precision
-        (f"{P} * 2 / 100", "UnitPrice * 2 / 100"),
-        (f"{Q} / {P}", "Quantity / UnitPrice"),
-        (f"ABS(-{P}) / {P} / 3", "ABS(-UnitPrice) / CAST(1 AS FLOAT) / UnitPrice / 3"),
-        (f"{P} / ({P} + 0.3)", "UnitPrice / CAST(1 AS FLOAT) / (UnitPrice + 0.3)"),
-        (
-            f"CASE WHEN {P} > 1 THEN 1 ELSE 2 END / {Q}",
-            "CASE WHEN UnitPrice > 1 THEN 1 ELSE 2 END / EXP(0) / Quantity",
-        ),
-    ],
-)
-def test_single_precision_stays_as_the_layer_has_it(
-    tmp_path: Path, text: str, written: str, engine: str
-) -> None:
+@pytest.mark.parametrize("text", SINGLES)
+def test_single_precision_stays_as_the_layer_has_it(tmp_path: Path, text: str, engine: str) -> None:
     def price(data: dict[str, Any]) -> None:
         next(f for f in data["fields"] if f["name"] == "UnitPrice")["type"] = "REAL"
 
+    prices = (29, 0.7, 123456.78, 1.1, 100)
+    values = ", ".join(f"({q}, {p})" for q, p in zip((29, 3, 7, 1, 57), prices, strict=True))
+    lines = (
+        f"(SELECT q AS Quantity, CAST(p AS REAL) AS UnitPrice FROM (VALUES {values}) AS v(q, p))"
+    )
+    lines += " AS invoice_line"
+
+    def of_the_layer(sql: str) -> list[tuple[Any, ...]]:
+        return _run(engine, compare.render(compare.bind(sql, {}), engine))
+
+    # a limit just under a value of the layer, so a number that is a little less drops its row
+    (first,) = of_the_layer(f"SELECT {text} FROM {lines} WHERE {P} = 29")[0]
+    predicate = f"{text} > {float(first) - abs(float(first)) * 1e-9!r}"
+
     def layer(data: dict[str, Any]) -> None:
-        concept = {"id": "dear", "meaning": "x", "required": True, "predicate": f"{text} > 0"}
+        concept = {"id": "dear", "meaning": "x", "required": True, "predicate": predicate}
         data["concepts"].append(concept)
         (line,) = [e for e in data["entities"] if e["entity"] == "invoice_line"]
         line["default_filters"] = ["dear"]
         next(m for m in data["measures"] if m["id"] == "revenue")["expression"] = text
 
     model = _copy(tmp_path, "chinook", layer=layer, invoice_line=price)
-    doc = yaml.safe_load(dbt.export(model, LAYERS["chinook"]).files[f"{LAYERS['chinook']}.yml"])
-    assert _measures(doc)["revenue"] == f"SUM({written})"
+    result = dbt.export(model, LAYERS["chinook"])
+    doc = yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"])
+    exported = _measures(doc)["revenue"].removeprefix("SUM")
+    rows = _run(engine, f"SELECT {P}, {exported} FROM {lines}")
+    assert compare.same_rows(rows, of_the_layer(f"SELECT {P}, {text} FROM {lines}"))
     kept = re.sub(r"{{ Dimension\('\w+__(\w+)'\) }}", r"\1", _metrics(doc)["revenue"]["filter"])
-    assert kept == f"{written} > 0".replace("UnitPrice", "unitprice").replace(
-        "Quantity", "quantity"
-    )
-    rows = "(VALUES (29, 0.7), (3, 123456.78), (7, 1.1)) AS v(q, p)"
-    lines = f"(SELECT q AS Quantity, CAST(p AS REAL) AS UnitPrice FROM {rows}) AS invoice_line"
-    layer_sql = compare.render(compare.bind(f"SELECT {text} FROM {lines}", {}), engine)
-    exported = _run(engine, f"SELECT {written} FROM {lines}")
-    assert compare.same_rows(exported, _run(engine, layer_sql))
+    rows = _run(engine, f"SELECT {P} FROM {lines} WHERE {kept}")
+    assert compare.same_rows(rows, of_the_layer(f"SELECT {P} FROM {lines} WHERE {predicate}"))
+
+
+ONE_AND = "(SIGN(1) * {})".format
+
+
+@pytest.mark.parametrize(
+    ("text", "written"),
+    [
+        ("a / b / c > 1", f"a / {ONE_AND('b')} / {ONE_AND('c')} > 1"),
+        ("a/b>1", f"a/{ONE_AND('b')}>1"),
+        ("a / -b * c > 1", f"a / {ONE_AND('-b')} * c > 1"),
+        ("a / b::INT + 1 > 1", f"a / {ONE_AND('b::INT')} + 1 > 1"),
+        ("a / b NOT IN (1, 2)", f"a / {ONE_AND('b')} NOT IN (1, 2)"),
+        ("a / b BETWEEN 1 AND 2", f"a / {ONE_AND('b')} BETWEEN 1 AND 2"),
+        ("a / t.end IS NULL", f"a / {ONE_AND('t.end')} IS NULL"),
+        ("f(a / b, 'x / y') > 1", f"f(a / {ONE_AND('b')}, 'x / y') > 1"),
+        ("a / f(b, c)[1] = 1 OR d", f"a / {ONE_AND('f(b, c)[1]')} = 1 OR d"),
+        ("a / b /* c / d */ > 1 -- e / f", f"a / {ONE_AND('b')} /* c / d */ > 1 -- e / f"),
+        (
+            "a / CASE WHEN b > 1 THEN c / 2 ELSE 3 END > 1",
+            f"a / {ONE_AND(f'CASE WHEN b > 1 THEN c / {ONE_AND(2)} ELSE 3 END')} > 1",
+        ),
+        ("a / CAST(b AS DECIMAL) > c / d", f"a / CAST(b AS DECIMAL) > c / {ONE_AND('d')}"),
+        # no end of the divisor found: the text of the tree, as a measure has it
+        ("a / NOT b", f"a / {ONE_AND('NOT b')}"),
+    ],
+)
+def test_the_rest_of_a_filter_keeps_its_text(text: str, written: str) -> None:
+    assert dbt._text_with_fractions(text) == written
 
 
 @pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize("name", ["factmodel_one", "FACTMODEL_ONE", "factmodel_one_", "exp"])
+@pytest.mark.parametrize(
+    "name", ["factmodel_one", "FACTMODEL_ONE", "factmodel_one_", "sign", "one", "ONE0"]
+)
 def test_no_name_of_a_field_gets_in_the_way(tmp_path: Path, name: str, engine: str) -> None:
     # the export puts a word of its own into a filter while it reads it, and a field had that name
     _model(tmp_path, DEAR)
@@ -229,13 +274,13 @@ def test_a_division_stays_where_it_is(tmp_path: Path) -> None:
     _parse(result, "chinook", tmp_path)
     doc = yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"])
     measures, metrics = _measures(doc), _metrics(doc)
-    assert measures["per_price"] == "SUM(Quantity / EXP(0) / UnitPrice)"
-    assert measures["per_half_price"] == "SUM(Quantity / EXP(0) / (UnitPrice / EXP(0) / 2))"
+    assert measures["per_price"] == "SUM(Quantity / (SIGN(1) * UnitPrice))"
+    assert measures["per_half_price"] == "SUM(Quantity / (SIGN(1) * (UnitPrice / (SIGN(1) * 2))))"
     formula = metrics["revenue_per_avg"]
     assert formula["type"] == "derived"
-    assert formula["type_params"]["expr"] == "revenue / EXP(0) / (units / EXP(0) / lines_n)"
+    assert formula["type_params"]["expr"] == "revenue / (SIGN(1) * (units / (SIGN(1) * lines_n)))"
     line = "{{{{ Dimension('invoice_line__{}') }}}}"
-    dear = f"{line.format('quantity')} / EXP(0) / {line.format('unitprice')} > 0.5"
+    dear = f"{line.format('quantity')} / (SIGN(1) * {line.format('unitprice')}) > 0.5"
     assert metrics["revenue"]["filter"] == dear
 
 

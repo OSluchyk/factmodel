@@ -3,6 +3,8 @@ at, or refuses it with a reason. It never compiles a request to a level that hol
 for it: the four cases of 0.3.2 and the MSA levels after 2025 Q2 (F-0009, F-0012, F-0013)."""
 
 import csv
+import importlib.util
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,14 @@ LAYER = "employment-wages"
 def consumer() -> tuple[Any, Any]:
     setup = harness.setup(QCEW, load_model(QCEW), LAYER)
     return harness.load_compile(QCEW, setup.consumer), setup.layer
+
+
+def _module(folder: str, name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(f"qcew_{name}", QCEW / folder / f"{name}.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _request(**changes: Any) -> dict[str, Any]:
@@ -84,10 +94,64 @@ def test_breakdown_reads_a_measure_as_its_suppressed_key_says(consumer: tuple[An
     compile_request, layer = consumer
     counties = {"area": None, "areas": {"kind": "county", "state": "10"}}
     stored = compile_request(_request(measure="establishments", **counties), layer)
-    assert "SUM(qtrly.qtrly_estabs) AS value" in stored and "CASE" not in stored
+    # every record as stored, withheld or not; a row that is no record gives no value (F-0002)
+    assert (
+        "SUM(CASE WHEN qtrly.disclosure_code = '-' THEN NULL ELSE qtrly.qtrly_estabs END) AS value"
+    ) in stored
+    assert "disclosure_code IS NULL" not in stored and "'N'" not in stored
+    assert "THEN 1 ELSE 0 END) AS no_record_cells" in stored
     excluded = compile_request(_request(**counties), layer)
     assert "SUM(CASE WHEN qtrly.disclosure_code IS NULL THEN qtrly.month3_emplvl END)" in excluded
     assert "AS suppressed_cells" in excluded
+
+
+NO_RECORD = {"area": "C3798", "qtr": "3", "level": "41"}  # one of the two '-' rows of the seed
+
+
+def test_establishments_of_a_cell_with_no_record_are_no_value_and_one_such_cell(
+    consumer: tuple[Any, Any], tmp_path: Path
+) -> None:
+    compile_request, layer = consumer
+    sql = compile_request(_request(measure="establishments", **NO_RECORD), layer)
+    value, _, counted = sql.partition(") AS value, ")
+    assert "SUM(CASE WHEN qtrly.disclosure_code = '-' THEN NULL ELSE" in value
+    assert "SUM(CASE WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END)" in counted
+    assert counted.endswith(") AS no_record_cells")
+    measure = next(m for m in layer.measures if m.id == "establishments")
+    assert (measure.suppressed, measure.companion) == ("include", "no_record_cells")
+    _module("seed", "seed").load_sqlite(tmp_path / "qcew.db")
+    with sqlite3.connect(tmp_path / "qcew.db") as conn:
+
+        def rows(**changes: Any) -> list[Any]:
+            return conn.execute(compile_request(_request(**changes), layer)).fetchall()
+
+        assert rows(measure="establishments", **NO_RECORD) == [(None, 1)]
+        # a record keeps its stored count, a withheld one too (F-0003)
+        assert rows(measure="establishments", area="C3798", qtr="2") == [(1058, 0)]
+        assert rows(measure="establishments", area="10001", industry="23") == [(6, 0)]
+        # a measure that leaves withheld cells out does not change
+        assert rows(**NO_RECORD) == [(None, 0)]
+        assert rows(area="C3798", qtr="2") == [(15567, 0)]
+
+
+@pytest.mark.parametrize(
+    ("measure", "flag", "answer"),
+    [
+        ("establishments", "-", (None, 1)),
+        ("establishments", "N", (7, 0)),
+        ("establishments", "", (7, 0)),
+        ("employment_month3", "-", (None, 0)),
+        ("employment_month3", "N", (None, 1)),
+        ("employment_month3", "", (9, 0)),
+    ],
+)
+def test_the_check_against_the_slices_expects_the_count_beside_the_value(
+    measure: str, flag: str, answer: tuple[Any, ...]
+) -> None:
+    check = _module("scripts", "check_corpus")
+    row = {"disclosure_code": flag, "oty_disclosure_code": "", "qtrly_estabs": "7"}
+    assert check.expected(measure, row | {"month3_emplvl": "9"}) == answer
+    assert check.expected(measure, None) == (None, None)
 
 
 def test_over_the_year_measure_has_its_own_predicate_and_companion(

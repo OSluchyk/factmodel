@@ -2,6 +2,16 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-29 - A cell with no record is no longer 0 establishments
+
+**Why.** A row with `disclosure_code` `-` is no record for its quarter (F-0002), and every measure column on it holds 0, the establishment count too. `establishments` returned that 0 with nothing beside it, so a consumer read it as a published count; 30 disclosed rows do hold a published 0.
+
+- `semantic/employment-wages/layer.yaml`: a concept `no_record`, a measure `no_record_cells` that counts such rows, and `establishments` reads one as no value and names `no_record_cells` as its companion. The answer of `establishments` gains a column; the count of a record, withheld or not, is the same. The companion stands here on a measure with `suppressed: include` and counts rows that are no record, not withheld cells. The measures with `suppressed: exclude` do not change: for such a row they still give no value and 0 withheld cells.
+- `semantic/employment-wages/corpus/`: the four items on `establishments` hold the new column, and `msa-private-establishments-no-record-2025q3` asks for a row that is no record. `bench/employment-wages/questions.json` has its question.
+- `scripts/check_corpus.py`: expects the count beside the establishments of a published row.
+- `equivalence/accepted.json`, `equivalence/last-run.json`, `generated/equivalence-employment-wages.md`: the run on the seed made and accepted again (2026-12-29). 41 pass, 3 error (the known gaps). The run on the published rows and `measurements/corpus-published.txt` need the BLS slices; they are not made again and are from before this change.
+- `consumers/measure-sql/compile.py`: the docstring says which count stands beside `establishments`. `scripts/reproduce.sh`: the seeded run is dated 2026-12-29.
+
 ## 2026-12-24 - The layer answers the path from one fact table to the other
 
 **Why.** FactModel now fails a reviewed layer that says nothing of a join that repeats one of its measures (D-060). Nine pairs of this layer had no answer: the eight measures of `qtrly` over the join from `annual`, and the one of `annual` over the join from `qtrly`, both through the area list. No corpus item and no query of the consumer takes that path, so nothing here returned a wrong number; a consumer that joins the two tables by area would.

@@ -42,6 +42,13 @@ concepts:
 - id: suppressed_annual
   meaning: Annual cells withheld by BLS; counted by suppressed_cells_annual.
   predicate: annual.disclosure_code = 'N'
+- id: no_record
+  meaning: >-
+    Rows that are no record: BLS writes '-' where the cell does not exist for that quarter
+    (F-0002), and every measure column holds 0, the establishment count too. Neither a
+    published 0 nor a withheld cell; counted by no_record_cells.
+  predicate: qtrly.disclosure_code = '-'
+  evidence: [ev-doc-dash]
 - id: disclosed_oty
   meaning: >-
     Over-the-year changes that BLS discloses. The change has its own flag: oty_disclosure_code
@@ -228,13 +235,15 @@ measures:
   companion: suppressed_cells
 - id: establishments
   meaning: >-
-    Establishments in the quarter; filled even on suppressed rows (F-0003), so every cell
-    counts as stored, in a single cell and in a breakdown alike.
-  expression: qtrly.qtrly_estabs
+    Establishments in the quarter; filled even on suppressed rows (F-0003), so every record
+    counts as stored, withheld or not, in a single cell and in a breakdown alike. A '-' row is
+    no record (F-0002): it gives no value, never 0, and no_record_cells counts it.
+  expression: CASE WHEN qtrly.disclosure_code = '-' THEN NULL ELSE qtrly.qtrly_estabs END
   aggregation: sum
   grain: {entity: qtrly, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
   time: {field: qtrly.qtr, granularity: quarter}
   suppressed: include
+  companion: no_record_cells
   hazards: [H-0003]
 - id: oty_employment_change
   meaning: >-
@@ -262,6 +271,15 @@ measures:
   expression: >-
     CASE WHEN qtrly.oty_disclosure_code = 'N' AND (qtrly.disclosure_code IS NULL OR
     qtrly.disclosure_code = 'N') THEN 1 ELSE 0 END
+  aggregation: sum
+  grain: {entity: qtrly, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
+  suppressed: include
+  hazards: [H-0003]
+- id: no_record_cells
+  meaning: >-
+    Quarterly rows in the selection that are no record (F-0002); reported next to
+    establishments. It counts no withheld cell: suppressed_cells does.
+  expression: CASE WHEN qtrly.disclosure_code = '-' THEN 1 ELSE 0 END
   aggregation: sum
   grain: {entity: qtrly, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
   suppressed: include

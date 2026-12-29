@@ -68,8 +68,8 @@ def _references(setup: harness.Setup) -> bench.Source:
 def test_there_is_one_question_for_each_corpus_item(setup: harness.Setup) -> None:
     asked = bench.questions(ROOT, LAYER)
     assert sorted(asked) == sorted(i.id for i in setup.items)
-    assert len(asked) == 43
-    assert len(set(asked.values())) == 43, "two items are asked with the same words"
+    assert len(asked) == 44
+    assert len(set(asked.values())) == 44, "two items are asked with the same words"
     for item, text in asked.items():
         assert text[0].isupper() and text[-1] in ".?", item
 
@@ -168,9 +168,9 @@ def test_every_item_is_scored_and_its_reference_passes_as_an_answer(
     is left out, and each one given back as the answer returns its own rows."""
     result = _run(url, {"references": _references(setup)})
     assert result.not_scored == {}
-    assert len(result.scored) == 43
+    assert len(result.scored) == 44
     for cell in result.cells:
-        assert cell.count("stable_pass") == 43, cell.verdicts()
+        assert cell.count("stable_pass") == 44, cell.verdicts()
 
 
 def test_the_consumer_passes_all_but_its_known_gaps(url: str, setup: harness.Setup) -> None:
@@ -179,7 +179,7 @@ def test_the_consumer_passes_all_but_its_known_gaps(url: str, setup: harness.Set
     for cell in result.cells:
         verdicts = cell.verdicts()
         assert {k for k, v in verdicts.items() if v == "error"} == KNOWN_GAPS
-        assert cell.count("stable_pass") == 40
+        assert cell.count("stable_pass") == 41
 
 
 def test_the_naive_query_of_an_item_fails_it(url: str, setup: harness.Setup) -> None:

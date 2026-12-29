@@ -15,6 +15,7 @@ from typing import Any
 
 import duckdb
 import pytest
+import sqlglot
 import yaml
 
 from factmodel.equivalence import compare, harness
@@ -44,7 +45,9 @@ MEASURES = {
     "cast_first": (f"{Q} / CAST({P} AS DECIMAL) / 2", 1.283333),
     "cast_in_the_divisor": (f"{Q} / ({P} / CAST(4 AS DECIMAL))", 10.266667),
     "times_a_cast": (f"{Q} / {P} * CAST(2 AS DECIMAL)", 5.133333),
-    "rounded": (f"ROUND(CAST({Q} / {P} AS DECIMAL(18, 6)), 2)", 2.57),
+    "rounded": (f"ROUND(CAST({Q} / {P} AS DECIMAL(38, 15)), 2)", 2.57),
+    "rounded_after_more": (f"ROUND((CAST({Q} / 12 * 1.5 AS DECIMAL(38, 15))), 2)", 0.88),
+    "rounded_to_whole": (f"ROUND({Q} / {P})", 3),
     "by_quotes": (f"{Q} / '2.5'", 2.8),  # 2.333333 where DuckDB reads '2.5' as a whole number
     "safely": (f"SAFE_DIVIDE({Q} + 1, {P})", 3.6),
 }
@@ -57,6 +60,11 @@ FORMULAS = {
     ),
     "units_rounded_down": (f"FLOOR({UNITS} / {LINES_N} * 3)", 7, ["units", "lines_n"]),
     "units_by_quotes": (f"{UNITS} / '4.5'", 1.555556, ["units"]),
+    "rounded_ratio": (
+        f"ROUND(CAST({UNITS} / {LINES_N} AS DECIMAL(38, 15)), 2)",
+        2.33,
+        ["units", "lines_n"],
+    ),
     "of_a_ratio": (f"SUM({Q} / {P}) / {LINES_N}", 0.8555556, ["per_price", "lines_n"]),
 }
 DEAR = f"{Q} / {P} > 0.5"
@@ -250,6 +258,7 @@ ONE_AND = "(SIGN(1) * {})".format
         ("CAST(a / b AS FLOAT8) > c", f"CAST(a / {ONE_AND('b')} AS FLOAT8) > c"),
         ("SUBSTRING(a / b FROM 1) > c", f"SUBSTRING(a / {ONE_AND('b')} FROM 1) > c"),
         ("'7' / '2' > c / '2'", "'7' / '2' > c * SIGN(1) / '2'"),
+        ("a / (one0 * b) > c / one", f"a / {ONE_AND('(one0 * b)')} > c / {ONE_AND('one')}"),
         ("a / b / '2.5' > c", f"a / {ONE_AND('b')} * SIGN(1) / '2.5' > c"),
     ],
 )
@@ -400,13 +409,110 @@ def test_a_metric_with_such_a_filter_is_not_exported(tmp_path: Path) -> None:
     ]
 
 
+PRICED = "ROUND(CAST({} AS DECIMAL(38, 15)), {})".format
+
+
+@pytest.mark.parametrize(
+    ("x", "digits"),
+    [
+        (f"{P} / 1.19", 2),
+        (f"{P} / 12 * 1.5", 2),
+        (f"100 * COALESCE({Q} / {P}, 0)", 0),
+        (f"CASE WHEN {Q} / {P} > 1 THEN 1 ELSE 2 END", 1),
+        (f"CAST({Q} / {P} AS DOUBLE)", 2),
+        (f"CAST({Q} / {P} AS DECIMAL(38, 15)) * 2", 2),
+    ],
+)
+def test_a_rounded_division_is_not_exported(tmp_path: Path, x: str, digits: int) -> None:
+    text, ratio = f"ROUND({x}, {digits})", f"{UNITS} / {LINES_N}"
+    more = [("price", "sum", f"1 + {text}"), ("over_price", "none", f"SUM(1 + {text}) * 2")]
+    more += [
+        ("ratio", "none", f"ROUND({ratio}, 2)"),
+        ("total", "none", f"ROUND(SUM({Q} / {P}), 2)"),
+    ]
+    result = dbt.export(_model(tmp_path / "a", more=more), LAYERS["chinook"])
+    why = (
+        " rounds a division to a number of digits, and PostgreSQL has no such ROUND for double "
+        "precision, in which the export divides. To keep it, write the cast in the layer: "
+    )
+    warning = (
+        ". The cast can change how the value is rounded, in the layer as well as in the export"
+    )
+    note = f"{text}{why}{PRICED(x, digits)}{warning}"
+    assert _notes(result, "measure price:") == [f"measure price: not exported: {note}"]
+    formula = "a formula, not exported: "
+    assert _notes(result, "measure over_price:") == [f"measure over_price: {formula}{note}"]
+    note = f"ROUND({ratio}, 2){why}{PRICED(ratio, 2)}{warning}"
+    assert _notes(result, "measure ratio:") == [f"measure ratio: {formula}{note}"]
+    metrics = _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
+    assert not {"price", "over_price", "ratio", "total"} & set(metrics)
+
+    result = dbt.export(_model(tmp_path / "b", f"{text} > 0"), LAYERS["chinook"])
+    metrics = _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
+    assert set(metrics) == {"customers_active"}
+    (note,) = _notes(result, "concept dear:")
+    assert note.endswith(f"{PRICED(x, digits)}{warning}")
+
+    # the form that the note advises is exported
+    kept = PRICED(x, digits)
+    result = dbt.export(
+        _model(tmp_path / "c", f"{kept} > 0", [("price", "sum", kept)]), LAYERS["chinook"]
+    )
+    assert "price" in _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
+
+
+def test_a_chain_inside_such_a_cast_is_not_exported(tmp_path: Path) -> None:
+    more = [("price", "sum", PRICED(CHAIN, 2))]
+    result = dbt.export(_model(tmp_path, more=more), LAYERS["chinook"])
+    assert _notes(result, "measure price:") == [f"measure price: not exported: {CHAIN}{WHY}"]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_cast_that_the_note_advises_can_change_the_rounded_number(engine: str) -> None:
+    lines = "(SELECT CAST(14.50 AS DECIMAL(18, 2)) AS p) AS t"
+    found = []
+    for text in ("p / 100", "CAST(p / 100 AS DECIMAL(38, 15))"):
+        sql = compare.render(compare.bind(f"SELECT ROUND({text}, 2) FROM {lines}", {}), engine)
+        found.append(float(_run(engine, sql)[0][0]))
+    assert found == [0.14 if engine == "duckdb" else 0.15, 0.15]
+
+
+@pytest.mark.parametrize(("text", "side"), [(f"{Q} / ~{P} + 1", f"~{P}"), (f"~{Q} / {P}", f"~{Q}")])
+def test_a_side_whose_sign_reads_more_is_not_exported(tmp_path: Path, text: str, side: str) -> None:
+    result = dbt.export(_model(tmp_path, f"{text} > 0"), LAYERS["chinook"])
+    (note,) = _notes(result, "concept dear:")
+    assert note.endswith(f"the engines read more than that after its sign; write ({side})")
+    apart = text.replace(side, f"({side})")
+    result = dbt.export(_model(tmp_path / "b", f"{apart} > 0"), LAYERS["chinook"])
+    assert _notes(result, "concept dear:") == []
+
+
+@pytest.mark.parametrize(
+    ("text", "written"),
+    [
+        ("SAFE_DIVIDE(a, b + 1)", "SAFE_DIVIDE(a, SIGN(1) * (b + 1))"),
+        ("SAFE_DIVIDE(a + 1, '2.5')", "SAFE_DIVIDE((a + 1) * SIGN(1), '2.5')"),
+    ],
+)
+def test_an_argument_of_safe_divide_is_closed(text: str, written: str) -> None:
+    result = dbt._with_fractions(sqlglot.parse_one(text))
+    values = "(SELECT 7 AS a, 3 AS b) AS t"
+    found = duckdb.execute(
+        f"SELECT {result.sql()}, {sqlglot.parse_one(written).sql()} FROM {values}"
+    )
+    row = found.fetchone()
+    assert row is not None
+    assert row[0] == row[1] == pytest.approx(1.75 if "b" in text else 3.2)
+
+
 def test_a_filter_with_a_divisor_that_has_no_clear_end_is_not_exported(tmp_path: Path) -> None:
     result = dbt.export(_model(tmp_path, f"{Q} / NOT {P}"), LAYERS["chinook"])
     metrics = _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
     assert set(metrics) == {"customers_active"}
     assert _notes(result, "concept dear:") == [
         "concept dear: not exported as a filter: the export does not find where a divisor in it "
-        "ends, and PostgreSQL would drop the fraction; write parentheses around each division"
+        "ends, and PostgreSQL would drop the fraction; write parentheses around each division and "
+        "around its divisor"
     ]
 
 

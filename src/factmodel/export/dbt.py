@@ -10,8 +10,8 @@ keeps the rows of the rule (D-061), and one whose rows a join picks through a db
 the join, where MetricFlow cannot make it (D-069), see ``_tables``. A formula measure
 (aggregation ``none``) becomes a derived metric when every aggregate in it is an exported measure
 of the same entity with the same filters. A chain of divisions that ends in a cast to a decimal type
-is not exported (``_of_two_numbers``). Evidence status, hazards and the layer status travel in
-``config.meta``.
+is not exported, nor is a division rounded to a number of digits (``_no_text``). Evidence status,
+hazards and the layer status travel in ``config.meta``.
 
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
 a layer). Round-trip notes (what MetricFlow cannot hold, reported as warnings): a time field
@@ -97,7 +97,7 @@ OPENS = {TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.L_BRACE, TokenType.CA
 CLOSES = {TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.R_BRACE, TokenType.END}
 NO_END = (
     "the export does not find where a divisor in it ends, and PostgreSQL would drop the fraction; "
-    "write parentheses around each division"
+    "write parentheses around each division and around its divisor"
 )
 REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
@@ -151,10 +151,15 @@ def _keeps_its_text(left: exp.Expr, right: exp.Expr) -> bool:
     return any(side.is_type(*exp.DataType.REAL_TYPES) for side in (left, right))
 
 
+def _no_text(tree: exp.Expr) -> str | None:
+    """Why no text keeps the expression on PostgreSQL and on DuckDB, or None."""
+    return _of_two_numbers(tree) or _rounded(tree) or _loose(tree)
+
+
 def _of_two_numbers(tree: exp.Expr) -> str | None:
-    """Why no text keeps the expression: it holds a chain of divisions, ``a / b / CAST(c AS
-    DECIMAL)``, for which the layer can have another number on PostgreSQL than on DuckDB. The note
-    does not advise parentheses around ``a / b``: they can change the number on PostgreSQL."""
+    """A chain of divisions, ``a / b / CAST(c AS DECIMAL)``, for which the layer can have another
+    number on PostgreSQL than on DuckDB. The note does not advise parentheses around ``a / b``:
+    they can change the number on PostgreSQL."""
     for node in tree.find_all(exp.Div):
         if isinstance(node.this, exp.Div) and node.expression.is_type(*DECIMALS):
             return (
@@ -162,6 +167,41 @@ def _of_two_numbers(tree: exp.Expr) -> str | None:
                 "a decimal type, and for that form PostgreSQL and DuckDB can give the layer "
                 "different numbers, so no text keeps its meaning on both"
             )
+    return None
+
+
+def _rounded(tree: exp.Expr) -> str | None:
+    """``ROUND(x, n)`` with a division in x. The export divides in double precision, for which
+    PostgreSQL has no such ROUND; a quotient in NUMERIC can round to another number than that of the
+    layer, and a cast that the export adds can do so on DuckDB. A cast to a decimal type around all
+    of x that the layer has itself is one number for both, so that form is exported."""
+    for node in tree.find_all(exp.Round):
+        x = node.this.unnest()
+        cast = type(x) is exp.Cast and x.is_type(*DECIMALS)
+        if node.args.get("decimals") is None or cast or not x.find(exp.Div, exp.SafeDivide):
+            continue
+        kept = node.copy()
+        kept.set("this", exp.cast(x.copy(), "DECIMAL(38, 15)"))
+        return (
+            f"{node.sql(comments=False)} rounds a division to a number of digits, and PostgreSQL "
+            "has no such ROUND for double precision, in which the export divides. To keep it, "
+            f"write the cast in the layer: {kept.sql(comments=False)}. The cast can change how the "
+            "value is rounded, in the layer as well as in the export"
+        )
+    return None
+
+
+def _loose(tree: exp.Expr) -> str | None:
+    """A side of a division that starts with ``~`` or ``@``. sqlglot reads ``a / ~b + 1`` as
+    ``(a / ~b) + 1``, and both engines as ``a / ~(b + 1)``, so a 1 beside b would regroup it."""
+    for node in tree.find_all(exp.Div):
+        for side in (node.this, node.expression):
+            if isinstance(side, exp.BitwiseNot | exp.Parameter):
+                text = side.sql(comments=False)
+                return (
+                    f"{node.sql(comments=False)} has {text} as a side of a division, and the "
+                    f"engines read more than that after its sign; write ({text})"
+                )
     return None
 
 
@@ -1126,7 +1166,7 @@ def export(model: Model, layer_id: str) -> Export:
                 out.warnings.append(f"measure {measure.id}: reads several entities; not exported")
                 continue
             tree = sqlglot.parse_one(measure.expression)
-            if why := _of_two_numbers(tree):
+            if why := _no_text(tree):
                 out.warnings.append(f"measure {measure.id}: not exported: {why}")
                 continue
             if why := _lost_filter(layer, measure, out):
@@ -1239,7 +1279,7 @@ def _lost_filter(layer: Layer, measure: Measure, out: Export) -> str | None:
     metric would count other rows. The filter gets a note of its own."""
     lost = []
     for cid, predicate in _applied(layer, measure):
-        why = _of_two_numbers(sqlglot.parse_one(predicate))
+        why = _no_text(sqlglot.parse_one(predicate))
         if why is None and _text_with_fractions(predicate) is None:
             why = NO_END
         if why:
@@ -1378,7 +1418,7 @@ def _derived(
             continue
         out.warnings = [w for w in out.warnings if not w.startswith(f"measure {measure.id}:")]
         try:
-            if why := _of_two_numbers(tree) or _lost_filter(layer, measure, out):
+            if why := _no_text(tree) or _lost_filter(layer, measure, out):
                 raise _Refused(why)
             entity = model.entities[measure.grain.entity]
             formula, metrics = _over_metrics(entity, layer, measure, tree, written)

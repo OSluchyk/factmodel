@@ -824,16 +824,20 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "that speaks for the relationship (D-074). A relationship without usable counts is "
         "not checked: a `not checked` line names it for a `reviewed` layer. Equal counts "
         "pass and are no proof by themselves: two source rows and two target rows of one "
-        "key count the same, and each meets two. They prove the promise only together with "
-        "a `fan_out` result in range on the same data. A layer that is not `reviewed` "
-        "passes with counts that contradict it.",
+        "key count the same, and each meets two. They prove the promise only when a "
+        "`fan_out` result on the same data shows at most one target row for each source row"
+        " (`max_fan_out <= 1` or `repeated_rows = 0`). A result that meets its bound only "
+        "by a positive `expected.repeated_rows` proves nothing here. A layer that is not "
+        "`reviewed` passes with counts that contradict it.",
         "Run the `join_match` and `fan_out` probes of the relationship on the same data and"
-        " take both results in. `fact status` names each `one_to_one` relationship that its"
-        " counts contradict, of a draft too, and each one of a layer that could not be "
-        "compared.",
+        " take both results in, and read `max_fan_out` or `repeated_rows` where the "
+        "relationship states `expected.repeated_rows`. `fact status` names each "
+        "`one_to_one` relationship that its counts contradict, of a draft too, and each one"
+        " of a layer that could not be compared.",
     ): [
         f"{ONE_TO_ONE}::test_counts_that_cannot_be_compared_are_named_and_stop_nothing",
         f"{ONE_TO_ONE}::test_equal_counts_where_both_ends_repeat_pass",
+        f"{ONE_TO_ONE}::test_a_stated_allowance_met_by_the_fan_out_proves_nothing",
         f"{ONE_TO_ONE}::test_it_stops_no_true_declaration_and_equal_counts_prove_it_only_with_a_fan_out",
         f"{ONE_TO_ONE}::test_a_draft_is_not_stopped_and_fact_status_names_the_join",
     ],

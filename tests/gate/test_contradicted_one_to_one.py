@@ -26,7 +26,9 @@ from factmodel.core.one_to_one import source_side
 from factmodel.equivalence import harness
 from factmodel.gate.runner import run_gate
 from factmodel.model.loader import LoadIssue, load_model
-from factmodel.probes import build, fingerprint
+from factmodel.model.types import Probe
+from factmodel.probes import build, fingerprint, generate, metrics
+from factmodel.probes.intake import in_range
 from tests.equivalence.test_repeated_reference import LAYER, ROOT, _run, chinook
 from tests.gate.test_roles_of_an_entity import _with_roles
 
@@ -333,7 +335,7 @@ def _measured(source: list[int | None], target: list[int]) -> tuple[dict[str, in
 
 def test_it_stops_no_true_declaration_and_equal_counts_prove_it_only_with_a_fan_out() -> None:
     """Every pair of small tables. A contradiction always has a target row with two source rows.
-    Where no source row meets two target rows (``fan_out`` in range), each such pair is seen."""
+    Where no source row meets two target rows (``max_fan_out`` at most 1), each is seen."""
     unseen = 0
     keys = (None, 1, 2, 3)
     for source in itertools.combinations_with_replacement(keys, 4):
@@ -358,6 +360,33 @@ def test_equal_counts_where_both_ends_repeat_pass(root: Path) -> None:
     assert (of_source, of_target) == (2, 2)
     _counts(root, **counts)
     assert _codes(root) == [] and _not_checked(root) == []
+
+
+def test_a_stated_allowance_met_by_the_fan_out_proves_nothing(root: Path) -> None:
+    """Two source rows and two target rows of one key, with two repeated rows stated (D-056). The
+    generated probes count 2 and 2 and are both in range, and each target row meets two source
+    rows. Only ``max_fan_out`` or ``repeated_rows`` of the result says so."""
+    stated = {"repeated_rows": 2, "reason": "Known."}
+    _declare(root, LINE, "to-invoice", expected=stated)
+    model = load_model(root)
+    docs, _ = generate(model.entities, model.sources, {"chinook-sqlite": "sqlite"})
+    db = sqlite3.connect(":memory:")
+    for name in ("invoice_line", "invoice"):
+        db.execute(f'CREATE TABLE "{model.entities[name].physical_name}" (InvoiceId INTEGER)')
+        db.execute(f'INSERT INTO "{model.entities[name].physical_name}" VALUES (1), (1)')
+    counts: dict[str, int] = {}
+    for doc in docs:
+        if doc["fact"] == JOIN:
+            probe = Probe.model_validate(doc)
+            found = dict(zip(metrics(probe), db.execute(probe.sql).fetchone(), strict=True))
+            assert in_range(probe, found) is True
+            counts |= found
+    db.close()
+    assert (counts["source_rows"], counts["target_rows"]) == (2, 2)
+    assert (counts["orphans_left"], counts["orphans_right"]) == (0, 0)
+    assert (counts["max_fan_out"], counts["repeated_rows"]) == (2, 2)
+    _counts(root, **{key: counts[key] for key in build.JOIN_COUNTS})
+    assert _issues(root) == []
 
 
 def test_the_examples_have_no_new_line() -> None:

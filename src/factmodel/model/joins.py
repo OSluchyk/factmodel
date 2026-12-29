@@ -14,6 +14,8 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ParseError, TokenError
 
+from factmodel.model.same_code import only_same_code
+
 _SIDE = r"[^\s=]+\.[^\s=]+"
 EQUALITY = re.compile(rf"^{_SIDE} = {_SIDE}( AND {_SIDE} = {_SIDE})*$")
 
@@ -207,18 +209,6 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
     return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
 
 
-def _code(node: exp.Expr) -> exp.Expr:
-    """What is left of an operand without what keeps a code the same code: parentheses, upper
-    or lower case, spaces trimmed, a cast to text of any length. ``CAST(x AS CHAR(2))`` and
-    ``TRIM(TRAILING '0' FROM x)`` compute another code, so they stay."""
-    while True:
-        text = isinstance(node, exp.Cast) and node.to.sql() in ("TEXT", "VARCHAR")
-        trim = isinstance(node, exp.Trim) and node.expression is None
-        if not (text or trim or isinstance(node, exp.Paren | exp.Upper | exp.Lower)):
-            return node
-        node = node.this
-
-
 def not_one_field(text: str, source: str, target: str) -> str | None:
     """Why a hierarchy cannot be read over one field that holds the code of the child and of
     the parent, as a rollup reads it (D-020); None when it can.
@@ -240,13 +230,7 @@ def not_one_field(text: str, source: str, target: str) -> str | None:
                 "the one grain field of a rollup cannot stand for both the parent and the child"
             )
     # in the plain form each condition holds a field against a field
-    if not plain and not any(
-        isinstance(part, exp.EQ | exp.NullSafeEQ)
-        and isinstance(left := _code(part.this), exp.Column)
-        and isinstance(right := _code(part.expression), exp.Column)
-        and {left.table, right.table} == {source, target}
-        for part in _conjuncts(_tree(text))
-    ):
+    if not plain and not only_same_code(condition(text, source, target, "c", "p")):
         return None
     return (
         "the hierarchy holds a code against itself once the one grain field of a rollup stands "

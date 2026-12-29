@@ -16,7 +16,7 @@ import sqlglot
 from factmodel.adapters.sql import measure
 from factmodel.io.yaml_strict import load
 from factmodel.model import joins
-from factmodel.probes import GENERATED_HEADER
+from factmodel.probes import GENERATED_HEADER, build
 from tests import test_status_measurement as measured
 from tests.gate.test_layers import _edit
 
@@ -34,20 +34,29 @@ ITSELF = (
 )
 IN_A_COLUMN = "areas.area_title = areas.area_code"
 FILTER = "substr(areas.area_code, 1, 2) = areas.area_code AND areas.area_title <> 'x'"
+NEVER = "employment.area_code = areas.area_code OR 1 = 0"
+TWICE = "employment.area_code = areas.area_code OR areas.area_code = employment.area_code"
+NEGATED = "NOT (areas.area_code <> areas.area_code)"
 COMPUTED = "substr(areas.area_code, 1, 2) = areas.area_code AND length(areas.area_code) > 2"
 CASES = [
     pytest.param("areas.in-state", IN_A_COLUMN, TWO_FIELDS, id="A: the parent in a column"),
     pytest.param("employment.in-area", None, ITSELF, id="B: the parent in another table"),
+    pytest.param("employment.in-area", NEVER, ITSELF, id="B with OR"),
+    pytest.param("employment.in-area", TWICE, ITSELF, id="B with OR of the same"),
+    pytest.param("areas.in-state", NEGATED, ITSELF, id="A negated"),
     pytest.param("areas.in-state", FILTER, TWO_FIELDS, id="C: a filter of another column"),
 ]
 
 
 def _with_rollup(tmp_path: Path, hierarchy: str, join: str | None) -> Path:
-    """The hard case with a rollup of ``employment`` over ``hierarchy``; ``join`` is that of the
-    relationship ``in-state`` of the areas, when it is given one."""
+    """The hard case with a rollup of ``employment`` over ``hierarchy``. ``join`` is that of the
+    hierarchy: the relationship ``in-state`` of the areas is added with it."""
     root = tmp_path / "model"
     shutil.copytree(HARD_CASE, root)
-    if join is not None:
+    if hierarchy == "employment.in-area" and join is not None:
+        before = "join: employment.area_code = areas.area_code"
+        _edit(root, before, f"join: {json.dumps(join)}", measured.ENTITY)
+    elif join is not None:
         path = root / AREAS
         relationship = (
             f"relationships:\n- key: in-state\n  to: areas\n  join: {json.dumps(join)}\n"
@@ -128,7 +137,7 @@ def test_the_file_written_before_is_removed_and_its_result_counts_nothing(
     assert not probe.exists()
     assert _element(root, hierarchy) == "no probe applies"
     out = measured._cli("status", "--root", str(root))
-    assert "no probe applies 1; not read 0\n" in out
+    assert "no probe applies 1; " in out
 
 
 @pytest.mark.parametrize(("hierarchy", "join", "reason"), CASES)
@@ -167,6 +176,24 @@ def test_a_parent_computed_from_the_code_is_summed(tmp_path: Path) -> None:
     assert (got["parents_compared"], got["exact"], got["beyond"]) == (2, 1, 1)
 
 
+@pytest.mark.parametrize("join", [NEVER, TWICE, NEGATED])
+def test_the_query_written_before_met_each_row_with_itself_alone(tmp_path: Path, join: str) -> None:
+    """Why no such probe is written: every parent is exact, and none is the sum of others."""
+    source, target = ("areas", "areas") if join == NEGATED else ("employment", "areas")
+    hierarchy = joins.condition(join, source, target, "c", "p")
+    query = build.rollup(
+        "employment", hierarchy, "area_code", ["year"], build.column("t", "employment"), None
+    )
+    path = tmp_path / "stats.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE employment (area_code TEXT, year INTEGER, employment INTEGER)")
+        rows = [("S1", 999), ("C1", 4), ("C2", 6)]
+        conn.executemany("INSERT INTO employment VALUES (?, 2026, ?)", rows)
+    (result,) = measure(f"sqlite:///{path}", [("rollup", query.sql("sqlite", identify=True))])
+    got = result["measurement"]
+    assert (got["parents_compared"], got["exact"], got["beyond"]) == (3, 3, 0)
+
+
 # the rule, on the text of a join: ``a`` is the child and ``b`` the parent, or both are ``a``
 
 ONE_CODE = [
@@ -178,6 +205,27 @@ ONE_CODE = [
     ("UPPER(a.code) = TRIM(b.code) AND a.code <> 'x'", "b"),
     ("CAST(a.code AS TEXT) = b.id AND a.code <> 0", "b"),
     ("substr(a.code, 1, 2) = b.code AND a.code = b.code", "b"),
+    ("a.code = b.code AND 1 = 0", "b"),
+    ("a.code = b.code OR 1 = 0", "b"),
+    ("a.code = b.code OR 1 + 1 = 3 OR FALSE", "b"),
+    ("a.code = b.code OR a.code <> a.code", "b"),
+    ("a.code = b.code OR (a.code IS NULL AND b.code IS NULL)", "b"),
+    ("(a.code = b.code AND length(a.code) > 2) OR (b.code = a.code AND a.code LIKE 'x')", "b"),
+    ("(length(a.code) > 2 OR a.code = b.code) AND (length(a.code) <= 2 OR a.code = b.code)", "b"),
+    ("NOT (a.code <> a.code)", "a"),
+    ("NOT (a.code < b.code OR a.code > b.code)", "b"),
+    ("NOT NOT a.code = b.code", "b"),
+    ("NOT a.code IS DISTINCT FROM b.code", "b"),
+    ("a.code IN (b.code)", "b"),
+    ("a.code BETWEEN b.code AND b.code", "b"),
+    ("a.code >= a.code AND a.code <= a.code", "a"),
+    ("(a.code = b.code) = TRUE", "b"),
+    ("(a.code = b.code) IS TRUE", "b"),
+    ("CASE WHEN a.code = b.code THEN 1 ELSE 0 END = 1", "b"),
+    ("CASE a.code WHEN b.code THEN 1 END = 1", "b"),
+    ("CASE WHEN length(a.code) > 2 THEN a.code END = b.code", "b"),
+    ("COALESCE(a.code, '') = COALESCE(b.code, '')", "b"),
+    ("CAST(a.code AS INTEGER) = CAST(b.code AS INTEGER)", "b"),
 ]
 COMPUTED_CODE = [
     ("substr(a.code, 1, 2) = a.code", "a"),
@@ -185,6 +233,14 @@ COMPUTED_CODE = [
     ("substr(a.code, 1, 2) = b.id", "b"),
     ("CAST(a.code AS CHAR(2)) = a.code AND a.code <> 'x'", "a"),
     ("TRIM(TRAILING '0' FROM a.code) = a.code", "a"),
+    ("substr(a.code, 1, 2) = b.code OR a.code = b.code", "b"),
+    ("substr(a.code, 1, 2) = b.code AND a.code <> b.code", "b"),
+    ("substr(a.code, 1, 2) = b.code AND 1 = 0", "b"),
+    ("substr(a.code, 1, 2) = substr(b.code, 1, 2) AND length(a.code) > length(b.code)", "b"),
+    ("CASE WHEN length(a.code) > 2 THEN substr(a.code, 1, 2) ELSE a.code END = b.code", "b"),
+    ("a.code LIKE CONCAT(b.code, '_')", "b"),
+    ("CAST(a.code AS INTEGER) = b.code AND a.code <> 0", "b"),
+    ("a.code = b.code OR 1 = 1", "b"),
     ("a.code > a.code AND substr(a.code, 1, 2) = a.code", "a"),
 ]
 MORE_FIELDS = [

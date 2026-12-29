@@ -38,6 +38,16 @@ FACT_KEYS = ("evidence", "retirement_evidence")
 OF_THE_TEXT = frozenset({"join_match", "fan_out", "value_set", "current_row_ties", "rollup"})
 
 
+# where an entity writes the fact each of them measures
+SECTION = {
+    "join_match": "relationships",
+    "fan_out": "relationships",
+    "rollup": "relationships",
+    "value_set": "fields",
+    "current_row_ties": "entity",
+}
+
+
 def evidence_lists(
     node: Any, location: list[str | int]
 ) -> Iterator[tuple[list[str | int], list[str]]]:
@@ -62,26 +72,32 @@ class Place:
 
     facts: frozenset[str] = frozenset()
     entities: frozenset[str] = frozenset()
+    section: str = ""  # the part of an entity the list is in; none for another document
 
 
 def place(data: Any, location: list[str | int]) -> Place:
-    """The place of the list of citations at ``location`` of a document."""
+    """The place of the list of citations at ``location`` of a document, which may not have the
+    shape the schema asks for: the stage reads such a file too."""
     if not isinstance(data, dict):
         return Place()
     if data.get("kind") != "entity":
-        refs = [*(data.get("about") or []), *(data.get("applies_to") or [])]
-        facts = frozenset(ref for ref in refs if isinstance(ref, str))
+        lists = [data.get("about"), data.get("applies_to")]
+        facts = frozenset(
+            ref for refs in lists if isinstance(refs, list) for ref in refs if isinstance(ref, str)
+        )
         return Place(facts, frozenset(ref.partition(".")[0] for ref in facts))
-    eid = str(data.get("id"))
-    head, part = location[0], None
-    if head == "relationships":
-        part = data[head][location[1]].get("key")
-    elif head == "fields":
-        node = data[head][location[1]]
-        part = node.get("path") or node.get("name")
-    elif head == "anchor_reference":
-        part = data[head].get("field")
-    return Place(frozenset({eid if part is None else f"{eid}.{part}"}), frozenset({eid}))
+    eid, section = str(data.get("id")), str(location[0])
+    node = data.get(section)
+    if isinstance(node, list) and len(location) > 1 and isinstance(location[1], int):
+        node = node[location[1]]
+    names = {"relationships": ("key",), "fields": ("path", "name"), "anchor_reference": ("field",)}
+    if section not in names:
+        return Place(frozenset({eid}), frozenset({eid}), "entity")
+    parts = [node.get(name) for name in names[section]] if isinstance(node, dict) else []
+    part = next((part for part in parts if isinstance(part, str)), None)
+    if part is None:
+        return Place(frozenset(), frozenset({eid}))
+    return Place(frozenset({f"{eid}.{part}"}), frozenset({eid}), section)
 
 
 @dataclass(frozen=True)
@@ -125,6 +141,7 @@ NO_FACT = "no fact of the model has a generated probe of this ID, so nothing say
 NO_DIALECT = "the entity has no SQL dialect, so no probe can be made to compare it with"
 KEY_GONE = "the key gets no probe now"
 SHARED = "it holds for some of the facts whose probes have this ID, and not for all: {}"
+ELSEWHERE = "it measured {}, and it is cited on {}"
 LEFT_OUT = "a file of the model does not load or repeats an ID"
 
 
@@ -165,7 +182,7 @@ class Citations:
                 docs, skipped = generate(
                     model.entities, model.sources, self.dialect_of, layers=model.layers
                 )
-            except (joins.JoinError, sqlglot.errors.SqlglotError, ValueError) as error:
+            except (joins.JoinError, sqlglot.errors.SqlglotError, ValueError, IndexError) as error:
                 self.stopped = f"fact probe generate stops: {error}"
         self.now = {
             (doc["id"], doc["fact"], ""): Probe.model_validate(doc)
@@ -321,7 +338,23 @@ class Citations:
             return next((v for v in outdated if v.gone is None), outdated[0])
         if outdated:
             return NotJudged(record.id, pid, SHARED.format(", ".join(map(str, facts))))
-        return next((v for v in verdicts if v is not None), None)
+        found = next((v for v in verdicts if v is not None), None)
+        return found or self._elsewhere(record, pid, where)
+
+    def _elsewhere(self, record: EvidenceRecord, pid: str, where: Place) -> NotJudged | None:
+        """A record that holds for the fact it measured, cited on another fact of the same sort:
+        a relationship that was copied or renamed keeps the citations of the first."""
+        held = self.model.probes.get(pid)
+        if pid in self.by_hand:
+            return None
+        measured = {fact.fact: fact.kind for fact in self.facts.get(pid, [])}
+        if not measured and held is not None:
+            measured = {held.fact: held.probe_kind}
+        kinds = {SECTION.get(kind) for kind in measured.values()}
+        if where.section not in kinds or where.facts & measured.keys():
+            return None
+        text = ELSEWHERE.format(", ".join(sorted(measured)), ", ".join(sorted(where.facts)))
+        return NotJudged(record.id, pid, text)
 
     def outdated(self, refs: Iterable[str], where: Place) -> list[Outdated]:
         """The records of one list of citations that the fact may not rest on: a record of a

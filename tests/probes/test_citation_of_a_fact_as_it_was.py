@@ -335,6 +335,50 @@ def test_a_relationship_does_not_stand_for_another_with_the_same_probe_id(
 
 
 @each_state
+@pytest.mark.parametrize("twin", ["to_genre", "to-genre"])
+def test_a_citation_that_moved_to_another_relationship_is_listed(
+    tmp_path: Path, twin: str, state: str
+) -> None:
+    """``to-genre`` was renamed and changed, and another relationship has its probe ID now."""
+    root = _chinook(tmp_path, ONE_SIDED)
+    _twin(root, GENRE)
+    doc = load(root / TRACK).data
+    keys = {"to-genre": "genre-of", "to_genre": twin}
+    for rel in doc["relationships"]:
+        rel["key"] = keys.get(rel["key"], rel["key"])
+    (root / TRACK).write_text(dump(doc), encoding="utf-8")
+    STATES[state](root)
+    assert _issues(root) == ()
+    of_the_twin = f"it measured track.{twin}, and it is cited on track.genre-of"
+    assert status(root).not_judged == [
+        f"{ref} of probe {pid}: {of_the_twin}"
+        for ref, pid in ((FAN, OF_THE_JOIN[1]), (MATCH, OF_THE_JOIN[0]))
+    ]
+
+
+@pytest.mark.parametrize(
+    ("section", "value"),
+    [
+        ("relationships", {"key": "to-genre", "evidence": [MATCH]}),
+        ("relationships", [[{"evidence": [MATCH]}]]),
+        ("relationships", [{"key": ["x"], "evidence": [MATCH]}]),
+        ("fields", {"evidence": [MATCH]}),
+        ("anchor_reference", [{"field": "TrackId", "evidence": [MATCH]}]),
+        ("evidence", {"evidence": [MATCH]}),
+        ("id", ["x"]),
+    ],
+)
+def test_a_file_of_another_shape_does_not_stop_the_stage(
+    tmp_path: Path, section: str, value: Any
+) -> None:
+    root = _chinook(tmp_path, GENRE)
+    doc = load(root / TRACK).data
+    doc[section] = value
+    (root / TRACK).write_text(dump(doc), encoding="utf-8")
+    assert _issues(root) == ()
+
+
+@each_state
 def test_the_other_relationship_keeps_its_own_measurement(tmp_path: Path, state: str) -> None:
     """``to-genre`` changed and cites nothing; ``to_genre`` cites the record of its own query."""
     root = _chinook(tmp_path, ONE_SIDED)

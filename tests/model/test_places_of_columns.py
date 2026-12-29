@@ -27,6 +27,8 @@ from factmodel.model import joins
         ("a.x-y = a.z", [("a.x-y", "a", "x-y"), ("a.z", "a", "z")]),
         ("a.x:y = a.@z", [("a.x:y", "a", "x:y"), ("a.@z", "a", "@z")]),
         ("a.x = a.pct(90)", [("a.x", "a", "x"), ("a.pct(90)", "a", "pct(90)")]),
+        ("a.x = coalesce(abs(1),a.y)", [("a.x", "a", "x"), ("a.y", "a", "y")]),
+        ("a.x = a.y::varchar(5)", [("a.x", "a", "x"), ("a.y", "a", "y")]),
         ("a.x = lower(trim(a.y))", [("a.x", "a", "x"), ("a.y", "a", "y")]),
         ("a.x# = a.y#", [("a.x#", "a", "x#"), ("a.y#", "a", "y#")]),
         ("a.select = a.from", [("a.select", "a", "select"), ("a.from", "a", "from")]),

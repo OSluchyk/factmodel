@@ -129,8 +129,8 @@ def _condition(predicate: str) -> str:
     conditions beside it, and a comment or a semicolon would cut them off."""
     try:
         parsed = sqlglot.parse(predicate)
-    except sqlglot.ParseError:
-        return predicate  # two fields compared, one with a name such as select
+    except sqlglot.errors.SqlglotError:
+        return predicate  # two fields compared, one with a name SQL does not read
     statements = [s for s in parsed if s and not isinstance(s, exp.Semicolon)]
     if len(statements) != 1 or isinstance(statements[0], exp.Alias):
         raise ValueError(f"the predicate {predicate!r} is not one condition")

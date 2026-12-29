@@ -207,10 +207,14 @@ ONE_CODE = [
     ("a.code = b.code AND REGEXP_LIKE(a.code, 'x')", "b"),
     # OR
     ("a.code = b.code OR 1 = 0", "b"),
-    ("a.code = b.code OR 'a' > 'b'", "b"),
+    ("a.code = b.code OR 1 = 0.5", "b"),
+    ("a.code = b.code OR 1 = -1", "b"),
+    ("a.code = b.code OR 2 * 3 - 1 < 5", "b"),
+    ("a.code = b.code OR 3 BETWEEN 4 AND 5", "b"),
     ("a.code = b.code OR 'a' = 'b'", "b"),
     ("a.code = b.code OR 1 + 1 = 3 OR FALSE", "b"),
     ("a.code = b.code OR NULL", "b"),
+    ("a.code = b.code OR NULL IS NOT NULL", "b"),
     ("a.code = b.code OR a.code <> a.code", "b"),
     ("a.code = b.code OR (a.code IS NULL AND b.code IS NULL)", "b"),
     ("(a.code = b.code AND length(a.code) > 2) OR (b.code = a.code AND a.code LIKE 'x')", "b"),
@@ -232,6 +236,12 @@ ONE_CODE = [
     ("(a.code = b.code) IS TRUE", "b"),
     ("(a.code = b.code) = 1", "b"),
     ("COALESCE(a.code = b.code, FALSE)", "b"),
+    ("CASE WHEN a.code = b.code THEN 'Y' ELSE 'N' END = 'Y'", "b"),
+    ("CASE WHEN a.code = b.code THEN '1' ELSE '0' END = '1'", "b"),
+    # a null stands for a constant, and every code meets itself
+    ("COALESCE(a.code, '') = COALESCE(b.code, '')", "b"),
+    ("COALESCE(a.code, '') = COALESCE(a.code, '')", "a"),
+    ("COALESCE(a.code, 'US') = b.code", "b"),
     ("CASE WHEN a.code = b.code THEN 1 ELSE 0 END = 1", "b"),
     ("CASE a.code WHEN b.code THEN 1 END = 1", "b"),
     ("CASE WHEN length(a.code) > 2 THEN a.code END = b.code", "b"),
@@ -250,7 +260,16 @@ COMPUTED_CODE = [
     ("CASE WHEN length(a.code) > 2 THEN substr(a.code, 1, 2) ELSE a.code END = b.code", "b"),
     ("a.code LIKE CONCAT(b.code, '_')", "b"),
     ("a.code = b.code OR 1 = 1", "b"),
-    ("a.code = b.code OR 'us' = 'US'", "b"),  # equal in some collations
+    # true on some engine or in some collation
+    ("a.code = b.code OR 'us' = 'US'", "b"),
+    ("a.code = b.code OR '01' = '1'", "b"),
+    ("a.code = b.code OR 'a-b' = 'ab'", "b"),
+    ("a.code = b.code OR NOT 'aa' < 'b'", "b"),
+    ("a.code = b.code OR 1 = '1'", "b"),
+    ("a.code = b.code OR 2 IS TRUE", "b"),
+    ("a.code = b.code OR 3 BETWEEN SYMMETRIC 5 AND 1", "b"),
+    ("a.code = b.code OR 0.1 + 0.2 <> 0.3", "b"),
+    ("a.code = b.code OR NOT length(a.code) IS NOT DISTINCT FROM 9", "b"),
     ("a.code > a.code AND substr(a.code, 1, 2) = a.code", "a"),
     # a column held against itself is no comparison of the ends
     ("a.code = a.code AND substr(a.code, 1, 2) = b.code AND length(a.code) > 2", "b"),
@@ -261,13 +280,14 @@ COMPUTED_CODE = [
     ("CAST(a.code AS INTEGER) = CAST(b.code AS INTEGER) AND length(a.code) > length(b.code)", "b"),
     ("TRIM(a.code) = a.code AND length(a.code) > length(a.code)", "a"),
     ("UPPER(a.code) = b.code AND a.code <> b.code", "b"),
-    ("COALESCE(a.code, 'US') = b.code", "b"),  # a null code belongs to US
+    ("(a.code = b.code AND length(a.code) = 9) OR (a.code IS NULL AND b.code = 'US')", "b"),
     ("CASE a.code WHEN 'C1' THEN 'S1' ELSE a.code END = b.code", "b"),
 ]
-# a function hides the equality: the probe is written, as VOCABULARY.md says
+# a function or another operator hides the equality: the probe is written, as VOCABULARY.md says
 NOT_FOUND = [
     ("UPPER(a.code) = b.code", "b"),
     ("a.code || '' = b.code", "b"),
+    ("(a.code, 1) = (b.code, 1)", "b"),
     ("REPLACE(a.code, '-', '') = REPLACE(b.code, '-', '')", "b"),
 ]
 MORE_FIELDS = [
@@ -293,6 +313,13 @@ def test_a_long_list_of_codes_is_judged() -> None:
     listed = f"(a.code <> b.code AND a.code NOT IN ({codes}))"
     assert joins.not_one_field(f"NOT (a.code <> b.code OR a.code IN ({codes}))", "a", "b")
     assert joins.not_one_field(f"substr(a.code, 1, 2) = b.code AND {listed}", "a", "b") is None
+
+
+def test_a_long_chain_ends_in_no_traceback() -> None:
+    assert joins.not_one_field("a.code" + " || ''" * 600 + " = b.code", "a", "b") is None
+    ones = " + ".join(["1"] * 400)
+    assert joins.not_one_field(f"a.code = b.code OR {ones} = 0", "a", "b") == ITSELF
+    joins.not_one_field("(a.code = b.code)" + " = TRUE" * 900, "a", "b")  # proven or not
 
 
 @pytest.mark.parametrize(("join", "target"), MORE_FIELDS)

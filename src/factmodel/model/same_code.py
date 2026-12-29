@@ -6,18 +6,20 @@ the logic of the condition proves it, whatever the data: ``c.x = p.x OR 1 = 0``,
 ``c.x IN (p.x)``. The condition is evaluated, with the three values of SQL, for each way in which
 two codes can stand to each other, and the result is every value it may have. What a function gives
 is not known, so it may be anything: a parent computed from a code is never taken for the code.
+
+A null beside a code is let pass where every code meets itself, as in ``COALESCE(c.x, '') =
+COALESCE(p.x, '')``: each parent is still among its own children, so no such hierarchy is right.
 """
 
+import re
 from collections.abc import Iterable
 from decimal import Decimal
 from enum import Enum
 
 from sqlglot import exp
-from sqlglot.optimizer.simplify import simplify
 
 # how the code of the child stands to that of the parent
-_SAME = ("equal", "both null")
-_OTHER = ("below", "above", "child null", "parent null")
+_NULL_BESIDE_A_CODE = ("child null", "parent null")
 
 
 class _Name(Enum):
@@ -31,6 +33,18 @@ class _Name(Enum):
 _CHILD, _PARENT, _UNKNOWN = _Name.CHILD, _Name.PARENT, _Name.UNKNOWN
 _Value = _Name | str | Decimal | bool | None
 _Values = frozenset[_Value]
+_COMPARISONS = (
+    exp.EQ
+    | exp.NEQ
+    | exp.LT
+    | exp.GTE
+    | exp.GT
+    | exp.LTE
+    | exp.Is
+    | exp.NullSafeEQ
+    | exp.NullSafeNEQ
+)
+_NUMBER = re.compile(r"(?=.{1,15}$)\d+(\.\d*)?|\.\d{1,14}")
 _ANY_TRUTH: _Values = frozenset({True, False, None})
 _NOT_KNOWN: _Values = frozenset({_UNKNOWN})
 # more values than this, as of a long CASE, are taken as not known
@@ -39,11 +53,20 @@ _MOST_VALUES = 20
 
 def only_same_code(condition: exp.Expr) -> bool:
     """Whether the condition, or a part of its ``AND``, can hold for two equal codes and for no
-    two others. Every column is the code of the end its table names, ``c`` or ``p``."""
-    return any(
-        any(True in _truth(part, state) for state in _SAME)
-        and not any(True in _truth(part, state) for state in _OTHER)
-        for part in [condition, *_parts(condition, exp.And)]
+    two others. Every column is the code of the end its table names, ``c`` or ``p``. False for a
+    condition nested too deep to read."""
+    try:
+        return any(_only_same(part) for part in [condition, *_parts(condition, exp.And)])
+    except RecursionError:
+        return False
+
+
+def _only_same(condition: exp.Expr) -> bool:
+    equal = _truth(condition, "equal")
+    if True not in equal or any(True in _truth(condition, s) for s in ("below", "above")):
+        return False
+    return equal == {True} or not any(
+        True in _truth(condition, state) for state in _NULL_BESIDE_A_CODE
     )
 
 
@@ -108,7 +131,7 @@ def _values(node: exp.Expr, state: str) -> _Values:
 
 def _comparison(node: exp.Expr, state: str) -> _Values | None:
     """The truth of a comparison; None for another expression."""
-    if not isinstance(node, exp.Binary):
+    if not isinstance(node, _COMPARISONS):
         return None
     left, right = _values(node.this, state), _values(node.expression, state)
     if isinstance(node, exp.EQ):
@@ -125,24 +148,39 @@ def _comparison(node: exp.Expr, state: str) -> _Values | None:
         return _not(_below(right, left, state))
     if isinstance(node, exp.Is | exp.NullSafeEQ):
         return _same(left, right, state)
-    if isinstance(node, exp.NullSafeNEQ):
-        return _not(_same(left, right, state))
-    return None
+    return _not(_same(left, right, state))
 
 
 def _constant(node: exp.Expr) -> _Values:
-    if not node.find(exp.Column):
-        node = simplify(node.copy())
     if isinstance(node, exp.Null):
         return frozenset({None})
     if isinstance(node, exp.Boolean):
         return frozenset({bool(node.this)})
-    if isinstance(node, exp.Literal):
-        if node.is_string:
-            return frozenset({str(node.this)})
-        if str(node.this).isdecimal():
-            return frozenset({Decimal(node.this)})
-    return _NOT_KNOWN
+    if isinstance(node, exp.Literal) and node.is_string:
+        return frozenset({str(node.this)})
+    number = _arithmetic(node)
+    return _NOT_KNOWN if number is None else frozenset({number})
+
+
+def _arithmetic(node: exp.Expr) -> Decimal | None:
+    """A number as every engine reads it: of at most 15 digits, and a sum, a difference or a
+    product only of whole ones."""
+    node = node.unnest()
+    if isinstance(node, exp.Literal) and _NUMBER.fullmatch(str(node.this)):
+        return Decimal(node.this)
+    if isinstance(node, exp.Neg):
+        number = _arithmetic(node.this)
+        return None if number is None else -number
+    if not isinstance(node, exp.Add | exp.Sub | exp.Mul):
+        return None
+    left, right = _arithmetic(node.this), _arithmetic(node.expression)
+    if left is None or right is None or left % 1 or right % 1:
+        return None
+    if isinstance(node, exp.Mul):
+        out = left * right
+    else:
+        out = left + right if isinstance(node, exp.Add) else left - right
+    return out if abs(out) < 10**9 else None
 
 
 def _case(node: exp.Case | exp.If, state: str) -> _Values:
@@ -188,6 +226,8 @@ def _same(left: _Values, right: _Values, state: str) -> _Values:
                 out |= {True, False}
             elif a is None or b is None:
                 out.add(a is None and b is None)
+            elif isinstance(a, bool) is not isinstance(b, bool):
+                out |= {True, False}  # 2 IS TRUE holds, and 2 = TRUE does not
             else:
                 out |= _equal_one(a, b, state)
     return frozenset(out)
@@ -204,8 +244,9 @@ def _equal_one(a: _Value, b: _Value, state: str) -> _Values:
     if isinstance(a, _Name) or isinstance(b, _Name) or type(a) is not type(b):
         return frozenset({True, False})
     if a != b and isinstance(a, str) and isinstance(b, str):
-        # a collation may take upper and lower case, or a space at the end, as no difference
-        plain = f"{a}{b}".isascii() and a.strip().lower() != b.strip().lower()
+        # a collation may pass over case, spaces, signs and zeros in front, not over a letter
+        plain = f"{a}{b}".isascii() and a.lower() != b.lower()
+        plain = plain and (f"{a}{b}".isalpha() or (len(a) == len(b) == 1 and f"{a}{b}".isalnum()))
         return frozenset({False}) if plain else frozenset({True, False})
     return frozenset({a == b})
 
@@ -220,10 +261,7 @@ def _below_one(a: _Value, b: _Value, state: str) -> _Values:
     a, b = _number(a), _number(b)
     if isinstance(a, Decimal) and isinstance(b, Decimal):
         return frozenset({a < b})
-    if isinstance(a, str) and isinstance(b, str):
-        letters = f"{a}{b}"  # every collation has the letters of one case in one order
-        if a == b or (letters.isascii() and letters.isalpha() and letters.islower()):
-            return frozenset({a < b})
+    # the order of two texts depends on the collation
     return frozenset({True, False})
 
 

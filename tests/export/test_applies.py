@@ -11,7 +11,9 @@ from typing import Any
 import duckdb
 import pytest
 import yaml
+from typer.testing import CliRunner
 
+from factmodel.cli import app
 from factmodel.export import Export, dbt, ossie
 from factmodel.model.loader import load_model
 from tests.export.test_dbt_joins import _copy, _notes, _parse
@@ -31,6 +33,10 @@ def _metrics(result: Export) -> dict[str, dict[str, Any]]:
 def _find(data: dict[str, Any], part: str, name: str) -> dict[str, Any]:
     found: dict[str, Any] = next(x for x in data[part] if x["id"] == name)
     return found
+
+
+def _check(root: Path) -> str:
+    return CliRunner().invoke(app, ["check", "--root", str(root)]).output
 
 
 def _not_applied(result: Export) -> list[str]:
@@ -76,8 +82,8 @@ def test_a_concept_that_is_a_default_filter_too_is_applied_once(tmp_path: Path) 
         ),
         (
             {},
-            {"predicate": '"qtrly"."oty_disclosure_code" IS NULL'},
-            "it does not write each field as <entity>.<field>, with no quotes and no spaces",
+            {"predicate": "qtrly.area_fips <> '{{ area }}'"},
+            "dbt would read its braces as Jinja",
         ),
     ],
 )
@@ -128,18 +134,54 @@ def test_a_predicate_with_or_is_one_condition_of_the_filter(tmp_path: Path) -> N
             "qtrly.oty_disclosure_code /* qtrly.qtr */ IS NULL",
             "{{ Dimension('qtrly__oty_disclosure_code') }} /* qtrly.qtr */ IS NULL",
         ),
+        (
+            "qtrly.area_fips = 'qtrly.area_fips'",
+            "{{ Dimension('qtrly__area_fips') }} = 'qtrly.area_fips'",
+        ),
+        (
+            '"qtrly"."area_fips" = qtrly . own_code',
+            "{{ Dimension('qtrly__area_fips') }} = {{ Dimension('qtrly__own_code') }}",
+        ),
+        (
+            'qtrly.area_fips("qtrly"."oty_disclosure_code") IS NULL',
+            "qtrly.area_fips({{ Dimension('qtrly__oty_disclosure_code') }}) IS NULL",
+        ),
+        (
+            "qtrly.trim(qtrly . area_fips) IS NULL",
+            "qtrly.trim({{ Dimension('qtrly__area_fips') }}) IS NULL",
+        ),
+        (
+            "qtrly.oty_disclosure_code IS NULL;",
+            "{{ Dimension('qtrly__oty_disclosure_code') }} IS NULL",
+        ),
     ],
 )
-def test_the_filter_names_a_dimension_for_a_column_and_keeps_a_literal(
+def test_the_filter_names_a_dimension_for_a_column_and_for_nothing_else(
     tmp_path: Path, predicate: str, condition: str
 ) -> None:
     def layer(data: dict[str, Any]) -> None:
         _find(data, "concepts", "disclosed_oty")["predicate"] = predicate
 
-    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    model = _copy(tmp_path, "qcew", layer=layer)
+    assert "bad_" not in _check(tmp_path / "qcew")
+    result = dbt.export(model, LAYER)
     assert _metrics(result)[OTY]["filter"] == f"({DISCLOSED}) AND ({condition})"
     assert _not_applied(result) == []
     _parse(result, "qcew", tmp_path)
+
+
+def test_a_default_filter_with_a_function_is_exported_where_no_measure_has_the_key(
+    tmp_path: Path,
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        del _find(data, "measures", OTY)["applies"]
+        _find(data, "concepts", "disclosed")["predicate"] = (
+            "qtrly.trim(qtrly.disclosure_code) IS NULL"
+        )
+
+    metrics = _metrics(dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER))
+    condition = "qtrly.trim({{ Dimension('qtrly__disclosure_code') }}) IS NULL"
+    assert {metrics[name]["filter"] for name in ("employment_month3", OTY)} == {condition}
 
 
 @pytest.mark.parametrize(

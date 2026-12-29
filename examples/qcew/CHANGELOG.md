@@ -2,7 +2,7 @@
 
 Newest first. Every entry says why, not only what.
 
-## 2026-12-28 - The over-the-year measure names its predicate
+## 2026-12-29 - The over-the-year measure names its predicate
 
 **Why.** The layer could not say which predicate goes with `oty_employment_change`, so the consumer kept the pair in its code and the dbt export did not know of it: its metric counted a withheld change as 0. FactModel now has a key for it (`applies`, D-071, schemas 2.7.0).
 
@@ -12,7 +12,17 @@ Newest first. Every entry says why, not only what.
 - `factmodel.yaml`: `schema_version` 2.7.0.
 - `.claude/skills/layer-build` and `model-lookup`: copied from the framework, which describes the key.
 - `equivalence/accepted.json`, `equivalence/last-run.json`, `generated/equivalence-employment-wages.md`: the run on the seed made and accepted again, because the layer and the consumer changed (D-027). The outcomes are the same: 40 pass, 3 error (the known gaps). The run on the published rows is not made again and is from before this change.
-- `scripts/reproduce.sh`: the seeded run is dated 2026-12-28.
+- `scripts/reproduce.sh`: the seeded run is dated 2026-12-29.
+
+## 2026-12-29 - A cell with no record is no longer 0 establishments
+
+**Why.** A row with `disclosure_code` `-` is no record for its quarter (F-0002), and every measure column on it holds 0, the establishment count too. `establishments` returned that 0 with nothing beside it, so a consumer read it as a published count; 30 disclosed rows do hold a published 0.
+
+- `semantic/employment-wages/layer.yaml`: a concept `no_record`, a measure `no_record_cells` that counts such rows, and `establishments` reads one as no value and names `no_record_cells` as its companion. The answer of `establishments` gains a column; the count of a record, withheld or not, is the same. The companion stands here on a measure with `suppressed: include` and counts rows that are no record, not withheld cells. The measures with `suppressed: exclude` do not change: for such a row they still give no value and 0 withheld cells.
+- `semantic/employment-wages/corpus/`: the references of the four items on `establishments` hold the new column. No item asks for the establishments of a row that is no record yet: every item is checked against the cell BLS published, and that check needs the slices. A test of the framework runs the consumer's SQL on such a row of the seed.
+- `scripts/check_corpus.py`: expects the count beside the establishments of a published row.
+- `equivalence/accepted.json`, `equivalence/last-run.json`, `generated/equivalence-employment-wages.md`: the run on the seed made and accepted again (2026-12-29). The outcomes are the same: 40 pass, 3 error (the known gaps). The run on the published rows and `measurements/corpus-published.txt` need the BLS slices and are not made again, so their four `establishments` rows show the answer before this change.
+- `consumers/measure-sql/compile.py`: the docstring says which count stands beside `establishments`. `scripts/reproduce.sh`: the seeded run is dated 2026-12-29.
 
 ## 2026-12-24 - The layer answers the path from one fact table to the other
 

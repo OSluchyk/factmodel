@@ -148,7 +148,7 @@ def _concept_fields(layer: Any) -> set[tuple[str, str]]:
         refs += list(concept.distinct or [])
         found |= {(ref.split(".", 1)[0], ref.split(".", 1)[1]) for ref in refs}
         if concept.predicate:
-            found |= set(joins.parse(concept.predicate).columns)
+            found |= set(joins.parse(concept.predicate, "predicate").columns)
     return found
 
 

@@ -3,7 +3,7 @@
     "employment-wages": {
       "consumer": "measure-sql",
       "consumer_files": {
-        "consumers/measure-sql/compile.py": "c8c6248ee9b1c5b49eac2baa9cfe505a3a5612e6a8eb45648f90f688b03c6624"
+        "consumers/measure-sql/compile.py": "40043608a09efb2b773748e3e06e5ec3353010796216cb7a0a1b9d561e99e60b"
       },
       "counts": {
         "all": {
@@ -28,8 +28,8 @@
         }
       },
       "coverage": {
-        "elements": 30,
-        "exercised": 23,
+        "elements": 32,
+        "exercised": 25,
         "no_passing_item": [],
         "not_evaluated": [
           "concept level_matrix (values_table)",
@@ -56,6 +56,7 @@
           "concept disclosed_annual (as written)",
           "concept suppressed (as written)",
           "concept suppressed_annual (as written)",
+          "concept no_record (as written)",
           "concept disclosed_oty (as written)",
           "concept level",
           "concept level_annual",
@@ -69,6 +70,7 @@
           "measure (weak) oty_employment_change",
           "measure (weak) suppressed_cells",
           "measure (weak) suppressed_oty_cells",
+          "measure (weak) no_record_cells",
           "measure (weak) annual_employment",
           "measure (weak) suppressed_cells_annual"
         ],
@@ -77,9 +79,9 @@
       },
       "dialect": "sqlite",
       "fingerprint": {
-        "consumer": "89dc361e705aad8ae54e6264bcac8250172a271130aea56bc9adce02316353e1",
-        "corpus": "f3904d7a12a19c4f606dc86187a3270215b3bcc72e3d942f99b60d95a7efaa64",
-        "layer": "0aa2bdf9ade48a6ef957ac50dbe5bb1454d839cb8c033a967d31903f137f269f",
+        "consumer": "b3283d5252893cc9b268ad79d163c1968d2b0758229c2729092a10ab1269cc0e",
+        "corpus": "43707987b84805779b184d8a62a2d161aaab01b869921292fdd8b5c1f68b917b",
+        "layer": "280cf92bb1060c9698702741221aeca4999c2fdcff02c6fb18e343ad4784ac04",
         "physical": "47f2eba90deaf4671f137aec38a54aac58e0cbafeec325f0f8c362dc39711b82",
         "scheme": 1
       },
@@ -301,7 +303,7 @@
         }
       },
       "proven": true,
-      "ran_on": "2026-12-28",
+      "ran_on": "2026-12-29",
       "share": 1.0,
       "source": "qcew-sqlite",
       "threshold": 0.9,

@@ -10,7 +10,9 @@ message is the reason. Refused are a cell BLS publishes at no aggregation level,
 after the last one in which the level holds records (``records_through`` in the level matrix),
 a C area the layer does not list as an MSA or a MicroSA, and a breakdown other than the
 counties of a state. A cell that has no record for another reason still comes back as no
-value and no withheld cell: the consumer sees the request, not the rows.
+value and no withheld cell: the consumer sees the request, not the rows. For
+the establishment count the companion says so: it counts the rows that are no record
+(F-0002), where the companion of the other quarterly measures counts withheld cells.
 
 What it takes from the layer: every measure expression and its companion, the predicate
 concepts among the default filters of the measure's entity, the predicate concept a measure
@@ -125,6 +127,7 @@ def _checked_level(request: dict[str, Any], layer: Any, geography: str, annual: 
 def _condition(predicate: str) -> str:
     """The predicate as one condition among others. An OR at its top would free a row from the
     conditions beside it, and a comment at its end would hide them."""
+    predicate = predicate.strip().rstrip(";").rstrip()
     tree = sqlglot.parse_one(predicate)
     alone = isinstance(tree, exp.Connector) and not isinstance(tree, exp.And)
     return f"({predicate}\n)" if alone or "--" in predicate else predicate
@@ -198,7 +201,8 @@ def _by_area(
             f"{entity}.agglvl_code = {_quote(lvl)}",
         ]
     )
-    # suppressed: include reads every cell as stored; exclude leaves the withheld cells out
+    # suppressed: include reads every row by the measure's expression; exclude leaves the
+    # withheld cells out
     value = f"SUM({measure.expression})"
     if excluded:
         value = f"SUM(CASE WHEN {' AND '.join(excluded)} THEN {measure.expression} END)"

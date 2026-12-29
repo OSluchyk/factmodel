@@ -21,7 +21,7 @@ Three ways were open: a key that names one more predicate; a key that lists, for
 3. **A measure without the key behaves as before**: the default filters of its entity, and no more.
 4. **The gate checks the name** (stage `layers`, code `bad_applies`), in a `draft` layer too. The concept is in the layer, it has a `predicate`, and the predicate reads fields of the entity of the measure's grain only; in a layer with roles, of that role. The measure has `suppressed: exclude`. Its companion is a measure at the same entity.
 5. **The companion need not count exactly the rows the predicate leaves out**, and the gate does not compare the two. In QCEW `disclosed_oty` also leaves out the rows with `-`, which are no record (F-0002), and `suppressed_oty_cells` does not count them, on purpose: nothing was withheld there.
-6. **An export applies the predicate or says that it does not** (principle 10 of `spec/SPEC.md`). The dbt export joins it to the filter of the metric, and reads a formula over the metrics that have the same filter. Where it cannot, or where it does not export the metric at all, the note names the metric and says that the predicate is not applied. An Ossie metric has no filter, so the export writes the key in `custom_extensions` and the predicate in `ai_context`, and a note says that it is not applied.
+6. **An export applies the predicate or says that it does not** (principle 10 of `spec/SPEC.md`). The dbt export joins it to the filter of the metric, and reads a formula over the metrics that have the same filter. It names a dimension for each column of the parsed predicate and leaves the rest of the text as written. Where it cannot, or where it does not export the metric at all, the note names the metric and says that the predicate is not applied. An Ossie metric has no filter, so the export writes the key in `custom_extensions` and the predicate in `ai_context`, and a note says that it is not applied.
 7. **Coverage does not change (D-023).** An item that tests the measure does not make the named concept tested. The trace finds a predicate concept only as written in a reference, and its match of a measure is weak: it sees the fields and the aggregate, not the filter. To count the concept by way of the measure would call it tested where the reference leaves the predicate out. A predicate concept needs no `untested` entry, so nothing is asked of the author. Where the report lists a concept that no item uses, it names the measures that apply it.
 8. **A later key goes first.** If a key is added that states per measure which rows give it no value, such as `no_value_when`, the rules of that key win where a measure has both.
 
@@ -33,7 +33,7 @@ Three ways were open: a key that names one more predicate; a key that lists, for
 - The exported metric `oty_employment_change` changes: it no longer counts a withheld change as 0. This is the defect the key removes.
 - A measure names one concept. One that needs two writes a concept whose predicate holds both conditions.
 - **Not seen.** The gate runs no consumer. One that ignores the key is found by a corpus item over a row where the two flags differ, as QCEW has for Delaware's unclassified sector.
-- **Not solved.** A measure with `suppressed: include` still returns the stored value for a row that is no record, with no counter beside it.
+- **Not in the key.** A row that is no record gets no value from a measure with `suppressed: include` only where its expression says so, as `establishments` of QCEW does.
 
 ## Evidence
 

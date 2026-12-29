@@ -36,7 +36,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 import sqlglot
-from sqlglot import TokenType, exp
+from sqlglot import exp
 
 from factmodel import probes, status, vocabulary
 from factmodel.adapters.types import type_class
@@ -74,6 +74,7 @@ ALLOWED = re.compile(r"[a-z]((?!__)[a-z0-9_])*[a-z0-9]")
 GRANULARITIES = "nanosecond microsecond millisecond second minute hour day week month quarter year"
 RESERVED = {*GRANULARITIES.split(), "metric_time", "mf_internal_uuid"}
 NO_ALIAS = "a table in its subquery has no alias, and here dbt needs one"
+JINJA = re.compile(r"\{[{%#]")
 REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
 
@@ -113,26 +114,15 @@ def _settle(
         out.warnings.append(f"{name}, {what}: written as {new}, because {why}")
 
 
-def _columns(predicate: str, entity: str) -> list[tuple[int, int, str]]:
-    """Where the text writes a field as ``<entity>.<field>``, with no quotes and no spaces: the
-    start, the end and the field of each. The same letters in a literal or a comment are none."""
-    found = []
-    tokens = sqlglot.tokenize(predicate)
-    for owner, dot, field in zip(tokens, tokens[1:], tokens[2:], strict=False):
-        together = owner.end + 1 == dot.start and dot.end + 1 == field.start
-        written = predicate[owner.start : field.end + 1]
-        if dot.token_type == TokenType.DOT and together and written == f"{entity}.{field.text}":
-            found.append((owner.start, field.end + 1, field.text))
-    return found
-
-
 def _filter(predicate: str, entity: str, name: str, fields: dict[Column, str]) -> str:
     """The predicate over the dimensions of the entity, whose semantic model has the name."""
     text = predicate
-    for start, end, field in reversed(_columns(predicate, entity)):
+    for start, end, owner, field in reversed(joins.places(predicate)):
+        if owner != entity:
+            continue
         dimension = f"{name}__{fields[name, field]}"
         text = text[:start] + "{{ Dimension('" + dimension + "') }}" + text[end:]
-    return text
+    return text.strip().rstrip(";").rstrip()
 
 
 def _all_of(conditions: list[str]) -> str:
@@ -619,7 +609,7 @@ def _where(model: Model, entity: Entity, rule: str) -> tuple[str, str]:
     of the row the rule speaks of."""
     dialect = source_dialect(model, entity.id)
     text = rule.strip().rstrip(";").rstrip()
-    if re.search(r"\{[{%#]", text):
+    if JINJA.search(text):
         raise _Refused("dbt would read its braces as Jinja")
     try:
         tree = sqlglot.condition(text, dialect=dialect)
@@ -843,7 +833,7 @@ def _made(
         equal = zip(sides[::2], sides[1::2], strict=True)
         condition = exp.and_(*(exp.EQ(this=a, expression=b) for a, b in equal))
     on = condition.sql(dialect, identify=True)
-    if re.search(r"\{[{%#]", value + on):
+    if JINJA.search(value + on):
         raise _Refused(f"{ref} picks its rows, and dbt would read its braces as Jinja")
     key, fields = f"key_of_{_name(source.id)}", {f.name.lower() for f in entity.fields}
     while key in fields:
@@ -866,7 +856,7 @@ def _reads(concept: Concept) -> set[str]:
     fields = [*([concept.field] if concept.field else []), *(concept.distinct or [])]
     found = {field.partition(".")[0] for field in fields}
     if concept.predicate:
-        found |= {entity for entity, _ in joins.parse(concept.predicate).columns}
+        found |= {entity for entity, _ in joins.parse(concept.predicate, "predicate").columns}
     return found
 
 
@@ -952,7 +942,7 @@ def export(model: Model, layer_id: str) -> Export:
                         f"concept {concept.id}: value vocabulary kept only in the meaning"
                     )
             if concept.predicate:
-                used |= {f for e, f in joins.parse(concept.predicate).columns if e == entity.id}
+                used |= {f for _, _, e, f in joins.places(concept.predicate) if e == entity.id}
             if concept.values_table is not None and item is layer.entities[0]:
                 out.warnings.append(f"concept {concept.id}: a values table has no MetricFlow form")
             if concept.distinct and any(d.startswith(f"{entity.id}.") for d in concept.distinct):
@@ -1125,9 +1115,8 @@ def _not_applied(layer: Layer, measure: Measure) -> str | None:
         return f"it reads {', '.join(others)}, and the metric reads {measure.grain.entity} alone"
     if measure.suppressed == "include":
         return "suppressed: include keeps every row"
-    columns = list(sqlglot.parse_one(concept.predicate).find_all(exp.Column))
-    if len(_columns(concept.predicate, measure.grain.entity)) != len(columns):
-        return "it does not write each field as <entity>.<field>, with no quotes and no spaces"
+    if JINJA.search(concept.predicate):
+        return "dbt would read its braces as Jinja"
     return None
 
 

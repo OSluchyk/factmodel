@@ -25,7 +25,7 @@ from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import CorpusItem
 from factmodel.gate.runner import run_gate
 from factmodel.gate.stages import layers
-from factmodel.model.loader import load_model
+from factmodel.model.loader import inspect_model, load_model
 from factmodel.status import status
 from tests.equivalence.test_rows_that_meet_more_than_one import _entity, _measure
 from tests.gate.test_rows_picked_by_a_join import (
@@ -277,7 +277,7 @@ def test_a_join_whose_condition_the_trace_cannot_read_is_unverified(tmp_path: Pa
     root = _model(tmp_path)
     text = "visit.person_id = person.person_id AND visit.day > person.not_a_field"
     _change(root, VISIT, lambda d: d["relationships"][0].update(join=text))
-    model = harness.inspect_model(root).model
+    model = inspect_model(root).model
     found = tracing.trace(ALONE_FORMS["count"], model.layers["visits"], model)
     why = (
         f"{AS_OF}: person is read, and a join whose condition the trace cannot read picks its rows"

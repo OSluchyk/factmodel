@@ -8,7 +8,7 @@ Rules for an AI agent that contributes to this repository (the FactModel framewo
 2. **English only**, plain and short, in code, comments, docs and pull request descriptions. Use a hyphen, never an em dash.
 3. **No data, no secrets** in the repository.
 4. **Work on a branch, never push to `main`, never amend published history, and add no attribution to a commit** (no co-author or tool trailers in a commit message). A footer that the platform adds to a pull request or issue description is allowed.
-5. **Every change has a `CHANGELOG.md` entry** that says why.
+5. **Every change has a changelog entry** that says why: a new file in `changelog.d/` (see its `README.md`). Never edit `CHANGELOG.md` for a change; a release gathers the files.
 6. **Decisions go to `decisions/`** in the format of `decisions/README.md`. A decision record is never edited to reverse it; write a new one that supersedes it. A record is required when a contract change removes or renames a key, changes the meaning of a key or value, or changes an algorithm's result. Adding an optional key, a vocabulary value or a probe kind needs a CHANGELOG entry and a line in `spec/CORE-CHANGES.md`. A defect fix needs a CHANGELOG entry (D-018).
 7. **The vocabulary has one source:** `spec/VOCABULARY.md`. Code reads it through `factmodel.vocabulary`; never copy an enumeration into code by hand.
 8. **Checks pass before the work is reported done:**

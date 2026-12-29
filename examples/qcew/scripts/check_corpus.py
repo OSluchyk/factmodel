@@ -9,7 +9,8 @@ published row in the slices under data/raw by the item's request and by the aggr
 the item's note names (``agglvl_code NN`` after ``Published BLS row``: the author's reading of
 the BLS file, not the consumer's lookup). The expected answer is read from that row: the value
 when BLS discloses it; no value and one withheld cell when it does not; no value when the row
-is padding (``-``); nothing when there is no row. The cells the note states (``field value``
+is padding (``-``), with one cell that is no record beside an establishment count; nothing when
+there is no row. The cells the note states (``field value``
 after the semicolon) are compared with the file too.
 
 Verdicts: ``equal``; ``DIFFERENT``; ``refused`` when the consumer gives no SQL, with what the
@@ -51,7 +52,8 @@ READ: dict[str, Any] = {
     "oty_employment_change": lambda r: int(r["oty_month3_emplvl_chg"]),
     "annual_employment": lambda r: int(r["annual_avg_emplvl"]),
 }
-STORED = {"establishments"}  # filled on a withheld row too; no withheld count beside it
+# filled on a withheld row too; the count beside it is of rows that are no record, not withheld
+STORED = {"establishments"}
 OVER_THE_YEAR = {"oty_employment_change"}  # withheld when either flag is N
 
 
@@ -85,14 +87,14 @@ def cell(measure: str, row: Row | None) -> str:
 
 
 def expected(measure: str, row: Row | None) -> tuple[Any, ...]:
-    """What the published row says the answer is: (value) or (value, withheld cells)."""
+    """What the published row says the answer is: (value, withheld cells), or (value, cells that
+    are no record) for a measure that is filled on a withheld row."""
     state = cell(measure, row)
     value = READ[measure](row) if row is not None and state == "disclosed" else None
-    if measure in STORED:
-        return (value,)
     if row is None:
         return (None, None)
-    return (value, 1 if "withheld" in state else 0)
+    counted = "padding" if measure in STORED else "withheld"
+    return (value, 1 if counted in state else 0)
 
 
 def same(left: Any, right: Any) -> bool:

@@ -16,6 +16,8 @@ from sqlglot.errors import ParseError, TokenError
 
 _SIDE = r"[^\s=]+\.[^\s=]+"
 EQUALITY = re.compile(rf"^{_SIDE} = {_SIDE}( AND {_SIDE} = {_SIDE})*$")
+# what no plain field name holds: a quote, a parenthesis, an operator, or a number such as 1.5
+_MORE = re.compile(r"[^\w.$\s=-]|(?<!\S)\d+\.\d+(?!\S)")
 
 
 class JoinError(ValueError):
@@ -38,14 +40,46 @@ class Join:
 
 def parse(text: str, what: str = "join") -> Join:
     """Read a join; raise JoinError when it is neither form. ``what`` names the text in the
-    message: a join, a predicate or an expression, all read the same way."""
-    if EQUALITY.match(text):
+    message: a join, a predicate or an expression, all read the same way, but for one thing: a side
+    of a predicate or an expression may be a value or a call, as in ``<entity>.<field> = 'a.b'``."""
+    if EQUALITY.match(text) and (what == "join" or not _has_more(text, what)):
         columns = []
         for condition in text.split(" AND "):
             for side in condition.split(" = "):
                 entity, _, address = side.partition(".")
                 columns.append((entity, address))
         return Join(text, False, tuple(columns), tuple(columns))
+    return _expression(text, what)
+
+
+def _has_more(text: str, what: str) -> bool:
+    """Whether a text in the equality form holds more than names of fields and reads as SQL."""
+    if not _MORE.search(text):
+        return False
+    try:
+        _expression(text, what)
+    except JoinError:
+        return False
+    return True
+
+
+def places(predicate: str) -> list[tuple[int, int, str, str]]:
+    """Each column of a predicate: where its text starts and ends, its entity and its field. The
+    parsed tree says what is a column, so a function, a literal or a comment that reads like one
+    is none, and quotes or spaces in the name of one do not hide it."""
+    if not parse(predicate, "predicate").expression:
+        found = []
+        for side in re.finditer(_SIDE, predicate):
+            entity, _, address = side[0].partition(".")
+            found.append((side.start(), side.end(), entity, address))
+        return found
+    return sorted(
+        (col.args["table"].meta["start"], col.this.meta["end"] + 1, col.table, col.name)
+        for col in _tree(predicate, "predicate").find_all(exp.Column)
+    )
+
+
+def _expression(text: str, what: str) -> Join:
     tree = _tree(text, what)
     columns, values = [], []
     for col in tree.find_all(exp.Column):

@@ -83,6 +83,20 @@ def _run(root: Path, url: str, corpus: Path | None = None) -> harness.RunResult:
     return harness.run(root, load_model(root), LAYER, corpus=corpus, **run)
 
 
+def _from_the_script(tmp_path: Path, root: Path, url: str) -> harness.RunResult:
+    """The run as the owner makes it: the script, its results file, and the results read."""
+    script = tmp_path / "eq.sh"
+    script.write_text(harness.script(root, load_model(root), LAYER, "sqlite"), encoding="utf-8")
+    env = {**os.environ, "SQLITE_DB": url.removeprefix("sqlite:///")}
+    done = subprocess.run(
+        ["bash", str(script)], env=env, capture_output=True, text=True, check=True
+    )
+    results = tmp_path / "results.jsonl"
+    results.write_text(done.stdout, encoding="utf-8")
+    run = {"source": "chinook-sqlite", "dialect": "sqlite", "ran_on": DAY}
+    return harness.from_results(root, load_model(root), LAYER, results, **run)
+
+
 def _wrong(result: harness.RunResult) -> dict[str, tuple[str, str, str | None]]:
     return {i.id: (i.mode, i.outcome, i.detail) for i in result.items if i.outcome != "pass"}
 
@@ -130,16 +144,7 @@ def test_in_every_mode(tmp_path: Path, mode: str) -> None:
 @pytest.mark.skipif(shutil.which("sqlite3") is None, reason="sqlite3 CLI not installed")
 def test_and_on_the_path_the_owner_runs(tmp_path: Path) -> None:
     root, url = chinook(tmp_path)
-    script = tmp_path / "eq.sh"
-    script.write_text(harness.script(root, load_model(root), LAYER, "sqlite"), encoding="utf-8")
-    env = {**os.environ, "SQLITE_DB": url.removeprefix("sqlite:///")}
-    done = subprocess.run(
-        ["bash", str(script)], env=env, capture_output=True, text=True, check=True
-    )
-    results = tmp_path / "results.jsonl"
-    results.write_text(done.stdout, encoding="utf-8")
-    run = {"source": "chinook-sqlite", "dialect": "sqlite", "ran_on": DAY}
-    owner = harness.from_results(root, load_model(root), LAYER, results, **run)
+    owner = _from_the_script(tmp_path, root, url)
     assert _wrong(owner) == {item: ("same_rows", "error", REPEATS) for item in TWO}
 
 
@@ -408,3 +413,299 @@ def test_a_condition_on_the_outer_query_is_no_join(tmp_path: Path, text: str) ->
     root, _ = chinook(tmp_path)
     model = load_model(root)
     assert tracing.trace(text, model.layers[LAYER], model).repeated == ()
+
+
+# --- a sum over DISTINCT values, and a join inside a query that passes columns on (D-079) --------
+
+FLAG = ("invoice_total over invoice_line.to-invoice",)
+SUM, AVG = ("invoice.Total", "sum"), ("invoice.Total", "avg")
+A_TOTAL = ("TOTAL(invoice.Total)", "none")
+A_RATIO = ("SUM(invoice.Total) / COUNT(DISTINCT invoice.CustomerId)", "none")
+OF_DISTINCT = ("SUM(DISTINCT invoice.Total)", "none")
+FIRST_LINE = (
+    "NOT EXISTS (SELECT 1 FROM invoice_line AS m WHERE m.InvoiceId = l.InvoiceId "
+    "AND m.InvoiceLineId < l.InvoiceLineId)"
+)
+
+
+def _repeats_of(root: Path, measure: tuple[str, str], text: str) -> tuple[str, ...]:
+    layer = root / "semantic" / LAYER / "layer.yaml"
+    body = layer.read_text(encoding="utf-8")
+    old = "expression: invoice.Total\n  aggregation: sum\n"
+    assert body.count(old) == 1
+    new = f"expression: {measure[0]}\n  aggregation: {measure[1]}\n"
+    layer.write_text(body.replace(old, new), encoding="utf-8")
+    model = load_model(root)
+    layer.write_text(body, encoding="utf-8")
+    return tracing.trace(text, model.layers[LAYER], model).repeated
+
+
+@pytest.fixture(scope="module")
+def copy(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return chinook(tmp_path_factory.mktemp("distinct"))[0]
+
+
+J = ON_LINES
+OVER_DISTINCT = {
+    "R1 a sum": (SUM, f"SELECT SUM(DISTINCT i.Total) AS value {J}"),
+    "R2 an average": (AVG, f"SELECT AVG(DISTINCT i.Total) AS value {J}"),
+    "R3 TOTAL": (A_TOTAL, f"SELECT TOTAL(DISTINCT i.Total) AS value {J}"),
+    "R4 in a formula": (
+        A_RATIO,
+        f"SELECT SUM(DISTINCT i.Total) / COUNT(DISTINCT i.CustomerId) AS value {J}",
+    ),
+    "R5 by country": (
+        SUM,
+        f"SELECT i.BillingCountry AS key, SUM(DISTINCT i.Total) AS value {J} "
+        "GROUP BY i.BillingCountry",
+    ),
+    "G3 no DISTINCT, by the key": (
+        SUM,
+        f"SELECT i.InvoiceId AS key, SUM(i.Total) AS value {J} GROUP BY i.InvoiceId",
+    ),
+    "a LEFT JOIN, by the column it may leave empty": (
+        SUM,
+        "SELECT l.InvoiceId AS key, SUM(DISTINCT i.Total) AS value FROM invoice AS i LEFT JOIN "
+        "invoice_line AS l ON l.InvoiceId = i.InvoiceId GROUP BY l.InvoiceId",
+    ),
+    "by a column that is no key": (
+        SUM,
+        f"SELECT i.CustomerId AS key, SUM(DISTINCT i.Total) AS value {J} GROUP BY i.CustomerId",
+    ),
+    "a ROLLUP of the key adds a total": (
+        SUM,
+        f"SELECT i.InvoiceId AS key, SUM(DISTINCT i.Total) AS value {J} "
+        "GROUP BY ROLLUP (i.InvoiceId)",
+    ),
+    "behind a CTE": (
+        SUM,
+        f"WITH x AS (SELECT i.Total AS b {J}) SELECT SUM(DISTINCT b) AS value FROM x",
+    ),
+}
+
+
+@pytest.mark.parametrize(("measure", "text"), OVER_DISTINCT.values(), ids=OVER_DISTINCT.keys())
+def test_a_sum_over_distinct_values_is_no_way_out(
+    copy: Path, measure: tuple[str, str], text: str
+) -> None:
+    """Two invoices of one amount count once in it."""
+    assert _repeats_of(copy, measure, text) == FLAG
+
+
+ONE_INVOICE = {
+    "G1 by the key": f"SELECT i.InvoiceId AS key, SUM(DISTINCT i.Total) AS value {J} "
+    "GROUP BY i.InvoiceId",
+    "G2 by the column the join holds equal": "SELECT l.InvoiceId AS key, SUM(DISTINCT i.Total) AS "
+    f"value {J} GROUP BY l.InvoiceId",
+    "G4 summed again": "SELECT SUM(v) AS value FROM (SELECT SUM(DISTINCT i.Total) AS v "
+    f"{J} GROUP BY i.InvoiceId) AS x",
+    "the condition in WHERE": "SELECT l.InvoiceId AS key, SUM(DISTINCT i.Total) AS value FROM "
+    "invoice AS i, invoice_line AS l WHERE l.InvoiceId = i.InvoiceId GROUP BY l.InvoiceId",
+    "by position": f"SELECT i.InvoiceId AS key, SUM(DISTINCT i.Total) AS value {J} GROUP BY 1",
+    "by its alias": f"SELECT i.InvoiceId AS k, SUM(DISTINCT i.Total) AS value {J} GROUP BY k",
+    "USING": "SELECT InvoiceId AS key, SUM(DISTINCT i.Total) AS value FROM invoice AS i JOIN "
+    "invoice_line AS l USING (InvoiceId) GROUP BY InvoiceId",
+    "lines that keep their invoice": "SELECT l.InvoiceId AS key, SUM(DISTINCT i.Total) AS value "
+    "FROM invoice_line AS l LEFT JOIN invoice AS i ON i.InvoiceId = l.InvoiceId "
+    "GROUP BY l.InvoiceId",
+    "by the key and another column": "SELECT i.InvoiceId AS key, SUM(DISTINCT i.Total) AS value "
+    f"{J} GROUP BY i.BillingCountry, i.InvoiceId",
+    "one invoice": f"SELECT SUM(DISTINCT i.Total) AS value {J} WHERE i.InvoiceId = 1",
+    "the invoice of the outer query": f"SELECT o.InvoiceId AS key, (SELECT SUM(DISTINCT i.Total) "
+    f"{J} WHERE i.InvoiceId = o.InvoiceId) AS value FROM invoice AS o",
+    "behind a CTE": f"WITH x AS (SELECT i.InvoiceId AS id, i.Total AS b {J}) "
+    "SELECT id AS key, SUM(DISTINCT b) AS value FROM x GROUP BY id",
+    "a CTE that passes the column of the line": "WITH x AS (SELECT l.InvoiceId AS id, i.Total AS b "
+    f"{J}) SELECT id AS key, SUM(DISTINCT b) AS value FROM x GROUP BY id",
+    "a window over the key": "SELECT SUM(DISTINCT i.Total) OVER (PARTITION BY i.InvoiceId) AS "
+    f"value {J}",
+}
+
+
+@pytest.mark.parametrize("text", ONE_INVOICE.values(), ids=ONE_INVOICE.keys())
+def test_a_sum_over_the_distinct_values_of_one_row_of_the_grain_is_right(
+    copy: Path, text: str
+) -> None:
+    assert _repeats_of(copy, SUM, text) == ()
+
+
+PASSED_ON = {
+    "T1": f"WITH x AS (SELECT i.Total AS b, l.UnitPrice AS v {J}) SELECT SUM(b) AS value FROM x",
+    "T2": f"WITH x AS (SELECT i.Total AS b {J}) SELECT SUM(b) AS value FROM x",
+    "T3": f"SELECT SUM(x.b) AS value FROM (SELECT i.Total AS b, l.UnitPrice AS v {J}) AS x",
+    "T4": f"WITH x AS (SELECT * {J}) SELECT SUM(Total) AS value FROM x",
+    "T5": f"WITH x AS (SELECT i.Total AS b {J} WHERE l.UnitPrice > 0) SELECT SUM(b) AS value "
+    "FROM x",
+    "T6": f"WITH x AS (SELECT i.Total AS b {J}), y AS (SELECT b FROM x) SELECT SUM(b) AS value "
+    "FROM y",
+    "a computed column": f"WITH x AS (SELECT COALESCE(i.Total, 0) AS b {J}) "
+    "SELECT SUM(b) AS value FROM x",
+    "an ORDER BY": f"WITH x AS (SELECT i.Total AS b {J} ORDER BY i.Total) "
+    "SELECT SUM(b) AS value FROM x",
+    "a function the reader does not know": "WITH x AS (SELECT STRFTIME('%Y', i.InvoiceDate) AS y, "
+    f"i.Total AS b {J}) SELECT y AS key, SUM(b) AS value FROM x GROUP BY y",
+    "joined to the customer after": f"WITH x AS (SELECT i.Total AS b, i.CustomerId AS c {J}) "
+    "SELECT SUM(x.b) AS value FROM customer AS c JOIN x ON x.c = c.CustomerId",
+    "the lines and their tracks joined first": "SELECT SUM(i.Total) AS value FROM invoice AS i "
+    "JOIN (SELECT l.InvoiceId AS id FROM invoice_line AS l JOIN track AS t ON "
+    "t.TrackId = l.TrackId) AS q ON q.id = i.InvoiceId",
+    "the join condition outside": "SELECT SUM(x.b) AS value FROM (SELECT i.Total AS b, i.InvoiceId "
+    "AS a, l.InvoiceId AS c FROM invoice AS i CROSS JOIN invoice_line AS l) AS x WHERE x.a = x.c",
+    "NOT EXISTS, right and flagged as the flat form": f"WITH x AS (SELECT i.Total AS b {J} "
+    f"WHERE {FIRST_LINE}) SELECT SUM(b) AS value FROM x",
+    "one CTE read as itself": "WITH x AS (SELECT i.InvoiceId AS id, i.Total AS b FROM invoice AS "
+    "i) SELECT SUM(x.b) AS value FROM x JOIN invoice_line AS l ON l.InvoiceId = x.id",
+    "a query beside it names the invoice again": f"SELECT SUM(i.Total) AS value {J} JOIN (SELECT "
+    "c.CustomerId AS id FROM customer AS c JOIN invoice AS o ON o.CustomerId = c.CustomerId) AS q "
+    "ON q.id = i.CustomerId",
+}
+
+
+@pytest.mark.parametrize("text", PASSED_ON.values(), ids=PASSED_ON.keys())
+def test_a_join_behind_a_query_that_passes_columns_on_is_read(copy: Path, text: str) -> None:
+    assert _repeats_of(copy, SUM, text) == FLAG
+
+
+ONE_LINE = "l.InvoiceLineId IN (SELECT MIN(InvoiceLineId) FROM invoice_line GROUP BY InvoiceId)"
+NOT_FLAGGED = {
+    "distinct lines": "SELECT SUM(i.Total) AS value FROM invoice AS i JOIN (SELECT DISTINCT "
+    "InvoiceId FROM invoice_line) AS q ON q.InvoiceId = i.InvoiceId",
+    "grouped lines": "SELECT SUM(i.Total) AS value FROM invoice AS i JOIN (SELECT InvoiceId FROM "
+    "invoice_line GROUP BY InvoiceId) AS q ON q.InvoiceId = i.InvoiceId",
+    "a CTE of one table": "WITH x AS (SELECT * FROM invoice) SELECT SUM(x.Total) AS value FROM x",
+    "distinct invoices": f"WITH x AS (SELECT DISTINCT i.InvoiceId AS id, i.Total AS b {J}) "
+    "SELECT SUM(b) AS value FROM x",
+    "grouped invoices": f"WITH x AS (SELECT i.InvoiceId AS id, MAX(i.Total) AS b {J} "
+    "GROUP BY i.InvoiceId) SELECT SUM(b) AS value FROM x",
+    "one line of each invoice, in the CTE": f"WITH x AS (SELECT i.Total AS b {J} WHERE "
+    f"{ONE_LINE}) SELECT SUM(b) AS value FROM x",
+    "one line of each invoice, in the outer query": "WITH x AS (SELECT i.Total AS b, "
+    f"l.InvoiceLineId AS n {J}) SELECT SUM(b) AS value FROM x WHERE n IN (SELECT "
+    "MIN(InvoiceLineId) FROM invoice_line GROUP BY InvoiceId)",
+    "one line of each invoice, joined": "SELECT SUM(i.Total) AS value FROM invoice AS i JOIN "
+    f"(SELECT l.InvoiceId FROM invoice_line AS l WHERE {ONE_LINE}) AS q ON "
+    "q.InvoiceId = i.InvoiceId",
+    "one row of each invoice, grouped after": "WITH x AS (SELECT i.InvoiceId AS id, i.Total AS b "
+    f"{J}), y AS (SELECT id, MAX(b) AS b FROM x GROUP BY id) SELECT SUM(b) AS value FROM y",
+    # wrong, and named as missed in docs/guarantees.md
+    "missed: distinct amounts": f"WITH x AS (SELECT DISTINCT i.Total AS b {J}) "
+    "SELECT SUM(b) AS value FROM x",
+    "missed: a LIMIT": f"WITH x AS (SELECT i.Total AS b {J} LIMIT 1000) "
+    "SELECT SUM(b) AS value FROM x",
+    "missed: a UNION ALL": f"WITH x AS (SELECT i.Total AS b {J} UNION ALL SELECT 0) "
+    "SELECT SUM(b) AS value FROM x",
+    "missed: a window function": f"WITH x AS (SELECT i.Total AS b, ROW_NUMBER() OVER (ORDER BY "
+    f"i.Total) AS n {J}) SELECT SUM(b) AS value FROM x",
+}
+
+
+@pytest.mark.parametrize("text", NOT_FLAGGED.values(), ids=NOT_FLAGGED.keys())
+def test_a_query_that_does_more_than_pass_columns_on_is_not_followed(copy: Path, text: str) -> None:
+    assert _repeats_of(copy, SUM, text) == ()
+
+
+@pytest.mark.parametrize(
+    ("measure", "aggregate"),
+    [(A_RATIO, "COUNT(DISTINCT i.CustomerId)"), (OF_DISTINCT, "SUM(DISTINCT i.Total)")],
+    ids=["a distinct count", "a measure that is a sum over DISTINCT values itself"],
+)
+def test_a_measure_over_distinct_values_keeps_its_reference(
+    copy: Path, measure: tuple[str, str], aggregate: str
+) -> None:
+    assert _repeats_of(copy, measure, f"SELECT {aggregate} AS value {J}") == ()
+
+
+def test_a_measure_beside_it_may_be_the_sum_over_distinct_values(copy: Path) -> None:
+    """A layer that holds both sums: the text does not say which one the reference answers."""
+    layer = copy / "semantic" / LAYER / "layer.yaml"
+    body = layer.read_text(encoding="utf-8")
+    other = MEASURE.replace("invoice_total", "distinct_total").replace(
+        "expression: invoice.Total\n  aggregation: sum",
+        "expression: SUM(DISTINCT invoice.Total)\n  aggregation: none",
+    )
+    layer.write_text(body + other, encoding="utf-8")
+    model = load_model(copy)
+    layer.write_text(body, encoding="utf-8")
+    for aggregate, found in (("SUM(DISTINCT i.Total)", ()), ("SUM(i.Total)", FLAG)):
+        text = f"SELECT {aggregate} AS value {J}"
+        assert tracing.trace(text, model.layers[LAYER], model).repeated == found
+
+
+EVIDENCE = "ev-invoice_line-to-invoice"
+NEW_FORMS = {
+    "R1": f"SELECT SUM(DISTINCT i.Total) AS value {JOINED}",
+    "T1": f"WITH x AS (SELECT i.Total AS b, l.UnitPrice AS v {JOINED}) SELECT SUM(b) AS value "
+    "FROM x",
+}
+
+
+RIGHT = (
+    "SELECT i.BillingCountry AS key, SUM(i.Total) AS value FROM invoice AS i "
+    "WHERE i.InvoiceDate >= '2024-01-01' AND i.InvoiceDate < '2025-01-01' GROUP BY i.BillingCountry"
+)
+
+
+def _with_reference(root: Path, reference: str, mode: str = "same_rows") -> None:
+    """The total has this reference, and the total by country a right one. The consumer gives the
+    SQL of both, so it makes the same mistake."""
+    corpus = root / "semantic" / LAYER / "corpus"
+    path = corpus / "32-invoice-total-by-country-2024.yaml"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps(doc | {"reference": RIGHT}), encoding="utf-8")
+    path = corpus / "33-invoice-total-2024.yaml"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps(doc | {"reference": reference, "mode": mode}), encoding="utf-8")
+    interface = root / "consumers" / "filter-sql" / "compile.py"
+    same = (
+        "\n\n_right = compile\n\n\ndef compile(request, layer):\n"
+        "    if request.get('measure') == 'invoice_total':\n"
+        f"        return {RIGHT!r} if 'by' in request else {reference!r}\n"
+        "    return _right(request, layer)\n"
+    )
+    interface.write_text(interface.read_text(encoding="utf-8") + same, encoding="utf-8")
+
+
+@pytest.mark.parametrize("mode", ["same_rows", "same_count", "same_predicate"])
+@pytest.mark.parametrize("reference", NEW_FORMS.values(), ids=NEW_FORMS.keys())
+def test_each_new_form_is_an_error_of_its_item(tmp_path: Path, reference: str, mode: str) -> None:
+    root, url = chinook(tmp_path)
+    _with_reference(root, reference, mode)
+    assert _wrong(_run(root, url)) == {"invoice-total-2024": (mode, "error", REPEATS)}
+
+
+@pytest.mark.skipif(shutil.which("sqlite3") is None, reason="sqlite3 CLI not installed")
+@pytest.mark.parametrize("reference", NEW_FORMS.values(), ids=NEW_FORMS.keys())
+def test_each_new_form_is_an_error_of_a_results_file(tmp_path: Path, reference: str) -> None:
+    root, url = chinook(tmp_path)
+    _with_reference(root, reference)
+    owner = _from_the_script(tmp_path, root, url)
+    assert _wrong(owner) == {"invoice-total-2024": ("same_rows", "error", REPEATS)}
+
+
+@pytest.mark.parametrize("reference", NEW_FORMS.values(), ids=NEW_FORMS.keys())
+def test_a_proof_on_a_new_form_fails_the_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reference: str
+) -> None:
+    """Without the check the item passes. The layer answers the join by a hazard (D-060), so the
+    code stands alone."""
+    root, url = chinook(tmp_path)
+    _with_reference(root, reference)
+    hazard = {
+        **{"kind": "hazard", "id": "H-0001", "title": "Invoice lines", "status": "active"},
+        **{"description": "An invoice has several lines.", "evidence": [EVIDENCE]},
+        "applies_to": ["invoice_line.to-invoice"],
+    }
+    folder = root / "registers" / "hazards"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "H-0001.yaml").write_text(yaml.safe_dump(hazard), encoding="utf-8")
+    layer = root / "semantic" / LAYER / "layer.yaml"
+    text = layer.read_text(encoding="utf-8") + "  hazards: [H-0001]\nhazards: [H-0001]\n"
+    layer.write_text(text, encoding="utf-8")
+    with monkeypatch.context() as patched:
+        patched.setattr(harness, "_repeats", lambda item, traced: None)
+        result = _run(root, url)
+        assert result.proven()
+        harness.write(root, result)
+    assert harness.accept(root, LAYER)
+    assert _codes(root) == [("layers", "repeated_reference")]
+    assert migrate.report(root).repeated == (LAYER,)

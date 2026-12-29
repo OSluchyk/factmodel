@@ -11,6 +11,7 @@ its own verdict: a check that flags every text and one that flags none both fail
 
 import importlib.util
 import random
+import re
 import shutil
 import sqlite3
 from collections import Counter
@@ -515,6 +516,36 @@ def random_texts(count, seed):
             )
 
 
+def _behind(agg, x, source, key=None):
+    """The text of one shape with its FROM clause in a CTE that only passes columns on."""
+    columns = dict.fromkeys(re.findall(r"\{x\}\.(\w+)", agg))
+    passed = [f"{x}.{c} AS {c}" for c in columns] + ([f"{key} AS k"] if key else [])
+    inner = f"WITH w AS (SELECT {', '.join(passed)} FROM {source})"
+    if key is None:
+        return f"{inner} SELECT {agg.format(x='w')} AS v FROM w"
+    return f"{inner} SELECT w.k AS k, {agg.format(x='w')} AS v FROM w GROUP BY w.k"
+
+
+def behind_a_cte():
+    """Each shape read through a CTE that passes its columns on (D-079), judged as the flat text
+    is, and the form with NOT EXISTS, right and flagged as its flat text is."""
+    flat = iter(list(texts()))
+    for _, source, aliases in SHAPES:
+        for _, _, _, agg, x, _ in MEASURES:
+            if x not in aliases:
+                continue
+            name, measure, safe, _, truth = next(flat)
+            yield name, measure, safe, _behind(agg, x, source), truth
+            for other, key in GROUP.items():
+                if other in aliases and other != x:
+                    name, measure, safe, _, truth = next(flat)
+                    yield name, measure, safe, _behind(agg, x, source, key), truth
+    first = "the first line of each invoice, NOT EXISTS"
+    ((measure, text, truth),) = [(m, s, t) for name, m, s, t in WRITTEN if name == first]
+    source = text.partition(" FROM ")[2]
+    yield first, measure, False, _behind("SUM({x}.Total)", "i", source), truth
+
+
 # what the check gives for a text: the measures it names as repeated
 Check = Callable[[str], set[str]]
 
@@ -523,6 +554,15 @@ BUILT = {
     "repeats, flagged": 103,
     "missed": 14,
     "right": 60,
+    "safe": 62,
+    "false flag": 1,
+    "safe flagged": 0,
+}
+# the shapes behind a CTE that passes columns on, and the NOT EXISTS form (D-079)
+BEHIND = {
+    "repeats, flagged": 86,
+    "missed": 8,
+    "right": 53,
     "safe": 62,
     "false flag": 1,
     "safe flagged": 0,
@@ -539,11 +579,11 @@ RANDOM = {
 FORMS = {
     "a join by an inequality too": "the join condition holds an OR",
     "lines grouped in a derived table": "the many side comes through a derived table or CTE that "
-    "does more than read one table row for row",
+    "does more than pass columns on",
     "lines grouped by their own key in a derived table": "the many side comes through a derived "
-    "table or CTE that does more than read one table row for row",
+    "table or CTE that does more than pass columns on",
     "a UNION ALL of the lines in a CTE": "the many side comes through a derived table or CTE that "
-    "does more than read one table row for row",
+    "does more than pass columns on",
     "summed first, then joined and summed again": "summed in a CTE, then joined and summed again",
     "COUNT(*) for a count measure": "COUNT(*) for a count measure",
     "the invoice named twice": "the entity named twice in one SELECT",
@@ -639,6 +679,21 @@ def test_the_built_grid(grid: tuple[Model, Layer, sqlite3.Connection]) -> None:
     assert set(names["false flag"]) == set(FALSE_FLAGS)
 
 
+def test_the_shapes_behind_a_cte_that_passes_columns_on(
+    grid: tuple[Model, Layer, sqlite3.Connection],
+) -> None:
+    """The verdict of each is that of the flat text, so the misses are of the named forms."""
+    model, layer, conn = grid
+    check = _trace(model, layer)
+    seen, names = judge(model, layer, conn, behind_a_cte(), check)
+    assert verdict(seen, names, BEHIND) == []
+    assert {name.split(", by ")[0] for name in names["missed"]} == {"a join by an inequality too"}
+    assert set(names["false flag"]) == set(FALSE_FLAGS)
+    flat = {(n, m): t for n, m, _, t, _ in texts()}
+    for name, measure, _, text, _ in behind_a_cte():
+        assert (measure in check(text)) == (measure in check(flat[name, measure])), (name, measure)
+
+
 # the verdict of each written form: caught, right and not flagged, or a form the page names
 VERDICTS = {
     "CASE inside the sum": "repeats, flagged",
@@ -703,8 +758,8 @@ def test_the_grid_fails_a_check_that_flags_every_text_or_none(
 SAID = {
     "docs/guarantees.md": [
         "the join condition holds an `OR`",
-        "the many side comes through a derived table or CTE that does more than read one table "
-        "row for row",
+        "the join or its many side stands in a derived table or CTE with `DISTINCT`, `GROUP BY`, "
+        "an aggregate, a window function, a set operation or `LIMIT`",
         "the sum is made in a CTE and then joined",
         "a count is written `COUNT(*)`",
         "the entity is named twice",
@@ -721,8 +776,8 @@ SAID = {
     ],
     "spec/VOCABULARY.md": [
         "an `OR` in the join condition",
-        "the many side through a derived table or CTE that does more than read one table row "
-        "for row",
+        "the join or its many side in a derived table or CTE with `DISTINCT`, `GROUP BY`, an "
+        "aggregate, a window function, a set operation or `LIMIT`",
         "a sum in a CTE that is then joined",
         "`COUNT(*)` for a count measure",
         "the grain entity named twice",
@@ -753,6 +808,14 @@ def test_the_page_d029_and_the_vocabulary_name_the_forms_and_numbers_of_the_grid
     )
     assert numbers in d029
     assert f"A grid of {sum(BUILT.values())} built texts" in d029
+    (d079,) = (ROOT / "decisions").glob("D-079-*.md")
+    numbers = (
+        f"{BEHIND['repeats, flagged']} that repeat are flagged, {BEHIND['missed']} are missed (an "
+        f"`OR` in the join condition), {BEHIND['right']} right and {BEHIND['safe']} safe "
+        f"aggregates are not flagged, and {BEHIND['false flag']} right text is flagged"
+    )
+    assert numbers in d079.read_text(encoding="utf-8")
+    assert f"the {sum(BEHIND.values()) - 1} texts built" in d079.read_text(encoding="utf-8")
     # a GROUP BY of a key counts only while no outer query sums its groups again
     vocabulary = " ".join((ROOT / "spec" / "VOCABULARY.md").read_text(encoding="utf-8").split())
     assert "a key of that side whose aggregates no outer query adds up again" in vocabulary

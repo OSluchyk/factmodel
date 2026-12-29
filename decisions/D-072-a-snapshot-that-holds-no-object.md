@@ -27,7 +27,7 @@ Three ways were open: write nothing and exit 1; write the file but leave `curren
 - A wrong database that holds one table or view is still written, and its pin is set.
 - An empty snapshot file that a model already holds is not removed, and `fact sync` and `fact draft` read it as before. The schema of a snapshot still allows an empty list of objects.
 - The empty file that SQLite makes on connecting stays where it was made.
-- The places of statements a `git` source could not read are printed with the refusal, at most ten, because no snapshot is left that lists them. Of the response of an adapter of another package nothing is printed, also when it takes the name of a built-in one: the schema leaves the values of `extensions` open, so a text there can hold a line of its own.
+- The places of statements a `git` source could not read are printed with the refusal, at most ten, because no snapshot is left that lists them. A place with a character that is not printable is quoted and escaped. Of the response of an adapter with a class of its own nothing is printed, also when it takes the name `git`: the schema leaves the values of `extensions` open, so a text there can hold a line of its own.
 
 ## Evidence
 

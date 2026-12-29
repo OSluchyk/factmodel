@@ -337,8 +337,8 @@ UNREAD_SHOWN = 10  # places of statements not read that the refusal of an empty 
 
 
 def _holds_an_object(source_id: str, snap: Snapshot, ddl: bool) -> None:
-    """Refuse a read that holds neither a table nor a view (D-072). ``ddl``: the built-in
-    ``git`` adapter made the snapshot, so the statements it could not read are named here,
+    """Refuse a read that holds neither a table nor a view (D-072). ``ddl``: the adapter is of
+    the class of the built-in ``git`` one, so the statements it could not read are named here,
     since no snapshot is left that lists them. Nothing else of the response is printed: the
     schema lets an adapter of another package, which may take the name ``git`` too, leave
     ``source`` out and write any value under ``extensions``."""

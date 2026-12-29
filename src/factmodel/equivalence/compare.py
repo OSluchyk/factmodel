@@ -113,6 +113,19 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
+def _is_a_number_of_rows(node: exp.Expr) -> bool:
+    """Whether a number says how many rows: in LIMIT, OFFSET, FETCH or a ROWS or GROUPS frame.
+
+    A bound of a RANGE frame is a distance between values. A cast or a rounding makes a whole number
+    of what stands in it, so what is in there is a number as any other."""
+    whole = (exp.Cast, exp.Round, exp.Floor, exp.Ceil)
+    rows = (exp.Limit, exp.Offset, exp.Fetch, exp.WindowSpec)
+    around = node.find_ancestor(*rows, *whole, exp.Query)
+    if isinstance(around, exp.WindowSpec):
+        return around.text("kind").upper() != "RANGE"
+    return isinstance(around, rows)
+
+
 def _bare_divisions(tree: exp.Expr) -> list[exp.Div]:
     """The divisions that sqlglot leaves without a cast though both sides can be whole numbers.
 
@@ -121,8 +134,7 @@ def _bare_divisions(tree: exp.Expr) -> list[exp.Div]:
     only, so in ``a / 2 / CAST(b AS DECIMAL)`` it leaves ``a / 2`` as it is. The first division of
     a chain is enough: with a fraction there, each later one has it too.
 
-    A chain that is itself a number of rows, in LIMIT, OFFSET or the frame of a window, is left as
-    it is: a number with a fraction is no number of rows, and SQLite stops at it."""
+    A chain that is a number of rows is left as it is: SQLite stops at one with a fraction."""
     real = exp.DataType.REAL_TYPES
     bare = []
     for first in tree.find_all(exp.Div):
@@ -130,8 +142,7 @@ def _bare_divisions(tree: exp.Expr) -> list[exp.Div]:
             continue
         if first.this.is_type(*real) or first.expression.is_type(*real):
             continue
-        around = first.find_ancestor(exp.Limit, exp.Offset, exp.WindowSpec, exp.Func, exp.Query)
-        if isinstance(around, (exp.Limit, exp.Offset, exp.WindowSpec)):
+        if _is_a_number_of_rows(first):
             continue
         node: exp.Expr = first
         while isinstance(node.parent, exp.Div) and node.arg_key == "this":
@@ -143,7 +154,8 @@ def _bare_divisions(tree: exp.Expr) -> list[exp.Div]:
 
 
 def _keep_fractions(tree: exp.Expr, dialect: str) -> None:
-    """Make a whole number one with a fraction in each bare division, and change no other number.
+    """Make a whole number one with a fraction in each bare division, and change no other number
+    but MONEY, which has no counterpart on the other engines.
 
     The types are not known here. On PostgreSQL a REAL divided by a REAL is rounded to a REAL, and
     ``%`` takes a decimal and no double, so a cast would change queries that are right. Beside

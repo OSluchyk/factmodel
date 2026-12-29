@@ -226,7 +226,15 @@ FOUR = "(SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4)
 
 
 @pytest.mark.parametrize("engine", ENGINES)
-@pytest.mark.parametrize("chain", [f"7 / 3 / {BY_1}", f"5 / 2 / {BY_1}", f"5 / 2 / {BY_1} + 0"])
+@pytest.mark.parametrize(
+    "chain",
+    [
+        f"7 / 3 / {BY_1}",
+        f"5 / 2 / {BY_1}",
+        f"5 / 2 / {BY_1} + 0",
+        f"CASE WHEN 1 = 1 THEN 5 / 2 / {BY_1} ELSE 1 END",
+    ],
+)
 def test_a_chain_can_be_a_number_of_rows(chain: str, engine: str) -> None:
     """2.33 and 2.5 are two rows on DuckDB. SQLite stops at a number with a fraction there."""
     frame = f"ORDER BY n ROWS BETWEEN ({chain}) PRECEDING AND CURRENT ROW"
@@ -235,6 +243,23 @@ def test_a_chain_can_be_a_number_of_rows(chain: str, engine: str) -> None:
     limit = f"SELECT n FROM {FOUR} ORDER BY n LIMIT ({chain})"
     assert compare.same_rows(_run(engine, limit), [(1,), (2,)])
     assert compare.same_rows(_run(engine, f"{limit} OFFSET ({chain})"), [(3,), (4,)])
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_distance_in_a_frame_keeps_its_fraction(engine: str) -> None:
+    """3.4 is 2.4 after 1, within 2.5 and not within 2."""
+    values = "(SELECT CAST(1 AS DECIMAL(10, 2)) AS n UNION ALL SELECT 3.4) AS t"
+    frame = f"ORDER BY n RANGE BETWEEN 5 / 2 / {BY_1} PRECEDING AND CURRENT ROW"
+    rows = _run(engine, f"SELECT COUNT(*) OVER ({frame}) AS x FROM {values} ORDER BY x")
+    assert compare.same_rows(rows, [(1,), (2,)])
+
+
+@pytest.mark.parametrize("engine", [e for e in ENGINES if e != "sqlite"])
+def test_a_number_of_rows_can_be_rounded_from_a_chain(engine: str) -> None:
+    """SQLite takes no function there."""
+    frame = f"ORDER BY n ROWS BETWEEN CAST(ROUND(11 / 4 / {BY_1}) AS INTEGER) PRECEDING"
+    sql = f"SELECT SUM(n) OVER ({frame} AND CURRENT ROW) AS x FROM {FOUR} ORDER BY x"
+    assert compare.same_rows(_run(engine, sql), [(1,), (3,), (6,), (10,)])
 
 
 @pytest.mark.parametrize("engine", ENGINES)

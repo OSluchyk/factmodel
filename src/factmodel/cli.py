@@ -523,7 +523,11 @@ def _align(root: Path, a_id: str, b_id: str, fail_on: str) -> None:
         for source_id in (a_id, b_id):
             repo.source_of(root, source_id)
         result = alignment.align(root.resolve(), a_id, b_id)
-    except (repo.RepoError, alignment.AlignmentError, LeftOutError) as error:
+    except LeftOutError as error:
+        typer.echo(str(error), err=True)
+        typer.echo("the model does not load, so what a layer reads is not known", err=True)
+        raise typer.Exit(2) from error
+    except (repo.RepoError, alignment.AlignmentError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from error
     typer.echo(f"{alignment.summary(result)}; {_n(len(result.written), 'file')} written")
@@ -843,8 +847,11 @@ def probe_intake(
         typer.echo(f"  no longer cited {line}")
     if out.without_evidence:
         typer.echo(
-            f"{len(out.without_evidence)} left without evidence, so fact check fails for it: "
-            "run the probe where it confirms, cite other evidence, or mark the fact unresolved"
+            f"{len(out.without_evidence)} left without evidence, so fact check fails for it, "
+            "and every command that uses the model but fact probe intake stops until the fact has "
+            "evidence (D-073): cite other evidence, mark a relationship unresolved, or take in a "
+            "result that confirms it from a run made while the model loaded, because fact probe "
+            "run and fact probe render stop too"
         )
     for fact in out.without_evidence:
         typer.echo(f"  without evidence {fact}")

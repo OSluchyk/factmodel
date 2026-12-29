@@ -596,7 +596,9 @@ def _rows_by_entity(
 
 
 def intake(root: Path, results: Path) -> IntakeResult:
-    model = whole_model(root).model
+    # decided once, before anything is written: a line may leave a fact without evidence, and the
+    # lines after it are taken in all the same (D-073)
+    model = whole_model(root, without_evidence=True).model
     header, rows = read_results(results)
     probes = model.probes
     out = IntakeResult()

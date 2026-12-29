@@ -7,7 +7,7 @@ gate can run the loader once and report per stage.
 """
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -184,11 +184,16 @@ class LoadResult:
     def stage(self, name: str) -> list[LoadIssue]:
         return [issue for issue in self.issues if issue.stage == name]
 
-    def left_out(self) -> list[LoadIssue]:
+    def left_out(self, without_evidence: bool = False) -> list[LoadIssue]:
         """The first issue of each file whose facts the model lacks: the file does not load, for
         whatever reason, or gives an ID or a relationship key that is given before it. Its facts
-        are hidden, not gone."""
-        no_object = {file.path for file in self.model.files if file.obj is None}
+        are hidden, not gone. ``without_evidence`` passes by a file that fails for its empty
+        ``evidence`` lists alone."""
+        no_object = {
+            file.path
+            for file in self.model.files
+            if file.obj is None and not (without_evidence and _lacks_evidence_alone(file))
+        }
         first: dict[str, LoadIssue] = {}
         for issue in self.issues:
             refused = issue.file in no_object and issue.stage in FILE_STAGES
@@ -888,13 +893,37 @@ def inspect_model(root: Path, report_not_read: bool = False) -> LoadResult:
     return LoadResult(model, tuple(issues.items), tuple(not_read))
 
 
-def whole_model(root: Path) -> LoadResult:
+def _with_evidence(node: Any) -> Any:
+    """A copy of the data of a file in which each empty ``evidence`` list names a record."""
+    if isinstance(node, dict):
+        return {
+            key: ["ev-any"] if key == "evidence" and value == [] else _with_evidence(value)
+            for key, value in node.items()
+        }
+    if isinstance(node, list):
+        return [_with_evidence(item) for item in node]
+    return node
+
+
+def _lacks_evidence_alone(file: ModelFile) -> bool:
+    """Whether a file that gives no object would give one if its empty ``evidence`` lists named a
+    record. The whole file is read again: the checks after the schema do not run on a file that
+    fails it, so its issues do not say what else is wrong."""
+    doc = replace(file.document, data=_with_evidence(file.document.data))
+    issues = _Issues()
+    return _check_schema(file.path, doc, issues) and _typed(file.path, doc, issues) is not None
+
+
+def whole_model(root: Path, without_evidence: bool = False) -> LoadResult:
     """The model for a command that uses it: ``inspect_model``, refused when the model lacks
     what a file of it says (D-073). Raises LeftOutError, or ModelFileError when one of the files
     is not text any reader can take in; both name every such file. Any other issue, such as a
-    reference to nothing, is left to the gate."""
+    reference to nothing, is left to the gate.
+
+    ``fact probe intake`` passes ``without_evidence``: it leaves ``evidence: []`` in a fact whose
+    only evidence it took away, and a later result is what mends that file."""
     result = inspect_model(root, report_not_read=True)
-    left_out = result.left_out()
+    left_out = result.left_out(without_evidence)
     if result.not_read:
         raise ModelFileError(left_out)
     if left_out:

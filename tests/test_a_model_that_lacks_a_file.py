@@ -3,19 +3,27 @@
 Such a file is not in the model, so ``fact sync`` called its table new, ``fact probe generate``
 wrote fewer probes and ``fact export`` ended in a traceback. A finding of the gate that leaves out
 no file stops nothing, and the gate, ``fact project`` and ``fact migrate`` keep their reports.
+
+``fact probe intake`` alone goes on when the files fail for empty ``evidence`` lists and nothing
+else: it leaves such a list itself, and a later result is what mends it.
 """
 
+import json
 import shutil
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import Result
 from typer.testing import CliRunner
 
 from factmodel.cli import app
+from factmodel.gate.runner import run_gate
+from factmodel.io.yaml_strict import load
 from factmodel.model import loader
+from factmodel.probes import fingerprint
 
 CHINOOK = Path(__file__).parents[1] / "examples" / "chinook"
 SOURCE = "chinook-sqlite"
@@ -24,6 +32,19 @@ DSN = "FACT_DSN_CHINOOK_SQLITE"
 INVOICE = "physical/entities/invoice.yaml"
 ARTIST = "physical/entities/artist.yaml"
 COPY = "physical/entities/zz.yaml"
+GENRE = "physical/entities/genre.yaml"
+DAY = "2026-10-23"
+NAME = "null-rate-genre-name"  # its record is the only evidence of the field
+NAME_ID = f"ev-{NAME}-{DAY}"
+NO_ROW = {"row_count": 0, "non_null": 0}
+ROWS = {"row_count": 8, "non_null": 8}
+HEADER = {
+    "source": SOURCE,
+    "pin": f"sqlite:chinook@{DAY}",
+    "environment": "local",
+    "data_quality": "synthetic",
+    "ran_on": DAY,
+}
 
 
 def _replace(root: Path, name: str, old: str, new: str) -> None:
@@ -49,13 +70,46 @@ def _empty(root: Path) -> None:
     (root / INVOICE).write_bytes(b"")
 
 
+def _results(root: Path, *lines: tuple[str, dict[str, int]]) -> str:
+    """A results file beside the model, as a run on the shipped example gives it."""
+    probes = loader.load_model(CHINOOK).probes
+    rows: list[dict[str, Any]] = [HEADER]
+    for probe, counts in lines:
+        print_ = fingerprint(probes[probe])
+        rows.append({"probe": probe, "probe_fingerprint": print_, "measurement": counts})
+    path = root.parent / "results.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return f"probe intake {path}"
+
+
+def _no_evidence(root: Path) -> None:
+    """The state ``fact probe intake`` writes: the field has lost its only evidence."""
+    result = _run(root, _results(root, (NAME, NO_ROW)))
+    assert result.exit_code == 0, result.output
+    assert f"  no longer cited genre.Name: {NAME_ID}\n" in result.stdout
+    assert "  without evidence genre.Name\n" in result.stdout
+    assert _evidence_of_the_name(root) == []
+
+
+def _evidence_of_the_name(root: Path) -> list[str]:
+    fields = load(root / GENRE).data["fields"]
+    found: list[str] = next(f["evidence"] for f in fields if f["name"] == "Name")
+    return found
+
+
 # each edit, the file it leaves out and what the line says of that file
 EDITS: dict[str, tuple[Callable[[Path], None], str, str]] = {
     "yaml error": (_tab, INVOICE, "does not read: line 2, column 1: found character '\\t'"),
     "schema failure": (_schema, INVOICE, "does not load: line 2, column 1: [] is not of type"),
     "repeated id": (_copy, COPY, "repeats an ID: line 2, column 1: entity 'invoice' also in"),
     "empty file": (_empty, INVOICE, "does not load: line 1, column 1: unknown file kind None"),
+    "no evidence": (
+        _no_evidence,
+        GENRE,
+        "does not load: line 28, column 3: [] should be",
+    ),
 }
+NOT_COMPARED = "the model does not load, so what a layer reads is not known"
 EVERY_EDIT = pytest.mark.parametrize("edit", list(EDITS))
 
 # {out}: a folder that is not there; {none}: a file that is not there
@@ -123,7 +177,8 @@ def _stops(root: Path, command: str, *more: str, code: int = 1) -> list[str]:
 def _stops_on(root: Path, edit: str, command: str, *more: str, code: int = 1) -> None:
     change, file, said = EDITS[edit]
     change(root)
-    (line,) = _stops(root, command, *more, code=code)
+    line, *rest = _stops(root, command, *more, code=code)
+    assert rest == ([] if code == 1 else [NOT_COMPARED])
     assert line.startswith(f"the model file {file} {said}")
     assert line.endswith("; nothing is done, run fact check after the fix")
 
@@ -188,6 +243,66 @@ def test_a_file_with_many_errors_has_one_short_line(root: Path) -> None:
 @EVERY_EDIT
 def test_a_comparison_of_two_sources_still_ends_with_exit_2(root: Path, edit: str) -> None:
     _stops_on(root, edit, f"sync --source {SOURCE} --against chinook-ddl", code=2)
+
+
+# the state fact probe intake writes itself
+
+
+def test_an_intake_goes_on_where_the_evidence_of_a_fact_is_gone(root: Path) -> None:
+    _no_evidence(root)
+    result = _run(root, _results(root, (NAME, ROWS)))
+    assert result.exit_code == 0, result.output
+    assert _evidence_of_the_name(root) == [NAME_ID]
+    assert run_gate(root).passed
+
+
+def _refused(root: Path) -> list[str]:
+    return _stops(root, _results(root, (NAME, ROWS)))
+
+
+def test_an_intake_stops_on_another_file_that_does_not_load(root: Path) -> None:
+    _no_evidence(root)
+    _replace(root, ARTIST, "id: artist", "\tid: artist")
+    (line,) = _refused(root)
+    assert line.startswith(f"the model file {ARTIST} does not read: ")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("id: genre", "id: []"),
+        # found only in a file that fits its schema
+        ("- name: Name\n", "- name: Name\n  path: other.Title\n"),
+    ],
+)
+def test_an_intake_stops_on_a_file_with_one_more_failure(root: Path, old: str, new: str) -> None:
+    _no_evidence(root)
+    _replace(root, GENRE, old, new)
+    (line,) = _refused(root)
+    assert line.startswith(f"the model file {GENRE} does not load: ")
+
+
+def test_an_intake_stops_on_a_copy_of_a_file_without_evidence(root: Path) -> None:
+    _no_evidence(root)
+    shutil.copy(root / GENRE, root / COPY)
+    (line,) = _refused(root)
+    assert line.startswith(f"the model file {COPY} repeats an ID: ")
+
+
+def test_an_intake_is_taken_in_to_its_end(root: Path) -> None:
+    """The first line leaves the entity without evidence, and the next one is of that entity."""
+    other = "null-rate-genre-genre-id"
+    result = _run(root, _results(root, (NAME, NO_ROW), (other, ROWS)))
+    assert result.exit_code == 0, result.output
+    assert result.stdout.startswith("1 in range, 0 out of range, 0 failed, 0 rejected; ")
+    assert _evidence_of_the_name(root) == []
+    for probe, counts in ((NAME, NO_ROW), (other, ROWS)):
+        (record,) = load(root / "evidence" / "probes" / f"{probe}@{DAY}.yaml").data["records"]
+        assert record["measurement"].items() >= counts.items()
+    said = next(x for x in result.stdout.splitlines() if "left without evidence" in x)
+    assert said.startswith("1 left without evidence, so fact check fails for it")
+    assert "every command that uses the model but fact probe intake stops until" in said
+    assert "fact probe run and fact probe render stop too" in said
 
 
 # what stays as it is

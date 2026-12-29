@@ -2,10 +2,11 @@
 
 A rollup joins the rows of one table through one field that holds the code of both (D-020). Where
 the join holds only for equal codes, each parent is joined to itself. That is said here only when
-the logic of the condition proves it, whatever codes the data hold: ``c.x = p.x OR 1 = 0``, ``NOT c.x <> p.x``,
-``c.x IN (p.x)``. The condition is evaluated, with the three values of SQL, for each way in which
-two codes can stand to each other, and the result is every value it may have. What a function gives
-is not known, so it may be anything: a parent computed from a code is never taken for the code.
+the logic of the condition proves it, whatever codes the data hold: ``c.x = p.x OR 1 = 0``, ``NOT
+c.x <> p.x``, ``c.x IN (p.x)``. The condition is evaluated, with the three values of SQL, for each
+way in which two codes can stand to each other, and the result is every value it may have. What a
+function gives is not known, so it may be anything: a parent computed from a code is never taken for
+the code.
 
 One condition more is said to join a row to itself, though a null may meet a code: one that as a
 whole always holds for two equal codes, as ``COALESCE(c.x, '') = COALESCE(p.x, '')``. Each parent is

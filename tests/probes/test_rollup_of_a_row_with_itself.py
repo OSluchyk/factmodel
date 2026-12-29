@@ -225,7 +225,13 @@ ONE_CODE = [
     ("CASE a.code WHEN b.code THEN 1 END = 1", "b"),
     ("CASE WHEN length(a.code) > 2 THEN a.code END = b.code", "b"),
     ("COALESCE(a.code, '') = COALESCE(b.code, '')", "b"),
-    ("CAST(a.code AS INTEGER) = CAST(b.code AS INTEGER)", "b"),
+    ("COALESCE(a.code = b.code, FALSE)", "b"),
+    ("a.code = b.code OR 'a' > 'b'", "b"),
+    ("a.code || '' = b.code", "b"),
+    ("CONCAT(a.code, '') = b.code", "b"),
+    ("a.code LIKE b.code", "b"),
+    ("a.code || '' = b.code AND a.code LIKE 'Q7%'", "b"),  # no sample passes the filter
+    ("a.code = b.code AND REGEXP_LIKE(a.code, 'x')", "b"),  # SQLite does not run it
 ]
 COMPUTED_CODE = [
     ("substr(a.code, 1, 2) = a.code", "a"),
@@ -241,6 +247,19 @@ COMPUTED_CODE = [
     ("a.code LIKE CONCAT(b.code, '_')", "b"),
     ("CAST(a.code AS INTEGER) = b.code AND a.code <> 0", "b"),
     ("a.code = b.code OR 1 = 1", "b"),
+    # one function gives one value for several codes, and another part tells child from parent
+    ("CAST(a.code AS INTEGER) = CAST(b.code AS INTEGER) AND length(a.code) > length(b.code)", "b"),
+    (
+        "CAST(a.code AS INTEGER) = CAST(b.code AS INTEGER) AND a.code LIKE '%.%' "
+        "AND b.code NOT LIKE '%.%'",
+        "b",
+    ),
+    ("TRIM(a.code) = a.code AND length(a.code) > length(a.code)", "a"),
+    ("UPPER(a.code) = b.code AND a.code <> b.code", "b"),
+    ("COALESCE(NULLIF(a.code, 'C1'), 'S1') = b.code", "b"),
+    ("substr(a.code, 1, 3) || '00' = b.code", "b"),
+    ("CASE WHEN a.code = 'X9' THEN 'ZQ' ELSE a.code END = b.code", "b"),
+    ("SPLIT_PART(a.code, '-', 1) = b.code", "b"),  # SQLite does not run it
     ("a.code > a.code AND substr(a.code, 1, 2) = a.code", "a"),
 ]
 MORE_FIELDS = [
@@ -259,6 +278,13 @@ def test_a_code_held_against_itself_is_not_one_field(join: str, target: str) -> 
 @pytest.mark.parametrize(("join", "target"), COMPUTED_CODE)
 def test_a_code_computed_from_the_code_is_one_field(join: str, target: str) -> None:
     assert joins.not_one_field(join, "a", target) is None
+
+
+def test_a_long_list_of_codes_is_judged() -> None:
+    codes = ", ".join(f"'{n:05}'" for n in range(1000))
+    assert joins.not_one_field(f"a.code || '' = b.code AND a.code NOT IN ({codes})", "a", "b")
+    computed = f"substr(a.code, 1, 2) = b.code AND (a.code <> b.code OR a.code IN ({codes}))"
+    assert joins.not_one_field(computed, "a", "b") is None
 
 
 @pytest.mark.parametrize(("join", "target"), MORE_FIELDS)

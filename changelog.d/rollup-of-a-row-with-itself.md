@@ -3,6 +3,6 @@
   - `skipped areas.in-state: the hierarchy reads more than one field of areas (area_code, area_title), so the one grain field of a rollup cannot stand for both the parent and the child`
   - `skipped employment.in-area: the hierarchy holds a code against itself once the one grain field of a rollup stands for both the parent and the child, so each parent would be compared with itself`
 
-  The second reason does not depend on how the equality is written: `employment.area_code = areas.area_code OR 1 = 0` and `NOT (areas.area_code <> areas.area_code)` are named too.
+  For the second reason the command runs the join on sample codes, so `employment.area_code = areas.area_code OR 1 = 0` and `NOT (areas.area_code <> areas.area_code)` are named too. A join with a function that SQLite does not have, or with the same function on both sides (`REPLACE(x, '-', '') = REPLACE(y, '-', '')`), may still get a probe, as before.
 
   What changes for a model that exists: the next `fact probe generate` removes the file it wrote before, with the same reason, and `fact status` then counts the rollup under `no probe applies`, whatever result the model holds. The evidence record and its citation on the relationship stay: judge them by hand. A probe written by hand under the ID of the rollup is kept and counted. A hierarchy computed from the code, as both of QCEW, keeps its probe unchanged. No schema change.

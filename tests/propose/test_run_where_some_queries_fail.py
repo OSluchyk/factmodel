@@ -174,6 +174,29 @@ def test_a_record_the_run_would_not_write_again_keeps_the_draft(
     _kept(root, "keys", before, done, failed)
 
 
+def test_a_join_of_one_of_two_tables_with_one_entity_id_is_lost(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(
+        "tests.propose.test_propose.DDL",
+        "CREATE TABLE OrderLine (x INTEGER NOT NULL); CREATE TABLE order_line (x INTEGER NOT NULL);"
+        "CREATE TABLE b (id INTEGER PRIMARY KEY);",
+    )
+    monkeypatch.setattr("tests.propose.test_propose._rows", lambda conn: None)
+    rows = """
+    INSERT INTO OrderLine VALUES (1),(3),(3),(3),(3);
+    INSERT INTO order_line VALUES (1),(2),(3),(3),(3),(3),(3);
+    INSERT INTO b VALUES (1),(2),(3);
+    """
+    root = _model(tmp_path, monkeypatch, rows)
+    assert _propose(root, "joins").exit_code == 0
+    joins = [c["join"] for c in _doc(root, "joins")["candidates"]]
+    assert joins == ["order_line.x = b.id"] * 2
+    before = _path(root, "joins").read_bytes()
+    _sql(tmp_path, "DROP TABLE order_line")
+    _kept(root, "joins", before, _propose(root, "joins"), "stats-order_line")
+
+
 # --- no result would be lost --------------------------------------------------------------------
 
 
@@ -242,9 +265,20 @@ def test_a_record_that_no_entry_cites_is_not_judged(
         b"nation\n",
         b"",
         b"\xff",
+        b"[[nation]]: 1\n",
+        b"named: !!bool nation\n",
         b"candidates: nation\nobjects: [nation]\nnamed: {nation: 1}\nlow_in_target:\n",
     ],
-    ids=["not YAML", "a list", "a text", "empty", "not UTF-8", "lists of another shape"],
+    ids=[
+        "not YAML",
+        "a list",
+        "a text",
+        "empty",
+        "not UTF-8",
+        "a list as a key",
+        "a wrong tag",
+        "lists of another shape",
+    ],
 )
 def test_a_draft_that_does_not_read_holds_no_result(
     tmp_path: Path, monkeypatch: Any, command: str, held: bytes
@@ -349,6 +383,22 @@ def test_an_entity_id_of_a_join_names_every_table_that_has_it() -> None:
             assert propose.results_lost({name: [join]}, {}, _failed_on(table)) == 1
         low = {"low_in_target": [{"join": "order_line.x = b.y"}]}
         assert propose.results_lost(low, {}, _failed_on(table)) == 1
+
+
+def test_a_key_measured_twice_is_one_result() -> None:
+    entry = {"object": "a", "fields": ["x"]}
+    assert propose.results_lost({"named": [entry] * 2}, {"named": [entry]}, _failed_on("a")) == 0
+
+
+def test_a_column_name_with_the_sign_of_a_join_names_no_table() -> None:
+    low = {"low_in_target": [{"join": "a.x = hist = b.y"}]}
+    assert propose.results_lost(low, {}, _failed_on("hist")) == 0
+    assert propose.results_lost(low, {}, _failed_on("b")) == 1
+
+
+def test_an_object_that_is_no_text_in_the_file_is_read_as_its_text() -> None:
+    earlier = {"named": [{"object": 123, "fields": ["x"]}]}
+    assert propose.results_lost(earlier, {}, _failed_on("123")) == 1
 
 
 def test_a_record_names_the_tables_of_the_entry_that_cites_it() -> None:

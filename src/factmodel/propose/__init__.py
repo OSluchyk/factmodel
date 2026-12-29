@@ -1261,13 +1261,21 @@ def _results(doc: Any, failed_on: Collection[str] = ()) -> dict[tuple[str, ...],
     counts, and whether it names one of the tables ``failed_on``.
 
     An entry with an ``object`` names that table. The other entries hold entity IDs, and one
-    ID names every table that has it. A record names the tables of the entries that cite it;
+    ID names every table that has it: entries of two such tables read the same, so they are
+    told apart by their number. A record names the tables of the entries that cite it;
     a record that no entry cites names none."""
     out: dict[tuple[str, ...], bool] = {}
     if not isinstance(doc, Mapping):
         return out
     ids = {slug(table) for table in failed_on}
     cited: set[str] = set()
+
+    def numbered(*about: Any) -> tuple[str, ...]:
+        key = tuple(str(part) for part in about)
+        number = 1
+        while (*key, str(number)) in out:
+            number += 1
+        return (*key, str(number))
 
     def add(names: bool, entry: Mapping[str, Any], *about: Any) -> None:
         out[tuple(str(part) for part in about)] = names
@@ -1278,22 +1286,23 @@ def _results(doc: Any, failed_on: Collection[str] = ()) -> dict[tuple[str, ...],
     for name in ("candidates", "targets_that_repeat"):
         for e in _entries(doc, name):
             names = not ids.isdisjoint((str(e.get("from")), str(e.get("to"))))
-            add(names, e, name, *(e.get(k) for k in ("from", "fields", "to", "to_fields")))
+            about = numbered(name, *(e.get(k) for k in ("from", "fields", "to", "to_fields")))
+            add(names, e, *about)
     for e in _entries(doc, "low_in_target"):
         # the entry names its ends in the text of the join only: a.x = b.y
         join = str(e.get("join"))
-        ends = {end.partition(".")[0] for end in join.split(" = ")}
-        add(not ids.isdisjoint(ends), e, "low_in_target", join)
+        ends = {end.partition(".")[0] for end in join.split(" = ") if "." in end}
+        add(not ids.isdisjoint(ends), e, *numbered("low_in_target", join))
     for e in _entries(doc, "objects"):
         for c in _entries(e, "candidates"):
-            add(e.get("object") in failed_on, c, "objects", e.get("object"), c.get("fields"))
+            add(str(e.get("object")) in failed_on, c, "objects", e.get("object"), c.get("fields"))
     for name, keys in (
         ("named", ("object", "fields")),
         ("targets_not_unique", ("object", "field")),
         ("rows_per_version", ("object", "fields", "start", "end")),
     ):
         for e in _entries(doc, name):
-            add(e.get("object") in failed_on, e, name, *(e.get(k) for k in keys))
+            add(str(e.get("object")) in failed_on, e, name, *(e.get(k) for k in keys))
     for e in _entries(doc, "records"):
         record_id = str(e.get("id"))
         out["records", record_id] = record_id in cited

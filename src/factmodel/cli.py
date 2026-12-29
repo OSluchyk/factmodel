@@ -35,7 +35,7 @@ from factmodel.export import ExportError
 from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
-from factmodel.io.yaml_strict import YamlLoadError, load
+from factmodel.io.yaml_strict import load
 from factmodel.model.loader import LeftOutError, Model, ModelFileError, inspect_model, whole_model
 from factmodel.model.types import Probe, Snapshot, Source
 from factmodel.probes import intake as probe_intake_module
@@ -1288,8 +1288,8 @@ def _write_proposal(
     if session.failed and path.is_file():
         try:
             earlier = load(path).data
-        except YamlLoadError:
-            earlier = None  # it holds no result
+        except Exception:  # the YAML library raises errors of its own kinds for some files
+            earlier = None  # a file that does not read holds no result
         lost = propose_module.results_lost(earlier, doc, session)
         if lost:
             typer.echo(

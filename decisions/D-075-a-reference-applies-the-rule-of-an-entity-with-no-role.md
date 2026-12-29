@@ -42,6 +42,8 @@ The ways were: the answer a role gets; name such a reference and stop nothing; l
 - A reference that finds the current row by a field the rule does not name, such as the newest `valid_from`, is an error though its rows may be right. Write the rule, or answer the item with a finding.
 - A `LEFT JOIN` with the rule in `WHERE` is unverified: write the rule in `ON`.
 - A condition that reverses the rule can still prove a wrong number. It is named in the report, in `fact status` and by the gate.
+- **Known limit: a field that an `EXISTS` only gives out.** Where the `SELECT` of an `EXISTS` gives out a field of the rule, as `*` or by its name, the check takes that for a condition on it: `EXISTS (SELECT * FROM person WHERE person.person_id = visit.person_id)`. So a reference that never tests the rule there is unverified, not an error, and it can still prove a layer with a wrong number. The report, `fact status` and a `not checked` line name it. It is so for a role and for an entity with no role, and it goes before items 2 and 3. This falls short of D-068, item 6, by which a field that is only given out picks nothing. With `SELECT 1` the same reference is an error.
+- Two rare forms pass with no line, for a role too: a `LEFT JOIN` with the rule in `WHERE` beside an `EXISTS` that holds another one, which reads a field of the outer query; and a rule with a subquery over a table that no entity describes, where a CTE of the reference has the name of that table.
 - It reads the reference. The consumer's own SQL is only compared with it.
 - No schema key and no vocabulary value changes; schemas stay 2.6.0.
 
@@ -50,4 +52,4 @@ The ways were: the answer a role gets; name such a reference and stop nothing; l
 - The two references of the context, 2026-12-28, on SQLite: with no rule both items and the gate passed; now each is an error, and the gate stops a run that was accepted without the check. With the rule as written, and with `COALESCE(valid_to, 99999) = 99999`, both give the right rows and pass; the second is named.
 - `tests/equivalence/test_reference_without_the_rule_of_its_entity.py`: every form that D-063 classes for a role, with the entity in place of the role, under an alias, its id and its physical name. Two forms that also read a second role are errors here: that second table is a read of the same entity without the rule.
 - `tests/gate/test_rule_of_an_entity_without_a_role.py`: the run, the report, the gate, `fact status` and `fact migrate`, for a table of versions and for one with deleted rows.
-- Maintainer decision, 2026-12-28: the answer of a role, for each read, deleted rows included, and the break for models on a release.
+- Maintainer decision, 2026-12-28: the answer of a role, for each read, deleted rows included, and the break for models on a release. Maintainer decision, 2026-12-29: a field that an `EXISTS` only gives out is a known limit.

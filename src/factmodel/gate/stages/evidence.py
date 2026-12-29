@@ -6,11 +6,13 @@ of it still stands. It also fails a record whose measurement holds NaN or an inf
 schema says a measurement value is a number, and neither is a JSON number.
 
 It also fails a fact that cites a probe record that is no result of the fact as it is now
-(D-033, D-076), whichever probe files the model holds. ``probe_changed``: the record names
+(D-033, D-076). A generated probe file is read only where the model does not say what the probe
+is now, and to tell a changed fact from a changed generator. ``probe_changed``: the record names
 another query than the probe the model gets now, or no fingerprint where the probe has a result
 that names one, and the fact cites no record of that probe that stands. ``probe_gone``: the
 record is of a kind that measures the text of the fact, and the fact gets no such probe now.
-What the model cannot tell is not judged here; ``fact status`` lists it.
+A citation that nothing stops, though the model does not say whether it still holds, is listed
+by ``fact status``.
 """
 
 import math

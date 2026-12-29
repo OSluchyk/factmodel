@@ -650,7 +650,7 @@ def test_a_rule_that_the_generator_refuses_since_an_upgrade_stops_nothing(
         _unnamed(root)
     assert _issues(root) == ()
     (line,) = (x for x in status(root).not_judged if x.startswith(ref))
-    assert "an older release wrote this probe" in line and "rule has no probe" in line
+    assert "wrote this probe before and writes none now" in line and "rule has no probe" in line
     # another rule of this form is another fact
     rule = "customer.code = 'B'"
     shop._edit(root, "customer_version", lambda d: d["keys"].update(current_row_rule=rule))
@@ -699,6 +699,79 @@ def test_records_of_a_refused_rule_are_held_against_the_query_of_that_rule(
     assert codes == ({code} if code else set())
     listed = {line.split(" ")[0] for line in status(root).not_judged}
     assert listed == ({ref, "ev-newer"} if code is None else set())
+
+
+def test_another_alias_in_the_probe_of_a_rule_is_not_another_rule(tmp_path: Path) -> None:
+    """Up to 0.9.0 every probe of a rule read its table as ``t``, also when the rule names it."""
+    root = shop._measured(tmp_path)
+    rule = "customer_version.IsCurrent = 1"
+    ref = f"ev-{shop.RULE}-{shop.DAY}"
+
+    def write(text: str) -> None:
+        shop._edit(root, "customer_version", lambda d: d["keys"].update(current_row_rule=text))
+
+    write(rule)
+    model = load_model(root)
+    doc = unchecked_rule_doc(model.entities["customer_version"], "sqlite")
+    assert doc is not None
+    held = Probe.model_validate(doc)
+    file = root / "probes" / f"{shop.RULE}.yaml"
+    file.write_text(f"{GENERATED_HEADER}\n{dump(doc)}", encoding="utf-8")
+    old = model.evidence[ref].probe_fingerprint
+    assert old is not None
+    for path in (root / "evidence").rglob("*.yaml"):
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace(old, fingerprint(held)), encoding="utf-8")
+    assert _issues(root) == ()
+    (line,) = status(root).not_judged
+    assert line.startswith(ref) and "in another form now, and the fact did not change" in line
+    write(f"{rule} AND 0")
+    assert {(code, name) for code, _, name in _named(root)} == {("probe_changed", ref)}
+
+
+@pytest.mark.parametrize("files", [True, False], ids=["files kept", "files moved"])
+def test_a_rule_of_a_key_that_the_dialect_cannot_read_fails(tmp_path: Path, files: bool) -> None:
+    """No release wrote this probe for the dialect, though a record names its query."""
+    root = shop._measured(tmp_path)
+    path = root / "physical" / "entities" / "customer_version.yaml"
+    doc = load(path).data
+    field = {"name": "code", "path": "info.code", "type": "TEXT", "nullable": False}
+    doc["fields"].append(field | {"meaning": "c"})
+    doc["keys"]["unique"] = [["info.code"]]
+    path.write_text(dump(doc), encoding="utf-8")
+    model = load_model(root)
+    probes, _ = generate(model.entities, model.sources, {"shop": "bigquery"}, layers=model.layers)
+    (new,) = (p for p in probes if p["id"] == shop.RULE)
+    ref = f"ev-{shop.RULE}-{shop.DAY}"
+    old = model.evidence[ref].probe_fingerprint
+    assert old is not None
+    named = fingerprint(Probe.model_validate(new))
+    for file in (root / "evidence").rglob("*.yaml"):
+        text = file.read_text(encoding="utf-8")
+        file.write_text(text.replace(old, named), encoding="utf-8")
+    file = root / "probes" / f"{shop.RULE}.yaml"
+    file.write_text(f"{GENERATED_HEADER}\n{dump(new)}", encoding="utf-8")
+    if not files:
+        file.unlink()
+    assert ("probe_gone", ref) in {(code, name) for code, _, name in _named(root)}
+
+
+def test_an_older_citation_beside_one_of_another_fact_is_listed(tmp_path: Path) -> None:
+    """``to-genre`` cites its measurement and an older one; a copy of it reads another field."""
+    root = _chinook(tmp_path, GENRE)
+    _newer(root, id="ev-older", read_on="2026-10-01", probe_fingerprint="sha256:" + "0" * 64)
+    doc = load(root / TRACK).data
+    (rel,) = (r for r in doc["relationships"] if r["key"] == "to-genre")
+    rel["evidence"] = [MATCH, "ev-older"]
+    (root / TRACK).write_text(dump(doc), encoding="utf-8")
+    assert _issues(root) == ()
+    assert status(root).not_judged == []
+    doc["relationships"].append(
+        rel | {"key": "to-kind", "join": OTHER_FIELD, "evidence": [MATCH, "ev-older"]}
+    )
+    (root / TRACK).write_text(dump(doc), encoding="utf-8")
+    assert _issues(root) == ()
+    assert [line.split(" ")[0] for line in status(root).not_judged] == [MATCH, "ev-older"]
 
 
 def _beside(node: Any, ref: str, new: str) -> None:
@@ -796,7 +869,7 @@ def test_a_generator_that_writes_other_words_stops_nothing(tmp_path: Path) -> No
     assert _issues(root) == ()
     listed = status(root).not_judged
     assert {line.split()[0] for line in listed} == old
-    assert all("with other counts now, and the fact did not change" in line for line in listed)
+    assert all("in another form now, and the fact did not change" in line for line in listed)
     assert f"  {listed[0]}" in status(root).lines()
 
     # a changed fact is still told from the words

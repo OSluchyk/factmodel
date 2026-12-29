@@ -4,9 +4,10 @@ The probe files of a model are as old as the last ``fact probe generate``, and t
 removes the file of a fact that gets no probe any more. So a record is not compared with the
 file but with the probe the command would write now, made in memory. No file is written.
 
-The file still says one thing: what the query of a record was, when the record names the
-fingerprint of the file. With it a changed fact is told from a generator that writes the query
-of the same fact in other words (``same_definition``).
+A generated file is read for two things. It says what the query of a record was, when the record
+names its fingerprint: with it a changed fact is told from a generator that writes the query of
+the same fact in other words (``same_definition``). And where the model does not say what the
+probe is now, a record can still fail against the file; one that agrees with it is listed.
 """
 
 from collections.abc import Iterable, Iterator
@@ -123,6 +124,7 @@ class NotJudged:
     record: str
     probe: str
     reason: str
+    stands: bool = False  # whether it is a result of the fact as it is
 
     def __str__(self) -> str:
         return f"{self.record} of probe {self.probe}: {self.reason}"
@@ -140,8 +142,8 @@ class _Fact:
 
 
 REWORDED = (
-    "fact probe generate writes the query of the probe with other counts now, and the fact did "
-    "not change"
+    "fact probe generate writes the query of the probe in another form now, and the fact did not "
+    "change"
 )
 NO_FACT = "no fact of the model has a generated probe of this ID, so nothing says what it measured"
 NO_DIALECT = "the entity has no SQL dialect, so no probe can be made to compare it with"
@@ -149,7 +151,10 @@ NO_QUERY = "it names no fingerprint and the model holds no file of the probe"
 OTHER_QUERY = (
     "it names no fingerprint, and the file of the probe holds another query than the fact gets now"
 )
-NOT_WRITTEN = "an older release wrote this probe, and fact probe generate does not: {}"
+NOT_WRITTEN = (
+    "fact probe generate wrote this probe before and writes none now, by the same rule: {}"
+)
+BESIDE = "it is no result of the probe now, and the newer citation beside it is not judged"
 KEY_GONE = "the key gets no probe now"
 SHARED = "it holds for some of the facts whose probes have this ID, and not for all: {}"
 ELSEWHERE = "it measured {}, and it is cited on {}"
@@ -300,21 +305,30 @@ class Citations:
         part = {"current_row_ties": " current_row_rule"}.get(fact.kind, "")
         return self.lacks.get(f"{fact.fact}{part}", "nothing in the fact asks for it")
 
-    def _reworded(self, pid: str, now: Probe) -> str | None:
+    def _reworded(self, pid: str, fact: _Fact | None, now: Probe) -> str | None:
         """The fingerprint of the generated file, when it holds the query of the same fact in
         other words than the command writes now."""
         held = self.model.probes.get(pid)
         if held is None or pid in self.by_hand:
             return None
         old = fingerprint(held)
-        return old if old != fingerprint(now) and same_definition(held, now) else None
+        if old == fingerprint(now):
+            return None
+        if same_definition(held, now):
+            return old
+        # the releases up to 0.9.0 gave the table of a current-row rule another alias
+        entity = self.model.entities.get(fact.entity) if fact is not None else None
+        if entity is None or now.probe_kind != "current_row_ties":
+            return None
+        doc = unchecked_rule_doc(entity, now.dialect)
+        return old if doc and same_definition(held, Probe.model_validate(doc)) else None
 
     def _stands(self, pid: str, fact: _Fact | None, probe: Probe) -> set[str]:
         """The records that stand as results of the probe (``results_of``), those of the same
         query in other words among them."""
         if (pid, fact) not in self._standing:
             records: Iterable[EvidenceRecord] = self.records.get(pid, [])
-            old, new = self._reworded(pid, probe), fingerprint(probe)
+            old, new = self._reworded(pid, fact, probe), fingerprint(probe)
             if old is not None:
                 records = [
                     r.model_copy(update={"probe_fingerprint": new})
@@ -345,10 +359,10 @@ class Citations:
             if fact is None or fact.kind not in OF_THE_TEXT:
                 return NotJudged(record.id, pid, KEY_GONE)
             return Outdated(record.id, pid, named, self._why_gone(fact))
-        held, reworded = self.model.probes.get(pid), self._reworded(pid, probe)
+        held, reworded = self.model.probes.get(pid), self._reworded(pid, fact, probe)
         if named:
             of_the_file = record.probe_fingerprint == reworded
-            return NotJudged(record.id, pid, REWORDED) if of_the_file else None
+            return NotJudged(record.id, pid, REWORDED, stands=True) if of_the_file else None
         if held is None:
             return NotJudged(record.id, pid, NO_QUERY)
         if reworded is None and fingerprint(held) != fingerprint(probe):
@@ -356,9 +370,9 @@ class Citations:
         return None
 
     def _refused(self, pid: str, entity: Entity, dialect: str) -> Probe | None:
-        """The probe of the current-row rule as it is written, when an older release wrote it:
-        the file holds its query, or a record names it. The releases up to 0.9.0 wrote a probe
-        for some rules that ``fact probe generate`` refuses since."""
+        """The probe of the current-row rule as it is written, when the command wrote it before:
+        the file holds its query, or a record names it. It refuses some rules for which the
+        releases up to 0.9.0 wrote a probe."""
         doc = unchecked_rule_doc(entity, dialect)
         if doc is None:
             return None
@@ -401,10 +415,16 @@ class Citations:
         self, refs: Iterable[str], where: Place
     ) -> tuple[list[Outdated], list[NotJudged]]:
         """The verdicts on one list of citations that say something. A record that is no result
-        of its probe is passed by when the list holds one that is not outdated (D-033, item 5),
-        and is not judged when the model does not say what the probe is now."""
+        of its probe is passed by when the list holds one that is not outdated (D-033, item 5).
+        It is named with the others that are not judged when the model does not say what the
+        probe is now, or when the one beside it is not judged either."""
         verdicts = [(pid, self._judged(record, pid, where)) for record, pid in self._live(refs)]
         current = {pid for pid, verdict in verdicts if not isinstance(verdict, Outdated)}
+        stand = {
+            pid
+            for pid, verdict in verdicts
+            if verdict is None or (isinstance(verdict, NotJudged) and verdict.stands)
+        }
         outdated: list[Outdated] = []
         not_judged: list[NotJudged] = []
         for pid, verdict in verdicts:
@@ -412,8 +432,8 @@ class Citations:
                 not_judged.append(verdict)
             elif verdict is not None and (verdict.gone is not None or pid not in current):
                 outdated.append(verdict)
-            elif verdict is not None and verdict.unknown is not None:
-                not_judged.append(NotJudged(verdict.record, pid, verdict.unknown))
+            elif verdict is not None and (verdict.unknown is not None or pid not in stand):
+                not_judged.append(NotJudged(verdict.record, pid, verdict.unknown or BESIDE))
         return outdated, not_judged
 
     def outdated(self, refs: Iterable[str], where: Place) -> list[Outdated]:

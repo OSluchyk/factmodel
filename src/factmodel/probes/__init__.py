@@ -494,17 +494,17 @@ def _tie_keys(entity: Entity) -> list[str]:
 
 def unchecked_rule_doc(entity: Entity, dialect: str) -> dict[str, Any] | None:
     """The ``current_row_ties`` probe of an entity as the releases up to 0.9.0 wrote it, with no
-    check of the names in the rule; None when the rule does not read."""
+    check of the names in the rule; None when they wrote none either."""
     rule, keys = entity.keys.current_row_rule, _tie_keys(entity)
     try:
         condition = sqlglot.condition(rule, dialect=dialect) if rule and keys else None
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return None
-    if condition is None:
+    nested = any("." in k for k in keys)
+    if condition is None or (nested and dialect not in nested_dialects()):
         return None
     pid, bound = probe_id("current_row_ties", entity.id), {"tied_keys": {"max": 0}}
     query = build.current_row_ties(entity.physical_name, keys, condition)
-    nested = any("." in k for k in keys)
     return _doc("current_row_ties", pid, entity.id, entity.id, query, dialect, bound, nested)
 
 

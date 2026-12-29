@@ -224,6 +224,36 @@ def test_the_gate_stops_an_accepted_run_until_the_reference_is_corrected(
     assert "D-075" not in _cli("migrate", "--root", str(root))
 
 
+@pytest.mark.parametrize(
+    ("table", "other"), [("main.dim_person", "raw.dim_person"), ("main.clinic", "raw.clinic")]
+)
+def test_a_table_named_in_full_is_judged_beside_one_with_the_same_last_part(
+    tmp_path: Path, url: str, monkeypatch: pytest.MonkeyPatch, table: str, other: str
+) -> None:
+    ruled = _asks(f"person.{RULE}")
+    named = {
+        name: query.replace("FROM person", f"FROM {table} AS person")
+        for name, query in ruled.items()
+    }
+    wrong = named | {"people": f"SELECT COUNT(*) FROM {table}"}
+    root = _by_rule(tmp_path, wrong)
+    _change(root, PERSON, lambda d: d.update(physical_name=table))
+    _change(root, "physical/entities/clinic.yaml", lambda d: d.update(physical_name=other))
+    with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
+        conn.execute("DROP TABLE IF EXISTS clinic")
+        conn.execute(f"ALTER TABLE person RENAME TO {table.split('.')[1]}")
+    assert f"    without the rule: people: {WITHOUT}" in _cli("status", "--root", str(root))
+    _accept_without_the_check(root, monkeypatch)
+    issues = [i for s in run_gate(root).stages for i in s.issues]
+    assert [i.code for i in issues] == ["missing_current_rule"]
+    assert "correct the corpus (D-075): layer visits" in _cli("migrate", "--root", str(root))
+    _write_asks(root, named)
+    _accept(root)
+    assert "gate: pass" in _cli("check", "--root", str(root))
+    assert "D-075" not in _cli("migrate", "--root", str(root))
+    assert _not_checked(root) == []
+
+
 def test_a_finding_on_the_item_answers_it(
     tmp_path: Path, url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

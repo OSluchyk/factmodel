@@ -139,6 +139,55 @@ def test_a_table_two_entities_describe_is_unverified(tmp_path: Path) -> None:
     assert _asked("SELECT COUNT(*) FROM clinic", layer, model) == ((), ())
 
 
+def _tables(root: Path, person: str, clinic: str) -> tuple[Layer, Model]:
+    _change(root, PERSON, lambda d: d.update(physical_name=person))
+    _change(root, "physical/entities/clinic.yaml", lambda d: d.update(physical_name=clinic))
+    return _load(root)
+
+
+CLINICS: dict[str, list[dict[str, object]]] = {
+    "not listed": [],
+    "listed": [{"entity": "clinic", "current_row_rule": None}],
+    "by its own rule": [{"entity": "clinic", "current_row_rule": RULE}],
+    "in a role": [{"entity": "clinic", "role": "other", "current_row_rule": None}],
+}
+
+
+@pytest.mark.parametrize("clinic", CLINICS)
+@pytest.mark.parametrize(
+    ("person", "other"),
+    [
+        ("dwh.dim_person", "raw.dim_person"),  # the last part is that of both physical names
+        ("dwh.clinic", "raw.clinic"),  # and here the id of the other entity
+        ("dwh.person", "raw.person"),
+        ("lake.dwh.clinic", "lake.raw.clinic"),
+    ],
+)
+def test_a_table_is_told_from_another_by_its_whole_name(
+    tmp_path: Path, person: str, other: str, clinic: str
+) -> None:
+    """Two tables that share the last part of their names are two tables."""
+    root = _with_roles(tmp_path, BY_RULE, *CLINICS[clinic], joins=[])
+    layer, model = _tables(root, person, other)
+    for written in (person, person.upper(), f"{person} AS other", f"{person} AS clinic"):
+        query = f"SELECT COUNT(*) FROM {written}"
+        assert _asked(query, layer, model) == ((_of(WITHOUT),), ())
+        assert _asked(f"{query} WHERE {RULE}", layer, model) == ((), ())
+    # the table of the other entity is not that of the person
+    missing = (WITHOUT.replace("current_person", "clinic"),) if "own" in clinic else ()
+    assert _asked(f"SELECT COUNT(*) FROM {other}", layer, model) == (missing, ())
+
+
+@pytest.mark.parametrize("clinic", CLINICS)
+def test_a_table_two_entities_may_have_is_never_passed_over(tmp_path: Path, clinic: str) -> None:
+    """Where the last part of the shared name is the id of the other entity, too."""
+    root = _with_roles(tmp_path, BY_RULE, *CLINICS[clinic], joins=[])
+    layer, model = _tables(root, "dwh.clinic", "dwh.clinic")
+    missing, unverified = _asked("SELECT COUNT(*) FROM dwh.clinic", layer, model)
+    assert missing == ()
+    assert "person: the reference names a table that it and another entity describe" in unverified
+
+
 @pytest.mark.parametrize("query", ["SELECT COUNT( FROM person", "DELETE FROM person"])
 def test_a_reference_the_trace_cannot_read_is_unverified(
     read: tuple[Layer, Model], query: str

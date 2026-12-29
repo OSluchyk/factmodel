@@ -201,37 +201,40 @@ ONE_CODE = [
     ("b.id = a.code", "b"),
     ("a.code = a.code", "a"),
     ("(a.code = a.code) AND length(a.code) > 2", "a"),
-    ("a.code IS NOT DISTINCT FROM a.code AND 1 = 1", "a"),
-    ("UPPER(a.code) = TRIM(b.code) AND a.code <> 'x'", "b"),
-    ("CAST(a.code AS TEXT) = b.id AND a.code <> 0", "b"),
-    ("substr(a.code, 1, 2) = b.code AND a.code = b.code", "b"),
     ("a.code = b.code AND 1 = 0", "b"),
+    ("substr(a.code, 1, 2) = b.code AND a.code = b.code", "b"),
+    ("a.code = b.code AND length(a.code) = 9", "b"),
+    ("a.code = b.code AND REGEXP_LIKE(a.code, 'x')", "b"),
+    # OR
     ("a.code = b.code OR 1 = 0", "b"),
+    ("a.code = b.code OR 'a' > 'b'", "b"),
+    ("a.code = b.code OR 'a' = 'b'", "b"),
     ("a.code = b.code OR 1 + 1 = 3 OR FALSE", "b"),
+    ("a.code = b.code OR NULL", "b"),
     ("a.code = b.code OR a.code <> a.code", "b"),
     ("a.code = b.code OR (a.code IS NULL AND b.code IS NULL)", "b"),
     ("(a.code = b.code AND length(a.code) > 2) OR (b.code = a.code AND a.code LIKE 'x')", "b"),
-    ("(length(a.code) > 2 OR a.code = b.code) AND (length(a.code) <= 2 OR a.code = b.code)", "b"),
+    ("(a.code = b.code AND length(a.code) = 9) OR 1 = 0", "b"),
+    # NOT
     ("NOT (a.code <> a.code)", "a"),
+    ("NOT (a.code <> a.code) AND length(a.code) = 9", "a"),
     ("NOT (a.code < b.code OR a.code > b.code)", "b"),
     ("NOT NOT a.code = b.code", "b"),
+    # other comparisons
+    ("a.code IS NOT DISTINCT FROM a.code AND 1 = 1", "a"),
     ("NOT a.code IS DISTINCT FROM b.code", "b"),
     ("a.code IN (b.code)", "b"),
+    ("a.code IN (b.code, NULL)", "b"),
     ("a.code BETWEEN b.code AND b.code", "b"),
     ("a.code >= a.code AND a.code <= a.code", "a"),
+    # the equality as a value
     ("(a.code = b.code) = TRUE", "b"),
     ("(a.code = b.code) IS TRUE", "b"),
+    ("(a.code = b.code) = 1", "b"),
+    ("COALESCE(a.code = b.code, FALSE)", "b"),
     ("CASE WHEN a.code = b.code THEN 1 ELSE 0 END = 1", "b"),
     ("CASE a.code WHEN b.code THEN 1 END = 1", "b"),
     ("CASE WHEN length(a.code) > 2 THEN a.code END = b.code", "b"),
-    ("COALESCE(a.code, '') = COALESCE(b.code, '')", "b"),
-    ("COALESCE(a.code = b.code, FALSE)", "b"),
-    ("a.code = b.code OR 'a' > 'b'", "b"),
-    ("a.code || '' = b.code", "b"),
-    ("CONCAT(a.code, '') = b.code", "b"),
-    ("a.code LIKE b.code", "b"),
-    ("a.code || '' = b.code AND a.code LIKE 'Q7%'", "b"),
-    ("a.code = b.code AND REGEXP_LIKE(a.code, 'x')", "b"),  # SQLite does not run it
 ]
 COMPUTED_CODE = [
     ("substr(a.code, 1, 2) = a.code", "a"),
@@ -243,26 +246,29 @@ COMPUTED_CODE = [
     ("substr(a.code, 1, 2) = b.code AND a.code <> b.code", "b"),
     ("substr(a.code, 1, 2) = b.code AND 1 = 0", "b"),
     ("substr(a.code, 1, 2) = substr(b.code, 1, 2) AND length(a.code) > length(b.code)", "b"),
+    ("substr(a.code, 1, 5) = b.code AND a.code LIKE '%-%-%'", "b"),
     ("CASE WHEN length(a.code) > 2 THEN substr(a.code, 1, 2) ELSE a.code END = b.code", "b"),
     ("a.code LIKE CONCAT(b.code, '_')", "b"),
-    ("CAST(a.code AS INTEGER) = b.code AND a.code <> 0", "b"),
     ("a.code = b.code OR 1 = 1", "b"),
+    ("a.code = b.code OR 'us' = 'US'", "b"),  # equal in some collations
+    ("a.code > a.code AND substr(a.code, 1, 2) = a.code", "a"),
+    # a column held against itself is no comparison of the ends
+    ("a.code = a.code AND substr(a.code, 1, 2) = b.code AND length(a.code) > 2", "b"),
+    # constants with the text of the names of the ends
+    ("CASE WHEN length(a.code) = 3 THEN 'c' ELSE a.code END = b.code", "b"),
+    ("COALESCE(NULLIF(a.code, 'C1'), 'p') = b.code", "b"),
     # one function gives one value for several codes, and another part tells child from parent
     ("CAST(a.code AS INTEGER) = CAST(b.code AS INTEGER) AND length(a.code) > length(b.code)", "b"),
-    (
-        "CAST(a.code AS INTEGER) = CAST(b.code AS INTEGER) AND a.code LIKE '%.%' "
-        "AND b.code NOT LIKE '%.%'",
-        "b",
-    ),
     ("TRIM(a.code) = a.code AND length(a.code) > length(a.code)", "a"),
     ("UPPER(a.code) = b.code AND a.code <> b.code", "b"),
-    ("COALESCE(NULLIF(a.code, 'C1'), 'S1') = b.code", "b"),
-    ("substr(a.code, 1, 3) || '00' = b.code", "b"),
-    ("CASE WHEN a.code = 'X9' THEN 'ZQ' ELSE a.code END = b.code", "b"),
-    # no sample is as long as the parent, and none meets the filter
-    ("substr(a.code, 1, 30) = b.code AND length(a.code) = 40", "b"),
-    ("SPLIT_PART(a.code, '-', 1) = b.code", "b"),  # SQLite does not run it
-    ("a.code > a.code AND substr(a.code, 1, 2) = a.code", "a"),
+    ("COALESCE(a.code, 'US') = b.code", "b"),  # a null code belongs to US
+    ("CASE a.code WHEN 'C1' THEN 'S1' ELSE a.code END = b.code", "b"),
+]
+# a function hides the equality: the probe is written, as VOCABULARY.md says
+NOT_FOUND = [
+    ("UPPER(a.code) = b.code", "b"),
+    ("a.code || '' = b.code", "b"),
+    ("REPLACE(a.code, '-', '') = REPLACE(b.code, '-', '')", "b"),
 ]
 MORE_FIELDS = [
     ("a.parent = a.code", "a"),
@@ -277,16 +283,16 @@ def test_a_code_held_against_itself_is_not_one_field(join: str, target: str) -> 
     assert joins.not_one_field(join, "a", target) == ITSELF
 
 
-@pytest.mark.parametrize(("join", "target"), COMPUTED_CODE)
+@pytest.mark.parametrize(("join", "target"), [*COMPUTED_CODE, *NOT_FOUND])
 def test_a_code_computed_from_the_code_is_one_field(join: str, target: str) -> None:
     assert joins.not_one_field(join, "a", target) is None
 
 
 def test_a_long_list_of_codes_is_judged() -> None:
     codes = ", ".join(f"'{n:05}'" for n in range(1000))
-    assert joins.not_one_field(f"a.code || '' = b.code AND a.code NOT IN ({codes})", "a", "b")
-    computed = f"substr(a.code, 1, 2) = b.code AND (a.code <> b.code OR a.code IN ({codes}))"
-    assert joins.not_one_field(computed, "a", "b") is None
+    listed = f"(a.code <> b.code AND a.code NOT IN ({codes}))"
+    assert joins.not_one_field(f"NOT (a.code <> b.code OR a.code IN ({codes}))", "a", "b")
+    assert joins.not_one_field(f"substr(a.code, 1, 2) = b.code AND {listed}", "a", "b") is None
 
 
 @pytest.mark.parametrize(("join", "target"), MORE_FIELDS)

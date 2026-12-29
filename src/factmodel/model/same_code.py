@@ -1,109 +1,232 @@
-"""Whether a hierarchy over one code field joins each row to itself and to no other code.
+"""Whether a condition over a child ``c`` and its parent ``p`` can hold only for two equal codes.
 
-A rollup joins the rows of one table through one field that holds the code of the child ``c`` and
-of the parent ``p`` (D-020). An equality of the two codes can be written in many ways
-(``c.x = p.x OR 1 = 0``, ``NOT c.x <> p.x``, ``c.x || '' = p.x``), so the condition is not matched
-against a list of forms: it is run, in SQLite in memory, on pairs of sample codes. The samples hold
-the constants of the condition and what its expressions make of the other samples, so a parent
-computed from a code is among them.
-
-A condition is said to join only equal codes when it joins a code to itself and no code to
-another one. The samples can miss a pair, but never at the cost of a right hierarchy: one that
-joins a parent to itself counts the parent among its own children.
+A rollup joins the rows of one table through one field that holds the code of both (D-020). Where
+the join holds only for equal codes, each parent is joined to itself. That is said here only when
+the logic of the condition proves it, whatever the data: ``c.x = p.x OR 1 = 0``, ``NOT c.x <> p.x``,
+``c.x IN (p.x)``. The condition is evaluated, with the three values of SQL, for each way in which
+two codes can stand to each other, and the result is every value it may have. What a function gives
+is not known, so it may be anything: a parent computed from a code is never taken for the code.
 """
 
-import sqlite3
+from collections.abc import Iterable
+from decimal import Decimal
+from enum import Enum
 
 from sqlglot import exp
-from sqlglot.errors import SqlglotError
+from sqlglot.optimizer.simplify import simplify
 
-# codes of the usual kinds: prefixes of each other, padded with zeros, with a point, a hyphen
-_SAMPLES = (
-    *("1", "10", "11", "101", "1011", "10110", "10111", "101110", "1011101112131415161718"),
-    *("10000", "10100", "01", "01000", "01001", "20", "20000", "0"),
-    *("10.1", "10.2", "10.11", "A", "A1", "A10", "B", "US", "US-CA", "US-NY", "US01", "US01001"),
-)
-_MOST_CODES = 400
-# steps of the SQLite machine, in thousands, after which the condition is not judged
-_MOST_STEPS = 50_000
+# how the code of the child stands to that of the parent
+_SAME = ("equal", "both null")
+_OTHER = ("below", "above", "child null", "parent null")
+
+
+class _Name(Enum):
+    """A value that is no constant: the code of an end, or one that is not known."""
+
+    CHILD = "c"
+    PARENT = "p"
+    UNKNOWN = "?"
+
+
+_CHILD, _PARENT, _UNKNOWN = _Name.CHILD, _Name.PARENT, _Name.UNKNOWN
+_Value = _Name | str | Decimal | bool | None
+_Values = frozenset[_Value]
+_ANY_TRUTH: _Values = frozenset({True, False, None})
+_NOT_KNOWN: _Values = frozenset({_UNKNOWN})
+# more values than this, as of a long CASE, are taken as not known
+_MOST_VALUES = 20
 
 
 def only_same_code(condition: exp.Expr) -> bool:
-    """Whether the condition joins a code to itself and to no other code; upper and lower case
-    and spaces at the ends make no other code. Every column is the code of the end its table
-    names, ``c`` or ``p``. False when SQLite cannot run the condition or no sample meets it,
-    unless a part of its ``AND`` is the bare equality."""
-    parts = list(condition.flatten()) if isinstance(condition, exp.And) else [condition]
-    parts = [part.unnest() for part in parts]
-    if any(isinstance(p, exp.EQ) and _bare(p.this) and _bare(p.expression) for p in parts):
-        return True
-    joined = condition.transform(_cut_to_length)
-    conn = sqlite3.connect(":memory:")
-    try:
-        conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 100_000)
-        conn.create_function("CONCAT", -1, _concat, deterministic=True)
-        steps = iter(range(_MOST_STEPS))
-        conn.set_progress_handler(lambda: next(steps, None) is None, 1000)
-        _fill(conn, joined)
-        meets = f"SELECT 1 FROM code AS c, code AS p WHERE ({_sql(joined)}) AND "
-        itself = conn.execute(f"{meets} c.x = p.x LIMIT 1").fetchone()
-        other = conn.execute(f"{meets} UPPER(TRIM(c.x)) <> UPPER(TRIM(p.x)) LIMIT 1").fetchone()
-        return itself is not None and other is None
-    except (sqlite3.Error, SqlglotError):
-        return False
-    finally:
-        conn.close()
+    """Whether the condition, or a part of its ``AND``, can hold for two equal codes and for no
+    two others. Every column is the code of the end its table names, ``c`` or ``p``."""
+    return any(
+        any(True in _truth(part, state) for state in _SAME)
+        and not any(True in _truth(part, state) for state in _OTHER)
+        for part in [condition, *_parts(condition, exp.And)]
+    )
 
 
-def _ends(node: exp.Expr) -> set[str]:
-    return {column.table for column in node.find_all(exp.Column)}
+def _parts(node: exp.Expr, connector: type[exp.Connector]) -> list[exp.Expr]:
+    node = node.unnest()
+    return list(node.flatten()) if isinstance(node, connector) else [node]
 
 
-def _bare(node: exp.Expr) -> bool:
-    return isinstance(node.unnest(), exp.Column)
+def _truth(node: exp.Expr, state: str) -> _Values:
+    values = _values(node, state)
+    return values if values <= _ANY_TRUTH else _ANY_TRUTH
 
 
-def _concat(*values: object) -> str:
-    return "".join(str(value) for value in values if value is not None)
+def _not(values: _Values) -> _Values:
+    return frozenset(None if value is None else not value for value in values)
 
 
-def _cut_to_length(node: exp.Expr) -> exp.Expr:
-    """A cast to text of a length cuts the text; SQLite reads the length and ignores it."""
-    if isinstance(node, exp.Cast) and node.to.is_type(*exp.DataType.TEXT_TYPES):
-        length = node.to.find(exp.DataTypeParam)
-        if length is not None:
-            return exp.Substring(
-                this=node.this, start=exp.Literal.number(1), length=length.this.copy()
-            )
-    return node
+def _all(parts: Iterable[_Values]) -> _Values:
+    """``AND`` of parts that vary each for itself."""
+    found = list(parts)
+    out: set[_Value] = set()
+    if any(False in part for part in found):
+        out.add(False)
+    if all(True in part for part in found):
+        out.add(True)
+    if any(None in part for part in found) and all(part & {True, None} for part in found):
+        out.add(None)
+    return frozenset(out)
 
 
-def _sql(node: exp.Expr) -> str:
-    """The text for SQLite, with each column under the one name the samples have."""
-    node = node.copy()
-    for column in node.find_all(exp.Column):
-        column.set("this", exp.to_identifier("x"))
-    return node.sql(dialect="sqlite", identify=True)
+def _any(parts: Iterable[_Values]) -> _Values:
+    return _not(_all(_not(part) for part in parts))
 
 
-def _fill(conn: sqlite3.Connection, condition: exp.Expr) -> None:
-    """The table of the sample codes: the fixed ones, the constants of the condition, and the
-    values of its expressions that read one end."""
-    conn.execute("CREATE TABLE code (x TEXT PRIMARY KEY)")
-    conn.executemany("INSERT INTO code VALUES (?)", [(code,) for code in _SAMPLES])
-    constants = dict.fromkeys(str(literal.this) for literal in condition.find_all(exp.Literal))
-    constants |= dict.fromkeys(text.strip("%") for text in constants)
-    room = f"SELECT ? WHERE (SELECT COUNT(*) FROM code) < {_MOST_CODES // 2}"
-    conn.executemany(f"INSERT OR IGNORE INTO code {room}", [(text,) for text in constants])
-    computed = [
-        node
-        for node in condition.find_all(exp.Func, exp.Binary, exp.Neg)
-        if len(_ends(node)) == 1 and not isinstance(node, exp.Predicate | exp.Connector)
-    ]
-    for text in dict.fromkeys(_sql(node) for node in computed):
-        end = "c" if '"c".' in text else "p"
-        conn.execute(
-            f"INSERT OR IGNORE INTO code SELECT v FROM (SELECT CAST({text} AS TEXT) AS v "
-            f"FROM code AS {end}) WHERE v IS NOT NULL AND (SELECT COUNT(*) FROM code) < ?",
-            (_MOST_CODES,),
-        )
+def _values(node: exp.Expr, state: str) -> _Values:
+    """Every value the expression may have for two codes that stand so to each other."""
+    node = node.unnest()
+    if isinstance(node, exp.Column):
+        end = "child" if node.table == "c" else "parent"
+        if state in ("both null", f"{end} null"):
+            return frozenset({None})
+        return frozenset({_CHILD if end == "child" else _PARENT})
+    if isinstance(node, exp.And):
+        return _all(_truth(part, state) for part in _parts(node, exp.And))
+    if isinstance(node, exp.Or):
+        return _any(_truth(part, state) for part in _parts(node, exp.Or))
+    if isinstance(node, exp.Not):
+        return _not(_truth(node.this, state))
+    if isinstance(node, exp.In) and node.expressions:
+        left = _values(node.this, state)
+        return _any(_equal(left, _values(item, state), state) for item in node.expressions)
+    if isinstance(node, exp.Between) and not node.args.get("symmetric"):
+        value = _values(node.this, state)
+        low, high = _values(node.args["low"], state), _values(node.args["high"], state)
+        return _all((_not(_below(value, low, state)), _not(_below(high, value, state))))
+    if isinstance(node, exp.Case | exp.If | exp.Coalesce):
+        found = _coalesce(node, state) if isinstance(node, exp.Coalesce) else _case(node, state)
+        return found if len(found) <= _MOST_VALUES else _NOT_KNOWN
+    compared = _comparison(node, state)
+    return _constant(node) if compared is None else compared
+
+
+def _comparison(node: exp.Expr, state: str) -> _Values | None:
+    """The truth of a comparison; None for another expression."""
+    if not isinstance(node, exp.Binary):
+        return None
+    left, right = _values(node.this, state), _values(node.expression, state)
+    if isinstance(node, exp.EQ):
+        return _equal(left, right, state)
+    if isinstance(node, exp.NEQ):
+        return _not(_equal(left, right, state))
+    if isinstance(node, exp.LT):
+        return _below(left, right, state)
+    if isinstance(node, exp.GTE):
+        return _not(_below(left, right, state))
+    if isinstance(node, exp.GT):
+        return _below(right, left, state)
+    if isinstance(node, exp.LTE):
+        return _not(_below(right, left, state))
+    if isinstance(node, exp.Is | exp.NullSafeEQ):
+        return _same(left, right, state)
+    if isinstance(node, exp.NullSafeNEQ):
+        return _not(_same(left, right, state))
+    return None
+
+
+def _constant(node: exp.Expr) -> _Values:
+    if not node.find(exp.Column):
+        node = simplify(node.copy())
+    if isinstance(node, exp.Null):
+        return frozenset({None})
+    if isinstance(node, exp.Boolean):
+        return frozenset({bool(node.this)})
+    if isinstance(node, exp.Literal):
+        if node.is_string:
+            return frozenset({str(node.this)})
+        if str(node.this).isdecimal():
+            return frozenset({Decimal(node.this)})
+    return _NOT_KNOWN
+
+
+def _case(node: exp.Case | exp.If, state: str) -> _Values:
+    """The values of the branches that may be the first to hold."""
+    out: _Values = frozenset()
+    for branch in node.args["ifs"] if isinstance(node, exp.Case) else [node]:
+        test = _truth(branch.this, state)
+        if isinstance(node, exp.Case) and node.this is not None:
+            test = _equal(_values(node.this, state), _values(branch.this, state), state)
+        if True in test:
+            out |= _values(branch.args["true"], state)
+        if test == {True}:
+            return out
+    default = node.args.get("default" if isinstance(node, exp.Case) else "false")
+    return out | (frozenset({None}) if default is None else _values(default, state))
+
+
+def _coalesce(node: exp.Coalesce, state: str) -> _Values:
+    out: _Values = frozenset()
+    for item in (node.this, *node.expressions):
+        values = _values(item, state)
+        out |= values - {None}
+        if not values & {None, _UNKNOWN}:
+            return out
+    return out | {None}
+
+
+def _equal(left: _Values, right: _Values, state: str) -> _Values:
+    return frozenset().union(*(_equal_one(a, b, state) for a in left for b in right))
+
+
+def _below(left: _Values, right: _Values, state: str) -> _Values:
+    return frozenset().union(*(_below_one(a, b, state) for a in left for b in right))
+
+
+def _same(left: _Values, right: _Values, state: str) -> _Values:
+    """``IS`` and ``IS NOT DISTINCT FROM``: two nulls are the same, and the answer is never
+    null."""
+    out: set[_Value] = set()
+    for a in left:
+        for b in right:
+            if _UNKNOWN in (a, b):
+                out |= {True, False}
+            elif a is None or b is None:
+                out.add(a is None and b is None)
+            else:
+                out |= _equal_one(a, b, state)
+    return frozenset(out)
+
+
+def _equal_one(a: _Value, b: _Value, state: str) -> _Values:
+    if a is None or b is None:
+        return frozenset({None})
+    if _UNKNOWN in (a, b):
+        return _ANY_TRUTH
+    if isinstance(a, _Name) and isinstance(b, _Name):
+        return frozenset({a == b or state == "equal"})
+    a, b = _number(a), _number(b)
+    if isinstance(a, _Name) or isinstance(b, _Name) or type(a) is not type(b):
+        return frozenset({True, False})
+    if a != b and isinstance(a, str) and isinstance(b, str):
+        # a collation may take upper and lower case, or a space at the end, as no difference
+        plain = f"{a}{b}".isascii() and a.strip().lower() != b.strip().lower()
+        return frozenset({False}) if plain else frozenset({True, False})
+    return frozenset({a == b})
+
+
+def _below_one(a: _Value, b: _Value, state: str) -> _Values:
+    if a is None or b is None:
+        return frozenset({None})
+    if _UNKNOWN in (a, b):
+        return _ANY_TRUTH
+    if isinstance(a, _Name) and isinstance(b, _Name):
+        return frozenset({a != b and state == ("below" if a == _CHILD else "above")})
+    a, b = _number(a), _number(b)
+    if isinstance(a, Decimal) and isinstance(b, Decimal):
+        return frozenset({a < b})
+    if isinstance(a, str) and isinstance(b, str):
+        letters = f"{a}{b}"  # every collation has the letters of one case in one order
+        if a == b or (letters.isascii() and letters.isalpha() and letters.islower()):
+            return frozenset({a < b})
+    return frozenset({True, False})
+
+
+def _number(value: _Value) -> _Value:
+    """A truth compared with a number is 1 or 0."""
+    return Decimal(int(value)) if isinstance(value, bool) else value

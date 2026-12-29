@@ -276,6 +276,14 @@ READS_DUCKDB = {
         "empty",
         False,
     ),
+    "null-union": (
+        "same_count",
+        ONE,
+        "SELECT UNION_VALUE(k := CAST(NULL AS INTEGER)) AS a, NULL AS b",
+        "empty",
+        False,
+    ),
+    "val-union": ("same_count", ONE, star("SELECT UNION_VALUE(k := 0) AS a"), "pass", True),
     "text-null": ("same_count", ONE, star("SELECT 'null' AS j"), "pass", True),
     "count-columns": (
         "same_count",
@@ -318,6 +326,13 @@ READS_POSTGRES = {
         "same_count",
         ONE,
         star("SELECT CAST('\"\\u0000\"' AS JSON) AS v"),
+        "pass",
+        True,
+    ),
+    "json-half-character": (
+        "same_count",
+        ONE,
+        star("SELECT CAST('\"\\ud800\"' AS JSON) AS v"),
         "pass",
         True,
     ),
@@ -550,8 +565,9 @@ def test_a_query_in_parentheses_runs_where_it_runs_alone(
 
 
 @pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
-def test_a_text_inside_a_value_is_compared_without_its_collation(dialect: str) -> None:
-    """A list or a row that holds a text of a collation is compared by the text it holds."""
+def test_a_text_inside_a_value_is_counted_apart_from_its_collation(dialect: str) -> None:
+    """Two lists that a collation takes as equal and that hold other texts are not called the
+    same: the engine cannot say what a local run would."""
     from sqlalchemy import create_engine, text
 
     if dialect == "postgres":
@@ -578,11 +594,64 @@ def test_a_text_inside_a_value_is_compared_without_its_collation(dialect: str) -
                 sqlglot.parse_one(f"SELECT {form} AS x FROM t WHERE t.n = {n}", dialect=dialect)
                 for n in (1, 2)
             )
-            for other, counts in ((right, (2, 2, 2, 1)), (left, (2, 2, 0, 0))):
+            for other, counts in ((right, (2, 2, 0, 0, 2)), (left, (2, 2, 0, 0, 0))):
                 query = compare.count_query(left, other, "same_rows", dialect)
                 found = conn.exec_driver_sql(compare.render(query, dialect)).one()
                 assert tuple(found) == counts, form
     engine.dispose()
+
+
+NESTED = {
+    "duckdb": {
+        "list-same": ("['a', 'b']", "['a', 'b']", "pass"),
+        "list-other": ("[1, 2]", "[1, 3]", "fail"),
+        "list-interval": ("[INTERVAL '1 day']", "[INTERVAL '24 hours']", "error"),
+        "struct-interval": (
+            "{'a': 'x', 'i': INTERVAL '1 day'}",
+            "{'a': 'x', 'i': INTERVAL '24 hours'}",
+            "error",
+        ),
+        "interval": ("INTERVAL '1 day'", "INTERVAL '24 hours'", "pass"),
+    },
+    "postgres": {
+        "list-same": ("ARRAY['a', 'b']", "ARRAY['a', 'b']", "pass"),
+        "list-other": ("ARRAY[1, 2]", "ARRAY[1, 3]", "fail"),
+        "list-interval": ("ARRAY[INTERVAL '1 day']", "ARRAY[INTERVAL '24 hours']", "error"),
+        "row-same": ("ROW(CAST('a' AS TEXT), 1)", "ROW(CAST('a' AS TEXT), 1)", "pass"),
+        "interval": ("INTERVAL '1 day'", "INTERVAL '24 hours'", "pass"),
+        # the scale of a number beside a list is no difference
+        "number-and-list": ("1.50 AS n, ARRAY[1]", "1.5 AS n, ARRAY[1]", "pass"),
+    },
+}
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
+def test_a_nested_value_is_the_same_another_or_not_told(
+    tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Equal and written the same is a pass, not equal is a fail, and equal but written in two
+    ways is an error that says so: a local run may say either."""
+    url = _engine(tmp_path, dialect)
+    root = _model(tmp_path, [])
+    items = NESTED[dialect]
+    reads = {
+        k: ("same_rows", f"SELECT {v[0]} AS x", f"SELECT {v[1]} AS x", "", True)
+        for k, v in items.items()
+    }
+    _write_reads(root, reads, marked=False)
+    _source(root, dialect)
+    monkeypatch.setenv("FACT_DSN_ENGINE", url)
+    local, _ = _run(root)
+    assert {k: v["outcome"] for k, v in local["items"].items()} == {
+        k: "pass" if v[2] == "error" else v[2] for k, v in items.items()
+    }
+    owner, details = _run(root, "--results", str(_output(root, dialect, url)))
+    assert {k: v["outcome"] for k, v in owner["items"].items()} == {
+        k: v[2] for k, v in items.items()
+    }
+    for name, (*_, outcome) in items.items():
+        assert (details[name] == harness.NESTED_DIFFERS) is (outcome == "error")
 
 
 def _write_reads(
@@ -785,8 +854,9 @@ def test_values_that_are_one_in_the_common_type_are_counted_together(url: str) -
     floats = sqlglot.parse_one(rows(*[f"CAST({big} AS DOUBLE)"] * 2))
     left, right = (harness._fetch(url, compare.render(q, dialect)) for q in (whole, floats))
     assert left is not None and right is not None and compare.same_rows(left, right)
-    counts = harness._fetch(url, compare.render(compare.count_query(whole, floats), dialect))
-    assert counts == [(2, 2, 0, 0)]
+    query = compare.count_query(whole, floats, "same_rows", dialect)
+    counts = harness._fetch(url, compare.render(query, dialect))
+    assert counts == [(2, 2, 0, 0, 0)]
 
 
 @pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
@@ -838,6 +908,6 @@ def test_a_text_is_compared_without_its_collation_on_postgres() -> None:
             query = compare.count_query(mine, theirs, "same_rows", "postgres")
             return tuple(conn.execute(text(compare.render(query, "postgres"))).one())
 
-        assert counts(trees[0], trees[1]) == (3, 3, 2, 2)
-        assert counts(trees[0], trees[2]) == (3, 3, 0, 0)
+        assert counts(trees[0], trees[1]) == (3, 3, 2, 2, 0)
+        assert counts(trees[0], trees[2]) == (3, 3, 0, 0, 0)
     engine.dispose()

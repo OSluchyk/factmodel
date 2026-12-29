@@ -2,6 +2,8 @@
 
   When a side selects `*`, or `UNNEST` of a struct on DuckDB, its SQL does not say how many columns it returns and the script cannot group its rows. If the row counts do not decide, the item is an `error` that names the side, where it could pass before: name the columns, or run it with `fact equivalence run --source`.
 
+  A list, a struct or a row that DuckDB or PostgreSQL takes as equal to another and writes differently is an `error` too: the script cannot say what a local run would.
+
   A reference that returns NULL alone read no row (D-043), and the script took NULL behind `*` or in `VALUES` for a value. Now an item with such a reference that passed from a script, such as one with `SELECT * FROM (SELECT SUM(...) ...)` over no row, is `empty` at its next run, as on a local run. Output of an older script still passes such a `same_count` item. NULL inside JSON is no value from the script either, on DuckDB and PostgreSQL. On SQLite a reference that selects `*` beside a plain `COUNT` is an `error` from the script where its comparison holds: the SQL does not say which column the `COUNT` is, so name the columns.
 
   **What to do.** Write each script again with `fact equivalence script` and run it: a `same_rows` item in the output of an older script is an `error` that says so. Then run and accept again, once, each layer that was accepted from the output of a script. `equivalence/accepted.json` does not say how a run was made, so no command can name these layers, and an accepted run stays valid until the next run. A layer accepted from a local run needs nothing.

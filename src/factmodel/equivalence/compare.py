@@ -90,17 +90,33 @@ def width(tree: exp.Expr, dialect: str = "") -> int | None:
     return None if names is None else len(names)
 
 
-# A text, or a value that can hold one (a list, a struct, a row), in a form no collation reads,
-# and NULL for another value: an engine groups 'a' and 'A' under a collation that takes them as
-# one, and a local run compares the text itself.
-_EXACT_TEXT = {
-    "sqlite": "CASE WHEN TYPEOF({0}) = 'text' THEN HEX({0}) END",
-    "duckdb": "CASE WHEN STRPOS(TYPEOF({0}), 'VARCHAR') > 0 THEN ENCODE(CAST({0} AS TEXT)) END",
-    "postgres": (
-        "CASE WHEN CAST(PG_TYPEOF({0}) AS OID) IN (SELECT t.oid FROM pg_catalog.pg_type AS t "
-        "WHERE t.typcategory IN ('S', 'A', 'C', 'P')) THEN CONVERT_TO(CONCAT({0}), 'UTF8') END"
-    ),
+# A text in a form no collation reads, and NULL for another value: an engine groups 'a' and 'A'
+# under a collation that takes them as one, and a local run compares the text itself.
+_CATEGORY = (
+    "CAST(PG_TYPEOF({0}) AS OID) IN "
+    "(SELECT t.oid FROM pg_catalog.pg_type AS t WHERE t.typcategory IN (%s))"
+)
+_IS_TEXT = {
+    "sqlite": "TYPEOF({0}) = 'text'",
+    "duckdb": "TYPEOF({0}) = 'VARCHAR'",
+    "postgres": _CATEGORY % "'S'",
 }
+_BYTES = {
+    "sqlite": "HEX({0})",
+    "duckdb": "ENCODE(CAST({0} AS TEXT))",
+    "postgres": "CONVERT_TO(CONCAT({0}), 'UTF8')",
+}
+# A value made of others: a list, a struct, a row, a range. An engine can take two of them as equal
+# that it writes in two ways ('a' and 'A' under a collation, an interval of 1 day and one of 24
+# hours), and only a local run says whether they are the same. SQLite has none.
+_IS_NESTED = {
+    "duckdb": (
+        "(STRPOS(TYPEOF({0}), '[') > 0 "
+        "OR SPLIT_PART(TYPEOF({0}), '(', 1) IN ('STRUCT', 'MAP', 'UNION', 'VARIANT'))"
+    ),
+    "postgres": _CATEGORY % "'A', 'C', 'P', 'R'",
+}
+NESTS = frozenset(_IS_NESTED)
 
 
 def _wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
@@ -121,7 +137,10 @@ def count_query(
     width is not known or the two differ, no query compares the rows, and the reader of the
     counts decides. A width read from the SQL is held against the engine: a side that returns
     another number of columns fails the query. Built as an AST so every dialect gets its own
-    set-operation syntax; ``dialect`` names the functions that read a text without its collation."""
+    set-operation syntax; ``dialect`` names the functions that read a text without its collation.
+    An engine that has nested values gives one count more, ``nested_unmatched``: the distinct rows
+    with such a value that the reference does not hold the same number of times once these are
+    compared as they are written. Above 0 beside no other difference, no one can tell here."""
 
     def count(source: exp.Expr, alias: str) -> exp.Expr:
         inner = exp.select(exp.Count(this=exp.Star())).from_(_wrapped(source, alias))
@@ -145,28 +164,55 @@ def count_query(
     if not known or columns is None or columns != others:
         return query
 
-    exact = _EXACT_TEXT.get(dialect)
-    keys: list[exp.Expr] = [exp.column(f"c{i}") for i in range(columns)]
-    if exact is not None:
-        keys += [sqlglot.parse_one(exact.format(f"c{i}"), dialect=dialect) for i in range(columns)]
+    names = [f"c{i}" for i in range(columns)]
 
-    def grouped(source: exp.Expr, other: exp.Expr) -> exp.Select:
+    def sql(form: str) -> exp.Expr:
+        return sqlglot.parse_one(form, dialect=dialect)
+
+    def written(*kinds: str) -> list[exp.Expr]:
+        # a value of one of the kinds as it is written, NULL for another
+        texts = [
+            f"CASE WHEN {' OR '.join(kind.format(c) for kind in kinds)} "
+            f"THEN {_BYTES[dialect].format(c)} END"
+            for c in names
+        ]
+        # one key where the engine has a row: PostgreSQL returns 1664 columns at most
+        return [sql(f"ROW({', '.join(texts)})")] if dialect in NESTS else [sql(t) for t in texts]
+
+    def grouped(
+        source: exp.Expr, other: exp.Expr, texts: list[exp.Expr], where: exp.Expr | None = None
+    ) -> exp.Select:
         # no row of the other side, but its types: two values that are one value in the common
         # type of a column are counted together, as EXCEPT compares them
         none = side(other, "o").where(exp.false())
         typed = exp.union(named(source, columns), none, distinct=False)
         # the keys are grouped by position, so that each is written once
-        rows = exp.select(*(key.copy() for key in keys), exp.Count(this=exp.Star()))
-        return rows.from_(_wrapped(typed, "g")).group_by(
-            *(exp.Literal.number(i) for i in range(1, len(keys) + 1))
-        )
+        keys = [*(exp.column(c) for c in names), *(t.copy() for t in texts)]
+        rows = exp.select(*keys, exp.Count(this=exp.Star())).from_(_wrapped(typed, "g"))
+        if where is not None:
+            rows = rows.where(where.copy())
+        return rows.group_by(*(exp.Literal.number(i) for i in range(1, len(keys) + 1)))
 
-    only_mine = exp.except_(grouped(mine, theirs), grouped(theirs, mine), distinct=True)
-    only_theirs = exp.except_(grouped(theirs, mine), grouped(mine, theirs), distinct=True)
-    return query.select(
+    texts = written(_IS_TEXT[dialect]) if dialect in _IS_TEXT else []
+    only_mine = exp.except_(
+        grouped(mine, theirs, texts), grouped(theirs, mine, texts), distinct=True
+    )
+    only_theirs = exp.except_(
+        grouped(theirs, mine, texts), grouped(mine, theirs, texts), distinct=True
+    )
+    query = query.select(
         exp.alias_(count(only_mine, "d"), "consumer_unmatched"),
         exp.alias_(count(only_theirs, "e"), "reference_unmatched"),
     )
+    if dialect not in NESTS:
+        return query
+    nested = _IS_NESTED[dialect]
+    texts = written(_IS_TEXT[dialect], nested)
+    where = sql(" OR ".join(nested.format(c) for c in names))
+    other = exp.except_(
+        grouped(mine, theirs, texts, where), grouped(theirs, mine, texts, where), distinct=True
+    )
+    return query.select(exp.alias_(count(other, "f"), "nested_unmatched"))
 
 
 def count_columns(tree: exp.Expr) -> frozenset[int]:
@@ -191,17 +237,22 @@ _CELLS = {
     "duckdb": (
         "SELECT COUNT(DISTINCT CAST(w.cells AS TEXT)) FROM "
         "(SELECT LIST_VALUE(*COLUMNS(*)) AS cells FROM "
-        "(SELECT TO_JSON(COLUMNS(*)) FROM v) AS j) AS w "
+        # of a UNION a local run reads the value it holds
+        "(SELECT CASE WHEN STARTS_WITH(TYPEOF(COLUMNS(*)), 'UNION(') "
+        "THEN LIST_EXTRACT(JSON_EXTRACT(TO_JSON(COLUMNS(*)), '$.*'), 1) "
+        "ELSE TO_JSON(COLUMNS(*)) END FROM v) AS j) AS w "
         "WHERE EXISTS(SELECT 1 FROM RANGE(1, LEN(w.cells) + 1) AS e(i) "
         "WHERE COALESCE(JSON_TYPE(LIST_EXTRACT(w.cells, e.i)), 'NULL') <> 'NULL' "
         "AND NOT (e.i IN ({counts}) "
         f"AND REGEXP_MATCHES(CAST(LIST_EXTRACT(w.cells, e.i) AS TEXT), {_ZERO})))"
     ),
-    # json holds the escape of a character no text of PostgreSQL can hold
+    # json can hold the escape of a character no text of PostgreSQL holds, and JSON_EACH stops at it
     "postgres": (
         "SELECT COUNT(DISTINCT CAST(ROW_TO_JSON(ROW(v.*)) AS TEXT)) FROM v "
-        "WHERE EXISTS(SELECT 1 FROM JSON_EACH(CAST(REPLACE(CAST(ROW_TO_JSON(ROW(v.*)) AS TEXT), "
-        "'\\u0000', '\\u0001') AS JSON)) AS e WHERE JSON_TYPEOF(e.value) <> 'null' "
+        "WHERE EXISTS(SELECT 1 FROM JSON_EACH(CAST(REGEXP_REPLACE("
+        "CAST(ROW_TO_JSON(ROW(v.*)) AS TEXT), '\\\\u[0-9a-fA-F]{4}', "
+        "'\\\\u0001', 'g') AS JSON)) AS e "
+        "WHERE JSON_TYPEOF(e.value) <> 'null' "
         "AND NOT (CAST(SUBSTRING(e.key, 2) AS INTEGER) IN ({counts}) "
         f"AND CAST(e.value AS TEXT) ~ {_ZERO}))"
     ),

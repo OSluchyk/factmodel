@@ -519,6 +519,10 @@ OVER_DISTINCT = {
         SUM,
         f"SELECT SUM(v) FROM ({D.replace('value', 'v')} {J} GROUP BY l.InvoiceLineId) AS x",
     ),
+    "a constant for the key of a joined table": (
+        SUM,
+        f"{D} {J} WHERE i.CustomerId = 1",
+    ),
     "a window over all rows": (
         SUM,
         f"SELECT SUM(DISTINCT i.Total) OVER (PARTITION BY i.BillingCountry) {J}",
@@ -562,6 +566,8 @@ RIGHT_OVER_DISTINCT = {
         SUM,
         _cte(J, "SUM(DISTINCT b)", "(i.InvoiceId) AS k, i.Total AS b") + " GROUP BY k",
     ),
+    "GROUP BY ALL": (SUM, f"SELECT i.InvoiceId, SUM(DISTINCT i.Total) {J} GROUP BY ALL"),
+    "a SEMI JOIN repeats nothing": (SUM, f"{D} {J.replace('JOIN', 'SEMI JOIN')}"),
     "a window over each invoice": (
         SUM,
         f"SELECT SUM(DISTINCT i.Total) OVER (PARTITION BY i.InvoiceId) {J}",
@@ -622,8 +628,7 @@ PASSED_ON = {
     ),
     "an ORDER BY in the CTE": (SUM, _cte(f"{J} ORDER BY i.InvoiceDate")),
     "by an expression that reads no key": (SUM, _of("price + 0, SUM(b)", "GROUP BY price + 0")),
-    "groups of a large sum": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING SUM(b) > 60")),
-    "groups of many rows": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING COUNT(*) > 1")),
+    "a country whose name is not empty": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING c <> ''")),
     "each invoice, rounded": (SUM, _of("id, ROUND(SUM(b) * 1.0, 2)", "GROUP BY id")),
     "each invoice, by its customers": (
         A_RATIO,
@@ -744,6 +749,25 @@ NOT_ONLY_REPEATED = {
     "a LEFT JOIN switched off": (SUM, _cte(f"{LJ} AND 1 = 0")),
     "a LEFT JOIN that meets no line": (SUM, _cte(f"{LJ} AND l.InvoiceId IS NULL")),
     "the row number of the engine": (SUM, _cte(f"{J} WHERE l.rowid = 1")),
+    "each invoice by its lines": (
+        SUM,
+        _of("id, ROUND(SUM(b) / COUNT(DISTINCT line), 2)", "GROUP BY id"),
+    ),
+    "whether an invoice has an amount": (SUM, _of("id, SUM(b) > 0", "GROUP BY id")),
+    "whether a country has an amount": (SUM, _of("c, SUM(b) IS NOT NULL", "GROUP BY c")),
+    "the average of equal amounts": (AVG, _of("b, AVG(b)", "GROUP BY b")),
+    "limit: groups of a large sum": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING SUM(b) > 60")),
+    "limit: groups of many rows": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING COUNT(*) > 1")),
+    "limit: a sum by its rows": (SUM, _of("c, SUM(b) / COUNT(*)", "GROUP BY c")),
+    "limit: by the key of the customer": (
+        SUM,
+        _cte(
+            f"{J} JOIN customer AS c ON c.CustomerId = i.CustomerId",
+            "k, SUM(b)",
+            "i.Total AS b, c.CustomerId AS k",
+        )
+        + " GROUP BY k",
+    ),
     "limit: a nested query in a column nobody reads": (
         SUM,
         _cte(J, columns="i.Total AS b, (SELECT COUNT(*) FROM track) AS n"),
@@ -833,7 +857,7 @@ def test_a_key_of_two_columns(tmp_path: Path) -> None:
     assert _repeats_of(root, SUM, _cte(J, "SUM(CASE WHEN n = 1 THEN b END)", columns)) == ()
     assert _repeats_of(root, SUM, _of("id, track, SUM(b)", "GROUP BY id, track")) == ()
     assert _repeats_of(root, SUM, _of("track, SUM(b)", "WHERE id = 1 GROUP BY track")) == ()
-    assert _repeats_of(root, SUM, _of("track, SUM(b)", "GROUP BY track")) == FLAG
+    assert _repeats_of(root, SUM, _of("price, SUM(b)", "WHERE id = 1 GROUP BY price")) == FLAG
     assert _repeats_of(root, SUM, f"{D} {J} WHERE l.TrackId = 1") == FLAG
     assert _repeats_of(root, SUM, f"{D} {J} WHERE l.TrackId = 1 AND l.InvoiceId = 1") == ()
 
@@ -895,6 +919,39 @@ def test_a_join_of_unknown_cardinality_that_reaches_a_key(tmp_path: Path) -> Non
     _change(root, "invoice_line", lambda doc: doc["keys"].update(unique=[["InvoiceId"]]))
     assert _repeats_of(root, SUM, _cte(J)) == ()
     assert _repeats_of(root, SUM, _flat(J)) == FLAG
+
+
+def test_a_key_that_keeps_one_line_of_each_invoice(tmp_path: Path) -> None:
+    """The join is written many_to_one, and the key of the lines is the stronger word."""
+    root, _ = chinook(tmp_path)
+    _change(root, "invoice_line", lambda doc: doc["keys"].update(unique=[["InvoiceId"]]))
+    assert _repeats_of(root, SUM, _cte(J)) == ()
+    assert _repeats_of(root, SUM, _flat(J)) == FLAG
+
+
+def test_a_count_of_the_lines_by_the_key_of_the_invoice(tmp_path: Path) -> None:
+    """A layer that counts lines has a measure for which the text is right."""
+    root, _ = chinook(tmp_path)
+    layer = root / "semantic" / LAYER / "layer.yaml"
+    body = layer.read_text(encoding="utf-8")
+    count = MEASURE.replace("aggregation: sum", "aggregation: count")
+    invoices = count.replace("invoice_total", "invoices")
+    invoices = invoices.replace("invoice.Total", "invoice.InvoiceId")
+        "invoice.Total", "invoice.InvoiceId"
+    )
+    lines = count.replace("invoice_total", "lines").replace(
+        "invoice.Total", "invoice_line.InvoiceLineId"
+    )
+    lines = lines.replace("entity: invoice,", "entity: invoice_line,")
+    lines = lines.replace("fields: [InvoiceId]", "fields: [InvoiceLineId]")
+    text = _of("c, COUNT(id)", "GROUP BY c")
+    for measures, found in (
+        (invoices, ("invoices over invoice_line.to-invoice",)),
+        (invoices + lines, ()),
+    ):
+        layer.write_text(body + measures, encoding="utf-8")
+        model = load_model(root)
+        assert tracing.trace(text, model.layers[LAYER], model).repeated == found
 
 
 def test_a_measure_of_the_line_with_the_same_sum_keeps_its_reference(tmp_path: Path) -> None:

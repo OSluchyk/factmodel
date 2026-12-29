@@ -661,6 +661,7 @@ def _one_per_group(
 
 
 ADDING = (exp.Sum, exp.Avg, exp.Count)
+COUNT = (exp.Count, False)  # of any column with a value in each row it counts the rows
 
 
 def _summed_again(scope: Scope, scopes: list[Scope], carried: frozenset[str]) -> bool:
@@ -890,7 +891,7 @@ def _repeated(
                 flat is not None
                 and flat.of_any
                 and any(
-                    (kind, columns) in aggregates
+                    any(k == kind and (c == columns or k == COUNT) for k, c in aggregates)
                     and measure.grain.entity in entities
                     and not fan_out.repeating(measure.grain.entity, joins)
                     for measure, aggregates in wanted
@@ -998,7 +999,8 @@ class _FlatRows:
         return None
 
     def with_equals(self, places: Iterable[Place]) -> set[Place]:
-        found, todo = set(places), list(places)
+        found = set(places)
+        todo = list(found)
         while todo:
             place = todo.pop()
             for one, other in self.pairs:
@@ -1026,6 +1028,18 @@ class _FlatRows:
                 return first
             found.replace(found.this)
         return node
+
+    def keys_of(self, columns: Iterable[exp.Column]) -> set[str | None]:
+        """The entities a field of a declared key of which these columns are. None: a column of
+        no table of the query, or the number an engine gives a row."""
+        found: set[str | None] = set()
+        for column in columns:
+            name, entity = column.name.lower(), self.entities.get(column.table)
+            if entity is None or (name in _ROW_IDS and self.names.column(entity, name) is None):
+                found.add(None)
+            elif any(name in key for key in self.keys[entity]):
+                found.add(entity)
+        return found
 
     def holds_grain(self, places: Iterable[Place], measure: Measure) -> bool:
         return self._holds_key(places, self._grain(measure))
@@ -1138,7 +1152,9 @@ def _parts(select: exp.Select, node: exp.Expr | None = None) -> list[exp.Expr] |
     group = select.args.get("group")
     if group is None:
         return []
-    if any(group.args.get(k) for k in ("rollup", "cube", "grouping_sets", "totals", "all")):
+    if group.args.get("all"):
+        return [s.unalias() for s in select.selects if s.find(exp.AggFunc) is None]
+    if any(group.args.get(k) for k in ("rollup", "cube", "grouping_sets", "totals")):
         return None
     if any(isinstance(e, exp.Rollup | exp.Cube | exp.GroupingSets) for e in group.expressions):
         return None
@@ -1163,6 +1179,8 @@ def _repeated_distinct(scopes: list[Scope], names: _Names, layer: Layer, model: 
         try:
             rows = _FlatRows(scope, names, model)
         except CannotTell:
+            continue
+        if not rows.flat.joined:
             continue
         equal = [c.node for c in rows.flat.conditions if rows.pair(c.node) is not None]
         for node in nodes:
@@ -1203,12 +1221,12 @@ def _repeated_distinct(scopes: list[Scope], names: _Names, layer: Layer, model: 
 def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> set[str]:
     """Measures the query aggregates over a join that repeats the rows of their grain, where the
     join stands in a derived table or CTE that only passes columns on (D-079). The query is
-    written flat, and is held against the measures only when nothing in it could keep one row of
-    the many side for each row of the grain: each source is a table of the model; there is no
-    nested query, no window function, DISTINCT, LIMIT or set operation; no condition reads a key
-    of another entity than that of the grain, but for the equalities the model declares for the
-    join; none reads a table that an outer join may leave empty; and none counts the rows of a
-    group. Otherwise the caller keeps the result it has."""
+    written flat, and is held against the measures only when it is of a form in which the repeat
+    must show: each source is a table of the model; there is no nested query, no window function,
+    DISTINCT, LIMIT or set operation; no condition asks for an aggregate or reads a table that an
+    outer join may leave empty; no condition and no group reads a key of another entity than that
+    of the grain, but for the equalities the model declares for the join; and the aggregate is an
+    output, alone or in arithmetic. Otherwise the caller keeps the result it has."""
     select = root.expression
     if not isinstance(select, exp.Select):
         return set()
@@ -1219,27 +1237,24 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
         if not flat.through or not flat.plain or not known:
             return set()
         outputs = [rows.write(s.unalias()) for s in select.selects if not s.is_star]
-        group, having = select.args.get("group"), select.args.get("having")
-        if group is not None and group.args.get("all"):
-            return set()
-        group = rows.write(group) if group is not None else None
-        having = rows.write(having.this) if having is not None else None
+        group = [rows.write(c) for c in _group_columns(select)]
+        having = select.args.get("having")
+        kept = list(conjuncts(rows.write(having.this))) if having is not None else []
     except CannotTell:
         return set()
-    kept = conjuncts(having) if having is not None else []
-    nodes = [n for n in (*outputs, group, having) if n is not None]
-    if any(n.find(exp.Window) for n in [*nodes, *(c.node for c in flat.conditions)]):
+    parts = [*outputs, *group, *kept, *(c.node for c in flat.conditions)]
+    if any(p.find(exp.Window) for p in [*parts, select.args.get("order")] if p is not None):
         return set()
     asked = [
         *(replace(c, node=rows.merged(c.node)) for c in flat.conditions),
-        *(Condition(part, None, True) for part in kept if not _counts_more(part)),
-        *(Condition(t, None, True) for n in (*outputs, group) if n is not None for t in tests(n)),
+        *(Condition(part, None, True) for part in kept),
+        *(Condition(test, None, True) for n in [*outputs, *group] for test in tests(n)),
     ]
     joins = _model_joins(rows, asked, model, names)
     if joins is None:
         return set()
     equal, cardinality = joins
-    read: set[str] = set()  # entities a key of which a condition reads
+    read = rows.keys_of(c for g in group for c in g.find_all(exp.Column))
     for condition in asked:
         pair = rows.pair(condition.node)
         if pair is not None and _pair_of(rows, condition.node) in equal:
@@ -1248,56 +1263,59 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
             continue
         if not _only_filters(rows, condition, equal):
             return set()
-        for column in condition.node.find_all(exp.Column):
-            entity = rows.entities[column.table] or ""
-            if any(column.name.lower() in key for key in rows.keys[entity]):
-                read.add(entity)
-    # a group by an expression parts the rows no finer than one by the columns it reads
-    constant, _ = rows.held()
-    columns = list(group.find_all(exp.Column)) if group is not None else []
-    if any(c.table not in flat.tables or _row_id(rows, c) for c in columns):
+        read |= rows.keys_of(condition.node.find_all(exp.Column))
+    if None in read:
         return set()
-    parted = rows.with_equals([*((c.table, c.name.lower()) for c in columns), *constant])
+    grouped = rows.with_equals((c.table, c.name.lower()) for g in group for c in _columns(g))
+    held = rows.with_equals(rows.held()[0])
 
     def right(measure: Measure, node: exp.Expr) -> bool:
         if read - {measure.grain.entity}:
             return True
-        # one row of the grain in each group: its average is right, and so may be a ratio
-        one = rows.holds_grain(parted, measure)
-        return one and (isinstance(node, _OF_ONE_VALUE) or not _stands_alone(node))
+        beside = _beside(node)
+        if beside is None or any(
+            fan_out.changed_by_a_repeat(n) or rows.keys_of(_columns(n)) - {measure.grain.entity}
+            for n in beside
+        ):
+            return True
+        kind = _kind(node)
+        if kind is not None and kind[0] in (exp.Sum, exp.Count):
+            return False
+        # an average of one row of the grain, or of equal values, is right however often it stands
+        own = {(c.table, c.name.lower()) for c in _columns(node)}
+        by_key = any(rows.keys_of([exp.column(name, table=t)]) for t, name in grouped)
+        return by_key or bool(own & (grouped | held)) or rows.holds_grain(held, measure)
 
     query = flat.query(
-        outputs,
+        [o for o in outputs if o.find(exp.AggFunc, exp.Anonymous)],
         [c.node for c in flat.conditions],
-        exp.Group(expressions=[exp.column(name, table=t, quoted=True) for t, name in parted])
-        if group is not None and parted
-        else None,
-        exp.Having(this=having) if having is not None else None,
+        exp.Group(expressions=group) if group else None,
     )
-    return rows.ask(query, layer, model, _Asked(False, right, cardinality, of_any=True))
+    asks = _Asked(False, right, cardinality, of_any=True)
+    return rows.ask(query, layer, model, asks) if query.expressions else set()
 
 
-# aggregates that give the value itself for any number of equal values
-_OF_ONE_VALUE = (
-    exp.Avg,
-    exp.Median,
-    exp.Quantile,
-    exp.ApproxQuantile,
-    exp.PercentileCont,
-    exp.PercentileDisc,
-    exp.Stddev,
-    exp.StddevPop,
-    exp.StddevSamp,
-    exp.Variance,
-    exp.VariancePop,
-)
 # names an engine gives the number of a row, a key no model declares
 _ROW_IDS = {"rowid", "_rowid_", "oid", "ctid"}
 
 
-def _row_id(rows: _FlatRows, column: exp.Column) -> bool:
-    name, entity = column.name.lower(), rows.entities.get(column.table) or ""
-    return name in _ROW_IDS and rows.names.column(entity, name) is None
+def _columns(node: exp.Expr) -> list[exp.Column]:
+    return list(node.find_all(exp.Column))
+
+
+def _group_columns(select: exp.Select) -> list[exp.Expr]:
+    """What a GROUP BY parts the rows by, those of a ROLLUP, CUBE or GROUPING SETS too."""
+    group = select.args.get("group")
+    if group is None:
+        return []
+    if group.args.get("all"):
+        raise CannotTell
+    found: list[exp.Expr] = [
+        e for e in group.expressions if not isinstance(e, exp.Rollup | exp.Cube | exp.GroupingSets)
+    ]
+    for more in group.find_all(exp.Rollup, exp.Cube, exp.GroupingSets):
+        found += _columns(more)
+    return found
 
 
 def _pair_of(rows: _FlatRows, node: exp.Expr) -> Pair:
@@ -1306,25 +1324,17 @@ def _pair_of(rows: _FlatRows, node: exp.Expr) -> Pair:
 
 
 def _only_filters(rows: _FlatRows, condition: Condition, equal: set[Pair]) -> bool:
-    """Whether a condition only leaves out rows by a value: it does not ask how many rows a
-    group has, reads no table that an outer join may leave empty and no row number of the
-    engine, and is not a constant that switches a join off."""
+    """Whether a condition only leaves out rows by a value: it asks for no aggregate, reads no
+    table that an outer join may leave empty, and is no constant that switches a join off."""
     node, flat = condition.node, rows.flat
-    counted = list(_aggregate_nodes(node))
-    if len(counted) > 1 or any(
-        _kind(a) in ((exp.Count, False), (exp.Count, True), (exp.CountIf, False))
-        or a.find(exp.Column) is None
-        for a in counted
-    ):
+    if next(_aggregate_nodes(node), None) is not None:
         return False
-    columns = list(node.find_all(exp.Column))
+    columns = _columns(node)
     if not columns:
         bare = node.unnest()
         same = isinstance(bare, exp.EQ) and bare.this == bare.expression
         return same or (isinstance(bare, exp.Boolean) and bool(bare.this))
-    if any(c.table not in flat.tables or _row_id(rows, c) for c in columns):
-        return False
-    if any(flat.empty[c.table] - {condition.join} for c in columns):
+    if any(c.table not in flat.tables or flat.empty[c.table] - {condition.join} for c in columns):
         return False
     # in the ON of an outer join, a second word on a joined column may leave no row to meet
     outer = any(condition.join in joins for joins in flat.empty.values())
@@ -1334,43 +1344,25 @@ def _only_filters(rows: _FlatRows, condition: Condition, equal: set[Pair]) -> bo
     )
 
 
-def _counts_more(part: exp.Expr) -> bool:
-    """Whether a HAVING condition only leaves out groups of few rows, as ``COUNT(*) > 5``."""
-    return (
-        isinstance(part, exp.GT | exp.GTE)
-        and isinstance(part.this, exp.Count)
-        and part.this.find(exp.Distinct) is None
-        and isinstance(part.expression, exp.Literal)
-    )
-
-
-def _stands_alone(node: exp.Expr) -> bool:
-    """Whether an output is the aggregate itself, but for a cast, a rounding, a constant or a
-    distinct count. Another aggregate beside it may take the repeat out again."""
-    over = node.parent
+def _beside(node: exp.Expr) -> list[exp.Expr] | None:
+    """The other aggregates of the output a flat query computes from this one by arithmetic,
+    casts and rounding. None where the output does anything else with it, such as a test."""
+    over, top = node.parent, node
     while over is not None and not isinstance(over, exp.Select):
-        if isinstance(over, exp.Having):
-            return False
-        if isinstance(over, exp.Binary):
-            other = over.expression if node is over.this else over.this
-            others = list(_aggregate_nodes(other))
-            if any(_kind(a) != (exp.Count, True) for a in others):
-                return False
-            if not others and other.find(exp.Column) is not None:
-                return False
-        elif not isinstance(
-            over, exp.Paren | exp.Cast | exp.Round | exp.Coalesce | exp.Filter | exp.Alias | exp.Neg
+        plain = isinstance(over, exp.Add | exp.Sub | exp.Mul | exp.Div | exp.Neg | exp.Paren)
+        if not plain and not isinstance(
+            over, exp.Cast | exp.Round | exp.Coalesce | exp.Nullif | exp.Filter
         ):
-            return False
-        node, over = over, over.parent
-    return True
+            return None
+        top, over = over, over.parent
+    return [n for n in _aggregate_nodes(top) if n is not node]
 
 
 def _model_joins(
     rows: _FlatRows, asked: list[Condition], model: Model, names: _Names
 ) -> tuple[set[Pair], dict[str, str]] | None:
     """The equalities of the relationships of the model the query joins its tables by, and the
-    cardinality of those the model does not know it of but holds equal to a declared key. None
+    cardinality of each as the declared keys give it too: one row where they hold a key. None
     where the query holds more than one relationship of two tables, or a ring of them: the
     second may keep one row."""
     pairs = {_pair_of(rows, c.node) for c in rows.flat.conditions}
@@ -1408,13 +1400,14 @@ def _model_joins(
         held.setdefault(frozenset({source.id, target}), set()).add(
             (frozenset(own), frozenset(more))
         )
-        if relationship.cardinality == "unknown":
-            one = [
-                any(key <= {n for p in own for e, n in p if e == entity} for key in keys[entity])
-                for entity in (source.id, target)
-            ]
-            if any(one):
-                cardinality[ref] = f"{'one' if one[0] else 'many'}_to_{'one' if one[1] else 'many'}"
+        said = str(relationship.cardinality).split("_to_")
+        ends_one = [
+            said[-1 if n else 0] == "one"
+            or any(key <= {f for p in own for e, f in p if e == entity} for key in keys[entity])
+            for n, entity in enumerate((source.id, target))
+        ]
+        if any(ends_one):
+            cardinality[ref] = "_to_".join("one" if one else "many" for one in ends_one)
     if len(held) >= len(rows.flat.tables) or any(len(ways) > 1 for ways in held.values()):
         return None
     return equal, cardinality

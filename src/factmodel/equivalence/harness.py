@@ -22,7 +22,7 @@ from factmodel.equivalence import compare
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import COMPARING_MODES, EMPTY, CorpusItem, read_corpus
-from factmodel.model.loader import Model, inspect_model
+from factmodel.model.loader import Model, whole_model
 from factmodel.model.types import Consumer, Layer
 from factmodel.probes import WRAPS
 
@@ -418,6 +418,9 @@ def setup(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -
         if consumer.corpus is None:
             raise EquivalenceError(f"consumer {consumer.id!r} names no corpus; pass --corpus")
         corpus = layer_dir / consumer.corpus.location
+    for item in layer.entities:
+        if item.entity not in model.entities:
+            raise EquivalenceError(f"layer {layer_id!r}: entity {item.entity!r} not found")
     tables = {e.entity: model.entities[e.entity].physical_name for e in layer.entities}
     return Setup(layer, layer_dir, consumer, read_corpus(corpus), tables, corpus)
 
@@ -1063,10 +1066,10 @@ def write(root: Path, result: RunResult) -> list[Path]:
 def accept(root: Path, layer_id: str, model: Model | None = None) -> bool:
     """Copy the layer's last run into accepted.json (an owner step). True when it changed.
     A last run made on other files than the model holds now is refused (D-027)."""
+    model = model if model is not None else whole_model(root).model
     last = _read(root, LAST_RUN)["layers"].get(layer_id)
     if last is None:
         raise EquivalenceError(f"no run of layer {layer_id!r} in {LAST_RUN}")
-    model = model if model is not None else inspect_model(root).model
     layer = model.layers.get(layer_id)
     if layer is None:
         raise EquivalenceError(f"layer {layer_id!r} not found")

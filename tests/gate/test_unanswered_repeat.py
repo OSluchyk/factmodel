@@ -413,14 +413,14 @@ def test_a_rule_that_leaves_one_row_is_not_read(tmp_path: Path, by: str) -> None
 
 
 def test_the_gate_and_fact_status_name_the_same_pairs(tmp_path: Path) -> None:
-    """QCEW with its answers taken out: 18 pairs in both. The example as it is: none."""
+    """QCEW with its answers taken out: 20 pairs in both. The example as it is: none."""
     root = qcew_without_answers(tmp_path)
     (row,) = repeated(load_model(root))
-    assert (row.pairs, len(row.open)) == (18, 18)
+    assert (row.pairs, len(row.open)) == (20, 20)
     assert [f"{measure} over {join}" for measure, join in _pairs(root)] == list(row.open)
     example = ROOT / "examples" / "qcew"
     (row,) = repeated(load_model(example))
-    assert (row.pairs, row.open, _pairs(example)) == (18, (), [])
+    assert (row.pairs, row.open, _pairs(example)) == (20, (), [])
 
 
 # --- a layer that is proven ------------------------------------------------------------------

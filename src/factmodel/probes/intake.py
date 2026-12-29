@@ -48,7 +48,7 @@ from ruamel.yaml import YAML
 from sqlglot.errors import SqlglotError
 
 from factmodel.io.yaml_strict import loads
-from factmodel.model.loader import Model, inspect_model
+from factmodel.model.loader import Model, inspect_model, whole_model
 from factmodel.model.types import EvidenceRecord, Probe
 from factmodel.probes import fingerprint, metrics, on_counted_data, results_of
 from factmodel.probes.build import (
@@ -596,8 +596,10 @@ def _rows_by_entity(
 
 
 def intake(root: Path, results: Path) -> IntakeResult:
+    # decided once, before anything is written: a line may leave a fact without evidence, and the
+    # lines after it are taken in all the same (D-073)
+    model = whole_model(root, without_evidence=True).model
     header, rows = read_results(results)
-    model = inspect_model(root).model
     probes = model.probes
     out = IntakeResult()
     day = header["ran_on"]

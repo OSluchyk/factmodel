@@ -119,13 +119,19 @@ def _bare_divisions(tree: exp.Expr) -> list[exp.Div]:
     For an engine that drops the fraction it casts the left side of a division, unless a side is
     cast to a type with a fraction. It writes a chain in one pass and looks at its last division
     only, so in ``a / 2 / CAST(b AS DECIMAL)`` it leaves ``a / 2`` as it is. The first division of
-    a chain is enough: with a fraction there, each later one has it too."""
+    a chain is enough: with a fraction there, each later one has it too.
+
+    A chain that is itself a number of rows, in LIMIT, OFFSET or the frame of a window, is left as
+    it is: a number with a fraction is no number of rows, and SQLite stops at it."""
     real = exp.DataType.REAL_TYPES
     bare = []
     for first in tree.find_all(exp.Div):
         if isinstance(first.this, exp.Div) or first.args.get("typed"):  # typed: as the engine does
             continue
         if first.this.is_type(*real) or first.expression.is_type(*real):
+            continue
+        around = first.find_ancestor(exp.Limit, exp.Offset, exp.WindowSpec, exp.Func, exp.Query)
+        if isinstance(around, (exp.Limit, exp.Offset, exp.WindowSpec)):
             continue
         node: exp.Expr = first
         while isinstance(node.parent, exp.Div) and node.arg_key == "this":

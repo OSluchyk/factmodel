@@ -222,6 +222,30 @@ def test_a_control_keeps_the_value_it_had(name: str, engine: str) -> None:
     assert compare.same_rows(_run(engine, f"SELECT {selected}"), [row])
 
 
+FOUR = "(SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4) AS four_t"
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("chain", [f"7 / 3 / {BY_1}", f"5 / 2 / {BY_1}", f"5 / 2 / {BY_1} + 0"])
+def test_a_chain_can_be_a_number_of_rows(chain: str, engine: str) -> None:
+    """2.33 and 2.5 are two rows on DuckDB. SQLite stops at a number with a fraction there."""
+    frame = f"ORDER BY n ROWS BETWEEN ({chain}) PRECEDING AND CURRENT ROW"
+    rows = _run(engine, f"SELECT SUM(n) OVER ({frame}) AS x FROM {FOUR} ORDER BY x")
+    assert compare.same_rows(rows, [(1,), (3,), (6,), (9,)])
+    limit = f"SELECT n FROM {FOUR} ORDER BY n LIMIT ({chain})"
+    assert compare.same_rows(_run(engine, limit), [(1,), (2,)])
+    assert compare.same_rows(_run(engine, f"{limit} OFFSET ({chain})"), [(3,), (4,)])
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_chain_in_a_query_with_a_limit_keeps_its_fraction(engine: str) -> None:
+    total = f"SELECT SUM(a / 2 / {D}) AS x FROM {ROWS} LIMIT 1"
+    assert compare.same_rows(_run(engine, total), [(77 / 60,)])
+    count = f"SELECT n FROM {FOUR} ORDER BY n LIMIT CAST(11 / 4 / {BY_1} + 0.1 AS INTEGER)"
+    rows = _run(engine, count)
+    assert len(rows) == (2 if engine == "sqlite" else 3)  # SQLite cuts where the others round
+
+
 def test_no_cast_is_written_around_a_chain() -> None:
     """A half that becomes a whole number may be rounded as after one division by a decimal."""
     tree = compare.bind(f"SELECT CAST(5 / 2 / {BY_1} AS INTEGER) AS x", {})

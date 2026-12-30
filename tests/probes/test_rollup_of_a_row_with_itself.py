@@ -438,7 +438,7 @@ COMPUTED_CODE = [
     ("COALESCE(a.code, 'US') = b.code AND (a.code IS NULL OR a.code <> b.code)", "b"),
     ("(a.code = b.code OR a.code IS NULL) AND a.code IS DISTINCT FROM b.code", "b"),
     ("CASE a.code WHEN 'C1' THEN 'S1' ELSE a.code END = b.code", "b"),
-    # a part of the join holds for two equal codes, and no part for them alone
+    # another condition beside one that holds for two equal codes
     ("(a.code = b.code OR substr(a.code, 1, 2) = b.code) AND a.code <> b.code", "b"),
     ("a.code IS NOT NULL AND b.code = 'US' AND a.code <> 'US'", "b"),
     ("a.code >= b.code AND substr(a.code, 1, 2) = b.code", "b"),

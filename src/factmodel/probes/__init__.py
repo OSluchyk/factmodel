@@ -348,7 +348,7 @@ def generate(
             if repeated is not None and not one:
                 skipped.append(Skipped(f"{ref} expected.repeated_rows", NOT_ONE))
                 repeated = None
-            ends = None if parsed.expression else pairs(rel.join, entity_id, rel.targets[0])
+            ends = None if parsed.expression else pairs(parsed.text, entity_id, rel.targets[0])
             if repeated is not None and ends and any("." in a or "." in b for a, b in ends):
                 skipped.append(Skipped(f"{ref} expected.repeated_rows", NESTED_BOUND))
                 repeated = None

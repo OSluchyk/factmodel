@@ -218,10 +218,11 @@ def test_two_open_versions_say_nothing_about_the_day(tmp_path: Path) -> None:
         "person.valid_to) OR (visit.person_id = person.person_id AND person.valid_to IS NULL AND "
         "visit.day >= person.valid_from)",
         f"{RANGE} AND visit.amount <> 10 AND person.state <> 'O''Fallon' /* not ten */",
+        f"{RANGE} AND person.state <> 'O''Fallon'; -- not this one",
         "visit.person_id = person.person_id AND visit.day / 10 >= person.valid_from / 10 AND "
         "(person.valid_to IS NULL OR visit.day / 10 < person.valid_to / 10)",
     ],
-    ids=["turned", "between", "two fields", "or", "filters", "arithmetic"],
+    ids=["turned", "between", "two fields", "or", "filters", "an ending", "arithmetic"],
 )
 @pytest.mark.parametrize("item", [AT, PICKED], ids=["role", "no role"])
 def test_any_condition_picks_the_rows_it_picks_in_the_source(
@@ -234,7 +235,8 @@ def test_any_condition_picks_the_rows_it_picks_in_the_source(
     assert result.left_out == []
     query = "SELECT person.state, SUM(visit.amount) FROM visit LEFT JOIN person ON {} GROUP BY 1"
     with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
-        right = sorted(conn.execute(query.format(join)).fetchall(), key=repr)
+        on = join.partition(";")[0]
+        right = sorted(conn.execute(query.format(on)).fetchall(), key=repr)
     name = item.get("role", "person")
     assert _ask(result, url, "amount", f"{name}.state") == right
     assert _ends(result)[name] == {name: ("primary", "key_of_visit")}

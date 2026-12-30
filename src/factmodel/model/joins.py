@@ -30,6 +30,7 @@ class JoinError(ValueError):
 
 @dataclass(frozen=True)
 class Join:
+    # as given; of a join, without its ending (``without_ending``)
     text: str
     expression: bool
     # (entity, field address) of every column, in order of appearance
@@ -42,18 +43,57 @@ class Join:
         return {entity for entity, _ in self.columns}
 
 
+def without_ending(text: str) -> str:
+    """A join without its ending: the first semicolon after which no token but semicolons follows,
+    and the rest of the text (white space and comments). A text of several statements stays as it
+    is, and so does one in the equality form, where a semicolon is a part of the last field."""
+    if ";" not in text or EQUALITY.match(text):
+        return text
+    try:
+        tokens = sqlglot.tokenize(text)
+    except TokenError:
+        return text  # the parser says why
+    ends = [token.start for token in tokens if token.token_type == TokenType.SEMICOLON]
+    before = len(tokens) - len(ends)
+    if not ends or not before or tokens[before].start != ends[0]:
+        return text
+    return text[: ends[0]].rstrip()
+
+
 def parse(text: str, what: str = "join") -> Join:
     """Read a join; raise JoinError when it is neither form. ``what`` names the text in the
     message: a join, a predicate or an expression, all read the same way, but for one thing: a side
     of a predicate or an expression may be a value or a call, as in ``<entity>.<field> = 'a.b'``."""
     if EQUALITY.match(text) and (what == "join" or not _has_more(text, what)):
-        columns = []
-        for condition in text.split(" AND "):
-            for side in condition.split(" = "):
-                entity, _, address = side.partition(".")
-                columns.append((entity, address))
-        return Join(text, False, tuple(columns), tuple(columns))
+        return _equality(text)
+    if what == "join" and (head := without_ending(text)) != text:
+        return _of_head(head)
     return _expression(text, what)
+
+
+def _equality(text: str) -> Join:
+    columns = []
+    for condition in text.split(" AND "):
+        for side in condition.split(" = "):
+            entity, _, address = side.partition(".")
+            columns.append((entity, address))
+    return Join(text, False, tuple(columns), tuple(columns))
+
+
+def _of_head(head: str) -> Join:
+    """The join that had an ending. It is in the equality form when each side is one field, or
+    when it does not read as SQL, as with a nested field. Any other text that looks like that
+    form (``LOWER(a.x) = LOWER(b.y)``, ``a.x+1 = b.y``) is the expression that SQL reads."""
+    plain = _equality(head) if EQUALITY.match(head) else None
+    try:
+        read = _expression(head, "join")
+    except JoinError:
+        if plain is None:
+            raise
+        return plain
+    if plain is not None and sorted(plain.columns) == sorted(read.columns):
+        return plain
+    return read
 
 
 def _has_more(text: str, what: str) -> bool:
@@ -130,7 +170,10 @@ def _argument(col: exp.Column) -> bool:
 
 
 def _tree(text: str, what: str = "join") -> exp.Expr:
-    """The tree of a text; JoinError when it does not tokenize or does not parse."""
+    """The tree of a text, of a join without its ending; JoinError when it does not tokenize or
+    does not parse."""
+    if what == "join":
+        text = without_ending(text)
     try:
         tree = sqlglot.parse_one(text)
     except ParseError as error:

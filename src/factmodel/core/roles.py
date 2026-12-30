@@ -31,9 +31,10 @@ def _between(rel: Relationship, source: str, near: str, far: str) -> str | None:
     A text that does not read stays as it is: the loader has named it."""
     if not isinstance(rel.join, str):
         return None
-    if conditions.EQUALITY.match(rel.join):
-        return conditions.equality(rel.join, source, rel.targets[0], near, far)
     try:
+        parsed = conditions.parse(rel.join)
+        if not parsed.expression:
+            return conditions.equality(parsed.text, source, rel.targets[0], near, far)
         return conditions.condition(rel.join, source, rel.targets[0], near, far).sql()
     except conditions.JoinError:
         return rel.join

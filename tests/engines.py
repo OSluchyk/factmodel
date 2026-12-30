@@ -4,15 +4,16 @@
 test can hold the result of a query in a file, and ``check`` compares that text with a result:
 
 - one line for each row, the columns separated by a comma and a space; ``no rows`` for none;
-- ``NULL``; a whole number without a point; a decimal with every digit the engine returns; a
-  double as the shortest text that reads back to it; ``true`` and ``false``, which SQLite
-  returns as ``1`` and ``0``;
+- ``NULL``; a whole number without a point; a decimal with every digit the engine returns and
+  no exponent; a double as the shortest text that reads back to it; ``true`` and ``false``,
+  which SQLite returns as ``1`` and ``0``;
 - a text in single quotes, a quote inside it doubled, so ``'1'`` is no number;
 - a query that fails: ``error <SQLSTATE>`` on PostgreSQL, ``error <class of the driver>`` on
   SQLite and DuckDB.
 
 A value of another type (a date, an interval, a list, a blob, JSON) has no written form yet: ``run``
-stops on it.
+stops on it, and on a ``REAL`` of 4 bytes, which the drivers of PostgreSQL and DuckDB write with
+different digits.
 """
 
 import os
@@ -59,7 +60,10 @@ def run(engine: str, sql: str, setup: Sequence[str] = ()) -> Result:
     """What the engine returns for one query, on a new connection with default settings. Nothing
     is committed, and SQLite and DuckDB are in memory. The statements of ``setup`` run first on
     that connection; one that fails is an error of the test and not a result. A statement that
-    returns no result, such as an ``INSERT``, gives no rows."""
+    returns no result, such as an ``INSERT``, gives no rows; DuckDB counts the rows it changed."""
+    for statement in (*setup, sql):
+        if re.match(r"\s*(commit|end)\b", statement, re.IGNORECASE):
+            raise SetupFailed(f"{engine}: {statement}: nothing is committed")
     connection: Any
     if engine == SQLITE:
         connection = sqlite3.connect(":memory:")
@@ -76,7 +80,7 @@ def run(engine: str, sql: str, setup: Sequence[str] = ()) -> Result:
         raise SetupFailed(f"{engine}: {statement}: {error}") from error
     try:
         cursor = connection.execute(sql)
-        if cursor.description is None:
+        if cursor.description is None or (engine == DUCKDB and _counts_changes(sql, cursor)):
             return []
         rows = [tuple(row) for row in cursor.fetchall()]
         types = [column[1] for column in cursor.description]
@@ -96,14 +100,21 @@ def run(engine: str, sql: str, setup: Sequence[str] = ()) -> Result:
     return rows
 
 
-# The types of PostgreSQL with a written form: bool; int8, int2, int4, oid; float4, float8;
+# The types of PostgreSQL with a written form: bool; int8, int2, int4, oid; float8;
 # numeric; text, name, bpchar, varchar. The Python type does not tell: the driver gives money or a
 # bit string as a text, and a number inside json as a number.
-PG_TYPES = {16, 20, 21, 23, 26, 700, 701, 1700, 25, 19, 1042, 1043}
+PG_TYPES = {16, 20, 21, 23, 26, 701, 1700, 25, 19, 1042, 1043}
 PG_JSON = {114, 3802}  # its null is not the NULL of SQL, and the driver gives None for both
 DUCKDB_TYPES = re.compile(
-    r"BOOLEAN|U?(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT)|FLOAT|DOUBLE|DECIMAL\(.*\)|VARCHAR"
+    r"BOOLEAN|U?(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT)|DOUBLE|DECIMAL\(.*\)|VARCHAR"
 )
+
+
+def _counts_changes(sql: str, cursor: Any) -> bool:
+    """Whether DuckDB returns the number of rows a statement changed, and not rows of its own."""
+    (statement,) = duckdb.extract_statements(sql)
+    changes = duckdb.ExpectedResultType.CHANGED_ROWS in statement.expected_result_type
+    return changes and [column[0] for column in cursor.description] == ["Count"]
 
 
 def _check_type(engine: str, value: object, column_type: object) -> None:
@@ -129,6 +140,8 @@ def _write_value(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, str):
         return "'" + value.replace("'", "''") + "'"
+    if isinstance(value, Decimal):
+        return format(value, "f")  # str() writes a small one with an exponent
     return repr(value) if isinstance(value, float) else str(value)
 
 

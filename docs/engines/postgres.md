@@ -174,7 +174,7 @@ error 22P02
 
 ## Remainder of a number with a fraction
 
-`%` keeps the fraction.
+`%` of a `NUMERIC` keeps the fraction. For a double there is no such operator.
 
 ```sql
 SELECT 7.5 % 2
@@ -240,7 +240,7 @@ NULL
 ```
 
 - Mark: `run`
-- In factmodel: `fact equivalence` rewrites this SQL so that `NULL` counts as the smallest value (it writes `NULLS FIRST`), so it returns another order than the one shown.
+- In factmodel: `fact equivalence` rewrites this SQL so that `NULL` counts as the smallest value (it writes `NULLS FIRST`), so it returns another order than the one shown. It compares the rows and not their order.
 
 ## NULL in descending order
 
@@ -259,7 +259,7 @@ NULL
 ```
 
 - Mark: `run`
-- In factmodel: `fact equivalence` rewrites this SQL so that `NULL` counts as the smallest value (it writes `NULLS LAST`), so it returns another order than the one shown.
+- In factmodel: `fact equivalence` rewrites this SQL so that `NULL` counts as the smallest value (it writes `NULLS LAST`), so it returns another order than the one shown. It compares the rows and not their order.
 
 ## NULL compared with NULL
 
@@ -392,4 +392,4 @@ SELECT x FROM (SELECT 'a' AS x UNION ALL SELECT 'B') t ORDER BY x
 ```
 
 - Mark: `documented`, [Collation Support](https://www.postgresql.org/docs/16/collation.html), read for PostgreSQL 16
-- In factmodel: not handled.
+- In factmodel: `fact equivalence` compares the rows and not their order, so this order alone makes no difference there.

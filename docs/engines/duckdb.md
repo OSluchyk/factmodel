@@ -191,7 +191,7 @@ Result:
 
 ## Remainder by zero
 
-The query fails.
+For two whole numbers the query fails.
 
 ```sql
 SELECT 7 % 0
@@ -208,7 +208,7 @@ error InvalidInputException
 
 ## Division by zero
 
-The division is one of doubles, and gives infinity. The query does not fail.
+The division is one of doubles, and a number above 0 divided by 0 is infinity. The query does not fail.
 
 ```sql
 SELECT 1 / 0
@@ -240,7 +240,7 @@ NULL
 ```
 
 - Mark: `run`
-- In factmodel: `fact equivalence` rewrites this SQL so that `NULL` counts as the smallest value (it writes `NULLS FIRST`), so it returns another order than the one shown.
+- In factmodel: `fact equivalence` rewrites this SQL so that `NULL` counts as the smallest value (it writes `NULLS FIRST`), so it returns another order than the one shown. It compares the rows and not their order.
 
 ## NULL in descending order
 
@@ -399,4 +399,4 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: not handled.
+- In factmodel: `fact equivalence` compares the rows and not their order, so this order alone makes no difference there.

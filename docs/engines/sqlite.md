@@ -280,7 +280,7 @@ NULL
 
 ## Text compared with a number
 
-Neither side is a column, so neither is converted, and a number is never equal to a text.
+The text in quotes is not converted, and a number is not equal to a text.
 
 ```sql
 SELECT 1 = '1'
@@ -327,7 +327,7 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: not handled.
+- In factmodel: `fact equivalence` takes the number 1 or 0 as the same as `true` or `false` ([D-030](../../decisions/D-030-small-numbers.md)).
 
 ## Case of names
 
@@ -399,4 +399,4 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: not handled.
+- In factmodel: `fact equivalence` compares the rows and not their order, so this order alone makes no difference there.

@@ -9,10 +9,11 @@ One SQL text can give another number, another order or an error on another engin
 - **Settings.** The results are those of a new connection with default settings, and a setting can change one. On SQLite, `PRAGMA foreign_keys=ON` makes row 19 an error and `PRAGMA case_sensitive_like=ON` makes row 16 return 0. On DuckDB, `SET integer_division=true` makes row 1 return 0.
 - **How a result is written.** One line for each row, which is a `<br>` in the table below, and a comma and a space between two columns.
     - `NULL`, and `no rows` when the statement returns none.
-    - A whole number has no point. A decimal has every digit the engine returns. A double is the shortest text that reads back to it: `0.5`, `3.0`, `inf`.
+    - A whole number has no point. A decimal has every digit the engine returns, and no exponent. A double is the shortest text that reads back to it: `0.5`, `3.0`, `inf`.
     - A boolean is `true` or `false`, and `1` or `0` on SQLite, which has no boolean.
-    - A text stands in single quotes.
+    - A text stands in single quotes, and a quote inside it is doubled.
     - A query that fails is `error` and the SQLSTATE on PostgreSQL, or `error` and the class of the Python driver on SQLite and DuckDB.
+    - A value of another type (a date, a `REAL` of 4 bytes, a list) has no form here, and neither has a text that holds a line break, `|` or `<br>`. No example returns one.
 - **Marks.** Each statement of an engine page has one. `run`: a test runs the SQL and compares the result. `documented`: not run, and it links the documentation of the engine and names the version. `not verified`: nobody has checked it. A statement that is not `run` shows its mark here in place of a result.
 
 This command runs every example, with the PostgreSQL of `compose.yaml`:

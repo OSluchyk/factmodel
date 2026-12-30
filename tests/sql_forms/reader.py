@@ -243,9 +243,8 @@ def _statement(value: object, what: str) -> str:
 
 
 def _reference(value: object, what: str) -> str:
-    """One query, which is to read the tables of its model; the reader does not know them. A table
-    that the engine does not find gives an error, which no reference holds as its result. As in
-    ``_statement``, a function with a side effect is not seen, nor one that reads a file."""
+    """One query, which is to read the tables of its model; the reader does not know them. It does
+    not see a function with a side effect, nor a table that is a file or a system table."""
     sql, _, tree = _one_statement(value, what)
     if not isinstance(tree, exp.Select | exp.SetOperation):
         raise Refused(f"{what} is no SELECT or set operation")
@@ -386,9 +385,6 @@ def _case(entry: Any) -> Case:
         consumer = reference = _reference(entry["sql"], "sql")
         mode, expect = "same_rows", None
         results = _by_engine(entry["result"], "result", _result, MODELS[model].engines)
-        if any(engines.failed(held) for _, held in results):
-            # the trace can answer before the engine is asked, so no other check would see it
-            raise Refused("result is an error: a reference runs on each engine of its model")
         checks = [Check(RENDER, engine, held) for engine, held in results]
         finding = _finding(entry["finding"], "finding")
         checks += _checks_of(name, model, finding, entry.get("mark"))

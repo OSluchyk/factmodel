@@ -48,6 +48,10 @@ def test_a_line_of_the_status_counts_under_its_layer() -> None:
     assert " [in " in found[0] and " [in " in found[2]
 
 
+def test_a_number_of_the_status_is_no_item() -> None:
+    assert findings.of_status(["open findings: 0", f"{findings.BY_RULE}: 1"], "visits", "0") == ()
+
+
 def test_a_line_of_the_gate_names_a_whole_item() -> None:
     notes = (
         "that the reference of 2 passing items (a-case, b) reads the rows of the rule (D-075)",
@@ -76,7 +80,7 @@ def test_a_gate_that_reads_no_reference_is_no_silence(
     with pytest.raises(AssertionError, match="does not read the run that counts two as passed"):
         built.says(findings.CHECK, "two")
     skipped = GateReport((StageResult("layers", SKIP, ()),))
-    assert findings.not_read(skipped) == ["the stage of the layers did not run"]
+    assert findings.not_read(skipped, "visits") == ["the stage of the layers did not run"]
 
 
 def test_a_wrong_case_leaves_the_others(tmp_path: Path) -> None:
@@ -105,6 +109,18 @@ def test_only_a_layer_with_a_rule_stands_in_the_status(tmp_path: Path) -> None:
         says = any(line.startswith(findings.BY_RULE) for line in built._status)
         assert says == of.by_rule, name
         assert not of.by_rule or built.model.layers[of.layer].status == "draft"
+
+
+def test_a_reference_that_one_engine_does_not_answer_is_no_case(tmp_path: Path) -> None:
+    """The trace gives the error that the finding asks before the engine is read."""
+    rows = {
+        "refused": "SELECT json_valid(state), sqlite_version() FROM person",
+        "no-row": "SELECT person.sk FROM person WHERE typeof(sk) = 'integer'",
+    }
+    built = Built("visits", "duckdb", tmp_path, rows)
+    for item in ("refused", "no-row"):
+        with pytest.raises(AssertionError, match=f"{item} is no case on duckdb"):
+            built.outcomes(item)
 
 
 def test_the_trace_and_the_status_make_no_database(tmp_path: Path) -> None:

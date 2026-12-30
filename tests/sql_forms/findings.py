@@ -31,7 +31,7 @@ class Finding:
 
 # --- what a finding asks -----------------------------------------------------------------------
 
-# the fields of a trace that name a fault of a reference, or that it cannot tell
+# the fields that name a fault of a reference, or say that the trace cannot tell
 FIELDS = (
     "repeated",
     "dropped",
@@ -103,7 +103,8 @@ def of_status(lines: Iterable[str], layer: str, item: str) -> Lines:
         elif depth == 2:
             under = line.strip()
         # a text can start with the name of an entity, so only the second part is the item
-        if line.split(": ", 2)[1:2] != [item] or block == IN_A_ROLE:
+        parts = line.split(": ", 2)
+        if len(parts) < 3 or parts[1] != item or block == IN_A_ROLE:
             continue
         here = block == BY_RULE and under.startswith(f"{layer} (") and depth > 2
         found.append(line.strip() if here else f"{line.strip()} [in {block!r}, {under!r}]")
@@ -119,11 +120,12 @@ def _listed(line: str) -> list[str]:
 _UNREAD = {"not_accepted", "no_fingerprint", "stale_accepted", "inconsistent_accepted"}
 
 
-def not_read(report: GateReport) -> list[str]:
-    """Why the gate read no reference of the accepted run; nothing when it did."""
+def not_read(report: GateReport, layer: str) -> list[str]:
+    """Why the gate read no reference of the accepted run of the layer; nothing when it did."""
     (layers,) = [stage for stage in report.stages if stage.name == "layers"]
     skipped = ["the stage of the layers did not run"] if layers.verdict == SKIP else []
-    return skipped + [str(issue) for issue in layers.issues if issue.code in _UNREAD]
+    own = [issue for issue in layers.issues if issue.file == f"semantic/{layer}/layer.yaml"]
+    return skipped + [str(issue) for issue in own if issue.code in _UNREAD]
 
 
 def of_gate(report: GateReport, item: str) -> Lines:

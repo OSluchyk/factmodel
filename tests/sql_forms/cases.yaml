@@ -7,8 +7,8 @@
 # acute accent.
 #
 # A mark says what factmodel gives today in place of what the case holds, and why. In a query or a
-# pair it names the check that fails; in a reference it follows from the finding. The change that
-# repairs the form takes the mark off.
+# pair it names the check that fails; in a reference it names the finding that factmodel gives. The
+# change that repairs the form takes the mark off.
 
 # --- query: one statement whose rows stand in it, on the paths render and script
 
@@ -395,7 +395,7 @@
 
 - name: rule-applied
   kind: reference
-  about: "The rows of an entity picked by its current-row rule, as the model writes it."
+  about: "The rows of an entity that its current-row rule picks."
   model: visits
   sql: "SELECT COUNT(person.person_id) FROM person WHERE person.valid_to IS NULL"
   result: {sqlite: "2", duckdb: "2"}
@@ -442,7 +442,7 @@
   kind: reference
   about: >-
     An EXISTS that reads every version and gives out a star; a field that is only given out is no
-    condition on it, and was taken for one.
+    condition on it, and it is taken for one.
   model: visits
   sql: >-
     SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT * FROM person b WHERE b.person_id =
@@ -465,7 +465,7 @@
   kind: reference
   about: >-
     An EXISTS that reads every version and gives out the field of the rule; a field that is only
-    given out is no condition on it, and was taken for one.
+    given out is no condition on it, and it is taken for one.
   model: visits
   sql: >-
     SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT b.valid_to FROM person b WHERE b.person_id =
@@ -488,7 +488,7 @@
   kind: reference
   about: >-
     A second read of the entity, in an EXISTS that gives out the field of the rule; the first read
-    has the rule and the second has not, which was not seen.
+    has the rule and the second has not, which is not seen.
   model: visits
   sql: >-
     SELECT COUNT(*) FROM person a WHERE a.valid_to IS NULL AND EXISTS (SELECT b.valid_to FROM
@@ -520,8 +520,8 @@
 - name: field-with-its-schema
   kind: reference
   about: >-
-    The field of the rule written with the schema and the table; the rule was not found in that
-    form.
+    The field of the rule written with the schema and the table; a change did not find the rule in
+    that form.
   model: visits-main-schema
   sql: "SELECT COUNT(*) FROM main.person WHERE main.person.valid_to IS NULL"
   result: {sqlite: "2", duckdb: "2"}
@@ -540,8 +540,8 @@
 - name: one-of-two-tables-rule-left-out
   kind: reference
   about: >-
-    Two tables with one last name in two schemas; the one with the rule is read without it, and
-    the check could not tell which table was read.
+    Two tables with one last name in two schemas; the one with the rule is read without it, and a
+    change could not tell which table was read.
   model: visits-two-schemas
   sql: "SELECT COUNT(*) FROM dwh.dim_person"
   result: {duckdb: "3"}
@@ -552,8 +552,8 @@
 - name: one-of-two-tables-rule-applied
   kind: reference
   about: >-
-    Two tables with one last name in two schemas; the one with the rule is read with it, and the
-    check could not tell which table was read.
+    Two tables with one last name in two schemas; the one with the rule is read with it, and a
+    change could not tell which table was read.
   model: visits-two-schemas
   sql: "SELECT COUNT(*) FROM dwh.dim_person WHERE valid_to IS NULL"
   result: {duckdb: "2"}
@@ -563,7 +563,7 @@
   kind: reference
   about: >-
     The table of the entity shares its last name with the table of a role; it is read without the
-    rule, and that passed in silence as a read of the role.
+    rule, and a change took it for a read of the role and said nothing.
   model: visits-shared-last-name
   sql: "SELECT COUNT(*) FROM dwh.clinic"
   result: {duckdb: "3"}
@@ -617,7 +617,7 @@
   kind: reference
   about: >-
     The same sum outside a CTE that also names a WINDOW which no function uses; the name changes
-    no row, and a change missed the repeat for it.
+    no row, but a change did not see the repeat because of it.
   model: invoices
   sql: >-
     WITH x AS (SELECT i.Total AS b FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId =
@@ -701,7 +701,7 @@
   kind: reference
   about: >-
     A sum of distinct totals over the lines of one invoice, picked by IN with one value; a change
-    called it wrong, though not the same with an equals sign.
+    called it wrong, but not the same sum picked with an equals sign.
   model: invoices
   sql: >-
     SELECT SUM(DISTINCT i.Total) AS value FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId
@@ -713,7 +713,7 @@
   kind: reference
   about: >-
     A sum of distinct totals over the lines of one invoice, picked by BETWEEN with one value at
-    both ends; a change called it wrong, though not the same with an equals sign.
+    both ends; a change called it wrong, but not the same sum picked with an equals sign.
   model: invoices
   sql: >-
     SELECT SUM(DISTINCT i.Total) AS value FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId

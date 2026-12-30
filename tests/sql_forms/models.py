@@ -239,8 +239,23 @@ class Built:
         with contextlib.chdir(self.folder):
             return both_ways(self.root, self.model, self.of.layer, self.how, self.database)
 
+    def _compared(self, root: Path, model: Model) -> harness.RunResult:
+        """The local run of a version of factmodel without the checks of references: each item is
+        what the comparison on the engine gives."""
+        with contextlib.chdir(self.folder), pytest.MonkeyPatch.context() as patched:
+            patched.setattr(harness, "_unsound", lambda item, traced: None)
+            return harness.run(root, model, self.of.layer, url=self.database[0], **self.how)
+
+    @cached_property
+    def _comparison(self) -> harness.RunResult:
+        return self._compared(self.root, self.model)
+
     def outcomes(self, item: str) -> tuple[str, str]:
-        """What the local run and the script say of the item."""
+        """What the local run and the script say of the item. Where the trace names a fault, they
+        say so before the engine is asked, so the comparison is asked first: a reference that the
+        engine refuses, or that reads no row there, is no case."""
+        said = _said(self._comparison, item)
+        assert said == "pass", f"{item} is no case on {self.engine}, its comparison gives [{said}]"
         local, script = self._runs
         return _said(local, item), _said(script, item)
 
@@ -270,17 +285,15 @@ class Built:
             if other.name != f"{item}.yaml":
                 other.unlink()
         layer = self.of.layer
-        with contextlib.chdir(self.folder), pytest.MonkeyPatch.context() as patched:
-            patched.setattr(harness, "_unsound", lambda item, traced: None)
-            run = harness.run(root, load_model(root), layer, url=self.database[0], **self.how)
-            harness.write(root, run)
-            harness.accept(root, layer)
+        run = self._compared(root, load_model(root))
+        harness.write(root, run)
+        harness.accept(root, layer)
         said = _said(run, item)
         assert said == "pass", f"no accepted run counts {item} as passed, it gives [{said}]"
         _change(root, f"semantic/{layer}/layer.yaml", lambda d: d.update(status="reviewed"))
         done = CliRunner().invoke(app, ["project", "--root", str(root)])
         assert done.exit_code == 0, done.output
         report = run_gate(root)
-        unread = findings.not_read(report)
+        unread = findings.not_read(report, layer)
         assert not unread, f"the gate does not read the run that counts {item} as passed: {unread}"
         return findings.of_gate(report, item)

@@ -255,7 +255,6 @@ SQL = '"SELECT COUNT(*) FROM person"'
         (FINDING, "finding: none", "finding is no mapping"),
         ('sqlite: "3", ', "", "result lacks sqlite"),
         ('sqlite: "3", ', 'sqlite: "3", postgres: "3", ', "unknown key postgres"),
-        ('duckdb: "3"', 'duckdb: "error BinderException"', "result is an error"),
         ("model: visits", "model: visits-two-schemas", "unknown key sqlite"),
         (SQL, '"SELECT 1; SELECT 2"', "exactly one statement"),
         (SQL, '"VALUES (1)"', "is no SELECT or set operation"),

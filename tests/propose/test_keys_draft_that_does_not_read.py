@@ -55,8 +55,7 @@ NOT_A_PROPOSAL = {
     ),
     "pair-of-lists": (
         ENTRY + b"  candidates:\n  - fields: [[i_nationkey], [i_seq]]\n",
-        "`fields` of entry 1 of `candidates` of entry 1 of `objects` holds an entry that is not "
-        "a column name",
+        "a pair of 'item' holds an entry that is not a column name",
     ),
 }
 CASES = NOT_YAML | NOT_A_PROPOSAL
@@ -68,7 +67,7 @@ def _stopped(done: Any, why: str) -> None:
     assert done.stdout == ""
     (line,) = done.stderr.splitlines()
     assert line.startswith(f"the keys draft drafts/shop/keys.yaml does not read: {why}")
-    assert line.endswith("; mend or remove the file, or run `fact propose keys` again")
+    assert line.endswith("; mend the file, or remove it and run `fact propose keys` again")
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -112,6 +111,9 @@ def test_joins_stop_on_a_keys_draft_that_cannot_be_opened(tmp_path: Path, monkey
         "objects: []\nkind: proposal\nnamed: 5\n",
         "objects: {}\n",
         "objects:\n- object: item\n",
+        "objects: !!str ''\n",
+        "objects:\n- object: item\n  candidates:\n  - fields: !!str i_seq\n",
+        "objects:\n- object: gone\n  candidates:\n  - fields: [[a], b]\n",
         "objects:\n- object: gone\n  candidates:\n  - fields: [a, b]\n",
         "objects:\n- object: item\n  candidates:\n  - fields: [a, b]\n  - fields: i_seq\n",
     ],

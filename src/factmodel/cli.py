@@ -1251,7 +1251,7 @@ def _propose_setup(
     return snap, session, pin, day
 
 
-def _keys_draft(root: Path, source_id: str) -> dict[str, list[list[str]]]:
+def _keys_draft(root: Path, source_id: str, snap: Snapshot) -> dict[str, list[list[Any]]]:
     """The candidate keys of the source's keys draft, none when there is no such file. A draft
     that cannot be used ends the command: a run that took it for absent would write a joins
     draft without its pairs."""
@@ -1259,8 +1259,8 @@ def _keys_draft(root: Path, source_id: str) -> dict[str, list[list[str]]]:
 
     def stop(why: str, error: Exception) -> NoReturn:
         typer.echo(
-            f"the keys draft {path.relative_to(root).as_posix()} does not read: {why}; mend or "
-            "remove the file, or run `fact propose keys` again",
+            f"the keys draft {path.relative_to(root).as_posix()} does not read: {why}; mend the "
+            "file, or remove it and run `fact propose keys` again",
             err=True,
         )
         raise typer.Exit(1) from error
@@ -1276,7 +1276,8 @@ def _keys_draft(root: Path, source_id: str) -> dict[str, list[list[str]]]:
     except Exception as error:  # the YAML library lets some errors of its own through
         stop("the YAML reader fails on it, check the tags and the keys", error)
     try:
-        return propose_module.keys_from_document(doc)
+        tables = [o.name for o in snap.objects if o.object_type == "table"]
+        return propose_module.keys_from_document(doc, tables)
     except propose_module.KeysDraftError as error:
         stop(str(error), error)
 
@@ -1408,7 +1409,7 @@ def propose_joins_command(
     table of such rows is named. So is an inclusion that uses only the low end of the target
     key, as any column of small numbers does."""
     snap, session, pin, day = _propose_setup(root, source_id, snapshot, date, data_quality)
-    keys = _keys_draft(root, source_id)
+    keys = _keys_draft(root, source_id, snap)
     start = time.perf_counter()
     try:
         candidates, skipped = propose_module.propose_joins(

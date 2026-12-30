@@ -32,7 +32,7 @@ Three ways were open: a non-zero exit code and a draft that is kept when a resul
    - A record holds no table. It names the tables of the entry whose `evidence` cites its `id`. A record that no entry cites names no table, and no table is read out of the text of an ID.
 6. A run with a failed query that loses no result writes its draft, says so, and returns 1. When the draft already holds the same text, the command says that it is unchanged and that an earlier run wrote the same results.
 7. An earlier draft that does not read as YAML, is not UTF-8 text, or is not a mapping, holds no result, and the run replaces it. A value that Python refuses, such as a whole number of more than 4,300 digits, makes the whole file one that does not read, whatever else it holds; the command never writes one. This holds for the draft that the run writes. Any other file that a command reads is treated as before.
-   An error of the file system, such as a disk that fails or a right that is missing, says nothing about what the draft holds. The command then writes no file, says that the draft cannot be read and is kept, and returns 1, also when no query failed.
+   An error of the file system, such as a disk that fails or a right that is missing, says nothing about what the draft holds. When the draft cannot be read, the command writes no file, says that what is there is kept, and returns 1. When the draft cannot be written, such as on a full disk, the command says so and returns 1. Both hold also when no query failed, and a failed query is named in both. A new draft takes the place of the earlier one only when it is written whole, so a write that stops in the middle leaves the earlier draft. Only in a folder that takes no new file, or at a path that is no plain file, is the draft written in place.
 8. A shorter list without a failed query is no loss: the draft is replaced and the command returns 0.
 9. A run in which every query failed is as before: no file, exit 1, and one message that names no query.
 
@@ -41,13 +41,14 @@ Three ways were open: a non-zero exit code and a draft that is kept when a resul
 - A script that went on after `fact propose` with some failed queries now stops there.
 - The results of a run whose draft was kept are not written. Run again when the cause is gone. When a table is really gone, take a new snapshot: the command then asks nothing of it, no query fails, and the draft is replaced. Removing the draft by hand lets the next run write its own.
 - A failed range query (D-055) still leaves the inclusion under `candidates`, and a failed query for rows that follow (D-059) still leaves the table to be judged by the others. When the earlier draft held an entry under `low_in_target` or `rows_per_version` that the new run does not have there, the draft is kept.
+- A failed count of a pair of columns in the target leaves the join under `candidates` with a coverage of 0. It is about the same thing as the earlier entry, so it is no loss by itself, whatever its counts (point 4). The failed query is named.
 - A result can be missing for another reason than the failed query, such as rows that changed. When it names a table of a failed query, the run cannot tell, and the draft is kept.
 - When two tables have one entity ID, an entry of the one that is new can stand in for an equal entry of the other that is lost. The draft is then replaced.
-- One exit code, 1, for every run that is not a success; the text says whether the draft was written, was unchanged or was kept.
+- One exit code, 1, for every run that is not a success; the text says whether the draft was written, was unchanged, was kept or could not be written.
 - No schema change, no key and no value. What a draft holds is not changed, and `fact probe run` is not changed.
 
 ## Evidence
 
-- `tests/propose/test_run_where_some_queries_fail.py`: a result only in `candidates`, only in `low_in_target` and only in `named`; a connection lost in the middle; no earlier draft; a draft that does not name the failed table; two tables with one entity ID; a record with another ID, and one that no entry cites; drafts that do not read; a draft that cannot be read at that moment; a shorter list without a failed query; each list by what its entries are about.
+- `tests/propose/test_run_where_some_queries_fail.py`: a result only in `candidates`, only in `low_in_target` and only in `named`; a connection lost in the middle; no earlier draft; a draft that does not name the failed table; two tables with one entity ID; a record with another ID, and one that no entry cites; drafts that do not read; a draft that cannot be read at that moment; a write that stops in the middle; a shorter list without a failed query; each list by what its entries are about.
 - On the copy of the Chinook example above: exit 1 for both commands, both drafts byte for byte as before. With the drafts removed first, both are written, exit 1. After a new snapshot, `341 queries`, exit 0, the draft replaced with 23 candidates.
 - Maintainer decision, 2026-12-28: the first of the three ways.

@@ -5,6 +5,8 @@ The loss is judged in every list of results of the draft. A run that loses none 
 draft, and a run without a failed query replaces the draft whatever it held.
 """
 
+import errno
+import os
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
@@ -20,6 +22,7 @@ from tests.propose.test_propose import _model, _propose, app, runner
 
 COMMANDS = ["keys", "joins"]
 KEPT = "; the draft is kept, not written"
+LEFT = "; what is there is kept, not written"
 WROTE = ": wrote drafts/shop/{}.yaml; the failed queries gave no result"
 
 
@@ -197,6 +200,24 @@ def test_a_join_of_one_of_two_tables_with_one_entity_id_is_lost(
     _kept(root, "joins", before, _propose(root, "joins"), "stats-order_line")
 
 
+def test_a_table_is_named_as_the_snapshot_does_whatever_its_name(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    # the query for ".a" reads "a", so the text of the query does not tell the two apart
+    same = 'CREATE TABLE a AS SELECT * FROM region; CREATE TABLE ".a" AS SELECT * FROM region;'
+    root = _model(tmp_path, monkeypatch, same)
+    assert _propose(root, "keys").exit_code == 0
+    before = _path(root, "keys").read_bytes()
+    lost = [o for o in _doc(root, "keys")["objects"] if o["object"] in ("a", ".a")]
+    assert len(lost) == 2
+    _sql(tmp_path, "DROP TABLE a")
+    done = _propose(root, "keys")
+    _kept(root, "keys", before, done, "stats-a", "stats-a")
+    entries = sum(len(o["candidates"]) for o in lost)
+    records = len({r for o in lost for c in o["candidates"] for r in c["evidence"]})
+    assert f"holds {entries + records} entries" in done.stderr
+
+
 # --- the earlier draft cannot be read now -------------------------------------------------------
 
 
@@ -219,7 +240,12 @@ def _unreadable(monkeypatch: Any, path: Path, error: Exception, times: int) -> N
 @pytest.mark.parametrize("command", COMMANDS)
 @pytest.mark.parametrize("times", [1, 100])
 @pytest.mark.parametrize(
-    "error", [OSError(5, "Input/output error"), PermissionError(13, "Permission denied")]
+    "error",
+    [
+        OSError(5, "Input/output error"),
+        PermissionError(13, "Permission denied"),
+        FileNotFoundError(2, "No such file or directory"),  # though the file is there
+    ],
 )
 def test_a_draft_that_cannot_be_read_now_is_kept(
     tmp_path: Path, monkeypatch: Any, command: str, times: int, error: OSError
@@ -235,7 +261,7 @@ def test_a_draft_that_cannot_be_read_now_is_kept(
     assert isinstance(done.exception, SystemExit) and done.exit_code == 1 and done.stdout == ""
     first, *named = done.stderr.splitlines()
     assert f"drafts/shop/{command}.yaml cannot be read ({error.strerror})" in first
-    assert first.endswith(KEPT) and named == ["  failed stats-nation"]
+    assert first.endswith(LEFT) and named == ["  failed stats-nation"]
 
 
 @pytest.mark.parametrize("command", COMMANDS)
@@ -248,7 +274,7 @@ def test_a_draft_that_cannot_be_read_is_kept_without_a_failed_query_too(
     with monkeypatch.context() as patch:
         _unreadable(patch, _path(root, command), OSError(5, "Input/output error"), 1)
         done = _propose(root, command)
-    assert done.exit_code == 1 and done.stderr.endswith(f"{KEPT}\n")
+    assert done.exit_code == 1 and done.stderr.endswith(f"{LEFT}\n")
     assert _path(root, command).read_bytes() == before
 
 
@@ -267,6 +293,100 @@ def test_a_lack_of_memory_says_nothing_about_the_draft(
     monkeypatch.setattr(propose, "results_lost", short)
     assert isinstance(_propose(root, command).exception, MemoryError)
     assert _path(root, command).read_bytes() == before
+
+
+# --- the draft cannot be written ----------------------------------------------------------------
+
+
+def _full(monkeypatch: Any, folder: Path) -> None:
+    """Let each write in one folder stop in the middle, as on a full disk."""
+    write = Path.write_text
+
+    def half(self: Path, data: str, *args: Any, **kwargs: Any) -> int:
+        if self.parent != folder:
+            return write(self, data, *args, **kwargs)
+        write(self, data[: len(data) // 2], *args, **kwargs)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_text", half)
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("earlier", [b"objects: []\n", None])
+@pytest.mark.parametrize("dropped", [True, False])
+def test_a_write_that_stops_in_the_middle_leaves_what_was_there(
+    tmp_path: Path, monkeypatch: Any, command: str, earlier: bytes | None, dropped: bool
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    path = _path(root, command)
+    if earlier is not None:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(earlier)
+    if dropped:
+        _sql(tmp_path, "DROP TABLE nation")
+    with monkeypatch.context() as patch:
+        _full(patch, path.parent)
+        done = _propose(root, command)
+    assert isinstance(done.exception, SystemExit) and done.exit_code == 1 and done.stdout == ""
+    first, *named = done.stderr.splitlines()
+    assert first.endswith(
+        f": drafts/shop/{command}.yaml cannot be written (No space left on device)"
+    )
+    assert named == (["  failed stats-nation"] if dropped else [])
+    left = {p.name: p.read_bytes() for p in path.parent.iterdir()}
+    assert left == ({} if earlier is None else {path.name: earlier})
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("there", ["a folder", "a file for the folder", "a link to itself"])
+def test_a_path_that_holds_no_draft_file_ends_the_run_with_the_failed_queries(
+    tmp_path: Path, monkeypatch: Any, command: str, there: str
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    path = _path(root, command)
+    if there == "a folder":
+        path.mkdir(parents=True)
+    elif there == "a file for the folder":
+        path.parent.parent.mkdir(exist_ok=True)
+        path.parent.write_text("", encoding="utf-8")
+    else:
+        path.parent.mkdir(parents=True)
+        path.symlink_to(path)
+    _sql(tmp_path, "DROP TABLE nation")
+    done = _propose(root, command)
+    assert isinstance(done.exception, SystemExit) and done.exit_code == 1
+    first, *named = done.stderr.splitlines()
+    assert f"drafts/shop/{command}.yaml cannot be " in first and KEPT not in first
+    assert named == ["  failed stats-nation"]
+
+
+def test_a_draft_behind_a_link_is_replaced_where_it_is(tmp_path: Path, monkeypatch: Any) -> None:
+    root = _model(tmp_path, monkeypatch)
+    path = _path(root, "keys")
+    path.parent.mkdir(parents=True)
+    other = tmp_path / "other.yaml"
+    other.write_text("objects: []\n", encoding="utf-8")
+    other.chmod(0o640)
+    mode = other.stat().st_mode
+    path.symlink_to(other)
+    assert _propose(root, "keys").exit_code == 0
+    assert path.is_symlink() and "region" in other.read_text(encoding="utf-8")
+    assert other.stat().st_mode == mode
+
+
+def test_a_folder_that_takes_no_new_file_still_takes_the_draft(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    path = _path(root, "keys")
+    path.parent.mkdir(parents=True)
+    path.write_text("objects: []\n", encoding="utf-8")
+    access = os.access
+    monkeypatch.setattr(
+        os, "access", lambda at, how: (at != path.parent or how != os.W_OK) and access(at, how)
+    )
+    assert _propose(root, "keys").exit_code == 0
+    assert "region" in path.read_text(encoding="utf-8")
 
 
 # --- no result would be lost --------------------------------------------------------------------
@@ -419,7 +539,7 @@ RESULTS: list[tuple[str, dict[str, Any], dict[str, Any]]] = [
 def _failed_on(*tables: str) -> propose.Session:
     session = propose.Session(run=lambda q: [{"error": "gone"} for _ in q], dialect="sqlite")
     for table in tables:
-        session.one("q", build.row_count(table))
+        session.one("q", build.row_count("t"), [table])
     return session
 
 
@@ -444,9 +564,9 @@ def test_either_end_of_a_join_counts_and_another_list_does_not_stand_in() -> Non
     assert propose.results_lost(low, {"candidates": [JOIN]}, session) == 1
 
 
-def test_a_failed_query_names_every_table_it_read_as_the_snapshot_does() -> None:
+def test_a_failed_query_names_every_table_it_read() -> None:
     session = _failed_on("main.OrderLine")
-    session.one("q", propose.inclusion("Order Details", ["x"], "Track", ["y"]))
+    session.one("q", build.row_count("t"), ["Order Details", "Track"])
     assert session.failed_on == {"main.OrderLine", "Order Details", "Track"}
 
 

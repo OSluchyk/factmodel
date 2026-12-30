@@ -263,14 +263,16 @@ class Session:
     # columns that were not measured because of their type
     by_type: list["SkippedType"] = field(default_factory=list)
 
-    def one(self, query_id: str, query: exp.Select) -> dict[str, float] | None:
+    def one(
+        self, query_id: str, query: exp.Select, reads: Sequence[str]
+    ) -> dict[str, float] | None:
+        """Run one query; ``reads`` are its tables, as the snapshot names them."""
         sql = query.sql(dialect=self.dialect, identify=True)
         self.queries += 1
         result = self.run([(query_id, sql)])[0]
         if "error" in result:
             self.failed.append(query_id)
-            for table in query.find_all(exp.Table):
-                self.failed_on.add(".".join(part.name for part in table.parts))
+            self.failed_on.update(reads)
             return None
         measurement: dict[str, float] = result["measurement"]
         return measurement
@@ -324,7 +326,9 @@ def stats_of(session: Session, obj: SnapshotObject) -> dict[str, ColumnStats]:
     fields = _candidate_fields(obj)
     if not fields:
         return {}
-    got = session.one(f"stats-{slug(obj.name)}", column_stats(obj.name, [n for n, _ in fields]))
+    got = session.one(
+        f"stats-{slug(obj.name)}", column_stats(obj.name, [n for n, _ in fields]), [obj.name]
+    )
     if got is None:
         return {}
     rows = int(got["row_count"])
@@ -392,6 +396,7 @@ def propose_keys(
             got = session.one(
                 f"pair-{slug(obj.name)}-{slug(a.field)}-{slug(b.field)}",
                 pair_stats(obj.name, [a.field, b.field]),
+                [obj.name],
             )
             if got is None:
                 continue
@@ -587,6 +592,7 @@ def rows_that_follow(
     got = session.one(
         f"before-{slug(table)}",
         starts_before_end(table, [(s.field, e.field) for s, e in pairs], session.dialect),
+        [table],
     )
     if got is None:
         return None
@@ -616,6 +622,7 @@ def rows_that_follow(
                     s.type_class == "timestamp",
                     session.dialect,
                 ),
+                [table],
             )
             if got is None:
                 continue
@@ -686,6 +693,7 @@ def low_in_target(
     got = session.one(
         f"range-{slug(source)}-{slug(a)}-{slug(target)}-{slug(b)}",
         outside_range(source, a, target, b),
+        [source, target],
     )
     if got is None:
         return None
@@ -755,6 +763,7 @@ def propose_joins(
             got = session.one(
                 f"inc-{slug(a.object)}-{slug(a.field)}-{slug(b.object)}-{slug(b.field)}",
                 inclusion(a.object, [a.field], b.object, [b.field]),
+                [a.object, b.object],
             )
             cache[key] = (int(got["source_distinct"]), int(got["included"])) if got else None
         return cache[key]
@@ -831,6 +840,7 @@ def propose_joins(
                         got_pair = session.one(
                             f"inc-{slug(src.name)}-{slug(x.field)}-{slug(y.field)}-{slug(tgt.name)}",
                             inclusion(src.name, [x.field, y.field], tgt.name, list(b_pair)),
+                            [src.name, tgt.name],
                         )
                         if got_pair is None:
                             continue
@@ -842,6 +852,7 @@ def propose_joins(
                             target_distinct = session.one(
                                 f"pair-{slug(tgt.name)}-{slug(b1.field)}-{slug(b2.field)}",
                                 pair_stats(tgt.name, list(b_pair)),
+                                [tgt.name],
                             )
                             candidates.append(
                                 JoinCandidate(
@@ -924,8 +935,10 @@ def measure_named_keys(
         if missing:
             raise ValueError(f"--key: {table} has no column {', '.join(missing)}")
         key_id = "-".join(slug(f) for f in fields)
-        rows = session.one(f"rows-{slug(table)}", build.row_count(obj.name))
-        got = session.one(f"named-{slug(table)}-{key_id}", pair_stats(obj.name, list(fields)))
+        rows = session.one(f"rows-{slug(table)}", build.row_count(obj.name), [obj.name])
+        got = session.one(
+            f"named-{slug(table)}-{key_id}", pair_stats(obj.name, list(fields)), [obj.name]
+        )
         if rows is None or got is None:
             continue
         out.append(

@@ -1,6 +1,8 @@
 """The `fact` command line."""
 
 import json
+import os
+import shutil
 import time
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast
@@ -1341,50 +1343,80 @@ def _name_failed_queries(session: propose_module.Session) -> None:
         typer.echo(f"  failed {query_id}", err=True)
 
 
-def _keep_the_draft(session: propose_module.Session, why: str) -> NoReturn:
-    typer.echo(f"{_queries_run(session)}: {why}; the draft is kept, not written", err=True)
+def _write_nothing(session: propose_module.Session, why: str) -> NoReturn:
+    typer.echo(f"{_queries_run(session)}: {why}", err=True)
     _name_failed_queries(session)
     raise typer.Exit(1)
+
+
+def _replace_text(path: Path, text: str) -> None:
+    """Write the whole text or raise and leave the file as it was."""
+    target = path.resolve()  # through a link, as a plain write goes
+    if target.exists():
+        with target.open("r+b"):
+            pass  # a file that must not be written stays
+    if (target.exists() and not target.is_file()) or not os.access(target.parent, os.W_OK):
+        target.write_text(
+            text, encoding="utf-8"
+        )  # no plain file, or no right to make one beside it
+        return
+    whole = target.with_name(f".{target.name}.new")
+    try:
+        whole.write_text(text, encoding="utf-8")
+        if target.exists():
+            shutil.copymode(target, whole)
+        whole.replace(target)
+    except BaseException:
+        whole.unlink(missing_ok=True)
+        raise
 
 
 def _write_proposal(
     root: Path, source_id: str, name: str, doc: dict[str, Any], session: propose_module.Session
 ) -> str:
     """Write the draft and say so. End the command when the earlier draft holds a result that
-    the failed queries of this run took away, or cannot be read (D-078).
+    the failed queries of this run took away, or when the file system refuses to read or to
+    write the draft (D-078).
 
     The earlier draft is read once, and every later step works on that text. So an error of the
-    file system is seen here and says nothing about what the draft holds, and an error after it
-    comes from the text."""
+    file system is never taken for a draft that holds no result."""
     path = root / "drafts" / source_id / name
     shown = path.relative_to(root).as_posix()
     held: str | None = None
     try:
         held = path.read_text(encoding="utf-8")
-    except (FileNotFoundError, UnicodeDecodeError):
-        pass  # no draft, or no text: it holds no result
+    except UnicodeDecodeError:
+        pass  # no text: it holds no result
     except OSError as error:
-        _keep_the_draft(session, f"{shown} cannot be read ({error.strerror or error})")
+        if not isinstance(error, FileNotFoundError) or os.path.exists(path):
+            _write_nothing(
+                session,
+                f"{shown} cannot be read ({error.strerror or error}); "
+                "what is there is kept, not written",
+            )
     if session.failed and held is not None:
         try:
             lost = propose_module.results_lost(loads(held).data, doc, session)
-        except MemoryError:
+        except (MemoryError, OSError):
             raise
         except Exception:
             # a text made by hand can fail in the YAML library, or later in one value of it,
             # with an error of any kind: the whole draft counts as one that does not read
             lost = 0
         if lost:
-            _keep_the_draft(
+            _write_nothing(
                 session,
                 f"{shown} holds {_n(lost, 'entry', 'entries')} of an earlier run on the tables "
-                "of the failed queries that this run does not have",
+                "of the failed queries that this run does not have; the draft is kept, not written",
             )
     text = propose_module.HEADER + "\n" + repo.dump_yaml(doc)
     if text == held:
         return f"unchanged {shown}"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _replace_text(path, text)
+    except OSError as error:
+        _write_nothing(session, f"{shown} cannot be written ({error.strerror or error})")
     return f"wrote {shown}"
 
 

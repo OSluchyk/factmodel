@@ -1492,7 +1492,7 @@ def _equality_form(join: str) -> str:
     names = Counter(
         side
         for i, (side, kind) in enumerate(zip(sides, kinds, strict=True))
-        if kind == TokenType.DOT and (i < 2 or kinds[i - 2] != TokenType.DOT)
+        if kind == TokenType.DOT and kinds[i - 2] != TokenType.DOT
     )
     out = ""
     for i, (gap, hid, kind, word) in enumerate(parts):

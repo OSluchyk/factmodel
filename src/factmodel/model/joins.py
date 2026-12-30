@@ -11,11 +11,17 @@ import re
 from dataclasses import dataclass
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
 from sqlglot.errors import ParseError, TokenError
+
+from factmodel.model.same_code import joins_a_code_to_itself
 
 _SIDE = r"[^\s=]+\.[^\s=]+"
 EQUALITY = re.compile(rf"^{_SIDE} = {_SIDE}( AND {_SIDE} = {_SIDE})*$")
+# what a literal or a call holds, a quote, a parenthesis or a number with a point, and a semicolon
+_MORE = re.compile(r"['\"();]|(?<!\S)[-+]?\d+\.\d+(e[-+]?\d+)?(?!\S)", re.IGNORECASE)
+# a side that is one field with a number in its name, such as pct(90)
+_NUMBERED = re.compile(r"(?<!\S)\w+\.\w+\(\d+\)(?!\S)")
 
 
 class JoinError(ValueError):
@@ -38,14 +44,67 @@ class Join:
 
 def parse(text: str, what: str = "join") -> Join:
     """Read a join; raise JoinError when it is neither form. ``what`` names the text in the
-    message: a join, a predicate or an expression, all read the same way."""
-    if EQUALITY.match(text):
+    message: a join, a predicate or an expression, all read the same way, but for one thing: a side
+    of a predicate or an expression may be a value or a call, as in ``<entity>.<field> = 'a.b'``."""
+    if EQUALITY.match(text) and (what == "join" or not _has_more(text, what)):
         columns = []
         for condition in text.split(" AND "):
             for side in condition.split(" = "):
                 entity, _, address = side.partition(".")
                 columns.append((entity, address))
         return Join(text, False, tuple(columns), tuple(columns))
+    return _expression(text, what)
+
+
+def _has_more(text: str, what: str) -> bool:
+    """Whether a text in the equality form holds a literal or a call and reads as SQL. One that
+    does not read, as beside a nested field, stays in the equality form."""
+    if not _MORE.search(_NUMBERED.sub("", text)):
+        return False
+    try:
+        _expression(text, what)
+    except JoinError:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class Predicate:
+    """A predicate as an export writes it: the text of its condition, without the semicolons at
+    its end and what follows them; where each column stands in that text (start, end, entity,
+    field); and whether it is one condition, not several statements or a named value."""
+
+    text: str
+    places: tuple[tuple[int, int, str, str], ...]
+    one: bool
+
+
+def predicate(text: str) -> Predicate:
+    """Read a predicate; the only place that knows both of its forms. The names in the equality
+    form need not be SQL, so its columns are its sides. In the other form the parsed tree says
+    what is a column: a function, a literal or a comment that reads like one is none, and quotes
+    do not hide one."""
+    if not parse(text, "predicate").expression:
+        sides = []
+        for side in re.finditer(_SIDE, text):
+            entity, _, address = side[0].partition(".")
+            sides.append((side.start(), side.end(), entity, address))
+        return Predicate(text, tuple(sides), True)
+    tokens = sqlglot.tokenize(text)
+    while tokens[-1].token_type == TokenType.SEMICOLON:
+        text = text[: tokens.pop().start].rstrip()
+    several = any(token.token_type == TokenType.SEMICOLON for token in tokens)
+    # a column is three tokens, its entity, the point and its field
+    at = {token.start: i for i, token in enumerate(tokens)}
+    tree = _tree(text, "predicate")
+    places = set()  # the parser may give one column twice
+    for col in tree.find_all(exp.Column):
+        start = col.args["table"].meta["start"]
+        places.add((start, tokens[at[start] + 2].end + 1, col.table, col.name))
+    return Predicate(text, tuple(sorted(places)), not several and not isinstance(tree, exp.Alias))
+
+
+def _expression(text: str, what: str) -> Join:
     tree = _tree(text, what)
     columns, values = [], []
     for col in tree.find_all(exp.Column):
@@ -205,6 +264,35 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
     if compared:
         return None
     return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
+
+
+def not_one_field(text: str, source: str, target: str) -> str | None:
+    """Why a hierarchy cannot be read over one field that holds the code of the child and of
+    the parent, as a rollup reads it (D-020); None when it can.
+
+    A rollup puts its grain field in the place of every column of the join. That is right only
+    where the join computes the code of the parent from the code of the child, from one field of
+    each end. JoinError when the join does not read."""
+    parsed = parse(text)
+    # a text of the equality form that names no entity on a side (``LOWER(a``) is read as SQL
+    plain = not parsed.expression and parsed.entities <= {source, target}
+    columns = parsed.columns
+    if not plain:
+        columns = tuple((col.table, col.name) for col in _tree(text).find_all(exp.Column))
+    for entity in (source, target):
+        fields = sorted({field for owner, field in columns if owner == entity})
+        if len(fields) > 1:
+            return (
+                f"the hierarchy reads more than one field of {entity} ({', '.join(fields)}), so "
+                "the one grain field of a rollup cannot stand for both the parent and the child"
+            )
+    # in the plain form each condition holds a field against a field
+    if not plain and not joins_a_code_to_itself(condition(text, source, target, "c", "p")):
+        return None
+    return (
+        "the hierarchy holds a code against itself once the one grain field of a rollup stands "
+        "for both the parent and the child, so each parent would be compared with itself"
+    )
 
 
 def condition(

@@ -36,7 +36,7 @@ from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
 from factmodel.io.yaml_strict import load
-from factmodel.model.loader import LoadResult, ModelFileError, inspect_model
+from factmodel.model.loader import LeftOutError, Model, ModelFileError, inspect_model, whole_model
 from factmodel.model.types import Probe, Snapshot, Source
 from factmodel.probes import intake as probe_intake_module
 from factmodel.probes import script as probe_script
@@ -52,8 +52,9 @@ def _n(count: int, one: str, many: str | None = None) -> str:
 
 
 class _Commands(typer.core.TyperGroup):
-    """The commands of ``fact``. A model file that is not text any reader can take in stops a
-    command that loads the model: one line per file, exit 1, whatever the command."""
+    """The commands of ``fact``. A model file that is not text any reader can take in, does not
+    load or repeats an ID stops a command that uses the model: one line per file, exit 1,
+    whatever the command (D-073)."""
 
     def invoke(self, ctx: Any) -> Any:
         try:
@@ -332,6 +333,34 @@ def export_sql(
     typer.echo(ExportAdapter().export_sql(source))
 
 
+UNREAD_SHOWN = 10  # places of statements not read that the refusal of an empty read names
+
+
+def _holds_an_object(source_id: str, snap: Snapshot, ddl: bool) -> None:
+    """Refuse a read that holds neither a table nor a view (D-072). ``ddl``: the adapter is of
+    the class of the built-in ``git`` one, so the statements it could not read are named here,
+    since no snapshot is left that lists them. Nothing else of the response is printed: the
+    schema lets an adapter of another package, which may take the name ``git`` too, leave
+    ``source`` out and write any value under ``extensions``."""
+    if snap.objects:
+        return
+    said = (
+        f"source {source_id!r}: the read holds no object, neither a table nor a view; "
+        "no snapshot was written and current_pin is kept. Usual causes: a wrong address or "
+        "schema, or a user without rights"
+    )
+    unread = (snap.extensions or {}).get(NOT_READ) if ddl else None
+    if isinstance(unread, list) and unread and all(isinstance(p, str) for p in unread):
+        # a file name may hold a character that moves the cursor of a terminal
+        shown = [p if p.isprintable() else repr(p) for p in unread[:UNREAD_SHOWN]]
+        more = len(unread) - UNREAD_SHOWN
+        said += (
+            f"\n{len(unread)} {'statement was' if len(unread) == 1 else 'statements were'} "
+            f"not read: {', '.join(shown)}{f' and {more} more' if more > 0 else ''}"
+        )
+    raise AdapterError(said)
+
+
 @app.command("snapshot")
 def snapshot_command(
     source_id: Annotated[str, typer.Option("--source", help="Source ID.")],
@@ -343,15 +372,20 @@ def snapshot_command(
 ) -> None:
     """Read a source's metadata through its adapter into sources/snapshots/; set current_pin.
 
-    A second, different read on the same day gets the next file and pin suffix (_2, _3, ...)."""
+    A second, different read on the same day gets the next file and pin suffix (_2, _3, ...).
+    A read with no table and no view writes nothing, keeps current_pin and exits 1."""
     source = _source(root, source_id)
+    ddl = False
     try:
         if from_export is not None:
             snap = ExportAdapter().read(from_export, source)
         else:
-            snap = registry.get(source.adapter).snapshot(source, root.resolve())
+            adapter = registry.get(source.adapter)
+            ddl = type(adapter) is GitAdapter
+            snap = adapter.snapshot(source, root.resolve())
         if date is not None:
             snap = with_date(snap, date)
+        _holds_an_object(source.id, snap, ddl)
         path, changed, snap = repo.write_snapshot(root, snap)
         if snap.pin is not None:
             repo.set_current_pin(root, source.id, snap.pin)
@@ -435,8 +469,11 @@ def draft_command(
     typer.echo(f"{_n(len(drafts), 'draft')}, {len(changed)} written")
     # a draft with no field, which the entity schema refuses once the draft is copied into the
     # model: the snapshot says why when it lists the object (a view of a star, a table every
-    # column of which was left out), and a table may have no column at all
-    listed = set((snap.extensions or {}).get(IN_PART) or [])
+    # column of which was left out), and a table may have no column at all. The schema lets the
+    # snapshot hold any value there: only a text in a list is the name of an object
+    partly = (snap.extensions or {}).get(IN_PART)
+    names = partly if isinstance(partly, list) else []
+    listed = {name for name in names if isinstance(name, str)}
     empty = [d for d in drafts if not d.document.get("fields")]
     for said in (True, False):
         paths = [d.path for d in empty if (d.document["physical_name"] in listed) is said]
@@ -522,6 +559,10 @@ def _align(root: Path, a_id: str, b_id: str, fail_on: str) -> None:
         for source_id in (a_id, b_id):
             repo.source_of(root, source_id)
         result = alignment.align(root.resolve(), a_id, b_id)
+    except LeftOutError as error:
+        typer.echo(str(error), err=True)
+        typer.echo("the model does not load, so what a layer reads is not known", err=True)
+        raise typer.Exit(2) from error
     except (repo.RepoError, alignment.AlignmentError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from error
@@ -570,8 +611,7 @@ def probe_generate(
     if probe_set not in (None, "volatile"):
         typer.echo(f"unknown set {probe_set!r}; the only set is volatile", err=True)
         raise typer.Exit(2)
-    result = inspect_model(root)
-    model = result.model
+    model = whole_model(root).model
     entities = {
         k: e for k, e in model.entities.items() if source_id is None or e.source == source_id
     }
@@ -607,13 +647,12 @@ def probe_generate(
             typer.echo(f"  kept probes/{one.id}.yaml: {one.reason}")
         else:
             typer.echo(f"  kept probes/{one.by}.yaml: it {one.reason}; {one.id} is not written")
-    _remove_old_probes(result, source_id, probe_set == "volatile")
+    _remove_old_probes(model, source_id, probe_set == "volatile")
 
 
-def _remove_old_probes(result: LoadResult, source_id: str | None, volatile: bool) -> None:
+def _remove_old_probes(model: Model, source_id: str | None, volatile: bool) -> None:
     """Remove the generated files of facts that get no such probe now, and name each (#237).
     ``source_id`` and ``volatile`` limit the files as they limit the ones the command writes."""
-    model = result.model
     generated = {
         file.obj.id: file.path
         for file in model.files
@@ -632,26 +671,10 @@ def _remove_old_probes(result: LoadResult, source_id: str | None, volatile: bool
         if source_id is None or _source_of(model, item.probe) == source_id
         if item.probe.volatile or not volatile
     ]
-    if old and _leaves_out_a_file(result):
-        typer.echo(
-            "  removed no probe file: a file of the model does not load or repeats an ID, "
-            "see fact check"
-        )
-        return
     for item in old:
         path = generated[item.probe.id]
         (model.root / path).unlink()
         typer.echo(f"  removed {path}: {item.reason}")
-
-
-def _leaves_out_a_file(result: LoadResult) -> bool:
-    """Whether the model lacks what a file of it says: the file does not load, for whatever
-    reason, or gives an ID that another one gives first. Its facts are hidden, not gone."""
-    return (
-        bool(result.stage("yaml"))
-        or any(file.obj is None for file in result.model.files)
-        or any(i.code in ("duplicate_id", "duplicate_relationship_key") for i in result.issues)
-    )
 
 
 def _source_of(model: Any, probe: Probe) -> str | None:
@@ -690,7 +713,7 @@ def probe_render(
     root: RootOption = Path("."),
 ) -> None:
     """Write probes/scripts/<source>.<dialect>.sh, plain shell the owner reads, then runs."""
-    model = inspect_model(root).model
+    model = whole_model(root).model
     for owner, probes in sorted(_probes_by_source(model, source_id).items()):
         text, skipped = probe_script.script(owner, dialect, probes)
         path = root / "probes" / "scripts" / f"{owner}.{dialect}.sh"
@@ -729,8 +752,22 @@ def probe_run(
     root: RootOption = Path("."),
 ) -> None:
     """Run a source's probes through the sql adapter (counts only); write probes/results/."""
+    day = today() if date is None else date
+    options = {
+        "--environment": ("environment", environment),
+        "--data-quality": ("data_quality", data_quality),
+        "--date": ("ran_on", day),
+    }
+    wrong = [
+        f"{option} {why}"
+        for option, (key, value) in options.items()
+        if (why := probe_intake_module.refused(key, value))
+    ]
+    if wrong:
+        # intake would refuse the header, after every query was run
+        _wrong_call("\n".join(wrong))
     source = _source(root, source_id)
-    model = inspect_model(root).model
+    model = whole_model(root).model
     try:
         url = sql_adapter.connection(source)
         dialect = dialect_for(source.engine, source.dialect)
@@ -745,7 +782,6 @@ def probe_run(
             f"{_no_probe_to_run(model, source_id, dialect, probes)}; no file written", err=True
         )
         raise typer.Exit(1)
-    day = date or today()
     header = {
         "source": source.id,
         "pin": warehouse_pin(source.engine or dialect, sql_adapter.target_of(source, url), day),
@@ -753,6 +789,14 @@ def probe_run(
         "data_quality": data_quality,
         "ran_on": day,
     }
+    if why := probe_intake_module.refused("pin", header["pin"]):
+        # the pin is built from the source, so no option is wrong
+        typer.echo(
+            f"source {source.id}: its location or database name gives a pin that no evidence "
+            f"record can hold: {why}; no probe run, no file written",
+            err=True,
+        )
+        raise typer.Exit(1)
     prints = {p.id: probes_module.fingerprint(p) for p in probes}
     measured = sql_adapter.measure(url, queries)
     # D-033: each line says which version of the probe made it
@@ -860,8 +904,11 @@ def probe_intake(
         typer.echo(f"  no longer cited {line}")
     if out.without_evidence:
         typer.echo(
-            f"{len(out.without_evidence)} left without evidence, so fact check fails for it: "
-            "run the probe where it confirms, cite other evidence, or mark the fact unresolved"
+            f"{len(out.without_evidence)} left without evidence, so fact check fails for it, "
+            "and every command that uses the model but fact probe intake stops until the fact has "
+            "evidence (D-073): cite other evidence, mark a relationship unresolved, or take in a "
+            "result that confirms it from a run made while the model loaded, because fact probe "
+            "run and fact probe render stop too"
         )
     for fact in out.without_evidence:
         typer.echo(f"  without evidence {fact}")
@@ -904,7 +951,7 @@ def equivalence_run(
     root: RootOption = Path("."),
 ) -> None:
     """Compile every corpus item, compare it with its reference, write the report and last run."""
-    model = inspect_model(root).model
+    model = whole_model(root).model
     source = _layer_source(model, layer_id, source_id)
     day = date or today()
     try:
@@ -970,6 +1017,12 @@ def equivalence_run(
             f"unverified (D-063): {', '.join(result.roles.unverified)}; the trace cannot tell "
             "whether the reference reads only the rows that the current-row rule of a role leaves"
         )
+    if result.ruled is not None and result.ruled.unverified:
+        typer.echo(
+            f"unverified (D-075): {', '.join(result.ruled.unverified)}; the trace cannot tell "
+            "whether the reference reads only the rows of an entity that its current-row rule "
+            "leaves"
+        )
     if result.regressions:
         typer.echo(f"regressions against the accepted run: {', '.join(result.regressions)}")
     if result.unexplained():
@@ -997,7 +1050,7 @@ def equivalence_script(
     root: RootOption = Path("."),
 ) -> None:
     """Write equivalence/scripts/<layer>.<dialect>.sh for an owner-run live comparison."""
-    model = inspect_model(root).model
+    model = whole_model(root).model
     try:
         text = harness.script(root.resolve(), model, layer_id, dialect, corpus)
     except (harness.EquivalenceError, CorpusError) as error:
@@ -1045,7 +1098,7 @@ def bench_command(
 ) -> None:
     """Ask each model the questions of a layer with the schema alone and with the layer, run
     the SQL it gives and compare the rows with the corpus references."""
-    model = inspect_model(root).model
+    model = whole_model(root).model
     day = date or today()
     names = list(models or [])
     base = out if out is not None else root
@@ -1171,7 +1224,7 @@ def lookup_command(
     root: RootOption = Path("."),
 ) -> None:
     """Print a layer (joins resolved), an entity or a hazard from a model or a release."""
-    model = inspect_model(root).model
+    model = whole_model(root).model
     try:
         if layer:
             lines = lookup.layer(model, layer)
@@ -1211,7 +1264,7 @@ def export_command(
     if spec_version is not None and target != "ossie":
         typer.echo("--spec-version applies to --target ossie only", err=True)
         raise typer.Exit(2)
-    model = inspect_model(root).model
+    model = whole_model(root).model
     try:
         if target == "ossie":
             result = export_ossie.export(model, layer, spec_version or export_ossie.DEFAULT_VERSION)

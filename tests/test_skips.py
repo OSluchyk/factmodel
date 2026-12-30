@@ -50,6 +50,7 @@ REASONS = {
     "FACT_PG_DSN is not set": POSTGRES,
     "FACT_PG_DSN not set (CI only)": POSTGRES,
     "needs FACT_PG_DSN": POSTGRES,
+    "the user of FACT_PG_DSN may not create file_fdw": POSTGRES,
     "duckdb CLI not installed": DUCKDB_SHELL,
     "dbt-core not installed": LOCKED,
     "duckdb not installed": LOCKED,

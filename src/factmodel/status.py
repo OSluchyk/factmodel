@@ -17,14 +17,14 @@ from sqlglot import exp
 
 from factmodel import probes as probes_module
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
-from factmodel.core import derived, fan_out
+from factmodel.core import derived, fan_out, one_to_one
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import harness
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import CorpusError, read_corpus
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
-from factmodel.model.loader import Model, inspect_model
+from factmodel.model.loader import Model, whole_model
 from factmodel.model.types import EvidenceRecord, Layer, LayerEntity, Probe
 from factmodel.probes.build import ROWS_READ, null_rate_contradiction, rows_read
 from factmodel.probes.intake import in_range
@@ -156,6 +156,22 @@ class OtherGrain:
 
 
 @dataclass(frozen=True)
+class OneToOne:
+    """A relationship declared ``one_to_one`` whose ``join_match`` counts contradict it, or, for
+    one a layer reads, cannot be compared (``one_to_one.source_side``). Read from the files;
+    nothing is run. The gate fails a ``reviewed`` layer that reads a contradicted one (D-074)."""
+
+    side: one_to_one.SourceSide
+    layers: tuple[str, ...]  # the layers that read it, as '<layer> (<status>)'
+
+    def line(self) -> str:
+        read_by = f"read by {', '.join(self.layers) or 'no layer'}"
+        if self.side.unknown is not None:
+            return f"source side not compared: {self.side.ref} ({read_by}): {self.side.unknown}"
+        return f"contradicted: {self.side.ref} ({read_by}): {self.side.text}"
+
+
+@dataclass(frozen=True)
 class PickedRows:
     """How the references of a layer read the entities whose rows a join picks (D-062). Read
     from the files; nothing is run. The gate fails a ``reviewed`` layer whose accepted run
@@ -199,6 +215,28 @@ class RolesRead:
         )
 
 
+@dataclass(frozen=True)
+class RulesRead:
+    """How the references of a layer read the entities it lists with no role and reads by their
+    current-row rule (D-075). Read from the files; nothing is run. The gate fails a ``reviewed``
+    layer whose accepted run counts as passed a reference that reads one without its rule; one
+    that is unverified fails nothing."""
+
+    layer: str
+    status: str
+    reads: harness.RuleReads | None  # None when the corpus was not read
+    why: str | None  # why it was not
+
+    def line(self) -> str:
+        head = f"{self.layer} ({self.status}): "
+        if self.reads is None:
+            return head + f"references not checked: {self.why}"
+        return head + (
+            f"references without the rule {len(self.reads.missing)}; "
+            f"unverified {len(self.reads.unverified)}"
+        )
+
+
 @dataclass
 class Status:
     issues: int = 0
@@ -215,8 +253,10 @@ class Status:
     every_version: list[str] = field(default_factory=list)
     repeated: list[RepeatedMeasures] = field(default_factory=list)
     other_grain: list[OtherGrain] = field(default_factory=list)
+    one_to_one: list[OneToOne] = field(default_factory=list)
     picked: list[PickedRows] = field(default_factory=list)
     roles: list[RolesRead] = field(default_factory=list)
+    ruled: list[RulesRead] = field(default_factory=list)
     alignments: list[str] = field(default_factory=list)
 
     @property
@@ -274,6 +314,13 @@ class Status:
             for other in self.other_grain
             if other.open
         ]
+        actions += [
+            f"state the cardinality the rows of {found.side.ref} have, or run its join_match "
+            "probe again and take in the result: it is declared one_to_one and its counts "
+            "contradict that"
+            for found in self.one_to_one
+            if found.side.contradicted
+        ]
         for rows in self.picked:
             if rows.reads is not None and rows.reads.missing:
                 actions.append(
@@ -303,6 +350,21 @@ class Status:
                     f"write the current-row rule of a role as layer {read_as.layer} writes it, and "
                     f"keep no row it leaves out, in the {len(read_as.reads.unverified)} unverified "
                     "references, or check by hand that each reads the right rows"
+                )
+        for by_rule in self.ruled:
+            if by_rule.reads is not None and by_rule.reads.missing:
+                actions.append(
+                    f"correct the {len(by_rule.reads.missing)} references of layer "
+                    f"{by_rule.layer} that read an entity without its current-row rule: apply the "
+                    "rule as the layer writes it, in each place that reads the entity; for a "
+                    "question about all its rows, make a layer or a role of its own that says "
+                    "rows: all_versions"
+                )
+            if by_rule.reads is not None and by_rule.reads.unverified:
+                actions.append(
+                    f"write the current-row rule of an entity as layer {by_rule.layer} writes it, "
+                    f"and keep no row it leaves out, in the {len(by_rule.reads.unverified)} "
+                    "unverified references, or check by hand that each reads the right rows"
                 )
         if self.no_row_count:
             actions.append(
@@ -363,6 +425,12 @@ class Status:
             count = sum(len(item.found) for item in self.other_grain)
             out.append(f"measures that read another entity and no field of their grain: {count}")
         out += [f"  {line}" for other in self.other_grain for line in other.lines()]
+        if self.one_to_one:  # only a model that holds such a relationship has the block
+            out.append(
+                "relationships declared one_to_one that their counts contradict or do not tell: "
+                f"{len(self.one_to_one)}"
+            )
+        out += [f"  {item.line()}" for item in self.one_to_one]
         if self.picked:  # only a model with a layer that lets a join pick rows has the block
             out.append(f"layers with an entity whose rows a join picks: {len(self.picked)}")
         for rows in self.picked:
@@ -383,6 +451,16 @@ class Status:
                     ("no role", read_as.reads.unnamed),
                     ("without the rule", read_as.reads.missing),
                     ("unverified", read_as.reads.unverified),
+                ):
+                    out += [f"    {kind}: {k}: {'; '.join(why)}" for k, why in found.items()]
+        if self.ruled:  # only a model with a layer that lists such an entity has the block
+            out.append(f"layers that read an entity by its current-row rule: {len(self.ruled)}")
+        for by_rule in self.ruled:
+            out.append(f"  {by_rule.line()}")
+            if by_rule.reads is not None:
+                for kind, found in (
+                    ("without the rule", by_rule.reads.missing),
+                    ("unverified", by_rule.reads.unverified),
                 ):
                     out += [f"    {kind}: {k}: {'; '.join(why)}" for k, why in found.items()]
         if self.alignments:  # only a model that compared two sources has the block
@@ -440,6 +518,19 @@ def roles_read(root: Path, model: Model) -> list[RolesRead]:
     return out
 
 
+def rules_read(root: Path, model: Model) -> list[RulesRead]:
+    """Each layer that lists an entity with no role and reads it by its current-row rule, with the
+    references of its corpus that read one without the rule, or that cannot be told to (D-075)."""
+    out = []
+    for layer_id, layer in sorted(model.layers.items()):
+        if not tracing.ruled_entities(layer):
+            continue
+        traced, why = _traced(root, model, layer)
+        reads = harness.rule_reads(layer, traced) if why is None else None
+        out.append(RulesRead(layer_id, layer.status, reads, why))
+    return out
+
+
 def _named(item: LayerEntity) -> str:
     """An item of a layer by the name the layer reads it by, with the entity of a role."""
     return f"{item.role} (role of {item.entity})" if item.role else item.entity
@@ -455,7 +546,7 @@ def _same_version(pin: str, current: str, source_kind: str) -> bool:
 
 
 def status(root: Path) -> Status:
-    result = inspect_model(root)
+    result = whole_model(root)
     model = result.model
     out = Status(issues=len(result.issues))
     out.open_findings = sorted(
@@ -494,8 +585,10 @@ def status(root: Path) -> Status:
     ]
     out.repeated = repeated(model)
     out.other_grain = other_grain(model)
+    out.one_to_one = declared_one_to_one(model)
     out.picked = picked(root, model)
     out.roles = roles_read(root, model)
+    out.ruled = rules_read(root, model)
     out.alignments = alignment.summaries(root.resolve())
     return out
 
@@ -544,6 +637,24 @@ def other_grain(model: Model) -> list[OtherGrain]:
         for layer_id, layer in sorted(model.layers.items())
         if (found := fan_out.at_another_grain(model, layer))
     ]
+
+
+def declared_one_to_one(model: Model) -> list[OneToOne]:
+    """Each relationship declared ``one_to_one`` that its counts contradict, read by a layer or
+    not, and each one a layer reads whose counts cannot be compared (D-074)."""
+    out = []
+    for ref in sorted(model.relationships):
+        side = one_to_one.source_side(model, ref)
+        if side is None:
+            continue
+        layers = tuple(
+            f"{layer_id} ({layer.status})"
+            for layer_id, layer in sorted(model.layers.items())
+            if ref in layer.relationships
+        )
+        if side.contradicted or (side.unknown is not None and layers):
+            out.append(OneToOne(side, layers))
+    return out
 
 
 def accepted_runs(root: Path, model: Model) -> list[AcceptedRun]:

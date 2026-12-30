@@ -17,7 +17,7 @@ from factmodel.probes import nested_dialects
 CASE = Path(__file__).resolve().parents[1] / "fixtures/hard-cases/layer-minimal"
 LAYER = "semantic/employment/layer.yaml"
 FACT = "areas.in-state"
-PREFIX = "SUBSTR(areas.area_code, 1, 2) = SUBSTR(areas.area_title, 1, 2)"
+PREFIX = "SUBSTR(areas.area_code, 1, 2) = areas.area_code AND LENGTH(areas.area_code) > 2"
 PROBE = "probes/rollup-employment-areas-in-state.yaml"
 
 
@@ -81,7 +81,8 @@ def test_the_probe_reads_each_path_as_segments(tmp_path: Path) -> None:
     _fact("probe", "generate", "--root", str(root))
     on, keys = _join_and_keys(root)
     assert on == (
-        "SUBSTRING(`c`.`ctx`.`code`, 1, 2) = SUBSTRING(`p`.`ctx`.`code`, 1, 2)"
+        "(SUBSTRING(`c`.`ctx`.`code`, 1, 2) = `p`.`ctx`.`code`"
+        " AND LENGTH(`c`.`ctx`.`code`) > 2)"
         " AND `c`.`ctx`.`period` = `p`.`ctx`.`period` AND `c`.`year` = `p`.`year`"
     )
     assert keys == ["`p`.`ctx`.`code`", "`p`.`ctx`.`period`", "`p`.`year`"]
@@ -102,13 +103,58 @@ def test_one_nested_field_of_the_grain_is_enough(
     assert keys == [f"`p`.`{f.replace('.', '`.`')}`" for f in fields]
 
 
-def test_a_hierarchy_may_itself_join_on_nested_fields(tmp_path: Path) -> None:
-    """The fields of the hierarchy give way to the rollup's, whatever they are."""
-    join = "areas.ctx.parent = areas.ctx.code"
-    root = _model(tmp_path, "bigquery", ["ctx.code", "year"], "ctx.code", join)
-    _fact("probe", "generate", "--root", str(root))
-    on, _ = _join_and_keys(root)
-    assert on == "`c`.`ctx`.`code` = `p`.`ctx`.`code` AND `c`.`year` = `p`.`year`"
+SAME = (
+    "the hierarchy holds a code against itself once the one grain field of a rollup stands for "
+    "both the parent and the child, so each parent would be compared with itself"
+)
+
+
+def _two(*fields: str) -> str:
+    return (
+        f"the hierarchy reads more than one field of areas ({', '.join(fields)}), so the one grain "
+        "field of a rollup cannot stand for both the parent and the child"
+    )
+
+
+@pytest.mark.parametrize("engine", ["bigquery", "duckdb"])
+@pytest.mark.parametrize(
+    ("join", "fields", "field", "reason"),
+    [
+        (
+            "areas.ctx.parent = areas.ctx.code",
+            ["ctx.code", "year"],
+            "ctx.code",
+            _two("ctx.code", "ctx.parent"),
+        ),
+        (
+            "areas.ctx.parent = areas.ctx.code",
+            ["area_code", "year"],
+            "area_code",
+            _two("ctx.code", "ctx.parent"),
+        ),
+        ("areas.ctx.code = areas.ctx.code", ["ctx.code", "year"], "ctx.code", SAME),
+        (
+            "areas.area_title = areas.area_code",
+            ["ctx.code", "year"],
+            "ctx.code",
+            _two("area_code", "area_title"),
+        ),
+        ("areas.area_code = areas.area_code", ["area_code", "ctx.period"], "area_code", SAME),
+    ],
+)
+def test_a_hierarchy_that_one_field_cannot_stand_for_is_skipped_once(
+    tmp_path: Path, engine: str, join: str, fields: list[str], field: str, reason: str
+) -> None:
+    """A path follows the rule of a top-level field: such a probe would join a row to itself."""
+    root = _model(tmp_path, engine, fields, field, join, also=1)
+    output = _fact("probe", "generate", "--root", str(root))
+    if engine == "duckdb" and "ctx" in join:  # the join itself has no probe there either
+        reason = "nested field on this dialect"
+    lines = [x for x in output.splitlines() if x.startswith(f"  skipped {FACT}: ")]
+    assert lines == [f"  skipped {FACT}: {reason}"]
+    assert not list((root / "probes").glob("rollup-*"))
+    _fact("project", "--root", str(root))
+    assert "gate: pass" in _fact("check", "--root", str(root))
 
 
 @pytest.mark.parametrize("engine", ["duckdb", "sqlite", "postgres"])
@@ -132,3 +178,17 @@ def test_a_grain_of_top_level_fields_is_written_for_every_dialect(tmp_path: Path
     _fact("probe", "generate", "--root", str(root))
     doc = yaml.safe_load((root / PROBE).read_text(encoding="utf-8"))
     assert "unsupported_on_dialect" not in doc
+
+
+@pytest.mark.parametrize("engine", ["bigquery", "duckdb"])
+def test_a_probe_written_by_hand_is_kept(tmp_path: Path, engine: str) -> None:
+    join = "areas.area_title = areas.area_code" if engine == "bigquery" else PREFIX
+    root = _model(tmp_path, engine, ["ctx.code", "year"], "ctx.code", join)
+    path = root / PROBE
+    path.parent.mkdir(exist_ok=True)
+    doc = {"kind": "probe", "id": path.stem, "probe_kind": "rollup", "entity": "employment"}
+    doc |= {"fact": FACT, "dialect": engine, "sql": "SELECT 0 AS beyond"}
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    output = _fact("probe", "generate", "--root", str(root))
+    assert f"  kept {PROBE}: written by hand" in output
+    assert f"skipped {FACT}" not in output

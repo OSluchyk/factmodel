@@ -1,4 +1,4 @@
-open findings: 10
+open findings: 9
   F-0001 The BLS area code list repeats 4,649 codes
   F-0003 Suppressed measures are 0, not NULL, and establishment counts stay filled
   F-0004 The annual layout and the file header name field 14 differently
@@ -8,7 +8,6 @@ open findings: 10
   F-0008 industry_code mixes NAICS codes, ranges, domains and supersectors
   F-0009 Geography is a lattice, and US000 excludes Puerto Rico and the Virgin Islands
   F-0012 The MSA levels 41 to 48 hold no record after 2025 Q2
-  F-0013 A disclosed cell can carry a withheld over-the-year change
 open escalations: 0
 fired triggers without follow-up: 0
 stale evidence: 0
@@ -19,7 +18,7 @@ accepted equivalence runs: 1
   employment-wages: 43 items; reference read no row 0; not recorded 0; elements tested only by items whose reference read no row: 0
 layer entities whose versions and current-row rule do not fit: 0
 pairs of a measure and a join that repeats it, with no answer in the layer: 0
-  employment-wages (reviewed): 18 pairs; no answer 0
+  employment-wages (reviewed): 20 pairs; no answer 0
 confirmed probe records without a row count: 22
 probe records without a probe fingerprint: 74
 hazards (permanent, not issues): 3
@@ -36,6 +35,5 @@ next actions:
   - work on finding F-0008 industry_code mixes NAICS codes, ranges, domains and supersectors
   - work on finding F-0009 Geography is a lattice, and US000 excludes Puerto Rico and the Virgin Islands
   - work on finding F-0012 The MSA levels 41 to 48 hold no record after 2025 Q2
-  - work on finding F-0013 A disclosed cell can carry a withheld over-the-year change
   - run the probes of 22 confirmed records again, with the SQL fact probe generate writes now, to record how many rows each read
   - run the probes of 74 records again, or run fact migrate --stamp-probe-fingerprints to state that each was made by its probe as the probe is now

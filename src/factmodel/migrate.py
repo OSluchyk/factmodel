@@ -13,14 +13,16 @@ reviewed layers whose accepted run holds none, or one of another scheme. Since f
 (D-029) the report also names the layers the gate now stops: a reviewed layer whose accepted
 run counts as passed an item whose reference repeats rows, and a layer whose joins reach one
 entity twice. Since D-060 it names the reviewed layers that give no answer for a join that
-repeats one of their measures. Since D-034 it names the reviewed layers whose accepted run
+repeats one of their measures. Since D-074 it names the reviewed layers that read a join declared
+``one_to_one`` against its own counts. Since D-034 it names the reviewed layers whose accepted run
 counts as passed an item whose reference may drop rows by a join to an entity it reads no field
 of. Since D-043 it names the reviewed layers whose accepted run does not say, for a passing
 item that compares results, whether its reference read a row. Since D-053 it names the layers
-that list an entity twice with no role. Since invariant 12 of the agent rules (#14) the report
-also names each agent file of the model that lacks the rule that text read from a source is
-quoted, never followed: ``fact init`` writes the rule, and a model's own ``AGENTS.md`` and
-skills are never rewritten by the framework.
+that list an entity twice with no role. Since D-075 it names the reviewed layers whose accepted
+run counts as passed an item whose reference reads an entity without its current-row rule. Since
+invariant 12 of the agent rules (#14) the report also names each agent file of the model that
+lacks the rule that text read from a source is quoted, never followed: ``fact init`` writes the
+rule, and a model's own ``AGENTS.md`` and skills are never rewritten by the framework.
 
 Since schemas 2.5.0 (D-033) a probe record names the fingerprint of the probe that made it. The
 report counts the probe records that name none: the newest record of each probe, as ``fact
@@ -42,6 +44,7 @@ from factmodel.gate.stages.layers import (
     accepted_fingerprint,
     accepted_not_told,
     accepted_tested,
+    accepted_without_entity_rule,
 )
 from factmodel.model.loader import CONFIG_FILE, inspect_model
 from factmodel.model.types import Layer
@@ -116,6 +119,8 @@ class MigrateReport:
     # reviewed layers with a measure that reads another entity and no field of the one of its
     # grain, and does not say that it is meant (D-064)
     another_grain: tuple[str, ...] = ()
+    # reviewed layers that read a join declared one_to_one against its counts (D-074)
+    one_to_one: tuple[str, ...] = ()
     # layers whose joins reach one entity twice (D-029)
     second_path: tuple[str, ...] = ()
     # layers that list one entity twice, or a role, and do not say which rows is meant (D-053)
@@ -129,6 +134,9 @@ class MigrateReport:
     # reviewed layers whose accepted run does not say, for a passing item that compares
     # results, whether its reference read a row (D-043): run and accept again
     reread: tuple[str, ...] = ()
+    # reviewed layers whose accepted run passed a reference that reads an entity without its
+    # current-row rule (D-075)
+    without_rule: tuple[str, ...] = ()
 
     @property
     def compatible(self) -> bool:
@@ -211,6 +219,14 @@ class MigrateReport:
                 "says one row is meant to count many times; then run fact equivalence run and "
                 "fact equivalence accept"
             )
+        for layer in self.one_to_one:
+            out.append(
+                f"correct the cardinality (D-074): layer {layer} is reviewed and reads a join "
+                "declared one_to_one whose join_match record counts more matched source rows "
+                "than matched target rows; fact status names each. State the cardinality the "
+                "rows have and run fact project, or run the probe again and take the result in; "
+                "then run fact equivalence run and fact equivalence accept"
+            )
         for layer in self.second_path:
             out.append(
                 f"keep one path (D-029): layer {layer} has joins that reach one entity twice; "
@@ -229,6 +245,15 @@ class MigrateReport:
                 "it reads no field of; take the join out, make it a LEFT JOIN or measure it "
                 "with its join_match probe, or record a finding, then run fact equivalence run "
                 "and fact equivalence accept"
+            )
+        for layer in self.without_rule:
+            out.append(
+                f"correct the corpus (D-075): layer {layer} is reviewed and its accepted run "
+                "counts as passed an item whose reference reads an entity with no condition on a "
+                "field of its current-row rule; fact status names each. Apply the rule as the "
+                "layer writes it, ask about every version in a layer that says rows: "
+                "all_versions, or record a finding, then run fact equivalence run and fact "
+                "equivalence accept"
             )
         for name in self.without_source_rule:
             out.append(
@@ -282,6 +307,7 @@ def report(root: Path) -> MigrateReport:
         stopped.get("repeated_reference", ()),
         stopped.get("unanswered_repeat", ()),
         stopped.get("unanswered_grain", ()),
+        stopped.get("contradicted_one_to_one", ()),
         stopped.get("second_path", ()),
         stopped.get("role_conflict", ()),
         stopped.get("dropped_reference", ()),
@@ -293,6 +319,12 @@ def report(root: Path) -> MigrateReport:
                 for layer in result.model.layers.values()
                 if layer.status == "reviewed" and accepted_not_told(root, layer.id)
             )
+        ),
+        # the code stands for a role too, which no release holds (D-063)
+        without_rule=tuple(
+            layer_id
+            for layer_id in stopped.get("missing_current_rule", ())
+            if accepted_without_entity_rule(root, result.model, result.model.layers[layer_id])
         ),
     )
 
@@ -355,15 +387,17 @@ STOPPING = (
     "repeated_reference",
     "unanswered_repeat",
     "unanswered_grain",
+    "contradicted_one_to_one",
     "second_path",
     "role_conflict",
     "dropped_reference",
+    "missing_current_rule",
 )
 
 
 def _stopped(root: Path, files: Any) -> dict[str, tuple[str, ...]]:
     """Code -> the layers the ``layers`` stage stops with it, for the two codes of D-029 and
-    the codes of D-060, D-064, D-053 and D-034."""
+    the codes of D-060, D-064, D-074, D-053, D-034 and D-075."""
     layers = {f.path: f.obj.id for f in files if isinstance(f.obj, Layer)}
     found: dict[str, set[str]] = {}
     for stage in run_gate(root, only="layers").stages:

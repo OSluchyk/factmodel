@@ -15,8 +15,9 @@ GENERATED = Path("docs/_site/pages")
 def written_files(root: Path, folder: str = ".") -> Iterator[Path]:
     """Every file under ``folder`` of the repository ``root``, without the generated pages.
 
-    The walk does not enter that folder, so no path of it reaches the caller, who would fail
-    to read a page that a build has deleted meanwhile.
+    ``folder`` is a plain path, not one of a generated folder. The walk does not enter the
+    generated pages, so no path of them reaches the caller, who would fail to read a page that
+    a build has deleted meanwhile.
     """
     generated = root / GENERATED
     for here, dirs, files in os.walk(root / folder):

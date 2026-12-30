@@ -34,13 +34,19 @@ def _plant(root: Path, folder: Path) -> None:
 def test_a_reader_of_the_tree_leaves_out_the_generated_pages(
     module: ModuleType, name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The reader runs on a tree of its own, so no build of the site meets this test."""
-    (tmp_path / "mkdocs.yml").write_text("nav: []\n", encoding="utf-8")
-    monkeypatch.setattr(module, "ROOT", tmp_path)
+    """The reader runs on a tree of its own, so no build of the site meets this test.
+
+    The tree stands in a folder named ``_work``, which one reader leaves out inside the
+    repository: a name above the repository leaves nothing out.
+    """
+    root = tmp_path / "_work" / "repository"
+    root.mkdir(parents=True)
+    (root / "mkdocs.yml").write_text("nav: []\n", encoding="utf-8")
+    monkeypatch.setattr(module, "ROOT", root)
     reader: Callable[[], None] = getattr(module, name)
-    _plant(tmp_path, GENERATED)
+    _plant(root, GENERATED)
     reader()
-    _plant(tmp_path, Path("docs"))
+    _plant(root, Path("docs"))
     with pytest.raises(AssertionError, match=r"docs/planted\.md"):
         reader()
 

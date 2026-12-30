@@ -1476,7 +1476,7 @@ def _equality_form(join: str) -> str:
     """The join without its comments as the equality form would have it, where a side has no space.
     A name such as ``pct(90)`` is several tokens, so what a comment leaves depends on its place:
 
-    - beside ``=`` and ``AND`` a space;
+    - before the join nothing, beside ``=`` and ``AND`` a space;
     - inside a side with one name nothing: it reads one field, whatever else is in it;
     - elsewhere a space, unless none is around the comment: ``person.a || person.b`` is two fields,
       and without its spaces it may be the path of a nested one."""
@@ -1488,17 +1488,22 @@ def _equality_form(join: str) -> str:
         for i, kind in enumerate(kinds)
     ]
     sides = list(accumulate(edges))
-    # the names of each side; the second point of ``person.stay.pct(90)`` starts no other one
+    # the names of each side; the second point of ``person.stay.day`` or ``person.pct(90).day``
+    # starts no other one
     names = Counter(
         side
         for i, (side, kind) in enumerate(zip(sides, kinds, strict=True))
-        if kind == TokenType.DOT and kinds[i - 2] != TokenType.DOT
+        if kind == TokenType.DOT
+        and kinds[i - 2] != TokenType.DOT
+        and kinds[i - 1] not in (TokenType.R_PAREN, TokenType.R_BRACKET)
     )
     out = ""
     for i, (gap, hid, kind, word) in enumerate(parts):
         if hid:
             tight = not re.search(r"\s", re.sub(r"/\*.*?\*/", "", gap))
-            if edges[i] or edges[i - 1]:
+            if i == 0:
+                whole = True
+            elif edges[i] or edges[i - 1]:
                 whole = tight and kind == TokenType.SEMICOLON
             else:
                 whole = tight or names[sides[i]] == 1

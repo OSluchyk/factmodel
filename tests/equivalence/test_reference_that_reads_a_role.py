@@ -1336,7 +1336,9 @@ def _stored_version(root: Path, join: str, *shared: str) -> tuple[Layer, Model]:
     return result.model.layers["visits"], result.model
 
 
-@pytest.mark.parametrize("name", ["pct(90)", "and(90)", "pct(-1)", "stay.pct(90)"])
+@pytest.mark.parametrize(
+    "name", ["pct(90)", "and(90)", "pct(-1)", "stay.pct(90)", "stay(1).pct(90)", "stay[1].pct(90)"]
+)
 @pytest.mark.parametrize(
     "join",
     [
@@ -1345,6 +1347,7 @@ def _stored_version(root: Path, join: str, *shared: str) -> tuple[Layer, Model]:
         "visit.{0} = person.{0} /* key */ AND visit.person_sk = person.sk",
         "visit.{0} = person.{0} AND visit.person_sk = person.sk -- key",
         "/* key */ visit.{0} = person.{0} AND visit.person_sk = person.sk",
+        "/* key */ visit.{0} = person.{0} AND visit.person_sk = person.sk;",
         "visit.{0} = person.{0} AND visit.person_sk = person.sk; -- key",
         "visit.{0} = person.{0} AND visit.person_sk = person.sk/* key */; -- key",
         "visit.{0} = person.{0} AND visit /* key */ . /* key */ person_sk = person.sk",
@@ -1357,7 +1360,7 @@ def _stored_version(root: Path, join: str, *shared: str) -> tuple[Layer, Model]:
 def test_a_field_that_reads_like_a_call_stays_a_field(tmp_path: Path, join: str, name: str) -> None:
     """``pct(90)`` is a field of the model, so the join is the equality form it is without the
     comment."""
-    call, _, number = name[:-1].partition("(")
+    call, _, number = name[:-1].rpartition("(")
     layer, model = _stored_version(
         tmp_path, join.format(name, call, number, number.replace("-", "- /* b */ ")), name
     )
@@ -1373,6 +1376,7 @@ SAME = "visit.pct(90) = person.pct(90)"
 OWN = "visit.pct(90) = visit.id"
 PCT = f"visit.person_sk = person.sk AND {SAME}"
 TWO = "visit.person_sk = person.sk || person.state"
+TURNED = "person.sk||person.state = visit.person_sk"
 
 
 def test_an_operator_in_the_name_of_a_field_beside_such_a_name(tmp_path: Path) -> None:
@@ -1399,6 +1403,7 @@ def test_an_operator_in_the_name_of_a_field_beside_such_a_name(tmp_path: Path) -
         (f"{TWO} AND {OWN}", f"{TWO} AND {OWN}".replace("||", "/* a */ || /* b */")),
         (f"{TWO}".replace("|| ", "||"), f"{TWO}".replace(" || ", "/* a */ /* b */||")),
         (f"{TWO}".replace("|| ", "||"), f"{TWO}".replace("|| person.", "||person. /* a */ ")),
+        (TURNED, f"/* a */ {TURNED}"),
         # and with no space that is the text without the comment
         (f"{TWO}".replace(" || ", "||"), f"{TWO}".replace(" || ", "/* a */||")),
     ],

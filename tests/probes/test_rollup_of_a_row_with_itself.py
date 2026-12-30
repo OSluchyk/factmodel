@@ -15,7 +15,7 @@ import sqlglot
 
 from factmodel.adapters.sql import measure
 from factmodel.io.yaml_strict import load
-from factmodel.model import joins
+from factmodel.model import joins, same_code
 from factmodel.probes import GENERATED_HEADER, build
 from tests import test_status_measurement as measured
 from tests.gate.test_layers import _edit
@@ -274,6 +274,7 @@ ONE_CODE = [
     # the equality as a value
     ("(a.code = b.code) = TRUE", "b"),
     ("(a.code = b.code) IS TRUE", "b"),
+    ("CASE WHEN a.code = b.code THEN 2 END IS TRUE", "b"),
     ("(a.code = b.code) = 1", "b"),
     ("COALESCE(a.code = b.code, FALSE)", "b"),
     ("CASE WHEN a.code = b.code THEN 'Y' ELSE 'N' END = 'Y'", "b"),
@@ -344,6 +345,10 @@ FILTERS = [
     "1 = '2'",
 ]
 COMPUTED_CODE = [
+    (
+        "substr(a.code, 1, 2) = b.code AND (CASE WHEN a.code <> b.code THEN 2 ELSE 1 END) IS TRUE",
+        "b",
+    ),
     ("substr(a.code, 1, 2) = a.code", "a"),
     ("substr(a.code,1,2) = a.code", "a"),  # it has the shape of the equality form
     ("substr(a.code, 1, 2) = b.id", "b"),
@@ -434,16 +439,23 @@ def test_a_long_filter_of_one_end_is_one_part() -> None:
     assert joins.not_one_field(join, "a", "b") == ITSELF
 
 
+def test_a_long_filter_is_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not once for each combination of the branches beside it."""
+    read = []
+    truth = same_code._truth
+    monkeypatch.setattr(same_code, "_truth", lambda *of: read.append(of) or truth(*of))
+    some = " OR ".join(f"substr(a.code, 1, {n}) = b.code" for n in range(40))
+    join = f"({some}) AND ({some}) AND a.code NOT IN ('97', '98', '99')"
+    assert joins.not_one_field(join, "a", "b") is None
+    assert len(read) < 1600
+
+
 def test_many_combinations_are_not_taken_apart() -> None:
     def beside(branches: int) -> str:
         some = " OR ".join(f"substr(a.code, 1, {n}) = b.code" for n in range(1, branches))
         return f"(a.code = b.code OR {some})"
 
     two = "{0} AND {0} AND a.code <> '99'"
-    # a long filter is read once, not for each of them
-    codes = ", ".join(f"'{n:05}'" for n in range(1000))
-    listed = f"{two.format(beside(40))} AND a.code NOT IN ({codes})"
-    assert joins.not_one_field(listed, "a", "b") == ITSELF
     assert joins.not_one_field(two.format(beside(40)), "a", "b") == ITSELF
     assert joins.not_one_field(two.format(beside(50)), "a", "b") is None
     assert joins.not_one_field(f"{two.format(beside(50))} AND a.code = b.code", "a", "b") == ITSELF

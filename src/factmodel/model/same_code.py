@@ -243,6 +243,8 @@ def _same(left: _Values, right: _Values, state: str) -> _Values:
                 out |= {True, False}
             elif a is None or b is None:
                 out.add(False)
+            elif isinstance(a, bool) != isinstance(b, bool) and not {a, b} & {"0", "1"}:
+                out |= {True, False}  # ``2 IS TRUE`` asks for more than an equal value
             else:
                 out |= _equal_one(a, b, state)
     return frozenset(out)
@@ -263,8 +265,8 @@ def _equal_one(a: _Value, b: _Value, state: str) -> _Values:
 
 
 def _differ(a: str, b: str) -> bool:
-    """Whether two constants, each as its text in SQL, differ on every engine and in every
-    collation: two whole numbers, or two words of plain letters that differ in more than case."""
+    """Whether two constants, each as its text in SQL, are taken to differ: two whole numbers
+    of up to nine digits, or two words of plain letters that differ in more than case."""
     if a.isdecimal() and b.isdecimal():
         return max(len(a), len(b)) < 10 and int(a) != int(b)
     words = [text[1:-1] for text in (a, b) if text.startswith("'")]

@@ -1408,7 +1408,8 @@ def propose_joins_command(
     key, as any column of small numbers does."""
     keys_path = root / "drafts" / source_id / propose_module.KEYS_FILE
     # The YAML library warns in several lines, of an anchor used twice for example. The line for
-    # a keys draft that cannot be used stands without them; in the other cases they are shown at the end.
+    # a keys draft that cannot be used stands without them; in the other cases they are shown
+    # after the measurement or after the error that stops it.
     try:
         with warnings.catch_warnings(record=True) as warned:
             snap, session, pin, day = _propose_setup(root, source_id, snapshot, date, data_quality)

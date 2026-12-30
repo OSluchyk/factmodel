@@ -700,6 +700,9 @@ OVER_DISTINCT = {
         for held in [
             "IN (VALUES (1), (2))",
             "IN (VALUES (1), (1), (2))",
+            "IN (1, (VALUES (2)))",
+            "BETWEEN 1 AND (VALUES (2))",
+            "BETWEEN (VALUES (1)) AND (VALUES (2))",
             "= COALESCE((VALUES (1)), i.CustomerId)",
         ]
     },
@@ -712,6 +715,28 @@ OVER_DISTINCT = {
         SUM,
         f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceId = 1) {D} FROM invoice AS i "
         "LEFT JOIN a ON a.InvoiceId = i.InvoiceId",
+    ),
+    **{
+        f"one line, by a FULL JOIN that keeps each invoice: {name}": (
+            SUM,
+            f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} {tables}",
+        )
+        for name, tables in {
+            "the invoice first": "FROM invoice AS i FULL JOIN a ON a.InvoiceId = i.InvoiceId",
+            "the line first": "FROM a FULL JOIN invoice AS i ON a.InvoiceId = i.InvoiceId",
+            "a track beside it": "FROM invoice AS i FULL JOIN a ON a.InvoiceId = i.InvoiceId "
+            "RIGHT JOIN customer AS c ON c.CustomerId = i.CustomerId",
+        }.items()
+    },
+    "one line, in the join before a FULL JOIN": (
+        SUM,
+        f"{D} FROM invoice_line AS l JOIN track AS t ON t.TrackId = l.TrackId AND "
+        "l.InvoiceLineId = 1 FULL JOIN invoice AS i ON i.InvoiceId = l.InvoiceId",
+    ),
+    "an ON of an outer join that compares two tables before it": (
+        SUM,
+        f"{D} FROM invoice AS i CROSS JOIN (SELECT * FROM invoice_line WHERE InvoiceId = 1) AS l "
+        "LEFT JOIN track AS t ON l.InvoiceId = i.InvoiceId",
     ),
     "one invoice, only in the ON of an outer join": (
         SUM,
@@ -963,6 +988,43 @@ RIGHT_OVER_DISTINCT = {
             "i.InvoiceId = (SELECT MIN(InvoiceId) FROM invoice)",
         ]
     },
+    **{
+        f"behind an outer join, {held} over {name}": (
+            SUM,
+            f"WITH x AS (SELECT i.Total AS b, i.CustomerId AS c {tables} WHERE {held}) SELECT "
+            "SUM(DISTINCT x.b) AS value FROM customer AS c LEFT JOIN x ON x.c = c.CustomerId",
+        )
+        for held in ["l.InvoiceLineId = 1", "l.InvoiceId = 1"]
+        for name, tables in {"a join": J, "a LEFT JOIN": LJ}.items()
+    },
+    "one invoice, by a filter on the lines of an outer join": (
+        SUM,
+        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceId = 1) {D} FROM invoice AS i LEFT "
+        "JOIN a ON a.InvoiceId = i.InvoiceId WHERE a.UnitPrice > 0",
+    ),
+    "one line, that only the lines of an outer join reach": (
+        SUM,
+        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM track AS t "
+        "LEFT JOIN a ON a.TrackId = t.TrackId LEFT JOIN invoice AS i ON i.InvoiceId = "
+        "a.InvoiceId",
+    ),
+    "behind an outer join, the key of a USING": (
+        SUM,
+        "WITH x AS (SELECT i.Total AS b, i.CustomerId AS c FROM invoice_line AS l RIGHT JOIN "
+        "invoice AS i USING (InvoiceId) WHERE InvoiceId = 1) SELECT SUM(DISTINCT x.b) AS value "
+        "FROM customer AS c LEFT JOIN x ON x.c = c.CustomerId",
+    ),
+    "one line, in an inner join between outer ones": (
+        SUM,
+        f"{D} {LJ} JOIN track AS t ON t.TrackId = l.TrackId AND l.InvoiceLineId = 1 RIGHT JOIN "
+        "customer AS c ON c.CustomerId = i.CustomerId",
+    ),
+    "one invoice by its lines, in an inner join between outer ones": (
+        SUM,
+        f"{D} FROM customer AS c LEFT JOIN invoice AS i ON i.CustomerId = c.CustomerId JOIN "
+        "invoice_line AS l ON l.InvoiceId = i.InvoiceId AND l.InvoiceId = 1 RIGHT JOIN track "
+        "AS t ON t.TrackId = l.TrackId",
+    ),
     "one invoice in a CTE that an outer join may leave empty": (
         SUM,
         "WITH a AS (SELECT * FROM invoice WHERE InvoiceId = 1) SELECT SUM(DISTINCT a.Total) AS "
@@ -1568,6 +1630,12 @@ def test_a_current_row_rule_by_a_nested_field_or_in_other_words(
 def _nested(doc: dict[str, Any], name: str) -> None:
     for more in ({"name": "meta", "type": "RECORD"}, {"name": name, "path": f"meta.{name}"}):
         doc["fields"].append({"type": "INTEGER", "nullable": True, "meaning": "x", **more})
+
+
+def test_a_query_too_deep_to_read_keeps_its_result(copy: Path) -> None:
+    long = " AND ".join(["i.Total > 0"] * 600)
+    text = _cte(f"{J} WHERE {long}") + " WHERE " + " AND ".join(["b > 0"] * 600)
+    assert _repeats_of(copy, SUM, text) == ()
 
 
 def test_a_current_row_rule_too_deep_to_read(tmp_path: Path) -> None:

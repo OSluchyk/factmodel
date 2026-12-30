@@ -19,6 +19,7 @@ _PASSING = {"with_", "hint", "expressions", "from_", "joins", "where", "windows"
 _READ = _PASSING | {"group", "having"}
 _TABLE = {"this", "db", "catalog", "alias"}
 _JOIN = {"this", "on", "side", "kind"}
+_BEFORE = ("RIGHT", "FULL")  # the joins that may leave empty what stands before them
 _KINDS = {"", "INNER", "CROSS", "OUTER"}
 # nodes one column may hold when it is written out: a CTE that names a column twice doubles it
 _WIDEST = 3000
@@ -31,13 +32,14 @@ class CannotTell(Exception):
 @dataclass(frozen=True)
 class Condition:
     """A term of a WHERE or an ON. ``join`` is the number of its join, None for a WHERE.
-    ``holds``: it is true in each row the flat query gives. ``where_there``: it is in each row
-    in which the tables of its own query are not left empty by an outer join after it."""
+    ``holds``: it is true in each row the flat query gives. ``left_out``: for one of a WHERE or
+    of an inner join, the later outer joins that may leave its tables empty as a whole; it is
+    true in each row in which none of them does. None for the ON of an outer join."""
 
     node: exp.Expr
     join: int | None
     holds: bool
-    where_there: bool = False
+    left_out: frozenset[int] | None = None
 
 
 @dataclass
@@ -64,6 +66,7 @@ class Flat:
         # the aliases of queries that are one row of constants, and what each column of them is
         self.one_row: dict[str, dict[str, exp.Expr]] = {}
         self.joined_by: dict[int, set[str]] = {}  # join -> the aliases it adds
+        self.full: set[int] = set()  # the joins that are a FULL JOIN
         self.through = 0  # the queries read through
         # whether every part only gives the rows of tables of the text: no other query, no join
         # or table of a kind this module does not know
@@ -101,6 +104,7 @@ class Flat:
         holders = [select.args["from_"], *joins]
         numbers = range(self._joins, self._joins + len(holders))
         self._joins += len(holders)
+        self.full |= {n for n, h in zip(numbers, holders, strict=True) if _side(h) == "FULL"}
         for n, holder in enumerate(holders):
             alias = holder.this.alias_or_name
             source = sources.get(alias)
@@ -111,9 +115,7 @@ class Flat:
                 raise CannotTell
             # this join leaves the new side empty, a later one what stands before it
             left_out = outer | ({numbers[n]} if _side(holder) in ("LEFT", "FULL") else set())
-            left_out |= {
-                numbers[m] for m, j in enumerate(holders) if m > n and _side(j) in ("RIGHT", "FULL")
-            }
+            left_out |= {numbers[m] for m, j in enumerate(holders) if m > n and _side(j) in _BEFORE}
             self.plain &= _only(holder, _JOIN) and _kind(holder) in _KINDS
             self.plain &= bool(_side(holder)) or _kind(holder) != "OUTER"  # it says no side
             self.plain &= _only(holder.this, _TABLE)
@@ -139,17 +141,24 @@ class Flat:
             rows.aliases[alias] = name
         for n, holder in enumerate(holders):
             on = holder.args.get("on")
-            later = any(_side(j) in ("RIGHT", "FULL") for j in holders[n + 1 :])
+            later = {numbers[m] for m, j in enumerate(holders) if m > n and _side(j) in _BEFORE}
             for part in conjuncts(on) if on is not None else ():
-                by_all = not _side(holder)
+                of_inner = not _side(holder) and _kind(holder) != "ANTI"
                 written = self._write(part, rows)
-                sure = holds and by_all and not later
-                self.conditions.append(Condition(written, numbers[n], sure, by_all))
+                sure = holds and of_inner and not later
+                by_later = frozenset(outer | later) if of_inner else None
+                self.conditions.append(Condition(written, numbers[n], sure, by_later))
         where = select.args.get("where")
         for part in conjuncts(where.this) if where is not None else ():
             written = self._write(part, rows)
-            self.conditions += [Condition(p, None, holds, True) for p in conjuncts(written)]
+            self.conditions += [
+                Condition(p, None, holds, frozenset(outer)) for p in conjuncts(written)
+            ]
         return rows
+
+    def same_side(self, join: int, one: str, other: str) -> bool:
+        """Whether a join finds both tables on the same side of it."""
+        return (one in self.joined_by[join]) == (other in self.joined_by[join])
 
     def _outputs(self, scope: Scope, rows: _Rows) -> dict[str, exp.Expr | None]:
         """Output -> what it stands for; None where that is not known, as for a name that two

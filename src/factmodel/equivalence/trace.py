@@ -21,6 +21,7 @@ measure match is weak: every field of the expression occurs and, when the measur
 its function occurs.
 """
 
+import contextlib
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
@@ -1062,6 +1063,10 @@ class Picked:
     by_rule: bool
 
 
+# true only where both sides have a value
+_COMPARED = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.In, exp.Between)
+
+
 class _FlatRows:
     """A SELECT written flat (``Flat``), read with the keys the model declares: which columns its
     conditions hold equal or to one value, and what its groups part."""
@@ -1100,15 +1105,50 @@ class _FlatRows:
         # (one, other): in each row where the first has a value, the second has the same
         self.same: list[tuple[Place, Place]] = []
         self.same_or_empty: list[tuple[Place, Place]] = []  # the same, or no row of its table
+        self.where_both: list[tuple[Place, Place]] = []  # the same where both tables have a row
         for condition in self.flat.conditions:
             if (found := self.pair(condition.node)) is None:
                 continue
             self.pairs.append(found)
             for one, other in (found, found[::-1]):
+                if condition.left_out is not None or self._across(condition, one[0], other[0]):
+                    self.where_both.append((one, other))
                 if condition.holds or self._with_a_value(condition, one[0], other[0]):
                     self.same.append((one, other))
                 elif self._across(condition, one[0], other[0]):
                     self.same_or_empty.append((one, other))
+
+        self.empty = self._left_empty()
+
+    def _left_empty(self) -> dict[str, set[int]]:
+        """``Flat.empty``, with what the comparisons say: one is true only where the table of its
+        column has a row. In a WHERE or an inner join it undoes the outer joins that would leave
+        that table empty. In the ON of a LEFT or RIGHT JOIN, what leaves that table empty leaves
+        the side that the join may leave empty without a row too."""
+        flat = self.flat
+        empty = {alias: set(joins) for alias, joins in flat.empty.items()}
+        compared = [
+            (condition, place[0])
+            for condition in flat.conditions
+            if isinstance(node := condition.node.unnest(), _COMPARED)
+            for side in [node.this, *([node.expression] if node.expression else [])]
+            if not isinstance(_bare(side.unnest()).unnest(), exp.Coalesce)
+            and (place := self._place(side)) is not None
+        ]
+        for condition, table in compared:
+            join = condition.join
+            if condition.left_out is None and join not in flat.empty[table] | flat.full:
+                for alias, joins in flat.empty.items():
+                    if join in joins:
+                        empty[alias] |= empty[table] - flat.full
+        for condition, table in compared:
+            if condition.left_out is None:
+                continue
+            for join in empty[table] - condition.left_out:
+                for alias, joins in empty.items():
+                    if join not in flat.full or flat.same_side(join, alias, table):
+                        joins.discard(join)
+        return empty
 
     def _with_a_value(self, condition: Condition, one: str, other: str) -> bool:
         """Whether a condition is true in each row where the first table has a row."""
@@ -1148,6 +1188,15 @@ class _FlatRows:
         if isinstance(node, exp.Column) and node.table in self.flat.tables:
             return node.table, ".".join([node.name.lower(), *reversed(path)])
         return None
+
+    def _places(self, node: exp.Expr) -> list[Place]:
+        """``_place``, with each column of the COALESCE of a USING: where two of them have a
+        value it is the same."""
+        place, node = self._place(node), _bare(node.unnest()).unnest()
+        if place is None or not isinstance(node, exp.Coalesce):
+            return [place] if place is not None else []
+        ends = [self._place(end) for end in (node.this, *node.expressions)]
+        return [end for end in ends if end is not None]
 
     def with_held(self, places: Iterable[Place]) -> set[Place]:
         """The columns, and those that have the same value in each row where these have one."""
@@ -1243,36 +1292,59 @@ class _FlatRows:
         return lambda entity: [fields, *self.keys[entity]] if entity == measure.grain.entity else []
 
     def one_value(self, measure: Measure) -> bool:
-        """Whether a condition holds a key to one value in each row that has a row of the grain:
-        ``=`` a constant, an IN of one, a BETWEEN of twice the same, or, for the key of the
-        grain, ``=`` a nested query."""
-        constant, nested = self.held(lambda condition: condition.holds)
-        some, some_nested = self.held(lambda condition: condition.where_there)
-        # a column that has a value only where it is that of one of these
-        back = [pair[::-1] for pair in self.same]
-        grain = self.with_held_or_empty([*constant, *nested])
-        if self._holds_key(grain | _reached([*some, *some_nested], back), self._grain(measure)):
-            return True
-        held = self.with_held(constant)
-        if self._holds_key(held, lambda entity: self.keys[entity]):
-            return True
-        # a table that has a row wherever the grain has one
-        of_grain = [a for a, entity in self.entities.items() if entity == measure.grain.entity]
-        empty = self.flat.empty
-        held |= {
-            (alias, name)
-            for alias, name in _reached(some, back)
-            if of_grain and all(empty[alias] <= empty[a] for a in of_grain)
-        }
-        return self._holds_key(held, lambda entity: self.keys[entity])
+        """Whether a condition of a WHERE or an inner join holds a key to one value in each row
+        that has a row of the grain: ``=`` a constant, an IN of one, a BETWEEN of twice the
+        same, or, for the key of the grain, ``=`` a nested query."""
+        constant, nested = self.held()
+        return all(
+            self._holds_key(self._held_beside(grain, [*constant, *nested]), self._grain(measure))
+            or self._holds_key(
+                {
+                    place
+                    for place in self._held_beside(grain, constant)
+                    if not self._empty_beside(grain, place[0])
+                },
+                lambda entity: self.keys[entity],
+            )
+            for grain, entity in self.entities.items()
+            if entity == measure.grain.entity
+        )
 
-    def held(self, wanted: Callable[[Condition], bool]) -> tuple[list[Place], list[Place]]:
-        """The columns these conditions hold to one constant, and to the result of one query."""
+    def _empty_beside(self, grain: str, alias: str) -> bool:
+        """Whether a table may be left empty in a row that has a row of ``grain``: by an outer
+        join that does not leave ``grain`` empty too, or by a FULL JOIN of the two."""
+        return any(
+            join not in self.empty[grain]
+            or (join in self.flat.full and not self.flat.same_side(join, alias, grain))
+            for join in self.empty[alias]
+        )
+
+    def _held_beside(self, grain: str, places: Iterable[Place]) -> set[Place]:
+        """The columns that have the value of one of ``places`` wherever their table has a row
+        beside a row of ``grain``. A condition of an inner join is true wherever its tables have
+        a row, and that of an outer join wherever both have one."""
+        found, waiting = set(places), list(places)
+        while waiting:
+            held = waiting.pop()
+            for one, other in self.where_both:
+                # where the other table has a row, this one has one too
+                if one == held and other not in found and self._follows(grain, one[0], other[0]):
+                    found.add(other)
+                    waiting.append(other)
+        return found
+
+    def _follows(self, grain: str, one: str, other: str) -> bool:
+        """Whether ``one`` has a row in each row that has one of ``grain`` and of ``other``."""
+        return not self._empty_beside(grain, one) or not self._empty_beside(other, one)
+
+    def held(self) -> tuple[list[Place], list[Place]]:
+        """The columns a condition of a WHERE or an inner join holds to one constant, and to the
+        result of one query, wherever their table has a row."""
         constant: list[Place] = []
         nested: list[Place] = []
         for condition in self.flat.conditions:
             node, sides = condition.node.unnest(), []
-            if not wanted(condition):
+            if condition.left_out is None:
                 continue
             if isinstance(node, exp.EQ):
                 sides = [(node.this, [node.expression]), (node.expression, [node.this])]
@@ -1281,8 +1353,8 @@ class _FlatRows:
             elif isinstance(node, exp.Between):
                 sides = [(node.this, [node.args["low"], node.args["high"]])]
             for side, values in sides:
-                place = self._place(side)
-                if place is None:
+                places = self._places(side)
+                if not places:
                     continue
                 values = [self._settled(value) for value in values]
                 if isinstance(node, exp.In):  # no row is equal to a NULL in the list
@@ -1295,7 +1367,7 @@ class _FlatRows:
                     for query, value in zip(queries, values, strict=True)
                 ):
                     continue
-                (nested if any(queries) else constant).append(place)
+                (nested if any(queries) else constant).extend(places)
         return constant, nested
 
     def _settled(self, node: exp.Expr) -> exp.Expr:
@@ -2370,9 +2442,10 @@ def _trace(
             aggs.add((type(node), isinstance(node.this, exp.Distinct)))
     measures = [m.id for m in layer.measures or [] if _measure_used(m, used, aggs, names)]
     repeats = {*_repeated(scopes, resolver, names, layer, model)}
-    repeats |= _repeated_distinct(scopes, names, layer, model)
-    if scopes:
-        repeats |= _repeated_behind(scopes[-1], names, layer, model)
+    with contextlib.suppress(RecursionError):  # too deep to read written flat
+        repeats |= _repeated_distinct(scopes, names, layer, model)
+        if scopes:
+            repeats |= _repeated_behind(scopes[-1], names, layer, model)
     dropped = _dropped(scopes, resolver, names, layer, model)
     unpicked: tuple[str, ...] = ()
     unverified: tuple[str, ...] = ()

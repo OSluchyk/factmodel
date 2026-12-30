@@ -142,7 +142,7 @@ def may_be_one(values: Sequence[exp.Expr]) -> bool:
 
 
 # each is one value only with itself: another one may hold another value
-_BY_NAME = (exp.Column, exp.Parameter, exp.SessionParameter, exp.Placeholder, exp.Query)
+_BY_NAME = (exp.Column, exp.Parameter, exp.SessionParameter, exp.Placeholder, exp.Query, exp.Values)
 
 
 def _is_shown(node: exp.Expr) -> bool:

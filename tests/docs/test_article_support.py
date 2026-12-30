@@ -12,6 +12,7 @@ from typing import Any
 
 from factmodel.io.yaml_strict import load
 from tests.docs.blocks import FENCE, timeless
+from tests.written import written_files
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGE = ROOT / "docs" / "article-support.md"
@@ -127,8 +128,9 @@ def test_page_is_outside_the_navigation_and_unlinked() -> None:
     link = re.compile(r"\]\([^)]*article-support[^)]*\)")
     linked = [
         p.relative_to(ROOT).as_posix()
-        for p in ROOT.rglob("*.md")
-        if not {".venv", "site", "_work", ".claude"} & set(p.parts)
+        for p in written_files(ROOT)
+        if p.suffix == ".md"
+        and not {".venv", "site", "_work", ".claude"} & set(p.parts)
         and p != PAGE
         and link.search(p.read_text(encoding="utf-8"))
     ]

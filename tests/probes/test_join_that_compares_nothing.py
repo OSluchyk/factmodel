@@ -282,6 +282,8 @@ def test_status_goes_on_past_a_rollup_over_a_hierarchy_that_does_not_read(tmp_pa
 # a rollup over a hierarchy between two tables, which the gate allows, on a hard case
 
 IN_INDUSTRY = "join: employment.industry_code = industries.industry_code"
+# the parent code is computed from the code, so a rollup over it has a probe
+COMPUTED = "join: substr(employment.industry_code, 1, 2) = industries.industry_code"
 ROLLUP = ("rollup", "employment over employment.in-industry")
 
 
@@ -290,6 +292,7 @@ def _with_rollup(tmp_path: Path) -> Path:
     line = "  suppressed: not_applicable\n"
     rollups = "  rollups:\n  - {hierarchy: employment.in-industry, field: industry_code}\n"
     _edit(root, line, line + rollups, measured.LAYER)
+    _edit(root, IN_INDUSTRY, COMPUTED, measured.ENTITY)
     return root
 
 
@@ -302,7 +305,7 @@ def test_a_rollup_over_two_tables_that_are_not_compared_has_no_probe(tmp_path: P
     probe.unlink()
 
     join = "employment.industry_code = '10' AND industries.industry_code = '10'"
-    _edit(root, IN_INDUSTRY, f"join: {join}", measured.ENTITY)
+    _edit(root, COMPUTED, f"join: {join}", measured.ENTITY)
     reason = joins.nothing_compared(join, "employment", "industries")
     assert reason is not None
     out = _cli("probe", "generate", "--root", str(root))
@@ -317,7 +320,7 @@ def test_status_goes_on_past_a_rollup_over_a_target_set(tmp_path: Path) -> None:
     root = _with_rollup(tmp_path)
     _edit(
         root,
-        f"to: industries\n  {IN_INDUSTRY}",
+        f"to: industries\n  {COMPUTED}",
         "to: [industries, areas]\n  join:\n"
         "    industries: employment.industry_code = industries.industry_code\n"
         "    areas: employment.industry_code = areas.area_code",

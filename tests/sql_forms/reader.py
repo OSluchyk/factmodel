@@ -397,6 +397,35 @@ def _expression(value: object, what: str, columns: Set[str]) -> str:
     return sql
 
 
+def helpers_of(formula: str) -> list[tuple[str, str]]:
+    """The measures that stand beside a formula in the model, for a derived metric of dbt reads
+    the metrics of such measures: one for each SUM, COUNT, AVG, MIN or MAX of one argument that
+    names a field and has no DISTINCT. Each holds the argument as sqlglot writes it. For some forms
+    that is another expression, ``a DIV b`` is one, and the check would blame the export for it:
+    such a formula is refused."""
+    found = []
+    for call in sqlglot.parse_one(formula).find_all(exp.AggFunc):
+        kind, argument = type(call).__name__.lower(), call.this
+        if (
+            kind not in AGGREGATIONS
+            or call.expressions
+            or isinstance(argument, exp.Distinct)
+            or not argument.find(exp.Column)
+        ):
+            continue
+        text = argument.sql()
+        try:
+            again = sqlglot.parse_one(text)
+        except SqlglotError:
+            again = None
+        if again != argument:
+            raise Refused(
+                f"the formula has {call.sql()}, and {text} is not read as what stands in it"
+            )
+        found.append((kind, text))
+    return found
+
+
 def _element(entry: Any) -> Element:
     columns = _columns(entry["columns"])
     fields = {KEY, *(name for name, _ in columns)}
@@ -411,6 +440,7 @@ def _element(entry: Any) -> Element:
         expression = _expression(measure["expression"], "the expression", fields)
     elif "formula" in entry:
         aggregation, expression = FORMULA, _expression(entry["formula"], "the formula", fields)
+        helpers_of(expression)
     filters = tuple(
         _expression(one, f"default filter {number}", fields)
         for number, one in enumerate(_list(entry.get("default_filters", []), "default_filters"), 1)

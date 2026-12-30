@@ -68,21 +68,6 @@ def _filter_id(element: Element, at: int) -> str:
     return NAMED if at == element.named else f"{OWN}filter_{at + 1}"
 
 
-def _helpers(formula: str) -> list[tuple[str, str]]:
-    """The aggregates of a formula that an element can have as a measure, each once: a derived
-    metric of dbt reads the metrics of such measures. sqlglot says what an aggregate is, as it
-    does for the export. A DISTINCT, an ORDER BY or a star in the call is no expression."""
-    found = [
-        (type(call).__name__.lower(), call.this.sql())
-        for call in sqlglot.parse_one(formula).find_all(exp.AggFunc)
-        if type(call).__name__.lower() in reader.AGGREGATIONS
-        and not call.expressions  # a second argument
-        and reader.is_expression(call.this)
-        and call.this.find(exp.Column)
-    ]
-    return list(dict.fromkeys(found))
-
-
 def _write_model(root: Path, element: Element) -> None:
     fields = [(KEY, "INTEGER"), (TIME, "DATE"), *element.columns]
     concepts = [
@@ -104,7 +89,7 @@ def _write_model(root: Path, element: Element) -> None:
             )
     parts = [(VALUE, element.aggregation, element.expression)]
     if element.aggregation == FORMULA:
-        helpers = enumerate(_helpers(element.expression), start=1)
+        helpers = enumerate(reader.helpers_of(element.expression), start=1)
         parts += [(f"{OWN}part_{number}", kind, text) for number, (kind, text) in helpers]
     measures = [
         {"id": name, "meaning": name, "expression": text, "aggregation": kind, **common}

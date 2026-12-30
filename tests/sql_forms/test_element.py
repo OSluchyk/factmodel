@@ -484,17 +484,40 @@ def test_the_export_without_the_named_predicate_ends_with_an_error(
     ("formula", "helpers"),
     [
         ("SUM(item.a) / Count(item.b)", [("sum", "item.a"), ("count", "item.b")]),
-        ("SUM(item.a) + 1 / SUM(item.a)", [("sum", "item.a")]),
+        ("SUM(item.a) / SUM(item.a)", [("sum", "item.a"), ("sum", "item.a")]),
         ('COUNT(ALL item.a) + "SUM"(item.a)', [("count", "item.a"), ("sum", "item.a")]),
         ("MAX(item.a * 2 + 1) - 1", [("max", "item.a * 2 + 1")]),
         ("COUNT(*) + SUM(1)", []),
-        ("COUNT(DISTINCT item.a) + COUNT(item.a, item.b)", []),
-        ("MAX(item.a ORDER BY item.b)", []),
+        ("COUNT(DISTINCT item.a DIV item.b) + MAX(item.a, item.b)", []),
+        ("SUM(item.a) DIV 8", [("sum", "item.a")]),
+        ("IF(SUM(item.a::INT) > 5, 1, 0)", [("sum", "CAST(item.a AS INT)")]),
+        ("MAX(SUBSTR(item.c, 2))", [("max", "SUBSTRING(item.c, 2)")]),
         ("item.sum(item.a) + 'SUM(item.a)'", []),
     ],
 )
 def test_the_measures_beside_a_formula(formula: str, helpers: list[tuple[str, str]]) -> None:
-    assert exports._helpers(formula) == helpers
+    assert reader.helpers_of(formula) == helpers
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "SUM(item.a DIV item.b) * 1",
+        "SUM(IF(item.a > 5, item.a, 0)) + SUM(item.b)",
+        "MAX(TRIM(BOTH 'x' FROM item.c)) || 'z'",
+        "SUM(item.a DIV item.b) / COUNT(*)",
+        "SUM(item.a ORDER BY item.b) * 1",
+    ],
+)
+def test_a_formula_whose_measures_would_hold_another_expression(formula: str) -> None:
+    quoted = "'" + formula.replace("'", "''") + "'"
+    assert "is not read as what stands in it" in _refused(*BARE, (MEASURE, f"formula: {quoted}"))
+
+
+def test_such_an_expression_can_stand_outside_the_formula() -> None:
+    div = ("item.a / item.b", "item.a DIV item.b")
+    assert _element(*BARE, div).expression == "item.a DIV item.b"
+    assert _element(('"item.b < 1"', '"item.a DIV item.b < 1"')).applies == "item.a DIV item.b < 1"
 
 
 @pytest.mark.parametrize(

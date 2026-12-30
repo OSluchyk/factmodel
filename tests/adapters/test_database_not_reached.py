@@ -20,7 +20,7 @@ from typer.testing import CliRunner
 
 from factmodel import repo
 from factmodel.adapters.base import AdapterError
-from factmodel.adapters.sql import SqlAdapter, connection
+from factmodel.adapters.sql import SqlAdapter, connection, engine_of
 from factmodel.cli import app
 
 runner = CliRunner()
@@ -165,7 +165,6 @@ def test_a_dialect_that_cannot_reflect_still_reads_the_standard_views(
 ) -> None:
     """In a database of its own: the read takes every schema and stops when two of them hold a
     table of one name, as the schemas of other tests do."""
-    import psycopg
     import sqlalchemy
     from sqlalchemy.engine import make_url
 
@@ -174,18 +173,23 @@ def test_a_dialect_that_cannot_reflect_still_reads_the_standard_views(
 
     name = f"fact_not_reached_{uuid.uuid4().hex}"
     url = make_url(str(PG_DSN)).set(database=name).render_as_string(hide_password=False)
-    with psycopg.connect(str(PG_DSN), autocommit=True) as server:
-        server.execute(f"CREATE DATABASE {name}")  # type: ignore[call-overload]
-        try:
-            with psycopg.connect(str(PG_DSN), dbname=name) as conn:
-                conn.execute("CREATE TABLE only_here (id INT PRIMARY KEY)")
-            monkeypatch.setattr(sqlalchemy, "inspect", cannot_reflect)
-            source = repo.source_of(_model(tmp_path, "postgres"), "chinook-sqlite")
-            snap = SqlAdapter().reflect(source, url)
-            assert "only_here" in [o.name for o in snap.objects]
-        finally:
-            # a read that failed may still hold its connection
-            server.execute(f"DROP DATABASE {name} WITH (FORCE)")  # type: ignore[call-overload]
+    server = engine_of(str(PG_DSN)).execution_options(isolation_level="AUTOCOMMIT")
+    with server.connect() as conn:
+        # template0: nobody can connect to it, so it holds no table and is never in use
+        conn.exec_driver_sql(f"CREATE DATABASE {name} TEMPLATE template0")
+    try:
+        own = engine_of(url)
+        with own.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE public.only_here (id INT PRIMARY KEY)")
+        own.dispose()
+        monkeypatch.setattr(sqlalchemy, "inspect", cannot_reflect)
+        source = repo.source_of(_model(tmp_path, "postgres"), "chinook-sqlite")
+        snap = SqlAdapter().reflect(source, url)
+        assert "only_here" in [o.name for o in snap.objects]
+    finally:
+        with server.connect() as conn:  # FORCE: also when a connection to it was left open
+            conn.exec_driver_sql(f"DROP DATABASE {name} WITH (FORCE)")
+        server.dispose()
 
 
 # -- a warning of the driver about the value -----------------------------------------------

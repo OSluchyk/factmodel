@@ -56,7 +56,7 @@ def _again(shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content:
     root = tmp_path / "model"
     shutil.rmtree(root, ignore_errors=True)
     shutil.copytree(shop, root)
-    (root / FILE).write_bytes(content.encode())
+    (root / FILE).write_bytes(content.encode(errors="surrogateescape"))
     monkeypatch.setenv("FACT_TEST_SHOP_DSN", f"sqlite:///{shop.parent / 'shop.db'}")
     said = _probe("run", root, "--source", "shop", "--date", DAY)
     return *said, (root / FILE).read_bytes()
@@ -83,7 +83,7 @@ def _assert_kept(outcome: Outcome, content: str) -> None:
     code, out, error, after = outcome
     assert (code, out) == (1, "")
     assert error.split("\n")[1:-1] == [f"  failed {p}: its count is kept" for p in FAILED]
-    assert after == content.encode()
+    assert after == content.encode(errors="surrogateescape")
 
 
 def _assert_replaced(outcome: Outcome) -> None:
@@ -132,4 +132,11 @@ def test_each_line_end_keeps_the_counts(
     shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: str
 ) -> None:
     content = _content(_lines(shop), end)
+    _assert_kept(_again(shop, tmp_path, monkeypatch, content), content)
+
+
+def test_a_line_that_is_no_utf_8_text_takes_no_count_of_another_line(
+    shop: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    content = _content(["\udcff", *_lines(shop)])
     _assert_kept(_again(shop, tmp_path, monkeypatch, content), content)

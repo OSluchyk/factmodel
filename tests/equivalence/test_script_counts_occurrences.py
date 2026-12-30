@@ -1106,6 +1106,55 @@ def test_a_side_is_counted_as_it_runs_alone(
     assert {details[k] for k, outcome in expected.items() if outcome == "error"} == {"no result"}
 
 
+TOP = "SELECT LENGTH(json_extract(txt, '$')) AS x FROM t1 ORDER BY i LIMIT 1"
+WITHIN = f"SELECT x FROM ({TOP}) AS q"
+LARGE = "SELECT {} UNION ALL SELECT i AS x FROM b WHERE id = {}"
+TENS = "SELECT a AS x FROM r WHERE 0 UNION ALL SELECT 10 UNION ALL SELECT {} UNION ALL SELECT 20"
+# the consumer, the reference, the outcome of a local run and that of the script in same_rows
+LIMITS = {
+    # SQLite works out the row that the LIMIT leaves out: never a pass or a fail by a guess
+    "left": (WITHIN, ONE, "pass", "error"),
+    "right": (ONE, WITHIN, "pass", "error"),
+    "with": (f"WITH u AS ({TOP}) SELECT x FROM u", ONE, "pass", "error"),
+    "other": (WITHIN, "SELECT 2 AS x", "fail", "error"),
+    "index": (WITHIN.replace("t1", "ti"), ONE, "pass", "pass"),
+    "outermost": (TOP, ONE, "pass", "pass"),
+    "filter": (WITHIN.replace("ORDER", "WHERE json_valid(txt) ORDER"), ONE, "pass", "pass"),
+    "read": (WITHIN.replace("LIMIT 1", "LIMIT 2"), ONE, "error", "error"),
+    "outermost-read": (TOP.replace("LIMIT 1", "LIMIT 2"), ONE, "error", "error"),
+    # a column that starts as REAL makes each whole number one, and the rows repeat all the same
+    "real": (TENS.format(20), TENS.format(10), "fail", "fail"),
+    "large": (LARGE.format("0.5 AS x", 1), LARGE.format("0.5 AS x", 2), "fail", "fail"),
+}
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_a_limit_inside_a_side_is_never_a_guess_on_sqlite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _model(tmp_path, [])
+    _write_reads(root, {k: ("same_rows", *v[:3], True) for k, v in LIMITS.items()}, marked=False)
+    with closing(sqlite3.connect(tmp_path / "x.db")) as db:
+        db.executescript(
+            "CREATE TABLE t1 (i INTEGER, txt TEXT); INSERT INTO t1 VALUES (1, '1'), (2, 'bad');"
+            "CREATE TABLE ti AS SELECT * FROM t1; CREATE INDEX sorted ON ti (i);"
+            "CREATE TABLE r (a REAL); INSERT INTO r VALUES (0.5);"
+            "CREATE TABLE b (id INTEGER, i INTEGER);"
+            "INSERT INTO b VALUES (1, 9007199254740993), (2, 9007199254740992);"
+        )
+    _source(root, "sqlite")
+    url = _engine(tmp_path, "sqlite")
+    monkeypatch.setenv("FACT_DSN_ENGINE", url)
+    local, _ = _run(root)
+    assert {k: v["outcome"] for k, v in local["items"].items()} == {
+        k: v[2] for k, v in LIMITS.items()
+    }
+    owner, _ = _run(root, "--results", str(_output(root, "sqlite", url)))
+    assert {k: v["outcome"] for k, v in owner["items"].items()} == {
+        k: v[3] for k, v in LIMITS.items()
+    }
+
+
 def test_a_result_of_many_columns_is_compared_on_sqlite() -> None:
     """SQLite has at most 2000 columns in a result and 1000 conditions in a chain."""
     query = "SELECT " + ", ".join(f"{i} AS c{i}" for i in range(1500))
@@ -1452,6 +1501,7 @@ def test_the_script_prints_counts_only(tmp_path: Path) -> None:
         ("SELECT UNNEST(t.a::STRUCT(b INT, c INT)) FROM t", None),
         ("SELECT UNNEST([1, 2], recursive := true) AS a", None),
         ("SELECT (SELECT MAX(u.x) FROM UNNEST(t.a) AS u(x)) AS a FROM t", 1),
+        ("SELECT (SELECT * FROM (SELECT 1 AS a) AS q), 2", 2),
     ],
 )
 def test_the_width_of_a_query(sql: str, columns: int | None) -> None:

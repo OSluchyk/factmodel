@@ -41,6 +41,8 @@ def _expands(column: exp.Expr, dialect: str) -> bool:
     or ``UNNEST`` of anything but a list written out or cast to one, as DuckDB makes a column of
     each field of a struct; on PostgreSQL ``UNNEST`` is one column. A subquery in the column is
     one value."""
+    if isinstance(column, exp.Subquery):
+        return False  # sqlglot takes one that selects * for a star
     if column.is_star:
         return True
     for node in column.walk(prune=lambda n: isinstance(n, exp.Query)):
@@ -412,7 +414,7 @@ def value_query(theirs: exp.Expr, dialect: str = "") -> exp.Select | None:
 
     None when no query can tell: elsewhere the place of a ``COUNT`` beside a ``*`` is not known."""
     counts = count_columns(theirs)
-    if dialect not in _CELLS and counts and theirs.is_star:
+    if dialect not in _CELLS and counts and width(theirs, dialect) is None:
         return None
     columns = width(theirs, dialect)
     selects = len(theirs.selects) if isinstance(theirs, exp.Query) else 0

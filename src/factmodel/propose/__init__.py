@@ -1329,6 +1329,12 @@ def _key_fields(candidate: Mapping[str, Any], where: str) -> list[Any]:
     return _items(candidate["fields"], f"`fields` of {where}")
 
 
+def compared_tables(snap: Snapshot) -> list[str]:
+    """The tables whose columns ``propose_joins`` compares with those of another table."""
+    names = [o.name for o in _tables(snap) if _candidate_fields(o)]
+    return names if len(names) > 1 else []
+
+
 def keys_from_document(doc: Any, tables: Collection[str] = ()) -> dict[str, list[list[Any]]]:
     """The candidate key fields per object of a ``keys`` proposal document; an empty document
     holds none. Raises KeysDraftError when the fields cannot be taken from it, or when a pair

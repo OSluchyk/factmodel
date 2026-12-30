@@ -15,7 +15,7 @@ from tests.propose.test_propose import _model, _propose
 ENTRY = b"objects:\n- object: item\n"
 
 NOT_YAML = {
-    "not-utf-8": (b"\xff", "line 1, column 1: the file is not UTF-8 text"),
+    "not-utf-8": (b"\xff", "the file is not UTF-8 text"),
     "tab": (b"objects:\n\t- object: item\n", "line 2, column 1: "),
     "repeated-key": (b"objects: []\nobjects: []\n", "line 2, column 1: "),
     "long-number": (b"n: " + b"9" * 5000 + b"\n", "line 1, column 4: "),
@@ -197,6 +197,19 @@ def test_a_keys_draft_that_is_a_folder_or_a_dead_link_counts_as_absent(
     keys.rmdir()
     keys.symlink_to(tmp_path / "gone.yaml")
     assert _propose(root, "joins").exit_code == 0
+
+
+def test_a_pair_of_a_table_that_is_compared_with_no_other_is_passed_over(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    root = _model(tmp_path, monkeypatch, "CREATE TABLE picture (p BLOB, q BLOB);")
+    keys = root / "drafts" / "shop" / "keys.yaml"
+    keys.parent.mkdir(parents=True, exist_ok=True)
+    keys.write_text(
+        "objects:\n- object: picture\n  candidates:\n  - fields: [[p], [q]]\n", encoding="utf-8"
+    )
+    done = _propose(root, "joins")
+    assert done.exit_code == 0, done.output
 
 
 def test_keys_from_document_keeps_the_pairs() -> None:

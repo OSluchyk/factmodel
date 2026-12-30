@@ -1259,17 +1259,20 @@ def _keys_draft(path: Path, snap: Snapshot) -> dict[str, list[list[Any]]]:
     try:
         doc = load(path).data if path.is_file() else None
     except YamlLoadError as error:
+        # of a file that is not UTF-8 text the reader does not know the place
+        text = not isinstance(error.__cause__, UnicodeDecodeError)
+        place = f"line {error.line}, column {error.column}: " if text else ""
         raise propose_module.KeysDraftError(
-            f"line {error.line}, column {error.column}: {error.message} (fix: {error.hint})"
+            f"{place}{error.message} (fix: {error.hint})"
         ) from error
     except OSError as error:
         why = f" ({error.strerror})" if error.strerror else ""
         raise propose_module.KeysDraftError(f"the file cannot be opened{why}") from error
     except Exception as error:  # the YAML library lets some errors of its own through
-        said = " ".join(f"{type(error).__name__}: {error}".split())[:240]
+        said = " ".join(f"{type(error).__name__}: {error}".split())
+        said = f"{said[:240]}..." if len(said) > 240 else said
         raise propose_module.KeysDraftError(f"the YAML reader fails on it ({said})") from error
-    tables = [o.name for o in snap.objects if o.object_type == "table"]
-    return propose_module.keys_from_document(doc, tables)
+    return propose_module.keys_from_document(doc, propose_module.compared_tables(snap))
 
 
 def _show(warned: list[warnings.WarningMessage]) -> None:
@@ -1417,7 +1420,7 @@ def propose_joins_command(
             err=True,
         )
         raise typer.Exit(1) from error
-    except Exception:
+    except BaseException:
         _show(warned)
         raise
     _show(warned)

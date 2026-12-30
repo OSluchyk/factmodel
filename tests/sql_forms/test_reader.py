@@ -262,6 +262,7 @@ SQL = '"SELECT COUNT(*) FROM person"'
         (SQL, '"SELECT 1 INTO t"', "writes, defines"),
         (SQL, '"WITH x AS (DELETE FROM person RETURNING sk) SELECT * FROM x"', "writes, defines"),
         (SQL, "SELECT COUNT(*) FROM person", "write it in quotes or as a block"),
+        (SQL, "\"SELECT 1 FROM person WHERE state = '\\ud800'\"", "half of a character"),
         # the mark
         (
             '{kind: unverified, text: "person: not sure"}',

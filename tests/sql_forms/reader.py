@@ -113,6 +113,8 @@ def _quoted(value: object, what: str) -> str:
     in YAML, and a bare text is cut at `` #``."""
     if not isinstance(value, str) or isinstance(value, Bare):
         raise Refused(f"{what} is {value!r}: write it in quotes or as a block")
+    if any("\ud800" <= character <= "\udfff" for character in value):
+        raise Refused(f"{what} holds half of a character, which no file can hold")
     return value.removesuffix("\n")
 
 

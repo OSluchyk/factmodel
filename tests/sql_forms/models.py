@@ -252,8 +252,8 @@ class Built:
 
     def outcomes(self, item: str) -> tuple[str, str]:
         """What the local run and the script say of the item. Where the trace names a fault, they
-        say so before the engine is asked, so the comparison is asked first: a reference that the
-        engine refuses, or that reads no row there, is no case."""
+        say so before the engine is asked, so the comparison is asked first. A reference that does
+        not pass it, as one that the engine refuses or that reads no row there, is no case."""
         said = _said(self._comparison, item)
         assert said == "pass", f"{item} is no case on {self.engine}, its comparison gives [{said}]"
         local, script = self._runs
@@ -285,9 +285,10 @@ class Built:
             if other.name != f"{item}.yaml":
                 other.unlink()
         layer = self.of.layer
-        run = self._compared(root, load_model(root))
+        model = load_model(root)
+        run = self._compared(root, model)
         harness.write(root, run)
-        harness.accept(root, layer)
+        harness.accept(root, layer, model)
         said = _said(run, item)
         assert said == "pass", f"no accepted run counts {item} as passed, it gives [{said}]"
         _change(root, f"semantic/{layer}/layer.yaml", lambda d: d.update(status="reviewed"))

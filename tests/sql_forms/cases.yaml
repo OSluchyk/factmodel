@@ -442,7 +442,7 @@
   kind: reference
   about: >-
     An EXISTS that reads every version and gives out a star; a field that is only given out is no
-    condition on it, and it is taken for one.
+    condition on it, but a change took it for one.
   model: visits
   sql: >-
     SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT * FROM person b WHERE b.person_id =
@@ -465,7 +465,7 @@
   kind: reference
   about: >-
     An EXISTS that reads every version and gives out the field of the rule; a field that is only
-    given out is no condition on it, and it is taken for one.
+    given out is no condition on it, but a change took it for one.
   model: visits
   sql: >-
     SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT b.valid_to FROM person b WHERE b.person_id =
@@ -488,7 +488,7 @@
   kind: reference
   about: >-
     A second read of the entity, in an EXISTS that gives out the field of the rule; the first read
-    has the rule and the second has not, which is not seen.
+    has the rule and the second has not, and a change could not tell.
   model: visits
   sql: >-
     SELECT COUNT(*) FROM person a WHERE a.valid_to IS NULL AND EXISTS (SELECT b.valid_to FROM
@@ -610,8 +610,8 @@
   mark:
     gives: {kind: none}
     reason: >-
-      The check does not follow a field of a repeating join through a CTE, so it does not see what
-      the sum reads.
+      The check does not follow a field of a repeating join through a CTE or a derived table, so
+      it does not see what the sum reads.
 
 - name: sum-behind-a-cte-with-an-unused-window
   kind: reference
@@ -629,8 +629,8 @@
   mark:
     gives: {kind: none}
     reason: >-
-      The check does not follow a field of a repeating join through a CTE, so it does not see what
-      the sum reads.
+      The check does not follow a field of a repeating join through a CTE or a derived table, so
+      it does not see what the sum reads.
 
 - name: distinct-sum-over-the-join
   kind: reference

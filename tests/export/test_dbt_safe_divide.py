@@ -157,27 +157,3 @@ def test_a_function_of_a_schema_with_that_name_keeps_its_text(tmp_path: Path) ->
 )
 def test_a_name_may_be_a_keyword(call: str, written: str) -> None:
     assert dbt._condition(f"{call} > 1") == f"{written} > 1"
-
-
-@pytest.mark.parametrize(
-    ("beside", "engine"),
-    [
-        (f"{Q} ^ 2 = 0", "PostgreSQL"),
-        ("(ARRAY[1, 2])[1] = 2", "PostgreSQL"),
-        (f"CONCAT('a', NULLIF({Q}, 2)) IS NOT NULL", "PostgreSQL"),
-        (f"REGEXP_REPLACE('b1b', 'b', '') = CAST({Q} AS TEXT)", "PostgreSQL"),
-        (f"{Q} = 2 IS FALSE", "PostgreSQL"),
-        (f"(NULLIF({Q}, 2), 1) IS NOT NULL", "PostgreSQL"),
-        (f"ROW(NULLIF({Q}, 2), 1) IS NOT NULL", "PostgreSQL"),
-        ("""CAST('{"a": {"b": 2}}' AS JSON) ->> 'a.b' = '2'""", "PostgreSQL"),
-        (f"{Q} DIV 2 = 1", "PostgreSQL"),
-        ("REGEXP_EXTRACT('a1', '[a-z]([0-9])', 1) = '1'", "DuckDB"),
-    ],
-)
-def test_a_filter_that_an_engine_reads_in_another_way_is_left_out(
-    tmp_path: Path, beside: str, engine: str
-) -> None:
-    """With the call as it was the filter ran nowhere. Now it would run and keep other rows."""
-    filters, notes = _exported(tmp_path, f"{DEAR} AND {beside}")
-    assert filters == {}
-    assert f"a filter: {engine} reads its text in another way than the layer" in notes

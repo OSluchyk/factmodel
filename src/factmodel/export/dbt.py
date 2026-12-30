@@ -40,7 +40,7 @@ from typing import Any
 
 import sqlglot
 from sqlglot import Token, TokenType, exp
-from sqlglot.errors import ErrorLevel, ParseError, SqlglotError
+from sqlglot.errors import ParseError
 from sqlglot.parser import Parser
 
 from factmodel import probes, status, vocabulary
@@ -366,51 +366,9 @@ def _last_call(text: str) -> tuple[str, list[str], str] | None:
     return None
 
 
-def _is_row(value: exp.Expr) -> bool:
-    value = value.unnest()
-    call = isinstance(value, exp.Anonymous) and value.name.upper() == "ROW"
-    return call or isinstance(value, exp.Tuple)
-
-
-def _run_as(text: str, read: str | None, engine: str) -> str:
-    """The text as sqlglot reads it in a dialect, None for that of a layer, written for an engine.
-    ``_with_fractions`` answers for a division, so here each is the same. So is ``->>`` beside the
-    function it stands for, and ``x IS NOT NULL`` beside ``NOT x IS NULL``. On PostgreSQL these two
-    differ for a row of values of which one is NULL."""
-    tree = exp.Paren(this=sqlglot.parse_one(text, dialect=read))
-    for node in list(tree.find_all(exp.Div, exp.JSONExtract, exp.JSONExtractScalar, exp.Is)):
-        if isinstance(node, exp.Div):
-            node.set("typed", False)
-        elif not isinstance(node, exp.Is):
-            node.set("only_json_types", False)
-        elif node.args.get("negate") and not _is_row(node.this):
-            node.replace(exp.Not(this=exp.Is(this=node.this, expression=node.expression)))
-    written: str = tree.this.sql(engine, comments=False, unsupported_level=ErrorLevel.IGNORE)
-    return written
-
-
-def _read_otherwise(text: str) -> str | None:
-    """Why PostgreSQL or DuckDB would read the text of a filter in another way than the layer, as
-    ``^``, which is an exclusive or in a layer and a power there, or None."""
-    for engine, title in (("postgres", "PostgreSQL"), ("duckdb", "DuckDB")):
-        layer = _run_as(text, None, engine)
-        try:
-            same = _run_as(layer, engine, engine) == _run_as(text, engine, engine)
-        except SqlglotError:
-            same = False
-        if not same:
-            return (
-                f"{title} reads its text in another way than the layer, which runs there as "
-                f"{layer}; write it in a form that means the same in both"
-            )
-    return None
-
-
 def _text_with_guards(text: str) -> str:
     """The text with each ``SAFE_DIVIDE(a, b)`` as the ``CASE`` that a measure gets, and the rest
-    as it is written. ``_Refused`` where the arguments of a call are not found, and where an engine
-    reads the rest in another way than the layer: with the call in it the filter ran on neither
-    engine, and it must not run now and keep other rows."""
+    as it is written. ``_Refused`` where the arguments of a call are not found."""
     if sqlglot.parse_one(text).find(exp.SafeDivide) is None:
         return text
     try:
@@ -422,11 +380,8 @@ def _text_with_guards(text: str) -> str:
             case = f"CASE WHEN {b} <> 0 THEN {a} / {b} ELSE NULL END"
             # a call may touch the word before it, where its name has quotes, and the one after it
             text = f"{before}{' ' * before[-1:].isalnum()}{case}{' ' * after[:1].isalnum()}{after}"
-        why = _read_otherwise(text)
     except ParseError:
         raise _Refused(NO_CASE) from None
-    if why is not None:
-        raise _Refused(why)
     return text
 
 

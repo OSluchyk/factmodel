@@ -622,7 +622,7 @@ UUID = "'00000000-0000-0000-0000-000000000001'"
 UNION = "UNION(k INTEGER, s VARCHAR)"
 # of a type the engine and a local run may compare in two ways: two values, the outcome of a local
 # run, and that of the script
-OTHER_TYPES = {
+OTHER_TYPES: dict[str, dict[str, tuple[str, str, str, str]]] = {
     "duckdb": {
         "list-same": ("['a', 'b']", "['a', 'b']", "pass", "error"),
         "list-other": ("[1, 2]", "[1, 3]", "fail", "error"),
@@ -718,6 +718,59 @@ OTHER_TYPES = {
         "text-and-quote": ("'a\"b,c' AS n, NULL", "'a\"b,c' AS n, NULL", "pass", "pass"),
     },
 }
+# of a type the script compares: the same value is a pass and another one a fail
+PLAIN = {
+    "boolean": ("CAST(TRUE AS BOOLEAN)", "CAST(FALSE AS BOOLEAN)"),
+    "smallint": ("CAST(1 AS SMALLINT)", "CAST(2 AS SMALLINT)"),
+    "integer": ("CAST(1 AS INTEGER)", "CAST(2 AS INTEGER)"),
+    "bigint": ("CAST(9007199254740993 AS BIGINT)", "CAST(9007199254740992 AS BIGINT)"),
+    "decimal": ("CAST(1.5 AS DECIMAL(9, 2))", "CAST(1.6 AS DECIMAL(9, 2))"),
+    "real": ("CAST(1.5 AS REAL)", "CAST(2.5 AS REAL)"),
+    "double": ("CAST(1.5 AS DOUBLE PRECISION)", "CAST(2.5 AS DOUBLE PRECISION)"),
+    "text": ("CAST('a' AS TEXT)", "CAST('b' AS TEXT)"),
+    "varchar": ("CAST('a' AS VARCHAR(9))", "CAST('b' AS VARCHAR(9))"),
+    "char": ("CAST('a' AS CHAR(3))", "CAST('b' AS CHAR(3))"),
+    "date": ("CAST('2024-01-01' AS DATE)", "CAST('2024-01-02' AS DATE)"),
+    "time": ("CAST('10:00:00' AS TIME)", "CAST('10:00:01' AS TIME)"),
+    "timestamp": (
+        "CAST('2024-01-01 10:00:00' AS TIMESTAMP)",
+        "CAST('2024-01-01 10:00:01' AS TIMESTAMP)",
+    ),
+    "timestamptz": (
+        "CAST('2024-01-01 10:00:00+00' AS TIMESTAMPTZ)",
+        "CAST('2024-01-01 10:00:01+00' AS TIMESTAMPTZ)",
+    ),
+}
+for _items in OTHER_TYPES.values():
+    for _name, (_one, _two) in PLAIN.items():
+        _items[f"same-{_name}"] = (_one, _one, "pass", "pass")
+        _items[f"not-{_name}"] = (_one, _two, "fail", "fail")
+
+
+@pytest.mark.parametrize("path", ["{0}, public", "public"])
+def test_a_row_type_with_the_name_of_a_text_is_not_told(path: str) -> None:
+    """The two numbers 1.0 and 1.00 are one for the engine and two texts for a local run."""
+    from sqlalchemy import create_engine
+
+    url = os.environ.get("FACT_PG_DSN") or pytest.skip("needs FACT_PG_DSN")
+    engine = create_engine(url)
+    with engine.connect() as conn:  # nothing is committed
+        conn.exec_driver_sql("CREATE SCHEMA script_types")
+        conn.exec_driver_sql("SET LOCAL search_path = " + path.format("script_types"))
+        for name in ("citext", "text", "name"):
+            held = f'script_types."{name}"'
+            conn.exec_driver_sql(f"CREATE TYPE {held} AS (n NUMERIC)")
+            conn.exec_driver_sql(f'CREATE TABLE script_types."t_{name}" (k INTEGER, a {held})')
+            table = f'script_types."t_{name}"'
+            conn.exec_driver_sql(f"INSERT INTO {table} VALUES (1, ROW(1.0)), (2, ROW(1.00))")
+            one, two = (
+                sqlglot.parse_one(f"SELECT a AS x FROM {table} WHERE k = {k}", dialect="postgres")
+                for k in (1, 2)
+            )
+            query = compare.count_query(one, two, "same_rows", "postgres")
+            found = conn.exec_driver_sql(compare.render(query, "postgres")).one()
+            assert found.untold_rows == 2, name
+    engine.dispose()
 
 
 @pytest.mark.filterwarnings("ignore")
@@ -726,7 +779,7 @@ def test_a_value_of_another_type_is_not_told(
     tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two such values are never a pass or a fail from the script, also when they are the same: a
-    local run decides. A NULL of such a type is no value."""
+    local run decides. A NULL of such a type is no value. A plain value is still decided."""
     url = _engine(tmp_path, dialect)
     root = _model(tmp_path, [])
     items = OTHER_TYPES[dialect]

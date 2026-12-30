@@ -95,7 +95,6 @@ def width(tree: exp.Expr, dialect: str = "") -> int | None:
 # of another type (a list, a struct, json, an interval, a UUID, a binary value) the engine can take
 # two as equal and a local run not, or the other way round, and neither its text nor its type
 # settles it. So the script counts the rows that hold one, and the item is not decided by it.
-_POSTGRES_TYPE = "CAST(PG_TYPEOF({0}) AS TEXT)"
 _KNOWN = {
     "duckdb": (
         "(TYPEOF({0}) IN ('BOOLEAN', 'TINYINT', 'SMALLINT', 'INTEGER', 'BIGINT', 'HUGEINT', "
@@ -105,16 +104,18 @@ _KNOWN = {
         "OR (SPLIT_PART(TYPEOF({0}), '(', 1) IN ('DECIMAL', 'ENUM') "
         "AND RIGHT(TYPEOF({0}), 1) = ')'))"
     ),
+    # by the catalogue and not by the name: a schema can hold a row type named text or citext
     "postgres": (
-        f"({_POSTGRES_TYPE} IN ('boolean', 'smallint', 'integer', 'bigint', 'numeric', 'real', "
-        "'double precision', 'oid', 'date', 'time without time zone', "
-        "'timestamp without time zone', 'timestamp with time zone', 'text', "
-        f"'character varying', 'character', 'name', 'citext') "
-        f"OR RIGHT({_POSTGRES_TYPE}, 7) = '.citext' "
-        "OR CAST(PG_TYPEOF({0}) AS OID) IN (SELECT e.enumtypid FROM pg_catalog.pg_enum AS e))"
+        "CAST(PG_TYPEOF({0}) AS OID) IN (SELECT t.oid FROM pg_catalog.pg_type AS t "
+        "WHERE t.typtype = 'e' OR (t.typtype = 'b' AND t.typcategory = 'S' "
+        "AND t.typname = 'citext') "
+        "OR (t.typnamespace = CAST('pg_catalog' AS REGNAMESPACE) AND t.typname IN ('bool', "
+        "'int2', 'int4', 'int8', 'numeric', 'float4', 'float8', 'oid', 'date', 'time', "
+        "'timestamp', 'timestamptz', 'text', 'varchar', 'bpchar', 'name')))"
     ),
 }
-# The engines with values of other types; SQLite has none that a script compares otherwise.
+# The engines with values of other types. SQLite has numbers, texts and binary values alone, and
+# its EXCEPT keeps the three apart.
 OTHER_TYPES = frozenset(_KNOWN)
 
 

@@ -903,7 +903,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "`DOUBLE` 9007199254740992 passes. The script the owner runs compares in the engine: it "
         "groups the rows with the number of times each occurs and compares the groups with "
         "`EXCEPT`. Where the SQL of a side does not say how many columns it returns (`SELECT *`) "
-        "and the row counts do not decide, the item is an `error`.",
+        "and the row counts do not decide, the item is an `error`. On DuckDB and PostgreSQL so is "
+        "an item with equal numbers of rows and of columns whose rows hold a value that is no "
+        "plain number, text or date (a list, JSON, an interval, a UUID, a binary value).",
         "Read the numbers of an item where a small difference matters.",
     ): [
         f"{HERE}::test_numbers_the_rule_calls_the_same_pass",
@@ -911,6 +913,7 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "equivalence/test_small_numbers.py::test_which_numbers_are_the_same",
         "equivalence/test_script_counts_occurrences.py::"
         "test_the_script_gives_the_outcomes_of_a_local_run",
+        "equivalence/test_script_counts_occurrences.py::test_a_value_of_another_type_is_not_told",
     ],
     (
         "That `fact status` reads every part of a layer.",

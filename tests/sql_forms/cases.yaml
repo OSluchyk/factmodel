@@ -68,6 +68,42 @@
   result: {sqlite: "1.0", postgres: "1.0000000000000000", duckdb: "1.0"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
 
+- name: remainder-of-a-subquery
+  kind: query
+  about: >-
+    A subquery on a side of a remainder; it lost its parentheses when the side was put in a
+    function or a cast.
+  sql: "SELECT (SELECT 7) % 4"
+  result: {sqlite: "3", postgres: "3", duckdb: "3"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: remainder-inside-a-remainder
+  kind: query
+  about: >-
+    A remainder in a number that is divided again; only the outer one was written for
+    PostgreSQL.
+  sql: "SELECT (CAST(7.5 AS DOUBLE PRECISION) % 3 + 1) % 2"
+  result: {sqlite: "0.5", postgres: "0.5", duckdb: "0.5"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: remainder-in-a-difference-of-dates
+  kind: query
+  about: >-
+    A whole remainder added to a date from which another is taken; made a decimal, PostgreSQL
+    has no operator for it.
+  sql: "SELECT COUNT(*) FROM (SELECT CAST('2026-01-11' AS DATE) AS t, CAST('2026-01-21' AS DATE) AS u, 7 AS a) AS q WHERE u - a % 4 - t > 3"
+  result: {sqlite: "0", postgres: "1", duckdb: "1"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: remainder-of-the-largest-number
+  kind: query
+  about: >-
+    The largest whole number of 64 bits; a float rounds it up, and the last digits were lost
+    on SQLite.
+  sql: "SELECT 9223372036854775807 % 1000"
+  result: {sqlite: "807", postgres: "807", duckdb: "807"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
 - name: real-chain-decimal-end
   kind: query
   about: >-

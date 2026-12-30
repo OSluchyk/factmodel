@@ -15,17 +15,25 @@ A layer already keeps the fraction of `a / b` on every engine. The other ways we
 2. Whole numbers stay exact: `9007199254740993 % 2` is 1.
 3. For floating-point numbers DuckDB is the model. At a boundary an engine may give another remainder; the known cases are below.
 
-`fact equivalence` writes the text for SQLite and PostgreSQL so. The text for any other engine is that of sqlglot.
+`fact equivalence` and `fact bench` write the text for SQLite and PostgreSQL so. The text for any other engine is that of sqlglot.
 
-- **SQLite.** `mod(x, y)` where a side is a `REAL`, else `%`. `typeof` decides for each row, because the type of a column is not known when the text is written. `mod()` for every number would lose a whole number above 2^53.
+- **SQLite.** `mod(x, y)` where a number of the remainder is a `REAL`, else `%`. `typeof` decides for each row, because the type of a column is not known when the text is written. `mod()` for every number would lose a whole number above 2^53.
 - **PostgreSQL.** Both sides become a `numeric`, by way of their text, because a cast from a double keeps 15 digits only.
 
 ## Consequences
 
-- A number of `%` with a fraction changes on SQLite with the next run, and on PostgreSQL such a query gives a number where it stopped. No accepted run has to be accepted again for the text alone.
-- **At a boundary PostgreSQL differs.** For `1 % 0.1` in `DOUBLE PRECISION`, SQLite and DuckDB give 0.09999999999999995, because the float 0.1 is a little more than a tenth. PostgreSQL gives 0: it computes with the decimal 0.1. So a condition such as `x % 0.1 = 0` can keep a row there that the others leave out.
+- A number of `%` with a fraction changes on SQLite with the next run, also in a condition, and on PostgreSQL such a query gives a number where it stopped. No accepted run has to be accepted again for the text alone.
+- **At a boundary the engines differ.** A float does not hold 0.1 or 1.10 exactly, so a remainder that is 0 in decimals can come out as nearly 0, or as nearly the whole divisor. PostgreSQL computes in decimals always, DuckDB in the type of the numbers, and SQLite in floats always, because it has no decimal:
+
+  | Query | DuckDB | PostgreSQL | SQLite |
+  | --- | --- | --- | --- |
+  | `1 % 0.1`, both `DOUBLE PRECISION` | 0.09999999999999995 | 0 | 0.09999999999999995 |
+  | `1 % 0.1`, decimals | 0 | 0 | 0.09999999999999995 |
+  | `1.10 * 100 % 10 = 0`, decimals | true | true | false |
+
+  So a condition that compares such a remainder can keep other rows. On SQLite that includes a condition on decimals that was right before, such as the last line: the fraction it dropped was only the error of the float. Compare whole numbers there, or a rounded number: `ROUND(p * 100) % 10 = 0`.
 - **A whole number above 2^53 beside a number with a fraction** is taken as a float on SQLite: `9007199254740993 % 1.5` is 0.5 there, and 0 on DuckDB and PostgreSQL. Beside a `DOUBLE PRECISION`, DuckDB takes it as a float too, and PostgreSQL does not.
-- **On PostgreSQL some queries still stop.** The result is a `numeric` for whole numbers too, and PostgreSQL refuses one where it takes only an integer: as an argument of `SUBSTRING`, or added to a date. The text does not say whether `c + x % 2` adds to a number or to a date. A query with a remainder in a place that is not known to take a decimal keeps the `%` of PostgreSQL, for each remainder in it. With whole numbers it runs as before; with a `DOUBLE PRECISION` column it stops with an error, as before. `CAST(x AS DECIMAL(18, 6)) % 2` in the layer avoids it.
+- **On PostgreSQL some queries still stop.** The result is a `numeric` for whole numbers too, and PostgreSQL refuses one where it takes only an integer: as an argument of `SUBSTRING`, or added to a date. The text does not say whether `c + x % 2` adds to a number or to a date. So a query keeps the `%` of PostgreSQL, for each remainder in it, when one of them stands in a place that is not known to take a decimal: most functions, `FLOOR`, `SQRT` and a cast to a text among them, and a sum with a column of which the query does not show that it is a number. With whole numbers such a query runs as before; with a `DOUBLE PRECISION` column it stops with an error, as before. Take the remainder of a decimal there: `c + CAST(x AS DECIMAL(18, 6)) % 2`. When the text itself shows a double under `%`, a division or a cast, PostgreSQL refuses the query as it is, and then each remainder is changed.
 - SQLite needs its math functions (`SQLITE_ENABLE_MATH_FUNCTIONS`, SQLite 3.35 or later) for a query with a remainder that may have a fraction. Without them it stops with `no such function: MOD`, for whole numbers too.
 - Not decided here: a remainder by 0 (`NULL` on SQLite, an error on DuckDB and PostgreSQL), the exports, and the SQL of probes.
 

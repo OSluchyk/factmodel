@@ -32,6 +32,12 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     return tree
 
 
+def _marked(query: exp.Expr) -> exp.Expr:
+    query = query.copy()
+    query.meta[remainder.WHOLE_QUERY] = True
+    return query
+
+
 def count_query(mine: exp.Expr, theirs: exp.Expr) -> exp.Select:
     """Counts only: rows on each side, and rows only one side has (EXCEPT, so duplicates
     collapse). Built as an AST so every dialect gets its own set-operation syntax."""
@@ -47,6 +53,7 @@ def count_query(mine: exp.Expr, theirs: exp.Expr) -> exp.Select:
         # an operand of EXCEPT is a plain SELECT: a side that starts with WITH stays valid
         return exp.select(exp.Star()).from_(wrapped(source, alias))
 
+    mine, theirs = _marked(mine), _marked(theirs)
     only_mine = exp.except_(side(mine, "m"), side(theirs, "t"), distinct=True)
     only_theirs = exp.except_(side(theirs, "t"), side(mine, "m"), distinct=True)
     return exp.select(
@@ -80,7 +87,7 @@ def value_query(theirs: exp.Expr) -> exp.Select:
     def wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
         return exp.Subquery(this=source.copy(), alias=exp.TableAlias(this=exp.to_identifier(alias)))
 
-    rows: exp.Query = exp.select(exp.Star()).from_(wrapped(theirs, "v"))
+    rows: exp.Query = exp.select(exp.Star()).from_(wrapped(_marked(theirs), "v"))
     selects = theirs.selects if isinstance(theirs, exp.Query) else []
     if selects and not theirs.is_star:
         counts = count_columns(theirs)

@@ -469,8 +469,11 @@ def draft_command(
     typer.echo(f"{_n(len(drafts), 'draft')}, {len(changed)} written")
     # a draft with no field, which the entity schema refuses once the draft is copied into the
     # model: the snapshot says why when it lists the object (a view of a star, a table every
-    # column of which was left out), and a table may have no column at all
-    listed = set((snap.extensions or {}).get(IN_PART) or [])
+    # column of which was left out), and a table may have no column at all. The schema lets the
+    # snapshot hold any value there: only a text in a list is the name of an object
+    partly = (snap.extensions or {}).get(IN_PART)
+    names = partly if isinstance(partly, list) else []
+    listed = {name for name in names if isinstance(name, str)}
     empty = [d for d in drafts if not d.document.get("fields")]
     for said in (True, False):
         paths = [d.path for d in empty if (d.document["physical_name"] in listed) is said]
@@ -749,6 +752,20 @@ def probe_run(
     root: RootOption = Path("."),
 ) -> None:
     """Run a source's probes through the sql adapter (counts only); write probes/results/."""
+    day = today() if date is None else date
+    options = {
+        "--environment": ("environment", environment),
+        "--data-quality": ("data_quality", data_quality),
+        "--date": ("ran_on", day),
+    }
+    wrong = [
+        f"{option} {why}"
+        for option, (key, value) in options.items()
+        if (why := probe_intake_module.refused(key, value))
+    ]
+    if wrong:
+        # intake would refuse the header, after every query was run
+        _wrong_call("\n".join(wrong))
     source = _source(root, source_id)
     model = whole_model(root).model
     try:
@@ -765,7 +782,6 @@ def probe_run(
             f"{_no_probe_to_run(model, source_id, dialect, probes)}; no file written", err=True
         )
         raise typer.Exit(1)
-    day = date or today()
     header = {
         "source": source.id,
         "pin": warehouse_pin(source.engine or dialect, sql_adapter.target_of(source, url), day),
@@ -773,6 +789,14 @@ def probe_run(
         "data_quality": data_quality,
         "ran_on": day,
     }
+    if why := probe_intake_module.refused("pin", header["pin"]):
+        # the pin is built from the source, so no option is wrong
+        typer.echo(
+            f"source {source.id}: its location or database name gives a pin that no evidence "
+            f"record can hold: {why}; no probe run, no file written",
+            err=True,
+        )
+        raise typer.Exit(1)
     prints = {p.id: probes_module.fingerprint(p) for p in probes}
     measured = sql_adapter.measure(url, queries)
     # D-033: each line says which version of the probe made it

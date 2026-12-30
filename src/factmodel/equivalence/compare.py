@@ -211,20 +211,25 @@ def count_query(
     def named(source: exp.Expr, columns: int) -> exp.Expr:
         # no row, but a name for each column, and an error of the engine on another width
         head = exp.select(*(exp.alias_(exp.Null(), f"c{i}") for i in range(columns)))
+        if held:
+            head = head.select(exp.Null())  # the random bytes
         return exp.union(head.where(exp.false()), side(source, "s"), distinct=False)
 
     columns, others = width(mine, dialect), width(theirs, dialect)
-    # SQLite works out as much of a query as the query around it needs: a value, a condition of a
-    # join or an order that nothing reads is left out, and one that a LIMIT leaves out can be
-    # read. So each side is held first, by its own SQL, and runs as it does alone
+    # SQLite works out as much of a query as the query around it needs: it leaves out a value, a
+    # join or an order that nothing reads, and it can read a value that a LIMIT leaves out when the
+    # side is run alone. DISTINCT over each whole row has it run the side as it does alone, and
+    # 16 random bytes at the end of the row keep each row
     held: dict[str, exp.Expr] = {}
     if dialect == "sqlite":
-        held = {_name("held_consumer", mine): mine, _name("held_reference", theirs): theirs}
+        for part, source in (("held_consumer", mine), ("held_reference", theirs)):
+            whole = side(source, "v").select(exp.func("RANDOMBLOB", exp.Literal.number(16)))
+            held[_name(part, source)] = whole.distinct()
         mine, theirs = (exp.select(exp.Star()).from_(name) for name in held)
 
     def with_held(query: exp.Select) -> exp.Select:
         for name, source in held.items():
-            query = query.with_(name, as_=source.copy(), materialized=True)
+            query = query.with_(name, as_=source.copy())
         return query
 
     if mode != "same_rows" or columns is None or columns != others:

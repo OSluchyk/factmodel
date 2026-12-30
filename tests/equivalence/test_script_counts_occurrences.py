@@ -875,11 +875,13 @@ def test_a_side_the_engine_rejects_is_an_error(
         joined = f"SELECT a.i AS x FROM {{0}} AS a LEFT JOIN {{0}} AS b ON b.i = a.i AND {BAD_JOIN}"
         reads["join-left-out"] = ("same_count", joined.format("words"), ROWS_TWO, "pass", True)
         reads["join-left-out-rows"] = ("same_rows", joined.format("words"), ROWS_TWO, "pass", True)
-        # a value of a row that the LIMIT leaves out is not read
-        top = "SELECT LENGTH(json_extract(txt, '$')) AS x FROM words ORDER BY i LIMIT 1"
-        reads["row-left-out"] = ("same_count", top, ONE, "pass", True)
-        reads["row-left-out-rows"] = ("same_rows", top, ONE, "pass", True)
-        reads["row-left-out-star"] = ("same_count", star(top), ONE, "pass", True)
+        # a value of a row that the LIMIT leaves out is not read, whether an index gives the order
+        # or the engine sorts the rows
+        for table in ("words", "unsorted"):
+            top = f"SELECT LENGTH(json_extract(txt, '$')) AS x FROM {table} ORDER BY i LIMIT 1"
+            reads[f"row-left-out-{table}"] = ("same_count", top, ONE, "pass", True)
+            reads[f"row-left-out-rows-{table}"] = ("same_rows", top, ONE, "pass", True)
+            reads[f"row-left-out-star-{table}"] = ("same_count", star(top), ONE, "pass", True)
     reads["two-names"] = ("same_count", "SELECT 1 AS a, 2 AS a", ONE, "pass", True)
     url = _engine(tmp_path, dialect)
     root = _model(tmp_path, [])
@@ -892,7 +894,9 @@ def test_a_side_the_engine_rejects_is_an_error(
     if dialect == "sqlite":
         with closing(sqlite3.connect(tmp_path / "x.db")) as db:
             db.execute("CREATE TABLE words (i INTEGER PRIMARY KEY, txt TEXT)")
-            db.execute("INSERT INTO words VALUES (1, '1'), (2, 'bad')")
+            db.execute("CREATE TABLE unsorted (i INTEGER, txt TEXT)")
+            for table in ("words", "unsorted"):
+                db.execute(f"INSERT INTO {table} VALUES (1, '1'), (2, 'bad')")
             db.commit()
     _source(root, dialect)
     monkeypatch.setenv("FACT_DSN_ENGINE", url)
@@ -1046,7 +1050,7 @@ def test_the_names_of_the_query_are_no_names_of_a_table(dialect: str) -> None:
     sides = [sqlglot.parse_one(q) for q in ("SELECT COUNT(*) AS n FROM consumer", "VALUES (3)")]
     query = compare.count_query(sides[0], sides[1], "same_rows", dialect)
     names = {cte.alias for cte in query.find_all(sqlglot.exp.CTE)}
-    assert len(names) == (4 if dialect == "sqlite" else 3)
+    assert len(names) == (5 if dialect == "sqlite" else 3)
     assert all(
         re.fullmatch("(held_consumer|held_reference|consumer|reference|side)_[0-9a-f]{16}", name)
         for name in names
@@ -1198,15 +1202,15 @@ def test_a_damaged_line_is_no_result(tmp_path: Path, name: str, more: dict[str, 
 
 def test_the_script_prints_counts_only(tmp_path: Path) -> None:
     root = _model(tmp_path, list(ITEMS))
-    counts = {
-        key
-        for line in _output(root, "sqlite", f"sqlite:///{tmp_path / 'x.db'}")
-        .read_text(encoding="utf-8")
-        .splitlines()[1:]
-        for key, value in json.loads(line)["measurement"].items()
-        if isinstance(value, int)
-    }
-    assert counts == {*harness.ROW_COUNTS, *harness.UNMATCHED, harness.UNTOLD, "reference_values"}
+    output = _output(root, "sqlite", f"sqlite:///{tmp_path / 'x.db'}")
+    printed = [
+        pair
+        for line in output.read_text(encoding="utf-8").splitlines()[1:]
+        for pair in json.loads(line)["measurement"].items()
+    ]
+    assert {type(value) for _, value in printed} == {int}
+    counts = {*harness.ROW_COUNTS, *harness.UNMATCHED, harness.UNTOLD, "reference_values"}
+    assert {key for key, _ in printed} == counts
 
 
 @pytest.mark.parametrize(

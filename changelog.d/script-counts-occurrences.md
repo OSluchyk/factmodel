@@ -6,6 +6,6 @@
 
   A reference that returns NULL alone read no row (D-043), and the script took NULL behind `*` or in `VALUES` for a value. Now an item with such a reference that passed from a script, such as one with `SELECT * FROM (SELECT SUM(...) ...)` over no row, is `empty` at its next run, as on a local run. Output of an older script still passes such a `same_count` item. NULL inside JSON is no value from the script either, on DuckDB and PostgreSQL. On SQLite a reference that selects `*` beside a plain `COUNT` is an `error` from the script where its comparison holds: the SQL does not say which column the `COUNT` is, so name the columns.
 
-  On SQLite the script needs version 3.35 or later: it runs each side in a `WITH ... AS MATERIALIZED`, so that a side does the same as when it runs alone.
+  A side that the engine cannot run is an `error` from the script in `same_count` and `same_rows`, as on a local run.
 
   **What to do.** Write each script again with `fact equivalence script` and run it: a `same_rows` item in the output of an older script is an `error` that says so. Then run and accept again, once, each layer that was accepted from the output of a script. `equivalence/accepted.json` does not say how a run was made, so no command can name these layers, and an accepted run stays valid until the next run. A layer accepted from a local run needs nothing.

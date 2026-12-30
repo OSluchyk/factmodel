@@ -32,8 +32,17 @@ class Finding:
 # --- what a finding asks -----------------------------------------------------------------------
 
 # the fields of a trace that say something is wrong with a reference
-FIELDS = ("repeated", "dropped", "unpicked", "unverified", "no_role", "no_rule")
-FIELDS += ("rule_unverified", "entity_no_rule", "entity_rule_unverified")
+FIELDS = (
+    "repeated",
+    "dropped",
+    "unpicked",
+    "unverified",
+    "no_role",
+    "no_rule",
+    "rule_unverified",
+    "entity_no_rule",
+    "entity_rule_unverified",
+)
 _FIELD = {
     NO_RULE: "entity_no_rule",
     UNVERIFIED: "entity_rule_unverified",

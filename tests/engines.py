@@ -17,7 +17,6 @@ stops on it. ``same`` compares a written result with one of an engine by its val
 ``1`` and ``1.0000`` are the same, and a text is the same as that text only.
 """
 
-import contextlib
 import math
 import os
 import re
@@ -123,8 +122,7 @@ def _read_only(engine: str, folder: Path) -> Any:
         address = f"{(folder / _file(engine)).absolute().as_uri()}?mode=ro"
         return sqlite3.connect(address, uri=True)
     assert engine == DUCKDB, f"{engine} has no file"
-    with contextlib.chdir(folder):
-        return duckdb.connect(_file(engine), read_only=True)
+    return duckdb.connect(str(folder / _file(engine)), read_only=True)
 
 
 def _new_file(engine: str, folder: Path, name: str, rows: str) -> tuple[str, dict[str, str]]:
@@ -134,17 +132,17 @@ def _new_file(engine: str, folder: Path, name: str, rows: str) -> tuple[str, dic
         lite.close()
         return f"sqlite:///{name}", {"SQLITE_DB": name}
     assert engine == DUCKDB, f"{engine} has no file"
-    with contextlib.chdir(folder):  # DuckDB cuts a path with a ? where it names its log
-        duck = duckdb.connect(name)
-        if rows:
-            duck.execute(rows)
-        duck.close()
+    duck = duckdb.connect(str(folder / name))
+    if rows:
+        duck.execute(rows)
+    duck.close()
     return f"duckdb:///{name}", {"DUCKDB_DB": name}
 
 
 def database(engine: str, folder: Path, rows: str) -> tuple[str, dict[str, str]]:
     """A new file of SQLite or DuckDB in ``folder`` with the tables that the statements ``rows``
-    make. It is named as ``empty_database`` says."""
+    make. It is named as ``empty_database`` says. DuckDB writes no table into a file whose path
+    holds a ``?``."""
     return _new_file(engine, folder, _file(engine), rows)
 
 

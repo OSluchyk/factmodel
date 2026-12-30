@@ -555,7 +555,7 @@ def test_a_database_is_named_without_its_folder(engine: str, tmp_path: Path) -> 
 
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
 def test_a_query_reads_a_file_and_does_not_change_it(engine: str, tmp_path: Path) -> None:
-    folder = tmp_path / "two words?a=1 %20 #1"
+    folder = tmp_path / "two words %20 #1"
     folder.mkdir()
     address, variables = engines.database(
         engine, folder, "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1), (2)"

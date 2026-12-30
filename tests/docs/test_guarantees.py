@@ -372,6 +372,21 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         ],
     ),
     (
+        "For a measure that names the predicate it applies (`applies`): a predicate concept of the "
+        "layer that reads only the entity of its grain, `suppressed: exclude`, and a companion at "
+        "the same entity, in a `draft` layer too.",
+        "layers",
+    ): (
+        "bad_applies",
+        [
+            f"{HARD}[layer-applies-unknown]",
+            f"{HARD}[layer-applies-no-predicate]",
+            f"{HARD}[layer-applies-another-entity]",
+            "gate/test_applies.py::test_a_measure_that_applies_a_concept_excludes_suppressed_cells",
+            "gate/test_applies.py::test_the_companion_is_at_the_same_entity",
+        ],
+    ),
+    (
         "In a layer that reads an entity in roles, names that say which rows they mean: a role "
         "on every item of an entity listed more than once, no role given twice or equal to the "
         "id of another entity, and in each join only roles of the entities it joins, in a "

@@ -59,6 +59,56 @@ CASES = [
 ]
 
 
+CHILD, PARENT = "employment.area_code", "areas.area_code"
+PREFIX = f"substr({CHILD}, 1, 2) = {PARENT}"
+AS_NUMBER = f"CASE WHEN {CHILD} = {PARENT} THEN 1 ELSE 0 END"
+IN_STATE, IN_AREA = "areas.in-state", "employment.in-area"
+# each hierarchy with the reason of its skip, or None where it keeps its probe
+HIERARCHIES = [
+    (IN_STATE, IN_A_COLUMN, TWO_FIELDS),
+    (IN_AREA, f"{CHILD} = {PARENT}", ITSELF),
+    (IN_STATE, FILTER, TWO_FIELDS),
+    (IN_AREA, NEVER, ITSELF),
+    (IN_AREA, TWICE, ITSELF),
+    (IN_STATE, NEGATED, ITSELF),
+    (IN_AREA, BESIDE, ITSELF),
+    (IN_AREA, FILTERED, ITSELF),
+    (IN_AREA, WITH_NULL, ITSELF),
+    (IN_STATE, f"{PARENT} = {PARENT}", ITSELF),
+    (IN_AREA, f"({BESIDE}) AND length({CHILD}) > 2 AND length({PARENT}) = 2", ITSELF),
+    (IN_AREA, f"{AS_NUMBER} = 1", ITSELF),
+    (IN_AREA, f"{CHILD} IS NOT DISTINCT FROM {PARENT}", ITSELF),
+    (IN_AREA, f"{CHILD} IN ({PARENT}, '99')", ITSELF),
+    (IN_AREA, f"{CHILD} BETWEEN {PARENT} AND {PARENT}", ITSELF),
+    # the parent is computed from the code, or the join tells a code from itself
+    (IN_STATE, COMPUTED, None),
+    (IN_AREA, f"{PREFIX} AND length({CHILD}) > 2", None),
+    (IN_AREA, f"({BESIDE}) AND {CHILD} <> {PARENT}", None),
+    (IN_AREA, f"COALESCE({CHILD}, 'US') = {PARENT} AND {CHILD} IS NULL", None),
+    (IN_AREA, f"NOT {CHILD} = {PARENT} AND {PREFIX}", None),
+    (IN_AREA, f"CASE WHEN {CHILD} = {PARENT} THEN 0 ELSE 1 END = 1 AND {PREFIX}", None),
+    (
+        IN_AREA,
+        f"CAST({CHILD} AS INTEGER) = CAST({PARENT} AS INTEGER) "
+        f"AND length({CHILD}) > length({PARENT})",
+        None,
+    ),
+    # an equality that is not found, as VOCABULARY.md says
+    (IN_AREA, AS_NUMBER, None),
+    (IN_AREA, f"{AS_NUMBER} AND {CHILD} IS NOT NULL", None),
+    (IN_AREA, f"NULLIF({CHILD} = {PARENT}, FALSE)", None),
+    (IN_AREA, f"({CHILD} = {PARENT}) + 0", None),
+    (IN_AREA, f"CAST({CHILD} AS TEXT) = {PARENT}", None),
+    (IN_AREA, f"{CHILD} || '' = {PARENT}", None),
+    (
+        IN_AREA,
+        f"CASE WHEN length({CHILD}) > 2 THEN substr({CHILD}, 1, 2) ELSE {CHILD} END = {PARENT}",
+        None,
+    ),
+    (IN_AREA, f"CAST({CHILD} AS TEXT) = {PARENT} OR {PREFIX}", None),
+]
+
+
 def _with_rollup(tmp_path: Path, hierarchy: str, join: str | None) -> Path:
     """The hard case with a rollup of ``employment`` over ``hierarchy``. ``join`` is that of the
     hierarchy: the relationship ``in-state`` of the areas is added with it."""
@@ -118,6 +168,18 @@ def test_such_a_hierarchy_is_skipped_with_the_reason(
     # the probes of the relationship itself stay
     assert (root / "probes" / f"join-match-{hierarchy.replace('.', '-')}.yaml").is_file()
     assert _element(root, hierarchy) == "no probe applies"
+
+
+@pytest.mark.parametrize(("hierarchy", "join", "reason"), HIERARCHIES)
+def test_which_hierarchies_get_a_probe(
+    tmp_path: Path, hierarchy: str, join: str, reason: str | None
+) -> None:
+    root = _with_rollup(tmp_path, hierarchy, join)
+    out = _generate(root)
+    skipped = [line for line in out.splitlines() if line.startswith(f"  skipped {hierarchy}: ")]
+    assert skipped == ([] if reason is None else [f"  skipped {hierarchy}: {reason}"])
+    written = [path.name for path in (root / "probes").glob("rollup-*.yaml")]
+    assert written == ([_probe_file(root, hierarchy).name] if reason is None else [])
 
 
 def test_two_measures_over_such_a_hierarchy_name_it_once(tmp_path: Path) -> None:
@@ -385,6 +447,9 @@ COMPUTED_CODE = [
 NOT_FOUND = [
     ("a.code >= b.code AND a.code <> '99'", "b"),
     ("((a.code = b.code OR substr(a.code, 1, 2) = b.code) AND length(a.code) > 0) IS TRUE", "b"),
+    ("CASE WHEN a.code = b.code THEN 1 ELSE 0 END", "b"),
+    ("NULLIF(a.code = b.code, FALSE)", "b"),
+    ("(a.code = b.code) + 0", "b"),
     ("(a.code = 'US' AND b.code = 'US') OR substr(a.code, 1, 2) = b.code", "b"),
     ("UPPER(a.code) = b.code", "b"),
     ("a.code || '' = b.code", "b"),

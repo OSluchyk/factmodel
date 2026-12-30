@@ -398,8 +398,8 @@ def _is_under(path: Path, folder: Path) -> bool:
 def _as_stored(path: Path) -> Path:
     """The path with the file name as its folder lists it: a volume that takes one letter case for
     the other opens a file by a name it does not have. In a folder that cannot be listed the
-    stored name is not known, and the letter case is no reason to refuse the file: a snapshot
-    name is taken in small letters, as a source ID is written, when that opens the same file."""
+    stored name is not known. There a snapshot name is taken in small letters, as a source ID is
+    written, when the file has that name too, and a name of another form stays as it is given."""
     try:
         names = os.listdir(path.parent)
     except OSError:

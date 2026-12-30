@@ -2,7 +2,7 @@
 
 The name decides which snapshot of a source is the latest, so ``source``, ``taken_on`` and a pin
 that ends in a date have to say the same as the name. A pin that names a commit, a missing pin,
-a file no command uses and a file given from another folder are held to nothing.
+a file no command uses and a file given from outside ``sources/snapshots/`` are held to nothing.
 """
 
 import io

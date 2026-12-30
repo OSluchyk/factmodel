@@ -1,0 +1,44 @@
+# reason: a measure applies one concept, named by its id (D-071)
+# expect: $.measures[0].applies
+kind: layer
+id: customer-filters
+purpose: Select customers by what they ordered.
+consumer: filter-sql
+status: draft
+entities:
+  - entity: orders
+    current_row_rule: null
+    default_filters: [not-cancelled]
+  - entity: order_items
+    current_row_rule: null
+  - entity: products
+    current_row_rule: null
+joins: [orders.placed-by, order_items.part-of]
+concepts:
+  - id: not-cancelled
+    meaning: Cancelled orders are not purchases.
+    predicate: orders.status <> 'Cancelled'
+    required: true
+  - id: priced
+    meaning: Orders whose total is shown.
+    predicate: orders.total_flag IS NULL
+  - id: product-category
+    meaning: The category of a product sold.
+    field: products.category
+    values: [Jeans, Tops]
+measures:
+  - id: order-count
+    meaning: Number of orders.
+    expression: orders.order_id
+    aggregation: count_distinct
+    grain: {entity: orders, fields: [order_id]}
+    time: {field: orders.created_at, granularity: day}
+    suppressed: exclude
+    companion: hidden-orders
+    applies: [priced]
+  - id: hidden-orders
+    meaning: Orders whose total is withheld.
+    expression: CASE WHEN orders.total_flag = 'N' THEN 1 ELSE 0 END
+    aggregation: sum
+    grain: {entity: orders, fields: [order_id]}
+    suppressed: include

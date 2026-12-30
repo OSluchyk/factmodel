@@ -44,10 +44,6 @@ _COMPARISONS = (
     | exp.NullSafeEQ
     | exp.NullSafeNEQ
 )
-# null for a null, on every engine
-_NULL_OF_NULL = (
-    exp.Length | exp.Substring | exp.Left | exp.Right | exp.Upper | exp.Lower | exp.Trim | exp.Cast
-) | (exp.Like | exp.ILike | exp.Neg)
 _ANY_TRUTH: _Values = frozenset({True, False, None})
 _NOT_KNOWN: _Values = frozenset({_UNKNOWN})
 # more values than this, as of a long CASE, are taken as not known
@@ -77,22 +73,20 @@ def _only_equal(condition: exp.Expr) -> bool:
 
 
 def _meets_itself(branch: list[exp.Expr]) -> bool:
-    """Whether the parts together join a code to itself, and no two different codes.
+    """Whether the parts together join every code to itself, or can join a code to itself and no
+    two different codes.
 
     A filter beside the equality is not weighed: whether the data holds a code that passes it, on
-    both ends, is not known. Two nulls or a null and a code may meet too, as in ``COALESCE(c.x,
-    'US') = p.x``, but not alone: with ``c.x IS NULL`` beside it no code meets itself."""
+    both ends, is not known. That a null meets a code too, as in ``COALESCE(c.x, 'US') = p.x``,
+    changes nothing for the codes; with ``c.x IS NULL`` beside it no code meets itself."""
 
     def truth(state: str) -> _Values:
         return _all(_truth(part, state) for part in branch)
 
-    if truth("equal") == {True}:
-        return True
-    if True not in truth("equal") or any(True in truth(state) for state in ("below", "above")):
-        return False
-    filters = [part for part in branch if _truth(part, "equal") != {True}]
-    ends = frozenset[str]().union(*map(_ends, filters))
-    return not any(True in truth("child null" if end == "c" else "parent null") for end in ends)
+    equal = truth("equal")
+    return equal == {True} or (
+        True in equal and True not in truth("below") and True not in truth("above")
+    )
 
 
 def _ends(node: exp.Expr) -> frozenset[str]:
@@ -181,8 +175,6 @@ def _values(node: exp.Expr, state: str) -> _Values:
         return found if len(found) <= _MOST_VALUES else _NOT_KNOWN
     if isinstance(node, _COMPARISONS):
         return _comparison(node, state)
-    if isinstance(node, _NULL_OF_NULL) and _values(node.this, state) == {None}:
-        return frozenset({None})
     return _NOT_KNOWN
 
 

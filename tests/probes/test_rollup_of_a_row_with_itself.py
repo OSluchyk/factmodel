@@ -40,6 +40,10 @@ BESIDE = (
     "employment.area_code = areas.area_code OR substr(employment.area_code, 1, 2) = areas.area_code"
 )
 FILTERED = f"({BESIDE}) AND employment.area_code <> '99' AND areas.area_code <> '99'"
+WITH_NULL = (
+    "COALESCE(employment.area_code, 'US') = areas.area_code "
+    "AND (employment.area_code IS NULL OR employment.area_code <> '99')"
+)
 NEGATED = "NOT (areas.area_code <> areas.area_code)"
 COMPUTED = "substr(areas.area_code, 1, 2) = areas.area_code AND length(areas.area_code) > 2"
 CASES = [
@@ -49,6 +53,7 @@ CASES = [
     pytest.param("employment.in-area", TWICE, ITSELF, id="B with OR of the same"),
     pytest.param("employment.in-area", BESIDE, ITSELF, id="B beside the children"),
     pytest.param("employment.in-area", FILTERED, ITSELF, id="B filtered on both ends"),
+    pytest.param("employment.in-area", WITH_NULL, ITSELF, id="B with a null"),
     pytest.param("areas.in-state", NEGATED, ITSELF, id="A negated"),
     pytest.param("areas.in-state", FILTER, TWO_FIELDS, id="C: a filter of another column"),
 ]
@@ -290,6 +295,10 @@ ONE_CODE = [
     ("substr(a.code, 1, 2) = b.code AND (a.code = b.code OR length(a.code) > 2)", "b"),
     ("COALESCE(a.code, '') = COALESCE(b.code, '') AND a.code <> ''", "b"),
     ("COALESCE(a.code, 'US') = b.code AND b.code LIKE 'U%'", "b"),
+    ("COALESCE(a.code, 'US') = b.code AND a.code LIKE 'U%'", "b"),
+    ("COALESCE(a.code, 'US') = b.code AND (a.code IS NULL OR a.code <> '99')", "b"),
+    ("COALESCE(a.code, '') = COALESCE(b.code, '') AND COALESCE(a.code, '') <> '99'", "b"),
+    ("CASE WHEN a.code IS NULL THEN 'US' ELSE a.code END = b.code AND length(a.code) = 2", "b"),
     ("substr(a.code, 1, 2) = b.code OR a.code = b.code", "b"),
     ("a.code = b.code OR 1 = 1", "b"),
     ("a.code = b.code OR 'us' = 'US'", "b"),
@@ -364,12 +373,13 @@ COMPUTED_CODE = [
     ("CASE a.code WHEN 'C1' THEN 'S1' ELSE a.code END = b.code", "b"),
     # the join tells a code from itself, though a part of it holds for two equal codes
     ("(a.code = b.code OR substr(a.code, 1, 2) = b.code) AND a.code <> b.code", "b"),
-    ("COALESCE(a.code, 'US') = b.code AND length(COALESCE(a.code, '')) = 0", "b"),
     ("a.code IS NOT NULL AND b.code = 'US' AND a.code <> 'US'", "b"),
     ("a.code >= b.code AND substr(a.code, 1, 2) = b.code", "b"),
 ]
 # an equality that is not found: the probe is written, as VOCABULARY.md says
 NOT_FOUND = [
+    ("((a.code = b.code OR substr(a.code, 1, 2) = b.code) AND length(a.code) > 0) IS TRUE", "b"),
+    ("(a.code = 'US' AND b.code = 'US') OR substr(a.code, 1, 2) = b.code", "b"),
     ("UPPER(a.code) = b.code", "b"),
     ("a.code || '' = b.code", "b"),
     ("(a.code, 1) = (b.code, 1)", "b"),
@@ -395,6 +405,8 @@ def test_a_filter_does_not_hide_a_parent_among_its_children(filters: str) -> Non
     assert joins.not_one_field(f"{beside} AND {filters}", "a", "b") == ITSELF
     in_a_branch = f"(a.code = b.code AND {filters}) OR substr(a.code, 1, 2) = b.code"
     assert joins.not_one_field(in_a_branch, "a", "b") == ITSELF
+    with_null = "COALESCE(a.code, 'US') = b.code OR substr(a.code, 1, 2) = b.code"
+    assert joins.not_one_field(f"({with_null}) AND {filters}", "a", "b") == ITSELF
     listed = f"b.code IN (a.code, substr(a.code, 1, 2)) AND {filters}"
     assert joins.not_one_field(listed, "a", "b") == ITSELF
 
@@ -415,6 +427,18 @@ def test_a_long_filter_of_one_end_is_one_part() -> None:
     any_of = " OR ".join(f"a.code LIKE '{n}%'" for n in range(300))
     join = f"(a.code = b.code OR substr(a.code, 1, 2) = b.code) AND ({any_of})"
     assert joins.not_one_field(join, "a", "b") == ITSELF
+
+
+def test_many_combinations_are_not_taken_apart() -> None:
+    def beside(branches: int) -> str:
+        some = " OR ".join(f"substr(a.code, 1, {n}) = b.code" for n in range(1, branches))
+        return f"(a.code = b.code OR {some})"
+
+    two = "{0} AND {0} AND a.code <> '99'"
+    assert joins.not_one_field(two.format(beside(14)), "a", "b") == ITSELF
+    assert joins.not_one_field(two.format(beside(15)), "a", "b") is None
+    assert joins.not_one_field(f"{two.format(beside(15))} AND a.code = b.code", "a", "b") == ITSELF
+    assert joins.not_one_field(f"{beside(300)} AND a.code <> '99'", "a", "b") == ITSELF
 
 
 def test_a_long_chain_ends_in_no_traceback() -> None:

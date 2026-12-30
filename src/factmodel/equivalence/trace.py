@@ -1006,10 +1006,10 @@ def _rule_fields(entity: Entity) -> set[str] | None:
 
 def _distinct(node: exp.Expr) -> tuple[exp.Expr, exp.Distinct] | None:
     """The argument of an aggregate that reads DISTINCT values, and the DISTINCT in it: an
-    ORDER BY, a LIMIT or a HAVING MAX in the aggregate stands around it."""
+    ORDER BY or a LIMIT in the aggregate stands around it."""
     for argument in [node.this, *node.expressions]:
         inner = argument
-        while isinstance(inner, exp.Order | exp.Limit | exp.HavingMax):
+        while isinstance(inner, exp.Order | exp.Limit):
             inner = inner.this
         if isinstance(inner, exp.Distinct):
             return argument, inner
@@ -1274,10 +1274,13 @@ class _FlatRows:
                     values = [value for value in values if not constants.is_null(value)]
                 if not values or not constants.may_be_one(values):
                     continue
-                if isinstance(_bare(values[0]).unnest(), exp.Query):
-                    nested.append(place)
-                elif all(self._constant(value) for value in values):
-                    constant.append(place)
+                queries = [isinstance(_bare(v).unnest(), exp.Query) for v in values]
+                if not all(
+                    query or self._constant(value)
+                    for query, value in zip(queries, values, strict=True)
+                ):
+                    continue
+                (nested if any(queries) else constant).append(place)
         return constant, nested
 
     def _settled(self, node: exp.Expr) -> exp.Expr:
@@ -1289,9 +1292,12 @@ class _FlatRows:
             if row is None:
                 return n
             shown = row.get(n.name.lower())
-            if shown is None or constants.unnamed(shown):
+            if shown is None:
                 return exp.Anonymous(this="one of", expressions=[exp.Literal.string(n.sql())])
-            return shown.copy()
+            shown = shown.copy()
+            for asked in shown.find_all(exp.Placeholder):  # one ? however often it is read
+                asked.set("this", asked.this or n.sql())
+            return shown
 
         return node.transform(constant)
 
@@ -1300,8 +1306,11 @@ class _FlatRows:
         that is one row of constants, and no function that gives another value at each call."""
         if constants.is_volatile(node) or constants.is_null(node):
             return False
-        if node.find(exp.Query, exp.AggFunc, exp.Window, exp.Any, exp.All) is not None:
+        if node.find(exp.Query, exp.Window, exp.Any, exp.All) is not None:
             return False
+        for found in node.find_all(exp.AggFunc):  # MIN(1, 2) of SQLite is none
+            if not isinstance(found, exp.Min | exp.Max) or not found.expressions:
+                return False
         return not any(c.table in self.flat.tables for c in node.find_all(exp.Column))
 
     def ask(

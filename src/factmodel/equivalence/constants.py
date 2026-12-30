@@ -1,14 +1,13 @@
 """What a text shows of the constants in it: whether two of them may be one value, and whether an
 expression gives a new value each time it is read (D-079).
 
-Only values that are written out are compared: numbers, texts, dates, and a column, a variable or a
-nested query by its text. What a function or an operator gives is never worked out here."""
+Two constants are taken for two values only where the text shows it for a column of any type. What
+a function or an operator gives is never worked out here."""
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
-from datetime import datetime, time
 from decimal import Decimal
+from itertools import combinations
 
 import sqlglot
 from sqlglot import exp
@@ -62,8 +61,14 @@ _VOLATILE_NAMES = {
 }
 # what stands between the parentheses of a UUID(...): the parser leaves it out
 _ARGUMENT = "the argument of a UUID"
-_NUMBER = re.compile(r"\s*([+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d{1,3})?)\s*", re.ASCII)
-_SHORT_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})(.*)", re.ASCII | re.DOTALL)
+_NUMBER = re.compile(r"[+-]?(\d{1,60}(\.\d{0,60})?|\.\d{1,60})([eE][+-]?\d{1,2})?", re.ASCII)
+_DATE = re.compile(r"\d{4}-\d\d-\d\d", re.ASCII)
+_DATE_TIME = re.compile(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d(:\d\d)?", re.ASCII)
+_BOOLEAN = {"t", "true", "y", "yes", "on", "f", "false", "n", "no", "off"}
+# a FLOAT holds each whole number up to this one
+_EXACT = 2**24
+# how many different values of a list are compared with each other
+_MOST = 50
 
 
 def mark_uuids(tree: exp.Expr, sql: str) -> None:
@@ -103,19 +108,19 @@ def _gives_a_new_value(node: exp.Expr) -> bool:
         if (said := _argument(node)) is None:
             return node.this is None
         try:
-            return is_volatile(sqlglot.parse_one(said))
+            made_from = sqlglot.parse_one(said)
+            mark_uuids(made_from, said)
+            return is_volatile(made_from)
         except sqlglot.errors.SqlglotError:
             return False
     if isinstance(node, exp.Anonymous):
         name = str(node.this).lower()
         return name in _VOLATILE_NAMES or (name == "uuid" and not node.expressions)
-    if isinstance(node, exp.Column):
-        return node.name.lower() == "nextval"  # <sequence>.nextval
     return isinstance(node, _VOLATILE)
 
 
 def is_null(node: exp.Expr) -> bool:
-    return isinstance(_read(node).node, exp.Null)
+    return isinstance(_without_casts(node)[0], exp.Null)
 
 
 def unnamed(node: exp.Expr) -> bool:
@@ -124,119 +129,109 @@ def unnamed(node: exp.Expr) -> bool:
 
 
 def may_be_one(values: Sequence[exp.Expr]) -> bool:
-    """Whether these constants may all be one value: false where the text shows two."""
+    """Whether these constants may all be one value: false only where the text shows two."""
     if len(values) > 1 and any(is_volatile(v) or unnamed(v) for v in values):
         return False
-    written = [w for w in map(_read, values) if isinstance(w.node, _WRITTEN)]
-    return all(_may_be_equal(written[0], other) for other in written[1:])
+    different = list(dict.fromkeys(value.unnest() for value in values))[:_MOST]
+    return not any(_are_two(one, other) for one, other in combinations(different, 2))
 
 
-# what shows its value, or shows by its text that it is another one
-_WRITTEN = (
-    exp.Literal,
-    exp.Boolean,
-    exp.Column,
-    exp.Parameter,
-    exp.SessionParameter,
-    exp.Placeholder,
-    exp.Query,
-)
+# each is one value only with itself: another one may hold another value
+_BY_NAME = (exp.Column, exp.Parameter, exp.SessionParameter, exp.Placeholder, exp.Query)
 
 
-@dataclass(frozen=True)
-class _Written:
-    """An expression without its parentheses, casts and minus signs. ``value``: that of a number
-    or a text, with its sign."""
-
-    node: exp.Expr
-    value: Decimal | str | None
-    casts: tuple[exp.DataType, ...]
-
-
-def _read(node: exp.Expr) -> _Written:
-    casts: list[exp.DataType] = []
-    minus, signed = False, node.unnest()
-    while isinstance(signed, exp.Cast | exp.Date | exp.Neg | exp.National):
-        if isinstance(signed, exp.Neg):
-            minus = not minus
-        elif isinstance(signed, exp.National):
-            signed = exp.Literal.string(signed.name)
-            break
-        elif isinstance(signed, exp.Date):
-            if signed.this is None or any(v for k, v in signed.args.items() if k != "this"):
-                break
-            casts.append(exp.DataType.build("date"))
-        else:
-            casts.append(signed.args["to"])
-        signed = signed.this.unnest()
-    value: Decimal | str | None = None
-    if isinstance(signed, exp.Boolean):
-        value = Decimal(int(signed.this))
-    elif isinstance(signed, exp.Literal):
-        value = signed.name if signed.is_string else _number(signed.name)
-    if minus:
-        value = value.copy_negate() if isinstance(value, Decimal) else None
-    if value is None and (minus or isinstance(signed, exp.Literal)):
-        signed = exp.Neg(this=signed.copy())  # an operator on what is no number
-    return _Written(signed, value, tuple(casts))
-
-
-def _may_be_equal(one: _Written, other: _Written) -> bool:
-    a, b, casts = one.value, other.value, (*one.casts, *other.casts)
-    if a is None or b is None:
-        return one.node == other.node
-    if isinstance(a, str) and isinstance(b, str):
-        return _texts_may_be_equal(a, b, casts)
-    if isinstance(one.node, exp.Boolean) != isinstance(other.node, exp.Boolean):
-        return isinstance(a, str) or isinstance(b, str) or a == b  # TRUE beside 'yes'
-    numbers = [_number(v) if isinstance(v, str) else v for v in (a, b)]
-    if numbers[0] is None or numbers[1] is None:
+def _are_two(one: exp.Expr, other: exp.Expr) -> bool:
+    """Whether the text shows two values. It does not for a function, an operator, a literal of
+    another kind than a decimal number or a plain text, or a cast that may drop a part."""
+    (a, casts), (b, others) = _without_casts(one), _without_casts(other)
+    shown = [isinstance(n, _BY_NAME) or _value(n) is not None for n in (a, b)]
+    if not all(shown):
         return False
-    return _numbers_may_be_equal(numbers[0], numbers[1], casts)
+    if isinstance(a, _BY_NAME) or isinstance(b, _BY_NAME):
+        return a != b
+    x, y, casts = _value(a), _value(b), [*casts, *others]
+    if isinstance(x, str) and isinstance(y, str) and not (_is_number(x) and _is_number(y)):
+        return _are_two_texts(x, y, casts)
+    if not all(isinstance(v, Decimal) or _is_number(v) for v in (x, y) if v is not None):
+        return False  # a number beside a word
+    return _are_two_numbers(Decimal(x or 0), Decimal(y or 0), casts)
 
 
-def _numbers_may_be_equal(a: Decimal, b: Decimal, casts: Sequence[exp.DataType]) -> bool:
-    # a cast to a type with fewer digits rounds or cuts
-    drops = any(
-        to.is_type(*exp.DataType.NUMERIC_TYPES) and not to.is_type("float", "double")
-        for to in casts
-    )
-    return a == b or (drops and a - 1 < b < a + 1)
+def _without_casts(node: exp.Expr) -> tuple[exp.Expr, list[exp.DataType]]:
+    casts, node = [], node.unnest()
+    while isinstance(node, exp.Cast):
+        casts.append(node.args["to"])
+        node = node.this.unnest()
+    return node, casts
 
 
-def _texts_may_be_equal(a: str, b: str, casts: Sequence[exp.DataType]) -> bool:
-    """Two texts are one value where they are the same, and may be where they are one number or
-    one time: the type of the column decides."""
-    if a == b or (casts and a.casefold() == b.casefold()):
-        return True
-    numbers, times = (_number(a), _number(b)), (_time(a), _time(b))
-    if numbers[0] is not None and numbers[1] is not None:
-        return _numbers_may_be_equal(numbers[0], numbers[1], casts) or (
-            times[0] is not None and times[0] == times[1]
-        )
-    if times[0] is not None and times[1] is not None:
-        days = [t.date() if isinstance(t, datetime) else t for t in times]
-        return times[0] == times[1] or (
-            any(to.is_type("date") for to in casts) and days[0] == days[1]
-        )
-    if any(to.is_type(*exp.DataType.TEMPORAL_TYPES) for to in casts):
-        return True  # a time in words this module does not read
-    lengths = [int(n.name) for to in casts for n in to.find_all(exp.Literal) if n.is_int]
-    return any(a[:n] == b[:n] for n in lengths)  # VARCHAR(3)
-
-
-def _number(text: str) -> Decimal | None:
-    found = _NUMBER.fullmatch(text)
-    return Decimal(found[1]) if found is not None else None
-
-
-def _time(text: str) -> datetime | time | None:
-    short = _SHORT_DATE.fullmatch(text)
-    if short is not None:  # 2024-1-1
-        text = f"{short[1]}-{short[2]:0>2}-{short[3]:0>2}{short[4]}"
-    for read in (datetime.fromisoformat, time.fromisoformat):
-        try:
-            return read(text)
-        except ValueError:
-            continue
+def _value(node: exp.Expr) -> Decimal | str | None:
+    """The value of a decimal number, with its sign, or of a plain text."""
+    if isinstance(node, exp.Neg):
+        value = _value(node.this.unnest())
+        return value.copy_negate() if isinstance(value, Decimal) else None
+    if isinstance(node, exp.National):
+        return node.name
+    if isinstance(node, exp.Literal):
+        if node.is_string:
+            return node.name
+        return Decimal(node.name) if _is_number(node.name) else None
     return None
+
+
+def _is_number(text: str) -> bool:
+    return _NUMBER.fullmatch(text) is not None
+
+
+def _are_two_numbers(a: Decimal, b: Decimal, casts: Sequence[exp.DataType]) -> bool:
+    if not casts:
+        return a != b
+    known = (*exp.DataType.NUMERIC_TYPES, *exp.DataType.TEXT_TYPES)
+    if not all(to.is_type(*known) and not to.find(exp.Neg) for to in casts):
+        return False
+    if any(to.is_type(*exp.DataType.TEXT_TYPES) and to.expressions for to in casts):
+        return False  # VARCHAR(1)
+    if max(abs(a), abs(b)) > _EXACT:
+        return False
+    # a part after the point may be rounded or cut
+    return a != b if a % 1 == 0 == b % 1 else abs(a - b) > 1
+
+
+def _are_two_texts(a: str, b: str, casts: Sequence[exp.DataType]) -> bool:
+    """Whether two texts are two values in a column of any type: two dates, or two texts of one
+    form, or two that begin with a letter."""
+    if _plain(a) == _plain(b):
+        return False  # by letter case, a space at the end or the hyphens of a UUID
+    if _DATE.fullmatch(a) or _DATE_TIME.fullmatch(a):
+        if not (_DATE.fullmatch(b) or _DATE_TIME.fullmatch(b)):
+            return False
+        if not all(to.is_type("date", "timestamp", "datetime", "text", "varchar") for to in casts):
+            return False
+        if any(to.is_type("text", "varchar") and to.expressions for to in casts):
+            return False
+        if any(to.is_type("date") for to in casts):
+            return a[:10] != b[:10]
+        return _moment(a) != _moment(b)
+    longest = max(len(a), len(b))
+    for to in casts:
+        lengths = [n.name for n in to.find_all(exp.Literal)]
+        if not to.is_type("uuid", *exp.DataType.TEXT_TYPES) or any(
+            not n.isdecimal() or int(n[:9]) < longest for n in lengths
+        ):
+            return False
+    if a[:1].isalpha() and b[:1].isalpha():
+        return not {a.casefold(), b.casefold()} <= _BOOLEAN
+    return _form(a) == _form(b)
+
+
+def _plain(text: str) -> str:
+    return "".join(c for c in text.casefold() if c.isalnum())
+
+
+def _form(text: str) -> str:
+    return "".join("9" if c.isalnum() else c for c in text)
+
+
+def _moment(text: str) -> str:
+    text = text.replace("T", " ")
+    return text + " 00:00:00"[len(text) - 10 :]

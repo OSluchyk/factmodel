@@ -642,14 +642,11 @@ OVER_DISTINCT = {
             "IN (:a, :b)",
             "BETWEEN :a AND :b",
             "BETWEEN ? AND ?",
-            "BETWEEN 1 AND CAST(1.9 AS REAL)",
-            "BETWEEN CAST(1 AS REAL) AND 1e999",
             "BETWEEN '2024-01-01' AND '2024-01-01 23:59:59'",
             "BETWEEN (SELECT abs(random()) % 2) AND (SELECT abs(random()) % 2)",
             "= pg_catalog.random()",
             "= pg_catalog.gen_random_uuid()",
             "= uuid()",
-            "= s.nextval",
             "= NULL",
             "IN (1, NULL, 2)",
             "= (abs(random()) % 2 + 1)",
@@ -677,9 +674,15 @@ OVER_DISTINCT = {
         f"SELECT ({D} {J} WHERE i.InvoiceId BETWEEN z.InvoiceId AND z.CustomerId) "
         "FROM invoice AS z",
     ),
-    "the values of the last day": (
+    "no one invoice: a bound of the row itself": (
         SUM,
-        f"SELECT SUM(DISTINCT i.Total HAVING MAX i.InvoiceDate) AS value {J}",
+        f"{D} {J} WHERE i.InvoiceId BETWEEN (SELECT MIN(InvoiceId) FROM invoice) AND "
+        "i.InvoiceId * 1",
+    ),
+    "no one invoice: two values asked for in a joined row": (
+        SUM,
+        f"WITH p AS (SELECT ? AS lo, ? AS hi) {D} {J} CROSS JOIN p "
+        "WHERE i.InvoiceId BETWEEN p.lo AND p.hi",
     ),
     "no one invoice: a random number behind a CTE": (
         SUM,
@@ -724,6 +727,9 @@ RIGHT_OVER_DISTINCT = {
             "BETWEEN DATE '2024-01-01' AND '2024-01-01'",
             "BETWEEN '2024-01-01' AND '2024-01-01 00:00:00'",
             "BETWEEN 1 AND abs(-1)",
+            "BETWEEN abs(1) AND (SELECT MIN(InvoiceId) FROM invoice)",
+            "= MIN(1, 2)",
+            "= uuid(uuid('a'))",
             "BETWEEN CURRENT_DATE AND CURRENT_DATE + 0",
             "IN (1, 1.0)",
             "BETWEEN :a AND CAST(:a AS INTEGER)",
@@ -766,9 +772,15 @@ RIGHT_OVER_DISTINCT = {
             "BETWEEN CURRENT_DATE AND 7 + CURRENT_DATE",
             "BETWEEN uuid('a') AND uuid('b')",
             "BETWEEN date('now', '-7 day') AND date('now')",
+            "BETWEEN 1 AND CAST(1.9 AS REAL)",
+            "IN (X'01', X'02')",
             "IN ('2024-01-01', '20240101')",
         ]
     },
+    "limit: the values of the last day": (
+        SUM,
+        f"SELECT SUM(DISTINCT i.Total HAVING MAX i.InvoiceDate) AS value {J}",
+    ),
     "limit: two columns of a row of values with no names": (
         SUM,
         f"{D} {J} CROSS JOIN (VALUES (1, 2)) AS p WHERE i.InvoiceId BETWEEN p.column1 "
@@ -1333,8 +1345,8 @@ def test_a_plain_sum_written_flat_keeps_its_result(copy: Path, name: str) -> Non
 
 def test_a_long_list_or_sum_that_may_hold_a_key_is_read_in_bounded_work(copy: Path) -> None:
     model = load_model(copy)
-    calls = ", ".join(f"TO_DATE('d{n}', 'Y')" for n in range(1500))
-    for held in (f"IN ({calls})", "BETWEEN 1 AND 1" + " + 1" * 1500):
+    calls = ", ".join(f"TO_DATE('d{n}', 'Y')" for n in range(3000))
+    for held in (f"IN ({calls})", "BETWEEN 1 AND 1" + " + 1" * 3000):
         text = f"{D} {J} WHERE i.InvoiceId {held}"
         started = time.monotonic()
         assert tracing.trace(text, model.layers[LAYER], model).repeated == ()

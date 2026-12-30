@@ -4,7 +4,7 @@ Reads tables, views, columns, primary keys, unique constraints, foreign keys and
 with ``sqlalchemy.inspect``. When the engine's SQLAlchemy dialect cannot reflect (some
 third-party dialects send catalog queries the engine does not answer), the adapter reads the
 standard ``INFORMATION_SCHEMA`` views instead, the same rows the ``export`` adapter reads.
-Those views must list one catalog: a session that lists two stops with one line.
+Those views must list one catalog: a session that lists more stops with one line.
 The connection string comes only from the environment variable the source names in
 ``dsn_env``; it is never written to a file or a log. Whether constraints are enforced follows
 ``vocabulary:engine_enforces_foreign_keys``: the adapter does not read from the catalog whether a
@@ -252,7 +252,7 @@ SYSTEM_SCHEMAS = ("information_schema", "pg_catalog")
 
 def _one_catalog(rows: Mapping[str, list[dict[str, Any]]]) -> None:
     """A snapshot names an object without its catalog, and keys are paired by schema and name:
-    rows of two catalogs stop with one line, also when no name repeats. A row that names no
+    rows of two or more catalogs stop with one line, also when no name repeats. A row that names no
     catalog is no second one."""
     named = {
         str(row.get("table_catalog") or row.get("constraint_catalog") or "")

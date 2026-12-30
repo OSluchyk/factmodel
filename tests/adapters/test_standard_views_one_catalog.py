@@ -154,17 +154,37 @@ USE = {**_key(), "column_name": "id", "ordinal_position": 1}
     [
         {"TABLES": [_table("p", **C1), _table("q", table_catalog="c2")]},
         {"COLUMNS": [_column("p", "id", **C1), _column("p", "name", table_catalog="c2")]},
+        {"COLUMNS": [_column("p", "id", **C1), _column("p", "name", table_catalog="C1")]},
         {"TABLE_CONSTRAINTS": [{**KEY, "constraint_catalog": "c2"}]},
         {"KEY_COLUMN_USAGE": [{**USE, "constraint_catalog": "c2"}]},
         {"KEY_COLUMN_USAGE": [{**USE, "table_catalog": "", "constraint_catalog": "c2"}]},
     ],
-    ids=["TABLES", "COLUMNS", "TABLE_CONSTRAINTS", "KEY_COLUMN_USAGE", "an empty table_catalog"],
+    ids=[
+        "TABLES",
+        "COLUMNS",
+        "another letter case",
+        "TABLE_CONSTRAINTS",
+        "KEY_COLUMN_USAGE",
+        "an empty table_catalog",
+    ],
 )
 def test_a_second_catalog_in_any_view_stops(views: dict[str, list[dict[str, Any]]]) -> None:
     held = {"TABLES": [_table("p", **C1)], "COLUMNS": [_column("p", "id", **C1)]}
     with pytest.raises(AdapterError) as raised:
         _standard_objects(_Rows(**{**held, **views}), True)
-    assert str(raised.value) == _message("c1", "c2")
+    second = "C1" if "C1" in str(views) else "c2"
+    assert str(raised.value) == _message(*sorted(("c1", second)))
+
+
+def test_the_catalog_of_the_table_comes_before_that_of_the_constraint() -> None:
+    both: dict[str, str | None] = {**C1, "constraint_catalog": "c2"}
+    engine = _Rows(
+        TABLES=[_table("p", **C1)],
+        COLUMNS=[_column("p", "id", **C1)],
+        TABLE_CONSTRAINTS=[{**KEY, **both}],
+        KEY_COLUMN_USAGE=[{**USE, **both}],
+    )
+    assert _found(engine) == [("p", ["id"], ["primary_key"])]
 
 
 def test_two_catalogs_are_named_before_one_name_in_two_schemas() -> None:

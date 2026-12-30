@@ -382,12 +382,13 @@ def _faults_of_other_engines(page: str, text: str, known: set[str]) -> list[str]
     names -= {*NAMES, "", "drill", "fabric", "materialize"}
     engine = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(names)))})\b", re.IGNORECASE)
     words, in_list = [], False
-    for line in text.splitlines():
+    for line in map(str.rstrip, text.splitlines()):
         if line.startswith("## "):
             in_list = page == INDEX and line == "## The engines"
         if not (in_list and ENTRY.fullmatch(line)):
             words.append(line)
-    found = engine.findall(" ".join(words))
+    shown = html.unescape(re.sub(r"<[^>]*>", "", _on_the_site("\n".join(words))[0]))
+    found = engine.findall(" ".join(shown.split()))
     return [f"{page}: {name} is named outside the list of engines" for name in found]
 
 
@@ -699,6 +700,12 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         "\nOne more - `exasol`: 0.5\n",
         "exasol is named outside",
     ),
+    "an engine with marks around its name": (
+        INDEX,
+        "\nThe page says where it does.\n",
+        "\nThe page says where it does. On _exasol_ it returns 0.5.\n",
+        "exasol is named outside",
+    ),
     "an engine in a section after the list": (
         INDEX,
         "- `oracle`: `not verified`\n",
@@ -994,6 +1001,7 @@ RIGHT: dict[str, tuple[str, str, str]] = {
     "words on two lines": (PG, "\nThe query fails.\n", "\nThe query\nfails.\n"),
     "a list": (PG, "\nThe query fails.\n", "\nThe query fails:\n\n- `a || b`\n- 1 < 2\n"),
     "a space at the end": (PG, "Result:\n", "Result: \n"),
+    "a space after a heading": (INDEX, "\n## The engines\n", "\n## The engines \n"),
     "a table with its sides": (INDEX, "| --- | --- |", "| :-- | --: |"),
     "another number for the last row": (INDEX, "\n| 21 | ", "\n| 22 | "),
     "a mark in the words of the index": (

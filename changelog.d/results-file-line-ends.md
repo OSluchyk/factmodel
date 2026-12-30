@@ -1,0 +1,3 @@
+- **`fact probe intake` takes a results file whose texts hold U+0085, U+2028 or U+2029 as themselves.** JSON allows these characters inside a text, but intake also ended a line at each of them, so a pin or an error text that held one stopped the command with `line 1 is not JSON`, while the same file with the `\u` escape was taken. Now only a line feed, a carriage return or the pair of them ends a line, as for the results file of `fact equivalence run`.
+
+  What changes for a results file that exists: one that ends a line at U+000B, U+000C, U+001C, U+001D, U+001E, U+0085, U+2028 or U+2029 instead was taken and is now refused with `is not JSON`, for it is not JSON lines. `fact probe run` writes no such file. No schema change.

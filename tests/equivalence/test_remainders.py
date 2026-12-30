@@ -55,8 +55,10 @@ FRACTIONS: dict[str, tuple[str, list[tuple[Any, ...]]]] = {
         "SELECT x % 2 AS r, COUNT(*) FROM mod_t GROUP BY x % 2",
         [(1.5, 1), (0.5, 1), (-1.5, 1)],
     ),
-    "in a derived table": ("SELECT SUM(r) FROM (SELECT x % 2 AS r FROM mod_t) AS q", [(0.5,)]),
-    "in a CTE": ("WITH q AS (SELECT x % 2 AS r FROM mod_t) SELECT MAX(r) FROM q", [(1.5,)]),
+    "counted": (
+        "SELECT COUNT(DISTINCT x % 2), COUNT(CASE WHEN x % 2 > 1 THEN x % 2 END) FROM mod_t",
+        [(3, 1)],
+    ),
     "in a CASE": (
         "SELECT SUM(CASE WHEN a > 0 THEN x % 2 ELSE 0 END) FROM mod_t",
         [(2.0,)],
@@ -75,15 +77,20 @@ FRACTIONS: dict[str, tuple[str, list[tuple[Any, ...]]]] = {
         "WHERE a = 3",
         [(1.5, 7)],
     ),
-    "in a set operation": (
-        "SELECT SUM(r) FROM (SELECT 1 AS r UNION ALL SELECT x % 2 AS k FROM mod_t) AS q",
-        [(1.5,)],
-    ),
     "large numbers before a fraction": (
         f"SELECT {BIG} % 4611686018427387904 % 1000 % 1.5",
         [(0,)],
     ),
     "of nothing": ("SELECT x % NULL, NULL % x FROM mod_t WHERE a = 3", [(None, None)]),
+}
+# right on SQLite too; PostgreSQL keeps its error, as D-080 says
+IN_A_TABLE: dict[str, tuple[str, list[tuple[Any, ...]]]] = {
+    "a derived table": ("SELECT SUM(r) FROM (SELECT x % 2 AS r FROM mod_t) AS q", [(0.5,)]),
+    "a CTE": ("WITH q AS (SELECT x % 2 AS r FROM mod_t) SELECT MAX(r) FROM q", [(1.5,)]),
+    "a set operation": (
+        "SELECT SUM(r) FROM (SELECT 1 AS r UNION ALL SELECT x % 2 AS k FROM mod_t) AS q",
+        [(1.5,)],
+    ),
 }
 WHOLE: dict[str, tuple[str, list[tuple[Any, ...]]]] = {
     "C1": ("SELECT SUM(a % 2) FROM mod_t", [(1,)]),
@@ -114,6 +121,23 @@ WHOLE: dict[str, tuple[str, list[tuple[Any, ...]]]] = {
         "SELECT COUNT(*) % 2, SUM(a) % 2 FROM mod_t WHERE a > 9",
         [(0, None)],
     ),
+    "beside a QUALIFY": (
+        "SELECT a % 4 FROM mod_t QUALIFY ROW_NUMBER() OVER (ORDER BY a) = 1",
+        [(-3,)],
+    ),
+    "in a QUALIFY": (
+        "SELECT a FROM mod_t QUALIFY a % 4 = 3 AND "
+        "ROW_NUMBER() OVER (PARTITION BY b ORDER BY a DESC) = 1",
+        [(7,)],
+    ),
+    "of a window in a QUALIFY": (
+        "SELECT a FROM mod_t QUALIFY ROW_NUMBER() OVER (ORDER BY a) % 2 = 1",
+        [(-7,), (7,)],
+    ),
+    "under a division inside another": (
+        "SELECT SUM(((a % 4) / 1) % 2 + COALESCE(a % 4 / 1, 0) % 2 % 5) FROM mod_t",
+        [(2,)],
+    ),
     "a chain of large numbers": ("SELECT n % 9007199254740991 % 5 FROM mod_t WHERE a = 3", [(2,)]),
 }
 DATES = (
@@ -136,6 +160,15 @@ INTEGER_PLACES: dict[str, tuple[str, list[tuple[Any, ...]]]] = {
         "SELECT SUBSTRING('abcdef', r) FROM (SELECT 4 AS r UNION ALL "
         "SELECT * FROM (SELECT a % 4 AS m FROM mod_t WHERE a = 3) AS z) AS q",
         [("def",), ("cdef",)],
+    ),
+    "a column read by a star": (
+        "WITH q AS (SELECT MAX(a) % 4 AS r FROM mod_t) "
+        "SELECT SUBSTRING('abcdef', (SELECT * FROM q))",
+        [("cdef",)],
+    ),
+    "a column read as a field": (
+        "SELECT SUBSTRING('abcdef', (q).r) FROM (SELECT a % 4 AS r FROM mod_t WHERE a = 3) AS q",
+        [("cdef",)],
     ),
     "a value that WITHIN GROUP gives out": (
         "SELECT SUBSTRING('abcdef', MODE() WITHIN GROUP (ORDER BY a % 4)) FROM mod_t",
@@ -189,6 +222,13 @@ def _gives(engine: str, sql: str, rows: list[tuple[Any, ...]]) -> None:
 @pytest.mark.parametrize("name", FRACTIONS)
 def test_a_remainder_keeps_its_fraction(name: str, engine: str) -> None:
     _gives(engine, *FRACTIONS[name])
+
+
+@pytest.mark.parametrize("name", IN_A_TABLE)
+def test_a_remainder_that_is_a_column_of_a_table_of_the_query(name: str) -> None:
+    for engine in (SQLITE, DUCKDB):
+        _gives(engine, *IN_A_TABLE[name])
+    assert _run(POSTGRES, IN_A_TABLE[name][0]) == Failed("42883")
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -288,6 +328,23 @@ def test_a_place_that_may_take_an_integer_is_left_as_it_is_on_postgres(sql: str)
 def test_a_double_that_the_text_shows_changes_the_whole_query_on_postgres() -> None:
     """D-080: PostgreSQL refuses the query as it is, so nothing that ran can stop."""
     _gives(POSTGRES, "SELECT b + x % 2, 3 / 2 % 5 FROM mod_t WHERE a = 3", [(3.5, 1.5)])
+    for side in ("(a / 2 + 0.5)", "-(a / 2) * -1", "CAST(a AS DOUBLE PRECISION) / 2"):
+        half = 2 if "0.5" in side else 1.5
+        _gives(POSTGRES, f"SELECT FLOOR({side} % 5 * 2) FROM mod_t WHERE a = 3", [(half * 2,)])
+
+
+@pytest.mark.parametrize(
+    ("sql", "duckdb", "postgres"),
+    [
+        ("SELECT CAST(1152921504606846976 AS DOUBLE PRECISION) % 1000", 976, 0),
+        ("SELECT CAST(CAST(2.5 AS DOUBLE PRECISION) % 2 AS INTEGER)", 0, 1),
+        ("SELECT CASE WHEN CAST(0.7 AS REAL) % 1 = CAST(0.7 AS REAL) THEN 1 ELSE 0 END", 1, 0),
+    ],
+)
+def test_the_other_numbers_that_the_record_names(sql: str, duckdb: int, postgres: int) -> None:
+    """D-080: what a decimal made from the text of a double changes."""
+    _gives(DUCKDB, sql, [(duckdb,)])
+    _gives(POSTGRES, sql, [(postgres,)])
 
 
 def test_the_tree_and_the_text_of_another_engine_do_not_change() -> None:

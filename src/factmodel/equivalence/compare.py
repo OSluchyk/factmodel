@@ -123,11 +123,12 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
 
 
 def render(tree: exp.Expr, dialect: str) -> str:
-    if dialect in ("sqlite", "postgres"):
-        tree = tree.copy()
-        if dialect == "sqlite":
-            _cast_divided_to_real(tree)
-        remainder.keep_fractions(tree, dialect)
+    tree = tree.copy()
+    if dialect == "sqlite":
+        _cast_divided_to_real(tree)
+        return remainder.SQLite(dialect=dialect, identify=True).generate(tree)
+    if dialect == "postgres":
+        remainder.as_decimals(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

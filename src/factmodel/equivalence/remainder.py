@@ -7,8 +7,10 @@ and on PostgreSQL it takes each number as a decimal.
 
 from collections.abc import Iterator
 from decimal import Decimal
+from typing import Any
 
 from sqlglot import exp
+from sqlglot.generators.sqlite import SQLiteGenerator
 
 INTEGERS = frozenset({exp.DType.TINYINT, exp.DType.SMALLINT, exp.DType.INT, exp.DType.BIGINT})
 DECIMALS = frozenset({exp.DType.DECIMAL})
@@ -18,16 +20,6 @@ NUMBERS = INTEGERS | DECIMALS | FLOATS
 INT64 = 2**63
 # the mark of a whole query inside a larger one that the harness puts around it
 WHOLE_QUERY = "whole_query"
-
-
-def keep_fractions(tree: exp.Expr, dialect: str) -> None:
-    """Change each remainder of the tree in place. Any other engine keeps the text of sqlglot."""
-    if dialect == "sqlite":
-        _by_the_type_of_the_value(tree)
-    elif dialect == "postgres":
-        # each query of a comparison is judged alone, so it gets the text it has when it runs alone
-        for query in [n for n in tree.walk() if n.meta.get(WHOLE_QUERY)] or [tree]:
-            _as_decimals(query)
 
 
 def _is_cast(node: exp.Expr, kinds: frozenset[exp.DType]) -> bool:
@@ -47,51 +39,52 @@ def _bare(node: exp.Expr) -> exp.Expr:
 
 # --- SQLite ------------------------------------------------------------------------------------
 
-# a REAL comes out when one goes in, and only then
-PASSES_ON = (exp.Paren, exp.Neg, exp.Abs, exp.Add, exp.Sub, exp.Mul, exp.Mod)
+# arithmetic: with a REAL in it, a REAL comes out
+ARITHMETIC = (exp.Paren, exp.Neg, exp.Abs, exp.Add, exp.Sub, exp.Mul, exp.Mod)
 
 
-def _by_the_type_of_the_value(tree: exp.Expr) -> None:
-    """``mod()`` where a number of the remainder is a REAL, and ``%`` where none is.
+class SQLite(SQLiteGenerator):
+    """The text of sqlglot for SQLite, with ``mod()`` where a number of a remainder is a REAL and
+    ``%`` where none is.
 
-    ``mod()`` computes in floats, so for every number it would lose a whole number above 2**53."""
-    # the inner ones first: an outer one repeats what is in it
-    for outer in reversed([m for m in tree.find_all(exp.Mod) if not _is_in_a_remainder(m)]):
-        _rewrite(outer)
+    ``mod()`` computes in floats, so for every number it would lose a whole number above 2**53. It
+    is done while the text is written, because sqlglot changes some queries on the way there, such
+    as one with QUALIFY, and has to find the columns in them."""
 
+    def __init__(self, **options: Any) -> None:
+        super().__init__(**options)
+        # the text of a remainder, by the id of its node; the node is kept, so no other gets the id
+        self._new: dict[int, tuple[exp.Mod, str]] = {}
+        self._as_it_was: set[int] = set()
 
-def _is_in_a_remainder(node: exp.Mod) -> bool:
-    outer = node.parent
-    while isinstance(outer, PASSES_ON) and not isinstance(outer, exp.Mod):
-        outer = outer.parent
-    return isinstance(outer, exp.Mod)
+    def mod_sql(self, expression: exp.Mod) -> str:
+        if id(expression) in self._as_it_was:
+            return super().mod_sql(expression)
+        if id(expression) not in self._new:
+            # The inner ones first. In arithmetic each repeats its own text as it was, and not the
+            # new text of those in it, so the text does not double with each step there.
+            for node in reversed(_remainders(expression)):
+                self._new[id(node)] = (node, self._remainder(node))
+        return self._new[id(expression)][1]
 
-
-def _rewrite(outer: exp.Mod) -> None:
-    """Rewrite a remainder and those it is computed from. Each repeats its own text as it was, and
-    not the new text of the inner ones, which would double with each step. The new text is put in
-    as text: nodes inside nodes would reach the recursion limit of Python in a long chain."""
-    remainders = _remainders(outer)
-    before = _remainders(outer.copy())
-    for now, was in reversed(list(zip(remainders, before, strict=True))):
-        numbers = [n for n in _numbers(was) if not _stays_whole(n)]
+    def _remainder(self, node: exp.Mod) -> str:
+        numbers = [n for n in _numbers(node) if not _stays_whole(n)]
+        real = f"MOD({self.sql(_bare(node.this))}, {self.sql(_bare(node.expression))})"
+        if any(_is_real(n) for n in numbers):
+            return real
+        outside = self._as_it_was
+        self._as_it_was = {id(m) for m in _remainders(node)}
+        whole = super().mod_sql(node)
+        self._as_it_was = outside
         if not numbers:
-            continue
-        # sqlglot writes its own MOD as %
-        text = f"MOD({_text(_bare(now.this))}, {_text(_bare(now.expression))})"
-        if not any(_is_real(n) for n in numbers):
-            types = ", ".join(dict.fromkeys(f"TYPEOF({_text(n)})" for n in numbers))
-            text = f"CASE WHEN 'real' IN ({types}) THEN {text} ELSE {_text(was)} END"
-        now.replace(exp.Var(this=text))
-
-
-def _text(node: exp.Expr) -> str:
-    return node.sql(dialect="sqlite", identify=True)
+            return whole
+        types = ", ".join(dict.fromkeys(f"TYPEOF({self.sql(n)})" for n in numbers))
+        return f"CASE WHEN 'real' IN ({types}) THEN {real} ELSE {whole} END"
 
 
 def _parts(outer: exp.Expr) -> Iterator[exp.Expr]:
     """The nodes of a remainder down to the numbers it is computed from, an outer one first."""
-    return outer.walk(prune=lambda node: not isinstance(node, PASSES_ON))
+    return outer.walk(prune=lambda node: not isinstance(node, ARITHMETIC))
 
 
 def _remainders(outer: exp.Expr) -> list[exp.Mod]:
@@ -99,7 +92,7 @@ def _remainders(outer: exp.Expr) -> list[exp.Mod]:
 
 
 def _numbers(outer: exp.Expr) -> Iterator[exp.Expr]:
-    return (node for node in _parts(outer) if not isinstance(node, PASSES_ON))
+    return (node for node in _parts(outer) if not isinstance(node, ARITHMETIC))
 
 
 def _stays_whole(node: exp.Expr) -> bool:
@@ -120,6 +113,13 @@ def _is_real(node: exp.Expr) -> bool:
 # --- PostgreSQL --------------------------------------------------------------------------------
 
 
+def as_decimals(tree: exp.Expr) -> None:
+    """Change each remainder of the tree in place."""
+    # each query of a comparison is judged alone, so it gets the text it has when it runs alone
+    for query in [n for n in tree.walk() if n.meta.get(WHOLE_QUERY)] or [tree]:
+        _as_decimals(query)
+
+
 def _as_decimals(query: exp.Expr) -> None:
     """Take each side as a decimal, by way of its text: a cast from a double keeps 15 digits.
 
@@ -129,9 +129,9 @@ def _as_decimals(query: exp.Expr) -> None:
     is the whole query, because an expression of GROUP BY has to stay the same everywhere."""
     remainders = list(query.find_all(exp.Mod))
     sides = [side for m in remainders for side in (m.this, m.expression)]
-    if not any(_is_double(_bare(side)) for side in sides):
+    if not any(_is_double(n) for side in sides for n in _numbers(side)):
         changed = [m for m in remainders if not (_is_exact(m.this) and _is_exact(m.expression))]
-        if not all(_may_be_a_decimal(m, query, frozenset()) for m in changed):
+        if not all(_may_be_a_decimal(m, query) for m in changed):
             return
     for side in sides:
         if not _is_exact(side):
@@ -144,7 +144,8 @@ def _is_double(node: exp.Expr) -> bool:
     """Whether the text says that PostgreSQL has a double here, for which it has no ``%``."""
     if isinstance(node, exp.Div):  # sqlglot casts a side to a double, unless one has a cast
         real = exp.DataType.REAL_TYPES
-        return not (node.this.is_type(*real) or node.expression.is_type(*real))
+        sides = (node.this, node.expression)
+        return any(_is_cast(s, FLOATS) for s in sides) or not any(s.is_type(*real) for s in sides)
     return _is_cast(node, FLOATS)
 
 
@@ -174,9 +175,7 @@ SAME_TYPE = (
     exp.Alias,
 )
 # the same, and it takes no date
-ARITHMETIC = (exp.Neg, exp.Abs, exp.Mul, exp.Mod, exp.Sum)
-# what may hold an ORDER BY that only sorts
-SORTED = (exp.Select, exp.SetOperation, exp.Window, exp.Subquery)
+TAKES_NO_DATE = (exp.Neg, exp.Abs, exp.Mul, exp.Mod, exp.Sum)
 COMPARISON = (
     exp.EQ,
     exp.NEQ,
@@ -192,21 +191,24 @@ COMPARISON = (
 )
 
 
-def _may_be_a_decimal(node: exp.Expr, query: exp.Expr, followed: frozenset[str]) -> bool:
+def _may_be_a_decimal(node: exp.Expr, query: exp.Expr) -> bool:
     """Whether the query still runs on PostgreSQL, and alike, when this whole number is a decimal.
 
     It follows the number up to the place that takes it. A place that is not known here is one
-    that may want an integer. ``unknown`` counts what was added that may be a date: with one, a
-    place that takes no date says that it is none; two may be dates whose difference is a number."""
+    that may want an integer, and so is a column of a derived table or CTE: a query can read it
+    in more ways than by its name. ``unknown`` counts what was added that may be a date: with one,
+    a place that takes no date says that it is none; two may be dates with a number between them."""
     unknown = 0
     while node is not query and (parent := node.parent) is not None:
         first = node.arg_key == "this"
         if isinstance(parent, exp.Add | exp.Sub):
             unknown += not _counts(parent.expression if first else parent.this)
-        elif isinstance(parent, ARITHMETIC):
+        elif isinstance(parent, TAKES_NO_DATE):
             if unknown > 1:
                 return False
             unknown = 0
+        elif isinstance(parent, exp.Count):
+            return not unknown
         elif isinstance(parent, exp.Div | exp.Avg):
             return unknown < 2
         elif isinstance(parent, exp.Round):  # with no number of digits it gives a double
@@ -222,56 +224,24 @@ def _may_be_a_decimal(node: exp.Expr, query: exp.Expr, followed: frozenset[str])
             return not unknown
         elif isinstance(parent, exp.Ordered):  # in WITHIN GROUP the value comes out
             order = parent.parent
-            return not unknown and order is not None and isinstance(order.parent, SORTED)
+            sorts = (exp.Select, exp.SetOperation, exp.Window, exp.Subquery)
+            return not unknown and order is not None and isinstance(order.parent, sorts)
         elif isinstance(parent, exp.Select):
-            if unknown or node.arg_key != "expressions":
-                return False
-            select: exp.Expr = parent
-            while select is not query and isinstance(select.parent, exp.SetOperation):
-                select = select.parent
-            holder = select.parent
-            if select is query or holder is None or isinstance(holder, exp.Exists):
-                return True
-            table = isinstance(holder.parent, exp.From | exp.Join)
-            if isinstance(holder, exp.CTE) or (isinstance(holder, exp.Subquery) and table):
-                return _column_may_be_a_decimal(node, parent, query, followed)
-            if not isinstance(holder, exp.Subquery):
-                return False
-            parent = holder  # one value, or the numbers of an IN
+            return not unknown and node.arg_key == "expressions" and _is_the_result(parent, query)
         elif not isinstance(parent, (*SAME_TYPE, exp.Window, exp.Filter)):
             return False
         node = parent
     return not unknown
 
 
-def _column_may_be_a_decimal(
-    item: exp.Expr, select: exp.Select, query: exp.Expr, followed: frozenset[str]
-) -> bool:
-    """The same for a column of a derived table or CTE: each column of that name is followed."""
-    first: exp.Expr = select
-    while isinstance(first.parent, exp.SetOperation):
-        first = first.parent
-    while isinstance(first, exp.SetOperation):  # its columns have the names of its first SELECT
-        first = first.this.unnest()
-    stars = [s for s in query.find_all(exp.Select) if s.is_star]
-    if (
-        any(alias.columns for alias in query.find_all(exp.TableAlias))
-        or any(a.recursive for a in query.find_all(exp.With))
-        or any(isinstance(s.parent, exp.SetOperation) for s in stars)
-        or not isinstance(first, exp.Select)
-        or (first is not select and (select.is_star or first.is_star))
-    ):  # the column may have another name, or has to keep its type
-        return False
-    if first is not select:
-        item = first.selects[item.index or 0]
-    name = item.alias_or_name.lower()
-    if name in followed:
-        return True
-    return all(
-        _may_be_a_decimal(column, query, followed | {name})
-        for column in query.find_all(exp.Column)
-        if column.name.lower() == name
-    )
+def _is_the_result(select: exp.Expr, query: exp.Expr) -> bool:
+    """Whether the columns of a SELECT are those of the query, or an EXISTS or IN takes them."""
+    while select is not query and isinstance(select.parent, exp.SetOperation | exp.Subquery):
+        holder = select.parent
+        if isinstance(holder, exp.Subquery) and isinstance(holder.parent, exp.In):
+            return True
+        select = holder
+    return select is query or isinstance(select.parent, exp.Exists | exp.In)
 
 
 def _counts(node: exp.Expr) -> bool:
@@ -283,8 +253,8 @@ def _counts(node: exp.Expr) -> bool:
         select = node.parent_select
         return select is not None and any(
             node == _bare(side) and side.parent_select is select
-            for other in select.find_all(*ARITHMETIC, exp.Div, exp.Avg)
+            for other in select.find_all(*TAKES_NO_DATE, exp.Div, exp.Avg)
             for side in other.iter_expressions()
         )
-    number = (*ARITHMETIC, exp.Div, exp.Avg, exp.Count, exp.Round)
+    number = (*TAKES_NO_DATE, exp.Div, exp.Avg, exp.Count, exp.Round)
     return _is_number(node) or isinstance(node, number) or _is_cast(node, NUMBERS)

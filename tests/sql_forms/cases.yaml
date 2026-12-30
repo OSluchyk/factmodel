@@ -95,6 +95,24 @@
   result: {sqlite: "0", postgres: "1", duckdb: "1"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
 
+- name: remainder-beside-a-qualify
+  kind: query
+  about: >-
+    A remainder in a query with QUALIFY, which sqlglot rewrites for SQLite; written too early, it
+    hid its column from that step, and another row came back.
+  sql: "SELECT a % 4 FROM (SELECT 3 AS a UNION ALL SELECT 6) AS t QUALIFY ROW_NUMBER() OVER (ORDER BY a DESC) = 1"
+  result: {sqlite: "2", postgres: "2", duckdb: "2"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: remainder-read-by-a-star
+  kind: query
+  about: >-
+    A whole remainder in a CTE that a star reads as an argument; made a decimal, PostgreSQL has no
+    function for it.
+  sql: "WITH q AS (SELECT 7 AS n, 3 AS k), r AS (SELECT n % 4 AS m FROM q) SELECT SUBSTRING('abcdef', (SELECT * FROM r))"
+  result: {sqlite: "'cdef'", postgres: "'cdef'", duckdb: "'cdef'"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
 - name: remainder-of-the-largest-number
   kind: query
   about: >-

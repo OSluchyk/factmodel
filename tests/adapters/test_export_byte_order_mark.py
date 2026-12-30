@@ -79,7 +79,7 @@ VIEWS = {
 
 def _bytes(rows: Rows, form: str) -> bytes:
     if form == "json":
-        return json.dumps(rows).encode()
+        return json.dumps(rows, ensure_ascii=False).encode()
     text = io.StringIO()
     writer = csv.DictWriter(text, list(rows[0]))
     writer.writeheader()
@@ -176,7 +176,7 @@ def test_the_extra_views_of_a_flavour_may_have_the_mark(tmp_path: Path, form: st
 
 @pytest.mark.parametrize("form", ["json", "csv"])
 def test_the_character_elsewhere_is_part_of_the_value(tmp_path: Path, form: str) -> None:
-    """Only a mark that starts the file is dropped, also behind one that does."""
+    """Only the mark that starts the file is dropped, not one in a later value."""
     views: dict[str, Rows] = {
         "TABLES": TABLES[:1],
         "COLUMNS": [{**COLUMNS[0], "COLUMN_NAME": "\ufeffid"}],
@@ -187,3 +187,13 @@ def test_the_character_elsewhere_is_part_of_the_value(tmp_path: Path, form: str)
         _save(folder, views, form, marked)
         snap = ExportAdapter().read(folder, src, "2026-01-02")
         assert [f.name for o in snap.objects for f in o.fields] == ["\ufeffid"]
+
+
+@pytest.mark.parametrize("form", ["json", "csv"])
+@pytest.mark.parametrize("size", [1, 2])
+def test_a_part_of_the_mark_is_not_an_empty_file(tmp_path: Path, form: str, size: int) -> None:
+    _save(tmp_path / "x", {"TABLES": TABLES, "COLUMNS": COLUMNS}, form, ())
+    (tmp_path / "x" / f"COLUMNS.{form}").write_bytes(MARK[:size])
+    src = source(adapter="export", engine="postgres", location="s")
+    with pytest.raises(UnicodeDecodeError):
+        ExportAdapter().read(tmp_path / "x", src, "2026-01-02")

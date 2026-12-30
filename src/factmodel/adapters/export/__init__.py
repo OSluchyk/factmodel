@@ -49,7 +49,9 @@ snapshot does not hold are found first, so a key lost with such a column is list
 """
 
 import csv
+import io
 import json
+from codecs import BOM_UTF8
 from collections.abc import Mapping
 from importlib import import_module
 from pathlib import Path
@@ -112,11 +114,11 @@ def flavour(engine: str | None) -> ModuleType:
     return import_module("factmodel.adapters.export.flavours.generic")
 
 
-def _csv_rows(path: Path) -> list[dict[str, Any]]:
-    """The rows of a CSV file: UTF-8, with or without a byte order mark. Left in place, the mark
-    would be part of the name of the first column."""
-    with path.open(newline="", encoding="utf-8-sig") as handle:
-        return list(csv.DictReader(handle))
+def _text(path: Path) -> str:
+    """The text of a view file: UTF-8, with or without a byte order mark. Left in place, the mark
+    would be part of the name of the first CSV column. The codec ``utf-8-sig`` is not used: it
+    reads a file that holds only a part of the mark as an empty one."""
+    return path.read_bytes().removeprefix(BOM_UTF8).decode("utf-8")
 
 
 def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
@@ -130,11 +132,11 @@ def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
         if path is None:
             continue
         if path.suffix.lower() == ".json":
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data = json.loads(_text(path))
             if not isinstance(data, list):
                 raise AdapterError(f"{path}: expected a JSON array of rows")
         else:
-            data = _csv_rows(path)
+            data = list(csv.DictReader(io.StringIO(_text(path), newline="")))
         rows[view] = [{str(k).lower(): v for k, v in row.items()} for row in data]
     missing = [view for view in REQUIRED_VIEWS if view not in rows]
     if missing:

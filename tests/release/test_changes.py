@@ -741,6 +741,12 @@ def test_a_name_sql_does_not_read_as_one_is_read_from_a_condition(
     assert named == {("qtrly", name), (entity, name)}
 
 
+def test_a_call_or_a_literal_in_a_predicate_hides_no_column() -> None:
+    named = changes._refs({"predicate": "lower(qtrly.own_code) = lower(qtrly.size_code)"})
+    assert named == {("qtrly", "own_code"), ("qtrly", "size_code")}
+    assert changes._refs({"predicate": "qtrly.own_code = 'a.b'"}) == {("qtrly", "own_code")}
+
+
 def test_every_condition_of_a_join_is_read() -> None:
     join = (
         "qtrly.industry_code = industry_titles.industry_code "

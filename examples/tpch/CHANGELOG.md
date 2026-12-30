@@ -2,6 +2,13 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-28 - Schemas 2.7.0
+
+**Why.** FactModel lets a measure name the predicate it applies on top of the default filters (`applies`), so its schemas are at 2.7.0. This example does not use the key, because it has no semantic layer.
+
+- `factmodel.yaml`: `schema_version` 2.7.0.
+- `.claude/skills/layer-build` and `model-lookup`: copied from the framework, which describes the key.
+
 ## 2026-12-24 - Schemas 2.6.0
 
 **Why.** FactModel lets a relationship state how many source rows meet more than one target row (`expected.repeated_rows`), so its schemas are at 2.6.0. This example states no such bound, and no other file changes.

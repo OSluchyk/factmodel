@@ -631,9 +631,26 @@ PASSED_ON = {
     "by an expression that reads no key": (SUM, _of("price + 0, SUM(b)", "GROUP BY price + 0")),
     "a country whose name is not empty": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING c <> ''")),
     "each invoice, rounded": (SUM, _of("id, ROUND(SUM(b) * 1.0, 2)", "GROUP BY id")),
-    "each invoice, by its customers": (
-        A_RATIO,
-        _of("id, SUM(b) / NULLIF(COUNT(DISTINCT cust), 0)", "GROUP BY id"),
+    "T9": (SUM, _of("id AS key, SUM(b) AS value", "GROUP BY id")),
+    "T10": (SUM, _of("c AS key, SUM(b) AS value", "GROUP BY c")),
+    "T11": (AVG, _of("AVG(b) AS value")),
+    "T12": (SUM, _of("SUM(b) + MAX(b) AS value")),
+    "half of the sum": (SUM, _of("SUM(b) / 2 AS value")),
+    "by an ordinal": (SUM, _of("c, SUM(b)", "GROUP BY 1")),
+    "WHERE TRUE": (SUM, _of("SUM(b)", "WHERE TRUE")),
+    "WHERE 1": (SUM, _of("SUM(b)", "WHERE 1")),
+    "one invoice, by the column of the line": (SUM, _cte(f"{J} WHERE l.InvoiceId = 2")),
+    "an average of amounts that may be missing": (AVG, _of("AVG(COALESCE(b, 0))")),
+    "S1: right, and known to stay stopped": (SUM, _of("SUM(b) * 0 AS value")),
+    "S2: right, and known to stay stopped": (SUM, _of("SUM(b) AS value", "WHERE b = 0")),
+    "S3: right, and known to stay stopped": (
+        SUM,
+        _of("SUM(b) AS value", "WHERE b BETWEEN 0 AND 0"),
+    ),
+    "a LEFT JOIN of the later invoices": (SUM, _cte(f"{LJ} AND i.InvoiceId > 0")),
+    "a LEFT JOIN that meets no line, known to stay stopped": (
+        SUM,
+        _cte(f"{LJ} AND l.InvoiceId IS NULL"),
     ),
     "an average by country": (AVG, _of("c, AVG(b)", "GROUP BY c")),
     "WHERE 1 = 1": (SUM, _cte(f"{J} WHERE 1 = 1")),
@@ -748,7 +765,6 @@ NOT_ONLY_REPEATED = {
         "(InvoiceId)) SELECT AVG(b) FROM x WHERE InvoiceId = 1",
     ),
     "a LEFT JOIN switched off": (SUM, _cte(f"{LJ} AND 1 = 0")),
-    "a LEFT JOIN that meets no line": (SUM, _cte(f"{LJ} AND l.InvoiceId IS NULL")),
     "the row number of the engine": (SUM, _cte(f"{J} WHERE l.rowid = 1")),
     "each invoice by its lines": (
         SUM,
@@ -768,9 +784,17 @@ NOT_ONLY_REPEATED = {
     "whether an invoice has an amount": (SUM, _of("id, SUM(b) > 0", "GROUP BY id")),
     "whether a country has an amount": (SUM, _of("c, SUM(b) IS NOT NULL", "GROUP BY c")),
     "the average of equal amounts": (AVG, _of("b, AVG(b)", "GROUP BY b")),
-    "limit: groups of a large sum": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING SUM(b) > 60")),
+    "limit L8: groups of a large sum": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING SUM(b) > 60")),
     "limit: groups of many rows": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING COUNT(*) > 1")),
-    "limit: a sum by its rows": (SUM, _of("c, SUM(b) / COUNT(*)", "GROUP BY c")),
+    "P4 by an ordinal": (SUM, _of("'L-' || line AS key, SUM(b) AS value", "GROUP BY 1")),
+    "P4 by an alias": (SUM, _of("'L-' || line AS key, SUM(b) AS value", "GROUP BY key")),
+    "limit L10": (SUM, _of("SUM(b) / COUNT(DISTINCT id) AS value")),
+    "limit: a formula by its customers": (
+        A_RATIO,
+        _of("id, SUM(b) / NULLIF(COUNT(DISTINCT cust), 0)", "GROUP BY id"),
+    ),
+    "limit: a sum times a column": (SUM, _of("price, SUM(b) * price", "GROUP BY price")),
+    "limit L9: a sum by its rows": (SUM, _of("c, SUM(b) / COUNT(*)", "GROUP BY c")),
     "limit: by the key of the customer": (
         SUM,
         _cte(
@@ -869,7 +893,7 @@ def test_a_key_of_two_columns(tmp_path: Path) -> None:
     assert _repeats_of(root, SUM, _cte(J, "SUM(CASE WHEN n = 1 THEN b END)", columns)) == ()
     assert _repeats_of(root, SUM, _of("id, track, SUM(b)", "GROUP BY id, track")) == ()
     assert _repeats_of(root, SUM, _of("track, SUM(b)", "WHERE id = 1 GROUP BY track")) == ()
-    assert _repeats_of(root, SUM, _of("price, SUM(b)", "WHERE id = 1 GROUP BY price")) == FLAG
+    assert _repeats_of(root, SUM, _of("price, SUM(b)", "GROUP BY price")) == FLAG
     assert _repeats_of(root, SUM, f"{D} {J} WHERE l.TrackId = 1") == FLAG
     assert _repeats_of(root, SUM, f"{D} {J} WHERE l.TrackId = 1 AND l.InvoiceId = 1") == ()
 
@@ -950,6 +974,16 @@ def test_the_current_row_rule_keeps_one_version(tmp_path: Path) -> None:
     _change(root, "invoice_line", lambda doc: doc["keys"].update(versions))
     assert _repeats_of(root, SUM, text) == ()
     assert _repeats_of(root, SUM, _cte(J)) == FLAG
+
+
+def test_the_current_row_rule_of_the_grain_excuses_nothing(tmp_path: Path) -> None:
+    root, _ = chinook(tmp_path)
+    versions = {"versions": "per_change", "version_of": ["CustomerId"]}
+    versions |= {"current_row_rule": "BillingCountry = 'A'"}
+    _change(root, "invoice", lambda doc: doc["keys"].update(versions))
+    text = f"{J} WHERE i.BillingCountry = 'A'"
+    assert _repeats_of(root, SUM, _cte(text)) == FLAG
+    assert _repeats_of(root, AVG, _cte(text, "AVG(b)")) == FLAG
 
 
 def test_a_sum_of_the_lines_adds_each_line_once(tmp_path: Path) -> None:

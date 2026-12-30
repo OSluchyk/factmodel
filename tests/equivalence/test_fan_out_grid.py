@@ -817,12 +817,22 @@ BEHIND_SUM = [
     ("SELECT country, SUM(b) FROM x GROUP BY country HAVING SUM(b) > 60", "country", "1"),
     ("SELECT id, ROUND(SUM(b), 2) / COUNT(*) FROM x GROUP BY id", "id", "1"),
     ("SELECT id, SUM(b) / COUNT(DISTINCT id) FROM x GROUP BY id", "id", "1"),
+    ("SELECT AVG(b) FROM x", "1", "1"),
+    ("SELECT country, AVG(b) FROM x GROUP BY country", "country", "1"),
+    ("SELECT id, AVG(b) FROM x GROUP BY id", "id", "1"),
 ]
-BEHIND = {"wrong, flagged": 453, "wrong, not flagged": 333, "right, not flagged": 1098}
+# right, flagged, and named so in D-079
+STAYS_STOPPED = [
+    "SELECT SUM(b) * 0 FROM x",
+    "SELECT SUM(b) FROM x WHERE b = 0",
+    "SELECT SUM(b) FROM x WHERE b BETWEEN 0 AND 0",
+]
+BEHIND = {"wrong, flagged": 464, "wrong, not flagged": 605, "right, not flagged": 1349}
 
 
 def _many_lines() -> sqlite3.Connection:
-    """Six invoices with sixteen lines each: every pair of a track, a price and a quantity twice."""
+    """Seven invoices with sixteen or twenty-four lines each: every pair of a track, a price and a
+    quantity two or three times."""
     conn = sqlite3.connect(":memory:")
     conn.executescript(
         "CREATE TABLE customer (CustomerId);"
@@ -832,10 +842,14 @@ def _many_lines() -> sqlite3.Connection:
         "INSERT INTO customer VALUES (1), (2), (3);"
         "INSERT INTO track VALUES (1), (2);"
         "INSERT INTO invoice VALUES (1, 1, 'A', 50), (2, 1, 'A', 50), (3, 2, 'A', 7), "
-        "(4, 2, 'B', 50), (5, 3, 'B', 40), (6, 3, 'B', 40);"
+        "(4, 2, 'B', 50), (5, 3, 'B', 40), (6, 3, 'B', 40), (7, 3, 'C', 0);"
     )
-    kinds = itertools.product(range(1, 7), (1, 2), (1, 2), (0, 1), (1, 2))
-    lines = [(n, *kind[:4]) for n, kind in enumerate(kinds, 1)]
+    kinds = [
+        kind
+        for *kind, copy in itertools.product(range(1, 8), (1, 2), (1, 2), (0, 1), (1, 2, 3))
+        if copy < 3 or kind[0] % 2
+    ]
+    lines = [(n, *kind) for n, kind in enumerate(kinds, 1)]
     conn.executemany("INSERT INTO invoice_line VALUES (?, ?, ?, ?, ?)", lines)
     return conn
 
@@ -859,20 +873,25 @@ def test_no_right_text_behind_a_cte_is_flagged(
             text = f"{inner} {outer}"
             having = " HAVING " + outer.partition(" HAVING ")[2] if " HAVING " in outer else ""
             once = f"SELECT DISTINCT {key} AS k, id, b FROM x WHERE {kept}"
+            fn = "AVG" if "AVG(" in outer else "SUM"
             answer = Counter(row[-1] for row in conn.execute(text))
             truth = Counter(
                 row[0]
-                for row in conn.execute(f"{inner} SELECT SUM(b) FROM ({once}) GROUP BY k{having}")
+                for row in conn.execute(f"{inner} SELECT {fn}(b) FROM ({once}) GROUP BY k{having}")
             )
             if not truth or set(truth) == {None}:
                 continue
-            flagged = "inv_total" in check(text)
+            flagged = ("inv_avg" if fn == "AVG" else "inv_total") in check(text)
             right = answer == truth
             seen[f"{'right' if right else 'wrong'}, {'' if flagged else 'not '}flagged"] += 1
             if right and flagged:
                 flagged_right.append((name, where, outer))
     assert flagged_right == []
     assert dict(seen) == BEHIND
+    inner = f"WITH x AS (SELECT {columns} FROM {BEHIND_FROM['lines']})"
+    for outer in STAYS_STOPPED:
+        assert conn.execute(f"{inner} {outer}").fetchall() == [(0,)]
+        assert "inv_total" in check(f"{inner} {outer}")
     (record,) = (ROOT / "decisions").glob("D-079-*.md")
     wrong, missed, right = BEHIND.values()
     said = f"{wrong} wrong ones are flagged, {missed} are missed, and none of the {right} right"

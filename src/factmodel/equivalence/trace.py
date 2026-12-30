@@ -1007,6 +1007,14 @@ Place = tuple[str, str]  # (alias in the flat query, column), lower case
 Pair = frozenset[Column]  # two columns a relationship holds equal, the field in lower case
 
 
+@dataclass(frozen=True)
+class Picked:
+    """An entity one row of which a column may pick. ``by_rule``: only its current-row rule."""
+
+    entity: str
+    by_rule: bool
+
+
 class _FlatRows:
     """A SELECT written flat (``Flat``), read with the keys the model declares: which columns its
     conditions hold equal or to one value, and what its groups part."""
@@ -1029,17 +1037,22 @@ class _FlatRows:
             ]
             for entity in model.entities.values()
         }
-        # the fields a condition may pick one row by: those of a key, a nested one by each part of
-        # its path, and those of the rule that picks the current row of a table with versions
-        self.picking = {
-            entity.id: {part for key in self.keys[entity.id] for f in key for part in f.split(".")}
-            | _fields_of(entity.keys.current_row_rule)
+        # a nested field of a key by each part of its path
+        self.key_fields = {
+            entity: [{part for name in key for part in name.split(".")} for key in keys]
+            for entity, keys in self.keys.items()
+        }
+        self.rule_fields = {
+            entity.id: _fields_of(entity.keys.current_row_rule)
             for entity in model.entities.values()
         }
         self.pairs: list[tuple[Place, Place]] = []
+        self.held_pairs: list[tuple[Place, Place]] = []
         for condition in self.flat.conditions:
             if (found := self.pair(condition.node)) is not None:
                 self.pairs.append(found)
+                if condition.holds:
+                    self.held_pairs.append(found)
 
     def pair(self, node: exp.Expr) -> tuple[Place, Place] | None:
         """The columns of two tables of the query that a condition holds equal."""
@@ -1061,6 +1074,14 @@ class _FlatRows:
         if isinstance(node, exp.Column) and node.table in self.flat.tables:
             return node.table, node.name.lower()
         return None
+
+    def _with_held(self, place: Place) -> set[Place]:
+        """The column, and those a condition that is true in every row holds equal to it."""
+        found, before = {place}, 0
+        while len(found) > before:
+            before = len(found)
+            found |= {end for pair in self.held_pairs if found & set(pair) for end in pair}
+        return found
 
     def with_equals(self, places: Iterable[Place]) -> set[Place]:
         found = set(places)
@@ -1093,26 +1114,22 @@ class _FlatRows:
             found.replace(found.this)
         return node
 
-    def keys_of(self, columns: Iterable[exp.Column]) -> set[str | None]:
+    def keys_of(self, columns: Iterable[exp.Column]) -> set[Picked]:
         """The entities one row of which these columns may pick: by a field of a declared key or
-        of the current-row rule, or by a column the conditions hold equal to one. None: a column
-        of no table of the query, or the number an engine gives a row."""
-        found: set[str | None] = set()
+        of the current-row rule, or by a column a condition holds equal to one. ``CannotTell``: a
+        column of no table of the query, or the number an engine gives a row."""
+        found: set[Picked] = set()
         for column in columns:
-            name, entity = column.name.lower(), self.entities.get(column.table)
-            if entity is None or (name in _ROW_IDS and self.names.column(entity, name) is None):
-                found.add(None)
-            elif name in self.picking[entity]:
-                found.add(entity)
-            else:
-                equal = (
-                    (self.entities[t] or "", f) for t, f in self.with_equals([(column.table, name)])
-                )
-                found |= {e for e, f in equal if f in self.picking.get(e, ())}
+            name, own = column.name.lower(), self.entities.get(column.table)
+            if own is None or (name in _ROW_IDS and self.names.column(own, name) is None):
+                raise CannotTell
+            for alias, field_name in self._with_held((column.table, name)):
+                entity = self.entities[alias] or ""
+                if any(field_name in key for key in self.key_fields.get(entity, ())):
+                    found.add(Picked(entity, by_rule=False))
+                elif field_name in self.rule_fields.get(entity, ()):
+                    found.add(Picked(entity, by_rule=True))
         return found
-
-    def holds_grain(self, places: Iterable[Place], measure: Measure) -> bool:
-        return self._holds_key(places, self._grain(measure))
 
     def _holds_key(
         self, places: Iterable[Place], wanted: Callable[[str], list[frozenset[str]]]
@@ -1157,8 +1174,6 @@ class _FlatRows:
         """The columns the conditions hold to one constant, and to the result of one query."""
         constant: list[Place] = []
         nested: list[Place] = []
-        low: set[tuple[Place, exp.Expr]] = set()
-        high: set[tuple[Place, exp.Expr]] = set()
         for condition in self.flat.conditions:
             node, sides = condition.node.unnest(), []
             if not condition.holds:
@@ -1177,15 +1192,7 @@ class _FlatRows:
                     nested.append(place)
                 elif self._constant(value):
                     constant.append(place)
-            if isinstance(node, exp.GTE | exp.LTE):
-                for side, value, bounds in (
-                    (node.this, node.expression, low if isinstance(node, exp.GTE) else high),
-                    (node.expression, node.this, high if isinstance(node, exp.GTE) else low),
-                ):
-                    place = self._place(side)
-                    if place is not None and self._constant(value):
-                        bounds.add((place, value))
-        return [*constant, *(place for place, _ in low & high)], nested
+        return constant, nested
 
     def _constant(self, node: exp.Expr) -> bool:
         """A value that is the same for each row: no column of a table of this query."""
@@ -1311,8 +1318,8 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
         kept = list(conjuncts(rows.write(having.this))) if having is not None else []
     except CannotTell:
         return set()
-    parts = [*outputs, *group, *kept, *(c.node for c in flat.conditions)]
-    if any(p.find(exp.Window) for p in [*parts, select.args.get("order")] if p is not None):
+    parts = [*outputs, *group, *kept, *(c.node for c in flat.conditions), select.args.get("order")]
+    if any(p.find(exp.Window, exp.Distinct) for p in parts if p is not None):
         return set()
     asked = [
         *(replace(c, node=rows.merged(c.node)) for c in flat.conditions),
@@ -1323,38 +1330,38 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
     if joins is None:
         return set()
     equal, cardinality = joins
-    read = rows.keys_of(c for g in group for c in g.find_all(exp.Column))
-    for condition in asked:
-        pair = rows.pair(condition.node)
-        if pair is not None and _pair_of(rows, condition.node) in equal:
-            if any(flat.empty[alias] - {condition.join} for alias, _ in pair):
+    read: set[Picked] = set()  # what the conditions and the groups may pick one row by
+    try:
+        for condition in asked:
+            pair = rows.pair(condition.node)
+            if pair is not None and _pair_of(rows, condition.node) in equal:
+                if any(flat.empty[alias] - {condition.join} for alias, _ in pair):
+                    return set()
+                continue
+            if not _only_filters(rows, condition):
                 return set()
-            continue
-        if not _only_filters(rows, condition, equal):
-            return set()
-        read |= rows.keys_of(condition.node.find_all(exp.Column))
-    if None in read:
+            read |= rows.keys_of(_columns(condition.node))
+        read |= rows.keys_of(c for g in group for c in _columns(g))
+    except CannotTell:
         return set()
-    # what an average may be parted or picked by
-    asked_of = {(c.table, c.name.lower()) for a in asked for c in _columns(a.node)}
-    asked_of |= {(c.table, c.name.lower()) for g in group for c in _columns(g)}
+    chosen = [a.node for a in asked if not isinstance(a.node, exp.Coalesce | exp.Nullif)]
+    chosen_by = {(c.table, c.name.lower()) for n in [*chosen, *group] for c in _columns(n)}
 
     def right(measure: Measure, node: exp.Expr) -> bool:
-        if read - {measure.grain.entity}:
+        grain, kind, beside = measure.grain.entity, _kind(node), _beside(node)
+        if kind is None or beside is None or any(fan_out.changed_by_a_repeat(n) for n in beside):
             return True
-        beside = _beside(node)
-        if beside is None or any(
-            fan_out.changed_by_a_repeat(n) or rows.keys_of(_columns(n)) - {measure.grain.entity}
-            for n in beside
-        ):
+        if any(p.entity != grain for p in read):
             return True
-        kind = _kind(node)
-        if kind is None or kind[0] is exp.Count:
-            return True  # it may be meant to count the rows of the many side
+        if any(isinstance(n, exp.ApproxDistinct) for n in beside):
+            return True  # it may count the rows of the many side
         if kind[0] is exp.Sum:
             return False
+        if kind[0] is not exp.Avg or measure.aggregation != "avg":
+            return True
         # an average of one row of the grain, or of equal values, is right however often it stands
-        return bool(read) or any((c.table, c.name.lower()) in asked_of for c in _columns(node))
+        own = {(c.table, c.name.lower()) for c in _columns(node)}
+        return any(not p.by_rule for p in read) or bool(own & chosen_by)
 
     query = flat.query(
         [o for o in outputs if o.find(exp.AggFunc, exp.Anonymous)],
@@ -1393,7 +1400,7 @@ def _pair_of(rows: _FlatRows, node: exp.Expr) -> Pair:
     return frozenset((rows.entities[a] or "", name) for a, name in rows.pair(node) or ())
 
 
-def _only_filters(rows: _FlatRows, condition: Condition, equal: set[Pair]) -> bool:
+def _only_filters(rows: _FlatRows, condition: Condition) -> bool:
     """Whether a condition only leaves out rows by a value: it asks for no aggregate, reads no
     table that an outer join may leave empty, and is no constant that switches a join off."""
     node, flat = condition.node, rows.flat
@@ -1402,30 +1409,32 @@ def _only_filters(rows: _FlatRows, condition: Condition, equal: set[Pair]) -> bo
     columns = _columns(node)
     if not columns:
         bare = node.unnest()
-        same = isinstance(bare, exp.EQ) and bare.this == bare.expression
-        return same or (isinstance(bare, exp.Boolean) and bool(bare.this))
-    if any(c.table not in flat.tables or flat.empty[c.table] - {condition.join} for c in columns):
-        return False
-    # in the ON of an outer join, a second word on a joined column may leave no row to meet
-    outer = any(condition.join in joins for joins in flat.empty.values())
-    joined = {column for pair in equal for column in pair}
-    return not outer or not any(
-        (rows.entities[c.table] or "", c.name.lower()) in joined for c in columns
+        if isinstance(bare, exp.Literal):
+            return bare.is_number and float(bare.this) != 0
+        same = isinstance(bare, exp.EQ) and isinstance(bare.this, exp.Literal)
+        return (same and bare.this == bare.expression) or bare == exp.true()
+    return all(
+        c.table in flat.tables and not flat.empty[c.table] - {condition.join} for c in columns
     )
 
 
 def _beside(node: exp.Expr) -> list[exp.Expr] | None:
-    """The other aggregates of the output a flat query computes from this one by arithmetic,
-    casts and rounding. None where the output does anything else with it, such as a test."""
+    """The other aggregates of an output that a flat query computes from this one by arithmetic
+    with constants and aggregates, casts and rounding. None where the output does anything else
+    with it, such as a test."""
     over, top = node.parent, node
     while over is not None and not isinstance(over, exp.Select):
         plain = isinstance(over, exp.Add | exp.Sub | exp.Mul | exp.Div | exp.Neg | exp.Paren)
         if isinstance(over, exp.Coalesce | exp.Nullif):  # with a constant, no other value
             plain = all(n is top or isinstance(n, exp.Literal) for n in over.iter_expressions())
-        if not plain and not isinstance(over, exp.Cast | exp.DataType | exp.Round | exp.Filter):
+        if not plain and not isinstance(over, exp.Cast | exp.Round | exp.Filter):
             return None
         top, over = over, over.parent
-    return [n for n in _aggregate_nodes(top) if n is not node]
+    aggregates = list(_aggregate_nodes(top))
+    inside = {id(c) for n in [*aggregates, *top.find_all(exp.Filter)] for c in _columns(n)}
+    if any(id(c) not in inside for c in _columns(top)):
+        return None
+    return [n for n in aggregates if n is not node]
 
 
 def _model_joins(
@@ -1478,7 +1487,7 @@ def _model_joins(
         ]
         if any(ends_one):
             cardinality[ref] = "_to_".join("one" if one else "many" for one in ends_one)
-    ring = set(held)
+    ring = {frozenset(alias for alias, _ in pair) for pair in rows.pairs}
     while ring:  # take off each table that one join holds; what is left stands in a ring
         named = [entity for join in ring for entity in join]
         loose = {join for join in ring if any(named.count(entity) == 1 for entity in join)}

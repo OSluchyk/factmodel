@@ -163,7 +163,7 @@ def _read_value(found: re.Match[str]) -> Any:
     if found["text"]:
         return found["text"][1:-1].replace("''", "'")
     if found["whole"]:
-        return int(found["whole"])
+        return int(Decimal(found["whole"]))  # ``int`` of a text stops at 4300 digits
     if "e" in found["number"]:  # Python writes a double so, and a decimal with an E
         double = float(found["number"])
         if math.isinf(double):
@@ -173,8 +173,8 @@ def _read_value(found: re.Match[str]) -> Any:
         number = Decimal(found["number"])
     except ArithmeticError as error:
         raise ValueError(f"{found['number']} is no number") from error
-    if number.is_finite() and abs(number.adjusted()) > MOST_DIGITS:
-        raise ValueError(f"{found['number']} has more digits than an engine returns")
+    if number.is_finite() and abs(number.adjusted()) >= MOST_DIGITS:
+        raise ValueError(f"{found['number']} is beyond the numbers that an engine returns")
     return number
 
 

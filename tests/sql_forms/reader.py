@@ -162,10 +162,12 @@ def _ctes_seen_from(node: exp.Expr) -> set[str]:
     return names
 
 
-# The tables that an empty database has on the three engines. The engines do not agree on where the
-# name of a CTE holds, so a CTE has none of these names: a name that is taken for no CTE is then an
-# error of the query, and no table is read.
-_SYSTEM = re.compile(r"pg_|sqlite_|duckdb_|pragma_|dbstat$", re.IGNORECASE)
+# The engines do not agree on where the name of a CTE holds. So a CTE has no name that an engine
+# answers to without it: that of a system table, or in DuckDB the path of a file. A name that is
+# then taken for no CTE is an error of the query, and no table is read.
+_CTE_NAME = re.compile(
+    r"(?!pg_|sqlite_|duckdb_|pragma_|json_(each|tree)$|dbstat$)[a-z_][a-z0-9_]*", re.IGNORECASE
+)
 
 
 def _check_nodes(tree: exp.Expr, what: str) -> None:
@@ -184,8 +186,10 @@ def _check_nodes(tree: exp.Expr, what: str) -> None:
             or node.name not in _ctes_seen_from(node)
         ):
             raise Refused(f"{what} reads {node.sql()}, which is not known to be a CTE of it")
-        if isinstance(node, exp.Table) and _SYSTEM.match(node.name):
-            raise Refused(f"{what} has a CTE with the name of a system table, {node.name}")
+        if isinstance(node, exp.CTE) and not _CTE_NAME.fullmatch(node.alias):
+            raise Refused(
+                f"{what} has a CTE whose name can be a system table or a file: {node.alias}"
+            )
 
 
 def _statement(value: object, what: str) -> str:

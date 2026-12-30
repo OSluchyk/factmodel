@@ -239,7 +239,7 @@ def test_a_statement_that_is_permitted(sql: str) -> None:
         ("WITH t AS (SELECT 1) SELECT * FROM s.t", "reads s.t"),
         ("WITH t AS (SELECT * FROM t) SELECT * FROM t", "reads t"),
         ("WITH t AS (SELECT * FROM u), u AS (SELECT 1) SELECT * FROM t", "reads u"),
-        # DuckDB takes each of these for a table of the database
+        # DuckDB can take each of these for a table of the database
         (
             "WITH RECURSIVE t AS (SELECT COUNT(*) FROM u), u AS (SELECT 1) SELECT * FROM t",
             "reads u",
@@ -267,8 +267,18 @@ def test_a_statement_that_is_permitted(sql: str) -> None:
         ),
         # the text that runs has no WITH here
         ("SELECT 1 UNION WITH t AS (SELECT 1) SELECT 2 UNION SELECT * FROM t", "reads t"),
-        ("WITH pg_class AS (SELECT 1) SELECT * FROM pg_class", "the name of a system table"),
-        ("WITH SQLITE_MASTER AS (SELECT 1) SELECT * FROM SQLITE_MASTER", "a system table"),
+        ("WITH pg_class AS (SELECT 1) SELECT 1", "a system table or a file"),
+        ("WITH SQLITE_MASTER AS (SELECT 1) SELECT 1", "a system table or a file"),
+        ("WITH duckdb_tables AS (SELECT 1) SELECT 1", "a system table or a file"),
+        ("WITH pragma_database_list AS (SELECT 1) SELECT 1", "a system table or a file"),
+        ("WITH dbstat AS (SELECT 1) SELECT 1", "a system table or a file"),
+        ("WITH json_each AS (SELECT 1) SELECT 1", "a system table or a file"),
+        ('WITH "x.csv" AS (SELECT 1) SELECT 1', "a system table or a file"),
+        (
+            "WITH RECURSIVE t AS (SELECT COUNT(*) FROM pg_class), pg_class AS (SELECT 1) "
+            "SELECT * FROM t",
+            "a system table or a file",
+        ),
         ("SELECT * FROM (WITH t AS (SELECT 1) SELECT * FROM t) AS s, t", "reads t"),
     ],
 )
@@ -282,6 +292,7 @@ ROWS: list[tuple[list[tuple[Any, ...]], str]] = [
     ([], "no rows"),
     ([(None, True, False)], "NULL, true, false"),
     ([(1,), (-20,), (0,)], "1\n-20\n0"),
+    ([(Decimal(10**5000),)], "1" + "0" * 5000),
     ([(Decimal("1.50"), Decimal("0E-20"))], "1.50, 0E-20"),
     ([(0.1, 1.0, 1e300, 1e-07)], "0.1, 1.0, 1e+300, 1e-07"),
     ([("1", "NULL", "it's", "a, b\nc", "")], "'1', 'NULL', 'it''s', 'a, b\nc', ''"),
@@ -312,6 +323,7 @@ def test_a_result_is_written_and_read_back(rows: list[tuple[Any, ...]], text: st
         "'a",
         "a",
         "Null",
+        "1E+131072",
         "1E+999999999999",
     ],
 )

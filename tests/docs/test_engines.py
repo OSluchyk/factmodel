@@ -1,0 +1,544 @@
+"""The pages ``docs/engines/``: what they say an engine returns is what it returns.
+
+An engine page holds one statement under each ``##`` heading: its SQL in a ``sql`` block (setup
+statements first, each ended by ``;`` at the end of a line), its result in a ``text`` block, one
+line ``- Mark:`` and one line ``- In factmodel:``. The index compares the statements in one table.
+``faults`` reads the pages and names what is not written so, and each statement marked ``run`` is
+run through ``tests/engines.py``."""
+
+import ast
+import re
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+
+import markdown
+import pytest
+import yaml
+
+from factmodel import vocabulary
+from tests import engines
+
+ROOT = Path(__file__).resolve().parents[2]
+FOLDER = "docs/engines"
+INDEX = "README.md"
+NAMES = {engines.SQLITE: "SQLite", engines.POSTGRES: "PostgreSQL", engines.DUCKDB: "DuckDB"}
+PAGES = (INDEX, *(f"{engine}.md" for engine in NAMES))
+# the rows the index always holds, each run on the three engines
+ROWS = [*map(str, range(1, 12)), "12a", "12b", "13a", "13b", *map(str, range(14, 21))]
+
+RUN, DOCUMENTED, NOT_VERIFIED = "run", "documented", "not verified"
+IS_DOCUMENTED = re.compile(rf"`{DOCUMENTED}`, \[[^\]]+\]\(https://[^)\s]+\), read for [^`]*\d[^`]*")
+FENCE = re.compile(r"[\s>*+-]*(```|~~~)")
+LINK = re.compile(r"\]\(([^)\s]+)\)")
+CELL = re.compile(r"\[(?P<text>[^\[\]]+)\]\((?P<page>[\w-]+\.md)#(?P<anchor>[\w-]+)\)")
+TEST = re.compile(r"(tests/[\w/]+\.py)(?:::(test_\w+))?")
+
+
+# --- reading the pages -------------------------------------------------------------------------
+
+
+@dataclass
+class Section:
+    """What stands under a ``##`` heading, or before the first one."""
+
+    title: str
+    anchor: str
+    lines: list[str]
+    blocks: list[tuple[str, str]]  # the language and the text of each fenced block
+
+
+@dataclass
+class Statement:
+    engine: str
+    section: Section
+
+    @property
+    def where(self) -> str:
+        return f"{self.engine}.md, {self.section.title}"
+
+    def _blocks(self, language: str) -> list[str]:
+        return [text for kind, text in self.section.blocks if kind == language]
+
+    @property
+    def sql(self) -> list[str]:
+        """The setup statements and, last, the one whose result is compared."""
+        text = "\n".join(self._blocks("sql")).strip()
+        return re.split(r";[ \t]*\n", text) if text else []
+
+    @property
+    def result(self) -> str | None:
+        return "\n".join(self._blocks("text")) or None
+
+    def line(self, name: str) -> list[str]:
+        start = f"- {name}: "
+        return [x.removeprefix(start) for x in self.section.lines if x.startswith(start)]
+
+    @property
+    def mark(self) -> str | None:
+        """The one mark, or None when there is none, more than one, or one not written so."""
+        marks = self.line("Mark")
+        if len(marks) != 1:
+            return None
+        if marks[0] in (f"`{RUN}`", f"`{NOT_VERIFIED}`"):
+            return marks[0].strip("`")
+        return DOCUMENTED if IS_DOCUMENTED.fullmatch(marks[0]) else None
+
+
+@cache
+def _ids(text: str) -> tuple[tuple[int, str], ...]:
+    """The level and the id of each heading, as the site gives them."""
+    page = markdown.Markdown(extensions=["tables", "pymdownx.superfences", "toc"])
+    page.convert(text)
+    found: list[tuple[int, str]] = []
+
+    def walk(tokens: list[dict[str, object]]) -> None:
+        for token in tokens:
+            found.append((int(str(token["level"])), str(token["id"])))
+            walk(token["children"])  # type: ignore[arg-type]
+
+    walk(page.toc_tokens)  # type: ignore[attr-defined]
+    return tuple(found)
+
+
+def _read(text: str) -> tuple[list[Section], list[str]]:
+    """The sections of a page, and the fences that are not written as a page writes them."""
+    ids = iter([anchor for level, anchor in _ids(text) if level == 2])
+    sections = [Section("", "", [], [])]
+    wrong: list[str] = []
+    language: str | None = None
+    block: list[str] = []
+    for line in text.splitlines():
+        if language is not None:
+            if line == "```":
+                sections[-1].blocks.append((language, "\n".join(block)))
+                language = None
+            else:
+                block.append(line)
+        elif FENCE.match(line):
+            language, block = line.removeprefix("```"), []
+            if line not in ("```sql", "```text", "```bash"):
+                wrong.append(f"a block that begins with {line!r}")
+        elif line.startswith("## "):
+            sections.append(Section(line[3:].strip(), next(ids, ""), [], []))
+        else:
+            sections[-1].lines.append(line)
+    if language is not None:
+        wrong.append("a block with no end")
+    return sections, wrong
+
+
+def _statements(engine: str, text: str) -> list[Statement]:
+    return [Statement(engine, section) for section in _read(text)[0][1:]]
+
+
+# --- what is not written as it should be -------------------------------------------------------
+
+
+@cache
+def _tests_of(path: str) -> frozenset[str]:
+    tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+    return frozenset(node.name for node in tree.body if isinstance(node, ast.FunctionDef))
+
+
+@cache
+def _anchors(path: Path) -> frozenset[str]:
+    return frozenset(anchor for _, anchor in _ids(path.read_text(encoding="utf-8")))
+
+
+def _faults_of_names(page: str, text: str, pages: Mapping[str, str]) -> list[str]:
+    """Each link into the repository and each test named on a page exists."""
+    out = []
+    for target in LINK.findall(text):
+        if target.startswith("https://"):
+            continue
+        name, _, anchor = target.partition("#")
+        path = (ROOT / FOLDER / (name or page)).resolve()
+        if path.parent == ROOT / FOLDER and path.name in pages:
+            known = {found for _, found in _ids(pages[path.name])}
+        elif path.is_file() and path.is_relative_to(ROOT):
+            known = set(_anchors(path)) if anchor else set()
+        else:
+            out.append(f"{page}: no file {target}")
+            continue
+        if anchor and anchor not in known:
+            out.append(f"{page}: no heading {target}")
+    for span in re.findall(r"`(tests/[^`]*)`", text):
+        found = TEST.fullmatch(span)
+        if (
+            found is None
+            or not (ROOT / found[1]).is_file()
+            or (found[2] and found[2] not in _tests_of(found[1]))
+        ):
+            out.append(f"{page}: no test {span}")
+    return out
+
+
+def _faults_of_statement(statement: Statement) -> list[str]:
+    out = []
+    kinds = Counter(kind for kind, _ in statement.section.blocks)
+    if set(kinds) - {"sql", "text"} or max(kinds.values(), default=0) > 1:
+        out.append("more than one SQL and one result")
+    mark, sql, result = statement.mark, statement.sql, statement.result
+    if mark is None:
+        out.append(f"no mark, or not one mark: {statement.line('Mark')}")
+    if mark == RUN and not (sql and result):
+        out.append("marked run, without SQL or without a result")
+    if result and mark != RUN:
+        out.append("a result that no test runs")
+    if result and not sql:
+        out.append("a result without SQL")
+    does = statement.line("In factmodel")
+    if len(does) != 1:
+        out.append("not one line on what factmodel does")
+    else:
+        rule = r"`tests/[^`]*::|\]\(\.\./\.\./(decisions/D-|spec/)|`fact [a-z]"
+        if ("not handled" in does[0]) == bool(re.search(rule, does[0])):
+            out.append("names no test, record, heading or command, and not 'not handled' alone")
+    return [f"{statement.where}: {fault}" for fault in out]
+
+
+def _table(index: str) -> list[list[str]]:
+    lines = [line.strip() for line in index.splitlines() if line.lstrip().startswith("|")]
+    return [[cell.strip() for cell in line.strip("|").split("|")] for line in lines]
+
+
+def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
+    table = _table(index)
+    if len(re.findall(r"^\s*\|?\s*:?-+:?\s*\|", index, re.MULTILINE)) != 1 or len(table) < 2:
+        return [f"{INDEX}: not one table"]
+    if table[0] != ["#", "Difference", *NAMES.values()]:
+        return [f"{INDEX}: the columns are {table[0]}"]
+    out = []
+    by_link = {(f"{s.engine}.md", s.section.anchor): s for s in statements}
+    linked: Counter[tuple[str, str]] = Counter()
+    ids = Counter(row[0] for row in table[2:])
+    out += [f"{INDEX}: no row {row}" for row in ROWS if row not in ids]
+    out += [f"{INDEX}: row {row} stands twice" for row, times in ids.items() if times > 1]
+    for number, *cells in table[2:]:
+        where = f"{INDEX}, row {number}"
+        if len(cells) != 1 + len(NAMES):
+            out.append(f"{where}: not one cell for each engine")
+            continue
+        compared = set()
+        for engine, cell in zip(NAMES, cells[1:], strict=True):
+            link = CELL.fullmatch(cell)
+            statement = by_link.get((link["page"], link["anchor"])) if link else None
+            if link is None or statement is None or statement.engine != engine:
+                out.append(f"{where}: {cell} is no link to a statement of {engine}")
+                continue
+            linked[link["page"], link["anchor"]] += 1
+            shown = statement.result if statement.mark == RUN else statement.mark
+            if link["text"].replace("<br>", "\n") != shown:
+                out.append(f"{where}: {link['text']!r} for {engine}, the page has {shown!r}")
+            if number in ROWS and statement.mark != RUN:
+                out.append(f"{where}: the statement of {engine} is not marked run")
+            if statement.sql:
+                compared.add(tuple(statement.sql))
+        if len(compared) > 1:
+            out.append(f"{where}: the engines do not run the same SQL")
+        # what the row quotes is a part of the SQL it compares
+        for span in re.findall(r"`([^`]+)`", cells[0]):
+            if not any(span in "\n".join(sql) for sql in compared):
+                out.append(f"{where}: {span!r} is not in the SQL")
+    for link_to, statement in by_link.items():
+        if linked[link_to] != 1:
+            out.append(f"{statement.where}: {linked[link_to]} cells of the index link it, not one")
+    return out
+
+
+def _faults_of_engines(index: str, known: set[str]) -> list[str]:
+    """The list of engines is the one of the vocabulary, and only the local ones have results."""
+    (section,) = [s for s in _read(index)[0] if s.title == "The engines"] or [None]
+    if section is None:
+        return [f"{INDEX}: no section 'The engines'"]
+    named = [m.groups() for line in section.lines if (m := re.fullmatch(r"- `(\w+)`: (.+)", line))]
+    engines_named = [name for name, _ in named]
+    out = [f"{INDEX}: the engine {name} is not named" for name in sorted(known - {*engines_named})]
+    out += [f"{INDEX}: {name} is no engine" for name in sorted({*engines_named} - known)]
+    if len(engines_named) != len(set(engines_named)):
+        out.append(f"{INDEX}: an engine is named twice")
+    for name, text in named:
+        if name in NAMES:
+            right = f"({name}.md)" in text and NOT_VERIFIED not in text
+        else:
+            right = text.startswith(f"`{NOT_VERIFIED}`")
+        if name == "bigquery":
+            right = right and "(../adopters/bigquery.md)" in text
+        if not right:
+            out.append(f"{INDEX}: the engine {name} says {text!r}")
+    return out
+
+
+def faults(pages: Mapping[str, str], site: str, known: set[str]) -> list[str]:
+    """What is wrong in the four pages, the navigation ``site`` and the list of engines."""
+    out = []
+    statements = []
+    for page, text in pages.items():
+        sections, wrong = _read(text)
+        out += [f"{page}: {fault}" for fault in wrong]
+        out += _faults_of_names(page, text, pages)
+        if page == INDEX:
+            continue
+        if sections[0].blocks:
+            out.append(f"{page}: a block outside a statement")
+        if f"]({INDEX})" not in text:
+            out.append(f"{page}: no link to the index")
+        statements += _statements(page.removesuffix(".md"), text)
+    index = pages[INDEX]
+    if any(kind == "sql" for section in _read(index)[0] for kind, _ in section.blocks):
+        out.append(f"{INDEX}: SQL stands on the engine pages")
+    for statement in statements:
+        out += _faults_of_statement(statement)
+    out += _faults_of_table(index, statements)
+    out += _faults_of_engines(index, known)
+    (guides,) = [entry["Guides"] for entry in yaml.safe_load(site)["nav"] if "Guides" in entry]
+    in_site = [path for entry in guides for path in entry.values()]
+    out += [f"mkdocs.yml: no {page}" for page in pages if in_site.count(f"{FOLDER}/{page}") != 1]
+    return out
+
+
+# --- the pages as they are ---------------------------------------------------------------------
+
+
+def _pages() -> dict[str, str]:
+    return {page: (ROOT / FOLDER / page).read_text(encoding="utf-8") for page in PAGES}
+
+
+def _site() -> str:
+    return (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
+
+
+def _known() -> set[str]:
+    return set(vocabulary.text_map("engine_dialect"))
+
+
+def test_the_pages_are_written_as_the_index_says() -> None:
+    assert set(NAMES) == set(engines.ENGINES)
+    assert len(ROWS) == 22
+    assert faults(_pages(), _site(), _known()) == []
+
+
+needs_pg = pytest.mark.skipif(not engines.PG_DSN, reason="FACT_PG_DSN is not set")
+
+
+def _on(engine: str, *values: object, name: str) -> object:
+    marks = needs_pg if engine == engines.POSTGRES else ()
+    return pytest.param(*values, id=f"{engine}-{name}", marks=marks)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        _on(engine, statement, name=statement.section.anchor)
+        for engine in NAMES
+        for statement in _statements(engine, _pages()[f"{engine}.md"])
+        if statement.mark == RUN
+    ],
+)
+def test_the_engine_returns_what_the_page_shows(statement: Statement) -> None:
+    *setup, sql = statement.sql
+    result = engines.run(statement.engine, sql, setup)
+    engines.check(statement.result or "", result, statement.where)
+
+
+# a setting the first section of the index names, the row it changes, and the result it gives
+SETTINGS = [
+    (engines.SQLITE, "PRAGMA foreign_keys=ON", "19", "error IntegrityError"),
+    (engines.SQLITE, "PRAGMA case_sensitive_like=ON", "16", "0"),
+    (engines.DUCKDB, "SET integer_division=true", "1", "0"),
+]
+
+
+@pytest.mark.parametrize(("engine", "setting", "row", "result"), SETTINGS)
+def test_a_setting_changes_the_row_the_index_names(
+    engine: str, setting: str, row: str, result: str
+) -> None:
+    pages = _pages()
+    says = "an error" if result.startswith("error") else f"return {result}"
+    assert re.search(rf"`{re.escape(setting)}` makes row {row} {says}\b", pages[INDEX])
+    (cells,) = [cells for cells in _table(pages[INDEX]) if cells[0] == row]
+    link = CELL.fullmatch(cells[2 + list(NAMES).index(engine)])
+    assert link is not None
+    (statement,) = [
+        s for s in _statements(engine, pages[link["page"]]) if s.section.anchor == link["anchor"]
+    ]
+    *setup, sql = statement.sql
+    assert engines.write(engines.run(engine, sql, [setting, *setup])) == result != statement.result
+
+
+# --- a page that is wrong is seen --------------------------------------------------------------
+
+LITE, PG, DUCK = PAGES[1:]
+UNMARKED = "\n## One more\n\n- In factmodel: not handled.\n"
+TABLE_END = "\n\n## The engines"
+# page, what stands there, what is written instead, what is said
+WRONG: dict[str, tuple[str, str, str, str]] = {
+    "a page out of the navigation": ("mkdocs.yml", f"{FOLDER}/{PG}", "docs/faq.md", f"no {PG}"),
+    "a cell that links no heading": (
+        INDEX,
+        f"{DUCK}#whole-number-division)",
+        f"{DUCK}#nope)",
+        "row 1:",
+    ),
+    "a cell with another result": (INDEX, f"[0.5]({DUCK}", f"[0]({DUCK}", "row 1:"),
+    "a cell that ends with a break": (INDEX, f"[0.5]({DUCK}", f"[0.5<br>]({DUCK}", "row 1:"),
+    "three rows as three columns": (
+        INDEX,
+        f"[1<br>2<br>NULL]({PG}",
+        f"[1, 2, NULL]({PG}",
+        "row 13a:",
+    ),
+    "a break and a comma": (INDEX, f"[1<br>2<br>NULL]({PG}", f"[1<br>2, NULL]({PG}", "row 13a:"),
+    "a cell of another engine": (INDEX, f"[0.5]({DUCK}", f"[0]({LITE}", "row 1:"),
+    "a row that is gone": (INDEX, "\n| 20 |", "\n| 22 |", "no row 20"),
+    "a row that stands twice": (INDEX, "\n| 20 |", "\n| 19 |", "row 19 stands twice"),
+    "a quote that is not in the SQL": (INDEX, "`7 % 0`", "`8 % 0`", "'8 % 0' is not in the SQL"),
+    "a second table": (
+        INDEX,
+        TABLE_END,
+        f"\n\n| a | b |\n| --- | --- |{TABLE_END}",
+        "not one table",
+    ),
+    "SQL in the index": (
+        INDEX,
+        TABLE_END,
+        f"\n\n```sql\nSELECT 1\n```{TABLE_END}",
+        "SQL stands on",
+    ),
+    "an engine that is no engine": (INDEX, "- `oracle`:", "- `exasol`:", "exasol is no engine"),
+    "a result for an engine nobody ran": (
+        INDEX,
+        "- `mysql`: `not verified`",
+        "- `mysql`: 0",
+        "mysql says",
+    ),
+    "other SQL on one engine": (PG, "SELECT 7 % 0", "SELECT 8 % 0", "row 12a: the engines do not"),
+    "a result and no SQL": (PG, "```sql\nSELECT 7 % 0\n```\n", "", "without SQL"),
+    "SQL and no result": (PG, "```text\nerror 42883\n```\n", "", "without a result"),
+    "no mark": (PG, "error 42883\n```\n\n- Mark: `run`", "error 42883\n```\n", "no mark"),
+    "two marks": (
+        PG,
+        "error 42883\n```\n\n",
+        "error 42883\n```\n\n- Mark: `not verified`\n",
+        "no mark",
+    ),
+    "a mark of its own": (
+        PG,
+        "error 42883\n```\n\n- Mark: `run`",
+        "error 42883\n```\n\n- Mark: `ran`",
+        "no mark",
+    ),
+    "documented without a link": (
+        PG,
+        "[Collation Support](https://www.postgresql.org/docs/16/collation.html), ",
+        "",
+        "no mark",
+    ),
+    "documented without a version": (PG, ", read for PostgreSQL 16", "", "no mark"),
+    "documented with a result": (
+        PG,
+        "- Mark: `documented`",
+        "```text\n'B'\n```\n\n- Mark: `documented`",
+        "no test runs",
+    ),
+    "SQL before the first statement": (
+        PG,
+        "\n## Whole-number division\n",
+        "\n```sql\nSELECT 1\n```\n\n## Whole-number division\n",
+        "outside a statement",
+    ),
+    "SQL with another fence": (
+        PG,
+        "```sql\nSELECT 7 % 0",
+        "~~~sql\nSELECT 7 % 0",
+        "a block that begins with",
+    ),
+    "a statement the index lacks": (
+        PG,
+        "\n## Whole-number division\n",
+        f"{UNMARKED}\n## Whole-number division\n",
+        "0 cells",
+    ),
+    "a test that is not there": (
+        DUCK,
+        "::test_duckdb_enforces_foreign_keys",
+        "::test_no_such",
+        "no test",
+    ),
+    "a heading that is not there": (
+        DUCK,
+        "VOCABULARY.md#access-modes",
+        "VOCABULARY.md#no-such-heading",
+        "no heading",
+    ),
+    "a record that is not there": (
+        PG,
+        "D-048-postgresql-names-in-lower-case.md",
+        "D-048-names.md",
+        "no file",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", WRONG)
+def test_a_page_that_is_wrong_is_seen(name: str) -> None:
+    page, old, new, said = WRONG[name]
+    texts = {**_pages(), "mkdocs.yml": _site()}
+    assert old in texts[page]
+    texts[page] = texts[page].replace(old, new, 1)
+    site = texts.pop("mkdocs.yml")
+    assert any(said in fault for fault in faults(texts, site, _known()))
+
+
+def test_one_of_the_rows_that_no_test_runs_is_seen() -> None:
+    """Also when the page and the index agree, and when the index has one row more."""
+    pages = _pages()
+    mark = "`documented`, [Functions](https://www.postgresql.org/docs/16/), read for PostgreSQL 16"
+    pages[PG] = pages[PG].replace(
+        "Result:\n\n```text\nerror 42883\n```\n\n- Mark: `run`", f"- Mark: {mark}"
+    )
+    pages[INDEX] = pages[INDEX].replace(f"[error 42883]({PG}", f"[documented]({PG}")
+    assert faults(pages, _site(), _known()) == [
+        f"{INDEX}, row 5: the statement of {engines.POSTGRES} is not marked run"
+    ]
+
+
+def test_an_engine_added_to_the_vocabulary_is_asked_for() -> None:
+    assert faults(_pages(), _site(), _known() | {"exasol"}) == [
+        f"{INDEX}: the engine exasol is not named"
+    ]
+
+
+# --- the comparison ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "result"),
+    [
+        ("0", [(0.5,)]),
+        ("1", [(1.0,)]),
+        ("0.14", [("0.14",)]),
+        ("2\n1", [(1,), (2,)]),
+        ("1, 2", [(1,), (2,)]),
+        ("error 22012", engines.Failed("22P02")),
+        ("NULL", []),
+    ],
+)
+def test_another_result_is_not_the_one_shown(text: str, result: engines.Result) -> None:
+    with pytest.raises(AssertionError, match="here: the engine returns"):
+        engines.check(text, result, "here")
+
+
+@pytest.mark.parametrize("value", ["a|b", "a\nb", "a<br>b"])
+def test_a_text_that_no_cell_can_hold_is_refused(value: str) -> None:
+    with pytest.raises(engines.NotWritten, match="does not fit"):
+        engines.check(f"'{value}'", [(value,)], "here")
+
+
+@pytest.mark.parametrize("engine", [_on(engine, engine, name="setup") for engine in NAMES])
+def test_a_setup_that_fails_is_no_result(engine: str) -> None:
+    with pytest.raises(engines.SetupFailed):
+        engines.run(engine, "SELECT 1", ["CREATE TABLE a (b INTEGER)", "SELECT nothing FROM a"])

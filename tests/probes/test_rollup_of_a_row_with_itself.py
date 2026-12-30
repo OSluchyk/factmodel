@@ -5,6 +5,7 @@ hierarchy. Where the parent code is in a column of its own, or in another table,
 the join became the same field: each row was joined to itself, and every parent was ``exact``.
 """
 
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -16,7 +17,7 @@ import sqlglot
 from factmodel.adapters.sql import measure
 from factmodel.io.yaml_strict import load
 from factmodel.model import joins, same_code
-from factmodel.probes import GENERATED_HEADER, build
+from factmodel.probes import GENERATED_HEADER, build, probe_id
 from tests import test_status_measurement as measured
 from tests.gate.test_layers import _edit
 
@@ -226,6 +227,55 @@ def test_a_probe_written_by_hand_is_kept_and_counted(
     assert f"skipped {hierarchy}" not in out
     assert probe.read_text(encoding="utf-8") == text
     assert _element(root, hierarchy) == "not run"
+
+
+LONG = "average_annual_employment_of_private_owners"
+
+
+@pytest.mark.parametrize(
+    ("measure", "hierarchy", "expected"),
+    [
+        ("employment", "areas.class_", "rollup-employment-areas-class"),
+        ("employment", "areas.class_-_", "rollup-employment-areas-class"),
+        ("avg_pay", "areas.in_state", "rollup-avg-pay-areas-in-state"),
+        ("avg_", "areas.a__b", "rollup-avg--areas-a--b"),
+        ("m" * 36, "areas.in-state-of-us_", f"rollup-{'m' * 36}-areas-in-state-of-us"),
+        (LONG, "employment.in-area_", None),
+        ("m" * 41, "areas.x_____in-state", None),
+    ],
+)
+def test_the_id_of_a_rollup_is_made_as_the_vocabulary_says(
+    measure: str, hierarchy: str, expected: str | None
+) -> None:
+    text = f"rollup-{measure}-{hierarchy.replace('.', '-')}"
+    made = text.rstrip("_-")
+    if len(made) > 64:
+        made = f"{made[:55].rstrip('_-')}-{hashlib.sha1(text.encode()).hexdigest()[:8]}"
+    made = made.replace("_", "-")
+    assert expected in (None, made)
+    assert probe_id("rollup", measure, hierarchy.replace(".", "-")) == made
+
+
+def test_a_probe_written_by_hand_for_a_key_that_ends_in_an_underscore(tmp_path: Path) -> None:
+    root = _with_rollup(tmp_path, "areas.in-state", IN_A_COLUMN)
+    _edit(root, "key: in-state", "key: class_", AREAS)
+    _edit(root, "areas.in-state", "areas.class_", measured.LAYER)
+    other = root / "probes" / "rollup-employment-areas-class-.yaml"
+    text = _old_probe(root, "areas.class").read_text(encoding="utf-8")
+    text = text.removeprefix(f"{GENERATED_HEADER}\n").replace(
+        "fact: areas.class", "fact: areas.class_"
+    )
+    right = _probe_file(root, "areas.class")
+    right.unlink()
+    other.write_text(text.replace(f"id: {right.stem}", f"id: {other.stem}"), encoding="utf-8")
+    assert f"  skipped areas.class_: {TWO_FIELDS}\n" in _generate(root)
+    assert _element(root, "areas.class_") == "no probe applies"
+    other.unlink()
+    right.write_text(text, encoding="utf-8")
+    out = _generate(root)
+    assert f"  kept probes/{right.name}: written by hand\n" in out
+    assert "skipped areas.class_" not in out
+    assert _element(root, "areas.class_") == "not run"
 
 
 def test_a_parent_computed_from_the_code_is_summed(tmp_path: Path) -> None:

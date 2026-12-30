@@ -253,7 +253,7 @@ class Built:
     def outcomes(self, item: str) -> tuple[str, str]:
         """What the local run and the script say of the item. Where the trace names a fault, they
         say so before the engine is asked, so the comparison is asked first. A reference that does
-        not pass it, as one that the engine refuses or that reads no row there, is no case."""
+        not pass it, such as one that the engine refuses or that reads no row there, is no case."""
         said = _said(self._comparison, item)
         assert said == "pass", f"{item} is no case on {self.engine}, its comparison gives [{said}]"
         local, script = self._runs

@@ -276,7 +276,7 @@ NULL
 ```
 
 - Mark: `run`
-- In factmodel: not handled.
+- In factmodel: `fact equivalence run` takes a reference that returns only `NULL` as one that read no row, which is no pass unless the item expects it ([D-043](../../decisions/D-043-a-reference-that-read-no-row.md)).
 
 ## Text compared with a number
 

@@ -376,16 +376,19 @@ def _faults_of_engines(index: str, known: set[str]) -> list[str]:
 
 def _faults_of_other_engines(page: str, text: str, known: set[str]) -> list[str]:
     """An engine that no test runs is named in the list of the index and nowhere else, so that no
-    words give a result for it. The names are those of the vocabulary and of sqlglot."""
-    names = {*known, *(dialect.value for dialect in Dialects), "sql server"} - {*NAMES, ""}
+    words give a result for it. The names are those of the vocabulary and of sqlglot, without
+    three that are words of plain English."""
+    names = {*known, *(dialect.value for dialect in Dialects), "sql server"}
+    names -= {*NAMES, "", "drill", "fabric", "materialize"}
     engine = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(names)))})\b", re.IGNORECASE)
-    parts = re.split(r"(?m)^(?=## )", text)
-    if page == INDEX:
-        parts = [ENTRY.sub("", p) if p.startswith("## The engines\n") else p for p in parts]
-    return [
-        f"{page}: {name} is named outside the list of engines"
-        for name in engine.findall("".join(parts))
-    ]
+    words, in_list = [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            in_list = page == INDEX and line == "## The engines"
+        if not (in_list and ENTRY.fullmatch(line)):
+            words.append(line)
+    found = engine.findall(" ".join(words))
+    return [f"{page}: {name} is named outside the list of engines" for name in found]
 
 
 def faults(pages: Mapping[str, str], site: str, known: set[str]) -> list[str]:
@@ -689,6 +692,12 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         "\n## The differences\n",
         "\n## Other engines\n\n- `mysql`: 0.5\n\n## The differences\n",
         "mysql is named outside",
+    ),
+    "an engine in the words before the list": (
+        INDEX,
+        "\nThe engines.\n",
+        "\nOne more - `exasol`: 0.5\n",
+        "exasol is named outside",
     ),
     "an engine in a section after the list": (
         INDEX,

@@ -9,6 +9,7 @@ from typing import Any
 from factmodel.adapters.export import (
     Rows,
     fk_enforced,
+    schema_of,
     standard_constraints,
     standard_fields,
     standard_queries,
@@ -44,6 +45,6 @@ def extras(table: str, columns: list[dict[str, Any]], rows: Rows, obj: dict[str,
 
 
 def export_queries(source: Source) -> dict[str, str]:
-    queries = standard_queries("information_schema.", source.location or "public")
+    queries = standard_queries("information_schema.", schema_of(source) or "public")
     queries["COLUMNS"] = queries["COLUMNS"].replace("data_type FROM", "data_type, udt_name FROM")
     return queries

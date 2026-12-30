@@ -109,6 +109,12 @@ def yes(value: Any) -> bool:
     return str(value).strip().upper() in ("YES", "TRUE", "1")
 
 
+def schema_of(source: Source) -> str | None:
+    """The schema a source reads, the last part of its location: ``s`` of ``db.s``. The queries
+    ask for it and the read keeps it, so both take it from here."""
+    return source.location.split(".")[-1] if source.location else None
+
+
 def _schema_filter(rows: Rows, schema: str | None) -> Rows:
     if schema is None:
         return rows
@@ -250,8 +256,7 @@ def build(
     """A snapshot from standard rows, after the flavour adds what its engine has."""
     engine = source.engine or "generic"
     module = flavour_module or flavour(source.engine)
-    schema = source.location.split(".")[-1] if source.location else None
-    rows = _schema_filter(rows, schema)
+    rows = _schema_filter(rows, schema_of(source))
     enforced = module.enforced(engine)
     one_schema_each(rows["TABLES"], "set location to the schema to read")
     objects = []

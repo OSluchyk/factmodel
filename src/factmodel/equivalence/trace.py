@@ -561,7 +561,7 @@ def _unknown_functions(node: exp.Expr) -> Iterator[exp.Expr]:
 
 
 # in the name of an aggregate an engine has of its own, such as json_group_array and COUNT_BIG
-_AGGREGATE_NAME = re.compile("agg|avg|collect|count|group|list|sum")
+_AGGREGATE_NAME = re.compile(r"agg|(^|_)(avg|collect|count|group|list|sum)(_|$)")
 
 
 def _may_aggregate(node: exp.Expr) -> Iterator[exp.Expr]:
@@ -994,7 +994,9 @@ def _names_in(rule: str | None) -> set[str] | None:
         tree = sqlglot.parse_one(rule) if rule else None
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return None
-    return {n.name.lower() for n in tree.find_all(exp.Identifier)} if tree is not None else set()
+    if tree is None or isinstance(tree, exp.Command):  # a text in words, such as "call it ..."
+        return None if rule else set()
+    return {n.name.lower() for n in tree.find_all(exp.Identifier)}
 
 
 def _over_distinct(node: exp.Expr) -> bool:
@@ -1261,7 +1263,19 @@ def _parts(select: exp.Select, node: exp.Expr | None = None) -> list[exp.Expr] |
         return None
     if any(isinstance(e, exp.Rollup | exp.Cube | exp.GroupingSets) for e in group.expressions):
         return None
+    if any(_is_ordinal(e) for e in group.expressions):
+        raise CannotTell
     return list(group.expressions)
+
+
+def _is_ordinal(term: exp.Expr) -> bool:
+    """Whether a term of a GROUP BY still names an output by its number, as ``(1)`` does and as
+    ``1`` does in a text with a column the model lacks. What it reads is not known."""
+    while isinstance(term, exp.Paren | exp.Collate):
+        term = term.this
+    if isinstance(term, exp.Tuple):
+        return any(_is_ordinal(e) for e in term.expressions)
+    return isinstance(term, exp.Literal) and not term.is_string
 
 
 def _repeated_distinct(scopes: list[Scope], names: _Names, layer: Layer, model: Model) -> set[str]:
@@ -1359,6 +1373,7 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
         return set()
     equal, cardinality = joins
     read: set[Picked] = set()  # what the conditions and the groups may pick one row by
+    chosen = list(group)
     try:
         for condition in asked:
             pair = rows.pair(condition.node)
@@ -1369,11 +1384,12 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
             if not _only_filters(rows, condition):
                 return set()
             read |= rows.keys_of(_columns(condition.node))
+            if not isinstance(condition.node, exp.Coalesce | exp.Nullif):
+                chosen.append(condition.node)
         read |= rows.keys_of(c for g in group for c in _columns(g))
     except CannotTell:
         return set()
-    chosen = [a.node for a in asked if not isinstance(a.node, exp.Coalesce | exp.Nullif)]
-    chosen_by = {(c.table, c.name.lower()) for n in [*chosen, *group] for c in _columns(n)}
+    chosen_by = {(c.table, c.name.lower()) for n in chosen for c in _columns(n)}
 
     def right(measure: Measure, node: exp.Expr) -> bool:
         grain, kind, beside = measure.grain.entity, _kind(node), _beside(node)
@@ -1418,7 +1434,10 @@ def _group_columns(select: exp.Select) -> list[exp.Expr]:
     found: list[exp.Expr] = [
         e for e in group.expressions if not isinstance(e, exp.Rollup | exp.Cube | exp.GroupingSets)
     ]
-    for more in group.find_all(exp.Rollup, exp.Cube, exp.GroupingSets):
+    sets = list(group.find_all(exp.Rollup, exp.Cube, exp.GroupingSets))
+    if any(_is_ordinal(e) for e in [*found, *(e for more in sets for e in more.expressions)]):
+        raise CannotTell
+    for more in sets:
         found += _columns(more)
     return found
 

@@ -487,7 +487,7 @@ def copy(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return chinook(tmp_path_factory.mktemp("distinct"))[0]
 
 
-# the measure, and the text; G, K, M, N, L, R and T are the forms the record names
+# the measure, and the text; a letter and a number only keep a name short
 OVER_DISTINCT = {
     "R1": (SUM, f"{D} {J}"),
     "R2": (AVG, f"SELECT AVG(DISTINCT i.Total) AS value {J}"),
@@ -606,6 +606,14 @@ RIGHT_OVER_DISTINCT = {
         "WINDOW v AS (PARTITION BY i.InvoiceId), w AS (v)",
     ),
     "one invoice, by the column of the outer join": (SUM, f"{D} {LJ} WHERE l.InvoiceId = 1"),
+    "each invoice, by an ordinal in parentheses": (
+        SUM,
+        f"SELECT i.InvoiceId, SUM(DISTINCT i.Total) {J} GROUP BY (1)",
+    ),
+    "each invoice, by an ordinal beside a column the model lacks": (
+        SUM,
+        f"SELECT i.InvoiceId, SUM(DISTINCT i.Total) {J} WHERE l.Discount = 0 GROUP BY 1",
+    ),
 }
 PASSED_ON = {
     "T1": (SUM, _cte(J, columns="i.Total AS b, l.UnitPrice AS v")),
@@ -676,6 +684,17 @@ PASSED_ON = {
         "(InvoiceId)) SELECT InvoiceId, SUM(Total) FROM x GROUP BY InvoiceId",
     ),
     "a total of all groups": (SUM, _of("c, SUM(b)", "GROUP BY ROLLUP (c)")),
+    "by a function named almost like an aggregate": (
+        SUM,
+        _cte(J, "SUM(b)", "i.Total AS b, country_name(i.BillingCountry) AS n"),
+    ),
+    "an average of what the join compares": (("invoice.InvoiceId", "avg"), _of("AVG(id)")),
+    "by the line's column that an outer join compares with a key": (
+        SUM,
+        "WITH x AS (SELECT i.Total AS b, l.TrackId AS track "
+        f"{J} LEFT JOIN track AS t ON t.TrackId = l.TrackId) SELECT track, SUM(b) FROM x "
+        "GROUP BY track",
+    ),
 }
 # HAVING, an output and a group: each leaves or gives a sum that the join does not change
 NAMES_A_LINE = [
@@ -848,6 +867,28 @@ NOT_ONLY_REPEATED = {
     "a formula of an average": (("AVG(invoice.Total)", "none"), _of("AVG(b)")),
     "divided by about the lines": (SUM, _of("SUM(b) / APPROX_COUNT_DISTINCT(line)")),
     "P4 by an ordinal": (SUM, _of("'L-' || line AS key, SUM(b) AS value", "GROUP BY 1")),
+    "P4 by an ordinal in parentheses": (SUM, _of("'L-' || line, SUM(b)", "GROUP BY (1)")),
+    "P4 by two ordinals": (SUM, _of("line, c, SUM(b)", "GROUP BY (1, 2)")),
+    "P4 by a set of ordinals": (SUM, _of("line, SUM(b)", "GROUP BY GROUPING SETS ((1))")),
+    "P4 by an ordinal, beside a column the model lacks": (
+        SUM,
+        "WITH x AS (SELECT i.Total AS b, l.InvoiceLineId AS line, l.Discount AS d "
+        f"{J}) SELECT 'L-' || line AS key, SUM(b) AS value FROM x GROUP BY 1",
+    ),
+    "each invoice on average, by an ordinal in parentheses": (
+        AVG,
+        _of("id, AVG(b)", "GROUP BY (1)"),
+    ),
+    "by all that is no aggregate": (SUM, _of("line, SUM(b)", "GROUP BY ALL")),
+    "each line, with a total": (SUM, _of("line, SUM(b)", "GROUP BY ROLLUP (line)")),
+    "columns under other names": (
+        SUM,
+        "WITH x AS (SELECT i.Total AS b, l.InvoiceLineId AS line, l.UnitPrice AS p "
+        f"{J}) SELECT SUM(b) FROM x AS y(b, p, line) WHERE p = 1",
+    ),
+    "a table the model lacks": (SUM, _cte(f"{J} CROSS JOIN no_such_table AS z")),
+    "a window beside the sum": (SUM, _of("SUM(b), ROW_NUMBER() OVER ()")),
+    "a count of the amounts": (("invoice.Total", "count"), _of("COUNT(b)")),
     "P4 by an alias": (SUM, _of("'L-' || line AS key, SUM(b) AS value", "GROUP BY key")),
     "limit L10": (SUM, _of("SUM(b) / COUNT(DISTINCT id) AS value")),
     "limit: a formula by its customers": (
@@ -1045,6 +1086,7 @@ def test_the_current_row_rule_keeps_one_version(tmp_path: Path) -> None:
         ("`Quantity` = 1", "l.Quantity = 1"),
         ("the row with Quantity = 1", "l.Quantity = 1"),
         ("latest Quantity", "l.Quantity = 1"),
+        ("call it current when Quantity = 1", "l.Quantity = 1"),
     ],
 )
 def test_a_current_row_rule_by_a_nested_field_or_in_other_words(

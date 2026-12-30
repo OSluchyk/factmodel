@@ -99,6 +99,8 @@ class Flat:
             source = sources.get(alias)
             if source is None or alias in rows.aliases or holder.args.get("using"):
                 raise CannotTell
+            if holder.this.alias_column_names:  # y(a, b): other names for the columns
+                raise CannotTell
             # this join leaves the new side empty, a later one what stands before it
             left_out = outer | ({numbers[n]} if _side(holder) in ("LEFT", "FULL") else set())
             left_out |= {

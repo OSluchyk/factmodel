@@ -9,6 +9,8 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
+from factmodel.equivalence import remainder
+
 
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     """Parse neutral SQL and replace each table named by an entity id with its physical name."""
@@ -114,9 +116,11 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
 
 
 def render(tree: exp.Expr, dialect: str) -> str:
-    if dialect == "sqlite":
+    if dialect in ("sqlite", "postgres"):
         tree = tree.copy()
-        _cast_divided_to_real(tree)
+        if dialect == "sqlite":
+            _cast_divided_to_real(tree)
+        remainder.keep_fractions(tree, dialect)
     return tree.sql(dialect=dialect, identify=True)
 
 

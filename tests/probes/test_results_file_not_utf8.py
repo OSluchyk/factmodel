@@ -77,6 +77,16 @@ def test_a_results_file_that_is_not_utf8_is_named_and_nothing_is_written(
     assert not changed
 
 
+def test_the_file_is_named_by_the_path_as_given(
+    model: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "r.jsonl").write_bytes(NOT_UTF8["header"])
+    monkeypatch.chdir(tmp_path)
+    done = CliRunner().invoke(app, ["probe", "intake", "--root", str(model), "r.jsonl"])
+    assert done.exit_code == 1
+    assert done.stderr == "r.jsonl: not UTF-8 text, so not a results file\n"
+
+
 def test_a_character_outside_ascii_is_taken_as_utf8(model: Path, tmp_path: Path) -> None:
     done, _, changed = _intake(model, tmp_path, _lines(HEADER, FAILED, MEASURED[1]))
     assert done.exit_code == 0, done.output

@@ -35,11 +35,12 @@ the join that would repeat the rows of a measure's grain (D-029).
 import re
 from collections.abc import Set
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from typing import Any
 
 import sqlglot
 from sqlglot import Token, TokenType, exp
-from sqlglot.errors import ParseError
+from sqlglot.errors import ErrorLevel, ParseError, SqlglotError
 from sqlglot.parser import Parser
 
 from factmodel import probes, status, vocabulary
@@ -96,6 +97,11 @@ AFTER_A_DIVISOR = {
 }
 OPENS = {TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.L_BRACE, TokenType.CASE}
 CLOSES = {TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.R_BRACE, TokenType.END}
+BRACKETS = {
+    TokenType.L_PAREN: TokenType.R_PAREN,
+    TokenType.L_BRACKET: TokenType.R_BRACKET,
+    TokenType.L_BRACE: TokenType.R_BRACE,
+}
 NO_END = (
     "the export does not find where a divisor in it ends, and PostgreSQL would drop the fraction; "
     "write parentheses around each division and around its divisor"
@@ -331,70 +337,92 @@ def _argument(text: str) -> str:
     A cast has none, so that ``_keeps_its_text`` sees it. A line break ends a comment."""
     text = text.strip() + ("\n" if "--" in text else "")
     # in parentheses no name is read as the start of a statement
-    tree = sqlglot.parse_one(f"({text})")
-    whole = isinstance(tree.this, (exp.Column, exp.Literal, exp.Paren, exp.Cast))
-    return text if isinstance(tree, exp.Paren) and whole else f"({text})"
+    side = sqlglot.parse_one(f"({text})").this
+    whole = isinstance(side, (exp.Column, exp.Literal, exp.Paren, exp.Cast))
+    return text if whole else f"({text})"
 
 
-def _last_call(text: str) -> tuple[str, str, str, str] | None:
-    """The text before the last ``SAFE_DIVIDE``, its two arguments and the text after it, or None
-    where there is none. Of calls inside one another the last is the innermost. A name beside a
-    point is an entity, a field or a function of a schema, also where it is a keyword."""
+def _last_call(text: str) -> tuple[str, list[str], str] | None:
+    """The text before the last ``SAFE_DIVIDE``, its arguments and the text after it, or None where
+    there is none. Of calls inside one another the last is the innermost."""
     tokens = sqlglot.tokenize(text)
-    dots = {i for i, token in enumerate(tokens) if token.token_type == TokenType.DOT}
-    kinds = [
-        TokenType.VAR if {i - 1, i + 1} & dots else token.token_type
-        for i, token in enumerate(tokens)
-    ]
     for at in range(len(tokens) - 2, -1, -1):
-        named = kinds[at] in (TokenType.VAR, TokenType.IDENTIFIER) and at - 1 not in dots
-        if not named or tokens[at].text.upper() != "SAFE_DIVIDE":
+        name, after = tokens[at], tokens[at + 1]
+        if name.text.upper() != "SAFE_DIVIDE" or after.token_type != TokenType.L_PAREN:
             continue
-        if kinds[at + 1] != TokenType.L_PAREN:
+        if name.token_type not in (TokenType.VAR, TokenType.IDENTIFIER):  # a text
             continue
-        depth, cuts = 0, [tokens[at + 1].start]
-        for token, kind in zip(tokens[at + 1 :], kinds[at + 1 :], strict=True):
-            depth += (kind in OPENS) - (kind in CLOSES)
-            if depth == 0 or (depth == 1 and kind == TokenType.COMMA):
+        if at and tokens[at - 1].token_type == TokenType.DOT:  # a function of a schema
+            continue
+        depth, cuts = 0, [after.start]
+        for token in tokens[at + 1 :]:
+            depth += (token.token_type in BRACKETS) - (token.token_type in BRACKETS.values())
+            if depth == 0 or (depth == 1 and token.token_type == TokenType.COMMA):
                 cuts.append(token.start)
             if depth == 0:
                 break
-        if len(cuts) < 3:
-            raise ParseError(f"no two arguments in {text}")
-        # sqlglot takes a comma after the second argument
-        start, comma, stop, end = cuts[0], cuts[1], cuts[2], cuts[-1]
-        after = text[end + 1 :]
-        before = text[: tokens[at].start]
-        return before, text[start + 1 : comma], text[comma + 1 : stop], after
+        found = [text[start + 1 : end] for start, end in pairwise(cuts)]
+        # sqlglot reads over a comma with nothing beside it
+        arguments = [argument for argument in found if argument.strip()]
+        return text[: name.start], arguments, text[cuts[-1] + 1 :]
+    return None
+
+
+def _run_as(text: str, read: str | None, engine: str) -> str:
+    """The text as sqlglot reads it in a dialect, None for that of a layer, written for an engine.
+    ``_with_fractions`` answers for a division, so here each is the same."""
+    tree = exp.Paren(this=sqlglot.parse_one(text, dialect=read))
+    for node in list(tree.find_all(exp.Div, exp.Is)):
+        if isinstance(node, exp.Div):
+            node.set("typed", False)
+            node.set("safe", False)
+        elif node.args.get("negate"):  # x IS NOT NULL is NOT x IS NULL
+            node.replace(exp.Not(this=exp.Is(this=node.this, expression=node.expression)))
+    written: str = tree.this.sql(engine, comments=False, unsupported_level=ErrorLevel.IGNORE)
+    return written
+
+
+def _read_otherwise(text: str) -> str | None:
+    """Why PostgreSQL or DuckDB would read the text of a filter in another way than the layer, as
+    ``^``, which is an exclusive or in a layer and a power there, or None."""
+    for start, end, owner, field in reversed(joins.predicate(text).places):
+        name = exp.column(field, owner, quoted=True).sql()  # it may be a keyword
+        text = text[:start] + name + text[end:]
+    for engine, title in (("postgres", "PostgreSQL"), ("duckdb", "DuckDB")):
+        layer = _run_as(text, None, engine)
+        try:
+            same = _run_as(layer, engine, engine) == _run_as(text, engine, engine)
+        except SqlglotError:
+            same = False
+        if not same:
+            return (
+                f"{title} reads its text in another way than the layer, which runs there as "
+                f"{layer}; write it in a form that means the same in both"
+            )
     return None
 
 
 def _text_with_guards(text: str) -> str:
     """The text with each ``SAFE_DIVIDE(a, b)`` as the ``CASE`` that a measure gets, and the rest
     as it is written. ``_Refused`` where the arguments of a call are not found, and where an engine
-    reads an operator beside the call as another one: with the call in it the filter ran on neither
-    engine, and it must not run now and keep other rows than the layer."""
-    tree = sqlglot.parse_one(text)
-    if tree.find(exp.SafeDivide) is None:
+    reads the rest in another way than the layer: with the call in it the filter ran on neither
+    engine, and it must not run now and keep other rows."""
+    if sqlglot.parse_one(text).find(exp.SafeDivide) is None:
         return text
-    for other in tree.find_all(exp.BitwiseXor, exp.Bracket):
-        if isinstance(other, exp.Bracket) and all(key.is_string for key in other.expressions):
-            continue  # a key, not an index
-        raise _Refused(
-            f"{other.sql(comments=False)} has another meaning on PostgreSQL and DuckDB than in the "
-            "layer, where ^ is an exclusive or and an index counts from 0"
-        )
     try:
         while (parts := _last_call(text)) is not None:
-            before, a, b, after = parts
-            a, b = _argument(a), _argument(b)
-            space = " " if after[:1].isalnum() else ""  # as in SAFE_DIVIDE(a, b)IS NULL
-            text = f"{before}CASE WHEN {b} <> 0 THEN {a} / {b} ELSE NULL END{space}{after}"
-        left = sqlglot.parse_one(text).find(exp.SafeDivide)
-    except ParseError:
+            before, arguments, after = parts
+            if len(arguments) != 2:
+                raise _Refused(NO_CASE)
+            a, b = map(_argument, arguments)
+            case = f"CASE WHEN {b} <> 0 THEN {a} / {b} ELSE NULL END"
+            # a call may touch the word before it, where its name has quotes, and the one after it
+            text = f"{before}{' ' * before[-1:].isalnum()}{case}{' ' * after[:1].isalnum()}{after}"
+        why = _read_otherwise(text)
+    except (ParseError, joins.JoinError):
         raise _Refused(NO_CASE) from None
-    if left is not None:
-        raise _Refused(NO_CASE)
+    if why is not None:
+        raise _Refused(why)
     return text
 
 

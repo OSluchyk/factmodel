@@ -45,6 +45,12 @@ FILTERS: dict[str, tuple[int, int]] = {
     f"SAFE_DIVIDE({Q}, '2') > 1": (7, 6),
     f'"SAFE_DIVIDE"({Q}, {P}) > 0.5;': (5, 12),
     f"SAFE_DIVIDE({Q}, {P})IS NULL": (4, 0),
+    f'{Q} > 0 AND"SAFE_DIVIDE"({Q}, {P}) IS NOT NULL': (7, 22),
+    f"SAFE_DIVIDE({Q}, .5) > 5": (7, 6),
+    f"SAFE_DIVIDE({Q}, {P}) > 0.5 AND CAST({Q} AS NUMERIC) > 2": (3, 6),
+    f"SAFE_DIVIDE({Q}, {P}) > 0.5 AND [4, 5, 6][{Q}] IS NOT NULL".replace(
+        "[4, 5, 6]", "(ARRAY[4, 5, 6])"
+    ): (5, 12),
     f"SAFE_DIVIDE({Q}, {P},) > 0.5": (5, 12),
     f"SAFE_DIVIDE({Q}, {P}) > 0.5 AND 'SAFE_DIVIDE(1, 2)' <> ','": (5, 12),
 }
@@ -124,28 +130,44 @@ def test_a_function_of_a_schema_with_that_name_keeps_its_text(tmp_path: Path) ->
 @pytest.mark.parametrize(
     ("call", "written"),
     [
-        ("SAFE_DIVIDE(e.end, e.case)", "CASE WHEN e.case <> 0 THEN e.end / e.case ELSE NULL END"),
-        ("SAFE_DIVIDE(e.x, e.End)", "CASE WHEN e.End <> 0 THEN e.x / e.End ELSE NULL END"),
-        ("SAFE_DIVIDE(end.x, case.y)", "CASE WHEN case.y <> 0 THEN end.x / case.y ELSE NULL END"),
-        ("SAFE_DIVIDE(desc.x, kill.y)", "CASE WHEN kill.y <> 0 THEN desc.x / kill.y ELSE NULL END"),
         (
-            "SAFE_DIVIDE(CASE WHEN e.end > 1 THEN 1 ELSE 2 END, e.y)",
-            "CASE WHEN e.y <> 0 THEN (CASE WHEN e.end > 1 THEN 1 ELSE 2 END) / e.y ELSE NULL END",
+            "SAFE_DIVIDE(e.end, e.case)",
+            "CASE WHEN e.case <> 0 THEN e.end / (SIGN(1) * e.case) ELSE NULL END",
         ),
         (
-            "SAFE_DIVIDE(e.safe_divide, e.y)",
-            "CASE WHEN e.y <> 0 THEN e.safe_divide / e.y ELSE NULL END",
+            "SAFE_DIVIDE(CASE WHEN e.end > 1 THEN 1 ELSE 2 END, e.x)",
+            "CASE WHEN e.x <> 0 THEN (CASE WHEN e.end > 1 THEN 1 ELSE 2 END) / (SIGN(1) * e.x) "
+            "ELSE NULL END",
+        ),
+        (
+            "SAFE_DIVIDE(desc.x, kill.y)",
+            "CASE WHEN kill.y <> 0 THEN desc.x / (SIGN(1) * kill.y) ELSE NULL END",
+        ),
+        (
+            "SAFE_DIVIDE(e.safe_divide, e.x)",
+            "CASE WHEN e.x <> 0 THEN e.safe_divide / (SIGN(1) * e.x) ELSE NULL END",
         ),
     ],
 )
 def test_a_name_may_be_a_keyword(call: str, written: str) -> None:
-    assert dbt._text_with_guards(f"{call} > 1") == f"{written} > 1"
+    assert dbt._condition(f"{call} > 1") == f"{written} > 1"
 
 
-@pytest.mark.parametrize("beside", [f"{Q} ^ 2 = 0", "ARRAY[1, 2][1] = 2"])
-def test_an_operator_that_an_engine_reads_as_another_is_no_filter(
-    tmp_path: Path, beside: str
+@pytest.mark.parametrize(
+    ("beside", "engine"),
+    [
+        (f"{Q} ^ 2 = 0", "PostgreSQL"),
+        ("(ARRAY[1, 2])[1] = 2", "PostgreSQL"),
+        (f"CONCAT('a', NULLIF({Q}, 2)) IS NOT NULL", "PostgreSQL"),
+        (f"REGEXP_REPLACE('b1b', 'b', '') = CAST({Q} AS TEXT)", "PostgreSQL"),
+        (f"{Q} = 2 IS FALSE", "PostgreSQL"),
+        ("REGEXP_EXTRACT('a1', '[a-z]([0-9])', 1) = '1'", "DuckDB"),
+    ],
+)
+def test_a_filter_that_an_engine_reads_in_another_way_is_left_out(
+    tmp_path: Path, beside: str, engine: str
 ) -> None:
+    """With the call as it was the filter ran nowhere. Now it would run and keep other rows."""
     filters, notes = _exported(tmp_path, f"{DEAR} AND {beside}")
     assert filters == {}
-    assert "has another meaning on PostgreSQL and DuckDB than in the layer" in notes
+    assert f"a filter: {engine} reads its text in another way than the layer" in notes

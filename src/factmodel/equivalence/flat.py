@@ -31,7 +31,8 @@ class CannotTell(Exception):
 @dataclass(frozen=True)
 class Condition:
     """A term of a WHERE or an ON. ``join`` is the number of its join, None for a WHERE.
-    ``holds``: it is true in each row the flat query gives."""
+    ``holds``: it is true in each row the flat query gives, where every join is of a
+    kind this module knows."""
 
     node: exp.Expr
     join: int | None

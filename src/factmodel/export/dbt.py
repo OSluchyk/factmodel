@@ -325,9 +325,9 @@ def _text_with_fractions(text: str) -> str | None:
 def _condition(predicate: str) -> str:
     """The predicate with its divisions as the export writes them, or as it is where that changes
     nothing, so that it is read in one form: without its semicolon ``e.a+1 = e.b;`` would be an
-    equality of two fields. ``_Refused`` when no text is sure to keep it. An equality of
-    two fields stays as it is, for its names need not be SQL, and so does a predicate that is not
-    one condition, which does not run in a filter."""
+    equality of two fields. ``_Refused`` when no text is sure to keep it. An equality of two
+    fields stays as it is, for its names need not be SQL, and so does a predicate that is not one
+    condition, which does not run in a filter."""
     read = joins.predicate(predicate)
     if not read.one or not joins.parse(predicate, "predicate").expression:
         return predicate

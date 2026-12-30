@@ -588,6 +588,7 @@ def test_the_concept_under_applies_keeps_the_fraction(tmp_path: Path, engine: st
         (f"{Q}/2 = {P};", "{q}/(SIGN(1) * 2) = {p}"),
         (f"{Q} = {P}", "{q} = {p}"),
         (f"{Q} / 2 = {P}", "{q} / (SIGN(1) * 2) = {p}"),
+        (f"{Q}/2 = {P}", "{{{{ Dimension('invoice_line__quantity_2') }}}} = {p}"),
     ],
 )
 def test_a_semicolon_does_not_change_how_a_predicate_is_read(

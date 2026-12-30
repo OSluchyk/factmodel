@@ -1,6 +1,8 @@
 """``fact propose joins`` reads the pairs of ``drafts/<source>/keys.yaml``: a draft that is there
 and cannot be used ends the command with one line, and what it could use before it still can."""
 
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -17,10 +19,17 @@ NOT_YAML = {
     "repeated-key": (b"objects: []\nobjects: []\n", "line 2, column 1: "),
     "long-number": (b"n: " + b"9" * 5000 + b"\n", "line 1, column 4: "),
     # the YAML library ends these two in a KeyError and a TypeError of its own
+    "anchor-twice-then-tab": (b"a: &a 1\nb: &a 2\n\t- c\n", "line 3, column 1: "),
     "tag": (b"n: !!bool x\n", "the YAML reader fails on it"),
     "key-that-is-a-list": (b"? - {a: b}\n: c\n", "the YAML reader fails on it"),
 }
+# An anchor name used twice reads, and the YAML library warns of it in several lines.
+TWICE = b"objects:\n- &table\n  object: item\n- &table\n  object: nation\n"
 NOT_A_PROPOSAL = {
+    "anchor-twice-candidates-null": (
+        TWICE + b"  candidates:\n",
+        "`candidates` of entry 2 of `objects` is not a list",
+    ),
     "top-list": (b"- a\n", "the top level is not a mapping"),
     "top-text": (b"hello\n", "the top level is not a mapping"),
     "objects-number": (b"objects: 5\n", "`objects` is not a list"),
@@ -88,6 +97,31 @@ def test_joins_stop_on_a_keys_draft_that_cannot_be_used(
     keys.write_bytes(text)
     _stopped(_propose(root, "joins"), why)
     assert keys.read_bytes() == text and joins.read_bytes() == before
+
+
+def test_joins_print_one_line_beside_an_anchor_used_twice(tmp_path: Path, monkeypatch: Any) -> None:
+    """A process of its own: pytest takes the warnings of the test process, and typer's runner
+    does not see them. A draft that is used keeps its warning."""
+    root = _model(tmp_path, monkeypatch)
+    keys = root / "drafts" / "shop" / "keys.yaml"
+    keys.parent.mkdir(parents=True, exist_ok=True)
+
+    def run() -> Any:
+        code = "from factmodel.cli import app; app()"
+        args = ["propose", "joins", "--root", str(root), "--source", "shop"]
+        return subprocess.run(
+            [sys.executable, "-c", code, *args], capture_output=True, text=True, check=False
+        )
+
+    for text in (TWICE + b"  candidates:\n", b"a: &a 1\nb: &a 2\n\t- c\n"):
+        keys.write_bytes(text)
+        done = run()
+        assert (done.returncode, done.stdout) == (1, "")
+        (line,) = done.stderr.splitlines()
+        assert line.startswith("the keys draft drafts/shop/keys.yaml does not read: ")
+    keys.write_bytes(TWICE)
+    done = run()
+    assert done.returncode == 0 and done.stderr.count("ReusedAnchorWarning") == 1, done.stderr
 
 
 def test_joins_stop_on_a_keys_draft_that_cannot_be_opened(tmp_path: Path, monkeypatch: Any) -> None:

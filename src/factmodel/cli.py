@@ -2,6 +2,7 @@
 
 import json
 import time
+import warnings
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast
 
@@ -1254,7 +1255,8 @@ def _propose_setup(
 def _keys_draft(root: Path, source_id: str, snap: Snapshot) -> dict[str, list[list[Any]]]:
     """The candidate keys of the source's keys draft, none when there is no such file. A draft
     that cannot be used ends the command: a run that took it for absent would write a joins
-    draft without its pairs."""
+    draft without its pairs. The one line it prints then stands alone: what the YAML library
+    warns of on the way, such as an anchor used twice, is shown only for a draft that is used."""
     path = root / "drafts" / source_id / propose_module.KEYS_FILE
 
     def stop(why: str, error: Exception) -> NoReturn:
@@ -1266,7 +1268,8 @@ def _keys_draft(root: Path, source_id: str, snap: Snapshot) -> dict[str, list[li
         raise typer.Exit(1) from error
 
     try:
-        doc = load(path).data if path.is_file() else None
+        with warnings.catch_warnings(record=True) as warned:
+            doc = load(path).data if path.is_file() else None
     except YamlLoadError as error:
         said = f"line {error.line}, column {error.column}: {error.message}"
         stop(f"{said} (fix: {error.hint})", error)
@@ -1277,9 +1280,12 @@ def _keys_draft(root: Path, source_id: str, snap: Snapshot) -> dict[str, list[li
         stop("the YAML reader fails on it, check the tags and the keys", error)
     try:
         tables = [o.name for o in snap.objects if o.object_type == "table"]
-        return propose_module.keys_from_document(doc, tables)
+        keys = propose_module.keys_from_document(doc, tables)
     except propose_module.KeysDraftError as error:
         stop(str(error), error)
+    for w in warned:
+        warnings.showwarning(w.message, w.category, w.filename, w.lineno)
+    return keys
 
 
 def _stop_when_nothing_was_measured(

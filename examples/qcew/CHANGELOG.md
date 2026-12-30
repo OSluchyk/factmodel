@@ -2,6 +2,17 @@
 
 Newest first. Every entry says why, not only what.
 
+## 2026-12-29 - The over-the-year measure names its predicate
+
+**Why.** The layer could not say which predicate goes with `oty_employment_change`, so the consumer kept the pair in its code and the dbt export did not know of it: its metric counted a withheld change as 0. FactModel now has a key for it (`applies`, D-071, schemas 2.7.0).
+
+- `semantic/employment-wages/layer.yaml`: `oty_employment_change` says `applies: disclosed_oty`. The other measures that leave out withheld cells need no more than the default filters and name nothing.
+- `consumers/measure-sql/compile.py`: reads the predicate from the layer, and its own table is gone. It writes the same SQL as before for every request of the corpus. A predicate with an `OR` is put in parentheses, as it is written, so that it frees no row from the default filters and the request; no predicate of the layer has one today.
+- `registers/findings/F-0013.yaml`: resolved. The withheld change on a disclosed cell stays in the data; a layer can now say what to do with it.
+- `factmodel.yaml`: `schema_version` 2.7.0.
+- `.claude/skills/layer-build` and `model-lookup`: copied from the framework, which describes the key.
+- `equivalence/accepted.json`, `equivalence/last-run.json`: the run on the seed made and accepted again, because the layer and the consumer changed (D-027). The outcomes are the same: 40 pass, 3 error (the known gaps). The run on the published rows is not made again and is from before this change.
+
 ## 2026-12-29 - A cell with no record is no longer 0 establishments
 
 **Why.** A row with `disclosure_code` `-` is no record for its quarter (F-0002), and every measure column on it holds 0, the establishment count too. `establishments` returned that 0 with nothing beside it, so a consumer read it as a published count; 30 disclosed rows do hold a published 0.

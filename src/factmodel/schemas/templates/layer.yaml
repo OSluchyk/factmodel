@@ -221,6 +221,11 @@ $defs:
       companion:
         description: With suppressed exclude, the measure that counts the withheld cells.
         $ref: "#/$defs/slug"
+      applies:
+        description: >-
+          With suppressed exclude, the predicate concept of this layer that the measure applies
+          on top of the default filters of its grain entity (D-071).
+        $ref: "#/$defs/slug"
       rollups:
         description: >-
           Hierarchies the measure must add up over (D-020); fact probe generate writes a rollup

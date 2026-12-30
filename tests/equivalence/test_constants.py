@@ -1,7 +1,5 @@
-"""Which constants of a text are taken for two values (D-079). Two is said only where it holds for
-a column of any type: else a right reference would be an error."""
-
-from decimal import Decimal
+"""Which constants of a text are taken for two values (D-079). Two is said only where that
+is plain: else a right reference would be an error."""
 
 import pytest
 import sqlglot
@@ -12,7 +10,6 @@ TWO = [
     ("1", "2"),
     ("1", "(2)"),
     ("-1", "1"),
-    ("1", "1.5"),
     ("1", "'2'"),
     ("'1'", "'2'"),
     ("'10'", "'1000'"),
@@ -20,12 +17,21 @@ TWO = [
     ("'INV-1'", "'INV-22'"),
     ("N'A'", "N'B'"),
     ("'2024-01-01'", "'2024-02-01'"),
-    ("'2024-01-01'", "'2024-01-01 23:59:59'"),
-    ("'2024-01-01 10:00'", "'2024-01-01T11:00:00'"),
+    ("'2024-01-01'", "'2024-12-31 23:59:59.999'"),
+    ("'2024-01-01'", "'2024-12-31T23:59:59Z'"),
+    ("TIMESTAMPTZ '2024-01-01'", "TIMESTAMPTZ '2024-12-31'"),
+    ("CAST('2024-01-01' AS CHAR(80))", "'2024-12-31'"),
+    ("'2024-01'", "'2024-02'"),
+    ("'#1'", "'#2'"),
+    ("'A+'", "'A-'"),
+    ("'A-1'", "'A1'"),
+    ("'C#'", "'C++'"),
+    ("'Y'", "'N'"),
+    ("'true'", "'false'"),
     ("DATE '2024-01-01'", "DATE '2024-01-02'"),
     ("CAST('2024-01-01' AS TIMESTAMP(3))", "'2024-01-02'"),
     ("CAST(1 AS TEXT)", "CAST(2 AS TEXT)"),
-    ("CAST(1 AS INTEGER)", "CAST(2.7 AS INTEGER)"),
+    ("CAST(1 AS INTEGER)", "CAST(2 AS DECIMAL(10, 2))"),
     ("CAST('a' AS VARCHAR(3))", "CAST('b' AS VARCHAR(3))"),
     (
         "'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'::uuid",
@@ -64,6 +70,17 @@ NOT_SHOWN = [
     ("'2024-01-01 00:00:00 UTC'", "'2024-01-01 00:00:00+00'"),
     ("'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'", "'a0eebc999c0b4ef8bb6d6bb9bd380a11'"),
     ("'a'", "'A '"),
+    ("'Jos\u00e9'", "'JOSE'"),
+    ("'7A'", "'10B'"),
+    ("1", "'A'"),
+    ("1", "1.5"),
+    ("1.5", "2.5"),
+    ("1", "CAST(2.7 AS INTEGER)"),
+    ("'2024-01-01'", "'2024-01-01 23:59:59'"),
+    ("'2024-01-01 00:00'", "'2024-01-01T23:59:59.999'"),
+    ("'2024-01-01 24:00:00'", "'2024-01-02'"),
+    ("'2024-01-01 23:30:00+00'", "'2024-01-02 00:30:00+01'"),
+    ("'2024-02-30'", "'2024-03-01'"),
     ("'t'", "'true'"),
     ("TRUE", "'yes'"),
     ("1", "'0x1'"),
@@ -73,6 +90,8 @@ NOT_SHOWN = [
     ("16777216", "CAST(16777217 AS REAL)"),
     ("CAST(1 AS BOOLEAN)", "CAST(2 AS BOOLEAN)"),
     ("CAST(12 AS CHAR(1))", "CAST(13 AS CHAR(1))"),
+    ("CAST('ab' AS CHAR)", "CAST('ac' AS CHAR)"),
+    ("CAST(1 AS BIT)", "CAST(2 AS BIT)"),
     ("CAST('2024-01-01' AS VARCHAR(7))", "CAST('2024-01-15' AS VARCHAR(7))"),
     ("CAST('abcd' AS CHAR(3))", "'abc'"),
     ("CAST('2024-01-02 10:00' AS TIME)", "CAST('2024-01-01 10:00' AS TIME)"),
@@ -82,6 +101,7 @@ NOT_SHOWN = [
     ("1", "1 + 1"),
     ("1", "MIN(1, 2)"),
     ("CURRENT_DATE - 7", "CURRENT_DATE"),
+    (":a", ":a + 7"),
     ("-'1'", "1"),
     ("1e9999", "2"),
     ("uuid('a')", "uuid('b')"),
@@ -135,4 +155,9 @@ def test_a_function_that_gives_another_value_at_each_call(text: str, new: bool) 
 
 def test_a_long_text_of_digits_is_read_in_bounded_work() -> None:
     assert constants.may_be_one([_of(f"'{'1' * 200_000}x'"), _of("'2'")])
-    assert Decimal(1) == constants._value(_of("1"))
+
+
+def test_values_after_many_functions_are_found() -> None:
+    calls = [_of(f"abs({n})") for n in range(60)]
+    assert constants.may_be_one([*calls, _of("1")])
+    assert not constants.may_be_one([*calls, _of("1"), _of("2")])

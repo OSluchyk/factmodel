@@ -1,11 +1,13 @@
 """What a text shows of the constants in it: whether two of them may be one value, and whether an
 expression gives a new value each time it is read (D-079).
 
-Two constants are taken for two values only where the text shows it for a column of any type. What
-a function or an operator gives is never worked out here."""
+Two constants are taken for two values only where that is plain: two whole numbers, two days, two
+names. What a function or an operator gives is never worked out here."""
 
 import re
+import unicodedata
 from collections.abc import Sequence
+from datetime import date
 from decimal import Decimal
 from itertools import combinations
 
@@ -62,9 +64,10 @@ _VOLATILE_NAMES = {
 # what stands between the parentheses of a UUID(...): the parser leaves it out
 _ARGUMENT = "the argument of a UUID"
 _NUMBER = re.compile(r"[+-]?(\d{1,60}(\.\d{0,60})?|\.\d{1,60})([eE][+-]?\d{1,2})?", re.ASCII)
-_DATE = re.compile(r"\d{4}-\d\d-\d\d", re.ASCII)
-_DATE_TIME = re.compile(r"\d{4}-\d\d-\d\d[ T]\d\d:\d\d(:\d\d)?", re.ASCII)
-_BOOLEAN = {"t", "true", "y", "yes", "on", "f", "false", "n", "no", "off"}
+_DAY = re.compile(r"(\d{4}-\d\d-\d\d)(?:[ T](\d\d:.*))?", re.ASCII)
+_PLAIN_TIME = re.compile(r"([01]\d|2[0-3]):\d\d(:\d\d(\.\d+)?)?", re.ASCII)
+_UUID = re.compile(r"[0-9a-f]{32}", re.ASCII)
+_TRUE, _FALSE = {"t", "true", "y", "yes", "on"}, {"f", "false", "n", "no", "off"}
 # a FLOAT holds each whole number up to this one
 _EXACT = 2**24
 # how many different values of a list are compared with each other
@@ -129,32 +132,42 @@ def unnamed(node: exp.Expr) -> bool:
 
 
 def may_be_one(values: Sequence[exp.Expr]) -> bool:
-    """Whether these constants may all be one value: false only where the text shows two."""
+    """Whether these constants may all be one value: false where the text shows two."""
     if len(values) > 1 and any(is_volatile(v) or unnamed(v) for v in values):
         return False
-    different = list(dict.fromkeys(value.unnest() for value in values))[:_MOST]
-    return not any(_are_two(one, other) for one, other in combinations(different, 2))
+    shown = [v.unnest() for v in values if _is_shown(v)]
+    return not any(
+        _are_two(one, other) for one, other in combinations(list(dict.fromkeys(shown))[:_MOST], 2)
+    )
 
 
 # each is one value only with itself: another one may hold another value
 _BY_NAME = (exp.Column, exp.Parameter, exp.SessionParameter, exp.Placeholder, exp.Query)
 
 
+def _is_shown(node: exp.Expr) -> bool:
+    """Whether it is a whole number, a text, or one of ``_BY_NAME``, perhaps in a cast. What a
+    function or an operator gives, and any other literal, is not shown."""
+    inner, _ = _without_casts(node)
+    return isinstance(inner, _BY_NAME) or _value(inner) is not None
+
+
 def _are_two(one: exp.Expr, other: exp.Expr) -> bool:
-    """Whether the text shows two values. It does not for a function, an operator, a literal of
-    another kind than a decimal number or a plain text, or a cast that may drop a part."""
     (a, casts), (b, others) = _without_casts(one), _without_casts(other)
-    shown = [isinstance(n, _BY_NAME) or _value(n) is not None for n in (a, b)]
-    if not all(shown):
-        return False
     if isinstance(a, _BY_NAME) or isinstance(b, _BY_NAME):
         return a != b
     x, y, casts = _value(a), _value(b), [*casts, *others]
-    if isinstance(x, str) and isinstance(y, str) and not (_is_number(x) and _is_number(y)):
-        return _are_two_texts(x, y, casts)
-    if not all(isinstance(v, Decimal) or _is_number(v) for v in (x, y) if v is not None):
+    numbers = [_whole(v) if isinstance(v, str) else v for v in (x, y)]
+    if numbers[0] is not None and numbers[1] is not None:
+        return _are_two_numbers(numbers[0], numbers[1], casts)
+    if not isinstance(x, str) or not isinstance(y, str):
         return False  # a number beside a word
-    return _are_two_numbers(Decimal(x or 0), Decimal(y or 0), casts)
+    day, next_day = _day(x), _day(y)
+    if day is not None and next_day is not None:
+        return _are_two_days(day, next_day, casts)
+    if day is not None or next_day is not None:
+        return False
+    return _are_two_texts(x, y, casts)
 
 
 def _without_casts(node: exp.Expr) -> tuple[exp.Expr, list[exp.DataType]]:
@@ -165,73 +178,84 @@ def _without_casts(node: exp.Expr) -> tuple[exp.Expr, list[exp.DataType]]:
     return node, casts
 
 
-def _value(node: exp.Expr) -> Decimal | str | None:
-    """The value of a decimal number, with its sign, or of a plain text."""
+def _value(node: exp.Expr) -> int | str | None:
+    """The value of a whole number, with its sign, or of a plain text."""
     if isinstance(node, exp.Neg):
         value = _value(node.this.unnest())
-        return value.copy_negate() if isinstance(value, Decimal) else None
+        return -value if isinstance(value, int) else None
     if isinstance(node, exp.National):
         return node.name
     if isinstance(node, exp.Literal):
-        if node.is_string:
-            return node.name
-        return Decimal(node.name) if _is_number(node.name) else None
+        return node.name if node.is_string else _whole(node.name)
     return None
 
 
-def _is_number(text: str) -> bool:
-    return _NUMBER.fullmatch(text) is not None
+def _whole(text: str) -> int | None:
+    if _NUMBER.fullmatch(text) is None:
+        return None
+    number = Decimal(text)
+    return int(number) if number == number.to_integral_value() else None
 
 
-def _are_two_numbers(a: Decimal, b: Decimal, casts: Sequence[exp.DataType]) -> bool:
-    if not casts:
-        return a != b
-    known = (*exp.DataType.NUMERIC_TYPES, *exp.DataType.TEXT_TYPES)
-    if not all(to.is_type(*known) and not to.find(exp.Neg) for to in casts):
+def _are_two_numbers(a: int, b: int, casts: Sequence[exp.DataType]) -> bool:
+    if casts and max(abs(a), abs(b)) > _EXACT:
         return False
-    if any(to.is_type(*exp.DataType.TEXT_TYPES) and to.expressions for to in casts):
-        return False  # VARCHAR(1)
-    if max(abs(a), abs(b)) > _EXACT:
+    return a != b and all(
+        _keeps_a_text(to, 60) or (to.is_type(*exp.DataType.NUMERIC_TYPES) and not to.is_type("bit"))
+        for to in casts
+    )
+
+
+def _keeps_a_text(to: exp.DataType, length: int) -> bool:
+    """Whether a cast to this type keeps a text of this length as it is."""
+    if not to.is_type(*exp.DataType.TEXT_TYPES) or (to.is_type("char") and not to.expressions):
+        return False  # CHAR alone is CHAR(1)
+    sizes = [n.name for n in to.find_all(exp.Literal)]
+    return all(size.isdecimal() and int(size[:9]) >= length for size in sizes)
+
+
+def _day(text: str) -> tuple[date, bool] | None:
+    """The day a text begins with, and whether it is that day in each time zone and on each
+    clock: 24:00 is the next one."""
+    found = _DAY.fullmatch(text)
+    if found is None:
+        return None
+    try:
+        day = date.fromisoformat(found[1])
+    except ValueError:
+        return None
+    return day, found[2] is None or _PLAIN_TIME.fullmatch(found[2]) is not None
+
+
+def _are_two_days(
+    one: tuple[date, bool], other: tuple[date, bool], casts: Sequence[exp.DataType]
+) -> bool:
+    """Two times of one day are one value in a column of dates."""
+    dates = [t for t in exp.DataType.TEMPORAL_TYPES if t != exp.DType.TIME]
+    if not all(to.is_type(*dates) or _keeps_a_text(to, 60) for to in casts):
         return False
-    # a part after the point may be rounded or cut
-    return a != b if a % 1 == 0 == b % 1 else abs(a - b) > 1
+    return abs((one[0] - other[0]).days) > (0 if one[1] and other[1] else 1)
 
 
 def _are_two_texts(a: str, b: str, casts: Sequence[exp.DataType]) -> bool:
-    """Whether two texts are two values in a column of any type: two dates, or two texts of one
-    form, or two that begin with a letter."""
-    if _plain(a) == _plain(b):
-        return False  # by letter case, a space at the end or the hyphens of a UUID
-    if _DATE.fullmatch(a) or _DATE_TIME.fullmatch(a):
-        if not (_DATE.fullmatch(b) or _DATE_TIME.fullmatch(b)):
-            return False
-        if not all(to.is_type("date", "timestamp", "datetime", "text", "varchar") for to in casts):
-            return False
-        if any(to.is_type("text", "varchar") and to.expressions for to in casts):
-            return False
-        if any(to.is_type("date") for to in casts):
-            return a[:10] != b[:10]
-        return _moment(a) != _moment(b)
+    """Two UUIDs, two texts that begin with a letter, or two with the same characters but for
+    their digits. They are compared without letter case, accents and spaces at the end."""
     longest = max(len(a), len(b))
-    for to in casts:
-        lengths = [n.name for n in to.find_all(exp.Literal)]
-        if not to.is_type("uuid", *exp.DataType.TEXT_TYPES) or any(
-            not n.isdecimal() or int(n[:9]) < longest for n in lengths
-        ):
-            return False
-    if a[:1].isalpha() and b[:1].isalpha():
-        return not {a.casefold(), b.casefold()} <= _BOOLEAN
-    return _form(a) == _form(b)
+    if not all(to.is_type("uuid") or _keeps_a_text(to, longest) for to in casts):
+        return False
+    a, b = _folded(a), _folded(b)
+    ids = [_UUID.fullmatch(t.strip("{}").replace("-", "")) for t in (a, b)]
+    if ids[0] is not None and ids[1] is not None:
+        return ids[0][0] != ids[1][0]
+    if {a, b} <= _TRUE or {a, b} <= _FALSE or a == b:
+        return False
+    return (a[:1].isalpha() and b[:1].isalpha()) or _form(a) == _form(b)
 
 
-def _plain(text: str) -> str:
-    return "".join(c for c in text.casefold() if c.isalnum())
+def _folded(text: str) -> str:
+    parts = unicodedata.normalize("NFKD", text.casefold())
+    return "".join(c for c in parts if not unicodedata.combining(c)).rstrip()
 
 
 def _form(text: str) -> str:
-    return "".join("9" if c.isalnum() else c for c in text)
-
-
-def _moment(text: str) -> str:
-    text = text.replace("T", " ")
-    return text + " 00:00:00"[len(text) - 10 :]
+    return re.sub(r"\d", "9", text)

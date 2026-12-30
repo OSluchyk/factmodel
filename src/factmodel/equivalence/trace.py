@@ -1294,9 +1294,9 @@ class _FlatRows:
             shown = row.get(n.name.lower())
             if shown is None:
                 return exp.Anonymous(this="one of", expressions=[exp.Literal.string(n.sql())])
-            shown = shown.copy()
-            for asked in shown.find_all(exp.Placeholder):  # one ? however often it is read
-                asked.set("this", asked.this or n.sql())
+            shown, origin = shown.copy(), id(shown)  # one ? however often it is read
+            for n_th, asked in enumerate(shown.find_all(exp.Placeholder)):
+                asked.set("this", asked.this or f"{origin} {n_th}")
             return shown
 
         return node.transform(constant)

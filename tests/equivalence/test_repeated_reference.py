@@ -620,7 +620,6 @@ OVER_DISTINCT = {
         for held in [
             "BETWEEN 1 AND 2",
             "BETWEEN 1 AND (2)",
-            "BETWEEN 1.0 AND 1.5",
             "BETWEEN -1 AND 1",
             "BETWEEN '1' AND 2",
             "BETWEEN DATE '2024-01-01' AND DATE '2024-01-02'",
@@ -630,7 +629,7 @@ OVER_DISTINCT = {
             "IN (CAST(1 AS TEXT), CAST(2 AS TEXT))",
             "IN ('a'::uuid, 'b'::uuid)",
             "IN ('a'::varchar(3), 'b'::varchar(3))",
-            "BETWEEN 1 AND CAST(2.5 AS DECIMAL(10, 2))",
+            "BETWEEN 1 AND CAST(2 AS DECIMAL(10, 2))",
             "BETWEEN @a AND @b",
             "BETWEEN CAST('2024-01-01' AS TIMESTAMP(3)) AND CAST('2024-01-02' AS TIMESTAMP(3))",
             "BETWEEN N'A' AND N'B'",
@@ -642,7 +641,6 @@ OVER_DISTINCT = {
             "IN (:a, :b)",
             "BETWEEN :a AND :b",
             "BETWEEN ? AND ?",
-            "BETWEEN '2024-01-01' AND '2024-01-01 23:59:59'",
             "BETWEEN (SELECT abs(random()) % 2) AND (SELECT abs(random()) % 2)",
             "= pg_catalog.random()",
             "= pg_catalog.gen_random_uuid()",
@@ -738,6 +736,7 @@ RIGHT_OVER_DISTINCT = {
             "BETWEEN TIME '10:00' AND TIME '10:00:00'",
             "BETWEEN TIMESTAMP '2024-01-01 9:00' AND TIMESTAMP '2024-01-01 09:00'",
             "BETWEEN TRUE AND 'true'",
+            "BETWEEN '2024-01-01' AND '2024-01-01 23:59:59'",
             "BETWEEN CAST(1.2 AS INTEGER) AND CAST(1.4 AS INTEGER)",
             "IN ((1))",
             "IN (1, NULL)",
@@ -774,6 +773,10 @@ RIGHT_OVER_DISTINCT = {
             "BETWEEN date('now', '-7 day') AND date('now')",
             "BETWEEN 1 AND CAST(1.9 AS REAL)",
             "IN (X'01', X'02')",
+            "BETWEEN 1 AND 1.5",
+            "BETWEEN '2024-01-01 08:00' AND '2024-01-01 17:00'",
+            "BETWEEN :a AND :a + 7",
+            "IN (:ids)",
             "IN ('2024-01-01', '20240101')",
         ]
     },
@@ -789,6 +792,11 @@ RIGHT_OVER_DISTINCT = {
     "one invoice, by one value of a joined row twice": (
         SUM,
         f"WITH p AS (SELECT ? AS n) {D} {J} CROSS JOIN p WHERE i.InvoiceId BETWEEN p.n AND p.n",
+    ),
+    "one invoice, by one value of a row joined twice": (
+        SUM,
+        f"WITH p AS (SELECT ? AS n) {D} {J} CROSS JOIN p CROSS JOIN p AS q "
+        "WHERE i.InvoiceId BETWEEN p.n AND q.n",
     ),
     "one invoice, by a list with a NULL of a joined row": (
         SUM,

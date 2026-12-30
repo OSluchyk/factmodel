@@ -14,6 +14,8 @@ import sqlglot
 from sqlglot import TokenType, exp
 from sqlglot.errors import ParseError, TokenError
 
+from factmodel.model.same_code import joins_a_code_to_itself
+
 _SIDE = r"[^\s=]+\.[^\s=]+"
 EQUALITY = re.compile(rf"^{_SIDE} = {_SIDE}( AND {_SIDE} = {_SIDE})*$")
 # what a literal or a call holds, a quote, a parenthesis or a number with a point, and a semicolon
@@ -262,6 +264,35 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
     if compared:
         return None
     return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
+
+
+def not_one_field(text: str, source: str, target: str) -> str | None:
+    """Why a hierarchy cannot be read over one field that holds the code of the child and of
+    the parent, as a rollup reads it (D-020); None when it can.
+
+    A rollup puts its grain field in the place of every column of the join. That is right only
+    where the join computes the code of the parent from the code of the child, from one field of
+    each end. JoinError when the join does not read."""
+    parsed = parse(text)
+    # a text of the equality form that names no entity on a side (``LOWER(a``) is read as SQL
+    plain = not parsed.expression and parsed.entities <= {source, target}
+    columns = parsed.columns
+    if not plain:
+        columns = tuple((col.table, col.name) for col in _tree(text).find_all(exp.Column))
+    for entity in (source, target):
+        fields = sorted({field for owner, field in columns if owner == entity})
+        if len(fields) > 1:
+            return (
+                f"the hierarchy reads more than one field of {entity} ({', '.join(fields)}), so "
+                "the one grain field of a rollup cannot stand for both the parent and the child"
+            )
+    # in the plain form each condition holds a field against a field
+    if not plain and not joins_a_code_to_itself(condition(text, source, target, "c", "p")):
+        return None
+    return (
+        "the hierarchy holds a code against itself once the one grain field of a rollup stands "
+        "for both the parent and the child, so each parent would be compared with itself"
+    )
 
 
 def condition(

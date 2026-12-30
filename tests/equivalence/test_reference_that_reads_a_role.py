@@ -18,7 +18,7 @@ import pytest
 from sqlglot.tokens import Tokenizer
 
 from factmodel import bench
-from factmodel.equivalence import harness
+from factmodel.equivalence import by_role, harness
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import CorpusItem
 from factmodel.model.loader import Model, load_model
@@ -1194,6 +1194,62 @@ def test_no_place_of_a_comment_in_a_join_of_the_model_changes_the_trace(
         other = visit.model_copy(update={"relationships": links})
         changed = replace(model, entities={**model.entities, "visit": other})
         assert [asdict(tracing.trace(q, layer, changed)) for q in queries] == expected, written
+
+
+def test_a_comment_changes_nothing_for_an_entity_with_no_role(tmp_path: Path) -> None:
+    """Its rule is asked too (D-075), in the reference and in the layer."""
+    root = _with_roles(tmp_path, {k: v for k, v in NOW.items() if k != "role"}, joins=[])
+    model = load_model(root)
+    layer = model.layers["visits"]
+    applied, missed = f"SELECT COUNT(*) FROM person WHERE {RULE}", "SELECT COUNT(*) FROM person"
+    for query in (applied, missed):
+        expected = asdict(tracing.trace(query, layer, model))
+        assert bool(expected["entity_no_rule"]) is (query == missed)
+        assert expected["entity_rule_unverified"] == ()
+        for written in (*_gaps(query), *_gaps(f"{query};")):
+            assert asdict(tracing.trace(written, layer, model)) == expected, written
+        for rule in _gaps(f"{RULE};"):
+            items = [
+                i.model_copy(update={"current_row_rule": rule}) if i.entity == "person" else i
+                for i in layer.entities
+            ]
+            ruled = layer.model_copy(update={"entities": items})
+            assert asdict(tracing.trace(query, ruled, model)) == expected, rule
+
+
+def test_a_concept_and_a_measure_with_a_comment_are_used(tmp_path: Path) -> None:
+    root = _with_roles(tmp_path)
+    big = {"id": "big", "meaning": "A big visit.", "predicate": "visit.amount > 5"}
+    _change(root, LAYER, lambda d: d["concepts"].append(big))
+    model = load_model(root)
+    layer = model.layers["visits"]
+    query = "SELECT SUM(visit.amount) FROM visit WHERE visit.amount > 5"
+    expected = asdict(tracing.trace(query, layer, model))
+    assert "big" in expected["concepts"] and "amount" in expected["measures_weak"]
+    for comment in (" -- why", "; -- why", " /* why */"):
+        assert asdict(tracing.trace(query + comment, layer, model)) == expected
+        concepts = [
+            c.model_copy(update={"predicate": c.predicate + comment}) if c.predicate else c
+            for c in layer.concepts or []
+        ]
+        measures = [
+            m.model_copy(update={"expression": m.expression + comment})
+            for m in layer.measures or []
+        ]
+        commented = layer.model_copy(update={"concepts": concepts, "measures": measures})
+        assert asdict(tracing.trace(query, commented, model)) == expected
+
+
+@pytest.mark.parametrize("rule", ["-- valid_to IS NULL", "/* valid_to IS NULL */"])
+def test_a_rule_that_is_a_comment_alone_is_not_read(tmp_path: Path, rule: str) -> None:
+    found = tracing.trace(ONLY, *_with_rule(tmp_path, rule))
+    assert found.rule_unverified == (f"current_person: {by_role.UNREAD_RULE}",)
+
+
+def test_a_join_in_a_comment_does_not_count(read: tuple[Layer, Model]) -> None:
+    query = f"SELECT SUM(visit.amount) FROM visit /* LEFT JOIN {CUR} ON {SAME_PERSON} */"
+    found = tracing.trace(query, *read)
+    assert (found.entities, found.joins) == (("visit",), ())
 
 
 @pytest.mark.parametrize(

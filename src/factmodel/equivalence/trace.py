@@ -31,14 +31,15 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
+from sqlglot.tokens import Tokenizer
 
 from factmodel.core import derived, fan_out, roles
 from factmodel.equivalence import by_role, in_full
-from factmodel.equivalence.by_role import parsed, spelled
+from factmodel.equivalence.by_role import spelled
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model import joins as join_text
 from factmodel.model.loader import Model
-from factmodel.model.types import Concept, Layer, LayerEntity, Measure
+from factmodel.model.types import Concept, Layer, LayerEntity, Measure, Relationship
 
 EVALUATED_FORMS = ("field", "predicate")
 CONCEPT_FORMS = ("field", "predicate", "distinct", "values_table")
@@ -486,7 +487,7 @@ def _model_columns(node: exp.Expr, names: _Names) -> dict[int, Column] | None:
 
 def _layer_condition(text: str, names: _Names, bare: bool = False) -> list[str] | None:
     try:
-        tree = parsed(text)
+        tree = sqlglot.parse_one(text)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return None
     parts = []
@@ -514,7 +515,7 @@ def _conditions(scope: Scope) -> Iterable[exp.Expr]:
 
 def _measure_used(measure: Measure, fields: set[Column], aggs: set[Any], names: _Names) -> bool:
     try:
-        tree = parsed(measure.expression)
+        tree = sqlglot.parse_one(measure.expression)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return False
     columns = _model_columns(tree, names)
@@ -529,7 +530,7 @@ def _aggregates(measure: Measure, names: _Names) -> list[tuple[Any, frozenset[Co
     declared one over the whole expression, or, for a formula, each aggregate written in it
     that a repeated row changes."""
     try:
-        tree = parsed(measure.expression)
+        tree = sqlglot.parse_one(measure.expression)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return []
     if measure.aggregation != "none":
@@ -836,7 +837,7 @@ def _repeated(
         text = str(model.relationships[e.ref][1].join)
         conditions[e.ref] = _layer_condition(text, names, bare=True)
         many = _many_side(e)
-        tree = parsed(text)
+        tree = sqlglot.parse_one(text)
         many_columns[e.ref] = frozenset(
             col.name.lower()
             for col in tree.find_all(exp.Column)
@@ -1212,7 +1213,7 @@ def _reads(ref: str, resolver: _Resolver, model: Model) -> _Reads:
                     texts[id(part)] = text
     declared = [
         (part, _model_columns(part, names) or {})
-        for part in conjuncts(parsed(str(relationship.join)))
+        for part in conjuncts(sqlglot.parse_one(str(relationship.join)))
     ]
     needs: dict[int, list[frozenset[str]]] = {}
     for _, _, source in tables:
@@ -1259,7 +1260,7 @@ def _picking_fields(ref: str, model: Model, names: _Names) -> tuple[list[str], s
     target = relationship.targets[0]
     same: set[str] = set()
     other: set[str] = set()
-    for part in conjuncts(parsed(str(relationship.join))):
+    for part in conjuncts(sqlglot.parse_one(str(relationship.join))):
         columns = _model_columns(part, names) or {}
         fields = {f.lower() for entity, f in columns.values() if entity == target}
         plain = isinstance(part, exp.EQ) and all(
@@ -1447,9 +1448,63 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
+def _uncommented(text: str) -> str:
+    """The text without its ``--`` and ``/* */`` comments. What stands in a string is none. A text
+    that does not tokenize, or holds nothing else, stays as it is."""
+    if "--" not in text and "/*" not in text:
+        return text
+    try:
+        tokens = Tokenizer().tokenize(text)
+    except sqlglot.errors.TokenError:
+        return text
+    out, at = [], 0
+    for token in tokens:
+        between = text[at : token.start]
+        out.append(" " if between.lstrip().startswith(("--", "/*")) else between)
+        out.append(text[token.start : token.end + 1])
+        at = token.end + 1
+    return "".join(out).strip() or text
+
+
+def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
+    """The layer and the model with no comment in a condition or an expression. They are taken out
+    before anything reads these texts: the parser keeps a comment on a node, where it would count
+    in a comparison, reads one after the last ``;`` as a second statement, and does not read one
+    inside ``GROUP BY``."""
+
+    def link(rel: Relationship) -> Relationship:
+        join = rel.join
+        if isinstance(join, str):
+            return rel.model_copy(update={"join": _uncommented(join)})
+        return rel
+
+    entities = {
+        name: entity.model_copy(update={"relationships": [link(r) for r in entity.relationships]})
+        for name, entity in model.entities.items()
+    }
+    items = [
+        e.model_copy(update={"current_row_rule": _uncommented(e.current_row_rule)})
+        if e.current_row_rule
+        else e
+        for e in layer.entities
+    ]
+    concepts = [
+        c.model_copy(update={"predicate": _uncommented(c.predicate)}) if c.predicate else c
+        for c in layer.concepts or []
+    ]
+    measures = [
+        m.model_copy(update={"expression": _uncommented(m.expression)})
+        for m in layer.measures or []
+    ]
+    update = {"entities": items, "concepts": concepts, "measures": measures}
+    return layer.model_copy(update=update), replace(model, entities=entities)
+
+
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``, each entity by the name the layer reads it by. SQL that
-    does not parse gives ``parsed=False``."""
+    does not parse gives ``parsed=False``. A comment is no part of any text it reads."""
+    sql = _uncommented(sql)
+    layer, model = _without_comments(layer, model)
     found = _trace(sql, layer, model, ruled_roles(layer))
     if not (items := ruled_entities(layer)):
         return found
@@ -1475,7 +1530,7 @@ def _trace(
         return Trace(parsed=False, unverified=nothing, rule_unverified=no_rule)
 
     try:
-        tree = parsed(sql)
+        tree = sqlglot.parse_one(sql)
     except Exception:  # SQL sqlglot cannot read; the error text may quote literals
         return unread()
     # the model is read case-insensitively, so quoting and case carry no meaning here

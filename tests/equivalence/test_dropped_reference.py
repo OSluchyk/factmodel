@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -338,3 +339,20 @@ def test_a_corpus_named_by_a_pin_is_not_read(
     assert _codes(root) == []
     consumer.write_text(text.replace("  location: corpus", pinned.split("\n")[0]), "utf-8")
     assert ("layers", "stale_accepted") in _codes(root)  # the consumer file changed
+
+
+@pytest.mark.parametrize("comment", ["", " -- music", ";", "; -- music", "; /* music */"])
+def test_a_comment_on_a_join_with_a_filter_leaves_it_not_measured(comment: str) -> None:
+    """The counts of a join do not hold for the target of one that keeps some of its rows alone."""
+    model = load_model(ROOT / "examples" / "chinook")
+    track = model.entities["track"]
+    (link,) = (r for r in track.relationships if r.key == "to-genre")
+    links = [r for r in track.relationships if r.key != "to-genre"]
+    join = "track.GenreId = genre.GenreId AND genre.Name <> 'Opera'"
+    links.append(link.model_copy(update={"join": join + comment}))
+    changed = track.model_copy(update={"relationships": links})
+    model = replace(model, entities={**model.entities, "track": changed})
+    query = f"SELECT COUNT(DISTINCT genre.GenreId) FROM genre JOIN track ON {join}"
+    found = tracing.trace(query, model.layers[LAYER], model)
+    why = "rows of genre without a row of track are not measured"
+    assert found.dropped == (f"track.to-genre: {why}",)

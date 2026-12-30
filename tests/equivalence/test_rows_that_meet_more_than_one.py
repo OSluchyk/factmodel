@@ -10,6 +10,7 @@ import json
 import shutil
 import sqlite3
 from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -544,3 +545,19 @@ def test_the_ossie_export_keeps_the_join_as_text(tmp_path: Path) -> None:
         "- invoice_line.to-invoice: invoice_line.InvoiceId = invoice.InvoiceId "
         "(many_to_one, 2 source rows known to meet more than one target row)\n"
     ) in text
+
+
+@pytest.mark.parametrize("comment", [" /* open */", " -- why", "; /* open */", "; -- why"])
+def test_a_comment_on_the_join_changes_no_answer(tmp_path: Path, comment: str) -> None:
+    """What the join holds equal is read of it too, and shows which references keep one version
+    of a person: a comment on the join makes none of them an error."""
+    model = _model(tmp_path)
+    layer = model.layers["visits"]
+    expected = {name: asdict(tracing.trace(FORMS[name][1], layer, model)) for name in FORMS}
+    assert expected["one version of each person"]["repeated"] == ()
+    assert expected["the join"]["repeated"]
+    _change(model.root, "visit", lambda d: d["relationships"][0].update(join=RANGE + comment))
+    model = load_model(model.root)
+    layer = model.layers["visits"]
+    found = {name: asdict(tracing.trace(FORMS[name][1], layer, model)) for name in FORMS}
+    assert found == expected

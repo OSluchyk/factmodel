@@ -26,7 +26,6 @@ from typing import Protocol
 import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import Scope
-from sqlglot.tokens import Tokenizer
 
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model.types import Layer, LayerEntity
@@ -88,20 +87,6 @@ class Columns(Protocol):
 
     def places(self, scope: Scope, column: exp.Column) -> Places:
         """Where a column takes its value from."""
-
-
-def parsed(text: str) -> exp.Expr:
-    """The tree of a text without its ``--`` and ``/* */`` comments. They are taken out before it
-    is parsed: the parser keeps a comment on a node, where it would count in a comparison, reads
-    one after the last ``;`` as a second statement, and does not read one inside ``GROUP BY``.
-    What stands in a string is no comment."""
-    out, at = [], 0
-    for token in Tokenizer().tokenize(text):
-        between = text[at : token.start]
-        out.append(" " if between.lstrip().startswith(("--", "/*")) else between)
-        out.append(text[token.start : token.end + 1])
-        at = token.end + 1
-    return sqlglot.parse_one("".join(out))
 
 
 def named_by_id(layer: Layer, items: Iterable[LayerEntity]) -> Layer:
@@ -270,7 +255,7 @@ def _test(select: exp.Select) -> exp.Expr | None:
 def _rule(item: LayerEntity, is_table_of: IsTableOf) -> exp.Expr | None:
     """The current-row rule of an item; None when it has none or does not parse."""
     try:
-        tree = parsed(item.current_row_rule or "")
+        tree = sqlglot.parse_one(item.current_row_rule or "")
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return None
     return _by_column(tree, lambda table: is_table_of(table, item.entity))

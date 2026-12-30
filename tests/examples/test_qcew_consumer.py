@@ -165,6 +165,83 @@ def test_over_the_year_measure_has_its_own_predicate_and_companion(
     assert withheld.endswith("AS suppressed_oty_cells")
     measure = next(m for m in layer.measures if m.id == "oty_employment_change")
     assert measure.companion == "suppressed_oty_cells"
+    assert measure.applies == "disclosed_oty"
+
+
+def test_the_consumer_takes_the_predicate_of_a_measure_from_the_layer(
+    consumer: tuple[Any, Any],
+) -> None:
+    compile_request, layer = consumer
+    request = _request(measure="oty_employment_change")
+    bare = [m.model_copy(update={"applies": None}) for m in layer.measures]
+    without = compile_request(request, layer.model_copy(update={"measures": bare}))
+    assert "qtrly.oty_disclosure_code IS NULL" not in without.partition(") AS value, ")[0]
+    # no id of a measure in the code, or of a concept that one applies or its companion counts
+    code = (QCEW / "consumers" / "measure-sql" / "compile.py").read_text(encoding="utf-8")
+    assert [m.id for m in layer.measures if m.id in code] == []
+    ids = [c.id for c in layer.concepts if c.id.startswith(("disclosed", "suppressed"))]
+    assert len(ids) == 6
+    assert [name for name in ids if f'"{name}"' in code or f"'{name}'" in code] == []
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        "qtrly.oty_disclosure_code IS NULL",
+        "qtrly.oty_disclosure_code = 'N' OR qtrly.oty_disclosure_code IS NULL",
+        # a function of SQLite, which another dialect names otherwise
+        "instr(qtrly.oty_disclosure_code, 'N') = 1 OR qtrly.oty_disclosure_code IS NULL",
+        "instr(qtrly.oty_disclosure_code, 'N') = 1 OR qtrly.oty_disclosure_code IS NULL; -- N",
+        "instr(qtrly.oty_disclosure_code, 'N') = 1 OR qtrly.oty_disclosure_code IS NULL -- N",
+        "qtrly.oty_disclosure_code IS NULL -- no flag",
+        "qtrly.oty_disclosure_code IS NULL;",
+        "qtrly.oty_disclosure_code IS NULL; -- no flag",
+    ],
+)
+@pytest.mark.parametrize("breakdown", [False, True])
+def test_a_predicate_with_or_frees_no_row_from_the_other_conditions(
+    consumer: tuple[Any, Any], predicate: str, breakdown: bool
+) -> None:
+    compile_request, layer = consumer
+    concepts = [
+        c.model_copy(update={"predicate": predicate}) if c.id == "disclosed_oty" else c
+        for c in layer.concepts
+    ]
+    where = {"area": None, "areas": {"kind": "county", "state": "10"}} if breakdown else {}
+    request = _request(measure="oty_employment_change", **({"area": "10001"} | where))
+    sql = compile_request(request, layer.model_copy(update={"concepts": concepts}))
+    db = sqlite3.connect(":memory:")
+    db.execute(
+        "CREATE TABLE qtrly (area_fips, own_code, industry_code, agglvl_code, year, qtr, "
+        "disclosure_code, oty_disclosure_code, oty_month3_emplvl_chg)"
+    )
+    db.execute("CREATE TABLE area_titles (area_fips, area_title)")
+    db.execute("INSERT INTO area_titles VALUES ('10001', 'Kent County, Delaware')")
+    # the two flags and the change; the last row is of another year
+    rows = [
+        (None, None, 7, "2025"),
+        (None, "N", 0, "2025"),
+        ("N", None, 11, "2025"),
+        ("-", "N", 0, "2025"),
+        (None, None, 100, "2024"),
+    ]
+    db.executemany("INSERT INTO qtrly VALUES ('10001', '5', '10', '71', ?4, '1', ?1, ?2, ?3)", rows)
+    (answer,) = db.execute(sql).fetchall()
+    db.close()
+    assert answer[-2:] == (7, 1)
+
+
+@pytest.mark.parametrize("text", ["qtrly.select = qtrly.own_code", "qtrly.c's = qtrly.own_code"])
+def test_a_field_name_that_sql_does_not_read_stays_as_written(
+    consumer: tuple[Any, Any], text: str
+) -> None:
+    compile_request, layer = consumer
+    concepts = [
+        c.model_copy(update={"predicate": text}) if c.id == "disclosed" else c
+        for c in layer.concepts
+    ]
+    sql = compile_request(_request(), layer.model_copy(update={"concepts": concepts}))
+    assert f"{text}) AS value" in sql
 
 
 def test_cbsa_kind_agrees_with_the_titles_of_the_committed_area_list(

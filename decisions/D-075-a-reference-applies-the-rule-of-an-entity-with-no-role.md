@@ -45,7 +45,7 @@ The ways were: the answer a role gets; name such a reference and stop nothing; l
 - **Known limit: a field that an `EXISTS` only gives out.** Where the `SELECT` of an `EXISTS` gives out a field of the rule, as `*` or by its name, the check takes that for a condition on it: `EXISTS (SELECT * FROM person WHERE person.person_id = visit.person_id)`. So a reference that never tests the rule there is unverified, not an error, and it can still prove a layer with a wrong number. The report, `fact status` and a `not checked` line name it. It is so for a role and for an entity with no role, and it goes before items 2 and 3. This falls short of D-068, item 6, by which a field that is only given out picks nothing. With `SELECT 1` the same reference is an error.
 - Two rare forms pass with no line, for a role too: a `LEFT JOIN` with the rule in `WHERE` beside an `EXISTS` that holds another one, which reads a field of the outer query; and a rule with a subquery over a table that no entity describes, where a CTE of the reference has the name of that table.
 - It reads the reference. The consumer's own SQL is only compared with it.
-- No schema key and no vocabulary value changes; schemas stay 2.6.0.
+- No schema key and no vocabulary value changes; schemas stay 2.7.0.
 
 ## Evidence
 

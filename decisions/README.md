@@ -92,6 +92,7 @@ The records were curated once, for the first public release; the development his
 | [D-068](D-068-each-read-of-a-picked-entity-needs-the-join.md) | Each read of a picked entity needs the join for itself | accepted | 2026-12-25 |
 | [D-069](D-069-the-dbt-export-makes-the-join-that-picks-a-version.md) | The dbt export makes the join that picks a version in a dbt model | accepted | 2026-12-26 |
 | [D-070](D-070-null-rate-counts-that-contradict-count-nothing.md) | A null_rate record whose counts contradict each other counts nothing | accepted | 2026-12-26 |
+| [D-071](D-071-a-measure-names-the-predicate-it-applies.md) | A measure names the predicate it applies | accepted | 2026-12-28 |
 | [D-073](D-073-a-model-that-lacks-a-file-is-not-used.md) | A command that uses the model stops when a file of it does not load or repeats an ID | accepted | 2026-12-29 |
 | [D-074](D-074-one-to-one-against-its-own-counts.md) | A one_to_one relationship is held against its own counts | accepted | 2026-12-28 |
 | [D-075](D-075-a-reference-applies-the-rule-of-an-entity-with-no-role.md) | A reference applies the current-row rule of an entity with no role too | accepted | 2026-12-28 |

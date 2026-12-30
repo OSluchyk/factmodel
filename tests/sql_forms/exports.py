@@ -8,15 +8,15 @@ for dbt, so a text for dbt that still names the entity does not run.
 
 import json
 import re
-import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import sqlglot
-from ruamel.yaml import YAML
+import yaml
 from sqlglot import TokenType, exp
+from sqlglot.errors import SqlglotError
 
 from factmodel.equivalence import compare
 from factmodel.export import Export, dbt, ossie
@@ -70,18 +70,32 @@ def _filter_id(element: Element, at: int) -> str:
 
 
 def _helpers(formula: str) -> list[tuple[str, str]]:
-    """The aggregates of a formula that a measure can give, each once: a derived metric of dbt
-    reads the metrics of such measures."""
+    """The aggregates of a formula that an element can have as a measure, each once and with the
+    text of the case: a derived metric of dbt reads the metrics of such measures. What stands in
+    the call is no expression where it has a DISTINCT, an ORDER BY or two arguments."""
+    tokens = sqlglot.tokenize(formula)
     found = []
-    for call in sqlglot.parse_one(formula).find_all(exp.AggFunc):
-        kind = type(call).__name__.lower()
+    for at, token in enumerate(tokens[:-1]):
+        kind = token.text.lower()
         if (
-            kind in reader.AGGREGATIONS
-            and not call.expressions
-            and not isinstance(call.this, exp.Distinct)
-            and call.this.find(exp.Column)
+            token.token_type != TokenType.VAR
+            or kind not in reader.AGGREGATIONS
+            or tokens[at + 1].token_type != TokenType.L_PAREN
+            or (at and tokens[at - 1].token_type == TokenType.DOT)
         ):
-            found.append((kind, call.this.sql()))
+            continue
+        end, depth = at + 1, 1
+        while depth:
+            end += 1
+            depth += tokens[end].token_type == TokenType.L_PAREN
+            depth -= tokens[end].token_type == TokenType.R_PAREN
+        text = formula[tokens[at + 1].end + 1 : tokens[end].start]
+        try:
+            tree = sqlglot.parse_one(text)
+        except SqlglotError:
+            continue
+        if reader.is_expression(tree) and tree.find(exp.Column):
+            found.append((kind, text))
     return list(dict.fromkeys(found))
 
 
@@ -181,7 +195,6 @@ def _write_model(root: Path, element: Element) -> None:
 
 
 def _export(root: Path, element: Element, target: Callable[..., Export]) -> Export | Exception:
-    shutil.rmtree(root, ignore_errors=True)
     _write_model(root, element)
     model = load_model(root)
     try:
@@ -196,7 +209,14 @@ def _notes(export: Export) -> list[str]:
 
 
 def _document(export: Export, name: str) -> Any:
-    return YAML(typ="safe", pure=True).load(export.files[name])
+    """The file as a reader of YAML 1.1 takes it, such as dbt: a bare ``no`` is a boolean there."""
+    return yaml.safe_load(export.files[name])
+
+
+def _text(value: object) -> str:
+    if not isinstance(value, str):
+        raise _Fault(reader.NOT_TEXT)
+    return value
 
 
 # --- the file of dbt ---------------------------------------------------------------------------
@@ -241,34 +261,37 @@ def _dbt_text(document: Any) -> _DbtText | None:
     measures = {measure["name"]: measure for measure in semantic.get("measures", [])}
 
     def call(simple: Any) -> str:
-        measure = measures[simple["type_params"]["measure"]]
-        return f"{_AGG[measure['agg']]}({measure['expr']})"
+        measure = measures.get(simple["type_params"]["measure"])
+        if measure is None:
+            raise _Fault(reader.UNKNOWN_MEASURE)
+        return f"{_AGG[measure['agg']]}({_text(measure['expr'])})"
 
     if metric["type"] == "simple":
         text, filters = call(metric), {metric.get("filter")}
     else:
         assert metric["type"] == "derived", metric["type"]
-        read = [one["name"] for one in metric["type_params"]["metrics"]]
+        inputs = metric["type_params"]["metrics"]
+        read = [one["name"] for one in inputs]
         if not set(read) <= set(metrics):
             raise _Fault(reader.UNKNOWN_METRIC)
         text = _over_calls(
-            metric["type_params"]["expr"], {name: call(metrics[name]) for name in read}
+            _text(metric["type_params"]["expr"]), {name: call(metrics[name]) for name in read}
         )
         filters = {metrics[name].get("filter") for name in read}
-        if "filter" in metric:  # it would hold beside those of the metrics
-            filters.add(metric["filter"])
+        # a filter of the formula, or of a metric only here, would hold beside those of the metrics
+        filters |= {one["filter"] for one in (metric, *inputs) if "filter" in one}
     if len(filters) != 1:
         raise _Fault(reader.TWO_FILTERS)
     (written,) = filters
     if written is None:
         return _DbtText(text, None, None)
     dimensions = {
-        f"{semantic['name']}__{dimension['name']}": dimension["expr"]
+        f"{semantic['name']}__{dimension['name']}": _text(dimension["expr"])
         for dimension in semantic.get("dimensions", [])
     }
     if not set(_DIMENSION.findall(written)) <= set(dimensions):
         raise _Fault(reader.UNKNOWN_DIMENSION)
-    condition = _DIMENSION.sub(lambda found: str(dimensions[found[1]]), written)
+    condition = _DIMENSION.sub(lambda found: dimensions[found[1]], written)
     if _TEMPLATE.search(condition):
         raise _Fault(reader.TEMPLATE_MARK)
     return _DbtText(text, written, condition)
@@ -337,8 +360,10 @@ def by_ossie(element: Element, engine: str, folder: Path) -> Given:
     if [text["dialect"] for text in texts] != ["ANSI_SQL"]:
         return Given(reader.OTHER_DIALECTS)
     rows = _rows_for(engine, element)
-    sql = f"SELECT {texts[0]['expression']} FROM ({rows}) AS {ENTITY}"
-    return Given(reader.EXPORTED, engines.run(engine, sql))
+    text = texts[0]["expression"]
+    if not isinstance(text, str):
+        return Given(reader.NOT_TEXT)
+    return Given(reader.EXPORTED, engines.run(engine, f"SELECT {text} FROM ({rows}) AS {ENTITY}"))
 
 
 BY_TARGET = {reader.DBT: by_dbt, reader.OSSIE: by_ossie}

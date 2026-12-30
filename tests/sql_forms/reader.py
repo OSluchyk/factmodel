@@ -45,6 +45,8 @@ FAULTS = (
     NO_NOTE := "left out with no note",
     UNKNOWN_DIMENSION := "the filter names a dimension that the file does not have",
     UNKNOWN_METRIC := "the formula reads a metric that the file does not have",
+    UNKNOWN_MEASURE := "a metric reads a measure that the file does not have",
+    NOT_TEXT := "an expression of the file is read as another value than a text",
     TWO_FILTERS := "the formula reads metrics with different filters",
     TEMPLATE_MARK := "a template mark is left in the filter",
     NO_DIMENSION := "the filter names no dimension",
@@ -105,8 +107,9 @@ class Element:
 
     @property
     def conditions(self) -> tuple[str, ...]:
-        own = self.applies is not None and self.named is None
-        return (*self.filters, self.applies) if own and self.applies else self.filters
+        if self.applies is None or self.named is not None:
+            return self.filters
+        return (*self.filters, self.applies)
 
     def without_named(self) -> "Element":
         """The element with no named predicate, which is then no default filter either."""
@@ -357,6 +360,15 @@ def _rows(value: object, width: int) -> tuple[tuple[str, ...], ...]:
     return tuple(rows)
 
 
+# what sqlglot reads as one expression, but not as a condition: what may stand around a call
+_AROUND = (exp.Filter, exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls, exp.AtTimeZone)
+
+
+def is_expression(tree: object) -> bool:
+    """Whether the tree is one value: no query, no list, no star and nothing with an alias."""
+    return isinstance(tree, (exp.Condition, exp.Subquery, exp.Interval, *_AROUND))
+
+
 def _expression(value: object, what: str, columns: Set[str]) -> str:
     """One expression over the fields of the entity, each written with the name of the entity."""
     sql = _not_own(_quoted(value, what), what)
@@ -370,7 +382,7 @@ def _expression(value: object, what: str, columns: Set[str]) -> str:
     tree = trees[0]
     if (
         len(trees) != 1
-        or not isinstance(tree, exp.Condition | exp.Subquery)
+        or not is_expression(tree)
         or any(token.token_type == TokenType.SEMICOLON for token in tokens)
     ):
         raise Refused(f"{what} is not one expression")
@@ -414,11 +426,9 @@ def _element(entry: Any) -> Element:
 
 def _states(value: object, element: Element, results: list[Any]) -> Iterator[Check]:
     """The checks of the two exports."""
-    takes = {DBT} if element.conditions else {DBT, OSSIE}
-    states = _keys(value, "export", takes)
-    for target in (DBT, OSSIE):
-        if target not in takes:
-            continue
+    takes = (DBT,) if element.conditions else (DBT, OSSIE)
+    states = _keys(value, "export", set(takes))
+    for target in takes:
         words: tuple[str, ...] = (EXPORTED, LEFT_OUT)
         if target == DBT and element.applies is not None:
             words = (*words, NOT_APPLIED)

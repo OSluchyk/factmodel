@@ -1,6 +1,6 @@
 """An ``element`` of the shared set of SQL forms: the reader refuses one that could go wrong in
-silence, and ``exports.py`` sees each way in which the file of an export can be wrong. The entries
-here are the test's own; ``test_sql_forms.py`` alone reads the file of the set."""
+silence, and ``exports.py`` sees the faults that ``reader.py`` names in the file of an export. The
+entries here are the test's own; ``test_sql_forms.py`` alone reads the file of the set."""
 
 from collections.abc import Callable
 from pathlib import Path
@@ -307,6 +307,27 @@ def _template(document: Any, notes: list[str]) -> None:
     _metric(document)["filter"] += " AND 'x' <> '{{ x }}'"
 
 
+def _no_measure(document: Any, notes: list[str]) -> None:
+    document["semantic_models"][0]["measures"] = []
+
+
+def _boolean_in_the_measure(document: Any, notes: list[str]) -> None:
+    _measure(document)["expr"] = False
+
+
+def _filter_of_the_formula(document: Any, notes: list[str]) -> None:
+    _metric(document)["filter"] = WITHOUT
+
+
+def _filter_of_an_input(document: Any, notes: list[str]) -> None:
+    _metric(document)["type_params"]["metrics"][0]["filter"] = WITHOUT
+
+
+def _note_of_another_concept(document: Any, notes: list[str]) -> None:
+    _metric(document)["filter"] = WITHOUT
+    notes.append(NOTE.replace("sqlform_named", "sqlform_filter_1"))
+
+
 def _metric_that_is_not_there(document: Any, notes: list[str]) -> None:
     document["metrics"] = [m for m in document["metrics"] if m["label"] != "sqlform_part_2"]
 
@@ -353,6 +374,11 @@ def _not_applied_with_another_measure(document: Any, notes: list[str]) -> None:
         (SUM, _no_metric_with_a_note, "left out"),
         (SUM, _entity_in_the_measure, "error BinderException"),
         (SUM, _other_aggregate, "6"),
+        (SUM, _no_measure, reader.UNKNOWN_MEASURE),
+        (SUM, _boolean_in_the_measure, reader.NOT_TEXT),
+        (FORMULA, _filter_of_the_formula, reader.TWO_FILTERS),
+        (FORMULA, _filter_of_an_input, reader.TWO_FILTERS),
+        (NAMED, _note_of_another_concept, "7"),
         (FILTERED, _no_dimensions, reader.UNKNOWN_DIMENSION),
         (FILTERED, _bare_filter, reader.NO_DIMENSION),
         (FILTERED, _no_filter, reader.NO_DIMENSION),
@@ -386,6 +412,11 @@ def _no_ossie_metric(document: Any, notes: list[str]) -> None:
     document["semantic_model"][0]["metrics"] = []
 
 
+def _no_ossie_metric_with_a_note(document: Any, notes: list[str]) -> None:
+    _no_ossie_metric(document, notes)
+    notes.append("metric sqlform_value: not exported: why")
+
+
 @pytest.mark.parametrize(
     ("element", "change", "given"),
     [
@@ -394,6 +425,7 @@ def _no_ossie_metric(document: Any, notes: list[str]) -> None:
         (SUM, _second_dialect, reader.OTHER_DIALECTS),
         (SUM, _another_dialect, reader.OTHER_DIALECTS),
         (SUM, _no_ossie_metric, reader.NO_NOTE),
+        (SUM, _no_ossie_metric_with_a_note, "left out"),
     ],
 )
 def test_what_the_check_of_ossie_sees(
@@ -411,6 +443,50 @@ def test_an_export_that_ends_with_an_error(
 
     given = _given(SUM, target, fails, tmp_path, monkeypatch)
     assert given == f"{reader.EXPORT_FAILS}: KeyError('a')"
+
+
+def test_the_export_without_the_named_predicate_ends_with_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fails(document: Any, notes: list[str]) -> None:
+        if _metric(document)["filter"] == WITHOUT:
+            raise KeyError("a")
+        _not_applied(document, notes)
+
+    given = _given(NAMED, "dbt", fails, tmp_path, monkeypatch)
+    assert given == f"{reader.EXPORT_FAILS}: without the named predicate: KeyError('a')"
+
+
+@pytest.mark.parametrize(
+    ("formula", "helpers"),
+    [
+        ("SUM(item.a) / Count(item.b)", [("sum", "item.a"), ("count", "item.b")]),
+        ("SUM(item.a) + 1 / SUM(item.a)", [("sum", "item.a")]),
+        # the text of the case, which sqlglot would write with other functions
+        ("MAX(instr(item.c, 'N)'))", [("max", "instr(item.c, 'N)')")]),
+        ("COUNT(*) + SUM(1)", []),
+        ("COUNT(DISTINCT item.a) + COUNT(item.a, item.b)", []),
+        ("MAX(item.a ORDER BY item.b)", []),
+        ("item.sum(item.a) + 'SUM(item.a)'", []),
+    ],
+)
+def test_the_measures_beside_a_formula(formula: str, helpers: list[tuple[str, str]]) -> None:
+    assert exports._helpers(formula) == helpers
+
+
+@pytest.mark.parametrize(
+    "formula",
+    [
+        "SUM(item.a) FILTER (WHERE item.b > 1)",
+        "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY item.a)",
+        "MAX(item.a) IGNORE NULLS",
+        "MAX(item.c) AT TIME ZONE 'UTC'",
+        '"item"."a"',
+    ],
+)
+def test_one_expression_that_is_taken(formula: str) -> None:
+    changed = _case(*BARE, (MEASURE, f"formula: '{formula.replace(chr(39), chr(39) * 2)}'"))
+    assert changed.element is not None and changed.element.expression == formula
 
 
 def test_a_result_is_held_by_its_value() -> None:

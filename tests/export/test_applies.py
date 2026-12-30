@@ -23,6 +23,7 @@ LAYER = LAYERS["qcew"]
 OTY = "oty_employment_change"
 DISCLOSED = "{{ Dimension('qtrly__disclosure_code') }} IS NULL"
 CHANGE = "{{ Dimension('qtrly__oty_disclosure_code') }} IS NULL"
+DEFAULT = ("employment_avg", "employment_month3", "total_wages")  # a default filter and no other
 
 
 def _metrics(result: Export) -> dict[str, dict[str, Any]]:
@@ -41,6 +42,14 @@ def _check(root: Path) -> str:
 
 def _not_applied(result: Export) -> list[str]:
     return [w for w in result.warnings if "is not applied" in w]
+
+
+def _braces(concept: str, *metrics: str) -> list[str]:
+    return [
+        f"metric {name}: the predicate of {concept} is not applied, because dbt would read its "
+        "braces as Jinja; the metric counts the rows it should leave out"
+        for name in sorted(metrics)
+    ]
 
 
 def test_the_metric_leaves_out_a_withheld_change_and_no_other_metric_changes() -> None:
@@ -186,15 +195,99 @@ def test_a_default_filter_the_note_calls_not_applied_is_not_in_the_filter(tmp_pa
         _find(data, "concepts", "disclosed")["predicate"] = "qtrly.area_fips <> '{{ area }}'"
 
     result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
-    assert _not_applied(result) == [
-        f"metric {OTY}: the predicate of disclosed is not applied, because dbt would read its "
-        "braces as Jinja; the metric counts the rows it should leave out"
-    ]
+    # the measure that names the concept has one note, as each other metric of the entity
+    assert _not_applied(result) == _braces("disclosed", *DEFAULT, OTY)
+    assert not any("filter" in m for m in _metrics(result).values())
+
+
+def test_a_metric_with_no_note_keeps_its_default_filter(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed_oty")["predicate"] = "qtrly.area_fips <> '{{ area }}'"
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    assert _not_applied(result) == _braces("disclosed_oty", OTY)
     metrics = _metrics(result)
-    assert "filter" not in metrics[OTY]
-    # a metric with no such note keeps its default filter
-    kept = "{{ Dimension('qtrly__area_fips') }} <> '{{ area }}'"
-    assert metrics["employment_month3"]["filter"] == kept
+    assert {metrics[name]["filter"] for name in (*DEFAULT, OTY)} == {DISCLOSED}
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        "qtrly.area_fips <> '{{ area }}'",
+        "qtrly.area_fips <> '{% area %}'",
+        "qtrly.area_fips <> '{# area #}'",
+        "qtrly.disclosure_code IS NULL -- {{ area }}",
+        "qtrly.disclosure_code IS NULL /* {# area #} */",
+        "qtrly.area_fips <> {{ qtrly.own_code }}",
+    ],
+)
+def test_a_default_filter_that_dbt_reads_as_jinja_is_in_no_filter_and_in_a_note(
+    tmp_path: Path, predicate: str
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed")["predicate"] = predicate
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    metrics = _metrics(result)
+    assert {n: m["filter"] for n, m in metrics.items() if "filter" in m} == {OTY: CHANGE}
+    assert _not_applied(result) == _braces("disclosed", *DEFAULT, OTY)
+    # the formula has no filter of its own; its metrics have the notes
+    assert metrics["avg_weekly_wage"]["type"] == "derived"
+    _parse(result, "qcew", tmp_path)
+
+
+def test_another_default_filter_stays_beside_one_that_dbt_reads_as_jinja(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed")["predicate"] = "qtrly.area_fips <> '{{ area }}'"
+        first = {"id": "first_quarter", "meaning": "x", "predicate": "qtrly.qtr = '1'"}
+        data["concepts"].append(first)
+        entity = next(e for e in data["entities"] if e["entity"] == "qtrly")
+        entity["default_filters"].append("first_quarter")
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    first = "{{ Dimension('qtrly__qtr') }} = '1'"
+    assert {n: m["filter"] for n, m in _metrics(result).items() if "filter" in m} == {
+        **dict.fromkeys(DEFAULT, first),
+        OTY: f"({first}) AND ({CHANGE})",
+    }
+    assert _not_applied(result) == _braces("disclosed", *DEFAULT, OTY)
+    _parse(result, "qcew", tmp_path)
+
+
+def test_a_measure_that_keeps_suppressed_rows_has_no_note_and_gives_no_formula_of_others(
+    tmp_path: Path,
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed")["predicate"] = "qtrly.area_fips <> '{{ area }}'"
+        _find(data, "measures", "total_wages")["suppressed"] = "include"
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    assert _not_applied(result) == _braces("disclosed", "employment_avg", "employment_month3", OTY)
+    # the formula leaves out rows that the metric of its sum keeps
+    assert "avg_weekly_wage" not in _metrics(result)
+    assert any("avg_weekly_wage" in w and "suppressed is another" in w for w in result.warnings)
+
+
+@pytest.mark.parametrize(
+    ("predicate", "condition"),
+    [
+        ("qtrly.area_fips <> '{ area }'", "{{ Dimension('qtrly__area_fips') }} <> '{ area }'"),
+        ("qtrly.disclosure_code IS NULL; -- {{ area }}", DISCLOSED),
+    ],
+)
+def test_a_default_filter_with_no_mark_in_its_condition_is_applied(
+    tmp_path: Path, predicate: str, condition: str
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed")["predicate"] = predicate
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    assert {n: m["filter"] for n, m in _metrics(result).items() if "filter" in m} == {
+        **dict.fromkeys(DEFAULT, condition),
+        OTY: f"({condition}) AND ({CHANGE})",
+    }
+    assert _not_applied(result) == []
+    _parse(result, "qcew", tmp_path)
 
 
 def test_an_equality_of_two_names_sql_does_not_read_is_applied(tmp_path: Path) -> None:

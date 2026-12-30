@@ -1454,11 +1454,13 @@ _OPEN = {TokenType.DOT, TokenType.L_PAREN, TokenType.L_BRACKET}
 _NEXT = _OPEN | {TokenType.R_PAREN, TokenType.R_BRACKET}
 
 
-def _uncommented(text: str, form: bool = False) -> str:
+def _uncommented(text: str, whole: str = "") -> str:
     """The text without its ``--`` and ``/* */`` comments, a space in place of each. What stands in
-    a string is none. A text that does not tokenize, or holds nothing else, stays as it is. With
-    ``form`` a comment inside a name such as ``pct(90)`` leaves no space, which would split it: one
-    at a point or a bracket, or with no space around it where no ``=`` or ``AND`` is."""
+    a string is none. A text that does not tokenize, or holds nothing else, stays as it is.
+
+    A name such as ``pct(90)`` is several tokens, and a space would split it. With ``whole`` as
+    ``"name"`` a comment leaves none at a point or a bracket, or where none is around it; with
+    ``"side"`` it leaves none anywhere inside a side. Beside ``=`` and ``AND`` it always does."""
     if "--" not in text and "/*" not in text:
         return text
     try:
@@ -1469,12 +1471,22 @@ def _uncommented(text: str, form: bool = False) -> str:
     for token in tokens:
         between, kind = text[at : token.start], token.token_type
         if between.lstrip().startswith(("--", "/*")):
-            glued = between == between.strip() and _BESIDE.isdisjoint((last, kind))
-            inside = last in _OPEN or kind in _NEXT or glued
-            between = "" if form and inside else " "
+            name = last in _OPEN or kind in _NEXT
+            glued = whole == "side" or between == between.strip()
+            inside = name or (glued and _BESIDE.isdisjoint((last, kind)))
+            between = "" if whole and inside else " "
         out += [between, text[token.start : token.end + 1]]
         at, last = token.end + 1, kind
     return "".join(out).strip() or text
+
+
+def _calls_a_name(text: str) -> bool:
+    """Whether SQL reads a name under an entity as a call, as in ``person.pct(-1)``. No entity has
+    calls, so such a name is a field or nothing."""
+    try:
+        return sqlglot.parse_one(text).find(exp.Dot) is not None
+    except sqlglot.errors.SqlglotError:
+        return False
 
 
 def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
@@ -1493,11 +1505,12 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
         bare = _uncommented(join)
         if bare == join:
             return rel
-        form = _uncommented(join, form=True).rstrip(";")
-        if join_text.EQUALITY.match(form) and fields.issuperset(join_text.parse(form).columns):
-            bare = form  # each side is a field as it stands, also one named like a call
-        else:
-            bare = f" {bare}"  # the space keeps it SQL, where quotes and calls count
+        for whole in ("name", "side") if _calls_a_name(bare) else ("name",):
+            form = _uncommented(join, whole).rstrip(";")
+            if join_text.EQUALITY.match(form) and fields.issuperset(join_text.parse(form).columns):
+                # each side is a field as it stands, also one named like a call
+                return rel.model_copy(update={"join": form})
+        bare = f" {bare}"  # the space keeps it SQL, where quotes and calls count
         return rel.model_copy(update={"join": bare})
 
     entities = {

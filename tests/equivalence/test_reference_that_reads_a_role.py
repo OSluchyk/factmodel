@@ -1327,7 +1327,7 @@ def _stored_version(root: Path, join: str, *shared: str) -> tuple[Layer, Model]:
     return result.model.layers["visits"], result.model
 
 
-@pytest.mark.parametrize("name", ["pct(90)", "and(90)"])
+@pytest.mark.parametrize("name", ["pct(90)", "and(90)", "pct(-1)"])
 @pytest.mark.parametrize(
     "join",
     [
@@ -1338,14 +1338,17 @@ def _stored_version(root: Path, join: str, *shared: str) -> tuple[Layer, Model]:
         "visit.{0} = person.{0} AND visit.person_sk = person.sk; -- key",
         "visit.{0}/* key */=/* key */person.{0} AND visit.person_sk = person.sk",
         "visit. /* key */ {0} = person.{0} AND visit.person_sk = person.sk",
-        "visit.{0} = person /* key */ .{1} /* key */ (90) AND visit.person_sk = person.sk",
-        "visit.{1}(/* key */90/* key */) = person.{0} AND visit.person_sk = person.sk",
+        "visit.{0} = person /* key */ .{1} /* key */ ({2}) AND visit.person_sk = person.sk",
+        "visit.{1}(/* key */{3}/* key */) = person.{0} AND visit.person_sk = person.sk",
     ],
 )
 def test_a_field_that_reads_like_a_call_stays_a_field(tmp_path: Path, join: str, name: str) -> None:
     """``pct(90)`` is a field of the model, so the join is the equality form it is without the
     comment."""
-    layer, model = _stored_version(tmp_path, join.format(name, name[:3]), name)
+    number = name[4:-1]
+    layer, model = _stored_version(
+        tmp_path, join.format(name, name[:3], number, number.replace("-", "- /* b */ ")), name
+    )
     on = f'visit.person_sk = person_version.sk AND visit."{name}" = person_version."{name}"'
     query = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON {on}"
     found = tracing.trace(query, layer, model)

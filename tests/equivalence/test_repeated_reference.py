@@ -738,6 +738,41 @@ OVER_DISTINCT = {
         f"{D} FROM invoice AS i CROSS JOIN (SELECT * FROM invoice_line WHERE InvoiceId = 1) AS l "
         "LEFT JOIN track AS t ON l.InvoiceId = i.InvoiceId",
     ),
+    **{
+        f"one line, where a second outer join is to {name}": (
+            SUM,
+            f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice "
+            f"AS i LEFT JOIN a ON a.InvoiceId = i.InvoiceId LEFT JOIN {table} AS t ON "
+            "t.TrackId = a.TrackId",
+        )
+        for name, table in {
+            "a table": "track",
+            "a filtered table": "(SELECT * FROM track WHERE GenreId = 1)",
+            "two tables": "(SELECT k.TrackId FROM track AS k JOIN genre AS g ON g.GenreId = "
+            "k.GenreId)",
+        }.items()
+    },
+    "one line, compared with each value of an empty query": (
+        SUM,
+        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice AS i "
+        "LEFT JOIN a ON a.InvoiceId = i.InvoiceId WHERE a.UnitPrice >= ALL (SELECT UnitPrice "
+        "FROM track WHERE TrackId = 0)",
+    ),
+    "a COALESCE of two columns that an outer join compares": (
+        SUM,
+        f"{D} FROM invoice_line AS l CROSS JOIN invoice AS i LEFT JOIN track AS t ON "
+        "l.InvoiceId = i.InvoiceId WHERE COALESCE(l.InvoiceId, i.InvoiceId) = 1",
+    ),
+    "an invoice in a row of values that reads the outer row": (
+        SUM,
+        f"{D} {J} WHERE i.InvoiceId IN (VALUES ((SELECT i.CustomerId)))",
+    ),
+    "right, and flagged: a line that only a second outer join shows": (
+        SUM,
+        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM track AS t "
+        "LEFT JOIN a ON a.TrackId = t.TrackId LEFT JOIN invoice AS i ON i.InvoiceId = "
+        "a.InvoiceId",
+    ),
     "one invoice, only in the ON of an outer join": (
         SUM,
         f"{D} {LJ} AND i.InvoiceId = 1 RIGHT JOIN track AS t ON t.TrackId = l.TrackId",
@@ -1002,11 +1037,19 @@ RIGHT_OVER_DISTINCT = {
         f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceId = 1) {D} FROM invoice AS i LEFT "
         "JOIN a ON a.InvoiceId = i.InvoiceId WHERE a.UnitPrice > 0",
     ),
-    "one line, that only the lines of an outer join reach": (
+    **{
+        f"one line, by a filter on the lines of an outer join: {test}": (
+            SUM,
+            f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice "
+            f"AS i LEFT JOIN a ON a.InvoiceId = i.InvoiceId WHERE {test}",
+        )
+        for test in ["a.InvoiceLineId IS NOT NULL", "a.UnitPrice LIKE '2%'", "a.UnitPrice <> 0"]
+    },
+    "one track of a USING, before a RIGHT JOIN": (
         SUM,
         f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM track AS t "
-        "LEFT JOIN a ON a.TrackId = t.TrackId LEFT JOIN invoice AS i ON i.InvoiceId = "
-        "a.InvoiceId",
+        "LEFT JOIN a USING (TrackId) RIGHT JOIN invoice AS i ON i.InvoiceId = a.InvoiceId "
+        "WHERE TrackId = 10",
     ),
     "behind an outer join, the key of a USING": (
         SUM,

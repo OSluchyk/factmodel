@@ -1063,8 +1063,18 @@ class Picked:
     by_rule: bool
 
 
-# true only where both sides have a value
-_COMPARED = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.In, exp.Between)
+def _sides_with_a_value(node: exp.Expr) -> list[exp.Expr]:
+    """What has a value wherever this condition is true."""
+    node = node.unnest()
+    if isinstance(node, exp.Not):  # IS NOT NULL
+        inner = node.this.unnest()
+        null = isinstance(inner, exp.Is) and isinstance(inner.expression, exp.Null)
+        return [inner.this] if null else []
+    if node.find(exp.All) is not None:  # true for each value beside an empty query
+        return []
+    if isinstance(node, exp.EQ | exp.NEQ | exp.GT | exp.GTE | exp.LT | exp.LTE | exp.Like):
+        return [node.this, node.expression]
+    return [node.this] if isinstance(node, exp.In | exp.Between) else []
 
 
 class _FlatRows:
@@ -1121,33 +1131,25 @@ class _FlatRows:
         self.empty = self._left_empty()
 
     def _left_empty(self) -> dict[str, set[int]]:
-        """``Flat.empty``, with what the comparisons say: one is true only where the table of its
-        column has a row. In a WHERE or an inner join it undoes the outer joins that would leave
-        that table empty. In the ON of a LEFT or RIGHT JOIN, what leaves that table empty leaves
-        the side that the join may leave empty without a row too."""
+        """``Flat.empty`` without the outer joins that a comparison in a WHERE or an inner join
+        undoes: it is true only where the table of its column has a row, for a COALESCE one of
+        its tables. What leaves the comparison itself out is not undone by it."""
         flat = self.flat
         empty = {alias: set(joins) for alias, joins in flat.empty.items()}
-        compared = [
-            (condition, place[0])
-            for condition in flat.conditions
-            if isinstance(node := condition.node.unnest(), _COMPARED)
-            for side in [node.this, *([node.expression] if node.expression else [])]
-            if not isinstance(_bare(side.unnest()).unnest(), exp.Coalesce)
-            and (place := self._place(side)) is not None
-        ]
-        for condition, table in compared:
-            join = condition.join
-            if condition.left_out is None and join not in flat.empty[table] | flat.full:
-                for alias, joins in flat.empty.items():
-                    if join in joins:
-                        empty[alias] |= empty[table] - flat.full
-        for condition, table in compared:
+        for condition in flat.conditions:
             if condition.left_out is None:
                 continue
-            for join in empty[table] - condition.left_out:
-                for alias, joins in empty.items():
-                    if join not in flat.full or flat.same_side(join, alias, table):
-                        joins.discard(join)
+            for side in _sides_with_a_value(condition.node):
+                tables = [alias for alias, _ in self._places(side)]
+                if not tables:
+                    continue
+                undone = set.intersection(*(flat.empty[t] for t in tables)) - condition.left_out
+                for join in undone:
+                    if not all(flat.same_side(join, tables[0], t) for t in tables):
+                        continue
+                    for alias, joins in empty.items():
+                        if flat.same_side(join, alias, tables[0]):
+                            joins.discard(join)
         return empty
 
     def _with_a_value(self, condition: Condition, one: str, other: str) -> bool:
@@ -1195,8 +1197,8 @@ class _FlatRows:
         place, node = self._place(node), _bare(node.unnest()).unnest()
         if place is None or not isinstance(node, exp.Coalesce):
             return [place] if place is not None else []
-        ends = [self._place(end) for end in (node.this, *node.expressions)]
-        return [end for end in ends if end is not None]
+        ends = {self._place(end) for end in (node.this, *node.expressions)}
+        return [end for end in ends & _reached([place], self.where_both) if end is not None]
 
     def with_held(self, places: Iterable[Place]) -> set[Place]:
         """The columns, and those that have the same value in each row where these have one."""
@@ -1415,11 +1417,13 @@ class _FlatRows:
 
 
 def _listed(node: exp.In) -> list[exp.Expr]:
-    """The values of the list of an IN, those of ``IN (VALUES (1), (2))`` one by one."""
+    """The values of the list of an IN, those of ``IN (VALUES (1), (2))`` one by one. A row that
+    holds a query is left as it is, and is no constant."""
     found: list[exp.Expr] = []
     for value in node.expressions:
         for row in value.expressions if isinstance(value, exp.Values) else [value]:
-            one = isinstance(value, exp.Values) and len(row.expressions) == 1
+            one = isinstance(row, exp.Tuple) and len(row.expressions) == 1 and value is not row
+            one = one and row.find(exp.Query, exp.Values) is None
             found.append(row.expressions[0] if one else row)
     return found
 

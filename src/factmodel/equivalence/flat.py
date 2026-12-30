@@ -33,7 +33,8 @@ class CannotTell(Exception):
 class Condition:
     """A term of a WHERE or an ON. ``join`` is the number of its join, None for a WHERE.
     ``holds``: it is true in each row the flat query gives. ``left_out``: for one of a WHERE or
-    of an inner join, the later outer joins that may leave its tables empty as a whole; it is
+    of an inner join, the outer joins, later ones and those around its query, that
+    may leave its tables empty as a whole; it is
     true in each row in which none of them does. None for the ON of an outer join."""
 
     node: exp.Expr

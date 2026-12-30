@@ -1306,28 +1306,14 @@ def test_a_join_that_is_sql_stays_sql_without_its_comment(
     assert found.dropped == (f"visit.to-stored-version: {why}",)
 
 
-@pytest.mark.parametrize(
-    "join",
-    [
-        "visit.pct(90) = person.pct(90) AND visit.person_sk = person.sk",
-        "visit.pct(90) = /* key */ person.pct(90) AND visit.person_sk = person.sk",
-        "visit.pct(90) = person.pct(90) /* key */ AND visit.person_sk = person.sk",
-        "visit.pct(90) = person.pct(90) AND visit.person_sk = person.sk -- key",
-        "visit.pct(90) = person.pct(90) AND visit.person_sk = person.sk; -- key",
-        "visit.pct(90)/* key */=/* key */person.pct(90) AND visit.person_sk = person.sk",
-        "visit. /* key */ pct(90) = person.pct(90) AND visit.person_sk = person.sk",
-        "visit.pct(90) = person /* key */ .pct /* key */ (90) AND visit.person_sk = person.sk",
-        "visit.pct(/* key */90/* key */) = person.pct(90) AND visit.person_sk = person.sk",
-    ],
-)
-def test_a_field_that_reads_like_a_call_stays_a_field(tmp_path: Path, join: str) -> None:
-    """``pct(90)`` is a field of the model, so the join is the equality form it is without the
-    comment."""
+def _stored_version(root: Path, join: str, *shared: str) -> tuple[Layer, Model]:
+    """The model with ``join`` to the stored version and the fields ``shared`` at both its ends."""
     to_stored = {"join": "visit.to-stored-version", "to": "person_version"}
-    root = _with_roles(tmp_path, EVERY, joins=[to_stored])
+    root = _with_roles(root, EVERY, joins=[to_stored])
 
     def share(entity: dict[str, Any]) -> None:
-        entity["fields"].append({**entity["fields"][0], "name": "pct(90)", "nullable": True})
+        first = entity["fields"][0]
+        entity["fields"] += [{**first, "name": name, "nullable": True} for name in shared]
 
     def edit(visit: dict[str, Any]) -> None:
         share(visit)
@@ -1338,12 +1324,59 @@ def test_a_field_that_reads_like_a_call_stays_a_field(tmp_path: Path, join: str)
     _change(root, VISIT, edit)
     result = inspect_model(root)
     assert not [i for i in result.issues if i.file.endswith("visit.yaml")]
-    model = result.model
-    on = 'visit.person_sk = person_version.sk AND visit."pct(90)" = person_version."pct(90)"'
+    return result.model.layers["visits"], result.model
+
+
+@pytest.mark.parametrize("name", ["pct(90)", "and(90)"])
+@pytest.mark.parametrize(
+    "join",
+    [
+        "visit.{0} = person.{0} AND visit.person_sk = person.sk",
+        "visit.{0} = /* key */ person.{0} AND visit.person_sk = person.sk",
+        "visit.{0} = person.{0} /* key */ AND visit.person_sk = person.sk",
+        "visit.{0} = person.{0} AND visit.person_sk = person.sk -- key",
+        "visit.{0} = person.{0} AND visit.person_sk = person.sk; -- key",
+        "visit.{0}/* key */=/* key */person.{0} AND visit.person_sk = person.sk",
+        "visit. /* key */ {0} = person.{0} AND visit.person_sk = person.sk",
+        "visit.{0} = person /* key */ .{1} /* key */ (90) AND visit.person_sk = person.sk",
+        "visit.{1}(/* key */90/* key */) = person.{0} AND visit.person_sk = person.sk",
+    ],
+)
+def test_a_field_that_reads_like_a_call_stays_a_field(tmp_path: Path, join: str, name: str) -> None:
+    """``pct(90)`` is a field of the model, so the join is the equality form it is without the
+    comment."""
+    layer, model = _stored_version(tmp_path, join.format(name, name[:3]), name)
+    on = f'visit.person_sk = person_version.sk AND visit."{name}" = person_version."{name}"'
     query = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON {on}"
-    found = tracing.trace(query, model.layers["visits"], model)
+    found = tracing.trace(query, layer, model)
     assert (found.joins_as_declared, found.joins_otherwise) == (("visit.to-stored-version",), ())
     assert len(found.dropped) == 1
+
+
+PCT = "visit.person_sk = person.sk AND visit.pct(90) = person.pct(90)"
+
+
+@pytest.mark.parametrize(
+    ("plain", "commented"),
+    [
+        # with a space before its semicolon the text is no equality form
+        (f"{PCT} ;", f"{PCT} ; -- key"),
+        (f"{PCT} ;", f"/* key */ {PCT} ;"),
+        # a sum, though without its spaces it is the name of a field
+        ("visit.person_sk = person.sk + 0", "visit.person_sk = person.sk /* a */ + /* b */ 0"),
+    ],
+)
+def test_a_comment_does_not_make_the_equality_form(
+    tmp_path: Path, plain: str, commented: str
+) -> None:
+    far = ('sk AND visit."pct(90)" = person_version."pct(90)"', "sk + 0", '"sk+0"')
+    found = []
+    for name, join in (("plain", plain), ("commented", commented)):
+        layer, model = _stored_version(tmp_path / name, join, "pct(90)", "sk+0")
+        select = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON visit.person_sk ="
+        queries = [f"{select} person_version.{field}" for field in far]
+        found.append([asdict(tracing.trace(query, layer, model)) for query in queries])
+    assert found[0] == found[1]
 
 
 @pytest.mark.parametrize("name", ["per-son", "per--son"])

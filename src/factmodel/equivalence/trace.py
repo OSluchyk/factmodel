@@ -28,7 +28,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 from sqlglot.tokens import Tokenizer
@@ -1448,25 +1448,32 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
-def _uncommented(text: str, whole: bool = False) -> str:
-    """The text without its ``--`` and ``/* */`` comments. What stands in a string is none. A text
-    that does not tokenize, or holds nothing else, stays as it is. A space takes the place of a
-    comment; with ``whole`` only beside ``=`` and ``AND``, so that a comment inside a side of the
-    equality form does not split it."""
+_BESIDE = {TokenType.EQ, TokenType.AND}  # stand between the sides of the equality form
+# the tokens inside a side of it that may have a comment after them, and before them
+_OPEN = {TokenType.DOT, TokenType.L_PAREN, TokenType.L_BRACKET}
+_NEXT = _OPEN | {TokenType.R_PAREN, TokenType.R_BRACKET}
+
+
+def _uncommented(text: str, form: bool = False) -> str:
+    """The text without its ``--`` and ``/* */`` comments, a space in place of each. What stands in
+    a string is none. A text that does not tokenize, or holds nothing else, stays as it is. With
+    ``form`` a comment inside a name such as ``pct(90)`` leaves no space, which would split it: one
+    at a point or a bracket, or with no space around it where no ``=`` or ``AND`` is."""
     if "--" not in text and "/*" not in text:
         return text
     try:
         tokens = Tokenizer().tokenize(text)
     except sqlglot.errors.TokenError:
         return text
-    out, at, apart = [], 0, False
+    out, at, last = [], 0, None
     for token in tokens:
-        between, before = text[at : token.start], apart
-        apart = token.token_type in (sqlglot.TokenType.EQ, sqlglot.TokenType.AND)
+        between, kind = text[at : token.start], token.token_type
         if between.lstrip().startswith(("--", "/*")):
-            between = " " if before or apart or not whole else ""
+            glued = between == between.strip() and _BESIDE.isdisjoint((last, kind))
+            inside = last in _OPEN or kind in _NEXT or glued
+            between = "" if form and inside else " "
         out += [between, text[token.start : token.end + 1]]
-        at = token.end + 1
+        at, last = token.end + 1, kind
     return "".join(out).strip() or text
 
 
@@ -1486,7 +1493,7 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
         bare = _uncommented(join)
         if bare == join:
             return rel
-        form = _uncommented(join, whole=True).rstrip("; ")
+        form = _uncommented(join, form=True).rstrip(";")
         if join_text.EQUALITY.match(form) and fields.issuperset(join_text.parse(form).columns):
             bare = form  # each side is a field as it stands, also one named like a call
         else:

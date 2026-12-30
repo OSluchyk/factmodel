@@ -64,12 +64,14 @@ _VOLATILE_NAMES = {
 # what stands between the parentheses of a UUID(...): the parser leaves it out
 _ARGUMENT = "the argument of a UUID"
 _NUMBER = re.compile(r"[+-]?(\d{1,60}(\.\d{0,60})?|\.\d{1,60})([eE][+-]?\d{1,2})?", re.ASCII)
-_DAY = re.compile(r"(\d{4}-\d\d-\d\d)(?:[ T](\d\d:.*))?", re.ASCII)
-_PLAIN_TIME = re.compile(r"([01]\d|2[0-3]):\d\d(:\d\d(\.\d+)?)?", re.ASCII)
+_DAY = re.compile(r"(\d{4}-\d\d-\d\d)(?:(?: +|T)(\d\d?:.*))?", re.ASCII)
+_PLAIN_TIME = re.compile(r"([01]?\d|2[0-3]):\d\d(:\d\d)?", re.ASCII)
 _UUID = re.compile(r"[0-9a-f]{32}", re.ASCII)
-_TRUE, _FALSE = {"t", "true", "y", "yes", "on"}, {"f", "false", "n", "no", "off"}
+_SAME_WORD = ({"t", "true"}, {"f", "false"}, {"y", "yes"}, {"n", "no"})
 # a FLOAT holds each whole number up to this one
 _EXACT = 2**24
+# the digits a text may have that is no date in another spelling with a time: 2024-01
+_SHORT = 6
 # how many different values of a list are compared with each other
 _MOST = 50
 
@@ -126,15 +128,13 @@ def is_null(node: exp.Expr) -> bool:
     return isinstance(_without_casts(node)[0], exp.Null)
 
 
-def unnamed(node: exp.Expr) -> bool:
-    """Whether a ``?`` stands in it: each is a value of its own."""
-    return any(p.this is None for p in node.find_all(exp.Placeholder))
-
-
 def may_be_one(values: Sequence[exp.Expr]) -> bool:
     """Whether these constants may all be one value: false where the text shows two."""
-    if len(values) > 1 and any(is_volatile(v) or unnamed(v) for v in values):
+    if len(values) > 1 and any(is_volatile(v) for v in values):
         return False
+    asked = [n for n, _ in map(_without_casts, values) if isinstance(n, exp.Placeholder)]
+    if sum(n.this is None for n in asked) > 1:
+        return False  # each ? is a value of its own
     shown = [v.unnest() for v in values if _is_shown(v)]
     return not any(
         _are_two(one, other) for one, other in combinations(list(dict.fromkeys(shown))[:_MOST], 2)
@@ -198,48 +198,55 @@ def _whole(text: str) -> int | None:
 
 
 def _are_two_numbers(a: int, b: int, casts: Sequence[exp.DataType]) -> bool:
-    if casts and max(abs(a), abs(b)) > _EXACT:
-        return False
+    length = max(len(str(a)), len(str(b)))
     return a != b and all(
-        _keeps_a_text(to, 60) or (to.is_type(*exp.DataType.NUMERIC_TYPES) and not to.is_type("bit"))
+        _keeps_a_text(to, length)
+        or to.is_type("int", "bigint", "decimal")
+        or (to.is_type("float", "double", "smallint") and max(abs(a), abs(b)) <= _EXACT)
         for to in casts
     )
 
 
 def _keeps_a_text(to: exp.DataType, length: int) -> bool:
     """Whether a cast to this type keeps a text of this length as it is."""
-    if not to.is_type(*exp.DataType.TEXT_TYPES) or (to.is_type("char") and not to.expressions):
+    if not to.is_type(*exp.DataType.TEXT_TYPES) or (
+        to.is_type("char", "nchar") and not to.expressions and length > 1
+    ):
         return False  # CHAR alone is CHAR(1)
     sizes = [n.name for n in to.find_all(exp.Literal)]
     return all(size.isdecimal() and int(size[:9]) >= length for size in sizes)
 
 
-def _day(text: str) -> tuple[date, bool] | None:
-    """The day a text begins with, and whether it is that day in each time zone and on each
-    clock: 24:00 is the next one."""
-    found = _DAY.fullmatch(text)
+def _day(text: str) -> tuple[str, bool] | None:
+    """The day a text begins with, and whether it is that day in each time zone and with its time
+    rounded: 24:00 is the next one, and 23:59:59.999 may be."""
+    found = _DAY.fullmatch(text.rstrip())
     if found is None:
         return None
-    try:
-        day = date.fromisoformat(found[1])
-    except ValueError:
-        return None
-    return day, found[2] is None or _PLAIN_TIME.fullmatch(found[2]) is not None
+    return found[1], found[2] is None or _PLAIN_TIME.fullmatch(found[2]) is not None
 
 
 def _are_two_days(
-    one: tuple[date, bool], other: tuple[date, bool], casts: Sequence[exp.DataType]
+    one: tuple[str, bool], other: tuple[str, bool], casts: Sequence[exp.DataType]
 ) -> bool:
     """Two times of one day are one value in a column of dates."""
-    dates = [t for t in exp.DataType.TEMPORAL_TYPES if t != exp.DType.TIME]
-    if not all(to.is_type(*dates) or _keeps_a_text(to, 60) for to in casts):
+    clocks = (exp.DType.TIME, exp.DType.TIMETZ)
+    dates = [t for t in exp.DataType.TEMPORAL_TYPES if t not in clocks]
+    if not all(to.is_type(*dates) or _keeps_a_text(to, len("2024-01-31")) for to in casts):
         return False
-    return abs((one[0] - other[0]).days) > (0 if one[1] and other[1] else 1)
+    if one[1] and other[1]:
+        return one[0] != other[0]
+    try:
+        days = [date.fromisoformat(day) for day, _ in (one, other)]
+    except ValueError:  # 2024-02-31
+        return False
+    return abs((days[0] - days[1]).days) > 2
 
 
 def _are_two_texts(a: str, b: str, casts: Sequence[exp.DataType]) -> bool:
-    """Two UUIDs, two texts that begin with a letter, or two with the same characters but for
-    their digits. They are compared without letter case, accents and spaces at the end."""
+    """Two UUIDs, two texts that begin with a letter, or two short ones with the same characters
+    but for their digits. They are compared without letter case, accents and spaces at the end. A
+    text that may be a time or a part of a number is not shown: '8:00' may be '08:00'."""
     longest = max(len(a), len(b))
     if not all(to.is_type("uuid") or _keeps_a_text(to, longest) for to in casts):
         return False
@@ -247,9 +254,13 @@ def _are_two_texts(a: str, b: str, casts: Sequence[exp.DataType]) -> bool:
     ids = [_UUID.fullmatch(t.strip("{}").replace("-", "")) for t in (a, b)]
     if ids[0] is not None and ids[1] is not None:
         return ids[0][0] != ids[1][0]
-    if {a, b} <= _TRUE or {a, b} <= _FALSE or a == b:
+    if a == b or any({a, b} <= words for words in _SAME_WORD):
         return False
-    return (a[:1].isalpha() and b[:1].isalpha()) or _form(a) == _form(b)
+    if ":" in a + b or _NUMBER.fullmatch(a) or _NUMBER.fullmatch(b):
+        return False
+    if a[:1].isalpha() and b[:1].isalpha():
+        return True
+    return _form(a) == _form(b) and _form(a).count("9") <= _SHORT
 
 
 def _folded(text: str) -> str:

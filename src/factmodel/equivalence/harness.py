@@ -46,7 +46,7 @@ OLD_SCRIPT = (
 )
 NOT_COMPARED = (
     "the script cannot tell whether the rows are the same: the SQL of the {} does not say how "
-    "many columns it returns (SELECT *, or UNNEST of a struct)"
+    "many columns it returns (such as SELECT *, or UNNEST of a struct or of a column)"
 )
 OTHER_TYPE = (
     "the script cannot tell whether the rows are the same: they hold a value that is no plain "

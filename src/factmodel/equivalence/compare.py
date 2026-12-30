@@ -118,6 +118,10 @@ _KNOWN = {
 # The engines the script is written for with a count of such rows.
 OTHER_TYPES = frozenset(_KNOWN)
 
+# Whether a value is there: a row that holds a NULL is no NULL, and IS NOT NULL of PostgreSQL says
+# it is.
+_VALUE = {"postgres": "CAST({0} AS TEXT) IS NOT NULL"}
+
 # Whether a value of DuckDB is a text.
 _TEXT = (
     "(TYPEOF({0}) = 'VARCHAR' "
@@ -177,17 +181,11 @@ def _wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
 _HOLDS = ("sqlite", "postgres")
 
 
-def _limited(source: exp.Expr) -> bool:
-    while isinstance(source, exp.Subquery) and not source.args.get("limit"):
-        source = source.this
-    return bool(source.args.get("limit"))
-
-
 def _held(source: exp.Expr, dialect: str) -> exp.Expr:
     """The body of the WITH that holds a side. SQLite reads the values of the rows that a LIMIT
     leaves out when it holds the query itself, and not when it holds the rows of one that has a
     LIMIT around it. Without a LIMIT of its own, only the query itself is run as it is alone."""
-    if dialect != "sqlite" or not _limited(source):
+    if dialect != "sqlite" or not source.args.get("limit"):
         return source.copy()
     return exp.select(exp.Star()).from_(_wrapped(source, "v")).limit(exp.Literal.number(-1))
 
@@ -266,19 +264,26 @@ def count_query(
         keys = [sql(f"CASE WHEN TYPEOF({c}) = 'text' THEN HEX({c}) ELSE {c} END") for c in names]
     elif dialect == "duckdb":
         keys = [sql(f"CASE WHEN {known.format(c)} THEN {c} END") for c in names]
-        keys.append(row(f"CASE WHEN {_TEXT} THEN ENCODE(CAST({{0}} AS TEXT)) END"))
+        # beside a column of a type that is not compared, a value is one that is not NULL
+        keys.append(
+            row(
+                f"CASE WHEN {_TEXT} THEN ENCODE(CAST({{0}} AS TEXT)) "
+                f"WHEN {{0}} IS NOT NULL AND NOT {known} THEN ENCODE('') END"
+            )
+        )
     elif dialect == "postgres":
         # one key for the row: a result has 1664 columns at most. JSONB compares two numbers by
-        # their value and two texts by their bytes, and any row of it can be grouped
-        keys = [exp.func("TO_JSONB", row(f"CASE WHEN {known} THEN TO_JSON({{0}}) END"))]
+        # their value and two texts by their bytes, and any row of it can be grouped.
+        # Beside a column of a type that is not compared, a value is one that is not NULL
+        there = f"WHEN {_VALUE['postgres']} THEN TO_JSON(TRUE)"
+        told = f"CASE WHEN {known} THEN TO_JSON({{0}}) {there} END"
+        keys = [exp.func("TO_JSONB", row(told))]
 
     keyed = [exp.alias_(key, f"k{i}") for i, key in enumerate(keys)]
     others_held = None
     if known:
-        # read on each side alone: beside a text of the other side, a list becomes a text. A row
-        # that holds a NULL is no NULL, and IS NOT NULL of PostgreSQL says it is
-        value = "CAST({0} AS TEXT) IS NOT NULL" if dialect == "postgres" else "{0} IS NOT NULL"
-        other = f"({value} AND NOT {known})"
+        # read on each side alone: beside a text of the other side, a list becomes a text
+        other = f"({_VALUE.get(dialect, '{0} IS NOT NULL')} AND NOT {known})"
         if dialect == "duckdb":
             other += f" OR {_INFINITE}"
         any_other = " OR ".join(other.format(c) for c in names)

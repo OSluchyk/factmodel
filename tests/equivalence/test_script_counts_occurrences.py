@@ -800,6 +800,62 @@ def test_an_enum_a_name_and_an_oid_are_told_on_postgres() -> None:
     engine.dispose()
 
 
+# a column of a type the script does not compare that is all NULL, beside one with a value: the
+# engine makes the two one type. DuckDB reads the text 'a' as no JSON, UUID or list
+REFUSED = ("json-text", "uuid", "list")
+NULL_BESIDE = {
+    "duckdb": {
+        "json-number": ("CAST(NULL AS JSON)", "1"),
+        "json-text": ("CAST(NULL AS JSON)", "'a'"),
+        "json-date": ("CAST(NULL AS JSON)", "CAST('2024-01-01' AS DATE)"),
+        "json-path": ("CAST('{\"a\": 1}' AS JSON) -> 'b'", "1"),
+        "nanoseconds": (
+            "CAST(NULL AS TIMESTAMP_NS)",
+            "CAST('2024-01-01 10:00:00' AS TIMESTAMP)",
+        ),
+        "uuid": ("CAST(NULL AS UUID)", "'a'"),
+        "list": ("CAST(NULL AS INTEGER[])", "'a'"),
+        "blob": ("CAST(NULL AS BLOB)", "'a'"),
+    },
+    "postgres": {
+        "timetz": ("CAST(NULL AS TIMETZ)", "CAST('10:00' AS TIME)"),
+        "regclass": ("CAST(NULL AS REGCLASS)", "1"),
+    },
+}
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
+def test_null_of_another_type_is_no_value_of_the_other_side(
+    tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = _engine(tmp_path, dialect)
+    root = _model(tmp_path, [])
+    reads: dict[str, tuple[str, str, str, str, bool]] = {}
+    for name, (null, value) in NULL_BESIDE[dialect].items():
+        one, two = f"SELECT 1 AS k, {null} AS x", f"SELECT 1 AS k, {value} AS x"
+        reads[name] = ("same_rows", one, two, "fail", True)
+        reads[f"{name}-reference"] = ("same_rows", two, one, "fail", True)
+        reads[f"{name}-both"] = (
+            "same_rows",
+            one,
+            f"{two} WHERE 1 = 0 UNION ALL {one}",
+            "pass",
+            True,
+        )
+    _write_reads(root, reads, marked=False)
+    _source(root, dialect)
+    monkeypatch.setenv("FACT_DSN_ENGINE", url)
+    expected = {name: read[3] for name, read in reads.items()}
+    local, _ = _run(root)
+    assert {k: v["outcome"] for k, v in local["items"].items()} == expected
+    owner, _ = _run(root, "--results", str(_output(root, dialect, url)))
+    refused = {name for name in expected if name.removesuffix("-reference") in REFUSED}
+    assert {k: v["outcome"] for k, v in owner["items"].items()} == {
+        name: "error" if name in refused else outcome for name, outcome in expected.items()
+    }
+
+
 @pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
 def test_a_value_of_another_type_is_not_told(

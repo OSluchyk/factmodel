@@ -1,7 +1,8 @@
 """The files of the repository without the generated pages of the site.
 
 `docs/_site/hooks.py` deletes `docs/_site/pages` and writes it again on every build of the
-site, so what stands there depends on another process and on the last build. Git ignores all of it but `.gitkeep`.
+site, so what stands there depends on another process and on the last build. Git
+ignores all of it but `.gitkeep`.
 """
 
 import os

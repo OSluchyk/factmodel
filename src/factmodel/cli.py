@@ -729,11 +729,13 @@ def _counts_of(path: Path) -> set[str]:
     A file that is not there holds none, and a line that does not read holds none.
     """
     try:
-        text = path.read_bytes().decode("utf-8", errors="replace")
+        # read_text turns CR LF and CR into a line feed. str.splitlines would also end a line at
+        # U+0085, U+2028 and others, which JSON takes inside a text or nowhere
+        text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return set()
     held: set[str] = set()
-    for line in text.splitlines():
+    for line in text.split("\n"):
         try:
             row = json.loads(line)
         except ValueError:

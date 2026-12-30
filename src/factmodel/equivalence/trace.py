@@ -1448,20 +1448,24 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
-def _uncommented(text: str) -> str:
+def _uncommented(text: str, whole: bool = False) -> str:
     """The text without its ``--`` and ``/* */`` comments. What stands in a string is none. A text
-    that does not tokenize, or holds nothing else, stays as it is."""
+    that does not tokenize, or holds nothing else, stays as it is. A space takes the place of a
+    comment; with ``whole`` only beside ``=`` and ``AND``, so that a comment inside a side of the
+    equality form does not split it."""
     if "--" not in text and "/*" not in text:
         return text
     try:
         tokens = Tokenizer().tokenize(text)
     except sqlglot.errors.TokenError:
         return text
-    out, at = [], 0
+    out, at, apart = [], 0, False
     for token in tokens:
-        between = text[at : token.start]
-        out.append(" " if between.lstrip().startswith(("--", "/*")) else between)
-        out.append(text[token.start : token.end + 1])
+        between, before = text[at : token.start], apart
+        apart = token.token_type in (sqlglot.TokenType.EQ, sqlglot.TokenType.AND)
+        if between.lstrip().startswith(("--", "/*")):
+            between = " " if before or apart or not whole else ""
+        out += [between, text[token.start : token.end + 1]]
         at = token.end + 1
     return "".join(out).strip() or text
 
@@ -1479,10 +1483,14 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
         # the equality form is no SQL: it takes a name as it stands, also one with ``--`` in it
         if not isinstance(join, str) or join_text.EQUALITY.match(join):
             return rel
-        bare = _uncommented(join).rstrip("; ")
-        if join_text.EQUALITY.match(bare) and not fields.issuperset(join_text.parse(bare).columns):
-            # it names no fields as it stands: a space keeps it SQL, where quotes and calls count
-            bare = f" {bare}"
+        bare = _uncommented(join)
+        if bare == join:
+            return rel
+        form = _uncommented(join, whole=True).rstrip("; ")
+        if join_text.EQUALITY.match(form) and fields.issuperset(join_text.parse(form).columns):
+            bare = form  # each side is a field as it stands, also one named like a call
+        else:
+            bare = f" {bare}"  # the space keeps it SQL, where quotes and calls count
         return rel.model_copy(update={"join": bare})
 
     entities = {

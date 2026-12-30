@@ -1314,6 +1314,10 @@ def test_a_join_that_is_sql_stays_sql_without_its_comment(
         "visit.pct(90) = person.pct(90) /* key */ AND visit.person_sk = person.sk",
         "visit.pct(90) = person.pct(90) AND visit.person_sk = person.sk -- key",
         "visit.pct(90) = person.pct(90) AND visit.person_sk = person.sk; -- key",
+        "visit.pct(90)/* key */=/* key */person.pct(90) AND visit.person_sk = person.sk",
+        "visit. /* key */ pct(90) = person.pct(90) AND visit.person_sk = person.sk",
+        "visit.pct(90) = person /* key */ .pct /* key */ (90) AND visit.person_sk = person.sk",
+        "visit.pct(/* key */90/* key */) = person.pct(90) AND visit.person_sk = person.sk",
     ],
 )
 def test_a_field_that_reads_like_a_call_stays_a_field(tmp_path: Path, join: str) -> None:

@@ -45,12 +45,14 @@ ENTRY = re.compile(r"- `(\w+)`: (.+)")
 # The forms of an entry for an engine: names as code, alone or before a colon, a dash or the mark
 # `not verified`; that mark before names as code; a list item with a label of up to three words
 # before the mark. A name in plain words is for a reader, as all words are.
-SPANS = r"`[^`]+`(?:(?:[,;/]| and|, and| or|, or| /) ?`[^`]+`)*"
+SPANS = r"`[^`]+`(?:(?:[,;/]| and|, and| or|, or| /| &) ?`[^`]+`)*"
 AS_CODE = re.compile(
-    rf"({SPANS})(?: \([^)]*\))?(?:\W*|\s*[:=(\u2013\u2014-].*|[^`]{{0,12}}`{NOT_VERIFIED}`.*)"
+    rf"({SPANS})(?: \([^)]*\))?(?:\W*|\s*[:=(\u2013\u2014-].*|[^`]{{0,20}}`{NOT_VERIFIED}`.*)"
 )
+LABEL = r"[\w.+-]+(?: [\w.+-]+){0,2}"
 AS_LABEL = re.compile(
-    rf"- ([\w.+-]+(?: [\w.+-]+){{0,2}})(?: \([^)]*\))?\s*:\s*`?(?i:{NOT_VERIFIED})\b.*"
+    rf"- ({LABEL}(?:(?:,| and|, and) {LABEL})*)(?: \([^)]*\))?"
+    rf"\s*[:(\u2013\u2014-]\s*`?(?i:{NOT_VERIFIED})\b.*"
 )
 LOCAL = {name.lower() for pair in NAMES.items() for name in pair}
 # with one of these a label is no name
@@ -290,6 +292,8 @@ def _faults_of_names(page: str, text: str, pages: Mapping[str, str]) -> list[str
     for span in re.findall(r"tests/[^\s`,()]+", text):
         span = re.sub(r"(?<!:)[.:;]$", "", span)  # the end of a sentence
         found = TEST.fullmatch(span)
+        if not span.endswith(".py") and "::" not in span and (ROOT / span).exists():
+            continue
         if (
             found is None
             or not (ROOT / found[1]).is_file()
@@ -340,7 +344,8 @@ def _table(index: str) -> list[list[str]]:
         "|" in re.sub(r"`[^`]+`", "", line) for line in others
     ):
         return []
-    return [[cell.strip() for cell in line[1:-1].split("|")] for line in lines]
+    rows = [re.split(r"(?<!\\)\|", line[1:-1]) for line in lines]
+    return [[cell.strip().replace("\\|", "|") for cell in row] for row in rows]
 
 
 def _cells_shown(index: str) -> list[list[str]]:
@@ -414,7 +419,8 @@ def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
             out.append(f"{where}: the engines do not run the same SQL")
         # what the row quotes is a part of the SQL it compares
         for span in re.findall(r"`([^`]+)`", cells[0]):
-            if compared and not any(span in "\n".join(sql) for sql in compared):
+            in_sql = any(span in "\n".join(sql) for sql in compared)
+            if compared and not in_sql and span.lower() not in EXPLAINED:
                 out.append(f"{where}: {span!r} is not in the SQL")
     for link_to, statement in by_link.items():
         if linked[link_to] != 1:
@@ -523,11 +529,11 @@ def _faults_of_other_entries(index: str, sql: str) -> list[str]:
         if re.match(r"\s*(?:[-*+]|\d+[.)])\s", line) and line not in _entries(index)
     ]
     lines += [part for row in _table(index)[2:] for part in re.split(r"[(;]", row[1])]
-    for line in lines:
+    for line in dict.fromkeys(lines):
         if is_entry(line):
             out.append(
                 f"{INDEX}: {line!r} has the form of an engine outside the list; a name as code "
-                "that is no engine belongs in EXPLAINED of this test"
+                "that is no engine belongs in EXPLAINED of this test, a word of a label in GENERAL"
             )
     return out
 
@@ -1185,6 +1191,7 @@ RIGHT: dict[str, tuple[str, str, str]] = {
     ),
     "a link with parentheses": (PG, "docs/16/collation.html", "docs/16/collation_(a).html"),
     "a path at the end": (INDEX, "says where it does.", "says where. See tests/engines.py."),
+    "a folder of tests": (INDEX, "says where it does.", "says where. See `tests/docs/`."),
 }
 
 
@@ -1265,6 +1272,10 @@ ENTRIES = [
     "- `vertica` \u2013 `not verified`",
     "- mariadb: `not verified`, nobody has checked it",
     "- SQLite Cloud: `not verified`",
+    "- MariaDB (`not verified`)",
+    "- MariaDB - `not verified`",
+    "- MariaDB, Vertica: `not verified`",
+    "- `mariadb` & `vertica`: `not verified`",
     "- SAP HANA (cloud): `not verified`",
     "- Vertica: `not verified`. Nobody has it.",
     "- `DB2`: [How DB2 computes](sqlite.md)",
@@ -1386,6 +1397,16 @@ def test_an_engine_in_the_words_of_a_row_is_seen(words: str) -> None:
 def test_a_number_in_the_words_of_a_row_is_right(words: str) -> None:
     pages = _example()
     pages[INDEX] = pages[INDEX].replace("| 5 | Rounding |", f"| 5 | {words} |")
+    assert words in pages[INDEX]
+    assert _faults_of_example(pages) == []
+
+
+@pytest.mark.parametrize(
+    "words", [r"Text and a number, 7 \|\| 0", r"By zero, `7 % 0` \| more", "Of an `INTEGER`"]
+)
+def test_the_words_of_a_row_can_hold_a_bar_or_a_type(words: str) -> None:
+    pages = _example()
+    pages[INDEX] = pages[INDEX].replace("| By zero, `7 % 0` |", f"| {words} |")
     assert words in pages[INDEX]
     assert _faults_of_example(pages) == []
 

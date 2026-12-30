@@ -318,7 +318,8 @@ def _known() -> set[str]:
 def test_the_pages_are_written_as_the_index_says() -> None:
     assert set(NAMES) == set(engines.ENGINES)
     assert len(ROWS) == 22
-    assert faults(_pages(), _site(), _known()) == []
+    found = faults(_pages(), _site(), _known())
+    assert not found, "\n".join(found)
 
 
 needs_pg = pytest.mark.skipif(not engines.PG_DSN, reason="FACT_PG_DSN is not set")

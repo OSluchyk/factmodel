@@ -401,7 +401,7 @@ def helpers_of(formula: str) -> list[tuple[str, str]]:
     """The measures that stand beside a formula in the model, for a derived metric of dbt reads
     the metrics of such measures: one for each SUM, COUNT, AVG, MIN or MAX of one argument that
     names a field and has no DISTINCT. Each holds the argument as sqlglot writes it. For some forms
-    that is another expression, ``a DIV b`` is one, and the check would blame the export for it:
+    that is another expression, ``a DIV b`` is one, and the check could blame the export for it:
     such a formula is refused."""
     found = []
     for call in sqlglot.parse_one(formula).find_all(exp.AggFunc):
@@ -410,6 +410,7 @@ def helpers_of(formula: str) -> list[tuple[str, str]]:
             kind not in AGGREGATIONS
             or call.expressions
             or isinstance(argument, exp.Distinct)
+            or argument is None  # COUNT()
             or not argument.find(exp.Column)
         ):
             continue
@@ -420,7 +421,8 @@ def helpers_of(formula: str) -> list[tuple[str, str]]:
             again = None
         if again != argument:
             raise Refused(
-                f"the formula has {call.sql()}, and {text} is not read as what stands in it"
+                f"sqlglot writes what stands in an aggregate of the formula as {text}, "
+                "which is another expression"
             )
         found.append((kind, text))
     return found
@@ -645,6 +647,8 @@ def read(text: str) -> tuple[list[Case], list[str]]:
             problems.append(f"entry {number} ({_name(node)}): {error}")
         except RecursionError:
             problems.append(f"entry {number} ({_name(node)}): it is nested too deep")
+        except Exception as error:  # sqlglot fails on some texts with an error of Python
+            problems.append(f"entry {number} ({_name(node)}): it does not read: {error!r}")
         else:
             cases[case.name] = case
     return list(cases.values()), problems

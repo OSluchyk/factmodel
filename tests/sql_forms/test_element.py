@@ -155,6 +155,7 @@ ROW = """["1", "-2.50", "'it''s'"]"""
         (EXPRESSION, "item.a", "write it in quotes or as a block"),
         (EXPRESSION, '"item.a +"', "does not parse"),
         (EXPRESSION, '"item.a, item.b"', "does not parse"),
+        (EXPRESSION, '"VAR_MAP(item.a)"', "it does not read: IndexError"),
         (EXPRESSION, '"item.a) + (item.b"', "does not parse"),
         (EXPRESSION, '""', "is empty or has a comment"),
         (EXPRESSION, '"item.a; item.b"', "is not one expression"),
@@ -488,6 +489,7 @@ def test_the_export_without_the_named_predicate_ends_with_an_error(
         ('COUNT(ALL item.a) + "SUM"(item.a)', [("count", "item.a"), ("sum", "item.a")]),
         ("MAX(item.a * 2 + 1) - 1", [("max", "item.a * 2 + 1")]),
         ("COUNT(*) + SUM(1)", []),
+        ("SUM(item.a) / COUNT()", [("sum", "item.a")]),
         ("COUNT(DISTINCT item.a DIV item.b) + MAX(item.a, item.b)", []),
         ("SUM(item.a) DIV 8", [("sum", "item.a")]),
         ("IF(SUM(item.a::INT) > 5, 1, 0)", [("sum", "CAST(item.a AS INT)")]),
@@ -511,7 +513,7 @@ def test_the_measures_beside_a_formula(formula: str, helpers: list[tuple[str, st
 )
 def test_a_formula_whose_measures_would_hold_another_expression(formula: str) -> None:
     quoted = "'" + formula.replace("'", "''") + "'"
-    assert "is not read as what stands in it" in _refused(*BARE, (MEASURE, f"formula: {quoted}"))
+    assert "which is another expression" in _refused(*BARE, (MEASURE, f"formula: {quoted}"))
 
 
 def test_such_an_expression_can_stand_outside_the_formula() -> None:

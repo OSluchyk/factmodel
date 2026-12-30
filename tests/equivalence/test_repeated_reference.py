@@ -445,6 +445,11 @@ DISTINCT_LINES = (
     "FROM invoice AS i JOIN (SELECT DISTINCT InvoiceId FROM invoice_line) AS q "
     "ON q.InvoiceId = i.InvoiceId"
 )
+MARKED = (  # q leaves its columns empty where the invoice has no line, its constant too
+    "WITH q AS (SELECT InvoiceId, 1 AS hit FROM invoice_line), x AS (SELECT i.Total AS b, "
+    "i.InvoiceId AS id, q.hit AS hit, q.InvoiceId AS k FROM invoice AS i LEFT JOIN q "
+    "ON q.InvoiceId = i.InvoiceId) SELECT "
+)
 D = "SELECT SUM(DISTINCT i.Total) AS value"
 
 
@@ -528,6 +533,11 @@ OVER_DISTINCT = {
         SUM,
         f"SELECT SUM(DISTINCT i.Total) OVER (PARTITION BY i.BillingCountry) {J}",
     ),
+    "a key that an outer join compares and does not hold": (
+        SUM,
+        f"{D} {LJ} AND l.InvoiceLineId = i.CustomerId WHERE i.CustomerId = 1",
+    ),
+    "a key compared with NULL": (SUM, f"{D} {J} WHERE i.InvoiceId = NULL"),
 }
 RIGHT_OVER_DISTINCT = {
     "G1": (
@@ -590,6 +600,12 @@ RIGHT_OVER_DISTINCT = {
         SUM,
         f"{D} {J} JOIN customer AS c ON c.CustomerId = i.CustomerId WHERE c.CustomerId = 1",
     ),
+    "a window that takes the parts of another": (
+        SUM,
+        f"SELECT SUM(DISTINCT i.Total) OVER w AS value {J} "
+        "WINDOW v AS (PARTITION BY i.InvoiceId), w AS (v)",
+    ),
+    "one invoice, by the column of the outer join": (SUM, f"{D} {LJ} WHERE l.InvoiceId = 1"),
 }
 PASSED_ON = {
     "T1": (SUM, _cte(J, columns="i.Total AS b, l.UnitPrice AS v")),
@@ -786,6 +802,51 @@ NOT_ONLY_REPEATED = {
     "the average of equal amounts": (AVG, _of("b, AVG(b)", "GROUP BY b")),
     "limit L8: groups of a large sum": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING SUM(b) > 60")),
     "limit: groups of many rows": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING COUNT(*) > 1")),
+    "N12 by a constant of the joined side": (
+        SUM,
+        f"{MARKED} SUM(CASE WHEN hit = 1 THEN 0 ELSE b END) AS value FROM x",
+    ),
+    "N12 by a constant, as an average": (
+        AVG,
+        f"{MARKED} AVG(CASE WHEN hit = 1 THEN NULL ELSE b END) AS value FROM x",
+    ),
+    "each invoice, by the column an outer join adds": (
+        AVG,
+        f"{MARKED} k, AVG(b) AS value FROM x GROUP BY k",
+    ),
+    "P1 by a count the parser does not know": (
+        SUM,
+        _of("id AS key, SUM(b) / COUNT_BIG(*) AS value", "GROUP BY id"),
+    ),
+    "P1 by a list": (
+        SUM,
+        _of("id AS key, SUM(b) / json_array_length(json_group_array(1))", "GROUP BY id"),
+    ),
+    "P3 by a list": (
+        SUM,
+        _of("c, SUM(b)", "GROUP BY c HAVING json_array_length(json_group_array(price)) = 1"),
+    ),
+    "P3 by another list": (SUM, _of("c, SUM(b)", "GROUP BY c HAVING len(list(price)) = 1")),
+    "P5": (AVG, _of("AVG(b) AS value", "WHERE id = 1")),
+    "P6": (("invoice.InvoiceId", "count"), _of("COUNT(id) AS value")),
+    "one row, by an aggregate the parser does not know": (
+        SUM,
+        _cte(J, "SUM(b)", "i.Total AS b, json_group_array(l.InvoiceLineId) AS lines"),
+    ),
+    "a second path to the lines": (
+        SUM,
+        _cte(
+            f"{J} JOIN customer AS c ON c.CustomerId = i.CustomerId AND c.SupportRepId = l.Quantity"
+        ),
+    ),
+    "a LIMIT of the outer query": (SUM, _of("SUM(b)", "LIMIT 1")),
+    "a table joined to one that may be empty": (
+        SUM,
+        _cte(f"{LJ} JOIN track AS t ON t.TrackId = l.TrackId"),
+    ),
+    "a zero as a condition": (SUM, _cte(f"{J} WHERE 0")),
+    "a formula of an average": (("AVG(invoice.Total)", "none"), _of("AVG(b)")),
+    "divided by about the lines": (SUM, _of("SUM(b) / APPROX_COUNT_DISTINCT(line)")),
     "P4 by an ordinal": (SUM, _of("'L-' || line AS key, SUM(b) AS value", "GROUP BY 1")),
     "P4 by an alias": (SUM, _of("'L-' || line AS key, SUM(b) AS value", "GROUP BY key")),
     "limit L10": (SUM, _of("SUM(b) / COUNT(DISTINCT id) AS value")),
@@ -974,6 +1035,60 @@ def test_the_current_row_rule_keeps_one_version(tmp_path: Path) -> None:
     _change(root, "invoice_line", lambda doc: doc["keys"].update(versions))
     assert _repeats_of(root, SUM, text) == ()
     assert _repeats_of(root, SUM, _cte(J)) == FLAG
+
+
+@pytest.mark.parametrize(
+    ("rule", "test"),
+    [
+        ("meta.is_current = 1", "l.meta.is_current = 1"),
+        ("invoice_line.meta.is_current = 1", "l.meta.is_current = 1"),
+        ("`Quantity` = 1", "l.Quantity = 1"),
+        ("the row with Quantity = 1", "l.Quantity = 1"),
+        ("latest Quantity", "l.Quantity = 1"),
+    ],
+)
+def test_a_current_row_rule_by_a_nested_field_or_in_other_words(
+    tmp_path: Path, rule: str, test: str
+) -> None:
+    root, _ = chinook(tmp_path)
+
+    def change(doc: dict[str, Any]) -> None:
+        _nested(doc, "is_current")
+        doc["keys"].update(versions="per_change", version_of=["InvoiceId"], current_row_rule=rule)
+
+    _change(root, "invoice_line", change)
+    for text in (
+        _cte(f"{J} WHERE {test}"),
+        _cte(f"{J} AND {test}"),
+        _cte(J, "SUM(b)", f"i.Total AS b, {test} AS now") + " WHERE now",
+    ):
+        assert _repeats_of(root, SUM, text) == (), text
+    assert _repeats_of(root, SUM, _cte(J)) == FLAG
+
+
+def _nested(doc: dict[str, Any], name: str) -> None:
+    for more in ({"name": "meta", "type": "RECORD"}, {"name": name, "path": f"meta.{name}"}):
+        doc["fields"].append({"type": "INTEGER", "nullable": True, "meaning": "x", **more})
+
+
+def test_a_key_that_is_a_nested_field(tmp_path: Path) -> None:
+    root, _ = chinook(tmp_path)
+
+    def change(doc: dict[str, Any]) -> None:
+        _nested(doc, "k")
+        doc["keys"].update(unique=[["meta.k"]])
+
+    _change(root, "invoice_line", change)
+    assert _repeats_of(root, SUM, f"{D} {J} WHERE l.meta.k = 1") == ()
+    assert _repeats_of(root, SUM, _cte(f"{J} WHERE l.meta.k = 1")) == ()
+    assert _repeats_of(root, SUM, _cte(f"{J} WHERE l.UnitPrice = 1")) == FLAG
+
+
+def test_a_table_with_no_key_keeps_no_row_by_it(tmp_path: Path) -> None:
+    root, _ = chinook(tmp_path)
+    _change(root, "invoice_line", lambda doc: doc["keys"].update(primary=[]))
+    for text in (_cte(J), _cte(f"{J} WHERE l.UnitPrice > 0"), _flat(J), f"{D} {J}"):
+        assert _repeats_of(root, SUM, text) == FLAG
 
 
 def test_the_current_row_rule_of_the_grain_excuses_nothing(tmp_path: Path) -> None:

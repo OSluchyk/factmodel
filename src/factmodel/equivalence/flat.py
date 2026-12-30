@@ -109,7 +109,10 @@ class Flat:
             if isinstance(source, Scope) and _only(holder.this, _TABLE) and self.passes(source):
                 self.through += 1
                 inner = self._read(source, holds and not left_out, left_out)
-                rows.aliases[alias] = self._outputs(source, inner)
+                read = self._outputs(source, inner)
+                if left_out:  # a constant of a side that may be left empty is NULL there
+                    read = {k: v if v and v.find(exp.Column) else None for k, v in read.items()}
+                rows.aliases[alias] = read
                 continue
             name = f"flat {len(self.tables)}"  # no alias a text gives
             # a SEMI JOIN gives no row of its table
@@ -197,7 +200,6 @@ class Flat:
         expressions: Iterable[exp.Expr],
         conditions: Iterable[exp.Expr],
         group: exp.Expr | None = None,
-        having: exp.Expr | None = None,
     ) -> exp.Select:
         """A flat SELECT over the same tables."""
         tables = []
@@ -211,7 +213,6 @@ class Flat:
         if held:
             select.set("where", exp.Where(this=exp.and_(*held, copy=False)))
         select.set("group", group)
-        select.set("having", having)
         return select
 
 

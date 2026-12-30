@@ -246,6 +246,90 @@ def test_a_rollup_that_its_measure_does_not_declare_any_more_fails(
     assert {(code, ref) for code, _, ref in _named(root)} == {("probe_gone", "ev-rollup")}
 
 
+UNRESOLVED = "target sets and unresolved links get no probe in v1"
+NO_HIERARCHY = "a rollup needs a resolved single-target hierarchy"
+NOT_ASKED = "nothing in the fact asks for it"
+
+
+def _reasons(root: Path) -> dict[str, str]:
+    """The reason of each ``probe_gone``, by the record."""
+    gone = [i for i in _issues(root) if i.code == "probe_gone"]
+    return {i.message.split()[1]: i.message.partition("such probe now: ")[2] for i in gone}
+
+
+def _two_measures(tmp_path: Path) -> Path:
+    """Two measures over one hierarchy, and a cited record of each probe of its relationship."""
+    root, _ = _rollup_model(tmp_path)
+    layer = root / measured.LAYER
+    doc = load(layer).data
+    (one,) = (m for m in doc["measures"] if m["id"] == "employment")
+    doc["measures"].append(one | {"id": "jobs"})
+    layer.write_text(dump(doc), encoding="utf-8")
+    STATES["full"](root)
+    model = load_model(root)
+    cited = {
+        "ev-match": "join-match-industries-parent",
+        "ev-fan": "fan-out-industries-parent",
+        "ev-jobs": "rollup-jobs-industries-parent",
+    }
+    old = model.evidence["ev-rollup"].model_dump(mode="json", exclude_none=True)
+    records = [
+        old | {"id": ref, "probe": pid, "probe_fingerprint": fingerprint(model.probes[pid])}
+        for ref, pid in cited.items()
+    ]
+    measured._records(root, "hierarchy", records)
+    path = root / "physical" / "entities" / "industries.yaml"
+    entity = load(path).data
+    entity["relationships"][0]["evidence"] += list(cited)
+    path.write_text(dump(entity), encoding="utf-8")
+    assert _issues(root) == ()
+    return root
+
+
+@each_state
+def test_each_probe_that_is_gone_has_its_own_reason(tmp_path: Path, state: str) -> None:
+    root = _two_measures(tmp_path)
+    path = root / "physical" / "entities" / "industries.yaml"
+    doc = load(path).data
+    doc["relationships"][0]["status"] = "unresolved"
+    path.write_text(dump(doc), encoding="utf-8")
+    STATES[state](root)
+    assert _reasons(root) == {
+        "ev-match": UNRESOLVED,
+        "ev-fan": UNRESOLVED,
+        "ev-rollup": NO_HIERARCHY,
+        "ev-jobs": NO_HIERARCHY,
+    }
+
+
+@each_state
+def test_each_measure_over_one_hierarchy_has_its_own_reason(tmp_path: Path, state: str) -> None:
+    """The join keeps its probe; its ``fan_out`` is gone for a reason that no rollup has."""
+    root = _two_measures(tmp_path)
+    layer = root / measured.LAYER
+    doc = load(layer).data
+    for measure in doc["measures"]:
+        measure["expression"] += " +" if measure["id"] == "employment" else " + ("
+    layer.write_text(dump(doc), encoding="utf-8")
+    path = root / "physical" / "entities" / "industries.yaml"
+    entity = load(path).data
+    entity["relationships"][0]["cardinality"] = "many_to_many"
+    path.write_text(dump(entity), encoding="utf-8")
+    STATES[state](root)
+    reasons = _reasons(root)
+    assert reasons.keys() == {"ev-fan", "ev-rollup", "ev-jobs"}
+    assert reasons["ev-fan"] == NOT_ASKED
+    assert reasons["ev-rollup"].startswith("measure employment: a text does not read")
+    assert reasons["ev-jobs"].startswith("measure jobs: a text does not read")
+    # a measure that declares no rollup does not get the reason of the other
+    (one,) = (m for m in doc["measures"] if m["id"] == "employment")
+    del one["rollups"]
+    layer.write_text(dump(doc), encoding="utf-8")
+    reasons = _reasons(root)
+    assert reasons["ev-rollup"] == NOT_ASKED
+    assert reasons["ev-jobs"].startswith("measure jobs: a text does not read")
+
+
 @each_state
 @pytest.mark.parametrize(
     ("entity", "declared", "stops"),

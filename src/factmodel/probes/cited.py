@@ -211,9 +211,13 @@ class Citations:
             for doc in docs
             if doc["probe_kind"] != "rollup"
         }
-        if docs:
+        # why a fact lacks a probe: by the fact, the kind where the reason is of that kind only,
+        # and the measure of a rollup
+        self.lacks = {
+            (item.fact, item.kind, ""): item.reason for item in skipped if item.kind != "rollup"
+        }
+        if self.stopped is None and self.records:
             self._now_of_rollups()
-        self.lacks = {item.fact: item.reason for item in skipped}
         self.facts = self._facts()
         self.treat = bool(model.config and model.config.treat_synthetic_as_representative)
         self._standing: dict[tuple[str, _Fact | None], set[str]] = {}
@@ -224,14 +228,18 @@ class Citations:
                 yield f"measure {i + 1}, {measure.id}, of layer {layer_id}", layer, measure
 
     def _now_of_rollups(self) -> None:
-        """The rollup probes of each measure on its own: measures can share the ID of one."""
+        """The rollup probes of each measure on its own, and why it lacks one: measures can
+        share the ID of a probe, and each has its own reason."""
         model = self.model
         for name, layer, measure in self._measures():
             docs: list[dict[str, Any]] = []
+            skipped: list[Skipped] = []
             alone = layer.model_copy(update={"measures": [measure]})
-            rollups(alone, model.entities, model.sources, self.dialect_of, None, docs, [])
+            rollups(alone, model.entities, model.sources, self.dialect_of, None, docs, skipped)
             for doc in docs:
                 self.now[doc["id"], doc["fact"], name] = Probe.model_validate(doc)
+            for item in skipped:
+                self.lacks[item.fact, item.kind, name] = item.reason
 
     def _facts(self) -> dict[str, list[_Fact]]:
         """The facts of each probe ID: the ID ``fact probe generate`` gives the probe of a kind
@@ -303,7 +311,9 @@ class Citations:
 
     def _why_gone(self, fact: _Fact) -> str:
         part = {"current_row_ties": " current_row_rule"}.get(fact.kind, "")
-        return self.lacks.get(f"{fact.fact}{part}", "nothing in the fact asks for it")
+        kind = fact.kind if fact.kind in ("null_rate", "rollup") else ""
+        why = self.lacks.get((f"{fact.fact}{part}", kind, fact.measure))
+        return why or "nothing in the fact asks for it"
 
     def _reworded(self, pid: str, fact: _Fact | None, now: Probe) -> str | None:
         """The fingerprint of the generated file, when it holds the query of the same fact in

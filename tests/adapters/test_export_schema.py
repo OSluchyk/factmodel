@@ -83,6 +83,19 @@ def test_without_a_location_the_filter_is_the_flavours_own(engine: str) -> None:
         assert query.split(" FROM ")[1] == f"{PREFIX[engine]}{view}{where};"
 
 
+@pytest.mark.parametrize("engine", PREFIX)
+@pytest.mark.parametrize("location", ["db.", "a.db.", ".", ".."])
+def test_an_empty_last_part_asks_for_no_schema(tmp_path: Path, engine: str, location: str) -> None:
+    """An unfinished location is not a location left out: it never widens the export to every
+    schema, nor to the default one. The read keeps none of those rows."""
+    src = _source(engine, location)
+    for view, query in _queries(src).items():
+        column = "constraint_schema" if view == "REFERENTIAL_CONSTRAINTS" else "table_schema"
+        assert query.split(" FROM ")[1] == f"{PREFIX[engine]}{view} WHERE {column} = '';"
+    assert _round_trip(src, tmp_path) == {}
+    assert {len(p.read_text().splitlines()) for p in tmp_path.iterdir()} == {1}  # headers only
+
+
 @pytest.mark.parametrize("location", ["shop", "p.shop", "a.p.shop"])
 def test_bigquery_names_the_whole_location(location: str) -> None:
     for view, query in _queries(_source("bigquery", location)).items():

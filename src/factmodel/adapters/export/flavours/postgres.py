@@ -45,6 +45,7 @@ def extras(table: str, columns: list[dict[str, Any]], rows: Rows, obj: dict[str,
 
 
 def export_queries(source: Source) -> dict[str, str]:
-    queries = standard_queries("information_schema.", schema_of(source) or "public")
+    schema = schema_of(source)
+    queries = standard_queries("information_schema.", "public" if schema is None else schema)
     queries["COLUMNS"] = queries["COLUMNS"].replace("data_type FROM", "data_type, udt_name FROM")
     return queries

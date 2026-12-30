@@ -351,9 +351,11 @@ class ExportAdapter:
 
 
 def standard_queries(prefix: str, schema: str | None) -> dict[str, str]:
-    """Standard INFORMATION_SCHEMA queries; ``prefix`` qualifies the schema where needed."""
-    where = f" WHERE table_schema = '{schema}'" if schema else ""
-    cwhere = f" WHERE constraint_schema = '{schema}'" if schema else ""
+    """Standard INFORMATION_SCHEMA queries; ``prefix`` qualifies the schema where needed.
+    No filter only when ``schema`` is None: an empty one, of a location such as ``db.``, asks for
+    no schema."""
+    where = f" WHERE table_schema = '{schema}'" if schema is not None else ""
+    cwhere = f" WHERE constraint_schema = '{schema}'" if schema is not None else ""
     return {
         "TABLES": f"SELECT table_schema, table_name, table_type FROM {prefix}TABLES{where}",
         "COLUMNS": (

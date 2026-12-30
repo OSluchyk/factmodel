@@ -158,6 +158,7 @@ def test_a_catalog_neither_way_reads_is_said_in_one_line(
     assert all("shop.db" not in text for text in _chain(raised.value))
 
 
+@pytest.mark.xdist_group("tables_of_the_database")
 @pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
 def test_a_dialect_that_cannot_reflect_still_reads_the_standard_views(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

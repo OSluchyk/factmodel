@@ -511,13 +511,15 @@ def test_the_rows_agree_with_what_the_trace_says(name: str) -> None:
     assert (whole == ruled) is (name in APPLIED or name in same)
 
 
-def test_an_item_without_a_role_is_not_asked(tmp_path: Path) -> None:
-    """D-063 decides nothing for it: the same query over a layer with no role passes."""
+def test_an_item_without_a_role_is_named_apart(tmp_path: Path) -> None:
+    """It is asked the same, and is no role (D-075)."""
     root = _with_roles(tmp_path, {k: v for k, v in NOW.items() if k != "role"}, joins=[])
     model = load_model(root)
-    for query in ("SELECT COUNT(person.sk) FROM person", "SELECT COUNT( FROM person"):
+    for query, missing in (("SELECT COUNT(person.sk) FROM person", 1), ("SELECT COUNT( FROM x", 0)):
         found = tracing.trace(query, model.layers["visits"], model)
         assert (found.no_rule, found.rule_unverified) == ((), ())
+        assert len(found.entity_no_rule) == missing
+        assert len(found.entity_rule_unverified) == 1 - missing
 
 
 RULES: dict[str, tuple[str, str, str]] = {

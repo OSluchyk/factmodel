@@ -254,6 +254,28 @@ def test_any_condition_picks_the_rows_it_picks_in_the_source(
     assert _ends(result)[name] == {name: ("primary", "key_of_visit")}
 
 
+def test_a_filter_that_the_layer_applies_leaves_a_function_an_expression(
+    tmp_path: Path, url: str
+) -> None:
+    """The text of the condition that is left, ``LOWER(a.x) = LOWER(b.y)``, looks like the
+    equality of two fields."""
+    join = "LOWER(visit.person_sk) = LOWER(person.sk) AND visit.amount <> 10; -- c"
+
+    def visit(data: dict[str, Any]) -> None:
+        _with_join(join)(data)
+        data["keys"]["current_row_rule"] = "amount <> 10"
+
+    def layer(data: dict[str, Any]) -> None:
+        item = next(e for e in data["entities"] if e["entity"] == "visit")
+        item["current_row_rule"] = "amount <> 10"
+
+    model = visits(tmp_path, AT, joins=[TO_AT], visit=visit, layer=layer)
+    result = dbt.export(_measured(model), "visits")
+    assert result.left_out == []
+    assert not [w for w in result.warnings if "LOWER(" in w]
+    assert _ends(result)["person_at_visit"] == {"person_at_visit": ("primary", "key_of_visit")}
+
+
 def test_the_names_of_the_join_are_quoted(tmp_path: Path) -> None:
     """As in the probe that measured it: a name may be a word of SQL or hold a capital letter."""
 

@@ -137,6 +137,14 @@ def test_the_exports_read_the_join_without_its_ending(tmp_path: Path, head: str)
     assert (text in other) == (head != GENRE[1])
 
 
+def test_quoted_names_are_the_two_fields_of_an_equality(tmp_path: Path) -> None:
+    head = 'track."GenreId"=genre."GenreId"'
+    models = [_model(tmp_path / str(i), GENRE, head + e) for i, e in enumerate(["", ";", "; -- c"])]
+    want, *found = (dbt.export(load_model(root), LAYER) for root in models)
+    assert not [w for w in want.warnings if "track.to-genre" in w]
+    assert found == [want, want]
+
+
 def test_the_dbt_export_does_not_name_a_function_as_an_entity(tmp_path: Path) -> None:
     text = "LOWER(track.GenreId) = LOWER(genre.GenreId); -- c"
     result = dbt.export(load_model(_model(tmp_path / "model", GENRE, text)), LAYER)

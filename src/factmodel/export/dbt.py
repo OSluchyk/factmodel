@@ -414,7 +414,9 @@ def _equality(model: Model, ref: str, read: dict[str, _Table]) -> tuple[Column, 
         held = {condition for table in read.values() for condition in table.conditions}
         parts = conjuncts(sqlglot.parse_one(parsed.text))
         if rest := [part for part in parts if part.sql(comments=False) not in held]:
-            parsed = joins.parse(joins.rewritten(exp.and_(*rest), rel.join))
+            if parsed.text != rel.join:  # it had an ending: its parts are not read as text again
+                return joins.two_fields(rest)
+            parsed = joins.parse(exp.and_(*rest).sql())
     return parsed.columns if not parsed.expression and len(parsed.columns) == 2 else None
 
 

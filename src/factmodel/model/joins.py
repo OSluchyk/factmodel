@@ -61,12 +61,26 @@ def without_ending(text: str) -> str:
     return text[: ends[0]].rstrip()
 
 
-def rewritten(tree: exp.Expr, text: str) -> str:
-    """The text of a tree made from the join ``text``. Where that had an ending it gets one, a
-    semicolon, if it now looks like the equality form: so ``parse`` still asks SQL what the
-    sides are."""
-    out = tree.sql()
-    return f"{out} ;" if without_ending(text) != text and EQUALITY.match(out) else out
+def renamed(text: str, source: str, target: str, near: str, far: str) -> str:
+    """A join with its two ends under other names. An expression keeps an ending that holds a
+    comment: without it, a text such as ``LOWER(a.x) = LOWER(b.y)`` would be read as the equality
+    form."""
+    read = parse(text)
+    if not read.expression:
+        return equality(read.text, source, target, near, far)
+    out, ending = condition(text, source, target, near, far).sql(), text[len(read.text) :]
+    return f"{out} {ending}" if ending.replace(";", "").strip() else out
+
+
+def two_fields(conditions: list[exp.Expr]) -> tuple[tuple[str, str], ...] | None:
+    """The (entity, field) of both sides where the conditions are one equality of two fields, a
+    quoted name with its quotes, as ``parse`` gives the equality form; None for any other."""
+    if len(conditions) != 1 or not isinstance(both := conditions[0], exp.EQ):
+        return None
+    sides = (both.this, both.expression)
+    if not all(isinstance(side, exp.Column) and side.table for side in sides):
+        return None
+    return tuple((side.table, side.this.sql(comments=False)) for side in sides)
 
 
 def parse(text: str, what: str = "join") -> Join:
@@ -91,14 +105,14 @@ def _equality(text: str) -> Join:
 
 def _of_head(head: str) -> Join:
     """The join that had an ending. A text that looks like the equality form is in it when SQL
-    reads the same fields, or does not read the text, as with most nested fields. Otherwise it is
+    reads the same fields, or does not read it, as with most nested fields. Otherwise it is
     the expression that SQL reads (``LOWER(a.x) = LOWER(b.y)``, ``a.x+1 = b.y``), also where a
     field has such a name (``a.x-1``, ``a.pct(90)``): the text alone does not tell them apart."""
     plain = _equality(head) if EQUALITY.match(head) else None
     try:
         read = _expression(head, "join")
     except JoinError:
-        if plain is None:
+        if plain is None or _MORE.search(_NUMBERED.sub("", head)):
             raise
         return plain
     if plain is not None and sorted(plain.columns) == sorted(read.columns):

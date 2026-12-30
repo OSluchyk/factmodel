@@ -1,0 +1,3 @@
+- **`fact probe intake` writes a pin with the control character U+0085 (next line) so that it reads back unchanged (#300).** The schema takes such a pin, but its record held the character raw in single quotes, where YAML reads it as a line break. The pin came back with a space in its place, so a second intake of the same results file did not know the record of its own run and wrote one more file, against D-045. With two such characters in a row the file did not load, and every command that uses the model stopped. Now the text is written in double quotes with the escape `\N`.
+
+  What changes for a model that exists: nothing, unless a record was made from such a pin. That record keeps its changed pin, and a new intake of its results file writes one record beside it, once.

@@ -1070,8 +1070,13 @@ def _sides_with_a_value(node: exp.Expr) -> list[exp.Expr]:
         inner = node.this.unnest()
         null = isinstance(inner, exp.Is) and isinstance(inner.expression, exp.Null)
         return [inner.this] if null else []
-    if node.find(exp.All) is not None:  # true for each value beside an empty query
-        return []
+    if any(
+        isinstance(n, exp.All) or n.name.upper() == "ALL"
+        for n in node.find_all(exp.All, exp.Anonymous)
+    ):
+        return []  # true for each value beside an empty query or array
+    if isinstance(node, exp.Escape):
+        node = node.this
     if isinstance(node, exp.EQ | exp.NEQ | exp.GT | exp.GTE | exp.LT | exp.LTE | exp.Like):
         return [node.this, node.expression]
     return [node.this] if isinstance(node, exp.In | exp.Between) else []
@@ -1140,8 +1145,9 @@ class _FlatRows:
             if condition.left_out is None:
                 continue
             for side in _sides_with_a_value(condition.node):
-                tables = [alias for alias, _ in self._places(side)]
-                if not tables:
+                ends = self._ends(side)
+                tables = [end[0] for end in ends if end is not None]
+                if not tables or None in ends:
                     continue
                 undone = set.intersection(*(flat.empty[t] for t in tables)) - condition.left_out
                 for join in undone:
@@ -1191,14 +1197,26 @@ class _FlatRows:
             return node.table, ".".join([node.name.lower(), *reversed(path)])
         return None
 
+    def _ends(self, node: exp.Expr) -> list[Place | None]:
+        """The columns one of which gives the value: of a COALESCE each, else the column."""
+        inner = _bare(node.unnest()).unnest()
+        if isinstance(inner, exp.Coalesce):
+            return [self._place(end) for end in (inner.this, *inner.expressions)]
+        return [self._place(node)]
+
     def _places(self, node: exp.Expr) -> list[Place]:
-        """``_place``, with each column of the COALESCE of a USING: where two of them have a
-        value it is the same."""
-        place, node = self._place(node), _bare(node.unnest()).unnest()
-        if place is None or not isinstance(node, exp.Coalesce):
-            return [place] if place is not None else []
-        ends = {self._place(end) for end in (node.this, *node.expressions)}
-        return [end for end in ends & _reached([place], self.where_both) if end is not None]
+        """The columns that have the value of ``node`` wherever their table has a row. In a
+        COALESCE, as one stands for the column of a USING, that is the first, and another that a
+        condition compares with each one before it."""
+        found: list[Place] = []
+        for end in self._ends(node):
+            if end is None:  # it may give the value beside any later one
+                break
+            if all((before, end) in self.where_both for before in found):
+                found.append(end)
+            else:
+                break
+        return found
 
     def with_held(self, places: Iterable[Place]) -> set[Place]:
         """The columns, and those that have the same value in each row where these have one."""

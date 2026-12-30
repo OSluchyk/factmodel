@@ -763,6 +763,26 @@ OVER_DISTINCT = {
         f"{D} FROM invoice_line AS l CROSS JOIN invoice AS i LEFT JOIN track AS t ON "
         "l.InvoiceId = i.InvoiceId WHERE COALESCE(l.InvoiceId, i.InvoiceId) = 1",
     ),
+    "a COALESCE of two columns equal only to a third that may be empty": (
+        SUM,
+        f"{D} {J} JOIN track AS t ON t.TrackId = l.TrackId LEFT JOIN customer AS c ON "
+        "c.CustomerId = i.InvoiceId AND c.CustomerId = t.GenreId WHERE COALESCE(t.GenreId, "
+        "i.InvoiceId) = 1",
+    ),
+    **{
+        f"one line, where a COALESCE has a value without it: {columns}": (
+            SUM,
+            f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice "
+            "AS i LEFT JOIN a ON a.InvoiceId = i.InvoiceId LEFT JOIN customer AS c ON "
+            f"c.CustomerId = i.CustomerId AND a.UnitPrice = i.Total WHERE COALESCE({columns}) > 0",
+        )
+        for columns in ["a.UnitPrice, i.Total", "i.Total, a.UnitPrice", "a.UnitPrice, 1"]
+    },
+    "one line, compared with each value of an array": (
+        SUM,
+        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice AS i "
+        "LEFT JOIN a ON a.InvoiceId = i.InvoiceId WHERE a.UnitPrice <> ALL(:ids)",
+    ),
     "an invoice in a row of values that reads the outer row": (
         SUM,
         f"{D} {J} WHERE i.InvoiceId IN (VALUES ((SELECT i.CustomerId)))",
@@ -1043,7 +1063,20 @@ RIGHT_OVER_DISTINCT = {
             f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice "
             f"AS i LEFT JOIN a ON a.InvoiceId = i.InvoiceId WHERE {test}",
         )
-        for test in ["a.InvoiceLineId IS NOT NULL", "a.UnitPrice LIKE '2%'", "a.UnitPrice <> 0"]
+        for test in [
+            "a.InvoiceLineId IS NOT NULL",
+            "a.UnitPrice LIKE '2%'",
+            "a.UnitPrice LIKE '2%' ESCAPE '!'",
+            "a.UnitPrice <> 0",
+        ]
+    },
+    **{
+        f"one invoice of a USING: {tables}": (SUM, f"{D} FROM {tables} WHERE InvoiceId = 1")
+        for tables in [
+            "invoice_line AS l RIGHT JOIN invoice AS i USING (InvoiceId)",
+            "invoice_line AS l FULL JOIN invoice AS i USING (InvoiceId)",
+            "invoice AS i LEFT JOIN invoice_line AS l USING (InvoiceId)",
+        ]
     },
     "one track of a USING, before a RIGHT JOIN": (
         SUM,

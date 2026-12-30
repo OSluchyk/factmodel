@@ -590,7 +590,7 @@ def _on(engine: str, *values: object, name: str) -> object:
 )
 def test_the_engine_returns_what_the_page_shows(statement: Statement) -> None:
     *setup, sql = statement.sql
-    result = engines.run(statement.engine, sql, setup)
+    result = engines.run(statement.engine, sql, setup, real=False)
     engines.check(statement.result or "", result, statement.where)
 
 
@@ -609,7 +609,7 @@ def test_a_setting_changes_the_row_the_index_names(engine: str, setting: str) ->
         s for s in _statements(engine, pages[link["page"]]) if s.section.anchor == link["anchor"]
     ]
     *setup, sql = statement.sql
-    result = engines.write(engines.run(engine, sql, [setting, *setup]))
+    result = engines.write(engines.run(engine, sql, [setting, *setup], real=False), exponent=False)
     assert result.split()[0] == (says[2] or says[3])
     assert result != statement.result
 
@@ -1101,7 +1101,7 @@ def test_a_text_that_no_cell_can_hold_is_refused(value: str) -> None:
     ],
 )
 def test_a_value_is_written_as_the_index_says(value: object, text: str) -> None:
-    assert engines.write([(value, None)]) == f"{text}, NULL"
+    assert engines.write([(value, None)], exponent=False) == f"{text}, NULL"
 
 
 @pytest.mark.parametrize(
@@ -1122,7 +1122,7 @@ def test_a_value_is_written_as_the_index_says(value: object, text: str) -> None:
 )
 def test_a_value_with_no_form_is_refused(engine: str, sql: str) -> None:
     with pytest.raises(engines.NotWritten, match="no written form"):
-        engines.run(engine, sql)
+        engines.run(engine, sql, real=False)
 
 
 @pytest.mark.parametrize("engine", [_on(engine, engine, name="changes") for engine in NAMES])

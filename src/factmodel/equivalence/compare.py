@@ -113,9 +113,30 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
+def _regexp_with_its_flag(tree: exp.Expr) -> exp.Expr:
+    """For PostgreSQL and SQLite, write ``REGEXP_LIKE`` with a flag as the call it is in the layer.
+
+    sqlglot writes an operator there (``~``, ``REGEXP``), which has no place for a flag, and drops
+    the flag with no error. PostgreSQL has the function since version 15. SQLite has none, so the
+    query fails there: what stands behind its ``REGEXP`` takes no flag."""
+    for like in list(tree.find_all(exp.RegexpLike)):
+        # sqlglot reads a fourth argument too, which no engine takes
+        extra = [like.args[key] for key in ("flag", "full_match") if like.args.get(key) is not None]
+        if not extra:
+            continue
+        call = exp.Anonymous(this="REGEXP_LIKE", expressions=[like.this, like.expression, *extra])
+        call.add_comments(like.comments)
+        if like is tree:
+            tree = call
+        else:
+            like.replace(call)
+    return tree
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
+    if dialect in ("postgres", "sqlite"):
+        tree = _regexp_with_its_flag(tree.copy())
     if dialect == "sqlite":
-        tree = tree.copy()
         _cast_divided_to_real(tree)
     return tree.sql(dialect=dialect, identify=True)
 

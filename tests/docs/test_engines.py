@@ -36,6 +36,19 @@ ROWS = [*map(str, range(1, 12)), "12a", "12b", "13a", "13b", *map(str, range(14,
 RUN, DOCUMENTED, NOT_VERIFIED = "run", "documented", "not verified"
 IS_DOCUMENTED = re.compile(rf"`{DOCUMENTED}`, \[[^\]]+\]\(https://[^)\s]+\), read for [^`]*\d[^`]*")
 ENTRY = re.compile(r"- `(\w+)`: (.+)")
+# the start of a paragraph, list item or line as shown that says something of one engine: a name
+# as code before a colon, or a name before the mark of an engine that is not run or a result
+NAME = r"[^\w`]*(?P<names>`[\w-]+`(?:(?:,| and|, and|/) ?`[\w-]+`)*"
+STRAY = (
+    re.compile(rf"{NAME})\s*:"),
+    re.compile(rf"{NAME}|[\w.+#-]+)(?:\s*[:=(-]+\s*| is )`?{NOT_VERIFIED}`?(?:\W*$|[.,;)])"),
+    re.compile(
+        rf"{NAME}|[\w.+#-]+)\s*[:=(-]+\s*"
+        r"`?(?:-?\d[\d.]*|NULL|inf|true|false|no rows|error \w+|'.*')`?(?:\W*$|[.,;)] )"
+    ),
+)
+# what the index explains in these forms, which is no engine
+NO_ENGINE = {RUN, DOCUMENTED, "error", "true", "false", "inf", "null", "mark"}
 FENCE = re.compile(r"[\s>*+-]*(```|~~~)")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 CELL = re.compile(r"\[(?P<text>.+)\]\((?P<page>[\w-]+\.md)#(?P<anchor>[\w-]+)\)")
@@ -102,9 +115,19 @@ class Statement:
 
 
 @cache
+def _extensions() -> tuple[list[str], dict[str, dict[str, object]]]:
+    """The Markdown extensions of the site and their settings, from ``mkdocs.yml``."""
+    configs: dict[str, dict[str, object]] = {}
+    for entry in yaml.safe_load(_site())["markdown_extensions"]:
+        configs.update(entry if isinstance(entry, dict) else {entry: {}})
+    return [*configs], configs
+
+
+@cache
 def _on_the_site(text: str) -> tuple[str, tuple[tuple[int, str], ...]]:
     """The HTML the site makes of a page, and the level and the id of each heading."""
-    page = markdown.Markdown(extensions=["tables", "pymdownx.superfences", "toc"])
+    names, configs = _extensions()
+    page = markdown.Markdown(extensions=names, extension_configs=configs)
     shown = page.convert(text)
     found: list[tuple[int, str]] = []
 
@@ -211,7 +234,8 @@ def _anchors(path: Path) -> frozenset[str]:
 def _faults_of_names(page: str, text: str, pages: Mapping[str, str]) -> list[str]:
     """Each link into the repository and each test named on a page exists."""
     out = []
-    plain = re.sub(r"^```.*?^```$|`[^`\n]*`", "", text, flags=re.MULTILINE | re.DOTALL)
+    text = re.sub(r"^```.*?^```$", "", text, flags=re.MULTILINE | re.DOTALL)
+    plain = re.sub(r"`[^`\n]*`", "", text)
     if (
         re.search(r"<[a-z/!]", plain.replace("<br>", ""), re.IGNORECASE)
         or "][" in plain
@@ -292,6 +316,20 @@ def _table(index: str) -> list[list[str]]:
     return [[cell.strip() for cell in line[1:-1].split("|")] for line in lines]
 
 
+def _cells_shown(index: str) -> list[list[str]]:
+    """The HTML of each cell of the table, row by row, with the heads."""
+    rows = re.findall(r"<tr>(.*?)</tr>", _on_the_site(index)[0], re.DOTALL)
+    return [re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", row, re.DOTALL) for row in rows]
+
+
+def _link_shown(cell: str) -> str | None:
+    """The text of a cell that is one link, as a reader sees it, or None when the text is
+    formatted: a code span or emphasis takes characters away."""
+    link = re.fullmatch(r"<a href=\"[^\"]*\">(.*)</a>", cell)
+    text = re.sub(r"<br ?/?>", "\n", link[1]) if link else "<"
+    return None if "<" in text else html.unescape(text)
+
+
 def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
     table = _table(index)
     if len(table) < 2 or [bool(re.fullmatch(":?-+:?", c)) for c in table[1]] != [True] * 5:
@@ -304,7 +342,10 @@ def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
     ids = Counter(row[0] for row in table[2:])
     out += [f"{INDEX}: no row {row}" for row in ROWS if row not in ids]
     out += [f"{INDEX}: row {row} stands twice" for row, times in ids.items() if times > 1]
-    for number, *cells in table[2:]:
+    cells_shown = _cells_shown(index)[1:]
+    if len(cells_shown) != len(table) - 2:
+        return [f"{INDEX}: the site shows another table"]
+    for (number, *cells), (_, _, *in_site) in zip(table[2:], cells_shown, strict=True):
         where = f"{INDEX}, row {number}"
         if len(cells) != 1 + len(NAMES):
             out.append(f"{where}: not one cell for each engine")
@@ -314,7 +355,7 @@ def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
         if number in ROWS and (number in ("14", "17")) != ("the same on the three" in cells[0]):
             out.append(f"{where}: 'the same on the three' belongs to rows 14 and 17")
         compared = set()
-        for engine, cell in zip(NAMES, cells[1:], strict=True):
+        for engine, cell, in_html in zip(NAMES, cells[1:], in_site, strict=True):
             link = CELL.fullmatch(cell)
             statement = by_link.get((link["page"], link["anchor"])) if link else None
             if link is None or statement is None or statement.engine != engine:
@@ -322,8 +363,9 @@ def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
                 continue
             linked[link["page"], link["anchor"]] += 1
             shown = statement.result if statement.mark == RUN else statement.mark
-            if link["text"].replace("<br>", "\n") != shown:
-                out.append(f"{where}: {link['text']!r} for {engine}, the page has {shown!r}")
+            if (text := _link_shown(in_html)) != shown:
+                text = in_html if text is None else text
+                out.append(f"{where}: {text!r} for {engine}, the page has {shown!r}")
             if number in ROWS and statement.mark != RUN:
                 out.append(f"{where}: the statement of {engine} is not marked run")
             if number in ROWS and statement.line("In factmodel"):
@@ -374,27 +416,52 @@ def _faults_of_engines(index: str, known: set[str]) -> list[str]:
     return out
 
 
+def _entries(index: str) -> list[str]:
+    """The lines of the list of engines."""
+    sections = [section for section in _read(index)[0] if section.title == "The engines"]
+    return [line for section in sections for line in section.lines if ENTRY.fullmatch(line)]
+
+
 def _faults_of_other_engines(page: str, text: str, known: set[str]) -> list[str]:
     """An engine that no test runs is named in the list of the index and nowhere else, so that no
     words give a result for it. The names are those of the vocabulary and of sqlglot, without
     three that are words of plain English."""
-    names = {*known, *(dialect.value for dialect in Dialects), "sql server"}
+    names = {*known, *(dialect.value for dialect in Dialects), "sql server", "ms sql"}
     names -= {*NAMES, "", "drill", "fabric", "materialize"}
     engine = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(names)))})\b", re.IGNORECASE)
-    entries = [
-        line
-        for section in _read(text)[0]
-        if page == INDEX and section.title == "The engines"
-        for line in section.lines
-        if ENTRY.fullmatch(line)
-    ]
 
     def count(source: str) -> Counter[str]:
         shown = re.sub(r"<[^>]*>", "", _on_the_site(source)[0].replace("<br", " <br"))
         return Counter(engine.findall(" ".join(html.unescape(shown).split())))
 
-    more = count(text) - count("\n".join(entries))
+    more = count(text) - count("\n".join(_entries(text) if page == INDEX else []))
     return [f"{page}: {name} is named outside the list of engines" for name in more]
+
+
+def _faults_of_other_entries(index: str) -> list[str]:
+    """No line outside the list has the form of an entry, whatever name it gives. The cells of
+    the table are read elsewhere."""
+
+    def parts(source: str) -> Counter[str]:
+        """The text of each paragraph, list item and line, with a code span in its marks."""
+        shown = re.sub(r"<(t[dh])\b.*?</\1>", "", _on_the_site(source)[0], flags=re.DOTALL)
+        shown = "".join(
+            re.sub("</?code>", "", part) if part.startswith("<pre") else part.replace("\n", " ")
+            for part in re.split(r"(<pre.*?</pre>)", shown, flags=re.DOTALL)
+        )
+        shown = re.sub(r"</?code>", "`", shown)
+        shown = re.sub(r"</?(?:p|li|ul|ol|br|div|pre|blockquote|h\d)\b[^>]*>", "\n", shown)
+        lines = html.unescape(re.sub(r"<[^>]*>", "", shown)).splitlines()
+        return Counter(line.strip() for line in lines)
+
+    out = []
+    for part in parts(index) - parts("\n".join(_entries(index))):
+        found = [match for form in STRAY if (match := form.match(part))]
+        named = {name for match in found for name in re.findall(r"[\w.+#-]+", match["names"])}
+        named = {name for name in named if name.lower() not in NO_ENGINE}
+        if any(name.lower() not in {*NAMES, *map(str.lower, NAMES.values())} for name in named):
+            out.append(f"{INDEX}: {part!r} has the form of an engine outside the list")
+    return out
 
 
 def faults(pages: Mapping[str, str], site: str, known: set[str]) -> list[str]:
@@ -423,6 +490,7 @@ def faults(pages: Mapping[str, str], site: str, known: set[str]) -> list[str]:
         out += _faults_of_statement(statement)
     out += _faults_of_table(index, statements)
     out += _faults_of_engines(index, known)
+    out += _faults_of_other_entries(index)
     (guides,) = [entry["Guides"] for entry in yaml.safe_load(site)["nav"] if "Guides" in entry]
     in_site = [path for entry in guides for path in entry.values()]
     out += [f"mkdocs.yml: no {page}" for page in pages if in_site.count(f"{FOLDER}/{page}") != 1]
@@ -1050,6 +1118,98 @@ def test_a_setup_that_fails_is_no_result(engine: str) -> None:
     setup = ["CREATE TABLE engines_s (i INTEGER)", "SELECT nothing FROM engines_s"]
     with pytest.raises(engines.SetupFailed, match="SELECT nothing"):
         engines.run(engine, "SELECT 1", setup)
+
+
+LATE = [  # it fails on a later row, which a driver reads only when it is asked for
+    (
+        engines.SQLITE,
+        "SELECT json_extract(column1, '$.n') FROM (VALUES ('{\"n\":1}'), ('bad'))",
+        "malformed JSON",
+    ),
+    (engines.SQLITE, "SELECT abs(1) UNION ALL SELECT abs(-9223372036854775808)", "overflow"),
+    (engines.DUCKDB, "SELECT error('late') FROM range(5000000) t(i) WHERE i = 4999999", "late"),
+]
+
+
+@pytest.mark.parametrize(("engine", "sql", "says"), LATE)
+def test_a_setup_that_fails_on_a_later_row_is_no_result(engine: str, sql: str, says: str) -> None:
+    assert isinstance(engines.run(engine, sql), engines.Failed)
+    with pytest.raises(engines.SetupFailed, match=says):
+        engines.run(engine, "SELECT 1", [sql])
+
+
+MARKED = ["'`column`'", "'*value*'", "'__a__'", "'a\\*b'", "'[a](b)'", "'&amp;'"]
+
+
+@pytest.mark.parametrize("result", MARKED)
+def test_a_cell_shows_each_character_of_a_result(result: str) -> None:
+    def with_cell(cell: str) -> dict[str, str]:
+        pages = _example()
+        pages[LITE] = pages[LITE].replace("SELECT 21", f"SELECT {result}")
+        head, last = pages[LITE].split("## Text\n")
+        pages[LITE] = f"{head}## Text\n" + last.replace("text\n1\n", f"text\n{result}\n")
+        for page in (PG, DUCK):
+            pages[page] = pages[page].replace("SELECT 21", f"SELECT {result}")
+        pages[INDEX] = pages[INDEX].replace(f"[1]({LITE}#text)", f"[{cell}]({LITE}#text)")
+        assert cell in pages[INDEX]
+        return pages
+
+    found = _faults_of_example(with_cell(result))
+    # the site shows a link in a link as it is written, and GitHub as a link to a file
+    assert any("row 21:" in fault or "no file b" in fault for fault in found), found
+    escaped = re.sub(r"([\\`*_\[\]&])", lambda m: f"&#{ord(m[1])};", result)
+    assert _faults_of_example(with_cell(escaped)) == []
+
+
+# a name that neither the vocabulary nor sqlglot has
+ENTRIES = [
+    "## Other engines\n\n- `mariadb`: `not verified`",
+    "1. `mariadb`: 0.5",
+    "- `mariadb`, `db2`: no result yet",
+    "- mariadb: `not verified`",
+    "- **MariaDB** (`not verified`)",
+    "`mariadb`: [no page](sqlite.md)",
+    "The rest.<br>`mariadb`: 0.5",
+    "- `mariadb` is `not verified`.",
+    "- MariaDB: error 1365",
+    "```bash\n- `mariadb`: 0.5\n```",
+]
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize("before", ["\n## The differences\n", "\nThe engines.\n"])
+def test_an_entry_of_a_name_nobody_knows_is_seen(entry: str, before: str) -> None:
+    pages = _example()
+    assert before in pages[INDEX]
+    pages[INDEX] = pages[INDEX].replace(before, f"\n{entry}\n{before}")
+    found = _faults_of_example(pages)
+    assert any("mariadb" in fault.lower() for fault in found), found
+
+
+WORDS = [
+    "- `inf`: infinity",
+    "- `run`: a test runs it",
+    "- `not verified`: nobody has checked it",
+    "- `NULL`: no value",
+    "See `not verified` above.",
+    "A `not verified` statement has no result.",
+    "- `compose.yaml`: the image of PostgreSQL",
+    "On SQLite: 0",
+    "- `sqlite`: 0.5 is not what it returns",
+    "- **Marks**: `run`, `documented` and `not verified`.",
+    "For example: 0.5",
+    "## More\n\nThe rows are read from the top.",
+]
+
+
+@pytest.mark.parametrize("words", WORDS)
+def test_words_that_name_no_engine_are_right(words: str) -> None:
+    pages = _example()
+    pages[INDEX] = pages[INDEX].replace(
+        "\n## The differences\n", f"\n{words}\n\n## The differences\n"
+    )
+    assert words in pages[INDEX]
+    assert _faults_of_example(pages) == []
 
 
 def test_a_row_beyond_the_22_may_be_the_same_on_the_three() -> None:

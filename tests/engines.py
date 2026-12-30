@@ -89,15 +89,19 @@ def run(engine: str, sql: str, setup: Sequence[str] = ()) -> Result:
         connection = psycopg.connect(PG_DSN)
     try:
         for statement in setup:
-            connection.execute(statement)
+            cursor = connection.execute(statement)
+            if engine != POSTGRES:  # SQLite and DuckDB can fail on a later row, when it is read
+                cursor.fetchall()
     except (sqlite3.Error, duckdb.Error, psycopg.Error) as error:
         connection.close()
         raise SetupFailed(f"{engine}: {statement}: {error}") from error
     try:
         cursor = connection.execute(sql)
-        if cursor.description is None or (engine == DUCKDB and _counts_changes(sql, cursor)):
+        if cursor.description is None:
             return []
         rows = [tuple(row) for row in cursor.fetchall()]
+        if engine == DUCKDB and _counts_changes(sql, cursor):
+            return []
         types = [column[1] for column in cursor.description]
     except psycopg.Error as error:
         if error.sqlstate is None:  # the driver failed, not the query

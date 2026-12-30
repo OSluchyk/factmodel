@@ -168,3 +168,53 @@ def test_what_the_file_holds_as_a_list_is_counted(
     response = {"source": "chinook-sqlite", "extensions": {"read_in_part": value}}
     assert _snapshot(root, monkeypatch, **response) == (0, [WROTE, LINES["read_in_part"]], [])
     assert sorted(load(root / FILE).data["extensions"]["read_in_part"]) == ["a", "b"]
+
+
+# texts of one line, of several, and with separators of lines and paragraphs
+TEXTS = ["a b", "a\nb\n", "a\r\nb", "a\u2028b", "a\u2029b", "a\tb", "3", "- a", "\u0416 \U0001f600"]
+
+
+@pytest.mark.parametrize("value", TEXTS, ids=ascii)
+def test_a_text_reads_back_as_the_adapter_gave_it(
+    root: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    response = {"source": "chinook-sqlite", "extensions": {"statements_not_read": value}}
+    assert _snapshot(root, monkeypatch, **response) == (0, [WROTE], [])
+    assert load(root / FILE).data["extensions"] == {"statements_not_read": value}
+    assert _pin(root) == NEW_PIN
+
+
+@pytest.mark.parametrize(
+    ("value", "folded"),
+    [
+        ("a\x85b", "a b"),
+        (
+            "CREATE TABLE report_" + "x" * 36 + "\tAS SELECT 1",
+            "CREATE TABLE report_" + "x" * 36 + "\t AS SELECT 1",
+        ),
+    ],
+    ids=["next line", "tab where the line is broken"],
+)
+def test_a_text_that_the_yaml_writer_folds_is_not_counted(
+    root: Path, monkeypatch: pytest.MonkeyPatch, value: str, folded: str
+) -> None:
+    """The writer of every YAML file folds these two forms, so the text may read back with a
+    space; the changelog and the packaging page promise nothing about it. The read is written,
+    without a line, and the rest of the file is as the adapter gave it."""
+    extensions = {"statements_not_read": value, "read_in_part": ["a", "b"], "other": "a b"}
+    response = {"source": "chinook-sqlite", "extensions": extensions}
+    assert _snapshot(root, monkeypatch, **response) == (0, [WROTE, LINES["read_in_part"]], [])
+    held = load(root / FILE).data["extensions"]
+    assert held["statements_not_read"] in (value, folded)
+    assert {**held, "statements_not_read": value} == extensions
+    assert _pin(root) == NEW_PIN
+
+
+def test_an_empty_read_of_another_source_names_both(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _files(root)
+    code, out, err = _snapshot(root, monkeypatch, source="chinook-pg", objects=[])
+    assert (code, out, len(err)) == (1, [], 1)
+    assert "'chinook-sqlite'" in err[0] and "'chinook-pg'" in err[0]
+    assert _files(root) == before

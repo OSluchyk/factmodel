@@ -10,6 +10,7 @@ line that names the environment variable. The error of the driver is dropped.
 import importlib.util
 import os
 import shutil
+import uuid
 import warnings
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,7 @@ from typer.testing import CliRunner
 
 from factmodel import repo
 from factmodel.adapters.base import AdapterError
-from factmodel.adapters.sql import SqlAdapter, connection, engine_of
+from factmodel.adapters.sql import SqlAdapter, connection
 from factmodel.cli import app
 
 runner = CliRunner()
@@ -158,31 +159,33 @@ def test_a_catalog_neither_way_reads_is_said_in_one_line(
     assert all("shop.db" not in text for text in _chain(raised.value))
 
 
-@pytest.mark.xdist_group("tables_of_the_database")
 @pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
 def test_a_dialect_that_cannot_reflect_still_reads_the_standard_views(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """In a database of its own: the read takes every schema and stops when two of them hold a
+    table of one name, as the schemas of other tests do."""
+    import psycopg
     import sqlalchemy
+    from sqlalchemy.engine import make_url
 
     def cannot_reflect(engine: Any) -> Any:
         raise NotImplementedError
 
-    schema = "not_reached_fallback"
-    engine = engine_of(str(PG_DSN))
-    with engine.begin() as conn:
-        conn.execute(sqlalchemy.text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
-        conn.execute(sqlalchemy.text(f"CREATE SCHEMA {schema}"))
-        conn.execute(sqlalchemy.text(f"CREATE TABLE {schema}.only_here (id INT PRIMARY KEY)"))
-    try:
-        monkeypatch.setattr(sqlalchemy, "inspect", cannot_reflect)
-        source = repo.source_of(_model(tmp_path, "postgres"), "chinook-sqlite")
-        snap = SqlAdapter().reflect(source, f"{PG_DSN}?options=-csearch_path%3D{schema}")
-        assert "only_here" in [o.name for o in snap.objects]
-    finally:
-        with engine.begin() as conn:
-            conn.execute(sqlalchemy.text(f"DROP SCHEMA {schema} CASCADE"))
-        engine.dispose()
+    name = f"fact_not_reached_{uuid.uuid4().hex}"
+    url = make_url(str(PG_DSN)).set(database=name).render_as_string(hide_password=False)
+    with psycopg.connect(str(PG_DSN), autocommit=True) as server:
+        server.execute(f"CREATE DATABASE {name}")  # type: ignore[call-overload]
+        try:
+            with psycopg.connect(str(PG_DSN), dbname=name) as conn:
+                conn.execute("CREATE TABLE only_here (id INT PRIMARY KEY)")
+            monkeypatch.setattr(sqlalchemy, "inspect", cannot_reflect)
+            source = repo.source_of(_model(tmp_path, "postgres"), "chinook-sqlite")
+            snap = SqlAdapter().reflect(source, url)
+            assert "only_here" in [o.name for o in snap.objects]
+        finally:
+            # a read that failed may still hold its connection
+            server.execute(f"DROP DATABASE {name} WITH (FORCE)")  # type: ignore[call-overload]
 
 
 # -- a warning of the driver about the value -----------------------------------------------

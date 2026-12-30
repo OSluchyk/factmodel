@@ -1477,8 +1477,7 @@ def _equality_form(join: str) -> str:
     A name such as ``pct(90)`` is several tokens, so what a comment leaves depends on its place:
 
     - beside ``=`` and ``AND`` a space;
-    - inside a side with one point nothing, and nothing in one that reads a name of an entity as a
-      call: no entity has calls, so the side is one field or nothing;
+    - inside a side with one point nothing: it reads one field, or a call that SQL cannot name;
     - elsewhere a space, unless none is around the comment: ``person.a || person.b`` is two fields,
       and without its spaces it may be the path of a nested one."""
     parts = _parts(join)
@@ -1490,11 +1489,6 @@ def _equality_form(join: str) -> str:
     ]
     sides = list(accumulate(edges))
     points = Counter(s for s, kind in zip(sides, kinds, strict=True) if kind == TokenType.DOT)
-    calls = {
-        side
-        for side, name, kind in zip(sides[2:], kinds, kinds[2:], strict=False)
-        if (name, kind) == (TokenType.DOT, TokenType.L_PAREN)
-    }
     out = ""
     for i, (gap, hid, kind, word) in enumerate(parts):
         if hid:
@@ -1502,10 +1496,10 @@ def _equality_form(join: str) -> str:
             if edges[i] or edges[i - 1]:
                 whole = tight and kind == TokenType.SEMICOLON
             else:
-                whole = tight or points[sides[i]] == 1 or sides[i] in calls
+                whole = tight or points[sides[i]] == 1
             gap = "" if whole else " "
         out += gap + word
-    return out.strip().rstrip(";")
+    return out.rstrip(";")
 
 
 def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:

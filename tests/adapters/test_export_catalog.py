@@ -43,8 +43,8 @@ STOP_TWO = (
     "catalog, so a source reads one catalog: set location to <catalog>.<schema>"
 )
 STOP_ABSENT = (
-    "location 'nocat.s' names the catalog 'nocat', and the export holds 'memory', 'other': "
-    "set location to <catalog>.<schema>, with the catalog as the export has it"
+    "location 'nocat.s' names the catalog 'nocat', and the export holds the schema 's' of "
+    "'memory', 'other' only: set location to <catalog>.<schema> as the export has them"
 )
 
 Rows = list[dict[str, Any]]
@@ -152,7 +152,9 @@ def test_the_text_asks_for_the_catalog_that_the_location_names(
         assert ("catalog" in where) == (catalog is not None)
     header = ExportAdapter().export_sql(src).split("\n\n")[0].splitlines()
     told = [line for line in header if "catalog" in line]
-    assert told == ([f"-- Run them in a session that reads the catalog {catalog}."] * bool(catalog))
+    assert told == (
+        [f"-- Run the queries in a session that reads the catalog {catalog}."] * bool(catalog)
+    )
     assert all(line.startswith("-- ") for line in header)
 
 
@@ -201,6 +203,86 @@ def test_files_of_two_catalogs_are_cut_to_the_one_named(
     assert _read(folder, _source("duckdb", location)) == objects
 
 
+@pytest.mark.parametrize(("location", "target"), [("memory.s", "p"), ("other.s", "q")])
+@pytest.mark.parametrize("unnamed", [False, True])
+def test_keys_of_one_name_in_two_catalogs_stay_apart(
+    tmp_path: Path, location: str, target: str, unnamed: bool
+) -> None:
+    """Each key view is cut to the catalog. A key row that names no catalog is kept."""
+    catalog = location.split(".")[0]
+    views: dict[str, Rows] = {view: [] for view in CATALOG_COLUMN}
+    for where, refers in (("memory", "p"), ("other", "q")):
+        own = {"constraint_catalog": where, "constraint_schema": "s", "table_schema": "s"}
+        if unnamed:
+            if where != catalog:
+                continue
+            own["constraint_catalog"] = ""
+        for table in ("p", "q", "o"):
+            key = {**own, "table_name": table, "constraint_name": f"{table}_pk"}
+            views["TABLE_CONSTRAINTS"].append({**key, "constraint_type": "PRIMARY KEY"})
+            views["KEY_COLUMN_USAGE"].append({**key, "column_name": "id", "ordinal_position": 1})
+        key = {**own, "table_name": "o", "constraint_name": "o_fk"}
+        views["TABLE_CONSTRAINTS"].append({**key, "constraint_type": "FOREIGN KEY"})
+        views["KEY_COLUMN_USAGE"].append({**key, "column_name": "id", "ordinal_position": 1})
+        views["REFERENTIAL_CONSTRAINTS"].append(
+            {
+                "constraint_catalog": own["constraint_catalog"],
+                "constraint_schema": "s",
+                "constraint_name": "o_fk",
+                "unique_constraint_schema": "s",
+                "unique_constraint_name": f"{refers}_pk",
+            }
+        )
+    for where in ("memory", "other"):
+        views["TABLES"] += [_table(where, "s", name) for name in ("p", "q", "o")]
+        views["COLUMNS"] += [_column(where, "s", name, "id") for name in ("p", "q", "o")]
+    snap = ExportAdapter().read(_by_hand(tmp_path, views), _source("duckdb", location))
+    assert snap.extensions is None
+    keys = {
+        o.name: [
+            (c.constraint_type, c.fields, c.references.object if c.references else None)
+            for c in o.constraints or []
+        ]
+        for o in snap.objects
+    }
+    primary = ("primary_key", ["id"], None)
+    assert keys == {
+        "o": [("foreign_key", ["id"], target), primary],
+        "p": [primary],
+        "q": [primary],
+    }
+
+
+def test_a_byte_order_mark_does_not_hide_the_catalog(tmp_path: Path) -> None:
+    folder = _export(tmp_path, TWO, _source("duckdb", None))
+    for path in folder.iterdir():
+        path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8-sig")
+    assert _refusal(folder, _source("duckdb", "s")) == STOP_TWO
+    assert _read(folder, _source("duckdb", "memory.s")) == MEMORY
+
+
+def test_a_temporary_table_of_duckdb_is_in_a_catalog_of_its_own(tmp_path: Path) -> None:
+    ddl = "CREATE TABLE p (id INT PRIMARY KEY); CREATE TEMP TABLE t (id INT);"
+    named, none = _source("duckdb", "memory.main"), _source("duckdb", "main")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    assert _read(_export(tmp_path / "a", ddl, named), named) == [("p", ["id"], ["primary_key"])]
+    assert "('memory', 'temp')" in _refusal(_export(tmp_path / "b", ddl, none), none)
+
+
+def test_the_catalog_is_compared_as_written_and_before_the_schema(tmp_path: Path) -> None:
+    folder = _by_hand(
+        tmp_path,
+        {
+            "TABLES": [_table("DB", "s", "a"), _table("other", "t", "a")],
+            "COLUMNS": [_column("DB", "s", "a", "id"), _column("other", "t", "a", "id")],
+        },
+    )
+    assert "of 'DB' only" in _refusal(folder, _source("duckdb", "db.s"))
+    # ``a`` is in two schemas as well: the line names the catalogs
+    assert "holds 2 catalogs ('DB', 'other')" in _refusal(folder, _source("duckdb", None))
+
+
 def test_files_without_the_catalog_named_stop(tmp_path: Path) -> None:
     folder = _export(tmp_path, TWO, _source("duckdb", None))
     assert _refusal(folder, _source("duckdb", "nocat.s")) == STOP_ABSENT
@@ -217,7 +299,7 @@ def test_the_catalogs_are_counted_in_the_schema_that_is_read(tmp_path: Path) -> 
     assert _read(folder, _source("duckdb", "s")) == [("b", ["id"], [])]
     assert _read(folder, _source("duckdb", "db.t")) == [("a", ["id"], [])]
     absent = _refusal(folder, _source("duckdb", "db.s"))
-    assert "'db'" in absent and "holds 'other':" in absent
+    assert "'db'" in absent and "holds the schema 's' of 'other' only:" in absent
     # no name repeats, and two catalogs still stop: keys are paired by schema and name
     assert "('db', 'other')" in _refusal(folder, _source("duckdb", None))
 
@@ -253,6 +335,7 @@ def test_another_catalog_name_in_the_key_views_changes_nothing(
 ) -> None:
     """ClickHouse writes ``def`` in its key view and the database in ``TABLES``."""
     key = {
+        "table_catalog": "def",
         "constraint_catalog": "def",
         "table_schema": "shop",
         "table_name": "p",

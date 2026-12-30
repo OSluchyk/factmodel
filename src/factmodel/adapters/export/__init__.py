@@ -32,6 +32,8 @@ Any other kind stops the read. So does a temporary table (``TEMPORARY TABLE``, `
 TEMPORARY``): it belongs to a session, not to the catalog. Export again from a session that has
 no temporary table. Or take its row out of ``TABLES``, with its rows in the other views and the
 foreign keys to it: a key left there can name a table the snapshot does not hold, or a wrong one.
+DuckDB lists temporary objects under a catalog of their own, ``temp``: a location that names
+another catalog leaves them out, and without one they are a second catalog.
 
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
@@ -122,7 +124,8 @@ def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
             if not isinstance(data, list):
                 raise AdapterError(f"{path}: expected a JSON array of rows")
         else:
-            with path.open(newline="", encoding="utf-8") as handle:
+            # a byte order mark, as Excel writes it, would hide the first column
+            with path.open(newline="", encoding="utf-8-sig") as handle:
                 data = list(csv.DictReader(handle))
         rows[view] = [{str(k).lower(): v for k, v in row.items()} for row in data]
     missing = [view for view in REQUIRED_VIEWS if view not in rows]
@@ -153,9 +156,9 @@ def catalog_of(source: Source) -> str | None:
 
 
 def _one_catalog(rows: Rows, source: Source) -> Rows:
-    """The rows of the catalog that the location names. An export of other catalogs only stops
-    with one line, and so do two catalogs when the location names none, also when no name
-    repeats: keys are paired by schema and name."""
+    """The rows of the catalog that the location names, of rows already cut to the schema that
+    is read. Rows of other catalogs only stop with one line, and so do two catalogs when the
+    location names none, also when no name repeats: keys are paired by schema and name."""
     catalog = catalog_of(source)
     held = {
         str(row["table_catalog"])
@@ -175,7 +178,8 @@ def _one_catalog(rows: Rows, source: Source) -> Rows:
     if held and catalog not in held:
         raise AdapterError(
             f"location {source.location!r} names the catalog {catalog!r}, and the export holds "
-            f"{names}: set location to <catalog>.<schema>, with the catalog as the export has it"
+            f"the schema {schema_of(source)!r} of {names} only: set location to "
+            "<catalog>.<schema> as the export has them"
         )
     # a key row that names no catalog of the export says nothing (ClickHouse writes ``def``)
     others = held - {catalog}
@@ -389,15 +393,16 @@ class ExportAdapter:
         """The SQL the owner runs to produce the export, one query per view."""
         module = flavour(source.engine)
         queries: Mapping[str, str] = module.export_queries(source)
+        catalog = catalog_of(source) if module.READS_CATALOG else None
+        told = [f"-- Run the queries in a session that reads the catalog {catalog}."]
         lines = [
             f"-- Export for source {source.id} (engine {source.engine or 'generic'}).",
+            *(told if catalog else []),
             "-- Run each query and save its result in one folder as <VIEW>.csv (with a header",
             "-- row) or <VIEW>.json (an array of objects). Then:",
             f"--   fact snapshot --source {source.id} --from-export <folder>",
+            "",
         ]
-        if module.READS_CATALOG and (catalog := catalog_of(source)):
-            lines.append(f"-- Run them in a session that reads the catalog {catalog}.")
-        lines.append("")
         for view, sql in queries.items():
             lines += [f"-- {view}", sql.rstrip(";") + ";", ""]
         return "\n".join(lines)
@@ -406,9 +411,9 @@ class ExportAdapter:
 def standard_queries(prefix: str, schema: str | None, catalog: str | None = None) -> dict[str, str]:
     """Standard INFORMATION_SCHEMA queries; ``prefix`` qualifies the schema where needed.
     No filter only when ``schema`` is None: an empty one, of a location such as ``db.``, asks for
-    no schema. The catalog is a column, not a prefix: DuckDB, MySQL and PostgreSQL refuse a
-    catalog in front of the view. The key views have it as ``constraint_catalog`` on every
-    engine; MySQL has no ``table_catalog`` in ``TABLE_CONSTRAINTS``."""
+    no schema. The catalog is a column, not a prefix: DuckDB and MySQL refuse a catalog in front
+    of the view, and PostgreSQL refuses another database there. The key views are asked for
+    ``constraint_catalog``: MySQL has no ``table_catalog`` in ``TABLE_CONSTRAINTS``."""
 
     def where(catalog_column: str, schema_column: str) -> str:
         asked = {catalog_column: catalog, schema_column: schema}

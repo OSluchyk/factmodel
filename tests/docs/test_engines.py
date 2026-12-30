@@ -39,26 +39,20 @@ ROWS = [*map(str, range(1, 12)), "12a", "12b", "13a", "13b", *map(str, range(14,
 RUN, DOCUMENTED, NOT_VERIFIED = "run", "documented", "not verified"
 IS_DOCUMENTED = re.compile(rf"`{DOCUMENTED}`, \[[^\]]+\]\(https://[^)\s]+\), read for [^`]*\d[^`]*")
 ENTRY = re.compile(r"- `(\w+)`: (.+)")
-# The forms of an entry for an engine: names as code, alone or before a colon; a name of up to three
-# words before the mark `not verified`, or names after it; a name with a capital after a small
-# letter, alone or before a colon. An unknown name in another form is a word like any other.
+# The forms of an entry for an engine: names as code, alone or before a colon, a dash or the mark
+# `not verified`; that mark before names as code; a list item with a label of up to three words
+# before the mark. A name in plain words is for a reader, as all words are.
 SPANS = r"`[^`]+`(?:(?:,| and|, and|/) ?`[^`]+`)*"
-CAMEL = r"(?:\w+ ){0,2}\w*[a-z][A-Z]\w*(?: [\w.]+){0,3}"
-NOT_CHECKED = rf"`?(?i:{NOT_VERIFIED})`?"
-AS_CODE = re.compile(rf"({SPANS})\s*(?::.*|\W*)")
-AS_NOT_VERIFIED = (
-    re.compile(rf"({SPANS})(?: \([^)]*\))?(?:[\s:=(,-]+| is ){NOT_CHECKED}.*"),
-    re.compile(
-        rf"([\w.+-]+(?: [\w.+-]+){{0,2}}?)(?: \([^)]*\))?(?:[\s:=(,-]+| is ){NOT_CHECKED}"
-        r"(?: yet)?(?:\W*|\. .*)"
-    ),
-    re.compile(rf"{NOT_CHECKED}\s*:\s*((?:{SPANS}|[A-Z]\w+(?:(?:,| and|, and) [A-Z]\w+)*)\W*)"),
+AS_CODE = re.compile(
+    rf"({SPANS})(?: \([^)]*\))?(?:\W*|\s*[:=(\u2013\u2014-].*| is `{NOT_VERIFIED}`.*)"
 )
-AS_CAMEL = re.compile(rf"({CAMEL})\s*(?::.*|\W*)")
+AS_LABEL = re.compile(
+    rf"- ([\w.+-]+(?: [\w.+-]+){{0,2}})(?: \([^)]*\))?\s*:\s*`?(?i:{NOT_VERIFIED})\b.*"
+)
 LOCAL = {name.lower() for pair in NAMES.items() for name in pair}
-# with one of these the words before the mark are no name
-GENERAL = {*("a", "an", "the", "it", "this", "that", "which", "one", "see", "no", "only", "not")}
-GENERAL |= {*("mark", "marks", "engine", "engines", "row", "rows", "statement", "statements")}
+# with one of these a label is no name
+GENERAL = {"the", "a", "an", "mark", "marks", "engine", "engines", "row", "rows", "statement"}
+GENERAL |= {"statements", "other", "others", "else", "rest"}
 # what a line of the index can explain as code, beside the SQL of the pages, a command of factmodel,
 # a file of the repository and a class of an error; add a name here when it is no engine
 EXPLAINED = {RUN, DOCUMENTED, NOT_VERIFIED, "error", "true", "false", "inf", "nan", "no rows"}
@@ -479,7 +473,7 @@ def _faults_of_other_entries(index: str, sql: str) -> list[str]:
             re.sub("</?code>", "", part) if part.startswith("<pre") else part.replace("\n", " ")
             for part in re.split(r"(<pre.*?</pre>)", shown, flags=re.DOTALL)
         )
-        shown = re.sub(r"</?code>", "`", shown)
+        shown = re.sub(r"</?code>", "`", re.sub(r"<li>\s*(?:<p>)?", "\n- ", shown))
         shown = re.sub(r"</?(?:p|li|ul|ol|br|div|pre|blockquote|h\d)\b[^>]*>", "\n", shown)
         lines = html.unescape(re.sub(r"<[^>]*>", "", shown)).splitlines()
         return Counter(line.strip() for line in lines)
@@ -497,22 +491,22 @@ def _faults_of_other_entries(index: str, sql: str) -> list[str]:
         )
 
     def is_entry(part: str) -> bool:
-        for form in AS_NOT_VERIFIED:
-            words = found[1].lower() if (found := form.fullmatch(part)) else "the"
-            if "`" in words or not {*words.split()} & (GENERAL | LOCAL):
-                return True
-        if found := AS_CODE.fullmatch(part):
-            return not all(map(is_explained, re.findall(r"`([^`]+)`", found[1])))
-        found = AS_CAMEL.fullmatch(part)
-        return found is not None and any(
-            word.lower() not in {*LOCAL, "github"}
-            for word in re.findall(r"\w*[a-z][A-Z]\w*", found[1])
-        )
+        if label := AS_LABEL.fullmatch(part):
+            words = {*re.findall(r"\w*[a-z]\w*", label[1].lower())}
+            return bool(words - LOCAL) and not words & GENERAL
+        found = AS_CODE.fullmatch(re.sub(r"^[^\w`]+", "", part))
+        if found is None:
+            return False
+        spans = re.findall(r"`([^`]+)`", found[1])
+        after = part.partition(found[1])[2]
+        if spans == [NOT_VERIFIED] and (names := re.fullmatch(rf"\W*?({SPANS})\W*", after)):
+            spans = re.findall(r"`([^`]+)`", names[1])
+        return not all(map(is_explained, spans))
 
     lines = [*(parts(index) - parts("\n".join(_entries(index))))]
     lines += [part for row in _table(index)[2:] for part in re.split(r"[(;]", row[1])]
     for line in lines:
-        if is_entry(re.sub(r"^[^\w`]+", "", line)):
+        if is_entry(line):
             out.append(
                 f"{INDEX}: {line!r} has the form of an engine outside the list; a name as code "
                 "that is no engine belongs in EXPLAINED of this test"
@@ -1249,9 +1243,9 @@ ENTRIES = [
     "- `DB2`: nobody has checked it",
     "- `sap_hana`: 0.5",
     "- `cockroach.db`: 0.5",
-    "- Vertica `not verified`",
-    "- **Vertica**, `not verified`",
-    "- Vertica is `not verified`.",
+    "- `vertica` \u2013 `not verified`",
+    "- mariadb: `not verified`, nobody has checked it",
+    "- SQLite Cloud: `not verified`",
     "- SAP HANA (cloud): `not verified`",
     "- Vertica: `not verified`. Nobody has it.",
     "- `DB2`: [How DB2 computes](sqlite.md)",
@@ -1262,14 +1256,9 @@ ENTRIES = [
     "- `mariadb` (11.4): `not verified`",
     "- `mariadb` is `not verified`.",
     "- `not verified`: `mariadb`, `cockroachdb`",
-    "- `not verified`: MariaDB and CockroachDB",
     "- Vertica: `not verified`",
     "- SAP HANA: Not verified yet",
-    "- **Greenplum** (`not verified`)",
-    "- MariaDB",
-    "- MariaDB: 0.5",
-    "- MariaDB: nobody has checked it",
-    "- SAP MariaDB 11: 0.5",
+    "- **Greenplum**: `not verified`",
     "1. `mariadb`: 0.5",
     "- `mariadb`, `db2`: no result yet",
     "`mariadb`: [no page](sqlite.md)",
@@ -1309,6 +1298,14 @@ WORDS = [
     "- Row 21 (`not verified`)",
     "Eight engines (`not verified`) have no result.",
     "It is `not verified`.",
+    "They are `not verified`.",
+    "Order of text is `not verified`.",
+    "- Everything else: `not verified`.",
+    "`documented`, `not verified`: no test runs it",
+    "`not verified`: Nobody.",
+    "NaN: not a number",
+    "OperationalError: the class of the driver",
+    "JavaScript is not needed.",
     "- `sqlite`: 0.5 is not what it returns",
     "- **Marks**: `run`, `documented` and `not verified`.",
     "- The third mark: `not verified`.",
@@ -1348,13 +1345,13 @@ def test_words_that_name_no_engine_are_right(words: str) -> None:
     assert _faults_of_example(pages) == []
 
 
-@pytest.mark.parametrize(
-    "words", ["MariaDB: 0.5", "A half (MariaDB: 0.5)", "Vertica: `not verified`"]
-)
+@pytest.mark.parametrize("words", ["MySQL: 0.5", "A half (`mariadb`: 0.5)"])
 def test_an_engine_in_the_words_of_a_row_is_seen(words: str) -> None:
     pages = _example()
     pages[INDEX] = pages[INDEX].replace("| 5 | Rounding |", f"| 5 | {words} |")
-    assert any("the form of an engine" in fault for fault in _faults_of_example(pages))
+    assert any(
+        re.search("form of an engine|is named outside", x) for x in _faults_of_example(pages)
+    )
 
 
 @pytest.mark.parametrize("words", ["Rounding a half: 2.5", "Half: 0.5", "ROUND of a double: 2.5"])

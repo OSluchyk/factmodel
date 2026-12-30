@@ -1472,15 +1472,17 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
     before anything reads these texts: the parser keeps a comment on a node, where it would count
     in a comparison, reads one after the last ``;`` as a second statement, and does not read one
     inside ``GROUP BY``."""
+    fields = {(e.id, f.address) for e in model.entities.values() for f in e.fields}
 
     def link(rel: Relationship) -> Relationship:
         join = rel.join
         # the equality form is no SQL: it takes a name as it stands, also one with ``--`` in it
         if not isinstance(join, str) or join_text.EQUALITY.match(join):
             return rel
-        bare = _uncommented(join)
-        if join_text.EQUALITY.match(bare):
-            bare = f" {bare}"  # read as the SQL it was, in which quotes and functions count
+        bare = _uncommented(join).rstrip("; ")
+        if join_text.EQUALITY.match(bare) and not fields.issuperset(join_text.parse(bare).columns):
+            # it names no fields as it stands: a space keeps it SQL, where quotes and calls count
+            bare = f" {bare}"
         return rel.model_copy(update={"join": bare})
 
     entities = {

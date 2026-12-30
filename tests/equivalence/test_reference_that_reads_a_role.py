@@ -1241,6 +1241,17 @@ def test_a_concept_and_a_measure_with_a_comment_are_used(tmp_path: Path) -> None
         assert asdict(tracing.trace(query, commented, model)) == expected
 
 
+def test_a_measure_with_a_comment_in_its_window_is_used(tmp_path: Path) -> None:
+    query = "SELECT SUM(visit.amount) OVER (PARTITION BY visit.day) FROM visit"
+    model = load_model(_with_roles(tmp_path))
+    layer = model.layers["visits"]
+    for comment in ("", "/* why */", "-- why\n"):
+        text = f"SUM(visit.amount) OVER (PARTITION {comment} BY visit.day)"
+        measures = [m.model_copy(update={"expression": text}) for m in layer.measures or []]
+        found = tracing.trace(query, layer.model_copy(update={"measures": measures}), model)
+        assert "amount" in found.measures_weak, comment
+
+
 @pytest.mark.parametrize("rule", ["-- valid_to IS NULL", "/* valid_to IS NULL */"])
 def test_a_rule_that_is_a_comment_alone_is_not_read(tmp_path: Path, rule: str) -> None:
     found = tracing.trace(ONLY, *_with_rule(tmp_path, rule))
@@ -1275,8 +1286,8 @@ def test_a_rule_that_is_a_comment_alone_is_not_read(tmp_path: Path, rule: str) -
 def test_a_join_that_is_sql_stays_sql_without_its_comment(
     tmp_path: Path, join: str, ours: str, far: str
 ) -> None:
-    """The equality form takes a name as it stands, quotes and all. A join with a comment is no
-    such form, and does not become one when the comment is gone."""
+    """The equality form takes a name as it stands, quotes and all. A join with a quoted name or a
+    call is no such form, and does not become one when its comment is gone."""
     to_stored = {"join": "visit.to-stored-version", "to": "person_version"}
     root = _with_roles(tmp_path, EVERY, joins=[to_stored])
 
@@ -1293,6 +1304,42 @@ def test_a_join_that_is_sql_stays_sql_without_its_comment(
     assert (found.joins_as_declared, found.joins_otherwise) == (("visit.to-stored-version",), ())
     why = "rows of visit without a row of person_version are not measured"
     assert found.dropped == (f"visit.to-stored-version: {why}",)
+
+
+@pytest.mark.parametrize(
+    "join",
+    [
+        "visit.pct(90) = person.pct(90) AND visit.person_sk = person.sk",
+        "visit.pct(90) = /* key */ person.pct(90) AND visit.person_sk = person.sk",
+        "visit.pct(90) = person.pct(90) /* key */ AND visit.person_sk = person.sk",
+        "visit.pct(90) = person.pct(90) AND visit.person_sk = person.sk -- key",
+        "visit.pct(90) = person.pct(90) AND visit.person_sk = person.sk; -- key",
+    ],
+)
+def test_a_field_that_reads_like_a_call_stays_a_field(tmp_path: Path, join: str) -> None:
+    """``pct(90)`` is a field of the model, so the join is the equality form it is without the
+    comment."""
+    to_stored = {"join": "visit.to-stored-version", "to": "person_version"}
+    root = _with_roles(tmp_path, EVERY, joins=[to_stored])
+
+    def share(entity: dict[str, Any]) -> None:
+        entity["fields"].append({**entity["fields"][0], "name": "pct(90)", "nullable": True})
+
+    def edit(visit: dict[str, Any]) -> None:
+        share(visit)
+        (link,) = (r for r in visit["relationships"] if r["key"] == "to-stored-version")
+        link.update(join=join)
+
+    _change(root, PERSON, share)
+    _change(root, VISIT, edit)
+    result = inspect_model(root)
+    assert not [i for i in result.issues if i.file.endswith("visit.yaml")]
+    model = result.model
+    on = 'visit.person_sk = person_version.sk AND visit."pct(90)" = person_version."pct(90)"'
+    query = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON {on}"
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert (found.joins_as_declared, found.joins_otherwise) == (("visit.to-stored-version",), ())
+    assert len(found.dropped) == 1
 
 
 @pytest.mark.parametrize("name", ["per-son", "per--son"])

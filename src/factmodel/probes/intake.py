@@ -358,9 +358,9 @@ _Representer.add_representer(str, _text)
 
 
 def _dump(doc: Any, yaml: YAML | None = None, wide: bool = False) -> str:
-    """``wide`` keeps each value on one line, at any length: a probe fingerprint is one word, and
+    """``wide`` keeps each text on one line, at any length: a probe fingerprint is one word, and
     where ruamel.yaml breaks a line after an escape in double quotes, the text can read back with
-    one space more (issue #319)."""
+    a space more (issue #319)."""
     if yaml is None:
         yaml = YAML(typ="safe", pure=True)
         yaml.Representer = _Representer

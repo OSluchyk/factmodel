@@ -4,6 +4,7 @@ own; ``test_sql_forms.py`` alone reads the file of the set."""
 
 import math
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -252,6 +253,21 @@ def test_a_statement_that_is_permitted(sql: str) -> None:
             "SELECT * FROM pg_class",
             "reads pg_class",
         ),
+        (
+            "WITH RECURSIVE pg_class AS (SELECT 1 AS a UNION ALL BY NAME SELECT COUNT(*) AS a "
+            "FROM pg_class) SELECT * FROM pg_class",
+            "reads pg_class",
+        ),
+        (
+            "WITH RECURSIVE pg_class AS (SELECT 1 INTERSECT SELECT COUNT(*) FROM pg_class) "
+            "SELECT * FROM pg_class",
+            "reads pg_class",
+        ),
+        (
+            "WITH pg_class AS (SELECT 1 UNION SELECT COUNT(*) FROM pg_class) "
+            "SELECT * FROM pg_class",
+            "reads pg_class",
+        ),
         ("SELECT * FROM (WITH t AS (SELECT 1) SELECT * FROM t) AS s, t", "reads t"),
     ],
 )
@@ -303,6 +319,12 @@ def test_a_text_that_is_no_written_result(text: str) -> None:
         ("9007199254740993.0\n0.5\n3", [(9007199254740992,), (0.5,), (3,)], False),
         ("9007199254740992.0\n0.5", [(9007199254740993,), (0.5,)], False),
         ("1e+300\n1", [(1e300,), (1,)], True),
+        ("1e+16\n0.5", [(1e16,), (0.5,)], True),
+        ("1e+16\n0.5", [(10**16 + 1,), (0.5,)], False),
+        ("nan\n-inf\n1", [(math.nan,), (-math.inf,), (1,)], True),
+        # more digits than a double has
+        ("1E+1000000\n1", [(0.5,), (1,)], False),
+        ("333.33333333333333333\n2", [(333.3333333333333,), (2,)], False),
         # rows are a multiset
         ("2\n1\n1", [(1,), (2,), (1,)], True),
         ("2\n1\n1", [(1,), (2,), (2,)], False),
@@ -356,3 +378,11 @@ def test_a_value_with_no_written_form_stops(engine: str, sql: str) -> None:
 def test_a_type_of_postgres_with_no_written_form(value: object, column_type: int) -> None:
     with pytest.raises(engines.NotWritten, match="postgres returns a value"):
         engines._check_type("postgres", value, column_type)
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_a_database_is_named_without_its_folder(engine: str, tmp_path: Path) -> None:
+    address, variables = engines.empty_database(engine, tmp_path)
+    assert address == f"{engine}:///empty.{engine}"
+    assert list(variables.values()) == [f"empty.{engine}"]
+    assert [path.name for path in tmp_path.iterdir()] == [f"empty.{engine}"]

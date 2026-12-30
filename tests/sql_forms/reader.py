@@ -134,6 +134,9 @@ def _result(engine: str, value: object, what: str) -> str:
 _WRITES = (exp.DDL, exp.DML, exp.Into, exp.Drop, exp.Alter, exp.Command)
 
 
+_PLAIN_UNION = {"this", "expression", "distinct"}
+
+
 def _ctes_seen_from(node: exp.Expr) -> set[str]:
     """The names of the CTEs that a table at this place can mean."""
     names: set[str] = set()
@@ -141,13 +144,14 @@ def _ctes_seen_from(node: exp.Expr) -> set[str]:
     while (parent := node.parent) is not None:
         if isinstance(parent, exp.With):
             # inside a CTE: the ones before it. With RECURSIVE also itself, but only in the second
-            # part of its UNION: elsewhere DuckDB takes its name, and the name of a later one, for
-            # a table of the database
+            # part of a plain UNION. Elsewhere, and behind BY NAME, DuckDB takes its name for a
+            # table of the database, and the name of a later CTE too
             names |= {cte.alias for cte in parent.expressions[: node.index or 0]}
             union = node.this
             if (
                 parent.recursive
                 and isinstance(union, exp.Union)
+                and {key for key, value in union.args.items() if value} <= _PLAIN_UNION
                 and any(inner is union.expression for inner in passed)
             ):
                 names.add(node.alias)
@@ -228,7 +232,9 @@ def _gives(check: Check, value: object) -> Held:
     """What a mark says the code gives; for the outcomes it may name one of the two sides."""
     if isinstance(check.held, str):
         text = _result(check.engine, value, "gives")
-        if engines.same(check.engine, text, engines.read(check.engine, check.held)):
+        if text == check.held or engines.same(
+            check.engine, text, engines.read(check.engine, check.held)
+        ):
             raise Refused("a mark gives what the case holds")
         return text
     sides = _keys(value, "gives", set(), set(SIDES))

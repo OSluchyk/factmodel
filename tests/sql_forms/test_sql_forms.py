@@ -226,7 +226,7 @@ def test_a_shell_that_runs_nothing_is_no_error_of_a_form(
         _both_ways(case, engines.SQLITE, tmp_path, monkeypatch)
 
 
-def test_the_folder_of_a_check_may_have_any_name(
+def test_the_path_of_a_check_needs_no_quotes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The shell gets one name with no folder in it, and it and the local run stay in the folder

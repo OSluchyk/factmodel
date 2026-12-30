@@ -213,16 +213,16 @@ def read(engine: str, text: str) -> Result:
 
 
 def _as_returned(rows: list[Row], returned: list[Row]) -> list[Row]:
-    """The rows with a ``Decimal`` made what Python has for its text in each column where the
+    """The rows with each number made what Python has for its text in each column where the
     engine returned a float. The text does not say which of the two a number was, and a column of
     SQLite holds both. A whole number becomes an ``int`` and keeps each digit; another one becomes
     a float when it is the text of one."""
     floats = {i for row in returned for i, value in enumerate(row) if isinstance(value, float)}
 
     def cell(i: int, value: Any) -> Any:
-        if i not in floats or not isinstance(value, Decimal) or not value.is_finite():
+        if i not in floats or not isinstance(value, float | Decimal) or math.isinf(float(value)):
             return value
-        if value == value.to_integral_value():
+        if value % 1 == 0:
             return int(value)
         return float(value) if Decimal(repr(float(value))) == value else value
 

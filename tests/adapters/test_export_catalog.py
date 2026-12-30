@@ -274,7 +274,7 @@ def _marked(folder: Path, view: str, rows: Rows, names: list[str], quote: Any) -
 def test_a_byte_order_mark_hides_neither_catalog_nor_schema(
     tmp_path: Path, quote: Any, upper: bool, schema_first: bool
 ) -> None:
-    """In each view, whatever column is first. The key ``pk`` is in both catalogs."""
+    """With the catalog or the schema first. The key ``pk`` is in every catalog."""
     views: dict[str, Rows] = {view: [] for view in list(CATALOG_COLUMN)[:4]}
     for catalog, schema in (("memory", "s"), ("other", "s"), ("third", "t")):
         key = {
@@ -318,6 +318,22 @@ def test_a_byte_order_mark_in_files_without_a_catalog_reads_as_before(
     for path in tmp_path.iterdir():
         path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8-sig")
     assert _read(tmp_path, _source(engine, location)) == [("t", ["id"], []), ("u", ["id"], [])]
+
+
+@pytest.mark.parametrize(
+    ("engine", "column"), [("bigquery", "table_catalog"), ("duckdb", '"table_catalog"')]
+)
+def test_the_mark_stays_where_the_read_has_no_catalog(
+    tmp_path: Path, engine: str, column: str
+) -> None:
+    """BigQuery does not look at the catalog, and a name that holds quotes is another column."""
+    tables = [_table("a", at, name) for at, name in (("s", "t"), ("x", "u"))]
+    columns = [_column("a", at, name, "id") for at, name in (("s", "t"), ("x", "u"))]
+    for view, rows in (("TABLES", tables), ("COLUMNS", columns)):
+        ordered = [{"table_schema": row["table_schema"], **row} for row in rows]
+        names = [column if name == "table_catalog" else name for name in ordered[0]]
+        _marked(tmp_path, view, ordered, names, csv.QUOTE_MINIMAL)
+    assert [o[0] for o in _read(tmp_path, _source(engine, "a.s"))] == ["t", "u"]
 
 
 def test_a_byte_order_mark_before_a_long_open_quote_reads_as_before(tmp_path: Path) -> None:

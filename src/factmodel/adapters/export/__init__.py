@@ -118,8 +118,11 @@ def _csv_rows(path: Path, reads_catalog: bool) -> list[dict[str, Any]]:
     they did."""
     with path.open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
-        names = {name.removeprefix("\ufeff").strip('"').lower() for name in reader.fieldnames or []}
-        if not reads_catalog or names.isdisjoint(CATALOG_COLUMNS):
+        first, *others = [name.lower() for name in reader.fieldnames or [""]]
+        # behind the mark, quotes around the first name are read as part of it
+        marked = {f"\ufeff{q}{name}{q}" for name in CATALOG_COLUMNS for q in ("", '"')}
+        has_catalog = first in marked or not set(CATALOG_COLUMNS).isdisjoint(others)
+        if not (reads_catalog and has_catalog):
             return list(reader)
     with path.open(newline="", encoding="utf-8-sig") as handle:
         return list(csv.DictReader(handle))

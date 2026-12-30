@@ -145,7 +145,8 @@ def test_a_function_of_a_schema_with_that_name_keeps_its_text(tmp_path: Path) ->
         ),
         (
             "e.row IS NOT NULL AND SAFE_DIVIDE(desc.x, kill.y)",
-            "e.row IS NOT NULL AND CASE WHEN kill.y <> 0 THEN desc.x / (SIGN(1) * kill.y) ELSE NULL END",
+            "e.row IS NOT NULL AND CASE WHEN kill.y <> 0 THEN desc.x / (SIGN(1) * kill.y) "
+            "ELSE NULL END",
         ),
         (
             "SAFE_DIVIDE((safe_divide.y + 1), e.safe_divide)",

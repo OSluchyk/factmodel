@@ -199,24 +199,17 @@
   mode: same_rows
   outcomes:
     sqlite: {local: fail, script: fail}
-  marks:
-    - path: script
-      engine: sqlite
-      gives: {script: pass}
-      reason: >-
-        The script compares with EXCEPT, which uses the collation of the column; the local run
-        compares the texts.
 
 - name: unnest-of-a-struct
   kind: pair
   about: >-
     One item of the select list that returns two columns; counting the items gave the wrong
-    width and a false fail.
+    width and a false fail. The text does not say how many, so the script says that it cannot tell.
   consumer: "SELECT UNNEST(STRUCT_PACK(a := 1, b := 2))"
   reference: "SELECT 1 AS a, 2 AS b"
   mode: same_rows
   outcomes:
-    duckdb: {local: pass, script: pass}
+    duckdb: {local: pass, script: error}
 
 - name: null-only-unnest
   kind: pair
@@ -255,13 +248,13 @@
 - name: by-name-two-widths
   kind: pair
   about: >-
-    UNION ALL BY NAME with two columns beside a reference with one; the script cannot compare
-    them and has to say so.
+    UNION ALL BY NAME with two columns beside a reference with one; two widths are
+    never the same rows, and the script says so too.
   consumer: "SELECT 1 AS a, 2 AS b UNION ALL BY NAME SELECT 3 AS a, 4 AS b"
   reference: "SELECT 1 AS a UNION ALL SELECT 3 AS a"
   mode: same_rows
   outcomes:
-    duckdb: {local: fail, script: error}
+    duckdb: {local: fail, script: fail}
 
 - name: by-name-frequencies
   kind: pair
@@ -271,13 +264,6 @@
   mode: same_rows
   outcomes:
     duckdb: {local: fail, script: fail}
-  marks:
-    - path: script
-      engine: duckdb
-      gives: {script: pass}
-      reason: >-
-        The script counts the rows of each side and the distinct rows that only one side has,
-        not how often a row stands there.
 
 - name: by-name-case-outside-ascii
   kind: pair
@@ -288,7 +274,7 @@
   reference: "SELECT 1 AS x UNION ALL SELECT 2 AS x"
   mode: same_rows
   outcomes:
-    duckdb: {local: fail, script: error}
+    duckdb: {local: fail, script: fail}
 
 - name: null-only-values
   kind: pair
@@ -299,9 +285,9 @@
   reference: "VALUES (NULL, NULL)"
   mode: same_count
   outcomes:
-    sqlite: {local: empty, script: error}
-    postgres: {local: empty, script: error}
-    duckdb: {local: empty, script: error}
+    sqlite: {local: empty, script: empty}
+    postgres: {local: empty, script: empty}
+    duckdb: {local: empty, script: empty}
 
 - name: null-only-values-expected-empty
   kind: pair
@@ -313,9 +299,9 @@
   mode: same_count
   expect: empty
   outcomes:
-    sqlite: {local: pass, script: error}
-    postgres: {local: pass, script: error}
-    duckdb: {local: pass, script: error}
+    sqlite: {local: pass, script: pass}
+    postgres: {local: pass, script: pass}
+    duckdb: {local: pass, script: pass}
 
 - name: null-only-star
   kind: pair
@@ -326,9 +312,9 @@
   reference: "SELECT * FROM (SELECT NULL AS a, NULL AS b) AS s"
   mode: same_count
   outcomes:
-    sqlite: {local: empty, script: error}
-    postgres: {local: empty, script: error}
-    duckdb: {local: empty, script: error}
+    sqlite: {local: empty, script: empty}
+    postgres: {local: empty, script: empty}
+    duckdb: {local: empty, script: empty}
 
 - name: null-only-qualified-star
   kind: pair
@@ -339,51 +325,39 @@
   reference: "SELECT s.* FROM (SELECT NULL AS a, NULL AS b) AS s"
   mode: same_count
   outcomes:
-    sqlite: {local: empty, script: error}
-    postgres: {local: empty, script: error}
-    duckdb: {local: empty, script: error}
+    sqlite: {local: empty, script: empty}
+    postgres: {local: empty, script: empty}
+    duckdb: {local: empty, script: empty}
 
 - name: list-of-text-beside-numbers
   kind: pair
   about: >-
     A list of a text beside a list of a number; DuckDB casts one to the other and holds them for
-    the same.
+    the same. The script does not compare a list and says so.
   consumer: "SELECT ['1'] AS v"
   reference: "SELECT [1] AS v"
   mode: same_rows
   outcomes:
-    duckdb: {local: fail, script: fail}
-  marks:
-    - path: script
-      engine: duckdb
-      gives: {script: pass}
-      reason: >-
-        The script compares with EXCEPT, which casts the two lists to one type; the local run
-        compares the values.
+    duckdb: {local: fail, script: error}
 
 - name: interval-year-beside-days
   kind: pair
   about: >-
     One year beside 360 days; PostgreSQL compares intervals by months of 30 days and holds them
-    for the same.
+    for the same. The script does not compare an interval and says so.
   consumer: "SELECT INTERVAL '1 year' AS v"
   reference: "SELECT INTERVAL '360 days' AS v"
   mode: same_rows
   outcomes:
-    postgres: {local: fail, script: fail}
-  marks:
-    - path: script
-      engine: postgres
-      gives: {script: pass}
-      reason: >-
-        The script compares with EXCEPT, for which one year is 360 days; the local run compares
-        the values the driver returns.
+    postgres: {local: fail, script: error}
 
 - name: interval-day-beside-hours
   kind: pair
-  about: "One day beside 24 hours; PostgreSQL and its driver both hold them for the same."
+  about: >-
+    One day beside 24 hours; PostgreSQL and its driver both hold them for the same. The script
+    does not compare an interval and says so.
   consumer: "SELECT INTERVAL '1 day' AS v"
   reference: "SELECT INTERVAL '24 hours' AS v"
   mode: same_rows
   outcomes:
-    postgres: {local: pass, script: pass}
+    postgres: {local: pass, script: error}

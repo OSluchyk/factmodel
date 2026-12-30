@@ -5,6 +5,7 @@ and on PostgreSQL, which lists a foreign table."""
 
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -101,6 +102,14 @@ def test_a_kind_of_a_system_schema_is_not_judged(
 ) -> None:
     rows = _rows(_table("t", "BASE TABLE"), _table("tables", "SYSTEM VIEW", schema))
     assert _types(_objects(_reflect(_Engine(rows), monkeypatch))) == {"t": "table"}
+
+
+def test_the_name_of_a_system_schema_is_compared_as_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = _rows(_table("t", "BASE TABLE"), _table("o1", "SYSTEM VIEW", "INFORMATION_SCHEMA"))
+    with pytest.raises(AdapterError, match=r"^unknown table_type 'SYSTEM VIEW' for o1$"):
+        _reflect(_Engine(rows), monkeypatch)
 
 
 def test_one_name_in_two_schemas_is_said_before_an_unknown_kind(
@@ -210,22 +219,23 @@ HELD = [
 ]
 
 
-@pytest.fixture
-def database() -> Iterator[str]:
-    """The address of a database of the test's own: this path reads every schema of a database,
-    and stops on a name another test has made in a second one."""
+@contextmanager
+def _own_database(name: str) -> Iterator[str]:
+    """The address of a new database with the objects of ``SETUP``. It is dropped at the end,
+    also after an error, but only when it was made here: one that was there before stays."""
     from sqlalchemy import create_engine
     from sqlalchemy.engine import make_url
     from sqlalchemy.exc import DBAPIError
 
-    name = f"standard_types_{uuid.uuid4().hex[:8]}"
     url = make_url(str(PG_DSN)).set(database=name)
     server = create_engine(str(PG_DSN), isolation_level="AUTOCOMMIT")
     own = create_engine(url)
+    created = False
     try:
         try:
             with server.connect() as conn:
                 conn.exec_driver_sql(f"CREATE DATABASE {name} TEMPLATE template0")
+            created = True
             with own.begin() as conn:
                 for statement in SETUP:
                     conn.exec_driver_sql(statement.format(name=name))
@@ -236,9 +246,67 @@ def database() -> Iterator[str]:
         yield url.render_as_string(hide_password=False)
     finally:
         own.dispose()
-        with server.connect() as conn:
-            conn.exec_driver_sql(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+        if created:
+            with server.connect() as conn:
+                conn.exec_driver_sql(f"DROP DATABASE {name} WITH (FORCE)")
         server.dispose()
+
+
+def _new_name() -> str:
+    return f"standard_types_{uuid.uuid4().hex}"
+
+
+@pytest.fixture
+def database() -> Iterator[str]:
+    """A database of the test's own: this path reads every schema of a database, and stops on a
+    name another test has made in a second one."""
+    with _own_database(_new_name()) as url:
+        yield url
+
+
+def _databases(name: str) -> int:
+    """How many databases of the server have this name."""
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(str(PG_DSN))
+    try:
+        with engine.connect() as conn:
+            found = conn.execute(
+                text("SELECT count(*) FROM pg_database WHERE datname = :name"), {"name": name}
+            )
+            return int(found.scalar_one())
+    finally:
+        engine.dispose()
+
+
+@needs_pg
+def test_a_database_that_was_there_before_is_not_dropped() -> None:
+    from sqlalchemy.exc import DBAPIError
+
+    name = _new_name()
+    with _own_database(name):
+        with pytest.raises(DBAPIError, match="already exists"), _own_database(name):
+            pass
+        assert _databases(name) == 1
+    assert _databases(name) == 0
+
+
+@needs_pg
+@pytest.mark.parametrize("where", ["setup", "test"])
+def test_the_database_is_dropped_after_an_error(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    from sqlalchemy.exc import DBAPIError
+
+    name = _new_name()
+    if where == "setup":
+        monkeypatch.setattr(f"{__name__}.SETUP", [*SETUP, "SELECT no_such_column"])
+        with pytest.raises(DBAPIError, match="no_such_column"), _own_database(name):
+            pass
+    else:
+        with pytest.raises(ZeroDivisionError), _own_database(name):
+            raise ZeroDivisionError
+    assert _databases(name) == 0
 
 
 @needs_pg

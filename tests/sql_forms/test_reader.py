@@ -37,6 +37,18 @@ PAIR = """
   marks:
     - {path: script, engine: sqlite, gives: {script: pass}, reason: "It counts only."}
 """
+REFERENCE = """
+- name: every-version
+  kind: reference
+  about: "Every version."
+  model: visits
+  sql: "SELECT COUNT(*) FROM person"
+  result: {sqlite: "3", duckdb: "3"}
+  finding: {kind: without the rule, text: "person: no rule"}
+  mark:
+    gives: {kind: unverified, text: "person: not sure"}
+    reason: "It cannot tell."
+"""
 
 
 def _problem(text: str) -> str:
@@ -77,6 +89,65 @@ def test_an_entry_becomes_its_checks() -> None:
         ),
         Check("script", "duckdb", Outcomes("fail", "error")),
     )
+
+
+def test_a_reference_becomes_its_checks() -> None:
+    (case,), problems = reader.read(REFERENCE)
+    assert not problems
+    assert (case.model, case.mode, case.expect) == ("visits", "same_rows", None)
+    assert case.consumer == case.reference == "SELECT COUNT(*) FROM person"
+    why = "the reference misses the rule that picks its rows: person: no rule"
+    error = Outcomes(f"error: {why}", f"error: {why}")
+    passes = Mark(Outcomes("pass", "pass"), "It cannot tell.")
+    counted = "the accepted run counts 'every-version' as passed, and its reference misses the rule"
+    # one mark of the entry marks each check whose answer follows from the finding
+    assert case.checks == (
+        Check("render", "sqlite", "3"),
+        Check("render", "duckdb", "3"),
+        Check("script", "sqlite", error, passes),
+        Check("script", "duckdb", error, passes),
+        Check(
+            "model",
+            "trace",
+            ("entity_no_rule: person: no rule",),
+            Mark(("entity_rule_unverified: person: not sure",), "It cannot tell."),
+        ),
+        Check(
+            "model",
+            "status",
+            ("without the rule: every-version: person: no rule",),
+            Mark(("unverified: every-version: person: not sure",), "It cannot tell."),
+        ),
+        Check(
+            "model",
+            "check",
+            (f"missing_current_rule: {counted} that picks its rows: person: no rule",),
+            Mark(("a not checked line of D-075 names the item",), "It cannot tell."),
+        ),
+    )
+
+
+def _marked(finding: str, gives: str, model: str = "visits") -> set[str]:
+    """The checks that the mark marks, when these are the finding of the case and of the mark."""
+    text = _changed(REFERENCE, '{kind: without the rule, text: "person: no rule"}', finding)
+    text = _changed(text, '{kind: unverified, text: "person: not sure"}', gives)
+    (case,), problems = reader.read(_changed(text, "model: visits", f"model: {model}"))
+    assert not problems
+    return {f"{c.path}-{c.engine}" for c in case.checks if c.mark is not None}
+
+
+def test_a_mark_leaves_a_check_that_both_findings_answer_alike() -> None:
+    places = {"model-trace", "model-status", "model-check"}
+    script = {"script-sqlite", "script-duckdb"}
+    none, unverified = "{kind: none}", '{kind: unverified, text: "a"}'
+    repeats = '{kind: repeats rows, text: "a"}'
+    # the item passes for both
+    assert _marked(none, unverified) == places
+    # the same kind with another text; the line of the gate does not hold the text
+    assert _marked(unverified, '{kind: unverified, text: "b"}') == places - {"model-check"}
+    assert _marked(repeats, '{kind: repeats rows, text: "b"}') == script | places - {"model-status"}
+    # a layer that reads no entity by a rule is not in that block of fact status
+    assert _marked(repeats, none, "invoices") == script | places - {"model-status"}
 
 
 def test_one_wrong_entry_leaves_the_others() -> None:
@@ -163,6 +234,68 @@ def test_a_query_that_is_refused(old: str, new: str, said: str) -> None:
 def test_a_pair_that_is_refused(old: str, new: str, said: str) -> None:
     problem = _problem(_changed(PAIR, old, new))
     assert problem.startswith("entry 1 (two-sides)") and said in problem
+
+
+FINDING = 'finding: {kind: without the rule, text: "person: no rule"}'
+SQL = '"SELECT COUNT(*) FROM person"'
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "said"),
+    [
+        ("name: every-version", "name: Every-Version", "its name"),
+        ("name: every-version", "name: two words", "its name"),
+        ("  model: visits\n", "", "lacks model"),
+        ("model: visits", "model: persons", "model is 'persons'"),
+        ("kind: without the rule", "kind: dropped", "finding.kind is 'dropped'"),
+        (FINDING, "finding: {kind: without the rule}", "finding lacks text"),
+        (FINDING, "finding: {kind: without the rule, text: ''}", "finding.text is not one line"),
+        (FINDING, 'finding: {kind: unverified, text: "a\\nb"}', "finding.text is not one line"),
+        (FINDING, 'finding: {kind: none, text: "a"}', "finding has the unknown key text"),
+        (FINDING, "finding: none", "finding is no mapping"),
+        ('sqlite: "3", ', "", "result lacks sqlite"),
+        ('sqlite: "3", ', 'sqlite: "3", postgres: "3", ', "unknown key postgres"),
+        ("model: visits", "model: visits-two-schemas", "unknown key sqlite"),
+        (SQL, '"SELECT 1; SELECT 2"', "exactly one statement"),
+        (SQL, '"VALUES (1)"', "is no SELECT or set operation"),
+        (SQL, '"DELETE FROM person"', "is no SELECT or set operation"),
+        (SQL, '"SELECT 1 INTO t"', "writes, defines"),
+        (SQL, '"WITH x AS (DELETE FROM person RETURNING sk) SELECT * FROM x"', "writes, defines"),
+        (SQL, "SELECT COUNT(*) FROM person", "write it in quotes or as a block"),
+        # the mark
+        (
+            '{kind: unverified, text: "person: not sure"}',
+            '{kind: without the rule, text: "person: no rule"}',
+            "gives what the case holds",
+        ),
+        ('{kind: unverified, text: "person: not sure"}', "{kind: unverified}", "gives lacks text"),
+        ('    reason: "It cannot tell."\n', "", "the mark lacks reason"),
+        ('reason: "It cannot tell."', "reason: ''", "a reason is empty"),
+        ('reason: "It cannot tell."', 'reason: "It is #12."', "holds '#1'"),
+        ("  mark:", "  marks:", "unknown key marks"),
+    ],
+)
+def test_a_reference_that_is_refused(old: str, new: str, said: str) -> None:
+    problem = _problem(_changed(REFERENCE, old, new))
+    assert problem.startswith("entry 1 (") and said in problem
+
+
+def test_a_mark_with_nothing_in_it_is_refused() -> None:
+    head, _, _ = REFERENCE.partition("  mark:")
+    assert "the mark is no mapping" in _problem(head + "  mark:\n")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM main.person UNION SELECT * FROM person",
+        "WITH x AS (SELECT sk FROM person) SELECT sk FROM x",
+    ],
+)
+def test_a_reference_reads_the_tables_of_its_model(sql: str) -> None:
+    (case,), problems = reader.read(_changed(REFERENCE, SQL, f'"{sql}"'))
+    assert not problems
+    assert case.reference == sql
 
 
 def test_a_pair_names_an_engine() -> None:
@@ -418,3 +551,17 @@ def test_a_database_is_named_without_its_folder(engine: str, tmp_path: Path) -> 
     assert address == f"{engine}:///empty.{engine}"
     assert list(variables.values()) == [f"empty.{engine}"]
     assert [path.name for path in tmp_path.iterdir()] == [f"empty.{engine}"]
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb"])
+def test_a_query_reads_a_file_and_does_not_change_it(engine: str, tmp_path: Path) -> None:
+    folder = tmp_path / "two words?a=1 %20 #1"
+    folder.mkdir()
+    address, variables = engines.database(
+        engine, folder, "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1), (2)"
+    )
+    assert address == f"{engine}:///rows.{engine}"
+    assert list(variables.values()) == [f"rows.{engine}"]
+    assert [path.name for path in folder.iterdir()] == [f"rows.{engine}"]
+    assert isinstance(engines.run(engine, "DELETE FROM t", folder), engines.Failed)
+    assert engines.run(engine, "SELECT SUM(a) FROM t", folder) == [(3,)]

@@ -1,7 +1,8 @@
 """The three engines of the tests (D-011), and one written form for what a query returns there.
 
-``run`` opens an engine, runs one query and closes it. ``write`` gives a result as text and
-``read`` takes that text back, so a test can hold the result of a query in a file:
+``run`` opens an engine, runs one query and closes it; ``database`` makes a file that it can
+read. ``write`` gives a result as text and ``read`` takes that text back, so a test can hold the
+result of a query in a file:
 
 - one line for each row, the columns separated by a comma and a space; ``no rows`` for none;
 - ``NULL``; a whole number without a point; a decimal with every digit the engine returns; a
@@ -16,6 +17,7 @@ stops on it. ``same`` compares a written result with one of an engine by its val
 ``1`` and ``1.0000`` are the same, and a text is the same as that text only.
 """
 
+import contextlib
 import math
 import os
 import re
@@ -55,11 +57,14 @@ Result = list[Row] | Failed
 # --- the engines -------------------------------------------------------------------------------
 
 
-def run(engine: str, sql: str) -> Result:
+def run(engine: str, sql: str, folder: Path | None = None) -> Result:
     """What the engine returns for one query, on a new connection with default settings. Nothing
-    is committed, and SQLite and DuckDB are in memory."""
+    is committed. SQLite and DuckDB are in memory, or read the file that ``database`` made in
+    ``folder``."""
     connection: Any
-    if engine == SQLITE:
+    if folder is not None:
+        connection = _read_only(engine, folder)
+    elif engine == SQLITE:
         connection = sqlite3.connect(":memory:")
     elif engine == DUCKDB:
         connection = duckdb.connect()
@@ -109,6 +114,40 @@ def _check_type(engine: str, value: object, column_type: object) -> None:
         raise NotWritten(f"{engine} returns a value that has no written form: {what}")
 
 
+def _file(engine: str) -> str:
+    return f"rows.{engine}"
+
+
+def _read_only(engine: str, folder: Path) -> Any:
+    if engine == SQLITE:
+        address = f"{(folder / _file(engine)).absolute().as_uri()}?mode=ro"
+        return sqlite3.connect(address, uri=True)
+    assert engine == DUCKDB, f"{engine} has no file"
+    with contextlib.chdir(folder):
+        return duckdb.connect(_file(engine), read_only=True)
+
+
+def _new_file(engine: str, folder: Path, name: str, rows: str) -> tuple[str, dict[str, str]]:
+    if engine == SQLITE:
+        lite = sqlite3.connect(folder / name)
+        lite.executescript(rows)
+        lite.close()
+        return f"sqlite:///{name}", {"SQLITE_DB": name}
+    assert engine == DUCKDB, f"{engine} has no file"
+    with contextlib.chdir(folder):  # DuckDB cuts a path with a ? where it names its log
+        duck = duckdb.connect(name)
+        if rows:
+            duck.execute(rows)
+        duck.close()
+    return f"duckdb:///{name}", {"DUCKDB_DB": name}
+
+
+def database(engine: str, folder: Path, rows: str) -> tuple[str, dict[str, str]]:
+    """A new file of SQLite or DuckDB in ``folder`` with the tables that the statements ``rows``
+    make. It is named as ``empty_database`` says."""
+    return _new_file(engine, folder, _file(engine), rows)
+
+
 def empty_database(engine: str, folder: Path) -> tuple[str, dict[str, str]]:
     """A database with nothing in it: its address for SQLAlchemy, and the variables that the
     shell of the engine reads it from. On PostgreSQL it is the one of ``FACT_PG_DSN``, as it is.
@@ -117,12 +156,7 @@ def empty_database(engine: str, folder: Path) -> tuple[str, dict[str, str]]:
     if engine == POSTGRES:
         assert PG_DSN, "FACT_PG_DSN is not set"
         return re.sub(r"^postgres(ql)?://", "postgresql+psycopg://", PG_DSN), {}
-    name = f"empty.{engine}"
-    if engine == SQLITE:
-        sqlite3.connect(folder / name).close()
-        return f"sqlite:///{name}", {"SQLITE_DB": name}
-    duckdb.connect(str(folder / name)).close()
-    return f"duckdb:///{name}", {"DUCKDB_DB": name}
+    return _new_file(engine, folder, f"empty.{engine}", "")
 
 
 # --- the written form --------------------------------------------------------------------------

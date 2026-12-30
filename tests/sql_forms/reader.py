@@ -6,9 +6,12 @@ A case is one entry. Its kind says which paths of factmodel take it:
 
 - ``query``, one statement whose rows stand in the statement: ``render`` and ``script``, on the
   three engines;
-- ``pair``, a consumer and a reference: ``script``, on the engines the case names.
+- ``pair``, a consumer and a reference: ``script``, on the engines the case names;
+- ``reference``, one statement that is read against a model of the set (``models.py``), and the
+  finding it must get (``findings.py``): ``render`` and ``script``, on the engines of the model,
+  and ``model``, at each place that reads the trace of the reference.
 
-One case on one path on one engine is a check.
+One case on one path on one engine, or at one place, is a check.
 """
 
 import re
@@ -24,9 +27,12 @@ from sqlglot import TokenType, exp
 from sqlglot.errors import SqlglotError
 
 from tests import engines
+from tests.sql_forms import findings
+from tests.sql_forms.findings import Finding
+from tests.sql_forms.models import MODELS
 
-RENDER, SCRIPT = "render", "script"
-PATHS = (RENDER, SCRIPT)
+RENDER, SCRIPT, MODEL = "render", "script", "model"
+PATHS = (RENDER, SCRIPT)  # the paths that an entry of ``marks`` can name
 OUTCOMES = ("pass", "fail", "error", "empty")
 MODES = ("same_rows", "same_count")
 SIDES = ("local", "script")
@@ -42,7 +48,8 @@ class Bare(str):
 
 @dataclass(frozen=True)
 class Outcomes:
-    """What ``fact equivalence`` says of an item: run here, and from the output of the script."""
+    """What ``fact equivalence`` says of an item: run here, and from the output of the script. Of
+    a ``reference`` also the detail, when it is no pass."""
 
     local: str
     script: str
@@ -51,7 +58,7 @@ class Outcomes:
         return f"local {self.local}, script {self.script}"
 
 
-Held = str | Outcomes
+Held = str | Outcomes | findings.Lines
 
 
 @dataclass(frozen=True)
@@ -66,7 +73,7 @@ class Mark:
 @dataclass(frozen=True)
 class Check:
     path: str
-    engine: str
+    engine: str  # on the path ``model`` the place
     held: Held
     mark: Mark | None = None
 
@@ -79,6 +86,7 @@ class Case:
     mode: str
     expect: str | None
     checks: tuple[Check, ...]
+    model: str | None = None
 
 
 # --- the parts of an entry ---------------------------------------------------------------------
@@ -170,12 +178,17 @@ _CTE_NAME = re.compile(
 )
 
 
-def _check_nodes(tree: exp.Expr, what: str) -> None:
+def _check_writes(tree: exp.Expr, what: str) -> None:
     for node in tree.walk():
         if isinstance(node, _WRITES) or (
             isinstance(node, exp.CTE) and not isinstance(node.this, exp.Query | exp.Values)
         ):
             raise Refused(f"{what} writes, defines or runs a command")
+
+
+def _check_nodes(tree: exp.Expr, what: str) -> None:
+    _check_writes(tree, what)
+    for node in tree.walk():
         if isinstance(node, exp.In) and node.args.get("field") is not None:
             raise Refused(f"{what} has IN with a name behind it, which can be a table")
         if isinstance(node, exp.Lateral) and not isinstance(node.this, exp.Subquery | exp.Unnest):
@@ -192,9 +205,7 @@ def _check_nodes(tree: exp.Expr, what: str) -> None:
             )
 
 
-def _statement(value: object, what: str) -> str:
-    """One statement that returns rows, writes nothing and reads no table of a database. What
-    this cannot place is refused. It does not see a function with a side effect."""
+def _one_statement(value: object, what: str) -> tuple[str, list[TokenType], exp.Expr]:
     sql = _quoted(value, what)
     try:
         words = [token.token_type for token in sqlglot.tokenize(sql)]
@@ -203,7 +214,23 @@ def _statement(value: object, what: str) -> str:
         raise Refused(f"{what} does not parse") from error
     if TokenType.SEMICOLON in words or len(trees) != 1 or trees[0] is None:
         raise Refused(f"{what} is not exactly one statement with no semicolon")
-    tree = trees[0]
+    return sql, words, trees[0]
+
+
+def _check_as_it_runs(tree: exp.Expr, what: str, check: Callable[[exp.Expr, str], None]) -> None:
+    """Check the tree, and what runs: not the text of the entry but one written from the tree,
+    which can lack a part of it."""
+    check(tree, what)
+    try:
+        check(sqlglot.parse_one(tree.sql()), what)
+    except SqlglotError as error:
+        raise Refused(f"{what} does not parse when it is written again") from error
+
+
+def _statement(value: object, what: str) -> str:
+    """One statement that returns rows, writes nothing and reads no table of a database. What
+    this cannot place is refused. It does not see a function with a side effect."""
+    sql, words, tree = _one_statement(value, what)
     if not isinstance(tree, exp.Select | exp.SetOperation | exp.Values):
         raise Refused(f"{what} is no SELECT, set operation or VALUES")
     # sqlglot reads TABLE <name> as a column with an alias. As a name the word stands behind a
@@ -211,24 +238,32 @@ def _statement(value: object, what: str) -> str:
     before = zip([None, *words], words, strict=False)
     if any(b == TokenType.TABLE and a not in (TokenType.DOT, TokenType.ALIAS) for a, b in before):
         raise Refused(f"{what} has the word TABLE, which reads a table")
-    _check_nodes(tree, what)
-    # what runs is not this text but one written from the tree, which can lack a part of it
-    try:
-        _check_nodes(sqlglot.parse_one(tree.sql()), what)
-    except SqlglotError as error:
-        raise Refused(f"{what} does not parse when it is written again") from error
+    _check_as_it_runs(tree, what, _check_nodes)
+    return sql
+
+
+def _reference(value: object, what: str) -> str:
+    """One query that writes nothing. It reads the tables of its model; one that the model does
+    not have is an error of the engine, and no result a case holds."""
+    sql, _, tree = _one_statement(value, what)
+    if not isinstance(tree, exp.Select | exp.SetOperation):
+        raise Refused(f"{what} is no SELECT or set operation")
+    _check_as_it_runs(tree, what, _check_writes)
     return sql
 
 
 # --- an entry ----------------------------------------------------------------------------------
 
 
-def _by_engine(value: object, what: str, read: Callable[[str, object, str], Held]) -> list[Any]:
-    """A mapping with one value for each of the three engines, in their order."""
-    values = _keys(value, what, set(engines.ENGINES))
-    return [
-        (engine, read(engine, values[engine], f"{what}.{engine}")) for engine in engines.ENGINES
-    ]
+def _by_engine(
+    value: object,
+    what: str,
+    read: Callable[[str, object, str], Held],
+    on: tuple[str, ...] = engines.ENGINES,
+) -> list[Any]:
+    """A mapping with one value for each of the engines, in their order."""
+    values = _keys(value, what, set(on))
+    return [(engine, read(engine, values[engine], f"{what}.{engine}")) for engine in on]
 
 
 def _same_outcome(_: str, value: object, what: str) -> Outcomes:
@@ -256,6 +291,7 @@ def _gives(check: Check, value: object) -> Held:
         if engines.same(check.engine, text, engines.read(check.engine, check.held)):
             raise Refused("a mark gives what the case holds")
         return text
+    assert isinstance(check.held, Outcomes)
     sides = _keys(value, "gives", set(), set(SIDES))
     named = {side: _word(sides[side], f"gives.{side}", OUTCOMES) for side in sides}
     gives = replace(check.held, **named)
@@ -282,6 +318,45 @@ def _marked(checks: list[Check], marks: object) -> tuple[Check, ...]:
     return tuple(checks)
 
 
+def _finding(value: object, what: str) -> Finding:
+    values = _keys(value, what, {"kind"}, {"text"})
+    kind = _word(values["kind"], f"{what}.kind", findings.KINDS)
+    _keys(value, what, {"kind"} if kind == findings.NONE else {"kind", "text"})
+    if kind == findings.NONE:
+        return Finding(kind)
+    text = _quoted(values["text"], f"{what}.text")
+    if not text.strip() or "\n" in text:
+        raise Refused(f"{what}.text is not one line of text")
+    return Finding(kind, text)
+
+
+def _asked(name: str, model: str, finding: Finding) -> Iterator[Check]:
+    """The checks whose answer follows from the finding, on the paths ``script`` and ``model``."""
+    outcome = findings.outcome(finding)
+    for engine in MODELS[model].engines:
+        yield Check(SCRIPT, engine, Outcomes(outcome, outcome))
+    for place in findings.PLACES:
+        if place != findings.STATUS or MODELS[model].by_rule:
+            yield Check(MODEL, place, findings.asks(finding, place, name))
+
+
+def _checks_of(name: str, model: str, finding: Finding, mark: Any) -> list[Check]:
+    """The checks of a finding. The mark names the finding that the code gives today; it marks
+    each check for which the two findings ask different things."""
+    checks = list(_asked(name, model, finding))
+    if mark is None:
+        return checks
+    _keys(mark, "the mark", {"gives", "reason"})
+    gives, reason = _finding(mark["gives"], "gives"), _sentence(mark["reason"], "a reason")
+    if gives == finding:
+        raise Refused("a mark gives what the case holds")
+    return [
+        check if check.held == given.held else replace(check, mark=Mark(given.held, reason))
+        for check, given in zip(checks, _asked(name, model, gives), strict=True)
+    ]
+
+
+KINDS = ("query", "pair", "reference")
 NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 COMMON = {"name", "kind", "about"}
 
@@ -294,7 +369,9 @@ def _case(entry: Any) -> Case:
     if not isinstance(name, str) or not NAME.fullmatch(name) or len(name) > 64:
         raise Refused("its name is not lower-case words joined by hyphens, 64 characters at most")
     checks: list[Check]
-    if _word(entry.get("kind"), "kind", ("query", "pair")) == "query":
+    model = None
+    kind = _word(entry.get("kind"), "kind", KINDS)
+    if kind == "query":
         _keys(entry, "it", COMMON | {"sql", "result", "outcome"}, {"marks"})
         consumer = reference = _statement(entry["sql"], "sql")
         mode, expect = "same_rows", None
@@ -302,6 +379,15 @@ def _case(entry: Any) -> Case:
         outcomes = _by_engine(entry["outcome"], "outcome", _same_outcome)
         checks = [Check(RENDER, engine, held) for engine, held in results]
         checks += [Check(SCRIPT, engine, held) for engine, held in outcomes]
+    elif kind == "reference":
+        _keys(entry, "it", COMMON | {"model", "sql", "result", "finding"}, {"mark"})
+        model = _word(entry["model"], "model", tuple(MODELS))
+        consumer = reference = _reference(entry["sql"], "sql")
+        mode, expect = "same_rows", None
+        results = _by_engine(entry["result"], "result", _result, MODELS[model].engines)
+        checks = [Check(RENDER, engine, held) for engine, held in results]
+        finding = _finding(entry["finding"], "finding")
+        checks += _checks_of(name, model, finding, entry.get("mark"))
     else:
         needed = {"consumer", "reference", "mode", "outcomes"}
         _keys(entry, "it", COMMON | needed, {"expect", "marks"})
@@ -312,7 +398,7 @@ def _case(entry: Any) -> Case:
         checks = [Check(SCRIPT, engine, held) for engine, held in _pair_outcomes(entry["outcomes"])]
     _sentence(entry["about"], "about")
     marked = _marked(checks, entry.get("marks", []))
-    return Case(str(name), consumer, reference, mode, expect, marked)
+    return Case(name, consumer, reference, mode, expect, marked, model)
 
 
 _TAGS = {ScalarNode: "str", SequenceNode: "seq", MappingNode: "map"}

@@ -1,0 +1,88 @@
+"""What factmodel says of a reference is read where it stands (``findings.py``), and a case that is
+wrong does not change what the others of its model get (``models.py``)."""
+
+from pathlib import Path
+
+import pytest
+
+from factmodel.equivalence.trace import Trace
+from factmodel.gate.runner import GateReport, NotChecked, StageResult
+from tests.sql_forms import findings
+from tests.sql_forms.models import MODELS, Built
+
+NO_RULE = "person: it is read, and no condition is on a field of its current-row rule"
+
+
+def test_a_trace_with_two_texts_is_no_finding() -> None:
+    assert findings.of_trace(Trace(True)) == ()
+    one = Trace(True, entity_no_rule=("a: b",))
+    assert findings.of_trace(one) == ("entity_no_rule: a: b",)
+    two = Trace(True, entity_no_rule=("a: b", "c: d"))
+    other = Trace(True, entity_no_rule=("a: b",), dropped=("e: f",))
+    assert len(findings.of_trace(two)) == len(findings.of_trace(other)) == 2
+
+
+def test_a_line_of_the_status_counts_under_its_layer() -> None:
+    lines = [
+        "layers that read an entity in a role: 1",
+        "  visits (draft): references that name no role 1",
+        "    without the rule: a-case: of a role",
+        f"{findings.BY_RULE}: 2",
+        "  other (draft): references without the rule 1",
+        "    without the rule: a-case: of another layer",
+        "  visits (draft): references without the rule 2",
+        "    without the rule: a-case: person",
+        "    without the rule: not-a-case: person",
+        "hazards (permanent, not issues): 1",
+        "  H-0001: a-case: elsewhere",
+    ]
+    found = findings.of_status(lines, "visits", "a-case")
+    assert found[1] == "without the rule: a-case: person"
+    # a line somewhere else is no line of a finding, and not silence either
+    assert [line.partition(" [in ")[0] for line in found] == [
+        "without the rule: a-case: of another layer",
+        "without the rule: a-case: person",
+        "H-0001: a-case: elsewhere",
+    ]
+    assert " [in " in found[0] and " [in " in found[2]
+
+
+def test_a_line_of_the_gate_names_a_whole_item() -> None:
+    notes = (
+        "that the reference of 2 passing items (a-case, b) reads the rows of the rule (D-075)",
+        "that 1 item (c) reads another thing (D-062)",
+    )
+    note = [NotChecked("layers", "layer.yaml", what, "why") for what in notes]
+    report = GateReport((StageResult("layers", "PASS", (), tuple(note)),))
+    named = findings.asks(findings.Finding(findings.UNVERIFIED, "x"), findings.CHECK, "a-case")
+    assert findings.of_gate(report, "a-case") == named
+    assert findings.of_gate(report, "case") == ()
+    assert findings.of_gate(report, "c") not in ((), named)
+
+
+def test_a_wrong_case_leaves_the_others(tmp_path: Path) -> None:
+    built = Built(
+        "visits",
+        "sqlite",
+        tmp_path,
+        {
+            "no-table": "SELECT COUNT(*) FROM nowhere",
+            "no-row": "SELECT person.sk FROM person WHERE person.valid_to IS NULL AND sk > 99",
+            "no-rule": "SELECT COUNT(*) FROM person",
+        },
+    )
+    with pytest.raises(AssertionError, match="no accepted run counts no-table as passed"):
+        built.says(findings.CHECK, "no-table")
+    with pytest.raises(AssertionError, match="no accepted run counts no-row as passed"):
+        built.says(findings.CHECK, "no-row")
+    finding = findings.Finding(findings.NO_RULE, NO_RULE)
+    for place in findings.PLACES:
+        assert built.says(place, "no-rule") == findings.asks(finding, place, "no-rule")
+
+
+def test_only_a_layer_with_a_rule_stands_in_the_status(tmp_path: Path) -> None:
+    for name, of in MODELS.items():
+        built = Built(name, of.engines[0], tmp_path / name, {"one": "SELECT 1"})
+        says = any(line.startswith(findings.BY_RULE) for line in built._status)
+        assert says == of.by_rule, name
+        assert not of.by_rule or built.model.layers[of.layer].status == "draft"

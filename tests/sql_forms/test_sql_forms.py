@@ -9,18 +9,21 @@ how a result is written. The paths:
 2. ``script``: the statements as one corpus item. The local run and the output of the script,
    run by its shell, each give the outcome the case holds. An item that always passes stands
    beside it, so a shell that runs nothing is no ``error`` of the form.
+4. ``model``: a reference read against a model of the set (``models.py``). Three places say what
+   the trace of the reference finds: the trace itself, ``fact status``, and the gate on an
+   accepted run that counts the reference as passed.
+
+The paths 1 and 2 take such a reference too: on the tables, and as an item, of its model.
 
 A check that the code does not meet today carries a mark in its entry. It fails as soon as the
 code gives anything but what the mark says: the right answer too, so that the change that repairs
 the form takes the mark off.
 """
 
-import json
 import os
-import re
 import shutil
-import subprocess
 from collections.abc import Callable
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -30,11 +33,12 @@ from ruamel.yaml import YAML
 from factmodel.equivalence import compare, harness
 from factmodel.model.loader import load_model
 from tests import engines
-from tests.sql_forms import reader
+from tests.sql_forms import models, reader
+from tests.sql_forms.models import Built
 from tests.sql_forms.reader import RENDER, SCRIPT, Case, Check, Outcomes
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = ROOT / "fixtures" / "hard-cases" / "layer-minimal"
+MINIMAL = ROOT / "fixtures" / "hard-cases" / "layer-minimal"
 CASES, PROBLEMS = reader.read((Path(__file__).parent / "cases.yaml").read_text(encoding="utf-8"))
 
 
@@ -64,12 +68,12 @@ def _needs(check: Check) -> list[pytest.MarkDecorator]:
     return needs
 
 
-def _checks(path: str) -> list[Any]:
+def _checks(path: str, *, of_a_model: bool = False) -> list[Any]:
     return [
         pytest.param(case, check, marks=_needs(check), id=f"{case.name}-{check.engine}")
         for case in CASES
         for check in case.checks
-        if check.path == path
+        if check.path == path and (case.model is not None) == of_a_model
     ]
 
 
@@ -130,17 +134,16 @@ def test_path_1_render(case: Case, check: Check) -> None:
 LAYER = "employment"
 # an item beside the case, whose name no case can have
 CONTROL = "control_item"
-CONSUMER = 'def compile(request, layer):\n    return request["sql"]\n'
 
 
 def _model(root: Path, case: Case, engine: str) -> None:
     """A model whose corpus is the case and the control: the consumer gives a statement as it is."""
-    shutil.copytree(MODEL, root, ignore=shutil.ignore_patterns("expected"))
+    shutil.copytree(MINIMAL, root, ignore=shutil.ignore_patterns("expected"))
     source = root / "sources" / "stats-db.yaml"
     text = source.read_text(encoding="utf-8").replace("engine: postgres", f"engine: {engine}")
     source.write_text(text, encoding="utf-8")
     (root / "consumers").mkdir()
-    (root / "consumers" / "echo.py").write_text(CONSUMER, encoding="utf-8")
+    (root / "consumers" / "echo.py").write_text(models.CONSUMER, encoding="utf-8")
     consumer = root / "semantic" / LAYER / "consumer.yaml"
     dropped = ("interface", "corpus", "  location", "threshold")
     lines = consumer.read_text(encoding="utf-8").splitlines()
@@ -160,10 +163,7 @@ def _model(root: Path, case: Case, engine: str) -> None:
     control = {**item, "id": CONTROL, "request": {"sql": "SELECT 1"}, "reference": "SELECT 1"}
     control.pop("expect", None)
     for one in (item, control):
-        # JSON is YAML but for a character outside the first plane or a control character
-        text = json.dumps(one, ensure_ascii=False)
-        text = re.sub(r"[^\x20-\x7e]", lambda c: f"\\U{ord(c[0]):08X}", text)
-        (corpus / f"{one['id']}.yaml").write_text(text, encoding="utf-8")
+        models.write_item(corpus, one)
 
 
 def _outcome(result: harness.RunResult, name: str) -> str:
@@ -180,17 +180,9 @@ def _both_ways(
     root = tmp_path / "model"
     _model(root, case, engine)
     model = load_model(root)
-    url, variables = engines.empty_database(engine, tmp_path)
-    how: Any = {"source": "stats-db", "dialect": engine, "ran_on": "2026-10-27"}
-    local = harness.run(root, model, LAYER, url=url, **how)
-    script = tmp_path / "script.sh"
-    script.write_text(harness.script(root, model, LAYER, engine), encoding="utf-8")
-    env = {**os.environ, **variables}
-    env.pop("RUN_SQL", None)  # it names another command than the shell of the engine
-    done = subprocess.run(["bash", str(script)], env=env, capture_output=True, check=True)
-    results = tmp_path / "results.jsonl"
-    results.write_bytes(done.stdout)
-    owner = harness.from_results(root, model, LAYER, results, **how)
+    how = {"source": "stats-db", "dialect": engine, "ran_on": models.DAY}
+    database = engines.empty_database(engine, tmp_path)
+    local, owner = models.both_ways(root, model, LAYER, how, database)
     assert _outcome(local, CONTROL) == "pass", f"{engine} does not run SELECT 1"
     assert _outcome(owner, CONTROL) == "pass", f"the shell of {engine} does not run SELECT 1"
     return Outcomes(_outcome(local, case.name), _outcome(owner, case.name))
@@ -246,3 +238,41 @@ def test_the_path_of_a_check_needs_no_quotes(
     said = (tmp_path / "log").read_text(encoding="utf-8").splitlines()
     assert said == [str(folder), "1", "empty.sqlite"]
     assert {path.name for path in tmp_path.iterdir()} == {"bin", "log", folder.name}
+
+
+# --- a reference: the paths 1 and 2 on its model, and path 4 ------------------------------------
+
+Build = Callable[[Case, str], Built]
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory: pytest.TempPathFactory) -> Build:
+    """The model of a case on an engine, with every case of that model. Each is built once."""
+
+    @cache
+    def build(name: str, engine: str) -> Built:
+        references = {case.name: case.reference for case in CASES if case.model == name}
+        return Built(name, engine, tmp_path_factory.mktemp(f"{name}-{engine}"), references)
+
+    return lambda case, engine: build(str(case.model), engine)
+
+
+@pytest.mark.parametrize(("case", "check"), _checks(RENDER, of_a_model=True))
+def test_path_1_render_of_a_reference(case: Case, check: Check, built: Build) -> None:
+    result = built(case, check.engine).rows(case.name)
+    _judge(
+        case, check, engines.write(result), lambda text: engines.same(check.engine, text, result)
+    )
+
+
+@pytest.mark.parametrize(("case", "check"), _checks(SCRIPT, of_a_model=True))
+def test_path_2_script_of_a_reference(case: Case, check: Check, built: Build) -> None:
+    given = Outcomes(*built(case, check.engine).outcomes(case.name))
+    _judge(case, check, given, given.__eq__)
+
+
+@pytest.mark.parametrize(("case", "check"), _checks(reader.MODEL, of_a_model=True))
+def test_path_4_model(case: Case, check: Check, built: Build) -> None:
+    engine = models.MODELS[str(case.model)].engines[0]
+    given = built(case, engine).says(check.engine, case.name)
+    _judge(case, check, given, given.__eq__)

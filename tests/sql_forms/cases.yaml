@@ -387,3 +387,356 @@
   mode: same_rows
   outcomes:
     postgres: {local: pass, script: pass}
+
+# --- reference: a statement read against a model of models.py, on the paths render, script and
+# model. Its finding is what the trace must say of it. A mark names the finding that the trace
+# gives today, and marks each check for which the two findings ask different things.
+
+- name: rule-applied
+  kind: reference
+  about: "The rows of an entity picked by its current-row rule, as the model writes it."
+  model: visits
+  sql: "SELECT COUNT(person.person_id) FROM person WHERE person.valid_to IS NULL"
+  result: {sqlite: "2", duckdb: "2"}
+  finding: {kind: none}
+
+- name: rule-left-out
+  kind: reference
+  about: "An entity with a current-row rule, read without it; every version is counted."
+  model: visits
+  sql: "SELECT COUNT(person.person_id) FROM person"
+  result: {sqlite: "3", duckdb: "3"}
+  finding:
+    kind: without the rule
+    text: "person: it is read, and no condition is on a field of its current-row rule"
+
+- name: rule-in-another-form
+  kind: reference
+  about: >-
+    The current-row rule written in another way; the rows are the right ones, and the check cannot
+    tell.
+  model: visits
+  sql: "SELECT COUNT(person.person_id) FROM person WHERE COALESCE(person.valid_to, 99999) = 99999"
+  result: {sqlite: "2", duckdb: "2"}
+  finding:
+    kind: unverified
+    text: >-
+      person: it is read, and its current-row rule is not applied to the table as the model has it
+
+- name: exists-gives-out-a-constant
+  kind: reference
+  about: >-
+    An EXISTS that reads every version and gives out a constant; no condition is on the field of
+    the rule.
+  model: visits
+  sql: >-
+    SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT 1 FROM person b WHERE b.person_id =
+    visit.person_id AND b.state IN ('MA', 'CA'))
+  result: {sqlite: "4", duckdb: "4"}
+  finding:
+    kind: without the rule
+    text: "person: it is read, and no condition is on a field of its current-row rule"
+
+- name: exists-gives-out-every-field
+  kind: reference
+  about: >-
+    An EXISTS that reads every version and gives out a star; a field that is only given out is no
+    condition on it.
+  model: visits
+  sql: >-
+    SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT * FROM person b WHERE b.person_id =
+    visit.person_id AND b.state IN ('MA', 'CA'))
+  result: {sqlite: "4", duckdb: "4"}
+  finding:
+    kind: without the rule
+    text: "person: it is read, and no condition is on a field of its current-row rule"
+  mark:
+    gives:
+      kind: unverified
+      text: >-
+        person: it is read, and its current-row rule is not applied to the table as the model has
+        it
+    reason: >-
+      The check takes a field that an EXISTS gives out for a condition on it, so it cannot tell
+      that the rule is missing.
+
+- name: exists-gives-out-the-rule-field
+  kind: reference
+  about: >-
+    An EXISTS that reads every version and gives out the field of the rule; a field that is only
+    given out is no condition on it.
+  model: visits
+  sql: >-
+    SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT b.valid_to FROM person b WHERE b.person_id =
+    visit.person_id AND b.state IN ('MA', 'CA'))
+  result: {sqlite: "4", duckdb: "4"}
+  finding:
+    kind: without the rule
+    text: "person: it is read, and no condition is on a field of its current-row rule"
+  mark:
+    gives:
+      kind: unverified
+      text: >-
+        person: it is read, and its current-row rule is not applied to the table as the model has
+        it
+    reason: >-
+      The check takes a field that an EXISTS gives out for a condition on it, so it cannot tell
+      that the rule is missing.
+
+- name: exists-second-read-gives-out-the-rule-field
+  kind: reference
+  about: >-
+    A second read of the entity, in an EXISTS that gives out the field of the rule; the first read
+    has the rule and the second has not.
+  model: visits
+  sql: >-
+    SELECT COUNT(*) FROM person a WHERE a.valid_to IS NULL AND EXISTS (SELECT b.valid_to FROM
+    person b WHERE b.person_id = a.person_id)
+  result: {sqlite: "2", duckdb: "2"}
+  finding:
+    kind: without the rule
+    text: "person: it is read, and no condition is on a field of its current-row rule"
+  mark:
+    gives:
+      kind: unverified
+      text: >-
+        person: it is read, and its current-row rule is not applied to the table as the model has
+        it
+    reason: >-
+      The check takes a field that an EXISTS gives out for a condition on it, so it cannot tell
+      that the rule is missing.
+
+- name: exists-with-the-rule
+  kind: reference
+  about: "An EXISTS that reads the entity with the rule as its last condition."
+  model: visits
+  sql: >-
+    SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT 1 FROM person b WHERE b.person_id =
+    visit.person_id AND b.state IN ('MA', 'CA') AND b.valid_to IS NULL)
+  result: {sqlite: "1", duckdb: "1"}
+  finding: {kind: none}
+
+- name: field-with-its-schema
+  kind: reference
+  about: >-
+    The field of the rule written with the schema and the table; the rule was not found in it.
+  model: visits-main-schema
+  sql: "SELECT COUNT(*) FROM main.person WHERE main.person.valid_to IS NULL"
+  result: {sqlite: "2", duckdb: "2"}
+  finding: {kind: none}
+
+- name: table-with-its-schema-rule-left-out
+  kind: reference
+  about: "A table written with its schema, read without the rule."
+  model: visits-main-schema
+  sql: "SELECT COUNT(*) FROM main.person"
+  result: {sqlite: "3", duckdb: "3"}
+  finding:
+    kind: without the rule
+    text: "person: it is read, and no condition is on a field of its current-row rule"
+
+- name: one-of-two-tables-rule-left-out
+  kind: reference
+  about: >-
+    Two tables with one last name in two schemas; the one with the rule is read without it, and
+    was taken for the other.
+  model: visits-two-schemas
+  sql: "SELECT COUNT(*) FROM dwh.dim_person"
+  result: {duckdb: "3"}
+  finding:
+    kind: without the rule
+    text: "person: it is read, and no condition is on a field of its current-row rule"
+
+- name: one-of-two-tables-rule-applied
+  kind: reference
+  about: "Two tables with one last name in two schemas; the one with the rule is read with it."
+  model: visits-two-schemas
+  sql: "SELECT COUNT(*) FROM dwh.dim_person WHERE valid_to IS NULL"
+  result: {duckdb: "2"}
+  finding: {kind: none}
+
+- name: table-named-like-a-role-rule-left-out
+  kind: reference
+  about: >-
+    The table of the entity shares its last name with the table of a role; it is read without the
+    rule, and was taken for the role.
+  model: visits-shared-last-name
+  sql: "SELECT COUNT(*) FROM dwh.clinic"
+  result: {duckdb: "3"}
+  finding:
+    kind: without the rule
+    text: "person: it is read, and no condition is on a field of its current-row rule"
+
+- name: table-named-like-a-role-rule-applied
+  kind: reference
+  about: >-
+    The table of the entity shares its last name with the table of a role; it is read with the
+    rule.
+  model: visits-shared-last-name
+  sql: "SELECT COUNT(*) FROM dwh.clinic WHERE valid_to IS NULL"
+  result: {duckdb: "2"}
+  finding: {kind: none}
+
+- name: sum-over-the-join
+  kind: reference
+  about: >-
+    The total of an invoice summed over a join to its lines; an invoice of two lines counts twice.
+  model: invoices
+  sql: >-
+    SELECT SUM(i.Total) AS value FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId =
+    i.InvoiceId
+  result: {sqlite: "150", duckdb: "150"}
+  finding:
+    kind: repeats rows
+    text: "invoice_total over invoice_line.to-invoice"
+
+- name: sum-behind-a-cte
+  kind: reference
+  about: >-
+    The total of an invoice summed outside a CTE that holds the join to its lines; an invoice of
+    two lines counts twice.
+  model: invoices
+  sql: >-
+    WITH x AS (SELECT i.Total AS b FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId =
+    i.InvoiceId) SELECT SUM(b) AS value FROM x
+  result: {sqlite: "150", duckdb: "150"}
+  finding:
+    kind: repeats rows
+    text: "invoice_total over invoice_line.to-invoice"
+  mark:
+    gives: {kind: none}
+    reason: >-
+      The check does not follow a field of a repeating join through a CTE, so it does not see what
+      the sum reads.
+
+- name: sum-behind-a-cte-with-an-unused-window
+  kind: reference
+  about: >-
+    The same sum outside a CTE that also names a WINDOW which no function uses; the name changes
+    no row.
+  model: invoices
+  sql: >-
+    WITH x AS (SELECT i.Total AS b FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId =
+    i.InvoiceId WINDOW w AS (PARTITION BY i.InvoiceId)) SELECT SUM(b) AS value FROM x
+  result: {sqlite: "150", duckdb: "150"}
+  finding:
+    kind: repeats rows
+    text: "invoice_total over invoice_line.to-invoice"
+  mark:
+    gives: {kind: none}
+    reason: >-
+      The check does not follow a field of a repeating join through a CTE, so it does not see what
+      the sum reads.
+
+- name: distinct-sum-over-the-join
+  kind: reference
+  about: "A sum of the distinct totals over the join; two invoices with one total count once."
+  model: invoices
+  sql: >-
+    SELECT SUM(DISTINCT i.Total) AS value FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId
+    = i.InvoiceId
+  result: {sqlite: "50", duckdb: "50"}
+  finding:
+    kind: repeats rows
+    text: "invoice_total over invoice_line.to-invoice"
+  mark:
+    gives: {kind: none}
+    reason: >-
+      The check does not read a sum of distinct values, so it does not see that the join repeats
+      the invoices.
+
+- name: distinct-sum-by-a-key-in-parentheses
+  kind: reference
+  about: >-
+    A sum of distinct totals for each invoice, by a key that a CTE gives out in parentheses; each
+    group holds one total.
+  model: invoices
+  sql: >-
+    WITH x AS (SELECT (i.InvoiceId) AS id, i.Total AS b FROM invoice AS i JOIN invoice_line AS l
+    ON l.InvoiceId = i.InvoiceId) SELECT SUM(v) AS value FROM (SELECT SUM(DISTINCT b) AS v FROM x
+    GROUP BY id) AS y
+  result: {sqlite: "100", duckdb: "100"}
+  finding: {kind: none}
+
+- name: distinct-sum-by-a-key
+  kind: reference
+  about: >-
+    A sum of distinct totals for each invoice, by a key that a CTE gives out; each group holds one
+    total.
+  model: invoices
+  sql: >-
+    WITH x AS (SELECT i.InvoiceId AS id, i.Total AS b FROM invoice AS i JOIN invoice_line AS l ON
+    l.InvoiceId = i.InvoiceId) SELECT SUM(v) AS value FROM (SELECT SUM(DISTINCT b) AS v FROM x
+    GROUP BY id) AS y
+  result: {sqlite: "100", duckdb: "100"}
+  finding: {kind: none}
+
+- name: distinct-sum-left-join-null-rejected
+  kind: reference
+  about: >-
+    A sum of distinct totals by the key of the lines, over a LEFT JOIN whose rows without a line
+    are left out; each group holds one invoice.
+  model: invoices
+  sql: >-
+    SELECT SUM(DISTINCT i.Total) AS value FROM invoice AS i LEFT JOIN invoice_line AS l ON
+    i.InvoiceId = l.InvoiceId WHERE l.InvoiceId IS NOT NULL GROUP BY l.InvoiceId
+  result: {sqlite: "50\n50", duckdb: "50\n50"}
+  finding: {kind: none}
+
+- name: distinct-sum-of-one-invoice
+  kind: reference
+  about: "A sum of distinct totals over the lines of one invoice, picked by its key."
+  model: invoices
+  sql: >-
+    SELECT SUM(DISTINCT i.Total) AS value FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId
+    = i.InvoiceId WHERE i.InvoiceId = 1
+  result: {sqlite: "50", duckdb: "50"}
+  finding: {kind: none}
+
+- name: distinct-sum-of-one-invoice-by-in
+  kind: reference
+  about: "A sum of distinct totals over the lines of one invoice, picked by IN with one value."
+  model: invoices
+  sql: >-
+    SELECT SUM(DISTINCT i.Total) AS value FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId
+    = i.InvoiceId WHERE i.InvoiceId IN (1)
+  result: {sqlite: "50", duckdb: "50"}
+  finding: {kind: none}
+
+- name: distinct-sum-of-one-invoice-by-between
+  kind: reference
+  about: >-
+    A sum of distinct totals over the lines of one invoice, picked by BETWEEN with one value at
+    both ends.
+  model: invoices
+  sql: >-
+    SELECT SUM(DISTINCT i.Total) AS value FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId
+    = i.InvoiceId WHERE i.InvoiceId BETWEEN 1 AND 1
+  result: {sqlite: "50", duckdb: "50"}
+  finding: {kind: none}
+
+- name: first-line-by-a-pair-in-a-cte
+  kind: reference
+  about: >-
+    A CTE that keeps the first line of each invoice by a pair of keys; the join then repeats no
+    invoice.
+  model: invoices
+  sql: >-
+    WITH x AS (SELECT i.Total AS b FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId =
+    i.InvoiceId WHERE (l.InvoiceId, l.InvoiceLineId) IN (SELECT InvoiceId, MIN(InvoiceLineId) FROM
+    invoice_line GROUP BY InvoiceId)) SELECT SUM(b) AS value FROM x
+  result: {sqlite: "100", duckdb: "100"}
+  finding: {kind: none}
+
+- name: first-line-by-a-join-in-a-cte
+  kind: reference
+  about: >-
+    A CTE that keeps the first line of each invoice by a join to the first lines; the join then
+    repeats no invoice.
+  model: invoices
+  sql: >-
+    WITH x AS (SELECT i.Total AS b FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId =
+    i.InvoiceId JOIN (SELECT MIN(InvoiceLineId) AS first_id FROM invoice_line GROUP BY InvoiceId)
+    AS firsts ON firsts.first_id = l.InvoiceLineId) SELECT SUM(b) AS value FROM x
+  result: {sqlite: "100", duckdb: "100"}
+  finding: {kind: none}

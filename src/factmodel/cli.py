@@ -1252,40 +1252,29 @@ def _propose_setup(
     return snap, session, pin, day
 
 
-def _keys_draft(root: Path, source_id: str, snap: Snapshot) -> dict[str, list[list[Any]]]:
-    """The candidate keys of the source's keys draft, none when there is no such file. A draft
-    that cannot be used ends the command: a run that took it for absent would write a joins
-    draft without its pairs. The one line it prints then stands alone: what the YAML library
-    warns of on the way, such as an anchor used twice, is shown only for a draft that is used."""
-    path = root / "drafts" / source_id / propose_module.KEYS_FILE
-
-    def stop(why: str, error: Exception) -> NoReturn:
-        typer.echo(
-            f"the keys draft {path.relative_to(root).as_posix()} does not read: {why}; mend the "
-            "file, or remove it and run `fact propose keys` again",
-            err=True,
-        )
-        raise typer.Exit(1) from error
-
+def _keys_draft(path: Path, snap: Snapshot) -> dict[str, list[list[Any]]]:
+    """The candidate keys of a keys draft, none when there is no such file. A draft that cannot
+    be used raises KeysDraftError: a run that took it for absent would write a joins draft
+    without its pairs."""
     try:
-        with warnings.catch_warnings(record=True) as warned:
-            doc = load(path).data if path.is_file() else None
+        doc = load(path).data if path.is_file() else None
     except YamlLoadError as error:
-        said = f"line {error.line}, column {error.column}: {error.message}"
-        stop(f"{said} (fix: {error.hint})", error)
+        raise propose_module.KeysDraftError(
+            f"line {error.line}, column {error.column}: {error.message} (fix: {error.hint})"
+        ) from error
     except OSError as error:
         why = f" ({error.strerror})" if error.strerror else ""
-        stop(f"the file cannot be opened{why}", error)
+        raise propose_module.KeysDraftError(f"the file cannot be opened{why}") from error
     except Exception as error:  # the YAML library lets some errors of its own through
-        stop("the YAML reader fails on it, check the tags and the keys", error)
-    try:
-        tables = [o.name for o in snap.objects if o.object_type == "table"]
-        keys = propose_module.keys_from_document(doc, tables)
-    except propose_module.KeysDraftError as error:
-        stop(str(error), error)
+        said = " ".join(f"{type(error).__name__}: {error}".split())[:240]
+        raise propose_module.KeysDraftError(f"the YAML reader fails on it ({said})") from error
+    tables = [o.name for o in snap.objects if o.object_type == "table"]
+    return propose_module.keys_from_document(doc, tables)
+
+
+def _show(warned: list[warnings.WarningMessage]) -> None:
     for w in warned:
         warnings.showwarning(w.message, w.category, w.filename, w.lineno)
-    return keys
 
 
 def _stop_when_nothing_was_measured(
@@ -1414,8 +1403,24 @@ def propose_joins_command(
     a little, or whose rows follow each other in time as versions do, is listed apart, and the
     table of such rows is named. So is an inclusion that uses only the low end of the target
     key, as any column of small numbers does."""
-    snap, session, pin, day = _propose_setup(root, source_id, snapshot, date, data_quality)
-    keys = _keys_draft(root, source_id, snap)
+    keys_path = root / "drafts" / source_id / propose_module.KEYS_FILE
+    # The YAML library warns in several lines, of an anchor used twice for example. The line for
+    # a keys draft that cannot be used stands without them; in every other case they are shown.
+    try:
+        with warnings.catch_warnings(record=True) as warned:
+            snap, session, pin, day = _propose_setup(root, source_id, snapshot, date, data_quality)
+            keys = _keys_draft(keys_path, snap)
+    except propose_module.KeysDraftError as error:
+        typer.echo(
+            f"the keys draft {keys_path.relative_to(root).as_posix()} does not read: {error}; "
+            "mend the file, or remove it and run `fact propose keys` again",
+            err=True,
+        )
+        raise typer.Exit(1) from error
+    except Exception:
+        _show(warned)
+        raise
+    _show(warned)
     start = time.perf_counter()
     try:
         candidates, skipped = propose_module.propose_joins(

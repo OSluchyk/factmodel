@@ -1301,7 +1301,7 @@ def repeat_lines(session: Session) -> list[str]:
 
 
 class KeysDraftError(ValueError):
-    """A keys draft reads as YAML and holds something the command cannot take its pairs from."""
+    """A keys draft that is there and cannot be used; the message says why."""
 
 
 def _items(value: Any, where: str) -> list[Any]:

@@ -982,8 +982,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "names it. So a condition that cancels the rule or reverses it passes with that line, "
         "and a wrong number with it. The same holds with no condition on the rule at all where the "
         "`SELECT` of an `EXISTS` gives out a field of the rule, as `*` or by its name: that counts "
-        "as a condition on it. A rule whose subquery reads a CTE that the reference writes later "
-        "in the same `WITH` passes with no line. No stage reads the consumer's own SQL.",
+        "as a condition on it. A condition with the text of the rule can pass with no "
+        "line where its subquery names a CTE written later in the same `WITH`. No stage reads the "
+        "consumer's own SQL.",
         "Write the rule in each reference as the layer writes it. Read `fact status`, which "
         "lists the unverified references of each layer. In the corpus, ask a question whose "
         "answer changes when a closed version is read.",

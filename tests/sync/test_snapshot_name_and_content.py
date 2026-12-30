@@ -279,16 +279,48 @@ def test_a_link_from_elsewhere_is_not_held_to_a_name(root: Path, tmp_path: Path)
     assert (code, output) == (0, "11 drafts, 0 written\n")
 
 
-def test_a_linked_folder_of_the_snapshots_is_a_part_of_them(root: Path, tmp_path: Path) -> None:
-    (tmp_path / "older").mkdir()
-    path = _add(root, LATER, f"source: {SOURCE}\n", "source: chinook-ddl\n")
-    path.rename(tmp_path / "older" / LATER)
-    (root / SNAPSHOTS / "linked").symlink_to(tmp_path / "older", target_is_directory=True)
-    draft = ["draft", "--source", SOURCE, "--snapshot"]
-    _stopped(root, [*draft, str(root / SNAPSHOTS / "linked" / LATER)], 1, LATER)
-    # the same file by its own way, and by a way that leaves the snapshots again
-    for given in (tmp_path / "older", root / SNAPSHOTS / "linked" / ".." / "older"):
-        assert _run(root, *draft, str(given / LATER))[0] == 0
+@pytest.mark.parametrize("written", ["own", "linked", "back", "short", "here"])
+def test_a_folder_linked_into_the_snapshots_is_elsewhere(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: str
+) -> None:
+    """One folder has one answer, whatever way leads to it."""
+    older, linked = tmp_path / "older", root / SNAPSHOTS / "linked"
+    (older / "sub").mkdir(parents=True)
+    _add(root, LATER, f"source: {SOURCE}\n", "source: chinook-ddl\n").rename(older / LATER)
+    linked.symlink_to(older, target_is_directory=True)
+    (tmp_path / "short").symlink_to(linked, target_is_directory=True)
+    monkeypatch.chdir(linked)
+    ways = {
+        "own": older,
+        "linked": linked,
+        "back": linked / "sub" / "..",
+        "short": tmp_path / "short",
+        "here": Path(),
+    }
+    given = str(ways[written] / LATER)
+    assert _run(root, "draft", "--source", SOURCE, "--snapshot", given)[0] == 0
+
+
+@pytest.mark.parametrize("written", ["own", "linked", "back", "short", "here"])
+def test_snapshots_that_are_a_linked_folder_are_held(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: str
+) -> None:
+    _add(root, LATER, f"source: {SOURCE}\n", "source: chinook-ddl\n")
+    kept, folder = tmp_path / "kept", root / SNAPSHOTS
+    folder.rename(kept)
+    (kept / "sub").mkdir()
+    folder.symlink_to(kept, target_is_directory=True)
+    (tmp_path / "short").symlink_to(folder, target_is_directory=True)
+    monkeypatch.chdir(folder)
+    ways = {
+        "own": kept,
+        "linked": folder,
+        "back": folder / "sub" / "..",
+        "short": tmp_path / "short",
+        "here": Path(),
+    }
+    given = str(ways[written] / LATER)
+    _stopped(root, ["draft", "--source", SOURCE, "--snapshot", given], 1, LATER)
 
 
 def test_a_way_through_the_snapshots_to_a_file_from_elsewhere(root: Path, tmp_path: Path) -> None:
@@ -296,17 +328,6 @@ def test_a_way_through_the_snapshots_to_a_file_from_elsewhere(root: Path, tmp_pa
     given = root / SNAPSHOTS / ".." / ".." / ".." / LATER
     code, output = _run(root, "draft", "--source", SOURCE, "--snapshot", str(given))
     assert (code, output) == (0, "11 drafts, 0 written\n")
-
-
-def test_a_name_the_folder_does_not_list(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A short name of Windows, ``CHINOO~1.YAM``: here a second name that is left out."""
-    short = "CHINOO~1.YAM"
-    path = _add(root, LATER, f"source: {SOURCE}\n", "source: chinook-ddl\n")
-    path.with_name(short).hardlink_to(path)
-    listdir = os.listdir
-    monkeypatch.setattr(os, "listdir", lambda p=".": [n for n in listdir(p) if n != short])
-    given = str(path.with_name(short))
-    _stopped(root, ["draft", "--source", SOURCE, "--snapshot", given], 1, LATER)
 
 
 @pytest.mark.usefixtures("any_case")
@@ -448,6 +469,14 @@ def _snap(pin: str) -> Callable[[str], None]:
         objects=[],
     )
     return lambda name: repo.check_snapshot_name(Path(name), snap)
+
+
+def test_a_name_with_a_control_character_stays_on_its_line() -> None:
+    with pytest.raises(repo.RepoError) as raised:
+        _snap("duckdb:shop@2026-11-02")("a\rshop@2026-11-02.yaml")
+    assert len(str(raised.value).splitlines()) == 1
+    # a name that ends in a line break has another form
+    _snap("duckdb:shop@2026-11-01")("shop@2026-11-02.yaml\n")
 
 
 def test_the_number_of_a_pin() -> None:

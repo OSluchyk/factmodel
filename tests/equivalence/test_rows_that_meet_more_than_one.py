@@ -561,3 +561,14 @@ def test_a_comment_on_the_join_changes_no_answer(tmp_path: Path, comment: str) -
     layer = model.layers["visits"]
     found = {name: asdict(tracing.trace(FORMS[name][1], layer, model)) for name in FORMS}
     assert found == expected
+
+
+@pytest.mark.parametrize("end", ["", ";", "; /* open */", "; -- why", " /* open */"])
+def test_the_join_is_as_declared_with_any_end(tmp_path: Path, end: str) -> None:
+    model = _model(tmp_path)
+    _change(model.root, "visit", lambda d: d["relationships"][0].update(join=RANGE + end))
+    model = load_model(model.root)
+    query = FORMS["one version of each person"][1]
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert found.repeated == ()
+    assert (found.joins_as_declared, found.joins_otherwise) == (("visit.to-version",), ())

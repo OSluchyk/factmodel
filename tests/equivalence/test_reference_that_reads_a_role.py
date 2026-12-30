@@ -1358,8 +1358,9 @@ def _stored_version(root: Path, join: str, *shared: str) -> tuple[Layer, Model]:
     ],
 )
 def test_a_field_that_reads_like_a_call_stays_a_field(tmp_path: Path, join: str, name: str) -> None:
-    """``pct(90)`` is a field of the model, so the join is the equality form it is without the
-    comment."""
+    """``pct(90)`` is a field of the model, and the equality form takes it as one. A join with a
+    comment is SQL, where the name is a call. That limit is held here: the comment changes what
+    such a join means."""
     call, _, number = name[:-1].rpartition("(")
     layer, model = _stored_version(
         tmp_path, join.format(name, call, number, number.replace("-", "- /* b */ ")), name
@@ -1368,8 +1369,9 @@ def test_a_field_that_reads_like_a_call_stays_a_field(tmp_path: Path, join: str,
     on = f"visit.person_sk = person_version.sk AND visit.{said} = person_version.{said}"
     query = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON {on}"
     found = tracing.trace(query, layer, model)
-    assert (found.joins_as_declared, found.joins_otherwise) == (("visit.to-stored-version",), ())
-    assert len(found.dropped) == 1
+    field, call_ = (("visit.to-stored-version",), (), 1), ((), ("visit.to-stored-version",), 0)
+    read_as = (found.joins_as_declared, found.joins_otherwise, len(found.dropped))
+    assert read_as == (call_ if "/*" in join or "--" in join else field)
 
 
 SAME = "visit.pct(90) = person.pct(90)"
@@ -1403,9 +1405,8 @@ def test_an_operator_in_the_name_of_a_field_beside_such_a_name(tmp_path: Path) -
         (f"{TWO} AND {OWN}", f"{TWO} AND {OWN}".replace("||", "/* a */ || /* b */")),
         (f"{TWO}".replace("|| ", "||"), f"{TWO}".replace(" || ", "/* a */ /* b */||")),
         (f"{TWO}".replace("|| ", "||"), f"{TWO}".replace("|| person.", "||person. /* a */ ")),
-        (TURNED, f"/* a */ {TURNED}"),
-        # and with no space that is the text without the comment
-        (f"{TWO}".replace(" || ", "||"), f"{TWO}".replace(" || ", "/* a */||")),
+        (TURNED.replace("||", " || "), f"/* a */ {TURNED}"),
+        (f"{TWO}", f"{TWO}".replace(" || ", "/* a */||")),
     ],
 )
 def test_a_comment_does_not_make_the_equality_form(
@@ -1421,6 +1422,104 @@ def test_a_comment_does_not_make_the_equality_form(
         queries = [f"{select} person_version.{field}" for field in far]
         found.append([asdict(tracing.trace(query, layer, model)) for query in queries])
     assert found[0] == found[1]
+
+
+TO_STORED = "visit.person_sk = person.sk"
+ON_KEY = "visit.person_sk = person_version.sk"
+ON_CALL = f"{ON_KEY} AND visit.amount = person.pct(90)"
+ON_FIELD = f'{ON_KEY} AND visit.amount = person_version."pct(90)"'
+AS_DECLARED = (
+    ("visit.to-stored-version",),
+    (),
+    ("visit.to-stored-version: rows of visit without a row of person_version are not measured",),
+)
+JOINED_OTHERWISE = ((), ("visit.to-stored-version",), ())
+READ_AS_CALL = {ON_CALL: AS_DECLARED, ON_FIELD: JOINED_OTHERWISE}
+READ_AS_FIELD = {ON_CALL: JOINED_OTHERWISE, ON_FIELD: AS_DECLARED}
+MODEL_JOINS = {
+    "no comment": (TO_STORED, {ON_KEY: AS_DECLARED}),
+    "block at the end": (f"{TO_STORED} /* key */", {ON_KEY: AS_DECLARED}),
+    "line at the end": (f"{TO_STORED} -- key", {ON_KEY: AS_DECLARED}),
+    "after =": ("visit.person_sk = /* key */ person.sk", {ON_KEY: AS_DECLARED}),
+    "before =": ("visit.person_sk /* key */ = person.sk", {ON_KEY: AS_DECLARED}),
+    "at the start": (f"/* key */ {TO_STORED}", {ON_KEY: AS_DECLARED}),
+    "block after ;": (f"{TO_STORED}; /* key */", {ON_KEY: AS_DECLARED}),
+    "line after ;": (f"{TO_STORED}; -- key", {ON_KEY: AS_DECLARED}),
+    "quoted, two spaces": ('visit.person_sk =  "person".sk', {ON_KEY: AS_DECLARED}),
+    "quoted, comment": ('visit.person_sk = /* key */ "person".sk', {ON_KEY: AS_DECLARED}),
+    "function, comment": (
+        "visit.person_sk = /* key */ ABS(person.sk)",
+        {"visit.person_sk = ABS(person_version.sk)": AS_DECLARED},
+    ),
+    "call, no space": (f"{TO_STORED} AND visit.amount =person.pct(90)", READ_AS_CALL),
+    "call, tight comment": (
+        f"{TO_STORED} AND visit.amount =/*threshold*/person.pct(90)",
+        READ_AS_CALL,
+    ),
+    "call, two spaces": (f"{TO_STORED} AND visit.amount =  person.pct(90)", READ_AS_CALL),
+    "call, comment": (
+        f"{TO_STORED} AND visit.amount = /* threshold */ person.pct(90)",
+        READ_AS_CALL,
+    ),
+    "call, comment at the end": (
+        f"{TO_STORED} AND visit.amount = person.pct(90) /* c */",
+        READ_AS_CALL,
+    ),
+    "field": (f"{TO_STORED} AND visit.amount = person.pct(90)", READ_AS_FIELD),
+    "field in quotes, comment": (
+        f'{TO_STORED} AND visit.amount = person."pct(90)" /* c */',
+        READ_AS_FIELD,
+    ),
+    "name with two hyphens": (
+        f"{TO_STORED} AND visit.amount = person.per--son",
+        {ON_KEY: ((), (), ())},
+    ),
+}
+REFUSED_JOINS = {
+    "semicolon": (f"{TO_STORED};", "missing_field"),
+    "function": ("visit.person_sk = ABS(person.sk)", "bad_join"),
+    "field in quotes": (f'{TO_STORED} AND visit.amount = person."pct(90)"', "missing_field"),
+    "two hyphens, comment": (
+        f"{TO_STORED} AND visit.amount = person.per--son /* c */",
+        "missing_field",
+    ),
+}
+
+
+def _joined_by(root: Path, join: str) -> Path:
+    to_stored = {"join": "visit.to-stored-version", "to": "person_version"}
+    root = _with_roles(root, EVERY, joins=[to_stored])
+
+    def add(person: dict[str, Any]) -> None:
+        first = {**person["fields"][0], "nullable": True}
+        person["fields"] += [{**first, "name": name} for name in ("pct(90)", "per--son")]
+
+    def edit(visit: dict[str, Any]) -> None:
+        (link,) = (r for r in visit["relationships"] if r["key"] == "to-stored-version")
+        link.update(join=join)
+
+    _change(root, PERSON, add)
+    _change(root, VISIT, edit)
+    return root
+
+
+@pytest.mark.parametrize("name", MODEL_JOINS)
+def test_a_join_of_the_model_is_read_with_its_comment_as_sql(tmp_path: Path, name: str) -> None:
+    """Without a comment ``person.pct(90)`` with one space before it is the field, and SQL reads
+    it as a call. No comment makes a join of the one kind a join of the other."""
+    join, expected = MODEL_JOINS[name]
+    model = load_model(_joined_by(tmp_path, join))
+    for on, result in expected.items():
+        query = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON {on}"
+        found = tracing.trace(query, model.layers["visits"], model)
+        assert (found.joins_as_declared, found.joins_otherwise, found.dropped) == result, on
+
+
+@pytest.mark.parametrize("name", REFUSED_JOINS)
+def test_the_loader_refuses_such_a_join(tmp_path: Path, name: str) -> None:
+    join, code = REFUSED_JOINS[name]
+    issues = inspect_model(_joined_by(tmp_path, join)).issues
+    assert code in {i.code for i in issues if i.file.endswith("visit.yaml")}
 
 
 @pytest.mark.parametrize("name", ["per-son", "per--son"])

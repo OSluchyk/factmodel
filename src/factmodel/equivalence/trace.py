@@ -25,11 +25,10 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
-from itertools import accumulate
 from typing import Any
 
 import sqlglot
-from sqlglot import TokenType, exp
+from sqlglot import exp
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 from sqlglot.tokens import Tokenizer
@@ -1450,66 +1449,22 @@ def _roles_of(layer: Layer, entity: str) -> str:
 
 
 def _uncommented(text: str) -> str:
-    """The text without its ``--`` and ``/* */`` comments, a space in place of each. What stands in
-    a string is none. A text that does not tokenize, or holds nothing else, stays as it is."""
+    """The text without its ``--`` and ``/* */`` comments, a space where one stood between two
+    words. What stands in a string is none. A text that does not tokenize, or holds nothing else,
+    stays as it is."""
     if "--" not in text and "/*" not in text:
         return text
     try:
-        parts = _parts(text)
+        tokens = Tokenizer().tokenize(text)
     except sqlglot.errors.TokenError:
         return text
-    return "".join((" " if hid else gap) + word for gap, hid, _, word in parts).strip() or text
-
-
-def _parts(text: str) -> list[tuple[str, bool, TokenType, str]]:
-    """Each token of the text with what stands before it and whether that holds a comment."""
-    parts, at = [], 0
-    for token in Tokenizer().tokenize(text):
-        gap, end = text[at : token.start], token.end + 1
-        hid = gap.lstrip().startswith(("--", "/*"))
-        parts.append((gap, hid, token.token_type, text[token.start : end]))
+    out, at = [], 0
+    for token in tokens:
+        between, end = text[at : token.start], token.end + 1
+        out.append(" " if between.lstrip().startswith(("--", "/*")) else between)
+        out.append(text[token.start : end])
         at = end
-    return parts
-
-
-def _equality_form(join: str) -> str:
-    """The join without its comments as the equality form would have it, where a side has no space.
-    A name such as ``pct(90)`` is several tokens, so what a comment leaves depends on its place:
-
-    - before the join nothing, beside ``=`` and ``AND`` a space;
-    - inside a side with one name nothing: it reads one field, whatever else is in it;
-    - elsewhere a space, unless none is around the comment: ``person.a || person.b`` is two fields,
-      and without its spaces it may be the path of a nested one."""
-    parts = _parts(join)
-    kinds = [kind for _, _, kind, _ in parts]
-    edges = [
-        kind in (TokenType.EQ, TokenType.AND, TokenType.SEMICOLON)
-        and kinds[i - 1] != TokenType.DOT  # a name may be ``and``
-        for i, kind in enumerate(kinds)
-    ]
-    sides = list(accumulate(edges))
-    # the names of each side; the second point of ``person.stay.day`` or ``person.pct(90).day``
-    # starts no other one
-    names = Counter(
-        side
-        for i, (side, kind) in enumerate(zip(sides, kinds, strict=True))
-        if kind == TokenType.DOT
-        and kinds[i - 2] != TokenType.DOT
-        and kinds[i - 1] not in (TokenType.R_PAREN, TokenType.R_BRACKET)
-    )
-    out = ""
-    for i, (gap, hid, kind, word) in enumerate(parts):
-        if hid:
-            tight = not re.search(r"\s", re.sub(r"/\*.*?\*/", "", gap))
-            if i == 0:
-                whole = True
-            elif edges[i] or edges[i - 1]:
-                whole = tight and kind == TokenType.SEMICOLON
-            else:
-                whole = tight or names[sides[i]] == 1
-            gap = "" if whole else " "
-        out += gap + word
-    return out.rstrip(";")
+    return "".join(out).strip() or text
 
 
 def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
@@ -1518,7 +1473,6 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
     before anything reads these texts: the parser keeps a comment on a node, where it would count
     in a comparison, reads one after the last ``;`` as a second statement, and does not read one
     inside ``GROUP BY``."""
-    fields = {(e.id, f.address) for e in model.entities.values() for f in e.fields}
 
     def link(rel: Relationship) -> Relationship:
         join = rel.join
@@ -1528,12 +1482,9 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
         bare = _uncommented(join)
         if bare == join:
             return rel
-        form = _equality_form(join)
-        if join_text.EQUALITY.match(form) and fields.issuperset(join_text.parse(form).columns):
-            bare = form  # each side is a field as it stands, also one named like a call
-        else:
-            bare = f" {bare}"  # the space keeps it SQL, where quotes and calls count
-        return rel.model_copy(update={"join": bare})
+        # SQL with the comment, so SQL without it: the space keeps the text out of the equality
+        # form, which would take a quoted name or a call such as ``pct(90)`` for a field
+        return rel.model_copy(update={"join": f" {bare}"})
 
     entities = {
         name: entity.model_copy(update={"relationships": [link(r) for r in entity.relationships]})

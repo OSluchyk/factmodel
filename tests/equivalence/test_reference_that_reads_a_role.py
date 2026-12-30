@@ -1246,6 +1246,26 @@ def test_a_rule_that_is_a_comment_alone_is_not_read(tmp_path: Path, rule: str) -
     assert found.rule_unverified == (f"current_person: {by_role.UNREAD_RULE}",)
 
 
+@pytest.mark.parametrize("name", ["per-son", "per--son"])
+def test_a_hyphen_in_an_id_starts_no_comment(tmp_path: Path, name: str) -> None:
+    """The equality form of a join takes an id as it stands: it is no SQL."""
+    root = _with_roles(tmp_path, NOW | {"entity": name}, joins=[TO_NOW])
+
+    def edit(visit: dict[str, Any]) -> None:
+        (link,) = (r for r in visit["relationships"] if r["key"] == "to-current")
+        link.update(to=name, join=f"visit.person_id = {name}.person_id")
+        visit["relationships"] = [r for r in visit["relationships"] if r["to"] != "person"]
+
+    _change(root, VISIT, edit)
+    _change(root, PERSON, lambda d: d.update(id=name))
+    (root / PERSON).rename((root / PERSON).with_name(f"{name}.yaml"))
+    model = load_model(root)
+    query = f"SELECT SUM(visit.amount) FROM visit JOIN {CUR} ON {SAME_PERSON}"
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert found.joins_as_declared == ("visit.to-current",)
+    assert found.dropped == (MAY_DROP,)
+
+
 def test_a_join_in_a_comment_does_not_count(read: tuple[Layer, Model]) -> None:
     query = f"SELECT SUM(visit.amount) FROM visit /* LEFT JOIN {CUR} ON {SAME_PERSON} */"
     found = tracing.trace(query, *read)

@@ -1467,14 +1467,16 @@ def _uncommented(text: str) -> str:
 
 
 def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
-    """The layer and the model with no comment in a condition or an expression. They are taken out
+    """The layer and the model with no comment in what the trace reads of them as SQL: the rules,
+    predicates and expressions of the layer, and the joins to one target. They are taken out
     before anything reads these texts: the parser keeps a comment on a node, where it would count
     in a comparison, reads one after the last ``;`` as a second statement, and does not read one
     inside ``GROUP BY``."""
 
     def link(rel: Relationship) -> Relationship:
         join = rel.join
-        if isinstance(join, str):
+        # the equality form is no SQL: an id in it may hold ``--``
+        if isinstance(join, str) and not join_text.EQUALITY.match(join):
             return rel.model_copy(update={"join": _uncommented(join)})
         return rel
 

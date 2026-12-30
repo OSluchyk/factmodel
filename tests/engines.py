@@ -72,8 +72,9 @@ def _without_quotes(sql: str) -> str:
 
 
 def one_statement(sql: str) -> None:
-    """Fails unless the text is one statement that commits nothing. The drivers do not agree on
-    the result of two, and a comment could hide where one ends."""
+    """Fails unless the text is one statement that commits nothing, for a page to ask before it
+    runs a text. The drivers do not agree on the result of two, and a comment could hide where
+    one ends."""
     bare = _without_quotes(sql).strip()
     if not bare or re.search(r";|--|/\*", bare) or re.match(r"(?i)(commit|end)\b", bare):
         raise NotOneStatement(f"not one statement, or a comment, or a commit: {sql}")
@@ -85,8 +86,6 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
     run first on that connection; one that fails is an error of the test and not a result. A
     statement that returns no result, such as an ``INSERT``, gives no rows; DuckDB counts the rows
     it changed. ``real`` says whether a ``REAL`` of 4 bytes has a written form."""
-    for statement in (*setup, sql):
-        one_statement(statement)
     connection: Any
     if engine == SQLITE:
         connection = sqlite3.connect(":memory:", isolation_level=None)
@@ -144,7 +143,7 @@ DUCKDB_TYPES = re.compile(
 
 def _counts_changes(sql: str, cursor: Any) -> bool:
     """Whether DuckDB returns the number of rows a statement changed, and not rows of its own."""
-    (statement,) = duckdb.extract_statements(sql)
+    *_, statement = duckdb.extract_statements(sql)
     changes = duckdb.ExpectedResultType.CHANGED_ROWS in statement.expected_result_type
     if re.search(r"\breturning\b", _without_quotes(sql), re.IGNORECASE):
         return False

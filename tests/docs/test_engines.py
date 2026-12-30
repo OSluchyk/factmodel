@@ -12,7 +12,7 @@ import ast
 import html
 import re
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from functools import cache
@@ -37,14 +37,17 @@ PAGES = (INDEX, *(f"{engine}.md" for engine in NAMES))
 ROWS = [*map(str, range(1, 12)), "12a", "12b", "13a", "13b", *map(str, range(14, 21))]
 
 RUN, DOCUMENTED, NOT_VERIFIED = "run", "documented", "not verified"
-IS_DOCUMENTED = re.compile(rf"`{DOCUMENTED}`, \[[^\]]+\]\(https://[^)\s]+\), read for [^`]*\d[^`]*")
+TARGET = r"(?:[^()\s]|\([^()\s]*\))+"
+IS_DOCUMENTED = re.compile(
+    rf"`{DOCUMENTED}`, \[[^\]]+\]\(https://{TARGET}\), read for [^`]*\d[^`]*"
+)
 ENTRY = re.compile(r"- `(\w+)`: (.+)")
 # The forms of an entry for an engine: names as code, alone or before a colon, a dash or the mark
 # `not verified`; that mark before names as code; a list item with a label of up to three words
 # before the mark. A name in plain words is for a reader, as all words are.
-SPANS = r"`[^`]+`(?:(?:,| and|, and|/) ?`[^`]+`)*"
+SPANS = r"`[^`]+`(?:(?:[,;/]| and|, and| or|, or| /) ?`[^`]+`)*"
 AS_CODE = re.compile(
-    rf"({SPANS})(?: \([^)]*\))?(?:\W*|\s*[:=(\u2013\u2014-].*| is `{NOT_VERIFIED}`.*)"
+    rf"({SPANS})(?: \([^)]*\))?(?:\W*|\s*[:=(\u2013\u2014-].*|[^`]{{0,12}}`{NOT_VERIFIED}`.*)"
 )
 AS_LABEL = re.compile(
     rf"- ([\w.+-]+(?: [\w.+-]+){{0,2}})(?: \([^)]*\))?\s*:\s*`?(?i:{NOT_VERIFIED})\b.*"
@@ -58,6 +61,7 @@ GENERAL |= {"statements", "other", "others", "else", "rest"}
 EXPLAINED = {RUN, DOCUMENTED, NOT_VERIFIED, "error", "true", "false", "inf", "nan", "no rows"}
 EXPLAINED |= {*("sqlite3", "psycopg", "uv", "pytest", "python", "docker compose", "sqlstate")}
 EXPLAINED |= {"fact_pg_dsn", "nulls first", "nulls last", "<br>", "|"}
+EXPLAINED_FORMS = r"fact [a-z].*|error \w+|\w+(Error|Exception)|-?\d[\d.]*|'.*'"
 EXPLAINED |= {name.lower() for name in (*exp.FUNCTION_BY_NAME, *Tokenizer.KEYWORDS)}
 # settings that change a row
 SETTINGS = [
@@ -66,7 +70,7 @@ SETTINGS = [
     (engines.DUCKDB, "SET integer_division=true"),
 ]
 FENCE = re.compile(r"[\s>*+-]*(```|~~~)")
-LINK = re.compile(r"\]\(([^)\s]+)\)")
+LINK = re.compile(rf"\]\(({TARGET})\)")
 CELL = re.compile(r"\[(?P<text>.+)\]\((?P<page>[\w-]+\.md)#(?P<anchor>[\w-]+)\)")
 TEST = re.compile(r"(tests/[\w/]+\.py)(?:::(test_\w+))?")
 # the parts of a statement in their order: words, SQL, a result, a mark, what factmodel does
@@ -227,6 +231,13 @@ def _faults_of_the_site(page: str, text: str) -> list[str]:
             if part.count("<li") != len(entries):
                 out.append(f"{page}: the site shows other engines")
     return out
+
+
+def _run(engine: str, sql: str, setup: Sequence[str] = ()) -> engines.Result:
+    """A statement of a page, which is one statement and commits nothing."""
+    for statement in (*setup, sql):
+        engines.one_statement(statement)
+    return engines.run(engine, sql, setup, real=False)
 
 
 def _statements(engine: str, text: str) -> list[Statement]:
@@ -403,7 +414,7 @@ def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
             out.append(f"{where}: the engines do not run the same SQL")
         # what the row quotes is a part of the SQL it compares
         for span in re.findall(r"`([^`]+)`", cells[0]):
-            if not any(span in "\n".join(sql) for sql in compared):
+            if compared and not any(span in "\n".join(sql) for sql in compared):
                 out.append(f"{where}: {span!r} is not in the SQL")
     for link_to, statement in by_link.items():
         if linked[link_to] != 1:
@@ -464,6 +475,7 @@ def _faults_of_other_entries(index: str, sql: str) -> list[str]:
     """No line outside the list has the form of an entry, whatever name it gives. ``sql`` is the
     SQL of the pages: its words can be explained in the index."""
     explained = EXPLAINED | LOCAL | {*re.findall(r"\w+", sql.lower())}
+    explained |= {setting.lower() for _, setting in SETTINGS}
     explained |= {word for _, setting in SETTINGS for word in re.findall(r"\w+", setting.lower())}
 
     def parts(source: str) -> Counter[str]:
@@ -485,8 +497,8 @@ def _faults_of_other_entries(index: str, sql: str) -> list[str]:
     def is_explained(span: str) -> bool:
         return (
             span.lower() in explained
-            or span in sql
-            or re.fullmatch(r"fact [a-z].*|\w+(Error|Exception)", span) is not None
+            or re.search(rf"(?<!\w){re.escape(span)}(?!\w)", sql) is not None
+            or re.fullmatch(EXPLAINED_FORMS, span) is not None
             or (len(span) < 200 and (ROOT / span).is_file())
         )
 
@@ -504,6 +516,12 @@ def _faults_of_other_entries(index: str, sql: str) -> list[str]:
         return not all(map(is_explained, spans))
 
     lines = [*(parts(index) - parts("\n".join(_entries(index))))]
+    # a list right after a paragraph is no list on the site, and GitHub shows it as one
+    lines += [
+        re.sub(r"\*\*|__", "", re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "- ", line))
+        for line in index.splitlines()
+        if re.match(r"\s*(?:[-*+]|\d+[.)])\s", line) and line not in _entries(index)
+    ]
     lines += [part for row in _table(index)[2:] for part in re.split(r"[(;]", row[1])]
     for line in lines:
         if is_entry(line):
@@ -590,7 +608,7 @@ def _on(engine: str, *values: object, name: str) -> object:
 )
 def test_the_engine_returns_what_the_page_shows(statement: Statement) -> None:
     *setup, sql = statement.sql
-    result = engines.run(statement.engine, sql, setup, real=False)
+    result = _run(statement.engine, sql, setup)
     engines.check(statement.result or "", result, statement.where)
 
 
@@ -609,7 +627,7 @@ def test_a_setting_changes_the_row_the_index_names(engine: str, setting: str) ->
         s for s in _statements(engine, pages[link["page"]]) if s.section.anchor == link["anchor"]
     ]
     *setup, sql = statement.sql
-    result = engines.write(engines.run(engine, sql, [setting, *setup], real=False), exponent=False)
+    result = engines.write(_run(engine, sql, [setting, *setup]), exponent=False)
     assert result.split()[0] == (says[2] or says[3])
     assert result != statement.result
 
@@ -1122,7 +1140,7 @@ def test_a_value_is_written_as_the_index_says(value: object, text: str) -> None:
 )
 def test_a_value_with_no_form_is_refused(engine: str, sql: str) -> None:
     with pytest.raises(engines.NotWritten, match="no written form"):
-        engines.run(engine, sql, real=False)
+        _run(engine, sql)
 
 
 @pytest.mark.parametrize("engine", [_on(engine, engine, name="changes") for engine in NAMES])
@@ -1148,7 +1166,7 @@ def test_a_statement_that_changes_rows_returns_none(engine: str) -> None:
 def test_only_one_statement_that_commits_nothing_is_run(sql: str) -> None:
     for statements in ((sql, []), ("SELECT 1", [sql])):
         with pytest.raises(engines.NotOneStatement):
-            engines.run(engines.SQLITE, *statements)
+            _run(engines.SQLITE, *statements)
 
 
 # page, what stands there, what a person may write instead
@@ -1165,6 +1183,7 @@ RIGHT: dict[str, tuple[str, str, str]] = {
         "\nThe page says where it does.\n",
         "\nMark `not verified` is for no PostgreSQL server.\n\n- `inf`: infinity\n",
     ),
+    "a link with parentheses": (PG, "docs/16/collation.html", "docs/16/collation_(a).html"),
     "a path at the end": (INDEX, "says where it does.", "says where. See tests/engines.py."),
 }
 
@@ -1252,6 +1271,12 @@ ENTRIES = [
     "- `sap hana`: no result yet",
     "- `mariadb`",
     "- `mariadb`, `not verified`",
+    "- `mariadb` `not verified`",
+    "- `mariadb` 11.4: `not verified`",
+    "- `mariadb` or `vertica`: `not verified`",
+    "- `ase`: 0.5",
+    "1) `mariadb`: 0.5",
+    "Engines that nobody has run:\n- `mariadb`: `not verified`",
     "- `sqlite`, `mariadb`: `not verified`",
     "- `mariadb` (11.4): `not verified`",
     "- `mariadb` is `not verified`.",
@@ -1293,6 +1318,9 @@ WORDS = [
     "- `SQLSTATE`: the code of an error on PostgreSQL",
     "- `OperationalError`: the class of the driver of SQLite",
     "- `NULLS FIRST`: where `NULL` stands",
+    "- `PRAGMA foreign_keys=ON`: a setting of SQLite",
+    "- `0.5`, `3.0`, `inf`: a double",
+    "- `error 42883`: no function has this name",
     "- Other engines: `not verified`.",
     "- PostgreSQL 17: `not verified`",
     "- Row 21 (`not verified`)",
@@ -1360,6 +1388,22 @@ def test_a_number_in_the_words_of_a_row_is_right(words: str) -> None:
     pages[INDEX] = pages[INDEX].replace("| 5 | Rounding |", f"| 5 | {words} |")
     assert words in pages[INDEX]
     assert _faults_of_example(pages) == []
+
+
+def test_a_row_with_no_sql_can_quote_a_word() -> None:
+    pages = _example()
+    for page in PAGES[1:]:
+        pages[page] += "\n## Order of ENUM\n\nIt is kept.\n\n- Mark: `not verified`\n"
+        pages[page] += "- In factmodel: not handled.\n"
+    cells = " | ".join(f"[not verified]({page}#order-of-enum)" for page in PAGES[1:])
+    row = f"\n| 22 | Order of `ENUM` values | {cells} |"
+    pages[INDEX] = pages[INDEX].replace(TABLE_END, row + TABLE_END)
+    assert _faults_of_example(pages) == []
+
+
+def test_the_helper_runs_a_query_with_a_comment() -> None:
+    assert engines.run(engines.SQLITE, "SELECT 1 /* a; b */ -- c") == [(1,)]
+    assert engines.run(engines.DUCKDB, "SELECT $$a;b$$ -- c") == [("a;b",)]
 
 
 def test_a_page_is_read_with_the_extensions_of_the_site() -> None:

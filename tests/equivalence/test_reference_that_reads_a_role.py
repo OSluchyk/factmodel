@@ -328,6 +328,9 @@ MISSING = {
 }
 OTHER = {
     "another text of the rule": f"{ONLY} WHERE COALESCE(current_person.valid_to, 999) = 999",
+    "the rule in a longer text": (
+        f"{ONLY} WHERE COALESCE(current_person.valid_to, 1) = 1 AND {OPEN} IS TRUE"
+    ),
     "NOT": f"{ONLY} WHERE NOT current_person.valid_to IS NOT NULL",
     "in a subquery of a comparison": (
         "SELECT COUNT(visit.id) FROM visit WHERE visit.day < (SELECT MAX(current_person.valid_to) "
@@ -1032,8 +1035,11 @@ def _bare(query: str) -> str:
 
 
 def _gaps(text: str) -> Iterator[str]:
-    """A text with a comment of each form after each of its tokens."""
-    for end in (token.end + 1 for token in Tokenizer().tokenize(text)):
+    """A text with a comment of each form after each of its words and signs. ``GROUP BY`` is one
+    token of the parser and two words."""
+    ends = [token.end + 1 for token in Tokenizer().tokenize(text)]
+    ends += [at.start() for at in re.finditer(r" (?=BY\b)", text)]
+    for end in ends:
         for comment in (" /* why */ ", " -- why\n"):
             yield text[:end] + comment + text[end:]
 
@@ -1088,7 +1094,7 @@ def test_a_join_with_a_comment_in_the_reference_is_as_declared(read: tuple[Layer
 
 
 def test_a_comment_hides_no_join_that_may_drop_rows(read: tuple[Layer, Model]) -> None:
-    for query in (LOSES, _bare(LOSES)):
+    for query in (LOSES, _bare(LOSES), f"{_bare(LOSES)}; -- open"):
         found = tracing.trace(query, *read)
         assert found.dropped == (MAY_DROP,)
         assert (found.joins_as_declared, found.rule_unverified) == (("visit.to-current",), ())
@@ -1117,10 +1123,14 @@ def test_a_join_with_a_comment_in_the_model_is_as_declared(tmp_path: Path) -> No
 
 @pytest.mark.parametrize(
     "query",
-    [*COMMENTED.values(), BY_STATE, LOSES, OF_THE_DAY, AT_THE_END, ASKS["of-persons-who-moved"]],
+    [
+        *COMMENTED.values(),
+        *(BY_STATE, LOSES, OF_THE_DAY, AT_THE_END, ASKS["of-persons-who-moved"]),
+        *(f"{LOSES};", f"{COUNTED};", f"{ONLY} WHERE current_person.state = '-- a /* b */';"),
+    ],
 )
 def test_no_place_of_a_comment_changes_the_trace(read: tuple[Layer, Model], query: str) -> None:
-    bare = _bare(query)
+    bare = query if "'" in query else _bare(query)
     expected = asdict(tracing.trace(bare, *read))
     assert asdict(tracing.trace(query, *read)) == expected
     for written in _gaps(bare):
@@ -1182,7 +1192,8 @@ def test_a_string_that_looks_like_a_comment_is_compared(
 ) -> None:
     read = _with_rule(tmp_path, f"state = '{value}'")
     query = f"{ONLY} WHERE current_person.state = "
-    assert tracing.trace(f"{query}'{value}' /* a */", *read).rule_unverified == ()
+    for same in (f"'{value}'", f"'{value}' /* a */"):
+        assert tracing.trace(query + same, *read).rule_unverified == ()
     for other in others:
         assert tracing.trace(f"{query}'{other}'", *read).rule_unverified == (OTHERWISE,)
 
@@ -1231,7 +1242,7 @@ def test_the_run_calls_such_items_errors_and_names_the_others(tmp_path: Path, ur
 def test_the_run_says_the_same_with_and_without_a_comment(tmp_path: Path, url: str) -> None:
     root = _with_roles(tmp_path)
     more = {"commented": COMMENTED["after the rule"], "ruleless": COUNTED}
-    more |= {"loses": LOSES, "loses-bare": _bare(LOSES)}
+    more |= {"loses": LOSES, "loses-bare": _bare(LOSES), "loses-end": f"{_bare(LOSES)}; -- open"}
     for name, query in more.items():
         _item(root, name, query)
     asks = {**ASKS, **more}
@@ -1243,7 +1254,7 @@ def test_the_run_says_the_same_with_and_without_a_comment(tmp_path: Path, url: s
     )
     assert found["ruleless"][0] == "error"
     lost = ("error", f"the reference may drop rows: {MAY_DROP}")
-    assert (found["loses"], found["loses-bare"]) == (lost, lost)
+    assert [found[name] for name in ("loses", "loses-bare", "loses-end")] == [lost] * 3
     _cli("equivalence", "run", "--root", str(root), "--layer", "visits", code=1)
     text = (root / "generated" / "equivalence-visits.md").read_text(encoding="utf-8")
     section = text.split("## Roles the layer reads an entity in (D-063)\n")[1].split("\n## ")[0]

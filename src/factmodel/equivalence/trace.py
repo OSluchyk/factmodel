@@ -30,6 +30,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
+from sqlglot.tokens import Tokenizer
 
 from factmodel.core import derived, fan_out, roles
 from factmodel.equivalence import by_role
@@ -1369,6 +1370,21 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
+def _without_comments(sql: str) -> str:
+    """The text with a space for each comment. The parser reads a comment after the last ``;`` as
+    a second statement, and does not read one inside ``GROUP BY``. A string and a hint are tokens
+    of their own, so they stay."""
+    out, at = [], 0
+    for token in Tokenizer().tokenize(sql):
+        between = sql[at : token.start]
+        out += [
+            between if between.isspace() or not between else " ",
+            sql[token.start : token.end + 1],
+        ]
+        at = token.end + 1
+    return "".join(out)
+
+
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``, each entity by the name the layer reads it by. SQL that
     does not parse gives ``parsed=False``."""
@@ -1382,7 +1398,7 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
         return Trace(parsed=False, unverified=nothing, rule_unverified=no_rule)
 
     try:
-        tree = sqlglot.parse_one(sql)
+        tree = sqlglot.parse_one(_without_comments(sql))
     except Exception:  # SQL sqlglot cannot read; the error text may quote literals
         return unread()
     # the model is read case-insensitively, so quoting and case carry no meaning here

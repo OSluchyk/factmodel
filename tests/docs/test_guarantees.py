@@ -909,6 +909,18 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "equivalence/test_small_numbers.py::test_which_numbers_are_the_same",
     ],
     (
+        "That a chain of divisions of whole numbers gives the same on PostgreSQL as on DuckDB.",
+        "In a chain with a later divisor cast to a type with a fraction, such as `a / b / "
+        "CAST(c AS DECIMAL(10, 2))`, PostgreSQL divides the first numbers as decimals and "
+        "DuckDB as `DOUBLE`. The two results can lie on two sides of a rounding limit or of a "
+        "comparison. Then a number that is rounded or cast to a whole number can differ, or a "
+        "row be kept on one engine and left out on the other. The gate runs no query.",
+        "Read the number of the item where that matters, or round less.",
+    ): [
+        f"{HERE}::test_a_chain_of_divisions_that_an_engine_may_round_otherwise_passes",
+        "equivalence/test_division_chains.py::test_a_chain_can_fall_on_the_other_side_of_a_limit",
+    ],
+    (
         "That `fact status` reads every part of a layer.",
         "The target key of a join whose target side is not bare columns or that compares no field "
         "of it, and a join, predicate, expression or current-row rule that does not tokenize or "
@@ -1636,6 +1648,20 @@ def test_a_float_that_cannot_hold_the_number_beside_it_passes(tmp_path: Path) ->
         cast = "SELECT CAST(SUM(employment) AS REAL) FROM employment WHERE year = 2024"
         assert conn.execute(f"{cast} AND area_code = 'A1'").fetchone() == (float(2**53),)
     _edit(root, SUM, f"CAST({SUM} AS REAL)", "consumers/right/compile.py")
+    assert set(toy._outcomes(_proven(root, url)).values()) == {"pass"}
+    assert run_gate(root).passed
+
+
+def test_a_chain_of_divisions_that_an_engine_may_round_otherwise_passes(tmp_path: Path) -> None:
+    """The measure, the consumer and the references halve each sum and cast it to a whole number.
+    A sum of 5 gives 2 on DuckDB and SQLite, and 3 on PostgreSQL."""
+    root, url = toy._model(tmp_path)
+    half = f"CAST({SUM} / 2 / CAST(1 AS DECIMAL(10, 2)) AS INTEGER)"
+    measure = "  expression: employment.employment\n  aggregation: sum\n"
+    _edit(root, measure, f"  expression: {half}\n  aggregation: none\n")
+    _edit(root, SUM, half, "consumers/right/compile.py")
+    for path in (root / "semantic" / "employment" / "corpus").glob("total-*.yaml"):
+        _edit(root, SUM, half, path.relative_to(root).as_posix())
     assert set(toy._outcomes(_proven(root, url)).values()) == {"pass"}
     assert run_gate(root).passed
 

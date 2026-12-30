@@ -113,10 +113,75 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
+def _gives_a_number_of_rows(node: exp.Expr) -> bool:
+    """Whether it stands in LIMIT, OFFSET, FETCH or a ROWS or GROUPS frame.
+
+    A bound of a RANGE frame is no number of rows but a distance between values, and a number that
+    is compared there is none either."""
+    rows = (exp.Limit, exp.Offset, exp.Fetch, exp.WindowSpec)
+    around = node.find_ancestor(*rows, exp.Predicate)
+    return isinstance(around, rows) and around.text("kind").upper() != "RANGE"
+
+
+def _bare_divisions(tree: exp.Expr) -> list[exp.Div]:
+    """The divisions that sqlglot leaves without a cast though both sides can be whole numbers.
+
+    For an engine that drops the fraction it casts the left side of a division, unless a side is
+    cast to a type with a fraction. It writes a chain in one pass and looks at its last division
+    only, so in ``a / 2 / CAST(b AS DECIMAL)`` it leaves ``a / 2`` as it is. The first division of
+    a chain is enough: with a fraction there, each later one has it too.
+
+    A chain that gives a number of rows is left as it is: SQLite stops at one with a fraction."""
+    real = exp.DataType.REAL_TYPES
+    bare = []
+    for first in tree.find_all(exp.Div):
+        if isinstance(first.this, exp.Div) or first.args.get("typed"):  # typed: as the engine does
+            continue
+        if first.this.is_type(*real) or first.expression.is_type(*real):
+            continue
+        if _gives_a_number_of_rows(first):
+            continue
+        node: exp.Expr = first
+        while isinstance(node.parent, exp.Div) and node.arg_key == "this":
+            node = node.parent
+            if node.expression.is_type(*real):
+                bare.append(first)
+                break
+    return bare
+
+
+def _keep_fractions(tree: exp.Expr, dialect: str) -> None:
+    """Make a whole number one with a fraction in each bare division, and change no other number
+    but MONEY, which has no counterpart on the other engines.
+
+    The types are not known here. On PostgreSQL a REAL divided by a REAL is rounded to a REAL, and
+    ``%`` takes a decimal and no double, so a cast would change queries that are right. Beside
+    ``NULLIF(1.0, 1.0)``, a decimal that is NULL, a whole number becomes a decimal, and a REAL, a
+    double and a decimal stay what they are. GREATEST passes over the NULL, and takes a function
+    that returns rows, which COALESCE refuses. That is done to the divisor, because the number
+    before it may be an interval. SQLite has one type with a fraction, and a factor does it. The
+    text for any other engine stays as sqlglot has it."""
+    for division in _bare_divisions(tree):
+        divisor = division.expression
+        one = exp.Literal.number("1.0")
+        if dialect == "sqlite":
+            # on the right, so that ``a % 5 / 2`` stays grouped as it is
+            division.set("this", exp.Mul(this=division.this, expression=one))
+        elif dialect == "postgres":
+            # PostgreSQL reads '2' and NULL in the type of the number before them. So a REAL stays
+            # one there, but a whole number divided by '2' still loses its fraction.
+            if divisor.unnest().is_string or isinstance(divisor.unnest(), exp.Null):
+                continue
+            null = exp.Nullif(this=one, expression=one.copy())
+            division.set("expression", exp.Greatest(this=divisor, expressions=[null]))
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
-    if dialect == "sqlite":
+    if sqlglot.Dialect.get_or_raise(dialect).TYPED_DIVISION:
         tree = tree.copy()
-        _cast_divided_to_real(tree)
+        if dialect == "sqlite":
+            _cast_divided_to_real(tree)
+        _keep_fractions(tree, dialect)
     return tree.sql(dialect=dialect, identify=True)
 
 

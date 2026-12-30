@@ -192,15 +192,16 @@ def test_a_text_reads_back_as_the_adapter_gave_it(
             "CREATE TABLE report_" + "x" * 36 + "\tAS SELECT 1",
             "CREATE TABLE report_" + "x" * 36 + "\t AS SELECT 1",
         ),
+        ("CREATE TABLE " + "x" * 41 + "  AS SELECT 1", "CREATE TABLE " + "x" * 41 + " AS SELECT 1"),
     ],
-    ids=["next line", "tab where the line is broken"],
+    ids=["next line", "tab where the line is broken", "two spaces where the line is broken"],
 )
 def test_a_text_that_the_yaml_writer_folds_is_not_counted(
     root: Path, monkeypatch: pytest.MonkeyPatch, value: str, folded: str
 ) -> None:
-    """The writer of every YAML file folds these two forms, so the text may read back with a
-    space; the changelog and the packaging page promise nothing about it. The read is written,
-    without a line, and the rest of the file is as the adapter gave it."""
+    """The writer of the YAML files folds some texts, such as these, so they may read back with
+    a space more or less; the changelog and the packaging page promise nothing about it. The
+    read is written, without a line, and the other values are as the adapter gave them."""
     extensions = {"statements_not_read": value, "read_in_part": ["a", "b"], "other": "a b"}
     response = {"source": "chinook-sqlite", "extensions": extensions}
     assert _snapshot(root, monkeypatch, **response) == (0, [WROTE, LINES["read_in_part"]], [])

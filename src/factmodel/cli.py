@@ -386,7 +386,8 @@ def snapshot_command(
     """Read a source's metadata through its adapter into sources/snapshots/; set current_pin.
 
     A second, different read on the same day gets the next file and pin suffix (_2, _3, ...).
-    A read with no table and no view writes nothing, keeps current_pin and exits 1."""
+    A read with no table and no view writes nothing, keeps current_pin and exits 1, and so does
+    a read that names another source."""
     source = _source(root, source_id)
     ddl = False
     try:
@@ -419,9 +420,9 @@ def snapshot_command(
     count = len(snap.objects)
     objects = f"{count} object" if count == 1 else f"{count} objects"
     typer.echo(f"{'wrote' if changed else 'unchanged'} {rel} ({objects})")
-    # as the file holds them; the schema lets an adapter write any value here, and only a list
-    # is counted
-    held = snap.model_dump(mode="json", include={"extensions"})["extensions"] or {}
+    # the schema lets an adapter give any value here, and only a list is counted; in the JSON
+    # form, where a tuple of a Python adapter is the list that the file holds
+    held = snap.model_dump(mode="json", include={"extensions"}).get("extensions") or {}
     lists = {key: value for key, value in held.items() if isinstance(value, list)}
     kept = lists.get(PARSER_TYPES)
     if kept:

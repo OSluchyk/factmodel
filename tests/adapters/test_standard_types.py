@@ -76,14 +76,10 @@ def test_every_kind_export_knows_has_the_same_type_on_both_paths(
 # --- what stops the read -----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "kind", ["STREAMING_TABLE", None, "", "VIEW ", "LOCAL TEMPORARY"], ids=repr
-)
+@pytest.mark.parametrize("kind", ["SYSTEM VIEW", None, "", "VIEW ", "LOCAL TEMPORARY"], ids=repr)
 def test_a_kind_export_refuses_stops_the_read_with_the_same_words(
     monkeypatch: pytest.MonkeyPatch, kind: str | None
 ) -> None:
-    kinds = {k: v for k, v in OBJECT_TYPES.items() if k != kind}  # a kind may be added there later
-    monkeypatch.setattr("factmodel.adapters.export.OBJECT_TYPES", kinds)
     rows = _rows(_table("a", "BASE TABLE"), _table("o1", kind))
     engine = _Disposed(rows)
     with pytest.raises(AdapterError) as raised:
@@ -174,15 +170,15 @@ def test_an_object_that_is_no_view_keeps_the_keys_the_views_list(
 # --- PostgreSQL --------------------------------------------------------------------------------
 
 SETUP = [
-    "CREATE SCHEMA s304",
-    "CREATE TABLE s304.t (id int PRIMARY KEY, n text)",
-    "CREATE VIEW s304.v AS SELECT id FROM s304.t",
-    "CREATE TABLE s304.p (id int, d date) PARTITION BY RANGE (d)",
+    "CREATE SCHEMA shop",
+    "CREATE TABLE shop.t (id int PRIMARY KEY, n text)",
+    "CREATE VIEW shop.v AS SELECT id FROM shop.t",
+    "CREATE TABLE shop.p (id int, d date) PARTITION BY RANGE (d)",
     "CREATE EXTENSION file_fdw",
     "CREATE SERVER {name} FOREIGN DATA WRAPPER file_fdw",
-    "CREATE FOREIGN TABLE s304.f (id int NOT NULL, n text) SERVER {name} "
+    "CREATE FOREIGN TABLE shop.f (id int NOT NULL, n text) SERVER {name} "
     "OPTIONS (filename '/dev/null')",
-    "CREATE MATERIALIZED VIEW s304.m AS SELECT id FROM s304.t",
+    "CREATE MATERIALIZED VIEW shop.m AS SELECT id FROM shop.t",
 ]
 
 
@@ -221,13 +217,15 @@ HELD = [
 
 @contextmanager
 def _own_database(name: str) -> Iterator[str]:
-    """The address of a new database with the objects of ``SETUP``. It is dropped at the end,
-    also after an error, but only when it was made here: one that was there before stays."""
+    """The address of a new database with the objects of ``SETUP``. Once made it is dropped at the
+    end, also after an error; when it could not be made, nothing is dropped, since a database of
+    that name is not the test's."""
     from sqlalchemy import create_engine
     from sqlalchemy.engine import make_url
     from sqlalchemy.exc import DBAPIError
 
     url = make_url(str(PG_DSN)).set(database=name)
+    url = url.difference_update_query(["dbname"])  # it would win over the name in the path
     server = create_engine(str(PG_DSN), isolation_level="AUTOCOMMIT")
     own = create_engine(url)
     created = False
@@ -285,8 +283,9 @@ def test_a_database_that_was_there_before_is_not_dropped() -> None:
 
     name = _new_name()
     with _own_database(name):
-        with pytest.raises(DBAPIError, match="already exists"), _own_database(name):
+        with pytest.raises(DBAPIError) as raised, _own_database(name):
             pass
+        assert getattr(raised.value.orig, "sqlstate", None) == "42P04"  # duplicate_database
         assert _databases(name) == 1
     assert _databases(name) == 0
 

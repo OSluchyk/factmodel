@@ -7,8 +7,8 @@ that has no such list gives none. When the engine's SQLAlchemy dialect cannot re
 third-party dialects send catalog queries the engine does not answer), the adapter reads the
 standard ``INFORMATION_SCHEMA`` views instead, the same rows the ``export`` adapter reads.
 Those views must list one catalog: a session that lists more stops with one line. An object
-then has the type ``export`` gives its ``table_type``, and a ``table_type`` that ``export`` does
-not know stops the read.
+read from them has the type ``export`` gives its ``table_type``, and a ``table_type`` that
+``export`` does not know stops the read.
 The connection string comes only from the environment variable the source names in
 ``dsn_env``; it is never written to a file or a log. Whether constraints are enforced follows
 ``vocabulary:engine_enforces_foreign_keys``: the adapter does not read from the catalog whether a

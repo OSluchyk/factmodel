@@ -9,7 +9,8 @@ says what a reader of the SQL can tell: which role a table is, and whether the r
 
 import re
 import sqlite3
-from dataclasses import asdict
+from collections.abc import Iterator
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -1025,6 +1026,18 @@ def test_a_rollup_is_a_reference_to_each_role_of_its_hierarchy(tmp_path: Path) -
 # --- a comment is no part of a condition ----------------------------------------------------------
 
 
+def _bare(query: str) -> str:
+    """A query without its comments, none of which stands in a string here."""
+    return re.sub(r"/\*.*?\*/ ?|--.*", "", query)
+
+
+def _gaps(text: str) -> Iterator[str]:
+    """A text with a comment of each form after each of its tokens."""
+    for end in (token.end + 1 for token in Tokenizer().tokenize(text)):
+        for comment in (" /* why */ ", " -- why\n"):
+            yield text[:end] + comment + text[end:]
+
+
 COUNTED = f"SELECT COUNT(*) FROM {CUR}"
 COMMENTED = {
     "after the rule": f"{COUNTED} WHERE {OPEN} -- the open version",
@@ -1038,11 +1051,11 @@ BY_STATE = (
     f"SELECT current_person.state, SUM(visit.amount) FROM visit LEFT JOIN {CUR} "
     f"ON {SAME_PERSON} AND {OPEN} /* open */ GROUP BY current_person.state"
 )
-
-
-def _bare(query: str) -> str:
-    """A query without its comments, none of which stands in a string here."""
-    return re.sub(r"/\*.*?\*/|--.*", "", query)
+LOSES = f"SELECT COUNT(visit.id) FROM visit JOIN {CUR} ON {SAME_PERSON} AND {OPEN} /* open */"
+MAY_DROP = "visit.to-current: rows of visit without a row of current_person are not measured"
+FROM_THE_DAY = "visit.day >= /* c */ person_at_visit.valid_from"
+OF_THE_DAY = ASKS["by-state-of-the-day"].replace(_bare(FROM_THE_DAY), FROM_THE_DAY)
+AT_THE_END = ASKS["by-state-of-the-day"].replace(" GROUP BY", " /* c */ GROUP BY")
 
 
 def _with_rule(tmp_path: Path, rule: str) -> tuple[Layer, Model]:
@@ -1075,10 +1088,17 @@ def test_a_join_with_a_comment_in_the_reference_is_as_declared(read: tuple[Layer
 
 
 def test_a_comment_hides_no_join_that_may_drop_rows(read: tuple[Layer, Model]) -> None:
-    query = f"SELECT COUNT(visit.id) FROM visit JOIN {CUR} ON {SAME_PERSON} AND {OPEN}"
-    dropped = tracing.trace(query, *read).dropped
-    assert [why.split(":")[0] for why in dropped] == ["visit.to-current"]
-    assert tracing.trace(f"{query} /* open */", *read).dropped == dropped
+    for query in (LOSES, _bare(LOSES)):
+        found = tracing.trace(query, *read)
+        assert found.dropped == (MAY_DROP,)
+        assert (found.joins_as_declared, found.rule_unverified) == (("visit.to-current",), ())
+
+
+def test_a_picking_join_with_a_comment_is_as_declared(read: tuple[Layer, Model]) -> None:
+    for query in (OF_THE_DAY, _bare(OF_THE_DAY)):
+        found = tracing.trace(query, *read)
+        assert (found.unverified, found.dropped) == ((), ())
+        assert found.joins_as_declared == ("visit.to-version",)
 
 
 def test_a_join_with_a_comment_in_the_model_is_as_declared(tmp_path: Path) -> None:
@@ -1097,16 +1117,49 @@ def test_a_join_with_a_comment_in_the_model_is_as_declared(tmp_path: Path) -> No
 
 @pytest.mark.parametrize(
     "query",
-    [*COMMENTED.values(), BY_STATE, ASKS["by-state-of-the-day"], ASKS["of-persons-who-moved"]],
+    [*COMMENTED.values(), BY_STATE, LOSES, OF_THE_DAY, AT_THE_END, ASKS["of-persons-who-moved"]],
 )
 def test_no_place_of_a_comment_changes_the_trace(read: tuple[Layer, Model], query: str) -> None:
     bare = _bare(query)
     expected = asdict(tracing.trace(bare, *read))
     assert asdict(tracing.trace(query, *read)) == expected
-    for end in (token.end + 1 for token in Tokenizer().tokenize(bare)):
-        for comment in (" /* why */ ", " -- why\n"):
-            written = bare[:end] + comment + bare[end:]
-            assert asdict(tracing.trace(written, *read)) == expected, written
+    for written in _gaps(bare):
+        assert asdict(tracing.trace(written, *read)) == expected, written
+
+
+def test_no_place_of_a_comment_in_the_rule_of_the_model_changes_the_trace(
+    read: tuple[Layer, Model],
+) -> None:
+    layer, model = read
+    queries = [ONLY, *(_bare(q) for q in (*COMMENTED.values(), BY_STATE, LOSES))]
+    expected = [asdict(tracing.trace(q, layer, model)) for q in queries]
+    for written in _gaps(RULE):
+        items = [
+            i.model_copy(update={"current_row_rule": written}) if i.role == "current_person" else i
+            for i in layer.entities
+        ]
+        ruled = layer.model_copy(update={"entities": items})
+        assert [asdict(tracing.trace(q, ruled, model)) for q in queries] == expected, written
+
+
+@pytest.mark.parametrize("key", ["to-version", "to-current"])
+def test_no_place_of_a_comment_in_a_join_of_the_model_changes_the_trace(
+    read: tuple[Layer, Model], key: str
+) -> None:
+    layer, model = read
+    queries = [_bare(q) for q in (LOSES, BY_STATE, OF_THE_DAY)]
+    expected = [asdict(tracing.trace(q, layer, model)) for q in queries]
+    visit = model.entities["visit"]
+    join = next(r.join for r in visit.relationships if r.key == key)
+    assert isinstance(join, str)
+    for written in _gaps(join):
+        links = [
+            r.model_copy(update={"join": written}) if r.key == key else r
+            for r in visit.relationships
+        ]
+        other = visit.model_copy(update={"relationships": links})
+        changed = replace(model, entities={**model.entities, "visit": other})
+        assert [asdict(tracing.trace(q, layer, changed)) for q in queries] == expected, written
 
 
 @pytest.mark.parametrize(
@@ -1175,15 +1228,22 @@ def test_the_run_calls_such_items_errors_and_names_the_others(tmp_path: Path, ur
     assert f"| other-form | unverified | {OTHERWISE} |" in section
 
 
-def test_the_run_names_no_item_for_a_comment_beside_the_rule(tmp_path: Path, url: str) -> None:
+def test_the_run_says_the_same_with_and_without_a_comment(tmp_path: Path, url: str) -> None:
     root = _with_roles(tmp_path)
-    asks = {**ASKS, "commented": COMMENTED["after the rule"], "ruleless": COUNTED}
-    for name in ("commented", "ruleless"):
-        _item(root, name, asks[name])
+    more = {"commented": COMMENTED["after the rule"], "ruleless": COUNTED}
+    more |= {"loses": LOSES, "loses-bare": _bare(LOSES)}
+    for name, query in more.items():
+        _item(root, name, query)
+    asks = {**ASKS, **more}
     compile_ = root / "consumers" / "visits" / "compile.py"
     compile_.write_text(f"def compile(request, layer):\n    return {asks!r}[request['asks']]\n")
-    outcomes = {i.id: i.outcome for i in _run(root, url).items}
-    assert outcomes == {**dict.fromkeys(ASKS, "pass"), "commented": "pass", "ruleless": "error"}
+    found = {i.id: (i.outcome, i.detail) for i in _run(root, url).items}
+    assert {name: found[name][0] for name in (*ASKS, "commented")} == dict.fromkeys(
+        (*ASKS, "commented"), "pass"
+    )
+    assert found["ruleless"][0] == "error"
+    lost = ("error", f"the reference may drop rows: {MAY_DROP}")
+    assert (found["loses"], found["loses-bare"]) == (lost, lost)
     _cli("equivalence", "run", "--root", str(root), "--layer", "visits", code=1)
     text = (root / "generated" / "equivalence-visits.md").read_text(encoding="utf-8")
     section = text.split("## Roles the layer reads an entity in (D-063)\n")[1].split("\n## ")[0]

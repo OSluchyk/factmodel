@@ -542,6 +542,25 @@ OVER_DISTINCT = {
         SUM,
         f"SELECT 'INV' || i.InvoiceId, SUM(DISTINCT i.Total) {J} GROUP BY 1",
     ),
+    "under the name of its column": (
+        SUM,
+        f"SELECT UPPER(i.BillingCountry) AS BillingCountry, SUM(DISTINCT i.Total) {J} "
+        "GROUP BY i.BillingCountry",
+    ),
+    "under the name of its column, by that name": (
+        SUM,
+        f"SELECT UPPER(i.BillingCountry) AS BillingCountry, SUM(DISTINCT i.Total) {J} "
+        "GROUP BY BillingCountry",
+    ),
+    "under the name of its column, by an ordinal": (
+        SUM,
+        f"SELECT SUBSTR(i.InvoiceDate, 1, 7) AS InvoiceDate, SUM(DISTINCT i.Total) {J} GROUP BY 1",
+    ),
+    "by a cast with no name": (
+        SUM,
+        f"SELECT CAST(i.BillingCountry AS TEXT), SUM(DISTINCT i.Total) {J} "
+        "GROUP BY CAST(i.BillingCountry AS TEXT)",
+    ),
 }
 RIGHT_OVER_DISTINCT = {
     "G1": (
@@ -623,6 +642,10 @@ RIGHT_OVER_DISTINCT = {
         "WITH v AS (SELECT InvoiceId, Total, i AS r FROM invoice AS i) SELECT v.r, "
         "SUM(DISTINCT v.Total) FROM v JOIN invoice_line AS l ON l.InvoiceId = v.InvoiceId "
         "GROUP BY v.r",
+    ),
+    "each invoice, under the name of another column": (
+        SUM,
+        f"SELECT i.InvoiceId AS BillingCountry, SUM(DISTINCT i.Total) {J} GROUP BY BillingCountry",
     ),
 }
 PASSED_ON = {
@@ -706,6 +729,15 @@ PASSED_ON = {
         "GROUP BY track",
     ),
     "a negative number for no sum": (SUM, _of("COALESCE(SUM(b), -1)")),
+    "under the name of its column": (SUM, _of("UPPER(c) AS c, SUM(b)", "GROUP BY c")),
+    "under the name of its column, by an ordinal": (
+        SUM,
+        _of("UPPER(c) AS c, SUM(b)", "GROUP BY 1"),
+    ),
+    "by a cast with no name": (
+        SUM,
+        _of("CAST(c AS TEXT), SUM(b)", "GROUP BY CAST(c AS TEXT)"),
+    ),
 }
 # a line by its key, written in other ways
 NAMES_A_LINE = [
@@ -876,6 +908,11 @@ NOT_ONLY_REPEATED = {
     ),
     "a zero as a condition": (SUM, _cte(f"{J} WHERE 0")),
     "a formula of an average": (("AVG(invoice.Total)", "none"), _of("AVG(b)")),
+    "divided by about the lines, by another name": (SUM, _of("SUM(b) / HLL(line)")),
+    "each invoice on average, under the name of another column": (
+        AVG,
+        _of("id AS c, AVG(b)", "GROUP BY c"),
+    ),
     "divided by about the lines": (SUM, _of("SUM(b) / APPROX_COUNT_DISTINCT(line)")),
     "P4 by an ordinal": (SUM, _of("'L-' || line AS key, SUM(b) AS value", "GROUP BY 1")),
     "P4 by an ordinal in parentheses": (SUM, _of("'L-' || line, SUM(b)", "GROUP BY (1)")),

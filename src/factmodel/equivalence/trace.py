@@ -1286,14 +1286,29 @@ def _parts(select: exp.Select, node: exp.Expr | None = None) -> list[exp.Expr] |
     return list(group.expressions)
 
 
-def _of_one_meaning(select: exp.Select, *clauses: str) -> None:
-    """``CannotTell`` where a name in a GROUP BY or HAVING is that of a column and of an output
-    that is something else: engines differ in which of the two they read."""
+# marks a name that stands in a GROUP BY or HAVING with no table: it may be that of an output too
+_BARE = "a name with no table"
+
+
+def _mark_bare_names(tree: exp.Expr) -> None:
+    for group in tree.find_all(exp.Group):
+        for term in group.find_all(exp.Column):
+            if not isinstance(term.parent, exp.Func | exp.Binary | exp.Dot) and not term.table:
+                term.meta[_BARE] = True
+    for having in tree.find_all(exp.Having):
+        for column in having.find_all(exp.Column):
+            if not column.table:
+                column.meta[_BARE] = True
+
+
+def _other_readings(select: exp.Select, clause: str) -> list[exp.Expr]:
+    """The outputs a GROUP BY or HAVING may read by a name that is read here as a column: engines
+    differ in which of the two a name means."""
     outputs = {s.alias_or_name.lower(): s.unalias() for s in select.selects}
-    for column in (c for k in clauses if (n := select.args.get(k)) for c in _columns(n)):
-        said = outputs.get(column.name.lower(), column)
-        if said != column and said.find_ancestor(exp.Select) is column.find_ancestor(exp.Select):
-            raise CannotTell
+    asked = select.args.get(clause)
+    names = [c for c in _columns(asked) if _BARE in c.meta] if asked is not None else []
+    said = [outputs.get(c.name.lower(), c) for c in names]
+    return [output for output, c in zip(said, names, strict=True) if output != c]
 
 
 def _is_ordinal(term: exp.Expr) -> bool:
@@ -1330,9 +1345,13 @@ def _repeated_distinct(scopes: list[Scope], names: _Names, layer: Layer, model: 
             try:
                 plain = rows.flat.write(node)
                 by = _parts(select, node)
+                if by and node.find_ancestor(exp.Window, exp.Select) is select:
+                    by = [
+                        *by,
+                        *(o for o in _other_readings(select, "group") if not o.find(exp.AggFunc)),
+                    ]
                 by = [rows.flat.write(e) for e in by] if by is not None else None
                 rows.of_the_model(c for e in by or [] for c in _columns(e))
-                _of_one_meaning(select, "group")
                 group = [rows.flat.write(e) for e in _parts(select) or []]
             except CannotTell:
                 continue
@@ -1383,7 +1402,9 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
         if not flat.through or not flat.plain or not known:
             return set()
         outputs = [rows.write(s.unalias()) for s in select.selects if not s.is_star]
-        _of_one_meaning(select, "group", "having")
+        if _other_readings(select, "having"):
+            return set()
+        also = [rows.write(o) for o in _other_readings(select, "group")]
         group = [rows.write(c) for c in _group_columns(select)]
         if any(g.find(exp.Func) and not _columns(g) for g in group):  # a new number for each row
             return set()
@@ -1406,7 +1427,7 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
         return set()
     equal, cardinality = joins
     read: set[Picked] = set()  # what the conditions and the groups may pick one row by
-    chosen = list(group)
+    chosen = [*group, *also]
     try:
         for condition in asked:
             pair = rows.pair(condition.node)
@@ -1419,7 +1440,7 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
             read |= rows.keys_of(_columns(condition.node))
             if not isinstance(condition.node, exp.Coalesce | exp.Nullif):
                 chosen.append(condition.node)
-        read |= rows.keys_of(c for g in group for c in _columns(g))
+        read |= rows.keys_of(c for g in [*group, *also] for c in _columns(g))
     except CannotTell:
         return set()
     chosen_by = {(c.table, c.name.lower()) for n in chosen for c in _columns(n)}
@@ -1430,7 +1451,7 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
             return True
         if any(p.entity != grain for p in read):
             return True
-        if any(isinstance(n, exp.ApproxDistinct) for n in beside):
+        if any(isinstance(n, exp.ApproxDistinct | exp.Hll) for n in beside):
             return True  # it may count the rows of the many side
         if kind[0] is exp.Sum:
             return False
@@ -2141,6 +2162,7 @@ def _trace(
     if written.reads_by_role:
         unnamed = by_role.bind(tree, written, said.entity_of, said.named)
         names = _Names.of(model)
+    _mark_bare_names(tree)
     try:
         qualified = qualify(
             tree.copy(),

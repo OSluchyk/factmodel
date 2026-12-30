@@ -561,7 +561,7 @@ def _unknown_functions(node: exp.Expr) -> Iterator[exp.Expr]:
 
 
 # in the name of an aggregate an engine has of its own, such as json_group_array and COUNT_BIG
-_AGGREGATE_NAME = re.compile(r"agg|(^|_)(avg|collect|count|group|list|sum)(_|$)")
+_AGGREGATE_NAME = re.compile(r"agg|(^|_)(arbitrary|avg|collect|count|group|list|sum)(_|$)")
 
 
 def _may_aggregate(node: exp.Expr) -> Iterator[exp.Expr]:
@@ -1083,15 +1083,25 @@ class _FlatRows:
             if (found := self.pair(condition.node)) is None:
                 continue
             self.pairs.append(found)
-            sides = [self.flat.empty[alias] for alias, _ in found]
-            # an inner join of two tables that a later one leaves empty only together
-            together = sides[0] == sides[1] and condition.join not in sides[0]
             for one, other in (found, found[::-1]):
-                empty = [condition.join in self.flat.empty[alias] for alias, _ in (one, other)]
-                if condition.holds or together or empty == [True, False]:
+                if condition.holds or self._with_a_value(condition, one[0], other[0]):
                     self.same.append((one, other))
-                elif empty[1]:
+                elif self._across(condition, one[0], other[0]):
                     self.same_or_empty.append((one, other))
+
+    def _with_a_value(self, condition: Condition, one: str, other: str) -> bool:
+        """Whether a condition is true in each row where the first table has a row."""
+        n, empty = condition.join, self.flat.empty
+        if n not in empty[one]:  # an inner join, which a later one leaves empty as a whole
+            return empty[one] == empty[other] and not any(
+                n in left_out for left_out in empty.values()
+            )
+        return self._across(condition, one, other) and n not in empty[other]
+
+    def _across(self, condition: Condition, one: str, other: str) -> bool:
+        """Whether the condition compares the table its own join adds with one before it."""
+        added = self.flat.joined_by.get(condition.join, set()) if condition.join is not None else ()
+        return (one in added) != (other in added)
 
     def pair(self, node: exp.Expr) -> tuple[Place, Place] | None:
         """The columns of two tables of the query that a condition holds equal."""
@@ -1246,8 +1256,8 @@ class _FlatRows:
 
     def _constant(self, node: exp.Expr) -> bool:
         """A value that is the same for each row: no column of a table of this query, but for one
-        that has one row."""
-        if node.find(exp.Query, exp.AggFunc, exp.Window, exp.Null) is not None:
+        that is one row of constants."""
+        if node.find(exp.Query, exp.AggFunc, exp.Window, exp.Null, exp.Any, exp.All) is not None:
             return False
         many = self.flat.tables.keys() - self.flat.one_row
         return not any(c.table in many for c in node.find_all(exp.Column))

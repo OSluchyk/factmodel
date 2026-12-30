@@ -59,7 +59,8 @@ class Flat:
         self.tables: dict[str, exp.Table | None] = {}  # None: a query that is not read through
         self.conditions: list[Condition] = []
         self.empty: dict[str, set[int]] = {}  # alias -> the outer joins that may leave it empty
-        self.one_row: set[str] = set()  # the aliases of queries that give one row
+        self.one_row: set[str] = set()  # the aliases of queries that are one row of constants
+        self.joined_by: dict[int, set[str]] = {}  # join -> the aliases it adds
         self.through = 0  # the queries read through
         # whether every part only gives the rows of tables of the text: no other query, no join
         # or table of a kind this module does not know
@@ -82,21 +83,6 @@ class Flat:
         return not any(
             id(node) not in declared and _select_of(node) is select
             for node in [*select.find_all(exp.Window), *self._aggregates(select)]
-        )
-
-    def _gives_one_row(self, query: exp.Expr) -> bool:
-        """Constants with no FROM, one row of VALUES, or aggregates with no group."""
-        if isinstance(query, exp.Values):
-            return len(query.expressions) == 1
-        if not isinstance(query, exp.Select) or query.args.get("group") is not None:
-            return False
-        source = query.args.get("from_")
-        if source is None or isinstance(source.this, exp.Values):
-            return source is None or len(source.this.expressions) == 1
-        return any(
-            _select_of(n) is query and not n.find_ancestor(exp.Window)
-            for e in query.expressions
-            for n in self._aggregates(e)
         )
 
     def _read(self, scope: Scope, holds: bool, outer: set[int]) -> _Rows:
@@ -128,6 +114,7 @@ class Flat:
             self.plain &= _only(holder, _JOIN) and _kind(holder) in _KINDS
             self.plain &= bool(_side(holder)) or _kind(holder) != "OUTER"  # it says no side
             self.plain &= _only(holder.this, _TABLE)
+            before = set(self.tables)
             if isinstance(source, Scope) and _only(holder.this, _TABLE) and self.passes(source):
                 self.through += 1
                 inner = self._read(source, holds and not left_out, left_out)
@@ -135,15 +122,17 @@ class Flat:
                 if left_out:  # a constant of a side that may be left empty is NULL there
                     read = {k: v if v and v.find(exp.Column) else None for k, v in read.items()}
                 rows.aliases[alias] = read
+                self.joined_by[numbers[n]] = set(self.tables) - before
                 continue
             name = f"flat {len(self.tables)}"  # no alias a text gives
             # a SEMI JOIN gives no row of its table
             gives = _kind(holder) in _KINDS
             self.tables[name] = source if gives and isinstance(source, exp.Table) else None
             self.plain &= isinstance(source, exp.Table)
-            if isinstance(source, Scope) and self._gives_one_row(source.expression):
+            if isinstance(source, Scope) and _one_row_of_constants(source.expression):
                 self.one_row.add(name)
             self.empty[name] = left_out
+            self.joined_by[numbers[n]] = {name}
             rows.aliases[alias] = name
         for n, holder in enumerate(holders):
             on = holder.args.get("on")
@@ -238,6 +227,19 @@ class Flat:
             select.set("where", exp.Where(this=exp.and_(*held, copy=False)))
         select.set("group", group)
         return select
+
+
+def _one_row_of_constants(query: exp.Expr) -> bool:
+    """Whether a query is one row of VALUES or a SELECT with no FROM, of constants only."""
+    if isinstance(query, exp.Values):
+        rows = query.expressions
+    elif isinstance(query, exp.Select) and query.args.get("from_") is None:
+        rows = [query]
+    else:
+        return False
+    # a function may give several rows, as UNNEST does
+    found = (n for row in rows for n in row.find_all(exp.Column, exp.Func, exp.Query))
+    return len(rows) == 1 and all(n is query or isinstance(n, exp.Cast) for n in found)
 
 
 def tests(node: exp.Expr) -> Iterator[exp.Expr]:

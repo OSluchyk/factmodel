@@ -576,6 +576,29 @@ OVER_DISTINCT = {
         SUM,
         f"{D} {J} JOIN (VALUES (1), (2)) AS z(o) ON z.o = i.InvoiceId",
     ),
+    "the last invoice, by a joined query, known to stay stopped": (
+        SUM,
+        f"{D} {J} JOIN (SELECT MAX(InvoiceId) AS n FROM invoice_line) AS m ON m.n = i.InvoiceId",
+    ),
+    "two invoices, by an array": (SUM, f"{D} {J} WHERE i.InvoiceId = ANY(ARRAY[1, 2])"),
+    "two invoices, by a CTE of an array": (
+        SUM,
+        f"WITH p AS (SELECT UNNEST(ARRAY[1, 2]) AS n) {D} {J} JOIN p ON p.n = i.InvoiceId",
+    ),
+    "each invoice, by a joined query that reads it": (
+        SUM,
+        f"{D} {J} CROSS JOIN (SELECT i.InvoiceId AS n) AS f WHERE l.InvoiceId = f.n",
+    ),
+    "a key that a later outer join compares": (
+        SUM,
+        f"{D} {J} LEFT JOIN track AS t ON t.TrackId = l.TrackId "
+        "AND l.InvoiceLineId = i.CustomerId WHERE i.CustomerId = 1",
+    ),
+    "a key that a later FULL JOIN compares": (
+        SUM,
+        f"{D} {J} FULL JOIN customer AS c ON c.CustomerId = i.CustomerId "
+        "AND i.InvoiceId = l.TrackId WHERE l.TrackId = 1",
+    ),
 }
 RIGHT_OVER_DISTINCT = {
     "G1": (
@@ -686,10 +709,6 @@ RIGHT_OVER_DISTINCT = {
         SUM,
         f"WITH p AS (SELECT 1 AS n), x AS (SELECT i.Total AS b, i.InvoiceId AS id {J}) "
         "SELECT SUM(DISTINCT b) FROM x CROSS JOIN p WHERE id = n",
-    ),
-    "the last invoice, by a joined query": (
-        SUM,
-        f"{D} {J} JOIN (SELECT MAX(InvoiceId) AS n FROM invoice_line) AS m ON m.n = i.InvoiceId",
     ),
     "one invoice, before a RIGHT JOIN": (
         SUM,
@@ -976,6 +995,10 @@ NOT_ONLY_REPEATED = {
     ),
     "a line, by a CASE of its key": (SUM, _of("SUM(CASE line WHEN 1 THEN b END)")),
     "above a parameter": (SUM, _of("SUM(b)", "WHERE price > :least")),
+    "one row, by another aggregate the parser does not know": (
+        SUM,
+        _cte(f"{J} WHERE i.InvoiceId = 1", "SUM(b)", "ARBITRARY(i.Total) AS b"),
+    ),
     "divided by about the lines": (SUM, _of("SUM(b) / APPROX_COUNT_DISTINCT(line)")),
     "P4 by an ordinal": (SUM, _of("'L-' || line AS key, SUM(b) AS value", "GROUP BY 1")),
     "P4 by an ordinal in parentheses": (SUM, _of("'L-' || line, SUM(b)", "GROUP BY (1)")),

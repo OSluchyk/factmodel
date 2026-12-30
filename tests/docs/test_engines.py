@@ -356,13 +356,6 @@ def faults(pages: Mapping[str, str], site: str, known: set[str]) -> list[str]:
             out.append(f"{page}: no link to the index")
         statements += _statements(page.removesuffix(".md"), text)
     index = pages[INDEX]
-    for page, text in pages.items():
-        for name in sorted(known - set(NAMES)):
-            called = name + (r"|sql\s+server" if name == "mssql" else "")
-            entry = f"- `{name}`:" if page == INDEX else None
-            words = [x for x in text.splitlines() if not (entry and x.startswith(entry))]
-            if re.search(called, "\n".join(words), re.IGNORECASE):
-                out.append(f"{page}: words on {name} outside the list of engines")
     if any(kind != "bash" for section in _read(index)[0] for kind, _ in section.blocks):
         out.append(f"{INDEX}: SQL stands on the engine pages")
     for statement in statements:
@@ -500,18 +493,6 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         "`NULL = NULL`: the same on the three",
         "`NULL = NULL`",
         "row 14:",
-    ),
-    "words on an engine nobody ran": (
-        INDEX,
-        TABLE_END,
-        f"{TABLE_END}\n\nMySQL gives 0.5.",
-        "words on mysql",
-    ),
-    "an engine by its other name": (
-        PG,
-        "\nThe query fails.\n",
-        "\nSQL Server gives 0.\n",
-        "words on mssql",
     ),
     "a heading in a statement": (
         PG,

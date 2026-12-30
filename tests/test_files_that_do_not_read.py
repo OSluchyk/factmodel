@@ -1,21 +1,30 @@
 """Files that do not read, named by every command: text that is not UTF-8, a whole number too
-long for Python, a snapshot with many errors, and a snapshot file of the day that
-``fact snapshot`` cannot compare.
+long for Python, a text that the YAML library fails on, a snapshot with many errors, and
+a snapshot file of the day that ``fact snapshot`` cannot compare.
 
 Python refuses to turn a whole number of more than 4,300 decimal digits into text, or such text
 into a number. The YAML loader says both as a YAML error that carries the file, so the gate
 prints a finding of the ``yaml`` stage and a snapshot command prints its one line.
 """
 
+import gc
 import shutil
+import subprocess
+import sys
+import warnings
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from click.testing import Result
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 from typer.testing import CliRunner
 
 from factmodel import repo
 from factmodel.cli import app
+from factmodel.io import yaml_strict
 from factmodel.io.yaml_strict import YamlLoadError, load, loads
 from factmodel.model.types import Snapshot
 
@@ -254,6 +263,172 @@ def test_a_snapshot_with_a_number_too_long_is_named(root: Path, command: str, fo
     (line,) = _stopped(root, command)
     assert line.startswith(f"the snapshot {LATER} does not read: line {at}, column ")
     assert f": {LONG} (fix: " in line and len(line) < 300
+
+
+# a text that the YAML library fails on with an error that is not its own
+
+ADDED = "physical/entities/zz.yaml"
+FAILS = {
+    "bool tag on text": ("n: !!bool x\n", "KeyError: 'x'"),
+    "bool tag on nothing": ("n: !!bool\n", "KeyError: ''"),
+    "int tag on nothing": ("[!!int ]\n", "IndexError: "),
+    "omap tag on text": ("!!omap m\n", "AttributeError: "),
+    "set tag on text": ("!!set x\n", "AttributeError: "),
+    "omap with a key twice": ("!!omap [a: 1, a: 2]\n", "AssertionError)"),
+    "text that looks like a number": ("n: +_\n", "IndexError: "),
+    "version of YAML it does not know": ("%YAML 1.3\n---\na: 1\n", "AssertionError: version"),
+    "comment after a key, then a text and an empty line": (
+        "a: # why\n  text\n\nb: 1\n",
+        "NotImplementedError: overlap in comment",
+    ),
+    "comment above a block text and one beside it": (
+        "a:\n  # c\n  > # d\n  text\n",
+        "AssertionError)",
+    ),
+    "key is a mapping that holds a mapping": ("? {a: {b: c}}\n: d\n", "TypeError: unhashable"),
+    "key is a list that holds a mapping": ("? - {a: b}\n: c\n", "TypeError: unhashable"),
+    "key is a list that holds a list": ("? - [a]\n: c\n", "TypeError: unhashable"),
+}
+FAILED = "the file, a value or a key of it cannot be read as YAML ("
+# a file that reads, on which the library warns
+WARNS: dict[str, tuple[str, dict[str, Any]]] = {
+    "one anchor name twice": ("a: &a 1\nb: &a 2\n", {"a": 1, "b": 2}),
+    "a number of YAML 1.1 without a dot": ("%YAML 1.1\n---\nv: 1e3\n", {"v": 1000.0}),
+}
+
+
+@pytest.mark.parametrize("form", list(FAILS))
+def test_the_loader_says_what_the_yaml_library_fails_on_as_a_yaml_error(form: str) -> None:
+    text, cause = FAILS[form]
+    with pytest.raises(YamlLoadError) as caught:
+        loads(text, "m.yaml")
+    error = caught.value
+    assert (error.file, error.line, error.column) == ("m.yaml", 1, 1)
+    assert error.message.startswith(FAILED + cause)
+    assert "\n" not in str(error)
+
+
+@pytest.mark.parametrize("text", ["- !!str a\n- !!bool x\n", "!!omap [!!str a: 1, b]\n"])
+def test_nothing_is_printed_for_a_node_the_library_left_unfinished(
+    text: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    left: list[object] = []
+    monkeypatch.setattr(sys, "unraisablehook", left.append)
+    with pytest.raises(YamlLoadError) as caught:
+        loads(text)
+    del caught
+    gc.collect()
+    assert left == [] and capsys.readouterr().err == ""
+
+
+def test_tags_nested_as_deep_as_the_library_reads_are_read() -> None:
+    """The loader takes no more of Python's stack for a node with a tag than the library does."""
+
+    def reads(load: Callable[[str], object], levels: int) -> bool:
+        try:
+            load("k: " + "!x {a: " * levels + "1" + "}" * levels + "\n")
+        except (YAMLError, YamlLoadError):
+            return False
+        return True
+
+    library = next(n for n in range(50, 1_000) if not reads(YAML(typ="rt", pure=True).load, n))
+    # a level or two for the frames of the loader itself
+    assert reads(loads, library - 3)
+
+
+def test_the_text_of_the_library_is_cut() -> None:
+    with pytest.raises(YamlLoadError) as caught:
+        loads(f"n: !!bool {'x' * 5_000}\n")
+    assert len(caught.value.message) < 320
+
+
+@pytest.mark.parametrize("form", list(FAILS))
+def test_the_gate_names_a_file_that_the_yaml_library_fails_on(root: Path, form: str) -> None:
+    text, cause = FAILS[form]
+    (root / ADDED).write_text(text, encoding="utf-8")
+    result = _run(root, "check")
+    _no_traceback(result)
+    assert result.exit_code == 1 and result.stderr == ""
+    out = result.stdout.splitlines()
+    found = out[out.index("FAIL  yaml (1)") + 1]
+    assert found.startswith(f"      {ADDED}:1:1: {FAILED}{cause}") and " [yaml] (fix: " in found
+    assert out[-1] == "gate: fail"
+
+
+@pytest.mark.parametrize("form", list(FAILS))
+def test_a_command_stops_on_a_file_that_the_yaml_library_fails_on(root: Path, form: str) -> None:
+    text, cause = FAILS[form]
+    (root / ADDED).write_text(text, encoding="utf-8")
+    before = _tree(root)
+    result = _run(root, "status")
+    _no_traceback(result)
+    assert result.exit_code == 1 and result.stdout == ""
+    (line,) = result.stderr.splitlines()
+    said = f"the model file {ADDED} does not read: line 1, column 1: {FAILED}{cause}"
+    assert line.startswith(said)
+    assert line.endswith("; nothing is done, run fact check after the fix")
+    assert _tree(root) == before
+
+
+def test_an_escape_that_names_no_character_is_a_yaml_error() -> None:
+    """Python 3.12 has an OverflowError for it, later ones a ValueError."""
+    with pytest.raises(YamlLoadError, match="a value cannot be read: "):
+        loads('a: "\\UFFFFFFFF"\n')
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, MemoryError])
+def test_an_error_that_is_not_about_the_text_passes_through(
+    stop: type[BaseException], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stops(node: object) -> None:
+        raise stop
+
+    monkeypatch.setattr(yaml_strict, "plain", stops)
+    with pytest.raises(stop):
+        loads("a: 1\n")
+
+
+@pytest.mark.parametrize("form", list(WARNS))
+def test_the_loader_reads_a_file_the_library_warns_about_without_a_warning(form: str) -> None:
+    text, data = WARNS[form]
+    with warnings.catch_warnings(record=True) as warned:
+        warnings.simplefilter("always")
+        assert loads(text).data == data
+    assert warned == []
+
+
+def _process(root: Path, *command: str) -> subprocess.CompletedProcess[str]:
+    start = [sys.executable, "-c", "from factmodel.cli import app; app()"]
+    return subprocess.run(
+        [*start, *command, "--root", str(root)], capture_output=True, text=True, check=False
+    )
+
+
+@pytest.mark.parametrize("form", list(WARNS))
+def test_check_and_status_print_no_warning_of_the_library(root: Path, form: str) -> None:
+    """In a process of its own: pytest keeps the warnings of the test process."""
+    (root / ADDED).write_text(WARNS[form][0], encoding="utf-8")
+    check, status = _process(root, "check"), _process(root, "status")
+    assert check.returncode == 1 and check.stderr == ""
+    assert f"      {ADDED}:1:1: unknown file kind None [unknown_kind]" in check.stdout
+    assert status.returncode == 1 and status.stdout == ""
+    (line,) = status.stderr.splitlines()
+    assert line.startswith(f"the model file {ADDED} does not load: line 1, column 1: unknown file")
+
+
+def test_a_command_that_writes_a_file_back_prints_no_warning_of_the_library(root: Path) -> None:
+    """It loads the file a second time, with the library itself, to keep its form."""
+    path = next(
+        p
+        for p in sorted((root / "evidence" / "probes").glob("*.yaml"))
+        if "probe_fingerprint:" in p.read_text(encoding="utf-8")
+    )
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    kept = [line for line in lines if "probe_fingerprint:" not in line]
+    path.write_text("".join(kept) + "extensions:\n  a: &a x\n  b: &a y\n", encoding="utf-8")
+    done = _process(root, "migrate", "--stamp-probe-fingerprints")
+    assert done.returncode == 0 and done.stderr == ""
+    assert "probe_fingerprint:" in path.read_text(encoding="utf-8")
 
 
 # a snapshot with many errors

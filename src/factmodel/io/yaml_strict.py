@@ -5,21 +5,47 @@ Python object), and every node keeps its line and column so errors can point at 
 """
 
 import re
+import warnings
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
-from ruamel.yaml.constructor import RoundTripConstructor
-from ruamel.yaml.error import MarkedYAMLError, YAMLError
+from ruamel.yaml.constructor import ConstructorError, RoundTripConstructor
+from ruamel.yaml.error import MarkedYAMLError, YAMLError, YAMLWarning
+
+# The library warns about texts that YAML allows, such as one with an anchor name used twice. That
+# is no finding, and no command prints it. This filter holds for the whole process: it is for the
+# readers that load a file with the library itself to write it back. ``loads`` has its own.
+warnings.simplefilter("ignore", YAMLWarning)
 
 
 class _Constructor(RoundTripConstructor):
     """Round-trip constructor that reads timestamps as plain strings."""
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._begun: list[Any] = []
 
+    def construct_unknown(self, node: Any) -> Any:
+        """The generator of the library for a node with a tag it does not know, and kept, so that
+        ``close`` finds it. It is no generator around it: that takes a frame for each level."""
+        made = super().construct_unknown(node)
+        self._begun.append(made)
+        return made
+
+    def close(self) -> None:
+        """Close what a load that failed left unfinished. The library's generator answers that
+        with an error; without this, Python prints it with a traceback on standard error."""
+        for made in self._begun:
+            with suppress(ConstructorError):
+                made.close()
+
+
+_Constructor.add_constructor(None, _Constructor.construct_unknown)
 _Constructor.add_constructor("tag:yaml.org,2002:timestamp", _Constructor.construct_yaml_str)
 
 
@@ -99,20 +125,27 @@ def _one_line(message: str) -> str:
     return " ".join(message.split())
 
 
+def _said(message: str) -> str:
+    """The text of an error that is not the YAML library's own, on one line and cut."""
+    said = _one_line(message)
+    return f"{said[:240]}..." if len(said) > 240 else said
+
+
 # Python refuses to turn a whole number of more than 4,300 decimal digits into text, or such
 # text into a number. The shortest run of digits that can hold one is 3,500 hexadecimal digits.
 _LONG_NUMBER = re.compile(r"[0-9A-Fa-f_]{3500,}")
 
 
-def _unreadable_value(text: str, file: str, error: ValueError) -> NotReadError:
+def _unreadable_value(text: str, file: str, error: Exception) -> NotReadError:
     """The error for a value the YAML library read and Python refused. A whole number too long
     to turn into text is said as that, at the first long run of digits in the file."""
     if "integer string conversion" not in str(error):
-        said = _one_line(str(error))
-        if len(said) > 240:
-            said = f"{said[:240]}..."
         return NotReadError(
-            file, 1, 1, f"a value cannot be read: {said}", "check the file is valid YAML"
+            file,
+            1,
+            1,
+            f"a value cannot be read: {_said(str(error))}",
+            "check the file is valid YAML",
         )
     found = _LONG_NUMBER.search(text)
     line, column = 1, 1
@@ -129,9 +162,18 @@ def _unreadable_value(text: str, file: str, error: ValueError) -> NotReadError:
 
 
 def loads(text: str, file: str = "<string>") -> Document:
-    """Parse one YAML document from ``text``."""
+    """Parse one YAML document from ``text``. A text that does not read raises YamlLoadError,
+    also when the YAML library fails on it with an error that is not its own. No warning of the
+    library leaves here, whatever filters the caller has set."""
+    yaml = _yaml()
     try:
-        tree = _yaml().load(text)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", YAMLWarning)
+            try:
+                tree = yaml.load(text)
+            except BaseException:
+                yaml.constructor.close()
+                raise
         data = plain(tree)
     except MarkedYAMLError as error:
         mark = error.problem_mark or error.context_mark
@@ -152,9 +194,26 @@ def loads(text: str, file: str = "<string>") -> Document:
         raise YamlLoadError(
             file, 1, 1, "the file nests too deep to read", "write it with fewer levels of nesting"
         ) from error
-    except ValueError as error:
-        # the parser (a decimal number) or the conversion of a key to text (any number)
+    except (ValueError, OverflowError) as error:
+        # the parser (a number, or an escape that names no character) or the conversion of a key
+        # to text (any number)
         raise _unreadable_value(text, file, error) from error
+    except MemoryError:
+        raise  # says nothing about the text
+    except Exception as error:
+        # Only the library and the conversion of what it read run above. The library has no list
+        # of the errors its own code can end in, and they carry no mark as a YAMLError does.
+        name = type(error).__name__
+        cause = f"{name}: {error}" if str(error) else name
+        raise YamlLoadError(
+            file,
+            1,
+            1,
+            f"the file, a value or a key of it cannot be read as YAML ({_said(cause)})",
+            "take parts of the file out until it reads, to find the place; often it is a tag such "
+            "as !!bool, a key that is not plain text, a text such as +_ without quotes, or a "
+            "comment between a key and its value",
+        ) from error
     return Document(file=file, data=data, tree=tree)
 
 

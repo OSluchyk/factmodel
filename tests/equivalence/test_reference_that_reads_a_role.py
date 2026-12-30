@@ -1241,6 +1241,12 @@ def test_a_concept_and_a_measure_with_a_comment_are_used(tmp_path: Path) -> None
         assert asdict(tracing.trace(query, commented, model)) == expected
 
 
+def test_a_comment_in_a_reference_that_does_not_read_is_no_error(
+    read: tuple[Layer, Model],
+) -> None:
+    assert not tracing.trace("SELECT 'a -- b", *read).parsed
+
+
 def test_a_measure_with_a_comment_in_its_window_is_used(tmp_path: Path) -> None:
     query = "SELECT SUM(visit.amount) OVER (PARTITION BY visit.day) FROM visit"
     model = load_model(_with_roles(tmp_path))
@@ -1312,8 +1318,9 @@ def _stored_version(root: Path, join: str, *shared: str) -> tuple[Layer, Model]:
     root = _with_roles(root, EVERY, joins=[to_stored])
 
     def share(entity: dict[str, Any]) -> None:
-        first = entity["fields"][0]
-        entity["fields"] += [{**first, "name": name, "nullable": True} for name in shared]
+        first = {**entity["fields"][0], "nullable": True}
+        entity["fields"] += [{**first, "name": name} for name in shared]
+        entity["fields"].append({**first, "name": "state", "path": "sk||person.state"})
 
     def edit(visit: dict[str, Any]) -> None:
         share(visit)
@@ -1336,7 +1343,9 @@ def _stored_version(root: Path, join: str, *shared: str) -> tuple[Layer, Model]:
         "visit.{0} = person.{0} /* key */ AND visit.person_sk = person.sk",
         "visit.{0} = person.{0} AND visit.person_sk = person.sk -- key",
         "visit.{0} = person.{0} AND visit.person_sk = person.sk; -- key",
-        "visit.{0}/* key */=/* key */person.{0} AND visit.person_sk = person.sk",
+        "visit.{0} = person.{0} AND visit.person_sk = person.sk/* key */; -- key",
+        "visit.{0} = person.{0} AND visit /* key */ . /* key */ person_sk = person.sk",
+        "visit.{0}/* key */=/* key */person.{0}/* key */AND/* key */visit.person_sk = person.sk",
         "visit. /* key */ {0} = person.{0} AND visit.person_sk = person.sk",
         "visit.{0} = person /* key */ .{1} /* key */ ({2}) AND visit.person_sk = person.sk",
         "visit.{1}(/* key */{3}/* key */) = person.{0} AND visit.person_sk = person.sk",
@@ -1356,7 +1365,10 @@ def test_a_field_that_reads_like_a_call_stays_a_field(tmp_path: Path, join: str,
     assert len(found.dropped) == 1
 
 
-PCT = "visit.person_sk = person.sk AND visit.pct(90) = person.pct(90)"
+SAME = "visit.pct(90) = person.pct(90)"
+OWN = "visit.pct(90) = visit.id"
+PCT = f"visit.person_sk = person.sk AND {SAME}"
+TWO = "visit.person_sk = person.sk || person.state"
 
 
 @pytest.mark.parametrize(
@@ -1366,17 +1378,22 @@ PCT = "visit.person_sk = person.sk AND visit.pct(90) = person.pct(90)"
         (f"{PCT} ;", f"{PCT} ; -- key"),
         (f"{PCT} ;", f"/* key */ {PCT} ;"),
         (f"{PCT} ;", f"{PCT} /* key */;"),
-        # a sum, though without its spaces it is the name of a field
-        ("visit.person_sk = person.sk + 0", "visit.person_sk = person.sk /* a */ + /* b */ 0"),
+        # two fields, though without its spaces the side is the path of a nested one
+        (f"{TWO}", f"{TWO}".replace("||", "/* a */ || /* b */")),
+        (f"{TWO} AND {OWN}", f"{TWO} AND {OWN}".replace("||", "/* a */ || /* b */")),
+        # and with no space that is the text without the comment
+        (f"{TWO}".replace(" || ", "||"), f"{TWO}".replace(" || ", "/* a */||")),
     ],
 )
 def test_a_comment_does_not_make_the_equality_form(
     tmp_path: Path, plain: str, commented: str
 ) -> None:
-    far = ('sk AND visit."pct(90)" = person_version."pct(90)"', "sk + 0", '"sk+0"')
+    same = 'AND visit."pct(90)" = person_version."pct(90)"'
+    two = "sk || person_version.state"
+    far = (f"sk {same}", two, f'{two} AND visit."pct(90)" = visit.id')
     found = []
     for name, join in (("plain", plain), ("commented", commented)):
-        layer, model = _stored_version(tmp_path / name, join, "pct(90)", "sk+0")
+        layer, model = _stored_version(tmp_path / name, join, "pct(90)")
         select = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON visit.person_sk ="
         queries = [f"{select} person_version.{field}" for field in far]
         found.append([asdict(tracing.trace(query, layer, model)) for query in queries])

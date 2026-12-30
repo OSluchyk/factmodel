@@ -25,6 +25,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
+from itertools import accumulate
 from typing import Any
 
 import sqlglot
@@ -1448,47 +1449,62 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
-# what stands beside a side of the equality form
-_BESIDE = {TokenType.EQ, TokenType.AND, TokenType.SEMICOLON}
-# the tokens inside a side of it that may have a comment after them, and before them
-_OPEN = {TokenType.DOT, TokenType.L_PAREN, TokenType.L_BRACKET}
-_NEXT = _OPEN | {TokenType.R_PAREN, TokenType.R_BRACKET}
-
-
-def _uncommented(text: str, whole: str = "") -> str:
+def _uncommented(text: str) -> str:
     """The text without its ``--`` and ``/* */`` comments, a space in place of each. What stands in
-    a string is none. A text that does not tokenize, or holds nothing else, stays as it is.
-
-    A name such as ``pct(90)`` is several tokens, and a space would split it. With ``whole`` as
-    ``"name"`` a comment leaves none at a point or a bracket, or where none is around it; with
-    ``"side"`` it leaves none anywhere inside a side. Beside ``=``, ``AND`` and ``;`` it leaves
-    one."""
+    a string is none. A text that does not tokenize, or holds nothing else, stays as it is."""
     if "--" not in text and "/*" not in text:
         return text
     try:
-        tokens = Tokenizer().tokenize(text)
+        parts = _parts(text)
     except sqlglot.errors.TokenError:
         return text
-    out, at, last = [], 0, None
-    for token in tokens:
-        between, kind = text[at : token.start], token.token_type
-        if between.lstrip().startswith(("--", "/*")):
-            name = last in _OPEN or kind in _NEXT
-            glued = whole == "side" or between == between.strip()
-            inside = name or (glued and _BESIDE.isdisjoint((last, kind)))
-            between = "" if whole and inside else " "
-        out += [between, text[token.start : token.end + 1]]
-        at, last = token.end + 1, kind
-    return "".join(out).strip() or text
+    return "".join((" " if hid else gap) + word for gap, hid, _, word in parts).strip() or text
 
 
-def _calls_a_name(text: str) -> bool:
-    """Whether SQL reads a name under an entity as a call, as in ``person.pct(-1)``. No entity has
-    calls, so such a name is a field or nothing."""
-    try:
-        return sqlglot.parse_one(text).find(exp.Dot) is not None
-    except sqlglot.errors.SqlglotError:
-        return False
+def _parts(text: str) -> list[tuple[str, bool, TokenType, str]]:
+    """Each token of the text with what stands before it and whether that holds a comment."""
+    parts, at = [], 0
+    for token in Tokenizer().tokenize(text):
+        gap, end = text[at : token.start], token.end + 1
+        hid = gap.lstrip().startswith(("--", "/*"))
+        parts.append((gap, hid, token.token_type, text[token.start : end]))
+        at = end
+    return parts
+
+
+def _equality_form(join: str) -> str:
+    """The join without its comments as the equality form would have it, where a side has no space.
+    A name such as ``pct(90)`` is several tokens, so what a comment leaves depends on its place:
+
+    - nothing inside a side that reads a name of an entity as a call: no entity has calls, so the
+      side is one field or nothing;
+    - nothing in another side beside a point, or where no space is around the comment;
+      a space elsewhere, since ``person.a || person.b`` is two fields;
+    - a space beside ``=`` and ``AND``, and the space there was, if any, before a ``;``."""
+    parts = _parts(join)
+    kinds = [kind for _, _, kind, _ in parts]
+    edges = [
+        kind in (TokenType.EQ, TokenType.AND, TokenType.SEMICOLON)
+        and kinds[max(i - 1, 0)] != TokenType.DOT  # a name may be ``and``
+        for i, kind in enumerate(kinds)
+    ]
+    sides = list(accumulate(edges))
+    calls = {
+        side
+        for side, name, kind in zip(sides[2:], kinds, kinds[2:], strict=False)
+        if (name, kind) == (TokenType.DOT, TokenType.L_PAREN)
+    }
+    out = ""
+    for i, (gap, hid, kind, word) in enumerate(parts):
+        if hid:
+            tight = gap == gap.strip()
+            if edges[i] or edges[i - 1]:
+                whole = tight and kind == TokenType.SEMICOLON
+            else:
+                whole = tight or TokenType.DOT in kinds[i - 1 : i + 1] or sides[i] in calls
+            gap = "" if whole else " "
+        out += gap + word
+    return out.strip().rstrip(";")
 
 
 def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
@@ -1507,12 +1523,11 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
         bare = _uncommented(join)
         if bare == join:
             return rel
-        for whole in ("name", "side") if _calls_a_name(bare) else ("name",):
-            form = _uncommented(join, whole).rstrip(";")
-            if join_text.EQUALITY.match(form) and fields.issuperset(join_text.parse(form).columns):
-                # each side is a field as it stands, also one named like a call
-                return rel.model_copy(update={"join": form})
-        bare = f" {bare}"  # the space keeps it SQL, where quotes and calls count
+        form = _equality_form(join)
+        if join_text.EQUALITY.match(form) and fields.issuperset(join_text.parse(form).columns):
+            bare = form  # each side is a field as it stands, also one named like a call
+        else:
+            bare = f" {bare}"  # the space keeps it SQL, where quotes and calls count
         return rel.model_copy(update={"join": bare})
 
     entities = {

@@ -8,7 +8,9 @@ from typing import Any
 
 from factmodel.adapters.export import (
     Rows,
+    catalog_of,
     fk_enforced,
+    schema_of,
     standard_constraints,
     standard_fields,
     standard_queries,
@@ -17,6 +19,7 @@ from factmodel.adapters.types import type_class
 from factmodel.model.types import Source
 
 EXTRA_VIEWS: tuple[str, ...] = ()
+READS_CATALOG = True
 
 
 def enforced(engine: str) -> bool:
@@ -44,6 +47,9 @@ def extras(table: str, columns: list[dict[str, Any]], rows: Rows, obj: dict[str,
 
 
 def export_queries(source: Source) -> dict[str, str]:
-    queries = standard_queries("information_schema.", source.location or "public")
+    schema = schema_of(source)
+    queries = standard_queries(
+        "information_schema.", "public" if schema is None else schema, catalog_of(source)
+    )
     queries["COLUMNS"] = queries["COLUMNS"].replace("data_type FROM", "data_type, udt_name FROM")
     return queries

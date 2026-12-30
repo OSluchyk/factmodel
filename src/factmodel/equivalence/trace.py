@@ -22,6 +22,7 @@ its function occurs.
 """
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -32,7 +33,7 @@ from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from factmodel.core import derived, fan_out, roles
-from factmodel.equivalence import by_role
+from factmodel.equivalence import by_role, in_full
 from factmodel.equivalence.by_role import spelled
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model import joins as join_text
@@ -84,6 +85,10 @@ class Trace:
     # item 10), and the trace cannot tell whether it is
     no_rule: tuple[str, ...] = ()
     rule_unverified: tuple[str, ...] = ()
+    # '<entity>: <why>': the same of an entity the layer lists once, with no role, and reads by
+    # its current-row rule (D-075)
+    entity_no_rule: tuple[str, ...] = ()
+    entity_rule_unverified: tuple[str, ...] = ()
     outside_layer: tuple[str, ...] = ()
     unknown_tables: int = 0
     unresolved: int = 0
@@ -167,9 +172,10 @@ class _Names:
     fields: dict[str, dict[str, str]]
     schema: dict[str, object]
     physical: dict[str, str]  # entity id -> its physical name
+    in_full: bool = False  # a table is looked up by its whole name before the last part of it
 
     @classmethod
-    def of(cls, model: Model) -> "_Names":
+    def of(cls, model: Model, in_full: bool = False) -> "_Names":
         entities = {e.lower(): e for e in model.entities}
         # a reference may name a table by its physical name, as bind leaves it: read the last
         # part of the physical name as the entity when no entity id and no other entity has it
@@ -190,7 +196,11 @@ class _Names:
             for key, e in entities.items()
         }
         return cls(
-            entities, fields, schema, {e: x.physical_name for e, x in model.entities.items()}
+            entities,
+            fields,
+            schema,
+            {e: x.physical_name for e, x in model.entities.items()},
+            in_full,
         )
 
     def table(self, node: exp.Table) -> _Table:
@@ -209,7 +219,7 @@ class _Names:
         if isinstance(said, _Table):
             return said
         name = node.name.lower()
-        entity = self.entities.get(name)
+        entity = self._entity(node)
         if entity is not None and entity.lower() == name and not node.db:
             return _Table(self.physical[entity].lower(), entity, by_id=True, known=True, sure=True)
         written = ".".join(part.name.lower() for part in node.parts)
@@ -228,15 +238,51 @@ class _Names:
 
     def entity_of(self, node: exp.Table) -> str | None:
         """The entity whose id, or whose physical name, is the last part of the name the query
-        gives the table."""
+        gives the table. ``in_full``: the one entity whose physical name the whole name may be
+        comes first."""
         said = node.meta.get(by_role.SAID)
-        return said.entity if isinstance(said, _Table) else self.entities.get(node.name.lower())
+        return said.entity if isinstance(said, _Table) else self._entity(node)
+
+    def _entity(self, node: exp.Table) -> str | None:
+        name = node.name.lower()
+        by_last_part = self.entities.get(name)
+        if not self.in_full:
+            return by_last_part
+        if by_last_part is not None and by_last_part.lower() == name and not node.db:
+            return by_last_part  # an entity id
+        written = ".".join(part.name.lower() for part in node.parts)
+        may_be = [e for e, own in self.physical.items() if _same_table(written, own)]
+        exact = [e for e in may_be if self.physical[e].lower() == written]
+        for found in (exact, may_be):
+            if len(found) == 1:
+                return found[0]
+        # no entity has a table of this name, or several may have it
+        return by_last_part if not may_be or by_last_part in may_be else None
+
+    def full_name(self, node: exp.Table) -> str:
+        """The name of a table with its schema: the physical name of the entity where that is
+        longer than the name in the query and may be the same."""
+        table = self.named(node)
+        own = self.physical[table.entity].lower() if table.entity and table.known else ""
+        return max(table.name, own, key=lambda name: name.count("."))
+
+    def may_have(self, node: exp.Table, name: str) -> bool:
+        """Whether a table may have a field of that name: not where its entity lists no such."""
+        table = self.named(node)
+        known = table.entity is not None and table.known
+        return not known or name in self.fields[(table.entity or "").lower()]
+
+    def read_as(self, node: exp.Table) -> str | None:
+        """The entity of a table, or the name in the query for one that is known to be of none."""
+        table = self.named(node)
+        return table.entity if table.known else table.name
 
     def is_table_of(self, node: exp.Table, entity: str) -> bool:
         """Whether a table of this name is that of ``entity``, by its id or its physical name,
         which another entity may have too."""
         written = ".".join(part.name for part in node.parts)
-        return self.entity_of(node) == entity or _same_table(written, self.physical[entity])
+        own = self.physical.get(entity)  # none where the model lacks the entity
+        return self.entity_of(node) == entity or (own is not None and _same_table(written, own))
 
     def column(self, table: str, name: str) -> Column | None:
         entity = self.entities.get(table.lower())
@@ -1357,10 +1403,42 @@ def ruled_roles(layer: Layer) -> list[LayerEntity]:
     return [e for e in layer.entities if e.role and e.current_row_rule]
 
 
+def ruled_entities(layer: Layer) -> list[LayerEntity]:
+    """The items of the layer that have no role and whose rows the current-row rule picks, each of
+    an entity the layer lists once: a reference that reads one applies the rule too (D-075)."""
+    times = Counter(e.entity for e in layer.entities)
+    return [
+        e
+        for e in layer.entities
+        if e.role is None and e.current_row_rule and e.read_by_rule and times[e.entity] == 1
+    ]
+
+
 def _role_not_read(items: Iterable[LayerEntity]) -> tuple[str, ...]:
     """The same of the roles that a current-row rule picks the rows of."""
     why = "the trace cannot read the reference, so it does not know whether it is read"
     return tuple(sorted(f"{item.name}: {why}" for item in items))
+
+
+def _described_twice(
+    items: Iterable[LayerEntity], model: Model, layer: Layer, tables: set[_Table]
+) -> tuple[str, ...]:
+    """The same of the entities whose table the query names, where another entity describes it too
+    and the name does not say which of the two is read. A table that is read as that of the entity
+    itself is judged by ``by_role.rules``. An entity the model lacks, which the stage
+    ``references`` names, has no table."""
+    listed = {e.entity for e in layer.entities}
+    return tuple(
+        f"{item.entity}: the reference names a table that it and another entity describe"
+        for item in items
+        if (entity := model.entities.get(item.entity)) is not None
+        and any(
+            _same_table(t.name, entity.physical_name)
+            and not (t.in_role and t.entity in (None, item.entity))
+            and not (t.by_id and t.entity in listed)
+            for t in tables
+        )
+    )
 
 
 def _roles_of(layer: Layer, entity: str) -> str:
@@ -1372,10 +1450,25 @@ def _roles_of(layer: Layer, entity: str) -> str:
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``, each entity by the name the layer reads it by. SQL that
     does not parse gives ``parsed=False``."""
+    found = _trace(sql, layer, model, ruled_roles(layer))
+    if not (items := ruled_entities(layer)):
+        return found
+    # read apart, so that what the trace says of the use of the layer stays as it is
+    named = by_role.named_by_id(layer, items)
+    ruled = [e for e in named.entities if e.entity in {item.entity for item in items}]
+    seen = _trace(sql, named, model, ruled, by_id=True)
+    return replace(found, entity_no_rule=seen.no_rule, entity_rule_unverified=seen.rule_unverified)
+
+
+def _trace(
+    sql: str, layer: Layer, model: Model, ruled: list[LayerEntity], by_id: bool = False
+) -> Trace:
+    """``trace`` with the items of the layer whose current-row rule is asked about. ``by_id`` says
+    that these have the id of their entity as a role, which the query does not know: a table that
+    may be another one is then not taken for theirs."""
     written, files = layer, model
     model, layer = roles.view(files, written)
-    said = names = _Names.of(files)
-    ruled = ruled_roles(written)
+    said = names = _Names.of(files, in_full=by_id)
 
     def unread() -> Trace:
         nothing, no_rule = _nothing_read(layer, model), _role_not_read(ruled)
@@ -1390,7 +1483,10 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)
     unnamed: tuple[str, ...] = ()
-    by_role.mark_rules(tree, written, said.entity_of, said.is_table_of)
+    if by_id:
+        in_full.shorten(tree, in_full.Tables(said.full_name, said.may_have))
+    read_as = said.read_as if by_id else said.entity_of
+    by_role.mark_rules(tree, written, said.entity_of, said.is_table_of, read_as)
     if written.reads_by_role:
         unnamed = by_role.bind(tree, written, said.entity_of, said.named)
         names = _Names.of(model)
@@ -1494,7 +1590,7 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
     unverified: tuple[str, ...] = ()
     no_rule: tuple[str, ...] = ()
     rule_unverified: tuple[str, ...] = ()
-    if unnamed:
+    if unnamed and not by_id:
         pass  # the item is an error, and which rows it reads is not known
     elif not every:  # a statement that is no query
         unverified, rule_unverified = _nothing_read(layer, model), _role_not_read(ruled)
@@ -1512,10 +1608,13 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
             resolver,
         )
         no_rule, rule_unverified = by_role.rules(
-            ruled, scopes, conditions, resolver, said.entity_of, said.is_table_of
+            *(ruled, scopes, conditions, resolver, read_as, said.is_table_of),
+            in_doubt=lambda table: by_id and not names.table(table).sure,
         )
         hidden = [e for e in ruled if any(t.in_role and t.entity == e.name for t in lost)]
         rule_unverified += tuple(f"{e.name}: {by_role.HIDDEN}" for e in hidden)
+        if by_id:
+            rule_unverified += _described_twice(ruled, files, layer, named | lost)
     # an entity the layer reads in roles only is read by none of them, not outside the layer
     outside = tables - layer_entities - {e.entity for e in written.entities}
     return Trace(
@@ -1702,6 +1801,7 @@ def references(
             for r in m.rollups or []
             if r.suppressed == element_id
         ]
+        out += [f"applied by measure {m.id}" for m in measures if m.applies == element_id]
     else:
         out += [f"companion of measure {m.id}" for m in measures if m.companion == element_id]
     return tuple(sorted(set(out)))

@@ -582,9 +582,9 @@ def test_a_query_in_parentheses_runs_where_it_runs_alone(
 
 
 @pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
-def test_a_text_inside_a_value_is_counted_apart_from_its_collation(dialect: str) -> None:
+def test_a_text_inside_a_value_is_not_compared_by_its_collation(dialect: str) -> None:
     """Two lists that a collation takes as equal and that hold other texts are not called the
-    same: the engine cannot say what a local run would."""
+    same: each row with a list is counted as one the script cannot tell."""
     from sqlalchemy import create_engine, text
 
     if dialect == "postgres":
@@ -611,25 +611,26 @@ def test_a_text_inside_a_value_is_counted_apart_from_its_collation(dialect: str)
                 sqlglot.parse_one(f"SELECT {form} AS x FROM t WHERE t.n = {n}", dialect=dialect)
                 for n in (1, 2)
             )
-            for other, counts in ((right, (2, 2, 0, 0, 2)), (left, (2, 2, 0, 0, 0))):
+            for other in (right, left):
                 query = compare.count_query(left, other, "same_rows", dialect)
                 found = conn.exec_driver_sql(compare.render(query, dialect)).one()
-                assert tuple(found) == counts, form
+                assert found.untold_rows == 4, form
     engine.dispose()
 
 
+UUID = "'00000000-0000-0000-0000-000000000001'"
 UNION = "UNION(k INTEGER, s VARCHAR)"
 # of a type the engine and a local run may compare in two ways: two values, the outcome of a local
 # run, and that of the script
 OTHER_TYPES = {
     "duckdb": {
-        "list-same": ("['a', 'b']", "['a', 'b']", "pass", "pass"),
+        "list-same": ("['a', 'b']", "['a', 'b']", "pass", "error"),
         "list-other": ("[1, 2]", "[1, 3]", "fail", "error"),
         "list-interval": ("[INTERVAL '1 day']", "[INTERVAL '24 hours']", "pass", "error"),
-        "struct-same": ("{'a': 'x', 'i': 1}", "{'a': 'x', 'i': 1}", "pass", "pass"),
+        "struct-same": ("{'a': 'x', 'i': 1}", "{'a': 'x', 'i': 1}", "pass", "error"),
         "list-zero": ("[CAST('-0' AS DOUBLE)]", "[CAST(0 AS DOUBLE)]", "fail", "error"),
         "json": ("CAST('1.0' AS JSON)", "CAST('1.00' AS JSON)", "pass", "error"),
-        "json-rest": ("1 AS n, CAST('1' AS JSON)", "2 AS n, CAST('1' AS JSON)", "fail", "fail"),
+        "json-rest": ("1 AS n, CAST('1' AS JSON)", "2 AS n, CAST('1' AS JSON)", "fail", "error"),
         "list-of-text": ("['1']", "[1]", "fail", "error"),
         "list-of-boolean": ("['true']", "[true]", "fail", "error"),
         "list-of-list": ("['[a]']", "[['a']]", "fail", "error"),
@@ -641,7 +642,7 @@ OTHER_TYPES = {
             "CAST(1 AS BIGINT) AS n, [1]",
             "CAST(1 AS DOUBLE) AS n, [1]",
             "pass",
-            "pass",
+            "error",
         ),
         "union-same": (f"CAST(1 AS {UNION})", f"CAST(1 AS {UNION})", "pass", "error"),
         "union-member": (f"CAST(1 AS {UNION})", f"CAST('1' AS {UNION})", "fail", "error"),
@@ -672,10 +673,25 @@ OTHER_TYPES = {
             "fail",
             "error",
         ),
+        "blob": ("CAST('a' AS BLOB)", "CAST('a' AS BLOB)", "pass", "error"),
+        "blob-and-text": ("CAST('a' AS BLOB)", "'a'", "fail", "error"),
+        "uuid": (f"CAST({UUID} AS UUID)", f"CAST({UUID} AS UUID)", "pass", "error"),
+        "uuid-and-number": (f"CAST({UUID} AS UUID)", "CAST(1 AS UHUGEINT)", "fail", "error"),
+        "uuid-null": ("CAST(NULL AS UUID)", "CAST(NULL AS UUID)", "empty", "empty"),
+        "list-of-null": ("[NULL]", "[NULL]", "pass", "error"),
+        "seconds": (
+            "CAST('2024-01-01' AS TIMESTAMP_S)",
+            "CAST('2024-01-01' AS TIMESTAMP)",
+            "pass",
+            "pass",
+        ),
         "decimal": ("CAST(1.5 AS DECIMAL(9, 2))", "CAST(1.5 AS DECIMAL(9, 1))", "pass", "pass"),
     },
     "postgres": {
-        "list-same": ("ARRAY['a', 'b']", "ARRAY['a', 'b']", "pass", "pass"),
+        "bytea": ("CAST('a' AS BYTEA)", "CAST('a' AS BYTEA)", "pass", "error"),
+        "uuid": (f"CAST({UUID} AS UUID)", f"CAST({UUID} AS UUID)", "pass", "error"),
+        "row-of-null": ("ROW(NULL, 1)", "ROW(NULL, 1)", "pass", "error"),
+        "list-same": ("ARRAY['a', 'b']", "ARRAY['a', 'b']", "pass", "error"),
         "list-other": ("ARRAY[1, 2]", "ARRAY[1, 3]", "fail", "error"),
         "list-interval": ("ARRAY[INTERVAL '1 day']", "ARRAY[INTERVAL '24 hours']", "pass", "error"),
         "list-from": ("CAST('[0:1]={1,2}' AS INT[])", "ARRAY[1, 2]", "pass", "error"),
@@ -685,21 +701,20 @@ OTHER_TYPES = {
             "pass",
             "error",
         ),
-        "row-same": ("ROW('a', 1)", "ROW('a', 1)", "pass", "pass"),
-        "interval-same": ("INTERVAL '1 day'", "INTERVAL '1 day'", "pass", "pass"),
+        "row-same": ("ROW('a', 1)", "ROW('a', 1)", "pass", "error"),
+        "interval-same": ("INTERVAL '1 day'", "INTERVAL '1 day'", "pass", "error"),
         "interval-year": ("INTERVAL '1 year'", "INTERVAL '360 days'", "fail", "error"),
         "jsonb": ("CAST('[1.0]' AS JSONB)", "CAST('[1]' AS JSONB)", "fail", "error"),
-        "json-same": ("CAST('{}' AS JSON)", "CAST('{}' AS JSON)", "pass", "pass"),
-        "xid-same": ("CAST('1' AS XID)", "CAST('1' AS XID)", "pass", "pass"),
-        # the scale of a number beside a list is no difference
-        "number-and-list": ("1.50 AS n, ARRAY[1]", "1.5 AS n, ARRAY[1]", "pass", "pass"),
+        "json-same": ("CAST('{}' AS JSON)", "CAST('{}' AS JSON)", "pass", "error"),
+        "xid-same": ("CAST('1' AS XID)", "CAST('1' AS XID)", "pass", "error"),
+        "number-and-list": ("1.50 AS n, ARRAY[1]", "1.5 AS n, ARRAY[1]", "pass", "error"),
         "plain-types": (
             "CAST(1 AS BIGINT) AS n, ARRAY[1]",
             "CAST(1 AS NUMERIC) AS n, ARRAY[1]",
             "pass",
-            "pass",
+            "error",
         ),
-        "number-other": ("1.50 AS n, ARRAY[1]", "2.5 AS n, ARRAY[1]", "fail", "fail"),
+        "number-other": ("1.50 AS n, ARRAY[1]", "2.5 AS n, ARRAY[1]", "fail", "error"),
         "text-and-quote": ("'a\"b,c' AS n, NULL", "'a\"b,c' AS n, NULL", "pass", "pass"),
     },
 }
@@ -707,11 +722,11 @@ OTHER_TYPES = {
 
 @pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
-def test_a_value_of_another_type_is_the_same_or_not_told(
+def test_a_value_of_another_type_is_not_told(
     tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Written the same is a pass. Written in two ways is an error that says so, whatever the
-    engine takes as equal: a local run says either. A difference beside it is still a fail."""
+    """Two such values are never a pass or a fail from the script, also when they are the same: a
+    local run decides. A NULL of such a type is no value."""
     url = _engine(tmp_path, dialect)
     root = _model(tmp_path, [])
     items = OTHER_TYPES[dialect]
@@ -731,7 +746,7 @@ def test_a_value_of_another_type_is_the_same_or_not_told(
         k: v[3] for k, v in items.items()
     }
     for name, (*_, outcome) in items.items():
-        assert (details[name] == harness.WRITTEN_DIFFERS) is (outcome == "error")
+        assert (details[name] == harness.OTHER_TYPE) is (outcome == "error")
 
 
 @pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
@@ -1014,6 +1029,6 @@ def test_a_text_is_compared_without_its_collation_on_postgres() -> None:
             query = compare.count_query(mine, theirs, "same_rows", "postgres")
             return tuple(conn.execute(text(compare.render(query, "postgres"))).one())
 
-        assert counts(trees[0], trees[1]) == (3, 3, 2, 2, 2)
+        assert counts(trees[0], trees[1]) == (3, 3, 2, 2, 0)
         assert counts(trees[0], trees[2]) == (3, 3, 0, 0, 0)
     engine.dispose()

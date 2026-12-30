@@ -91,40 +91,31 @@ def width(tree: exp.Expr, dialect: str = "") -> int | None:
     return None if names is None else len(names)
 
 
-# The types whose values an engine takes as equal exactly when a local run does, a text aside: that
-# is compared without its collation, which can take 'a' and 'A' as one. Of a value of another type
-# (a list, a struct, json, an interval) only what the engine writes is compared: it can take two of
-# them as equal and a local run not, or the other way round, so another text proves nothing.
+# The types whose values the script compares: numbers, booleans, texts, dates and times. Of a value
+# of another type (a list, a struct, json, an interval, a UUID, a binary value) the engine can take
+# two as equal and a local run not, or the other way round, and neither its text nor its type
+# settles it. So the script counts the rows that hold one, and the item is not decided by it.
 _POSTGRES_TYPE = "CAST(PG_TYPEOF({0}) AS TEXT)"
 _KNOWN = {
     "duckdb": (
         "(TYPEOF({0}) IN ('BOOLEAN', 'TINYINT', 'SMALLINT', 'INTEGER', 'BIGINT', 'HUGEINT', "
         "'UTINYINT', 'USMALLINT', 'UINTEGER', 'UBIGINT', 'UHUGEINT', 'FLOAT', 'DOUBLE', 'DATE', "
-        "'TIME', 'TIMESTAMP', 'TIMESTAMP WITH TIME ZONE', 'UUID', 'BLOB', 'VARCHAR') "
+        "'TIME', 'TIMESTAMP', 'TIMESTAMP_S', 'TIMESTAMP_MS', 'TIMESTAMP WITH TIME ZONE', "
+        "'VARCHAR') "
         "OR (SPLIT_PART(TYPEOF({0}), '(', 1) IN ('DECIMAL', 'ENUM') "
         "AND RIGHT(TYPEOF({0}), 1) = ')'))"
     ),
     "postgres": (
         f"({_POSTGRES_TYPE} IN ('boolean', 'smallint', 'integer', 'bigint', 'numeric', 'real', "
         "'double precision', 'oid', 'date', 'time without time zone', "
-        "'timestamp without time zone', 'timestamp with time zone', 'uuid', 'bytea', 'text', "
+        "'timestamp without time zone', 'timestamp with time zone', 'text', "
         f"'character varying', 'character', 'name', 'citext') "
         f"OR RIGHT({_POSTGRES_TYPE}, 7) = '.citext' "
         "OR CAST(PG_TYPEOF({0}) AS OID) IN (SELECT e.enumtypid FROM pg_catalog.pg_enum AS e))"
     ),
 }
-# The same text of two types is not the same value either (the lists ['1'] and [1] of DuckDB), so
-# the type is read on each side, before the engine puts the two sides together in one.
-# The engines with values of other types; SQLite has none.
-WRITES = frozenset(_KNOWN)
-_TYPE = {"duckdb": "TYPEOF({0})", "postgres": _POSTGRES_TYPE}
-# DuckDB writes the number 1 and the text '1' alike in a UNION and in a VARIANT, so the same text
-# proves nothing there: {side} makes such a value differ from every value of the other side.
-_DUCKDB_WRITTEN = (
-    "CASE WHEN STRPOS(TYPEOF({0}), 'VARIANT') > 0 OR STRPOS(TYPEOF({0}), 'UNION(') > 0 "
-    "THEN CASE WHEN {0} IS NULL THEN NULL ELSE '{side}' END "
-    "ELSE CONCAT(CAST({0} AS TEXT), ' ', CAST(TO_JSON({0}) AS TEXT)) END"
-)
+# The engines with values of other types; SQLite has none that a script compares otherwise.
+OTHER_TYPES = frozenset(_KNOWN)
 
 
 def _name(part: str, *trees: exp.Expr) -> str:
@@ -154,11 +145,9 @@ def count_query(
     counts decides. A width read from the SQL is held against the engine: a side that returns
     another number of columns fails the query. Built as an AST so every dialect gets its own
     set-operation syntax; ``dialect`` names the functions that read a text without its collation.
-    An engine that has values of other types than ``_KNOWN`` leaves them out of these two and gives
-    one count more, ``written_unmatched``: the same for the consumer once such a value is compared
-    as it is written. Where the engine must change the type of such a value to put the two sides
-    together, the first two are 0 and this one is 1. Above 0 beside no other difference, nothing
-    here can tell."""
+    An engine of ``OTHER_TYPES`` gives one count more, ``untold_rows``: the rows of both sides that
+    hold a value of a type not in ``_KNOWN``. Above 0, the two counts of unmatched rows prove
+    nothing: they leave such a value out."""
 
     def count(source: exp.Expr, alias: str) -> exp.Expr:
         inner = exp.select(exp.Count(this=exp.Star())).from_(_wrapped(source, alias))
@@ -192,7 +181,6 @@ def count_query(
 
     known = _KNOWN.get(dialect, "")
     keys: list[exp.Expr] = [exp.column(c) for c in names]
-    unlike: list[exp.Expr] = []
     if dialect == "sqlite":
         keys += [sql(f"CASE WHEN TYPEOF({c}) = 'text' THEN HEX({c}) END") for c in names]
     elif dialect == "duckdb":
@@ -202,41 +190,33 @@ def count_query(
             "OR (STARTS_WITH(TYPEOF({0}), 'ENUM(') AND RIGHT(TYPEOF({0}), 1) = ')'))"
         )
         keys.append(row(f"CASE WHEN {text} THEN ENCODE(CAST({{0}} AS TEXT)) END"))
-        unlike = [
-            row(f"CASE WHEN NOT {known} THEN {_DUCKDB_WRITTEN.replace('{side}', side_)} END")
-            for side_ in ("consumer", "reference")
-        ]
     elif dialect == "postgres":
         # one key for the row: a result has 1664 columns at most. JSONB compares two numbers by
         # their value and two texts by their bytes, and any row of it can be grouped
         keys = [exp.func("TO_JSONB", row(f"CASE WHEN {known} THEN TO_JSON({{0}}) END"))]
-        written = row(f"CASE WHEN NOT {known} THEN CAST({{0}} AS TEXT) END")
-        unlike = [exp.func("TO_JSONB", written)] * 2
 
     keyed = [exp.alias_(key, f"k{i}") for i, key in enumerate(keys)]
-    written_by = [[exp.alias_(other, "written")] for other in unlike] or [[], []]
+    others_held = None
+    if known:
+        # read on each side alone: beside a text of the other side, a list becomes a text. A row
+        # that holds a NULL is no NULL, and IS NOT NULL of PostgreSQL says it is
+        value = "{0} IS NOT NULL" if dialect == "duckdb" else "CAST({0} AS TEXT) IS NOT NULL"
+        held = " OR ".join(f"({value} AND NOT {known})".format(c) for c in names)
+        others_held = exp.alias_(sql(f"CASE WHEN {held} THEN 1 ELSE 0 END"), "untold")
+        keyed.append(exp.column("untold"))
 
-    if unlike:
-        # the type of each value of another type, as a text: "own" is read before the two sides are
-        # put together and "types" after
-        named_type = f"CASE WHEN CAST({{0}} AS TEXT) IS NOT NULL AND NOT {known} "
-        named_type += f"THEN {_TYPE[dialect]} END"
-        types = exp.cast(exp.func("TO_JSON", row(named_type)), "TEXT")
-        changed = exp.case().when(exp.column("own").neq(types), exp.Literal.number(1))
-        keyed += [exp.alias_(changed, "changed"), exp.column("own")]
-
-    def rows(source: exp.Expr, beside: exp.Expr, written: list[exp.Expr]) -> exp.Select:
+    def rows(source: exp.Expr, beside: exp.Expr) -> exp.Select:
         # no row of the other side, but its types: two values that are one value in the common
         # type of a column are counted together, as EXCEPT compares them
         none = side(beside, "o").where(exp.false())
         own = named(source, columns)
-        if unlike:
-            own = exp.select(exp.Star(), exp.alias_(types.copy(), "own")).from_(_wrapped(own, "t"))
-            none = none.select(exp.alias_(exp.cast(exp.Null(), "TEXT"), "own"))
+        if others_held is not None:
+            own = exp.select(exp.Star(), others_held.copy()).from_(_wrapped(own, "t"))
+            none = none.select(exp.alias_(exp.Literal.number(0), "untold"))
         typed = exp.union(own, none, distinct=False)
-        return exp.select(*(key.copy() for key in [*keyed, *written])).from_(_wrapped(typed, "g"))
+        return exp.select(*(key.copy() for key in keyed)).from_(_wrapped(typed, "g"))
 
-    def grouped(table: str, by: list[str]) -> exp.Select:
+    def grouped(table: str) -> exp.Select:
         found = exp.select(*(exp.column(key) for key in by), exp.Count(this=exp.Star()))
         return found.from_(table).group_by(*(exp.column(key) for key in by))
 
@@ -245,30 +225,24 @@ def count_query(
     reference = _name("reference", mine, theirs)
     by = [f"k{i}" for i in range(len(keys))]
 
-    def unmatched(one: str, two: str, by: list[str], name: str, untold: int) -> exp.Expr:
-        only = count(exp.except_(grouped(one, by), grouped(two, by), distinct=True), "d")
-        if unlike:
-            found = [
-                exp.select(exp.Literal.number(1)).from_(t).where(exp.column("changed").eq(1))
-                for t in (consumer, reference)
-            ]
-            either = exp.or_(*(exp.Exists(this=f) for f in found))
-            only = exp.case().when(either, exp.Literal.number(untold)).else_(only)
-        return exp.alias_(only, name)
+    def unmatched(one: str, two: str, name: str) -> exp.Expr:
+        only = exp.except_(grouped(one), grouped(two), distinct=True)
+        return exp.alias_(count(only, "d"), name)
+
+    def untold(table: str) -> exp.Expr:
+        rows = exp.select(exp.Star()).from_(table).where(exp.column("untold").eq(1))
+        return count(rows, "u")
 
     query = exp.select(
         exp.alias_(count(exp.select(exp.Star()).from_(consumer), "c"), "consumer_rows"),
         exp.alias_(count(exp.select(exp.Star()).from_(reference), "r"), "reference_rows"),
-        unmatched(consumer, reference, by, "consumer_unmatched", 0),
-        unmatched(reference, consumer, by, "reference_unmatched", 0),
+        unmatched(consumer, reference, "consumer_unmatched"),
+        unmatched(reference, consumer, "reference_unmatched"),
     )
-    if unlike:
-        query = query.select(
-            unmatched(consumer, reference, [*by, "own", "written"], "written_unmatched", 1)
-        )
-    return query.with_(consumer, as_=rows(mine, theirs, written_by[0])).with_(
-        reference, as_=rows(theirs, mine, written_by[1])
-    )
+    if others_held is not None:
+        both = exp.Add(this=untold(consumer), expression=untold(reference))
+        query = query.select(exp.alias_(both, "untold_rows"))
+    return query.with_(consumer, as_=rows(mine, theirs)).with_(reference, as_=rows(theirs, mine))
 
 
 def count_columns(tree: exp.Expr) -> frozenset[int]:

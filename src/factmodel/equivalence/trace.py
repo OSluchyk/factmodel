@@ -1477,7 +1477,7 @@ def _equality_form(join: str) -> str:
     A name such as ``pct(90)`` is several tokens, so what a comment leaves depends on its place:
 
     - beside ``=`` and ``AND`` a space;
-    - inside a side with one point nothing: it reads one field, or a call that SQL cannot name;
+    - inside a side with one name nothing: it reads one field, whatever else is in it;
     - elsewhere a space, unless none is around the comment: ``person.a || person.b`` is two fields,
       and without its spaces it may be the path of a nested one."""
     parts = _parts(join)
@@ -1488,7 +1488,12 @@ def _equality_form(join: str) -> str:
         for i, kind in enumerate(kinds)
     ]
     sides = list(accumulate(edges))
-    points = Counter(s for s, kind in zip(sides, kinds, strict=True) if kind == TokenType.DOT)
+    # the names of each side; the second point of ``person.stay.pct(90)`` starts no other one
+    names = Counter(
+        side
+        for i, (side, kind) in enumerate(zip(sides, kinds, strict=True))
+        if kind == TokenType.DOT and (i < 2 or kinds[i - 2] != TokenType.DOT)
+    )
     out = ""
     for i, (gap, hid, kind, word) in enumerate(parts):
         if hid:
@@ -1496,7 +1501,7 @@ def _equality_form(join: str) -> str:
             if edges[i] or edges[i - 1]:
                 whole = tight and kind == TokenType.SEMICOLON
             else:
-                whole = tight or points[sides[i]] == 1
+                whole = tight or names[sides[i]] == 1
             gap = "" if whole else " "
         out += gap + word
     return out.rstrip(";")

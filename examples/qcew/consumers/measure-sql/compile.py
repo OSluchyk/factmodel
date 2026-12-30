@@ -10,25 +10,26 @@ message is the reason. Refused are a cell BLS publishes at no aggregation level,
 after the last one in which the level holds records (``records_through`` in the level matrix),
 a C area the layer does not list as an MSA or a MicroSA, and a breakdown other than the
 counties of a state. A cell that has no record for another reason still comes back as no
-value and no withheld cell: the consumer sees the request, not the rows.
+value and no withheld cell: the consumer sees the request, not the rows. For
+the establishment count the companion says so: it counts the rows that are no record
+(F-0002), where the companion of the other quarterly measures counts withheld cells.
 
 What it takes from the layer: every measure expression and its companion, the predicate
-concepts among the default filters of the measure's entity, the level matrix with its
+concepts among the default filters of the measure's entity, the predicate concept a measure
+applies on top of them, the level matrix with its
 ``records_through``, the kind of every C area, the area-kind predicates and the distinct rule
 for area titles. What it keeps itself: the shapes of the area and industry codes, the two
-ownership codes that are overlapping totals, the predicate an over-the-year measure adds
-(the layer names a measure's companion and has no key for that predicate), and the join
-condition behind ``qtrly.to-area``.
+ownership codes that are overlapping totals, and the join condition behind ``qtrly.to-area``.
 """
 
 from typing import Any
 
+import sqlglot
+from sqlglot import exp
+
 # own_code 8 and 9 are totals over other ownership codes (the ownership title file); the level
 # matrix has a row for each level they are published at
 OWNERSHIP_TOTALS = {"8": "total_government", "9": "total_ui_covered"}
-# a measure that excludes withheld cells applies the predicates among its entity's default
-# filters; a measure with this companion applies one more
-EXTRA_PREDICATE = {"suppressed_oty_cells": "disclosed_oty"}
 
 
 class Refusal(ValueError):
@@ -123,21 +124,43 @@ def _checked_level(request: dict[str, Any], layer: Any, geography: str, annual: 
     return row["agglvl_code"]
 
 
-def _predicates(layer: Any, entity: str, companion: Any) -> list[str]:
-    """What leaves withheld cells out: the predicate concepts among the entity's default
-    filters, and the predicate that goes with the measure's companion, when it has one."""
+def _condition(predicate: str) -> str:
+    """The predicate as one condition among others, in its own words: a function stays the one
+    the engine knows. An OR at its top would free a row from the conditions beside it, and a
+    comment or a semicolon at its end would cut them off."""
+    try:
+        parsed = sqlglot.parse(predicate)
+    except sqlglot.errors.SqlglotError:
+        return predicate  # two fields compared, one with a name SQL does not read
+    statements = [s for s in parsed if s and not isinstance(s, exp.Semicolon)]
+    if len(statements) != 1 or isinstance(statements[0], exp.Alias):
+        raise ValueError(f"the predicate {predicate!r} is not one condition")
+    text = predicate
+    for token in reversed(sqlglot.tokenize(predicate)):
+        if token.token_type != sqlglot.TokenType.SEMICOLON:
+            break
+        text = predicate[: token.start].rstrip()
+    alone = isinstance(statements[0], exp.Connector) and not isinstance(statements[0], exp.And)
+    # the line break ends a comment
+    return f"({text}\n)" if alone or "--" in text else text
+
+
+def _predicates(layer: Any, measure: Any) -> list[str]:
+    """What leaves withheld cells out: the predicate concepts among the default filters of the
+    measure's entity, and the concept the measure applies on top of them, when it names one."""
+    entity = measure.grain.entity
     filters = next(e for e in layer.entities if e.entity == entity).default_filters or []
     ids = [f for f in filters if _get(layer.concepts, f).predicate is not None]
-    if companion is not None and companion.id in EXTRA_PREDICATE:
-        ids.append(EXTRA_PREDICATE[companion.id])
-    return [_get(layer.concepts, i).predicate for i in ids]
+    if measure.applies is not None and measure.applies not in ids:
+        ids.append(measure.applies)
+    return [_condition(_get(layer.concepts, i).predicate) for i in ids]
 
 
 def compile(request: dict[str, Any], layer: Any) -> str:
     measure = _get(layer.measures, request["measure"])
     entity = measure.grain.entity
     companion = _get(layer.measures, measure.companion) if measure.companion else None
-    excluded = _predicates(layer, entity, companion) if measure.suppressed == "exclude" else []
+    excluded = _predicates(layer, measure) if measure.suppressed == "exclude" else []
     filters = [
         f"{entity}.industry_code = {_quote(request['industry'])}",
         f"{entity}.own_code = {_quote(request['ownership'])}",
@@ -184,13 +207,14 @@ def _by_area(
     lvl = request.get("level") or _checked_level(request, layer, "county", entity == "annual")
     where = " AND ".join(
         [
-            kind.predicate.replace("qtrly.", f"{entity}."),
+            _condition(kind.predicate.replace("qtrly.", f"{entity}.")),
             f"substr({entity}.area_fips, 1, 2) = {_quote(areas['state'])}",
             *filters,
             f"{entity}.agglvl_code = {_quote(lvl)}",
         ]
     )
-    # suppressed: include reads every cell as stored; exclude leaves the withheld cells out
+    # suppressed: include reads every row by the measure's expression; exclude leaves the
+    # withheld cells out
     value = f"SUM({measure.expression})"
     if excluded:
         value = f"SUM(CASE WHEN {' AND '.join(excluded)} THEN {measure.expression} END)"

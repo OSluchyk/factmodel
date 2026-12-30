@@ -39,6 +39,11 @@ FILTERS: dict[str, tuple[int | None, int | None]] = {
     f"SAFE_DIVIDE({Q} / 2, {P}) > 0.25": (5, 12),
     f"SAFE_DIVIDE(CAST({Q} AS DECIMAL(10, 2)), {P}) > 0.5": (5, 12),
     f"SAFE_DIVIDE({Q}, -- the units, sold\n {P} -- the price\n) > 0.5": (5, 12),
+    f"SAFE_DIVIDE(CAST({Q} AS DECIMAL(10, 2)) -- the units\n, {P}) > 0.5": (5, 12),
+    f"SAFE_DIVIDE(CASE WHEN {Q} > 2 THEN {Q} ELSE 0 END, {P}) > 0.5": (3, 6),
+    f"10 / SAFE_DIVIDE({Q}, {P}) > 10": (4, 16),
+    f"SAFE_DIVIDE({Q}, '2') > 1": (7, 6),
+    f'"SAFE_DIVIDE"({Q}, {P}) > 0.5;': (5, 12),
     f"SAFE_DIVIDE({Q}, {P}) > 0.5 AND 'SAFE_DIVIDE(1, 2)' <> ','": (5, 12),
 }
 
@@ -79,10 +84,10 @@ def test_the_filter_keeps_the_rows_of_the_layer(
 @pytest.mark.parametrize(
     ("predicate", "written"),
     [
-        (DEAR, "CASE WHEN {p} <> 0 THEN {q} / EXP(0) / {p} ELSE NULL END > 0.5"),
+        (DEAR, "CASE WHEN {p} <> 0 THEN {q} / (SIGN(1) * {p}) ELSE NULL END > 0.5"),
         (
             GROUPED,
-            "CASE WHEN ({p} - 2) <> 0 THEN ({q} + 1) / EXP(0) / ({p} - 2) ELSE NULL END > 0.5",
+            "CASE WHEN ({p} - 2) <> 0 THEN ({q} + 1) / (SIGN(1) * ({p} - 2)) ELSE NULL END > 0.5",
         ),
         (
             f"SAFE_DIVIDE(CAST({Q} AS DECIMAL), {P}) > 0.5",
@@ -95,3 +100,16 @@ def test_only_the_call_gets_another_text(tmp_path: Path, predicate: str, written
     line = "{{{{ Dimension('invoice_line__{}') }}}}"
     text = written.format(q=line.format("quantity"), p=line.format("unitprice"))
     assert _exported(tmp_path, predicate)[0] == {"revenue": text, "tracks_bought": text}
+
+
+def test_a_call_whose_arguments_are_not_found_is_left_out_with_a_note(tmp_path: Path) -> None:
+    filters, notes = _exported(tmp_path, f"SAFE_DIVIDE({Q}, {P} ORDER BY {P}) > 0.5")
+    assert filters == {}
+    assert "concept dear: not exported as a filter: the export does not find the two" in notes
+    for metric in ("revenue", "tracks_bought"):
+        assert f"metric {metric}: not exported: it applies dear, which is not exported" in notes
+
+
+def test_a_function_of_a_schema_with_that_name_keeps_its_text(tmp_path: Path) -> None:
+    filters, _ = _exported(tmp_path, f"dbo.SAFE_DIVIDE({Q}, {P}) > 0.5")
+    assert all(text.startswith("dbo.SAFE_DIVIDE(") for text in filters.values())

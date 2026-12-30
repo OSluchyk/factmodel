@@ -1,0 +1,38 @@
+kind: layer
+id: employment
+purpose: Change of employment over the year, by area and industry.
+consumer: employment-sql
+status: draft
+entities:
+- entity: employment
+  current_row_rule: null
+- entity: areas
+  current_row_rule: null
+joins:
+- employment.in-area
+concepts:
+- id: area
+  meaning: The area a row is about.
+  field: areas.area_code
+- id: disclosed_change
+  meaning: Changes the platform discloses.
+  predicate: employment.change_flag IS NULL
+measures:
+- id: employment_change
+  meaning: Change of employment against the year before, over the changes that are disclosed.
+  expression: employment.employment - employment.prior_year
+  aggregation: sum
+  grain: {entity: employment, fields: [area_code, industry_code, year]}
+  time: {field: employment.year, granularity: year}
+  suppressed: exclude
+  companion: withheld_changes
+  applies: area
+  hazards: [H-0001]
+- id: withheld_changes
+  meaning: Changes the platform withholds. A row that is no record is not one of them.
+  expression: CASE WHEN employment.change_flag = 'N' THEN 1 ELSE 0 END
+  aggregation: sum
+  grain: {entity: employment, fields: [area_code, industry_code, year]}
+  suppressed: include
+  hazards: [H-0001]
+hazards: [H-0001]

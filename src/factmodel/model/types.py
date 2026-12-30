@@ -660,6 +660,7 @@ class Measure(Strict):
     hazards: HazardRefs | None = None
     suppressed: Annotated[str, _in("suppressed_handling")] | None = None
     companion: Slug | None = None
+    applies: Slug | None = None
     rollups: Annotated[list[Rollup], Field(min_length=1)] | None = None
 
 

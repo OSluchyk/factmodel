@@ -25,7 +25,7 @@ from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import CorpusItem
 from factmodel.gate.runner import run_gate
 from factmodel.gate.stages import layers
-from factmodel.model.loader import load_model
+from factmodel.model.loader import inspect_model, load_model
 from factmodel.status import status
 from tests.equivalence.test_rows_that_meet_more_than_one import _entity, _measure
 from tests.gate.test_rows_picked_by_a_join import (
@@ -259,8 +259,9 @@ def test_a_reference_that_does_not_read_the_entity_asks_nothing(tmp_path: Path, 
     assert _traced(_model(tmp_path), query) == ((), ())
 
 
-def test_an_entity_read_by_its_rule_is_not_asked_about(tmp_path: Path, url: str) -> None:
-    """The same layer with the rule copied: nothing changes for it, in any output."""
+def test_an_entity_read_by_its_rule_is_not_asked_for_a_join(tmp_path: Path, url: str) -> None:
+    """The same layer with the rule copied: no output asks for a join. The reference has no
+    condition on the rule, and that is the error (D-075)."""
     root = _model(tmp_path, COPIED)
     query = ALONE_FORMS["count"]
     assert _traced(root, query) == ((), ())
@@ -268,7 +269,9 @@ def test_an_entity_read_by_its_rule_is_not_asked_about(tmp_path: Path, url: str)
     assert _traced(root, "SELECT COUNT(* FROM person") == ((), ())
     _asks(root, "asked", query)
     result = _run(root, url)
-    assert {i.id: i.outcome for i in result.items}["asked"] == "pass" and result.picked is None
+    (asked,) = (i for i in result.items if i.id == "asked")
+    assert asked.outcome == "error" and "misses the rule that picks its rows" in asked.detail
+    assert result.picked is None
     assert "D-062" not in harness.report(result)
     assert status(root).picked == [] and "a join picks" not in "\n".join(status(root).lines())
 
@@ -277,7 +280,7 @@ def test_a_join_whose_condition_the_trace_cannot_read_is_unverified(tmp_path: Pa
     root = _model(tmp_path)
     text = "visit.person_id = person.person_id AND visit.day > person.not_a_field"
     _change(root, VISIT, lambda d: d["relationships"][0].update(join=text))
-    model = harness.inspect_model(root).model
+    model = inspect_model(root).model
     found = tracing.trace(ALONE_FORMS["count"], model.layers["visits"], model)
     why = (
         f"{AS_OF}: person is read, and a join whose condition the trace cannot read picks its rows"
@@ -523,7 +526,7 @@ def test_a_corpus_named_by_a_pin_is_said_to_be_not_checked(tmp_path: Path, url: 
     _change(root, "semantic/visits/consumer.yaml", lambda d: d.update(corpus=corpus))
     _cli("equivalence", "run", "--root", str(root), "--layer", "visits")
     _reviewed(root)
-    assert _layers(root) == ([], [*layers.PINNED, layers.PINNED_PICKED])
+    assert _layers(root) == ([], [*layers.PINNED, layers.PINNED_PICKED, layers.PINNED_RULED])
     (rows,) = status(root).picked
     assert rows.line() == (
         "visits (reviewed): not checked: the corpus is named by a pin and is not opened"

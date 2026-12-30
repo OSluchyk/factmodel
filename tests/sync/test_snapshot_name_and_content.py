@@ -5,9 +5,12 @@ that ends in a date have to say the same as the name. A pin that names a commit,
 a file no command uses and a file given from another folder are held to nothing.
 """
 
+import io
+import os
 import shutil
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -186,6 +189,104 @@ def test_a_given_file_of_the_model_is_held_to_its_name(
     _stopped(root, [*given, str(moved.relative_to(root))], code, LATER)
 
 
+@pytest.fixture
+def any_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A volume that takes one letter case for the other, as macOS and Windows have by default.
+    Where the volume of the test does not, the calls that open, list or look up a path below
+    ``tmp_path`` find the entry whose name differs only in the case."""
+    (tmp_path / "probe").touch()
+    if (tmp_path / "PROBE").exists():
+        return
+    listdir, base = os.listdir, str(tmp_path)
+
+    def stored(path: Any) -> Any:
+        if not isinstance(path, str | os.PathLike):
+            return path  # an open file, by its number
+        text = os.path.abspath(path)
+        if not text.startswith(base + os.sep):
+            return path
+        found = base
+        for part in text[len(base) + 1 :].split(os.sep):
+            try:
+                names = listdir(found)
+            except OSError:
+                names = []
+            same = [n for n in names if n.casefold() == part.casefold()]
+            found = os.path.join(found, part if part in names or not same else same[0])
+        return found
+
+    for module, name in (
+        (os, "stat"),
+        (os, "lstat"),
+        (os, "access"),
+        (os, "listdir"),
+        (io, "open"),
+    ):
+        real = getattr(module, name)
+
+        def folded(path: Any = ".", *args: Any, _real: Any = real, **kwargs: Any) -> Any:
+            return _real(stored(path), *args, **kwargs)
+
+        monkeypatch.setattr(module, name, folded)
+
+
+OTHER_CASE = {
+    "folder": f"Sources/Snapshots/{LATER}",
+    "file": f"sources/snapshots/Chinook-SQLite{LATER[len(SOURCE) :]}",
+    "ending": f"sources/snapshots/{LATER.removesuffix('.yaml')}.YAML",
+    "all": f"SOURCES/SNAPSHOTS/{LATER.upper()}",
+}
+
+
+@pytest.mark.usefixtures("any_case")
+@pytest.mark.parametrize("command", ["draft", "propose keys", "propose joins"])
+@pytest.mark.parametrize("written", list(OTHER_CASE))
+@pytest.mark.parametrize("relative", [True, False])
+def test_a_given_file_is_held_to_its_name_in_any_letter_case(
+    root: Path, monkeypatch: pytest.MonkeyPatch, command: str, written: str, relative: bool
+) -> None:
+    """The line names the file as the folder holds it, and only the key that disagrees."""
+    stored = _add(root, LATER, f"source: {SOURCE}\n", "source: chinook-ddl\n")
+    monkeypatch.chdir(root)
+    given = Path(OTHER_CASE[written]) if relative else root / OTHER_CASE[written]
+    assert given.samefile(stored)
+    arguments, code = COMMANDS[command]
+    line = _stopped(root, [*arguments, "--snapshot", str(given)], code, LATER)
+    assert f"name: source is 'chinook-ddl', the name says '{SOURCE}' (fix" in line
+
+
+@pytest.mark.usefixtures("any_case")
+@pytest.mark.parametrize("written", list(OTHER_CASE))
+def test_a_given_file_that_agrees_is_used_in_any_letter_case(root: Path, written: str) -> None:
+    _add(root)
+    given = root / OTHER_CASE[written]
+    code, output = _run(root, "draft", "--source", SOURCE, "--snapshot", str(given))
+    assert (code, output) == (0, "11 drafts, 11 written\n")
+
+
+@pytest.mark.usefixtures("any_case")
+def test_a_link_is_held_to_its_own_name_in_any_letter_case(root: Path) -> None:
+    (root / SNAPSHOTS / LATER).symlink_to(root / SNAPSHOTS / GOOD)
+    given = root / OTHER_CASE["all"]
+    line = _stopped(root, ["draft", "--source", SOURCE, "--snapshot", str(given)], 1, LATER)
+    assert "taken_on is '2026-10-23'" in line
+
+
+def test_a_link_from_elsewhere_is_not_held_to_a_name(root: Path, tmp_path: Path) -> None:
+    given = tmp_path / LATER
+    given.symlink_to(root / SNAPSHOTS / GOOD)
+    code, output = _run(root, "draft", "--source", SOURCE, "--snapshot", str(given))
+    assert (code, output) == (0, "11 drafts, 0 written\n")
+
+
+def test_a_given_file_when_the_model_has_no_snapshots(root: Path, tmp_path: Path) -> None:
+    given = tmp_path / LATER
+    shutil.copy(root / SNAPSHOTS / GOOD, given)
+    shutil.rmtree(root / SNAPSHOTS)
+    code, output = _run(root, "draft", "--source", SOURCE, "--snapshot", str(given))
+    assert (code, output) == (0, "11 drafts, 0 written\n")
+
+
 def test_a_given_file_from_elsewhere_may_have_any_name(root: Path, tmp_path: Path) -> None:
     for name in ("anything.yaml", LATER):
         given = tmp_path / name
@@ -260,6 +361,20 @@ def test_the_examples_give_what_they_gave(
 ) -> None:
     code, said = _run(_copy(tmp_path, example), *arguments)
     assert code == 0 and said.startswith(output), said
+
+
+@EVERY
+def test_a_file_that_does_not_read_and_disagrees_is_said_not_to_read(
+    root: Path, command: str
+) -> None:
+    path = _add(root, LATER, f"source: {SOURCE}\n", "source: chinook-ddl\n")
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("taken_on: '2026-12-23'\n", ""), encoding="utf-8")
+    arguments, code = COMMANDS[command]
+    assert _run(root, *arguments) == (
+        code,
+        f"the snapshot {LATER} does not read: taken_on: Field required\n",
+    )
 
 
 def test_a_file_that_does_not_read_is_said_before_one_that_disagrees(root: Path) -> None:

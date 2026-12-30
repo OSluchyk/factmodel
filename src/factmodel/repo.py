@@ -2,6 +2,7 @@
 
 import datetime
 import io
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -378,15 +379,45 @@ def check_snapshot_name(path: Path, snap: Snapshot) -> None:
         )
 
 
+def _is_under(path: Path, folder: Path) -> bool:
+    """Whether the file ``path`` stands in ``folder`` or below it. The folders are compared as the
+    file system knows them, not by their spelling: a volume may take ``Sources`` for
+    ``sources``. The file itself is not followed: a link in the folder stands in the folder."""
+    try:
+        wanted = folder.stat()
+    except OSError:
+        return False
+    parent = path.parent.resolve()
+    for above in (parent, *parent.parents):
+        try:
+            if os.path.samestat(above.stat(), wanted):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _as_stored(path: Path) -> Path:
+    """The path with the file name as its folder holds it: a volume that takes one letter case
+    for the other opens a file by a name it does not have."""
+    try:
+        names = os.listdir(path.parent)
+    except OSError:
+        return path
+    if path.name in names:
+        return path
+    folded = path.name.casefold()
+    return path.with_name(next((n for n in names if n.casefold() == folded), path.name))
+
+
 def snapshot_to_use(root: Path, source_id: str, given: Path | None = None) -> Snapshot:
     """The snapshot a command works on: the file ``given``, or the latest of the source. A file
     under ``sources/snapshots/`` has to agree with its name; one given from elsewhere may have
     any name."""
     path = given or latest_snapshot(root, source_id)
     snap = read_snapshot(path)
-    # the folder of the file, not the file: a link in the folder is a snapshot of the model
-    if path.parent.resolve().is_relative_to((root / "sources" / "snapshots").resolve()):
-        check_snapshot_name(path, snap)
+    if _is_under(path, root / "sources" / "snapshots"):
+        check_snapshot_name(_as_stored(path), snap)
     return snap
 
 

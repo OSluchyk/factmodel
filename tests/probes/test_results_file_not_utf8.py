@@ -9,6 +9,7 @@ from click.testing import Result
 from typer.testing import CliRunner
 
 from factmodel.cli import app
+from factmodel.io.yaml_strict import load
 from tests.probes.helpers import EXPECTED, build_model
 
 HEADER = {
@@ -80,18 +81,22 @@ def test_a_results_file_that_is_not_utf8_is_named_and_nothing_is_written(
 def test_the_file_is_named_by_the_path_as_given(
     model: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    root = tmp_path / "model"
+    shutil.copytree(model, root)
     (tmp_path / "r.jsonl").write_bytes(NOT_UTF8["header"])
     monkeypatch.chdir(tmp_path)
-    done = CliRunner().invoke(app, ["probe", "intake", "--root", str(model), "r.jsonl"])
+    done = CliRunner().invoke(app, ["probe", "intake", "--root", str(root), "r.jsonl"])
     assert done.exit_code == 1
     assert done.stderr == "r.jsonl: not UTF-8 text, so not a results file\n"
 
 
-def test_a_character_outside_ascii_is_taken_as_utf8(model: Path, tmp_path: Path) -> None:
-    done, _, changed = _intake(model, tmp_path, _lines(HEADER, FAILED, MEASURED[1]))
+def test_a_character_outside_ascii_is_read_as_utf8(model: Path, tmp_path: Path) -> None:
+    pin = f"sqlite:caf{E_ACUTE}@2026-10-23"
+    done, _, _ = _intake(model, tmp_path, _lines({**HEADER, "pin": pin}, FAILED, MEASURED[1]))
     assert done.exit_code == 0, done.output
     assert "1 in range, 0 out of range, 1 failed, 0 rejected" in done.stdout
-    assert changed
+    (record,) = (tmp_path / "model" / "evidence" / "probes").glob("*.yaml")
+    assert load(record).data["records"][0]["pin"] == pin
 
 
 def test_a_byte_order_mark_is_utf8_text_and_stays_refused_as_not_json(

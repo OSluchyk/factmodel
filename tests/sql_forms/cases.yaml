@@ -68,29 +68,6 @@
   result: {sqlite: "1.0", postgres: "1.0000000000000000", duckdb: "1.0"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
 
-- name: real-chain-decimal-end
-  kind: query
-  about: >-
-    A chain of REAL values that ends in a decimal; with the first value cast to a double
-    PostgreSQL gave other digits than DuckDB.
-  sql: >-
-    SELECT r / x / CAST(1 AS DECIMAL(10, 2))
-    FROM (SELECT CAST(1000 AS REAL) AS r, CAST(3 AS REAL) AS x) AS t
-  result: {sqlite: "333.3333333333333", postgres: "333.3333435058594", duckdb: "333.3333435058594"}
-  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
-
-- name: real-chain-in-a-condition
-  kind: query
-  about: >-
-    A chain of REAL values that ends in a decimal, in a condition; the other digits lost the
-    row.
-  sql: >-
-    SELECT COUNT(*)
-    FROM (SELECT CAST(1000 AS REAL) AS r, CAST(3 AS REAL) AS x) AS t
-    WHERE r / x / CAST(1 AS DECIMAL(10, 2)) > CAST(333.33334 AS DOUBLE)
-  result: {sqlite: "0", postgres: "1", duckdb: "1"}
-  outcome: {sqlite: empty, postgres: pass, duckdb: pass}
-
 - name: nullif-beside-a-chain
   kind: query
   about: >-
@@ -100,90 +77,367 @@
   result: {sqlite: "2", postgres: "3", duckdb: "3"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
 
+# --- element: SQL that stands inside a layer, over the columns and rows of one entity named item, on
+# the paths render, script, dbt and ossie. It holds a measure, a formula or neither, which counts
+# item.id; the default filters; and under applies the predicate that the measure names, as a text or
+# as the number of a default filter. "export" says what each export does with it: exported, left out,
+# or for dbt also not applied. An element with a filter has no ossie.
+
+- name: or-beside-a-default-filter
+  kind: element
+  about: >-
+    A named predicate with OR beside a default filter; joined to it with no parentheses, it let
+    in a row that the default filter leaves out.
+  columns: {dc: TEXT, oc: TEXT, chg: INTEGER}
+  rows: [["NULL", "NULL", "7"], ["NULL", "'N'", "0"], ["'N'", "NULL", "11"], ["'-'", "'N'", "0"]]
+  measure:
+    aggregation: sum
+    expression: "item.chg"
+  default_filters:
+    - "item.dc IS NULL"
+  applies: "item.oc = 'N' OR item.oc IS NULL"
+  result: {sqlite: "7", postgres: "7", duckdb: "7"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: exported}
+
+- name: literal-that-looks-like-a-field
+  kind: element
+  about: "A quoted text that looks like a qualified field; it was rewritten as if it were one."
+  columns: {a: TEXT}
+  rows: [["'item.a'"], ["'x'"]]
+  applies: "item.a <> 'item.a'"
+  result: {sqlite: "1", postgres: "1", duckdb: "1"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: exported}
+
+- name: function-named-with-the-entity
+  kind: element
+  about: >-
+    A function called with the name of the entity before it; the name of the function was taken
+    for a field and replaced by one.
+  columns: {a: TEXT}
+  rows: [["'x'"], ["NULL"]]
+  applies: "item.f(item.a) IS NULL"
+  result:
+    sqlite: "error OperationalError"
+    postgres: "error 3F000"
+    duckdb: "error CatalogException"
+  outcome: {sqlite: error, postgres: error, duckdb: error}
+  export: {dbt: exported}
+
+- name: function-named-with-the-entity-in-a-default-filter
+  kind: element
+  about: >-
+    A function called with the name of the entity, in a default filter that no measure names;
+    the function was taken for a field, and the export ended with an error.
+  columns: {a: TEXT}
+  rows: [["'x'"], ["NULL"]]
+  default_filters:
+    - "item.trim(item.a) IS NULL"
+  result:
+    sqlite: "error OperationalError"
+    postgres: "error 3F000"
+    duckdb: "error BinderException"
+  outcome: {sqlite: error, postgres: error, duckdb: error}
+  export: {dbt: exported}
+
+- name: instr-beside-or
+  kind: element
+  about: "INSTR beside OR; it was written as STR_POSITION, which SQLite does not have."
+  columns: {c: TEXT}
+  rows: [["'N'"], ["NULL"], ["'-'"]]
+  applies: "instr(item.c, 'N') = 1 OR item.c IS NULL"
+  result: {sqlite: "2", postgres: "2", duckdb: "2"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: exported}
+  marks:
+    - path: dbt
+      engine: postgres
+      gives: "error 42883"
+      reason: >-
+        The filter keeps INSTR as the layer has it, and PostgreSQL has no such function.
+
+- name: template-mark-in-a-literal
+  kind: element
+  about: "A quoted text that holds a template mark; it is text and no template."
+  columns: {a: TEXT}
+  rows: [["'{{ area }}'"], ["'x'"]]
+  applies: "item.a <> '{{ area }}'"
+  result: {sqlite: "1", postgres: "1", duckdb: "1"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: not applied}
+
+- name: template-mark-in-a-default-filter-that-is-named
+  kind: element
+  about: >-
+    A template mark in a quoted text of a default filter that the measure also names; a note
+    said that the predicate is not applied, and the filter of the metric still held it.
+  columns: {a: TEXT}
+  rows: [["'{{ area }}'"], ["'x'"]]
+  default_filters:
+    - "item.a <> '{{ area }}'"
+  applies: {default_filter: 1}
+  result: {sqlite: "1", postgres: "1", duckdb: "1"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: not applied}
+
 - name: floor-of-divide-multiply
-  kind: query
+  kind: element
   about: >-
     A division multiplied back under FLOOR; a quotient held as a decimal falls just below the
     whole number.
-  sql: "SELECT SUM(FLOOR(a / b * b)) FROM (SELECT 1 AS a, 3 AS b) AS t"
+  columns: {a: INTEGER, b: INTEGER}
+  rows: [["1", "3"]]
+  measure:
+    aggregation: sum
+    expression: "FLOOR(item.a / item.b * item.b)"
   result: {sqlite: "1.0", postgres: "1.0", duckdb: "1.0"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: exported, ossie: exported}
+  marks:
+    - path: ossie
+      engine: sqlite
+      gives: "0"
+      reason: >-
+        The text divides the whole numbers as the engine does, which drops the fraction.
+    - path: ossie
+      engine: postgres
+      gives: "0.0"
+      reason: >-
+        The text divides the whole numbers as the engine does, which drops the fraction.
+
+- name: ceil-of-a-division
+  kind: element
+  about: >-
+    A division multiplied by a whole number under CEIL; a quotient held as a decimal came out
+    just above the whole number, and CEIL gave one more.
+  columns: {q: INTEGER, p: INTEGER}
+  rows: [["2", "3"], ["3", "2"], ["2", "5"]]
+  measure:
+    aggregation: sum
+    expression: "CEIL(item.q / item.p * 3)"
+  result: {sqlite: "9.0", postgres: "9.0", duckdb: "9.0"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: exported, ossie: exported}
+  marks:
+    - path: ossie
+      engine: sqlite
+      gives: "3"
+      reason: >-
+        The text divides the whole numbers as the engine does, which drops the fraction.
+    - path: ossie
+      engine: postgres
+      gives: "3.0"
+      reason: >-
+        The text divides the whole numbers as the engine does, which drops the fraction.
+
+- name: floor-of-a-ratio-of-aggregates
+  kind: element
+  about: >-
+    A ratio of two aggregates, multiplied under FLOOR in a formula; held as a decimal it came
+    out just below the whole number, and FLOOR gave one less.
+  columns: {q: INTEGER, p: INTEGER}
+  rows: [["2", "3"], ["3", "2"], ["2", "5"]]
+  formula: "FLOOR(SUM(item.q) / COUNT(item.id) * 3)"
+  result: {sqlite: "7.0", postgres: "7.0", duckdb: "7.0"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: exported, ossie: exported}
+  marks:
+    - path: ossie
+      engine: sqlite
+      gives: "6"
+      reason: >-
+        The text divides the whole numbers as the engine does, which drops the fraction.
+    - path: ossie
+      engine: postgres
+      gives: "6.0"
+      reason: >-
+        The text divides the whole numbers as the engine does, which drops the fraction.
+
+- name: ceil-of-a-division-in-a-condition
+  kind: element
+  about: >-
+    A division multiplied by a whole number under CEIL, in a default filter; a quotient held as
+    a decimal let in a row that the layer leaves out.
+  columns: {q: INTEGER, p: INTEGER}
+  rows: [["2", "3"], ["3", "2"], ["2", "5"]]
+  measure:
+    aggregation: sum
+    expression: "item.q * item.p"
+  default_filters:
+    - "CEIL(item.q / item.p * 3) > 2"
+  result: {sqlite: "6", postgres: "6", duckdb: "6"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: exported}
+
+- name: field-named-like-an-export-mark
+  kind: element
+  about: >-
+    A field with the name that an export used as a mark in its own work; the export took the
+    field for its mark and ended with an error.
+  columns: {factmodel_one: INTEGER, b: INTEGER}
+  rows: [["2", "3"], ["3", "2"], ["2", "5"]]
+  default_filters:
+    - "item.factmodel_one / item.b > 0.5"
+  result: {sqlite: "2", postgres: "2", duckdb: "2"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: exported}
+
+- name: chain-ending-in-a-decimal-cast
+  kind: element
+  about: >-
+    A chain of divisions that ends in a decimal, less a number close to it and made large; a
+    chain made a double gave another number than the layer on PostgreSQL.
+  columns: {a: INTEGER, b: INTEGER}
+  rows: [["1", "1"]]
+  measure:
+    aggregation: sum
+    expression: "(item.a / item.b / CAST(10 AS DECIMAL) * 3 - 0.3) * 10000000000000000"
+  result: {sqlite: "0.5551115123125783", postgres: "0E-20", duckdb: "0.5551115123125783"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: left out, ossie: exported}
+  marks:
+    - path: ossie
+      engine: sqlite
+      gives: "-3000000000000000.0"
+      reason: >-
+        SQLite has no decimal, so the chain divides whole numbers there and drops the fraction.
 
 - name: field-chain-then-remainder
-  kind: query
+  kind: element
   about: >-
     A remainder of a chain of fields that ends in a decimal; a chain made a double left
     PostgreSQL with no operator for %.
-  sql: "SELECT SUM(a / b / CAST(2 AS DECIMAL) % 2) FROM (SELECT 4 AS a, 2 AS b) AS t"
+  columns: {a: INTEGER, b: INTEGER}
+  rows: [["4", "2"]]
+  measure:
+    aggregation: sum
+    expression: "item.a / item.b / CAST(2 AS DECIMAL) % 2"
   result: {sqlite: "1.0", postgres: "1.00000000000000000000", duckdb: "1.0"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: left out, ossie: exported}
 
 - name: greatest-of-a-real
-  kind: query
+  kind: element
   about: >-
     A REAL inside GREATEST, divided and multiplied back under FLOOR; made a double it gave 28 on
     DuckDB in place of 29.
-  sql: >-
-    SELECT SUM(FLOOR(GREATEST(p, 0) / 100 * 100))
-    FROM (SELECT CAST(29 AS REAL) AS p) AS t
+  columns: {p: REAL}
+  rows: [["29"]]
+  measure:
+    aggregation: sum
+    expression: "FLOOR(GREATEST(item.p, 0) / 100 * 100)"
   result: {sqlite: "28.0", postgres: "28.0", duckdb: "29.0"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: exported, ossie: exported}
+  marks:
+    - path: ossie
+      engine: sqlite
+      gives: "error OperationalError"
+      reason: >-
+        The text keeps GREATEST, and SQLite has no such function.
 
 - name: greatest-of-a-real-in-a-condition
-  kind: query
+  kind: element
   about: >-
     A REAL inside GREATEST, divided and multiplied back in a condition; made a double it lost
     the row on DuckDB.
-  sql: >-
-    SELECT COUNT(*)
-    FROM (SELECT CAST(29 AS REAL) AS p) AS t
-    WHERE FLOOR(GREATEST(p, 0) / 100 * 100) > 28.5
+  columns: {p: REAL}
+  rows: [["29"]]
+  default_filters:
+    - "FLOOR(GREATEST(item.p, 0) / 100 * 100) > 28.5"
   result: {sqlite: "0", postgres: "0", duckdb: "1"}
   outcome: {sqlite: empty, postgres: empty, duckdb: pass}
+  export: {dbt: exported}
 
 - name: round-called-with-its-schema
-  kind: query
+  kind: element
   about: >-
     A function called with its schema, which a rule for the plain name did not see; PostgreSQL
     runs it as it stands, and no engine runs the rendered text.
-  sql: >-
-    SELECT SUM(pg_catalog.round(a / b, 2))
-    FROM (SELECT 1 AS a, CAST(2 AS DECIMAL(18, 2)) AS b) AS t
+  columns: {a: INTEGER, b: "DECIMAL(18, 2)"}
+  rows: [["1", "2"]]
+  measure:
+    aggregation: sum
+    expression: "pg_catalog.round(item.a / item.b, 2)"
   result:
     sqlite: "error OperationalError"
     postgres: "error 42883"
     duckdb: "error BinderException"
   outcome: {sqlite: error, postgres: error, duckdb: error}
+  export: {dbt: left out, ossie: exported}
+  marks:
+    - path: ossie
+      engine: postgres
+      gives: "0.50"
+      reason: >-
+        PostgreSQL has a function of that name and schema, so the exported text runs where the
+        rendered layer is an error.
 
-- name: instr-beside-or
-  kind: query
-  about: "INSTR beside OR; it was written as STR_POSITION, which SQLite does not have."
-  sql: >-
-    SELECT COUNT(*)
-    FROM (SELECT 'N' AS c UNION ALL SELECT NULL UNION ALL SELECT '-') AS q
-    WHERE instr(q.c, 'N') = 1 OR q.c IS NULL
-  result: {sqlite: "2", postgres: "2", duckdb: "2"}
-  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+- name: round-called-with-its-schema-in-a-formula
+  kind: element
+  about: >-
+    A function called with its schema, inside an aggregate of a formula; a rule for the plain
+    name did not see it, and PostgreSQL did not run the exported text.
+  columns: {a: INTEGER, b: "DECIMAL(18, 2)"}
+  rows: [["1", "2"]]
+  formula: "SUM(pg_catalog.round(item.a / item.b, 2)) * 2"
+  result:
+    sqlite: "error OperationalError"
+    postgres: "error 42883"
+    duckdb: "error BinderException"
+  outcome: {sqlite: error, postgres: error, duckdb: error}
+  export: {dbt: left out, ossie: exported}
+  marks:
+    - path: ossie
+      engine: postgres
+      gives: "1.00"
+      reason: >-
+        PostgreSQL has a function of that name and schema, so the exported text runs where the
+        rendered layer is an error.
 
-- name: literal-that-looks-like-a-field
-  kind: query
-  about: "A quoted text that looks like a qualified field; it was rewritten as if it were one."
-  sql: >-
-    SELECT COUNT(*)
-    FROM (SELECT 'q.a' AS a UNION ALL SELECT 'x') AS q
-    WHERE q.a <> 'q.a'
-  result: {sqlite: "1", postgres: "1", duckdb: "1"}
-  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+- name: round-called-with-its-schema-in-a-condition
+  kind: element
+  about: >-
+    A function called with its schema, in a default filter; a rule for the plain name did not
+    see it, and PostgreSQL did not run the exported filter.
+  columns: {a: INTEGER, b: "DECIMAL(18, 2)"}
+  rows: [["1", "2"]]
+  default_filters:
+    - "pg_catalog.round(item.a / item.b, 2) > 0.3"
+  result:
+    sqlite: "error OperationalError"
+    postgres: "error 42883"
+    duckdb: "error BinderException"
+  outcome: {sqlite: error, postgres: error, duckdb: error}
+  export: {dbt: left out}
 
-- name: template-mark-in-a-literal
-  kind: query
-  about: "A quoted text that holds a template mark; it is text and no template."
-  sql: >-
-    SELECT COUNT(*)
-    FROM (SELECT '{{ area }}' AS a UNION ALL SELECT 'x') AS q
-    WHERE q.a <> '{{ area }}'
-  result: {sqlite: "1", postgres: "1", duckdb: "1"}
+- name: real-chain-decimal-end
+  kind: element
+  about: >-
+    A chain of REAL values that ends in a decimal; with the first value cast to a double
+    PostgreSQL gave other digits than DuckDB.
+  columns: {r: REAL, x: REAL}
+  rows: [["1000", "3"]]
+  measure:
+    aggregation: sum
+    expression: "item.r / item.x / CAST(1 AS DECIMAL(10, 2))"
+  result: {sqlite: "333.3333333333333", postgres: "333.3333435058594", duckdb: "333.3333435058594"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: left out, ossie: exported}
+
+- name: real-chain-in-a-condition
+  kind: element
+  about: >-
+    A chain of REAL values that ends in a decimal, in a condition; the other digits lost the
+    row.
+  columns: {r: REAL, x: REAL}
+  rows: [["1000", "3"]]
+  default_filters:
+    - "item.r / item.x / CAST(1 AS DECIMAL(10, 2)) > CAST(333.33334 AS DOUBLE)"
+  result: {sqlite: "0", postgres: "1", duckdb: "1"}
+  outcome: {sqlite: empty, postgres: pass, duckdb: pass}
+  export: {dbt: left out}
 
 # --- pair: a consumer and a reference, on the path script
 

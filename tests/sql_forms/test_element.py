@@ -1,0 +1,430 @@
+"""An ``element`` of the shared set of SQL forms: the reader refuses one that could go wrong in
+silence, and ``exports.py`` sees each way in which the file of an export can be wrong. The entries
+here are the test's own; ``test_sql_forms.py`` alone reads the file of the set."""
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from ruamel.yaml import YAML
+
+from factmodel.export import Export, dbt, ossie
+from factmodel.model.loader import load_model
+from tests.sql_forms import exports, reader
+from tests.sql_forms.reader import Case, Check, Element, Exported, Mark, Outcomes
+
+ENTRY = """
+- name: one-element
+  kind: element
+  about: "A sum."
+  columns: {a: INTEGER, b: "DECIMAL(18, 2)", c: TEXT}
+  rows:
+    - ["1", "-2.50", "'it''s'"]
+    - ["NULL", "+3", "NULL"]
+  measure: {aggregation: sum, expression: "item.a / item.b"}
+  default_filters:
+    - "item.a > 0 OR item.a IS NULL"
+    - "item.c <> '-- no comment'"
+  applies: "item.b < 1"
+  result: {sqlite: "-0.4", postgres: "-0.4", duckdb: "-0.4"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  export: {dbt: exported}
+  marks:
+    - {path: dbt, engine: postgres, gives: "0", reason: "It drops the fraction."}
+"""
+MEASURE = 'measure: {aggregation: sum, expression: "item.a / item.b"}'
+FILTERS = """  default_filters:
+    - "item.a > 0 OR item.a IS NULL"
+    - "item.c <> '-- no comment'"
+"""
+APPLIES = 'applies: "item.b < 1"'
+MARK = 'gives: "0"'
+
+
+def _changed(*changes: tuple[str, str]) -> str:
+    text = ENTRY
+    for old, new in changes:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    return text
+
+
+def _case(*changes: tuple[str, str]) -> Case:
+    (case,), problems = reader.read(_changed(*changes))
+    assert not problems
+    return case
+
+
+def _element(*changes: tuple[str, str]) -> Element:
+    element = _case(*changes).element
+    assert element is not None
+    return element
+
+
+BARE = ((FILTERS, ""), (f"  {APPLIES}\n", ""), ("dbt: exported", "dbt: exported, ossie: exported"))
+
+
+def test_an_entry_becomes_its_statement_and_its_checks() -> None:
+    case = _case()
+    assert case.consumer == case.reference
+    assert case.consumer == (
+        "SELECT SUM(item.a / item.b) FROM ("
+        "SELECT CAST(1 AS INTEGER) AS id, CAST(1 AS INTEGER) AS a, "
+        "CAST(-2.50 AS DECIMAL(18, 2)) AS b, CAST('it''s' AS TEXT) AS c UNION ALL "
+        "SELECT CAST(2 AS INTEGER) AS id, CAST(NULL AS INTEGER) AS a, "
+        "CAST(+3 AS DECIMAL(18, 2)) AS b, CAST(NULL AS TEXT) AS c) AS item "
+        "WHERE (item.a > 0 OR item.a IS NULL) AND (item.c <> '-- no comment') AND (item.b < 1)"
+    )
+    held = Exported("exported", "-0.4")
+    assert case.checks[:2] == (
+        Check("render", "sqlite", "-0.4"),
+        Check("render", "postgres", "-0.4"),
+    )
+    assert case.checks[3] == Check("script", "sqlite", Outcomes("pass", "pass"))
+    mark = Mark(Exported("exported", "0"), "It drops the fraction.")
+    assert case.checks[6:] == (Check("dbt", "postgres", held, mark), Check("dbt", "duckdb", held))
+
+
+def test_an_element_with_no_filter_goes_through_both_exports() -> None:
+    case = _case(*BARE)
+    assert [(c.path, c.engine) for c in case.checks[6:]] == [
+        ("dbt", "postgres"),
+        ("dbt", "duckdb"),
+        ("ossie", "sqlite"),
+        ("ossie", "postgres"),
+        ("ossie", "duckdb"),
+    ]
+
+
+def test_a_formula_stands_as_it_is_and_no_measure_counts_the_rows() -> None:
+    formula = _case(*BARE, (MEASURE, 'formula: "SUM(item.a) / 2"'))
+    assert formula.consumer.startswith("SELECT SUM(item.a) / 2 FROM (")
+    count = _case(*BARE, (f"  {MEASURE}\n", ""))
+    assert count.consumer.startswith("SELECT COUNT(item.id) FROM (")
+
+
+def test_a_named_default_filter_is_one_condition() -> None:
+    element = _element((APPLIES, "applies: {default_filter: 2}"))
+    assert element.applies == "item.c <> '-- no comment'"
+    assert element.conditions == element.filters and len(element.filters) == 2
+    assert element.without_named().conditions == ("item.a > 0 OR item.a IS NULL",)
+    named = _element()
+    assert len(named.conditions) == 3
+    assert named.without_named().conditions == named.filters
+
+
+def _refused(*changes: tuple[str, str]) -> str:
+    cases, problems = reader.read(_changed(*changes))
+    assert not cases
+    (problem,) = problems
+    assert problem.startswith("entry 1 (one-element)")
+    return problem
+
+
+EXPRESSION = '"item.a / item.b"'
+ROW = """["1", "-2.50", "'it''s'"]"""
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "said"),
+    [
+        (MEASURE, f"{MEASURE}\n  sql: 'SELECT 1'", "unknown key sql"),
+        ("{a: INTEGER", "{id: INTEGER", "the column 'id'"),
+        ("{a: INTEGER", "{seen_on: INTEGER", "the column 'seen_on'"),
+        ("{a: INTEGER", "{A: INTEGER", "the column 'A'"),
+        ("{a: INTEGER", "{_a: INTEGER", "the column '_a'"),
+        ("{a: INTEGER", "{b: INTEGER", "a key stands twice"),
+        ("{a: INTEGER", "{sqlform_a: INTEGER", "starts the ids of the test"),
+        ("a: INTEGER", "a: DATE", "the type of a is 'DATE'"),
+        ("a: INTEGER", "a: INTEGER) AS x, CAST(1 AS INTEGER", "the type of a"),
+        ("DECIMAL(18, 2)", "DECIMAL(18, x)", "the type of b"),
+        (f"\n    - {ROW}\n", " []\n    #", "it has no row"),
+        (ROW, '["1", "2"]', "row 1 has 2 values for 3 columns"),
+        (ROW, '["1", "2", "3", "4"]', "row 1 has 4 values for 3 columns"),
+        (ROW, '"1, 2, 3"', "row 1 is no list"),
+        ('["1", ', "[29, ", "write it in quotes or as a block"),
+        ('["1", ', "[null, ", "write it in quotes or as a block"),
+        ('["1", ', '["1 + 1", ', "row 1 has '1 + 1'"),
+        ('["1", ', "[\"'a' || 'b'\", ", "row 1 has"),
+        ('["1", ', '["--1", ', "row 1 has '--1'"),
+        ('["1", ', "[\"'sqlform_value'\", ", "starts the ids of the test"),
+        (MEASURE, f"{MEASURE}\n  formula: 'SUM(item.a)'", "a measure and a formula"),
+        ("aggregation: sum", "aggregation: count_distinct", "the aggregation is 'count_distinct'"),
+        ("aggregation: sum", "aggregation: none", "the aggregation is 'none'"),
+        (EXPRESSION, "item.a", "write it in quotes or as a block"),
+        (EXPRESSION, '"item.a +"', "does not parse"),
+        (EXPRESSION, '"item.a, item.b"', "does not parse"),
+        (EXPRESSION, '"item.a) + (item.b"', "does not parse"),
+        (EXPRESSION, '""', "is empty or has a comment"),
+        (EXPRESSION, '"item.a; item.b"', "is not one expression"),
+        (EXPRESSION, '"item.a;"', "is not one expression"),
+        (EXPRESSION, '"item.a AS x"', "is not one expression"),
+        (EXPRESSION, '"SELECT item.a"', "is not one expression"),
+        (EXPRESSION, '"item.a -- b"', "has a comment"),
+        (EXPRESSION, '"item.a /* b */"', "has a comment"),
+        (EXPRESSION, '"/* b */ item.a"', "has a comment"),
+        (EXPRESSION, '"other.a"', "reads other.a"),
+        (EXPRESSION, '"x.item.a"', "reads x.item.a"),
+        (EXPRESSION, '"a"', "reads a,"),
+        (EXPRESSION, '"item.z"', "reads item.z"),
+        (EXPRESSION, '"item.seen_on"', "reads item.seen_on"),
+        (EXPRESSION, '"item.*"', "reads item.*"),
+        (EXPRESSION, '"1 / 2"', "reads no field"),
+        (EXPRESSION, "\"item.a || 'SQLFORM_'\"", "starts the ids of the test"),
+        ('"item.b < 1"', '"item.b < 1 -- c"', "applies is empty or has a comment"),
+        ('"item.b < 1"', '"item.b IN (SELECT a FROM pg_class)"', "reads a,"),
+        ('"item.b < 1"', '"item.b IN (SELECT 1 FROM pg_class)"', "reads pg_class"),
+        ('"item.b < 1"', '"item.b IN pg_class"', "reads pg_class"),
+        ('"item.b < 1"', "{default_filter: 0}", "is '0', not one of 1, 2"),
+        ('"item.b < 1"', "{default_filter: 3}", "is '3', not one of 1, 2"),
+        ('"item.b < 1"', "{filter: 1}", "applies lacks default_filter"),
+        ('"item.a > 0 OR item.a IS NULL"', '"a > 0"', "default filter 1 reads a,"),
+        (FILTERS, '  default_filters: "item.a > 0"\n', "default_filters is no list"),
+        ('sqlite: "-0.4", ', "", "result lacks sqlite"),
+        ("{sqlite: pass, ", "{", "outcome lacks sqlite"),
+        ("{dbt: exported}", "{}", "export lacks dbt"),
+        ("dbt: exported", "dbt: written", "export.dbt is 'written'"),
+        ("dbt: exported", "dbt: exported, ossie: exported", "unknown key ossie"),
+        ("path: dbt, engine: postgres", "path: dbt, engine: sqlite", "this case has not"),
+        (MARK, 'gives: "-0.40"', "gives what the case holds"),
+        (MARK, 'gives: "exported"', "is not a written result"),
+        (MARK, "gives: 0", "write it in quotes or as a block"),
+        (MARK, 'gives: "not applied, gives x"', "is not a written result"),
+    ],
+)
+def test_an_element_that_is_refused(old: str, new: str, said: str) -> None:
+    assert said in _refused((old, new))
+
+
+def test_the_states_that_an_element_can_have() -> None:
+    no_named = (f"  {APPLIES}\n", "")
+    not_applied = ("dbt: exported", "dbt: not applied")
+    assert "export.dbt is 'not applied'" in _refused(no_named, not_applied)
+    assert "export lacks ossie" in _refused(*BARE[:2])
+    ossie_too = ("dbt: exported", "dbt: exported, ossie: not applied")
+    assert "export.ossie is 'not applied'" in _refused(*BARE[:2], ossie_too)
+    # each says what the case holds
+    assert "what the case holds" in _refused(not_applied, (MARK, "gives: not applied"))
+    left_out = ("dbt: exported", "dbt: left out")
+    assert "what the case holds" in _refused(left_out, (MARK, "gives: left out"))
+
+
+@pytest.mark.parametrize(
+    ("text", "gives"),
+    [
+        ("left out", Exported("left out")),
+        ("not applied", Exported("not applied")),
+        ('"not applied, gives 2"', Exported("not applied", "2")),
+        *((fault, Exported(fault)) for fault in reader.FAULTS),
+    ],
+)
+def test_what_a_mark_of_an_export_can_give(text: str, gives: Exported) -> None:
+    (check,) = [c for c in _case((MARK, f"gives: {text}")).checks if c.mark]
+    assert check.mark is not None and check.mark.gives == gives
+
+
+# --- the file of an export ---------------------------------------------------------------------
+
+COLUMNS = (("a", "INTEGER"), ("b", "INTEGER"))
+ROWS = (("1", "2"), ("4", "NULL"), ("6", "3"))
+SUM = Element(COLUMNS, ROWS, "sum", "item.a")
+FORMULA = Element(COLUMNS, ROWS, "none", "SUM(item.a) + MAX(item.b) + LENGTH('sqlform_part_1')")
+FILTERED = Element(COLUMNS, ROWS, "sum", "item.a", ("item.b > 1",))
+NAMED = Element(COLUMNS, ROWS, "sum", "item.a", ("item.b > 1",), "item.a > 1")
+WITHOUT = "{{ Dimension('item__item_b') }} > 1"  # the filter of NAMED without its predicate
+NOTE = "metric sqlform_value: the predicate of sqlform_named is not applied, because of a reason"
+Change = Callable[[Any, list[str]], None]
+
+
+def _given(
+    element: Element, target: str, change: Change, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    """What the check sees on DuckDB when the export writes a file that ``change`` has edited."""
+    module: Any = {"dbt": dbt, "ossie": ossie}[target]
+    real = module.export
+
+    def export(*given: Any) -> Export:
+        out: Export = real(*given)
+        ((name, text),) = out.files.items()
+        document = YAML(typ="safe", pure=True).load(text)
+        change(document, out.warnings)
+        out.files[name] = exports.yaml_of(document)
+        return out
+
+    monkeypatch.setattr(module, "export", export)
+    return str(exports.BY_TARGET[target](element, "duckdb", folder))
+
+
+def _metric(document: Any) -> Any:
+    (metric,) = [m for m in document["metrics"] if m["label"] == "sqlform_value"]
+    return metric
+
+
+def _measure(document: Any) -> Any:
+    return document["semantic_models"][0]["measures"][0]
+
+
+def _nothing(document: Any, notes: list[str]) -> None:
+    pass
+
+
+def _no_metric(document: Any, notes: list[str]) -> None:
+    document["metrics"] = []
+
+
+def _no_metric_with_a_note(document: Any, notes: list[str]) -> None:
+    document["metrics"] = []
+    notes.append("measure sqlform_value: not exported: why")
+
+
+def _note_of_another(document: Any, notes: list[str]) -> None:
+    document["metrics"] = []
+    notes.append("measure sqlform_value_2: not exported: why")
+
+
+def _entity_in_the_measure(document: Any, notes: list[str]) -> None:
+    _measure(document)["expr"] = "item.a"
+
+
+def _other_aggregate(document: Any, notes: list[str]) -> None:
+    _measure(document)["agg"] = "max"
+
+
+def _no_dimensions(document: Any, notes: list[str]) -> None:
+    document["semantic_models"][0]["dimensions"] = []
+
+
+def _bare_filter(document: Any, notes: list[str]) -> None:
+    _metric(document)["filter"] = "b > 1"
+
+
+def _no_filter(document: Any, notes: list[str]) -> None:
+    del _metric(document)["filter"]
+
+
+def _template(document: Any, notes: list[str]) -> None:
+    _metric(document)["filter"] += " AND 'x' <> '{{ x }}'"
+
+
+def _metric_that_is_not_there(document: Any, notes: list[str]) -> None:
+    document["metrics"] = [m for m in document["metrics"] if m["label"] != "sqlform_part_2"]
+
+
+def _column_in_the_formula(document: Any, notes: list[str]) -> None:
+    _metric(document)["type_params"]["expr"] += " + MAX(a)"
+
+
+def _one_filter_of_two(document: Any, notes: list[str]) -> None:
+    document["metrics"][0]["filter"] = WITHOUT
+
+
+def _dropped_with_no_note(document: Any, notes: list[str]) -> None:
+    _metric(document)["filter"] = WITHOUT
+
+
+def _not_applied(document: Any, notes: list[str]) -> None:
+    if _metric(document)["filter"] != WITHOUT:  # the export of the element with its predicate
+        _metric(document)["filter"] = WITHOUT
+        notes.append(NOTE)
+
+
+def _not_applied_with_another_filter(document: Any, notes: list[str]) -> None:
+    if _metric(document)["filter"] != WITHOUT:
+        _metric(document)["filter"] = WITHOUT.replace("1", "2")
+        notes.append(NOTE)
+
+
+def _not_applied_with_another_measure(document: Any, notes: list[str]) -> None:
+    if _metric(document)["filter"] != WITHOUT:
+        _not_applied(document, notes)
+        _measure(document)["expr"] = "a * 2"
+
+
+@pytest.mark.parametrize(
+    ("element", "change", "given"),
+    [
+        (SUM, _nothing, "11"),
+        (FORMULA, _nothing, "28"),
+        (FILTERED, _nothing, "7"),
+        (NAMED, _nothing, "6"),
+        (SUM, _no_metric, reader.NO_NOTE),
+        (SUM, _note_of_another, reader.NO_NOTE),
+        (SUM, _no_metric_with_a_note, "left out"),
+        (SUM, _entity_in_the_measure, "error BinderException"),
+        (SUM, _other_aggregate, "6"),
+        (FILTERED, _no_dimensions, reader.UNKNOWN_DIMENSION),
+        (FILTERED, _bare_filter, reader.NO_DIMENSION),
+        (FILTERED, _no_filter, reader.NO_DIMENSION),
+        (FILTERED, _template, reader.TEMPLATE_MARK),
+        (FORMULA, _metric_that_is_not_there, reader.UNKNOWN_METRIC),
+        (FORMULA, _column_in_the_formula, reader.UNKNOWN_METRIC),
+        (FORMULA, _one_filter_of_two, reader.TWO_FILTERS),
+        (NAMED, _dropped_with_no_note, "7"),
+        (NAMED, _not_applied, "not applied"),
+        (NAMED, _not_applied_with_another_filter, reader.ANOTHER_FILTER),
+        (NAMED, _not_applied_with_another_measure, "not applied, gives 14"),
+    ],
+)
+def test_what_the_check_of_dbt_sees(
+    element: Element, change: Change, given: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _given(element, "dbt", change, tmp_path, monkeypatch) == given
+
+
+def _second_dialect(document: Any, notes: list[str]) -> None:
+    texts = document["semantic_model"][0]["metrics"][0]["expression"]["dialects"]
+    texts.append({"dialect": "SNOWFLAKE", "expression": "1"})
+
+
+def _another_dialect(document: Any, notes: list[str]) -> None:
+    metric = document["semantic_model"][0]["metrics"][0]
+    metric["expression"]["dialects"][0]["dialect"] = "SNOWFLAKE"
+
+
+def _no_ossie_metric(document: Any, notes: list[str]) -> None:
+    document["semantic_model"][0]["metrics"] = []
+
+
+@pytest.mark.parametrize(
+    ("element", "change", "given"),
+    [
+        (SUM, _nothing, "11"),
+        (FORMULA, _nothing, "28"),
+        (SUM, _second_dialect, reader.OTHER_DIALECTS),
+        (SUM, _another_dialect, reader.OTHER_DIALECTS),
+        (SUM, _no_ossie_metric, reader.NO_NOTE),
+    ],
+)
+def test_what_the_check_of_ossie_sees(
+    element: Element, change: Change, given: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _given(element, "ossie", change, tmp_path, monkeypatch) == given
+
+
+@pytest.mark.parametrize("target", ["dbt", "ossie"])
+def test_an_export_that_ends_with_an_error(
+    target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fails(document: Any, notes: list[str]) -> None:
+        raise KeyError("a")
+
+    given = _given(SUM, target, fails, tmp_path, monkeypatch)
+    assert given == f"{reader.EXPORT_FAILS}: KeyError('a')"
+
+
+def test_a_result_is_held_by_its_value() -> None:
+    given = exports.Given("exported", [(7.0,)])
+    assert given.is_as("duckdb", Exported("exported", "7"))
+    assert not given.is_as("duckdb", Exported("exported", "8"))
+    assert not given.is_as("duckdb", Exported("not applied", "7"))
+    assert not given.is_as("duckdb", Exported("left out"))
+    assert exports.Given("left out").is_as("duckdb", Exported("left out"))
+
+
+def test_the_model_holds_the_text_of_the_case(tmp_path: Path) -> None:
+    text = "item.c <> 'a\t\\ \u00e9\U0001f600 # : ''x'''"
+    element = Element((("c", "TEXT"),), (("'x'",),), filters=(text,))
+    exports._write_model(tmp_path, element)
+    layer = load_model(tmp_path).layers["forms"]
+    assert layer.concepts is not None and layer.concepts[0].predicate == text

@@ -6,7 +6,11 @@ A case is one entry. Its kind says which paths of factmodel take it:
 
 - ``query``, one statement whose rows stand in the statement: ``render`` and ``script``, on the
   three engines;
-- ``pair``, a consumer and a reference: ``script``, on the engines the case names.
+- ``pair``, a consumer and a reference: ``script``, on the engines the case names;
+- ``element``, a measure, a formula or a predicate of a layer over the columns and rows of one
+  entity: ``render`` and ``script`` as a query, with the statement of ``statement_of``, and the
+  two exports, ``dbt`` on PostgreSQL and DuckDB and ``ossie`` on the three engines. An Ossie
+  metric has no filter, so ``ossie`` takes only an element with none.
 
 One case on one path on one engine is a check.
 """
@@ -25,11 +29,28 @@ from sqlglot.errors import SqlglotError
 
 from tests import engines
 
-RENDER, SCRIPT = "render", "script"
-PATHS = (RENDER, SCRIPT)
+RENDER, SCRIPT, DBT, OSSIE = "render", "script", "dbt", "ossie"
+PATHS = (RENDER, SCRIPT, DBT, OSSIE)
+EXPORTS = {DBT: (engines.POSTGRES, engines.DUCKDB), OSSIE: engines.ENGINES}
 OUTCOMES = ("pass", "fail", "error", "empty")
 MODES = ("same_rows", "same_count")
 SIDES = ("local", "script")
+
+# What an export makes of an element: its text is in the file, the file has no metric for it and a
+# note says so, or the metric is there and a note says that the named predicate is not applied.
+EXPORTED, LEFT_OUT, NOT_APPLIED = "exported", "left out", "not applied"
+# What an export may never give, whatever the case holds. Only a mark names one.
+FAULTS = (
+    EXPORT_FAILS := "the export fails",
+    NO_NOTE := "left out with no note",
+    UNKNOWN_DIMENSION := "the filter names a dimension that the file does not have",
+    UNKNOWN_METRIC := "the formula reads a metric that the file does not have",
+    TWO_FILTERS := "the formula reads metrics with different filters",
+    TEMPLATE_MARK := "a template mark is left in the filter",
+    NO_DIMENSION := "the filter names no dimension",
+    ANOTHER_FILTER := "the filter is another one than without the named predicate",
+    OTHER_DIALECTS := "the text is not under ANSI_SQL alone",
+)
 
 
 class Refused(Exception):
@@ -51,7 +72,46 @@ class Outcomes:
         return f"local {self.local}, script {self.script}"
 
 
-Held = str | Outcomes
+@dataclass(frozen=True)
+class Exported:
+    """What an export makes of an element: a state or a fault, and the result of the text where
+    the case or a mark holds one."""
+
+    state: str
+    result: str | None = None
+
+    def __str__(self) -> str:
+        if self.result is None:
+            return self.state
+        return self.result if self.state == EXPORTED else f"{self.state}, gives {self.result}"
+
+
+Held = str | Outcomes | Exported
+
+
+@dataclass(frozen=True)
+class Element:
+    """SQL that stands inside a layer, over the fields of the entity ``item``. An element with
+    neither a measure nor a formula counts ``item.id``. ``named`` is the place in ``filters`` of
+    the predicate the measure names, where that is a default filter."""
+
+    columns: tuple[tuple[str, str], ...]
+    rows: tuple[tuple[str, ...], ...]
+    aggregation: str = "count"
+    expression: str = "item.id"
+    filters: tuple[str, ...] = ()
+    applies: str | None = None
+    named: int | None = None
+
+    @property
+    def conditions(self) -> tuple[str, ...]:
+        own = self.applies is not None and self.named is None
+        return (*self.filters, self.applies) if own and self.applies else self.filters
+
+    def without_named(self) -> "Element":
+        """The element with no named predicate, which is then no default filter either."""
+        filters = tuple(f for at, f in enumerate(self.filters) if at != self.named)
+        return replace(self, filters=filters, applies=None, named=None)
 
 
 @dataclass(frozen=True)
@@ -79,6 +139,7 @@ class Case:
     mode: str
     expect: str | None
     checks: tuple[Check, ...]
+    element: Element | None = None
 
 
 # --- the parts of an entry ---------------------------------------------------------------------
@@ -220,6 +281,153 @@ def _statement(value: object, what: str) -> str:
     return sql
 
 
+# --- an element --------------------------------------------------------------------------------
+
+ENTITY = "item"
+KEY, TIME = "id", "seen_on"  # the fields that the entity of every element has beside its columns
+AGGREGATIONS = {"sum": "SUM", "count": "COUNT", "avg": "AVG", "min": "MIN", "max": "MAX"}
+FORMULA = "none"  # the aggregation of a formula
+OWN = "sqlform_"  # starts each id that the test gives a measure or a concept
+
+_COLUMN = re.compile(r"[a-z][a-z0-9_]*")
+_TYPE = re.compile(r"INTEGER|TEXT|REAL|DOUBLE|DECIMAL(\([1-9][0-9]*(, ?[0-9]+)?\))?")
+_LITERAL = re.compile(r"NULL|'([^']|'')*'|[+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")
+
+
+def rows_of(element: Element) -> str:
+    """The rows as one query: the key, which counts them from 1, and the columns."""
+    names = [(KEY, "INTEGER"), *element.columns]
+    return " UNION ALL ".join(
+        "SELECT "
+        + ", ".join(
+            f"CAST({value} AS {kind}) AS {name}"
+            for (name, kind), value in zip(names, (str(number), *row), strict=True)
+        )
+        for number, row in enumerate(element.rows, start=1)
+    )
+
+
+def statement_of(element: Element) -> str:
+    """What the element says in a layer, as one query over its rows."""
+    text = element.expression
+    if element.aggregation != FORMULA:
+        text = f"{AGGREGATIONS[element.aggregation]}({text})"
+    where = " AND ".join(f"({condition})" for condition in element.conditions)
+    sql = f"SELECT {text} FROM ({rows_of(element)}) AS {ENTITY}"
+    return f"{sql} WHERE {where}" if where else sql
+
+
+def _list(value: object, what: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise Refused(f"{what} is no list")
+    return value
+
+
+def _not_own(text: str, what: str) -> str:
+    if OWN in text.lower():
+        raise Refused(f"{what} holds {OWN!r}, which starts the ids of the test")
+    return text
+
+
+def _columns(value: object) -> tuple[tuple[str, str], ...]:
+    if not isinstance(value, Mapping):
+        raise Refused("columns is no mapping of names to types")
+    for name, kind in value.items():
+        if not _COLUMN.fullmatch(name) or name in (KEY, TIME):
+            raise Refused(f"the column {name!r} is no lower-case name, or the entity has it")
+        if not isinstance(kind, str) or not _TYPE.fullmatch(kind):
+            raise Refused(f"the type of {name} is {kind!r}, which the set does not have")
+        _not_own(name, "the name of a column")
+    return tuple((name, str(kind)) for name, kind in value.items())
+
+
+def _rows(value: object, width: int) -> tuple[tuple[str, ...], ...]:
+    rows = []
+    for number, row in enumerate(_list(value, "rows"), start=1):
+        what = f"row {number}"
+        cells = [_quoted(cell, f"a value of {what}") for cell in _list(row, what)]
+        if len(cells) != width:
+            raise Refused(f"{what} has {len(cells)} values for {width} columns")
+        for cell in cells:
+            if not _LITERAL.fullmatch(_not_own(cell, what)):
+                raise Refused(f"{what} has {cell!r}, which is no number, text in quotes or NULL")
+        rows.append(tuple(cells))
+    if not rows:
+        raise Refused("it has no row")
+    return tuple(rows)
+
+
+def _expression(value: object, what: str, columns: Set[str]) -> str:
+    """One expression over the fields of the entity, each written with the name of the entity."""
+    sql = _not_own(_quoted(value, what), what)
+    try:
+        tokens = sqlglot.tokenize(sql)
+        trees = sqlglot.parse(sql)
+    except SqlglotError as error:
+        raise Refused(f"{what} does not parse") from error
+    if any(token.comments for token in tokens) or not tokens:
+        raise Refused(f"{what} is empty or has a comment")
+    tree = trees[0]
+    if (
+        len(trees) != 1
+        or not isinstance(tree, exp.Condition | exp.Subquery)
+        or any(token.token_type == TokenType.SEMICOLON for token in tokens)
+    ):
+        raise Refused(f"{what} is not one expression")
+    fields = list(tree.find_all(exp.Column))
+    for field in fields:
+        if field.table != ENTITY or field.args.get("db") or field.name not in columns:
+            raise Refused(f"{what} reads {field.sql()}, which is no {ENTITY}.<column> of the case")
+    if not fields:
+        raise Refused(f"{what} reads no field")
+    return sql
+
+
+def _element(entry: Any) -> Element:
+    columns = _columns(entry["columns"])
+    fields = {KEY, *(name for name, _ in columns)}
+    rows = _rows(entry["rows"], len(columns))
+    aggregation, expression = "count", f"{ENTITY}.{KEY}"
+    if "measure" in entry and "formula" in entry:
+        raise Refused("it has a measure and a formula")
+    if "measure" in entry:
+        measure = _keys(entry["measure"], "measure", {"aggregation", "expression"})
+        words = tuple(AGGREGATIONS)
+        aggregation = _word(measure["aggregation"], "the aggregation", words)
+        expression = _expression(measure["expression"], "the expression", fields)
+    elif "formula" in entry:
+        aggregation, expression = FORMULA, _expression(entry["formula"], "the formula", fields)
+    filters = tuple(
+        _expression(one, f"default filter {number}", fields)
+        for number, one in enumerate(_list(entry.get("default_filters", []), "default_filters"), 1)
+    )
+    applies, named = entry.get("applies"), None
+    if isinstance(applies, Mapping):
+        place = _keys(applies, "applies", {"default_filter"})["default_filter"]
+        places = tuple(str(number) for number in range(1, len(filters) + 1))
+        named = places.index(_word(place, "the default filter that applies names", places))
+        applies = filters[named]
+    elif "applies" in entry:
+        applies = _expression(applies, "applies", fields)
+    return Element(columns, rows, aggregation, expression, filters, applies, named)
+
+
+def _states(value: object, element: Element, results: list[Any]) -> Iterator[Check]:
+    """The checks of the two exports."""
+    takes = {DBT} if element.conditions else {DBT, OSSIE}
+    states = _keys(value, "export", takes)
+    for target in (DBT, OSSIE):
+        if target not in takes:
+            continue
+        words: tuple[str, ...] = (EXPORTED, LEFT_OUT)
+        if target == DBT and element.applies is not None:
+            words = (*words, NOT_APPLIED)
+        state = _word(states[target], f"export.{target}", words)
+        for engine, result in results:
+            if engine in EXPORTS[target]:
+                yield Check(target, engine, Exported(state, result if state == EXPORTED else None))
+
+
 # --- an entry ----------------------------------------------------------------------------------
 
 
@@ -249,6 +457,27 @@ def _pair_outcomes(value: object) -> Iterator[tuple[str, Outcomes]]:
         yield engine, held
 
 
+def _gives_exported(check: Check, held: Exported, value: object) -> Exported:
+    """A state or a fault, or the result of the text on the engine. ``not applied, gives <result>``
+    is the text of a metric without the named predicate that gives another number than the layer
+    does without it."""
+    word = str(value)
+    if word in (LEFT_OUT, NOT_APPLIED, *FAULTS):
+        gives = Exported(word)
+    elif word.startswith(start := f"{NOT_APPLIED}, gives "):
+        text = _quoted(value, "gives").removeprefix(start)
+        return Exported(NOT_APPLIED, _result(check.engine, text, "gives"))
+    else:
+        gives = Exported(EXPORTED, _result(check.engine, value, "gives"))
+    if gives.state == held.state and (
+        gives.result is None
+        or held.result is None
+        or engines.same(check.engine, gives.result, engines.read(check.engine, held.result))
+    ):
+        raise Refused("a mark gives what the case holds")
+    return gives
+
+
 def _gives(check: Check, value: object) -> Held:
     """What a mark says the code gives; for the outcomes it may name one of the two sides."""
     if isinstance(check.held, str):
@@ -256,6 +485,8 @@ def _gives(check: Check, value: object) -> Held:
         if engines.same(check.engine, text, engines.read(check.engine, check.held)):
             raise Refused("a mark gives what the case holds")
         return text
+    if isinstance(check.held, Exported):
+        return _gives_exported(check, check.held, value)
     sides = _keys(value, "gives", set(), set(SIDES))
     named = {side: _word(sides[side], f"gives.{side}", OUTCOMES) for side in sides}
     gives = replace(check.held, **named)
@@ -284,6 +515,7 @@ def _marked(checks: list[Check], marks: object) -> tuple[Check, ...]:
 
 NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 COMMON = {"name", "kind", "about"}
+PARTS = {"measure", "formula", "default_filters", "applies"}
 
 
 def _case(entry: Any) -> Case:
@@ -294,14 +526,24 @@ def _case(entry: Any) -> Case:
     if not isinstance(name, str) or not NAME.fullmatch(name) or len(name) > 64:
         raise Refused("its name is not lower-case words joined by hyphens, 64 characters at most")
     checks: list[Check]
-    if _word(entry.get("kind"), "kind", ("query", "pair")) == "query":
-        _keys(entry, "it", COMMON | {"sql", "result", "outcome"}, {"marks"})
-        consumer = reference = _statement(entry["sql"], "sql")
+    element = None
+    kind = _word(entry.get("kind"), "kind", ("query", "pair", "element"))
+    if kind != "pair":
+        if kind == "query":
+            _keys(entry, "it", COMMON | {"sql", "result", "outcome"}, {"marks"})
+            consumer = reference = _statement(entry["sql"], "sql")
+        else:
+            needed = {"columns", "rows", "result", "outcome", "export"}
+            _keys(entry, "it", COMMON | needed, PARTS | {"marks"})
+            element = _element(entry)
+            consumer = reference = _statement(statement_of(element), "the statement of it")
         mode, expect = "same_rows", None
         results = _by_engine(entry["result"], "result", _result)
         outcomes = _by_engine(entry["outcome"], "outcome", _same_outcome)
         checks = [Check(RENDER, engine, held) for engine, held in results]
         checks += [Check(SCRIPT, engine, held) for engine, held in outcomes]
+        if element is not None:
+            checks += _states(entry["export"], element, results)
     else:
         needed = {"consumer", "reference", "mode", "outcomes"}
         _keys(entry, "it", COMMON | needed, {"expect", "marks"})
@@ -312,7 +554,7 @@ def _case(entry: Any) -> Case:
         checks = [Check(SCRIPT, engine, held) for engine, held in _pair_outcomes(entry["outcomes"])]
     _sentence(entry["about"], "about")
     marked = _marked(checks, entry.get("marks", []))
-    return Case(str(name), consumer, reference, mode, expect, marked)
+    return Case(str(name), consumer, reference, mode, expect, marked, element)
 
 
 _TAGS = {ScalarNode: "str", SequenceNode: "seq", MappingNode: "map"}

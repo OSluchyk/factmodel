@@ -9,15 +9,17 @@ how a result is written. The paths:
 2. ``script``: the statements as one corpus item. The local run and the output of the script,
    run by its shell, each give the outcome the case holds. An item that always passes stands
    beside it, so a shell that runs nothing is no ``error`` of the form.
+3. ``dbt`` and ``ossie``: SQL that stands inside a layer, written by ``fact export`` for that
+   target (``exports.py``). The text of the file, run as plain SQL, gives the result of path 1 on
+   the same engine, or the element is left out with a note. A dbt metric may also stay without the
+   predicate its measure names, when a note says so.
 
 A check that the code does not meet today carries a mark in its entry. It fails as soon as the
 code gives anything but what the mark says: the right answer too, so that the change that repairs
 the form takes the mark off.
 """
 
-import json
 import os
-import re
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -30,8 +32,8 @@ from ruamel.yaml import YAML
 from factmodel.equivalence import compare, harness
 from factmodel.model.loader import load_model
 from tests import engines
-from tests.sql_forms import reader
-from tests.sql_forms.reader import RENDER, SCRIPT, Case, Check, Outcomes
+from tests.sql_forms import exports, reader
+from tests.sql_forms.reader import DBT, OSSIE, RENDER, SCRIPT, Case, Check, Outcomes
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = ROOT / "fixtures" / "hard-cases" / "layer-minimal"
@@ -64,12 +66,17 @@ def _needs(check: Check) -> list[pytest.MarkDecorator]:
     return needs
 
 
-def _checks(path: str) -> list[Any]:
+def _checks(*paths: str) -> list[Any]:
     return [
-        pytest.param(case, check, marks=_needs(check), id=f"{case.name}-{check.engine}")
+        pytest.param(
+            case,
+            check,
+            marks=_needs(check),
+            id="-".join([case.name, *([check.path] if len(paths) > 1 else []), check.engine]),
+        )
         for case in CASES
         for check in case.checks
-        if check.path == path
+        if check.path in paths
     ]
 
 
@@ -160,10 +167,7 @@ def _model(root: Path, case: Case, engine: str) -> None:
     control = {**item, "id": CONTROL, "request": {"sql": "SELECT 1"}, "reference": "SELECT 1"}
     control.pop("expect", None)
     for one in (item, control):
-        # JSON is YAML but for a character outside the first plane or a control character
-        text = json.dumps(one, ensure_ascii=False)
-        text = re.sub(r"[^\x20-\x7e]", lambda c: f"\\U{ord(c[0]):08X}", text)
-        (corpus / f"{one['id']}.yaml").write_text(text, encoding="utf-8")
+        (corpus / f"{one['id']}.yaml").write_text(exports.yaml_of(one), encoding="utf-8")
 
 
 def _outcome(result: harness.RunResult, name: str) -> str:
@@ -246,3 +250,13 @@ def test_the_path_of_a_check_needs_no_quotes(
     said = (tmp_path / "log").read_text(encoding="utf-8").splitlines()
     assert said == [str(folder), "1", "empty.sqlite"]
     assert {path.name for path in tmp_path.iterdir()} == {"bin", "log", folder.name}
+
+
+# --- path 3: the two exports --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("case", "check"), _checks(DBT, OSSIE))
+def test_path_3_export(case: Case, check: Check, tmp_path: Path) -> None:
+    assert case.element is not None
+    given = exports.BY_TARGET[check.path](case.element, check.engine, tmp_path)
+    _judge(case, check, given, lambda held: given.is_as(check.engine, held))

@@ -10,14 +10,15 @@ Standard views read by every flavour: ``TABLES``, ``COLUMNS`` (required), ``TABL
 extra files its engine has; engines without a flavour use ``generic``. Whether a key is enforced
 is the engine's value: the views do not say whether it was switched off (D-028).
 
-The files may carry a catalog column (``table_catalog``, ``constraint_catalog``), and the printed
-queries of every flavour but BigQuery select it. A snapshot names an object without its catalog, so the read keeps one. The
-catalogs of an export are those that ``TABLES`` and ``COLUMNS`` name in the schema that is read;
-the key views are not asked, as an engine may write another name there. A location such as
-``db.s`` names the catalog ``db``: rows of the other catalogs are left out, and an export that
-holds other catalogs only stops the read. When the location names no catalog, two catalogs stop
-the read. Files without the column are read as one catalog. The BigQuery flavour does not look at
-the catalog: its queries name the project and the dataset.
+The files may carry a catalog column (``table_catalog``, ``constraint_catalog``), and the
+printed queries of every flavour but BigQuery select it. A snapshot names an object without its
+catalog, so the read keeps one. The catalogs of an export are those that ``TABLES`` and
+``COLUMNS`` name in the schema that is read; the key views are not asked, as an engine may
+write another name there. A location such as ``db.s`` names the catalog ``db``: rows of the
+other catalogs are left out, and an export that holds other catalogs only stops the read. When
+the location names no catalog, two catalogs stop the read. Files without the column are read as
+one catalog. The BigQuery flavour does not look at the catalog: its queries name the project
+and the dataset.
 
 The ``table_type`` of a ``TABLES`` row, in any letter case, gives the object type:
 

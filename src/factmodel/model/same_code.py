@@ -19,6 +19,7 @@ from sqlglot import exp
 
 # how the code of the child stands to that of the parent, besides "equal"
 _OTHER = ("below", "above", "child null", "parent null")
+_TWO_CODES = ("equal", "below", "above")
 
 
 class _Name(Enum):
@@ -33,6 +34,8 @@ _CHILD, _PARENT, _UNKNOWN = _Name.CHILD, _Name.PARENT, _Name.UNKNOWN
 # a constant is its text in SQL: one text is one value, and two texts may be the same value
 _Value = _Name | str | bool | None
 _Values = frozenset[_Value]
+# a part of an AND: the values it may have for each way in which two codes can stand
+_Part = dict[str, _Values]
 _COMPARISONS = (
     exp.EQ
     | exp.NEQ
@@ -72,28 +75,22 @@ def _only_equal(condition: exp.Expr) -> bool:
     )
 
 
-def _meets_itself(branch: list[exp.Expr]) -> bool:
+def _meets_itself(branch: list[_Part]) -> bool:
     """Whether the parts together join every code to itself, or can join a code to itself and no
     two different codes.
 
     A filter beside the equality is not weighed: whether the data holds a code that passes it, on
     both ends, is not known. That a null meets a code too, as in ``COALESCE(c.x, 'US') = p.x``,
     changes nothing for the codes; with ``c.x IS NULL`` beside it no code meets itself."""
-
-    def truth(state: str) -> _Values:
-        return _all(_truth(part, state) for part in branch)
-
-    equal = truth("equal")
-    return equal == {True} or (
-        True in equal and True not in truth("below") and True not in truth("above")
-    )
+    equal, below, above = (_all(part[state] for part in branch) for state in _TWO_CODES)
+    return equal == {True} or (True in equal and True not in below and True not in above)
 
 
 def _ends(node: exp.Expr) -> frozenset[str]:
     return frozenset(column.table for column in node.find_all(exp.Column))
 
 
-def _branches(node: exp.Expr, negated: bool) -> list[list[exp.Expr]]:
+def _branches(node: exp.Expr, negated: bool) -> list[list[_Part]]:
     """The branches of the ``OR``, each a list of the parts of its ``AND``, with every ``NOT``
     moved to the parts. A filter of one end is one part, whatever it holds."""
     node = node.unnest()
@@ -110,7 +107,8 @@ def _branches(node: exp.Expr, negated: bool) -> list[list[exp.Expr]]:
                 return [
                     [part for branch in chosen for part in branch] for chosen in product(*inner)
                 ]
-    return [[exp.Not(this=node.copy()) if negated else node]]
+    truths = {state: _truth(node, state) for state in _TWO_CODES}
+    return [[{state: _not(truth) for state, truth in truths.items()} if negated else truths]]
 
 
 def _parts(node: exp.Expr, connector: type[exp.Connector]) -> list[exp.Expr]:
@@ -257,11 +255,21 @@ def _equal_one(a: _Value, b: _Value, state: str) -> _Values:
         return _ANY_TRUTH
     if isinstance(a, _Name) and isinstance(b, _Name):
         return frozenset({a is b or state == "equal"})
-    if isinstance(a, bool) and isinstance(b, bool):
-        return frozenset({a is b})
-    if a == b or (a is True and b == "1") or (a == "1" and b is True):
+    if isinstance(a, bool) or isinstance(b, bool):
+        a, b = (str(int(v)) if isinstance(v, bool) else v for v in (a, b))
+    if a == b:
         return frozenset({True})
-    return frozenset({True, False})
+    return frozenset({False}) if _differ(str(a), str(b)) else frozenset({True, False})
+
+
+def _differ(a: str, b: str) -> bool:
+    """Whether two constants, each as its text in SQL, differ on every engine and in every
+    collation: two whole numbers, or two words of plain letters that differ in more than case."""
+    if a.isdecimal() and b.isdecimal():
+        return max(len(a), len(b)) < 10 and int(a) != int(b)
+    words = [text[1:-1] for text in (a, b) if text.startswith("'")]
+    plain = len(words) == 2 and all(word.isascii() and word.isalpha() for word in words)
+    return plain and words[0].lower() != words[1].lower()
 
 
 def _below_one(a: _Value, b: _Value, state: str) -> _Values:

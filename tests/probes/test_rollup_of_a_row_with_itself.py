@@ -378,6 +378,7 @@ COMPUTED_CODE = [
 ]
 # an equality that is not found: the probe is written, as VOCABULARY.md says
 NOT_FOUND = [
+    ("a.code >= b.code AND a.code <> '99'", "b"),
     ("((a.code = b.code OR substr(a.code, 1, 2) = b.code) AND length(a.code) > 0) IS TRUE", "b"),
     ("(a.code = 'US' AND b.code = 'US') OR substr(a.code, 1, 2) = b.code", "b"),
     ("UPPER(a.code) = b.code", "b"),
@@ -405,6 +406,10 @@ def test_a_filter_does_not_hide_a_parent_among_its_children(filters: str) -> Non
     assert joins.not_one_field(f"{beside} AND {filters}", "a", "b") == ITSELF
     in_a_branch = f"(a.code = b.code AND {filters}) OR substr(a.code, 1, 2) = b.code"
     assert joins.not_one_field(in_a_branch, "a", "b") == ITSELF
+    for as_value in ("THEN 'Y' ELSE 'N' END = 'Y'", "THEN 1 ELSE 0 END = 1"):
+        told = f"CASE WHEN a.code = b.code {as_value} AND {filters}"
+        assert joins.not_one_field(told, "a", "b") == ITSELF
+    assert joins.not_one_field(f"(a.code = b.code) = 1 AND {filters}", "a", "b") == ITSELF
     with_null = "COALESCE(a.code, 'US') = b.code OR substr(a.code, 1, 2) = b.code"
     assert joins.not_one_field(f"({with_null}) AND {filters}", "a", "b") == ITSELF
     listed = f"b.code IN (a.code, substr(a.code, 1, 2)) AND {filters}"
@@ -435,6 +440,10 @@ def test_many_combinations_are_not_taken_apart() -> None:
         return f"(a.code = b.code OR {some})"
 
     two = "{0} AND {0} AND a.code <> '99'"
+    # a long filter is read once, not for each of them
+    codes = ", ".join(f"'{n:05}'" for n in range(1000))
+    listed = f"{two.format(beside(40))} AND a.code NOT IN ({codes})"
+    assert joins.not_one_field(listed, "a", "b") == ITSELF
     assert joins.not_one_field(two.format(beside(40)), "a", "b") == ITSELF
     assert joins.not_one_field(two.format(beside(50)), "a", "b") is None
     assert joins.not_one_field(f"{two.format(beside(50))} AND a.code = b.code", "a", "b") == ITSELF

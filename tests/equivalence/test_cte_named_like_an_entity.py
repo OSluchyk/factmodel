@@ -1,0 +1,183 @@
+"""A query that names its own CTE like an entity runs as it is written: the name is the CTE where
+the CTE is visible, and the table of the entity elsewhere."""
+
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import psycopg
+import pytest
+
+from factmodel.equivalence import compare, harness
+from factmodel.model.loader import load_model
+from tests.engines import DUCKDB, PG_DSN, POSTGRES, SQLITE
+from tests.equivalence.test_harness import DAY, TOTAL, _model, _outcomes, _run
+
+# Table e holds x = 1, 2, 3 and table f holds y = 10. They stand in a schema, so no CTE can stand
+# for a physical name. Each form: the query, and the rows it returns as written.
+FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
+    "F1-final-read": ("WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM e", [(7,)]),
+    "F2-own-body": ("WITH e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM e", [(5,)]),
+    "F3-own-body-alias": (
+        "WITH e AS (SELECT * FROM e AS t WHERE t.x > 1) SELECT SUM(q.x) FROM e AS q",
+        [(5,)],
+    ),
+    "F4-recursive": (
+        "WITH RECURSIVE e AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE x < 5) "
+        "SELECT SUM(x) FROM e",
+        [(15,)],
+    ),
+    "F5-later-body": (
+        "WITH e AS (SELECT 7 AS x), a AS (SELECT * FROM e) SELECT SUM(x) FROM a",
+        [(7,)],
+    ),
+    "F6-subquery": ("WITH e AS (SELECT 7 AS x) SELECT (SELECT SUM(x) FROM e)", [(7,)]),
+    "F7-join-exists": (
+        "WITH e AS (SELECT 7 AS x) SELECT SUM(f.y) FROM f JOIN e ON e.x < f.y "
+        "WHERE EXISTS (SELECT 1 FROM e WHERE e.x = 7)",
+        [(10,)],
+    ),
+    "F8-set-operation": (
+        "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT x FROM e UNION ALL SELECT x FROM e",
+        [(2,), (2,), (3,), (3,)],
+    ),
+    "F9-with-of-subquery": (
+        "SELECT (SELECT SUM(x) FROM (WITH e AS (SELECT 7 AS x) SELECT x FROM e) AS s) "
+        "+ (SELECT SUM(x) FROM e)",
+        [(13,)],
+    ),
+    "F10-with-in-body": (
+        "WITH a AS (WITH e AS (SELECT 7 AS x) SELECT x FROM e) "
+        "SELECT (SELECT SUM(x) FROM a) + (SELECT SUM(x) FROM e)",
+        [(13,)],
+    ),
+    "F11-other-entity": (
+        "WITH f AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM f",
+        [(5,)],
+    ),
+    "C1-no-with": ("SELECT SUM(x) FROM e", [(6,)]),
+    "C2-other-name": ("WITH a AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM a", [(5,)]),
+    "C3-written-later": (
+        "WITH a AS (SELECT * FROM e), e AS (SELECT 7 AS x) SELECT SUM(x) FROM a",
+        [(6,)],
+    ),
+    "C4-written-later-recursive": (
+        "WITH RECURSIVE a AS (SELECT * FROM e), e AS (SELECT 7 AS x) SELECT SUM(x) FROM a",
+        [(6,)],
+    ),
+    "C5-other-case": ("WITH E AS (SELECT 7 AS x) SELECT SUM(x) FROM e", [(6,)]),
+    "C6-schema-written": ("WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM main.e", [(6,)]),
+}
+TEXTS = {
+    "F1-final-read": 'WITH "e" AS (SELECT 7 AS "x") SELECT SUM("x") FROM "e"',
+    "F2-own-body": 'WITH "e" AS (SELECT * FROM "main"."e" AS "e" WHERE "x" > 1) '
+    'SELECT SUM("x") FROM "e"',
+    "F4-recursive": 'WITH RECURSIVE "e" AS (SELECT 1 AS "x" UNION ALL SELECT "x" + 1 FROM "e" '
+    'WHERE "x" < 5) SELECT SUM("x") FROM "e"',
+}
+# where the tables stand; those of a test on PostgreSQL are temporary
+SCHEMAS = {SQLITE: "main", DUCKDB: "main", POSTGRES: "pg_temp"}
+ON_POSTGRES = pytest.param(
+    POSTGRES, marks=pytest.mark.skipif(not PG_DSN, reason="FACT_PG_DSN is not set")
+)
+# SQLite refuses a CTE that reads a table of its own name with no schema
+CIRCULAR = {"F2-own-body", "F3-own-body-alias", "F8-set-operation"}
+
+
+def _rows(engine: str, sql: str, tables: dict[str, str]) -> list[tuple[Any, ...]]:
+    schema = SCHEMAS[engine]
+    conn: Any
+    if engine == SQLITE:
+        conn = sqlite3.connect(":memory:")
+    elif engine == DUCKDB:
+        conn = duckdb.connect()
+    else:
+        conn = psycopg.connect(PG_DSN or "")
+    try:
+        conn.execute(f"CREATE TABLE {schema}.e (x INTEGER)")
+        conn.execute(f"INSERT INTO {schema}.e VALUES (1), (2), (3)")
+        conn.execute(f"CREATE TABLE {schema}.f (y INTEGER)")
+        conn.execute(f"INSERT INTO {schema}.f VALUES (10)")
+        text = compare.render(compare.bind(sql.replace("main.", f"{schema}."), tables), engine)
+        return sorted(tuple(row) for row in conn.execute(text).fetchall())
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
+@pytest.mark.parametrize("form", FORMS)
+def test_a_query_reads_its_cte_where_it_is_visible(form: str, engine: str) -> None:
+    sql, rows = FORMS[form]
+    schema = SCHEMAS[engine]
+    assert _rows(engine, sql, {"e": f"{schema}.e", "f": f"{schema}.f"}) == rows
+
+
+@pytest.mark.parametrize("form", TEXTS)
+def test_the_name_of_a_cte_stays_as_it_is_written(form: str) -> None:
+    tree = compare.bind(FORMS[form][0], {"e": "main.e", "f": "main.f"})
+    assert compare.render(tree, "sqlite") == TEXTS[form]
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
+@pytest.mark.parametrize(
+    "form", [form for form in FORMS if form.startswith("F") and form not in CIRCULAR]
+)
+def test_a_physical_name_that_equals_the_entity_id(form: str, engine: str) -> None:
+    sql, rows = FORMS[form]
+    assert _rows(engine, sql, {"e": "e", "f": "f"}) == rows
+
+
+def _with_a_filter_in_the_cte(tmp_path: Path) -> tuple[Path, str]:
+    """The toy model, its table named otherwise than the entity, and one reference that filters
+    the entity in a CTE of the same name."""
+    root, url = _model(tmp_path)
+    entity = root / "physical" / "entities" / "employment.yaml"
+    text = entity.read_text(encoding="utf-8")
+    assert "physical_name: employment\n" in text
+    text = text.replace("physical_name: employment\n", "physical_name: job_counts\n")
+    entity.write_text(text, encoding="utf-8")
+    with sqlite3.connect(tmp_path / "stats.db") as conn:
+        conn.execute("ALTER TABLE employment RENAME TO job_counts")
+    path = root / "semantic" / "employment" / "corpus" / "total-2024.yaml"
+    item = json.loads(path.read_text(encoding="utf-8"))
+    filtered = "WITH employment AS (SELECT * FROM employment WHERE industry_code = 'I1') "
+    item["reference"] = filtered + TOTAL.format(year=2024)
+    path.write_text(json.dumps(item), encoding="utf-8")
+    return root, url
+
+
+@pytest.mark.skipif(shutil.which("sqlite3") is None, reason="sqlite3 CLI not installed")
+def test_the_script_asks_the_same_query_as_the_local_run(tmp_path: Path) -> None:
+    root, url = _with_a_filter_in_the_cte(tmp_path)
+    asked = {
+        "count-2025": "pass",
+        "filter-a1": "pass",
+        "total-2024": "fail",
+        "total-2025": "pass",
+    }
+    assert _outcomes(_run(root, url)) == asked
+    script = tmp_path / "eq.sh"
+    script.write_text(
+        harness.script(root, load_model(root), "employment", "sqlite"), encoding="utf-8"
+    )
+    env = {**os.environ, "SQLITE_DB": str(tmp_path / "stats.db")}
+    done = subprocess.run(
+        ["bash", str(script)], env=env, capture_output=True, text=True, check=True
+    )
+    results = tmp_path / "results.jsonl"
+    results.write_text(done.stdout, encoding="utf-8")
+    owner = harness.from_results(
+        root,
+        load_model(root),
+        "employment",
+        results,
+        source="stats-db",
+        dialect="sqlite",
+        ran_on=DAY,
+    )
+    assert _outcomes(owner) == asked

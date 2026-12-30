@@ -9,14 +9,20 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
+from factmodel.equivalence.by_role import cte_of
+
 
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
-    """Parse neutral SQL and replace each table named by an entity id with its physical name."""
+    """Parse neutral SQL and replace each table named by an entity id with its physical name. A
+    name that the query gives to a CTE is no table where that CTE is visible (``cte_of``), and
+    stays as it is written."""
     tree = sqlglot.parse_one(sql)
     for table in tree.find_all(exp.Table):
         entity = table.name
         physical = tables.get(entity)
         if physical is None or table.args.get("db") is not None:
+            continue
+        if cte_of(table) is not None:
             continue
         parts = physical.split(".")
         table.set("this", exp.to_identifier(parts[-1]))

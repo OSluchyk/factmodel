@@ -116,13 +116,14 @@ def flavour(engine: str | None) -> ModuleType:
 
 def _text(path: Path) -> str:
     """The text of a view file: UTF-8, with or without a byte order mark. Left in place, the mark
-    would be part of the name of the first CSV column. The codec ``utf-8-sig`` is not used: it
-    reads a file that holds only a part of the mark as an empty one."""
+    would be part of the name of the first CSV column. Opened with the codec ``utf-8-sig``, a file
+    that holds only a part of the mark would read as an empty one."""
     return path.read_bytes().removeprefix(BOM_UTF8).decode("utf-8")
 
 
 def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
-    """Read the views present in ``folder``; keys of every row are lowercased."""
+    """Read the views present in ``folder``, each a CSV or JSON file in UTF-8, with or without a
+    byte order mark; keys of every row are lowercased."""
     if not folder.is_dir():
         raise AdapterError(f"export folder {folder} does not exist")
     files = {p.stem.upper(): p for p in folder.iterdir() if p.suffix.lower() in (".csv", ".json")}

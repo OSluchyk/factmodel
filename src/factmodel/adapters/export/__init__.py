@@ -75,6 +75,7 @@ STANDARD_VIEWS = (
     "REFERENTIAL_CONSTRAINTS",
 )
 REQUIRED_VIEWS = ("TABLES", "COLUMNS")
+CATALOG_COLUMNS = ("table_catalog", "constraint_catalog")
 # extensions: the foreign keys the views list that the snapshot does not hold
 KEYS_NOT_READ = "keys_not_read"
 OBJECT_TYPES = {
@@ -110,6 +111,18 @@ def flavour(engine: str | None) -> ModuleType:
     return import_module("factmodel.adapters.export.flavours.generic")
 
 
+def _csv_rows(path: Path) -> list[dict[str, Any]]:
+    """The rows of a CSV file. A byte order mark, as in "CSV UTF-8" of Excel, hides the name of
+    the first column. It is taken off a catalog column only: an export whose first column is
+    another one, as in the queries of an earlier version and of BigQuery, reads as it did."""
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        if (reader.fieldnames or [""])[0].lower() in CATALOG_COLUMNS:
+            return list(reader)
+    with path.open(newline="", encoding="utf-8") as handle:
+        return list(csv.DictReader(handle))
+
+
 def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
     """Read the views present in ``folder``; keys of every row are lowercased."""
     if not folder.is_dir():
@@ -125,9 +138,7 @@ def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
             if not isinstance(data, list):
                 raise AdapterError(f"{path}: expected a JSON array of rows")
         else:
-            # a byte order mark, as in "CSV UTF-8" of Excel, would hide the first column
-            with path.open(newline="", encoding="utf-8-sig") as handle:
-                data = list(csv.DictReader(handle))
+            data = _csv_rows(path)
         rows[view] = [{str(k).lower(): v for k, v in row.items()} for row in data]
     missing = [view for view in REQUIRED_VIEWS if view not in rows]
     if missing:
@@ -185,7 +196,7 @@ def _one_catalog(rows: Rows, source: Source) -> Rows:
     # a key row that names no catalog of the export says nothing (ClickHouse writes ``def``)
     others = held - {catalog}
     return {
-        view: [r for r in items if _schema(r, "table_catalog", "constraint_catalog") not in others]
+        view: [r for r in items if _schema(r, *CATALOG_COLUMNS) not in others]
         for view, items in rows.items()
     }
 
@@ -395,15 +406,16 @@ class ExportAdapter:
         module = flavour(source.engine)
         queries: Mapping[str, str] = module.export_queries(source)
         catalog = catalog_of(source) if module.READS_CATALOG else None
-        told = [f"-- Run the queries in a session that reads the catalog {catalog}."]
         lines = [
             f"-- Export for source {source.id} (engine {source.engine or 'generic'}).",
-            *(told if catalog else []),
             "-- Run each query and save its result in one folder as <VIEW>.csv (with a header",
             "-- row) or <VIEW>.json (an array of objects). Then:",
             f"--   fact snapshot --source {source.id} --from-export <folder>",
             "",
         ]
+        if catalog:
+            # quoted as Python does, so a name with a line break stays on the comment line
+            lines.insert(1, f"-- Run the queries in a session that reads the catalog {catalog!r}.")
         for view, sql in queries.items():
             lines += [f"-- {view}", sql.rstrip(";") + ";", ""]
         return "\n".join(lines)

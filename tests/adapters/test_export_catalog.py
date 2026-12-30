@@ -153,7 +153,7 @@ def test_the_text_asks_for_the_catalog_that_the_location_names(
     header = ExportAdapter().export_sql(src).split("\n\n")[0].splitlines()
     told = [line for line in header if "catalog" in line]
     assert told == (
-        [f"-- Run the queries in a session that reads the catalog {catalog}."] * bool(catalog)
+        [f"-- Run the queries in a session that reads the catalog {catalog!r}."] * bool(catalog)
     )
     assert all(line.startswith("-- ") for line in header)
 
@@ -259,6 +259,38 @@ def test_a_byte_order_mark_does_not_hide_the_catalog(tmp_path: Path) -> None:
         path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8-sig")
     assert _refusal(folder, _source("duckdb", "s")) == STOP_TWO
     assert _read(folder, _source("duckdb", "memory.s")) == MEMORY
+
+
+@pytest.mark.parametrize("quote", [csv.QUOTE_MINIMAL, csv.QUOTE_ALL])
+@pytest.mark.parametrize("name", ["table_catalog", "TABLE_CATALOG"])
+def test_a_byte_order_mark_before_a_name_in_quotes_or_upper_case(
+    tmp_path: Path, quote: Any, name: str
+) -> None:
+    for view, make in (("TABLES", _table), ("COLUMNS", None)):
+        rows = [
+            make(at, "s", "o") if make else _column(at, "s", "o", at) for at in ("memory", "other")
+        ]
+        names = [name, *list(rows[0])[1:]]
+        with (tmp_path / f"{view}.csv").open("w", newline="", encoding="utf-8-sig") as handle:
+            csv.writer(handle, quoting=quote).writerows([names, *(list(r.values()) for r in rows)])
+    assert _refusal(tmp_path, _source("duckdb", "s")) == STOP_TWO
+    assert _read(tmp_path, _source("duckdb", "other.s")) == [("o", ["other"], [])]
+
+
+@pytest.mark.parametrize("engine", ["duckdb", "postgres", "bigquery"])
+@pytest.mark.parametrize("location", ["project.shop", "project.Shop", "shop", None])
+def test_a_byte_order_mark_before_another_column_reads_as_before(
+    tmp_path: Path, engine: str, location: str | None
+) -> None:
+    """The mark hides the schema of an export of an earlier version, so its rows are not cut."""
+    tables = [["shop", "t", "BASE TABLE"], ["other", "u", "BASE TABLE"]]
+    columns = [["shop", "t", "id", 1, "NO", "INT64"], ["other", "u", "id", 1, "NO", "INT64"]]
+    _save(tmp_path, "TABLES", ["table_schema", "table_name", "table_type"], tables)
+    names = ["table_schema", "table_name", "column_name", "ordinal_position", "is_nullable"]
+    _save(tmp_path, "COLUMNS", [*names, "data_type"], columns)
+    for path in tmp_path.iterdir():
+        path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8-sig")
+    assert _read(tmp_path, _source(engine, location)) == [("t", ["id"], []), ("u", ["id"], [])]
 
 
 def test_a_temporary_table_of_duckdb_is_in_a_catalog_of_its_own(tmp_path: Path) -> None:
@@ -367,6 +399,24 @@ def test_the_bigquery_read_does_not_look_at_the_catalog(tmp_path: Path) -> None:
     assert "'com:proj'" in refusal and "'example.com:proj'" in refusal
 
 
+@pytest.mark.parametrize("cut", ["\n", "\r", "\r\n", "\x0b", "\x0c", "\x85", "\u2028", "\u2029"])
+def test_a_line_break_in_the_catalog_stays_in_the_comment(tmp_path: Path, cut: str) -> None:
+    (tmp_path / "sources").mkdir()
+    location = json.dumps(f"north{cut}region.s")
+    (tmp_path / "sources" / "shop.yaml").write_text(
+        "kind: source\nid: shop\ntitle: Shop\nsource_kind: warehouse\n"
+        "access_mode: export_file\nadapter: export\nengine: duckdb\n"
+        f"location: {location}\n",
+        encoding="utf-8",
+    )
+    result = CliRunner().invoke(app, ["export-sql", "--root", str(tmp_path), "--source", "shop"])
+    assert result.exit_code == 0, result.output
+    header = result.stdout_bytes.decode("utf-8").partition("-- TABLES")[0].splitlines()
+    assert all(line.startswith("-- ") for line in header if line)
+    told = [line for line in header if "catalog" in line]
+    assert len(told) == 1 and "north" in told[0] and "region" in told[0]
+
+
 @pytest.mark.parametrize(("location", "line"), [("s", STOP_TWO), ("nocat.s", STOP_ABSENT)])
 def test_the_command_stops_and_writes_nothing(tmp_path: Path, location: str, line: str) -> None:
     runner, root = CliRunner(), tmp_path / "model"
@@ -384,7 +434,8 @@ def test_the_command_stops_and_writes_nothing(tmp_path: Path, location: str, lin
     }
     path = root / "sources" / "shop.yaml"
     path.write_text(dump(doc), encoding="utf-8")
-    before = path.read_bytes()
+    sources = root / "sources"
+    before = {p: p.read_bytes() for p in sources.rglob("*") if p.is_file()}
     folder = tmp_path / "x"
     folder.mkdir()
     _export(folder, TWO, _source("duckdb", None))
@@ -393,8 +444,7 @@ def test_the_command_stops_and_writes_nothing(tmp_path: Path, location: str, lin
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)
     assert result.output.splitlines() == [line]
-    assert not list((root / "sources" / "snapshots").glob("shop@*"))
-    assert path.read_bytes() == before
+    assert {p: p.read_bytes() for p in sources.rglob("*") if p.is_file()} == before
 
 
 @needs_pg

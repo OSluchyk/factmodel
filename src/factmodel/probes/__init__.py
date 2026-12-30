@@ -542,8 +542,9 @@ def _rollups(
 ) -> None:
     """One rollup probe per hierarchy a layer measure declares (D-020). A grain in a role is the
     entity of that role: a probe stands on the entity (D-053, item 11). A hierarchy that one
-    grain field cannot stand for gets none (``joins.not_one_field``); a probe written by hand
-    under the ID of the rollup tests it."""
+    grain field cannot stand for gets none (``joins.not_one_field``), and neither does a grain
+    that holds a nested field on a dialect that reads none (D-077); a probe written by hand under
+    the ID of the rollup tests it."""
     concepts = {c.id: c for c in layer.concepts or []}
     items = {item.name: item.entity for item in layer.entities}
     for measure in layer.measures or []:
@@ -566,9 +567,9 @@ def _rollups(
                 continue
             concept = concepts.get(rollup.suppressed) if rollup.suppressed else None
             try:
+                parsed = joins.parse(rel.join)
                 lacks = joins.nothing_compared(rel.join, owner_id, rel.targets[0])
                 other = joins.not_one_field(rel.join, owner_id, rel.targets[0])
-                hierarchy = joins.condition(rel.join, owner_id, rel.targets[0], "c", "p")
                 suppressed = (
                     sqlglot.condition(concept.predicate) if concept and concept.predicate else None
                 )
@@ -581,22 +582,31 @@ def _rollups(
                 if Skipped(fact, lacks) not in skipped:
                     skipped.append(Skipped(fact, lacks))
                 continue
+            nested = any("." in f for f in [rollup.field, *measure.grain.fields])
+            no_path = Skipped(fact, "nested field on this dialect")
+            a_path = nested or any("." in field for _, field in parsed.columns)
+            if other is None and nested and dialect not in nested_dialects():
+                other = no_path.reason
             pid = probe_id("rollup", measure.id, fact.replace(".", "-"))
             if other is not None:
                 if pid in by_hand:
                     kept.append(Kept(pid, pid, "written by hand"))
-                elif Skipped(fact, other) not in skipped:
+                    continue
+                if a_path and other != no_path.reason and no_path in skipped:
+                    skipped.remove(no_path)  # one line: the rollup gets a probe on no dialect
+                if Skipped(fact, other) not in skipped:
                     skipped.append(Skipped(fact, other))
                 continue
-            for col in hierarchy.find_all(exp.Column):
-                col.set("this", exp.to_identifier(rollup.field))
+            # it reads: ``not_one_field`` finds a reason or reads the same condition
+            hierarchy = joins.condition(rel.join, owner_id, rel.targets[0], "c", "p")
+            for col in list(hierarchy.find_all(exp.Column)):
+                col.replace(build.column(col.table, rollup.field))
             equal = [f for f in measure.grain.fields if f != rollup.field]
             query = build.rollup(
                 entity.physical_name, hierarchy, rollup.field, equal, value, suppressed
             )
-            probes.append(
-                _doc("rollup", pid, entity.id, fact, query, dialect, {"beyond": {"max": 0}}, False)
-            )
+            bound = {"beyond": {"max": 0}}
+            probes.append(_doc("rollup", pid, entity.id, fact, query, dialect, bound, nested))
 
 
 def written_by_hand(folder: Path) -> frozenset[str]:

@@ -1365,6 +1365,7 @@ PCT = "visit.person_sk = person.sk AND visit.pct(90) = person.pct(90)"
         # with a space before its semicolon the text is no equality form
         (f"{PCT} ;", f"{PCT} ; -- key"),
         (f"{PCT} ;", f"/* key */ {PCT} ;"),
+        (f"{PCT} ;", f"{PCT} /* key */;"),
         # a sum, though without its spaces it is the name of a field
         ("visit.person_sk = person.sk + 0", "visit.person_sk = person.sk /* a */ + /* b */ 0"),
     ],

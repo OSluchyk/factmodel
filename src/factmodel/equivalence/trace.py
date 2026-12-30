@@ -1448,7 +1448,8 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
-_BESIDE = {TokenType.EQ, TokenType.AND}  # stand between the sides of the equality form
+# what stands beside a side of the equality form
+_BESIDE = {TokenType.EQ, TokenType.AND, TokenType.SEMICOLON}
 # the tokens inside a side of it that may have a comment after them, and before them
 _OPEN = {TokenType.DOT, TokenType.L_PAREN, TokenType.L_BRACKET}
 _NEXT = _OPEN | {TokenType.R_PAREN, TokenType.R_BRACKET}
@@ -1460,7 +1461,7 @@ def _uncommented(text: str, whole: str = "") -> str:
 
     A name such as ``pct(90)`` is several tokens, and a space would split it. With ``whole`` as
     ``"name"`` a comment leaves none at a point or a bracket, or where none is around it; with
-    ``"side"`` it leaves none anywhere inside a side. Beside ``=`` and ``AND`` it always does."""
+    ``"side"`` it leaves none anywhere inside a side. Beside ``=``, ``AND`` and ``;`` it always does."""
     if "--" not in text and "/*" not in text:
         return text
     try:

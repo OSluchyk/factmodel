@@ -16,7 +16,7 @@ One SQL text can give another number, another order or an error on another engin
     - A value of another type (a date, a `REAL` of 4 bytes, a list) has no form here, and neither has a text that holds a line break, `|` or `<br>`. No example returns one.
 - **Marks.** Each statement of an engine page has one. `run`: a test runs the SQL and compares the result. `documented`: not run, and it links the documentation of the engine and names the version. `not verified`: nobody has checked it. A statement that is not `run` shows its mark here in place of a result.
 
-This command runs every example, with the PostgreSQL of `compose.yaml`:
+This command runs every example marked `run`, with the PostgreSQL of `compose.yaml`:
 
 ```bash
 FACT_PG_DSN=postgresql://postgres@localhost:55432/postgres uv run pytest -q tests/docs/test_engines.py

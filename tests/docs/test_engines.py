@@ -76,7 +76,7 @@ class Statement:
     @property
     def sql(self) -> list[str]:
         """The setup statements and, last, the one whose result is compared."""
-        text = "\n".join(self._blocks("sql")).strip()
+        text = "\n".join(self._blocks("sql")).strip().removesuffix(";")
         return re.split(r";[ \t]*\n", text) if text else []
 
     @property
@@ -116,14 +116,14 @@ def _ids(text: str) -> tuple[tuple[int, str], ...]:
 
 def _kind(line: str) -> str:
     """The letter of a line in ``Section.shape``; ``?`` for a line that no statement has."""
-    if not line:
+    if not line.strip():
         return ""
     if line == "Result:":
         return "R"
     for start, letter in (("- Mark: ", "M"), ("- In factmodel: ", "F")):
         if line.startswith(start):
             return letter
-    return "W" if re.match(r"[A-Z`]", line) and "|" not in line else "?"
+    return "?" if re.match(r"\s|\||\W*(mark|in factmodel)\W", line, re.IGNORECASE) else "W"
 
 
 def _read(text: str) -> tuple[list[Section], list[str]]:
@@ -148,6 +148,7 @@ def _read(text: str) -> tuple[list[Section], list[str]]:
         elif line.startswith("## "):
             sections.append(Section(line[3:].strip(), next(ids, ""), [], []))
         else:
+            line = line.rstrip()
             sections[-1].lines.append(line)
             sections[-1].shape += _kind(line)
     if language is not None:
@@ -177,7 +178,11 @@ def _faults_of_names(page: str, text: str, pages: Mapping[str, str]) -> list[str
     """Each link into the repository and each test named on a page exists."""
     out = []
     plain = re.sub(r"^```.*?^```$|`[^`\n]*`", "", text, flags=re.MULTILINE | re.DOTALL)
-    if "<" in plain.replace("<br>", "") or "][" in plain or "]:" in plain:
+    if (
+        re.search(r"<[a-z/!]", plain.replace("<br>", ""), re.IGNORECASE)
+        or "][" in plain
+        or "]:" in plain
+    ):
         out.append(f"{page}: HTML, or a link of another form")
     if text.count("](") != len(LINK.findall(text)):
         out.append(f"{page}: a link with a title")
@@ -197,7 +202,7 @@ def _faults_of_names(page: str, text: str, pages: Mapping[str, str]) -> list[str
             continue
         if anchor and anchor not in known:
             out.append(f"{page}: no heading {target}")
-    for span in re.findall(r"tests/[^\s`,()]+", text):
+    for span in (found.rstrip(".") for found in re.findall(r"tests/[^\s`,()]+", text)):
         found = TEST.fullmatch(span)
         if (
             found is None
@@ -211,7 +216,7 @@ def _faults_of_names(page: str, text: str, pages: Mapping[str, str]) -> list[str
 def _faults_of_statement(statement: Statement) -> list[str]:
     out = []
     if not SHAPE.fullmatch(statement.section.shape):
-        out.append(f"the parts are {statement.section.shape}, not {SHAPE.pattern}")
+        out.append("the parts are not: words, SQL, 'Result:' and the result, a mark, factmodel")
     mark, sql, result = statement.mark, statement.sql, statement.result
     if mark is None:
         out.append(f"no mark, or not one mark: {statement.line('Mark')}")
@@ -221,8 +226,11 @@ def _faults_of_statement(statement: Statement) -> list[str]:
         out.append("a result that no test runs")
     if result and not sql:
         out.append("a result without SQL")
-    if any(re.search(r";|--|/\*", part) for part in sql):
-        out.append("a comment, or two statements on a line")
+    for part in sql:
+        try:
+            engines.one_statement(part)
+        except engines.NotOneStatement as error:
+            out.append(str(error))
     does = statement.line("In factmodel")
     if len(does) != 1:
         out.append("not one line on what factmodel does")
@@ -240,7 +248,7 @@ def _table(index: str) -> list[list[str]]:
     lines = "\n".join(lines).strip().split("\n")
     others = [line for s in sections if s.title != "The differences" for line in s.lines]
     if not all(re.fullmatch(r"\| .* \|", line) for line in lines) or any(
-        "|" in line.replace("`|`", "") for line in others
+        "|" in re.sub(r"`[^`]+`", "", line) for line in others
     ):
         return []
     return [[cell.strip() for cell in line[1:-1].split("|")] for line in lines]
@@ -248,7 +256,7 @@ def _table(index: str) -> list[list[str]]:
 
 def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
     table = _table(index)
-    if len(table) < 2 or set(table[1]) != {"---"}:
+    if len(table) < 2 or not all(re.fullmatch(":?-+:?", c) for c in table[1]):
         return [f"{INDEX}: not one table"]
     if table[0] != ["#", "Difference", *NAMES.values()]:
         return [f"{INDEX}: the columns are {table[0]}"]
@@ -265,8 +273,8 @@ def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
             continue
         if "<br>" in cells[0]:
             out.append(f"{where}: a break outside a result")
-        if number in ("14", "17") and "the same on the three" not in cells[0]:
-            out.append(f"{where}: does not say that the three are the same")
+        if (number in ("14", "17")) != ("the same on the three" in cells[0]):
+            out.append(f"{where}: 'the same on the three' belongs to rows 14 and 17")
         compared = set()
         for engine, cell in zip(NAMES, cells[1:], strict=True):
             link = CELL.fullmatch(cell)
@@ -286,7 +294,7 @@ def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
                     statement.line("In factmodel")[0],
                 )
                 if bool(says) != (number in REWRITTEN[engine]):
-                    out.append(f"{where}: whether `fact equivalence` changes it on {engine}")
+                    out.append(f"{where}: {engine}.md and REWRITTEN do not agree")
             if statement.sql:
                 compared.add(tuple(statement.sql))
         if len(compared) > 1:
@@ -306,7 +314,7 @@ def _faults_of_engines(index: str, known: set[str]) -> list[str]:
     (section,) = [s for s in _read(index)[0] if s.title == "The engines"] or [None]
     if section is None:
         return [f"{INDEX}: no section 'The engines'"]
-    _, *lines = [line for line in section.lines if line]  # the first one says what the list is
+    lines = [line for line in section.lines if line][1:]  # the first one says what the list is
     named = [m.groups() for line in lines if (m := re.fullmatch(r"- `(\w+)`: (.+)", line))]
     engines_named = [name for name, _ in named]
     out = [f"{INDEX}: the engine {name} is not named" for name in sorted(known - {*engines_named})]
@@ -344,6 +352,12 @@ def faults(pages: Mapping[str, str], site: str, known: set[str]) -> list[str]:
             out.append(f"{page}: no link to the index")
         statements += _statements(page.removesuffix(".md"), text)
     index = pages[INDEX]
+    for page, text in pages.items():
+        for name in sorted(known - set(NAMES)):
+            if any(
+                name in x.lower() for x in text.splitlines() if not x.startswith(f"- `{name}`:")
+            ):
+                out.append(f"{page}: words on {name}, which nobody ran")
     if any(kind != "bash" for section in _read(index)[0] for kind, _ in section.blocks):
         out.append(f"{INDEX}: SQL stands on the engine pages")
     for statement in statements:
@@ -482,6 +496,18 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         "`NULL = NULL`",
         "row 14:",
     ),
+    "words on an engine nobody ran": (
+        INDEX,
+        TABLE_END,
+        f"{TABLE_END}\n\nMySQL gives 0.5.",
+        "words on mysql",
+    ),
+    "the same where it is not": (
+        INDEX,
+        "| `REAL` against",
+        "| the same on the three, `REAL` against",
+        "row 7:",
+    ),
     "SQL in the index": (
         INDEX,
         TABLE_END,
@@ -510,7 +536,7 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
     "other SQL on one engine": (PG, "SELECT 7 % 0", "SELECT 8 % 0", "row 12a: the engines do not"),
     "a result and no SQL": (PG, "```sql\nSELECT 7 % 0\n```\n", "", "without SQL"),
     "SQL and no result": (PG, "```text\nerror 42883\n```\n", "", "without a result"),
-    "two statements on a line": (PG, "SELECT 7 % 0", "SELECT 7 % 0; SELECT 1", "two statements"),
+    "two statements on a line": (PG, "SELECT 7 % 0", "SELECT 7 % 0; SELECT 1", "not one statement"),
     "a comment after a statement": (
         PG,
         "NameCase (Id INTEGER);",
@@ -539,7 +565,7 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         LITE,
         "so it returns another result than the one shown",
         "so it is not the same",
-        "row 1: whether",
+        "row 1: sqlite.md and REWRITTEN",
     ),
     "no mark": (PG, "error 42883\n```\n\n- Mark: `run`", "error 42883\n```\n", "no mark"),
     "two marks": (
@@ -735,12 +761,48 @@ def test_a_statement_that_changes_rows_returns_none(engine: str) -> None:
         )
     returning = "INSERT INTO engines_t VALUES (7) RETURNING i"
     assert engines.write(engines.run(engine, returning, setup)) == "7"
-    with pytest.raises(engines.SetupFailed, match="nothing is committed"):
-        engines.run(engine, "SELECT 1", [*setup, "COMMIT"])
+    returning = 'INSERT INTO engines_t VALUES (7) RETURNING i AS "Count"'
+    assert engines.write(engines.run(engine, returning, setup)) == "7"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["COMMIT", " end", "/* a */ COMMIT", "SELECT 1; COMMIT", "SELECT 1 -- a", "SELECT 1;", ""],
+)
+def test_only_one_statement_that_commits_nothing_is_run(sql: str) -> None:
+    for statements in ((sql, []), ("SELECT 1", [sql])):
+        with pytest.raises(engines.NotOneStatement):
+            engines.run(engines.SQLITE, *statements)
+
+
+# page, what stands there, what a person may write instead
+RIGHT: dict[str, tuple[str, str, str]] = {
+    "a last semicolon": (PG, 'SELECT "Id" FROM "NameCase"', 'SELECT "Id" FROM "NameCase";'),
+    "words on two lines": (PG, "\nThe query fails.\n", "\nThe query\nfails.\n"),
+    "a list": (PG, "\nThe query fails.\n", "\nThe query fails:\n\n- `a || b`\n- 1 < 2\n"),
+    "a space at the end": (PG, "Result:\n", "Result: \n"),
+    "a table with its sides": (INDEX, "| --- | --- |", "| :-- | --: |"),
+    "a path at the end": (INDEX, "says where it does.", "says where. See tests/engines.py."),
+}
+
+
+@pytest.mark.parametrize("name", RIGHT)
+def test_a_page_written_a_little_differently_is_right(name: str) -> None:
+    page, old, new = RIGHT[name]
+    pages = _pages()
+    assert old in pages[page]
+    # the SQL of a row is the same on the three pages
+    for each in pages if "SELECT" in old else [page]:
+        pages[each] = pages[each].replace(old, new)
+    assert faults(pages, _site(), _known()) == []
+
+
+def test_a_mark_in_a_text_is_no_end_of_a_statement() -> None:
+    engines.one_statement("SELECT 'a;b' = 'a--b', '/* it''s; */', \"x;y\"")
 
 
 @pytest.mark.parametrize("engine", [_on(engine, engine, name="setup") for engine in NAMES])
 def test_a_setup_that_fails_is_no_result(engine: str) -> None:
-    setup = ["CREATE TABLE engines_t (i INTEGER)", "SELECT nothing FROM engines_t"]
+    setup = ["CREATE TABLE engines_s (i INTEGER)", "SELECT nothing FROM engines_s"]
     with pytest.raises(engines.SetupFailed, match="SELECT nothing"):
         engines.run(engine, "SELECT 1", setup)

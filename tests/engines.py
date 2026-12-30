@@ -39,6 +39,10 @@ class NotWritten(Exception):
     """A value of a type that has no written form."""
 
 
+class NotOneStatement(Exception):
+    """More than one statement, a comment, or the end of the transaction."""
+
+
 class SetupFailed(Exception):
     """A statement that prepares the query failed."""
 
@@ -56,14 +60,21 @@ Result = list[Row] | Failed
 # --- the engines -------------------------------------------------------------------------------
 
 
+def one_statement(sql: str) -> None:
+    """Fails unless the text is one statement that commits nothing. The drivers do not agree on
+    the result of two, and a comment could hide where one ends."""
+    bare = re.sub(r"'(?:[^']|'')*'|\"[^\"]*\"", "''", sql).strip()
+    if not bare or re.search(r";|--|/\*", bare) or re.match(r"(?i)(commit|end)\b", bare):
+        raise NotOneStatement(f"not one statement, or a comment, or a commit: {sql}")
+
+
 def run(engine: str, sql: str, setup: Sequence[str] = ()) -> Result:
     """What the engine returns for one query, on a new connection with default settings. Nothing
     is committed, and SQLite and DuckDB are in memory. The statements of ``setup`` run first on
     that connection; one that fails is an error of the test and not a result. A statement that
     returns no result, such as an ``INSERT``, gives no rows; DuckDB counts the rows it changed."""
     for statement in (*setup, sql):
-        if re.match(r"\s*(commit|end)\b", statement, re.IGNORECASE):
-            raise SetupFailed(f"{engine}: {statement}: nothing is committed")
+        one_statement(statement)
     connection: Any
     if engine == SQLITE:
         connection = sqlite3.connect(":memory:")
@@ -114,6 +125,8 @@ def _counts_changes(sql: str, cursor: Any) -> bool:
     """Whether DuckDB returns the number of rows a statement changed, and not rows of its own."""
     (statement,) = duckdb.extract_statements(sql)
     changes = duckdb.ExpectedResultType.CHANGED_ROWS in statement.expected_result_type
+    if re.search(r"\breturning\b", sql, re.IGNORECASE):
+        return False
     return changes and [column[0] for column in cursor.description] == ["Count"]
 
 

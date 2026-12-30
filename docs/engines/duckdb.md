@@ -331,7 +331,7 @@ false
 
 ## Case of names
 
-A name keeps the letters it was written with, and is found whatever the case of its letters, also in quotes. The table is empty.
+A name keeps the letters it was written with, and is found whatever the case of its letters A to Z, also in quotes. The table is empty.
 
 ```sql
 CREATE TABLE NameCase (Id INTEGER);

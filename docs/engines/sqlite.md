@@ -280,7 +280,7 @@ NULL
 
 ## Text compared with a number
 
-The text in quotes is not converted, and a number is not equal to a text.
+Here neither side is a column or a cast, so neither is converted, and a number is not equal to a text. Against a column of whole numbers the text is converted first.
 
 ```sql
 SELECT 1 = '1'

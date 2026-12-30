@@ -115,6 +115,20 @@ def _model(tmp_path: Path, predicate: str | None = None, more: Sequence[Row] = (
     return _copy(tmp_path, "chinook", layer=layer)
 
 
+def _dear(predicate: str, applied: bool) -> Callable[[dict[str, Any]], None]:
+    """A concept that ``tracks_bought`` alone names under ``applies``, or a default filter."""
+
+    def layer(data: dict[str, Any]) -> None:
+        data["concepts"].append({"id": "dear", "meaning": "x", "predicate": predicate})
+        if applied:
+            next(m for m in data["measures"] if m["id"] == "tracks_bought")["applies"] = "dear"
+        else:
+            (line,) = [e for e in data["entities"] if e["entity"] == "invoice_line"]
+            line["default_filters"] = ["dear"]
+
+    return layer
+
+
 def _file(model: Model) -> dict[str, Any]:
     result = dbt.export(model, LAYERS["chinook"])
     for name in (*MEASURES, *FORMULAS):
@@ -544,14 +558,7 @@ def test_only_a_round_to_digits_is_left_out(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("engine", ENGINES)
 def test_the_concept_under_applies_keeps_the_fraction(tmp_path: Path, engine: str) -> None:
-    def layer(predicate: str) -> Callable[[dict[str, Any]], None]:
-        def change(data: dict[str, Any]) -> None:
-            data["concepts"].append({"id": "dear", "meaning": "x", "predicate": predicate})
-            next(m for m in data["measures"] if m["id"] == "tracks_bought")["applies"] = "dear"
-
-        return change
-
-    model = _copy(tmp_path / "a", "chinook", layer=layer(DEAR))
+    model = _copy(tmp_path / "a", "chinook", layer=_dear(DEAR, True))
     metrics = _metrics(_file(model))
     text = metrics["tracks_bought"]["filter"]
     assert "filter" not in metrics["revenue"]
@@ -560,7 +567,7 @@ def test_the_concept_under_applies_keeps_the_fraction(tmp_path: Path, engine: st
     _same(engine, f"{sql}{kept}", f"{sql}{DEAR}", FILTERS[DEAR])
 
     for i, predicate in enumerate((f"{CHAIN} > 0.3", f"{QUALIFIED('main.round', Q, P)} > 0.3")):
-        model = _copy(tmp_path / str(i), "chinook", layer=layer(predicate))
+        model = _copy(tmp_path / str(i), "chinook", layer=_dear(predicate, True))
         result = dbt.export(model, LAYERS["chinook"])
         metrics = _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
         assert set(metrics) == {"revenue", "customers_active"}
@@ -568,6 +575,49 @@ def test_the_concept_under_applies_keeps_the_fraction(tmp_path: Path, engine: st
         assert _notes(result, "metric tracks_bought: not exported:") == [
             "metric tracks_bought: not exported: it applies dear, which is not exported as a filter"
         ]
+
+
+@pytest.mark.parametrize("applied", [False, True])
+@pytest.mark.parametrize(
+    ("predicate", "filtered"),
+    [
+        (f"{Q}+1 = {P};", "{q}+1 = {p}"),
+        (f"{P} = {Q}-1; -- note", "{p} = {q}-1"),
+        (f"-{Q} = {P} ;", "-{q} = {p}"),
+        (f"{Q}/1.5::NUMERIC = {P};", "{q}/1.5::NUMERIC = {p}"),
+        (f"{Q}/2 = {P};", "{q}/(SIGN(1) * 2) = {p}"),
+        (f"{Q} = {P}", "{q} = {p}"),
+    ],
+)
+def test_a_semicolon_does_not_change_how_a_predicate_is_read(
+    tmp_path: Path, predicate: str, filtered: str, applied: bool
+) -> None:
+    """Without it the first ones would be equalities of two fields, one named ``Quantity+1``."""
+    metrics = _metrics(_file(_copy(tmp_path, "chinook", layer=_dear(predicate, applied))))
+    q, p = (f"{{{{ Dimension('invoice_line__{name}') }}}}" for name in ("quantity", "unitprice"))
+    assert metrics["tracks_bought"]["filter"] == filtered.format(q=q, p=p)
+
+
+def test_a_filter_of_two_statements_stays_as_it_is(tmp_path: Path) -> None:
+    metrics = _metrics(
+        _file(_copy(tmp_path, "chinook", layer=_dear(f"{Q} / {P} > 1; {Q} > 2", False)))
+    )
+    text = metrics["tracks_bought"]["filter"]
+    assert "SIGN" not in text and "; " in text
+
+
+@pytest.mark.parametrize("applied", [False, True])
+def test_a_division_in_the_name_of_a_field_is_left_out(tmp_path: Path, applied: bool) -> None:
+    """With no spaces around the slash the predicate reads as an equality of two fields."""
+    model = _copy(tmp_path / "a", "chinook", layer=_dear(f"{Q}/2 = {P}", applied))
+    result = dbt.export(model, LAYERS["chinook"])
+    assert "tracks_bought" not in _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
+    (note,) = _notes(result, "concept dear: not exported as a filter:")
+    assert note.endswith("write a division with spaces around the /")
+    metrics = _metrics(
+        _file(_copy(tmp_path / "b", "chinook", layer=_dear(f"{Q} / 2 = {P}", applied)))
+    )
+    assert "/ (SIGN(1) * 2) = " in metrics["tracks_bought"]["filter"]
 
 
 @pytest.mark.parametrize(

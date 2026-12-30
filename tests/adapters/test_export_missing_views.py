@@ -1,0 +1,333 @@
+"""An engine that lacks a standard view, or a column of one: the printed text has only queries the
+engine has and says what is missing. A primary or unique key that an export lists without its
+columns is listed under ``extensions.declared_keys_not_read``."""
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from factmodel.adapters.base import IN_PART
+from factmodel.adapters.export import (
+    DECLARED_KEYS_NOT_READ,
+    KEYS_NOT_READ,
+    STANDARD_VIEWS,
+    ExportAdapter,
+    build,
+)
+from factmodel.cli import app
+from tests.adapters.helpers import source
+from tests.model.helpers import dump
+
+runner = CliRunner()
+Views = dict[str, list[dict[str, Any]]]
+
+LOCATIONS = ["s", "db.s", None]
+OTHERS = ["databricks", "mysql", "duckdb", "redshift", "oracle", "sqlserver"]
+
+
+def _text(engine: str, location: str | None = "s") -> str:
+    return ExportAdapter().export_sql(source(adapter="export", engine=engine, location=location))
+
+
+def _queries(text: str) -> dict[str, str]:
+    """The query under each line ``-- <VIEW>``. Fails on a line that is neither empty, a comment
+    of the header, such a line, nor the one query under it."""
+    header, *blocks = re.split(r"^-- ([A-Z_]+)\n", text, flags=re.MULTILINE)
+    assert all(not line or line.startswith("-- ") for line in header.splitlines()), header
+    out: dict[str, str] = {}
+    for view, block in zip(blocks[::2], blocks[1::2], strict=True):
+        (query,) = [line for line in block.splitlines() if line]
+        assert query.startswith("SELECT ") and query.endswith(";") and "--" not in query
+        assert query.count(";") == 1 and view not in out
+        out[view] = query
+    return out
+
+
+def _notes(engine: str, location: str | None = "s") -> str:
+    """The comment lines the text of ``engine`` has and that of ``generic`` does not, as one."""
+    generic = _text("generic", location).replace("engine generic", f"engine {engine}")
+    header = _text(engine, location).split("\n\n")[0].splitlines()
+    return " ".join(line[3:] for line in header if line not in generic.splitlines())
+
+
+# --- the printed text --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("location", LOCATIONS)
+def test_sql_server_is_not_asked_for_the_column_it_does_not_have(location: str | None) -> None:
+    generic, mssql = _queries(_text("generic", location)), _queries(_text("mssql", location))
+    assert tuple(mssql) == STANDARD_VIEWS
+    assert "position_in_unique_constraint" not in _text("mssql", location)
+    usage = generic["KEY_COLUMN_USAGE"]
+    expected = usage.replace("ordinal_position, position_in_unique_constraint", "ordinal_position")
+    assert expected != usage
+    assert mssql == {**generic, "KEY_COLUMN_USAGE": expected}
+    assert _notes("mssql", location) == ""
+
+
+@pytest.mark.parametrize("location", LOCATIONS)
+def test_snowflake_gets_no_query_for_the_view_it_does_not_have(location: str | None) -> None:
+    generic, snowflake = (
+        _queries(_text("generic", location)),
+        _queries(_text("snowflake", location)),
+    )
+    del generic["KEY_COLUMN_USAGE"]
+    assert snowflake == generic
+    assert list(snowflake) == list(generic)
+    assert not any("KEY_COLUMN_USAGE" in query for query in snowflake.values())
+    notes = _notes("snowflake", location)
+    assert "Snowflake has no view KEY_COLUMN_USAGE" in notes
+    assert "holds no primary, unique or foreign key" in notes
+    assert f"extensions.{KEYS_NOT_READ} " in notes
+    assert f"extensions.{DECLARED_KEYS_NOT_READ} " in notes
+
+
+@pytest.mark.parametrize("location", LOCATIONS)
+def test_trino_gets_the_two_queries_it_can_run(location: str | None) -> None:
+    generic, trino = _queries(_text("generic", location)), _queries(_text("trino", location))
+    assert trino == {view: generic[view] for view in ("TABLES", "COLUMNS")}
+    notes = _notes("trino", location)
+    assert "no views TABLE_CONSTRAINTS, KEY_COLUMN_USAGE and REFERENTIAL_CONSTRAINTS" in notes
+    assert "the snapshot holds no key" in notes
+
+
+@pytest.mark.parametrize("engine", OTHERS)
+@pytest.mark.parametrize("location", LOCATIONS)
+def test_another_engine_gets_the_text_of_generic(engine: str, location: str | None) -> None:
+    generic = _text("generic", location)
+    assert _text(engine, location) == generic.replace("engine generic", f"engine {engine}")
+    assert tuple(_queries(generic)) == STANDARD_VIEWS
+
+
+# --- the read ----------------------------------------------------------------------------
+
+
+def _views() -> Views:
+    """p and pp with a primary key, o with a primary and a foreign key, oo with a unique key and
+    a foreign key ``(y, x)`` to the unique key ``(b, a)`` of pp."""
+    columns = {"p": ["id"], "o": ["id", "p_id"], "pp": ["a", "b"], "oo": ["x", "y", "u"]}
+    keys = [
+        ("p", "pk_p", "PRIMARY KEY", ["id"]),
+        ("o", "pk_o", "PRIMARY KEY", ["id"]),
+        ("o", "fk_o", "FOREIGN KEY", ["p_id"]),
+        ("pp", "pk_pp", "PRIMARY KEY", ["a", "b"]),
+        ("pp", "uq_pp", "UNIQUE", ["b", "a"]),
+        ("oo", "uq_oo", "unique", ["u"]),
+        ("oo", "fk_oo", "FOREIGN KEY", ["y", "x"]),
+    ]
+    return {
+        "TABLES": [
+            {"table_schema": "s", "table_name": t, "table_type": "BASE TABLE"} for t in columns
+        ],
+        "COLUMNS": [
+            {
+                "table_schema": "s",
+                "table_name": t,
+                "column_name": name,
+                "ordinal_position": at,
+                "is_nullable": "NO",
+                "data_type": "int",
+            }
+            for t, names in columns.items()
+            for at, name in enumerate(names, 1)
+        ],
+        "TABLE_CONSTRAINTS": [
+            {"table_schema": "s", "table_name": t, "constraint_name": k, "constraint_type": kind}
+            for t, k, kind, _ in keys
+        ],
+        # as SQL Server gives it: no position_in_unique_constraint
+        "KEY_COLUMN_USAGE": [
+            {
+                "table_schema": "s",
+                "table_name": t,
+                "constraint_name": k,
+                "column_name": name,
+                "ordinal_position": at,
+            }
+            for t, k, _, names in keys
+            for at, name in enumerate(names, 1)
+        ],
+        "REFERENTIAL_CONSTRAINTS": [
+            {
+                "constraint_schema": "s",
+                "constraint_name": k,
+                "unique_constraint_schema": "s",
+                "unique_constraint_name": target,
+            }
+            for k, target in (("fk_o", "pk_p"), ("fk_oo", "uq_pp"))
+        ],
+    }
+
+
+FOREIGN = ["o.fk_o", "oo.fk_oo"]
+DECLARED = ["o.pk_o", "oo.uq_oo", "p.pk_p", "pp.pk_pp", "pp.uq_pp"]
+
+
+def _read(views: Views, engine: str = "mssql", location: str | None = "s") -> Any:
+    src = source(adapter="export", engine=engine, location=location)
+    return build(views, source=src, taken_on="2026-01-01")
+
+
+def _keys(snap: Any) -> dict[str, tuple[list[str], tuple[str, list[str]] | None]]:
+    return {
+        f"{o.name}.{k.name}": (
+            k.fields,
+            (k.references.object, k.references.fields) if k.references else None,
+        )
+        for o in snap.objects
+        for k in o.constraints or []
+    }
+
+
+def test_the_keys_of_sql_server_are_read_without_the_position() -> None:
+    snap = _read(_views())
+    assert _keys(snap) == {
+        "p.pk_p": (["id"], None),
+        "o.pk_o": (["id"], None),
+        "o.fk_o": (["p_id"], ("p", ["id"])),
+        "pp.pk_pp": (["a", "b"], None),
+        "pp.uq_pp": (["b", "a"], None),
+        "oo.uq_oo": (["u"], None),
+        "oo.fk_oo": (["y", "x"], ("pp", ["b", "a"])),
+    }
+    assert snap.extensions is None
+
+
+@pytest.mark.parametrize(
+    ("engine", "location"),
+    [("mssql", "s"), ("snowflake", "s"), ("postgres", "s"), ("bigquery", "s"), ("generic", None)],
+)
+@pytest.mark.parametrize("usage", [None, []])
+def test_a_primary_or_unique_key_without_its_columns_is_listed(
+    engine: str, location: str | None, usage: list[Any] | None
+) -> None:
+    views = _views()
+    del views["KEY_COLUMN_USAGE"]
+    if usage is not None:
+        views["KEY_COLUMN_USAGE"] = usage
+    views["TABLE_CONSTRAINTS"].append(dict(views["TABLE_CONSTRAINTS"][0]))  # each entry once
+    snap = _read(views, engine, location)
+    assert _keys(snap) == {}
+    assert snap.extensions == {KEYS_NOT_READ: FOREIGN, DECLARED_KEYS_NOT_READ: DECLARED}
+
+
+def test_a_key_is_listed_alone_when_only_its_rows_are_missing() -> None:
+    views = _views()
+    views["KEY_COLUMN_USAGE"] = [
+        row for row in views["KEY_COLUMN_USAGE"] if row["constraint_name"] != "pk_pp"
+    ]
+    snap = _read(views)
+    assert set(_keys(snap)) == {*FOREIGN, *DECLARED} - {"pp.pk_pp"}
+    assert snap.extensions == {DECLARED_KEYS_NOT_READ: ["pp.pk_pp"]}
+
+
+def test_a_key_held_under_another_type_is_not_the_key() -> None:
+    views = _views()
+    views["TABLE_CONSTRAINTS"] = [
+        {**views["TABLE_CONSTRAINTS"][0], "constraint_name": "k", "constraint_type": kind}
+        for kind in ("PRIMARY KEY", "FOREIGN KEY")
+    ]
+    views["KEY_COLUMN_USAGE"] = [{**views["KEY_COLUMN_USAGE"][0], "constraint_name": "k"}]
+    snap = _read(views)
+    assert set(_keys(snap)) == {"p.k"}
+    assert snap.extensions == {KEYS_NOT_READ: ["p.k"]}
+
+
+def test_an_export_of_tables_and_columns_lists_nothing() -> None:
+    views = {view: rows for view, rows in _views().items() if view in ("TABLES", "COLUMNS")}
+    assert _read(views, "trino").extensions is None
+
+
+@pytest.mark.parametrize("with_columns", [True, False])
+def test_what_is_no_key_of_a_held_table_is_in_no_list(with_columns: bool) -> None:
+    views = _views()
+    views["TABLES"] = [
+        {"table_schema": "s", "table_name": "t", "table_type": "BASE TABLE"},
+        {"table_schema": "s", "table_name": "v", "table_type": "VIEW"},
+    ]
+    views["COLUMNS"] = [
+        {**views["COLUMNS"][0], "table_name": t, "column_name": name}
+        for t, name in (("t", "bad col"), ("t", "n"), ("v", "n"))
+    ]
+    keys = [
+        ("t", "pk_t", "PRIMARY KEY", "bad col"),
+        ("t", "ck_t", "CHECK", None),
+        ("v", "pk_v", "PRIMARY KEY", "n"),
+        ("gone", "pk_gone", "PRIMARY KEY", "id"),
+    ]
+    views["TABLE_CONSTRAINTS"] = [
+        {"table_schema": "s", "table_name": t, "constraint_name": k, "constraint_type": kind}
+        for t, k, kind, _ in keys
+    ]
+    views["KEY_COLUMN_USAGE"] = [
+        {**views["KEY_COLUMN_USAGE"][0], "table_name": t, "constraint_name": k, "column_name": name}
+        for t, k, _, name in keys
+        if name and with_columns
+    ]
+    # with its columns, pk_t is lost with a column the model cannot hold: read_in_part tells it
+    declared = {} if with_columns else {DECLARED_KEYS_NOT_READ: ["t.pk_t"]}
+    assert _read(views).extensions == {**declared, IN_PART: ["t", "t.bad col"]}
+
+
+# --- the command -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("names", "line"),
+    [
+        (
+            ["pk_o"],
+            "1 primary or unique key the snapshot does not hold "
+            "(extensions.declared_keys_not_read)",
+        ),
+        (
+            ["pk_o", "uq_oo"],
+            "2 primary or unique keys the snapshot does not hold "
+            "(extensions.declared_keys_not_read)",
+        ),
+    ],
+)
+def test_the_command_prints_one_line_for_the_list(
+    tmp_path: Path, names: list[str], line: str
+) -> None:
+    root, folder = tmp_path / "model", tmp_path / "export"
+    assert runner.invoke(app, ["init", str(root), "--profile", "retail"]).exit_code == 0
+    doc = {
+        "kind": "source",
+        "id": "shop",
+        "title": "Shop",
+        "source_kind": "warehouse",
+        "access_mode": "export_file",
+        "adapter": "export",
+        "engine": "mssql",
+        "location": "s",
+    }
+    (root / "sources" / "shop.yaml").write_text(dump(doc), encoding="utf-8")
+    views = _views()
+    views["COLUMNS"].append({**views["COLUMNS"][0], "column_name": "a b", "ordinal_position": 9})
+    lost = {*names, "fk_o"}
+    views["KEY_COLUMN_USAGE"] = [
+        row for row in views["KEY_COLUMN_USAGE"] if row["constraint_name"] not in lost
+    ]
+    folder.mkdir()
+    for view, rows in views.items():
+        (folder / f"{view}.json").write_text(json.dumps(rows), encoding="utf-8")
+    args = ["--root", str(root), "--source", "shop"]
+    printed = runner.invoke(app, ["export-sql", *args])
+    assert printed.exit_code == 0 and "position_in_unique_constraint" not in printed.output
+    result = runner.invoke(
+        app, ["snapshot", *args, "--date", "2026-01-01", "--from-export", str(folder)]
+    )
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines()[1:] == [
+        "1 foreign key the snapshot does not hold (extensions.keys_not_read)",
+        line,
+        "2 tables and columns read in part (extensions.read_in_part)",
+    ]
+    text = (root / "sources" / "snapshots" / "shop@2026-01-01.yaml").read_text(encoding="utf-8")
+    entries = "".join(f"  - {'oo' if name == 'uq_oo' else 'o'}.{name}\n" for name in names)
+    assert f"declared_keys_not_read:\n{entries}" in text

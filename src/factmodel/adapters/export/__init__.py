@@ -10,6 +10,12 @@ Standard views read by every flavour: ``TABLES``, ``COLUMNS`` (required), ``TABL
 extra files its engine has; engines without a flavour use ``generic``. Whether a key is enforced
 is the engine's value: the views do not say whether it was switched off (D-028).
 
+Two engines get fewer queries, as they do not have every view, and a comment above the queries
+says which view is missing and what the snapshot lacks: ``snowflake`` has no
+``KEY_COLUMN_USAGE``, and ``trino`` has ``TABLES`` and ``COLUMNS`` only. ``mssql`` gets all five;
+its ``KEY_COLUMN_USAGE`` has no ``position_in_unique_constraint``, so that query does not ask
+for it.
+
 The files may carry a catalog column (``table_catalog``, ``constraint_catalog``), and the
 printed queries of every flavour but BigQuery select it. A snapshot names an object without its
 catalog, so the read keeps one. The catalogs of an export are those that ``TABLES`` and
@@ -40,6 +46,11 @@ A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
 found, and both keys of a name used twice in one schema with two targets (the views do not say
 which target belongs to which table, so neither is held).
+
+A primary or unique key the views list that a table does not hold is listed under
+``extensions.declared_keys_not_read`` in the same form: ``TABLE_CONSTRAINTS`` names it, and
+``KEY_COLUMN_USAGE`` is not in the export or has no row of it, so its columns are not known. A
+key of a view is in neither list.
 
 A column whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left
 out, with every key that uses it on either side, and listed under ``extensions.read_in_part`` as
@@ -78,6 +89,8 @@ REQUIRED_VIEWS = ("TABLES", "COLUMNS")
 CATALOG_COLUMNS = ("table_catalog", "constraint_catalog")
 # extensions: the foreign keys the views list that the snapshot does not hold
 KEYS_NOT_READ = "keys_not_read"
+# extensions: the primary and unique keys the views list that the snapshot does not hold
+DECLARED_KEYS_NOT_READ = "declared_keys_not_read"
 OBJECT_TYPES = {
     "BASE TABLE": "table",
     "TABLE": "table",
@@ -319,26 +332,26 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
     return sorted(out, key=lambda i: (i["constraint_type"], i["name"]))
 
 
-def keys_not_held(rows: Rows, objects: list[dict[str, Any]]) -> list[str]:
-    """The foreign keys the views list for a table that the table does not hold, as
-    ``<table>.<constraint>``: a name used twice in one schema with two targets, or a key whose
-    target columns are not found. Sorted, each once."""
+def keys_not_held(rows: Rows, objects: list[dict[str, Any]]) -> list[tuple[str, list[str]]]:
+    """The keys the views list for a table that the table does not hold, as
+    ``<table>.<constraint>``, each list with its name under ``extensions``. A foreign key: a
+    name used twice in one schema with two targets, or a key whose target columns are not found.
+    A primary or unique key: one whose columns the views do not give. Sorted, each once."""
     held = {
-        (o["name"], k["name"])
+        (o["name"], k["name"], k["constraint_type"])
         for o in objects
         for k in o.get("constraints") or []
-        if k["constraint_type"] == "foreign_key"
     }
     tables = {o["name"] for o in objects if o["object_type"] != "view"}
-    return sorted(
-        {
-            f"{c['table_name']}.{c['constraint_name']}"
-            for c in rows.get("TABLE_CONSTRAINTS", [])
-            if CONSTRAINT_TYPES.get(str(c["constraint_type"]).upper()) == "foreign_key"
-            and c["table_name"] in tables
-            and (c["table_name"], str(c["constraint_name"])) not in held
-        }
-    )
+    lost: dict[str, set[str]] = {KEYS_NOT_READ: set(), DECLARED_KEYS_NOT_READ: set()}
+    for c in rows.get("TABLE_CONSTRAINTS", []):
+        kind = CONSTRAINT_TYPES.get(str(c["constraint_type"]).upper())
+        table, name = c["table_name"], str(c["constraint_name"])
+        if kind is None or table not in tables or (table, name, kind) in held:
+            continue
+        key = KEYS_NOT_READ if kind == "foreign_key" else DECLARED_KEYS_NOT_READ
+        lost[key].add(f"{table}.{name}")
+    return [(key, sorted(names)) for key, names in lost.items()]
 
 
 def build(
@@ -382,9 +395,9 @@ def build(
         "pin": warehouse_pin(engine, target, taken_on),
         "objects": sorted(objects, key=lambda o: o["name"]),
     }
-    extensions = {KEYS_NOT_READ: lost, IN_PART: partly}
-    if lost or partly:
-        document["extensions"] = {key: value for key, value in extensions.items() if value}
+    extensions = {key: value for key, value in {**dict(lost), IN_PART: partly}.items() if value}
+    if extensions:
+        document["extensions"] = extensions
     return Snapshot.model_validate(document)
 
 
@@ -421,6 +434,7 @@ class ExportAdapter:
         if catalog:
             # quoted as Python does, so a name with a line break stays on the comment line
             lines.insert(1, f"-- Run the queries in a session that reads the catalog {catalog!r}.")
+        lines[-1:-1] = [f"-- {note}" for note in module.EXPORT_NOTES]
         for view, sql in queries.items():
             lines += [f"-- {view}", sql.rstrip(";") + ";", ""]
         return "\n".join(lines)

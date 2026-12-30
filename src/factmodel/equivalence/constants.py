@@ -1,12 +1,16 @@
 """What a text shows of the constants in it: whether two of them may be one value, and whether an
-expression gives a new value each time it is read (D-079)."""
+expression gives a new value each time it is read (D-079).
+
+Only values that are written out are compared: numbers, texts, dates, and a column, a variable or a
+nested query by its text. What a function or an operator gives is never worked out here."""
 
 import re
 from collections.abc import Sequence
-from datetime import datetime
-from decimal import Context, Decimal, DivisionByZero, InvalidOperation, Overflow
-from itertools import combinations
+from dataclasses import dataclass
+from datetime import datetime, time
+from decimal import Decimal
 
+import sqlglot
 from sqlglot import exp
 
 # functions that give another value at each call, by the parser's class or by name
@@ -56,173 +60,183 @@ _VOLATILE_NAMES = {
     "uuidv4",
     "uuidv7",
 }
-# the text between the parentheses of a UUID(...), which the parser leaves out
+# what stands between the parentheses of a UUID(...): the parser leaves it out
 _ARGUMENT = "the argument of a UUID"
-_NUMBER = re.compile(r"\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d{1,3})?\s*", re.ASCII)
+_NUMBER = re.compile(r"\s*([+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d{1,3})?)\s*", re.ASCII)
 _SHORT_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})(.*)", re.ASCII | re.DOTALL)
-_PLAIN = Context(prec=60, traps=[InvalidOperation, DivisionByZero, Overflow])
 
 
 def mark_uuids(tree: exp.Expr, sql: str) -> None:
-    """Notes what stands in each ``UUID('...')``: it is made from that, and one with nothing in it
-    is a new value."""
-    for node in tree.find_all(exp.Uuid):
-        end = node.meta.get("end")
-        said = re.match(r"\s*\(([^)]*)\)", sql[end + 1 :]) if isinstance(end, int) else None
-        if said is not None and said[1].strip():
-            node.meta[_ARGUMENT] = said[1].strip()
+    """Notes the argument of each ``UUID(...)``: the value is made from it, and one with none is a
+    new value."""
+    nodes = {node.meta.get("end"): node for node in tree.find_all(exp.Uuid)}
+    if not nodes:
+        return
+    tokens = sqlglot.tokenize(sql)
+    for i, token in enumerate(tokens):
+        if (node := nodes.get(token.end)) is None:
+            continue
+        depth, inside = 0, []
+        for after in tokens[i + 1 :]:
+            if after.token_type in (sqlglot.TokenType.L_PAREN, sqlglot.TokenType.R_PAREN):
+                depth += 1 if after.token_type == sqlglot.TokenType.L_PAREN else -1
+            if depth == 0:
+                break
+            inside.append(after)
+        if len(inside) > 1:  # the first is the parenthesis
+            node.meta[_ARGUMENT] = sql[inside[1].start : inside[-1].end + 1]
+
+
+def _argument(node: exp.Expr) -> str | None:
+    found = node.meta.get(_ARGUMENT)
+    return found if isinstance(found, str) else None
 
 
 def is_volatile(node: exp.Expr) -> bool:
     """Whether the expression holds a function known to give another value at each call. One not
     known here is not: the text does not show what it gives."""
-    return any(
-        isinstance(n, _VOLATILE)
-        or (isinstance(n, exp.Uuid) and n.this is None and _ARGUMENT not in n.meta)
-        or (isinstance(n, exp.Anonymous) and str(n.this).lower() in _VOLATILE_NAMES)
-        or (isinstance(n, exp.Column) and n.name.lower() == "nextval")  # <sequence>.nextval
-        for n in node.walk()
-    )
+    return any(_gives_a_new_value(n) for n in node.walk())
+
+
+def _gives_a_new_value(node: exp.Expr) -> bool:
+    if isinstance(node, exp.Uuid):
+        if (said := _argument(node)) is None:
+            return node.this is None
+        try:
+            return is_volatile(sqlglot.parse_one(said))
+        except sqlglot.errors.SqlglotError:
+            return False
+    if isinstance(node, exp.Anonymous):
+        name = str(node.this).lower()
+        return name in _VOLATILE_NAMES or (name == "uuid" and not node.expressions)
+    if isinstance(node, exp.Column):
+        return node.name.lower() == "nextval"  # <sequence>.nextval
+    return isinstance(node, _VOLATILE)
 
 
 def is_null(node: exp.Expr) -> bool:
-    node = node.unnest()
-    while isinstance(node, exp.Cast):
-        node = node.this.unnest()
-    return isinstance(node, exp.Null)
+    return isinstance(_read(node).node, exp.Null)
 
 
-def may_be_one(values: Sequence[exp.Expr]) -> bool:
-    """Whether these constants may all be one value: false where the text shows two. Numbers,
-    texts, dates and arithmetic on them are compared by value. Two columns, variables or nested
-    queries are two values, since they may differ. The value of a function, or of an operator not
-    known here, is not shown."""
-    if len(values) > 1 and any(is_volatile(v) or _unnamed(v) for v in values):
-        return False
-    return all(_may_be_equal(one, other) for one, other in combinations(values, 2))
-
-
-def _unnamed(node: exp.Expr) -> bool:
+def unnamed(node: exp.Expr) -> bool:
     """Whether a ``?`` stands in it: each is a value of its own."""
     return any(p.this is None for p in node.find_all(exp.Placeholder))
 
 
-def _may_be_equal(one: exp.Expr, other: exp.Expr) -> bool:
-    one, other = one.unnest(), other.unnest()
-    if one == other:
-        said = [[n.meta.get(_ARGUMENT) for n in v.find_all(exp.Uuid)] for v in (one, other)]
-        return said[0] == said[1]
-    a, b = _value(one), _value(other)
-    if a is not None and b is not None:
-        return _equal(a, b)
-    base, moved = _steps(one)
-    beside, moved_too = _steps(other)
-    if base is not None and base == beside:
-        # CURRENT_DATE - 7 beside CURRENT_DATE: two values, where the units can be compared
-        return moved == moved_too or bool(moved and moved_too and moved.keys() != moved_too.keys())
-    unlike = (exp.Query, exp.Column, exp.Parameter, exp.SessionParameter, exp.Placeholder)
-    return one.find(*unlike) is None and other.find(*unlike) is None
+def may_be_one(values: Sequence[exp.Expr]) -> bool:
+    """Whether these constants may all be one value: false where the text shows two."""
+    if len(values) > 1 and any(is_volatile(v) or unnamed(v) for v in values):
+        return False
+    written = [w for w in map(_read, values) if isinstance(w.node, _WRITTEN)]
+    return all(_may_be_equal(written[0], other) for other in written[1:])
 
 
-def _equal(a: Decimal | str, b: Decimal | str) -> bool:
+# what shows its value, or shows by its text that it is another one
+_WRITTEN = (
+    exp.Literal,
+    exp.Boolean,
+    exp.Column,
+    exp.Parameter,
+    exp.SessionParameter,
+    exp.Placeholder,
+    exp.Query,
+)
+
+
+@dataclass(frozen=True)
+class _Written:
+    """An expression with its parentheses, casts and minus signs taken off. ``value``: that of a number
+    or a text."""
+
+    node: exp.Expr
+    value: Decimal | str | None
+    casts: tuple[exp.DataType, ...]
+
+
+def _read(node: exp.Expr) -> _Written:
+    casts: list[exp.DataType] = []
+    minus, signed = False, node.unnest()
+    while isinstance(signed, exp.Cast | exp.Date | exp.Neg | exp.National):
+        if isinstance(signed, exp.Neg):
+            minus = not minus
+        elif isinstance(signed, exp.National):
+            signed = exp.Literal.string(signed.name)
+            break
+        elif isinstance(signed, exp.Date):
+            if signed.this is None or any(v for k, v in signed.args.items() if k != "this"):
+                break
+            casts.append(exp.DataType.build("date"))
+        else:
+            casts.append(signed.args["to"])
+        signed = signed.this.unnest()
+    value: Decimal | str | None = None
+    if isinstance(signed, exp.Boolean):
+        value = Decimal(int(signed.this))
+    elif isinstance(signed, exp.Literal):
+        value = signed.name if signed.is_string else _number(signed.name)
+    if minus:
+        value = value.copy_negate() if isinstance(value, Decimal) else None
+    if value is None and (minus or isinstance(signed, exp.Literal)):
+        signed = exp.Neg(this=signed.copy())  # an operator on what is no number
+    return _Written(signed, value, tuple(casts))
+
+
+def _may_be_equal(one: _Written, other: _Written) -> bool:
+    a, b, casts = one.value, other.value, (*one.casts, *other.casts)
+    if a is None or b is None:
+        return one.node == other.node
     if isinstance(a, str) and isinstance(b, str):
-        times = _time(a), _time(b)
-        return a == b or (times[0] is not None and times[0] == times[1])
+        return _texts_may_be_equal(a, b, casts)
+    if isinstance(one.node, exp.Boolean) != isinstance(other.node, exp.Boolean):
+        return isinstance(a, str) or isinstance(b, str) or a == b  # TRUE beside 'yes'
     numbers = [_number(v) if isinstance(v, str) else v for v in (a, b)]
-    return numbers[0] is not None and numbers[0] == numbers[1]  # '1' beside 1
+    if numbers[0] is None or numbers[1] is None:
+        return False
+    return _numbers_may_be_equal(numbers[0], numbers[1], casts)
 
 
-def _value(node: exp.Expr) -> Decimal | str | None:
-    """The value of a number, a text, a cast of one or plain arithmetic; None for all else, and
-    where engines differ in it."""
-    node = node.unnest()
-    if isinstance(node, exp.Boolean):
-        return Decimal(int(node.this))
-    if isinstance(node, exp.Literal):
-        return node.name if node.is_string else _number(node.name)
-    if isinstance(node, exp.Cast | exp.Date):
-        return _cast(node)
-    if isinstance(node, exp.Neg):
-        value = _value(node.this)
-        return -value if isinstance(value, Decimal) else None
-    if not isinstance(node, exp.Add | exp.Sub | exp.Mul | exp.Div | exp.Mod | exp.DPipe):
-        return None
-    a, b = _value(node.this), _value(node.expression)
-    if isinstance(node, exp.DPipe):
-        return a + b if isinstance(a, str) and isinstance(b, str) else None
-    if not isinstance(a, Decimal) or not isinstance(b, Decimal):
-        return None
-    try:
-        if isinstance(node, exp.Add):
-            return _PLAIN.add(a, b)
-        if isinstance(node, exp.Sub):
-            return _PLAIN.subtract(a, b)
-        if isinstance(node, exp.Mul):
-            return _PLAIN.multiply(a, b)
-        rest = _PLAIN.remainder(a, b)
-        if isinstance(node, exp.Mod):
-            return rest
-        return _PLAIN.divide(a, b) if rest == 0 else None  # 1 / 2 is 0 or 0.5
-    except ArithmeticError:
-        return None
+def _numbers_may_be_equal(a: Decimal, b: Decimal, casts: Sequence[exp.DataType]) -> bool:
+    # a cast to a type with fewer digits rounds or cuts
+    drops = any(
+        to.is_type(*exp.DataType.NUMERIC_TYPES) and not to.is_type("float", "double")
+        for to in casts
+    )
+    return a == b or (drops and a - 1 < b < a + 1)
 
 
-def _cast(node: exp.Expr) -> Decimal | str | None:
-    value = _value(node.this) if node.this is not None else None
-    if value is None or any(v for k, v in node.args.items() if k not in ("this", "to")):
-        return None
-    to = exp.DataType.build("date") if isinstance(node, exp.Date) else node.args["to"]
-    if to.is_type("date"):
-        time = _time(value) if isinstance(value, str) else None
-        return time.date().isoformat() if time is not None else None
-    if to.is_type(*exp.DataType.NUMERIC_TYPES):
-        number = _number(value) if isinstance(value, str) else value
-        whole = number is not None and number == number.to_integral_value()
-        exact = to.is_type("float", "double")
-        return number if whole or exact else None  # what is left of 1.5 depends on the engine
-    if isinstance(value, str) and not to.expressions:
-        texts = (*exp.DataType.TEXT_TYPES, *exp.DataType.TEMPORAL_TYPES)
-        return value if to.is_type(*texts) else None
-    return None
+def _texts_may_be_equal(a: str, b: str, casts: Sequence[exp.DataType]) -> bool:
+    """Two texts are one value where they are the same, and may be where they are one number or
+    one time: the type of the column decides."""
+    if a == b or (casts and a.casefold() == b.casefold()):
+        return True
+    numbers, times = (_number(a), _number(b)), (_time(a), _time(b))
+    if numbers[0] is not None and numbers[1] is not None:
+        return _numbers_may_be_equal(numbers[0], numbers[1], casts) or (
+            times[0] is not None and times[0] == times[1]
+        )
+    if times[0] is not None and times[1] is not None:
+        days = [t.date() if isinstance(t, datetime) else t for t in times]
+        return times[0] == times[1] or (
+            any(to.is_type("date") for to in casts) and days[0] == days[1]
+        )
+    if any(to.is_type(*exp.DataType.TEMPORAL_TYPES) for to in casts):
+        return True  # a time in words this module does not read
+    lengths = [int(n.name) for to in casts for n in to.find_all(exp.Literal) if n.is_int]
+    return any(a[:n] == b[:n] for n in lengths)  # VARCHAR(3)
 
 
 def _number(text: str) -> Decimal | None:
-    return Decimal(text.strip()) if _NUMBER.fullmatch(text) else None
+    found = _NUMBER.fullmatch(text)
+    return Decimal(found[1]) if found is not None else None
 
 
-def _time(text: str) -> datetime | None:
+def _time(text: str) -> datetime | time | None:
     short = _SHORT_DATE.fullmatch(text)
     if short is not None:  # 2024-1-1
         text = f"{short[1]}-{short[2]:0>2}-{short[3]:0>2}{short[4]}"
-    try:
-        return datetime.fromisoformat(text)
-    except ValueError:
-        return None
-
-
-def _steps(node: exp.Expr) -> tuple[exp.Expr | None, dict[str, Decimal]]:
-    """An expression as another one with numbers or intervals added, by unit."""
-    moved: dict[str, Decimal] = {}
-    node = node.unnest()
-    while isinstance(node, exp.Add | exp.Sub):
-        left, right = node.this.unnest(), node.expression.unnest()
-        if isinstance(node, exp.Add) and _step(left) is not None:
-            left, right = right, left
-        step = _step(right)
-        if step is None:
-            break
-        unit, value = step
-        moved[unit] = moved.get(unit, Decimal(0)) + (-value if isinstance(node, exp.Sub) else value)
-        node = left
-    return node, {unit: value for unit, value in moved.items() if value}
-
-
-def _step(node: exp.Expr) -> tuple[str, Decimal] | None:
-    unit = ""
-    if isinstance(node, exp.Interval):
-        if node.this is None or node.args.get("unit") is None:
-            return None
-        unit, node = str(node.args["unit"]).lower().rstrip("s"), node.this
-    value = _value(node)
-    value = _number(value) if isinstance(value, str) else value
-    return (unit, value) if value is not None else None
+    for read in (datetime.fromisoformat, time.fromisoformat):
+        try:
+            return read(text)
+        except ValueError:
+            continue
+    return None

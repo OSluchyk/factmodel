@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -620,32 +621,31 @@ OVER_DISTINCT = {
             "BETWEEN 1 AND 2",
             "BETWEEN 1 AND (2)",
             "BETWEEN 1.0 AND 1.5",
-            "BETWEEN 1 AND 1 + 1",
             "BETWEEN -1 AND 1",
             "BETWEEN '1' AND 2",
             "BETWEEN DATE '2024-01-01' AND DATE '2024-01-02'",
             "BETWEEN 'A' AND 'B'",
-            "BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE",
-            "BETWEEN CURRENT_DATE AND CURRENT_DATE + INTERVAL '1' DAY",
             "BETWEEN (SELECT MIN(InvoiceId) FROM invoice) AND (SELECT MAX(InvoiceId) FROM invoice)",
             "IN (1, 2.0)",
+            "IN (CAST(1 AS TEXT), CAST(2 AS TEXT))",
+            "IN ('a'::uuid, 'b'::uuid)",
+            "IN ('a'::varchar(3), 'b'::varchar(3))",
+            "BETWEEN 1 AND CAST(2.5 AS DECIMAL(10, 2))",
+            "BETWEEN @a AND @b",
+            "BETWEEN CAST('2024-01-01' AS TIMESTAMP(3)) AND CAST('2024-01-02' AS TIMESTAMP(3))",
+            "BETWEEN N'A' AND N'B'",
+            "IN (abs(-1), abs(-2), 1, 2)",
+            "= uuid( /* new */ )",
+            "= uuid(random())",
             "IN (abs(-1), 1, 2)",
             "IN (1, 2, abs(-1))",
             "IN (:a, :b)",
             "BETWEEN :a AND :b",
             "BETWEEN ? AND ?",
-            "BETWEEN 1 AND 4 / 2",
-            "BETWEEN 1 AND 5 % 3",
             "BETWEEN 1 AND CAST(1.9 AS REAL)",
             "BETWEEN CAST(1 AS REAL) AND 1e999",
-            "BETWEEN 'a' AND 'a' || 'z'",
-            "IN ('01', '1')",
-            "IN ('1.1', '1.10')",
             "BETWEEN '2024-01-01' AND '2024-01-01 23:59:59'",
-            "BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE - 1",
-            "BETWEEN CURRENT_DATE AND 7 + CURRENT_DATE",
             "BETWEEN (SELECT abs(random()) % 2) AND (SELECT abs(random()) % 2)",
-            "BETWEEN uuid('a') AND uuid('b')",
             "= pg_catalog.random()",
             "= pg_catalog.gen_random_uuid()",
             "= uuid()",
@@ -726,6 +726,13 @@ RIGHT_OVER_DISTINCT = {
             "BETWEEN 1 AND abs(-1)",
             "BETWEEN CURRENT_DATE AND CURRENT_DATE + 0",
             "IN (1, 1.0)",
+            "BETWEEN :a AND CAST(:a AS INTEGER)",
+            "BETWEEN :a AND COALESCE(:a, 0)",
+            "BETWEEN '1' AND '1.0'",
+            "BETWEEN TIME '10:00' AND TIME '10:00:00'",
+            "BETWEEN TIMESTAMP '2024-01-01 9:00' AND TIMESTAMP '2024-01-01 09:00'",
+            "BETWEEN TRUE AND 'true'",
+            "BETWEEN CAST(1.2 AS INTEGER) AND CAST(1.4 AS INTEGER)",
             "IN ((1))",
             "IN (1, NULL)",
             "IN (1, (NULL))",
@@ -744,6 +751,42 @@ RIGHT_OVER_DISTINCT = {
             "= key_of_today(1)",
         ]
     },
+    **{
+        f"limit: {held}": (SUM, f"{D} {J} WHERE i.InvoiceId {held}")
+        for held in [
+            "BETWEEN 1 AND 1 + 1",
+            "BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE",
+            "BETWEEN CURRENT_DATE AND CURRENT_DATE + INTERVAL '1' DAY",
+            "BETWEEN 1 AND 5 % 3",
+            "BETWEEN 1 AND 4 / 2",
+            "BETWEEN 'a' AND 'a' || 'z'",
+            "IN ('01', '1')",
+            "IN ('1.1', '1.10')",
+            "BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE - 1",
+            "BETWEEN CURRENT_DATE AND 7 + CURRENT_DATE",
+            "BETWEEN uuid('a') AND uuid('b')",
+            "BETWEEN date('now', '-7 day') AND date('now')",
+            "IN ('2024-01-01', '20240101')",
+        ]
+    },
+    "limit: two columns of a row of values with no names": (
+        SUM,
+        f"{D} {J} CROSS JOIN (VALUES (1, 2)) AS p WHERE i.InvoiceId BETWEEN p.column1 "
+        "AND p.column2",
+    ),
+    "one invoice, by one value of a joined row twice": (
+        SUM,
+        f"WITH p AS (SELECT ? AS n) {D} {J} CROSS JOIN p WHERE i.InvoiceId BETWEEN p.n AND p.n",
+    ),
+    "one invoice, by a list with a NULL of a joined row": (
+        SUM,
+        f"WITH p AS (SELECT NULL AS n) {D} {J} CROSS JOIN p WHERE i.InvoiceId IN (1, p.n)",
+    ),
+    "one invoice, by the outer row twice": (
+        SUM,
+        f"SELECT ({D} {J} WHERE i.InvoiceId BETWEEN z.InvoiceId AND "
+        "CAST(z.InvoiceId AS INTEGER)) FROM invoice AS z",
+    ),
     "one invoice: a row of twice the same": (
         SUM,
         f"WITH p AS (SELECT 1 AS lo, 1.0 AS hi) {D} {J} CROSS JOIN p "
@@ -1286,6 +1329,16 @@ def test_every_other_text_keeps_its_result(copy: Path, name: str) -> None:
 def test_a_plain_sum_written_flat_keeps_its_result(copy: Path, name: str) -> None:
     found, text = A_PLAIN_SUM[name]
     assert _repeats_of(copy, SUM, text) == found
+
+
+def test_a_long_list_or_sum_that_may_hold_a_key_is_read_in_bounded_work(copy: Path) -> None:
+    model = load_model(copy)
+    calls = ", ".join(f"TO_DATE('d{n}', 'Y')" for n in range(1500))
+    for held in (f"IN ({calls})", "BETWEEN 1 AND 1" + " + 1" * 1500):
+        text = f"{D} {J} WHERE i.InvoiceId {held}"
+        started = time.monotonic()
+        assert tracing.trace(text, model.layers[LAYER], model).repeated == ()
+        assert time.monotonic() - started < 20
 
 
 def test_a_long_chain_of_queries_is_read_in_bounded_work(copy: Path) -> None:

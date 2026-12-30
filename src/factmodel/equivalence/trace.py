@@ -1261,14 +1261,18 @@ class _FlatRows:
                 continue
             if isinstance(node, exp.EQ):
                 sides = [(node.this, [node.expression]), (node.expression, [node.this])]
-            elif isinstance(node, exp.In):  # no row is equal to a NULL in the list
-                sides = [(node.this, [e for e in node.expressions if not constants.is_null(e)])]
+            elif isinstance(node, exp.In):
+                sides = [(node.this, node.expressions)]
             elif isinstance(node, exp.Between):
                 sides = [(node.this, [node.args["low"], node.args["high"]])]
             for side, values in sides:
                 place = self._place(side)
+                if place is None:
+                    continue
                 values = [self._settled(value) for value in values]
-                if place is None or not values or not constants.may_be_one(values):
+                if isinstance(node, exp.In):  # no row is equal to a NULL in the list
+                    values = [value for value in values if not constants.is_null(value)]
+                if not values or not constants.may_be_one(values):
                     continue
                 if isinstance(_bare(values[0]).unnest(), exp.Query):
                     nested.append(place)
@@ -1285,8 +1289,9 @@ class _FlatRows:
             if row is None:
                 return n
             shown = row.get(n.name.lower())
-            hidden = exp.Anonymous(this="one of", expressions=[exp.Literal.string(n.sql())])
-            return shown.copy() if shown is not None else hidden
+            if shown is None or constants.unnamed(shown):
+                return exp.Anonymous(this="one of", expressions=[exp.Literal.string(n.sql())])
+            return shown.copy()
 
         return node.transform(constant)
 

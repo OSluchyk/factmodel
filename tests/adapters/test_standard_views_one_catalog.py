@@ -1,6 +1,6 @@
 """The ``sql`` adapter reads the standard INFORMATION_SCHEMA views of one catalog: a session
-that lists two stops with one line, so an object is never written twice and the columns and
-keys of two tables are never joined."""
+that lists two stops with one line, so an object is never written twice and the columns of
+two tables are never joined."""
 
 import importlib.util
 from pathlib import Path
@@ -108,16 +108,6 @@ def _column(table: str, name: str, schema: str = "s", **catalog: str | None) -> 
     }
 
 
-def _key(**catalog: str | None) -> dict[str, Any]:
-    return {
-        **catalog,
-        "constraint_schema": "s",
-        "constraint_name": "pk",
-        "table_schema": "s",
-        "table_name": "p",
-    }
-
-
 @pytest.mark.parametrize(
     "other",
     [
@@ -145,8 +135,9 @@ def test_an_attached_catalog_without_a_table_changes_nothing(tmp_path: Path) -> 
 
 
 C1: dict[str, str | None] = {"table_catalog": "c1"}
-KEY = {**_key(), "constraint_type": "PRIMARY KEY"}
-USE = {**_key(), "column_name": "id", "ordinal_position": 1}
+PK = {"constraint_schema": "s", "constraint_name": "pk", "table_schema": "s", "table_name": "p"}
+KEY = {**PK, "constraint_type": "PRIMARY KEY"}
+USE = {**PK, "column_name": "id", "ordinal_position": 1}
 
 
 @pytest.mark.parametrize(
@@ -155,20 +146,10 @@ USE = {**_key(), "column_name": "id", "ordinal_position": 1}
         {"TABLES": [_table("p", **C1), _table("q", table_catalog="c2")]},
         {"COLUMNS": [_column("p", "id", **C1), _column("p", "name", table_catalog="c2")]},
         {"COLUMNS": [_column("p", "id", **C1), _column("p", "name", table_catalog="C1")]},
-        {"TABLE_CONSTRAINTS": [{**KEY, "constraint_catalog": "c2"}]},
-        {"KEY_COLUMN_USAGE": [{**USE, "constraint_catalog": "c2"}]},
-        {"KEY_COLUMN_USAGE": [{**USE, "table_catalog": "", "constraint_catalog": "c2"}]},
     ],
-    ids=[
-        "TABLES",
-        "COLUMNS",
-        "another letter case",
-        "TABLE_CONSTRAINTS",
-        "KEY_COLUMN_USAGE",
-        "an empty table_catalog",
-    ],
+    ids=["TABLES", "COLUMNS", "another letter case"],
 )
-def test_a_second_catalog_in_any_view_stops(views: dict[str, list[dict[str, Any]]]) -> None:
+def test_a_second_catalog_in_either_view_stops(views: dict[str, list[dict[str, Any]]]) -> None:
     held = {"TABLES": [_table("p", **C1)], "COLUMNS": [_column("p", "id", **C1)]}
     with pytest.raises(AdapterError) as raised:
         _standard_objects(_Rows(**{**held, **views}), True)
@@ -176,15 +157,18 @@ def test_a_second_catalog_in_any_view_stops(views: dict[str, list[dict[str, Any]
     assert str(raised.value) == _message(*sorted(("c1", second)))
 
 
-def test_the_catalog_of_the_table_comes_before_that_of_the_constraint() -> None:
-    both: dict[str, str | None] = {**C1, "constraint_catalog": "c2"}
+@pytest.mark.parametrize("listed", [True, False], ids=["with the key", "without the key"])
+@pytest.mark.parametrize("name", ["c1", "def"])
+def test_the_catalog_a_key_view_names_is_not_counted(name: str, listed: bool) -> None:
+    """ClickHouse names the database in TABLES and COLUMNS, and ``def`` in KEY_COLUMN_USAGE."""
+    other = {"table_catalog": name, "constraint_catalog": name}
     engine = _Rows(
         TABLES=[_table("p", **C1)],
         COLUMNS=[_column("p", "id", **C1)],
-        TABLE_CONSTRAINTS=[{**KEY, **both}],
-        KEY_COLUMN_USAGE=[{**USE, **both}],
+        TABLE_CONSTRAINTS=[{**KEY, **other}] if listed else [],
+        KEY_COLUMN_USAGE=[{**USE, **other}],
     )
-    assert _found(engine) == [("p", ["id"], ["primary_key"])]
+    assert _found(engine) == [("p", ["id"], ["primary_key"] if listed else [])]
 
 
 def test_two_catalogs_are_named_before_one_name_in_two_schemas() -> None:

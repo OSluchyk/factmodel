@@ -253,11 +253,10 @@ SYSTEM_SCHEMAS = ("information_schema", "pg_catalog")
 def _one_catalog(rows: Mapping[str, list[dict[str, Any]]]) -> None:
     """A snapshot names an object without its catalog, and keys are paired by schema and name:
     rows of two or more catalogs stop with one line, also when no name repeats. A row that names no
-    catalog is no second one."""
+    catalog is no second one. The key views are not asked: an engine may write another name
+    there for the same database."""
     named = {
-        str(row.get("table_catalog") or row.get("constraint_catalog") or "")
-        for view in ("TABLES", "COLUMNS", "TABLE_CONSTRAINTS", "KEY_COLUMN_USAGE")
-        for row in rows.get(view, [])
+        str(row.get("table_catalog") or "") for view in ("TABLES", "COLUMNS") for row in rows[view]
     }
     catalogs = sorted(named - {""})
     if len(catalogs) > 1:

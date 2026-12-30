@@ -202,7 +202,8 @@ def _faults_of_names(page: str, text: str, pages: Mapping[str, str]) -> list[str
             continue
         if anchor and anchor not in known:
             out.append(f"{page}: no heading {target}")
-    for span in (found.rstrip(".:;") for found in re.findall(r"tests/[^\s`,()]+", text)):
+    for span in re.findall(r"tests/[^\s`,()]+", text):
+        span = re.sub(r"(?<!:)[.:;]$", "", span)  # the end of a sentence
         found = TEST.fullmatch(span)
         if (
             found is None
@@ -357,9 +358,10 @@ def faults(pages: Mapping[str, str], site: str, known: set[str]) -> list[str]:
     index = pages[INDEX]
     for page, text in pages.items():
         for name in sorted(known - set(NAMES)):
-            called = rf"(?i)\b({name}{'|sql server' if name == 'mssql' else ''})\b"
-            words = [line for line in text.splitlines() if not line.startswith(f"- `{name}`:")]
-            if re.search(called, "\n".join(words)):
+            called = name + (r"|sql\s+server" if name == "mssql" else "")
+            entry = f"- `{name}`:" if page == INDEX else None
+            words = [x for x in text.splitlines() if not (entry and x.startswith(entry))]
+            if re.search(called, "\n".join(words), re.IGNORECASE):
                 out.append(f"{page}: words on {name} outside the list of engines")
     if any(kind != "bash" for section in _read(index)[0] for kind, _ in section.blocks):
         out.append(f"{INDEX}: SQL stands on the engine pages")
@@ -638,6 +640,7 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         "tests/adapters/test_duckdb.py::test_no",
         "no test",
     ),
+    "a test with no name": (DUCK, "::test_duckdb_enforces_foreign_keys", "::", "no test"),
     "a link with a title": (
         DUCK,
         "VOCABULARY.md#access-modes)",

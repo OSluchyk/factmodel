@@ -582,10 +582,10 @@ def _rollups(
                     skipped.append(Skipped(fact, lacks))
                 continue
             nested = any("." in f for f in [rollup.field, *measure.grain.fields])
-            if dialect not in nested_dialects():
-                # a path in the join: the relationship itself is skipped with this reason
-                if any("." in address for _, address in joins.parse(rel.join).columns) or (nested and other is None):
-                    other = "nested field on this dialect"
+            # a path in the join: the relationship itself is skipped with this reason
+            in_join = any("." in address for _, address in joins.parse(rel.join).columns)
+            if dialect not in nested_dialects() and (in_join or (nested and other is None)):
+                other = "nested field on this dialect"
             pid = probe_id("rollup", measure.id, fact.replace(".", "-"))
             if other is not None:
                 if pid in by_hand:

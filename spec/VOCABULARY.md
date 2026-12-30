@@ -584,7 +584,7 @@ A **semantic layer** is a named set of concepts and measures for one use case, b
 | `entities` | The physical entities the layer reads, each with its `current_row_rule` (copied; the gate checks it equals the entity's), optional `role` (the name the layer reads the entity by; below), `rows` (which rows of it the layer reads, from `layer_rows`; below) and `default_filters` (concept ids applied by default). | `{entity: qtrly, current_row_rule: null, default_filters: [disclosed]}` |
 | `joins` | Relationship keys only, never SQL; never an `unresolved` relationship; both ends among `entities`. A join of an entity in a role is `{join: <relationship>, from: <role>, to: <role>}` (below). | `qtrly.to-industry` |
 | `concepts` | Named filters. One of: `field` with `values` (a value vocabulary); `predicate` (a D-017 expression over the layer's entities); `distinct` (fields on which an entity's rows are made distinct before the layer joins to it); `values_table` (a lookup table: `columns`, and either `rows` written in the layer or the `entity` whose fields the columns are; for example QCEW's `level_matrix`). `required: true`: every query applies it. | `{id: disclosed, predicate: "qtrly.disclosure_code IS NULL", required: true}` |
-| `measures` | `expression` over `<entity>.<field>` columns (sqlglot, neutral dialect), `aggregation`, `grain` (`entity`, `fields`), `time` (`field`, `granularity`), `formula_source` (evidence id), `hazards`, `suppressed` and `companion`; `rollups` (D-020): the hierarchy relationships the measure must add up over, each with the grain field that holds the code and the concept that marks a suppressed row. | `{id: total_wages, expression: qtrly.total_qtrly_wages, aggregation: sum}` |
+| `measures` | `expression` over `<entity>.<field>` columns (sqlglot, neutral dialect), `aggregation`, `grain` (`entity`, `fields`), `time` (`field`, `granularity`), `formula_source` (evidence id), `hazards`, `suppressed`, `companion` and `applies` (the predicate concept the measure applies on top of the default filters; below); `rollups` (D-020): the hierarchy relationships the measure must add up over, each with the grain field that holds the code and the concept that marks a suppressed row. | `{id: total_wages, expression: qtrly.total_qtrly_wages, aggregation: sum}` |
 | `untested` | Elements of the layer that no passing corpus item uses, each `{kind, id, reason}` (D-023): `kind` from `layer_element_kind`; `id` the entity id or its role, the join ref, the concept id or the measure id; `reason` what needs the element and what would test it (it may cite a probe or an evidence id). Each entry names an element of the layer, once. | `{kind: entity, id: industry_titles, reason: "..."}` |
 | `hazards` | Every active hazard the layer inherits: one that applies to an entity or relationship the layer reads, or is listed on a field it uses. | `[H-0001, H-0002]` |
 
@@ -678,6 +678,24 @@ Each rule of this section holds for each role as for an entity of its own: which
 ```
 
 **Suppressed cells.** What a measure does with rows the platform withheld (QCEW `disclosure_code = 'N'`): `exclude` (the measure applies a concept that leaves them out; `companion` names the measure that counts them), `include` (they count as stored), `not_applicable` (the platform withholds nothing).
+
+**The predicate a measure applies (D-071).** With `suppressed: exclude` a measure applies the predicate concepts among the default filters of the entity of its grain. A measure that needs one more names it under `applies`, the id of one predicate concept of the layer. In QCEW the change over the year has a disclosure flag of its own, so the measure of the change leaves out more rows than the measure of the level:
+
+```yaml
+concepts:
+- {id: disclosed, predicate: "qtrly.disclosure_code IS NULL", required: true}   # a default filter of qtrly
+- {id: disclosed_oty, predicate: "qtrly.oty_disclosure_code IS NULL"}
+measures:
+- id: oty_employment_change
+  expression: qtrly.oty_month3_emplvl_chg
+  aggregation: sum
+  grain: {entity: qtrly, fields: [area_fips, own_code, industry_code, size_code, year, qtr]}
+  suppressed: exclude
+  companion: suppressed_oty_cells
+  applies: disclosed_oty
+```
+
+The key adds to the default filters and replaces none; a measure without it applies the default filters alone. The companion is read without the predicate, because it counts rows the predicate leaves out. The stage `layers` fails with `bad_applies` when the concept is not in the layer, has no `predicate`, or reads a field of another entity than the one of the measure's grain (in a layer with roles, of another role); when the measure's `suppressed` is not `exclude`; and when its `companion` is a measure at another entity. It does not ask that the companion counts every row the predicate leaves out: in QCEW the rows with `-` are no record, so they are left out and not counted.
 
 ```yaml vocabulary:suppressed_handling
 - exclude

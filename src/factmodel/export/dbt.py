@@ -5,7 +5,8 @@ installed). One semantic model per layer entity: a primary entity on its key, an
 ends of each equality join the layer lists (``_Ends``), categorical dimensions for the fields
 its concepts use, a time dimension from a measure's ``time``, and the layer's measures. Every
 measure becomes a simple metric; a required predicate concept that the measure must apply
-becomes the metric's filter. An entity with a current-row rule is read through a dbt model that
+becomes the metric's filter, and so does the concept the measure names under ``applies``
+(D-071). An entity with a current-row rule is read through a dbt model that
 keeps the rows of the rule (D-061), and one whose rows a join picks through a dbt model that makes
 the join, where MetricFlow cannot make it (D-069), see ``_tables``. A formula measure
 (aggregation ``none``) becomes a derived metric when every aggregate in it is an exported measure
@@ -73,6 +74,7 @@ ALLOWED = re.compile(r"[a-z]((?!__)[a-z0-9_])*[a-z0-9]")
 GRANULARITIES = "nanosecond microsecond millisecond second minute hour day week month quarter year"
 RESERVED = {*GRANULARITIES.split(), "metric_time", "mf_internal_uuid"}
 NO_ALIAS = "a table in its subquery has no alias, and here dbt needs one"
+JINJA = re.compile(r"\{[{%#]")
 REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
 
@@ -114,13 +116,14 @@ def _settle(
 
 def _filter(predicate: str, entity: str, name: str, fields: dict[Column, str]) -> str:
     """The predicate over the dimensions of the entity, whose semantic model has the name."""
-    tree_sql = predicate
-    columns = {c for c in joins.parse(predicate).columns if c[0] == entity}
-    for _, field in sorted(columns, key=lambda c: -len(c[1])):
+    read = joins.predicate(predicate)
+    text = read.text
+    for start, end, owner, field in reversed(read.places):
+        if owner != entity:
+            continue
         dimension = f"{name}__{fields[name, field]}"
-        ref = "{{ Dimension('" + dimension + "') }}"
-        tree_sql = re.sub(rf"\b{re.escape(entity)}\.{re.escape(field)}\b", ref, tree_sql)
-    return tree_sql
+        text = text[:start] + "{{ Dimension('" + dimension + "') }}" + text[end:]
+    return text
 
 
 def _all_of(conditions: list[str]) -> str:
@@ -607,7 +610,7 @@ def _where(model: Model, entity: Entity, rule: str) -> tuple[str, str]:
     of the row the rule speaks of."""
     dialect = source_dialect(model, entity.id)
     text = rule.strip().rstrip(";").rstrip()
-    if re.search(r"\{[{%#]", text):
+    if JINJA.search(text):
         raise _Refused("dbt would read its braces as Jinja")
     try:
         tree = sqlglot.condition(text, dialect=dialect)
@@ -831,7 +834,7 @@ def _made(
         equal = zip(sides[::2], sides[1::2], strict=True)
         condition = exp.and_(*(exp.EQ(this=a, expression=b) for a, b in equal))
     on = condition.sql(dialect, identify=True)
-    if re.search(r"\{[{%#]", value + on):
+    if JINJA.search(value + on):
         raise _Refused(f"{ref} picks its rows, and dbt would read its braces as Jinja")
     key, fields = f"key_of_{_name(source.id)}", {f.name.lower() for f in entity.fields}
     while key in fields:
@@ -854,7 +857,7 @@ def _reads(concept: Concept) -> set[str]:
     fields = [*([concept.field] if concept.field else []), *(concept.distinct or [])]
     found = {field.partition(".")[0] for field in fields}
     if concept.predicate:
-        found |= {entity for entity, _ in joins.parse(concept.predicate).columns}
+        found |= {entity for entity, _ in joins.parse(concept.predicate, "predicate").columns}
     return found
 
 
@@ -904,6 +907,7 @@ def export(model: Model, layer_id: str) -> Export:
     metrics: list[dict[str, Any]] = []
     filters: dict[str, tuple[str, list[str]]] = {}  # measure ID -> its entity and predicates
     written: dict[str, dict[str, Any]] = {}  # measure ID -> the measure in the file
+    stated = layer.measures or []
     model, layer, tables = _tables(whole, model, layer, asked, out)
     ids = _entity_names(layer, out)
     ends = _Ends(whole, model, layer, tables, ids, out).found
@@ -939,7 +943,9 @@ def export(model: Model, layer_id: str) -> Export:
                         f"concept {concept.id}: value vocabulary kept only in the meaning"
                     )
             if concept.predicate:
-                used |= {f for e, f in joins.parse(concept.predicate).columns if e == entity.id}
+                used |= {
+                    f for _, _, e, f in joins.predicate(concept.predicate).places if e == entity.id
+                }
             if concept.values_table is not None and item is layer.entities[0]:
                 out.warnings.append(f"concept {concept.id}: a values table has no MetricFlow form")
             if concept.distinct and any(d.startswith(f"{entity.id}.") for d in concept.distinct):
@@ -1042,6 +1048,9 @@ def export(model: Model, layer_id: str) -> Export:
         models.append(sm)
     metrics = [m for m in metrics if m["label"] in written]
     fields = _names(models, out)
+    for measure in layer.measures or []:
+        if measure.id in written:
+            _note_not_applied(layer, measure, out)
     for metric in metrics:
         metric["type_params"]["measure"] = written[metric["label"]]["name"]
         entity_id, predicates = filters[metric["label"]]
@@ -1053,6 +1062,13 @@ def export(model: Model, layer_id: str) -> Export:
     derived = _derived(model, layer, {m["label"]: m["name"] for m in metrics}, out)
     _settle(derived, "metric", "a metric", taken, out)
     metrics += derived
+    exported = {m["label"] for m in metrics}
+    for measure in stated:
+        if measure.applies is not None and measure.id not in exported:
+            out.warnings.append(
+                f"metric {measure.id}: the predicate of {measure.applies} is not applied, because "
+                "the metric is not exported"
+            )
     for hazard in layer.hazards or []:
         found = model.hazards.get(hazard)
         if found is not None:
@@ -1075,11 +1091,50 @@ AROUND = (exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
 
 
 def _predicates(layer: Layer, measure: Measure) -> list[str]:
-    """The conditions of the default filters that the measure applies."""
+    """The conditions of the default filters that the measure applies, and that of the concept it
+    names under ``applies`` (D-071), each once. A concept that ``_not_applied`` gives a reason
+    for is not among them, also when it is a default filter: the note speaks for the metric."""
+    if measure.suppressed == "include":
+        return []
     concepts = {c.id: c for c in layer.concepts or []}
     filters = [e.default_filters or [] for e in layer.entities if e.entity == measure.grain.entity]
-    found = [concepts[cid].predicate for ids in filters for cid in ids]
-    return [p for p in found if p and measure.suppressed != "include"]
+    ids = [cid for found in filters for cid in found]
+    if measure.applies is not None:
+        if _not_applied(layer, measure) is None:
+            ids.append(measure.applies)
+        else:
+            ids = [cid for cid in ids if cid != measure.applies]
+    return [p for cid in dict.fromkeys(ids) if (p := concepts[cid].predicate)]
+
+
+def _not_applied(layer: Layer, measure: Measure) -> str | None:
+    """Why the filter of a metric cannot hold the concept its measure names under ``applies``, or
+    None when it holds it or the measure names none. The gate refuses each of these layers, and
+    an export does not ask the gate."""
+    if measure.applies is None:
+        return None
+    concept = next((c for c in layer.concepts or [] if c.id == measure.applies), None)
+    if concept is None:
+        return "it is no concept of the layer"
+    if concept.predicate is None:
+        return "it has no predicate"
+    if others := sorted(_reads(concept) - {measure.grain.entity}):
+        return f"it reads {', '.join(others)}, and the metric reads {measure.grain.entity} alone"
+    if measure.suppressed == "include":
+        return "suppressed: include keeps every row"
+    if JINJA.search(concept.predicate):
+        return "dbt would read its braces as Jinja"
+    if not joins.predicate(concept.predicate).one:
+        return "it is not one condition"
+    return None
+
+
+def _note_not_applied(layer: Layer, measure: Measure, out: Export) -> None:
+    if (why := _not_applied(layer, measure)) is not None:
+        out.warnings.append(
+            f"metric {measure.id}: the predicate of {measure.applies} is not applied, because "
+            f"{why}; the metric counts the rows it should leave out"
+        )
 
 
 def _call(node: exp.Expr) -> str:
@@ -1150,12 +1205,15 @@ def _over_metrics(
         same = known.get(_call(node), [])
         if not same:
             raise _Refused(_no_measure(node, entity))
-        same = [other for other in same if _predicates(layer, other) == filters]
-        if not same:
+        by_filter = [other for other in same if _predicates(layer, other) == filters]
+        if not by_filter:
+            included = (same[-1].suppressed == "include", measure.suppressed == "include")
+            key = "applies" if included[0] == included[1] else "suppressed"
             raise _Refused(
-                f"the measure of {aggregate} keeps other rows, because its suppressed is another; "
-                "add one with the suppressed of the formula"
+                f"the measure of {aggregate} keeps other rows, because its {key} is another; "
+                f"add one with the {key} of the formula"
             )
+        same = by_filter
         if same[-1].id not in written:
             raise _Refused(
                 f"measure {same[-1].id}, which gives {aggregate}, is not exported; the note on its "
@@ -1214,6 +1272,7 @@ def _derived(
         except _Refused as why:
             out.warnings.append(f"measure {measure.id}: a formula, not exported: {why}")
             continue
+        _note_not_applied(layer, measure, out)
         derived.append(
             {
                 "name": _name(measure.id),

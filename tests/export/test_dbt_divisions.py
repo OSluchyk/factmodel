@@ -9,7 +9,7 @@ with the value beside the expression.
 import copy
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -492,6 +492,82 @@ def test_a_rounded_division_is_not_exported(tmp_path: Path, x: str, digits: int)
         _model(tmp_path / "c", f"{kept} > 0", [("price", "sum", kept)]), LAYERS["chinook"]
     )
     assert "price" in _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
+
+
+QUALIFIED = "{}({} / {}, 2)".format
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["pg_catalog.round", 'pg_catalog."round"', "main.round", '"pg_catalog".ROUND', "db.main.round"],
+)
+def test_a_round_written_with_a_schema_is_left_out_like_round(tmp_path: Path, name: str) -> None:
+    text = QUALIFIED(name, Q, P)
+    advice = f"{name}(CAST({Q} / {P} AS DECIMAL(38, 15)), 2)"
+    of_units = f"{QUALIFIED(name, UNITS, LINES_N)} * 2"
+    more = [("price", "sum", text), ("over_price", "none", f"SUM({text}) * 2")]
+    more += [("ratio", "none", of_units), ("kept", "sum", advice)]
+    result = dbt.export(_model(tmp_path / "a", more=more), LAYERS["chinook"])
+    why = " rounds a division to a number of digits, and PostgreSQL has no such ROUND"
+    said = f"write the cast in the layer: {advice}. The cast can change how the value is rounded"
+    for measure in ("price", "over_price"):
+        (note,) = _notes(result, f"measure {measure}:")
+        assert f"not exported: {text}{why}" in note
+        assert said in note
+    assert (
+        f"not exported: {QUALIFIED(name, UNITS, LINES_N)}{why}"
+        in _notes(result, "measure ratio:")[0]
+    )
+    doc = yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"])
+    assert not {"price", "over_price", "ratio"} & set(_metrics(doc))
+    assert _notes(result, "measure kept:") == []
+    exported = f"{name}(CAST(Quantity / (SIGN(1) * UnitPrice) AS DECIMAL(38, 15)), 2)"
+    assert _measures(doc)["kept"] == f"SUM({exported})"
+
+    result = dbt.export(_model(tmp_path / "b", f"{text} > 0.3"), LAYERS["chinook"])
+    metrics = _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
+    assert set(metrics) == {"customers_active"}
+    assert said in _notes(result, "concept dear:")[0]
+
+
+def test_only_a_round_to_digits_is_left_out(tmp_path: Path) -> None:
+    texts = {
+        "whole": (f"pg_catalog.round({Q} / {P})", "round(Quantity / (SIGN(1) * UnitPrice))"),
+        "cut": (f"pg_catalog.trunc({Q} / {P}, 2)", "trunc(Quantity / (SIGN(1) * UnitPrice), 2)"),
+        "apart": (f"pg_catalog.round({Q}, 2) / {P}", "round(Quantity, 2) / (SIGN(1) * UnitPrice)"),
+    }
+    more = [(name, "sum", text) for name, (text, _) in texts.items()]
+    measures = _measures(_file(_model(tmp_path, more=more)))
+    for name, (_, written) in texts.items():
+        assert measures[name] == f"SUM(pg_catalog.{written})"
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_concept_under_applies_keeps_the_fraction(tmp_path: Path, engine: str) -> None:
+    def layer(predicate: str) -> Callable[[dict[str, Any]], None]:
+        def change(data: dict[str, Any]) -> None:
+            data["concepts"].append({"id": "dear", "meaning": "x", "predicate": predicate})
+            next(m for m in data["measures"] if m["id"] == "tracks_bought")["applies"] = "dear"
+
+        return change
+
+    model = _copy(tmp_path / "a", "chinook", layer=layer(DEAR))
+    metrics = _metrics(_file(model))
+    text = metrics["tracks_bought"]["filter"]
+    assert "filter" not in metrics["revenue"]
+    kept = re.sub(r"{{ Dimension\('invoice_line__(\w+)'\) }}", r"invoice_line.\1", text)
+    sql = f"SELECT SUM({Q}) FROM {LINES} WHERE "
+    _same(engine, f"{sql}{kept}", f"{sql}{DEAR}", FILTERS[DEAR])
+
+    for i, predicate in enumerate((f"{CHAIN} > 0.3", f"{QUALIFIED('main.round', Q, P)} > 0.3")):
+        model = _copy(tmp_path / str(i), "chinook", layer=layer(predicate))
+        result = dbt.export(model, LAYERS["chinook"])
+        metrics = _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
+        assert set(metrics) == {"revenue", "customers_active"}
+        assert len(_notes(result, "concept dear: not exported as a filter:")) == 1
+        assert _notes(result, "metric tracks_bought: not exported:") == [
+            "metric tracks_bought: not exported: it applies dear, which is not exported as a filter"
+        ]
 
 
 @pytest.mark.parametrize(

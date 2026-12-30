@@ -45,6 +45,7 @@ SAID = "adapters/test_held_or_said.py"
 WORDS = "adapters/test_names_that_are_words.py"
 MADE = "adapters/test_created_types.py"
 CATALOG = "adapters/test_catalog_types.py"
+LIVE = "adapters/test_live_materialized_views.py"
 CHECKS = "adapters/test_words_named_by_checks_and_keys.py"
 
 # words of the page -> the tests that hold them
@@ -55,6 +56,11 @@ STATEMENTS: dict[str, list[str]] = {
     ],
     "an external table and a PostgreSQL foreign table are `external`": [
         f"{ITEMS}::test_the_kind_of_an_object_is_read"
+    ],
+    "The `sql` adapter gives a materialized view of the live engine as `materialized_view` "
+    "and a foreign table as `external` too": [
+        f"{LIVE}::test_a_materialized_view_is_an_object_of_its_own_type",
+        f"{LIVE}::test_a_foreign_table_is_external",
     ],
     "the line of its own `CREATE` word": [
         f"{KEYS}::test_a_pin_carries_the_line_of_the_create_word",

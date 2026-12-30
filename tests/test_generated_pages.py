@@ -1,4 +1,4 @@
-"""The generated pages of the site change no result of a test that reads the whole tree."""
+"""The generated pages of the site change no result of the tests in ``READERS``."""
 
 from collections.abc import Callable
 from pathlib import Path

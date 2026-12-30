@@ -130,7 +130,7 @@ def test_page_is_outside_the_navigation_and_unlinked() -> None:
         p.relative_to(ROOT).as_posix()
         for p in written_files(ROOT)
         if p.suffix == ".md"
-        and not {".venv", "site", "_work", ".claude"} & set(p.parts)
+        and not {".venv", "site", "_work", ".claude"} & set(p.relative_to(ROOT).parts)
         and p != PAGE
         and link.search(p.read_text(encoding="utf-8"))
     ]

@@ -587,6 +587,7 @@ def test_the_concept_under_applies_keeps_the_fraction(tmp_path: Path, engine: st
         (f"{Q}/1.5::NUMERIC = {P};", "{q}/1.5::NUMERIC = {p}"),
         (f"{Q}/2 = {P};", "{q}/(SIGN(1) * 2) = {p}"),
         (f"{Q} = {P}", "{q} = {p}"),
+        (f"{Q} / 2 = {P}", "{q} / (SIGN(1) * 2) = {p}"),
     ],
 )
 def test_a_semicolon_does_not_change_how_a_predicate_is_read(
@@ -604,20 +605,6 @@ def test_a_filter_of_two_statements_stays_as_it_is(tmp_path: Path) -> None:
     )
     text = metrics["tracks_bought"]["filter"]
     assert "SIGN" not in text and "; " in text
-
-
-@pytest.mark.parametrize("applied", [False, True])
-def test_a_division_in_the_name_of_a_field_is_left_out(tmp_path: Path, applied: bool) -> None:
-    """With no spaces around the slash the predicate reads as an equality of two fields."""
-    model = _copy(tmp_path / "a", "chinook", layer=_dear(f"{Q}/2 = {P}", applied))
-    result = dbt.export(model, LAYERS["chinook"])
-    assert "tracks_bought" not in _metrics(yaml.safe_load(result.files[f"{LAYERS['chinook']}.yml"]))
-    (note,) = _notes(result, "concept dear: not exported as a filter:")
-    assert note.endswith("write a division with spaces around the /")
-    metrics = _metrics(
-        _file(_copy(tmp_path / "b", "chinook", layer=_dear(f"{Q} / 2 = {P}", applied)))
-    )
-    assert "/ (SIGN(1) * 2) = " in metrics["tracks_bought"]["filter"]
 
 
 @pytest.mark.parametrize(

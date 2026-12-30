@@ -96,10 +96,6 @@ AFTER_A_DIVISOR = {
 }
 OPENS = {TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.L_BRACE, TokenType.CASE}
 CLOSES = {TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.R_BRACE, TokenType.END}
-NO_SPACES = (
-    "it reads as an equality of two fields, and a name in it holds a /; write a division with "
-    "spaces around the /"
-)
 NO_END = (
     "the export does not find where a divisor in it ends, and PostgreSQL would drop the fraction; "
     "write parentheses around each division and around its divisor"
@@ -329,14 +325,11 @@ def _text_with_fractions(text: str) -> str | None:
 def _condition(predicate: str) -> str:
     """The predicate with its divisions as the export writes them, or as it is where that changes
     nothing, so that it is read in one form: without its semicolon ``e.a+1 = e.b;`` would be an
-    equality of two fields. ``_Refused`` when no text is sure to keep it. A predicate that is not
-    one condition does not run in a filter, and stays as it is."""
+    equality of two fields. ``_Refused`` when no text is sure to keep it. An equality of
+    two fields stays as it is, for its names need not be SQL, and so does a predicate that is not
+    one condition, which does not run in a filter."""
     read = joins.predicate(predicate)
-    if not joins.parse(predicate, "predicate").expression:
-        if "/" in read.text:
-            raise _Refused(NO_SPACES)
-        return predicate
-    if not read.one:
+    if not read.one or not joins.parse(predicate, "predicate").expression:
         return predicate
     if why := _no_text(sqlglot.parse_one(read.text)):
         raise _Refused(why)

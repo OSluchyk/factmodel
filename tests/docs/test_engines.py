@@ -41,19 +41,21 @@ ENTRY = re.compile(r"- `(\w+)`: (.+)")
 # alone; a few words before a mark or a result; a mark before names.
 SPANS = r"`[\w.-]+`(?:(?:,| and|, and|/) ?`[\w.-]+`)*"
 FEW = r"[^\w`]*(?P<names>(?:(?![.!?;] ).){1,40}?)"
-MARK = rf"`?(?:{NOT_VERIFIED}|{DOCUMENTED})`?"
-VALUE = r"`?(?:-?\d[\d.]*|NULL|inf|no rows|error \w+|'.*')`?"
+MARK = rf"`?(?:{NOT_VERIFIED}|{DOCUMENTED}|(?:not )?{RUN})`?"
+VALUE = r"`?(?:-?\d[\d.]*|NULL|inf|true|false|no rows|error \w+|'.*')`?"
 STRAY = (
-    re.compile(r"[^\w`]*(?P<names>`[a-z][\w-]*`(?:(?:,| and|, and|/) ?`[\w-]+`)*)\s*:.*"),
+    re.compile(
+        r"[^\w`]*(?P<names>`(?![A-Z\d_]+`)[A-Za-z][\w-]*`(?:(?:,| and|, and|/) ?`[\w-]+`)*)\s*:.*"
+    ),
     re.compile(rf"[^\w`]*(?P<names>{SPANS})\W*"),
     re.compile(rf"{FEW}(?:[\s:=(,-]+| is ){MARK}(?:\W*|[.,;)].*)"),
     re.compile(rf"{FEW}\s*[:=(-]+\s*{VALUE}(?:\W*|[.,;)] .*)"),
-    re.compile(rf"\W*{NOT_VERIFIED}`\s*[:(-]+\s*(?P<names>{SPANS})\W*"),
+    re.compile(rf"\W*{NOT_VERIFIED}`\s*[:(-]+\s*(?P<names>{SPANS}|[A-Z]\w+(?:,? [A-Z]\w+)*)\W*"),
 )
-# words with which such a line speaks of no engine
+# the first words with which such a line speaks of no engine
 NO_ENGINE = {*(RUN, DOCUMENTED, "error", "true", "false", "inf", "nan", "null", "mark", "marks")}
 NO_ENGINE |= {*("a", "an", "the", "this", "that", "such", "see", "for", "example", "result")}
-NO_ENGINE |= {*("on", "in", "python")}
+NO_ENGINE |= {*("on", "in", "python", "boolean", "booleans", "rows", "tests", "version")}
 LOCAL = {name.lower() for pair in NAMES.items() for name in pair}
 FENCE = re.compile(r"[\s>*+-]*(```|~~~)")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
@@ -446,8 +448,8 @@ def _faults_of_other_engines(page: str, text: str, known: set[str]) -> list[str]
 
 
 def _faults_of_other_entries(index: str) -> list[str]:
-    """No line outside the list has the form of an entry, whatever name it gives. The cells of
-    the table are read elsewhere."""
+    """No line outside the list has the form of an entry, whatever name it gives. In the words of
+    a row a name has a capital after a small letter, since ``Half: 0.5`` names no engine."""
 
     def parts(source: str) -> Counter[str]:
         """The text of each paragraph, list item and line, with a code span in its marks."""
@@ -467,10 +469,17 @@ def _faults_of_other_entries(index: str) -> list[str]:
     for part in parts(index) - parts("\n".join(_entries(index))):
         for form in STRAY:
             found = form.fullmatch(part)
-            words = {*re.findall(r"\w*[a-z]\w*", found["names"].lower())} if found else set()
-            if words - LOCAL and not words & NO_ENGINE:
+            words = re.findall(r"\w*[a-z]\w*", found["names"].lower()) if found else []
+            words = [word for word in words if word not in LOCAL]
+            if words and words[0] not in NO_ENGINE:
                 out.append(f"{INDEX}: {part!r} has the form of an engine outside the list")
                 break
+    for row in _table(index)[2:]:
+        for part in re.split(r"[(;]", row[1]) if len(row) > 1 else []:
+            for form in STRAY[2:4]:
+                found = form.fullmatch(part.strip())
+                if found and re.search(r"[a-z][A-Z]", found["names"]) and "`" not in part:
+                    out.append(f"{INDEX}: {part!r} has the form of an engine outside the list")
     return out
 
 
@@ -684,6 +693,8 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         "row 1:",
     ),
     "a cell with another result": (INDEX, f"[0.5]({DUCK}", f"[0]({DUCK}", "row 1:"),
+    "a cell with a code span": (INDEX, f"[0.5]({DUCK}", f"[`0.5`]({DUCK}", "row 1:"),
+    "a cell in bold": (INDEX, f"[0.5]({DUCK}", f"[**0.5**]({DUCK}", "row 1:"),
     "a cell that ends with a break": (INDEX, f"[0.5]({DUCK}", f"[0.5<br>]({DUCK}", "row 1:"),
     "three rows as three columns": (
         INDEX,
@@ -1193,6 +1204,12 @@ ENTRIES = [
     "- MariaDB: `documented`",
     "- SAP MariaDB 11: `not verified`",
     "- SAP MariaDB 11: 0.5",
+    "- MariaDB: true",
+    "- MariaDB: `run`",
+    "- MariaDB: not run",
+    "- MariaDB for Linux: `not verified`",
+    "- `MariaDB`: [How MariaDB computes](sqlite.md)",
+    "- `not verified`: MariaDB, CockroachDB",
     "1. `mariadb`: 0.5",
     "- `mariadb`, `db2`: no result yet",
     "- mariadb: `not verified`",
@@ -1233,6 +1250,8 @@ WORDS = [
     "- Booleans: `true`, `false`.",
     "- Python: 3.13",
     "- PostgreSQL 16: 0.5",
+    "- SQLite version: 3.45",
+    "- Rows: 22",
 ]
 
 
@@ -1242,6 +1261,24 @@ def test_words_that_name_no_engine_are_right(words: str) -> None:
     pages[INDEX] = pages[INDEX].replace(
         "\n## The differences\n", f"\n{words}\n\n## The differences\n"
     )
+    assert words in pages[INDEX]
+    assert _faults_of_example(pages) == []
+
+
+@pytest.mark.parametrize(
+    "words", ["MariaDB: 0.5", "A half (MariaDB: 0.5)", "CockroachDB 24: not verified"]
+)
+def test_an_engine_in_the_words_of_a_row_is_seen(words: str) -> None:
+    pages = _example()
+    pages[INDEX] = pages[INDEX].replace("| 5 | Rounding |", f"| 5 | {words} |")
+    (fault,) = _faults_of_example(pages)
+    assert "the form of an engine" in fault
+
+
+@pytest.mark.parametrize("words", ["Rounding a half: 2.5", "Half: 0.5", "ROUND of a double: 2.5"])
+def test_a_number_in_the_words_of_a_row_is_right(words: str) -> None:
+    pages = _example()
+    pages[INDEX] = pages[INDEX].replace("| 5 | Rounding |", f"| 5 | {words} |")
     assert words in pages[INDEX]
     assert _faults_of_example(pages) == []
 

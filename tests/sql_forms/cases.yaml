@@ -82,7 +82,8 @@
 # item.id; the default filters; and under applies the predicate that the measure names, as a text, or
 # as {default_filter: 1} for the first default filter. "export" says what each export does with it:
 # exported, left out, or for dbt also not applied. An element with a filter has no ossie. A mark on
-# dbt or ossie gives a result, one of these states, or a fault of FAULTS in reader.py.
+# dbt or ossie gives the result of the text, "left out", "not applied", "not applied, gives <result>"
+# when that result is wrong too, or a fault of FAULTS in reader.py.
 
 - name: or-beside-a-default-filter
   kind: element

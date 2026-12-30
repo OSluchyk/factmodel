@@ -161,6 +161,7 @@ ROW = """["1", "-2.50", "'it''s'"]"""
         (EXPRESSION, '"item.a;"', "is not one expression"),
         (EXPRESSION, '"item.a AS x"', "is not one expression"),
         (EXPRESSION, '"SELECT item.a"', "is not one expression"),
+        (EXPRESSION, '"(SELECT item.a)"', "is not one expression"),
         (EXPRESSION, '"item.a -- b"', "has a comment"),
         (EXPRESSION, '"item.a /* b */"', "has a comment"),
         (EXPRESSION, '"/* b */ item.a"', "has a comment"),
@@ -315,6 +316,19 @@ def _boolean_in_the_measure(document: Any, notes: list[str]) -> None:
     _measure(document)["expr"] = False
 
 
+def _boolean_in_the_formula(document: Any, notes: list[str]) -> None:
+    _metric(document)["type_params"]["expr"] = False
+
+
+def _boolean_in_a_dimension(document: Any, notes: list[str]) -> None:
+    for dimension in document["semantic_models"][0]["dimensions"]:
+        dimension["expr"] = False
+
+
+def _boolean_filter(document: Any, notes: list[str]) -> None:
+    _metric(document)["filter"] = False
+
+
 def _filter_of_the_formula(document: Any, notes: list[str]) -> None:
     _metric(document)["filter"] = WITHOUT
 
@@ -376,6 +390,9 @@ def _not_applied_with_another_measure(document: Any, notes: list[str]) -> None:
         (SUM, _other_aggregate, "6"),
         (SUM, _no_measure, reader.UNKNOWN_MEASURE),
         (SUM, _boolean_in_the_measure, reader.NOT_TEXT),
+        (FORMULA, _boolean_in_the_formula, reader.NOT_TEXT),
+        (FILTERED, _boolean_in_a_dimension, reader.NOT_TEXT),
+        (FILTERED, _boolean_filter, reader.NOT_TEXT),
         (FORMULA, _filter_of_the_formula, reader.TWO_FILTERS),
         (FORMULA, _filter_of_an_input, reader.TWO_FILTERS),
         (NAMED, _note_of_another_concept, "7"),
@@ -408,6 +425,11 @@ def _another_dialect(document: Any, notes: list[str]) -> None:
     metric["expression"]["dialects"][0]["dialect"] = "SNOWFLAKE"
 
 
+def _boolean_in_the_text(document: Any, notes: list[str]) -> None:
+    metric = document["semantic_model"][0]["metrics"][0]
+    metric["expression"]["dialects"][0]["expression"] = False
+
+
 def _no_ossie_metric(document: Any, notes: list[str]) -> None:
     document["semantic_model"][0]["metrics"] = []
 
@@ -424,6 +446,7 @@ def _no_ossie_metric_with_a_note(document: Any, notes: list[str]) -> None:
         (FORMULA, _nothing, "28"),
         (SUM, _second_dialect, reader.OTHER_DIALECTS),
         (SUM, _another_dialect, reader.OTHER_DIALECTS),
+        (SUM, _boolean_in_the_text, reader.NOT_TEXT),
         (SUM, _no_ossie_metric, reader.NO_NOTE),
         (SUM, _no_ossie_metric_with_a_note, "left out"),
     ],
@@ -462,8 +485,8 @@ def test_the_export_without_the_named_predicate_ends_with_an_error(
     [
         ("SUM(item.a) / Count(item.b)", [("sum", "item.a"), ("count", "item.b")]),
         ("SUM(item.a) + 1 / SUM(item.a)", [("sum", "item.a")]),
-        # the text of the case, which sqlglot would write with other functions
-        ("MAX(instr(item.c, 'N)'))", [("max", "instr(item.c, 'N)')")]),
+        ('COUNT(ALL item.a) + "SUM"(item.a)', [("count", "item.a"), ("sum", "item.a")]),
+        ("MAX(item.a * 2 + 1) - 1", [("max", "item.a * 2 + 1")]),
         ("COUNT(*) + SUM(1)", []),
         ("COUNT(DISTINCT item.a) + COUNT(item.a, item.b)", []),
         ("MAX(item.a ORDER BY item.b)", []),
@@ -481,12 +504,19 @@ def test_the_measures_beside_a_formula(formula: str, helpers: list[tuple[str, st
         "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY item.a)",
         "MAX(item.a) IGNORE NULLS",
         "MAX(item.c) AT TIME ZONE 'UTC'",
+        "MAX(item.a) RESPECT NULLS",
+        "INTERVAL item.a DAY",
         '"item"."a"',
     ],
 )
 def test_one_expression_that_is_taken(formula: str) -> None:
     changed = _case(*BARE, (MEASURE, f"formula: '{formula.replace(chr(39), chr(39) * 2)}'"))
     assert changed.element is not None and changed.element.expression == formula
+
+
+def test_the_file_is_read_as_dbt_reads_it() -> None:
+    export = Export(files={"a.yml": "expr: no\n"})
+    assert exports._document(export, "a.yml") == {"expr": False}
 
 
 def test_a_result_is_held_by_its_value() -> None:

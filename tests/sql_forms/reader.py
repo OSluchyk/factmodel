@@ -47,10 +47,11 @@ FAULTS = (
     UNKNOWN_METRIC := "the formula reads a metric that the file does not have",
     UNKNOWN_MEASURE := "a metric reads a measure that the file does not have",
     NOT_TEXT := "an expression of the file is read as another value than a text",
-    TWO_FILTERS := "the formula reads metrics with different filters",
+    TWO_FILTERS := "the filters of the formula and of the metrics it reads are not one",
     TEMPLATE_MARK := "a template mark is left in the filter",
     NO_DIMENSION := "the filter names no dimension",
-    ANOTHER_FILTER := "the filter is another one than without the named predicate",
+    ANOTHER_FILTER
+    := "the filter is not the one that the export writes without the named predicate",
     OTHER_DIALECTS := "the text is not under ANSI_SQL alone",
 )
 
@@ -365,8 +366,9 @@ _AROUND = (exp.Filter, exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls, exp.A
 
 
 def is_expression(tree: object) -> bool:
-    """Whether the tree is one value: no query, no list, no star and nothing with an alias."""
-    return isinstance(tree, (exp.Condition, exp.Subquery, exp.Interval, *_AROUND))
+    """Whether the tree itself is one value: not a query, a list, a star or an alias. A query
+    inside it is for ``_statement`` to judge."""
+    return isinstance(tree, (exp.Condition, exp.Interval, *_AROUND))
 
 
 def _expression(value: object, what: str, columns: Set[str]) -> str:

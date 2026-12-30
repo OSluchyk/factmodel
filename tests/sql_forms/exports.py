@@ -16,7 +16,6 @@ from typing import Any
 import sqlglot
 import yaml
 from sqlglot import TokenType, exp
-from sqlglot.errors import SqlglotError
 
 from factmodel.equivalence import compare
 from factmodel.export import Export, dbt, ossie
@@ -70,32 +69,17 @@ def _filter_id(element: Element, at: int) -> str:
 
 
 def _helpers(formula: str) -> list[tuple[str, str]]:
-    """The aggregates of a formula that an element can have as a measure, each once and with the
-    text of the case: a derived metric of dbt reads the metrics of such measures. What stands in
-    the call is no expression where it has a DISTINCT, an ORDER BY or two arguments."""
-    tokens = sqlglot.tokenize(formula)
-    found = []
-    for at, token in enumerate(tokens[:-1]):
-        kind = token.text.lower()
-        if (
-            token.token_type != TokenType.VAR
-            or kind not in reader.AGGREGATIONS
-            or tokens[at + 1].token_type != TokenType.L_PAREN
-            or (at and tokens[at - 1].token_type == TokenType.DOT)
-        ):
-            continue
-        end, depth = at + 1, 1
-        while depth:
-            end += 1
-            depth += tokens[end].token_type == TokenType.L_PAREN
-            depth -= tokens[end].token_type == TokenType.R_PAREN
-        text = formula[tokens[at + 1].end + 1 : tokens[end].start]
-        try:
-            tree = sqlglot.parse_one(text)
-        except SqlglotError:
-            continue
-        if reader.is_expression(tree) and tree.find(exp.Column):
-            found.append((kind, text))
+    """The aggregates of a formula that an element can have as a measure, each once: a derived
+    metric of dbt reads the metrics of such measures. sqlglot says what an aggregate is, as it
+    does for the export. A DISTINCT, an ORDER BY or a star in the call is no expression."""
+    found = [
+        (type(call).__name__.lower(), call.this.sql())
+        for call in sqlglot.parse_one(formula).find_all(exp.AggFunc)
+        if type(call).__name__.lower() in reader.AGGREGATIONS
+        and not call.expressions  # a second argument
+        and reader.is_expression(call.this)
+        and call.this.find(exp.Column)
+    ]
     return list(dict.fromkeys(found))
 
 
@@ -285,6 +269,7 @@ def _dbt_text(document: Any) -> _DbtText | None:
     (written,) = filters
     if written is None:
         return _DbtText(text, None, None)
+    written = _text(written)
     dimensions = {
         f"{semantic['name']}__{dimension['name']}": _text(dimension["expr"])
         for dimension in semantic.get("dimensions", [])

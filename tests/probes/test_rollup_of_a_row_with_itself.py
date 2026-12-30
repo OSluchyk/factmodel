@@ -297,6 +297,7 @@ PASSED = [
     "a.code <> '99' AND b.code <> '99'",
     "NOT (a.code = '99' OR b.code = '99')",
     "length(a.code) >= 2 AND length(b.code) = 2",
+    "length(a.code) >= 12 AND length(b.code) = 15",
     "length(a.code) >= length(b.code)",
     "a.code NOT IN ('98', '99') AND b.code NOT IN ('98', '99')",
     "a.code LIKE 'US-%' AND b.code LIKE 'US-%'",

@@ -125,10 +125,10 @@ def _of_one_code(node: exp.Expr) -> exp.Expr:
 
 def _some_code_passes(filters: set[exp.Expr]) -> bool:
     """Whether SQLite finds a code that passes the filters, among the constants they name and
-    codes of up to ten characters that begin with one. False also when it cannot read them."""
+    codes of up to twenty characters that begin with one. False also when it cannot read them."""
     literals = [literal for part in filters for literal in part.find_all(exp.Literal)]
     starts = {"", *(re.sub("[%_]", "", str(literal.this)) for literal in literals[:_MOST_TRIED])}
-    codes = starts | {start.ljust(n, pad) for start in starts for n in range(1, 11) for pad in "1A"}
+    codes = starts | {start.ljust(n, pad) for start in starts for n in range(1, 21) for pad in "1A"}
     # a code compared with a number is one: as a text, 100 is before 99
     numeric = any(
         literal.is_number

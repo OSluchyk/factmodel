@@ -35,7 +35,7 @@ from factmodel.export import ExportError
 from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
-from factmodel.io.yaml_strict import load
+from factmodel.io.yaml_strict import load, loads
 from factmodel.model.loader import LeftOutError, Model, ModelFileError, inspect_model, whole_model
 from factmodel.model.types import Probe, Snapshot, Source
 from factmodel.probes import intake as probe_intake_module
@@ -1341,36 +1341,51 @@ def _name_failed_queries(session: propose_module.Session) -> None:
         typer.echo(f"  failed {query_id}", err=True)
 
 
+def _keep_the_draft(session: propose_module.Session, why: str) -> NoReturn:
+    typer.echo(f"{_queries_run(session)}: {why}; the draft is kept, not written", err=True)
+    _name_failed_queries(session)
+    raise typer.Exit(1)
+
+
 def _write_proposal(
     root: Path, source_id: str, name: str, doc: dict[str, Any], session: propose_module.Session
 ) -> str:
     """Write the draft and say so. End the command when the earlier draft holds a result that
-    the failed queries of this run took away (D-078)."""
+    the failed queries of this run took away, or cannot be read (D-078).
+
+    The earlier draft is read once, and every later step works on that text. So an error of the
+    file system is seen here and says nothing about what the draft holds, and an error after it
+    comes from the text."""
     path = root / "drafts" / source_id / name
     shown = path.relative_to(root).as_posix()
-    if session.failed and path.is_file():
+    held: str | None = None
+    try:
+        held = path.read_text(encoding="utf-8")
+    except (FileNotFoundError, UnicodeDecodeError):
+        pass  # no draft, or no text: it holds no result
+    except OSError as error:
+        _keep_the_draft(session, f"{shown} cannot be read ({error.strerror or error})")
+    if session.failed and held is not None:
         try:
-            lost = propose_module.results_lost(load(path).data, doc, session)
+            lost = propose_module.results_lost(loads(held).data, doc, session)
+        except MemoryError:
+            raise
         except Exception:
-            # a file made by hand can fail in the YAML library, or later in one value of it,
-            # with an error of any kind: the whole file counts as one that does not read
+            # a text made by hand can fail in the YAML library, or later in one value of it,
+            # with an error of any kind: the whole draft counts as one that does not read
             lost = 0
         if lost:
-            typer.echo(
-                f"{_queries_run(session)}: {shown} holds {_n(lost, 'entry', 'entries')} of an "
-                "earlier run on the tables of the failed queries that this run does not have; the "
-                "draft is kept, not written",
-                err=True,
+            _keep_the_draft(
+                session,
+                f"{shown} holds {_n(lost, 'entry', 'entries')} of an earlier run on the tables "
+                "of the failed queries that this run does not have",
             )
-            _name_failed_queries(session)
-            raise typer.Exit(1)
     text = propose_module.HEADER + "\n" + repo.dump_yaml(doc)
-    try:
-        changed = repo.write_text_if_changed(path, text)
-    except UnicodeDecodeError:  # the earlier draft is not UTF-8 text
-        path.write_text(text, encoding="utf-8")
-        changed = True
-    return f"{'wrote' if changed else 'unchanged'} {shown}"
+    if text == held:
+        return f"unchanged {shown}"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return f"wrote {shown}"
 
 
 def _stop_when_a_query_failed(session: propose_module.Session, note: str) -> None:

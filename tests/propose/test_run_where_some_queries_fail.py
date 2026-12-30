@@ -197,6 +197,78 @@ def test_a_join_of_one_of_two_tables_with_one_entity_id_is_lost(
     _kept(root, "joins", before, _propose(root, "joins"), "stats-order_line")
 
 
+# --- the earlier draft cannot be read now -------------------------------------------------------
+
+
+def _unreadable(monkeypatch: Any, path: Path, error: Exception, times: int) -> None:
+    """Let the first ``times`` reads of one file fail, as a disk or a network folder can."""
+    left = times
+    for name in ("read_text", "read_bytes"):
+        read = getattr(Path, name)
+
+        def once(self: Path, *args: Any, _read: Any = read, **kwargs: Any) -> Any:
+            nonlocal left
+            if self == path and left:
+                left -= 1
+                raise error
+            return _read(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, name, once)
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+@pytest.mark.parametrize("times", [1, 100])
+@pytest.mark.parametrize(
+    "error", [OSError(5, "Input/output error"), PermissionError(13, "Permission denied")]
+)
+def test_a_draft_that_cannot_be_read_now_is_kept(
+    tmp_path: Path, monkeypatch: Any, command: str, times: int, error: OSError
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    assert _propose(root, command).exit_code == 0
+    before = _path(root, command).read_bytes()
+    _sql(tmp_path, "DROP TABLE nation")
+    with monkeypatch.context() as patch:
+        _unreadable(patch, _path(root, command), error, times)
+        done = _propose(root, command)
+    assert _path(root, command).read_bytes() == before
+    assert isinstance(done.exception, SystemExit) and done.exit_code == 1 and done.stdout == ""
+    first, *named = done.stderr.splitlines()
+    assert f"drafts/shop/{command}.yaml cannot be read ({error.strerror})" in first
+    assert first.endswith(KEPT) and named == ["  failed stats-nation"]
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_draft_that_cannot_be_read_is_kept_without_a_failed_query_too(
+    tmp_path: Path, monkeypatch: Any, command: str
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    assert _propose(root, command).exit_code == 0
+    before = _path(root, command).read_bytes()
+    with monkeypatch.context() as patch:
+        _unreadable(patch, _path(root, command), OSError(5, "Input/output error"), 1)
+        done = _propose(root, command)
+    assert done.exit_code == 1 and done.stderr.endswith(f"{KEPT}\n")
+    assert _path(root, command).read_bytes() == before
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_lack_of_memory_says_nothing_about_the_draft(
+    tmp_path: Path, monkeypatch: Any, command: str
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    assert _propose(root, command).exit_code == 0
+    before = _path(root, command).read_bytes()
+    _sql(tmp_path, "DROP TABLE nation")
+
+    def short(*args: Any) -> int:
+        raise MemoryError
+
+    monkeypatch.setattr(propose, "results_lost", short)
+    assert isinstance(_propose(root, command).exception, MemoryError)
+    assert _path(root, command).read_bytes() == before
+
+
 # --- no result would be lost --------------------------------------------------------------------
 
 

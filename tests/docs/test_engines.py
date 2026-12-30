@@ -35,6 +35,10 @@ ROWS = [*map(str, range(1, 12)), "12a", "12b", "13a", "13b", *map(str, range(14,
 RUN, DOCUMENTED, NOT_VERIFIED = "run", "documented", "not verified"
 IS_DOCUMENTED = re.compile(rf"`{DOCUMENTED}`, \[[^\]]+\]\(https://[^)\s]+\), read for [^`]*\d[^`]*")
 ENTRY = re.compile(r"- `(\w+)`: (.+)")
+# a line outside the list of engines that says something of one engine, as an entry does
+STRAY = re.compile(
+    rf"\W*`(?!(?:{RUN}|{DOCUMENTED})`)[a-z]\w*`\W*:.*|[^\w|]*\w+\W*`{NOT_VERIFIED}`.*"
+)
 FENCE = re.compile(r"[\s>*+-]*(```|~~~)")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 CELL = re.compile(r"\[(?P<text>.+)\]\((?P<page>[\w-]+\.md)#(?P<anchor>[\w-]+)\)")
@@ -352,14 +356,16 @@ def _faults_of_engines(index: str, known: set[str]) -> list[str]:
     if section is None:
         return [f"{INDEX}: no section 'The engines'"]
     lines = [line for line in section.lines if line]
+    words = [line for each in _read(index)[0] if each.title != section.title for line in each.lines]
     while lines and not ENTRY.fullmatch(lines[0]):  # what the list is, in words
-        del lines[0]
+        words.append(lines.pop(0))
     named = [m.groups() for line in lines if (m := ENTRY.fullmatch(line))]
     engines_named = [name for name, _ in named]
     out = [f"{INDEX}: the engine {name} is not named" for name in sorted(known - {*engines_named})]
     out += [f"{INDEX}: {name} is no engine" for name in sorted({*engines_named} - known)]
     if len(engines_named) != len(set(engines_named)) or len(named) != len(lines):
         out.append(f"{INDEX}: an engine is named twice, or a line is not `engine`: text")
+    out += [f"{INDEX}: outside the list, {line!r}" for line in words if STRAY.fullmatch(line)]
     for name, text in named:
         if name in NAMES:
             right = text == f"[How {NAMES[name]} computes]({name}.md)"
@@ -655,6 +661,24 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         "\nThe engines.\n",
         "\n* exasol\n\nThe engines.\n",
         "the site shows other engines",
+    ),
+    "an engine in a paragraph before the list": (
+        INDEX,
+        "\nThe engines.\n",
+        "\n`exasol`: `not verified`\n",
+        "outside the list, '`exasol`",
+    ),
+    "an engine in a list of the first section": (
+        INDEX,
+        "\nThe page says where it does.\n",
+        "\nThe page says where it does.\n\n- **exasol** (`not verified`)\n",
+        "outside the list, '- **exasol**",
+    ),
+    "a result of an engine that is not run, in a section of its own": (
+        INDEX,
+        "\n## The differences\n",
+        "\n## Other engines\n\n- `mysql`: 0.5\n\n## The differences\n",
+        "outside the list, '- `mysql`: 0.5'",
     ),
     "a heading written with a line under it": (
         PG,

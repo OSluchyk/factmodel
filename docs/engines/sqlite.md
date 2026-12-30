@@ -68,7 +68,7 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: `fact export --target dbt` leaves out a metric that rounds a division to a number of digits, and names it (`tests/export/test_dbt_divisions.py::test_a_rounded_division_is_not_exported`).
+- In factmodel: `fact export --target dbt` leaves out a metric that rounds a division to a number of digits, unless the quotient is first cast to a decimal type, and names it (`tests/export/test_dbt_divisions.py::test_a_rounded_division_is_not_exported`).
 
 ## Rounding a double to two digits
 
@@ -119,7 +119,7 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: not handled.
+- In factmodel: `fact equivalence run` takes the number 1 or 0 as the same as `true` or `false` ([D-030](../../decisions/D-030-small-numbers.md)).
 
 ## Cast of a decimal to a whole number
 
@@ -293,7 +293,7 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: not handled.
+- In factmodel: `fact equivalence run` takes the number 1 or 0 as the same as `true` or `false` ([D-030](../../decisions/D-030-small-numbers.md)).
 
 ## LIKE and case
 
@@ -310,7 +310,7 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: not handled.
+- In factmodel: `fact equivalence run` takes the number 1 or 0 as the same as `true` or `false` ([D-030](../../decisions/D-030-small-numbers.md)).
 
 ## Text compared by case
 
@@ -327,7 +327,7 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: `fact equivalence` takes the number 1 or 0 as the same as `true` or `false` ([D-030](../../decisions/D-030-small-numbers.md)).
+- In factmodel: `fact equivalence run` takes the number 1 or 0 as the same as `true` or `false` ([D-030](../../decisions/D-030-small-numbers.md)).
 
 ## Case of names
 

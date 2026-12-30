@@ -52,7 +52,7 @@ NOT_COMPARED = (
 WRITTEN_DIFFERS = (
     "the script cannot tell whether the rows are the same: they hold a value of a type the engine "
     "may compare in another way than a local run (a list, a struct, json, an interval), and its "
-    "text does not decide"
+    "text and type do not decide"
 )
 PROVING_MODES = ("same_rows", "same_predicate")  # D-021: equal counts do not prove answers
 DEFAULT_THRESHOLD = 0.9

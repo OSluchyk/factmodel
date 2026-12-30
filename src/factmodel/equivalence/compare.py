@@ -113,8 +113,11 @@ _KNOWN = {
         "OR CAST(PG_TYPEOF({0}) AS OID) IN (SELECT e.enumtypid FROM pg_catalog.pg_enum AS e))"
     ),
 }
+# The same text of two types is not the same value either (the lists ['1'] and [1] of DuckDB), so
+# the type is read on each side, before the engine puts the two sides together in one.
 # The engines with values of other types; SQLite has none.
 WRITES = frozenset(_KNOWN)
+_TYPE = {"duckdb": "TYPEOF({0})", "postgres": _POSTGRES_TYPE}
 # DuckDB writes the number 1 and the text '1' alike in a UNION and in a VARIANT, so the same text
 # proves nothing there: {side} makes such a value differ from every value of the other side.
 _DUCKDB_WRITTEN = (
@@ -153,7 +156,9 @@ def count_query(
     set-operation syntax; ``dialect`` names the functions that read a text without its collation.
     An engine that has values of other types than ``_KNOWN`` leaves them out of these two and gives
     one count more, ``written_unmatched``: the same for the consumer once such a value is compared
-    as it is written. Above 0 beside no other difference, nothing here can tell."""
+    as it is written. Where the engine must change the type of such a value to put the two sides
+    together, the first two are 0 and this one is 1. Above 0 beside no other difference, nothing
+    here can tell."""
 
     def count(source: exp.Expr, alias: str) -> exp.Expr:
         inner = exp.select(exp.Count(this=exp.Star())).from_(_wrapped(source, alias))
@@ -211,33 +216,56 @@ def count_query(
     keyed = [exp.alias_(key, f"k{i}") for i, key in enumerate(keys)]
     written_by = [[exp.alias_(other, "written")] for other in unlike] or [[], []]
 
+    if unlike:
+        # the type of each value of another type, as a text: "own" is read before the two sides are
+        # put together and "types" after
+        named_type = f"CASE WHEN CAST({{0}} AS TEXT) IS NOT NULL AND NOT {known} "
+        named_type += f"THEN {_TYPE[dialect]} END"
+        types = exp.cast(exp.func("TO_JSON", row(named_type)), "TEXT")
+        changed = exp.case().when(exp.column("own").neq(types), exp.Literal.number(1))
+        keyed += [exp.alias_(changed, "changed"), exp.column("own")]
+
     def rows(source: exp.Expr, beside: exp.Expr, written: list[exp.Expr]) -> exp.Select:
         # no row of the other side, but its types: two values that are one value in the common
         # type of a column are counted together, as EXCEPT compares them
         none = side(beside, "o").where(exp.false())
-        typed = exp.union(named(source, columns), none, distinct=False)
+        own = named(source, columns)
+        if unlike:
+            own = exp.select(exp.Star(), exp.alias_(types.copy(), "own")).from_(_wrapped(own, "t"))
+            none = none.select(exp.alias_(exp.cast(exp.Null(), "TEXT"), "own"))
+        typed = exp.union(own, none, distinct=False)
         return exp.select(*(key.copy() for key in [*keyed, *written])).from_(_wrapped(typed, "g"))
 
     def grouped(table: str, by: list[str]) -> exp.Select:
         found = exp.select(*(exp.column(key) for key in by), exp.Count(this=exp.Star()))
         return found.from_(table).group_by(*(exp.column(key) for key in by))
 
-    def unmatched(one: str, two: str, by: list[str], name: str) -> exp.Expr:
-        only = exp.except_(grouped(one, by), grouped(two, by), distinct=True)
-        return exp.alias_(count(only, "d"), name)
-
     # each side is read once
     consumer = _name("consumer", mine, theirs)
     reference = _name("reference", mine, theirs)
     by = [f"k{i}" for i in range(len(keys))]
+
+    def unmatched(one: str, two: str, by: list[str], name: str, untold: int) -> exp.Expr:
+        only = count(exp.except_(grouped(one, by), grouped(two, by), distinct=True), "d")
+        if unlike:
+            found = [
+                exp.select(exp.Literal.number(1)).from_(t).where(exp.column("changed").eq(1))
+                for t in (consumer, reference)
+            ]
+            either = exp.or_(*(exp.Exists(this=f) for f in found))
+            only = exp.case().when(either, exp.Literal.number(untold)).else_(only)
+        return exp.alias_(only, name)
+
     query = exp.select(
         exp.alias_(count(exp.select(exp.Star()).from_(consumer), "c"), "consumer_rows"),
         exp.alias_(count(exp.select(exp.Star()).from_(reference), "r"), "reference_rows"),
-        unmatched(consumer, reference, by, "consumer_unmatched"),
-        unmatched(reference, consumer, by, "reference_unmatched"),
+        unmatched(consumer, reference, by, "consumer_unmatched", 0),
+        unmatched(reference, consumer, by, "reference_unmatched", 0),
     )
     if unlike:
-        query = query.select(unmatched(consumer, reference, [*by, "written"], "written_unmatched"))
+        query = query.select(
+            unmatched(consumer, reference, [*by, "own", "written"], "written_unmatched", 1)
+        )
     return query.with_(consumer, as_=rows(mine, theirs, written_by[0])).with_(
         reference, as_=rows(theirs, mine, written_by[1])
     )

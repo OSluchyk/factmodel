@@ -74,19 +74,22 @@ def one_statement(sql: str) -> None:
 
 def run(engine: str, sql: str, setup: Sequence[str] = ()) -> Result:
     """What the engine returns for one query, on a new connection with default settings. Nothing
-    is committed, and SQLite and DuckDB are in memory. The statements of ``setup`` run first on
-    that connection; one that fails is an error of the test and not a result. A statement that
-    returns no result, such as an ``INSERT``, gives no rows; DuckDB counts the rows it changed."""
+    is committed on PostgreSQL, and SQLite and DuckDB are in memory. The statements of ``setup``
+    run first on that connection; one that fails is an error of the test and not a result. A
+    statement that returns no result, such as an ``INSERT``, gives no rows; DuckDB counts the rows
+    it changed."""
     for statement in (*setup, sql):
         one_statement(statement)
     connection: Any
     if engine == SQLITE:
-        connection = sqlite3.connect(":memory:")
-    elif engine == DUCKDB:
-        connection = duckdb.connect()
+        connection = sqlite3.connect(":memory:", isolation_level=None)
+    elif engine == DUCKDB:  # a table that is missing is not looked for among the Python variables
+        connection = duckdb.connect(config={"python_enable_replacements": "false"})
     else:
         assert engine == POSTGRES and PG_DSN, f"{engine}: no engine, or FACT_PG_DSN is not set"
         connection = psycopg.connect(PG_DSN)
+        # a constraint that waits for the commit is checked at once, as in a statement run alone
+        connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
     try:
         for statement in setup:
             cursor = connection.execute(statement)

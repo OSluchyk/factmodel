@@ -3,7 +3,8 @@
 An engine page holds one statement under each ``##`` heading: what the engine does, its SQL in a
 ``sql`` block (setup statements first, each ended by ``;`` at the end of a line), its result in a
 ``text`` block after ``Result:``, one line ``- Mark:`` and one line ``- In factmodel:``. The index
-compares the statements in one table. The words of a page are for a reader to check.
+compares the statements in one table; it has three sections, and engines that no test runs are
+named only in the list of the last one. The words of a page are for a reader to check.
 ``faults`` reads the pages and names what is not written so, and each statement marked ``run`` is
 run through ``tests/engines.py``."""
 
@@ -36,19 +37,24 @@ ROWS = [*map(str, range(1, 12)), "12a", "12b", "13a", "13b", *map(str, range(14,
 RUN, DOCUMENTED, NOT_VERIFIED = "run", "documented", "not verified"
 IS_DOCUMENTED = re.compile(rf"`{DOCUMENTED}`, \[[^\]]+\]\(https://[^)\s]+\), read for [^`]*\d[^`]*")
 ENTRY = re.compile(r"- `(\w+)`: (.+)")
-# the start of a paragraph, list item or line as shown that says something of one engine: a name
-# as code before a colon, or a name before the mark of an engine that is not run or a result
-NAME = r"[^\w`]*(?P<names>`[\w-]+`(?:(?:,| and|, and|/) ?`[\w-]+`)*"
+# The forms of an entry in a paragraph, list item or line as shown. Names as code before a colon or
+# alone; a few words before a mark or a result; a mark before names.
+SPANS = r"`[\w.-]+`(?:(?:,| and|, and|/) ?`[\w.-]+`)*"
+FEW = r"[^\w`]*(?P<names>(?:(?![.!?;] ).){1,40}?)"
+MARK = rf"`?(?:{NOT_VERIFIED}|{DOCUMENTED})`?"
+VALUE = r"`?(?:-?\d[\d.]*|NULL|inf|no rows|error \w+|'.*')`?"
 STRAY = (
-    re.compile(rf"{NAME})\s*:"),
-    re.compile(rf"{NAME}|[\w.+#-]+)(?:\s*[:=(-]+\s*| is )`?{NOT_VERIFIED}`?(?:\W*$|[.,;)])"),
-    re.compile(
-        rf"{NAME}|[\w.+#-]+)\s*[:=(-]+\s*"
-        r"`?(?:-?\d[\d.]*|NULL|inf|true|false|no rows|error \w+|'.*')`?(?:\W*$|[.,;)] )"
-    ),
+    re.compile(r"[^\w`]*(?P<names>`[a-z][\w-]*`(?:(?:,| and|, and|/) ?`[\w-]+`)*)\s*:.*"),
+    re.compile(rf"[^\w`]*(?P<names>{SPANS})\W*"),
+    re.compile(rf"{FEW}(?:[\s:=(,-]+| is ){MARK}(?:\W*|[.,;)].*)"),
+    re.compile(rf"{FEW}\s*[:=(-]+\s*{VALUE}(?:\W*|[.,;)] .*)"),
+    re.compile(rf"\W*{NOT_VERIFIED}`\s*[:(-]+\s*(?P<names>{SPANS})\W*"),
 )
-# what the index explains in these forms, which is no engine
-NO_ENGINE = {RUN, DOCUMENTED, "error", "true", "false", "inf", "null", "mark"}
+# words with which such a line speaks of no engine
+NO_ENGINE = {*(RUN, DOCUMENTED, "error", "true", "false", "inf", "nan", "null", "mark", "marks")}
+NO_ENGINE |= {*("a", "an", "the", "this", "that", "such", "see", "for", "example", "result")}
+NO_ENGINE |= {*("on", "in", "python")}
+LOCAL = {name.lower() for pair in NAMES.items() for name in pair}
 FENCE = re.compile(r"[\s>*+-]*(```|~~~)")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 CELL = re.compile(r"\[(?P<text>.+)\]\((?P<page>[\w-]+\.md)#(?P<anchor>[\w-]+)\)")
@@ -324,10 +330,11 @@ def _cells_shown(index: str) -> list[list[str]]:
 
 def _link_shown(cell: str) -> str | None:
     """The text of a cell that is one link, as a reader sees it, or None when the text is
-    formatted: a code span or emphasis takes characters away."""
+    formatted: a code span or emphasis takes characters away. Of two spaces a reader sees one;
+    ``&nbsp;`` keeps them."""
     link = re.fullmatch(r"<a href=\"[^\"]*\">(.*)</a>", cell)
     text = re.sub(r"<br ?/?>", "\n", link[1]) if link else "<"
-    return None if "<" in text else html.unescape(text)
+    return None if "<" in text else re.sub(" +", " ", html.unescape(text)).replace("\xa0", " ")
 
 
 def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
@@ -455,12 +462,15 @@ def _faults_of_other_entries(index: str) -> list[str]:
         return Counter(line.strip() for line in lines)
 
     out = []
+    if [section.title for section in _read(index)[0]][2:] != ["The differences", "The engines"]:
+        out.append(f"{INDEX}: not three sections: how to read it, the differences, the engines")
     for part in parts(index) - parts("\n".join(_entries(index))):
-        found = [match for form in STRAY if (match := form.match(part))]
-        named = {name for match in found for name in re.findall(r"[\w.+#-]+", match["names"])}
-        named = {name for name in named if name.lower() not in NO_ENGINE}
-        if any(name.lower() not in {*NAMES, *map(str.lower, NAMES.values())} for name in named):
-            out.append(f"{INDEX}: {part!r} has the form of an engine outside the list")
+        for form in STRAY:
+            found = form.fullmatch(part)
+            words = {*re.findall(r"\w*[a-z]\w*", found["names"].lower())} if found else set()
+            if words - LOCAL and not words & NO_ENGINE:
+                out.append(f"{INDEX}: {part!r} has the form of an engine outside the list")
+                break
     return out
 
 
@@ -790,6 +800,12 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         "\nThe page says where it does.\n",
         "\nThe page says where it does. SQLite: 0<br>MySQL: 0.5\n",
         "MySQL is named outside",
+    ),
+    "a section of its own": (
+        INDEX,
+        "\n## The differences\n",
+        "\n## MariaDB\n\nNobody has checked it.\n\n## The differences\n",
+        "not three sections",
     ),
     "an engine in a section after the list": (
         INDEX,
@@ -1127,7 +1143,11 @@ LATE = [  # it fails on a later row, which a driver reads only when it is asked 
         "malformed JSON",
     ),
     (engines.SQLITE, "SELECT abs(1) UNION ALL SELECT abs(-9223372036854775808)", "overflow"),
-    (engines.DUCKDB, "SELECT error('late') FROM range(5000000) t(i) WHERE i = 4999999", "late"),
+    (
+        engines.DUCKDB,
+        "SELECT CASE WHEN i = 4999999 THEN error('late') ELSE 'a' END FROM range(5000000) t(i)",
+        "late",
+    ),
 ]
 
 
@@ -1138,7 +1158,7 @@ def test_a_setup_that_fails_on_a_later_row_is_no_result(engine: str, sql: str, s
         engines.run(engine, "SELECT 1", [sql])
 
 
-MARKED = ["'`column`'", "'*value*'", "'__a__'", "'a\\*b'", "'[a](b)'", "'&amp;'"]
+MARKED = ["'a  '", "'`column`'", "'*value*'", "'__a__'", "'a\\*b'", "'[a](b)'", "'&amp;'"]
 
 
 @pytest.mark.parametrize("result", MARKED)
@@ -1157,13 +1177,22 @@ def test_a_cell_shows_each_character_of_a_result(result: str) -> None:
     found = _faults_of_example(with_cell(result))
     # the site shows a link in a link as it is written, and GitHub as a link to a file
     assert any("row 21:" in fault or "no file b" in fault for fault in found), found
-    escaped = re.sub(r"([\\`*_\[\]&])", lambda m: f"&#{ord(m[1])};", result)
+    escaped = re.sub(r"[\\`*_\[\]&]", lambda m: f"&#{ord(m[0])};", result)
+    escaped = escaped.replace("  ", "&nbsp;&nbsp;")
     assert _faults_of_example(with_cell(escaped)) == []
 
 
 # a name that neither the vocabulary nor sqlglot has
 ENTRIES = [
-    "## Other engines\n\n- `mariadb`: `not verified`",
+    "- `mariadb`: `not verified`",
+    "- `mariadb`",
+    "- `mariadb`, `not verified`",
+    "- `sqlite`, `mariadb`: `not verified`",
+    "- `mariadb` (11.4): `not verified`",
+    "- `not verified`: `mariadb`, `cockroachdb`",
+    "- MariaDB: `documented`",
+    "- SAP MariaDB 11: `not verified`",
+    "- SAP MariaDB 11: 0.5",
     "1. `mariadb`: 0.5",
     "- `mariadb`, `db2`: no result yet",
     "- mariadb: `not verified`",
@@ -1198,7 +1227,12 @@ WORDS = [
     "- `sqlite`: 0.5 is not what it returns",
     "- **Marks**: `run`, `documented` and `not verified`.",
     "For example: 0.5",
-    "## More\n\nThe rows are read from the top.",
+    "- `ROUND`: how it rounds",
+    "- `FACT_PG_DSN`: the address",
+    "- `NaN`: not a number",
+    "- Booleans: `true`, `false`.",
+    "- Python: 3.13",
+    "- PostgreSQL 16: 0.5",
 ]
 
 
@@ -1210,6 +1244,29 @@ def test_words_that_name_no_engine_are_right(words: str) -> None:
     )
     assert words in pages[INDEX]
     assert _faults_of_example(pages) == []
+
+
+DEFERRED = [
+    "CREATE TABLE fk_p (id INTEGER PRIMARY KEY)",
+    "CREATE TABLE fk_c (p INTEGER REFERENCES fk_p (id) DEFERRABLE INITIALLY DEFERRED)",
+    "INSERT INTO fk_c VALUES (1)",
+]
+
+
+@pytest.mark.parametrize(
+    "engine", [_on(e, e, name="deferred") for e in (engines.SQLITE, engines.POSTGRES)]
+)
+def test_a_constraint_that_waits_for_the_commit_is_checked(engine: str) -> None:
+    before = ["PRAGMA foreign_keys=ON"] if engine == engines.SQLITE else []
+    code = "IntegrityError" if engine == engines.SQLITE else "23503"
+    assert engines.run(engine, DEFERRED[-1], [*before, *DEFERRED[:-1]]) == engines.Failed(code)
+    with pytest.raises(engines.SetupFailed, match="INSERT"):
+        engines.run(engine, "SELECT 1", [*before, *DEFERRED])
+
+
+def test_a_missing_table_is_not_a_variable_of_python() -> None:
+    result = engines.run(engines.DUCKDB, "SELECT * FROM setup")
+    assert result == engines.Failed("CatalogException")
 
 
 def test_a_row_beyond_the_22_may_be_the_same_on_the_three() -> None:

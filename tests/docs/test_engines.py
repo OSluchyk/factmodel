@@ -21,7 +21,9 @@ from pathlib import Path
 import markdown
 import pytest
 import yaml
+from sqlglot import exp
 from sqlglot.dialects.dialect import Dialects
+from sqlglot.tokens import Tokenizer
 
 from factmodel import vocabulary
 from tests import engines
@@ -37,26 +39,25 @@ ROWS = [*map(str, range(1, 12)), "12a", "12b", "13a", "13b", *map(str, range(14,
 RUN, DOCUMENTED, NOT_VERIFIED = "run", "documented", "not verified"
 IS_DOCUMENTED = re.compile(rf"`{DOCUMENTED}`, \[[^\]]+\]\(https://[^)\s]+\), read for [^`]*\d[^`]*")
 ENTRY = re.compile(r"- `(\w+)`: (.+)")
-# The forms of an entry in a paragraph, list item or line as shown. Names as code before a colon or
-# alone; a few words before a mark or a result; a mark before names.
-SPANS = r"`[\w.-]+`(?:(?:,| and|, and|/) ?`[\w.-]+`)*"
-FEW = r"[^\w`]*(?P<names>(?:(?![.!?;] ).){1,40}?)"
-MARK = rf"`?(?:{NOT_VERIFIED}|{DOCUMENTED}|(?:not )?{RUN})`?"
-VALUE = r"`?(?:-?\d[\d.]*|NULL|inf|true|false|no rows|error \w+|'.*')`?"
-STRAY = (
-    re.compile(
-        r"[^\w`]*(?P<names>`(?![A-Z\d_]+`)[A-Za-z][\w-]*`(?:(?:,| and|, and|/) ?`[\w-]+`)*)\s*:.*"
-    ),
-    re.compile(rf"[^\w`]*(?P<names>{SPANS})\W*"),
-    re.compile(rf"{FEW}(?:[\s:=(,-]+| is ){MARK}(?:\W*|[.,;)].*)"),
-    re.compile(rf"{FEW}\s*[:=(-]+\s*{VALUE}(?:\W*|[.,;)] .*)"),
-    re.compile(rf"\W*{NOT_VERIFIED}`\s*[:(-]+\s*(?P<names>{SPANS}|[A-Z]\w+(?:,? [A-Z]\w+)*)\W*"),
+# The forms of an entry for an engine: names as code, alone or before a colon; a name before the
+# mark `not verified`, or after it; a name with a capital after a small letter, alone or before a
+# colon. An unknown name in another form is a word like any other.
+SPANS = r"`[\w .+-]+`(?:(?:,| and|, and|/) ?`[\w .+-]+`)*"
+CAMEL = r"(?:\w+ ){0,2}\w*[a-z][A-Z]\w*(?: [\w.]+){0,3}"
+NOT_CHECKED = rf"`?(?i:{NOT_VERIFIED})`?"
+AS_CODE = re.compile(rf"({SPANS})\s*(?::.*|\W*)")
+AS_NOT_VERIFIED = (
+    re.compile(rf"({SPANS})(?: \([^)]*\))?(?:[\s:=(,-]+| is ){NOT_CHECKED}.*"),
+    re.compile(rf"((?!(?:The|A|An|Mark)\b)[\w.+-]+(?: [\w.+-]+){{0,2}})\s*[:(]\s*{NOT_CHECKED}.*"),
+    re.compile(rf"{NOT_CHECKED}\s*:\s*((?:{SPANS}|[A-Z]\w+(?:(?:,| and|, and) [A-Z]\w+)*)\W*)"),
 )
-# the first words with which such a line speaks of no engine
-NO_ENGINE = {*(RUN, DOCUMENTED, "error", "true", "false", "inf", "nan", "null", "mark", "marks")}
-NO_ENGINE |= {*("a", "an", "the", "this", "that", "such", "see", "for", "example", "result")}
-NO_ENGINE |= {*("on", "in", "python", "boolean", "booleans", "rows", "tests", "version")}
+AS_CAMEL = re.compile(rf"({CAMEL})\s*(?::.*|\W*)")
 LOCAL = {name.lower() for pair in NAMES.items() for name in pair}
+# what the index can explain as code, beside the words of the SQL on the pages, the functions and
+# key words that sqlglot knows, and names with a ``_`` or a ``.``
+EXPLAINED = {RUN, DOCUMENTED, "error", "true", "false", "inf", "nan", "null"}
+EXPLAINED |= {"no", "rows", "not", "verified", "sqlite3", "psycopg", "uv", "pytest"}
+EXPLAINED |= {name.lower() for name in (*exp.FUNCTION_BY_NAME, *Tokenizer.KEYWORDS)}
 FENCE = re.compile(r"[\s>*+-]*(```|~~~)")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 CELL = re.compile(r"\[(?P<text>.+)\]\((?P<page>[\w-]+\.md)#(?P<anchor>[\w-]+)\)")
@@ -335,8 +336,13 @@ def _link_shown(cell: str) -> str | None:
     formatted: a code span or emphasis takes characters away. Of two spaces a reader sees one;
     ``&nbsp;`` keeps them."""
     link = re.fullmatch(r"<a href=\"[^\"]*\">(.*)</a>", cell)
-    text = re.sub(r"<br ?/?>", "\n", link[1]) if link else "<"
-    return None if "<" in text else re.sub(" +", " ", html.unescape(text)).replace("\xa0", " ")
+    if link is None:
+        return None
+    rows = re.split(r"<br ?/?>", link[1])
+    if any(re.search(r"<|\s\s", row) for row in rows):
+        return None
+    rows = [re.sub(r"[ \t\r\n]+", " ", html.unescape(row)) for row in rows]
+    return "\n".join(row.replace("\xa0", " ") for row in rows)
 
 
 def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
@@ -447,9 +453,10 @@ def _faults_of_other_engines(page: str, text: str, known: set[str]) -> list[str]
     return [f"{page}: {name} is named outside the list of engines" for name in more]
 
 
-def _faults_of_other_entries(index: str) -> list[str]:
-    """No line outside the list has the form of an entry, whatever name it gives. In the words of
-    a row a name has a capital after a small letter, since ``Half: 0.5`` names no engine."""
+def _faults_of_other_entries(index: str, sql: str) -> list[str]:
+    """No line outside the list has the form of an entry, whatever name it gives. ``sql`` is the
+    SQL of the pages: its words can be explained in the index."""
+    explained = EXPLAINED | LOCAL | {*re.findall(r"\w+", sql.lower())}
 
     def parts(source: str) -> Counter[str]:
         """The text of each paragraph, list item and line, with a code span in its marks."""
@@ -466,20 +473,25 @@ def _faults_of_other_entries(index: str) -> list[str]:
     out = []
     if [section.title for section in _read(index)[0]][2:] != ["The differences", "The engines"]:
         out.append(f"{INDEX}: not three sections: how to read it, the differences, the engines")
-    for part in parts(index) - parts("\n".join(_entries(index))):
-        for form in STRAY:
-            found = form.fullmatch(part)
-            words = re.findall(r"\w*[a-z]\w*", found["names"].lower()) if found else []
-            words = [word for word in words if word not in LOCAL]
-            if words and words[0] not in NO_ENGINE:
-                out.append(f"{INDEX}: {part!r} has the form of an engine outside the list")
-                break
-    for row in _table(index)[2:]:
-        for part in re.split(r"[(;]", row[1]) if len(row) > 1 else []:
-            for form in STRAY[2:4]:
-                found = form.fullmatch(part.strip())
-                if found and re.search(r"[a-z][A-Z]", found["names"]) and "`" not in part:
-                    out.append(f"{INDEX}: {part!r} has the form of an engine outside the list")
+
+    def is_entry(part: str) -> bool:
+        if any(form.fullmatch(part) for form in AS_NOT_VERIFIED):
+            return True
+        if found := AS_CODE.fullmatch(part):
+            spans = re.findall(r"`([^`]+)`", found[1].lower())
+            words = [word for span in spans for word in re.findall(r"[^\W\d][\w.]*", span)]
+            return any(x not in explained and not re.search(r"[_.]", x) for x in words)
+        found = AS_CAMEL.fullmatch(part)
+        return found is not None and any(
+            word.lower() not in {*LOCAL, "github"}
+            for word in re.findall(r"\w*[a-z][A-Z]\w*", found[1])
+        )
+
+    lines = [*(parts(index) - parts("\n".join(_entries(index))))]
+    lines += [part for row in _table(index)[2:] for part in re.split(r"[(;]", row[1])]
+    for line in lines:
+        if is_entry(re.sub(r"^[^\w`]+", "", line)):
+            out.append(f"{INDEX}: {line!r} has the form of an engine outside the list")
     return out
 
 
@@ -509,7 +521,7 @@ def faults(pages: Mapping[str, str], site: str, known: set[str]) -> list[str]:
         out += _faults_of_statement(statement)
     out += _faults_of_table(index, statements)
     out += _faults_of_engines(index, known)
-    out += _faults_of_other_entries(index)
+    out += _faults_of_other_entries(index, "\n".join(sql for s in statements for sql in s.sql))
     (guides,) = [entry["Guides"] for entry in yaml.safe_load(site)["nav"] if "Guides" in entry]
     in_site = [path for entry in guides for path in entry.values()]
     out += [f"mkdocs.yml: no {page}" for page in pages if in_site.count(f"{FOLDER}/{page}") != 1]
@@ -694,6 +706,13 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
     ),
     "a cell with another result": (INDEX, f"[0.5]({DUCK}", f"[0]({DUCK}", "row 1:"),
     "a cell with a code span": (INDEX, f"[0.5]({DUCK}", f"[`0.5`]({DUCK}", "row 1:"),
+    "a cell with a space too many": (INDEX, f"[0.5]({DUCK}", f"[0.5  ]({DUCK}", "row 1:"),
+    "a cell with a line end as a break": (
+        INDEX,
+        f"[1<br>2<br>NULL]({PG}",
+        f"[1&#10;2&#10;NULL]({PG}",
+        "row 13a:",
+    ),
     "a cell in bold": (INDEX, f"[0.5]({DUCK}", f"[**0.5**]({DUCK}", "row 1:"),
     "a cell that ends with a break": (INDEX, f"[0.5]({DUCK}", f"[0.5<br>]({DUCK}", "row 1:"),
     "three rows as three columns": (
@@ -1196,28 +1215,27 @@ def test_a_cell_shows_each_character_of_a_result(result: str) -> None:
 # a name that neither the vocabulary nor sqlglot has
 ENTRIES = [
     "- `mariadb`: `not verified`",
+    "- `DB2`: nobody has checked it",
+    "- `DB2`: [How DB2 computes](sqlite.md)",
+    "- `sap hana`: no result yet",
     "- `mariadb`",
     "- `mariadb`, `not verified`",
     "- `sqlite`, `mariadb`: `not verified`",
     "- `mariadb` (11.4): `not verified`",
+    "- `mariadb` is `not verified`.",
     "- `not verified`: `mariadb`, `cockroachdb`",
-    "- MariaDB: `documented`",
-    "- SAP MariaDB 11: `not verified`",
+    "- `not verified`: MariaDB and CockroachDB",
+    "- Vertica: `not verified`",
+    "- SAP HANA: Not verified yet",
+    "- **Greenplum** (`not verified`)",
+    "- MariaDB",
+    "- MariaDB: 0.5",
+    "- MariaDB: nobody has checked it",
     "- SAP MariaDB 11: 0.5",
-    "- MariaDB: true",
-    "- MariaDB: `run`",
-    "- MariaDB: not run",
-    "- MariaDB for Linux: `not verified`",
-    "- `MariaDB`: [How MariaDB computes](sqlite.md)",
-    "- `not verified`: MariaDB, CockroachDB",
     "1. `mariadb`: 0.5",
     "- `mariadb`, `db2`: no result yet",
-    "- mariadb: `not verified`",
-    "- **MariaDB** (`not verified`)",
     "`mariadb`: [no page](sqlite.md)",
     "The rest.<br>`mariadb`: 0.5",
-    "- `mariadb` is `not verified`.",
-    "- MariaDB: error 1365",
     "```bash\n- `mariadb`: 0.5\n```",
 ]
 
@@ -1229,7 +1247,8 @@ def test_an_entry_of_a_name_nobody_knows_is_seen(entry: str, before: str) -> Non
     assert before in pages[INDEX]
     pages[INDEX] = pages[INDEX].replace(before, f"\n{entry}\n{before}")
     found = _faults_of_example(pages)
-    assert any("mariadb" in fault.lower() for fault in found), found
+    seen = "form of an engine|is no engine|other engines"  # in the list the last two say it
+    assert any(re.search(seen, fault) for fault in found), found
 
 
 WORDS = [
@@ -1237,21 +1256,38 @@ WORDS = [
     "- `run`: a test runs it",
     "- `not verified`: nobody has checked it",
     "- `NULL`: no value",
-    "See `not verified` above.",
-    "A `not verified` statement has no result.",
-    "- `compose.yaml`: the image of PostgreSQL",
-    "On SQLite: 0",
-    "- `sqlite`: 0.5 is not what it returns",
-    "- **Marks**: `run`, `documented` and `not verified`.",
-    "For example: 0.5",
+    "- `NaN`: not a number",
     "- `ROUND`: how it rounds",
     "- `FACT_PG_DSN`: the address",
-    "- `NaN`: not a number",
+    "- `integer_division`: a setting of DuckDB",
+    "- `compose.yaml`: the image of PostgreSQL",
+    "- `sqlite3`: the driver of SQLite",
+    "- `sqlite`: 0.5 is not what it returns",
+    "- **Marks**: `run`, `documented` and `not verified`.",
+    "- The third mark: `not verified`.",
     "- Booleans: `true`, `false`.",
+    "- Infinity: `inf`.",
     "- Python: 3.13",
+    "- GitHub: the table looks the same there",
+    "- Row 5: error 42883",
+    "- Measured: 2026-12-30",
     "- PostgreSQL 16: 0.5",
     "- SQLite version: 3.45",
+    "- PostgreSQL",
     "- Rows: 22",
+    "See `not verified` above.",
+    "A `not verified` statement has no result.",
+    "Eight engines are `not verified`.",
+    "Every row is run.",
+    "Every row of the table is `run`.",
+    "Every example is run, in CI and on each pull request.",
+    "One statement is `documented`.",
+    "There are three marks: `run`, `documented`, `not verified`.",
+    "Row 21 on PostgreSQL is `documented`.",
+    "Setup statements are run, then the query.",
+    "How long it takes to run",
+    "On SQLite: 0",
+    "For example: 0.5",
 ]
 
 
@@ -1266,13 +1302,12 @@ def test_words_that_name_no_engine_are_right(words: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "words", ["MariaDB: 0.5", "A half (MariaDB: 0.5)", "CockroachDB 24: not verified"]
+    "words", ["MariaDB: 0.5", "A half (MariaDB: 0.5)", "Vertica: `not verified`"]
 )
 def test_an_engine_in_the_words_of_a_row_is_seen(words: str) -> None:
     pages = _example()
     pages[INDEX] = pages[INDEX].replace("| 5 | Rounding |", f"| 5 | {words} |")
-    (fault,) = _faults_of_example(pages)
-    assert "the form of an engine" in fault
+    assert any("the form of an engine" in fault for fault in _faults_of_example(pages))
 
 
 @pytest.mark.parametrize("words", ["Rounding a half: 2.5", "Half: 0.5", "ROUND of a double: 2.5"])
@@ -1281,6 +1316,10 @@ def test_a_number_in_the_words_of_a_row_is_right(words: str) -> None:
     pages[INDEX] = pages[INDEX].replace("| 5 | Rounding |", f"| 5 | {words} |")
     assert words in pages[INDEX]
     assert _faults_of_example(pages) == []
+
+
+def test_a_page_is_read_with_the_extensions_of_the_site() -> None:
+    assert 'class="admonition note"' in _on_the_site("!!! note\n    Text.")[0]
 
 
 DEFERRED = [

@@ -9,6 +9,7 @@ import errno
 import os
 import sqlite3
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -298,34 +299,24 @@ def test_a_lack_of_memory_says_nothing_about_the_draft(
 # --- the draft cannot be written ----------------------------------------------------------------
 
 
-def _full(monkeypatch: Any, folder: Path) -> None:
-    """Let each write in one folder stop in the middle, as on a full disk."""
-    write = Path.write_text
-
-    def half(self: Path, data: str, *args: Any, **kwargs: Any) -> int:
-        if self.parent != folder:
-            return write(self, data, *args, **kwargs)
-        write(self, data[: len(data) // 2], *args, **kwargs)
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    monkeypatch.setattr(Path, "write_text", half)
-
-
 @pytest.mark.parametrize("command", COMMANDS)
-@pytest.mark.parametrize("earlier", [b"objects: []\n", None])
 @pytest.mark.parametrize("dropped", [True, False])
-def test_a_write_that_stops_in_the_middle_leaves_what_was_there(
-    tmp_path: Path, monkeypatch: Any, command: str, earlier: bytes | None, dropped: bool
+def test_a_write_that_fails_says_so_and_names_the_failed_queries(
+    tmp_path: Path, monkeypatch: Any, command: str, dropped: bool
 ) -> None:
     root = _model(tmp_path, monkeypatch)
     path = _path(root, command)
-    if earlier is not None:
-        path.parent.mkdir(parents=True)
-        path.write_bytes(earlier)
     if dropped:
         _sql(tmp_path, "DROP TABLE nation")
+    write = Path.write_text
+
+    def full(self: Path, *args: Any, **kwargs: Any) -> int:
+        if self == path:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write(self, *args, **kwargs)
+
     with monkeypatch.context() as patch:
-        _full(patch, path.parent)
+        patch.setattr(Path, "write_text", full)
         done = _propose(root, command)
     assert isinstance(done.exception, SystemExit) and done.exit_code == 1 and done.stdout == ""
     first, *named = done.stderr.splitlines()
@@ -333,8 +324,6 @@ def test_a_write_that_stops_in_the_middle_leaves_what_was_there(
         f": drafts/shop/{command}.yaml cannot be written (No space left on device)"
     )
     assert named == (["  failed stats-nation"] if dropped else [])
-    left = {p.name: p.read_bytes() for p in path.parent.iterdir()}
-    assert left == ({} if earlier is None else {path.name: earlier})
 
 
 @pytest.mark.parametrize("command", COMMANDS)
@@ -360,33 +349,15 @@ def test_a_path_that_holds_no_draft_file_ends_the_run_with_the_failed_queries(
     assert named == ["  failed stats-nation"]
 
 
-def test_a_draft_behind_a_link_is_replaced_where_it_is(tmp_path: Path, monkeypatch: Any) -> None:
+def test_a_pipe_in_place_of_the_draft_takes_the_text(tmp_path: Path, monkeypatch: Any) -> None:
     root = _model(tmp_path, monkeypatch)
     path = _path(root, "keys")
     path.parent.mkdir(parents=True)
-    other = tmp_path / "other.yaml"
-    other.write_text("objects: []\n", encoding="utf-8")
-    other.chmod(0o640)
-    mode = other.stat().st_mode
-    path.symlink_to(other)
-    assert _propose(root, "keys").exit_code == 0
-    assert path.is_symlink() and "region" in other.read_text(encoding="utf-8")
-    assert other.stat().st_mode == mode
-
-
-def test_a_folder_that_takes_no_new_file_still_takes_the_draft(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    root = _model(tmp_path, monkeypatch)
-    path = _path(root, "keys")
-    path.parent.mkdir(parents=True)
-    path.write_text("objects: []\n", encoding="utf-8")
-    access = os.access
-    monkeypatch.setattr(
-        os, "access", lambda at, how: (at != path.parent or how != os.W_OK) and access(at, how)
-    )
-    assert _propose(root, "keys").exit_code == 0
-    assert "region" in path.read_text(encoding="utf-8")
+    os.mkfifo(path)
+    with ThreadPoolExecutor() as pool:
+        text = pool.submit(path.read_text, encoding="utf-8")
+        assert _propose(root, "keys").exit_code == 0
+        assert "region" in text.result(timeout=10)
 
 
 # --- no result would be lost --------------------------------------------------------------------

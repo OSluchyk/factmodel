@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 import time
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast
@@ -1349,28 +1348,6 @@ def _write_nothing(session: propose_module.Session, why: str) -> NoReturn:
     raise typer.Exit(1)
 
 
-def _replace_text(path: Path, text: str) -> None:
-    """Write the whole text or raise and leave the file as it was."""
-    target = path.resolve()  # through a link, as a plain write goes
-    if target.exists():
-        with target.open("r+b"):
-            pass  # a file that must not be written stays
-    if (target.exists() and not target.is_file()) or not os.access(target.parent, os.W_OK):
-        target.write_text(
-            text, encoding="utf-8"
-        )  # no plain file, or no right to make one beside it
-        return
-    whole = target.with_name(f".{target.name}.new")
-    try:
-        whole.write_text(text, encoding="utf-8")
-        if target.exists():
-            shutil.copymode(target, whole)
-        whole.replace(target)
-    except BaseException:
-        whole.unlink(missing_ok=True)
-        raise
-
-
 def _write_proposal(
     root: Path, source_id: str, name: str, doc: dict[str, Any], session: propose_module.Session
 ) -> str:
@@ -1384,7 +1361,8 @@ def _write_proposal(
     shown = path.relative_to(root).as_posix()
     held: str | None = None
     try:
-        held = path.read_text(encoding="utf-8")
+        if not (path.is_fifo() or path.is_char_device()):  # a pipe holds no earlier draft
+            held = path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
         pass  # no text: it holds no result
     except OSError as error:
@@ -1414,7 +1392,7 @@ def _write_proposal(
         return f"unchanged {shown}"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        _replace_text(path, text)
+        path.write_text(text, encoding="utf-8")
     except OSError as error:
         _write_nothing(session, f"{shown} cannot be written ({error.strerror or error})")
     return f"wrote {shown}"

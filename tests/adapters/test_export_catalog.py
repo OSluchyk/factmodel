@@ -261,28 +261,55 @@ def test_a_byte_order_mark_does_not_hide_the_catalog(tmp_path: Path) -> None:
     assert _read(folder, _source("duckdb", "memory.s")) == MEMORY
 
 
+def _marked(folder: Path, view: str, rows: Rows, names: list[str], quote: Any) -> None:
+    """Save ``rows`` as CSV with a byte order mark, under the header ``names``."""
+    with (folder / f"{view}.csv").open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.writer(handle, quoting=quote)
+        writer.writerows([names, *(list(row.values()) for row in rows)])
+
+
 @pytest.mark.parametrize("quote", [csv.QUOTE_MINIMAL, csv.QUOTE_ALL])
-@pytest.mark.parametrize("name", ["table_catalog", "TABLE_CATALOG"])
-def test_a_byte_order_mark_before_a_name_in_quotes_or_upper_case(
-    tmp_path: Path, quote: Any, name: str
+@pytest.mark.parametrize("upper", [False, True])
+@pytest.mark.parametrize("schema_first", [False, True])
+def test_a_byte_order_mark_hides_neither_catalog_nor_schema(
+    tmp_path: Path, quote: Any, upper: bool, schema_first: bool
 ) -> None:
-    for view, make in (("TABLES", _table), ("COLUMNS", None)):
-        rows = [
-            make(at, "s", "o") if make else _column(at, "s", "o", at) for at in ("memory", "other")
-        ]
-        names = [name, *list(rows[0])[1:]]
-        with (tmp_path / f"{view}.csv").open("w", newline="", encoding="utf-8-sig") as handle:
-            csv.writer(handle, quoting=quote).writerows([names, *(list(r.values()) for r in rows)])
+    """In each view, whatever column is first. The key ``pk`` is in both catalogs."""
+    views: dict[str, Rows] = {view: [] for view in list(CATALOG_COLUMN)[:4]}
+    for catalog, schema in (("memory", "s"), ("other", "s"), ("third", "t")):
+        key = {
+            "constraint_catalog": catalog,
+            "table_schema": schema,
+            "table_name": "o",
+            "constraint_name": "pk",
+        }
+        views["TABLES"].append(_table(catalog, schema, "o"))
+        views["COLUMNS"].append(_column(catalog, schema, "o", f"of_{catalog}"))
+        views["TABLE_CONSTRAINTS"].append({**key, "constraint_type": "PRIMARY KEY"})
+        views["KEY_COLUMN_USAGE"].append(
+            {**key, "column_name": f"of_{catalog}", "ordinal_position": 1}
+        )
+    for view, rows in views.items():
+        if schema_first:
+            rows = [{"table_schema": r["table_schema"], **r} for r in rows]
+        names = [name.upper() if upper else name for name in rows[0]]
+        _marked(tmp_path, view, rows, names, quote)
+    (tmp_path / "REFERENTIAL_CONSTRAINTS.csv").write_bytes(b"")
     assert _refusal(tmp_path, _source("duckdb", "s")) == STOP_TWO
-    assert _read(tmp_path, _source("duckdb", "other.s")) == [("o", ["other"], [])]
+    snap = ExportAdapter().read(tmp_path, _source("duckdb", "other.s"))
+    ((table, (key_read,)),) = [(o, o.constraints or []) for o in snap.objects]
+    assert [f.name for f in table.fields] == key_read.fields == ["of_other"]
+    assert _read(tmp_path, _source("duckdb", "t")) == [("o", ["of_third"], ["primary_key"])]
+    # the catalog of the location is in the files, with another schema
+    assert "of 'memory', 'other' only" in _refusal(tmp_path, _source("duckdb", "third.s"))
 
 
 @pytest.mark.parametrize("engine", ["duckdb", "postgres", "bigquery"])
-@pytest.mark.parametrize("location", ["project.shop", "project.Shop", "shop", None])
-def test_a_byte_order_mark_before_another_column_reads_as_before(
-    tmp_path: Path, engine: str, location: str | None
+@pytest.mark.parametrize("location", ["project.shop", "project.Shop", "shop"])
+def test_a_byte_order_mark_in_files_without_a_catalog_reads_as_before(
+    tmp_path: Path, engine: str, location: str
 ) -> None:
-    """The mark hides the schema of an export of an earlier version, so its rows are not cut."""
+    """An export of an earlier version: the mark hides the schema, so a location cuts nothing."""
     tables = [["shop", "t", "BASE TABLE"], ["other", "u", "BASE TABLE"]]
     columns = [["shop", "t", "id", 1, "NO", "INT64"], ["other", "u", "id", 1, "NO", "INT64"]]
     _save(tmp_path, "TABLES", ["table_schema", "table_name", "table_type"], tables)
@@ -291,6 +318,15 @@ def test_a_byte_order_mark_before_another_column_reads_as_before(
     for path in tmp_path.iterdir():
         path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8-sig")
     assert _read(tmp_path, _source(engine, location)) == [("t", ["id"], []), ("u", ["id"], [])]
+
+
+def test_a_byte_order_mark_before_a_long_open_quote_reads_as_before(tmp_path: Path) -> None:
+    """Without the mark the quote would open a field that holds the whole file."""
+    rows = "".join(f"s,t{n:06},BASE TABLE\n" for n in range(8000))
+    text = '\ufeff"table_schema,table_name,table_type\n' + rows
+    (tmp_path / "TABLES.csv").write_text(text, encoding="utf-8")
+    _save(tmp_path, "COLUMNS", ["table_schema", "table_name", "column_name", "data_type"], [])
+    assert len(_read(tmp_path, _source("duckdb", "p.s"))) == 8000
 
 
 def test_a_temporary_table_of_duckdb_is_in_a_catalog_of_its_own(tmp_path: Path) -> None:

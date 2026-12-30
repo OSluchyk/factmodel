@@ -111,19 +111,21 @@ def flavour(engine: str | None) -> ModuleType:
     return import_module("factmodel.adapters.export.flavours.generic")
 
 
-def _csv_rows(path: Path) -> list[dict[str, Any]]:
+def _csv_rows(path: Path, reads_catalog: bool) -> list[dict[str, Any]]:
     """The rows of a CSV file. A byte order mark, as in "CSV UTF-8" of Excel, hides the name of
-    the first column. It is taken off a catalog column only: an export whose first column is
-    another one, as in the queries of an earlier version and of BigQuery, reads as it did."""
-    with path.open(newline="", encoding="utf-8-sig") as handle:
-        reader = csv.DictReader(handle)
-        if (reader.fieldnames or [""])[0].lower() in CATALOG_COLUMNS:
-            return list(reader)
+    the first column. It is taken off only where the read looks at the catalog and the file has
+    a catalog column: other files, such as those of the queries of an earlier version, read as
+    they did."""
     with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        names = {name.removeprefix("\ufeff").strip('"').lower() for name in reader.fieldnames or []}
+        if not reads_catalog or names.isdisjoint(CATALOG_COLUMNS):
+            return list(reader)
+    with path.open(newline="", encoding="utf-8-sig") as handle:
         return list(csv.DictReader(handle))
 
 
-def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
+def read_rows(folder: Path, views: tuple[str, ...], reads_catalog: bool) -> Rows:
     """Read the views present in ``folder``; keys of every row are lowercased."""
     if not folder.is_dir():
         raise AdapterError(f"export folder {folder} does not exist")
@@ -138,7 +140,7 @@ def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
             if not isinstance(data, list):
                 raise AdapterError(f"{path}: expected a JSON array of rows")
         else:
-            data = _csv_rows(path)
+            data = _csv_rows(path, reads_catalog)
         rows[view] = [{str(k).lower(): v for k, v in row.items()} for row in data]
     missing = [view for view in REQUIRED_VIEWS if view not in rows]
     if missing:
@@ -398,7 +400,7 @@ class ExportAdapter:
 
     def read(self, folder: Path, source: Source, taken_on: str | None = None) -> Snapshot:
         module = flavour(source.engine)
-        rows = read_rows(folder, (*STANDARD_VIEWS, *module.EXTRA_VIEWS))
+        rows = read_rows(folder, (*STANDARD_VIEWS, *module.EXTRA_VIEWS), module.READS_CATALOG)
         return build(rows, source=source, taken_on=taken_on or today(), flavour_module=module)
 
     def export_sql(self, source: Source) -> str:

@@ -162,9 +162,9 @@ def _ctes_seen_from(node: exp.Expr) -> set[str]:
     return names
 
 
-# The engines do not agree on where the name of a CTE holds. So a CTE has no name that an engine
-# answers to without it: that of a system table, or in DuckDB the path of a file. A name that is
-# then taken for no CTE is an error of the query, and no table is read.
+# The engines do not agree on where the name of a CTE holds. A second guard behind the rule above:
+# the name of a CTE is a plain word, so no path of a file, which DuckDB reads, and none of the
+# system tables that hold rows in an empty database. The list leaves out what only a shell adds.
 _CTE_NAME = re.compile(
     r"(?!pg_|sqlite_|duckdb_|pragma_|json_(each|tree)$|dbstat$)[a-z_][a-z0-9_]*", re.IGNORECASE
 )
@@ -188,7 +188,7 @@ def _check_nodes(tree: exp.Expr, what: str) -> None:
             raise Refused(f"{what} reads {node.sql()}, which is not known to be a CTE of it")
         if isinstance(node, exp.CTE) and not _CTE_NAME.fullmatch(node.alias):
             raise Refused(
-                f"{what} has a CTE whose name can be a system table or a file: {node.alias}"
+                f"{what} has a CTE whose name is no plain word or a system table: {node.alias}"
             )
 
 

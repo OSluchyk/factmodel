@@ -384,9 +384,9 @@ def _is_under(path: Path, folder: Path) -> bool:
     """Whether the folder that holds the file ``path`` is ``folder`` or one below it. The place of
     the folder decides, not the way it is written: links of folders are followed, and the folders
     are compared as the file system knows them, since a volume may take ``Sources`` for
-    ``sources``. So each way to one folder has one answer, and a folder that is only linked into
-    ``folder`` is not below it. The file itself is not followed: a link to a file stands where the
-    link is."""
+    ``sources``. So a folder and a link to it have one answer, and a folder that is only linked
+    into ``folder`` is not below it. The file itself is not followed: a link to
+    a file stands where the link is."""
     try:
         wanted = folder.stat()
         parent = path.parent.resolve()
@@ -396,15 +396,16 @@ def _is_under(path: Path, folder: Path) -> bool:
 
 
 def _as_stored(path: Path) -> Path:
-    """The path with the file name as its folder holds it: a volume that takes one letter case for
+    """The path with the file name as its folder lists it: a volume that takes one letter case for
     the other opens a file by a name it does not have. In a folder that cannot be listed the
-    stored name is not known; there the name in small letters is taken when it opens the same
-    file, because a name that agrees with its content has no capital letter (a source ID is a
-    slug)."""
+    stored name is not known, and the letter case is no reason to refuse the file: a snapshot
+    name is taken in small letters, as a source ID is written, when that opens the same file."""
     try:
         names = os.listdir(path.parent)
     except OSError:
-        small = path.with_name(path.name.lower())
+        if SNAPSHOT_NAME.fullmatch(path.name) is None:
+            return path
+        small = path.with_name(path.name.casefold())
         try:
             return small if os.path.samestat(small.lstat(), path.lstat()) else path
         except OSError:
@@ -421,7 +422,7 @@ def snapshot_to_use(root: Path, source_id: str, given: Path | None = None) -> Sn
     elsewhere may have any name."""
     path = given or latest_snapshot(root, source_id)
     snap = read_snapshot(path)
-    if _is_under(path, root / "sources" / "snapshots"):
+    if given is None or _is_under(path, root / "sources" / "snapshots"):
         check_snapshot_name(_as_stored(path), snap)
     return snap
 

@@ -331,24 +331,35 @@ def test_a_way_through_the_snapshots_to_a_file_from_elsewhere(root: Path, tmp_pa
 
 
 @pytest.mark.usefixtures("any_case")
-@pytest.mark.parametrize("source", [SOURCE, "chinook-ddl"])
+@pytest.mark.parametrize(
+    ("written", "source", "code"),
+    [
+        (LATER, "chinook-ddl", 1),
+        (LATER, SOURCE, 0),
+        (f"C{LATER[1:]}", "chinook-ddl", 1),
+        (f"C{LATER[1:]}", SOURCE, 0),
+        # this name has another form, and whether it is the stored one is not known
+        (LATER.replace(".yaml", ".YAML"), "chinook-ddl", 0),
+    ],
+)
 def test_a_folder_that_cannot_be_listed(
-    root: Path, monkeypatch: pytest.MonkeyPatch, source: str
+    root: Path, monkeypatch: pytest.MonkeyPatch, written: str, source: str, code: int
 ) -> None:
-    path = _add(root, LATER, f"source: {SOURCE}\n", f"source: {source}\n")
-    snap = repo.read_snapshot(path)
+    """The letter case alone refuses no file there."""
+    folder = root / SNAPSHOTS / "closed"
+    folder.mkdir()
+    _add(root, LATER, f"source: {SOURCE}\n", f"source: {source}\n").rename(folder / LATER)
+    listdir = os.listdir
 
-    def refuse(path: object = ".") -> list[str]:
-        raise PermissionError(13, "Permission denied", str(path))
+    def refuse(path: Any = ".") -> list[str]:
+        if Path(path).name == "closed":
+            raise PermissionError(13, "Permission denied", str(path))
+        return listdir(path)
 
     monkeypatch.setattr(os, "listdir", refuse)
-    stored = repo._as_stored(root / OTHER_CASE["file"])
-    assert stored.name == LATER
-    if source == SOURCE:
-        repo.check_snapshot_name(stored, snap)
-    else:
-        with pytest.raises(repo.RepoError, match="source is 'chinook-ddl'"):
-            repo.check_snapshot_name(stored, snap)
+    result, output = _run(root, "draft", "--source", SOURCE, "--snapshot", str(folder / written))
+    assert result == code, output
+    assert ("does not agree with its name: source is" in output) is (code == 1)
 
 
 def test_a_given_file_when_the_model_has_no_snapshots(root: Path, tmp_path: Path) -> None:

@@ -1461,7 +1461,8 @@ def _uncommented(text: str, whole: str = "") -> str:
 
     A name such as ``pct(90)`` is several tokens, and a space would split it. With ``whole`` as
     ``"name"`` a comment leaves none at a point or a bracket, or where none is around it; with
-    ``"side"`` it leaves none anywhere inside a side. Beside ``=``, ``AND`` and ``;`` it always does."""
+    ``"side"`` it leaves none anywhere inside a side. Beside ``=``, ``AND`` and ``;`` it leaves
+    one."""
     if "--" not in text and "/*" not in text:
         return text
     try:

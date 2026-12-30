@@ -201,10 +201,15 @@ def count_query(
         elif dialect == "duckdb":
             counted = sql(f"COUNT(*) + 0 * COALESCE(MAX(HASH({name})), 0)")
         else:
-            distinct = exp.select(exp.Star()).from_(_wrapped(source, "v")).distinct()
-            return exp.Add(
-                this=count(source, "r"),
-                expression=exp.Mul(this=exp.Literal.number(0), expression=count(distinct, "d")),
+            # held once and whole, as the side is when it runs alone
+            distinct = count(exp.select(exp.Star()).from_(name).distinct(), "d")
+            rows = exp.select(exp.Count(this=exp.Star())).from_(name)
+            both = exp.Add(
+                this=exp.Subquery(this=rows),
+                expression=exp.Mul(this=exp.Literal.number(0), expression=distinct),
+            )
+            return exp.Subquery(
+                this=exp.select(both).with_(name, as_=side(source, "v"), materialized=True)
             )
         return exp.Subquery(this=exp.select(counted).from_(_wrapped(source, name)))
 
@@ -264,25 +269,28 @@ def count_query(
         ends += [exp.alias_(row(_END), "ends"), sql("HASH(t) AS whole")]
         keyed += [exp.alias_(exp.column("ends"), f"k{len(keys)}"), exp.column("whole")]
 
+    def alone(source: exp.Expr) -> exp.Expr:
+        # what is read on each side before the engine puts the two together
+        own = named(source, columns)
+        if others_held is None:
+            return own
+        values = [*(end.copy() for end in ends or [exp.Star()]), others_held.copy()]
+        return exp.select(*values).from_(_wrapped(own, "t"))
+
     def rows(source: exp.Expr, beside: exp.Expr) -> exp.Select:
         # no row of the other side, but its types: two values that are one value in the common
         # type of a column are counted together, as EXCEPT compares them
         none = side(beside, "o").where(exp.false())
-        own = named(source, columns)
         if others_held is not None:
-            read_alone = [*(end.copy() for end in ends or [exp.Star()]), others_held.copy()]
-            own = exp.select(*read_alone).from_(_wrapped(own, "t"))
-            if ends:
-                none = none.select(exp.Null(), exp.Null())
-            none = none.select(exp.alias_(exp.Literal.number(0), "untold"))
-        typed = exp.union(own, none, distinct=False)
+            nulls = [exp.Null(), exp.Null()] if ends else []
+            none = none.select(*nulls, exp.alias_(exp.Literal.number(0), "untold"))
+        typed = exp.union(alone(source), none, distinct=False)
         return exp.select(*(key.copy() for key in keyed)).from_(_wrapped(typed, "g"))
 
     def grouped(table: str) -> exp.Select:
         found = exp.select(*(exp.column(key) for key in by), exp.Count(this=exp.Star()))
         return found.from_(table).group_by(*(exp.column(key) for key in by))
 
-    # each side is read once
     consumer = _name("consumer", mine, theirs)
     reference = _name("reference", mine, theirs)
     by = [f"k{i}" for i in range(len(keys) + bool(ends))]
@@ -308,7 +316,11 @@ def count_query(
     if others_held is not None:
         both = exp.Add(this=untold(consumer), expression=untold(reference))
         query = query.select(exp.alias_(both, "untold_rows"))
-    return query.with_(consumer, as_=rows(mine, theirs)).with_(reference, as_=rows(theirs, mine))
+    # each side is read once. DuckDB may put a WITH in each place that reads it if not told
+    held_once = True if dialect == "duckdb" else None
+    for name, one, two in ((consumer, mine, theirs), (reference, theirs, mine)):
+        query = query.with_(name, as_=rows(one, two), materialized=held_once)
+    return query
 
 
 def count_columns(tree: exp.Expr) -> frozenset[int]:

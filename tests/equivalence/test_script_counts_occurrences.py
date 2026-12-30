@@ -7,11 +7,12 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -802,7 +803,7 @@ def test_a_value_of_another_type_is_not_told(
         assert (details[name] == harness.OTHER_TYPE) is (outcome == "error")
 
 
-TWO = "SELECT 1 AS x UNION ALL SELECT 2 AS x"
+BAD_JOIN = "json_extract(b.txt, '$.x') > 0"
 JSONS = "(SELECT '1' AS txt UNION ALL SELECT 'bad' AS txt) AS s"
 WORDS = "(SELECT '1' AS txt UNION ALL SELECT 'n/a' AS txt) AS s"
 WORD = "(SELECT 'n/a' AS txt) AS s"
@@ -843,23 +844,39 @@ def test_a_side_the_engine_rejects_is_an_error(
     would pass. A value that no column returns is no part of the side."""
     reads: dict[str, tuple[str, str, str, str, bool]] = {}
     for name, bad in REJECTED[dialect].items():
-        for mode in ("same_count", "same_rows"):
-            tag = f"{name}-{mode[5:]}"
-            reads |= {
-                f"{tag}-one": (mode, bad, ONE, "error", True),
-                f"{tag}-two": (mode, bad, TWO, "error", True),
-                f"{tag}-reference": (mode, TWO, bad, "error", True),
-                f"{tag}-both": (mode, bad, bad, "error", True),
-            }
+        reads[f"{name}-count"] = ("same_count", bad, ONE, "error", True)
+        reads[f"{name}-reference"] = ("same_count", ROWS_TWO, bad, "error", True)
+        reads[f"{name}-rows"] = ("same_rows", bad, ONE, "error", True)
+    bad = REJECTED[dialect]["later"]
+    for mode in ("same_count", "same_rows"):
+        reads |= {
+            f"{mode[5:]}-both": (mode, bad, bad, "error", True),
+            f"{mode[5:]}-both-two": (mode, bad, ROWS_TWO, "error", True),
+            f"{mode[5:]}-no-row": (mode, bad, f"{ONE} WHERE 1 = 0", "error", True),
+        }
     rejected = set(reads)
     if dialect != "sqlite":
         hidden = f"SELECT x FROM (SELECT 1 AS x, {NUMBER} AS y FROM {WORD}) AS q"
         reads["not-returned"] = ("same_count", hidden, ONE, "pass", True)
         reads["number-and-text"] = ("same_count", ONE, "SELECT 'a' AS x", "pass", True)
+    else:
+        # the join is left out when the side is run alone, and its condition with it
+        joined = f"SELECT a.i AS x FROM {{0}} AS a LEFT JOIN {{0}} AS b ON b.i = a.i AND {BAD_JOIN}"
+        reads["join-left-out"] = ("same_count", joined.format("words"), ROWS_TWO, "pass", True)
     reads["two-names"] = ("same_count", "SELECT 1 AS a, 2 AS a", ONE, "pass", True)
     url = _engine(tmp_path, dialect)
     root = _model(tmp_path, [])
     _write_reads(root, reads, marked=False)
+    for name in rejected:
+        if name.endswith("-no-row"):
+            path = root / CORPUS / f"{name}.yaml"
+            item = json.loads(path.read_text(encoding="utf-8"))
+            path.write_text(json.dumps(item | {"expect": "empty"}), encoding="utf-8")
+    if dialect == "sqlite":
+        with closing(sqlite3.connect(tmp_path / "x.db")) as db:
+            db.execute("CREATE TABLE words (i INTEGER PRIMARY KEY, txt TEXT)")
+            db.execute("INSERT INTO words VALUES (1, '1'), (2, 'bad')")
+            db.commit()
     _source(root, dialect)
     monkeypatch.setenv("FACT_DSN_ENGINE", url)
     expected = {name: read[3] for name, read in reads.items()}
@@ -920,6 +937,19 @@ INFINITE = {
         "pass",
         "pass",
     ),
+    "milliseconds": (
+        _dates("CAST('infinity' AS TIMESTAMP_MS)"),
+        _dates("CAST('infinity' AS TIMESTAMP_MS)"),
+        "pass",
+        "error",
+    ),
+    "time-zone": (
+        _dates("CAST('infinity' AS TIMESTAMPTZ)"),
+        _dates("CAST('infinity' AS TIMESTAMPTZ)"),
+        "pass",
+        "error",
+    ),
+    "table": ("SELECT x FROM days", _dates(LAST), "pass", "pass"),
     "seconds": (
         _dates("CAST('infinity' AS TIMESTAMP_S)"),
         _dates("CAST('9999-12-31 23:59:59' AS TIMESTAMP_S)"),
@@ -936,6 +966,11 @@ def test_an_infinite_date_is_the_value_a_local_run_reads(
     """The Python driver of DuckDB reads an infinite date as the last or the first date it has."""
     url = _engine(tmp_path, "duckdb")
     root = _model(tmp_path, [])
+    import duckdb
+
+    with closing(duckdb.connect(str(tmp_path / "x.duckdb"))) as db:
+        db.execute("CREATE TABLE days (x DATE)")
+        db.execute("INSERT INTO days VALUES ('infinity')")
     reads = {k: ("same_rows", v[0], v[1], "", True) for k, v in INFINITE.items()}
     _write_reads(root, reads, marked=False)
     _source(root, "duckdb")
@@ -948,7 +983,8 @@ def test_an_infinite_date_is_the_value_a_local_run_reads(
     assert {k: v["outcome"] for k, v in owner["items"].items()} == {
         k: v[3] for k, v in INFINITE.items()
     }
-    assert details["seconds"] == harness.OTHER_TYPE
+    for name in ("seconds", "milliseconds", "time-zone"):
+        assert details[name] == harness.OTHER_TYPE
 
 
 @pytest.mark.filterwarnings("ignore")

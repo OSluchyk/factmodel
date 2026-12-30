@@ -47,6 +47,7 @@ FILTERS: dict[str, tuple[int, int]] = {
     f"SAFE_DIVIDE({Q}, {P})IS NULL": (4, 0),
     f'{Q} > 0 AND"SAFE_DIVIDE"({Q}, {P}) IS NOT NULL': (7, 22),
     f"SAFE_DIVIDE({Q}, .5) > 5": (7, 6),
+    f"""SAFE_DIVIDE({Q}, {P}) > 0.5 AND CAST('{{"a": "x"}}' AS JSON) ->> 'a' = 'x'""": (5, 12),
     f"SAFE_DIVIDE({Q}, {P}) > 0.5 AND CAST({Q} AS NUMERIC) > 2": (3, 6),
     f"SAFE_DIVIDE({Q}, {P}) > 0.5 AND [4, 5, 6][{Q}] IS NOT NULL".replace(
         "[4, 5, 6]", "(ARRAY[4, 5, 6])"
@@ -110,8 +111,11 @@ def test_only_the_call_gets_another_text(tmp_path: Path, predicate: str, written
     assert _exported(tmp_path, predicate)[0] == {"revenue": text, "tracks_bought": text}
 
 
-def test_a_call_whose_arguments_are_not_found_is_left_out_with_a_note(tmp_path: Path) -> None:
-    filters, notes = _exported(tmp_path, f"SAFE_DIVIDE({Q}, {P} ORDER BY {P}) > 0.5")
+@pytest.mark.parametrize("second", [f"{P} ORDER BY {P}", f"{P}, /* none */"])
+def test_a_call_whose_arguments_are_not_found_is_left_out_with_a_note(
+    tmp_path: Path, second: str
+) -> None:
+    filters, notes = _exported(tmp_path, f"SAFE_DIVIDE({Q}, {second}) > 0.5")
     assert filters == {}
     assert "concept dear: not exported as a filter: the export does not find the two" in notes
     for metric in ("revenue", "tracks_bought"):
@@ -140,12 +144,13 @@ def test_a_function_of_a_schema_with_that_name_keeps_its_text(tmp_path: Path) ->
             "ELSE NULL END",
         ),
         (
-            "SAFE_DIVIDE(desc.x, kill.y)",
-            "CASE WHEN kill.y <> 0 THEN desc.x / (SIGN(1) * kill.y) ELSE NULL END",
+            "e.row IS NOT NULL AND SAFE_DIVIDE(desc.x, kill.y)",
+            "e.row IS NOT NULL AND CASE WHEN kill.y <> 0 THEN desc.x / (SIGN(1) * kill.y) ELSE NULL END",
         ),
         (
-            "SAFE_DIVIDE(e.safe_divide, e.x)",
-            "CASE WHEN e.x <> 0 THEN e.safe_divide / (SIGN(1) * e.x) ELSE NULL END",
+            "SAFE_DIVIDE((safe_divide.y + 1), e.safe_divide)",
+            "CASE WHEN e.safe_divide <> 0 THEN (safe_divide.y + 1) / (SIGN(1) * e.safe_divide) "
+            "ELSE NULL END",
         ),
     ],
 )
@@ -161,6 +166,10 @@ def test_a_name_may_be_a_keyword(call: str, written: str) -> None:
         (f"CONCAT('a', NULLIF({Q}, 2)) IS NOT NULL", "PostgreSQL"),
         (f"REGEXP_REPLACE('b1b', 'b', '') = CAST({Q} AS TEXT)", "PostgreSQL"),
         (f"{Q} = 2 IS FALSE", "PostgreSQL"),
+        (f"(NULLIF({Q}, 2), 1) IS NOT NULL", "PostgreSQL"),
+        (f"ROW(NULLIF({Q}, 2), 1) IS NOT NULL", "PostgreSQL"),
+        ("""CAST('{"a": {"b": 2}}' AS JSON) ->> 'a.b' = '2'""", "PostgreSQL"),
+        (f"{Q} DIV 2 = 1", "PostgreSQL"),
         ("REGEXP_EXTRACT('a1', '[a-z]([0-9])', 1) = '1'", "DuckDB"),
     ],
 )

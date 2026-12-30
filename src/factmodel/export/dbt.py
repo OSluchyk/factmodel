@@ -350,8 +350,6 @@ def _last_call(text: str) -> tuple[str, list[str], str] | None:
         name, after = tokens[at], tokens[at + 1]
         if name.text.upper() != "SAFE_DIVIDE" or after.token_type != TokenType.L_PAREN:
             continue
-        if name.token_type not in (TokenType.VAR, TokenType.IDENTIFIER):  # a text
-            continue
         if at and tokens[at - 1].token_type == TokenType.DOT:  # a function of a schema
             continue
         depth, cuts = 0, [after.start]
@@ -368,15 +366,24 @@ def _last_call(text: str) -> tuple[str, list[str], str] | None:
     return None
 
 
+def _is_row(value: exp.Expr) -> bool:
+    value = value.unnest()
+    call = isinstance(value, exp.Anonymous) and value.name.upper() == "ROW"
+    return call or isinstance(value, exp.Tuple)
+
+
 def _run_as(text: str, read: str | None, engine: str) -> str:
     """The text as sqlglot reads it in a dialect, None for that of a layer, written for an engine.
-    ``_with_fractions`` answers for a division, so here each is the same."""
+    ``_with_fractions`` answers for a division, so here each is the same. So is ``->>`` beside the
+    function it stands for, and ``x IS NOT NULL`` beside ``NOT x IS NULL``. On PostgreSQL these two
+    differ for a row of values of which one is NULL."""
     tree = exp.Paren(this=sqlglot.parse_one(text, dialect=read))
-    for node in list(tree.find_all(exp.Div, exp.Is)):
+    for node in list(tree.find_all(exp.Div, exp.JSONExtract, exp.JSONExtractScalar, exp.Is)):
         if isinstance(node, exp.Div):
             node.set("typed", False)
-            node.set("safe", False)
-        elif node.args.get("negate"):  # x IS NOT NULL is NOT x IS NULL
+        elif not isinstance(node, exp.Is):
+            node.set("only_json_types", False)
+        elif node.args.get("negate") and not _is_row(node.this):
             node.replace(exp.Not(this=exp.Is(this=node.this, expression=node.expression)))
     written: str = tree.this.sql(engine, comments=False, unsupported_level=ErrorLevel.IGNORE)
     return written
@@ -385,9 +392,6 @@ def _run_as(text: str, read: str | None, engine: str) -> str:
 def _read_otherwise(text: str) -> str | None:
     """Why PostgreSQL or DuckDB would read the text of a filter in another way than the layer, as
     ``^``, which is an exclusive or in a layer and a power there, or None."""
-    for start, end, owner, field in reversed(joins.predicate(text).places):
-        name = exp.column(field, owner, quoted=True).sql()  # it may be a keyword
-        text = text[:start] + name + text[end:]
     for engine, title in (("postgres", "PostgreSQL"), ("duckdb", "DuckDB")):
         layer = _run_as(text, None, engine)
         try:
@@ -419,7 +423,7 @@ def _text_with_guards(text: str) -> str:
             # a call may touch the word before it, where its name has quotes, and the one after it
             text = f"{before}{' ' * before[-1:].isalnum()}{case}{' ' * after[:1].isalnum()}{after}"
         why = _read_otherwise(text)
-    except (ParseError, joins.JoinError):
+    except ParseError:
         raise _Refused(NO_CASE) from None
     if why is not None:
         raise _Refused(why)

@@ -22,6 +22,11 @@ from tests.gate.test_layers import _edit
 runner = CliRunner()
 LAYER = "semantic/employment/layer.yaml"
 ENTITY = "physical/entities/employment.yaml"
+PARENT_IN_A_COLUMN = "join: industries.parent_code = industries.industry_code\n"
+COMPUTED_PARENT = (
+    "join: substr(industries.industry_code, 1, 2) = industries.industry_code "
+    "AND length(industries.industry_code) > 2\n"
+)
 NESTED = """- name: detail
   type: STRUCT
   nullable: true
@@ -412,7 +417,17 @@ def _record(rid: str, probe: str, measurement: dict[str, int], day: str, **extra
     }
 
 
+def computed_parent(root: Path) -> None:
+    """The industries get a hierarchy whose parent code is computed from the code, so a rollup
+    over it has a probe. In the hard case the parent code is a column of its own."""
+    path = root / "physical" / "entities" / "industries.yaml"
+    text = path.read_text(encoding="utf-8")
+    if PARENT_IN_A_COLUMN in text:
+        path.write_text(text.replace(PARENT_IN_A_COLUMN, COMPUTED_PARENT), encoding="utf-8")
+
+
 def _rollup(root: Path, measure: str = "employment") -> None:
+    computed_parent(root)
     rollup = "  rollups:\n  - {hierarchy: industries.parent, field: industry_code}\n"
     text = (root / LAYER).read_text(encoding="utf-8")
     if measure == "employment":

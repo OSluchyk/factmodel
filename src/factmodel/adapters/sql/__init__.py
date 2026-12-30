@@ -6,6 +6,7 @@ view of the live engine is a ``materialized_view`` and a foreign table is ``exte
 that has no such list gives none. When the engine's SQLAlchemy dialect cannot reflect (some
 third-party dialects send catalog queries the engine does not answer), the adapter reads the
 standard ``INFORMATION_SCHEMA`` views instead, the same rows the ``export`` adapter reads.
+Those views must list one catalog: a session that lists more stops with one line.
 The connection string comes only from the environment variable the source names in
 ``dsn_env``; it is never written to a file or a log. Whether constraints are enforced follows
 ``vocabulary:engine_enforces_foreign_keys``: the adapter does not read from the catalog whether a
@@ -279,6 +280,23 @@ def _listed(insp: Any) -> dict[str, str]:
 SYSTEM_SCHEMAS = ("information_schema", "pg_catalog")
 
 
+def _one_catalog(rows: Mapping[str, list[dict[str, Any]]]) -> None:
+    """A snapshot names an object without its catalog, and keys are paired by schema and name:
+    rows of two or more catalogs stop with one line, also when no name repeats. A row that names no
+    catalog is no second one. The key views are not asked: an engine may write another name
+    there for the same database."""
+    named = {
+        str(row.get("table_catalog") or "") for view in ("TABLES", "COLUMNS") for row in rows[view]
+    }
+    catalogs = sorted(named - {""})
+    if len(catalogs) > 1:
+        raise AdapterError(
+            f"the standard views list {len(catalogs)} catalogs "
+            f"({', '.join(repr(c) for c in catalogs)}); a snapshot names an object without its "
+            "catalog, so a source reads one catalog: connect with a session that lists one of them"
+        )
+
+
 def _standard_objects(engine: Any, enforced: bool) -> tuple[list[dict[str, Any]], list[str]]:
     """Objects from the standard ``INFORMATION_SCHEMA`` views, read through a plain connection,
     and the foreign keys the views list that the objects do not hold."""
@@ -296,6 +314,7 @@ def _standard_objects(engine: Any, enforced: bool) -> tuple[list[dict[str, Any]]
                 continue
             items = [{str(k).lower(): v for k, v in r.items()} for r in result.mappings()]
             rows[view] = [r for r in items if r.get("table_schema") not in SYSTEM_SCHEMAS]
+    _one_catalog(rows)
     one_schema_each(rows["TABLES"], "connect as a user that sees one of them")
     objects = []
     for table in rows["TABLES"]:

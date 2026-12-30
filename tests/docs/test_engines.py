@@ -39,25 +39,38 @@ ROWS = [*map(str, range(1, 12)), "12a", "12b", "13a", "13b", *map(str, range(14,
 RUN, DOCUMENTED, NOT_VERIFIED = "run", "documented", "not verified"
 IS_DOCUMENTED = re.compile(rf"`{DOCUMENTED}`, \[[^\]]+\]\(https://[^)\s]+\), read for [^`]*\d[^`]*")
 ENTRY = re.compile(r"- `(\w+)`: (.+)")
-# The forms of an entry for an engine: names as code, alone or before a colon; a name before the
-# mark `not verified`, or after it; a name with a capital after a small letter, alone or before a
-# colon. An unknown name in another form is a word like any other.
-SPANS = r"`[\w .+-]+`(?:(?:,| and|, and|/) ?`[\w .+-]+`)*"
+# The forms of an entry for an engine: names as code, alone or before a colon; a name of up to three
+# words before the mark `not verified`, or names after it; a name with a capital after a small
+# letter, alone or before a colon. An unknown name in another form is a word like any other.
+SPANS = r"`[^`]+`(?:(?:,| and|, and|/) ?`[^`]+`)*"
 CAMEL = r"(?:\w+ ){0,2}\w*[a-z][A-Z]\w*(?: [\w.]+){0,3}"
 NOT_CHECKED = rf"`?(?i:{NOT_VERIFIED})`?"
 AS_CODE = re.compile(rf"({SPANS})\s*(?::.*|\W*)")
 AS_NOT_VERIFIED = (
     re.compile(rf"({SPANS})(?: \([^)]*\))?(?:[\s:=(,-]+| is ){NOT_CHECKED}.*"),
-    re.compile(rf"((?!(?:The|A|An|Mark)\b)[\w.+-]+(?: [\w.+-]+){{0,2}})\s*[:(]\s*{NOT_CHECKED}.*"),
+    re.compile(
+        rf"([\w.+-]+(?: [\w.+-]+){{0,2}}?)(?: \([^)]*\))?(?:[\s:=(,-]+| is ){NOT_CHECKED}"
+        r"(?: yet)?(?:\W*|\. .*)"
+    ),
     re.compile(rf"{NOT_CHECKED}\s*:\s*((?:{SPANS}|[A-Z]\w+(?:(?:,| and|, and) [A-Z]\w+)*)\W*)"),
 )
 AS_CAMEL = re.compile(rf"({CAMEL})\s*(?::.*|\W*)")
 LOCAL = {name.lower() for pair in NAMES.items() for name in pair}
-# what the index can explain as code, beside the words of the SQL on the pages, the functions and
-# key words that sqlglot knows, and names with a ``_`` or a ``.``
-EXPLAINED = {RUN, DOCUMENTED, "error", "true", "false", "inf", "nan", "null"}
-EXPLAINED |= {"no", "rows", "not", "verified", "sqlite3", "psycopg", "uv", "pytest"}
+# with one of these the words before the mark are no name
+GENERAL = {*("a", "an", "the", "it", "this", "that", "which", "one", "see", "no", "only", "not")}
+GENERAL |= {*("mark", "marks", "engine", "engines", "row", "rows", "statement", "statements")}
+# what a line of the index can explain as code, beside the SQL of the pages, a command of factmodel,
+# a file of the repository and a class of an error; add a name here when it is no engine
+EXPLAINED = {RUN, DOCUMENTED, NOT_VERIFIED, "error", "true", "false", "inf", "nan", "no rows"}
+EXPLAINED |= {*("sqlite3", "psycopg", "uv", "pytest", "python", "docker compose", "sqlstate")}
+EXPLAINED |= {"fact_pg_dsn", "nulls first", "nulls last", "<br>", "|"}
 EXPLAINED |= {name.lower() for name in (*exp.FUNCTION_BY_NAME, *Tokenizer.KEYWORDS)}
+# settings that change a row
+SETTINGS = [
+    (engines.SQLITE, "PRAGMA foreign_keys=ON"),
+    (engines.SQLITE, "PRAGMA case_sensitive_like=ON"),
+    (engines.DUCKDB, "SET integer_division=true"),
+]
 FENCE = re.compile(r"[\s>*+-]*(```|~~~)")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 CELL = re.compile(r"\[(?P<text>.+)\]\((?P<page>[\w-]+\.md)#(?P<anchor>[\w-]+)\)")
@@ -457,6 +470,7 @@ def _faults_of_other_entries(index: str, sql: str) -> list[str]:
     """No line outside the list has the form of an entry, whatever name it gives. ``sql`` is the
     SQL of the pages: its words can be explained in the index."""
     explained = EXPLAINED | LOCAL | {*re.findall(r"\w+", sql.lower())}
+    explained |= {word for _, setting in SETTINGS for word in re.findall(r"\w+", setting.lower())}
 
     def parts(source: str) -> Counter[str]:
         """The text of each paragraph, list item and line, with a code span in its marks."""
@@ -474,13 +488,21 @@ def _faults_of_other_entries(index: str, sql: str) -> list[str]:
     if [section.title for section in _read(index)[0]][2:] != ["The differences", "The engines"]:
         out.append(f"{INDEX}: not three sections: how to read it, the differences, the engines")
 
+    def is_explained(span: str) -> bool:
+        return (
+            span.lower() in explained
+            or span in sql
+            or re.fullmatch(r"fact [a-z].*|\w+(Error|Exception)", span) is not None
+            or (len(span) < 200 and (ROOT / span).is_file())
+        )
+
     def is_entry(part: str) -> bool:
-        if any(form.fullmatch(part) for form in AS_NOT_VERIFIED):
-            return True
+        for form in AS_NOT_VERIFIED:
+            words = found[1].lower() if (found := form.fullmatch(part)) else "the"
+            if "`" in words or not {*words.split()} & (GENERAL | LOCAL):
+                return True
         if found := AS_CODE.fullmatch(part):
-            spans = re.findall(r"`([^`]+)`", found[1].lower())
-            words = [word for span in spans for word in re.findall(r"[^\W\d][\w.]*", span)]
-            return any(x not in explained and not re.search(r"[_.]", x) for x in words)
+            return not all(map(is_explained, re.findall(r"`([^`]+)`", found[1])))
         found = AS_CAMEL.fullmatch(part)
         return found is not None and any(
             word.lower() not in {*LOCAL, "github"}
@@ -491,7 +513,10 @@ def _faults_of_other_entries(index: str, sql: str) -> list[str]:
     lines += [part for row in _table(index)[2:] for part in re.split(r"[(;]", row[1])]
     for line in lines:
         if is_entry(re.sub(r"^[^\w`]+", "", line)):
-            out.append(f"{INDEX}: {line!r} has the form of an engine outside the list")
+            out.append(
+                f"{INDEX}: {line!r} has the form of an engine outside the list; a name as code "
+                "that is no engine belongs in EXPLAINED of this test"
+            )
     return out
 
 
@@ -576,13 +601,6 @@ def test_the_engine_returns_what_the_page_shows(statement: Statement) -> None:
 
 
 # the settings the first section of the index names; the row and its new result stand there
-SETTINGS = [
-    (engines.SQLITE, "PRAGMA foreign_keys=ON"),
-    (engines.SQLITE, "PRAGMA case_sensitive_like=ON"),
-    (engines.DUCKDB, "SET integer_division=true"),
-]
-
-
 @pytest.mark.parametrize(("engine", "setting"), SETTINGS)
 def test_a_setting_changes_the_row_the_index_names(engine: str, setting: str) -> None:
     pages = _pages()
@@ -705,6 +723,19 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         "row 1:",
     ),
     "a cell with another result": (INDEX, f"[0.5]({DUCK}", f"[0]({DUCK}", "row 1:"),
+    "a page with no link to the index": (PG, f"]({INDEX})", "](sqlite.md)", "no link to the index"),
+    "an engine named twice": (
+        INDEX,
+        "- `mysql`: `not verified`\n",
+        "- `mysql`: `not verified`\n- `mysql`: `not verified`\n",
+        "named twice",
+    ),
+    "not handled beside a command": (
+        PG,
+        "- In factmodel: not handled.",
+        "- In factmodel: not handled by `fact check`.",
+        "'not handled' alone",
+    ),
     "a cell with a code span": (INDEX, f"[0.5]({DUCK}", f"[`0.5`]({DUCK}", "row 1:"),
     "a cell with a space too many": (INDEX, f"[0.5]({DUCK}", f"[0.5  ]({DUCK}", "row 1:"),
     "a cell with a line end as a break": (
@@ -1216,6 +1247,13 @@ def test_a_cell_shows_each_character_of_a_result(result: str) -> None:
 ENTRIES = [
     "- `mariadb`: `not verified`",
     "- `DB2`: nobody has checked it",
+    "- `sap_hana`: 0.5",
+    "- `cockroach.db`: 0.5",
+    "- Vertica `not verified`",
+    "- **Vertica**, `not verified`",
+    "- Vertica is `not verified`.",
+    "- SAP HANA (cloud): `not verified`",
+    "- Vertica: `not verified`. Nobody has it.",
     "- `DB2`: [How DB2 computes](sqlite.md)",
     "- `sap hana`: no result yet",
     "- `mariadb`",
@@ -1262,6 +1300,15 @@ WORDS = [
     "- `integer_division`: a setting of DuckDB",
     "- `compose.yaml`: the image of PostgreSQL",
     "- `sqlite3`: the driver of SQLite",
+    "- `fact equivalence`: a command that rewrites SQL before it runs it",
+    "- `SQLSTATE`: the code of an error on PostgreSQL",
+    "- `OperationalError`: the class of the driver of SQLite",
+    "- `NULLS FIRST`: where `NULL` stands",
+    "- Other engines: `not verified`.",
+    "- PostgreSQL 17: `not verified`",
+    "- Row 21 (`not verified`)",
+    "Eight engines (`not verified`) have no result.",
+    "It is `not verified`.",
     "- `sqlite`: 0.5 is not what it returns",
     "- **Marks**: `run`, `documented` and `not verified`.",
     "- The third mark: `not verified`.",

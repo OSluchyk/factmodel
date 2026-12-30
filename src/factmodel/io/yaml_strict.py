@@ -31,8 +31,9 @@ class _Constructor(RoundTripConstructor):
         self._begun: list[Any] = []
 
     def construct_unknown(self, node: Any) -> Any:
-        """The generator of the library for a node with a tag it does not know, and kept, so that
-        ``close`` finds it. It is no generator around it: that takes a frame for each level."""
+        """The generator of the library for a node whose tag it keeps (one it does not know, or
+        ``!!str``), noted so that ``close`` finds it. It is no generator around that one, which
+        would take a frame of Python's stack for each level."""
         made = super().construct_unknown(node)
         self._begun.append(made)
         return made
@@ -165,8 +166,8 @@ def loads(text: str, file: str = "<string>") -> Document:
     """Parse one YAML document from ``text``. A text that does not read raises YamlLoadError,
     also when the YAML library fails on it with an error that is not its own. No warning of the
     library leaves here, whatever filters the caller has set."""
-    yaml = _yaml()
     try:
+        yaml = _yaml()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", YAMLWarning)
             try:
@@ -202,7 +203,7 @@ def loads(text: str, file: str = "<string>") -> Document:
         raise  # says nothing about the text
     except Exception as error:
         # Only the library and the conversion of what it read run above. The library has no list
-        # of the errors its own code can end in, and they carry no mark as a YAMLError does.
+        # of the errors its own code can end in, and they carry no mark as a MarkedYAMLError does.
         name = type(error).__name__
         cause = f"{name}: {error}" if str(error) else name
         raise YamlLoadError(

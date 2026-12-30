@@ -47,14 +47,8 @@ CONTROLS: dict[str, tuple[str, tuple[float, ...]]] = {
     "a weekly wage": ("SUM(a) / SUM((a + b + c) / 3.0) / 13", (21 / 299,)),
     "no division": ("SUM(a % 2), SUM(a * b - c)", (1, 16)),
 }
-ENGINES = [
-    "duckdb",
-    "sqlite",
-    pytest.param(
-        "postgres",
-        marks=pytest.mark.skipif("FACT_PG_DSN" not in os.environ, reason="needs FACT_PG_DSN"),
-    ),
-]
+NEEDS_PG = pytest.mark.skipif("FACT_PG_DSN" not in os.environ, reason="needs FACT_PG_DSN")
+ENGINES = ["duckdb", "sqlite", pytest.param("postgres", marks=NEEDS_PG)]
 
 
 def _run(engine: str, sql: str) -> list[tuple[Any, ...]]:
@@ -79,6 +73,76 @@ def test_each_division_keeps_its_fraction(name: str, engine: str) -> None:
 def test_a_condition_keeps_the_rows_of_the_layer(engine: str) -> None:
     rows = _run(engine, f"SELECT COUNT(*) FROM {ROWS} WHERE a / 2 / {D} > 0.6")
     assert compare.same_rows(rows, [(1,)])
+
+
+BY_1 = "CAST(1 AS DECIMAL(10, 2))"
+BIG = "(SELECT CAST({} AS BIGINT) AS n) AS big_t"
+ONE_TO_THREE = "(SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 3) AS t"
+# the query, its rows on each engine
+WHOLE: dict[str, tuple[str, list[tuple[Any, ...]]]] = {
+    "a third of a large number": (
+        f"COUNT(*) FROM {BIG.format(3000000000000001)} WHERE n / 3 / {BY_1} > 1000000000000000",
+        [(1,)],
+    ),
+    "no remainder": (f"4 / 2 / {BY_1}", [(2,)]),
+    "a sum": (f"SUM(a) / 4 / {BY_1} FROM {ONE_TO_THREE}", [(1.5,)]),
+    "a count": (f"COUNT(*) / 2 / {BY_1} FROM {ONE_TO_THREE}", [(1.5,)]),
+    "a negative number": (f"n / 3 / {BY_1} FROM {BIG.format(-7)}", [(-7 / 3,)]),
+    "zero": (f"n / 3 / {BY_1} FROM {BIG.format(0)}", [(0,)]),
+    "a product": (f"a * b / c / {BY_1} FROM (SELECT 3 AS a, 5 AS b, 2 AS c) AS t", [(7.5,)]),
+    "by one": (f"n / 1 / CAST(2 AS DECIMAL(10, 2)) FROM {BIG.format(7)}", [(3.5,)]),
+    "a zero that a case keeps away": (
+        f"CASE WHEN b <> 0 THEN a / b / {BY_1} END "
+        "FROM (SELECT 7 AS a, 0 AS b UNION ALL SELECT 7, 2) AS t",
+        [(None,), (3.5,)],
+    ),
+}
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", WHOLE)
+def test_a_chain_of_whole_numbers_gives_the_same_on_each_engine(name: str, engine: str) -> None:
+    selected, rows = WHOLE[name]
+    assert compare.same_rows(_run(engine, f"SELECT {selected}"), rows)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_chain_can_fall_on_the_other_side_of_a_limit(engine: str) -> None:
+    """The exact value is 200.499999999999995. As a decimal the chain is 200.5 and as a DOUBLE less;
+    SQLite and DuckDB have the DOUBLE."""
+    chain = "n / 100000000000001 / CAST(0.01 AS DECIMAL(10, 2))"
+    rows = _run(engine, f"SELECT CAST({chain} AS BIGINT) FROM {BIG.format(200500000000002)}")
+    assert rows == [(201 if engine == "postgres" else 200,)]
+
+
+@pytest.mark.parametrize(
+    ("engine", "type_of", "kind"),
+    [
+        pytest.param("postgres", "CAST(pg_typeof({}) AS TEXT)", "numeric", marks=NEEDS_PG),
+        ("sqlite", "typeof({})", "real"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("first", "by", "source"),
+    [
+        ("a / 2", D, ROWS),
+        ("n / 3", BY_1, BIG.format(3000000000000001)),
+        ("n / 100", "CAST(10 AS DECIMAL(10, 2))", BIG.format(1700000000000000450)),
+        ("4 / 2", BY_1, ONE_TO_THREE),
+    ],
+)
+def test_the_first_quotient_has_a_type_with_a_fraction(
+    first: str, by: str, source: str, engine: str, type_of: str, kind: str
+) -> None:
+    """The value of a quotient without a remainder does not tell whether a fraction was dropped."""
+    text = compare.render(compare.bind(f"SELECT {first} / {by} FROM {source}", {}), engine)
+    chain, _, rest = text.removeprefix("SELECT ").partition(" FROM ")
+    quotient = chain[: chain.index(" / CAST(")]
+    query = f"SELECT DISTINCT {type_of.format(quotient)} FROM {rest}"
+    if engine == "sqlite":
+        assert sqlite3.connect(":memory:").execute(query).fetchall() == [(kind,)]
+    else:
+        assert harness._fetch(os.environ["FACT_PG_DSN"], query) == [(kind,)]
 
 
 TYPED = (
@@ -106,7 +170,7 @@ def test_what_stands_around_a_chain_still_runs(selected: str, value: float, engi
     assert compare.same_rows(_run(engine, f"SELECT {selected} FROM {TYPED}"), [(value,)])
 
 
-@pytest.mark.skipif("FACT_PG_DSN" not in os.environ, reason="needs FACT_PG_DSN")
+@NEEDS_PG
 @pytest.mark.parametrize(
     ("chain", "kind"),
     [
@@ -130,7 +194,6 @@ def test_a_chain_of_reals_stays_a_real(engine: str) -> None:
 
 
 REALS = "(SELECT CAST(1000 AS REAL) AS r, CAST(3 AS REAL) AS x) AS real_t"
-BY_1 = "CAST(1 AS DECIMAL(10, 2))"
 
 
 @pytest.mark.parametrize("engine", [e for e in ENGINES if e != "sqlite"])
@@ -157,7 +220,7 @@ def test_a_divisor_can_return_rows(engine: str) -> None:
     assert compare.same_rows(rows, [(3,), (1.5,)])
 
 
-@pytest.mark.skipif("FACT_PG_DSN" not in os.environ, reason="needs FACT_PG_DSN")
+@NEEDS_PG
 def test_a_real_divided_by_null_stays_a_real() -> None:
     """In double precision the REAL nearest to 0.1 is another number, 0.10000000149011612."""
     reals = "(SELECT CAST(0.1 AS REAL) AS r) AS t"
@@ -204,6 +267,17 @@ KEPT: dict[str, tuple[str, tuple[Any, ...], tuple[Any, ...], tuple[Any, ...]]] =
         (1000 / 3,),
         (1000 / 3,),
         (REAL_1000_3,),
+    ),
+    "a large decimal": (
+        "CAST(n / 100 / CAST(10 AS DECIMAL(10, 2)) AS BIGINT) "
+        "FROM (SELECT CAST(3606464975706633498 AS DECIMAL(20, 0)) AS n) AS t",
+        (3606464975706634,),
+        (3606464975706633,),
+        (3606464975706634,),
+    ),
+    "a whole number of 16 digits": (
+        f"CAST(n / 100 / CAST(10 AS DECIMAL(10, 2)) AS BIGINT) FROM {BIG.format(1234567890123450)}",
+        *[(1234567890123,)] * 3,
     ),
     "a mean": (
         "SUM(i) / AVG(i) / CAST(MAX(i) AS DECIMAL(10, 2)) = 0.25 "
@@ -280,7 +354,7 @@ def test_no_cast_is_written_around_a_chain() -> None:
     )
 
 
-@pytest.mark.skipif("FACT_PG_DSN" not in os.environ, reason="needs FACT_PG_DSN")
+@NEEDS_PG
 def test_an_interval_can_start_a_chain() -> None:
     chain = "(CAST('2026-01-02' AS TIMESTAMP) - CAST('2026-01-01' AS TIMESTAMP)) / 2 / "
     assert _run("postgres", f"SELECT {chain}CAST(3 AS DECIMAL(10, 2))") == [(timedelta(hours=4),)]
@@ -312,6 +386,7 @@ def test_only_a_chain_that_needs_it_gets_another_text() -> None:
     by_b = 'CAST("b" AS DECIMAL(10, 2))'
     two = "GREATEST(2, NULLIF(1.0, 1.0))"
     assert text(f"a / 2 / {D}", "postgres") == f'SELECT "a" / {two} / {by_b} AS "x"'
+    assert text(f"SUM(a / 2 / {D})", "postgres") == f'SELECT SUM("a" / {two} / {by_b}) AS "x"'
     assert text("a / 2 / CAST(b AS DOUBLE)", "sqlite") == (
         'SELECT "a" * 1.0 / 2 / CAST("b" AS REAL) AS "x"'
     )

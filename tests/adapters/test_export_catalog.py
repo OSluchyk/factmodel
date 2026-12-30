@@ -345,6 +345,14 @@ def test_a_byte_order_mark_before_a_long_open_quote_reads_as_before(tmp_path: Pa
     assert len(_read(tmp_path, _source("duckdb", "p.s"))) == 8000
 
 
+def test_an_open_quote_before_the_catalog_reads_as_before(tmp_path: Path) -> None:
+    """The first name is compared exactly: with one quote it is no catalog column."""
+    text = '\ufeff"table_catalog,table_schema,table_name,table_type\na,s,t,BASE TABLE\n'
+    (tmp_path / "TABLES.csv").write_text(text, encoding="utf-8")
+    _save(tmp_path, "COLUMNS", ["table_schema", "table_name", "column_name", "data_type"], [])
+    assert _read(tmp_path, _source("duckdb", "a.s")) == [("t", [], [])]
+
+
 def test_a_temporary_table_of_duckdb_is_in_a_catalog_of_its_own(tmp_path: Path) -> None:
     ddl = "CREATE TABLE p (id INT PRIMARY KEY); CREATE TEMP TABLE t (id INT);"
     named, none = _source("duckdb", "memory.main"), _source("duckdb", "main")

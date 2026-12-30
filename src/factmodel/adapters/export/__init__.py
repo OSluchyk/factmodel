@@ -33,8 +33,8 @@ Any other kind stops the read. So does a temporary table (``TEMPORARY TABLE``, `
 TEMPORARY``): it belongs to a session, not to the catalog. Export again from a session that has
 no temporary table. Or take its row out of ``TABLES``, with its rows in the other views and the
 foreign keys to it: a key left there can name a table the snapshot does not hold, or a wrong one.
-DuckDB lists temporary objects under a catalog of their own, ``temp``: a location that names
-another catalog leaves them out, and beside a table of the same schema they are a second catalog.
+DuckDB lists temporary objects under a catalog of their own, ``temp``: beside a table of the same
+schema they are a second catalog, and a location that names that of the table leaves them out.
 
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not

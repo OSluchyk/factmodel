@@ -511,6 +511,84 @@ def test_the_rows_agree_with_what_the_trace_says(name: str) -> None:
     assert (whole == ruled) is (name in APPLIED or name in same)
 
 
+# a condition with a subquery in a subquery, beside the rule: it does not take the empty row out
+NESTED_BESIDE = {
+    "to the outer query": (
+        "EXISTS (SELECT 1 FROM clinic c WHERE EXISTS (SELECT 1 FROM visit w WHERE w.id = visit.id))"
+    ),
+    "to the query between": (
+        "EXISTS (SELECT 1 FROM clinic c WHERE EXISTS (SELECT 1 FROM visit w WHERE w.clinic_id = "
+        "c.id))"
+    ),
+    "in a list": (
+        "visit.clinic_id IN (SELECT c.id FROM clinic c WHERE EXISTS (SELECT 1 FROM visit w "
+        "WHERE w.id = visit.id))"
+    ),
+    "in a count": (
+        "1 = (SELECT COUNT(*) FROM clinic c WHERE EXISTS (SELECT 1 FROM visit w WHERE w.id = "
+        "visit.id))"
+    ),
+    "three deep": (
+        "EXISTS (SELECT 1 FROM clinic c WHERE EXISTS (SELECT 1 FROM visit w WHERE EXISTS "
+        "(SELECT 1 FROM clinic d WHERE d.id = visit.clinic_id)))"
+    ),
+    # the query between is a derived table, which starts from no row of its own
+    "in a derived table, with the rule again": (
+        "EXISTS (SELECT 1 FROM (SELECT c.id FROM clinic c WHERE current_person.valid_to IS NULL) x)"
+    ),
+}
+LEFT_TO_IT = KEEPS["in WHERE after the LEFT JOIN to it"]
+IN_BRACKETS = KEEPS["in WHERE after the LEFT JOIN to it, in brackets beside another"]
+RIGHT_BESIDE = {
+    "an inner join": (
+        f"SELECT COUNT(visit.id) FROM visit JOIN {CUR} ON {SAME_PERSON} WHERE {OPEN} AND "
+        + NESTED_BESIDE["to the outer query"]
+    ),
+    "the role alone": (
+        f"{ONLY} WHERE {OPEN} AND EXISTS (SELECT 1 FROM clinic c WHERE EXISTS "
+        "(SELECT 1 FROM clinic d WHERE d.id = c.id))"
+    ),
+}
+
+
+def _whole_and_ruled(query: str) -> tuple[list[str], list[str]]:
+    """The answer on the table, and on the rows of it that the rule leaves."""
+    with sqlite3.connect(":memory:") as conn:
+        conn.executescript(ROWS + "CREATE TABLE clinic (id INTEGER); INSERT INTO clinic VALUES (1)")
+        conn.execute(f"CREATE TABLE only_open AS SELECT * FROM person WHERE {RULE}")
+        only_open = query.replace(CUR, "only_open AS current_person")
+        whole, ruled = (sorted(map(repr, conn.execute(q))) for q in (query, only_open))
+    return whole, ruled
+
+
+@pytest.mark.parametrize("name", NESTED_BESIDE)
+@pytest.mark.parametrize("query", [LEFT_TO_IT, IN_BRACKETS], ids=["left", "in brackets"])
+def test_a_nested_subquery_beside_the_rule_hides_no_row_it_keeps(
+    read: tuple[Layer, Model], query: str, name: str
+) -> None:
+    asked = f"{query} AND {NESTED_BESIDE[name]}"
+    whole, ruled = _whole_and_ruled(asked)
+    assert whole != ruled
+    found = tracing.trace(asked, *read)
+    assert (found.no_rule, found.rule_unverified) == ((), (KEPT,))
+
+
+@pytest.mark.parametrize("name", RIGHT_BESIDE)
+def test_a_nested_subquery_beside_the_rule_that_keeps_no_row_is_silent(
+    read: tuple[Layer, Model], name: str
+) -> None:
+    whole, ruled = _whole_and_ruled(RIGHT_BESIDE[name])
+    assert whole == ruled
+    found = tracing.trace(RIGHT_BESIDE[name], *read)
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+
+
+def test_a_nested_subquery_is_no_condition_on_the_rule(read: tuple[Layer, Model]) -> None:
+    query = LEFT_TO_IT.replace(OPEN, NESTED_BESIDE["to the outer query"])
+    found = tracing.trace(query, *read)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())
+
+
 def test_an_item_without_a_role_is_named_apart(tmp_path: Path) -> None:
     """It is asked the same, and is no role (D-075)."""
     root = _with_roles(tmp_path, {k: v for k, v in NOW.items() if k != "role"}, joins=[])
@@ -614,6 +692,81 @@ def test_a_rule_of_any_form_is_compared_as_text(tmp_path: Path, name: str) -> No
     assert (found.no_role, found.rule_unverified) == ((), (OTHERWISE,))
     missed = tracing.trace(ONLY, layer, model)
     assert missed.no_rule == (WITHOUT,)
+
+
+OF_LOAD = "valid_from = (SELECT MAX(day) FROM load)"
+IN_LOAD = "valid_from IN (SELECT day FROM load)"
+OF_PERSON = "valid_from = (SELECT MAX(valid_from) FROM person)"
+OF_VISIT = "valid_from = (SELECT MAX(day) FROM visit)"
+LOAD = "WITH load AS (SELECT 0 AS day) "
+# the rule, and a query with its text over a CTE that has the name of the table of the rule
+OVER_A_CTE = {
+    "a table no entity describes": (OF_LOAD, f"{LOAD}{ONLY} WHERE {OF_LOAD}"),
+    "a CTE around a derived table": (
+        OF_LOAD,
+        f"{LOAD}SELECT x.n FROM (SELECT COUNT(*) AS n FROM {CUR} WHERE {OF_LOAD}) x",
+    ),
+    "a CTE inside the subquery": (
+        OF_LOAD,
+        f"{ONLY} WHERE valid_from = ({LOAD}SELECT MAX(day) FROM load)",
+    ),
+    "in a list": (IN_LOAD, f"{LOAD}{ONLY} WHERE {IN_LOAD}"),
+    "the table of the entity": (
+        OF_PERSON,
+        "WITH person AS (SELECT 1 AS valid_from) SELECT COUNT(current_person.sk) FROM raw.person "
+        f"AS current_person WHERE {OF_PERSON}",
+    ),
+    "the table of another entity": (
+        OF_VISIT,
+        f"WITH visit AS (SELECT 1 AS day) {ONLY} WHERE {OF_VISIT}",
+    ),
+}
+OVER_THE_TABLE = {
+    "as written": (OF_LOAD, f"{ONLY} WHERE {OF_LOAD}"),
+    "beside a CTE of another name": (
+        OF_LOAD,
+        f"WITH other AS (SELECT 1 AS day) {ONLY} WHERE {OF_LOAD}",
+    ),
+    "in a CTE before the one of the name": (
+        OF_LOAD,
+        f"WITH x AS (SELECT current_person.sk FROM {CUR} WHERE {OF_LOAD}), load AS (SELECT 0 AS "
+        "day) SELECT COUNT(x.sk) FROM x",
+    ),
+    "in a list": (IN_LOAD, f"{ONLY} WHERE {IN_LOAD}"),
+    "of the entity": (OF_PERSON, f"{ONLY} WHERE {OF_PERSON}"),
+    "a CTE that the rule holds": (
+        "valid_from = (WITH load AS (SELECT 0 AS day) SELECT MAX(day) FROM load)",
+        f"{ONLY} WHERE valid_from = ({LOAD}SELECT MAX(day) FROM load)",
+    ),
+}
+
+
+def _ruled_by(tmp_path: Path, rule: str) -> Path:
+    root = _with_roles(tmp_path, NOW | {"current_row_rule": rule})
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    return root
+
+
+@pytest.mark.parametrize("name", OVER_A_CTE)
+def test_the_rule_over_a_cte_named_as_its_table_is_not_the_rule(tmp_path: Path, name: str) -> None:
+    rule, query = OVER_A_CTE[name]
+    model = load_model(_ruled_by(tmp_path, rule))
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert (found.no_rule, found.rule_unverified) == ((), (OTHERWISE,))
+
+
+@pytest.mark.parametrize("name", OVER_THE_TABLE)
+def test_the_rule_over_its_table_stays_the_rule(tmp_path: Path, name: str) -> None:
+    rule, query = OVER_THE_TABLE[name]
+    model = load_model(_ruled_by(tmp_path, rule))
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+
+
+def test_a_cte_named_as_the_table_of_the_rule_does_not_apply_it(tmp_path: Path) -> None:
+    model = load_model(_ruled_by(tmp_path, OF_LOAD))
+    found = tracing.trace(f"{LOAD}{ONLY}", model.layers["visits"], model)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())
 
 
 @pytest.mark.parametrize("name", IN_RULE)
@@ -1060,6 +1213,33 @@ def test_the_run_calls_such_items_errors_and_names_the_others(tmp_path: Path, ur
     assert f"| nameless | no role | {NAMELESS} |" in section
     assert f"| ruleless | without the rule | {WITHOUT} |" in section
     assert f"| other-form | unverified | {OTHERWISE} |" in section
+
+
+@pytest.mark.parametrize("form", ["nested", "cte"])
+def test_the_run_passes_such_a_reference_and_names_it(tmp_path: Path, url: str, form: str) -> None:
+    """A row that the rule leaves out, or a table that is not the one of the rule: the answers
+    agree, and the item is named wherever an unverified one is."""
+    if form == "nested":
+        root, why = _with_roles(tmp_path), KEPT
+        query = f"{LEFT_TO_IT} AND {NESTED_BESIDE['to the outer query']}"
+    else:
+        root, why = _ruled_by(tmp_path, OF_LOAD), OTHERWISE
+        query = OVER_A_CTE["a table no entity describes"][1]
+        with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
+            conn.executescript("CREATE TABLE load (day INTEGER); INSERT INTO load VALUES (30);")
+    for old in (root / "semantic/visits/corpus").iterdir():
+        old.unlink()
+    _item(root, "asked", query)
+    compile_ = root / "consumers" / "visits" / "compile.py"
+    compile_.write_text(f"def compile(request, layer):\n    return {query!r}\n")
+    result = _run(root, url)
+    assert [(i.id, i.outcome, i.detail) for i in result.items] == [("asked", "pass", "1 vs 1 rows")]
+    assert result.roles is not None
+    assert (result.roles.missing, result.roles.unverified) == ({}, {"asked": (why,)})
+    said = _cli("equivalence", "run", "--root", str(root), "--layer", "visits")
+    assert "unverified (D-063): asked; the trace cannot tell" in said
+    text = (root / "generated" / "equivalence-visits.md").read_text(encoding="utf-8")
+    assert f"| asked | unverified | {why} |" in text
 
 
 def test_a_layer_without_roles_has_no_such_section(tmp_path: Path) -> None:

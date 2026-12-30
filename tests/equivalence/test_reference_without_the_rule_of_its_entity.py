@@ -19,9 +19,13 @@ from tests.equivalence.test_reference_that_reads_a_role import (
     APPLIED,
     KEEPS,
     KEPT,
+    LEFT_TO_IT,
     MISSING,
+    NESTED_BESIDE,
     OTHER,
     OTHERWISE,
+    OVER_A_CTE,
+    OVER_THE_TABLE,
     RULES,
     WITHOUT,
 )
@@ -117,6 +121,31 @@ def test_a_subquery_of_the_rule_is_part_of_it(tmp_path: Path, name: str) -> None
     assert _asked(f"{query} WHERE {_of(written)}", layer, model) == ((), ())
     assert _asked(f"{query} WHERE {_of(other)}", layer, model) == ((), (_of(OTHERWISE),))
     assert _asked(query, layer, model) == ((_of(WITHOUT),), ())
+
+
+@pytest.mark.parametrize("name", NESTED_BESIDE)
+def test_a_nested_subquery_beside_the_rule_hides_no_row_it_keeps(
+    read: tuple[Layer, Model], name: str
+) -> None:
+    query = _of(f"{LEFT_TO_IT} AND {NESTED_BESIDE[name]}".replace("person AS ", ""))
+    assert _asked(query, *read) == ((), (_of(KEPT),))
+
+
+@pytest.mark.parametrize(
+    ("table", "expected"),
+    [(OVER_A_CTE, (_of(OTHERWISE),)), (OVER_THE_TABLE, ())],
+    ids=["a CTE", "the table"],
+)
+def test_a_rule_over_a_cte_named_as_its_table_is_not_the_rule(
+    tmp_path: Path, table: dict[str, tuple[str, str]], expected: tuple[str, ...]
+) -> None:
+    for at, (name, (rule, query)) in enumerate(table.items()):
+        if name == "the table of the entity":  # the CTE has the name the entity is read by
+            continue
+        root = _with_roles(tmp_path / str(at), BY_RULE | {"current_row_rule": rule}, joins=[])
+        _change(root, PERSON, lambda d, rule=rule: d["keys"].update(current_row_rule=rule))
+        asked = _of(query.replace("person AS ", ""))
+        assert _asked(asked, *_load(root)) == ((), expected), name
 
 
 def test_a_table_that_may_be_another_one_is_not_known_to_miss_the_rule(

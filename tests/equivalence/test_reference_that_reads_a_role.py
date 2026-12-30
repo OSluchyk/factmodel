@@ -7,11 +7,14 @@ says what a reader of the SQL can tell: which role a table is, and whether the r
 ``current_person`` leaves the closed versions out.
 """
 
+import re
 import sqlite3
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlglot.tokens import Tokenizer
 
 from factmodel import bench
 from factmodel.equivalence import harness
@@ -1019,6 +1022,118 @@ def test_a_rollup_is_a_reference_to_each_role_of_its_hierarchy(tmp_path: Path) -
     assert named["join", "current_person.to-clinic"] == ("rollup of measure persons",)
 
 
+# --- a comment is no part of a condition ----------------------------------------------------------
+
+
+COUNTED = f"SELECT COUNT(*) FROM {CUR}"
+COMMENTED = {
+    "after the rule": f"{COUNTED} WHERE {OPEN} -- the open version",
+    "after the rule, in a block": f"{COUNTED} WHERE {OPEN} /* the open version */",
+    "in the rule": f"{COUNTED} WHERE current_person.valid_to /* open */ IS NULL",
+    "before AND": f"{COUNTED} WHERE {OPEN} /* open */ AND current_person.sk > 0",
+    "in brackets": f"{COUNTED} WHERE ({OPEN} /* open */)",
+    "in ON": f"SELECT COUNT(*) FROM visit JOIN {CUR} ON {SAME_PERSON} AND {OPEN} -- open",
+}
+BY_STATE = (
+    f"SELECT current_person.state, SUM(visit.amount) FROM visit LEFT JOIN {CUR} "
+    f"ON {SAME_PERSON} AND {OPEN} /* open */ GROUP BY current_person.state"
+)
+
+
+def _bare(query: str) -> str:
+    """A query without its comments, none of which stands in a string here."""
+    return re.sub(r"/\*.*?\*/|--.*", "", query)
+
+
+def _with_rule(tmp_path: Path, rule: str) -> tuple[Layer, Model]:
+    root = _with_roles(tmp_path)
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    _change(root, LAYER, lambda d: d["entities"][2].update(current_row_rule=rule))
+    model = load_model(root)
+    return model.layers["visits"], model
+
+
+@pytest.mark.parametrize("name", COMMENTED)
+def test_a_rule_with_a_comment_is_applied(read: tuple[Layer, Model], name: str) -> None:
+    found = tracing.trace(COMMENTED[name], *read)
+    assert found.entities[0] == "current_person"
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+
+
+@pytest.mark.parametrize("comment", ["/* the open version */", "-- the open version"])
+def test_a_comment_in_the_rule_of_the_model_changes_nothing(tmp_path: Path, comment: str) -> None:
+    read = _with_rule(tmp_path, f"{RULE} {comment}")
+    found = tracing.trace(f"{ONLY} WHERE {OPEN}", *read)
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+    assert tracing.trace(ONLY, *read).no_rule == (WITHOUT,)
+
+
+def test_a_join_with_a_comment_in_the_reference_is_as_declared(read: tuple[Layer, Model]) -> None:
+    found = tracing.trace(BY_STATE, *read)
+    assert (found.joins_as_declared, found.joins_otherwise) == (("visit.to-current",), ())
+    assert found.rule_unverified == ()
+
+
+def test_a_comment_hides_no_join_that_may_drop_rows(read: tuple[Layer, Model]) -> None:
+    query = f"SELECT COUNT(visit.id) FROM visit JOIN {CUR} ON {SAME_PERSON} AND {OPEN}"
+    dropped = tracing.trace(query, *read).dropped
+    assert [why.split(":")[0] for why in dropped] == ["visit.to-current"]
+    assert tracing.trace(f"{query} /* open */", *read).dropped == dropped
+
+
+def test_a_join_with_a_comment_in_the_model_is_as_declared(tmp_path: Path) -> None:
+    root = _with_roles(tmp_path)
+
+    def comment(entity: dict[str, Any]) -> None:
+        (link,) = (r for r in entity["relationships"] if r["key"] == "to-current")
+        link["join"] += " /* the open version */"
+
+    _change(root, VISIT, comment)
+    model = load_model(root)
+    found = tracing.trace(_bare(BY_STATE), model.layers["visits"], model)
+    assert (found.joins_as_declared, found.joins_otherwise) == (("visit.to-current",), ())
+    assert found.rule_unverified == ()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [*COMMENTED.values(), BY_STATE, ASKS["by-state-of-the-day"], ASKS["of-persons-who-moved"]],
+)
+def test_no_place_of_a_comment_changes_the_trace(read: tuple[Layer, Model], query: str) -> None:
+    bare = _bare(query)
+    expected = asdict(tracing.trace(bare, *read))
+    assert asdict(tracing.trace(query, *read)) == expected
+    for end in (token.end + 1 for token in Tokenizer().tokenize(bare)):
+        for comment in (" /* why */ ", " -- why\n"):
+            written = bare[:end] + comment + bare[end:]
+            assert asdict(tracing.trace(written, *read)) == expected, written
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"{COUNTED} WHERE current_person.sk > 0 /* {OPEN} */",
+        f"{COUNTED} -- WHERE {OPEN}",
+    ],
+)
+def test_a_rule_in_a_comment_is_not_applied(read: tuple[Layer, Model], query: str) -> None:
+    found = tracing.trace(query, *read)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())
+
+
+@pytest.mark.parametrize(
+    ("value", "others"), [("/* a */", ("/* b */", "")), ("-- a", ("-- b", ""))]
+)
+def test_a_string_that_looks_like_a_comment_is_compared(
+    tmp_path: Path, value: str, others: tuple[str, ...]
+) -> None:
+    read = _with_rule(tmp_path, f"state = '{value}'")
+    query = f"{ONLY} WHERE current_person.state = "
+    assert tracing.trace(f"{query}'{value}' /* a */", *read).rule_unverified == ()
+    for other in others:
+        assert tracing.trace(f"{query}'{other}'", *read).rule_unverified == (OTHERWISE,)
+
+
 # --- the run and what it says ---------------------------------------------------------------------
 
 
@@ -1058,6 +1173,23 @@ def test_the_run_calls_such_items_errors_and_names_the_others(tmp_path: Path, ur
     assert f"| nameless | no role | {NAMELESS} |" in section
     assert f"| ruleless | without the rule | {WITHOUT} |" in section
     assert f"| other-form | unverified | {OTHERWISE} |" in section
+
+
+def test_the_run_names_no_item_for_a_comment_beside_the_rule(tmp_path: Path, url: str) -> None:
+    root = _with_roles(tmp_path)
+    asks = {**ASKS, "commented": COMMENTED["after the rule"], "ruleless": COUNTED}
+    for name in ("commented", "ruleless"):
+        _item(root, name, asks[name])
+    compile_ = root / "consumers" / "visits" / "compile.py"
+    compile_.write_text(f"def compile(request, layer):\n    return {asks!r}[request['asks']]\n")
+    outcomes = {i.id: i.outcome for i in _run(root, url).items}
+    assert outcomes == {**dict.fromkeys(ASKS, "pass"), "commented": "pass", "ruleless": "error"}
+    _cli("equivalence", "run", "--root", str(root), "--layer", "visits", code=1)
+    text = (root / "generated" / "equivalence-visits.md").read_text(encoding="utf-8")
+    section = text.split("## Roles the layer reads an entity in (D-063)\n")[1].split("\n## ")[0]
+    assert "References that name no role: 0; without the rule: 1; unverified: 0" in section
+    assert f"| ruleless | without the rule | {WITHOUT} |" in section
+    assert "commented" not in section
 
 
 def test_a_layer_without_roles_has_no_such_section(tmp_path: Path) -> None:

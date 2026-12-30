@@ -319,11 +319,12 @@ def _text(part: exp.Expr, own: Callable[[exp.Column], bool], entity_of: EntityOf
 
 
 def spelled(node: exp.Expr) -> str:
-    """The text of a condition in lower case, with the sides of = and <> in one order."""
+    """The text of a condition in lower case and without its comments, with the sides of = and <>
+    in one order."""
 
     def sort_sides(n: exp.Expr) -> exp.Expr:
         if isinstance(n, exp.EQ | exp.NEQ):
-            left, right = sorted((n.this, n.expression), key=lambda s: s.sql())
+            left, right = sorted((n.this, n.expression), key=lambda s: s.sql(comments=False))
             return n.__class__(this=left, expression=right)
         return n
 
@@ -332,7 +333,7 @@ def spelled(node: exp.Expr) -> str:
         ident.set("quoted", False)
     while isinstance(node, exp.Paren):
         node = node.this
-    return node.transform(sort_sides).sql()
+    return node.transform(sort_sides).sql(comments=False)
 
 
 class Conditions:

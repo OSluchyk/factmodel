@@ -16,6 +16,7 @@ from ruamel.yaml import YAML
 
 from factmodel.export import dbt, ossie
 from factmodel.schemas import build
+from tests.written import written_files
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOGUE = ROOT / "spec" / "STANDARDS.yaml"
@@ -174,7 +175,7 @@ def test_no_file_states_the_narrower_dbt_join_rule() -> None:
     """Only D-029 keeps it, as a record is not rewritten, with a dated correction under it."""
     found = []
     for folder in ("src", "docs", "spec", "decisions", "agent", "examples", "tests"):
-        for path in sorted((ROOT / folder).rglob("*")):
+        for path in sorted(written_files(ROOT, folder)):
             if path.suffix not in {".py", ".md", ".yaml", ".yml"} or path == Path(__file__):
                 continue
             text = " ".join(path.read_text(encoding="utf-8").split())
@@ -193,7 +194,7 @@ def test_the_ossie_draft_is_read_at_a_commit() -> None:
     on_main = [
         str(path.relative_to(ROOT))
         for folder in ("src", "docs", "spec")
-        for path in sorted((ROOT / folder).rglob("*"))
+        for path in sorted(written_files(ROOT, folder))
         if path.suffix in {".py", ".md", ".yaml"}
         and "github.com/apache/ossie/blob/main/" in path.read_text(encoding="utf-8")
     ]

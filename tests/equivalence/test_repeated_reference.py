@@ -509,14 +509,8 @@ OVER_DISTINCT = {
         SUM,
         f"{D} FROM invoice AS i, invoice_line AS l WHERE l.InvoiceId = i.InvoiceId",
     ),
-    "one invoice in the ON of a LEFT JOIN": (SUM, f"{D} {LJ} AND i.InvoiceId = 1"),
     "two lines": (SUM, f"{D} {J} WHERE l.InvoiceLineId IN (1, 3)"),
     "not one invoice": (SUM, f"{D} {J} WHERE NOT i.InvoiceId = 1"),
-    "one invoice in the ON before a RIGHT JOIN": (
-        SUM,
-        f"{D} FROM track AS t JOIN invoice_line AS l ON l.TrackId = t.TrackId AND "
-        "l.InvoiceLineId = 1 RIGHT JOIN invoice AS i ON i.InvoiceId = l.InvoiceId",
-    ),
     "a total of all groups": (SUM, f"{D} {J} GROUP BY ROLLUP (i.InvoiceId)"),
     "in a scalar subquery of each customer": (
         SUM,
@@ -534,10 +528,6 @@ OVER_DISTINCT = {
     "a window over all rows": (
         SUM,
         f"SELECT SUM(DISTINCT i.Total) OVER (PARTITION BY i.BillingCountry) {J}",
-    ),
-    "a key that an outer join compares and does not hold": (
-        SUM,
-        f"{D} {LJ} AND l.InvoiceLineId = i.CustomerId WHERE i.CustomerId = 1",
     ),
     "a key compared with NULL": (SUM, f"{D} {J} WHERE i.InvoiceId = NULL"),
     "each invoice, by an expression of its key, known to stay stopped": (
@@ -589,16 +579,6 @@ OVER_DISTINCT = {
     "each invoice, by a joined query that reads it": (
         SUM,
         f"{D} {J} CROSS JOIN (SELECT i.InvoiceId AS n) AS f WHERE l.InvoiceId = f.n",
-    ),
-    "a key that a later outer join compares": (
-        SUM,
-        f"{D} {J} LEFT JOIN track AS t ON t.TrackId = l.TrackId "
-        "AND l.InvoiceLineId = i.CustomerId WHERE i.CustomerId = 1",
-    ),
-    "a key that a later FULL JOIN compares": (
-        SUM,
-        f"{D} {J} FULL JOIN customer AS c ON c.CustomerId = i.CustomerId "
-        "AND i.InvoiceId = l.TrackId WHERE l.TrackId = 1",
     ),
     "the values in an order": (SUM, f"SELECT SUM(DISTINCT i.Total ORDER BY i.Total) AS value {J}"),
     "an average of the values in an order": (
@@ -706,96 +686,9 @@ OVER_DISTINCT = {
             "= COALESCE((VALUES (1)), i.CustomerId)",
         ]
     },
-    "one line, where an outer join keeps each invoice": (
-        SUM,
-        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice AS i "
-        "LEFT JOIN a ON a.InvoiceId = i.InvoiceId",
-    ),
-    "the lines of one invoice, where an outer join keeps each invoice": (
-        SUM,
-        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceId = 1) {D} FROM invoice AS i "
-        "LEFT JOIN a ON a.InvoiceId = i.InvoiceId",
-    ),
-    **{
-        f"one line, by a FULL JOIN that keeps each invoice: {name}": (
-            SUM,
-            f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} {tables}",
-        )
-        for name, tables in {
-            "the invoice first": "FROM invoice AS i FULL JOIN a ON a.InvoiceId = i.InvoiceId",
-            "the line first": "FROM a FULL JOIN invoice AS i ON a.InvoiceId = i.InvoiceId",
-            "a track beside it": "FROM invoice AS i FULL JOIN a ON a.InvoiceId = i.InvoiceId "
-            "RIGHT JOIN customer AS c ON c.CustomerId = i.CustomerId",
-        }.items()
-    },
-    "one line, in the join before a FULL JOIN": (
-        SUM,
-        f"{D} FROM invoice_line AS l JOIN track AS t ON t.TrackId = l.TrackId AND "
-        "l.InvoiceLineId = 1 FULL JOIN invoice AS i ON i.InvoiceId = l.InvoiceId",
-    ),
-    "an ON of an outer join that compares two tables before it": (
-        SUM,
-        f"{D} FROM invoice AS i CROSS JOIN (SELECT * FROM invoice_line WHERE InvoiceId = 1) AS l "
-        "LEFT JOIN track AS t ON l.InvoiceId = i.InvoiceId",
-    ),
-    **{
-        f"one line, where a second outer join is to {name}": (
-            SUM,
-            f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice "
-            f"AS i LEFT JOIN a ON a.InvoiceId = i.InvoiceId LEFT JOIN {table} AS t ON "
-            "t.TrackId = a.TrackId",
-        )
-        for name, table in {
-            "a table": "track",
-            "a filtered table": "(SELECT * FROM track WHERE GenreId = 1)",
-            "two tables": "(SELECT k.TrackId FROM track AS k JOIN genre AS g ON g.GenreId = "
-            "k.GenreId)",
-        }.items()
-    },
-    "one line, compared with each value of an empty query": (
-        SUM,
-        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice AS i "
-        "LEFT JOIN a ON a.InvoiceId = i.InvoiceId WHERE a.UnitPrice >= ALL (SELECT UnitPrice "
-        "FROM track WHERE TrackId = 0)",
-    ),
-    "a COALESCE of two columns that an outer join compares": (
-        SUM,
-        f"{D} FROM invoice_line AS l CROSS JOIN invoice AS i LEFT JOIN track AS t ON "
-        "l.InvoiceId = i.InvoiceId WHERE COALESCE(l.InvoiceId, i.InvoiceId) = 1",
-    ),
-    "a COALESCE of two columns equal only to a third that may be empty": (
-        SUM,
-        f"{D} {J} JOIN track AS t ON t.TrackId = l.TrackId LEFT JOIN customer AS c ON "
-        "c.CustomerId = i.InvoiceId AND c.CustomerId = t.GenreId WHERE COALESCE(t.GenreId, "
-        "i.InvoiceId) = 1",
-    ),
-    **{
-        f"one line, where a COALESCE has a value without it: {columns}": (
-            SUM,
-            f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice "
-            "AS i LEFT JOIN a ON a.InvoiceId = i.InvoiceId LEFT JOIN customer AS c ON "
-            f"c.CustomerId = i.CustomerId AND a.UnitPrice = i.Total WHERE COALESCE({columns}) > 0",
-        )
-        for columns in ["a.UnitPrice, i.Total", "i.Total, a.UnitPrice", "a.UnitPrice, 1"]
-    },
-    "one line, compared with each value of an array": (
-        SUM,
-        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice AS i "
-        "LEFT JOIN a ON a.InvoiceId = i.InvoiceId WHERE a.UnitPrice <> ALL(:ids)",
-    ),
     "an invoice in a row of values that reads the outer row": (
         SUM,
         f"{D} {J} WHERE i.InvoiceId IN (VALUES ((SELECT i.CustomerId)))",
-    ),
-    "right, and flagged: a line that only a second outer join shows": (
-        SUM,
-        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM track AS t "
-        "LEFT JOIN a ON a.TrackId = t.TrackId LEFT JOIN invoice AS i ON i.InvoiceId = "
-        "a.InvoiceId",
-    ),
-    "one invoice, only in the ON of an outer join": (
-        SUM,
-        f"{D} {LJ} AND i.InvoiceId = 1 RIGHT JOIN track AS t ON t.TrackId = l.TrackId",
     ),
     "a customer of one number, before an outer join": (
         SUM,
@@ -1116,6 +1009,113 @@ RIGHT_OVER_DISTINCT = {
     "one invoice, before a RIGHT JOIN": (
         SUM,
         f"{D} {J} RIGHT JOIN customer AS c ON c.CustomerId = i.CustomerId WHERE l.InvoiceId = 1",
+    ),
+    "one invoice in the ON of a LEFT JOIN": (SUM, f"{D} {LJ} AND i.InvoiceId = 1"),
+    "one invoice in the ON before a RIGHT JOIN": (
+        SUM,
+        f"{D} FROM track AS t JOIN invoice_line AS l ON l.TrackId = t.TrackId AND "
+        "l.InvoiceLineId = 1 RIGHT JOIN invoice AS i ON i.InvoiceId = l.InvoiceId",
+    ),
+    "a key that an outer join compares and does not hold": (
+        SUM,
+        f"{D} {LJ} AND l.InvoiceLineId = i.CustomerId WHERE i.CustomerId = 1",
+    ),
+    "a key that a later outer join compares": (
+        SUM,
+        f"{D} {J} LEFT JOIN track AS t ON t.TrackId = l.TrackId "
+        "AND l.InvoiceLineId = i.CustomerId WHERE i.CustomerId = 1",
+    ),
+    "a key that a later FULL JOIN compares": (
+        SUM,
+        f"{D} {J} FULL JOIN customer AS c ON c.CustomerId = i.CustomerId "
+        "AND i.InvoiceId = l.TrackId WHERE l.TrackId = 1",
+    ),
+    "one line, where an outer join keeps each invoice": (
+        SUM,
+        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice AS i "
+        "LEFT JOIN a ON a.InvoiceId = i.InvoiceId",
+    ),
+    "the lines of one invoice, where an outer join keeps each invoice": (
+        SUM,
+        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceId = 1) {D} FROM invoice AS i "
+        "LEFT JOIN a ON a.InvoiceId = i.InvoiceId",
+    ),
+    **{
+        f"one line, by a FULL JOIN that keeps each invoice: {name}": (
+            SUM,
+            f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} {tables}",
+        )
+        for name, tables in {
+            "the invoice first": "FROM invoice AS i FULL JOIN a ON a.InvoiceId = i.InvoiceId",
+            "the line first": "FROM a FULL JOIN invoice AS i ON a.InvoiceId = i.InvoiceId",
+            "a track beside it": "FROM invoice AS i FULL JOIN a ON a.InvoiceId = i.InvoiceId "
+            "RIGHT JOIN customer AS c ON c.CustomerId = i.CustomerId",
+        }.items()
+    },
+    "one line, in the join before a FULL JOIN": (
+        SUM,
+        f"{D} FROM invoice_line AS l JOIN track AS t ON t.TrackId = l.TrackId AND "
+        "l.InvoiceLineId = 1 FULL JOIN invoice AS i ON i.InvoiceId = l.InvoiceId",
+    ),
+    "an ON of an outer join that compares two tables before it": (
+        SUM,
+        f"{D} FROM invoice AS i CROSS JOIN (SELECT * FROM invoice_line WHERE InvoiceId = 1) AS l "
+        "LEFT JOIN track AS t ON l.InvoiceId = i.InvoiceId",
+    ),
+    **{
+        f"one line, where a second outer join is to {name}": (
+            SUM,
+            f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice "
+            f"AS i LEFT JOIN a ON a.InvoiceId = i.InvoiceId LEFT JOIN {table} AS t ON "
+            "t.TrackId = a.TrackId",
+        )
+        for name, table in {
+            "a table": "track",
+            "a filtered table": "(SELECT * FROM track WHERE GenreId = 1)",
+            "two tables": "(SELECT k.TrackId FROM track AS k JOIN genre AS g ON g.GenreId = "
+            "k.GenreId)",
+        }.items()
+    },
+    "one line, compared with each value of an empty query": (
+        SUM,
+        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice AS i "
+        "LEFT JOIN a ON a.InvoiceId = i.InvoiceId WHERE a.UnitPrice >= ALL (SELECT UnitPrice "
+        "FROM track WHERE TrackId = 0)",
+    ),
+    "a COALESCE of two columns that an outer join compares": (
+        SUM,
+        f"{D} FROM invoice_line AS l CROSS JOIN invoice AS i LEFT JOIN track AS t ON "
+        "l.InvoiceId = i.InvoiceId WHERE COALESCE(l.InvoiceId, i.InvoiceId) = 1",
+    ),
+    "a COALESCE of two columns equal only to a third that may be empty": (
+        SUM,
+        f"{D} {J} JOIN track AS t ON t.TrackId = l.TrackId LEFT JOIN customer AS c ON "
+        "c.CustomerId = i.InvoiceId AND c.CustomerId = t.GenreId WHERE COALESCE(t.GenreId, "
+        "i.InvoiceId) = 1",
+    ),
+    **{
+        f"one line, where a COALESCE has a value without it: {columns}": (
+            SUM,
+            f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice "
+            "AS i LEFT JOIN a ON a.InvoiceId = i.InvoiceId LEFT JOIN customer AS c ON "
+            f"c.CustomerId = i.CustomerId AND a.UnitPrice = i.Total WHERE COALESCE({columns}) > 0",
+        )
+        for columns in ["a.UnitPrice, i.Total", "i.Total, a.UnitPrice", "a.UnitPrice, 1"]
+    },
+    "one line, compared with each value of an array": (
+        SUM,
+        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice AS i "
+        "LEFT JOIN a ON a.InvoiceId = i.InvoiceId WHERE a.UnitPrice <> ALL(:ids)",
+    ),
+    "one line, that only a second outer join shows": (
+        SUM,
+        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM track AS t "
+        "LEFT JOIN a ON a.TrackId = t.TrackId LEFT JOIN invoice AS i ON i.InvoiceId = "
+        "a.InvoiceId",
+    ),
+    "one invoice, only in the ON of an outer join": (
+        SUM,
+        f"{D} {LJ} AND i.InvoiceId = 1 RIGHT JOIN track AS t ON t.TrackId = l.TrackId",
     ),
 }
 PASSED_ON = {
@@ -1533,19 +1533,117 @@ A_PLAIN_SUM = {
     ),
     "F10": (FLAG, _flat(f"{J} {PER_TRACK}")),
     "F11": (FLAG, _flat(f"{LJ} WHERE l.InvoiceId IS NULL OR l.UnitPrice > 0")),
+    "C2": (FLAG, _flat(LJ)),
+    "C3": (FLAG, _flat(LJ.replace("LEFT", "FULL"))),
+    "C4": (
+        FLAG,
+        _flat(
+            "FROM invoice AS i LEFT JOIN (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) AS a "
+            "ON a.InvoiceId = i.InvoiceId"
+        ),
+    ),
+    "C5": (FLAG, _flat(f"{LJ} WHERE i.InvoiceId = 1")),
+    "C6": (
+        FLAG,
+        f"SELECT SUM(DISTINCT i.Total) + SUM(i.Total) AS value {LJ} WHERE i.InvoiceId = 1",
+    ),
 }
 
 
-@pytest.mark.parametrize("name", [*OVER_DISTINCT, *PASSED_ON])
+OUTER = f"SELECT SUM(DISTINCT i.Total) AS value {LJ}"
+ONE_LINE = "(SELECT * FROM invoice_line WHERE InvoiceLineId = 1) AS a"
+TRACKS = "track AS t ON t.TrackId = l.TrackId"
+SMALLEST = "(SELECT MIN(InvoiceId) FROM invoice)"
+OF_LEFT = f"SELECT i.Total AS b, i.InvoiceId AS id, l.InvoiceLineId AS line {LJ}"
+# a query with an outer join: with a term that holds a key to one value it is not judged
+NOT_JUDGED = {
+    "E1": (SUM, f"{D} FROM invoice AS i LEFT JOIN {ONE_LINE} ON a.InvoiceId = i.InvoiceId"),
+    "E2": (SUM, f"{D} FROM invoice AS i FULL JOIN {ONE_LINE} ON a.InvoiceId = i.InvoiceId"),
+    "E3": (SUM, f"{D} {J} AND i.InvoiceId = 1 RIGHT JOIN {TRACKS}"),
+    "E4": (
+        SUM,
+        f"{D} FROM track AS t LEFT JOIN {ONE_LINE} ON a.TrackId = t.TrackId LEFT JOIN invoice AS "
+        "i ON i.InvoiceId = a.InvoiceId",
+    ),
+    "E5": (SUM, f"{OUTER} WHERE i.InvoiceId = 1"),
+    "E5, OUTER written": (
+        SUM,
+        f"{OUTER} WHERE i.InvoiceId = 1".replace("LEFT JOIN", "LEFT OUTER JOIN"),
+    ),
+    "E6": (SUM, f"{OUTER} WHERE l.InvoiceLineId = 1"),
+    "E7": (SUM, f"{OUTER} AND l.InvoiceLineId = 1"),
+    "E8": (SUM, f"{OUTER} LEFT JOIN {TRACKS} AND t.TrackId = 10"),
+    "E9": (SUM, f"WITH x AS ({OF_LEFT}) SELECT SUM(DISTINCT b) AS value FROM x WHERE id = 1"),
+    "E10": (SUM, f"{OUTER} GROUP BY i.InvoiceId"),
+    "E11": (SUM, f"{OUTER} AND i.InvoiceId = {SMALLEST}"),
+    "E11, in WHERE": (SUM, f"{OUTER} WHERE i.InvoiceId = {SMALLEST}"),
+    "E12": (SUM, f"{OUTER} LEFT JOIN {TRACKS} WHERE t.TrackId = 10"),
+    "E13": (SUM, f"{OUTER} WHERE i.InvoiceId = 1 AND (l.UnitPrice > 0 OR l.TrackId = 10)"),
+    "E14": (A_TOTAL, f"SELECT TOTAL(DISTINCT i.Total) AS value {LJ} WHERE i.InvoiceId = 1"),
+    "two levels": (
+        SUM,
+        f"WITH x AS ({OF_LEFT}), y AS (SELECT b, line FROM x) SELECT SUM(DISTINCT b) AS value "
+        "FROM y WHERE line = 1",
+    ),
+    "an average": (AVG, f"SELECT AVG(DISTINCT i.Total) AS value {LJ} AND i.InvoiceId = 1"),
+    "Q5, a column a join holds equal to the key": (SUM, f"{OUTER} WHERE l.InvoiceId = 1"),
+    "Q5, in the ON": (SUM, f"{OUTER} AND l.InvoiceId = 1"),
+    "Q6, the column of a USING": (
+        SUM,
+        f"{D} FROM invoice AS i LEFT JOIN invoice_line AS l USING (InvoiceId) WHERE InvoiceId = 1",
+    ),
+    "a column of the same table equal to the key": (
+        SUM,
+        f"{D} {J} AND i.InvoiceId = i.CustomerId WHERE i.CustomerId = 1",
+    ),
+    "C1, an inner join": (
+        SUM,
+        f"{D} FROM invoice AS i JOIN {ONE_LINE} ON a.InvoiceId = i.InvoiceId",
+    ),
+    "Q4, a function": (SUM, f"{D} {J} WHERE i.InvoiceId = ABS(-1)"),
+    "Q4, an unknown function": (SUM, f"{D} {J} WHERE i.InvoiceId = MY_FN(1)"),
+    "Q4, a parameter": (SUM, f"{D} {J} WHERE i.InvoiceId = :id"),
+    "Q4, the day": (SUM, f"{D} {J} WHERE i.InvoiceId = CURRENT_DATE"),
+}
+OUTER_JOINED = {
+    "U1": (SUM, OUTER),
+    "U1, a total": (A_TOTAL, f"SELECT TOTAL(DISTINCT i.Total) AS value {LJ}"),
+    "U2": (SUM, f"{D} FROM invoice AS i FULL JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId"),
+    "U3": (SUM, f"{OUTER} WHERE l.UnitPrice > 0"),
+    "U4": (SUM, f"{OUTER} WHERE i.InvoiceId = 1 OR i.Total > 0"),
+    "U5": (SUM, f"{OUTER} WHERE i.InvoiceId IN (1, 2)"),
+    "U6": (SUM, f"{OUTER} WHERE NOT (i.InvoiceId = 1)"),
+    "U7": (SUM, f"WITH x AS ({OF_LEFT}) SELECT SUM(DISTINCT b) AS value FROM x"),
+    "U7, two levels": (
+        SUM,
+        f"WITH x AS ({OF_LEFT}), y AS (SELECT b, line FROM x) SELECT SUM(DISTINCT b) AS value "
+        "FROM y",
+    ),
+    "U8": (SUM, f"{D} {J} LEFT JOIN {TRACKS}"),
+    "U9": (SUM, f"{D} FROM invoice_line AS l RIGHT JOIN invoice AS i ON l.InvoiceId = i.InvoiceId"),
+    "U9, NATURAL": (SUM, f"{D} FROM invoice AS i NATURAL LEFT JOIN invoice_line AS l"),
+    "U10": (
+        SUM,
+        f"{OUTER} WHERE i.InvoiceId IN (SELECT InvoiceId FROM invoice WHERE InvoiceId = 1)",
+    ),
+    "a term in a query that is not read as part": (
+        SUM,
+        f"{OUTER} LEFT JOIN (SELECT DISTINCT TrackId FROM track WHERE TrackId = 10) AS t ON "
+        "t.TrackId = l.TrackId",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", [*OVER_DISTINCT, *OUTER_JOINED, *PASSED_ON])
 def test_a_text_that_can_only_repeat_rows_is_flagged(copy: Path, name: str) -> None:
-    measure, text = {**OVER_DISTINCT, **PASSED_ON}[name]
+    measure, text = {**OVER_DISTINCT, **OUTER_JOINED, **PASSED_ON}[name]
     assert _repeats_of(copy, measure, text) == FLAG
 
 
-@pytest.mark.parametrize("name", [*RIGHT_OVER_DISTINCT, *NOT_ONLY_REPEATED])
+@pytest.mark.parametrize("name", [*RIGHT_OVER_DISTINCT, *NOT_JUDGED, *NOT_ONLY_REPEATED])
 def test_every_other_text_keeps_its_result(copy: Path, name: str) -> None:
     """Right, or a limit the record names: neither rule flags it, as before."""
-    measure, text = {**RIGHT_OVER_DISTINCT, **NOT_ONLY_REPEATED}[name]
+    measure, text = {**RIGHT_OVER_DISTINCT, **NOT_JUDGED, **NOT_ONLY_REPEATED}[name]
     assert _repeats_of(copy, measure, text) == ()
 
 

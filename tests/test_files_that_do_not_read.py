@@ -376,6 +376,17 @@ def test_an_escape_that_names_no_character_is_a_yaml_error() -> None:
         loads('a: "\\UFFFFFFFF"\n')
 
 
+def test_no_stack_left_for_the_reader_itself_is_a_yaml_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def none_left() -> None:
+        raise RecursionError
+
+    monkeypatch.setattr(yaml_strict, "_yaml", none_left)
+    with pytest.raises(YamlLoadError, match="nests too deep"):
+        loads("a: 1\n")
+
+
 @pytest.mark.parametrize("stop", [KeyboardInterrupt, MemoryError])
 def test_an_error_that_is_not_about_the_text_passes_through(
     stop: type[BaseException], monkeypatch: pytest.MonkeyPatch

@@ -32,7 +32,7 @@ class _Constructor(RoundTripConstructor):
 
     def construct_unknown(self, node: Any) -> Any:
         """The generator of the library for a node whose tag it keeps (one it does not know, or
-        ``!!str``), noted so that ``close`` finds it. It is no generator around that one, which
+        one such as ``!!str``), noted so that ``close`` finds it. It is no generator around that one, which
         would take a frame of Python's stack for each level."""
         made = super().construct_unknown(node)
         self._begun.append(made)

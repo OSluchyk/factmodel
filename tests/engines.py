@@ -40,7 +40,7 @@ class NotWritten(Exception):
 
 
 class NotOneStatement(Exception):
-    """More than one statement, a comment, or the end of the transaction."""
+    """No statement, more than one, a comment, or a commit."""
 
 
 class SetupFailed(Exception):
@@ -60,10 +60,14 @@ Result = list[Row] | Failed
 # --- the engines -------------------------------------------------------------------------------
 
 
+def _without_quotes(sql: str) -> str:
+    return re.sub(r"'(?:[^']|'')*'|\"[^\"]*\"", "''", sql)
+
+
 def one_statement(sql: str) -> None:
     """Fails unless the text is one statement that commits nothing. The drivers do not agree on
     the result of two, and a comment could hide where one ends."""
-    bare = re.sub(r"'(?:[^']|'')*'|\"[^\"]*\"", "''", sql).strip()
+    bare = _without_quotes(sql).strip()
     if not bare or re.search(r";|--|/\*", bare) or re.match(r"(?i)(commit|end)\b", bare):
         raise NotOneStatement(f"not one statement, or a comment, or a commit: {sql}")
 
@@ -125,7 +129,7 @@ def _counts_changes(sql: str, cursor: Any) -> bool:
     """Whether DuckDB returns the number of rows a statement changed, and not rows of its own."""
     (statement,) = duckdb.extract_statements(sql)
     changes = duckdb.ExpectedResultType.CHANGED_ROWS in statement.expected_result_type
-    if re.search(r"\breturning\b", sql, re.IGNORECASE):
+    if re.search(r"\breturning\b", _without_quotes(sql), re.IGNORECASE):
         return False
     return changes and [column[0] for column in cursor.description] == ["Count"]
 

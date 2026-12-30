@@ -3,7 +3,7 @@
 An engine page holds one statement under each ``##`` heading: what the engine does, its SQL in a
 ``sql`` block (setup statements first, each ended by ``;`` at the end of a line), its result in a
 ``text`` block after ``Result:``, one line ``- Mark:`` and one line ``- In factmodel:``. The index
-compares the statements in one table. A page holds nothing else, so nothing stands there unseen.
+compares the statements in one table. The words of a page are for a reader to check.
 ``faults`` reads the pages and names what is not written so, and each statement marked ``run`` is
 run through ``tests/engines.py``."""
 
@@ -76,7 +76,7 @@ class Statement:
     @property
     def sql(self) -> list[str]:
         """The setup statements and, last, the one whose result is compared."""
-        text = "\n".join(self._blocks("sql")).strip().removesuffix(";")
+        text = "\n".join(self._blocks("sql")).strip().removesuffix(";").strip()
         return re.split(r";[ \t]*\n", text) if text else []
 
     @property
@@ -123,7 +123,7 @@ def _kind(line: str) -> str:
     for start, letter in (("- Mark: ", "M"), ("- In factmodel: ", "F")):
         if line.startswith(start):
             return letter
-    return "?" if re.match(r"\s|\||\W*(mark|in factmodel)\W", line, re.IGNORECASE) else "W"
+    return "?" if re.match(r"\s|\||#|\W*(mark|in factmodel)\W", line, re.IGNORECASE) else "W"
 
 
 def _read(text: str) -> tuple[list[Section], list[str]]:
@@ -202,7 +202,7 @@ def _faults_of_names(page: str, text: str, pages: Mapping[str, str]) -> list[str
             continue
         if anchor and anchor not in known:
             out.append(f"{page}: no heading {target}")
-    for span in (found.rstrip(".") for found in re.findall(r"tests/[^\s`,()]+", text)):
+    for span in (found.rstrip(".:;") for found in re.findall(r"tests/[^\s`,()]+", text)):
         found = TEST.fullmatch(span)
         if (
             found is None
@@ -216,7 +216,10 @@ def _faults_of_names(page: str, text: str, pages: Mapping[str, str]) -> list[str
 def _faults_of_statement(statement: Statement) -> list[str]:
     out = []
     if not SHAPE.fullmatch(statement.section.shape):
-        out.append("the parts are not: words, SQL, 'Result:' and the result, a mark, factmodel")
+        out.append(
+            "the parts are not: words, SQL, 'Result:' and the result, one line each "
+            "for the mark and for factmodel"
+        )
     mark, sql, result = statement.mark, statement.sql, statement.result
     if mark is None:
         out.append(f"no mark, or not one mark: {statement.line('Mark')}")
@@ -256,7 +259,7 @@ def _table(index: str) -> list[list[str]]:
 
 def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
     table = _table(index)
-    if len(table) < 2 or not all(re.fullmatch(":?-+:?", c) for c in table[1]):
+    if len(table) < 2 or [bool(re.fullmatch(":?-+:?", c)) for c in table[1]] != [True] * 5:
         return [f"{INDEX}: not one table"]
     if table[0] != ["#", "Difference", *NAMES.values()]:
         return [f"{INDEX}: the columns are {table[0]}"]
@@ -273,7 +276,7 @@ def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
             continue
         if "<br>" in cells[0]:
             out.append(f"{where}: a break outside a result")
-        if (number in ("14", "17")) != ("the same on the three" in cells[0]):
+        if number in ROWS and (number in ("14", "17")) != ("the same on the three" in cells[0]):
             out.append(f"{where}: 'the same on the three' belongs to rows 14 and 17")
         compared = set()
         for engine, cell in zip(NAMES, cells[1:], strict=True):
@@ -354,10 +357,10 @@ def faults(pages: Mapping[str, str], site: str, known: set[str]) -> list[str]:
     index = pages[INDEX]
     for page, text in pages.items():
         for name in sorted(known - set(NAMES)):
-            if any(
-                name in x.lower() for x in text.splitlines() if not x.startswith(f"- `{name}`:")
-            ):
-                out.append(f"{page}: words on {name}, which nobody ran")
+            called = rf"(?i)\b({name}{'|sql server' if name == 'mssql' else ''})\b"
+            words = [line for line in text.splitlines() if not line.startswith(f"- `{name}`:")]
+            if re.search(called, "\n".join(words)):
+                out.append(f"{page}: words on {name} outside the list of engines")
     if any(kind != "bash" for section in _read(index)[0] for kind, _ in section.blocks):
         out.append(f"{INDEX}: SQL stands on the engine pages")
     for statement in statements:
@@ -501,6 +504,18 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         TABLE_END,
         f"{TABLE_END}\n\nMySQL gives 0.5.",
         "words on mysql",
+    ),
+    "an engine by its other name": (
+        PG,
+        "\nThe query fails.\n",
+        "\nSQL Server gives 0.\n",
+        "words on mssql",
+    ),
+    "a heading in a statement": (
+        PG,
+        "\nThe query fails.\n",
+        "\nThe query fails.\n\n### More\n",
+        "the parts are",
     ),
     "the same where it is not": (
         INDEX,
@@ -755,6 +770,9 @@ def test_a_value_with_no_form_is_refused(engine: str, sql: str) -> None:
 @pytest.mark.parametrize("engine", [_on(engine, engine, name="changes") for engine in NAMES])
 def test_a_statement_that_changes_rows_returns_none(engine: str) -> None:
     setup = ["CREATE TABLE engines_t (i INTEGER)"]
+    text = "CREATE TABLE engines_x (t VARCHAR(9))"
+    into = "INSERT INTO engines_x VALUES ('returning')"
+    assert engines.write(engines.run(engine, into, [text])) == "no rows"
     for sql in ("INSERT INTO engines_t VALUES (1)", "DELETE FROM engines_t", *setup):
         assert (
             engines.write(engines.run(engine, sql, setup if sql not in setup else ())) == "no rows"
@@ -806,3 +824,17 @@ def test_a_setup_that_fails_is_no_result(engine: str) -> None:
     setup = ["CREATE TABLE engines_s (i INTEGER)", "SELECT nothing FROM engines_s"]
     with pytest.raises(engines.SetupFailed, match="SELECT nothing"):
         engines.run(engine, "SELECT 1", setup)
+
+
+def test_a_row_beyond_the_22_may_be_the_same_on_the_three() -> None:
+    pages = _pages()
+    more = (
+        "\n## One more\n\nIt is a sum.\n\n```sql\nSELECT 1 + 1\n```\n\nResult:\n\n```text\n2\n```\n"
+    )
+    more += "\n- Mark: `run`\n- In factmodel: not handled.\n"
+    cells = " | ".join(f"[2]({page}#one-more)" for page in PAGES[1:])
+    for page in PAGES[1:]:
+        pages[page] += more
+    row = f"\n| 22 | `1 + 1`: the same on the three | {cells} |"
+    pages[INDEX] = pages[INDEX].replace(TABLE_END, row + TABLE_END)
+    assert faults(pages, _site(), _known()) == []

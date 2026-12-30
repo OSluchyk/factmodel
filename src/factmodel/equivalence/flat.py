@@ -31,11 +31,13 @@ class CannotTell(Exception):
 @dataclass(frozen=True)
 class Condition:
     """A term of a WHERE or an ON. ``join`` is the number of its join, None for a WHERE.
-    ``holds``: it is true in each row the flat query gives."""
+    ``holds``: it is true in each row the flat query gives. ``where_there``: it is in each row
+    in which the tables of its own query are not left empty by an outer join after it."""
 
     node: exp.Expr
     join: int | None
     holds: bool
+    where_there: bool = False
 
 
 @dataclass
@@ -139,12 +141,14 @@ class Flat:
             on = holder.args.get("on")
             later = any(_side(j) in ("RIGHT", "FULL") for j in holders[n + 1 :])
             for part in conjuncts(on) if on is not None else ():
-                sure = holds and not _side(holder) and not later
-                self.conditions.append(Condition(self._write(part, rows), numbers[n], sure))
+                by_all = not _side(holder)
+                written = self._write(part, rows)
+                sure = holds and by_all and not later
+                self.conditions.append(Condition(written, numbers[n], sure, by_all))
         where = select.args.get("where")
         for part in conjuncts(where.this) if where is not None else ():
             written = self._write(part, rows)
-            self.conditions += [Condition(p, None, holds) for p in conjuncts(written)]
+            self.conditions += [Condition(p, None, holds, True) for p in conjuncts(written)]
         return rows
 
     def _outputs(self, scope: Scope, rows: _Rows) -> dict[str, exp.Expr | None]:

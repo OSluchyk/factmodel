@@ -695,6 +695,32 @@ OVER_DISTINCT = {
         SUM,
         f"{D} {J} CROSS JOIN (SELECT abs(random()) % 2 + 1 AS n) AS p WHERE i.InvoiceId = p.n",
     ),
+    **{
+        f"two invoices: {held}": (SUM, f"{D} {J} WHERE i.InvoiceId {held}")
+        for held in [
+            "IN (VALUES (1), (2))",
+            "IN (VALUES (1), (1), (2))",
+            "= COALESCE((VALUES (1)), i.CustomerId)",
+        ]
+    },
+    "one line, where an outer join keeps each invoice": (
+        SUM,
+        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) {D} FROM invoice AS i "
+        "LEFT JOIN a ON a.InvoiceId = i.InvoiceId",
+    ),
+    "the lines of one invoice, where an outer join keeps each invoice": (
+        SUM,
+        f"WITH a AS (SELECT * FROM invoice_line WHERE InvoiceId = 1) {D} FROM invoice AS i "
+        "LEFT JOIN a ON a.InvoiceId = i.InvoiceId",
+    ),
+    "one invoice, only in the ON of an outer join": (
+        SUM,
+        f"{D} {LJ} AND i.InvoiceId = 1 RIGHT JOIN track AS t ON t.TrackId = l.TrackId",
+    ),
+    "a customer of one number, before an outer join": (
+        SUM,
+        f"{D} {J} AND i.CustomerId = 1 RIGHT JOIN track AS t ON t.TrackId = l.TrackId",
+    ),
 }
 RIGHT_OVER_DISTINCT = {
     "G1": (
@@ -920,6 +946,34 @@ RIGHT_OVER_DISTINCT = {
         SUM,
         f"WITH p AS (SELECT 1 AS n), x AS (SELECT i.Total AS b, i.InvoiceId AS id {J}) "
         "SELECT SUM(DISTINCT b) FROM x CROSS JOIN p WHERE id = n",
+    ),
+    **{
+        f"one invoice in rows of values: {held}": (SUM, f"{D} {J} WHERE i.InvoiceId {held}")
+        for held in ["IN (VALUES (1))", "IN (VALUES (1), (1))", "= (VALUES (1))"]
+    },
+    **{
+        f"{held}, joined before a RIGHT JOIN": (
+            SUM,
+            f"{D} {J} AND {held} RIGHT JOIN track AS t ON t.TrackId = l.TrackId",
+        )
+        for held in [
+            "i.InvoiceId = 1",
+            "l.InvoiceId = 1",
+            "l.InvoiceLineId = 1",
+            "i.InvoiceId = (SELECT MIN(InvoiceId) FROM invoice)",
+        ]
+    },
+    "one invoice in a CTE that an outer join may leave empty": (
+        SUM,
+        "WITH a AS (SELECT * FROM invoice WHERE InvoiceId = 1) SELECT SUM(DISTINCT a.Total) AS "
+        "value FROM customer AS c LEFT JOIN a ON a.CustomerId = c.CustomerId LEFT JOIN "
+        "invoice_line AS l ON l.InvoiceId = a.InvoiceId",
+    ),
+    "one invoice by the tracks that an outer join keeps": (
+        SUM,
+        f"WITH x AS (SELECT i.Total AS b, l.TrackId AS track {J} WHERE i.InvoiceId = 1) SELECT "
+        "t.Name AS key, SUM(DISTINCT x.b) AS value FROM track AS t LEFT JOIN x ON x.track = "
+        "t.TrackId GROUP BY t.Name",
     ),
     "one invoice, before a RIGHT JOIN": (
         SUM,
@@ -1292,6 +1346,15 @@ NOT_ONLY_REPEATED = {
         SUM,
         _cte(J, columns="i.Total AS b, (SELECT COUNT(*) FROM track) AS n"),
     ),
+    **{
+        f"a number that does not read: {test}": (SUM, _cte(f"{J} WHERE {test}"))
+        for test in ["1e", "l.UnitPrice > 0 AND 1.5E"]
+    },
+    "a number that does not read, over the CTE": (SUM, f"{_cte(J)} WHERE 1e"),
+    "a number that does not read, in a CASE over the CTE": (
+        SUM,
+        f"WITH x AS (SELECT i.Total AS b {J}) SELECT SUM(CASE WHEN 1e THEN b END) FROM x",
+    ),
     "a CTE read twice": (
         SUM,
         f"WITH x AS (SELECT i.Total AS b {J}) SELECT SUM(a.b) AS value FROM x AS a "
@@ -1505,6 +1568,14 @@ def test_a_current_row_rule_by_a_nested_field_or_in_other_words(
 def _nested(doc: dict[str, Any], name: str) -> None:
     for more in ({"name": "meta", "type": "RECORD"}, {"name": name, "path": f"meta.{name}"}):
         doc["fields"].append({"type": "INTEGER", "nullable": True, "meaning": "x", **more})
+
+
+def test_a_current_row_rule_too_deep_to_read(tmp_path: Path) -> None:
+    root, _ = chinook(tmp_path)
+    rule = "(" * 400 + "Quantity = 1" + ")" * 400
+    keys = {"versions": "per_change", "version_of": ["InvoiceId"], "current_row_rule": rule}
+    _change(root, "invoice_line", lambda doc: doc["keys"].update(keys))
+    assert _repeats_of(root, SUM, _cte(f"{J} WHERE l.Quantity = 1")) == ()
 
 
 def test_a_key_that_is_a_nested_field(tmp_path: Path) -> None:

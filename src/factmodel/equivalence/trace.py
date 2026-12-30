@@ -996,7 +996,7 @@ def _rule_fields(entity: Entity) -> set[str] | None:
         return set()
     try:
         tree = sqlglot.parse_one(rule)
-    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+    except (sqlglot.errors.ParseError, sqlglot.errors.TokenError, RecursionError):
         return None
     read = {n.name.lower() for n in tree.find_all(exp.Identifier)}
     read -= {part.lower() for part in [entity.id, *entity.physical_name.split(".")]}
@@ -1243,26 +1243,41 @@ class _FlatRows:
         return lambda entity: [fields, *self.keys[entity]] if entity == measure.grain.entity else []
 
     def one_value(self, measure: Measure) -> bool:
-        """Whether a condition that is true in each row holds a key to one value: ``=`` a
-        constant, an IN of one, a BETWEEN of twice the same, or, for the key of the grain, ``=``
-        a nested query."""
-        constant, nested = self.held()
-        if self._holds_key(self.with_held_or_empty([*constant, *nested]), self._grain(measure)):
+        """Whether a condition holds a key to one value in each row that has a row of the grain:
+        ``=`` a constant, an IN of one, a BETWEEN of twice the same, or, for the key of the
+        grain, ``=`` a nested query."""
+        constant, nested = self.held(lambda condition: condition.holds)
+        some, some_nested = self.held(lambda condition: condition.where_there)
+        # a column that has a value only where it is that of one of these
+        back = [pair[::-1] for pair in self.same]
+        grain = self.with_held_or_empty([*constant, *nested])
+        if self._holds_key(grain | _reached([*some, *some_nested], back), self._grain(measure)):
             return True
-        return self._holds_key(self.with_held(constant), lambda entity: self.keys[entity])
+        held = self.with_held(constant)
+        if self._holds_key(held, lambda entity: self.keys[entity]):
+            return True
+        # a table that has a row wherever the grain has one
+        of_grain = [a for a, entity in self.entities.items() if entity == measure.grain.entity]
+        empty = self.flat.empty
+        held |= {
+            (alias, name)
+            for alias, name in _reached(some, back)
+            if of_grain and all(empty[alias] <= empty[a] for a in of_grain)
+        }
+        return self._holds_key(held, lambda entity: self.keys[entity])
 
-    def held(self) -> tuple[list[Place], list[Place]]:
-        """The columns the conditions hold to one constant, and to the result of one query."""
+    def held(self, wanted: Callable[[Condition], bool]) -> tuple[list[Place], list[Place]]:
+        """The columns these conditions hold to one constant, and to the result of one query."""
         constant: list[Place] = []
         nested: list[Place] = []
         for condition in self.flat.conditions:
             node, sides = condition.node.unnest(), []
-            if not condition.holds:
+            if not wanted(condition):
                 continue
             if isinstance(node, exp.EQ):
                 sides = [(node.this, [node.expression]), (node.expression, [node.this])]
             elif isinstance(node, exp.In):
-                sides = [(node.this, node.expressions)]
+                sides = [(node.this, _listed(node))]
             elif isinstance(node, exp.Between):
                 sides = [(node.this, [node.args["low"], node.args["high"]])]
             for side, values in sides:
@@ -1274,7 +1289,7 @@ class _FlatRows:
                     values = [value for value in values if not constants.is_null(value)]
                 if not values or not constants.may_be_one(values):
                     continue
-                queries = [isinstance(_bare(v).unnest(), exp.Query) for v in values]
+                queries = [isinstance(_bare(v).unnest(), exp.Query | exp.Values) for v in values]
                 if not all(
                     query or self._constant(value)
                     for query, value in zip(queries, values, strict=True)
@@ -1306,7 +1321,7 @@ class _FlatRows:
         that is one row of constants, and no function that gives another value at each call."""
         if constants.is_volatile(node) or constants.is_null(node):
             return False
-        if node.find(exp.Query, exp.Window, exp.Any, exp.All) is not None:
+        if node.find(exp.Query, exp.Values, exp.Window, exp.Any, exp.All) is not None:
             return False
         for found in node.find_all(exp.AggFunc):  # MIN(1, 2) of SQLite is none
             if not isinstance(found, exp.Min | exp.Max) or not found.expressions:
@@ -1325,6 +1340,16 @@ class _FlatRows:
         resolver = _Resolver(self.names, scopes)
         found = _repeated(scopes, resolver, self.names, layer, model, asked)
         return set(found)
+
+
+def _listed(node: exp.In) -> list[exp.Expr]:
+    """The values of the list of an IN, those of ``IN (VALUES (1), (2))`` one by one."""
+    found: list[exp.Expr] = []
+    for value in node.expressions:
+        for row in value.expressions if isinstance(value, exp.Values) else [value]:
+            one = isinstance(value, exp.Values) and len(row.expressions) == 1
+            found.append(row.expressions[0] if one else row)
+    return found
 
 
 def _reached(places: Iterable[Place], steps: Iterable[tuple[Place, Place]]) -> set[Place]:
@@ -1586,12 +1611,19 @@ def _only_filters(rows: _FlatRows, condition: Condition) -> bool:
     if not columns:
         bare = node.unnest()
         if isinstance(bare, exp.Literal):
-            return bare.is_number and float(bare.this) != 0
+            return bare.is_number and _is_not_zero(bare)
         same = isinstance(bare, exp.EQ) and isinstance(bare.this, exp.Literal)
         return (same and bare.this == bare.expression) or bare == exp.true()
     return all(
         c.table in flat.tables and not flat.empty[c.table] - {condition.join} for c in columns
     )
+
+
+def _is_not_zero(number: exp.Literal) -> bool:
+    try:
+        return float(number.this) != 0
+    except ValueError:  # the parser takes 1e for a number
+        return False
 
 
 def _beside(node: exp.Expr) -> list[exp.Expr] | None:

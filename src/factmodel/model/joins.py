@@ -74,8 +74,8 @@ def renamed(text: str, source: str, target: str, near: str, far: str) -> str:
 
 def two_fields(conditions: list[exp.Expr]) -> tuple[tuple[str, str], ...] | None:
     """The (entity, field) of both sides where the conditions are one equality of two fields, a
-    quoted name with its quotes, as ``parse`` gives the equality form; None for any other, and
-    for one with a comment in it, which is no equality form either."""
+    quoted name with its quotes. None for any other, and for one with a comment in it: the
+    equality form holds none."""
     if len(conditions) != 1 or not isinstance(both := conditions[0], exp.EQ):
         return None
     if both.sql() != both.sql(comments=False):
@@ -109,7 +109,7 @@ def _equality(text: str) -> Join:
 def _of_head(head: str) -> Join:
     """The join that had an ending. A text that looks like the equality form is in it when SQL
     reads the same fields, or does not read it, as with most nested fields; a text with a call
-    or a quote in it must read. Otherwise it is the expression that SQL reads
+    or a quote in it must read, but for a name such as ``pct(90)``. Otherwise it is the expression that SQL reads
     (``LOWER(a.x) = LOWER(b.y)``, ``a.x+1 = b.y``), also where a field has such a name (``a.x-1``,
     ``a.pct(90)``): the text alone does not tell them apart."""
     plain = _equality(head) if EQUALITY.match(head) else None

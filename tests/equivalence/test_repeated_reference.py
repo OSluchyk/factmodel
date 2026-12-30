@@ -599,6 +599,56 @@ OVER_DISTINCT = {
         f"{D} {J} FULL JOIN customer AS c ON c.CustomerId = i.CustomerId "
         "AND i.InvoiceId = l.TrackId WHERE l.TrackId = 1",
     ),
+    "the values in an order": (SUM, f"SELECT SUM(DISTINCT i.Total ORDER BY i.Total) AS value {J}"),
+    "an average of the values in an order": (
+        AVG,
+        f"SELECT AVG(DISTINCT i.Total ORDER BY i.Total DESC) AS value {J}",
+    ),
+    "a part of a formula, the values in an order": (
+        A_RATIO,
+        "SELECT SUM(DISTINCT i.Total ORDER BY i.Total) / COUNT(DISTINCT i.CustomerId) AS value "
+        f"{J}",
+    ),
+    "the values in an order, behind a CTE": (SUM, _cte(J, "SUM(DISTINCT b ORDER BY b)")),
+    "the values in an order, with a FILTER": (
+        SUM,
+        f"SELECT SUM(DISTINCT i.Total ORDER BY i.Total) FILTER (WHERE l.UnitPrice > 0) {J}",
+    ),
+    **{
+        f"no one invoice: {held}": (SUM, f"{D} {J} WHERE i.InvoiceId {held}")
+        for held in [
+            "BETWEEN 1 AND 2",
+            "BETWEEN 1 AND (2)",
+            "BETWEEN 1.0 AND 1.5",
+            "BETWEEN 1 AND 1 + 1",
+            "BETWEEN -1 AND 1",
+            "BETWEEN '1' AND 2",
+            "BETWEEN DATE '2024-01-01' AND DATE '2024-01-02'",
+            "BETWEEN 'A' AND 'B'",
+            "BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE",
+            "BETWEEN CURRENT_DATE AND CURRENT_DATE + INTERVAL '1' DAY",
+            "BETWEEN (SELECT MIN(InvoiceId) FROM invoice) AND (SELECT MAX(InvoiceId) FROM invoice)",
+            "IN (1, 2.0)",
+            "IN (1, NULL, 2)",
+            "= (abs(random()) % 2 + 1)",
+            "= CAST(random() AS INTEGER)",
+            "IN (abs(random()) % 2 + 1)",
+            "BETWEEN random() AND random()",
+            "= abs(randomblob(1))",
+            "= gen_random_uuid()",
+            "= nextval('s')",
+        ]
+    },
+    "no one invoice: a random number behind a CTE": (
+        SUM,
+        "WITH x AS (SELECT InvoiceId, Total, abs(random()) % 2 + 1 AS r FROM invoice) SELECT "
+        "SUM(DISTINCT x.Total) FROM x JOIN invoice_line AS l ON l.InvoiceId = x.InvoiceId "
+        "WHERE x.InvoiceId = x.r",
+    ),
+    "no one invoice: a random number of a joined row": (
+        SUM,
+        f"{D} {J} CROSS JOIN (SELECT abs(random()) % 2 + 1 AS n) AS p WHERE i.InvoiceId = p.n",
+    ),
 }
 RIGHT_OVER_DISTINCT = {
     "G1": (
@@ -617,6 +667,43 @@ RIGHT_OVER_DISTINCT = {
     "K1": (SUM, f"{D} {J} WHERE i.InvoiceId = 1"),
     "K2": (SUM, f"{D} {J} WHERE i.InvoiceId IN (1)"),
     "K3": (SUM, f"{D} {J} WHERE i.InvoiceId BETWEEN 1 AND 1"),
+    **{
+        f"one invoice: {held}": (SUM, f"{D} {J} WHERE i.InvoiceId {held}")
+        for held in [
+            "BETWEEN 1 AND (1)",
+            "BETWEEN 1 AND 1.0",
+            "BETWEEN 1.0 AND 1.00",
+            "BETWEEN 1 AND 1e0",
+            "BETWEEN 1 AND +1",
+            "BETWEEN -1 AND (-1.0)",
+            "BETWEEN 1 AND 2 - 1",
+            "BETWEEN '1' AND 1",
+            "BETWEEN CAST(1 AS INTEGER) AND 1",
+            "BETWEEN DATE '2024-01-01' AND '2024-01-01'",
+            "BETWEEN '2024-01-01' AND '2024-01-01 00:00:00'",
+            "BETWEEN 1 AND abs(-1)",
+            "BETWEEN CURRENT_DATE AND CURRENT_DATE + 0",
+            "IN (1, 1.0)",
+            "IN ((1))",
+            "IN (1, NULL)",
+            "= abs(-1)",
+            "= abs(-1) + 0",
+            "= key_of_today(1)",
+        ]
+    },
+    "each invoice, the values in an order": (
+        SUM,
+        "SELECT i.InvoiceId AS key, SUM(DISTINCT i.Total ORDER BY i.Total) AS value "
+        f"{J} GROUP BY i.InvoiceId",
+    ),
+    "one invoice, the values in an order": (
+        SUM,
+        f"SELECT SUM(DISTINCT i.Total ORDER BY i.Total) AS value {J} WHERE i.InvoiceId = 1",
+    ),
+    "a formula of values in an order": (
+        ("SUM(DISTINCT invoice.Total ORDER BY invoice.Total)", "none"),
+        f"{D} {J}",
+    ),
     "K4": (SUM, f"{D} {J} WHERE l.InvoiceLineId = 1"),
     "K5": (SUM, f"{D} {J} WHERE i.InvoiceId = (SELECT MIN(InvoiceId) FROM invoice)"),
     "the joined column held to one invoice": (SUM, f"{D} {J} WHERE l.InvoiceId = 1"),
@@ -1335,17 +1422,27 @@ def test_a_measure_of_the_line_with_the_same_sum_keeps_its_reference(tmp_path: P
     assert tracing.trace(_flat(J), model.layers[LAYER], model).repeated == FLAG
 
 
-def test_a_formula_with_the_same_distinct_sum_keeps_its_reference(copy: Path) -> None:
-    """The text does not say which of the two measures it answers."""
+@pytest.mark.parametrize("order", ["", " ORDER BY invoice.Total", " ORDER BY invoice.Total DESC"])
+@pytest.mark.parametrize("name", ["SUM", "AVG", "TOTAL"])
+def test_a_formula_with_the_same_distinct_sum_keeps_its_reference(
+    copy: Path, name: str, order: str
+) -> None:
+    """The text does not say which of the two measures it answers, whatever order either names."""
     layer = copy / "semantic" / LAYER / "layer.yaml"
     body = layer.read_text(encoding="utf-8")
+    first = body.replace("aggregation: sum", "aggregation: avg") if name == "AVG" else body
     other = MEASURE.replace("invoice_total", "distinct_totals").replace("sum", "none")
-    layer.write_text(body + other.replace("invoice.Total\n", "SUM(DISTINCT invoice.Total)\n"))
+    formula = f"{name}(DISTINCT invoice.Total{order})\n"
+    layer.write_text(first + other.replace("invoice.Total\n", formula), encoding="utf-8")
     model = load_model(copy)
     layer.write_text(body, encoding="utf-8")
-    for aggregate, found in (("SUM(DISTINCT i.Total)", ()), ("SUM(i.Total)", FLAG)):
+    texts = {f"{name}(DISTINCT i.Total)": False, f"{name}(i.Total)": True}
+    if name != "TOTAL":  # D-029 reads that one with an ORDER BY as a plain sum
+        texts[f"{name}(DISTINCT i.Total ORDER BY i.Total)"] = False
+    for aggregate, flagged in texts.items():
         text = f"SELECT {aggregate} AS value {J}"
-        assert tracing.trace(text, model.layers[LAYER], model).repeated == found
+        found = tracing.trace(text, model.layers[LAYER], model).repeated
+        assert (FLAG[0] in found) == flagged, aggregate
 
 
 def _from_the_script(tmp_path: Path, root: Path, url: str) -> harness.RunResult:
@@ -1413,14 +1510,16 @@ def test_each_new_form_is_an_error_of_a_results_file(tmp_path: Path, reference: 
     assert _wrong(owner) == {"invoice-total-2024": ("same_rows", "error", REPEATS)}
 
 
+@pytest.mark.parametrize("answered", [True, False], ids=["answered", "not answered"])
 @pytest.mark.parametrize("reference", NEW_FORMS.values(), ids=NEW_FORMS.keys())
 def test_a_proof_on_a_new_form_fails_the_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reference: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reference: str, answered: bool
 ) -> None:
-    """Without the check the item passes. The layer answers the join by a hazard (D-060), so the
-    code stands alone."""
+    """Without the check the item passes. Where the layer answers the join by a hazard (D-060)
+    the code stands alone. The item is the only one that sums the measure."""
     root, url = chinook(tmp_path)
     _with_reference(root, reference)
+    (root / "semantic" / LAYER / "corpus" / "32-invoice-total-by-country-2024.yaml").unlink()
     hazard = {
         **{"kind": "hazard", "id": "H-0001", "title": "Invoice lines", "status": "active"},
         **{"description": "An invoice has several lines.", "evidence": [EVIDENCE]},
@@ -1430,7 +1529,11 @@ def test_a_proof_on_a_new_form_fails_the_gate(
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "H-0001.yaml").write_text(yaml.safe_dump(hazard), encoding="utf-8")
     layer = root / "semantic" / LAYER / "layer.yaml"
-    text = layer.read_text(encoding="utf-8") + "  hazards: [H-0001]\nhazards: [H-0001]\n"
+    text = layer.read_text(encoding="utf-8")
+    text += "  hazards: [H-0001]\n" if answered else ""
+    text += "hazards: [H-0001]\n"
+    if reference == NEW_FORMS["R1"]:  # no item uses the measure by a plain sum (D-023)
+        text += "untested:\n- {kind: measure, id: invoice_total, reason: Its item is wrong.}\n"
     layer.write_text(text, encoding="utf-8")
     with monkeypatch.context() as patched:
         patched.setattr(harness, "_repeats", lambda item, traced: None)
@@ -1438,5 +1541,8 @@ def test_a_proof_on_a_new_form_fails_the_gate(
         assert result.proven()
         harness.write(root, result)
     assert harness.accept(root, LAYER)
-    assert _codes(root) == [("layers", "repeated_reference")]
+    assert _codes(root) == [
+        ("layers", "repeated_reference"),
+        *([] if answered else [("layers", "unanswered_repeat")]),
+    ]
     assert migrate.report(root).repeated == (LAYER,)

@@ -33,7 +33,7 @@ from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from factmodel.core import derived, fan_out, roles
-from factmodel.equivalence import by_role, in_full
+from factmodel.equivalence import by_role, constants, in_full
 from factmodel.equivalence.by_role import spelled
 from factmodel.equivalence.flat import CannotTell, Condition, Flat, tests
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
@@ -1004,12 +1004,32 @@ def _rule_fields(entity: Entity) -> set[str] | None:
     return read if read and read <= fields else None
 
 
+def _distinct(node: exp.Expr) -> tuple[exp.Expr, exp.Distinct] | None:
+    """The argument of an aggregate that reads DISTINCT values, and the DISTINCT in it: an
+    ORDER BY or a LIMIT in the aggregate stands around it."""
+    for argument in [node.this, *node.expressions]:
+        inner = argument
+        while isinstance(inner, exp.Order | exp.Limit):
+            inner = inner.this
+        if isinstance(inner, exp.Distinct):
+            return argument, inner
+    return None
+
+
 def _over_distinct(node: exp.Expr) -> bool:
-    """Whether the aggregate is a SUM, AVG or TOTAL over DISTINCT values."""
+    """Whether the aggregate is a SUM, AVG or TOTAL over DISTINCT values, ordered or not."""
     kind = _kind(node)
-    if kind is None or kind[0] not in (exp.Sum, exp.Avg):
-        return False
-    return kind[1] or any(isinstance(e, exp.Distinct) for e in node.expressions)
+    return kind is not None and kind[0] in (exp.Sum, exp.Avg) and _distinct(node) is not None
+
+
+def _without_distinct(node: exp.Expr) -> exp.Expr:
+    """A copy of the aggregate that adds each row, with no ORDER BY in it: the order adds no
+    value."""
+    node = node.copy()
+    found = _distinct(node)
+    if found is not None and found[1].expressions:
+        found[0].replace(found[1].expressions[0])
+    return node
 
 
 def _distinct_sums(layer: Layer, names: _Names) -> set[tuple[type[exp.Expr], frozenset[Column]]]:
@@ -1022,9 +1042,10 @@ def _distinct_sums(layer: Layer, names: _Names) -> set[tuple[type[exp.Expr], fro
             tree = sqlglot.parse_one(measure.expression)
         except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
             continue
-        for node in _aggregate_nodes(tree):
+        for held in [n for n in _aggregate_nodes(tree) if _over_distinct(n)]:
+            node = _without_distinct(held)
             columns, kind = _model_columns(node, names), _kind(node)
-            if columns and kind is not None and _over_distinct(node):
+            if columns and kind is not None:
                 out.add((kind[0], frozenset(columns[id(c)] for c in _value_columns(node))))
     return out
 
@@ -1239,24 +1260,26 @@ class _FlatRows:
             if not condition.holds:
                 continue
             if isinstance(node, exp.EQ):
-                sides = [(node.this, node.expression), (node.expression, node.this)]
-            elif isinstance(node, exp.In) and len(set(node.expressions)) == 1:
-                sides = [(node.this, node.expressions[0])]
-            elif isinstance(node, exp.Between) and node.args["low"] == node.args["high"]:
-                sides = [(node.this, node.args["low"])]
-            for side, value in sides:
+                sides = [(node.this, [node.expression]), (node.expression, [node.this])]
+            elif isinstance(node, exp.In):  # no row is equal to a NULL in the list
+                sides = [(node.this, [e for e in node.expressions if not isinstance(e, exp.Null)])]
+            elif isinstance(node, exp.Between):
+                sides = [(node.this, [node.args["low"], node.args["high"]])]
+            for side, values in sides:
                 place = self._place(side)
-                if place is None:
+                if place is None or not values or not constants.may_be_one(values):
                     continue
-                if isinstance(value.unnest(), exp.Query):
+                if isinstance(values[0].unnest(), exp.Query):
                     nested.append(place)
-                elif self._constant(value):
+                elif all(self._constant(value) for value in values):
                     constant.append(place)
         return constant, nested
 
     def _constant(self, node: exp.Expr) -> bool:
         """A value that is the same for each row: no column of a table of this query, but for one
-        that is one row of constants."""
+        that is one row of constants, and no function that gives another value at each call."""
+        if constants.is_volatile(node):
+            return False
         if node.find(exp.Query, exp.AggFunc, exp.Window, exp.Null, exp.Any, exp.All) is not None:
             return False
         many = self.flat.tables.keys() - self.flat.one_row
@@ -1368,7 +1391,7 @@ def _repeated_distinct(scopes: list[Scope], names: _Names, layer: Layer, model: 
         equal = [c.node for c in rows.flat.conditions if rows.pair(c.node) is not None]
         for node in nodes:
             try:
-                plain = rows.flat.write(node)
+                plain = _without_distinct(rows.flat.write(node))
                 by = _parts(select, node)
                 if by and node.find_ancestor(exp.Window, exp.Select) is select:
                     by = [
@@ -1380,9 +1403,6 @@ def _repeated_distinct(scopes: list[Scope], names: _Names, layer: Layer, model: 
                 group = [rows.flat.write(e) for e in _parts(select) or []]
             except CannotTell:
                 continue
-            for inner in list(plain.find_all(exp.Distinct)):
-                if inner.expressions:
-                    inner.replace(inner.expressions[0])
             columns = [
                 names.column(rows.entities.get(c.table) or "", c.name)
                 for c in _value_columns(plain)

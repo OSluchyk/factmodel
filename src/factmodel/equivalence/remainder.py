@@ -7,10 +7,9 @@ and on PostgreSQL it takes each number as a decimal.
 
 from collections.abc import Iterator
 from decimal import Decimal
-from typing import Any
 
+import sqlglot
 from sqlglot import exp
-from sqlglot.generators.sqlite import SQLiteGenerator
 
 INTEGERS = frozenset({exp.DType.TINYINT, exp.DType.SMALLINT, exp.DType.INT, exp.DType.BIGINT})
 DECIMALS = frozenset({exp.DType.DECIMAL})
@@ -43,43 +42,63 @@ def _bare(node: exp.Expr) -> exp.Expr:
 ARITHMETIC = (exp.Paren, exp.Neg, exp.Abs, exp.Add, exp.Sub, exp.Mul, exp.Mod)
 
 
-class SQLite(SQLiteGenerator):
+# above this length a remainder repeats no text of another remainder any more
+LONG = 100_000
+
+
+class SQLite:
     """The text of sqlglot for SQLite, with ``mod()`` where a number of a remainder is a REAL and
     ``%`` where none is.
 
     ``mod()`` computes in floats, so for every number it would lose a whole number above 2**53. It
     is done while the text is written, because sqlglot changes some queries on the way there, such
-    as one with QUALIFY, and has to find the columns in them."""
+    as one with QUALIFY, and has to find the columns in them. Only the function for ``%`` of the
+    generator is another one: sqlglot can be installed compiled, and then has no subclass."""
 
-    def __init__(self, **options: Any) -> None:
-        super().__init__(**options)
+    def __init__(self) -> None:
+        self._generator = sqlglot.Dialect.get_or_raise("sqlite").generator(identify=True)
+        self._sql = self._generator.sql
+        self._generator._dispatch = {**self._generator._dispatch, exp.Mod: self._mod}
         # the text of a remainder, by the id of its node; the node is kept, so no other gets the id
         self._new: dict[int, tuple[exp.Mod, str]] = {}
         self._as_it_was: set[int] = set()
 
-    def mod_sql(self, expression: exp.Mod) -> str:
-        if id(expression) in self._as_it_was:
-            return super().mod_sql(expression)
-        if id(expression) not in self._new:
+    def generate(self, tree: exp.Expr) -> str:
+        return self._generator.generate(tree)
+
+    def _mod(self, _: object, outer: exp.Mod) -> str:
+        if id(outer) in self._as_it_was:
+            return self._generator.mod_sql(outer)
+        if id(outer) not in self._new:
             # The inner ones first. In arithmetic each repeats its own text as it was, and not the
-            # new text of those in it, so the text does not double with each step there.
-            for node in reversed(_remainders(expression)):
+            # new text of those in it, so the text does not double with each step there. With a
+            # function or a CASE between two remainders it grows, up to LONG.
+            for node in reversed(_remainders(outer)):
                 self._new[id(node)] = (node, self._remainder(node))
-        return self._new[id(expression)][1]
+        return self._new[id(outer)][1]
 
     def _remainder(self, node: exp.Mod) -> str:
         numbers = [n for n in _numbers(node) if not _stays_whole(n)]
-        real = f"MOD({self.sql(_bare(node.this))}, {self.sql(_bare(node.expression))})"
+        real = f"MOD({self._sql(_bare(node.this))}, {self._sql(_bare(node.expression))})"
         if any(_is_real(n) for n in numbers):
+            return real
+        if len(real) > LONG and any(n.find(exp.Mod) for n in numbers):
             return real
         outside = self._as_it_was
         self._as_it_was = {id(m) for m in _remainders(node)}
-        whole = super().mod_sql(node)
+        whole = self._generator.mod_sql(node)
         self._as_it_was = outside
         if not numbers:
             return whole
-        types = ", ".join(dict.fromkeys(f"TYPEOF({self.sql(n)})" for n in numbers))
+        types = ", ".join(dict.fromkeys(f"TYPEOF({self._sql(n)})" for n in numbers))
         return f"CASE WHEN 'real' IN ({types}) THEN {real} ELSE {whole} END"
+
+
+def _around(node: exp.Expr) -> exp.Expr | None:
+    outer = node.parent
+    while isinstance(outer, exp.Paren | exp.Neg):
+        outer = outer.parent
+    return outer
 
 
 def _parts(outer: exp.Expr) -> Iterator[exp.Expr]:
@@ -99,7 +118,9 @@ def _stays_whole(node: exp.Expr) -> bool:
     """Whether the text says that ``%`` of SQLite loses nothing of the number."""
     if _is_number(node):
         value = Decimal(node.name)
-        return value < INT64 and value == int(value)
+        # 2.0 is a REAL, but as a side of ``%`` alone it is taken as 2; 2.0 * n is another REAL
+        alone = node.name.isdigit() or isinstance(_around(node), exp.Mod)
+        return alone and value < INT64 and value == int(value)
     return isinstance(node, exp.Count) or _is_cast(node, INTEGERS)
 
 
@@ -149,14 +170,18 @@ def _is_double(node: exp.Expr) -> bool:
     return _is_cast(node, FLOATS)
 
 
-def _is_exact(node: exp.Expr) -> bool:
-    """Whether PostgreSQL has a whole number or a decimal here."""
-    node = _bare(node)
-    node = _bare(node.this) if isinstance(node, exp.Neg) else node
-    return (
+def _is_exact(side: exp.Expr) -> bool:
+    """Whether PostgreSQL has a whole number or a decimal here, once each remainder gives one."""
+
+    def ends(node: exp.Expr) -> bool:
+        return isinstance(node, exp.Mod) or not isinstance(node, ARITHMETIC)
+
+    return all(
         _is_number(node)
         or isinstance(node, exp.Count | exp.Mod)
         or _is_cast(node, INTEGERS | DECIMALS)
+        for node in side.walk(prune=ends)
+        if ends(node)
     )
 
 
@@ -202,7 +227,8 @@ def _may_be_a_decimal(node: exp.Expr, query: exp.Expr) -> bool:
     while node is not query and (parent := node.parent) is not None:
         first = node.arg_key == "this"
         if isinstance(parent, exp.Add | exp.Sub):
-            unknown += not _counts(parent.expression if first else parent.this)
+            if unknown < 2:
+                unknown += not _counts(parent.expression if first else parent.this)
         elif isinstance(parent, TAKES_NO_DATE):
             if unknown > 1:
                 return False
@@ -227,7 +253,9 @@ def _may_be_a_decimal(node: exp.Expr, query: exp.Expr) -> bool:
             sorts = (exp.Select, exp.SetOperation, exp.Window, exp.Subquery)
             return not unknown and order is not None and isinstance(order.parent, sorts)
         elif isinstance(parent, exp.Select):
-            return not unknown and node.arg_key == "expressions" and _is_the_result(parent, query)
+            # sqlglot puts a query with QUALIFY into a derived table
+            result = parent.args.get("qualify") is None and _is_the_result(parent, query)
+            return not unknown and node.arg_key == "expressions" and result
         elif not isinstance(parent, (*SAME_TYPE, exp.Window, exp.Filter)):
             return False
         node = parent
@@ -246,9 +274,12 @@ def _is_the_result(select: exp.Expr, query: exp.Expr) -> bool:
 
 def _counts(node: exp.Expr) -> bool:
     """Whether the text says that this is a number and no date."""
-    node = _bare(node)
-    if isinstance(node, exp.Add | exp.Sub):
-        return _counts(node.this) and _counts(node.expression)
+    sums = (exp.Paren, exp.Add, exp.Sub)
+    parts = node.walk(prune=lambda n: not isinstance(n, sums))
+    return all(_is_a_number(n) for n in parts if not isinstance(n, sums))
+
+
+def _is_a_number(node: exp.Expr) -> bool:
     if isinstance(node, exp.Column):  # PostgreSQL multiplies, divides and sums no date
         select = node.parent_select
         return select is not None and any(

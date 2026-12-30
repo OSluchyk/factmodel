@@ -55,6 +55,13 @@ FRACTIONS: dict[str, tuple[str, list[tuple[Any, ...]]]] = {
         "SELECT x % 2 AS r, COUNT(*) FROM mod_t GROUP BY x % 2",
         [(1.5, 1), (0.5, 1), (-1.5, 1)],
     ),
+    "rounded, in a list, in a window and a filter": (
+        "SELECT a, ROUND(x % 2, 1), CASE WHEN 1.5 IN (SELECT x % 2 FROM mod_t) THEN 1 ELSE 0 END, "
+        "COUNT(*) OVER (PARTITION BY x % 2) FROM mod_t",
+        [(-7, -1.5, 1, 1), (3, 1.5, 1, 1), (7, 0.5, 1, 1)],
+    ),
+    "of a product with a large REAL": ("SELECT 1000000000000 * 1e8 % 7", [(2,)]),
+    "beside a sum of numbers": ("SELECT SUM(x % 2 + (a + 1) + a * 2) FROM mod_t", [(12.5,)]),
     "counted": (
         "SELECT COUNT(DISTINCT x % 2), COUNT(CASE WHEN x % 2 > 1 THEN x % 2 END) FROM mod_t",
         [(3, 1)],
@@ -170,6 +177,11 @@ INTEGER_PLACES: dict[str, tuple[str, list[tuple[Any, ...]]]] = {
         "SELECT SUBSTRING('abcdef', (q).r) FROM (SELECT a % 4 AS r FROM mod_t WHERE a = 3) AS q",
         [("cdef",)],
     ),
+    "a column read in a QUALIFY": (
+        "SELECT a % 4 AS w FROM mod_t WHERE a = 3 "
+        "QUALIFY ROW_NUMBER() OVER (ORDER BY a) = 1 AND SUBSTRING(s, w) = 'cdef'",
+        [(3,)],
+    ),
     "a value that WITHIN GROUP gives out": (
         "SELECT SUBSTRING('abcdef', MODE() WITHIN GROUP (ORDER BY a % 4)) FROM mod_t",
         [("cdef",)],
@@ -245,7 +257,6 @@ def test_a_place_that_takes_only_an_integer_still_gets_one(name: str, engine: st
 
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_long_chain_renders_with_the_default_recursion_limit(engine: str) -> None:
-    """C8."""
     assert sys.getrecursionlimit() == 1000
     _gives(engine, "SELECT 1000003" + " % 1009" * 180, [(84,)])
 
@@ -264,6 +275,16 @@ def test_the_text_does_not_double_with_each_step(step: str) -> None:
         return len(compare.render(compare.bind(f"SELECT {number}", {}), SQLITE))
 
     assert length(20) < 5 * length(10)
+
+
+def test_the_text_has_an_end_with_a_function_between_the_remainders() -> None:
+    number = "a"
+    for _ in range(20):
+        number = f"COALESCE({number}, 0) % 97"
+    tree = compare.bind(f"SELECT SUM({number}) FROM mod_t", {})
+    assert len(compare.render(tree, SQLITE)) < 1_000_000
+    for engine in (SQLITE, DUCKDB):
+        assert _run_tree(engine, tree) == [(3,)]
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -285,7 +306,8 @@ def test_the_queries_around_a_reference_keep_its_text(engine: str) -> None:
 )
 def test_the_boundary_that_the_record_names(engine: str, value: float) -> None:
     """D-080: PostgreSQL has no 1 % 0.1 in floats, and in decimals nothing remains."""
-    _gives(engine, "SELECT CAST(1 AS DOUBLE PRECISION) % CAST(0.1 AS DOUBLE PRECISION)", [(value,)])
+    sql = "SELECT CAST(1 AS DOUBLE PRECISION) % CAST(0.1 AS DOUBLE PRECISION)"
+    assert _run(engine, sql) == [(value,)]  # same_rows would take 0.1 for it
 
 
 @pytest.mark.parametrize(
@@ -338,6 +360,7 @@ def test_a_double_that_the_text_shows_changes_the_whole_query_on_postgres() -> N
     [
         ("SELECT CAST(1152921504606846976 AS DOUBLE PRECISION) % 1000", 976, 0),
         ("SELECT CAST(CAST(2.5 AS DOUBLE PRECISION) % 2 AS INTEGER)", 0, 1),
+        ("SELECT CAST(CAST(-2.5 AS DOUBLE PRECISION) % 2 AS INTEGER)", 0, -1),
         ("SELECT CASE WHEN CAST(0.7 AS REAL) % 1 = CAST(0.7 AS REAL) THEN 1 ELSE 0 END", 1, 0),
     ],
 )

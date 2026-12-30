@@ -126,7 +126,7 @@ def render(tree: exp.Expr, dialect: str) -> str:
     tree = tree.copy()
     if dialect == "sqlite":
         _cast_divided_to_real(tree)
-        return remainder.SQLite(dialect=dialect, identify=True).generate(tree)
+        return remainder.SQLite().generate(tree)
     if dialect == "postgres":
         remainder.as_decimals(tree)
     return tree.sql(dialect=dialect, identify=True)

@@ -10,16 +10,12 @@ and the result is every value it may have. What a function gives is not known, s
 anything: a parent computed from a code is never taken for the code.
 """
 
-import re
-import sqlite3
 from collections.abc import Iterable
-from contextlib import closing
 from enum import Enum
 from itertools import product
 from math import prod
 
 from sqlglot import exp
-from sqlglot.errors import ErrorLevel, UnsupportedError
 
 # how the code of the child stands to that of the parent, besides "equal"
 _OTHER = ("below", "above", "child null", "parent null")
@@ -58,15 +54,13 @@ _NOT_KNOWN: _Values = frozenset({_UNKNOWN})
 _MOST_VALUES = 20
 # more branches than this are not taken apart
 _MOST_BRANCHES = 200
-# the constants from which codes are made to try the filters of both ends
-_MOST_TRIED = 50
 
 
 def joins_a_code_to_itself(condition: exp.Expr) -> bool:
-    """Whether the condition, or a part of its ``AND``, can hold only for two equal codes, or a
-    branch of its ``OR`` joins a code to itself whenever it joins two rows. Every column is the
-    code of the end its table names, ``c`` or ``p``. False for a condition nested too deep to
-    read."""
+    """Whether the condition holds the code of the child equal to that of the parent: a part of
+    its ``AND``, or a branch of its ``OR``, can join only a code to itself, or a branch joins
+    every code to itself. Every column is the code of the end its table names, ``c`` or ``p``.
+    False for a condition nested too deep to read."""
     try:
         parts = [condition, *_parts(condition, exp.And)]
         return any(_only_equal(part) for part in parts) or any(
@@ -83,69 +77,26 @@ def _only_equal(condition: exp.Expr) -> bool:
 
 
 def _meets_itself(branch: list[exp.Expr]) -> bool:
-    """Whether two rows that meet all the parts prove that a code meets itself.
+    """Whether the parts together join a code to itself, and no two different codes.
 
-    Some parts always hold for two equal codes. The others must let one code through on both ends:
-    filters of one end do, for the code they let through there, and that the data holds one is
-    taken for granted. Filters of both ends may tell the child from the parent
-    (``length(c.x) > 2 AND length(p.x) = 2``), so a code that passes them all has to be found. A
-    part that compares the ends is such a filter only beside an equality of the two codes: in
-    ``c.x = c.x AND substr(c.x, 1, 2) = p.x`` it is the hierarchy."""
-    filters = [part for part in branch if _truth(part, "equal") != {True}]
-    if not filters:
+    A filter beside the equality is not weighed: whether the data holds a code that passes it, on
+    both ends, is not known. Two nulls or a null and a code may meet too, as in ``COALESCE(c.x,
+    'US') = p.x``, but not alone: with ``c.x IS NULL`` beside it no code meets itself."""
+
+    def truth(state: str) -> _Values:
+        return _all(_truth(part, state) for part in branch)
+
+    if truth("equal") == {True}:
         return True
-    if len(filters) == len(branch) or any(True not in _truth(f, "equal") for f in filters):
+    if True not in truth("equal") or any(True in truth(state) for state in ("below", "above")):
         return False
-    if not any(_only_equal(part) for part in branch if part not in filters):
-        if any(len(_ends(part)) > 1 for part in filters):
-            return False
-        # with ``c.x IS NULL`` beside ``COALESCE(c.x, 'US') = p.x`` no code meets itself
-        for end in frozenset[str]().union(*map(_ends, filters)):
-            null = "child null" if end == "c" else "parent null"
-            if all(True in _truth(part, null) for part in branch):
-                return False
-    of_child, of_parent = (
-        {_of_one_code(part) for part in filters if _ends(part) == {end}} for end in ("c", "p")
-    )
-    every = {_of_one_code(part) for part in filters}
-    return every in (of_child, of_parent) or _some_code_passes(every)
+    filters = [part for part in branch if _truth(part, "equal") != {True}]
+    ends = frozenset[str]().union(*map(_ends, filters))
+    return not any(True in truth("child null" if end == "c" else "parent null") for end in ends)
 
 
 def _ends(node: exp.Expr) -> frozenset[str]:
     return frozenset(column.table for column in node.find_all(exp.Column))
-
-
-def _of_one_code(node: exp.Expr) -> exp.Expr:
-    """The condition for a code that stands at both ends."""
-    node = node.copy()
-    for column in list(node.find_all(exp.Column)):
-        column.replace(exp.column("code"))
-    return node
-
-
-def _some_code_passes(filters: set[exp.Expr]) -> bool:
-    """Whether SQLite finds a code that passes the filters, among the constants they name and
-    codes of up to twenty characters that begin with one. False also when it cannot read them."""
-    literals = [literal for part in filters for literal in part.find_all(exp.Literal)]
-    starts = {"", *(re.sub("[%_]", "", str(literal.this)) for literal in literals[:_MOST_TRIED])}
-    codes = starts | {start.ljust(n, pad) for start in starts for n in range(1, 21) for pad in "1A"}
-    # a code compared with a number is one: as a text, 100 is before 99
-    numeric = any(
-        literal.is_number
-        and isinstance(literal.parent, exp.Predicate)
-        and literal.parent.this.name == "code"
-        for literal in literals
-    )
-    try:
-        where = exp.and_(*filters, copy=True).sql("sqlite", unsupported_level=ErrorLevel.RAISE)
-        with closing(sqlite3.connect(":memory:")) as conn:
-            conn.execute("PRAGMA case_sensitive_like = ON")
-            conn.execute(f"CREATE TABLE codes (code {'NUMERIC' if numeric else 'TEXT'})")
-            conn.executemany("INSERT INTO codes VALUES (?)", [(c,) for c in codes - {""}])
-            found = conn.execute(f"SELECT 1 FROM codes WHERE {where} LIMIT 1").fetchone()
-    except (sqlite3.Error, UnsupportedError):
-        return False
-    return found is not None
 
 
 def _branches(node: exp.Expr, negated: bool) -> list[list[exp.Expr]]:

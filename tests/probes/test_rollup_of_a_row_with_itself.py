@@ -214,6 +214,23 @@ def test_the_query_written_before_met_each_row_with_itself(
 
 # the rule, on the text of a join: ``a`` is the child and ``b`` the parent, or both are ``a``
 
+# conditions that are true on some engine or in some collation, or for some codes
+UNREAD = [
+    "'us' = 'US'",
+    "'01' = '1'",
+    "'a-b' = 'ab'",
+    "NOT 'aa' < 'b'",
+    "'\u00e9' = 'e'",
+    "1234567890123456789 = 1234567890123456788",
+    "100000 * 100000 = 1",
+    "1 = '1'",
+    "2 IS TRUE",
+    "CASE WHEN length(a.code) = 3 THEN 'x' END IS NULL",
+    "a.code IN UNNEST(b.code)",
+    "3 BETWEEN SYMMETRIC 5 AND 1",
+    "0.1 + 0.2 <> 0.3",
+    "NOT length(a.code) IS NOT DISTINCT FROM 9",
+]
 ONE_CODE = [
     ("a.code = b.code", "b"),
     ("b.id = a.code", "b"),
@@ -291,9 +308,11 @@ ONE_CODE = [
     ("a.code = b.code OR 0.1 + 0.2 <> 0.3", "b"),
     ("a.code = b.code OR NOT length(a.code) IS NOT DISTINCT FROM 9", "b"),
     ("(a.code = b.code AND length(a.code) = 9) OR (a.code IS NULL AND b.code = 'US')", "b"),
+    *((f"a.code = b.code OR {other}", "b") for other in UNREAD),
 ]
-# filters beside a parent that is among its own children: a code passes them on both ends, or none
-PASSED = [
+# filters beside a parent that is among its own children: that they may let no code through on both
+# ends changes nothing
+FILTERS = [
     "a.code <> '99' AND b.code <> '99'",
     "NOT (a.code = '99' OR b.code = '99')",
     "length(a.code) >= 2 AND length(b.code) = 2",
@@ -305,8 +324,6 @@ PASSED = [
     "REGEXP_LIKE(a.code, 'x') AND REGEXP_LIKE(b.code, 'x')",
     "a.code >= 10 AND b.code <= 99",
     "1 < 2",
-]
-TELLS_APART = [
     "length(a.code) > 2 AND length(b.code) = 2",
     "length(a.code) > length(b.code)",
     "a.code LIKE '%.%' AND b.code NOT LIKE '%.%'",
@@ -314,23 +331,8 @@ TELLS_APART = [
     "CAST(a.code AS INTEGER) > 99 AND CAST(b.code AS INTEGER) < 100",
     "a.code LIKE 'c%' AND b.code LIKE 'C%'",
     "REGEXP_LIKE(a.code, 'x') AND REGEXP_LIKE(b.code, 'y')",
-]
-# conditions that are true on some engine or in some collation, or for some codes
-UNREAD = [
-    "'us' = 'US'",
-    "'01' = '1'",
-    "'a-b' = 'ab'",
-    "NOT 'aa' < 'b'",
-    "'\u00e9' = 'e'",
-    "1234567890123456789 = 1234567890123456788",
-    "100000 * 100000 = 1",
-    "1 = '1'",
-    "2 IS TRUE",
-    "CASE WHEN length(a.code) = 3 THEN 'x' END IS NULL",
-    "a.code IN UNNEST(b.code)",
-    "3 BETWEEN SYMMETRIC 5 AND 1",
-    "0.1 + 0.2 <> 0.3",
-    "NOT length(a.code) IS NOT DISTINCT FROM 9",
+    "a.code <= b.code",
+    "1 = '2'",
 ]
 COMPUTED_CODE = [
     ("substr(a.code, 1, 2) = a.code", "a"),
@@ -363,11 +365,8 @@ COMPUTED_CODE = [
     # the join tells a code from itself, though a part of it holds for two equal codes
     ("(a.code = b.code OR substr(a.code, 1, 2) = b.code) AND a.code <> b.code", "b"),
     ("COALESCE(a.code, 'US') = b.code AND length(COALESCE(a.code, '')) = 0", "b"),
-    ("(a.code = b.code AND 1 = '2') OR substr(a.code, 1, 2) = b.code", "b"),
-    *(
-        (f"(a.code = b.code AND length(a.code) > length(b.code)) OR {other}", "b")
-        for other in UNREAD
-    ),
+    ("a.code IS NOT NULL AND b.code = 'US' AND a.code <> 'US'", "b"),
+    ("a.code >= b.code AND substr(a.code, 1, 2) = b.code", "b"),
 ]
 # an equality that is not found: the probe is written, as VOCABULARY.md says
 NOT_FOUND = [
@@ -390,7 +389,7 @@ def test_a_code_held_against_itself_is_not_one_field(join: str, target: str) -> 
     assert joins.not_one_field(join, "a", target) == ITSELF
 
 
-@pytest.mark.parametrize("filters", PASSED)
+@pytest.mark.parametrize("filters", FILTERS)
 def test_a_filter_does_not_hide_a_parent_among_its_children(filters: str) -> None:
     beside = "(a.code = b.code OR substr(a.code, 1, 2) = b.code)"
     assert joins.not_one_field(f"{beside} AND {filters}", "a", "b") == ITSELF

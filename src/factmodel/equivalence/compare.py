@@ -118,6 +118,39 @@ _KNOWN = {
 # its EXCEPT keeps the three apart.
 OTHER_TYPES = frozenset(_KNOWN)
 
+# Whether a value of DuckDB is a text.
+_TEXT = (
+    "(TYPEOF({0}) = 'VARCHAR' "
+    "OR (STARTS_WITH(TYPEOF({0}), 'ENUM(') AND RIGHT(TYPEOF({0}), 1) = ')'))"
+)
+# The Python driver of DuckDB has no infinite DATE or TIMESTAMP: it reads one as the first or the
+# last value Python has, so the script takes the two as one value, and a local run takes a date and
+# its text as one. This is that text for each of them, and NULL for any other value. An infinite
+# value of another type is not told.
+_ENDS = {
+    "'DATE'": ("0001-01-01", "9999-12-31"),
+    "'TIMESTAMP', 'TIMESTAMP_S', 'TIMESTAMP_MS'": (
+        "0001-01-01 00:00:00",
+        "9999-12-31 23:59:59.999999",
+    ),
+}
+_END = (
+    "CASE "
+    + " ".join(
+        f"WHEN TYPEOF({{0}}) IN ({types}) THEN CASE CAST({{0}} AS TEXT) "
+        f"WHEN '-infinity' THEN '{first}' WHEN '{first}' THEN '{first}' "
+        f"WHEN 'infinity' THEN '{last}' WHEN '{last}' THEN '{last}' END"
+        for types, (first, last) in _ENDS.items()
+    )
+    + f" WHEN {_TEXT} AND CAST({{0}} AS TEXT) IN ("
+    + ", ".join(f"'{end}'" for ends in _ENDS.values() for end in ends)
+    + ") THEN CAST({0} AS TEXT) END"
+)
+_INFINITE = (
+    "(TYPEOF({0}) IN ('TIMESTAMP_S', 'TIMESTAMP_MS', 'TIMESTAMP WITH TIME ZONE') "
+    "AND CAST({0} AS TEXT) IN ('infinity', '-infinity'))"
+)
+
 
 def _name(part: str, *trees: exp.Expr) -> str:
     """A name for a WITH, made from the SQL beside it: a table of that name would be hidden, also
@@ -148,11 +181,32 @@ def count_query(
     set-operation syntax; ``dialect`` names the functions that read a text without its collation.
     An engine of ``OTHER_TYPES`` gives one count more, ``untold_rows``: the rows of both sides that
     hold a value of a type not in ``_KNOWN``. Above 0, the two counts of unmatched rows prove
-    nothing: they leave such a value out."""
+    nothing: they leave such a value out.
+
+    A side is counted by a query that reads each of its values: with ``COUNT(*)`` alone an engine
+    can leave the values out, and a side that fails when it is run would be counted."""
+
+    def sql(form: str) -> exp.Expr:
+        return sqlglot.parse_one(form, dialect=dialect)
 
     def count(source: exp.Expr, alias: str) -> exp.Expr:
         inner = exp.select(exp.Count(this=exp.Star())).from_(_wrapped(source, alias))
         return exp.Subquery(this=inner)
+
+    def read(source: exp.Expr, part: str) -> exp.Expr:
+        # the name of the table stands for the whole row, so it is no name of a column
+        name = _name(part, source)
+        if dialect == "postgres":
+            counted = sql(f"COUNT(CAST({name} AS TEXT))")
+        elif dialect == "duckdb":
+            counted = sql(f"COUNT(*) + 0 * COALESCE(MAX(HASH({name})), 0)")
+        else:
+            distinct = exp.select(exp.Star()).from_(_wrapped(source, "v")).distinct()
+            return exp.Add(
+                this=count(source, "r"),
+                expression=exp.Mul(this=exp.Literal.number(0), expression=count(distinct, "d")),
+            )
+        return exp.Subquery(this=exp.select(counted).from_(_wrapped(source, name)))
 
     def side(source: exp.Expr, alias: str) -> exp.Select:
         # an operand of a set operation is a plain SELECT: a side that starts with WITH stays valid
@@ -168,14 +222,11 @@ def count_query(
         if mode == "same_rows" and columns is not None and others is not None:
             mine, theirs = named(mine, columns), named(theirs, others)
         return exp.select(
-            exp.alias_(count(mine, "c"), "consumer_rows"),
-            exp.alias_(count(theirs, "r"), "reference_rows"),
+            exp.alias_(read(mine, "consumer"), "consumer_rows"),
+            exp.alias_(read(theirs, "reference"), "reference_rows"),
         )
 
     names = [f"c{i}" for i in range(columns)]
-
-    def sql(form: str) -> exp.Expr:
-        return sqlglot.parse_one(form, dialect=dialect)
 
     def row(form: str) -> exp.Expr:
         return sql(f"ROW({', '.join(form.format(c) for c in names)})")
@@ -186,11 +237,7 @@ def count_query(
         keys += [sql(f"CASE WHEN TYPEOF({c}) = 'text' THEN HEX({c}) END") for c in names]
     elif dialect == "duckdb":
         keys = [sql(f"CASE WHEN {known.format(c)} THEN {c} END") for c in names]
-        text = (
-            "(TYPEOF({0}) = 'VARCHAR' "
-            "OR (STARTS_WITH(TYPEOF({0}), 'ENUM(') AND RIGHT(TYPEOF({0}), 1) = ')'))"
-        )
-        keys.append(row(f"CASE WHEN {text} THEN ENCODE(CAST({{0}} AS TEXT)) END"))
+        keys.append(row(f"CASE WHEN {_TEXT} THEN ENCODE(CAST({{0}} AS TEXT)) END"))
     elif dialect == "postgres":
         # one key for the row: a result has 1664 columns at most. JSONB compares two numbers by
         # their value and two texts by their bytes, and any row of it can be grouped
@@ -202,9 +249,20 @@ def count_query(
         # read on each side alone: beside a text of the other side, a list becomes a text. A row
         # that holds a NULL is no NULL, and IS NOT NULL of PostgreSQL says it is
         value = "{0} IS NOT NULL" if dialect == "duckdb" else "CAST({0} AS TEXT) IS NOT NULL"
-        held = " OR ".join(f"({value} AND NOT {known})".format(c) for c in names)
+        other = f"({value} AND NOT {known})"
+        if dialect == "duckdb":
+            other += f" OR {_INFINITE}"
+        held = " OR ".join(other.format(c) for c in names)
         others_held = exp.alias_(sql(f"CASE WHEN {held} THEN 1 ELSE 0 END"), "untold")
         keyed.append(exp.column("untold"))
+    ends: list[exp.Expr] = []
+    if dialect == "duckdb":
+        # read on each side alone too: beside a TIMESTAMP, a DATE becomes one. The
+        # column keeps its type and holds NULL there. The hash of the row reads each value
+        ends = [sql(f"CASE WHEN {_END} IS NULL THEN {{0}} END".format(c)) for c in names]
+        ends = [exp.alias_(end, c) for end, c in zip(ends, names, strict=True)]
+        ends += [exp.alias_(row(_END), "ends"), sql("HASH(t) AS whole")]
+        keyed += [exp.alias_(exp.column("ends"), f"k{len(keys)}"), exp.column("whole")]
 
     def rows(source: exp.Expr, beside: exp.Expr) -> exp.Select:
         # no row of the other side, but its types: two values that are one value in the common
@@ -212,7 +270,10 @@ def count_query(
         none = side(beside, "o").where(exp.false())
         own = named(source, columns)
         if others_held is not None:
-            own = exp.select(exp.Star(), others_held.copy()).from_(_wrapped(own, "t"))
+            read_alone = [*(end.copy() for end in ends or [exp.Star()]), others_held.copy()]
+            own = exp.select(*read_alone).from_(_wrapped(own, "t"))
+            if ends:
+                none = none.select(exp.Null(), exp.Null())
             none = none.select(exp.alias_(exp.Literal.number(0), "untold"))
         typed = exp.union(own, none, distinct=False)
         return exp.select(*(key.copy() for key in keyed)).from_(_wrapped(typed, "g"))
@@ -224,7 +285,7 @@ def count_query(
     # each side is read once
     consumer = _name("consumer", mine, theirs)
     reference = _name("reference", mine, theirs)
-    by = [f"k{i}" for i in range(len(keys))]
+    by = [f"k{i}" for i in range(len(keys) + bool(ends))]
 
     def unmatched(one: str, two: str, name: str) -> exp.Expr:
         only = exp.except_(grouped(one), grouped(two), distinct=True)
@@ -234,9 +295,13 @@ def count_query(
         rows = exp.select(exp.Star()).from_(table).where(exp.column("untold").eq(1))
         return count(rows, "u")
 
+    def held_rows(table: str) -> exp.Expr:
+        form = "COUNT(*) + 0 * COALESCE(MAX(whole), 0)" if ends else "COUNT(*)"
+        return exp.Subquery(this=exp.select(sql(form)).from_(table))
+
     query = exp.select(
-        exp.alias_(count(exp.select(exp.Star()).from_(consumer), "c"), "consumer_rows"),
-        exp.alias_(count(exp.select(exp.Star()).from_(reference), "r"), "reference_rows"),
+        exp.alias_(held_rows(consumer), "consumer_rows"),
+        exp.alias_(held_rows(reference), "reference_rows"),
         unmatched(consumer, reference, "consumer_unmatched"),
         unmatched(reference, consumer, "reference_unmatched"),
     )

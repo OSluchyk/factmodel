@@ -802,6 +802,181 @@ def test_a_value_of_another_type_is_not_told(
         assert (details[name] == harness.OTHER_TYPE) is (outcome == "error")
 
 
+TWO = "SELECT 1 AS x UNION ALL SELECT 2 AS x"
+JSONS = "(SELECT '1' AS txt UNION ALL SELECT 'bad' AS txt) AS s"
+WORDS = "(SELECT '1' AS txt UNION ALL SELECT 'n/a' AS txt) AS s"
+WORD = "(SELECT 'n/a' AS txt) AS s"
+NUMBER = "CAST(txt AS INTEGER)"
+# a side the engine rejects when it is run alone: in its only row, in a later one, in the second
+# column, in the order, behind a star
+REJECTED = {
+    "sqlite": {
+        "json": "SELECT json_extract('bad', '$.x') AS x",
+        "abs": "SELECT abs(-9223372036854775808) AS x",
+        "later": f"SELECT json_extract(txt, '$') AS x FROM {JSONS}",
+        "second": f"SELECT 1 AS x, json_extract(txt, '$') AS y FROM {JSONS}",
+        "order": f"SELECT 1 AS x FROM {JSONS} ORDER BY json_extract(txt, '$')",
+        "star": f"SELECT * FROM (SELECT json_extract(txt, '$') AS x FROM {JSONS}) AS q",
+        "table": "SELECT x FROM no_such_table",
+    },
+    "duckdb": {"list": f"SELECT [{NUMBER}] AS x FROM {WORDS}"},
+    "postgres": {"list": f"SELECT ARRAY[{NUMBER}] AS x FROM {WORDS}"},
+}
+for _dialect in ("duckdb", "postgres"):
+    REJECTED[_dialect] |= {
+        "cast": "SELECT CAST('n/a' AS INTEGER) AS x",
+        "cast-sub": f"SELECT {NUMBER} AS x FROM {WORD}",
+        "later": f"SELECT {NUMBER} AS x FROM {WORDS}",
+        "second": f"SELECT 1 AS x, {NUMBER} AS y FROM {WORDS}",
+        "order": f"SELECT 1 AS x FROM {WORDS} ORDER BY {NUMBER}",
+        "star": f"SELECT * FROM (SELECT {NUMBER} AS x FROM {WORDS}) AS q",
+        "table": "SELECT x FROM no_such_table",
+    }
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
+def test_a_side_the_engine_rejects_is_an_error(
+    tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A count of rows alone lets the engine leave the values out, and a side that cannot be run
+    would pass. A value that no column returns is no part of the side."""
+    reads: dict[str, tuple[str, str, str, str, bool]] = {}
+    for name, bad in REJECTED[dialect].items():
+        for mode in ("same_count", "same_rows"):
+            tag = f"{name}-{mode[5:]}"
+            reads |= {
+                f"{tag}-one": (mode, bad, ONE, "error", True),
+                f"{tag}-two": (mode, bad, TWO, "error", True),
+                f"{tag}-reference": (mode, TWO, bad, "error", True),
+                f"{tag}-both": (mode, bad, bad, "error", True),
+            }
+    rejected = set(reads)
+    if dialect != "sqlite":
+        hidden = f"SELECT x FROM (SELECT 1 AS x, {NUMBER} AS y FROM {WORD}) AS q"
+        reads["not-returned"] = ("same_count", hidden, ONE, "pass", True)
+        reads["number-and-text"] = ("same_count", ONE, "SELECT 'a' AS x", "pass", True)
+    reads["two-names"] = ("same_count", "SELECT 1 AS a, 2 AS a", ONE, "pass", True)
+    url = _engine(tmp_path, dialect)
+    root = _model(tmp_path, [])
+    _write_reads(root, reads, marked=False)
+    _source(root, dialect)
+    monkeypatch.setenv("FACT_DSN_ENGINE", url)
+    expected = {name: read[3] for name, read in reads.items()}
+    local, _ = _run(root)
+    assert {k: v["outcome"] for k, v in local["items"].items()} == expected
+    results = _output(root, dialect, url)
+    owner, details = _run(root, "--results", str(results))
+    assert {k: v["outcome"] for k, v in owner["items"].items()} == expected
+    lines = [json.loads(line) for line in results.read_text(encoding="utf-8").splitlines()]
+    assert {
+        x["item"] for x in lines if "item" in x and x.get("error") == "QUERY FAILED"
+    } == rejected
+    assert {details[name] for name in rejected} == {"no result"}
+
+
+def _dates(*values: str) -> str:
+    return " UNION ALL ".join(f"SELECT {value} AS x" for value in values)
+
+
+LAST, FIRST = "CAST('9999-12-31' AS DATE)", "CAST('0001-01-01' AS DATE)"
+END, NEG = "CAST('infinity' AS DATE)", "CAST('-infinity' AS DATE)"
+DAY_ONE = "CAST('2024-01-01' AS DATE)"
+T_LAST = "CAST('9999-12-31 23:59:59.999999' AS TIMESTAMP)"
+T_FIRST = "CAST('0001-01-01 00:00:00' AS TIMESTAMP)"
+T_END, T_NEG = "CAST('infinity' AS TIMESTAMP)", "CAST('-infinity' AS TIMESTAMP)"
+# an infinite value on DuckDB: two sides, the outcome of a local run, and that of the script
+INFINITE = {
+    "date-rep": (_dates(END, END, LAST), _dates(END, LAST, LAST), "pass", "pass"),
+    "date-same": (_dates(END, LAST), _dates(LAST, END), "pass", "pass"),
+    "date-one": (_dates(END), _dates(LAST), "pass", "pass"),
+    "date-all": (_dates(END, LAST), _dates(END, END), "pass", "pass"),
+    "date-fail": (_dates(END, END), _dates(DAY_ONE, END), "fail", "fail"),
+    "date-null": (_dates(END, END), _dates("NULL", END), "fail", "fail"),
+    "date-other-end": (_dates(END), _dates(NEG), "fail", "fail"),
+    "ts-rep": (_dates(T_END, T_END, T_LAST), _dates(T_END, T_LAST, T_LAST), "pass", "pass"),
+    "ts-one": (_dates(T_END), _dates(T_LAST), "pass", "pass"),
+    "neg-date-one": (_dates(NEG), _dates(FIRST), "pass", "pass"),
+    "neg-ts-one": (_dates(T_NEG), _dates(T_FIRST), "pass", "pass"),
+    "column": (f"SELECT x FROM ({_dates(END)}) AS d", _dates(LAST), "pass", "pass"),
+    "max": (f"SELECT MAX(x) AS x FROM ({_dates(END, DAY_ONE)}) AS d", _dates(LAST), "pass", "pass"),
+    "star": (f"SELECT * FROM ({_dates(END)}) AS d", _dates(LAST), "pass", "error"),
+    # a local run takes a date and its text as one value
+    "date-and-text": (_dates(LAST, END), _dates("'9999-12-31'", "'9999-12-31'"), "pass", "pass"),
+    "ts-and-text": (_dates(T_NEG), _dates("'0001-01-01 00:00:00'"), "pass", "pass"),
+    "date-and-word": (_dates(END), _dates("'infinity'"), "fail", "fail"),
+    "date-and-ts": (_dates(END), _dates(T_END), "fail", "fail"),
+    "date-and-midnight": (
+        _dates(END),
+        _dates("CAST('9999-12-31 00:00:00' AS TIMESTAMP)"),
+        "fail",
+        "fail",
+    ),
+    "date-and-last-ts": (_dates(END), _dates(T_LAST), "fail", "fail"),
+    "first-and-neg-ts": (_dates(FIRST), _dates(T_NEG), "fail", "fail"),
+    "seconds-and-ts": (
+        _dates("CAST('0001-01-01 00:00:00' AS TIMESTAMP_S)"),
+        _dates(T_FIRST),
+        "pass",
+        "pass",
+    ),
+    "seconds": (
+        _dates("CAST('infinity' AS TIMESTAMP_S)"),
+        _dates("CAST('9999-12-31 23:59:59' AS TIMESTAMP_S)"),
+        "fail",
+        "error",
+    ),
+}
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_an_infinite_date_is_the_value_a_local_run_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Python driver of DuckDB reads an infinite date as the last or the first date it has."""
+    url = _engine(tmp_path, "duckdb")
+    root = _model(tmp_path, [])
+    reads = {k: ("same_rows", v[0], v[1], "", True) for k, v in INFINITE.items()}
+    _write_reads(root, reads, marked=False)
+    _source(root, "duckdb")
+    monkeypatch.setenv("FACT_DSN_ENGINE", url)
+    local, _ = _run(root)
+    assert {k: v["outcome"] for k, v in local["items"].items()} == {
+        k: v[2] for k, v in INFINITE.items()
+    }
+    owner, details = _run(root, "--results", str(_output(root, "duckdb", url)))
+    assert {k: v["outcome"] for k, v in owner["items"].items()} == {
+        k: v[3] for k, v in INFINITE.items()
+    }
+    assert details["seconds"] == harness.OTHER_TYPE
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_a_date_the_driver_cannot_read_is_told_by_its_repeats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Python driver of PostgreSQL has no infinite date and none before the year 1, so a local
+    run is an error. The rows of the engine decide."""
+    old, new = "CAST('0044-03-15 BC' AS DATE)", "CAST('0044-03-15' AS DATE)"
+    reads = {
+        "repeats": ("same_rows", _dates(END, END, LAST), _dates(END, LAST, LAST), "fail", True),
+        "same": ("same_rows", _dates(END), _dates(END), "pass", True),
+        "old-repeats": ("same_rows", _dates(old, old, new), _dates(old, new, new), "fail", True),
+        "count": ("same_count", _dates(END), _dates(LAST), "pass", True),
+    }
+    url = _engine(tmp_path, "postgres")
+    root = _model(tmp_path, [])
+    _write_reads(root, reads, marked=False)
+    _source(root, "postgres")
+    monkeypatch.setenv("FACT_DSN_ENGINE", url)
+    local, _ = _run(root)
+    assert {v["outcome"] for v in local["items"].values()} == {"error"}
+    owner, _ = _run(root, "--results", str(_output(root, "postgres", url)))
+    assert {k: v["outcome"] for k, v in owner["items"].items()} == {
+        k: v[3] for k, v in reads.items()
+    }
+
+
 @pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
 def test_the_names_of_the_query_are_no_names_of_a_table(dialect: str) -> None:
     """A table with the name of a part of the query would be hidden by it, so each name is made

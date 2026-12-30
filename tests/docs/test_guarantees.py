@@ -79,6 +79,8 @@ REPEATED = "equivalence/test_repeated_reference.py"
 UNANSWERED = "gate/test_unanswered_repeat.py"
 OTHER_GRAIN = "gate/test_unanswered_grain.py"
 ONE_TO_ONE = "gate/test_contradicted_one_to_one.py"
+LEFT_OUT = "gate/test_one_to_one_left_out_rows.py"
+STRICT_JOINS = "model/test_strict_joins.py"
 DROPPED = "equivalence/test_dropped_reference.py"
 DROPPED_GRID = "equivalence/test_dropped_grid.py"
 NO_ROW = "equivalence/test_reference_read_no_row.py"
@@ -838,20 +840,30 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     ],
     (
         "That a join declared `one_to_one` meets at most one source row for each target row.",
-        "The gate compares this promise only with the counts of the `join_match` record "
-        "that speaks for the relationship (D-074). A relationship without usable counts is "
-        "not checked: a `not checked` line names it for a `reviewed` layer. Equal counts "
-        "pass and are no proof by themselves: two source rows and two target rows of one "
-        "key count the same, and each meets two. They prove the promise only when a "
-        "`fan_out` result on the same data shows at most one target row for each source row"
-        " (`max_fan_out <= 1` or `repeated_rows = 0`). A result that meets its bound only "
-        "by a positive `expected.repeated_rows` proves nothing here. A layer that is not "
-        "`reviewed` passes with counts that contradict it.",
-        "Run the `join_match` and `fan_out` probes of the relationship on the same data and"
-        " take both results in, and read `max_fan_out` or `repeated_rows` where the "
-        "relationship states `expected.repeated_rows`. `fact status` names each "
-        "`one_to_one` relationship that its counts contradict, of a draft too, and each one"
-        " of a layer that could not be compared.",
+        "The gate compares this promise only with the counts of the `join_match` record that "
+        "speaks for the relationship (D-074). A relationship without usable counts is not "
+        "checked: a `not checked` line names it for a `reviewed` layer. So is one whose join "
+        "may give a partner to a source row without a value in a field it compares, as "
+        "`(seat.until IS NULL OR seat.until > card.issued)` does: `source_rows` does not count "
+        "such a row, so the counts cannot show that it shares a target row (D-080). The gate "
+        "knows only one form of join that gives such a row no partner: conditions joined by "
+        "`AND`, where each one between the two ends is a plain comparison (`=`, `<>`, `<`, "
+        "`<=`, `>`, `>=`) of a field with a field. It reads the text alone, so the line stays "
+        "for a join that cannot be written so, such as a range with an open end, also where no "
+        "row is left out, and for a self-reference that states `first_period`, whose first rows"
+        " `source_rows` leaves out. A join in the plain form is compared, not proven. Equal "
+        "counts pass and are no proof by themselves: two source rows and two target rows of one"
+        " key count the same, and each meets two. They prove the promise only for a join in the"
+        " plain form, and only when a `fan_out` result on the same data shows at most one "
+        "target row for each source row (`max_fan_out <= 1` or `repeated_rows = 0`). A result "
+        "that meets its bound only by a positive `expected.repeated_rows` proves nothing here. "
+        "A layer that is not `reviewed` passes with counts that contradict it.",
+        "Run the `join_match` and `fan_out` probes of the relationship on the same data and "
+        "take both results in, and read `max_fan_out` or `repeated_rows` where the relationship"
+        " states `expected.repeated_rows`. `fact status` names each `one_to_one` relationship "
+        "that its counts contradict, of a draft too, and each one of a layer that could not be "
+        "compared. For a join that is not in the plain form, state the cardinality the rows "
+        "have, or write the join as plain comparisons where that says the same.",
     ): [
         f"{ONE_TO_ONE}::test_counts_that_cannot_be_compared_are_named_and_stop_nothing",
         f"{ONE_TO_ONE}::test_equal_counts_where_both_ends_repeat_pass",
@@ -859,6 +871,11 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{ONE_TO_ONE}::test_the_proof_says_at_most_one_and_not_exactly_one",
         f"{ONE_TO_ONE}::test_it_stops_no_true_declaration_and_equal_counts_prove_it_only_with_a_fan_out",
         f"{ONE_TO_ONE}::test_a_draft_is_not_stopped_and_fact_status_names_the_join",
+        f"{LEFT_OUT}::test_a_join_whose_counts_leave_a_partner_out_is_not_checked",
+        f"{LEFT_OUT}::test_a_strict_join_is_compared_and_gets_no_line",
+        f"{LEFT_OUT}::test_a_range_with_an_open_end_keeps_its_line",
+        f"{STRICT_JOINS}::test_plain_comparisons_of_fields_are_strict",
+        f"{STRICT_JOINS}::test_every_other_join_is_not",
     ],
     (
         "That the consumer's own SQL repeats no rows.",

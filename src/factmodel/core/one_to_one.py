@@ -1,17 +1,23 @@
 """Whether the counts of a ``one_to_one`` relationship contradict what it says of its source
-(D-074).
+(D-074, D-080).
 
 ``one_to_one`` promises at most one source row for a target row, and no probe measures that
 side. The ``join_match`` probe counts both ends of the join, and each source row with a partner
 meets a target row with a partner. So more matched source rows than matched target rows forces a
 target row that meets two source rows. The gate, ``fact status`` and ``fact migrate`` read this
 one rule; files only.
+
+``source_rows`` leaves out a source row without a value in a field the join compares. A join
+that may give such a row a partner hides it from the comparison, so counts that do not contradict
+the declaration say nothing about it (D-080).
 """
 
 from dataclasses import dataclass
 
 from factmodel.core import derived
+from factmodel.model import joins
 from factmodel.model.loader import Model
+from factmodel.model.types import Entity, Relationship
 from factmodel.probes.build import JOIN_COUNTS
 
 
@@ -38,7 +44,8 @@ def source_side(model: Model, ref: str) -> SourceSide | None:
     """The counts of the record that speaks for the ``join_match`` probe of the relationship
     (``derived.join_match``: D-033, D-039, D-041). None for a relationship that is not declared
     ``one_to_one``. Counts that contradict each other (D-049), a missing count and a target of
-    which no row was read (D-037) say nothing."""
+    which no row was read (D-037) say nothing, and nor do counts without a contradiction of a
+    join that may give a partner to a row they leave out (D-080)."""
     pair = model.relationships.get(ref)
     if pair is None or pair[1].cardinality != "one_to_one":
         return None
@@ -54,4 +61,27 @@ def source_side(model: Model, ref: str) -> SourceSide | None:
     source, left, right, target = (counts[key] or 0 for key in JOIN_COUNTS)
     if target == 0:
         return SourceSide(ref, unknown=f"{match.id} read no target row")
-    return SourceSide(ref, source - left, target - right)
+    side = SourceSide(ref, source - left, target - right)
+    if side.contradicted or _strict(model, *pair):
+        return side
+    return SourceSide(
+        ref,
+        unknown=(
+            "the join may give a partner to a source row without a value in a field it compares, "
+            f"and the counts of {match.id} leave such a row out, D-080"
+        ),
+    )
+
+
+def _strict(model: Model, source: Entity, rel: Relationship) -> bool:
+    """Whether the counts of ``join_match`` hold every source row that may find a partner. Read
+    from the text of the join; a self-reference that states ``first_period`` leaves out the rows
+    of the first period too (D-026)."""
+    if not isinstance(rel.join, str) or rel.is_target_set or rel.status is not None:
+        return False
+    target = rel.targets[0]
+    if rel.first_period is not None and target == source.id:
+        return False
+    ends = [source, *([model.entities[target]] if target in model.entities else [])]
+    fields = {(entity.id, f.address) for entity in ends for f in entity.fields}
+    return joins.strict(rel.join, source.id, target, fields)

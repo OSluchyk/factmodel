@@ -8,11 +8,12 @@ right operand the target row, as in the equality form.
 """
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 
 import sqlglot
 from sqlglot import TokenType, exp
-from sqlglot.errors import ParseError, TokenError
+from sqlglot.errors import ParseError, SqlglotError, TokenError
 
 from factmodel.model.same_code import joins_a_code_to_itself
 
@@ -264,6 +265,38 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
     if compared:
         return None
     return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
+
+
+_COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
+
+
+def strict(text: str, source: str, target: str, fields: Collection[tuple[str, str]]) -> bool:
+    """Whether a join is known to give no partner to a source row without a value in a field it
+    compares (D-080): each condition that reads both ends is one comparison, by ``=``, ``<>``,
+    ``<``, ``<=``, ``>`` or ``>=``, of a field with a field. A condition of one end may have any
+    form. False for every other join, for one that compares nothing and for a text that does not
+    read. ``fields`` holds the fields of both ends, as (entity, field address)."""
+    try:
+        parsed = parse(text)
+        if not parsed.expression and set(parsed.columns) <= set(fields):
+            return nothing_compared(text, source, target) is None
+        # a text of the equality form with a side that is no field (``LOWER(a.x)``) is read as SQL
+        if not set(_expression(text, "join").columns) <= set(fields):
+            return False
+        split = parts(text, source, target)
+    except (JoinError, SqlglotError, IndexError):  # IndexError: a text that holds no SQL
+        return False
+    other = [part for part in split.other if {source, target} <= _owner(part)]
+    if not (split.pairs or other) or not all(isinstance(part, _COMPARISONS) for part in other):
+        return False
+    operands = [*split.pairs, *((part.this, part.expression) for part in other)]
+    return all(_is_field(left) and _is_field(right) for left, right in operands)
+
+
+def _is_field(node: exp.Expr) -> bool:
+    """Whether an operand is one field, with nothing around it but parentheses."""
+    node = node.unnest()
+    return isinstance(node, exp.Column) and isinstance(node.this, exp.Identifier)
 
 
 def not_one_field(text: str, source: str, target: str) -> str | None:

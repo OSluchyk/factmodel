@@ -158,7 +158,7 @@ class OtherGrain:
 @dataclass(frozen=True)
 class OneToOne:
     """A relationship declared ``one_to_one`` whose ``join_match`` counts contradict it, or, for
-    one a layer reads, cannot be compared (``one_to_one.source_side``). Read from the files;
+    one a layer reads, cannot be compared (``one_to_one.source_side``, D-080). Read from the files;
     nothing is run. The gate fails a ``reviewed`` layer that reads a contradicted one (D-074)."""
 
     side: one_to_one.SourceSide

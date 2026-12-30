@@ -21,7 +21,7 @@ from factmodel import bench
 from factmodel.equivalence import by_role, harness
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import CorpusItem
-from factmodel.model.loader import Model, load_model
+from factmodel.model.loader import Model, inspect_model, load_model
 from factmodel.model.types import Layer
 from tests.equivalence.test_reference_without_its_picking_join import _cli
 from tests.equivalence.test_rows_that_meet_more_than_one import _link, _measure
@@ -61,6 +61,7 @@ OTHERWISE = (
 )
 KEPT = "current_person: it is read, and the query keeps rows that its current-row rule leaves out"
 CUR = "person AS current_person"
+EVERY_AS = "person AS person_version"
 OPEN = "current_person.valid_to IS NULL"
 ONLY = f"SELECT COUNT(current_person.sk) FROM {CUR}"
 SAME_PERSON = "visit.person_id = current_person.person_id"
@@ -1244,6 +1245,54 @@ def test_a_concept_and_a_measure_with_a_comment_are_used(tmp_path: Path) -> None
 def test_a_rule_that_is_a_comment_alone_is_not_read(tmp_path: Path, rule: str) -> None:
     found = tracing.trace(ONLY, *_with_rule(tmp_path, rule))
     assert found.rule_unverified == (f"current_person: {by_role.UNREAD_RULE}",)
+
+
+@pytest.mark.parametrize(
+    ("ours", "far"),
+    [
+        ("person_version.sk", "person.sk"),
+        ("person_version.sk", '"person".sk'),
+        ("person_version.sk", '"person"."sk"'),
+        ("ABS(person_version.sk)", "ABS(person.sk)"),
+        ("(person_version.sk)", "(person.sk)"),
+        ("CAST(person_version.sk AS INT)", "CAST(person.sk AS INT)"),
+    ],
+)
+@pytest.mark.parametrize(
+    "join",
+    [
+        "visit.person_sk =  {}",
+        "visit.person_sk = /* key */ {}",
+        "visit.person_sk =/* key */ {}",
+        "visit.person_sk = /* key */{}",
+        "visit.person_sk /* key */ = {}",
+        "/* key */ visit.person_sk = {}",
+        "visit.person_sk = {} /* key */",
+        "visit.person_sk = {} -- key",
+        "visit.person_sk = {}; -- key",
+    ],
+)
+def test_a_join_that_is_sql_stays_sql_without_its_comment(
+    tmp_path: Path, join: str, ours: str, far: str
+) -> None:
+    """The equality form takes a name as it stands, quotes and all. A join with a comment is no
+    such form, and does not become one when the comment is gone."""
+    to_stored = {"join": "visit.to-stored-version", "to": "person_version"}
+    root = _with_roles(tmp_path, EVERY, joins=[to_stored])
+
+    def edit(visit: dict[str, Any]) -> None:
+        (link,) = (r for r in visit["relationships"] if r["key"] == "to-stored-version")
+        link.update(join=join.format(far))
+
+    _change(root, VISIT, edit)
+    result = inspect_model(root)
+    assert not [i for i in result.issues if i.file.endswith("visit.yaml")]
+    model = result.model
+    query = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON visit.person_sk = {ours}"
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert (found.joins_as_declared, found.joins_otherwise) == (("visit.to-stored-version",), ())
+    why = "rows of visit without a row of person_version are not measured"
+    assert found.dropped == (f"visit.to-stored-version: {why}",)
 
 
 @pytest.mark.parametrize("name", ["per-son", "per--son"])

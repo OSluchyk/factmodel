@@ -1475,10 +1475,13 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
 
     def link(rel: Relationship) -> Relationship:
         join = rel.join
-        # the equality form is no SQL: an id in it may hold ``--``
-        if isinstance(join, str) and not join_text.EQUALITY.match(join):
-            return rel.model_copy(update={"join": _uncommented(join)})
-        return rel
+        # the equality form is no SQL: it takes a name as it stands, also one with ``--`` in it
+        if not isinstance(join, str) or join_text.EQUALITY.match(join):
+            return rel
+        bare = _uncommented(join)
+        if join_text.EQUALITY.match(bare):
+            bare = f" {bare}"  # read as the SQL it was, in which quotes and functions count
+        return rel.model_copy(update={"join": bare})
 
     entities = {
         name: entity.model_copy(update={"relationships": [link(r) for r in entity.relationships]})

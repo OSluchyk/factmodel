@@ -170,6 +170,34 @@ def _wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
     return exp.Subquery(this=inner, alias=exp.TableAlias(this=exp.to_identifier(alias)))
 
 
+# An engine works out as much of a query as the query around it needs, and in an order of its own:
+# inside another query it can leave out a value, a join or an order that fails when the side is run
+# alone, or read a value that a LIMIT leaves out. So on these engines each side is held first, by
+# its own SQL, and the rest of the query reads what is held
+_HOLDS = ("sqlite", "postgres")
+
+
+def _limited(source: exp.Expr) -> bool:
+    while isinstance(source, exp.Subquery) and not source.args.get("limit"):
+        source = source.this
+    return bool(source.args.get("limit"))
+
+
+def _held(source: exp.Expr, dialect: str) -> exp.Expr:
+    """The body of the WITH that holds a side. SQLite reads the values of the rows that a LIMIT
+    leaves out when it holds the query itself, and not when it holds the rows of one that has a
+    LIMIT around it. Without a LIMIT of its own, only the query itself is run as it is alone."""
+    if dialect != "sqlite" or not _limited(source):
+        return source.copy()
+    return exp.select(exp.Star()).from_(_wrapped(source, "v")).limit(exp.Literal.number(-1))
+
+
+def _hold(query: exp.Select, held: dict[str, exp.Expr], dialect: str) -> exp.Select:
+    for name, source in held.items():
+        query = query.with_(name, as_=_held(source, dialect), materialized=True)
+    return query
+
+
 def count_query(
     mine: exp.Expr, theirs: exp.Expr, mode: str = "same_rows", dialect: str = ""
 ) -> exp.Select:
@@ -183,8 +211,9 @@ def count_query(
     hold a value of a type not in ``_KNOWN``. Above 0, the two counts of unmatched rows prove
     nothing: they leave such a value out.
 
-    A side is counted by a query that reads each of its values: with ``COUNT(*)`` alone an engine
-    can leave the values out, and a side that fails when it is run would be counted."""
+    A side is counted by a query that reads each of its values: with ``COUNT(*)`` over the side
+    itself an engine can leave the values out, and a side that fails when it is run would be
+    counted. SQLite and PostgreSQL hold the side first (``_HOLDS``), DuckDB takes a hash of it."""
 
     def sql(form: str) -> exp.Expr:
         return sqlglot.parse_one(form, dialect=dialect)
@@ -196,13 +225,10 @@ def count_query(
     def read(source: exp.Expr, part: str) -> exp.Expr:
         # the name of the table stands for the whole row, so it is no name of a column
         name = _name(part, source)
-        if dialect == "postgres":
-            counted = sql(f"COUNT(CAST({name} AS TEXT))")
-        elif dialect == "duckdb":
-            counted = sql(f"COUNT(*) + 0 * COALESCE(MAX(HASH({name})), 0)")
-        else:
-            counted = sql("COUNT(*)")
-        return exp.Subquery(this=exp.select(counted).from_(_wrapped(source, name)))
+        form = (
+            f"COUNT(*) + 0 * COALESCE(MAX(HASH({name})), 0)" if dialect == "duckdb" else "COUNT(*)"
+        )
+        return exp.Subquery(this=exp.select(sql(form)).from_(_wrapped(source, name)))
 
     def side(source: exp.Expr, alias: str) -> exp.Select:
         # an operand of a set operation is a plain SELECT: a side that starts with WITH stays valid
@@ -211,36 +237,22 @@ def count_query(
     def named(source: exp.Expr, columns: int) -> exp.Expr:
         # no row, but a name for each column, and an error of the engine on another width
         head = exp.select(*(exp.alias_(exp.Null(), f"c{i}") for i in range(columns)))
-        if held:
-            head = head.select(exp.Null())  # the random bytes
         return exp.union(head.where(exp.false()), side(source, "s"), distinct=False)
 
     columns, others = width(mine, dialect), width(theirs, dialect)
-    # SQLite works out as much of a query as the query around it needs: it leaves out a value, a
-    # join or an order that nothing reads, and it can read a value that a LIMIT leaves out when the
-    # side is run alone. DISTINCT over each whole row has it run the side as it does alone, and
-    # 16 random bytes at the end of the row keep each row
     held: dict[str, exp.Expr] = {}
-    if dialect == "sqlite":
-        for part, source in (("held_consumer", mine), ("held_reference", theirs)):
-            whole = side(source, "v").select(exp.func("RANDOMBLOB", exp.Literal.number(16)))
-            held[_name(part, source)] = whole.distinct()
+    if dialect in _HOLDS:
+        held = {_name("held_consumer", mine): mine, _name("held_reference", theirs): theirs}
         mine, theirs = (exp.select(exp.Star()).from_(name) for name in held)
-
-    def with_held(query: exp.Select) -> exp.Select:
-        for name, source in held.items():
-            query = query.with_(name, as_=source.copy())
-        return query
 
     if mode != "same_rows" or columns is None or columns != others:
         if mode == "same_rows" and columns is not None and others is not None:
             mine, theirs = named(mine, columns), named(theirs, others)
-        return with_held(
-            exp.select(
-                exp.alias_(read(mine, "consumer"), "consumer_rows"),
-                exp.alias_(read(theirs, "reference"), "reference_rows"),
-            )
+        query = exp.select(
+            exp.alias_(read(mine, "consumer"), "consumer_rows"),
+            exp.alias_(read(theirs, "reference"), "reference_rows"),
         )
+        return _hold(query, held, dialect)
 
     names = [f"c{i}" for i in range(columns)]
 
@@ -321,14 +333,13 @@ def count_query(
         form = "COUNT(*) + 0 * COALESCE(MAX(whole), 0)" if ends else "COUNT(*)"
         return exp.Subquery(this=exp.select(sql(form)).from_(table))
 
-    query = with_held(
-        exp.select(
-            exp.alias_(held_rows(consumer), "consumer_rows"),
-            exp.alias_(held_rows(reference), "reference_rows"),
-            unmatched(consumer, reference, "consumer_unmatched"),
-            unmatched(reference, consumer, "reference_unmatched"),
-        )
+    query = exp.select(
+        exp.alias_(held_rows(consumer), "consumer_rows"),
+        exp.alias_(held_rows(reference), "reference_rows"),
+        unmatched(consumer, reference, "consumer_unmatched"),
+        unmatched(reference, consumer, "reference_unmatched"),
     )
+    query = _hold(query, held, dialect)
     if others_held is not None:
         both = exp.Add(this=untold(consumer), expression=untold(reference))
         query = query.select(exp.alias_(both, "untold_rows"))
@@ -394,20 +405,26 @@ def value_query(theirs: exp.Expr, dialect: str = "") -> exp.Select | None:
 
     None when no query can tell: elsewhere the place of a ``COUNT`` beside a ``*`` is not known."""
     counts = count_columns(theirs)
+    if dialect not in _CELLS and counts and theirs.is_star:
+        return None
+    columns = width(theirs, dialect)
+    selects = len(theirs.selects) if isinstance(theirs, exp.Query) else 0
+    held: dict[str, exp.Expr] = {}
+    if dialect in _HOLDS:
+        held = {_name("held_reference", theirs): theirs}
+        theirs = exp.select(exp.Star()).from_(next(iter(held)))
     if dialect in _CELLS:
         places = ", ".join(str(i + 1) for i in sorted(counts)) or "0"
         inner = sqlglot.parse_one(_CELLS[dialect].replace("{counts}", places), dialect=dialect)
         for table in list(inner.find_all(exp.Table)):
             if table.name == "v":
                 table.replace(_wrapped(theirs, "v"))
-        return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
-    if counts and theirs.is_star:
-        return None
+        query = exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
+        return _hold(query, held, dialect)
     rows: exp.Query = exp.select(exp.Star()).from_(_wrapped(theirs, "v"))
-    selects = theirs.selects if isinstance(theirs, exp.Query) else []
-    if counts or (selects and width(theirs, dialect) == len(selects)):
+    if counts or (selects and columns == selects):
         nothing = exp.select(
-            *(exp.Literal.number(0) if i in counts else exp.Null() for i in range(len(selects)))
+            *(exp.Literal.number(0) if i in counts else exp.Null() for i in range(selects))
         )
     else:
         one = exp.select(exp.alias_(exp.Literal.number(1), "one"))
@@ -417,7 +434,8 @@ def value_query(theirs: exp.Expr, dialect: str = "") -> exp.Select | None:
         )
     rows = exp.except_(rows, nothing, distinct=True)
     counted = exp.select(exp.Count(this=exp.Star())).from_(_wrapped(rows, "w"))
-    return exp.select(exp.alias_(exp.Subquery(this=counted), "reference_values"))
+    query = exp.select(exp.alias_(exp.Subquery(this=counted), "reference_values"))
+    return _hold(query, held, dialect)
 
 
 # Types that sqlglot reads as types with a fraction and writes for SQLite by a name SQLite does not

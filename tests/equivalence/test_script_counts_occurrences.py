@@ -866,6 +866,8 @@ def test_a_side_the_engine_rejects_is_an_error(
             f"{mode[5:]}-no-row": (mode, bad, f"{ONE} WHERE 1 = 0", "error", True),
         }
     rejected = set(reads)
+    # SQLite reads the row that a LIMIT inside the side leaves out: never a guess, an error
+    not_told = {"row-left-out-star-unsorted", "row-left-out-reference-unsorted"}
     if dialect != "sqlite":
         hidden = f"SELECT x FROM (SELECT 1 AS x, {NUMBER} AS y FROM {WORD}) AS q"
         reads["not-returned"] = ("same_count", hidden, ONE, "pass", True)
@@ -882,6 +884,7 @@ def test_a_side_the_engine_rejects_is_an_error(
             reads[f"row-left-out-{table}"] = ("same_count", top, ONE, "pass", True)
             reads[f"row-left-out-rows-{table}"] = ("same_rows", top, ONE, "pass", True)
             reads[f"row-left-out-star-{table}"] = ("same_count", star(top), ONE, "pass", True)
+            reads[f"row-left-out-reference-{table}"] = ("same_count", ONE, star(top), "pass", True)
     reads["two-names"] = ("same_count", "SELECT 1 AS a, 2 AS a", ONE, "pass", True)
     url = _engine(tmp_path, dialect)
     root = _model(tmp_path, [])
@@ -905,12 +908,122 @@ def test_a_side_the_engine_rejects_is_an_error(
     assert {k: v["outcome"] for k, v in local["items"].items()} == expected
     results = _output(root, dialect, url)
     owner, details = _run(root, "--results", str(results))
-    assert {k: v["outcome"] for k, v in owner["items"].items()} == expected
+    not_told &= set(reads)
+    told = expected | dict.fromkeys(not_told, "error")
+    assert {k: v["outcome"] for k, v in owner["items"].items()} == told
     lines = [json.loads(line) for line in results.read_text(encoding="utf-8").splitlines()]
     assert {
         x["item"] for x in lines if "item" in x and x.get("error") == "QUERY FAILED"
-    } == rejected
-    assert {details[name] for name in rejected} == {"no result"}
+    } == rejected | not_told
+    assert {details[name] for name in rejected | not_told} == {"no result"}
+
+
+# tables of the three engines: each row of ``one`` meets two rows of ``many``; ``txt`` holds a text
+# that no engine reads as a number (``READ``), in a row that a right query leaves out
+TABLES = (
+    "CREATE TABLE {s}one (i INTEGER, txt VARCHAR(9))",
+    "CREATE TABLE {s}many (i INTEGER, txt VARCHAR(9))",
+    "CREATE TABLE {s}kind (k INTEGER, is_number INTEGER)",
+    "INSERT INTO {s}one VALUES (1, '1'), (2, 'bad'), (3, '3')",
+    "INSERT INTO {s}many SELECT i, txt FROM {s}one",
+    "INSERT INTO {s}many SELECT i, txt FROM {s}one",
+    "INSERT INTO {s}kind VALUES (1, 1), (2, 0), (3, 1)",
+    "CREATE VIEW {s}numbers AS SELECT i, {read} AS n FROM {s}one",
+)
+READ = {
+    "sqlite": "ABS(JSON_EXTRACT(txt, '$'))",
+    "duckdb": "CAST(txt AS INTEGER)",
+    "postgres": "CAST(txt AS INTEGER)",
+}
+
+
+@contextmanager
+def _tables(url: str, dialect: str) -> Iterator[str]:
+    """``TABLES`` in the engine, and what stands before the name of each."""
+    from sqlalchemy import create_engine
+
+    schema = "" if dialect == "sqlite" else "script_sides."
+    engine = create_engine(url)
+    try:
+        with engine.begin() as conn:
+            if schema:
+                conn.exec_driver_sql("DROP SCHEMA IF EXISTS script_sides CASCADE")
+                conn.exec_driver_sql("CREATE SCHEMA script_sides")
+            for statement in TABLES:
+                conn.exec_driver_sql(statement.format(s=schema, read=READ[dialect]))
+            if dialect == "postgres":
+                conn.exec_driver_sql(
+                    "CREATE TABLE script_sides.big AS SELECT i, MOD(i, 7) AS k, "
+                    "CASE WHEN i = 2500 THEN 'bad' ELSE '1' END AS txt "
+                    "FROM GENERATE_SERIES(0, 4999) AS s(i)"
+                )
+                conn.exec_driver_sql("CREATE INDEX ON script_sides.big (i)")
+                conn.exec_driver_sql("ANALYZE script_sides.big")
+        engine.dispose()  # DuckDB has one process at a time
+        yield schema
+    finally:
+        if schema:
+            with engine.begin() as conn:
+                conn.exec_driver_sql("DROP SCHEMA IF EXISTS script_sides CASCADE")
+        engine.dispose()
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.xdist_group("script_sides")
+@pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
+def test_a_side_is_counted_as_it_runs_alone(
+    tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Inside another query an engine can leave out a join whose columns nothing reads, with the
+    rows it repeats and the condition that fails, or work out a value of a row that the side
+    leaves out."""
+    url = _engine(tmp_path, dialect)
+    root = _model(tmp_path, [])
+    read = READ[dialect]
+    b_read = read.replace("txt", "b.txt")
+    with _tables(url, dialect) as s:
+        each = f"SELECT i AS x FROM {s}one"
+        joined = f"SELECT a.i AS x FROM {s}one AS a {{0}} JOIN {s}many AS b ON b.i = a.i"
+        repeated, inner = joined.format("LEFT"), joined.format("INNER")
+        nulls = f"SELECT NULL AS x FROM {s}one AS a LEFT JOIN {s}many AS b ON b.i = a.i"
+        failing = f"{repeated} AND {b_read} > 0"
+        kinds = f"FROM {s}one AS b JOIN {s}kind AS q ON q.k = b.i WHERE q.is_number = 1"
+        met = f"SELECT v.n AS x FROM {s}kind AS q LEFT JOIN {s}numbers AS v ON v.i = q.k"
+        sides = {
+            "repeated": (repeated, each, "fail"),
+            "repeated-inner": (repeated, inner, "pass"),
+            "repeated-star": (star(repeated), inner, "pass"),
+            "repeated-with": (f"WITH w AS ({repeated}) SELECT x FROM w", each, "fail"),
+            "failing": (failing, each, "error"),
+            "failing-star": (star(failing), each, "error"),
+            "failing-view": (met, each, "error"),
+            "kinds": (f"SELECT {b_read} AS x {kinds}", f"{each} WHERE i <> 2", "pass"),
+        }
+        if dialect == "postgres":
+            sides["exists"] = (
+                f"SELECT EXISTS(SELECT 1 FROM {s}big AS z WHERE z.i = g.k "
+                f"AND CAST(z.txt AS INTEGER) < 9) AS x FROM {s}big AS g",
+                f"SELECT i AS x FROM {s}big",
+                "error",
+            )
+        reads = {}
+        for name, (one, two, outcome) in sides.items():
+            for mode in ("same_count", "same_rows"):
+                if "star" in name and mode == "same_rows" and outcome != "error":
+                    continue  # the SQL does not say how many columns there are
+                reads[f"{name}-{mode}"] = (mode, one, two, outcome, True)
+            reads[f"{name}-reference"] = ("same_count", two, one, outcome, True)
+        reads["repeated-nulls"] = ("same_count", each, nulls, "fail", False)
+        _write_reads(root, reads, marked=False)
+        _source(root, dialect)
+        monkeypatch.setenv("FACT_DSN_ENGINE", url)
+        expected = {name: read[3] for name, read in reads.items()}
+        local, _ = _run(root)
+        assert {k: v["outcome"] for k, v in local["items"].items()} == expected
+        results = _output(root, dialect, url)
+        owner, details = _run(root, "--results", str(results))
+    assert {k: v["outcome"] for k, v in owner["items"].items()} == expected
+    assert {details[k] for k, outcome in expected.items() if outcome == "error"} == {"no result"}
 
 
 def test_a_result_of_many_columns_is_compared_on_sqlite() -> None:
@@ -1050,7 +1163,7 @@ def test_the_names_of_the_query_are_no_names_of_a_table(dialect: str) -> None:
     sides = [sqlglot.parse_one(q) for q in ("SELECT COUNT(*) AS n FROM consumer", "VALUES (3)")]
     query = compare.count_query(sides[0], sides[1], "same_rows", dialect)
     names = {cte.alias for cte in query.find_all(sqlglot.exp.CTE)}
-    assert len(names) == (5 if dialect == "sqlite" else 3)
+    assert len(names) == (3 if dialect == "duckdb" else 4)
     assert all(
         re.fullmatch("(held_consumer|held_reference|consumer|reference|side)_[0-9a-f]{16}", name)
         for name in names
@@ -1064,12 +1177,17 @@ def test_the_output_is_read_by_the_dialect_of_its_script(tmp_path: Path, dialect
     names = ["ms-rows", "ms-reorder", "xw-cols-rows"]
     url = _engine(tmp_path, dialect)
     root = _model(tmp_path, names)
+    # the SQL of this one says how many columns it returns on PostgreSQL alone
+    if dialect == "postgres":
+        listed = "SELECT UNNEST(q.a) AS x FROM (SELECT ARRAY[1, 2] AS a) AS q"
+        _write_reads(root, {"unnest": ("same_rows", listed, listed, "", True)}, marked=False)
     results = _output(root, dialect, url)
     args = ["equivalence", "run", "--root", str(root), "--layer", LAYER, "--date", DAY]
     runner.invoke(app, [*args, "--results", str(results)])
     last = json.loads((root / harness.LAST_RUN).read_text(encoding="utf-8"))["layers"][LAYER]
     found = {k: v["outcome"] for k, v in last["items"].items()}
-    assert found == {name: ITEMS[name][3] for name in names}
+    expected = {name: ITEMS[name][3] for name in names}
+    assert found == expected | ({"unnest": "pass"} if dialect == "postgres" else {})
 
 
 def _write_reads(
@@ -1198,6 +1316,14 @@ def test_a_damaged_line_is_no_result(tmp_path: Path, name: str, more: dict[str, 
     _source(root, "sqlite")
     found = _by_hand(root, name, {"consumer_rows": 5, "reference_rows": 1} | more)
     assert found == ("error", "no result")
+
+
+def test_other_numbers_of_rows_decide_beside_a_value_that_is_not_told(tmp_path: Path) -> None:
+    root = _model(tmp_path, ["ms-rows"])
+    _source(root, "sqlite")
+    counts = {"consumer_rows": 3, "reference_rows": 2, "untold_rows": 5}
+    counts |= dict.fromkeys(harness.UNMATCHED, 0)
+    assert _by_hand(root, "ms-rows", counts)[0] == "fail"
 
 
 def test_the_script_prints_counts_only(tmp_path: Path) -> None:

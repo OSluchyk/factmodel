@@ -75,6 +75,8 @@ class Flat:
         select = scope.expression
         if not isinstance(select, exp.Select) or not _only(select, _PASSING):
             return False
+        if select.args.get("from_") is None:
+            return False  # one row of constants
         declared = {id(n) for w in select.args.get("windows") or [] for n in w.walk()}
         return not any(
             id(node) not in declared and _select_of(node) is select
@@ -99,7 +101,8 @@ class Flat:
             source = sources.get(alias)
             if source is None or alias in rows.aliases or holder.args.get("using"):
                 raise CannotTell
-            if holder.this.alias_column_names:  # y(a, b): other names for the columns
+            its_own = isinstance(source, exp.Table) or self.passes(source)
+            if its_own and holder.this.alias_column_names:  # y(a, b): other names for the columns
                 raise CannotTell
             # this join leaves the new side empty, a later one what stands before it
             left_out = outer | ({numbers[n]} if _side(holder) in ("LEFT", "FULL") else set())
@@ -223,9 +226,13 @@ def tests(node: exp.Expr) -> Iterator[exp.Expr]:
     """What a value depends on by a test: each comparison, and what a CASE or a FILTER asks. A
     COALESCE or NULLIF is one where it chooses a value an aggregate reads."""
     for found in node.find_all(exp.Predicate, exp.Not, exp.Connector, exp.If, exp.Case, exp.Filter):
-        if isinstance(found, exp.If | exp.Case):
-            if found.this is not None:
-                yield found.this
+        case = found.parent.this if isinstance(found.parent, exp.Case) else None
+        if isinstance(found, exp.If) and case is not None:  # CASE a WHEN b
+            yield exp.EQ(this=case.copy(), expression=found.this.copy())
+        elif isinstance(found, exp.If):
+            yield found.this
+        elif isinstance(found, exp.Case):
+            continue
         else:
             yield found.expression if isinstance(found, exp.Filter) else found
     for found in node.find_all(exp.Coalesce, exp.Nullif, exp.DecodeCase):

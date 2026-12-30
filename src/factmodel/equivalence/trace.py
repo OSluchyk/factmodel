@@ -1078,6 +1078,7 @@ class _FlatRows:
         self.pairs: list[tuple[Place, Place]] = []
         # (one, other): in each row where the first has a value, the second has the same
         self.same: list[tuple[Place, Place]] = []
+        self.same_or_empty: list[tuple[Place, Place]] = []  # the same, or no row of its table
         for condition in self.flat.conditions:
             if (found := self.pair(condition.node)) is None:
                 continue
@@ -1086,6 +1087,8 @@ class _FlatRows:
                 empty = [condition.join in self.flat.empty[alias] for alias, _ in (one, other)]
                 if condition.holds or empty == [True, False]:
                     self.same.append((one, other))
+                elif empty[1]:
+                    self.same_or_empty.append((one, other))
 
     def pair(self, node: exp.Expr) -> tuple[Place, Place] | None:
         """The columns of two tables of the query that a condition holds equal."""
@@ -1116,6 +1119,12 @@ class _FlatRows:
         """The columns, and those that have the same value in each row where these have one."""
         return _reached(places, self.same)
 
+    def with_held_or_empty(self, places: Iterable[Place]) -> set[Place]:
+        """Those of ``with_held``, and one step more: a column that an outer join may leave empty
+        has the same value or none, which is enough where a missing value is not added."""
+        found = self.with_held(places)
+        return found | {end for start, end in self.same_or_empty if start in found}
+
     def with_equals(self, places: Iterable[Place]) -> set[Place]:
         """The columns, and those any condition of the query compares them with as equal."""
         return _reached(places, [*self.pairs, *(pair[::-1] for pair in self.pairs)])
@@ -1139,18 +1148,19 @@ class _FlatRows:
             found.replace(found.this)
         return node
 
-    def keys_of(self, columns: Iterable[exp.Column]) -> set[Picked]:
+    def keys_of(self, columns: Iterable[exp.Column], or_empty: bool = False) -> set[Picked]:
         """The entities one row of which these columns may pick: by a field of a declared key or
         of the current-row rule, or by a column a condition holds equal to one. ``CannotTell``: a
         column the model does not know."""
         columns = self.of_the_model(columns)
+        equals = self.with_held_or_empty if or_empty else self.with_held
         found: set[Picked] = set()
         for column in columns:
             name = column.name.lower()
             whole: exp.Expr = column
             while isinstance(whole.parent, exp.Dot):
                 whole = whole.parent
-            for alias, path in self.with_held([self._place(whole) or (column.table, name)]):
+            for alias, path in equals([self._place(whole) or (column.table, name)]):
                 entity, parts = self.entities[alias] or "", set(path.split("."))
                 rule = self.rule_fields.get(entity, set())
                 if any(parts & key for key in self.key_fields.get(entity, ())):
@@ -1203,7 +1213,7 @@ class _FlatRows:
         constant, an IN of one, a BETWEEN of twice the same, or, for the key of the grain, ``=``
         a nested query."""
         constant, nested = self.held()
-        if self._holds_key(self.with_held([*constant, *nested]), self._grain(measure)):
+        if self._holds_key(self.with_held_or_empty([*constant, *nested]), self._grain(measure)):
             return True
         return self._holds_key(self.with_held(constant), lambda entity: self.keys[entity])
 
@@ -1415,7 +1425,11 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
     if any(True for part in kept for _ in _unknown_functions(part)):
         return set()
     parts = [*outputs, *group, *kept, *(c.node for c in flat.conditions), select.args.get("order")]
-    if any(p.find(exp.Window, exp.Distinct, exp.Parameter) for p in parts if p is not None):
+    if any(
+        p.find(exp.Window, exp.Distinct, exp.Parameter, exp.Placeholder)
+        for p in parts
+        if p is not None
+    ):
         return set()
     asked = [
         *(replace(c, node=rows.merged(c.node)) for c in flat.conditions),
@@ -1426,7 +1440,7 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
     if joins is None:
         return set()
     equal, cardinality = joins
-    read: set[Picked] = set()  # what the conditions and the groups may pick one row by
+    asked_of: list[exp.Column] = []  # what the conditions and the groups read
     chosen = [*group, *also]
     try:
         for condition in asked:
@@ -1437,10 +1451,11 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
                 continue
             if not _only_filters(rows, condition):
                 return set()
-            read |= rows.keys_of(_columns(condition.node))
+            asked_of += _columns(condition.node)
             if not isinstance(condition.node, exp.Coalesce | exp.Nullif):
                 chosen.append(condition.node)
-        read |= rows.keys_of(c for g in [*group, *also] for c in _columns(g))
+        asked_of += [c for g in [*group, *also] for c in _columns(g)]
+        read, of_values = rows.keys_of(asked_of), rows.keys_of(asked_of, or_empty=True)
     except CannotTell:
         return set()
     chosen_by = {(c.table, c.name.lower()) for n in chosen for c in _columns(n)}
@@ -1459,7 +1474,8 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
             return True
         # an average of one row of the grain, or of equal values, is right however often it stands
         own = {(c.table, c.name.lower()) for c in _columns(node)}
-        return any(not p.by_rule for p in read) or bool(own & chosen_by)
+        one_row = any(p.entity == grain and not p.by_rule for p in of_values)
+        return one_row or bool(own & chosen_by)
 
     query = flat.query(
         [o for o in outputs if o.find(exp.AggFunc, exp.Anonymous)],

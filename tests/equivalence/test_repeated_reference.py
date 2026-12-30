@@ -420,6 +420,7 @@ A_TOTAL = ("TOTAL(invoice.Total)", "none")
 A_RATIO = ("SUM(invoice.Total) / COUNT(DISTINCT invoice.CustomerId)", "none")
 OF_DISTINCT = ("SUM(DISTINCT invoice.Total)", "none")
 J = "FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId"
+FROM_LINES = "FROM invoice_line AS l LEFT JOIN invoice AS i ON i.InvoiceId = l.InvoiceId"
 LJ = "FROM invoice AS i LEFT JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId"
 PAIR = (
     "WHERE (l.InvoiceId, l.InvoiceLineId) IN "
@@ -561,6 +562,11 @@ OVER_DISTINCT = {
         f"SELECT CAST(i.BillingCountry AS TEXT), SUM(DISTINCT i.Total) {J} "
         "GROUP BY CAST(i.BillingCountry AS TEXT)",
     ),
+    "beside a CTE of one constant": (
+        SUM,
+        f"WITH p AS (SELECT '2024-01-01' AS d) {D} {J} CROSS JOIN p WHERE i.InvoiceDate >= p.d",
+    ),
+    "beside a row of values": (SUM, f"{D} {J} CROSS JOIN (VALUES (1)) AS z(o)"),
 }
 RIGHT_OVER_DISTINCT = {
     "G1": (
@@ -646,6 +652,14 @@ RIGHT_OVER_DISTINCT = {
     "each invoice, under the name of another column": (
         SUM,
         f"SELECT i.InvoiceId AS BillingCountry, SUM(DISTINCT i.Total) {J} GROUP BY BillingCountry",
+    ),
+    "one invoice, beside a CTE of one constant": (
+        SUM,
+        f"WITH p AS (SELECT 1 AS n) {D} {J} CROSS JOIN p WHERE i.InvoiceId = 1",
+    ),
+    "one invoice, by the lines an outer join keeps": (
+        SUM,
+        f"{D} {FROM_LINES} WHERE l.InvoiceId = 1",
     ),
 }
 PASSED_ON = {
@@ -737,6 +751,11 @@ PASSED_ON = {
     "by a cast with no name": (
         SUM,
         _of("CAST(c AS TEXT), SUM(b)", "GROUP BY CAST(c AS TEXT)"),
+    ),
+    "a CASE of a value": (SUM, _of("SUM(CASE c WHEN 'A' THEN b END)")),
+    "a group by a CASE of a value": (
+        SUM,
+        _of("CASE c WHEN 'A' THEN 1 ELSE 2 END, SUM(b)", "GROUP BY 1"),
     ),
 }
 # a line by its key, written in other ways
@@ -913,6 +932,16 @@ NOT_ONLY_REPEATED = {
         AVG,
         _of("id AS c, AVG(b)", "GROUP BY c"),
     ),
+    "P5 from the lines": (
+        AVG,
+        _cte(FROM_LINES, "AVG(b)", "i.Total AS b, l.InvoiceId AS id") + " WHERE id = 1",
+    ),
+    "each invoice on average, from the lines": (
+        AVG,
+        _cte(FROM_LINES, "id, AVG(b)", "i.Total AS b, l.InvoiceId AS id") + " GROUP BY id",
+    ),
+    "a line, by a CASE of its key": (SUM, _of("SUM(CASE line WHEN 1 THEN b END)")),
+    "above a parameter": (SUM, _of("SUM(b)", "WHERE price > :least")),
     "divided by about the lines": (SUM, _of("SUM(b) / APPROX_COUNT_DISTINCT(line)")),
     "P4 by an ordinal": (SUM, _of("'L-' || line AS key, SUM(b) AS value", "GROUP BY 1")),
     "P4 by an ordinal in parentheses": (SUM, _of("'L-' || line, SUM(b)", "GROUP BY (1)")),

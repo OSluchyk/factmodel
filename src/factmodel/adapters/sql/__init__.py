@@ -3,7 +3,9 @@
 Reads tables, views, columns, primary keys, unique constraints, foreign keys and comments
 with ``sqlalchemy.inspect``. When the engine's SQLAlchemy dialect cannot reflect (some
 third-party dialects send catalog queries the engine does not answer), the adapter reads the
-standard ``INFORMATION_SCHEMA`` views instead, the same rows the ``export`` adapter reads.
+standard ``INFORMATION_SCHEMA`` views instead, the same rows the ``export`` adapter reads. An
+object then has the type ``export`` gives its ``table_type``, and a ``table_type`` that ``export``
+does not know stops the read.
 The connection string comes only from the environment variable the source names in
 ``dsn_env``; it is never written to a file or a log. Whether constraints are enforced follows
 ``vocabulary:engine_enforces_foreign_keys``: the adapter does not read from the catalog whether a
@@ -37,6 +39,7 @@ from factmodel.adapters.export import (
     one_schema_each,
     standard_constraints,
     standard_fields,
+    standard_type,
 )
 from factmodel.adapters.types import element, type_class
 from factmodel.model.types import Snapshot, Source
@@ -270,14 +273,14 @@ def _standard_objects(engine: Any, enforced: bool) -> tuple[list[dict[str, Any]]
     objects = []
     for table in rows["TABLES"]:
         name = table["table_name"]
-        object_type = "view" if str(table["table_type"]).upper() == "VIEW" else "table"
+        object_type = standard_type(table)
         columns = [c for c in rows["COLUMNS"] if c["table_name"] == name]
         obj: dict[str, Any] = {
             "name": name,
             "object_type": object_type,
             "fields": standard_fields(columns),
         }
-        if object_type == "table":
+        if object_type != "view":
             constraints = standard_constraints(name, rows, enforced)
             if constraints:
                 obj["constraints"] = constraints

@@ -45,6 +45,7 @@ SAID = "adapters/test_held_or_said.py"
 WORDS = "adapters/test_names_that_are_words.py"
 MADE = "adapters/test_created_types.py"
 CATALOG = "adapters/test_catalog_types.py"
+KINDS = "adapters/test_standard_types.py"
 CHECKS = "adapters/test_words_named_by_checks_and_keys.py"
 
 # words of the page -> the tests that hold them
@@ -55,6 +56,13 @@ STATEMENTS: dict[str, list[str]] = {
     ],
     "an external table and a PostgreSQL foreign table are `external`": [
         f"{ITEMS}::test_the_kind_of_an_object_is_read"
+    ],
+    "it gives an object the type the `export` adapter gives its `table_type`": [
+        f"{KINDS}::test_every_kind_export_knows_has_the_same_type_on_both_paths",
+        f"{KINDS}::test_a_foreign_table_of_postgresql_is_external",
+    ],
+    "a `table_type` that `export` does not know stops the snapshot": [
+        f"{KINDS}::test_a_kind_export_refuses_stops_the_read_with_the_same_words"
     ],
     "the line of its own `CREATE` word": [
         f"{KEYS}::test_a_pin_carries_the_line_of_the_create_word",

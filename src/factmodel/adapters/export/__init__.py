@@ -159,6 +159,15 @@ def one_schema_each(tables: list[dict[str, Any]], hint: str) -> None:
         seen[name] = schema
 
 
+def standard_type(table: dict[str, Any]) -> str:
+    """The object type of a row of TABLES. A ``table_type`` the list does not hold stops the read:
+    a guess would be a wrong type that nobody sees."""
+    object_type = OBJECT_TYPES.get(str(table["table_type"]).upper())
+    if object_type is None:
+        raise AdapterError(f"unknown table_type {table['table_type']!r} for {table['table_name']}")
+    return object_type
+
+
 def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[str, Any]]:
     """Constraints from TABLE_CONSTRAINTS, KEY_COLUMN_USAGE and REFERENTIAL_CONSTRAINTS. A key's
     columns are paired by schema and name, as two schemas may hold a constraint of one name."""
@@ -257,9 +266,7 @@ def build(
     objects = []
     for table in rows["TABLES"]:
         name = table["table_name"]
-        object_type = OBJECT_TYPES.get(str(table["table_type"]).upper())
-        if object_type is None:
-            raise AdapterError(f"unknown table_type {table['table_type']!r} for {name}")
+        object_type = standard_type(table)
         columns = [c for c in rows["COLUMNS"] if c["table_name"] == name]
         obj: dict[str, Any] = {
             "name": name,

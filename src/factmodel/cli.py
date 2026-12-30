@@ -841,7 +841,8 @@ def probe_run(
 
 @probe_app.command("intake")
 def probe_intake(
-    results: Annotated[Path, typer.Argument(help="A results file (JSON lines).")],
+    # readable=False: typer would refuse a file without read permission with exit 2
+    results: Annotated[Path, typer.Argument(help="A results file (JSON lines).", readable=False)],
     root: RootOption = Path("."),
 ) -> None:
     """Turn probe results into evidence; cite in-range results, open findings for results out
@@ -945,7 +946,9 @@ def equivalence_run(
         str | None, typer.Option("--source", help="Source to run on; default: the layer's.")
     ] = None,
     results: Annotated[
-        Path | None, typer.Option("--results", help="Output of fact equivalence script.")
+        Path | None,
+        # readable=False: as in fact probe intake
+        typer.Option("--results", help="Output of fact equivalence script.", readable=False),
     ] = None,
     date: Annotated[str | None, typer.Option("--date", help="YYYY-MM-DD.")] = None,
     root: RootOption = Path("."),

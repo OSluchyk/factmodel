@@ -1,5 +1,6 @@
-"""``fact equivalence run --results`` on a file with a line it cannot use: one message with the
-file and the line, and nothing written. A row count of any size is a count."""
+"""``fact equivalence run --results`` on a file that cannot be opened or with a line it cannot
+use: one message with the file, and the line if there is one, and nothing written. A row count
+of any size is a count."""
 
 import json
 import re
@@ -12,6 +13,7 @@ from typer.testing import CliRunner, Result
 from factmodel.cli import app
 from factmodel.equivalence import harness
 from factmodel.model.loader import load_model
+from tests.probes.helpers import deny
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "chinook"
 LAYER = "customer-purchases"
@@ -140,3 +142,52 @@ def test_a_line_that_is_no_result_is_skipped(root: Path) -> None:
     second = _run(root, b"\n".join([*lines, b"[1]", b"7", b'{"other": 1}']))
     assert (second.exit_code, second.output) == (first.exit_code, first.output)
     assert _written(root) == before
+
+
+def _files(root: Path) -> dict[Path, bytes]:
+    """Every file under the root but the cache of the interpreter, which a run rewrites."""
+    return {
+        p.relative_to(root): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts
+    }
+
+
+def _not_opened(root: Path, given: Path, named: str, reason: str) -> None:
+    before = _files(root)
+    args = ["equivalence", "run", "--layer", LAYER, "--results", str(given)]
+    done = runner.invoke(app, [*args, "--root", str(root), "--date", DAY])
+    assert isinstance(done.exception, SystemExit), repr(done.exception)
+    assert done.exit_code == 1
+    assert done.stdout == ""
+    assert done.stderr == f"{named}: the results file cannot be opened ({reason})\n"
+    assert _files(root) == before
+
+
+def test_no_file_of_that_name(root: Path) -> None:
+    _not_opened(root, root.parent / "none.jsonl", "none.jsonl", "No such file or directory")
+
+
+def test_a_folder(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _not_opened(root, root, "chinook", "Is a directory")
+    monkeypatch.chdir(root.parent)
+    _not_opened(root, Path("."), ".", "Is a directory")  # a path without a last part
+
+
+def test_a_link_to_a_file_that_does_not_exist(root: Path) -> None:
+    link = root.parent / "r.jsonl"
+    link.symlink_to(root.parent / "gone.jsonl")
+    _not_opened(root, link, "r.jsonl", "No such file or directory")
+
+
+def test_a_path_below_a_file(root: Path) -> None:
+    file = root.parent / "r.jsonl"
+    file.write_bytes(_stamp(root))
+    _not_opened(root, file / "x.jsonl", "x.jsonl", "Not a directory")
+
+
+def test_a_file_that_the_user_may_not_read(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    file = root.parent / "r.jsonl"
+    file.write_bytes(_stamp(root))
+    deny(monkeypatch, file)
+    _not_opened(root, file, "r.jsonl", "Permission denied")

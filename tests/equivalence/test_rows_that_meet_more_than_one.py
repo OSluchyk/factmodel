@@ -563,7 +563,9 @@ def test_a_comment_on_the_join_changes_no_answer(tmp_path: Path, comment: str) -
     assert found == expected
 
 
-@pytest.mark.parametrize("end", ["", ";", "; /* open */", "; -- why", " /* open */"])
+@pytest.mark.parametrize(
+    "end", ["", ";", "; /* open */", "; -- why", " /* open */", "; /* open */;", ";; -- why"]
+)
 def test_the_join_is_as_declared_with_any_end(tmp_path: Path, end: str) -> None:
     model = _model(tmp_path)
     _change(model.root, "visit", lambda d: d["relationships"][0].update(join=RANGE + end))

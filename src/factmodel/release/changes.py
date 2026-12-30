@@ -150,7 +150,13 @@ def _shown(value: Any) -> str:
 
 def _same_sql(one: str, other: str, key: str) -> bool:
     if key == "join":
-        one, other = joins.without_ending(one), joins.without_ending(other)
+        heads = joins.without_ending(one), joins.without_ending(other)
+        if heads != (one, other):
+            if _columns(one, key) != _columns(other, key):
+                return False  # with an ending, SQL reads a field named ``x-1`` as ``x`` less 1
+            if heads[0] == heads[1]:
+                return True
+            one, other = heads
     try:
         return bool(sqlglot.parse_one(one) == sqlglot.parse_one(other))
     except (SqlglotError, RecursionError):

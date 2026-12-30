@@ -137,11 +137,20 @@ def test_the_exports_read_the_join_without_its_ending(tmp_path: Path, head: str)
     assert (text in other) == (head != GENRE[1])
 
 
-def test_quoted_names_are_the_two_fields_of_an_equality(tmp_path: Path) -> None:
-    head = 'track."GenreId"=genre."GenreId"'
+@pytest.mark.parametrize(
+    ("head", "exported"),
+    [
+        ('track."GenreId"=genre."GenreId"', True),
+        ('"track"."GenreId"="genre"."GenreId"', False),
+        ("track.GenreId = genre.GenreId /* k */", False),
+    ],
+)
+def test_the_dbt_export_reads_the_two_fields_as_without_the_ending(
+    tmp_path: Path, head: str, exported: bool
+) -> None:
     models = [_model(tmp_path / str(i), GENRE, head + e) for i, e in enumerate(["", ";", "; -- c"])]
     want, *found = (dbt.export(load_model(root), LAYER) for root in models)
-    assert not [w for w in want.warnings if "track.to-genre" in w]
+    assert exported is not any("track.to-genre" in w for w in want.warnings)
     assert found == [want, want]
 
 

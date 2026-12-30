@@ -28,7 +28,14 @@ def test_an_expression_is_read_without_its_ending(head: str, ending: str) -> Non
 
 
 @pytest.mark.parametrize(
-    "head", ["a.x = b.y", "a.x.y = b.z", "a.x-y = b.z", "a.x = b.y AND a.k = b.k AND a.m = b.n"]
+    "head",
+    [
+        "a.x = b.y",
+        "a.x.y = b.z",
+        "a.x.y = b.pct(90)",
+        "a.x-y = b.z",
+        "a.x = b.y AND a.k = b.k AND a.m = b.n",
+    ],
 )
 def test_the_equality_form_is_read_without_its_ending(head: str) -> None:
     for ending in ("; -- c", " ;", "; ;"):
@@ -68,6 +75,8 @@ def test_a_role_takes_the_join_without_its_ending(head: str) -> None:
         return roles._between(rel, "a", "near", "far")
 
     assert between(head + "; -- c") == between(head)
+    # an expression loses an ending with no comment, as it did before
+    assert between(f"{FILTERED}; ;") == between(FILTERED)
 
 
 @pytest.mark.parametrize("head", ["LOWER(a.x) = LOWER(b.y)", 'a."x" = b."y"', "a.x+1=b.y"])
@@ -93,5 +102,11 @@ def test_the_changes_of_a_release_read_the_join_without_its_ending() -> None:
     assert changes._join_refs("a.k", of_set) == {("a", "x.y"), ("b", "z")}
     (found,) = changes._keys("l", "join a.k", {"join": FILTERED}, {"join": f"{FILTERED}; -- c"})
     assert (found.kind, found.what) == (changes.TEXT, "join: other text, same expression")
+    (found,) = changes._keys(
+        "l", "join a.k", {"join": "a.select.y = b.z"}, {"join": "a.select.y = b.z ;"}
+    )
+    assert found.kind == changes.TEXT
+    (found,) = changes._keys("l", "join a.k", {"join": "a.x-1 = b.y"}, {"join": "a.x-1 = b.y ;"})
+    assert found.kind == changes.MEANING
     (found,) = changes._keys("l", "join a.k", {"join": FILTERED}, {"join": TWO[0]})
     assert found.kind == changes.MEANING

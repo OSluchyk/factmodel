@@ -74,13 +74,16 @@ def renamed(text: str, source: str, target: str, near: str, far: str) -> str:
 
 def two_fields(conditions: list[exp.Expr]) -> tuple[tuple[str, str], ...] | None:
     """The (entity, field) of both sides where the conditions are one equality of two fields, a
-    quoted name with its quotes, as ``parse`` gives the equality form; None for any other."""
+    quoted name with its quotes, as ``parse`` gives the equality form; None for any other, and
+    for one with a comment in it, which is no equality form either."""
     if len(conditions) != 1 or not isinstance(both := conditions[0], exp.EQ):
+        return None
+    if both.sql() != both.sql(comments=False):
         return None
     sides = (both.this, both.expression)
     if not all(isinstance(side, exp.Column) and side.table for side in sides):
         return None
-    return tuple((side.table, side.this.sql(comments=False)) for side in sides)
+    return tuple((side.args["table"].sql(), side.this.sql()) for side in sides)
 
 
 def parse(text: str, what: str = "join") -> Join:
@@ -105,9 +108,10 @@ def _equality(text: str) -> Join:
 
 def _of_head(head: str) -> Join:
     """The join that had an ending. A text that looks like the equality form is in it when SQL
-    reads the same fields, or does not read it, as with most nested fields. Otherwise it is
-    the expression that SQL reads (``LOWER(a.x) = LOWER(b.y)``, ``a.x+1 = b.y``), also where a
-    field has such a name (``a.x-1``, ``a.pct(90)``): the text alone does not tell them apart."""
+    reads the same fields, or does not read it, as with most nested fields; a text with a call
+    or a quote in it must read. Otherwise it is the expression that SQL reads
+    (``LOWER(a.x) = LOWER(b.y)``, ``a.x+1 = b.y``), also where a field has such a name (``a.x-1``,
+    ``a.pct(90)``): the text alone does not tell them apart."""
     plain = _equality(head) if EQUALITY.match(head) else None
     try:
         read = _expression(head, "join")

@@ -1122,6 +1122,14 @@ LIMITS = {
     "filter": (WITHIN.replace("ORDER", "WHERE json_valid(txt) ORDER"), ONE, "pass", "pass"),
     "read": (WITHIN.replace("LIMIT 1", "LIMIT 2"), ONE, "error", "error"),
     "outermost-read": (TOP.replace("LIMIT 1", "LIMIT 2"), ONE, "error", "error"),
+    # SQLite reads the name of a view as its query in a subquery
+    "view": ("SELECT x FROM top1", ONE, "pass", "error"),
+    "view-right": (ONE, "SELECT x FROM top1", "pass", "error"),
+    "view-other": ("SELECT x FROM top1", "SELECT 2 AS x", "fail", "error"),
+    "view-of-view": ("SELECT x FROM vv", ONE, "pass", "error"),
+    "view-filter": ("SELECT x FROM top1f", ONE, "pass", "pass"),
+    "view-outermost": ("SELECT x FROM allx ORDER BY i LIMIT 1", ONE, "pass", "pass"),
+    "view-read": ("SELECT x FROM top2", ONE, "error", "error"),
     # a column that starts as REAL makes each whole number one, and the rows repeat all the same
     "real": (TENS.format(20), TENS.format(10), "fail", "fail"),
     "large": (LARGE.format("0.5 AS x", 1), LARGE.format("0.5 AS x", 2), "fail", "fail"),
@@ -1141,6 +1149,10 @@ def test_a_limit_inside_a_side_is_never_a_guess_on_sqlite(
             "CREATE TABLE r (a REAL); INSERT INTO r VALUES (0.5);"
             "CREATE TABLE b (id INTEGER, i INTEGER);"
             "INSERT INTO b VALUES (1, 9007199254740993), (2, 9007199254740992);"
+            f"CREATE VIEW top1 AS {TOP}; CREATE VIEW vv AS SELECT x FROM top1;"
+            f"CREATE VIEW top2 AS {TOP.replace('LIMIT 1', 'LIMIT 2')};"
+            f"CREATE VIEW top1f AS {TOP.replace('ORDER', 'WHERE json_valid(txt) ORDER')};"
+            "CREATE VIEW allx AS SELECT i, LENGTH(json_extract(txt, '$')) AS x FROM t1;"
         )
     _source(root, "sqlite")
     url = _engine(tmp_path, "sqlite")

@@ -1483,9 +1483,9 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
         if bare == join:
             return rel
         # SQL with the comment, so SQL without it: the space keeps the text out of the equality
-        # form, which would take a quoted name or a call such as ``pct(90)`` for a field. A second
-        # ``;``, with the comment between the two or after them, would be a second statement
-        return rel.model_copy(update={"join": f" {bare.rstrip('; ')}"})
+        # form, which would take a quoted name or a call such as ``pct(90)`` for a field. The
+        # ``;`` at its end goes: beside another one it would be a second statement
+        return rel.model_copy(update={"join": " " + re.sub(r"\s*;$", "", bare)})
 
     entities = {
         name: entity.model_copy(update={"relationships": [link(r) for r in entity.relationships]})

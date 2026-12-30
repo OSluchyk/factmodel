@@ -446,6 +446,8 @@ def test_a_condition_on_the_target_alone_for_a_role(tmp_path: Path, name: str) -
         (GENRE.replace("= ", "=  ", 1), False),
         (f"{GENRE}; /* c */", False),
         (GENRE.replace("= ", "= /* key */ ", 1), False),
+        (f"{GENRE}; /* c */;", False),
+        (f"{GENRE};\t; -- c", False),
     ],
     ids=[
         "equality form",
@@ -453,6 +455,8 @@ def test_a_condition_on_the_target_alone_for_a_role(tmp_path: Path, name: str) -
         "two spaces",
         "block after ;",
         "block before the key",
+        "block between two ;",
+        "line comment after two ;",
     ],
 )
 def test_a_condition_on_the_target_alone_is_seen_in_sql(

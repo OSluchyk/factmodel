@@ -11,7 +11,7 @@ extra files its engine has; engines without a flavour use ``generic``. Whether a
 is the engine's value: the views do not say whether it was switched off (D-028).
 
 The files may carry a catalog column (``table_catalog``, ``constraint_catalog``), and the printed
-queries select it. A snapshot names an object without its catalog, so the read keeps one. The
+queries of every flavour but BigQuery select it. A snapshot names an object without its catalog, so the read keeps one. The
 catalogs of an export are those that ``TABLES`` and ``COLUMNS`` name in the schema that is read;
 the key views are not asked, as an engine may write another name there. A location such as
 ``db.s`` names the catalog ``db``: rows of the other catalogs are left out, and an export that
@@ -33,7 +33,7 @@ TEMPORARY``): it belongs to a session, not to the catalog. Export again from a s
 no temporary table. Or take its row out of ``TABLES``, with its rows in the other views and the
 foreign keys to it: a key left there can name a table the snapshot does not hold, or a wrong one.
 DuckDB lists temporary objects under a catalog of their own, ``temp``: a location that names
-another catalog leaves them out, and without one they are a second catalog.
+another catalog leaves them out, and beside a table of the same schema they are a second catalog.
 
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
@@ -124,7 +124,7 @@ def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
             if not isinstance(data, list):
                 raise AdapterError(f"{path}: expected a JSON array of rows")
         else:
-            # a byte order mark, as Excel writes it, would hide the first column
+            # a byte order mark, as in "CSV UTF-8" of Excel, would hide the first column
             with path.open(newline="", encoding="utf-8-sig") as handle:
                 data = list(csv.DictReader(handle))
         rows[view] = [{str(k).lower(): v for k, v in row.items()} for row in data]

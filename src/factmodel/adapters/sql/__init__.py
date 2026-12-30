@@ -1,11 +1,14 @@
 """The ``sql`` adapter: live reflection through SQLAlchemy 2, any engine with a dialect.
 
 Reads tables, views, columns, primary keys, unique constraints, foreign keys and comments
-with ``sqlalchemy.inspect``. When the engine's SQLAlchemy dialect cannot reflect (some
+with ``sqlalchemy.inspect``. Where the dialect lists them, as PostgreSQL's does, a materialized
+view of the live engine is a ``materialized_view`` and a foreign table is ``external``; a dialect
+that has no such list gives none. When the engine's SQLAlchemy dialect cannot reflect (some
 third-party dialects send catalog queries the engine does not answer), the adapter reads the
-standard ``INFORMATION_SCHEMA`` views instead, the same rows the ``export`` adapter reads. An
-object then has the type ``export`` gives its ``table_type``, and a ``table_type`` that ``export``
-does not know stops the read.
+standard ``INFORMATION_SCHEMA`` views instead, the same rows the ``export`` adapter reads.
+Those views must list one catalog: a session that lists more stops with one line. An object
+then has the type ``export`` gives its ``table_type``, and a ``table_type`` that ``export`` does
+not know stops the read.
 The connection string comes only from the environment variable the source names in
 ``dsn_env``; it is never written to a file or a log. Whether constraints are enforced follows
 ``vocabulary:engine_enforces_foreign_keys``: the adapter does not read from the catalog whether a
@@ -249,7 +252,52 @@ def _object(insp: Any, name: str, object_type: str, enforced: bool) -> dict[str,
     return obj
 
 
+# the calls of an inspector that list names, and the type of an object each one gives. A name in
+# two lists is held once, with the type of the later one.
+LISTS = (
+    ("get_table_names", "table"),
+    ("get_view_names", "view"),
+    ("get_foreign_table_names", "external"),
+    ("get_materialized_view_names", "materialized_view"),
+)
+# not every dialect has these: one that does not answer has no such object
+OPTIONAL_LISTS = ("get_foreign_table_names", "get_materialized_view_names")
+
+
+def _listed(insp: Any) -> dict[str, str]:
+    """The type of each object the inspector lists, by name."""
+    types: dict[str, str] = {}
+    for call, object_type in LISTS:
+        if call in OPTIONAL_LISTS and not hasattr(insp, call):
+            continue
+        try:
+            names = getattr(insp, call)()
+        except NotImplementedError:
+            if call in OPTIONAL_LISTS:
+                continue
+            raise
+        types.update(dict.fromkeys(names, object_type))
+    return types
+
+
 SYSTEM_SCHEMAS = ("information_schema", "pg_catalog")
+
+
+def _one_catalog(rows: Mapping[str, list[dict[str, Any]]]) -> None:
+    """A snapshot names an object without its catalog, and keys are paired by schema and name:
+    rows of two or more catalogs stop with one line, also when no name repeats. A row that names no
+    catalog is no second one. The key views are not asked: an engine may write another name
+    there for the same database."""
+    named = {
+        str(row.get("table_catalog") or "") for view in ("TABLES", "COLUMNS") for row in rows[view]
+    }
+    catalogs = sorted(named - {""})
+    if len(catalogs) > 1:
+        raise AdapterError(
+            f"the standard views list {len(catalogs)} catalogs "
+            f"({', '.join(repr(c) for c in catalogs)}); a snapshot names an object without its "
+            "catalog, so a source reads one catalog: connect with a session that lists one of them"
+        )
 
 
 def _standard_objects(engine: Any, enforced: bool) -> tuple[list[dict[str, Any]], list[str]]:
@@ -269,6 +317,7 @@ def _standard_objects(engine: Any, enforced: bool) -> tuple[list[dict[str, Any]]
                 continue
             items = [{str(k).lower(): v for k, v in r.items()} for r in result.mappings()]
             rows[view] = [r for r in items if r.get("table_schema") not in SYSTEM_SCHEMAS]
+    _one_catalog(rows)
     one_schema_each(rows["TABLES"], "connect as a user that sees one of them")
     objects = []
     for table in rows["TABLES"]:
@@ -323,9 +372,10 @@ class SqlAdapter:
             try:
                 insp = inspect(engine)
                 _keep_uuid_names(engine)
-                tables, views = insp.get_table_names(), insp.get_view_names()
-                objects = [_object(insp, t, "table", enforced) for t in sorted(tables)]
-                objects += [_object(insp, v, "view", enforced) for v in sorted(views)]
+                objects = [
+                    _object(insp, name, object_type, enforced)
+                    for name, object_type in sorted(_listed(insp).items())
+                ]
                 lost: list[str] = []
             except (SQLAlchemyError, NotImplementedError):
                 try:

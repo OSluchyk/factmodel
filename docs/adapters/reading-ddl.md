@@ -22,7 +22,7 @@ Read the lines the command prints, then sections 2 and 5 of this page: they say 
 
 ## 1. What a snapshot holds
 
-- **Objects.** `CREATE TABLE` gives a `table` and `CREATE VIEW` a `view`. A materialized view is a `materialized_view`; an external table and a PostgreSQL foreign table are `external`. Where the `sql` adapter reads the standard views, it gives an object the type the `export` adapter gives its `table_type`, and a `table_type` that `export` does not know stops the snapshot.
+- **Objects.** `CREATE TABLE` gives a `table` and `CREATE VIEW` a `view`. A materialized view is a `materialized_view`; an external table and a PostgreSQL foreign table are `external`. The `sql` adapter gives a materialized view of the live engine as `materialized_view` and a foreign table as `external` too. Where the `sql` adapter reads the standard views, it gives an object the type the `export` adapter gives its `table_type`, and a `table_type` that `export` does not know stops the snapshot.
 - **A place.** The pin of an object is `<source>@<commit>:<path>:<line>`, the line of its own `CREATE` word; a read of the working tree has the file's blob hash in place of the commit. `extensions.files` lists every file read with its blob hash.
 - **Columns of a table.** `type` is the text the file writes, case kept (`NVARCHAR(40)` stays so), and `type_class` is its neutral class. A column with no type is `UNKNOWN`. An array holds its element's type and `repeated: true`. A `STRUCT` is one column; its inner fields are not listed.
 - **Types the files create.** A column of a type that a file of the source creates has the class of that type, and its `type` stays the name the file writes. An alias or a domain has the class of its base type: T-SQL `CREATE TYPE [Name] FROM nvarchar(50)` gives `text`, DuckDB `CREATE TYPE m AS DECIMAL(10,2)` and PostgreSQL `CREATE DOMAIN d AS numeric(10,2)` give `decimal`. An enum is `text`, the class the `sql` adapter gives the live engine's `ENUM`; a composite, an object type, a collection or a range is `other`. The type counts in any file, before or after the table, and is found by its name without its schema, as an object is. It wins over a type sqlglot knows by that name: DuckDB `CREATE TYPE uint AS ENUM (...)` gives `text`, not `integer`. In PostgreSQL a type of `pg_catalog` wins, as the server decides: a column of type `money` is the built-in `money` (`decimal`) even when the files create a type `money`; `public.money` is the type the files create. A built-in type written with the schema `pg_catalog` is read as the name without it: `pg_catalog.int4` gives `integer` and `pg_catalog.money` gives `decimal`, as `int4` and `money` do, and neither is listed under `types_not_known`; `pg_catalog.char` is the one-byte type `"char"`, as the server reads it. A name that is no type of `pg_catalog` (`pg_catalog.integer`, `pg_catalog.ltree`) stays `other` and is listed. Only PostgreSQL reads a schema on a built-in type this way.
@@ -35,7 +35,7 @@ Read the lines the command prints, then sections 2 and 5 of this page: they say 
 
 ## 2. What it says it did not hold
 
-A snapshot that lost something still ends with exit code 0. What was lost is listed under `extensions`, and `fact snapshot` prints one line for each list. A list that would be empty is not written.
+A snapshot that lost something still ends with exit code 0, as long as it holds one table or view (section 3). What was lost is listed under `extensions`, and `fact snapshot` prints one line for each list. A list that would be empty is not written.
 
 | List | An entry | The line, for two entries | Written by |
 | --- | --- | --- | --- |
@@ -83,6 +83,9 @@ The command prints one message, exits with code 1 and writes no snapshot. The pl
 | A dialect sqlglot does not know | `dialect 'nope' is not one sqlglot knows; set dialect on the source to one it does` |
 | `location` is a folder inside the repository, at a commit | `location is a folder inside the repository <repository>; set location to <repository> and put the folder in include` |
 | A revision that does not exist | `git rev-parse --verify nope^{commit} failed: fatal: Needed a single revision` |
+| The files create no table and no view that is held | `source 'shop-ddl': the read holds no object, neither a table nor a view; no snapshot was written and current_pin is kept. Usual causes: a wrong address or schema, or a user without rights` |
+
+When the files create no table and no view and hold statements that were not read, a second line names these statements, at most ten: `1 statement was not read: ddl/shop.sql:1`.
 
 ## 4. What it passes over without a word
 

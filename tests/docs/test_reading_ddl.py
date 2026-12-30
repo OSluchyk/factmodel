@@ -45,6 +45,7 @@ SAID = "adapters/test_held_or_said.py"
 WORDS = "adapters/test_names_that_are_words.py"
 MADE = "adapters/test_created_types.py"
 CATALOG = "adapters/test_catalog_types.py"
+LIVE = "adapters/test_live_materialized_views.py"
 KINDS = "adapters/test_standard_types.py"
 CHECKS = "adapters/test_words_named_by_checks_and_keys.py"
 
@@ -56,6 +57,11 @@ STATEMENTS: dict[str, list[str]] = {
     ],
     "an external table and a PostgreSQL foreign table are `external`": [
         f"{ITEMS}::test_the_kind_of_an_object_is_read"
+    ],
+    "The `sql` adapter gives a materialized view of the live engine as `materialized_view` "
+    "and a foreign table as `external` too": [
+        f"{LIVE}::test_a_materialized_view_is_an_object_of_its_own_type",
+        f"{LIVE}::test_a_foreign_table_is_external",
     ],
     "it gives an object the type the `export` adapter gives its `table_type`": [
         f"{KINDS}::test_every_kind_export_knows_has_the_same_type_on_both_paths",
@@ -301,8 +307,12 @@ STATEMENTS: dict[str, list[str]] = {
             "A dialect sqlglot does not know",
             "`location` is a folder inside the repository, at a commit",
             "A revision that does not exist",
+            "The files create no table and no view that is held",
         )
     },
+    "a second line names these statements, at most ten": [
+        "adapters/test_snapshot_with_no_object.py::test_a_git_source_whose_files_create_nothing"
+    ],
     "A string, a quoted name or a comment that is never closed": [
         f"{HERE}::test_each_message_that_stops_a_snapshot_is_the_one_the_page_gives",
         f"{HERE}::test_a_quoted_name_or_a_comment_that_is_never_closed_stops",
@@ -630,7 +640,7 @@ def test_every_item_and_row_of_the_page_names_a_test_that_exists() -> None:
         if line.startswith("- ")
         or (line.startswith("| ") and not line.startswith(("| ---", "| List", "| Cause", "| In ")))
     ]
-    assert len(lines) == 10 + 6 + 15 + 13 + 12 + 19 + 4
+    assert len(lines) == 10 + 6 + 15 + 14 + 12 + 19 + 4
     for line in lines:
         assert line in limits or any(words in line for words in STATEMENTS), f"no test for: {line}"
 
@@ -817,6 +827,7 @@ STOPS: list[tuple[dict[str, str | bytes], dict[str, Any]]] = [
     ({"ddl/shop.sql": A}, {"dialect": "nope"}),
     ({"ddl/shop.sql": A}, {"location": "../shop-schema/ddl"}),
     ({"ddl/shop.sql": A}, {"revision": "nope"}),
+    ({"ddl/shop.sql": "CREATE SEQUENCE s;\n"}, {}),
 ]
 
 

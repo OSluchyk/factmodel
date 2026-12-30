@@ -1,4 +1,7 @@
-"""Step 1 of ``docs/adopters/bigquery.md`` names the views that ``fact export-sql`` prints."""
+"""Step 1 of ``docs/adopters/bigquery.md`` names the views that ``fact export-sql`` prints.
+
+The paragraph is matched whole, so no other view or count can stand in it unseen. Who rewrites
+the paragraph changes ``PARAGRAPH`` with it."""
 
 import re
 from pathlib import Path
@@ -7,37 +10,25 @@ from factmodel.adapters.export import ExportAdapter
 from tests.adapters.helpers import source
 
 PAGE = Path(__file__).resolve().parents[2] / "docs" / "adopters" / "bigquery.md"
-NUMBERS = ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
-VIEW = re.compile(r"\b[A-Z][A-Z_]{3,}\b")
-# a number and, when one follows in the sentence, the list in brackets that it counts
-COUNT = re.compile(rf"\b({'|'.join(NUMBERS)}|\d+)\b(?:[^().]*\(([^)]*)\))?", re.IGNORECASE)
+NUMBERS = ("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
+PARAGRAPH = re.compile(
+    r"^   The file holds one query per `INFORMATION_SCHEMA` view: "
+    r"the (\w+) standard views \(([^()]*)\) and the (\w+) BigQuery extras \(([^()]*)\)\. "
+    r"They read metadata only, never a data row\.$",
+    re.MULTILINE,
+)
 
 
-def _paragraph() -> str:
-    """The paragraph of step 1 that lists the views."""
-    text = PAGE.read_text(encoding="utf-8")
-    found = [p for p in text.split("\n\n") if "The file holds one query per" in p]
-    assert len(found) == 1
-    return found[0]
-
-
-def _views(text: str) -> set[str]:
-    return set(VIEW.findall(text)) - {"INFORMATION_SCHEMA"}
-
-
-def test_the_guide_names_the_views_the_command_prints() -> None:
+def test_the_guide_names_and_counts_the_views_the_command_prints() -> None:
     src = source(id="sales-bq", adapter="export", engine="bigquery", location="my-project.sales")
     out = ExportAdapter().export_sql(src)
     # the line above each query names the file, the query names the view
-    files = re.findall(r"^-- (\w+)$", out, re.MULTILINE)
-    assert files == re.findall(r"INFORMATION_SCHEMA\.(\w+)", out)
-    assert _views(_paragraph()) == set(files)
+    printed = re.findall(r"^-- (\w+)$", out, re.MULTILINE)
+    assert printed == re.findall(r"INFORMATION_SCHEMA\.(\w+)", out)
 
-
-def test_each_count_of_the_guide_is_the_number_of_views_it_counts() -> None:
-    text = _paragraph()
-    counts = COUNT.findall(text)
-    assert counts
-    for number, names in counts:
-        value = int(number) if number.isdigit() else NUMBERS.index(number.lower()) + 2
-        assert value == len(_views(names or text)), (number, names)
+    found = PARAGRAPH.search(PAGE.read_text(encoding="utf-8"))
+    assert found, "step 1 has another text: change PARAGRAPH with it"
+    standard_count, standard, extra_count, extra = found.groups()
+    lists = [text.split(", ") for text in (standard, extra)]
+    assert sorted(lists[0] + lists[1]) == sorted(f"`{view}`" for view in printed)
+    assert [standard_count, extra_count] == [NUMBERS[len(names)] for names in lists]

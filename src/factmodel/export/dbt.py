@@ -329,65 +329,73 @@ def _text_with_fractions(text: str) -> str | None:
 def _argument(text: str) -> str:
     """An argument as a side of an operator: in parentheses where another operator could split it.
     A cast has none, so that ``_keeps_its_text`` sees it. A line break ends a comment."""
-    whole = (exp.Column, exp.Literal, exp.Paren, exp.Cast)
-    end = "\n" if "--" in text else ""
-    text = text.strip() + end
-    return text if isinstance(sqlglot.parse_one(text), whole) else f"({text})"
-
-
-def _guarded(tree: exp.Expr) -> exp.Expr:
-    """The tree with the ``CASE`` that ``SAFE_DIVIDE(a, b)`` stands for, and with no parentheses:
-    it holds what they group."""
-    tree = exp.Paren(this=tree.copy())
-    for node in reversed(list(tree.find_all(exp.SafeDivide))):  # the inner ones first
-        case = sqlglot.parse_one("CASE WHEN b <> 0 THEN a / b ELSE NULL END")
-        for side in list(case.find_all(exp.Column)):
-            side.replace((node.this if side.name == "a" else node.expression).copy())
-        node.replace(case)
-    for paren in list(tree.find_all(exp.Paren))[1:]:
-        paren.replace(paren.this)
-    return tree
+    text = text.strip() + ("\n" if "--" in text else "")
+    # in parentheses no name is read as the start of a statement
+    tree = sqlglot.parse_one(f"({text})")
+    whole = isinstance(tree.this, (exp.Column, exp.Literal, exp.Paren, exp.Cast))
+    return text if isinstance(tree, exp.Paren) and whole else f"({text})"
 
 
 def _last_call(text: str) -> tuple[str, str, str, str] | None:
     """The text before the last ``SAFE_DIVIDE``, its two arguments and the text after it, or None
-    where there is none. Of calls inside one another the last is the innermost."""
+    where there is none. Of calls inside one another the last is the innermost. A name beside a
+    point is an entity, a field or a function of a schema, also where it is a keyword."""
     tokens = sqlglot.tokenize(text)
+    dots = {i for i, token in enumerate(tokens) if token.token_type == TokenType.DOT}
+    kinds = [
+        TokenType.VAR if {i - 1, i + 1} & dots else token.token_type
+        for i, token in enumerate(tokens)
+    ]
     for at in range(len(tokens) - 2, -1, -1):
-        named = tokens[at].token_type in (TokenType.VAR, TokenType.IDENTIFIER)
+        named = kinds[at] in (TokenType.VAR, TokenType.IDENTIFIER) and at - 1 not in dots
         if not named or tokens[at].text.upper() != "SAFE_DIVIDE":
             continue
-        if tokens[at + 1].token_type != TokenType.L_PAREN:
-            continue
-        if at and tokens[at - 1].token_type == TokenType.DOT:  # a function of a schema
+        if kinds[at + 1] != TokenType.L_PAREN:
             continue
         depth, cuts = 0, [tokens[at + 1].start]
-        for token in tokens[at + 1 :]:
-            depth += (token.token_type in OPENS) - (token.token_type in CLOSES)
-            if depth == 0 or (depth == 1 and token.token_type == TokenType.COMMA):
+        for token, kind in zip(tokens[at + 1 :], kinds[at + 1 :], strict=True):
+            depth += (kind in OPENS) - (kind in CLOSES)
+            if depth == 0 or (depth == 1 and kind == TokenType.COMMA):
                 cuts.append(token.start)
             if depth == 0:
                 break
-        start, comma, *_, end = cuts
-        before, after = text[: tokens[at].start], text[end + 1 :]
-        return before, text[start + 1 : comma], text[comma + 1 : end], after
+        if len(cuts) < 3:
+            raise ParseError(f"no two arguments in {text}")
+        # sqlglot takes a comma after the second argument
+        start, comma, stop, end = cuts[0], cuts[1], cuts[2], cuts[-1]
+        after = text[end + 1 :]
+        before = text[: tokens[at].start]
+        return before, text[start + 1 : comma], text[comma + 1 : stop], after
     return None
 
 
-def _text_with_guards(text: str) -> str | None:
+def _text_with_guards(text: str) -> str:
     """The text with each ``SAFE_DIVIDE(a, b)`` as the ``CASE`` that a measure gets, and the rest
-    as it is written, or None where the arguments of a call are not found."""
+    as it is written. ``_Refused`` where the arguments of a call are not found, and where an engine
+    reads an operator beside the call as another one: with the call in it the filter ran on neither
+    engine, and it must not run now and keep other rows than the layer."""
     tree = sqlglot.parse_one(text)
     if tree.find(exp.SafeDivide) is None:
         return text
+    for other in tree.find_all(exp.BitwiseXor, exp.Bracket):
+        if isinstance(other, exp.Bracket) and all(key.is_string for key in other.expressions):
+            continue  # a key, not an index
+        raise _Refused(
+            f"{other.sql(comments=False)} has another meaning on PostgreSQL and DuckDB than in the "
+            "layer, where ^ is an exclusive or and an index counts from 0"
+        )
     try:
         while (parts := _last_call(text)) is not None:
             before, a, b, after = parts
             a, b = _argument(a), _argument(b)
-            text = f"{before}CASE WHEN {b} <> 0 THEN {a} / {b} ELSE NULL END{after}"
-        return text if _guarded(sqlglot.parse_one(text)) == _guarded(tree) else None
+            space = " " if after[:1].isalnum() else ""  # as in SAFE_DIVIDE(a, b)IS NULL
+            text = f"{before}CASE WHEN {b} <> 0 THEN {a} / {b} ELSE NULL END{space}{after}"
+        left = sqlglot.parse_one(text).find(exp.SafeDivide)
     except ParseError:
-        return None
+        raise _Refused(NO_CASE) from None
+    if left is not None:
+        raise _Refused(NO_CASE)
+    return text
 
 
 def _condition(predicate: str) -> str:
@@ -401,10 +409,7 @@ def _condition(predicate: str) -> str:
         return predicate
     if why := _no_text(sqlglot.parse_one(read.text)):
         raise _Refused(why)
-    guarded = _text_with_guards(read.text)
-    if guarded is None:
-        raise _Refused(NO_CASE)
-    text = _text_with_fractions(guarded)
+    text = _text_with_fractions(_text_with_guards(read.text))
     if text is None:
         raise _Refused(NO_END)
     return predicate if text == read.text else text

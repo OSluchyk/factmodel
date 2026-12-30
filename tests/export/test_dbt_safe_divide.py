@@ -26,7 +26,7 @@ LINES = (
 DEAR = f"SAFE_DIVIDE({Q}, {P}) > 0.5"
 GROUPED = f"SAFE_DIVIDE({Q} + 1, {P} - 2) > 0.5"
 # the predicate, SUM(Quantity) and SUM(Quantity * UnitPrice) of the rows it keeps
-FILTERS: dict[str, tuple[int | None, int | None]] = {
+FILTERS: dict[str, tuple[int, int]] = {
     DEAR: (5, 12),
     GROUPED: (4, 16),
     f"safe_divide ( {Q}, {P} ) > 0.5": (5, 12),
@@ -44,6 +44,8 @@ FILTERS: dict[str, tuple[int | None, int | None]] = {
     f"10 / SAFE_DIVIDE({Q}, {P}) > 10": (4, 16),
     f"SAFE_DIVIDE({Q}, '2') > 1": (7, 6),
     f'"SAFE_DIVIDE"({Q}, {P}) > 0.5;': (5, 12),
+    f"SAFE_DIVIDE({Q}, {P})IS NULL": (4, 0),
+    f"SAFE_DIVIDE({Q}, {P},) > 0.5": (5, 12),
     f"SAFE_DIVIDE({Q}, {P}) > 0.5 AND 'SAFE_DIVIDE(1, 2)' <> ','": (5, 12),
 }
 
@@ -111,5 +113,39 @@ def test_a_call_whose_arguments_are_not_found_is_left_out_with_a_note(tmp_path: 
 
 
 def test_a_function_of_a_schema_with_that_name_keeps_its_text(tmp_path: Path) -> None:
-    filters, _ = _exported(tmp_path, f"dbo.SAFE_DIVIDE({Q}, {P}) > 0.5")
-    assert all(text.startswith("dbo.SAFE_DIVIDE(") for text in filters.values())
+    text = f"dbo.SAFE_DIVIDE({Q}, {P}) > 0.5 AND SAFE_DIVIDE({Q}, {P}) > 0.5"
+    filters, _ = _exported(tmp_path, text)
+    assert set(filters) == {"revenue", "tracks_bought"}
+    for kept in filters.values():
+        assert kept.startswith("dbo.SAFE_DIVIDE({{ Dimension(")
+        assert " AND CASE WHEN {{ Dimension(" in kept
+
+
+@pytest.mark.parametrize(
+    ("call", "written"),
+    [
+        ("SAFE_DIVIDE(e.end, e.case)", "CASE WHEN e.case <> 0 THEN e.end / e.case ELSE NULL END"),
+        ("SAFE_DIVIDE(e.x, e.End)", "CASE WHEN e.End <> 0 THEN e.x / e.End ELSE NULL END"),
+        ("SAFE_DIVIDE(end.x, case.y)", "CASE WHEN case.y <> 0 THEN end.x / case.y ELSE NULL END"),
+        ("SAFE_DIVIDE(desc.x, kill.y)", "CASE WHEN kill.y <> 0 THEN desc.x / kill.y ELSE NULL END"),
+        (
+            "SAFE_DIVIDE(CASE WHEN e.end > 1 THEN 1 ELSE 2 END, e.y)",
+            "CASE WHEN e.y <> 0 THEN (CASE WHEN e.end > 1 THEN 1 ELSE 2 END) / e.y ELSE NULL END",
+        ),
+        (
+            "SAFE_DIVIDE(e.safe_divide, e.y)",
+            "CASE WHEN e.y <> 0 THEN e.safe_divide / e.y ELSE NULL END",
+        ),
+    ],
+)
+def test_a_name_may_be_a_keyword(call: str, written: str) -> None:
+    assert dbt._text_with_guards(f"{call} > 1") == f"{written} > 1"
+
+
+@pytest.mark.parametrize("beside", [f"{Q} ^ 2 = 0", "ARRAY[1, 2][1] = 2"])
+def test_an_operator_that_an_engine_reads_as_another_is_no_filter(
+    tmp_path: Path, beside: str
+) -> None:
+    filters, notes = _exported(tmp_path, f"{DEAR} AND {beside}")
+    assert filters == {}
+    assert "has another meaning on PostgreSQL and DuckDB than in the layer" in notes

@@ -27,6 +27,7 @@ from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import read_corpus
 from factmodel.gate.runner import run_gate
 from factmodel.model.loader import load_model
+from factmodel.model.types import LayerJoin
 from tests.equivalence import test_harness as toy
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -355,4 +356,34 @@ def test_a_comment_on_a_join_with_a_filter_leaves_it_not_measured(comment: str) 
     query = f"SELECT COUNT(DISTINCT genre.GenreId) FROM genre JOIN track ON {join}"
     found = tracing.trace(query, model.layers[LAYER], model)
     why = "rows of genre without a row of track are not measured"
+    assert found.dropped == (f"track.to-genre: {why}",)
+
+
+@pytest.mark.parametrize("name", ["genre.GenreId = 1.0", "genre.Name = 'Sci.Fi'"])
+def test_a_join_with_a_comment_and_a_filter_is_not_measured_for_a_role(name: str) -> None:
+    """Under the name of a role the join is written anew, and with no comment its text has the
+    look of the equality form, whose sides would be fields."""
+    model = load_model(ROOT / "examples" / "chinook")
+    track = model.entities["track"]
+    links = [
+        link.model_copy(update={"join": f"track.GenreId = /* key */ genre.GenreId AND {name}"})
+        if link.key == "to-genre"
+        else link
+        for link in track.relationships
+    ]
+    changed = track.model_copy(update={"relationships": links})
+    model = replace(model, entities={**model.entities, "track": changed})
+    layer = model.layers[LAYER]
+    entities = [
+        e.model_copy(update={"role": "style"}) if e.entity == "genre" else e for e in layer.entities
+    ]
+    joins = [
+        LayerJoin.model_validate({"join": j, "to": "style"}) if j == "track.to-genre" else j
+        for j in layer.joins or []
+    ]
+    layer = layer.model_copy(update={"entities": entities, "joins": joins, "concepts": []})
+    on = f"track.GenreId = style.GenreId AND {name.replace('genre.', 'style.')}"
+    query = f"SELECT COUNT(DISTINCT style.GenreId) FROM genre AS style JOIN track ON {on}"
+    found = tracing.trace(query, layer, model)
+    why = "rows of style without a row of track are not measured"
     assert found.dropped == (f"track.to-genre: {why}",)

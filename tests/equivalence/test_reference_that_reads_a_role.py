@@ -1505,8 +1505,8 @@ def _joined_by(root: Path, join: str) -> Path:
 
 @pytest.mark.parametrize("name", MODEL_JOINS)
 def test_a_join_of_the_model_is_read_with_its_comment_as_sql(tmp_path: Path, name: str) -> None:
-    """Without a comment ``person.pct(90)`` with one space before it is the field, and SQL reads
-    it as a call. No comment makes a join of the one kind a join of the other."""
+    """``person.pct(90)`` is the field in the equality form and a call in SQL. A join with a comment
+    is SQL, so there it is the call, with the comment in any place."""
     join, expected = MODEL_JOINS[name]
     model = load_model(_joined_by(tmp_path, join))
     for on, result in expected.items():

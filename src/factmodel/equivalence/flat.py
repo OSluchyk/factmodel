@@ -59,6 +59,7 @@ class Flat:
         self.tables: dict[str, exp.Table | None] = {}  # None: a query that is not read through
         self.conditions: list[Condition] = []
         self.empty: dict[str, set[int]] = {}  # alias -> the outer joins that may leave it empty
+        self.one_row: set[str] = set()  # the aliases of queries that give one row
         self.through = 0  # the queries read through
         # whether every part only gives the rows of tables of the text: no other query, no join
         # or table of a kind this module does not know
@@ -81,6 +82,21 @@ class Flat:
         return not any(
             id(node) not in declared and _select_of(node) is select
             for node in [*select.find_all(exp.Window), *self._aggregates(select)]
+        )
+
+    def _gives_one_row(self, query: exp.Expr) -> bool:
+        """Constants with no FROM, one row of VALUES, or aggregates with no group."""
+        if isinstance(query, exp.Values):
+            return len(query.expressions) == 1
+        if not isinstance(query, exp.Select) or query.args.get("group") is not None:
+            return False
+        source = query.args.get("from_")
+        if source is None or isinstance(source.this, exp.Values):
+            return source is None or len(source.this.expressions) == 1
+        return any(
+            _select_of(n) is query and not n.find_ancestor(exp.Window)
+            for e in query.expressions
+            for n in self._aggregates(e)
         )
 
     def _read(self, scope: Scope, holds: bool, outer: set[int]) -> _Rows:
@@ -125,6 +141,8 @@ class Flat:
             gives = _kind(holder) in _KINDS
             self.tables[name] = source if gives and isinstance(source, exp.Table) else None
             self.plain &= isinstance(source, exp.Table)
+            if isinstance(source, Scope) and self._gives_one_row(source.expression):
+                self.one_row.add(name)
             self.empty[name] = left_out
             rows.aliases[alias] = name
         for n, holder in enumerate(holders):

@@ -728,7 +728,7 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "`HAVING` or `CASE` that reads an aggregate, a ratio with a count, a count, a group by "
         "the key of another entity, and an average with a condition or a group on a key (D-079 "
         "lists the conditions). Right but stopped behind such a CTE are `SUM(b) * 0`, `SUM(b * "
-        "0)`, a sum under `b = 0` or `b BETWEEN 0 AND 0`, a `LEFT JOIN` whose `ON` no row can "
+        "0)`, a sum under `b = 0` or `b BETWEEN 0 AND 0`, an outer join whose `ON` no row can "
         "meet, and one row per key that follows only from a chain of `one_to_one` "
         "relationships; write such a reference flat or in another form. A right reference is an"
         " `error` too when it keeps the many side to one row per key in another way than a "

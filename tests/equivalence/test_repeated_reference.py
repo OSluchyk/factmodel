@@ -567,6 +567,15 @@ OVER_DISTINCT = {
         f"WITH p AS (SELECT '2024-01-01' AS d) {D} {J} CROSS JOIN p WHERE i.InvoiceDate >= p.d",
     ),
     "beside a row of values": (SUM, f"{D} {J} CROSS JOIN (VALUES (1)) AS z(o)"),
+    "beside the key of each invoice with lines": (
+        SUM,
+        f"{D} {J} JOIN (SELECT InvoiceId, MAX(TrackId) AS t FROM invoice_line GROUP BY InvoiceId) "
+        "AS q ON q.InvoiceId = i.InvoiceId",
+    ),
+    "beside two rows of values that hold keys": (
+        SUM,
+        f"{D} {J} JOIN (VALUES (1), (2)) AS z(o) ON z.o = i.InvoiceId",
+    ),
 }
 RIGHT_OVER_DISTINCT = {
     "G1": (
@@ -660,6 +669,31 @@ RIGHT_OVER_DISTINCT = {
     "one invoice, by the lines an outer join keeps": (
         SUM,
         f"{D} {FROM_LINES} WHERE l.InvoiceId = 1",
+    ),
+    "one invoice, by a CTE of its key": (
+        SUM,
+        f"WITH p AS (SELECT 1 AS n) {D} {J} CROSS JOIN p WHERE i.InvoiceId = p.n",
+    ),
+    "one line, by a CTE of its key": (
+        SUM,
+        f"WITH p AS (SELECT 1 AS n) {D} {J} JOIN p ON l.InvoiceLineId = p.n",
+    ),
+    "one invoice, by a row of values": (
+        SUM,
+        f"WITH p(n) AS (VALUES (1)) {D} {J} JOIN p ON i.InvoiceId = p.n",
+    ),
+    "one invoice behind a CTE, by a CTE of its key": (
+        SUM,
+        f"WITH p AS (SELECT 1 AS n), x AS (SELECT i.Total AS b, i.InvoiceId AS id {J}) "
+        "SELECT SUM(DISTINCT b) FROM x CROSS JOIN p WHERE id = n",
+    ),
+    "the last invoice, by a joined query": (
+        SUM,
+        f"{D} {J} JOIN (SELECT MAX(InvoiceId) AS n FROM invoice_line) AS m ON m.n = i.InvoiceId",
+    ),
+    "one invoice, before a RIGHT JOIN": (
+        SUM,
+        f"{D} {J} RIGHT JOIN customer AS c ON c.CustomerId = i.CustomerId WHERE l.InvoiceId = 1",
     ),
 }
 PASSED_ON = {

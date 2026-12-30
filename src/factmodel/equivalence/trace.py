@@ -1083,9 +1083,12 @@ class _FlatRows:
             if (found := self.pair(condition.node)) is None:
                 continue
             self.pairs.append(found)
+            sides = [self.flat.empty[alias] for alias, _ in found]
+            # an inner join of two tables that a later one leaves empty only together
+            together = sides[0] == sides[1] and condition.join not in sides[0]
             for one, other in (found, found[::-1]):
                 empty = [condition.join in self.flat.empty[alias] for alias, _ in (one, other)]
-                if condition.holds or empty == [True, False]:
+                if condition.holds or together or empty == [True, False]:
                     self.same.append((one, other))
                 elif empty[1]:
                     self.same_or_empty.append((one, other))
@@ -1242,10 +1245,12 @@ class _FlatRows:
         return constant, nested
 
     def _constant(self, node: exp.Expr) -> bool:
-        """A value that is the same for each row: no column of a table of this query."""
+        """A value that is the same for each row: no column of a table of this query, but for one
+        that has one row."""
         if node.find(exp.Query, exp.AggFunc, exp.Window, exp.Null) is not None:
             return False
-        return not any(c.table in self.flat.tables for c in node.find_all(exp.Column))
+        many = self.flat.tables.keys() - self.flat.one_row
+        return not any(c.table in many for c in node.find_all(exp.Column))
 
     def ask(
         self,

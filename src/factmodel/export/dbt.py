@@ -412,9 +412,9 @@ def _equality(model: Model, ref: str, read: dict[str, _Table]) -> tuple[Column, 
     parsed = joins.parse(rel.join)
     if parsed.expression:
         held = {condition for table in read.values() for condition in table.conditions}
-        parts = conjuncts(sqlglot.parse_one(rel.join))
+        parts = conjuncts(sqlglot.parse_one(parsed.text))
         if rest := [part for part in parts if part.sql(comments=False) not in held]:
-            parsed = joins.parse(exp.and_(*rest).sql())
+            parsed = joins.parse(joins.rewritten(exp.and_(*rest), rel.join))
     return parsed.columns if not parsed.expression and len(parsed.columns) == 2 else None
 
 

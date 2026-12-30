@@ -35,7 +35,8 @@ def _between(rel: Relationship, source: str, near: str, far: str) -> str | None:
         parsed = conditions.parse(rel.join)
         if not parsed.expression:
             return conditions.equality(parsed.text, source, rel.targets[0], near, far)
-        return conditions.condition(rel.join, source, rel.targets[0], near, far).sql()
+        tree = conditions.condition(rel.join, source, rel.targets[0], near, far)
+        return conditions.rewritten(tree, rel.join)
     except conditions.JoinError:
         return rel.join
 

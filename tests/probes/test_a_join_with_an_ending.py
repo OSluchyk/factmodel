@@ -47,7 +47,7 @@ def _rows(path: Path, ref: str) -> list[list[str]]:
 
 
 def _database(path: Path) -> None:
-    """Every table of the example that a probe reads, small: one track has no genre."""
+    """The four tables that the probes of the two joins read, small: one track has no genre."""
     with sqlite3.connect(path) as db:
         db.executescript(
             """
@@ -122,7 +122,7 @@ def test_the_commands_read_the_join_without_its_ending(
         assert want["join-match measured"]["target_rows"] == 3
 
 
-@pytest.mark.parametrize("head", [GENRE[1], FILTERED])
+@pytest.mark.parametrize("head", [GENRE[1], FILTERED, "(track.GenreId=genre.GenreId)"])
 def test_the_exports_read_the_join_without_its_ending(tmp_path: Path, head: str) -> None:
     text = f"{head}; -- c"
     plain = load_model(_model(tmp_path / "head", GENRE, head))
@@ -134,4 +134,10 @@ def test_the_exports_read_the_join_without_its_ending(tmp_path: Path, head: str)
         for model in (plain, ended)
     )
     assert other.replace(text, head) == one
-    assert (text in other) == (head == FILTERED)
+    assert (text in other) == (head != GENRE[1])
+
+
+def test_the_dbt_export_does_not_name_a_function_as_an_entity(tmp_path: Path) -> None:
+    text = "LOWER(track.GenreId) = LOWER(genre.GenreId); -- c"
+    result = dbt.export(load_model(_model(tmp_path / "model", GENRE, text)), LAYER)
+    assert "join track.to-genre: not a single-field equality; not exported" in result.warnings

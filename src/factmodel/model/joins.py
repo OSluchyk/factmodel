@@ -46,7 +46,8 @@ class Join:
 def without_ending(text: str) -> str:
     """A join without its ending: the first semicolon after which no token but semicolons follows,
     and the rest of the text (white space and comments). A text of several statements stays as it
-    is, and so does one in the equality form, where a semicolon is a part of the last field."""
+    is, and so does one with nothing before the semicolon, and one in the equality form, where a
+    semicolon with no space before it is a part of a field."""
     if ";" not in text or EQUALITY.match(text):
         return text
     try:
@@ -58,6 +59,14 @@ def without_ending(text: str) -> str:
     if not ends or not before or tokens[before].start != ends[0]:
         return text
     return text[: ends[0]].rstrip()
+
+
+def rewritten(tree: exp.Expr, text: str) -> str:
+    """The text of a tree made from the join ``text``. Where that had an ending it gets one, a
+    semicolon, if it now looks like the equality form: so ``parse`` still asks SQL what the
+    sides are."""
+    out = tree.sql()
+    return f"{out} ;" if without_ending(text) != text and EQUALITY.match(out) else out
 
 
 def parse(text: str, what: str = "join") -> Join:
@@ -81,9 +90,10 @@ def _equality(text: str) -> Join:
 
 
 def _of_head(head: str) -> Join:
-    """The join that had an ending. It is in the equality form when each side is one field, or
-    when it does not read as SQL, as with a nested field. Any other text that looks like that
-    form (``LOWER(a.x) = LOWER(b.y)``, ``a.x+1 = b.y``) is the expression that SQL reads."""
+    """The join that had an ending. A text that looks like the equality form is in it when SQL
+    reads the same fields, or does not read the text, as with most nested fields. Otherwise it is
+    the expression that SQL reads (``LOWER(a.x) = LOWER(b.y)``, ``a.x+1 = b.y``), also where a
+    field has such a name (``a.x-1``, ``a.pct(90)``): the text alone does not tell them apart."""
     plain = _equality(head) if EQUALITY.match(head) else None
     try:
         read = _expression(head, "join")

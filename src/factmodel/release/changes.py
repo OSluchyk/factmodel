@@ -269,7 +269,8 @@ def _keys(
 def _columns(text: str, key: str) -> set[tuple[str, str]]:
     """Every (entity, field address) a text names. The equality form is read as the gate reads
     it: a side may hold the path of a nested field, which SQL takes for a table and its schema,
-    or a word SQL does not take for a column. So is a join that ends with a semicolon."""
+    or a word SQL does not take for a column. A join with an ending
+    (``joins.without_ending``) is read by the same rule as in the gate."""
     if key == "join" and joins.without_ending(text) != text:
         try:
             return set(joins.parse(text).columns)

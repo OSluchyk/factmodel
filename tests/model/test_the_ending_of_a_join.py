@@ -1,5 +1,5 @@
-"""The ending of a join: its last semicolon, more semicolons, white space and comments. Every
-reader of a join reads the join without it."""
+"""The ending of a join: a semicolon and then only semicolons, white space and comments. A join
+is read without it."""
 
 import pytest
 
@@ -46,6 +46,7 @@ def test_a_text_that_only_looks_like_the_equality_form_stays_an_expression(head:
 def test_two_statements_are_not_read_as_the_first_alone(text: str) -> None:
     assert joins.without_ending(text) == text
     assert joins.parts(text, "a", "b").pairs == ()
+    assert ";" in joins.condition(text, "a", "b", "s", "t").sql()
 
 
 @pytest.mark.parametrize(
@@ -67,6 +68,19 @@ def test_a_role_takes_the_join_without_its_ending(head: str) -> None:
         return roles._between(rel, "a", "near", "far")
 
     assert between(head + "; -- c") == between(head)
+
+
+@pytest.mark.parametrize("head", ["LOWER(a.x) = LOWER(b.y)", 'a."x" = b."y"'])
+@pytest.mark.parametrize("ending", [" ;", "; -- c"])
+def test_a_role_keeps_an_expression_that_looks_like_the_equality_form(
+    head: str, ending: str
+) -> None:
+    rel = Relationship.model_construct(key="k", to="b", join=head + ending)
+    text = roles._between(rel, "a", "near", "far")
+    assert text is not None
+    read = joins.parse(text)
+    assert read.expression
+    assert set(read.columns) == {("near", "x"), ("far", "y")}
 
 
 def test_the_changes_of_a_release_read_the_join_without_its_ending() -> None:

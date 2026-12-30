@@ -219,10 +219,22 @@ def test_two_open_versions_say_nothing_about_the_day(tmp_path: Path) -> None:
         "visit.day >= person.valid_from)",
         f"{RANGE} AND visit.amount <> 10 AND person.state <> 'O''Fallon' /* not ten */",
         f"{RANGE} AND person.state <> 'O''Fallon'; -- not this one",
+        "visit.person_id = person.person_id AND LOWER(visit.person_sk) = LOWER(person.sk); -- c",
+        'visit.person_id = person.person_id AND visit."person_sk" = person."sk"; -- c',
         "visit.person_id = person.person_id AND visit.day / 10 >= person.valid_from / 10 AND "
         "(person.valid_to IS NULL OR visit.day / 10 < person.valid_to / 10)",
     ],
-    ids=["turned", "between", "two fields", "or", "filters", "an ending", "arithmetic"],
+    ids=[
+        "turned",
+        "between",
+        "two fields",
+        "or",
+        "filters",
+        "an ending",
+        "a function",
+        "quotes",
+        "arithmetic",
+    ],
 )
 @pytest.mark.parametrize("item", [AT, PICKED], ids=["role", "no role"])
 def test_any_condition_picks_the_rows_it_picks_in_the_source(

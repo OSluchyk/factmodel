@@ -912,6 +912,23 @@ NOT_ONLY_REPEATED = {
         SUM,
         _cte(J, "u, SUM(b)", "i.Total AS b, uuid() AS u") + " GROUP BY u",
     ),
+    "a line, under the name of another column": (
+        SUM,
+        _of("'L-' || line AS price, SUM(b)", "GROUP BY price"),
+    ),
+    "a count, under the name of a column": (
+        SUM,
+        _of("c, SUM(b), COUNT(*) AS price", "GROUP BY c HAVING price = 1"),
+    ),
+    "the first line, by a variable": (
+        SUM,
+        _cte(J, "SUM(b)", "i.Total AS b, @n := IF(@g = l.InvoiceId, @n + 1, 1) AS n")
+        + " WHERE n = 1",
+    ),
+    "a join that names no side": (
+        SUM,
+        _cte(f"{J.replace('JOIN', 'OUTER JOIN')} WHERE l.InvoiceId IS NULL"),
+    ),
     "columns under other names": (
         SUM,
         "WITH x AS (SELECT i.Total AS b, l.InvoiceLineId AS line, l.UnitPrice AS p "

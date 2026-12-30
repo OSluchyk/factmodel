@@ -1286,6 +1286,16 @@ def _parts(select: exp.Select, node: exp.Expr | None = None) -> list[exp.Expr] |
     return list(group.expressions)
 
 
+def _of_one_meaning(select: exp.Select, *clauses: str) -> None:
+    """``CannotTell`` where a name in a GROUP BY or HAVING is that of a column and of an output
+    that is something else: engines differ in which of the two they read."""
+    outputs = {s.alias_or_name.lower(): s.unalias() for s in select.selects}
+    for column in (c for k in clauses if (n := select.args.get(k)) for c in _columns(n)):
+        said = outputs.get(column.name.lower(), column)
+        if said != column and said.find_ancestor(exp.Select) is column.find_ancestor(exp.Select):
+            raise CannotTell
+
+
 def _is_ordinal(term: exp.Expr) -> bool:
     """Whether a term of a GROUP BY still names an output by its number, as ``(1)`` does and as
     ``1`` does in a text with a column the model lacks. What it reads is not known."""
@@ -1322,6 +1332,7 @@ def _repeated_distinct(scopes: list[Scope], names: _Names, layer: Layer, model: 
                 by = _parts(select, node)
                 by = [rows.flat.write(e) for e in by] if by is not None else None
                 rows.of_the_model(c for e in by or [] for c in _columns(e))
+                _of_one_meaning(select, "group")
                 group = [rows.flat.write(e) for e in _parts(select) or []]
             except CannotTell:
                 continue
@@ -1372,6 +1383,7 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
         if not flat.through or not flat.plain or not known:
             return set()
         outputs = [rows.write(s.unalias()) for s in select.selects if not s.is_star]
+        _of_one_meaning(select, "group", "having")
         group = [rows.write(c) for c in _group_columns(select)]
         if any(g.find(exp.Func) and not _columns(g) for g in group):  # a new number for each row
             return set()
@@ -1382,7 +1394,7 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
     if any(True for part in kept for _ in _unknown_functions(part)):
         return set()
     parts = [*outputs, *group, *kept, *(c.node for c in flat.conditions), select.args.get("order")]
-    if any(p.find(exp.Window, exp.Distinct) for p in parts if p is not None):
+    if any(p.find(exp.Window, exp.Distinct, exp.Parameter) for p in parts if p is not None):
         return set()
     asked = [
         *(replace(c, node=rows.merged(c.node)) for c in flat.conditions),

@@ -107,6 +107,7 @@ class Flat:
                 numbers[m] for m, j in enumerate(holders) if m > n and _side(j) in ("RIGHT", "FULL")
             }
             self.plain &= _only(holder, _JOIN) and _kind(holder) in _KINDS
+            self.plain &= bool(_side(holder)) or _kind(holder) != "OUTER"  # it says no side
             self.plain &= _only(holder.this, _TABLE)
             if isinstance(source, Scope) and _only(holder.this, _TABLE) and self.passes(source):
                 self.through += 1

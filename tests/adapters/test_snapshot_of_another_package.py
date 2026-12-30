@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import model_serializer
 from typer.testing import CliRunner
 
 from factmodel.adapters import registry
@@ -199,9 +200,9 @@ def test_a_text_reads_back_as_the_adapter_gave_it(
 def test_a_text_that_the_yaml_writer_folds_is_not_counted(
     root: Path, monkeypatch: pytest.MonkeyPatch, value: str, folded: str
 ) -> None:
-    """The writer of the YAML files folds some texts, such as these, so they may read back with
-    a space more or less; the changelog and the packaging page promise nothing about it. The
-    read is written, without a line, and the other values are as the adapter gave them."""
+    """The writer of the YAML files folds some texts, such as these, so they may read back
+    changed; the changelog and the packaging page promise nothing about it. The
+    read is written, without a line, and the other values of this response are as given."""
     extensions = {"statements_not_read": value, "read_in_part": ["a", "b"], "other": "a b"}
     response = {"source": "chinook-sqlite", "extensions": extensions}
     assert _snapshot(root, monkeypatch, **response) == (0, [WROTE, LINES["read_in_part"]], [])
@@ -219,3 +220,24 @@ def test_an_empty_read_of_another_source_names_both(
     assert (code, out, len(err)) == (1, [], 1)
     assert "'chinook-sqlite'" in err[0] and "'chinook-pg'" in err[0]
     assert _files(root) == before
+
+
+class _Compact(Snapshot):
+    """A response of a class whose dump leaves out the keys that hold nothing."""
+
+    @model_serializer(mode="wrap")
+    def _filled(self, handler: Any) -> dict[str, Any]:
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
+def test_a_response_whose_dump_has_no_extensions(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain = _Adapter.snapshot
+
+    def compact(self: _Adapter, source: Any, model_root: Path) -> Snapshot:
+        return _Compact.model_validate(plain(self, source, model_root).model_dump(by_alias=True))
+
+    monkeypatch.setattr(_Adapter, "snapshot", compact)
+    assert _snapshot(root, monkeypatch) == (0, [WROTE], [])
+    assert load(root / FILE).data["source"] == "chinook-sqlite"

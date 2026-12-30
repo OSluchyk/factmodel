@@ -382,32 +382,46 @@ def check_snapshot_name(path: Path, snap: Snapshot) -> None:
 def _is_under(path: Path, folder: Path) -> bool:
     """Whether the file ``path`` stands in ``folder`` or below it. The folders are compared as the
     file system knows them, not by their spelling: a volume may take ``Sources`` for
-    ``sources``. The file itself is not followed: a link in the folder stands in the folder."""
+    ``sources``. Both the way as it is written and the way without its links count, so a linked
+    folder in ``folder`` is a part of it. The file itself is not followed: a link in the folder
+    stands in the folder, and a link from elsewhere does not."""
     try:
         wanted = folder.stat()
     except OSError:
         return False
-    parent = path.parent.resolve()
-    for above in (parent, *parent.parents):
-        try:
-            if os.path.samestat(above.stat(), wanted):
-                return True
-        except OSError:
-            continue
+    for start in (path.parent.absolute(), path.parent.resolve()):
+        for above in (start, *start.parents):
+            try:
+                if os.path.samestat(above.stat(), wanted):
+                    return True
+            except OSError:
+                pass
+            if above.name == "..":
+                break  # what is written before it is left again
     return False
 
 
 def _as_stored(path: Path) -> Path:
-    """The path with the file name as its folder holds it: a volume that takes one letter case
-    for the other opens a file by a name it does not have."""
+    """The path with the file name as its folder holds it: a volume may open a file by a name
+    that is not its own, such as one in another letter case. A name that agrees with its content
+    has no capital letter (a source ID is a slug), so in a folder that cannot be listed the name
+    in small letters stands for the stored one when it opens the same file."""
     try:
-        names = os.listdir(path.parent)
+        names = sorted(os.listdir(path.parent))
     except OSError:
-        return path
+        names = [path.name.lower()]
     if path.name in names:
         return path
-    folded = path.name.casefold()
-    return path.with_name(next((n for n in names if n.casefold() == folded), path.name))
+
+    def same(name: str) -> bool:
+        try:
+            return os.path.samestat(path.with_name(name).lstat(), path.lstat())
+        except OSError:
+            return False
+
+    # a file may have a second name in the folder (a hard link): the one that is spelled alike
+    found = sorted(filter(same, names), key=lambda n: n.casefold() != path.name.casefold())
+    return path.with_name(found[0]) if found else path
 
 
 def snapshot_to_use(root: Path, source_id: str, given: Path | None = None) -> Snapshot:

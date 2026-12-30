@@ -279,6 +279,57 @@ def test_a_link_from_elsewhere_is_not_held_to_a_name(root: Path, tmp_path: Path)
     assert (code, output) == (0, "11 drafts, 0 written\n")
 
 
+def test_a_linked_folder_of_the_snapshots_is_a_part_of_them(root: Path, tmp_path: Path) -> None:
+    (tmp_path / "older").mkdir()
+    path = _add(root, LATER, f"source: {SOURCE}\n", "source: chinook-ddl\n")
+    path.rename(tmp_path / "older" / LATER)
+    (root / SNAPSHOTS / "linked").symlink_to(tmp_path / "older", target_is_directory=True)
+    draft = ["draft", "--source", SOURCE, "--snapshot"]
+    _stopped(root, [*draft, str(root / SNAPSHOTS / "linked" / LATER)], 1, LATER)
+    # the same file by its own way, and by a way that leaves the snapshots again
+    for given in (tmp_path / "older", root / SNAPSHOTS / "linked" / ".." / "older"):
+        assert _run(root, *draft, str(given / LATER))[0] == 0
+
+
+def test_a_way_through_the_snapshots_to_a_file_from_elsewhere(root: Path, tmp_path: Path) -> None:
+    shutil.copy(root / SNAPSHOTS / GOOD, tmp_path / LATER)
+    given = root / SNAPSHOTS / ".." / ".." / ".." / LATER
+    code, output = _run(root, "draft", "--source", SOURCE, "--snapshot", str(given))
+    assert (code, output) == (0, "11 drafts, 0 written\n")
+
+
+def test_a_name_the_folder_does_not_list(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A short name of Windows, ``CHINOO~1.YAM``: here a second name that is left out."""
+    short = "CHINOO~1.YAM"
+    path = _add(root, LATER, f"source: {SOURCE}\n", "source: chinook-ddl\n")
+    path.with_name(short).hardlink_to(path)
+    listdir = os.listdir
+    monkeypatch.setattr(os, "listdir", lambda p=".": [n for n in listdir(p) if n != short])
+    given = str(path.with_name(short))
+    _stopped(root, ["draft", "--source", SOURCE, "--snapshot", given], 1, LATER)
+
+
+@pytest.mark.usefixtures("any_case")
+@pytest.mark.parametrize("source", [SOURCE, "chinook-ddl"])
+def test_a_folder_that_cannot_be_listed(
+    root: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    path = _add(root, LATER, f"source: {SOURCE}\n", f"source: {source}\n")
+    snap = repo.read_snapshot(path)
+
+    def refuse(path: object = ".") -> list[str]:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(os, "listdir", refuse)
+    stored = repo._as_stored(root / OTHER_CASE["file"])
+    assert stored.name == LATER
+    if source == SOURCE:
+        repo.check_snapshot_name(stored, snap)
+    else:
+        with pytest.raises(repo.RepoError, match="source is 'chinook-ddl'"):
+            repo.check_snapshot_name(stored, snap)
+
+
 def test_a_given_file_when_the_model_has_no_snapshots(root: Path, tmp_path: Path) -> None:
     given = tmp_path / LATER
     shutil.copy(root / SNAPSHOTS / GOOD, given)

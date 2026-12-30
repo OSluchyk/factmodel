@@ -4,17 +4,22 @@ A rollup joins the rows of one table through one field that holds the code of th
 of the parent ``p`` (D-020). Where a code meets itself, the parent is among its own children: alone
 it reads as exact, and beside its children it is counted twice. No such hierarchy is right.
 
-That is said here from the logic of the join, not from its form or from data. The condition is
+That is said here from the logic of the join, not from its form or from the data. The condition is
 evaluated, with the three values of SQL, for each way in which two codes can stand to each other,
 and the result is every value it may have. What a function gives is not known, so it may be
 anything: a parent computed from a code is never taken for the code.
 """
 
+import re
+import sqlite3
 from collections.abc import Iterable
+from contextlib import closing
 from enum import Enum
 from itertools import product
+from math import prod
 
 from sqlglot import exp
+from sqlglot.errors import ErrorLevel, UnsupportedError
 
 # how the code of the child stands to that of the parent, besides "equal"
 _OTHER = ("below", "above", "child null", "parent null")
@@ -53,6 +58,8 @@ _NOT_KNOWN: _Values = frozenset({_UNKNOWN})
 _MOST_VALUES = 20
 # more branches than this are not taken apart
 _MOST_BRANCHES = 200
+# the constants from which codes are made to try the filters of both ends
+_MOST_TRIED = 50
 
 
 def joins_a_code_to_itself(condition: exp.Expr) -> bool:
@@ -78,37 +85,86 @@ def _only_equal(condition: exp.Expr) -> bool:
 def _meets_itself(branch: list[exp.Expr]) -> bool:
     """Whether two rows that meet all the parts prove that a code meets itself.
 
-    Some parts always hold for two equal codes. When each of the others is a filter of one and
-    the same end, a code that passes them meets itself. They must pass a code and not only a
-    null, and some equal pair: with ``c.x IS NULL`` beside ``COALESCE(c.x, 'US') = p.x`` no code
-    does. That the data holds a code that passes them is taken for granted."""
+    Some parts always hold for two equal codes. The others must let one code through on both ends:
+    filters of one end do, for the code they let through there, and that the data holds one is
+    taken for granted. Filters of both ends may tell the child from the parent
+    (``length(c.x) > 2 AND length(p.x) = 2``), so a code that passes them all has to be found. A
+    part that compares the ends is such a filter only beside an equality of the two codes: in
+    ``c.x = c.x AND substr(c.x, 1, 2) = p.x`` it is the hierarchy."""
     filters = [part for part in branch if _truth(part, "equal") != {True}]
     if not filters:
         return True
     if len(filters) == len(branch) or any(True not in _truth(f, "equal") for f in filters):
         return False
-    ends = [{column.table for column in part.find_all(exp.Column)} for part in filters]
-    if len(ends[0]) != 1 or any(end != ends[0] for end in ends):
+    if not any(_only_equal(part) for part in branch if part not in filters):
+        if any(len(_ends(part)) > 1 for part in filters):
+            return False
+        # with ``c.x IS NULL`` beside ``COALESCE(c.x, 'US') = p.x`` no code meets itself
+        for end in frozenset[str]().union(*map(_ends, filters)):
+            null = "child null" if end == "c" else "parent null"
+            if all(True in _truth(part, null) for part in branch):
+                return False
+    of_child, of_parent = (
+        {_of_one_code(part) for part in filters if _ends(part) == {end}} for end in ("c", "p")
+    )
+    every = {_of_one_code(part) for part in filters}
+    return every in (of_child, of_parent) or _some_code_passes(every)
+
+
+def _ends(node: exp.Expr) -> frozenset[str]:
+    return frozenset(column.table for column in node.find_all(exp.Column))
+
+
+def _of_one_code(node: exp.Expr) -> exp.Expr:
+    """The condition for a code that stands at both ends."""
+    node = node.copy()
+    for column in list(node.find_all(exp.Column)):
+        column.replace(exp.column("code"))
+    return node
+
+
+def _some_code_passes(filters: set[exp.Expr]) -> bool:
+    """Whether SQLite finds a code that passes the filters, among the constants they name and
+    codes of up to ten characters that begin with one. False also when it cannot read them."""
+    literals = [literal for part in filters for literal in part.find_all(exp.Literal)]
+    starts = {"", *(re.sub("[%_]", "", str(literal.this)) for literal in literals[:_MOST_TRIED])}
+    codes = starts | {start.ljust(n, pad) for start in starts for n in range(1, 11) for pad in "1A"}
+    # a code compared with a number is one: as a text, 100 is before 99
+    numeric = any(
+        literal.is_number
+        and isinstance(literal.parent, exp.Predicate)
+        and literal.parent.this.name == "code"
+        for literal in literals
+    )
+    try:
+        where = exp.and_(*filters, copy=True).sql("sqlite", unsupported_level=ErrorLevel.RAISE)
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute("PRAGMA case_sensitive_like = ON")
+            conn.execute(f"CREATE TABLE codes (code {'NUMERIC' if numeric else 'TEXT'})")
+            conn.executemany("INSERT INTO codes VALUES (?)", [(c,) for c in codes - {""}])
+            found = conn.execute(f"SELECT 1 FROM codes WHERE {where} LIMIT 1").fetchone()
+    except (sqlite3.Error, UnsupportedError):
         return False
-    null = "child null" if ends[0] == {"c"} else "parent null"
-    return any(True not in _truth(part, null) for part in branch)
+    return found is not None
 
 
 def _branches(node: exp.Expr, negated: bool) -> list[list[exp.Expr]]:
     """The branches of the ``OR``, each a list of the parts of its ``AND``, with every ``NOT``
-    moved to the parts."""
+    moved to the parts. A filter of one end is one part, whatever it holds."""
     node = node.unnest()
     if isinstance(node, exp.Not):
         return _branches(node.this, not negated)
-    if isinstance(node, exp.And | exp.Or):
-        inner = [_branches(part, negated) for part in _parts(node, type(node))]
-        if isinstance(node, exp.Or) is not negated:
-            return [branch for branches in inner for branch in branches]
-        count = 1
-        for branches in inner:
-            count *= len(branches)
-        if count <= _MOST_BRANCHES:
-            return [[part for branch in chosen for part in branch] for chosen in product(*inner)]
+    if len(_ends(node)) > 1:
+        if isinstance(node, exp.In) and len(node.expressions) > 1:
+            node = exp.or_(*(exp.EQ(this=node.this, expression=e) for e in node.expressions))
+        if isinstance(node, exp.And | exp.Or):
+            inner = [_branches(part, negated) for part in _parts(node, type(node))]
+            if isinstance(node, exp.Or) is not negated:
+                return [branch for branches in inner for branch in branches]
+            if prod(map(len, inner)) <= _MOST_BRANCHES:
+                return [
+                    [part for branch in chosen for part in branch] for chosen in product(*inner)
+                ]
     return [[exp.Not(this=node.copy()) if negated else node]]
 
 

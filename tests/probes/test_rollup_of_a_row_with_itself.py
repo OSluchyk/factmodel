@@ -39,6 +39,7 @@ TWICE = "employment.area_code = areas.area_code OR areas.area_code = employment.
 BESIDE = (
     "employment.area_code = areas.area_code OR substr(employment.area_code, 1, 2) = areas.area_code"
 )
+FILTERED = f"({BESIDE}) AND employment.area_code <> '99' AND areas.area_code <> '99'"
 NEGATED = "NOT (areas.area_code <> areas.area_code)"
 COMPUTED = "substr(areas.area_code, 1, 2) = areas.area_code AND length(areas.area_code) > 2"
 CASES = [
@@ -47,6 +48,7 @@ CASES = [
     pytest.param("employment.in-area", NEVER, ITSELF, id="B with OR"),
     pytest.param("employment.in-area", TWICE, ITSELF, id="B with OR of the same"),
     pytest.param("employment.in-area", BESIDE, ITSELF, id="B beside the children"),
+    pytest.param("employment.in-area", FILTERED, ITSELF, id="B filtered on both ends"),
     pytest.param("areas.in-state", NEGATED, ITSELF, id="A negated"),
     pytest.param("areas.in-state", FILTER, TWO_FIELDS, id="C: a filter of another column"),
 ]
@@ -188,6 +190,7 @@ def test_a_parent_computed_from_the_code_is_summed(tmp_path: Path) -> None:
         (NEGATED, ("S1", "C1", "C2"), (3, 3, 0)),
         # 10 = 4 + 6 is right, and is beyond: the parent is counted beside its children
         (BESIDE, ("10", "101", "102"), (3, 2, 1)),
+        (FILTERED, ("10", "101", "102"), (3, 2, 1)),
     ],
 )
 def test_the_query_written_before_met_each_row_with_itself(
@@ -267,6 +270,7 @@ ONE_CODE = [
     ("(a.code = b.code AND length(a.code) = 2) OR substr(a.code, 1, 2) = b.code", "b"),
     ("NOT (a.code <> b.code AND substr(a.code, 1, 2) <> b.code)", "b"),
     ("b.code IN (a.code, substr(a.code, 1, 2))", "b"),
+    ("substr(a.code, 1, 2) = b.code AND (a.code = b.code OR length(a.code) > 2)", "b"),
     ("COALESCE(a.code, '') = COALESCE(b.code, '') AND a.code <> ''", "b"),
     ("COALESCE(a.code, 'US') = b.code AND b.code LIKE 'U%'", "b"),
     ("substr(a.code, 1, 2) = b.code OR a.code = b.code", "b"),
@@ -287,6 +291,28 @@ ONE_CODE = [
     ("a.code = b.code OR 0.1 + 0.2 <> 0.3", "b"),
     ("a.code = b.code OR NOT length(a.code) IS NOT DISTINCT FROM 9", "b"),
     ("(a.code = b.code AND length(a.code) = 9) OR (a.code IS NULL AND b.code = 'US')", "b"),
+]
+# filters beside a parent that is among its own children: a code passes them on both ends, or none
+PASSED = [
+    "a.code <> '99' AND b.code <> '99'",
+    "NOT (a.code = '99' OR b.code = '99')",
+    "length(a.code) >= 2 AND length(b.code) = 2",
+    "length(a.code) >= length(b.code)",
+    "a.code NOT IN ('98', '99') AND b.code NOT IN ('98', '99')",
+    "a.code LIKE 'US-%' AND b.code LIKE 'US-%'",
+    "a.code LIKE 'US%' AND length(b.code) = 5",
+    "REGEXP_LIKE(a.code, 'x') AND REGEXP_LIKE(b.code, 'x')",
+    "a.code >= 10 AND b.code <= 99",
+    "1 < 2",
+]
+TELLS_APART = [
+    "length(a.code) > 2 AND length(b.code) = 2",
+    "length(a.code) > length(b.code)",
+    "a.code LIKE '%.%' AND b.code NOT LIKE '%.%'",
+    "a.code >= 100 AND b.code <= 99",
+    "CAST(a.code AS INTEGER) > 99 AND CAST(b.code AS INTEGER) < 100",
+    "a.code LIKE 'c%' AND b.code LIKE 'C%'",
+    "REGEXP_LIKE(a.code, 'x') AND REGEXP_LIKE(b.code, 'y')",
 ]
 # conditions that are true on some engine or in some collation, or for some codes
 UNREAD = [
@@ -335,8 +361,6 @@ COMPUTED_CODE = [
     ("CASE a.code WHEN 'C1' THEN 'S1' ELSE a.code END = b.code", "b"),
     # the join tells a code from itself, though a part of it holds for two equal codes
     ("(a.code = b.code OR substr(a.code, 1, 2) = b.code) AND a.code <> b.code", "b"),
-    ("(a.code = b.code OR substr(a.code, 1, 2) = b.code) AND length(a.code) > length(b.code)", "b"),
-    ("substr(a.code, 1, 2) = b.code AND (a.code = a.code OR b.code = a.code)", "b"),
     ("COALESCE(a.code, 'US') = b.code AND length(COALESCE(a.code, '')) = 0", "b"),
     ("(a.code = b.code AND 1 = '2') OR substr(a.code, 1, 2) = b.code", "b"),
     *(
@@ -365,6 +389,16 @@ def test_a_code_held_against_itself_is_not_one_field(join: str, target: str) -> 
     assert joins.not_one_field(join, "a", target) == ITSELF
 
 
+@pytest.mark.parametrize("filters", PASSED)
+def test_a_filter_does_not_hide_a_parent_among_its_children(filters: str) -> None:
+    beside = "(a.code = b.code OR substr(a.code, 1, 2) = b.code)"
+    assert joins.not_one_field(f"{beside} AND {filters}", "a", "b") == ITSELF
+    in_a_branch = f"(a.code = b.code AND {filters}) OR substr(a.code, 1, 2) = b.code"
+    assert joins.not_one_field(in_a_branch, "a", "b") == ITSELF
+    listed = f"b.code IN (a.code, substr(a.code, 1, 2)) AND {filters}"
+    assert joins.not_one_field(listed, "a", "b") == ITSELF
+
+
 @pytest.mark.parametrize(("join", "target"), [*COMPUTED_CODE, *NOT_FOUND])
 def test_a_code_computed_from_the_code_is_one_field(join: str, target: str) -> None:
     assert joins.not_one_field(join, "a", target) is None
@@ -375,6 +409,12 @@ def test_a_long_list_of_codes_is_judged() -> None:
     listed = f"(a.code <> b.code AND a.code NOT IN ({codes}))"
     assert joins.not_one_field(f"NOT (a.code <> b.code OR a.code IN ({codes}))", "a", "b")
     assert joins.not_one_field(f"substr(a.code, 1, 2) = b.code AND {listed}", "a", "b") is None
+
+
+def test_a_long_filter_of_one_end_is_one_part() -> None:
+    any_of = " OR ".join(f"a.code LIKE '{n}%'" for n in range(300))
+    join = f"(a.code = b.code OR substr(a.code, 1, 2) = b.code) AND ({any_of})"
+    assert joins.not_one_field(join, "a", "b") == ITSELF
 
 
 def test_a_long_chain_ends_in_no_traceback() -> None:

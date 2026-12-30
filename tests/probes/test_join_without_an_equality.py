@@ -226,6 +226,17 @@ def test_another_reason_for_no_probe_is_not_judged(
 
 
 @each_state
+def test_a_cardinality_without_a_fan_out_does_not_hide_the_join(tmp_path: Path, state: str) -> None:
+    """The command skips the relationship for its join; both records are of another join."""
+    root = _chinook(tmp_path, GENRE)
+    _relationship(root, "to-genre", lambda rel: rel.update(cardinality="many_to_many"))
+    assert _issues(root) == ()
+    _edit(root, f"join: {GENRE}", f"join: {ONE_SIDED}", TRACK)
+    STATES[state](root)
+    assert _named(root) == BOTH
+
+
+@each_state
 def test_an_entity_without_a_dialect_is_not_judged(tmp_path: Path, state: str) -> None:
     """The command prints no line for its relationships."""
     root = _chinook(tmp_path, ONE_SIDED)

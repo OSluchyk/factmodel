@@ -11,9 +11,9 @@ names another fingerprint than the probe's, the result of another query, or a re
 fingerprint of a probe that has a result that names one. A record without a fingerprint of a
 probe that has no fingerprinted result is not judged here; ``fact status`` counts it.
 
-It also fails a relationship that cites a ``join_match`` or ``fan_out`` record of its own when
-its join gets no such probe any more because it is not an equality between its two ends
-(D-076). The model alone says so, not the probe files, whichever command wrote them last.
+It also fails a relationship whose ``evidence`` cites a ``join_match`` or ``fan_out`` record of
+its own when ``fact probe generate`` skips its join as not an equality between its two ends
+(D-076). The model says so, not the generated probe files, whichever command wrote them last.
 """
 
 import math
@@ -130,7 +130,7 @@ def _join_probes_gone(ctx: GateContext) -> dict[tuple[str | int, ...], set[str]]
 def _without_equality(ctx: GateContext) -> set[str]:
     """The relationships ``fact probe generate`` skips because the join is not an equality
     between the two ends. None where the command stops and says nothing: while a file of the
-    model does not load or repeats an ID (D-073), or on a text it cannot take."""
+    model does not load or repeats an ID (D-073), with a dialect nobody knows, or in an error."""
     model = ctx.model
     if ctx.result.left_out():
         return set()

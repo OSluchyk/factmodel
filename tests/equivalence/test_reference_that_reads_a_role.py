@@ -1143,13 +1143,35 @@ def test_no_place_of_a_comment_in_the_rule_of_the_model_changes_the_trace(
     layer, model = read
     queries = [ONLY, *(_bare(q) for q in (*COMMENTED.values(), BY_STATE, LOSES))]
     expected = [asdict(tracing.trace(q, layer, model)) for q in queries]
-    for written in _gaps(RULE):
+    for written in (*_gaps(RULE), *_gaps(f"{RULE};")):
         items = [
             i.model_copy(update={"current_row_rule": written}) if i.role == "current_person" else i
             for i in layer.entities
         ]
         ruled = layer.model_copy(update={"entities": items})
         assert [asdict(tracing.trace(q, ruled, model)) for q in queries] == expected, written
+
+
+def test_a_comment_in_a_subquery_of_the_rule_changes_nothing(tmp_path: Path) -> None:
+    """Of a rule with two conditions, a query and words that the parser reads as one."""
+    rule = (
+        "state <> 'x' AND valid_from = (SELECT MAX(p.valid_from) FROM person p "
+        "WHERE p.person_id = person.person_id GROUP BY p.person_id);"
+    )
+    layer, model = _with_rule(tmp_path, rule)
+    written = rule.rstrip(";").replace("person.person_id", "current_person.person_id")
+    query = f"{ONLY} WHERE current_person.{written.replace('AND ', 'AND current_person.')}"
+    expected = asdict(tracing.trace(query, layer, model))
+    assert not expected["no_role"] and not expected["rule_unverified"]
+    for commented in _gaps(rule):
+        items = [
+            i.model_copy(update={"current_row_rule": commented})
+            if i.role == "current_person"
+            else i
+            for i in layer.entities
+        ]
+        ruled = layer.model_copy(update={"entities": items})
+        assert asdict(tracing.trace(query, ruled, model)) == expected, commented
 
 
 @pytest.mark.parametrize("key", ["to-version", "to-current"])
@@ -1162,7 +1184,7 @@ def test_no_place_of_a_comment_in_a_join_of_the_model_changes_the_trace(
     visit = model.entities["visit"]
     join = next(r.join for r in visit.relationships if r.key == key)
     assert isinstance(join, str)
-    for written in _gaps(join):
+    for written in (*_gaps(join), *_gaps(f"{join};")):
         links = [
             r.model_copy(update={"join": written}) if r.key == key else r
             for r in visit.relationships

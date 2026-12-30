@@ -30,11 +30,10 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
-from sqlglot.tokens import Tokenizer
 
 from factmodel.core import derived, fan_out, roles
 from factmodel.equivalence import by_role
-from factmodel.equivalence.by_role import spelled
+from factmodel.equivalence.by_role import parsed, spelled
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model import joins as join_text
 from factmodel.model.loader import Model
@@ -441,7 +440,7 @@ def _model_columns(node: exp.Expr, names: _Names) -> dict[int, Column] | None:
 
 def _layer_condition(text: str, names: _Names, bare: bool = False) -> list[str] | None:
     try:
-        tree = sqlglot.parse_one(text)
+        tree = parsed(text)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return None
     parts = []
@@ -469,7 +468,7 @@ def _conditions(scope: Scope) -> Iterable[exp.Expr]:
 
 def _measure_used(measure: Measure, fields: set[Column], aggs: set[Any], names: _Names) -> bool:
     try:
-        tree = sqlglot.parse_one(measure.expression)
+        tree = parsed(measure.expression)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return False
     columns = _model_columns(tree, names)
@@ -484,7 +483,7 @@ def _aggregates(measure: Measure, names: _Names) -> list[tuple[Any, frozenset[Co
     declared one over the whole expression, or, for a formula, each aggregate written in it
     that a repeated row changes."""
     try:
-        tree = sqlglot.parse_one(measure.expression)
+        tree = parsed(measure.expression)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return []
     if measure.aggregation != "none":
@@ -791,7 +790,7 @@ def _repeated(
         text = str(model.relationships[e.ref][1].join)
         conditions[e.ref] = _layer_condition(text, names, bare=True)
         many = _many_side(e)
-        tree = sqlglot.parse_one(text)
+        tree = parsed(text)
         many_columns[e.ref] = frozenset(
             col.name.lower()
             for col in tree.find_all(exp.Column)
@@ -1167,7 +1166,7 @@ def _reads(ref: str, resolver: _Resolver, model: Model) -> _Reads:
                     texts[id(part)] = text
     declared = [
         (part, _model_columns(part, names) or {})
-        for part in conjuncts(sqlglot.parse_one(str(relationship.join)))
+        for part in conjuncts(parsed(str(relationship.join)))
     ]
     needs: dict[int, list[frozenset[str]]] = {}
     for _, _, source in tables:
@@ -1214,7 +1213,7 @@ def _picking_fields(ref: str, model: Model, names: _Names) -> tuple[list[str], s
     target = relationship.targets[0]
     same: set[str] = set()
     other: set[str] = set()
-    for part in conjuncts(sqlglot.parse_one(str(relationship.join))):
+    for part in conjuncts(parsed(str(relationship.join))):
         columns = _model_columns(part, names) or {}
         fields = {f.lower() for entity, f in columns.values() if entity == target}
         plain = isinstance(part, exp.EQ) and all(
@@ -1370,21 +1369,6 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
-def _without_comments(sql: str) -> str:
-    """The text with a space for each comment. The parser reads a comment after the last ``;`` as
-    a second statement, and does not read one inside ``GROUP BY``. A string and a hint are tokens
-    of their own, so they stay."""
-    out, at = [], 0
-    for token in Tokenizer().tokenize(sql):
-        between = sql[at : token.start]
-        out += [
-            between if between.isspace() or not between else " ",
-            sql[token.start : token.end + 1],
-        ]
-        at = token.end + 1
-    return "".join(out)
-
-
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``, each entity by the name the layer reads it by. SQL that
     does not parse gives ``parsed=False``."""
@@ -1398,7 +1382,7 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
         return Trace(parsed=False, unverified=nothing, rule_unverified=no_rule)
 
     try:
-        tree = sqlglot.parse_one(_without_comments(sql))
+        tree = parsed(sql)
     except Exception:  # SQL sqlglot cannot read; the error text may quote literals
         return unread()
     # the model is read case-insensitively, so quoting and case carry no meaning here

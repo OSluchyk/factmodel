@@ -22,6 +22,7 @@ from typing import Protocol
 import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import Scope
+from sqlglot.tokens import Tokenizer
 
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model.types import Layer, LayerEntity
@@ -79,6 +80,20 @@ class Columns(Protocol):
 
     def places(self, scope: Scope, column: exp.Column) -> Places:
         """Where a column takes its value from."""
+
+
+def parsed(text: str) -> exp.Expr:
+    """The tree of a text without its ``--`` and ``/* */`` comments. They are taken out before it
+    is parsed: the parser keeps a comment on a node, where it would count in a comparison, reads
+    one after the last ``;`` as a second statement, and does not read one inside ``GROUP BY``.
+    What stands in a string is no comment."""
+    out, at = [], 0
+    for token in Tokenizer().tokenize(text):
+        between = text[at : token.start]
+        out.append(" " if between.lstrip().startswith(("--", "/*")) else between)
+        out.append(text[token.start : token.end + 1])
+        at = token.end + 1
+    return sqlglot.parse_one("".join(out))
 
 
 def bind(
@@ -229,7 +244,7 @@ def _test(select: exp.Select) -> exp.Expr | None:
 def _rule(item: LayerEntity, is_table_of: IsTableOf) -> exp.Expr | None:
     """The current-row rule of an item; None when it has none or does not parse."""
     try:
-        tree = sqlglot.parse_one(item.current_row_rule or "")
+        tree = parsed(item.current_row_rule or "")
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return None
     return _by_column(tree, lambda table: is_table_of(table, item.entity))
@@ -319,12 +334,11 @@ def _text(part: exp.Expr, own: Callable[[exp.Column], bool], entity_of: EntityOf
 
 
 def spelled(node: exp.Expr) -> str:
-    """The text of a condition in lower case and without its comments, with the sides of = and <>
-    in one order."""
+    """The text of a condition in lower case, with the sides of = and <> in one order."""
 
     def sort_sides(n: exp.Expr) -> exp.Expr:
         if isinstance(n, exp.EQ | exp.NEQ):
-            left, right = sorted((n.this, n.expression), key=lambda s: s.sql(comments=False))
+            left, right = sorted((n.this, n.expression), key=lambda s: s.sql())
             return n.__class__(this=left, expression=right)
         return n
 
@@ -333,7 +347,7 @@ def spelled(node: exp.Expr) -> str:
         ident.set("quoted", False)
     while isinstance(node, exp.Paren):
         node = node.this
-    return node.transform(sort_sides).sql(comments=False)
+    return node.transform(sort_sides).sql()
 
 
 class Conditions:

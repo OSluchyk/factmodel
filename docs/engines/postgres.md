@@ -68,7 +68,7 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: `fact export --target dbt` leaves out a metric that rounds a division to a number of digits, unless the quotient is first cast to a decimal type, and names it (`tests/export/test_dbt_divisions.py::test_a_rounded_division_is_not_exported`).
+- In factmodel: `fact export --target dbt` leaves out a metric that rounds a division to a number of digits, unless all that `ROUND` rounds is cast to a decimal type, and names it (`tests/export/test_dbt_divisions.py::test_a_rounded_division_is_not_exported`).
 
 ## Rounding a double to two digits
 

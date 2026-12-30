@@ -20,6 +20,7 @@ from pathlib import Path
 import markdown
 import pytest
 import yaml
+from sqlglot.dialects.dialect import Dialects
 
 from factmodel import vocabulary
 from tests import engines
@@ -35,10 +36,6 @@ ROWS = [*map(str, range(1, 12)), "12a", "12b", "13a", "13b", *map(str, range(14,
 RUN, DOCUMENTED, NOT_VERIFIED = "run", "documented", "not verified"
 IS_DOCUMENTED = re.compile(rf"`{DOCUMENTED}`, \[[^\]]+\]\(https://[^)\s]+\), read for [^`]*\d[^`]*")
 ENTRY = re.compile(r"- `(\w+)`: (.+)")
-# a line outside the list of engines that says something of one engine, as an entry does
-STRAY = re.compile(
-    rf"\W*`(?!(?:{RUN}|{DOCUMENTED})`)[a-z]\w*`\W*:.*|[^\w|]*\w+\W*`{NOT_VERIFIED}`.*"
-)
 FENCE = re.compile(r"[\s>*+-]*(```|~~~)")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 CELL = re.compile(r"\[(?P<text>.+)\]\((?P<page>[\w-]+\.md)#(?P<anchor>[\w-]+)\)")
@@ -356,16 +353,14 @@ def _faults_of_engines(index: str, known: set[str]) -> list[str]:
     if section is None:
         return [f"{INDEX}: no section 'The engines'"]
     lines = [line for line in section.lines if line]
-    words = [line for each in _read(index)[0] if each.title != section.title for line in each.lines]
     while lines and not ENTRY.fullmatch(lines[0]):  # what the list is, in words
-        words.append(lines.pop(0))
+        del lines[0]
     named = [m.groups() for line in lines if (m := ENTRY.fullmatch(line))]
     engines_named = [name for name, _ in named]
     out = [f"{INDEX}: the engine {name} is not named" for name in sorted(known - {*engines_named})]
     out += [f"{INDEX}: {name} is no engine" for name in sorted({*engines_named} - known)]
     if len(engines_named) != len(set(engines_named)) or len(named) != len(lines):
         out.append(f"{INDEX}: an engine is named twice, or a line is not `engine`: text")
-    out += [f"{INDEX}: outside the list, {line!r}" for line in words if STRAY.fullmatch(line)]
     for name, text in named:
         if name in NAMES:
             right = text == f"[How {NAMES[name]} computes]({name}.md)"
@@ -379,6 +374,20 @@ def _faults_of_engines(index: str, known: set[str]) -> list[str]:
     return out
 
 
+def _faults_of_other_engines(page: str, text: str, known: set[str]) -> list[str]:
+    """An engine that no test runs is named in the list of the index and nowhere else, so that no
+    words give a result for it. The names are those of the vocabulary and of sqlglot."""
+    names = {*known, *(dialect.value for dialect in Dialects), "sql server"} - {*NAMES, ""}
+    engine = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(names)))})\b", re.IGNORECASE)
+    parts = re.split(r"(?m)^(?=## )", text)
+    if page == INDEX:
+        parts = [ENTRY.sub("", p) if p.startswith("## The engines\n") else p for p in parts]
+    return [
+        f"{page}: {name} is named outside the list of engines"
+        for name in engine.findall("".join(parts))
+    ]
+
+
 def faults(pages: Mapping[str, str], site: str, known: set[str]) -> list[str]:
     """What is wrong in the four pages, the navigation ``site`` and the list of engines."""
     if set(pages) != set(PAGES):
@@ -390,6 +399,7 @@ def faults(pages: Mapping[str, str], site: str, known: set[str]) -> list[str]:
         out += [f"{page}: {fault}" for fault in wrong]
         out += _faults_of_names(page, text, pages)
         out += _faults_of_the_site(page, text)
+        out += _faults_of_other_engines(page, text, known)
         if page == INDEX:
             continue
         if sections[0].blocks:
@@ -666,19 +676,31 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         INDEX,
         "\nThe engines.\n",
         "\n`exasol`: `not verified`\n",
-        "outside the list, '`exasol`",
+        "exasol is named outside",
     ),
     "an engine in a list of the first section": (
         INDEX,
         "\nThe page says where it does.\n",
         "\nThe page says where it does.\n\n- **exasol** (`not verified`)\n",
-        "outside the list, '- **exasol**",
+        "exasol is named outside",
     ),
     "a result of an engine that is not run, in a section of its own": (
         INDEX,
         "\n## The differences\n",
         "\n## Other engines\n\n- `mysql`: 0.5\n\n## The differences\n",
-        "outside the list, '- `mysql`: 0.5'",
+        "mysql is named outside",
+    ),
+    "an engine in a section after the list": (
+        INDEX,
+        "- `oracle`: `not verified`\n",
+        "- `oracle`: `not verified`\n\n## More\n\n1. `exasol`: 1\n",
+        "exasol is named outside",
+    ),
+    "a result of an engine that is not run, in the words of a page": (
+        PG,
+        "\nThe query fails.\n",
+        "\nThe query fails. On MySQL it returns `NULL`.\n",
+        "MySQL is named outside",
     ),
     "a heading written with a line under it": (
         PG,
@@ -965,6 +987,11 @@ RIGHT: dict[str, tuple[str, str, str]] = {
     "a space at the end": (PG, "Result:\n", "Result: \n"),
     "a table with its sides": (INDEX, "| --- | --- |", "| :-- | --: |"),
     "another number for the last row": (INDEX, "\n| 21 | ", "\n| 22 | "),
+    "a mark in the words of the index": (
+        INDEX,
+        "\nThe page says where it does.\n",
+        "\nMark `not verified` is for no PostgreSQL server.\n\n- `inf`: infinity\n",
+    ),
     "a path at the end": (INDEX, "says where it does.", "says where. See tests/engines.py."),
 }
 

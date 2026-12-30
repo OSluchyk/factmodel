@@ -982,8 +982,8 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "names it. So a condition that cancels the rule or reverses it passes with that line, "
         "and a wrong number with it. The same holds with no condition on the rule at all where the "
         "`SELECT` of an `EXISTS` gives out a field of the rule, as `*` or by its name: that counts "
-        "as a condition on it. Two rare forms pass with no line (D-075, consequences). No stage "
-        "reads the consumer's own SQL.",
+        "as a condition on it. A rule whose subquery reads a CTE that the reference writes later "
+        "in the same `WITH` passes with no line. No stage reads the consumer's own SQL.",
         "Write the rule in each reference as the layer writes it. Read `fact status`, which "
         "lists the unverified references of each layer. In the corpus, ask a question whose "
         "answer changes when a closed version is read.",
@@ -992,6 +992,7 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{BY_RULE}::test_another_form_passes_and_is_named_in_each_output",
         f"{ROLES}::test_status_names_the_roles_and_the_references_that_do_not_say_which_rows",
         f"{BY_ROLE}::test_a_rule_that_keeps_the_rows_is_named",
+        f"{BY_ROLE}::test_the_known_limit_a_cte_written_after_the_query_that_names_it",
     ],
     (
         "That a layer means it when it says that every version is read.",

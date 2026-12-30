@@ -513,6 +513,7 @@ def test_the_rows_agree_with_what_the_trace_says(name: str) -> None:
 
 # a condition with a subquery in a subquery, beside the rule: it does not take the empty row out
 NESTED_BESIDE = {
+    "one level": "EXISTS (SELECT 1 FROM clinic c WHERE c.id = visit.clinic_id)",  # the control
     "to the outer query": (
         "EXISTS (SELECT 1 FROM clinic c WHERE EXISTS (SELECT 1 FROM visit w WHERE w.id = visit.id))"
     ),
@@ -727,13 +728,17 @@ OVER_THE_TABLE = {
         OF_LOAD,
         f"WITH other AS (SELECT 1 AS day) {ONLY} WHERE {OF_LOAD}",
     ),
-    "in a CTE before the one of the name": (
-        OF_LOAD,
-        f"WITH x AS (SELECT current_person.sk FROM {CUR} WHERE {OF_LOAD}), load AS (SELECT 0 AS "
-        "day) SELECT COUNT(x.sk) FROM x",
-    ),
     "in a list": (IN_LOAD, f"{ONLY} WHERE {IN_LOAD}"),
     "of the entity": (OF_PERSON, f"{ONLY} WHERE {OF_PERSON}"),
+    "with its schema, beside a CTE of its name": (
+        OF_LOAD,
+        f"{LOAD}{ONLY} WHERE {OF_LOAD.replace('load', 'raw.load')}",
+    ),
+    "of the entity with its schema, beside a CTE of its name": (
+        OF_PERSON,
+        "WITH person AS (SELECT 1 AS valid_from) SELECT COUNT(current_person.sk) FROM raw.person "
+        f"AS current_person WHERE {OF_PERSON.replace('FROM person', 'FROM raw.person')}",
+    ),
     "a CTE that the rule holds": (
         "valid_from = (WITH load AS (SELECT 0 AS day) SELECT MAX(day) FROM load)",
         f"{ONLY} WHERE valid_from = ({LOAD}SELECT MAX(day) FROM load)",
@@ -759,6 +764,17 @@ def test_the_rule_over_a_cte_named_as_its_table_is_not_the_rule(tmp_path: Path, 
 def test_the_rule_over_its_table_stays_the_rule(tmp_path: Path, name: str) -> None:
     rule, query = OVER_THE_TABLE[name]
     model = load_model(_ruled_by(tmp_path, rule))
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+
+
+def test_the_known_limit_a_cte_written_after_the_query_that_names_it(tmp_path: Path) -> None:
+    """Engines differ on which table that is, and the trace reads the table."""
+    query = (
+        f"WITH x AS (SELECT current_person.sk FROM {CUR} WHERE {OF_LOAD}), load AS (SELECT 0 AS "
+        "day) SELECT COUNT(x.sk) FROM x"
+    )
+    model = load_model(_ruled_by(tmp_path, OF_LOAD))
     found = tracing.trace(query, model.layers["visits"], model)
     assert (found.no_rule, found.rule_unverified) == ((), ())
 

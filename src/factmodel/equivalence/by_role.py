@@ -201,10 +201,11 @@ def cte_of(table: exp.Table) -> exp.CTE | None:
 
 
 def _names_a_cte(part: exp.Expr) -> bool:
-    """Whether a table in a condition is a CTE of the query around it. A rule names tables, so a
-    condition over such a CTE is not the rule, though its text is the same."""
+    """Whether a table in a condition is a CTE of the query around it, and not of the condition
+    itself. No table of a rule is, so such a condition is not known to be the rule, though its
+    text is the same. A table that ``bind`` renamed is no CTE: it may have lost its schema."""
     inside = {id(cte) for cte in part.find_all(exp.CTE)}
-    named = (cte_of(table) for table in part.find_all(exp.Table))
+    named = (cte_of(table) for table in part.find_all(exp.Table) if SAID not in table.meta)
     return any(cte is not None and id(cte) not in inside for cte in named)
 
 

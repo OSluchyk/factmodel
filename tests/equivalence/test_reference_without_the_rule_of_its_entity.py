@@ -6,6 +6,7 @@ Such an entity is asked what a role is asked (D-063, item 10). The forms of a qu
 have, with no alias, and by the physical name of the table.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -131,21 +132,20 @@ def test_a_nested_subquery_beside_the_rule_hides_no_row_it_keeps(
     assert _asked(query, *read) == ((), (_of(KEPT),))
 
 
-@pytest.mark.parametrize(
-    ("table", "expected"),
-    [(OVER_A_CTE, (_of(OTHERWISE),)), (OVER_THE_TABLE, ())],
-    ids=["a CTE", "the table"],
-)
-def test_a_rule_over_a_cte_named_as_its_table_is_not_the_rule(
-    tmp_path: Path, table: dict[str, tuple[str, str]], expected: tuple[str, ...]
-) -> None:
-    for at, (name, (rule, query)) in enumerate(table.items()):
-        if name == "the table of the entity":  # the CTE has the name the entity is read by
-            continue
-        root = _with_roles(tmp_path / str(at), BY_RULE | {"current_row_rule": rule}, joins=[])
-        _change(root, PERSON, lambda d, rule=rule: d["keys"].update(current_row_rule=rule))
-        asked = _of(query.replace("person AS ", ""))
-        assert _asked(asked, *_load(root)) == ((), expected), name
+OVER: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    **{name: (*case, (_of(OTHERWISE),)) for name, case in OVER_A_CTE.items()},
+    **{f"right, {name}": (*case, ()) for name, case in OVER_THE_TABLE.items()},
+}
+# another question: the CTE has the name the entity is read by, or a schema the rule does not name
+OVER = {n: case for n, case in OVER.items() if not re.search("WITH person|raw[.]", case[1])}
+
+
+@pytest.mark.parametrize("name", OVER)
+def test_a_rule_over_a_cte_named_as_its_table_is_not_the_rule(tmp_path: Path, name: str) -> None:
+    rule, query, expected = OVER[name]
+    root = _with_roles(tmp_path, BY_RULE | {"current_row_rule": rule}, joins=[])
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    assert _asked(_of(query.replace("person AS ", "")), *_load(root)) == ((), expected)
 
 
 def test_a_table_that_may_be_another_one_is_not_known_to_miss_the_rule(

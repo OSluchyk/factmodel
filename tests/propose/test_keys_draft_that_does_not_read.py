@@ -1,0 +1,148 @@
+"""``fact propose joins`` reads the pairs of ``drafts/<source>/keys.yaml``: a draft that is there
+and cannot be used ends the command with one line, and what it could use before it still can."""
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from factmodel import propose
+from tests.propose.test_propose import _model, _propose
+
+ENTRY = b"objects:\n- object: item\n"
+
+NOT_YAML = {
+    "not-utf-8": (b"\xff", "line 1, column 1: the file is not UTF-8 text"),
+    "tab": (b"objects:\n\t- object: item\n", "line 2, column 1: "),
+    "repeated-key": (b"objects: []\nobjects: []\n", "line 2, column 1: "),
+    "long-number": (b"n: " + b"9" * 5000 + b"\n", "line 1, column 4: "),
+    # the YAML library ends these two in a KeyError and a TypeError of its own
+    "tag": (b"n: !!bool x\n", "the YAML reader fails on it"),
+    "key-that-is-a-list": (b"? - {a: b}\n: c\n", "the YAML reader fails on it"),
+}
+NOT_A_PROPOSAL = {
+    "top-list": (b"- a\n", "the top level is not a mapping"),
+    "top-text": (b"hello\n", "the top level is not a mapping"),
+    "objects-number": (b"objects: 5\n", "`objects` is not a list"),
+    "objects-null": (b"objects:\n", "`objects` is not a list"),
+    "objects-text": (b"objects: item\n", "`objects` is not a list"),
+    "objects-mapping": (b"objects: {item: 1}\n", "entry 1 of `objects` is not a mapping"),
+    "entry-text": (b"objects:\n- item\n", "entry 1 of `objects` is not a mapping"),
+    "no-object": (b"objects:\n- candidates: []\n", "entry 1 of `objects` has no `object`"),
+    "object-long-number": (
+        b"objects:\n- object: 0x" + b"f" * 5000 + b"\n",
+        "`object` of entry 1 of `objects` is not a table name",
+    ),
+    "candidates-null": (
+        ENTRY + b"  candidates:\n",
+        "`candidates` of entry 1 of `objects` is not a list",
+    ),
+    "candidate-text": (
+        ENTRY + b"  candidates: [i_seq]\n",
+        "entry 1 of `candidates` of entry 1 of `objects` is not a mapping",
+    ),
+    "no-fields": (
+        ENTRY + b"  candidates:\n  - row_count: 5\n",
+        "entry 1 of `candidates` of entry 1 of `objects` has no `fields`",
+    ),
+    "fields-number": (
+        ENTRY + b"  candidates:\n  - fields: 5\n",
+        "`fields` of entry 1 of `candidates` of entry 1 of `objects` is not a list",
+    ),
+    "fields-null": (
+        ENTRY + b"  candidates:\n  - fields:\n",
+        "`fields` of entry 1 of `candidates` of entry 1 of `objects` is not a list",
+    ),
+    "pair-of-lists": (
+        ENTRY + b"  candidates:\n  - fields: [[i_nationkey], [i_seq]]\n",
+        "`fields` of entry 1 of `candidates` of entry 1 of `objects` holds an entry that is not "
+        "a column name",
+    ),
+}
+CASES = NOT_YAML | NOT_A_PROPOSAL
+
+
+def _stopped(done: Any, why: str) -> None:
+    assert done.exit_code == 1, done.output
+    assert isinstance(done.exception, SystemExit), repr(done.exception)
+    assert done.stdout == ""
+    (line,) = done.stderr.splitlines()
+    assert line.startswith(f"the keys draft drafts/shop/keys.yaml does not read: {why}")
+    assert line.endswith("; mend or remove the file, or run `fact propose keys` again")
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_joins_stop_on_a_keys_draft_that_cannot_be_used(
+    case: str, tmp_path: Path, monkeypatch: Any
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    keys, joins = (root / "drafts" / "shop" / name for name in ("keys.yaml", "joins.yaml"))
+    text, why = CASES[case]
+    keys.parent.mkdir(parents=True, exist_ok=True)
+    keys.write_bytes(text)
+    _stopped(_propose(root, "joins"), why)
+    assert not joins.exists()
+    # the draft of an earlier run stays as it was
+    keys.unlink()
+    assert _propose(root, "joins").exit_code == 0
+    before = joins.read_bytes()
+    keys.write_bytes(text)
+    _stopped(_propose(root, "joins"), why)
+    assert keys.read_bytes() == text and joins.read_bytes() == before
+
+
+def test_joins_stop_on_a_keys_draft_that_cannot_be_opened(tmp_path: Path, monkeypatch: Any) -> None:
+    root = _model(tmp_path, monkeypatch)
+    keys = root / "drafts" / "shop" / "keys.yaml"
+    keys.parent.mkdir(parents=True, exist_ok=True)
+    keys.write_text("objects: []\n", encoding="utf-8")
+
+    def refused(path: Path) -> Any:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr("factmodel.cli.load", refused)
+    _stopped(_propose(root, "joins"), "the file cannot be opened (Permission denied)")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "[]\n",
+        "objects: []\nkind: proposal\nnamed: 5\n",
+        "objects: {}\n",
+        "objects:\n- object: item\n",
+        "objects:\n- object: gone\n  candidates:\n  - fields: [a, b]\n",
+        "objects:\n- object: item\n  candidates:\n  - fields: [a, b]\n  - fields: i_seq\n",
+    ],
+)
+def test_joins_go_on_with_a_keys_draft_that_adds_no_pair(
+    text: str, tmp_path: Path, monkeypatch: Any
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    keys, joins = (root / "drafts" / "shop" / name for name in ("keys.yaml", "joins.yaml"))
+    assert _propose(root, "joins").exit_code == 0
+    without = joins.read_bytes()
+    joins.unlink()
+    keys.write_text(text, encoding="utf-8")
+    done = _propose(root, "joins")
+    assert done.exit_code == 0 and done.stderr == "", done.output
+    assert joins.read_bytes() == without
+
+
+def test_a_keys_draft_that_is_a_folder_or_a_dead_link_counts_as_absent(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    keys = root / "drafts" / "shop" / "keys.yaml"
+    keys.mkdir(parents=True)
+    assert _propose(root, "joins").exit_code == 0
+    keys.rmdir()
+    keys.symlink_to(tmp_path / "gone.yaml")
+    assert _propose(root, "joins").exit_code == 0
+
+
+def test_keys_from_document_keeps_the_pairs() -> None:
+    doc = {"objects": [{"object": "t", "candidates": [{"fields": ["a", "b"]}, {"fields": ["c"]}]}]}
+    assert propose.keys_from_document(doc) == {"t": [["a", "b"], ["c"]]}
+    assert propose.keys_from_document(None) == {}

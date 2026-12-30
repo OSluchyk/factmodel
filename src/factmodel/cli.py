@@ -35,7 +35,7 @@ from factmodel.export import ExportError
 from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
-from factmodel.io.yaml_strict import load
+from factmodel.io.yaml_strict import YamlLoadError, load
 from factmodel.model.loader import LeftOutError, Model, ModelFileError, inspect_model, whole_model
 from factmodel.model.types import Probe, Snapshot, Source
 from factmodel.probes import intake as probe_intake_module
@@ -1251,6 +1251,36 @@ def _propose_setup(
     return snap, session, pin, day
 
 
+def _keys_draft(root: Path, source_id: str) -> dict[str, list[list[str]]]:
+    """The candidate keys of the source's keys draft, none when there is no such file. A draft
+    that cannot be used ends the command: a run that took it for absent would write a joins
+    draft without its pairs."""
+    path = root / "drafts" / source_id / propose_module.KEYS_FILE
+
+    def stop(why: str, error: Exception) -> NoReturn:
+        typer.echo(
+            f"the keys draft {path.relative_to(root).as_posix()} does not read: {why}; mend or "
+            "remove the file, or run `fact propose keys` again",
+            err=True,
+        )
+        raise typer.Exit(1) from error
+
+    try:
+        doc = load(path).data if path.is_file() else None
+    except YamlLoadError as error:
+        said = f"line {error.line}, column {error.column}: {error.message}"
+        stop(f"{said} (fix: {error.hint})", error)
+    except OSError as error:
+        why = f" ({error.strerror})" if error.strerror else ""
+        stop(f"the file cannot be opened{why}", error)
+    except Exception as error:  # the YAML library lets some errors of its own through
+        stop("the YAML reader fails on it, check the tags and the keys", error)
+    try:
+        return propose_module.keys_from_document(doc)
+    except propose_module.KeysDraftError as error:
+        stop(str(error), error)
+
+
 def _stop_when_nothing_was_measured(
     root: Path, source_id: str, session: propose_module.Session
 ) -> None:
@@ -1378,9 +1408,7 @@ def propose_joins_command(
     table of such rows is named. So is an inclusion that uses only the low end of the target
     key, as any column of small numbers does."""
     snap, session, pin, day = _propose_setup(root, source_id, snapshot, date, data_quality)
-    keys_path = root / "drafts" / source_id / propose_module.KEYS_FILE
-    keys_doc = load(keys_path).data if keys_path.is_file() else None
-    keys = propose_module.keys_from_document(keys_doc)
+    keys = _keys_draft(root, source_id)
     start = time.perf_counter()
     try:
         candidates, skipped = propose_module.propose_joins(

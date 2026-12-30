@@ -381,15 +381,20 @@ def _faults_of_other_engines(page: str, text: str, known: set[str]) -> list[str]
     names = {*known, *(dialect.value for dialect in Dialects), "sql server"}
     names -= {*NAMES, "", "drill", "fabric", "materialize"}
     engine = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(names)))})\b", re.IGNORECASE)
-    words, in_list = [], False
-    for line in map(str.rstrip, text.splitlines()):
-        if line.startswith("## "):
-            in_list = page == INDEX and line == "## The engines"
-        if not (in_list and ENTRY.fullmatch(line)):
-            words.append(line)
-    shown = html.unescape(re.sub(r"<[^>]*>", "", _on_the_site("\n".join(words))[0]))
-    found = engine.findall(" ".join(shown.split()))
-    return [f"{page}: {name} is named outside the list of engines" for name in found]
+    entries = [
+        line
+        for section in _read(text)[0]
+        if page == INDEX and section.title == "The engines"
+        for line in section.lines
+        if ENTRY.fullmatch(line)
+    ]
+
+    def count(source: str) -> Counter[str]:
+        shown = re.sub(r"<[^>]*>", "", _on_the_site(source)[0].replace("<br", " <br"))
+        return Counter(engine.findall(" ".join(html.unescape(shown).split())))
+
+    more = count(text) - count("\n".join(entries))
+    return [f"{page}: {name} is named outside the list of engines" for name in more]
 
 
 def faults(pages: Mapping[str, str], site: str, known: set[str]) -> list[str]:
@@ -705,6 +710,18 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         "\nThe page says where it does.\n",
         "\nThe page says where it does. On _exasol_ it returns 0.5.\n",
         "exasol is named outside",
+    ),
+    "an engine in a block after the list": (
+        INDEX,
+        "- `oracle`: `not verified`\n",
+        "- `oracle`: `not verified`\n\n```bash\n- `mysql`: 0.5\n```\n",
+        "mysql is named outside",
+    ),
+    "an engine after a line break": (
+        INDEX,
+        "\nThe page says where it does.\n",
+        "\nThe page says where it does. SQLite: 0<br>MySQL: 0.5\n",
+        "MySQL is named outside",
     ),
     "an engine in a section after the list": (
         INDEX,

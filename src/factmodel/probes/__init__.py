@@ -582,16 +582,15 @@ def _rollups(
                     skipped.append(Skipped(fact, lacks))
                 continue
             nested = any("." in f for f in [rollup.field, *measure.grain.fields])
-            # a path in the join: the relationship itself is skipped with this reason
-            in_join = any("." in address for _, address in joins.parse(rel.join).columns)
-            if dialect not in nested_dialects() and (in_join or (nested and other is None)):
-                other = "nested field on this dialect"
+            no_path = Skipped(fact, "nested field on this dialect")
+            if other is None and nested and dialect not in nested_dialects():
+                other = no_path.reason
             pid = probe_id("rollup", measure.id, fact.replace(".", "-"))
             if other is not None:
                 if pid in by_hand:
                     kept.append(Kept(pid, pid, "written by hand"))
-                elif Skipped(fact, other) not in skipped:
-                    skipped.append(Skipped(fact, other))
+                elif not {Skipped(fact, other), no_path} & {*skipped}:
+                    skipped.append(Skipped(fact, other))  # else its relationship is skipped too
                 continue
             # it reads: ``not_one_field`` finds a reason or reads the same condition
             hierarchy = joins.condition(rel.join, owner_id, rel.targets[0], "c", "p")

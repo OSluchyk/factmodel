@@ -192,3 +192,27 @@ def test_a_probe_written_by_hand_is_kept(tmp_path: Path, engine: str) -> None:
     output = _fact("probe", "generate", "--root", str(root))
     assert f"  kept {PROBE}: written by hand" in output
     assert f"skipped {FACT}" not in output
+
+
+def test_a_hierarchy_of_another_source_has_its_own_reason(tmp_path: Path) -> None:
+    """The dialect of the fact reads no path; the relationship is of a source that does."""
+    join = "areas.ctx.parent = areas.ctx.code"
+    root = _model(tmp_path, "duckdb", ["area_code", "year"], "area_code", join)
+    source = yaml.safe_load((root / "sources/stats-db.yaml").read_text(encoding="utf-8"))
+    source |= {"id": "lake", "engine": "bigquery"}
+    (root / "sources/lake.yaml").write_text(yaml.safe_dump(source), encoding="utf-8")
+    areas = root / "physical/entities/areas.yaml"
+    text = areas.read_text(encoding="utf-8")
+    areas.write_text(text.replace("source: stats-db", "source: lake"), encoding="utf-8")
+    output = _fact("probe", "generate", "--root", str(root))
+    lines = [x for x in output.splitlines() if x.startswith(f"  skipped {FACT}: ")]
+    assert lines == [f"  skipped {FACT}: {_two('ctx.code', 'ctx.parent')}"]
+
+
+def test_a_quoted_name_with_a_dot_is_no_path(tmp_path: Path) -> None:
+    """In an expression the name is one field, so a grain of top-level fields keeps its probe."""
+    name = 'areas."ctx.code"'
+    join = f"SUBSTR({name}, 1, 2) = {name} AND LENGTH({name}) > 2"
+    root = _model(tmp_path, "duckdb", ["area_code", "year"], "area_code", join)
+    _fact("probe", "generate", "--root", str(root))
+    assert (root / PROBE).is_file()

@@ -118,7 +118,8 @@ def test_a_rollup_names_its_field_as_the_grain_does(tmp_path: Path) -> None:
     message = "rollup field 'ctx.user_id' is not a grain field"
     assert ("layers", "bad_rollup", message) in _found(root)
     _measure(root, grain={"entity": "areas", "fields": [*FLAT, "ctx.user_id"]})
-    assert ("layers", "bad_rollup", message) not in _found(root)
+    assert [m for stage, _, m in _found(root) if stage != "layers"] == []
+    assert not [m for _, _, m in _found(root) if "rollup field" in m]
 
 
 def test_a_values_table_still_takes_no_path(tmp_path: Path) -> None:
@@ -126,7 +127,11 @@ def test_a_values_table_still_takes_no_path(tmp_path: Path) -> None:
     table = {"entity": "areas", "columns": ["ctx.user_id"]}
     concept = {"id": "users", "meaning": "Users.", "values_table": table}
     _change(root, LAYER, lambda doc: doc["concepts"].append(concept))
-    assert {stage for stage, _, _ in _found(root)} == {"schema"}
+    found = _found(root)
+    assert found and {stage for stage, _, _ in found} == {"schema"}
+    assert all("ctx.user_id" in message for _, _, message in found)
+    _change(root, LAYER, lambda doc: doc["concepts"].pop())
+    assert _found(root) == []  # nothing but the column was wrong
 
 
 def test_the_lookup_and_the_ossie_export_write_the_path(tmp_path: Path) -> None:

@@ -1006,10 +1006,10 @@ def _rule_fields(entity: Entity) -> set[str] | None:
 
 def _distinct(node: exp.Expr) -> tuple[exp.Expr, exp.Distinct] | None:
     """The argument of an aggregate that reads DISTINCT values, and the DISTINCT in it: an
-    ORDER BY or a LIMIT in the aggregate stands around it."""
+    ORDER BY, a LIMIT or a HAVING MAX in the aggregate stands around it."""
     for argument in [node.this, *node.expressions]:
         inner = argument
-        while isinstance(inner, exp.Order | exp.Limit):
+        while isinstance(inner, exp.Order | exp.Limit | exp.HavingMax):
             inner = inner.this
         if isinstance(inner, exp.Distinct):
             return argument, inner
@@ -1262,28 +1262,42 @@ class _FlatRows:
             if isinstance(node, exp.EQ):
                 sides = [(node.this, [node.expression]), (node.expression, [node.this])]
             elif isinstance(node, exp.In):  # no row is equal to a NULL in the list
-                sides = [(node.this, [e for e in node.expressions if not isinstance(e, exp.Null)])]
+                sides = [(node.this, [e for e in node.expressions if not constants.is_null(e)])]
             elif isinstance(node, exp.Between):
                 sides = [(node.this, [node.args["low"], node.args["high"]])]
             for side, values in sides:
                 place = self._place(side)
+                values = [self._settled(value) for value in values]
                 if place is None or not values or not constants.may_be_one(values):
                     continue
-                if isinstance(values[0].unnest(), exp.Query):
+                if isinstance(_bare(values[0]).unnest(), exp.Query):
                     nested.append(place)
                 elif all(self._constant(value) for value in values):
                     constant.append(place)
         return constant, nested
 
+    def _settled(self, node: exp.Expr) -> exp.Expr:
+        """The value with each column of a joined row of constants written as its constant, or as
+        a function of its name where the text does not show which it is."""
+
+        def constant(n: exp.Expr) -> exp.Expr:
+            row = self.flat.one_row.get(n.table) if isinstance(n, exp.Column) else None
+            if row is None:
+                return n
+            shown = row.get(n.name.lower())
+            hidden = exp.Anonymous(this="one of", expressions=[exp.Literal.string(n.sql())])
+            return shown.copy() if shown is not None else hidden
+
+        return node.transform(constant)
+
     def _constant(self, node: exp.Expr) -> bool:
         """A value that is the same for each row: no column of a table of this query, but for one
         that is one row of constants, and no function that gives another value at each call."""
-        if constants.is_volatile(node):
+        if constants.is_volatile(node) or constants.is_null(node):
             return False
-        if node.find(exp.Query, exp.AggFunc, exp.Window, exp.Null, exp.Any, exp.All) is not None:
+        if node.find(exp.Query, exp.AggFunc, exp.Window, exp.Any, exp.All) is not None:
             return False
-        many = self.flat.tables.keys() - self.flat.one_row
-        return not any(c.table in many for c in node.find_all(exp.Column))
+        return not any(c.table in self.flat.tables for c in node.find_all(exp.Column))
 
     def ask(
         self,
@@ -2201,6 +2215,7 @@ def _trace(
         tree = sqlglot.parse_one(sql)
     except Exception:  # SQL sqlglot cannot read; the error text may quote literals
         return unread()
+    constants.mark_uuids(tree, sql)
     # the model is read case-insensitively, so quoting and case carry no meaning here
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())

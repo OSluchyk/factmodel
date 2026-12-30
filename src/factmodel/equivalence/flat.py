@@ -59,7 +59,8 @@ class Flat:
         self.tables: dict[str, exp.Table | None] = {}  # None: a query that is not read through
         self.conditions: list[Condition] = []
         self.empty: dict[str, set[int]] = {}  # alias -> the outer joins that may leave it empty
-        self.one_row: set[str] = set()  # the aliases of queries that are one row of constants
+        # the aliases of queries that are one row of constants, and what each column of them is
+        self.one_row: dict[str, dict[str, exp.Expr]] = {}
         self.joined_by: dict[int, set[str]] = {}  # join -> the aliases it adds
         self.through = 0  # the queries read through
         # whether every part only gives the rows of tables of the text: no other query, no join
@@ -130,7 +131,7 @@ class Flat:
             self.tables[name] = source if gives and isinstance(source, exp.Table) else None
             self.plain &= isinstance(source, exp.Table)
             if isinstance(source, Scope) and _one_row_of_constants(source.expression):
-                self.one_row.add(name)
+                self.one_row[name] = _constants_of(source.expression, holder.this)
             self.empty[name] = left_out
             self.joined_by[numbers[n]] = {name}
             rows.aliases[alias] = name
@@ -240,6 +241,19 @@ def _one_row_of_constants(query: exp.Expr) -> bool:
     # a function may give several rows, as UNNEST does
     found = (n for row in rows for n in row.find_all(exp.Column, exp.Func, exp.Query))
     return len(rows) == 1 and all(n is query or isinstance(n, exp.Cast) for n in found)
+
+
+def _constants_of(query: exp.Expr, source: exp.Expr) -> dict[str, exp.Expr]:
+    """The constant behind each column of such a query, where its name is in the text."""
+    if isinstance(query, exp.Select):
+        names, values = [s.alias_or_name for s in query.selects], query.selects
+    else:
+        row = query.expressions[0]
+        values = row.expressions if isinstance(row, exp.Tuple) else [row]
+        names = source.alias_column_names or query.alias_column_names
+    if len(names) != len(values):
+        return {}
+    return {name.lower(): v.unalias() for name, v in zip(names, values, strict=True)}
 
 
 def tests(node: exp.Expr) -> Iterator[exp.Expr]:

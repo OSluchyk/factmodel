@@ -629,6 +629,28 @@ OVER_DISTINCT = {
             "BETWEEN CURRENT_DATE AND CURRENT_DATE + INTERVAL '1' DAY",
             "BETWEEN (SELECT MIN(InvoiceId) FROM invoice) AND (SELECT MAX(InvoiceId) FROM invoice)",
             "IN (1, 2.0)",
+            "IN (abs(-1), 1, 2)",
+            "IN (1, 2, abs(-1))",
+            "IN (:a, :b)",
+            "BETWEEN :a AND :b",
+            "BETWEEN ? AND ?",
+            "BETWEEN 1 AND 4 / 2",
+            "BETWEEN 1 AND 5 % 3",
+            "BETWEEN 1 AND CAST(1.9 AS REAL)",
+            "BETWEEN CAST(1 AS REAL) AND 1e999",
+            "BETWEEN 'a' AND 'a' || 'z'",
+            "IN ('01', '1')",
+            "IN ('1.1', '1.10')",
+            "BETWEEN '2024-01-01' AND '2024-01-01 23:59:59'",
+            "BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE - 1",
+            "BETWEEN CURRENT_DATE AND 7 + CURRENT_DATE",
+            "BETWEEN (SELECT abs(random()) % 2) AND (SELECT abs(random()) % 2)",
+            "BETWEEN uuid('a') AND uuid('b')",
+            "= pg_catalog.random()",
+            "= pg_catalog.gen_random_uuid()",
+            "= uuid()",
+            "= s.nextval",
+            "= NULL",
             "IN (1, NULL, 2)",
             "= (abs(random()) % 2 + 1)",
             "= CAST(random() AS INTEGER)",
@@ -639,6 +661,26 @@ OVER_DISTINCT = {
             "= nextval('s')",
         ]
     },
+    **{
+        f"no one invoice: {name}": (
+            SUM,
+            f"WITH {row} {D} {J} CROSS JOIN p WHERE i.InvoiceId BETWEEN p.lo AND p.hi",
+        )
+        for name, row in {
+            "a row of two constants": "p AS (SELECT 1 AS lo, 2 AS hi)",
+            "a row of two values": "p(lo, hi) AS (VALUES (1, 2))",
+            "a row read by another": "q AS (SELECT 1 AS lo, 2 AS hi), p AS (SELECT lo, hi FROM q)",
+        }.items()
+    },
+    "no one invoice: two columns of the outer row": (
+        SUM,
+        f"SELECT ({D} {J} WHERE i.InvoiceId BETWEEN z.InvoiceId AND z.CustomerId) "
+        "FROM invoice AS z",
+    ),
+    "the values of the last day": (
+        SUM,
+        f"SELECT SUM(DISTINCT i.Total HAVING MAX i.InvoiceDate) AS value {J}",
+    ),
     "no one invoice: a random number behind a CTE": (
         SUM,
         "WITH x AS (SELECT InvoiceId, Total, abs(random()) % 2 + 1 AS r FROM invoice) SELECT "
@@ -686,11 +728,27 @@ RIGHT_OVER_DISTINCT = {
             "IN (1, 1.0)",
             "IN ((1))",
             "IN (1, NULL)",
+            "IN (1, (NULL))",
+            "IN (1, CAST(NULL AS INTEGER))",
+            "BETWEEN 1 AND COALESCE(NULL, 1)",
+            "BETWEEN 1 AND 4 / 4",
+            "BETWEEN 1 AND CAST(1.5 AS INTEGER)",
+            "BETWEEN '2024-1-1' AND DATE '2024-01-01'",
+            "BETWEEN CURRENT_DATE - 1 AND CURRENT_DATE + (-1)",
+            "BETWEEN CURRENT_DATE - INTERVAL '1' DAY AND CURRENT_DATE - INTERVAL '24' HOUR",
+            "BETWEEN :a AND :a",
+            "= uuid('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11')",
+            "= CAST((SELECT MIN(InvoiceId) FROM invoice) AS INTEGER)",
             "= abs(-1)",
             "= abs(-1) + 0",
             "= key_of_today(1)",
         ]
     },
+    "one invoice: a row of twice the same": (
+        SUM,
+        f"WITH p AS (SELECT 1 AS lo, 1.0 AS hi) {D} {J} CROSS JOIN p "
+        "WHERE i.InvoiceId BETWEEN p.lo AND p.hi",
+    ),
     "each invoice, the values in an order": (
         SUM,
         "SELECT i.InvoiceId AS key, SUM(DISTINCT i.Total ORDER BY i.Total) AS value "

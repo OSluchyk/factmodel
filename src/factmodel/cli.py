@@ -333,6 +333,34 @@ def export_sql(
     typer.echo(ExportAdapter().export_sql(source))
 
 
+UNREAD_SHOWN = 10  # places of statements not read that the refusal of an empty read names
+
+
+def _holds_an_object(source_id: str, snap: Snapshot, ddl: bool) -> None:
+    """Refuse a read that holds neither a table nor a view (D-072). ``ddl``: the adapter is of
+    the class of the built-in ``git`` one, so the statements it could not read are named here,
+    since no snapshot is left that lists them. Nothing else of the response is printed: the
+    schema lets an adapter of another package, which may take the name ``git`` too, leave
+    ``source`` out and write any value under ``extensions``."""
+    if snap.objects:
+        return
+    said = (
+        f"source {source_id!r}: the read holds no object, neither a table nor a view; "
+        "no snapshot was written and current_pin is kept. Usual causes: a wrong address or "
+        "schema, or a user without rights"
+    )
+    unread = (snap.extensions or {}).get(NOT_READ) if ddl else None
+    if isinstance(unread, list) and unread and all(isinstance(p, str) for p in unread):
+        # a file name may hold a character that moves the cursor of a terminal
+        shown = [p if p.isprintable() else repr(p) for p in unread[:UNREAD_SHOWN]]
+        more = len(unread) - UNREAD_SHOWN
+        said += (
+            f"\n{len(unread)} {'statement was' if len(unread) == 1 else 'statements were'} "
+            f"not read: {', '.join(shown)}{f' and {more} more' if more > 0 else ''}"
+        )
+    raise AdapterError(said)
+
+
 @app.command("snapshot")
 def snapshot_command(
     source_id: Annotated[str, typer.Option("--source", help="Source ID.")],
@@ -344,15 +372,20 @@ def snapshot_command(
 ) -> None:
     """Read a source's metadata through its adapter into sources/snapshots/; set current_pin.
 
-    A second, different read on the same day gets the next file and pin suffix (_2, _3, ...)."""
+    A second, different read on the same day gets the next file and pin suffix (_2, _3, ...).
+    A read with no table and no view writes nothing, keeps current_pin and exits 1."""
     source = _source(root, source_id)
+    ddl = False
     try:
         if from_export is not None:
             snap = ExportAdapter().read(from_export, source)
         else:
-            snap = registry.get(source.adapter).snapshot(source, root.resolve())
+            adapter = registry.get(source.adapter)
+            ddl = type(adapter) is GitAdapter
+            snap = adapter.snapshot(source, root.resolve())
         if date is not None:
             snap = with_date(snap, date)
+        _holds_an_object(source.id, snap, ddl)
         path, changed, snap = repo.write_snapshot(root, snap)
         if snap.pin is not None:
             repo.set_current_pin(root, source.id, snap.pin)

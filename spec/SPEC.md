@@ -202,7 +202,7 @@ One command, `fact`, with a few verbs. It is a small Python package run through 
 | `fact source add` | Register a source: kind, access mode, rank, pin format |
 | `fact adapters` | List the installed adapters, the engines they read and their default dialects |
 | `fact export-sql --source <id>` | Print the SQL the owner runs to export a source's metadata |
-| `fact snapshot --source <id>` | Write a source's metadata to a snapshot file, so agents and tests work without credentials |
+| `fact snapshot --source <id>` | Write a source's metadata to a snapshot file, so agents and tests work without credentials. A read that holds no object, neither a table nor a view, writes no file, keeps `current_pin` and exits 1 (D-072) |
 | `fact quote --source <id> --path <file> --line <n>` | Print a pinned quote from a git source, for an evidence record |
 | `fact draft --source <id>` | Turn the latest snapshot into entity drafts in `drafts/` |
 | `fact propose keys\|joins --source <id>` | Measure a live source (counts only) and write key and join candidates to `drafts/`, each with its measurement as `inferred` evidence (`ALGORITHMS.md`, section 4); exit 1 and no file when every query of the run failed; a run in which some queries failed writes the file, names each failed query under `skipped`, says how many failed, and exits 0 |

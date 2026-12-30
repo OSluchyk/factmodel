@@ -1,29 +1,23 @@
-"""Whether a condition over a child ``c`` and its parent ``p`` can hold only for two equal codes.
+"""Whether a hierarchy over one code field joins a code to itself.
 
-A rollup joins the rows of one table through one field that holds the code of both (D-020). Where
-the join holds only for equal codes, each parent is joined to itself. That is said here only when
-the logic of the condition proves it, whatever codes the data hold: ``c.x = p.x OR 1 = 0``, ``NOT
-c.x <> p.x``, ``c.x IN (p.x)``. The condition is evaluated, with the three values of SQL, for each
-way in which two codes can stand to each other, and the result is every value it may have. What a
-function gives is not known, so it may be anything: a parent computed from a code is never taken for
-the code.
+A rollup joins the rows of one table through one field that holds the code of the child ``c`` and
+of the parent ``p`` (D-020). Where a code meets itself, the parent is among its own children: alone
+it reads as exact, and beside its children it is counted twice. No such hierarchy is right.
 
-One condition more is said to join a row to itself, though a null may meet a code: one that as a
-whole always holds for two equal codes, as ``COALESCE(c.x, '') = COALESCE(p.x, '')``. Each parent is
-then among its own children, so no such hierarchy is right. It has to be the whole condition: with
-``AND c.x IS NULL`` beside it no code meets itself.
+That is said here from the logic of the join, not from its form or from data. The condition is
+evaluated, with the three values of SQL, for each way in which two codes can stand to each other,
+and the result is every value it may have. What a function gives is not known, so it may be
+anything: a parent computed from a code is never taken for the code.
 """
 
-import re
 from collections.abc import Iterable
-from decimal import Decimal
 from enum import Enum
+from itertools import product
 
 from sqlglot import exp
 
-# how the code of the child stands to that of the parent
-_OTHER_CODE = ("below", "above")
-_NULL_AND_A_CODE = ("child null", "parent null")
+# how the code of the child stands to that of the parent, besides "equal"
+_OTHER = ("below", "above", "child null", "parent null")
 
 
 class _Name(Enum):
@@ -35,7 +29,8 @@ class _Name(Enum):
 
 
 _CHILD, _PARENT, _UNKNOWN = _Name.CHILD, _Name.PARENT, _Name.UNKNOWN
-_Value = _Name | str | Decimal | bool | None
+# a constant is its text in SQL: one text is one value, and two texts may be the same value
+_Value = _Name | str | bool | None
 _Values = frozenset[_Value]
 _COMPARISONS = (
     exp.EQ
@@ -48,31 +43,73 @@ _COMPARISONS = (
     | exp.NullSafeEQ
     | exp.NullSafeNEQ
 )
-_NUMBER = re.compile(r"(?=.{1,15}$)\d+(\.\d*)?|\.\d{1,14}")
+# null for a null, on every engine
+_NULL_OF_NULL = (
+    exp.Length | exp.Substring | exp.Left | exp.Right | exp.Upper | exp.Lower | exp.Trim | exp.Cast
+) | (exp.Like | exp.ILike | exp.Neg)
 _ANY_TRUTH: _Values = frozenset({True, False, None})
 _NOT_KNOWN: _Values = frozenset({_UNKNOWN})
 # more values than this, as of a long CASE, are taken as not known
 _MOST_VALUES = 20
+# more branches than this are not taken apart
+_MOST_BRANCHES = 200
 
 
-def only_same_code(condition: exp.Expr) -> bool:
-    """Whether the condition, or a part of its ``AND``, can hold for two equal codes and for no
-    two others, or the whole always holds for two equal codes and else only for a null and a code.
-    Every column is the code of the end its table names, ``c`` or ``p``. False for a condition
-    nested too deep to read."""
+def joins_a_code_to_itself(condition: exp.Expr) -> bool:
+    """Whether the condition, or a part of its ``AND``, can hold only for two equal codes, or a
+    branch of its ``OR`` joins a code to itself whenever it joins two rows. Every column is the
+    code of the end its table names, ``c`` or ``p``. False for a condition nested too deep to
+    read."""
     try:
-        parts = _parts(condition, exp.And)
-        always = _truth(condition, "equal") == {True} and not _can_hold(condition, _OTHER_CODE)
-        return always or any(
-            _can_hold(part, ("equal",)) and not _can_hold(part, (*_OTHER_CODE, *_NULL_AND_A_CODE))
-            for part in [condition, *parts]
+        parts = [condition, *_parts(condition, exp.And)]
+        return any(_only_equal(part) for part in parts) or any(
+            _meets_itself(branch) for branch in _branches(condition, False)
         )
     except RecursionError:
         return False
 
 
-def _can_hold(condition: exp.Expr, states: Iterable[str]) -> bool:
-    return any(True in _truth(condition, state) for state in states)
+def _only_equal(condition: exp.Expr) -> bool:
+    return True in _truth(condition, "equal") and not any(
+        True in _truth(condition, state) for state in _OTHER
+    )
+
+
+def _meets_itself(branch: list[exp.Expr]) -> bool:
+    """Whether two rows that meet all the parts prove that a code meets itself.
+
+    Some parts always hold for two equal codes. When each of the others is a filter of one and
+    the same end, a code that passes them meets itself. They must pass a code and not only a
+    null, and some equal pair: with ``c.x IS NULL`` beside ``COALESCE(c.x, 'US') = p.x`` no code
+    does. That the data holds a code that passes them is taken for granted."""
+    filters = [part for part in branch if _truth(part, "equal") != {True}]
+    if not filters:
+        return True
+    if len(filters) == len(branch) or any(True not in _truth(f, "equal") for f in filters):
+        return False
+    ends = [{column.table for column in part.find_all(exp.Column)} for part in filters]
+    if len(ends[0]) != 1 or any(end != ends[0] for end in ends):
+        return False
+    null = "child null" if ends[0] == {"c"} else "parent null"
+    return any(True not in _truth(part, null) for part in branch)
+
+
+def _branches(node: exp.Expr, negated: bool) -> list[list[exp.Expr]]:
+    """The branches of the ``OR``, each a list of the parts of its ``AND``, with every ``NOT``
+    moved to the parts."""
+    node = node.unnest()
+    if isinstance(node, exp.Not):
+        return _branches(node.this, not negated)
+    if isinstance(node, exp.And | exp.Or):
+        inner = [_branches(part, negated) for part in _parts(node, type(node))]
+        if isinstance(node, exp.Or) is not negated:
+            return [branch for branches in inner for branch in branches]
+        count = 1
+        for branches in inner:
+            count *= len(branches)
+        if count <= _MOST_BRANCHES:
+            return [[part for branch in chosen for part in branch] for chosen in product(*inner)]
+    return [[exp.Not(this=node.copy()) if negated else node]]
 
 
 def _parts(node: exp.Expr, connector: type[exp.Connector]) -> list[exp.Expr]:
@@ -110,10 +147,15 @@ def _values(node: exp.Expr, state: str) -> _Values:
     """Every value the expression may have for two codes that stand so to each other."""
     node = node.unnest()
     if isinstance(node, exp.Column):
-        end = "child" if node.table == "c" else "parent"
-        if state == f"{end} null":
-            return frozenset({None})
-        return frozenset({_CHILD if end == "child" else _PARENT})
+        end = _CHILD if node.table == "c" else _PARENT
+        null = state == ("child null" if end is _CHILD else "parent null")
+        return frozenset({None if null else end})
+    if isinstance(node, exp.Null):
+        return frozenset({None})
+    if isinstance(node, exp.Boolean):
+        return frozenset({bool(node.this)})
+    if isinstance(node, exp.Literal):
+        return frozenset({node.sql()})
     if isinstance(node, exp.And):
         return _all(_truth(part, state) for part in _parts(node, exp.And))
     if isinstance(node, exp.Or):
@@ -130,14 +172,14 @@ def _values(node: exp.Expr, state: str) -> _Values:
     if isinstance(node, exp.Case | exp.If | exp.Coalesce):
         found = _coalesce(node, state) if isinstance(node, exp.Coalesce) else _case(node, state)
         return found if len(found) <= _MOST_VALUES else _NOT_KNOWN
-    compared = _comparison(node, state)
-    return _constant(node) if compared is None else compared
+    if isinstance(node, _COMPARISONS):
+        return _comparison(node, state)
+    if isinstance(node, _NULL_OF_NULL) and _values(node.this, state) == {None}:
+        return frozenset({None})
+    return _NOT_KNOWN
 
 
-def _comparison(node: exp.Expr, state: str) -> _Values | None:
-    """The truth of a comparison; None for another expression."""
-    if not isinstance(node, _COMPARISONS):
-        return None
+def _comparison(node: exp.Expr, state: str) -> _Values:
     left, right = _values(node.this, state), _values(node.expression, state)
     if isinstance(node, exp.EQ):
         return _equal(left, right, state)
@@ -154,38 +196,6 @@ def _comparison(node: exp.Expr, state: str) -> _Values | None:
     if isinstance(node, exp.Is | exp.NullSafeEQ):
         return _same(left, right, state)
     return _not(_same(left, right, state))
-
-
-def _constant(node: exp.Expr) -> _Values:
-    if isinstance(node, exp.Null):
-        return frozenset({None})
-    if isinstance(node, exp.Boolean):
-        return frozenset({bool(node.this)})
-    if isinstance(node, exp.Literal) and node.is_string:
-        return frozenset({str(node.this)})
-    number = _arithmetic(node)
-    return _NOT_KNOWN if number is None else frozenset({number})
-
-
-def _arithmetic(node: exp.Expr) -> Decimal | None:
-    """A number as every engine reads it: of at most 15 digits, and a sum, a difference or a
-    product only of whole ones."""
-    node = node.unnest()
-    if isinstance(node, exp.Literal) and _NUMBER.fullmatch(str(node.this)):
-        return Decimal(node.this)
-    if isinstance(node, exp.Neg):
-        number = _arithmetic(node.this)
-        return None if number is None else -number
-    if not isinstance(node, exp.Add | exp.Sub | exp.Mul):
-        return None
-    left, right = _arithmetic(node.this), _arithmetic(node.expression)
-    if left is None or right is None or left % 1 or right % 1:
-        return None
-    if isinstance(node, exp.Mul):
-        out = left * right
-    else:
-        out = left + right if isinstance(node, exp.Add) else left - right
-    return out if abs(out) < 10**9 else None
 
 
 def _case(node: exp.Case | exp.If, state: str) -> _Values:
@@ -230,12 +240,12 @@ def _same(left: _Values, right: _Values, state: str) -> _Values:
     out: set[_Value] = set()
     for a in left:
         for b in right:
-            if _UNKNOWN in (a, b):
+            if a is None and b is None:
+                out.add(True)
+            elif _UNKNOWN in (a, b):
                 out |= {True, False}
             elif a is None or b is None:
-                out.add(a is None and b is None)
-            elif isinstance(a, bool) is not isinstance(b, bool):
-                out |= {True, False}  # 2 IS TRUE holds, and 2 = TRUE does not
+                out.add(False)
             else:
                 out |= _equal_one(a, b, state)
     return frozenset(out)
@@ -247,16 +257,12 @@ def _equal_one(a: _Value, b: _Value, state: str) -> _Values:
     if _UNKNOWN in (a, b):
         return _ANY_TRUTH
     if isinstance(a, _Name) and isinstance(b, _Name):
-        return frozenset({a == b or state == "equal"})
-    a, b = _number(a), _number(b)
-    if isinstance(a, _Name) or isinstance(b, _Name) or type(a) is not type(b):
-        return frozenset({True, False})
-    if a != b and isinstance(a, str) and isinstance(b, str):
-        # a collation may pass over case, spaces, signs and zeros in front, not over a letter
-        plain = f"{a}{b}".isascii() and a.lower() != b.lower()
-        plain = plain and (f"{a}{b}".isalpha() or (len(a) == len(b) == 1 and f"{a}{b}".isalnum()))
-        return frozenset({False}) if plain else frozenset({True, False})
-    return frozenset({a == b})
+        return frozenset({a is b or state == "equal"})
+    if isinstance(a, bool) and isinstance(b, bool):
+        return frozenset({a is b})
+    if a == b or (a is True and b == "1") or (a == "1" and b is True):
+        return frozenset({True})
+    return frozenset({True, False})
 
 
 def _below_one(a: _Value, b: _Value, state: str) -> _Values:
@@ -265,14 +271,5 @@ def _below_one(a: _Value, b: _Value, state: str) -> _Values:
     if _UNKNOWN in (a, b):
         return _ANY_TRUTH
     if isinstance(a, _Name) and isinstance(b, _Name):
-        return frozenset({a != b and state == ("below" if a == _CHILD else "above")})
-    a, b = _number(a), _number(b)
-    if isinstance(a, Decimal) and isinstance(b, Decimal):
-        return frozenset({a < b})
-    # the order of two texts depends on the collation
-    return frozenset({True, False})
-
-
-def _number(value: _Value) -> _Value:
-    """A truth compared with a number is 1 or 0."""
-    return Decimal(int(value)) if isinstance(value, bool) else value
+        return frozenset({a is not b and state == ("below" if a is _CHILD else "above")})
+    return frozenset({False}) if a == b else frozenset({True, False})

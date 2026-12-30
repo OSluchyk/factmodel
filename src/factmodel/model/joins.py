@@ -14,7 +14,7 @@ import sqlglot
 from sqlglot import TokenType, exp
 from sqlglot.errors import ParseError, TokenError
 
-from factmodel.model.same_code import only_same_code
+from factmodel.model.same_code import joins_a_code_to_itself
 
 _SIDE = r"[^\s=]+\.[^\s=]+"
 EQUALITY = re.compile(rf"^{_SIDE} = {_SIDE}( AND {_SIDE} = {_SIDE})*$")
@@ -287,7 +287,7 @@ def not_one_field(text: str, source: str, target: str) -> str | None:
                 "the one grain field of a rollup cannot stand for both the parent and the child"
             )
     # in the plain form each condition holds a field against a field
-    if not plain and not only_same_code(condition(text, source, target, "c", "p")):
+    if not plain and not joins_a_code_to_itself(condition(text, source, target, "c", "p")):
         return None
     return (
         "the hierarchy holds a code against itself once the one grain field of a rollup stands "

@@ -36,6 +36,9 @@ IN_A_COLUMN = "areas.area_title = areas.area_code"
 FILTER = "substr(areas.area_code, 1, 2) = areas.area_code AND areas.area_title <> 'x'"
 NEVER = "employment.area_code = areas.area_code OR 1 = 0"
 TWICE = "employment.area_code = areas.area_code OR areas.area_code = employment.area_code"
+BESIDE = (
+    "employment.area_code = areas.area_code OR substr(employment.area_code, 1, 2) = areas.area_code"
+)
 NEGATED = "NOT (areas.area_code <> areas.area_code)"
 COMPUTED = "substr(areas.area_code, 1, 2) = areas.area_code AND length(areas.area_code) > 2"
 CASES = [
@@ -43,6 +46,7 @@ CASES = [
     pytest.param("employment.in-area", None, ITSELF, id="B: the parent in another table"),
     pytest.param("employment.in-area", NEVER, ITSELF, id="B with OR"),
     pytest.param("employment.in-area", TWICE, ITSELF, id="B with OR of the same"),
+    pytest.param("employment.in-area", BESIDE, ITSELF, id="B beside the children"),
     pytest.param("areas.in-state", NEGATED, ITSELF, id="A negated"),
     pytest.param("areas.in-state", FILTER, TWO_FIELDS, id="C: a filter of another column"),
 ]
@@ -176,9 +180,20 @@ def test_a_parent_computed_from_the_code_is_summed(tmp_path: Path) -> None:
     assert (got["parents_compared"], got["exact"], got["beyond"]) == (2, 1, 1)
 
 
-@pytest.mark.parametrize("join", [NEVER, TWICE, NEGATED])
-def test_the_query_written_before_met_each_row_with_itself_alone(tmp_path: Path, join: str) -> None:
-    """Why no such probe is written: every parent is exact, and none is the sum of others."""
+@pytest.mark.parametrize(
+    ("join", "codes", "expected"),
+    [
+        (NEVER, ("S1", "C1", "C2"), (3, 3, 0)),
+        (TWICE, ("S1", "C1", "C2"), (3, 3, 0)),
+        (NEGATED, ("S1", "C1", "C2"), (3, 3, 0)),
+        # 10 = 4 + 6 is right, and is beyond: the parent is counted beside its children
+        (BESIDE, ("10", "101", "102"), (3, 2, 1)),
+    ],
+)
+def test_the_query_written_before_met_each_row_with_itself(
+    tmp_path: Path, join: str, codes: tuple[str, ...], expected: tuple[int, ...]
+) -> None:
+    """Why no such probe is written: a parent is summed as a child of its own."""
     source, target = ("areas", "areas") if join == NEGATED else ("employment", "areas")
     hierarchy = joins.condition(join, source, target, "c", "p")
     query = build.rollup(
@@ -187,11 +202,11 @@ def test_the_query_written_before_met_each_row_with_itself_alone(tmp_path: Path,
     path = tmp_path / "stats.db"
     with sqlite3.connect(path) as conn:
         conn.execute("CREATE TABLE employment (area_code TEXT, year INTEGER, employment INTEGER)")
-        rows = [("S1", 999), ("C1", 4), ("C2", 6)]
+        rows = zip(codes, (10, 4, 6), strict=True)
         conn.executemany("INSERT INTO employment VALUES (?, 2026, ?)", rows)
     (result,) = measure(f"sqlite:///{path}", [("rollup", query.sql("sqlite", identify=True))])
     got = result["measurement"]
-    assert (got["parents_compared"], got["exact"], got["beyond"]) == (3, 3, 0)
+    assert (got["parents_compared"], got["exact"], got["beyond"]) == expected
 
 
 # the rule, on the text of a join: ``a`` is the child and ``b`` the parent, or both are ``a``
@@ -245,22 +260,17 @@ ONE_CODE = [
     ("CASE WHEN a.code = b.code THEN 1 ELSE 0 END = 1", "b"),
     ("CASE a.code WHEN b.code THEN 1 END = 1", "b"),
     ("CASE WHEN length(a.code) > 2 THEN a.code END = b.code", "b"),
-]
-COMPUTED_CODE = [
-    ("substr(a.code, 1, 2) = a.code", "a"),
-    ("substr(a.code,1,2) = a.code", "a"),  # it has the shape of the equality form
-    ("substr(a.code, 1, 2) = b.id", "b"),
-    ("CAST(a.code AS CHAR(2)) = a.code AND a.code <> 'x'", "a"),
-    ("TRIM(TRAILING '0' FROM a.code) = a.code", "a"),
+    # a code meets itself beside its children
+    ("a.code = b.code OR substr(a.code, 1, 2) = b.code", "b"),
+    ("(a.code = b.code OR substr(a.code, 1, 2) = b.code) AND length(a.code) > 0", "b"),
+    ("(a.code = b.code OR substr(a.code, 1, 2) = b.code) AND b.code <> 'x'", "b"),
+    ("(a.code = b.code AND length(a.code) = 2) OR substr(a.code, 1, 2) = b.code", "b"),
+    ("NOT (a.code <> b.code AND substr(a.code, 1, 2) <> b.code)", "b"),
+    ("b.code IN (a.code, substr(a.code, 1, 2))", "b"),
+    ("COALESCE(a.code, '') = COALESCE(b.code, '') AND a.code <> ''", "b"),
+    ("COALESCE(a.code, 'US') = b.code AND b.code LIKE 'U%'", "b"),
     ("substr(a.code, 1, 2) = b.code OR a.code = b.code", "b"),
-    ("substr(a.code, 1, 2) = b.code AND a.code <> b.code", "b"),
-    ("substr(a.code, 1, 2) = b.code AND 1 = 0", "b"),
-    ("substr(a.code, 1, 2) = substr(b.code, 1, 2) AND length(a.code) > length(b.code)", "b"),
-    ("substr(a.code, 1, 5) = b.code AND a.code LIKE '%-%-%'", "b"),
-    ("CASE WHEN length(a.code) > 2 THEN substr(a.code, 1, 2) ELSE a.code END = b.code", "b"),
-    ("a.code LIKE CONCAT(b.code, '_')", "b"),
     ("a.code = b.code OR 1 = 1", "b"),
-    # true on some engine or in some collation
     ("a.code = b.code OR 'us' = 'US'", "b"),
     ("a.code = b.code OR '01' = '1'", "b"),
     ("a.code = b.code OR 'a-b' = 'ab'", "b"),
@@ -276,6 +286,36 @@ COMPUTED_CODE = [
     ("a.code = b.code OR 3 BETWEEN SYMMETRIC 5 AND 1", "b"),
     ("a.code = b.code OR 0.1 + 0.2 <> 0.3", "b"),
     ("a.code = b.code OR NOT length(a.code) IS NOT DISTINCT FROM 9", "b"),
+    ("(a.code = b.code AND length(a.code) = 9) OR (a.code IS NULL AND b.code = 'US')", "b"),
+]
+# conditions that are true on some engine or in some collation, or for some codes
+UNREAD = [
+    "'us' = 'US'",
+    "'01' = '1'",
+    "'a-b' = 'ab'",
+    "NOT 'aa' < 'b'",
+    "'\u00e9' = 'e'",
+    "1234567890123456789 = 1234567890123456788",
+    "100000 * 100000 = 1",
+    "1 = '1'",
+    "2 IS TRUE",
+    "CASE WHEN length(a.code) = 3 THEN 'x' END IS NULL",
+    "a.code IN UNNEST(b.code)",
+    "3 BETWEEN SYMMETRIC 5 AND 1",
+    "0.1 + 0.2 <> 0.3",
+    "NOT length(a.code) IS NOT DISTINCT FROM 9",
+]
+COMPUTED_CODE = [
+    ("substr(a.code, 1, 2) = a.code", "a"),
+    ("substr(a.code,1,2) = a.code", "a"),  # it has the shape of the equality form
+    ("substr(a.code, 1, 2) = b.id", "b"),
+    ("CAST(a.code AS CHAR(2)) = a.code AND a.code <> 'x'", "a"),
+    ("TRIM(TRAILING '0' FROM a.code) = a.code", "a"),
+    ("substr(a.code, 1, 2) = b.code AND a.code <> b.code", "b"),
+    ("substr(a.code, 1, 2) = b.code AND 1 = 0", "b"),
+    ("substr(a.code, 1, 2) = substr(b.code, 1, 2) AND length(a.code) > length(b.code)", "b"),
+    ("substr(a.code, 1, 5) = b.code AND a.code LIKE '%-%-%'", "b"),
+    ("a.code LIKE CONCAT(b.code, '_')", "b"),
     ("a.code > a.code AND substr(a.code, 1, 2) = a.code", "a"),
     # a column held against itself is no comparison of the ends
     ("a.code = a.code AND substr(a.code, 1, 2) = b.code AND length(a.code) > 2", "b"),
@@ -286,7 +326,6 @@ COMPUTED_CODE = [
     ("CAST(a.code AS INTEGER) = CAST(b.code AS INTEGER) AND length(a.code) > length(b.code)", "b"),
     ("TRIM(a.code) = a.code AND length(a.code) > length(a.code)", "a"),
     ("UPPER(a.code) = b.code AND a.code <> b.code", "b"),
-    ("(a.code = b.code AND length(a.code) = 9) OR (a.code IS NULL AND b.code = 'US')", "b"),
     # the null codes belong to US, and no code meets itself
     ("COALESCE(a.code, 'US') = b.code AND a.code IS NULL", "b"),
     ("COALESCE(a.code, 'US') = a.code AND a.code IS NULL", "a"),
@@ -294,13 +333,23 @@ COMPUTED_CODE = [
     ("COALESCE(a.code, 'US') = b.code AND (a.code IS NULL OR a.code <> b.code)", "b"),
     ("(a.code = b.code OR a.code IS NULL) AND a.code IS DISTINCT FROM b.code", "b"),
     ("CASE a.code WHEN 'C1' THEN 'S1' ELSE a.code END = b.code", "b"),
+    # the join tells a code from itself, though a part of it holds for two equal codes
+    ("(a.code = b.code OR substr(a.code, 1, 2) = b.code) AND a.code <> b.code", "b"),
+    ("(a.code = b.code OR substr(a.code, 1, 2) = b.code) AND length(a.code) > length(b.code)", "b"),
+    ("substr(a.code, 1, 2) = b.code AND (a.code = a.code OR b.code = a.code)", "b"),
+    ("COALESCE(a.code, 'US') = b.code AND length(COALESCE(a.code, '')) = 0", "b"),
+    ("(a.code = b.code AND 1 = '2') OR substr(a.code, 1, 2) = b.code", "b"),
+    *(
+        (f"(a.code = b.code AND length(a.code) > length(b.code)) OR {other}", "b")
+        for other in UNREAD
+    ),
 ]
 # an equality that is not found: the probe is written, as VOCABULARY.md says
 NOT_FOUND = [
     ("UPPER(a.code) = b.code", "b"),
     ("a.code || '' = b.code", "b"),
     ("(a.code, 1) = (b.code, 1)", "b"),
-    ("COALESCE(a.code, '') = COALESCE(b.code, '') AND a.code <> ''", "b"),
+    ("CASE WHEN length(a.code) > 2 THEN substr(a.code, 1, 2) ELSE a.code END = b.code", "b"),
     ("REPLACE(a.code, '-', '') = REPLACE(b.code, '-', '')", "b"),
 ]
 MORE_FIELDS = [

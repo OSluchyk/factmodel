@@ -10,16 +10,29 @@ the probe is now (D-033), when the fact cites no record of that probe that does:
 names another fingerprint than the probe's, the result of another query, or a record without a
 fingerprint of a probe that has a result that names one. A record without a fingerprint of a
 probe that has no fingerprinted result is not judged here; ``fact status`` counts it.
+
+It also fails a relationship that cites a ``join_match`` or ``fan_out`` record of its own when
+its join gets no such probe any more because it is not an equality between its two ends
+(D-076). The model alone says so, not the probe files, whichever command wrote them last.
 """
 
 import math
 from collections.abc import Iterator
 from typing import Any
 
+from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.core.status import effective_status
 from factmodel.gate.runner import GateContext
 from factmodel.model.loader import LoadIssue, Model
-from factmodel.probes import results_of
+from factmodel.model.types import Entity, Probe
+from factmodel.probes import (
+    NO_EQUALITY,
+    generate,
+    is_generated,
+    probe_id,
+    results_of,
+    written_by_hand,
+)
 
 STAGE = "evidence"
 HINT = "cite the evidence that superseded the retracted record, or mark the fact unresolved"
@@ -29,6 +42,7 @@ HINTS = {
         "run the probe again and take its result in with fact probe intake, or remove the "
         "citation; the record itself stays"
     ),
+    "probe_gone": "remove the citation; the record itself stays",
     "non_finite_measurement": (
         "run the probe again and take its result in with fact probe intake; a count is never "
         "NaN or infinite"
@@ -55,6 +69,7 @@ def _evidence_lists(
 
 def run(ctx: GateContext) -> list[LoadIssue]:
     evidence = ctx.model.evidence
+    no_probe = _join_probes_gone(ctx)
     issues: list[LoadIssue] = []
     for name, doc in ctx.documents():
         for location, refs in _evidence_lists(doc.data, []):
@@ -63,17 +78,78 @@ def run(ctx: GateContext) -> list[LoadIssue]:
                 message = f"every evidence record cited here is retracted: {', '.join(known)}"
                 hint = HINTS["retracted_only"]
                 issues.append(ctx.issue(STAGE, "retracted_only", name, location, message, hint))
-            for ref, probe_id, named in _made_before(ctx.model, known):
+            gone = [
+                ref
+                for ref in known
+                if evidence[ref].status != "retracted"
+                and evidence[ref].probe in no_probe.get((name, *location), ())
+            ]
+            for ref in gone:
                 message = (
-                    f"evidence {ref} was measured by probe {probe_id} before the probe changed"
+                    f"evidence {ref} was measured by probe {evidence[ref].probe}, and the "
+                    f"relationship gets no such probe now: {NO_EQUALITY}"
+                )
+                hint = HINTS["probe_gone"]
+                issues.append(ctx.issue(STAGE, "probe_gone", name, location, message, hint))
+            for ref, pid, named in _made_before(ctx.model, [r for r in known if r not in gone]):
+                message = (
+                    f"evidence {ref} was measured by probe {pid} before the probe changed"
                     if named
-                    else f"evidence {ref} names no fingerprint and probe {probe_id} has results "
+                    else f"evidence {ref} names no fingerprint and probe {pid} has results "
                     "that name one, so nothing says the probe as it is now made it"
                 ) + ", and no record cited here was made by the probe as it is now"
                 hint = HINTS["probe_changed"]
                 issues.append(ctx.issue(STAGE, "probe_changed", name, location, message, hint))
         issues += list(_non_finite(ctx, name, doc.data))
     return issues
+
+
+def _join_probes_gone(ctx: GateContext) -> dict[tuple[str | int, ...], set[str]]:
+    """The place (file, location) of the ``evidence`` list of each relationship whose join is
+    not an equality between its two ends, with the IDs ``fact probe generate`` gives its join
+    probes, less those of a probe written by hand (D-076)."""
+    skipped = _without_equality(ctx)
+    if not skipped:
+        return {}
+    by_hand = {
+        file.obj.id
+        for file in ctx.model.files
+        if isinstance(file.obj, Probe) and not is_generated(ctx.model.root / file.path)
+    }
+    gone: dict[tuple[str | int, ...], set[str]] = {}
+    for file in ctx.model.files:
+        if not isinstance(file.obj, Entity):
+            continue
+        for i, rel in enumerate(file.obj.relationships):
+            if f"{file.obj.id}.{rel.key}" in skipped:
+                ids = {probe_id(kind, file.obj.id, rel.key) for kind in ("join_match", "fan_out")}
+                gone[file.path, "relationships", i, "evidence"] = ids - by_hand
+    return gone
+
+
+def _without_equality(ctx: GateContext) -> set[str]:
+    """The relationships ``fact probe generate`` skips because the join is not an equality
+    between the two ends. None where the command stops and says nothing: while a file of the
+    model does not load or repeats an ID (D-073), or on a text it cannot take."""
+    model = ctx.model
+    if ctx.result.left_out():
+        return set()
+    dialects = {}
+    try:
+        for source in model.sources.values():
+            try:
+                dialects[source.id] = dialect_for(source.engine, source.dialect)
+            except UnknownDialect:
+                return set()
+            except AdapterError:
+                continue
+        by_hand = written_by_hand(model.root / "probes")
+        _, skipped = generate(
+            model.entities, model.sources, dialects, layers=model.layers, by_hand=by_hand
+        )
+    except Exception:  # the traceback of the command is no verdict on the join
+        return set()
+    return {item.fact for item in skipped if item.reason == NO_EQUALITY}
 
 
 def _made_before(model: Model, refs: list[str]) -> list[tuple[str, str, bool]]:

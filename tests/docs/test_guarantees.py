@@ -269,17 +269,19 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
     ),
     (
         "No fact that rests on retracted evidence alone, or on a fingerprinted result of a probe "
-        "the model holds, made before that probe changed, and no measurement that is not a finite "
-        "number.",
+        "the model holds, made before that probe changed, no relationship that cites a result of "
+        "its own join probes when its join is not an equality between its two ends and gets none, "
+        "and no measurement that is not a finite number.",
         "evidence",
     ): (
-        "retracted_only non_finite_measurement probe_changed",
+        "retracted_only non_finite_measurement probe_changed probe_gone",
         [
             f"{STAGE}[evidence]",
             f"{HARD}[evidence-not-finite]",
             f"{HARD}[probe-changed-join]",
             f"{HARD}[probe-changed-current-row-rule]",
             f"{HARD}[probe-changed-values]",
+            "probes/test_join_without_an_equality.py::test_such_a_join_does_not_keep_its_measurements",
         ],
     ),
     (

@@ -175,11 +175,12 @@ def test_a_dialect_that_cannot_reflect_still_reads_the_standard_views(
     url = make_url(str(PG_DSN)).set(database=name).render_as_string(hide_password=False)
     server = engine_of(str(PG_DSN)).execution_options(isolation_level="AUTOCOMMIT")
     with server.connect() as conn:
-        # template0: nobody can connect to it, so it holds no table and is never in use
-        conn.exec_driver_sql(f"CREATE DATABASE {name} TEMPLATE template0")
+        conn.exec_driver_sql(f"CREATE DATABASE {name}")
     try:
         own = engine_of(url)
         with own.begin() as conn:
+            # a dbname in the query of the DSN would win over the name set above
+            assert conn.exec_driver_sql("SELECT current_database()").scalar() == name
             conn.exec_driver_sql("CREATE TABLE public.only_here (id INT PRIMARY KEY)")
         own.dispose()
         monkeypatch.setattr(sqlalchemy, "inspect", cannot_reflect)

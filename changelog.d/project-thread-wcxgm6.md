@@ -2,6 +2,6 @@
 
   In a layer that reads every version of an entity (`rows: all_versions`) the grain must name a version, and the gate now asks that of a nested key too: `version_grain` names each declared key by its paths. The `not checked` line that stood for nested keys is gone.
 
-  The `rollup` probe of such a grain reads the path one segment at a time: `SUBSTRING(c.ctx.code, 1, 2) = p.ctx.code`. It is written only for a dialect that reads nested paths; for any other `fact probe generate` lists such a hierarchy as skipped, with the reason `nested field on this dialect`. A hierarchy that one grain field cannot stand for, such as `areas.ctx.parent = areas.ctx.code`, gets no probe on any dialect, as with top-level fields, and is named once.
+  The `rollup` probe of such a grain reads the path one segment at a time: `SUBSTRING(c.ctx.code, 1, 2) = p.ctx.code`. It is written only for a dialect that reads nested paths; for any other `fact probe generate` lists such a hierarchy as skipped, with the reason `nested field on this dialect`. A hierarchy that one grain field cannot stand for, such as `areas.ctx.parent = areas.ctx.code`, gets no probe on any dialect, as with top-level fields.
 
   What changes for a model that exists: nothing for one on a release. A layer on the unreleased `rows: all_versions` whose grain holds no declared key, over an entity with nested keys, passed with the `not checked` line when each key was nested, and now fails. The columns of a `values_table` still take no path. No schema version moves.

@@ -194,19 +194,41 @@ def test_a_probe_written_by_hand_is_kept(tmp_path: Path, engine: str) -> None:
     assert f"skipped {FACT}" not in output
 
 
-def test_a_hierarchy_of_another_source_has_its_own_reason(tmp_path: Path) -> None:
-    """The dialect of the fact reads no path; the relationship is of a source that does."""
+@pytest.mark.parametrize("fields", [["area_code", "year"], ["ctx.code", "year"]])
+def test_a_nested_first_period_does_not_hide_the_reason(tmp_path: Path, fields: list[str]) -> None:
+    """It stops the probes of the relationship; the rollup has none on any dialect."""
+    join = "SUBSTR(areas.area_title, 1, 2) = areas.area_code"
+    root = _model(tmp_path, "duckdb", fields, fields[0])
+    areas = root / "physical/entities/areas.yaml"
+    doc = yaml.safe_load(areas.read_text(encoding="utf-8"))
+    rel = next(r for r in doc["relationships"] if r["key"] == "in-state")
+    rel |= {"join": join, "first_period": "ctx.parent"}
+    areas.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    output = _fact("probe", "generate", "--root", str(root))
+    lines = [x for x in output.splitlines() if x.startswith(f"  skipped {FACT}: ")]
+    reasons = ["nested field on this dialect", _two("area_code", "area_title")]
+    assert lines == [f"  skipped {FACT}: {reason}" for reason in reasons]
+
+
+@pytest.mark.parametrize("engine", ["duckdb", "bigquery"])
+def test_a_hierarchy_of_another_source_has_its_own_reason(tmp_path: Path, engine: str) -> None:
+    """The measure is on ``engine`` and the hierarchy on the other one. The reason of the rollup
+    is not about the dialect, so it stands whichever of the two reads paths."""
     join = "areas.ctx.parent = areas.ctx.code"
-    root = _model(tmp_path, "duckdb", ["area_code", "year"], "area_code", join)
+    root = _model(tmp_path, engine, ["area_code", "year"], "area_code", join)
+    other = "bigquery" if engine == "duckdb" else "duckdb"
     source = yaml.safe_load((root / "sources/stats-db.yaml").read_text(encoding="utf-8"))
-    source |= {"id": "lake", "engine": "bigquery"}
+    source |= {"id": "lake", "engine": other}
     (root / "sources/lake.yaml").write_text(yaml.safe_dump(source), encoding="utf-8")
     areas = root / "physical/entities/areas.yaml"
     text = areas.read_text(encoding="utf-8")
     areas.write_text(text.replace("source: stats-db", "source: lake"), encoding="utf-8")
     output = _fact("probe", "generate", "--root", str(root))
     lines = [x for x in output.splitlines() if x.startswith(f"  skipped {FACT}: ")]
-    assert lines == [f"  skipped {FACT}: {_two('ctx.code', 'ctx.parent')}"]
+    reasons = [_two("ctx.code", "ctx.parent")]
+    if engine == "bigquery":  # the probes of the relationship are a second matter, on duckdb
+        reasons.insert(0, "nested field on this dialect")
+    assert lines == [f"  skipped {FACT}: {reason}" for reason in reasons]
 
 
 def test_a_quoted_name_with_a_dot_is_no_path(tmp_path: Path) -> None:

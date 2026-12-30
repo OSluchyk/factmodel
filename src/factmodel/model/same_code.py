@@ -49,7 +49,7 @@ _NOT_KNOWN: _Values = frozenset({_UNKNOWN})
 # more values than this, as of a long CASE, are taken as not known
 _MOST_VALUES = 20
 # more branches than this are not taken apart
-_MOST_BRANCHES = 200
+_MOST_BRANCHES = 2000
 
 
 def joins_a_code_to_itself(condition: exp.Expr) -> bool:

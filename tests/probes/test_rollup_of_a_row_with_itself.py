@@ -435,9 +435,9 @@ def test_many_combinations_are_not_taken_apart() -> None:
         return f"(a.code = b.code OR {some})"
 
     two = "{0} AND {0} AND a.code <> '99'"
-    assert joins.not_one_field(two.format(beside(14)), "a", "b") == ITSELF
-    assert joins.not_one_field(two.format(beside(15)), "a", "b") is None
-    assert joins.not_one_field(f"{two.format(beside(15))} AND a.code = b.code", "a", "b") == ITSELF
+    assert joins.not_one_field(two.format(beside(40)), "a", "b") == ITSELF
+    assert joins.not_one_field(two.format(beside(50)), "a", "b") is None
+    assert joins.not_one_field(f"{two.format(beside(50))} AND a.code = b.code", "a", "b") == ITSELF
     assert joins.not_one_field(f"{beside(300)} AND a.code <> '99'", "a", "b") == ITSELF
 
 

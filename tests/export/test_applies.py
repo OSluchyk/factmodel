@@ -1,0 +1,290 @@
+"""The exports and the predicate a measure names under ``applies`` (D-071): the dbt metric keeps
+the rows of the default filters and of that predicate, or a note says that it does not; an Ossie
+metric has no filter, so the key and the predicate travel as text."""
+
+import copy
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from factmodel.cli import app
+from factmodel.export import Export, dbt, ossie
+from factmodel.model.loader import load_model
+from tests.export.test_dbt_joins import _copy, _notes, _parse
+from tests.export.test_export import LAYERS, ROOT, pinned
+
+LAYER = LAYERS["qcew"]
+OTY = "oty_employment_change"
+DISCLOSED = "{{ Dimension('qtrly__disclosure_code') }} IS NULL"
+CHANGE = "{{ Dimension('qtrly__oty_disclosure_code') }} IS NULL"
+
+
+def _metrics(result: Export) -> dict[str, dict[str, Any]]:
+    doc = yaml.safe_load(result.files[f"{LAYER}.yml"])
+    return {m["name"]: m for m in doc["metrics"]}
+
+
+def _find(data: dict[str, Any], part: str, name: str) -> dict[str, Any]:
+    found: dict[str, Any] = next(x for x in data[part] if x["id"] == name)
+    return found
+
+
+def _check(root: Path) -> str:
+    return CliRunner().invoke(app, ["check", "--root", str(root)]).output
+
+
+def _not_applied(result: Export) -> list[str]:
+    return [w for w in result.warnings if "is not applied" in w]
+
+
+def test_the_metric_leaves_out_a_withheld_change_and_no_other_metric_changes() -> None:
+    result = dbt.export(load_model(ROOT / "examples" / "qcew"), LAYER)
+    metrics = _metrics(result)
+    assert {name: m["filter"] for name, m in metrics.items() if "filter" in m} == {
+        "employment_month3": DISCLOSED,
+        "employment_avg": DISCLOSED,
+        "total_wages": DISCLOSED,
+        OTY: f"({DISCLOSED}) AND ({CHANGE})",
+    }
+    assert _not_applied(result) == []
+    # the four pairs of flags; a disclosed cell with a withheld change held 0 and was counted
+    rows = "VALUES (NULL, NULL, 5), (NULL, 'N', 0), ('N', 'N', 0), ('-', '-', 0)"
+    condition = re.sub(r"{{ Dimension\('qtrly__(\w+)'\) }}", r"\1", metrics[OTY]["filter"])
+    sql = f"SELECT chg FROM ({rows}) t(disclosure_code, oty_disclosure_code, chg) WHERE {condition}"
+    assert duckdb.execute(sql).fetchall() == [(5,)]
+
+
+def test_a_concept_that_is_a_default_filter_too_is_applied_once(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "measures", OTY)["applies"] = "disclosed"
+
+    assert _metrics(dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER))[OTY]["filter"] == (
+        DISCLOSED
+    )
+
+
+@pytest.mark.parametrize(
+    ("measure", "concept", "why"),
+    [
+        ({"applies": "nothing"}, {}, "it is no concept of the layer"),
+        ({"applies": "level"}, {}, "it has no predicate"),
+        ({"suppressed": "include"}, {}, "suppressed: include keeps every row"),
+        (
+            {},
+            {"predicate": "annual.disclosure_code IS NULL"},
+            "it reads annual, and the metric reads qtrly alone",
+        ),
+        (
+            {},
+            {"predicate": "qtrly.area_fips <> '{{ area }}'"},
+            "dbt would read its braces as Jinja",
+        ),
+        (
+            {},
+            {"predicate": "qtrly.oty_disclosure_code IS NULL; qtrly.qtr = '1'"},
+            "it is not one condition",
+        ),
+        (
+            {},
+            {"predicate": "qtrly.oty_disclosure_code IS NULL AS blank"},
+            "it is not one condition",
+        ),
+    ],
+)
+def test_a_note_names_the_metric_whose_predicate_is_not_applied(
+    tmp_path: Path, measure: dict[str, str], concept: dict[str, str], why: str
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "measures", OTY).update(measure)
+        _find(data, "concepts", "disclosed_oty").update(concept)
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    name = measure.get("applies", "disclosed_oty")
+    assert _not_applied(result) == [
+        f"metric {OTY}: the predicate of {name} is not applied, because {why}; the metric counts "
+        "the rows it should leave out"
+    ]
+    kept = None if measure.get("suppressed") == "include" else DISCLOSED
+    assert _metrics(result)[OTY].get("filter") == kept
+    _parse(result, "qcew", tmp_path)
+
+
+def test_a_predicate_with_or_is_one_condition_of_the_filter(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed_oty")["predicate"] = (
+            "qtrly.oty_disclosure_code = 'N' OR qtrly.oty_disclosure_code IS NULL"
+        )
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    rows = "VALUES (NULL, NULL, 7), (NULL, 'N', 0), ('N', NULL, 11), ('-', 'N', 0)"
+    condition = re.sub(r"{{ Dimension\('qtrly__(\w+)'\) }}", r"\1", _metrics(result)[OTY]["filter"])
+    sql = f"SELECT * FROM ({rows}) t(disclosure_code, oty_disclosure_code, chg) WHERE {condition}"
+    assert sorted(duckdb.execute(sql).fetchall(), key=str) == [(None, "N", 0), (None, None, 7)]
+
+
+@pytest.mark.parametrize(
+    ("predicate", "condition"),
+    [
+        (
+            "qtrly.area_fips <> 'qtrly.area_fips'",
+            "{{ Dimension('qtrly__area_fips') }} <> 'qtrly.area_fips'",
+        ),
+        (
+            "qtrly.area_fips <> 'it''s qtrly.qtr' AND qtrly.qtr = '1'",
+            "{{ Dimension('qtrly__area_fips') }} <> 'it''s qtrly.qtr' "
+            "AND {{ Dimension('qtrly__qtr') }} = '1'",
+        ),
+        (
+            "qtrly.oty_disclosure_code /* qtrly.qtr */ IS NULL",
+            "{{ Dimension('qtrly__oty_disclosure_code') }} /* qtrly.qtr */ IS NULL",
+        ),
+        (
+            "qtrly.area_fips = 'qtrly.area_fips'",
+            "{{ Dimension('qtrly__area_fips') }} = 'qtrly.area_fips'",
+        ),
+        (
+            '"qtrly"."area_fips" = qtrly . own_code',
+            "{{ Dimension('qtrly__area_fips') }} = {{ Dimension('qtrly__own_code') }}",
+        ),
+        (
+            'qtrly.area_fips("qtrly"."oty_disclosure_code") IS NULL',
+            "qtrly.area_fips({{ Dimension('qtrly__oty_disclosure_code') }}) IS NULL",
+        ),
+        (
+            "qtrly.trim(qtrly . area_fips) IS NULL",
+            "qtrly.trim({{ Dimension('qtrly__area_fips') }}) IS NULL",
+        ),
+        (
+            "qtrly.oty_disclosure_code IS NULL; ; -- no flag",
+            "{{ Dimension('qtrly__oty_disclosure_code') }} IS NULL",
+        ),
+    ],
+)
+def test_the_filter_names_a_dimension_for_a_column_and_for_nothing_else(
+    tmp_path: Path, predicate: str, condition: str
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed_oty")["predicate"] = predicate
+
+    model = _copy(tmp_path, "qcew", layer=layer)
+    assert "bad_" not in _check(tmp_path / "qcew")
+    result = dbt.export(model, LAYER)
+    assert _metrics(result)[OTY]["filter"] == f"({DISCLOSED}) AND ({condition})"
+    assert _not_applied(result) == []
+    _parse(result, "qcew", tmp_path)
+
+
+def test_a_default_filter_the_note_calls_not_applied_is_not_in_the_filter(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "measures", OTY)["applies"] = "disclosed"
+        _find(data, "concepts", "disclosed")["predicate"] = "qtrly.area_fips <> '{{ area }}'"
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    assert _not_applied(result) == [
+        f"metric {OTY}: the predicate of disclosed is not applied, because dbt would read its "
+        "braces as Jinja; the metric counts the rows it should leave out"
+    ]
+    metrics = _metrics(result)
+    assert "filter" not in metrics[OTY]
+    # a metric with no such note keeps its default filter
+    kept = "{{ Dimension('qtrly__area_fips') }} <> '{{ area }}'"
+    assert metrics["employment_month3"]["filter"] == kept
+
+
+def test_an_equality_of_two_names_sql_does_not_read_is_applied(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed_oty")["predicate"] = "qtrly.emp# = qtrly.select"
+
+    def qtrly(data: dict[str, Any]) -> None:
+        for name in ("emp#", "select"):
+            data["fields"].append(data["fields"][-1] | {"name": name, "nullable": True})
+
+    model = _copy(tmp_path, "qcew", layer=layer, qtrly=qtrly)
+    assert "bad_" not in _check(tmp_path / "qcew")
+    result = dbt.export(model, LAYER)
+    # dbt allows no name with an underscore at its end
+    condition = "{{ Dimension('qtrly__qtrly_emp') }} = {{ Dimension('qtrly__select') }}"
+    assert _metrics(result)[OTY]["filter"] == f"({DISCLOSED}) AND ({condition})"
+    assert _not_applied(result) == []
+
+
+def test_a_default_filter_with_a_function_is_exported_where_no_measure_has_the_key(
+    tmp_path: Path,
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        del _find(data, "measures", OTY)["applies"]
+        _find(data, "concepts", "disclosed")["predicate"] = (
+            "qtrly.trim(qtrly.disclosure_code) IS NULL"
+        )
+
+    metrics = _metrics(dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER))
+    condition = "qtrly.trim({{ Dimension('qtrly__disclosure_code') }}) IS NULL"
+    assert {metrics[name]["filter"] for name in ("employment_month3", OTY)} == {condition}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},  # a value read at its grain
+        {"aggregation": "none", "expression": "SUM(annual.annual_avg_emplvl)"},  # no such measure
+        {"aggregation": "sum", "expression": "annual.annual_avg_emplvl + qtrly.month3_emplvl"},
+    ],
+)
+def test_a_note_names_the_predicate_of_a_metric_that_is_not_exported(
+    tmp_path: Path, change: dict[str, str]
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        measure = _find(data, "measures", "annual_employment")
+        measure |= {"applies": "disclosed_annual"} | change
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    assert "annual_employment" not in _metrics(result)
+    assert _not_applied(result) == [
+        "metric annual_employment: the predicate of disclosed_annual is not applied, because the "
+        "metric is not exported"
+    ]
+
+
+def test_a_formula_reads_the_metric_with_the_same_predicate(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        for name, applies in (("same", "disclosed_oty"), ("other", None)):
+            ratio = copy.deepcopy(_find(data, "measures", OTY))
+            ratio |= {"id": name, "aggregation": "none"}
+            ratio["expression"] = "SUM(qtrly.oty_month3_emplvl_chg) * 2"
+            if applies is None:
+                del ratio["applies"]
+            data["measures"].append(ratio)
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    metrics = _metrics(result)
+    assert metrics["same"]["type_params"]["expr"] == f"{OTY} * 2"
+    assert "other" not in metrics
+    (note,) = _notes(result, "measure other:")
+    assert "keeps other rows, because its applies is another" in note
+
+
+@pytest.mark.parametrize("version", sorted(ossie.SPECS))
+def test_ossie_holds_the_key_for_the_measure_alone(version: str) -> None:
+    doc, notes = pinned(load_model(ROOT / "examples" / "qcew"), LAYER, version)
+    held = {}
+    for metric in doc["metrics"]:
+        (extension,) = metric["custom_extensions"]
+        data = json.loads(extension["data"])
+        held[metric["name"]] = data.get(ossie.VENDOR, data).get("applies")
+    assert {name: applies for name, applies in held.items() if applies} == {OTY: "disclosed_oty"}
+    line = f"- {OTY}: disclosed_oty: qtrly.oty_disclosure_code IS NULL\n"
+    assert line in doc["ai_context"]["instructions"]
+    (note,) = [n for n in notes if "is not applied" in n]
+    assert note.startswith(f"metric {OTY}: the predicate of disclosed_oty is not applied")
+
+
+def test_ossie_says_nothing_of_the_key_where_no_measure_has_it() -> None:
+    result = ossie.export(load_model(ROOT / "examples" / "chinook"), LAYERS["chinook"])
+    assert "applies" not in result.files[f"{LAYERS['chinook']}.ossie.yaml"]
+    assert not any("is not applied" in w for w in result.warnings)

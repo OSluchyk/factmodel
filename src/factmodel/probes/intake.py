@@ -48,6 +48,8 @@ from pathlib import Path
 from typing import Any
 
 from ruamel.yaml import YAML
+from ruamel.yaml.nodes import ScalarNode
+from ruamel.yaml.representer import SafeRepresenter
 from sqlglot.errors import SqlglotError
 
 from factmodel import vocabulary
@@ -339,10 +341,26 @@ def yaml_rt() -> YAML:
     return yaml
 
 
+class _Representer(SafeRepresenter):
+    """Writes a text that holds U+0085 (next line) in double quotes, as ``\\N``. In
+    single quotes ruamel.yaml writes it raw, and YAML reads that as a line break and folds it to
+    a space (issue #300)."""
+
+
+def _text(representer: SafeRepresenter, value: str) -> ScalarNode:
+    style = '"' if "\x85" in value else None
+    node: ScalarNode = representer.represent_scalar("tag:yaml.org,2002:str", value, style=style)
+    return node
+
+
+_Representer.add_representer(str, _text)
+
+
 def _dump(doc: Any, yaml: YAML | None = None, wide: bool = False) -> str:
     """``wide`` keeps a long value on its line: a probe fingerprint is one word."""
     if yaml is None:
         yaml = YAML(typ="safe", pure=True)
+        yaml.Representer = _Representer
         yaml.default_flow_style = False
         if wide:
             yaml.width = 4096

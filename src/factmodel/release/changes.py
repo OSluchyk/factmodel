@@ -264,7 +264,7 @@ def _columns(text: str) -> set[tuple[str, str]]:
     it: a side may hold the path of a nested field, which SQL takes for a table and its schema,
     or a word SQL does not take for a column."""
     if joins.EQUALITY.match(text):
-        return set(joins.parse(text).columns)
+        return set(joins.parse(text, "predicate").columns)
     try:
         tree = sqlglot.parse_one(text)
     except (SqlglotError, RecursionError):

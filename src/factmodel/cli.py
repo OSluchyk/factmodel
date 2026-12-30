@@ -436,8 +436,11 @@ def draft_command(
     typer.echo(f"{_n(len(drafts), 'draft')}, {len(changed)} written")
     # a draft with no field, which the entity schema refuses once the draft is copied into the
     # model: the snapshot says why when it lists the object (a view of a star, a table every
-    # column of which was left out), and a table may have no column at all
-    listed = set((snap.extensions or {}).get(IN_PART) or [])
+    # column of which was left out), and a table may have no column at all. The schema lets the
+    # snapshot hold any value there: only a text in a list is the name of an object
+    partly = (snap.extensions or {}).get(IN_PART)
+    names = partly if isinstance(partly, list) else []
+    listed = {name for name in names if isinstance(name, str)}
     empty = [d for d in drafts if not d.document.get("fields")]
     for said in (True, False):
         paths = [d.path for d in empty if (d.document["physical_name"] in listed) is said]

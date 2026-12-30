@@ -903,7 +903,7 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "`DOUBLE` 9007199254740992 passes. The script the owner runs compares in the engine: it "
         "groups the rows with the number of times each occurs and compares the groups with "
         "`EXCEPT`. Where the SQL of a side does not say how many columns it returns (`SELECT *`) "
-        "and the row counts do not decide, the item is an `error`. On DuckDB and PostgreSQL so is "
+        "and the row counts do not decide, the item is an `error`. So is "
         "an item with equal numbers of rows and of columns whose rows hold a value that is no "
         "plain number, text or date (a list, JSON, an interval, a UUID, a binary value).",
         "Read the numbers of an item where a small difference matters.",

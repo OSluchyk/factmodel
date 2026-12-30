@@ -96,6 +96,7 @@ def width(tree: exp.Expr, dialect: str = "") -> int | None:
 # two as equal and a local run not, or the other way round, and neither its text nor its type
 # settles it. So the script counts the rows that hold one, and the item is not decided by it.
 _KNOWN = {
+    "sqlite": "TYPEOF({0}) <> 'blob'",
     "duckdb": (
         "(TYPEOF({0}) IN ('BOOLEAN', 'TINYINT', 'SMALLINT', 'INTEGER', 'BIGINT', 'HUGEINT', "
         "'UTINYINT', 'USMALLINT', 'UINTEGER', 'UBIGINT', 'UHUGEINT', 'FLOAT', 'DOUBLE', 'DATE', "
@@ -114,8 +115,7 @@ _KNOWN = {
         "'timestamp', 'timestamptz', 'text', 'varchar', 'bpchar', 'name')))"
     ),
 }
-# The engines with values of other types. SQLite has numbers, texts and binary values alone, and
-# its EXCEPT keeps the three apart.
+# The engines the script is written for with a count of such rows.
 OTHER_TYPES = frozenset(_KNOWN)
 
 # Whether a value of DuckDB is a text.
@@ -125,8 +125,8 @@ _TEXT = (
 )
 # The Python driver of DuckDB has no infinite DATE or TIMESTAMP: it reads one as the first or the
 # last value Python has, so the script takes the two as one value, and a local run takes a date and
-# its text as one. This is that text for each of them, and NULL for any other value. An infinite
-# value of another type is not told.
+# its text as one. This is that text for each of them, and NULL for any other value. A row with an
+# infinite value of another type is not told (``_INFINITE``).
 _ENDS = {
     "'DATE'": ("0001-01-01", "9999-12-31"),
     "'TIMESTAMP', 'TIMESTAMP_S', 'TIMESTAMP_MS'": (
@@ -201,16 +201,7 @@ def count_query(
         elif dialect == "duckdb":
             counted = sql(f"COUNT(*) + 0 * COALESCE(MAX(HASH({name})), 0)")
         else:
-            # held once and whole, as the side is when it runs alone
-            distinct = count(exp.select(exp.Star()).from_(name).distinct(), "d")
-            rows = exp.select(exp.Count(this=exp.Star())).from_(name)
-            both = exp.Add(
-                this=exp.Subquery(this=rows),
-                expression=exp.Mul(this=exp.Literal.number(0), expression=distinct),
-            )
-            return exp.Subquery(
-                this=exp.select(both).with_(name, as_=side(source, "v"), materialized=True)
-            )
+            counted = sql("COUNT(*)")
         return exp.Subquery(this=exp.select(counted).from_(_wrapped(source, name)))
 
     def side(source: exp.Expr, alias: str) -> exp.Select:
@@ -223,12 +214,27 @@ def count_query(
         return exp.union(head.where(exp.false()), side(source, "s"), distinct=False)
 
     columns, others = width(mine, dialect), width(theirs, dialect)
+    # SQLite works out as much of a query as the query around it needs: a value, a condition of a
+    # join or an order that nothing reads is left out, and one that a LIMIT leaves out can be
+    # read. So each side is held first, by its own SQL, and runs as it does alone
+    held: dict[str, exp.Expr] = {}
+    if dialect == "sqlite":
+        held = {_name("held_consumer", mine): mine, _name("held_reference", theirs): theirs}
+        mine, theirs = (exp.select(exp.Star()).from_(name) for name in held)
+
+    def with_held(query: exp.Select) -> exp.Select:
+        for name, source in held.items():
+            query = query.with_(name, as_=source.copy(), materialized=True)
+        return query
+
     if mode != "same_rows" or columns is None or columns != others:
         if mode == "same_rows" and columns is not None and others is not None:
             mine, theirs = named(mine, columns), named(theirs, others)
-        return exp.select(
-            exp.alias_(read(mine, "consumer"), "consumer_rows"),
-            exp.alias_(read(theirs, "reference"), "reference_rows"),
+        return with_held(
+            exp.select(
+                exp.alias_(read(mine, "consumer"), "consumer_rows"),
+                exp.alias_(read(theirs, "reference"), "reference_rows"),
+            )
         )
 
     names = [f"c{i}" for i in range(columns)]
@@ -239,7 +245,8 @@ def count_query(
     known = _KNOWN.get(dialect, "")
     keys: list[exp.Expr] = [exp.column(c) for c in names]
     if dialect == "sqlite":
-        keys += [sql(f"CASE WHEN TYPEOF({c}) = 'text' THEN HEX({c}) END") for c in names]
+        # no number is equal to a text, so the bytes of a text can stand in its place
+        keys = [sql(f"CASE WHEN TYPEOF({c}) = 'text' THEN HEX({c}) ELSE {c} END") for c in names]
     elif dialect == "duckdb":
         keys = [sql(f"CASE WHEN {known.format(c)} THEN {c} END") for c in names]
         keys.append(row(f"CASE WHEN {_TEXT} THEN ENCODE(CAST({{0}} AS TEXT)) END"))
@@ -253,12 +260,14 @@ def count_query(
     if known:
         # read on each side alone: beside a text of the other side, a list becomes a text. A row
         # that holds a NULL is no NULL, and IS NOT NULL of PostgreSQL says it is
-        value = "{0} IS NOT NULL" if dialect == "duckdb" else "CAST({0} AS TEXT) IS NOT NULL"
+        value = "CAST({0} AS TEXT) IS NOT NULL" if dialect == "postgres" else "{0} IS NOT NULL"
         other = f"({value} AND NOT {known})"
         if dialect == "duckdb":
             other += f" OR {_INFINITE}"
-        held = " OR ".join(other.format(c) for c in names)
-        others_held = exp.alias_(sql(f"CASE WHEN {held} THEN 1 ELSE 0 END"), "untold")
+        any_other = " OR ".join(other.format(c) for c in names)
+        if dialect == "sqlite":  # SQLite takes no chain of more than 1000 conditions
+            any_other = f"'blob' IN ({', '.join(f'TYPEOF({c})' for c in names)})"
+        others_held = exp.alias_(sql(f"CASE WHEN {any_other} THEN 1 ELSE 0 END"), "untold")
         keyed.append(exp.column("untold"))
     ends: list[exp.Expr] = []
     if dialect == "duckdb":
@@ -307,11 +316,13 @@ def count_query(
         form = "COUNT(*) + 0 * COALESCE(MAX(whole), 0)" if ends else "COUNT(*)"
         return exp.Subquery(this=exp.select(sql(form)).from_(table))
 
-    query = exp.select(
-        exp.alias_(held_rows(consumer), "consumer_rows"),
-        exp.alias_(held_rows(reference), "reference_rows"),
-        unmatched(consumer, reference, "consumer_unmatched"),
-        unmatched(reference, consumer, "reference_unmatched"),
+    query = with_held(
+        exp.select(
+            exp.alias_(held_rows(consumer), "consumer_rows"),
+            exp.alias_(held_rows(reference), "reference_rows"),
+            unmatched(consumer, reference, "consumer_unmatched"),
+            unmatched(reference, consumer, "reference_unmatched"),
+        )
     )
     if others_held is not None:
         both = exp.Add(this=untold(consumer), expression=untold(reference))

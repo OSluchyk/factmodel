@@ -624,6 +624,13 @@ UNION = "UNION(k INTEGER, s VARCHAR)"
 # of a type the engine and a local run may compare in two ways: two values, the outcome of a local
 # run, and that of the script
 OTHER_TYPES: dict[str, dict[str, tuple[str, str, str, str]]] = {
+    "sqlite": {
+        "blob": ("CAST('a' AS BLOB)", "CAST('a' AS BLOB)", "pass", "error"),
+        "blob-and-text": ("CAST('a' AS BLOB)", "'a'", "fail", "error"),
+        "blob-as-python": ("CAST('a' AS BLOB)", "'b''a'''", "pass", "error"),
+        "number-and-text": ("65", "'A'", "fail", "fail"),
+        "text-as-bytes": ("'A'", "'41'", "fail", "fail"),
+    },
     "duckdb": {
         "list-same": ("['a', 'b']", "['a', 'b']", "pass", "error"),
         "list-other": ("[1, 2]", "[1, 3]", "fail", "error"),
@@ -742,7 +749,7 @@ PLAIN = {
         "CAST('2024-01-01 10:00:01+00' AS TIMESTAMPTZ)",
     ),
 }
-for _items in OTHER_TYPES.values():
+for _items in (OTHER_TYPES["duckdb"], OTHER_TYPES["postgres"]):
     for _name, (_one, _two) in PLAIN.items():
         _items[f"same-{_name}"] = (_one, _one, "pass", "pass")
         _items[f"not-{_name}"] = (_one, _two, "fail", "fail")
@@ -775,7 +782,7 @@ def test_a_row_type_with_the_name_of_a_text_is_not_told(path: str) -> None:
 
 
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize("dialect", ["duckdb", "postgres"])
+@pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
 def test_a_value_of_another_type_is_not_told(
     tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -818,6 +825,9 @@ REJECTED = {
         "second": f"SELECT 1 AS x, json_extract(txt, '$') AS y FROM {JSONS}",
         "order": f"SELECT 1 AS x FROM {JSONS} ORDER BY json_extract(txt, '$')",
         "star": f"SELECT * FROM (SELECT json_extract(txt, '$') AS x FROM {JSONS}) AS q",
+        # an order of one row, which an engine can leave out of a query around it
+        "order-one": f"SELECT 1 AS x FROM (SELECT txt FROM {JSONS} ORDER BY txt DESC LIMIT 1) AS q "
+        "ORDER BY json_extract(txt, '$')",
         "table": "SELECT x FROM no_such_table",
     },
     "duckdb": {"list": f"SELECT [{NUMBER}] AS x FROM {WORDS}"},
@@ -847,6 +857,7 @@ def test_a_side_the_engine_rejects_is_an_error(
         reads[f"{name}-count"] = ("same_count", bad, ONE, "error", True)
         reads[f"{name}-reference"] = ("same_count", ROWS_TWO, bad, "error", True)
         reads[f"{name}-rows"] = ("same_rows", bad, ONE, "error", True)
+        reads[f"{name}-rows-reference"] = ("same_rows", ONE, bad, "error", True)
     bad = REJECTED[dialect]["later"]
     for mode in ("same_count", "same_rows"):
         reads |= {
@@ -863,6 +874,12 @@ def test_a_side_the_engine_rejects_is_an_error(
         # the join is left out when the side is run alone, and its condition with it
         joined = f"SELECT a.i AS x FROM {{0}} AS a LEFT JOIN {{0}} AS b ON b.i = a.i AND {BAD_JOIN}"
         reads["join-left-out"] = ("same_count", joined.format("words"), ROWS_TWO, "pass", True)
+        reads["join-left-out-rows"] = ("same_rows", joined.format("words"), ROWS_TWO, "pass", True)
+        # a value of a row that the LIMIT leaves out is not read
+        top = "SELECT LENGTH(json_extract(txt, '$')) AS x FROM words ORDER BY i LIMIT 1"
+        reads["row-left-out"] = ("same_count", top, ONE, "pass", True)
+        reads["row-left-out-rows"] = ("same_rows", top, ONE, "pass", True)
+        reads["row-left-out-star"] = ("same_count", star(top), ONE, "pass", True)
     reads["two-names"] = ("same_count", "SELECT 1 AS a, 2 AS a", ONE, "pass", True)
     url = _engine(tmp_path, dialect)
     root = _model(tmp_path, [])
@@ -890,6 +907,15 @@ def test_a_side_the_engine_rejects_is_an_error(
         x["item"] for x in lines if "item" in x and x.get("error") == "QUERY FAILED"
     } == rejected
     assert {details[name] for name in rejected} == {"no result"}
+
+
+def test_a_result_of_many_columns_is_compared_on_sqlite() -> None:
+    """SQLite has at most 2000 columns in a result and 1000 conditions in a chain."""
+    query = "SELECT " + ", ".join(f"{i} AS c{i}" for i in range(1500))
+    side = sqlglot.parse_one(query, dialect="sqlite")
+    counts = compare.render(compare.count_query(side, side, "same_rows", "sqlite"), "sqlite")
+    with closing(sqlite3.connect(":memory:")) as db:
+        assert db.execute(counts).fetchall() == [(1, 1, 0, 0, 0)]
 
 
 def _dates(*values: str) -> str:
@@ -1020,8 +1046,11 @@ def test_the_names_of_the_query_are_no_names_of_a_table(dialect: str) -> None:
     sides = [sqlglot.parse_one(q) for q in ("SELECT COUNT(*) AS n FROM consumer", "VALUES (3)")]
     query = compare.count_query(sides[0], sides[1], "same_rows", dialect)
     names = {cte.alias for cte in query.find_all(sqlglot.exp.CTE)}
-    assert len(names) == 3
-    assert all(re.fullmatch("(consumer|reference|side)_[0-9a-f]{16}", name) for name in names)
+    assert len(names) == (4 if dialect == "sqlite" else 3)
+    assert all(
+        re.fullmatch("(held_consumer|held_reference|consumer|reference|side)_[0-9a-f]{16}", name)
+        for name in names
+    )
 
 
 @pytest.mark.filterwarnings("ignore")
@@ -1177,7 +1206,7 @@ def test_the_script_prints_counts_only(tmp_path: Path) -> None:
         for key, value in json.loads(line)["measurement"].items()
         if isinstance(value, int)
     }
-    assert counts == {*harness.ROW_COUNTS, *harness.UNMATCHED, "reference_values"}
+    assert counts == {*harness.ROW_COUNTS, *harness.UNMATCHED, harness.UNTOLD, "reference_values"}
 
 
 @pytest.mark.parametrize(

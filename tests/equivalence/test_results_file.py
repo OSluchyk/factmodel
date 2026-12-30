@@ -19,6 +19,7 @@ ITEM = "customers-active-by-country-2024"
 REPORT = Path("generated") / f"equivalence-{LAYER}.md"
 DAY = "2026-12-28"
 BIG = "1" + "0" * 309  # a whole number that a float cannot hold
+NEW_COUNTS = (*harness.UNMATCHED, harness.UNTOLD)
 LONG = "1" + "0" * 5000  # more digits than Python reads
 CUT = b'{"item": '
 READ = json.dumps({"reference": ITEM, "measurement": {"reference_values": 1}}).encode()
@@ -58,12 +59,12 @@ def _refused(root: Path, content: bytes, message: str) -> None:
 
 
 def _counts(
-    consumer_rows: str, reference_rows: str = "1", names: tuple[str, str] = harness.OLD_COUNTS
+    consumer_rows: str, reference_rows: str = "1", names: tuple[str, ...] = harness.OLD_COUNTS
 ) -> bytes:
-    mine, theirs = names
+    others = ", ".join(f'"{name}": 0' for name in names)
     return (
         f'{{"item": "{ITEM}", "measurement": {{"consumer_rows": {consumer_rows}, '
-        f'"reference_rows": {reference_rows}, "{mine}": 0, "{theirs}": 0}}}}'
+        f'"reference_rows": {reference_rows}, {others}}}}}'
     ).encode()
 
 
@@ -119,7 +120,7 @@ def test_a_line_separator_inside_a_text_ends_no_line(root: Path) -> None:
 )
 def test_a_row_count_of_any_size_is_a_count(root: Path, consumer_rows: str, row: str) -> None:
     # a line with a value that is no count is no result, whichever script wrote it
-    names = harness.OLD_COUNTS if "no result" in row else harness.UNMATCHED
+    names = harness.OLD_COUNTS if "no result" in row else NEW_COUNTS
     counts = _counts(consumer_rows, names=names)
     done = _run(root, b"\n".join([_stamp(root), b"", counts, READ, b""]))
     assert done.exception is None or isinstance(done.exception, SystemExit), repr(done.exception)
@@ -127,7 +128,7 @@ def test_a_row_count_of_any_size_is_a_count(root: Path, consumer_rows: str, row:
 
 
 def test_equal_counts_of_any_size_pass(root: Path) -> None:
-    _run(root, b"\n".join([_stamp(root), _counts(BIG, BIG, harness.UNMATCHED), READ]))
+    _run(root, b"\n".join([_stamp(root), _counts(BIG, BIG, NEW_COUNTS), READ]))
     assert f"| pass | {BIG} vs {BIG} rows |" in _row(root)
 
 

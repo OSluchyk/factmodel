@@ -1342,6 +1342,7 @@ def _stored_version(root: Path, join: str, *shared: str) -> tuple[Layer, Model]:
         "visit.{0} = /* key */ person.{0} AND visit.person_sk = person.sk",
         "visit.{0} = person.{0} /* key */ AND visit.person_sk = person.sk",
         "visit.{0} = person.{0} AND visit.person_sk = person.sk -- key",
+        "/* key */ visit.{0} = person.{0} AND visit.person_sk = person.sk",
         "visit.{0} = person.{0} AND visit.person_sk = person.sk; -- key",
         "visit.{0} = person.{0} AND visit.person_sk = person.sk/* key */; -- key",
         "visit.{0} = person.{0} AND visit /* key */ . /* key */ person_sk = person.sk",
@@ -1371,6 +1372,18 @@ PCT = f"visit.person_sk = person.sk AND {SAME}"
 TWO = "visit.person_sk = person.sk || person.state"
 
 
+def test_an_operator_in_the_name_of_a_field_beside_such_a_name(tmp_path: Path) -> None:
+    """``sk::int`` is a field here, which only the equality form can say next to ``pct(90)``."""
+    found = []
+    for name, comment in (("plain", ""), ("commented", " /* key */ ")):
+        join = f"visit.pct(90) = person.pct(90) AND visit.sk{comment}::int = person.sk::int"
+        layer, model = _stored_version(tmp_path / name, join, "sk", "pct(90)", "sk::int")
+        on = " AND ".join(f'visit."{f}" = person_version."{f}"' for f in ("pct(90)", "sk::int"))
+        query = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON {on}"
+        found.append(asdict(tracing.trace(query, layer, model)))
+    assert found[0] == found[1]
+
+
 @pytest.mark.parametrize(
     ("plain", "commented"),
     [
@@ -1381,6 +1394,8 @@ TWO = "visit.person_sk = person.sk || person.state"
         # two fields, though without its spaces the side is the path of a nested one
         (f"{TWO}", f"{TWO}".replace("||", "/* a */ || /* b */")),
         (f"{TWO} AND {OWN}", f"{TWO} AND {OWN}".replace("||", "/* a */ || /* b */")),
+        (f"{TWO}".replace("|| ", "||"), f"{TWO}".replace(" || ", "/* a */ /* b */||")),
+        (f"{TWO}".replace("|| ", "||"), f"{TWO}".replace("|| person.", "||person. /* a */ ")),
         # and with no space that is the text without the comment
         (f"{TWO}".replace(" || ", "||"), f"{TWO}".replace(" || ", "/* a */||")),
     ],

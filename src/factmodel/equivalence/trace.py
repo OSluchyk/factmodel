@@ -1476,19 +1476,20 @@ def _equality_form(join: str) -> str:
     """The join without its comments as the equality form would have it, where a side has no space.
     A name such as ``pct(90)`` is several tokens, so what a comment leaves depends on its place:
 
-    - nothing inside a side that reads a name of an entity as a call: no entity has calls, so the
-      side is one field or nothing;
-    - nothing in another side beside a point, or where no space is around the comment;
-      a space elsewhere, since ``person.a || person.b`` is two fields;
-    - a space beside ``=`` and ``AND``, and the space there was, if any, before a ``;``."""
+    - beside ``=`` and ``AND`` a space;
+    - inside a side with one point nothing, and nothing in one that reads a name of an entity as a
+      call: no entity has calls, so the side is one field or nothing;
+    - elsewhere a space, unless none is around the comment: ``person.a || person.b`` is two fields,
+      and without its spaces it may be the path of a nested one."""
     parts = _parts(join)
     kinds = [kind for _, _, kind, _ in parts]
     edges = [
         kind in (TokenType.EQ, TokenType.AND, TokenType.SEMICOLON)
-        and kinds[max(i - 1, 0)] != TokenType.DOT  # a name may be ``and``
+        and kinds[i - 1] != TokenType.DOT  # a name may be ``and``
         for i, kind in enumerate(kinds)
     ]
     sides = list(accumulate(edges))
+    points = Counter(s for s, kind in zip(sides, kinds, strict=True) if kind == TokenType.DOT)
     calls = {
         side
         for side, name, kind in zip(sides[2:], kinds, kinds[2:], strict=False)
@@ -1497,11 +1498,11 @@ def _equality_form(join: str) -> str:
     out = ""
     for i, (gap, hid, kind, word) in enumerate(parts):
         if hid:
-            tight = gap == gap.strip()
+            tight = not re.search(r"\s", re.sub(r"/\*.*?\*/", "", gap))
             if edges[i] or edges[i - 1]:
                 whole = tight and kind == TokenType.SEMICOLON
             else:
-                whole = tight or TokenType.DOT in kinds[i - 1 : i + 1] or sides[i] in calls
+                whole = tight or points[sides[i]] == 1 or sides[i] in calls
             gap = "" if whole else " "
         out += gap + word
     return out.strip().rstrip(";")

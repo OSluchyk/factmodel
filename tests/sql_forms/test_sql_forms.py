@@ -11,9 +11,10 @@ how a result is written. The paths:
    beside it, so a shell that runs nothing is no ``error`` of the form.
 
 A ``condition`` takes other steps, on a copy of a model built here: it is put in its place, and
-then ``fact check`` reads the records its fact cites, ``fact probe generate`` runs, ``fact check``
-reads them again, and ``fact export`` writes the layer that lists the join. The files that are
-made and what the commands print are compared; no probe of the changed model runs.
+then ``fact check`` judges the evidence, ``fact probe generate`` runs, ``fact check`` judges the
+evidence again, and ``fact export`` writes the layer that lists the join. Compared are the findings
+on the evidence, the probes of the fact and the reasons for which it is skipped, and the note of the
+export on the join, not what the exported files hold. No probe of the changed model runs.
 
 A check that the code does not meet today carries a mark in its entry. It fails as soon as the
 code gives anything but what the mark says: the right answer too, so that the change that repairs
@@ -548,6 +549,8 @@ def test_a_condition_becomes_its_checks() -> None:
         ('"areas.area_code = areas.area_code"', '"  "', "condition is empty"),
         ('"areas.area_code = areas.area_code"', '"a = b\\nOR c = d"', "more than one line"),
         ('"areas.area_code = areas.area_code"', '"a = b\\u2028OR c = d"', "more than one line"),
+        ('"areas.area_code = areas.area_code"', '"a = b\\n\\n"', "more than one line"),
+        ('"areas.area_code = areas.area_code"', '"a = b\\r"', "more than one line"),
         ('"areas.area_code = areas.area_code"', '"a = b; DROP TABLE x"', "a semicolon"),
         ('"areas.area_code = areas.area_code"', "a = b", "write it in quotes"),
         ('"areas.area_code = areas.area_code"', "1", "write it in quotes"),
@@ -614,7 +617,39 @@ def test_the_model_says_which_parts_an_entry_has(
 def test_a_rule_can_stand_on_an_entity_that_has_none(tmp_path: Path) -> None:
     text = LEAN.replace("areas.in-state", "areas").replace("areas.area_code =", "area_title =")
     given = _take(_read_one(text.replace("= areas.area_code", "= 'x'")), tmp_path)
-    assert set(given) == {GENERATE} and isinstance(given[GENERATE], Generated), given
+    assert given == {GENERATE: Generated(("current-row-ties-areas",), ())}
+
+
+UNREAD = LEAN.replace("areas.in-state", "employment.in-area").replace(
+    "areas.area_code = areas", "employment.area_code = = areas"
+)
+
+
+def test_a_join_that_does_not_read_has_a_result(tmp_path: Path) -> None:
+    given = _take(_read_one(UNREAD + "  export: {dbt: error, ossie: error}\n"), tmp_path)
+    generated = given.pop(GENERATE)
+    assert isinstance(generated, Generated) and not generated.probes
+    one, two = generated.skips
+    assert one and one.startswith("cannot parse join: ")
+    assert two and two.startswith("measure employment: a text does not read: cannot parse join: ")
+    assert given == dict.fromkeys(EXPORTS, "error")
+
+
+def test_a_step_that_fails_leaves_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = _read_one(UNREAD.replace("= =", "=") + "  export: {dbt: error, ossie: error}\n")
+    real = _fact
+
+    def fails(*args: str) -> Result:
+        # a source that is not named: the command ends with 2
+        return real(*args, "--source") if args[:2] == ("probe", "generate") else real(*args)
+
+    monkeypatch.setattr(f"{__name__}._fact", fails)
+    given = _take(case, tmp_path)
+    failed = given.pop(GENERATE)
+    assert isinstance(failed, AssertionError) and "fact probe generate fails: exit 2" in str(failed)
+    assert given == dict.fromkeys(EXPORTS, "exported")
 
 
 def test_a_finding_without_a_code_stands_for_any_code() -> None:

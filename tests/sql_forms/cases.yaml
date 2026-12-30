@@ -388,8 +388,9 @@
   outcomes:
     postgres: {local: pass, script: pass}
 
-# --- condition: a join or a current-row rule in its place in a model, through fact probe generate,
-# the check of the cited records in fact check, and both exports
+# --- condition: a join or a current-row rule in its place in a model, through fact probe generate;
+# also through the check of the evidence in fact check where it cites a measurement, and through both
+# exports where it is a join of a layer
 
 - name: join-plain-equality
   kind: condition
@@ -503,8 +504,8 @@
 - name: hierarchy-parent-computed-from-the-code
   kind: condition
   about: >-
-    A hierarchy inside one table whose parent is computed from the code of the child: a rollup
-    compares two different rows, so it gets its probe.
+    A hierarchy inside one table whose parent is computed from the code of the child: the
+    parent need not be the row itself, so the rollup gets its probe.
   model: hierarchy
   place: areas.in-state
   condition: "substr(areas.area_code, 1, 2) = areas.area_code"

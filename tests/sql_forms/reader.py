@@ -378,9 +378,9 @@ def _name_like(value: object, what: str, pattern: re.Pattern[str]) -> str:
 
 
 def _condition_text(value: object) -> str:
-    """One line with something in it and no semicolon: no other text is one condition."""
+    """One line with something in it and no semicolon; the set takes no other text."""
     text = _quoted(value, "condition")
-    if not text.strip() or len(text.splitlines()) != 1 or ";" in text:
+    if not text.strip() or text.splitlines() != [text] or ";" in text:
         raise Refused("condition is empty, has more than one line or holds a semicolon")
     return text
 
@@ -473,7 +473,7 @@ def _condition(name: str, entry: Any) -> Condition:
     for step, check in checks.items():
         if (
             check.mark is None
-            and not isinstance(check.held, str | Outcomes)
+            and isinstance(check.held, Generated | Findings)
             and not check.held.whole
         ):
             raise Refused(f"{step} lacks a code or a reason, and only a marked check may")

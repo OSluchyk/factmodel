@@ -51,13 +51,13 @@ AS_CODE = re.compile(
 )
 LABEL = r"[\w.+-]+(?: [\w.+-]+){0,2}"
 AS_LABEL = re.compile(
-    rf"- ({LABEL}(?:(?:,| and|, and) {LABEL})*)(?: \([^)]*\))?"
-    rf"\s*[:(\u2013\u2014-]\s*`?(?i:{NOT_VERIFIED})\b.*"
+    rf"- ({LABEL}(?:(?:[,;/]| and|, and| or|, or| /| &) ?{LABEL})*)(?: \([^)]*\))?"
+    rf"(?:\s*[:=(,\u2013\u2014-]\s*`?(?i:{NOT_VERIFIED})\b| `{NOT_VERIFIED}`).*"
 )
 LOCAL = {name.lower() for pair in NAMES.items() for name in pair}
 # with one of these a label is no name
 GENERAL = {"the", "a", "an", "mark", "marks", "engine", "engines", "row", "rows", "statement"}
-GENERAL |= {"statements", "other", "others", "else", "rest"}
+GENERAL |= {"statements", "other", "others", "else", "rest", "are", "it", "nothing", "see", "is"}
 # what a line of the index can explain as code, beside the SQL of the pages, a command of factmodel,
 # a file of the repository and a class of an error; add a name here when it is no engine
 EXPLAINED = {RUN, DOCUMENTED, NOT_VERIFIED, "error", "true", "false", "inf", "nan", "no rows"}
@@ -1274,6 +1274,9 @@ ENTRIES = [
     "- SQLite Cloud: `not verified`",
     "- MariaDB (`not verified`)",
     "- MariaDB - `not verified`",
+    "- MariaDB, `not verified`",
+    "- **Vertica** `not verified`",
+    "- MariaDB / Vertica: `not verified`",
     "- MariaDB, Vertica: `not verified`",
     "- `mariadb` & `vertica`: `not verified`",
     "- SAP HANA (cloud): `not verified`",
@@ -1333,6 +1336,11 @@ WORDS = [
     "- `0.5`, `3.0`, `inf`: a double",
     "- `error 42883`: no function has this name",
     "- Other engines: `not verified`.",
+    "- They are `not verified`.",
+    "- Order of text is `not verified`.",
+    "- See `not verified` above.",
+    "- A `not verified` statement has no result.",
+    "- Such statements are not verified.",
     "- PostgreSQL 17: `not verified`",
     "- Row 21 (`not verified`)",
     "Eight engines (`not verified`) have no result.",

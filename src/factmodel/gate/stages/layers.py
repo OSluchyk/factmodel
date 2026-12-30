@@ -59,8 +59,7 @@ out, and exactly one join of the layer reaches it as its target, a ``many_to_one
 D-063: ``rows: all_versions`` says that the layer reads every row of the entity on purpose. No
 rule applies, so its ``current_row_rule`` is null too, and the entity has a rule or states
 ``keys.versions`` (``rows_not_versions``). A measure whose grain is that entity holds a declared
-key of it, so that a row of the grain is a version (``version_grain``). Where each declared key
-holds a nested field, which a grain cannot name, a ``not checked`` line says so.
+key of it, so that a row of the grain is a version (``version_grain``).
 
 D-053 and D-063: an item of ``entities`` may name a role, and the layer then reads the entity by
 that name: each check above holds for each role apart (``core/roles.py``). A role is given once

@@ -584,20 +584,17 @@ def _rollups(
                 continue
             nested = any("." in f for f in [rollup.field, *measure.grain.fields])
             no_path = Skipped(fact, "nested field on this dialect")
-            no_paths = dialect not in nested_dialects()
-            if other is None and nested and no_paths:
+            a_path = nested or any("." in field for _, field in parsed.columns)
+            if other is None and nested and dialect not in nested_dialects():
                 other = no_path.reason
-            # an equality of paths: the line of the relationship itself says it for both
-            in_join = (
-                no_paths
-                and not parsed.expression
-                and "." in "".join(field for _, field in parsed.columns)
-            )
             pid = probe_id("rollup", measure.id, fact.replace(".", "-"))
             if other is not None:
                 if pid in by_hand:
                     kept.append(Kept(pid, pid, "written by hand"))
-                elif Skipped(fact, other) not in skipped and not (in_join and no_path in skipped):
+                    continue
+                if a_path and other != no_path.reason and no_path in skipped:
+                    skipped.remove(no_path)  # one line: the rollup gets a probe on no dialect
+                if Skipped(fact, other) not in skipped:
                     skipped.append(Skipped(fact, other))
                 continue
             # it reads: ``not_one_field`` finds a reason or reads the same condition

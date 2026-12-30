@@ -148,8 +148,6 @@ def test_a_hierarchy_that_one_field_cannot_stand_for_is_skipped_once(
     """A path follows the rule of a top-level field: such a probe would join a row to itself."""
     root = _model(tmp_path, engine, fields, field, join, also=1)
     output = _fact("probe", "generate", "--root", str(root))
-    if engine == "duckdb" and "ctx" in join:  # the join itself has no probe there either
-        reason = "nested field on this dialect"
     lines = [x for x in output.splitlines() if x.startswith(f"  skipped {FACT}: ")]
     assert lines == [f"  skipped {FACT}: {reason}"]
     assert not list((root / "probes").glob("rollup-*"))
@@ -206,7 +204,9 @@ def test_a_nested_first_period_does_not_hide_the_reason(tmp_path: Path, fields: 
     areas.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
     output = _fact("probe", "generate", "--root", str(root))
     lines = [x for x in output.splitlines() if x.startswith(f"  skipped {FACT}: ")]
-    reasons = ["nested field on this dialect", _two("area_code", "area_title")]
+    reasons = [_two("area_code", "area_title")]
+    if fields[0] == "area_code":  # no path in the join or the grain: two lines, as before D-077
+        reasons.insert(0, "nested field on this dialect")
     assert lines == [f"  skipped {FACT}: {reason}" for reason in reasons]
 
 
@@ -225,10 +225,7 @@ def test_a_hierarchy_of_another_source_has_its_own_reason(tmp_path: Path, engine
     areas.write_text(text.replace("source: stats-db", "source: lake"), encoding="utf-8")
     output = _fact("probe", "generate", "--root", str(root))
     lines = [x for x in output.splitlines() if x.startswith(f"  skipped {FACT}: ")]
-    reasons = [_two("ctx.code", "ctx.parent")]
-    if engine == "bigquery":  # the probes of the relationship are a second matter, on duckdb
-        reasons.insert(0, "nested field on this dialect")
-    assert lines == [f"  skipped {FACT}: {reason}" for reason in reasons]
+    assert lines == [f"  skipped {FACT}: {_two('ctx.code', 'ctx.parent')}"]
 
 
 def test_a_quoted_name_with_a_dot_is_no_path(tmp_path: Path) -> None:
@@ -238,3 +235,28 @@ def test_a_quoted_name_with_a_dot_is_no_path(tmp_path: Path) -> None:
     root = _model(tmp_path, "duckdb", ["area_code", "year"], "area_code", join)
     _fact("probe", "generate", "--root", str(root))
     assert (root / PROBE).is_file()
+
+
+def test_the_file_of_a_removed_rollup_is_named_with_its_own_reason(tmp_path: Path) -> None:
+    root = _model(tmp_path, "duckdb", ["area_code", "year"], "area_code")
+    _fact("probe", "generate", "--root", str(root))
+    areas = root / "physical/entities/areas.yaml"
+    doc = yaml.safe_load(areas.read_text(encoding="utf-8"))
+    rel = next(r for r in doc["relationships"] if r["key"] == "in-state")
+    rel["join"] = "areas.ctx.parent = areas.ctx.code"
+    areas.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    output = _fact("probe", "generate", "--root", str(root))
+    assert f"  removed {PROBE}: {_two('ctx.code', 'ctx.parent')}" in output.splitlines()
+
+
+def test_a_probe_written_by_hand_leaves_the_line_of_the_relationship(tmp_path: Path) -> None:
+    join = "areas.ctx.parent = areas.ctx.code"
+    root = _model(tmp_path, "duckdb", ["area_code", "year"], "area_code", join)
+    path = root / PROBE
+    path.parent.mkdir(exist_ok=True)
+    doc = {"kind": "probe", "id": path.stem, "probe_kind": "rollup", "entity": "employment"}
+    doc |= {"fact": FACT, "dialect": "duckdb", "sql": "SELECT 0 AS beyond"}
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    output = _fact("probe", "generate", "--root", str(root))
+    lines = [x for x in output.splitlines() if x.startswith(f"  skipped {FACT}: ")]
+    assert lines == [f"  skipped {FACT}: nested field on this dialect"]

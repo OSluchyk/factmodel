@@ -716,8 +716,8 @@ def propose_joins(
     An inclusion of one column that uses only the low end of its target key (D-055,
     ``low_in_target``) goes to ``session.low``, not to the candidates.
 
-    Raises KeysDraftError when a pair of ``keys`` that is to be tried holds a list or a mapping
-    in place of a column name.
+    Raises KeysDraftError when a pair of ``keys`` that is to be tried holds something in
+    place of a column name that can be none, such as a list.
     """
     if not 0 < threshold <= 1:
         raise ValueError("--threshold is a share between 0 and 1")
@@ -1339,8 +1339,8 @@ def _key_fields(candidate: Mapping[str, Any], where: str) -> list[Any]:
 def keys_from_document(doc: Any) -> dict[str, list[list[Any]]]:
     """The candidate key fields per object of a ``keys`` proposal document; an empty document
     holds none. Raises KeysDraftError when the fields cannot be taken from it: a run that took
-    such a document for empty would leave its pairs out without a word. The names are not
-    looked at here."""
+    such a document for empty would leave its pairs out without a word. Whether a
+    table or a column of that name exists is not looked at here."""
     if doc and not isinstance(doc, Mapping):
         raise KeysDraftError("the top level is not a mapping")
     out: dict[str, list[list[Any]]] = {}

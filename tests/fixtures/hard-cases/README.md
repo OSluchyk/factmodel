@@ -56,6 +56,10 @@ Small model repositories for what public datasets do not show. Each folder holds
 | [`layer-repeat-unanswered`](layer-repeat-unanswered/README.md) | - (D-060) | layers |
 | [`layer-other-grain-answered`](layer-other-grain-answered/README.md) | - (D-064) | pass |
 | [`layer-other-grain-unanswered`](layer-other-grain-unanswered/README.md) | - (D-064) | layers |
+| [`layer-applies-predicate`](layer-applies-predicate/README.md) | - (D-071) | pass |
+| [`layer-applies-unknown`](layer-applies-unknown/README.md) | - (D-071) | layers |
+| [`layer-applies-no-predicate`](layer-applies-no-predicate/README.md) | - (D-071) | layers |
+| [`layer-applies-another-entity`](layer-applies-another-entity/README.md) | - (D-071) | layers |
 | [`layer-accepted-inconsistent`](layer-accepted-inconsistent/README.md) | - (D-021) | layers |
 | [`layer-untested`](layer-untested/README.md) | - (D-023) | pass |
 | [`layer-untested-unknown`](layer-untested-unknown/README.md) | - (D-023) | layers |

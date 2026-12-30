@@ -1515,6 +1515,48 @@ def test_a_join_of_the_model_is_read_with_its_comment_as_sql(tmp_path: Path, nam
         assert (found.joins_as_declared, found.joins_otherwise, found.dropped) == result, on
 
 
+NO_CLINIC = "visit.cl: rows of visit without a row of clinic are not measured"
+BOTH_DECLARED = (("visit.cl", "visit.to-stored-version"), (), ())
+CLINIC_DECLARED = (("visit.cl",), ("visit.to-stored-version",), (NO_CLINIC,))
+BESIDE = {
+    "call, block after ;": ("= person.pct(90); /* c */", BOTH_DECLARED),
+    "call, block at the end": ("= person.pct(90) /* c */", BOTH_DECLARED),
+    "call, two spaces": ("=  person.pct(90)", BOTH_DECLARED),
+    "field": ("= person.pct(90)", CLINIC_DECLARED),
+    "usual name, block after ;": ("= person.valid_to; /* c */", BOTH_DECLARED),
+    "usual name, block at the end": ("= person.valid_to /* c */", BOTH_DECLARED),
+    "usual name": ("= person.valid_to", BOTH_DECLARED),
+}
+
+
+@pytest.mark.parametrize("name", BESIDE)
+def test_a_join_with_a_comment_beside_another_join(tmp_path: Path, name: str) -> None:
+    """A SELECT that writes one condition of a declared join in ``WHERE`` is not judged. So what
+    the other join of it says depends on how this one is read."""
+    text, expected = BESIDE[name]
+    root = _joined_by(tmp_path, f"{TO_STORED} AND visit.amount {text}")
+
+    def beside(visit: dict[str, Any]) -> None:
+        (link,) = (r for r in visit["relationships"] if r["key"] == "to-clinic")
+        join = "visit.clinic_id = clinic.clinic_id"
+        visit["relationships"].append({**link, "key": "cl", "join": join})
+
+    def read_it(layer: dict[str, Any]) -> None:
+        layer["entities"].append({"entity": "clinic", "current_row_rule": None})
+        layer["joins"].append({"join": "visit.cl"})
+
+    _change(root, VISIT, beside)
+    _change(root, LAYER, read_it)
+    model = load_model(root)
+    far = "person_version.valid_to" if "valid_to" in text else "person.pct(90)"
+    query = (
+        "SELECT COUNT(visit.id) FROM visit JOIN clinic ON visit.clinic_id = clinic.clinic_id "
+        f"LEFT JOIN {EVERY_AS} ON {ON_KEY} WHERE visit.amount = {far}"
+    )
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert (found.joins_as_declared, found.joins_otherwise, found.dropped) == expected
+
+
 @pytest.mark.parametrize("name", REFUSED_JOINS)
 def test_the_loader_refuses_such_a_join(tmp_path: Path, name: str) -> None:
     join, code = REFUSED_JOINS[name]

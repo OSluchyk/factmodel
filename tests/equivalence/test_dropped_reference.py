@@ -17,6 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from factmodel import migrate
@@ -387,3 +388,36 @@ def test_a_join_with_a_comment_and_a_filter_is_not_measured_for_a_role(name: str
     found = tracing.trace(query, layer, model)
     why = "rows of style without a row of track are not measured"
     assert found.dropped == (f"track.to-genre: {why}",)
+
+
+GENRE = "track.GenreId = genre.GenreId AND genre.Name = genre.Name"
+
+
+@pytest.mark.parametrize(
+    ("join", "measured"),
+    [
+        (GENRE, True),
+        (f"{GENRE} /* c */", False),
+        (GENRE.replace("= ", "=  ", 1), False),
+        (f"{GENRE}; /* c */", False),
+        (GENRE.replace("= ", "= /* key */ ", 1), False),
+    ],
+)
+def test_a_condition_on_the_target_alone_is_seen_in_sql(
+    tmp_path: Path, join: str, measured: bool
+) -> None:
+    """The equality form holds a field against a field and does not say that a condition reads the
+    target alone. SQL does, and a join with a comment is SQL."""
+    root = tmp_path / "chinook"
+    shutil.copytree(ROOT / "examples" / "chinook", root)
+    path = root / "physical" / "entities" / "track.yaml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    (link,) = (r for r in doc["relationships"] if r["key"] == "to-genre")
+    link["join"] = join
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    model = load_model(root)
+    query = f"SELECT COUNT(DISTINCT genre.GenreId) FROM genre JOIN track ON {GENRE}"
+    found = tracing.trace(query, model.layers[LAYER], model)
+    assert (found.joins_as_declared, found.joins_otherwise) == (("track.to-genre",), ())
+    why = "track.to-genre: rows of genre without a row of track are not measured"
+    assert found.dropped == (() if measured else (why,))

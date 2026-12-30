@@ -369,18 +369,20 @@ def count_columns(tree: exp.Expr) -> frozenset[int]:
 # has its place in the row, so a 0 in the place of a ``COUNT`` (``{counts}``) is told too.
 _ZERO = "'^(-?0([.]0+)?|false)$'"
 _CELLS = {
+    # one expression over the cells and no filter: with a subquery or a WHERE here, DuckDB can leave
+    # out a reference that fails when it is run alone
     "duckdb": (
-        "SELECT COUNT(DISTINCT CAST(w.cells AS TEXT)) FROM "
+        "SELECT COUNT(DISTINCT CASE WHEN LEN([i FOR i IN RANGE(1, LEN(w.cells) + 1) "
+        "IF COALESCE(JSON_TYPE(LIST_EXTRACT(w.cells, i)), 'NULL') <> 'NULL' "
+        "AND NOT (i IN ({counts}) "
+        f"AND REGEXP_MATCHES(CAST(LIST_EXTRACT(w.cells, i) AS TEXT), {_ZERO}))]) > 0 "
+        "THEN CAST(w.cells AS TEXT) END) FROM "
         "(SELECT LIST_VALUE(*COLUMNS(*)) AS cells FROM "
         # a UNION that holds NULL is NULL to a local run
         "(SELECT CASE WHEN STARTS_WITH(TYPEOF(COLUMNS(*)), 'UNION(') "
         "AND CAST(COLUMNS(*) AS TEXT) = 'NULL' "
         "AND RIGHT(RTRIM(CAST(TO_JSON(COLUMNS(*)) AS TEXT), '}'), 4) = 'null' THEN NULL "
-        "ELSE TO_JSON(COLUMNS(*)) END FROM v) AS j) AS w "
-        "WHERE EXISTS(SELECT 1 FROM RANGE(1, LEN(w.cells) + 1) AS e(i) "
-        "WHERE COALESCE(JSON_TYPE(LIST_EXTRACT(w.cells, e.i)), 'NULL') <> 'NULL' "
-        "AND NOT (e.i IN ({counts}) "
-        f"AND REGEXP_MATCHES(CAST(LIST_EXTRACT(w.cells, e.i) AS TEXT), {_ZERO})))"
+        "ELSE TO_JSON(COLUMNS(*)) END FROM v) AS j) AS w"
     ),
     # json can hold the escape of a character no text of PostgreSQL holds, and JSON_EACH stops at it
     "postgres": (

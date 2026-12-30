@@ -781,6 +781,25 @@ def test_a_row_type_with_the_name_of_a_text_is_not_told(path: str) -> None:
     engine.dispose()
 
 
+def test_an_enum_a_name_and_an_oid_are_told_on_postgres() -> None:
+    from sqlalchemy import create_engine
+
+    url = os.environ.get("FACT_PG_DSN") or pytest.skip("needs FACT_PG_DSN")
+    engine = create_engine(url)
+    with engine.connect() as conn:  # nothing is committed
+        conn.exec_driver_sql("CREATE TYPE pg_temp.script_mood AS ENUM ('1', '2')")
+        for name in ("pg_temp.script_mood", "NAME", "OID"):
+            one, two = (
+                sqlglot.parse_one(f"SELECT CAST('{k}' AS {name}) AS x", dialect="postgres")
+                for k in (1, 2)
+            )
+            for other, unmatched in ((one, 0), (two, 1)):
+                query = compare.count_query(one, other, "same_rows", "postgres")
+                found = conn.exec_driver_sql(compare.render(query, "postgres")).one()
+                assert tuple(found) == (1, 1, unmatched, unmatched, 0), name
+    engine.dispose()
+
+
 @pytest.mark.filterwarnings("ignore")
 @pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
 def test_a_value_of_another_type_is_not_told(
@@ -1014,6 +1033,10 @@ def test_a_side_is_counted_as_it_runs_alone(
                 reads[f"{name}-{mode}"] = (mode, one, two, outcome, True)
             reads[f"{name}-reference"] = ("same_count", two, one, outcome, True)
         reads["repeated-nulls"] = ("same_count", each, nulls, "fail", False)
+        # no result is compared, and a reference that cannot be run says nothing of its rows
+        none = f"SELECT b.i AS x FROM {s}one AS a JOIN {s}one AS b ON b.i = {read} WHERE b.i > 9"
+        none = none.replace("txt", "a.txt")
+        reads["no-row"] = ("same_predicate", none, none, "pass", False)
         _write_reads(root, reads, marked=False)
         _source(root, dialect)
         monkeypatch.setenv("FACT_DSN_ENGINE", url)
@@ -1023,6 +1046,7 @@ def test_a_side_is_counted_as_it_runs_alone(
         results = _output(root, dialect, url)
         owner, details = _run(root, "--results", str(results))
     assert {k: v["outcome"] for k, v in owner["items"].items()} == expected
+    assert owner["items"]["no-row"] == local["items"]["no-row"]
     assert {details[k] for k, outcome in expected.items() if outcome == "error"} == {"no result"}
 
 

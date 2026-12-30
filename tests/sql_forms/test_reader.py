@@ -199,6 +199,7 @@ def _with(sql: str) -> str:
         "SELECT * FROM UNNEST([1, 2]) AS t(a)",
         "SELECT * FROM (SELECT [1] AS a) AS s, LATERAL UNNEST(s.a) AS t",
         'SELECT "table" FROM (SELECT 1 AS "table") AS t',
+        "SELECT 1 UNION (WITH t AS (SELECT 1 AS a) SELECT * FROM t)",
         "SELECT t.table FROM (SELECT 1 AS table) AS t",
         "SELECT * FROM (SELECT 1 AS a) AS s, LATERAL (SELECT s.a) AS t",
     ],
@@ -238,36 +239,36 @@ def test_a_statement_that_is_permitted(sql: str) -> None:
         ("WITH t AS (SELECT 1) SELECT * FROM s.t", "reads s.t"),
         ("WITH t AS (SELECT * FROM t) SELECT * FROM t", "reads t"),
         ("WITH t AS (SELECT * FROM u), u AS (SELECT 1) SELECT * FROM t", "reads u"),
-        # DuckDB takes each of these for the table of its catalog
+        # DuckDB takes each of these for a table of the database
         (
-            "WITH RECURSIVE t AS (SELECT COUNT(*) FROM pg_class), pg_class AS (SELECT 1) "
-            "SELECT * FROM t",
-            "reads pg_class",
+            "WITH RECURSIVE t AS (SELECT COUNT(*) FROM u), u AS (SELECT 1) SELECT * FROM t",
+            "reads u",
         ),
         (
-            "WITH RECURSIVE pg_class AS (SELECT COUNT(*) FROM pg_class) SELECT * FROM pg_class",
-            "reads pg_class",
+            "WITH RECURSIVE u AS (SELECT COUNT(*) FROM u) SELECT * FROM u",
+            "reads u",
         ),
         (
-            "WITH RECURSIVE pg_class AS (SELECT COUNT(*) FROM pg_class UNION ALL SELECT 1) "
-            "SELECT * FROM pg_class",
-            "reads pg_class",
+            "WITH RECURSIVE u AS (SELECT COUNT(*) FROM u UNION ALL SELECT 1) SELECT * FROM u",
+            "reads u",
         ),
         (
-            "WITH RECURSIVE pg_class AS (SELECT 1 AS a UNION ALL BY NAME SELECT COUNT(*) AS a "
-            "FROM pg_class) SELECT * FROM pg_class",
-            "reads pg_class",
+            "WITH RECURSIVE u AS (SELECT 1 AS a UNION ALL BY NAME SELECT COUNT(*) AS a "
+            "FROM u) SELECT * FROM u",
+            "reads u",
         ),
         (
-            "WITH RECURSIVE pg_class AS (SELECT 1 INTERSECT SELECT COUNT(*) FROM pg_class) "
-            "SELECT * FROM pg_class",
-            "reads pg_class",
+            "WITH RECURSIVE u AS (SELECT 1 INTERSECT SELECT COUNT(*) FROM u) SELECT * FROM u",
+            "reads u",
         ),
         (
-            "WITH pg_class AS (SELECT 1 UNION SELECT COUNT(*) FROM pg_class) "
-            "SELECT * FROM pg_class",
-            "reads pg_class",
+            "WITH u AS (SELECT 1 UNION SELECT COUNT(*) FROM u) SELECT * FROM u",
+            "reads u",
         ),
+        # the text that runs has no WITH here
+        ("SELECT 1 UNION WITH t AS (SELECT 1) SELECT 2 UNION SELECT * FROM t", "reads t"),
+        ("WITH pg_class AS (SELECT 1) SELECT * FROM pg_class", "the name of a system table"),
+        ("WITH SQLITE_MASTER AS (SELECT 1) SELECT * FROM SQLITE_MASTER", "a system table"),
         ("SELECT * FROM (WITH t AS (SELECT 1) SELECT * FROM t) AS s, t", "reads t"),
     ],
 )
@@ -296,7 +297,23 @@ def test_a_result_is_written_and_read_back(rows: list[tuple[Any, ...]], text: st
 
 @pytest.mark.parametrize(
     "text",
-    ["", "1,2", "1 ,2", "1, ", "1\n", "1\n2, 3", "+1", "01", "-0", ".5", "5.", "'a", "a", "Null"],
+    [
+        "",
+        "1,2",
+        "1 ,2",
+        "1, ",
+        "1\n",
+        "1\n2, 3",
+        "+1",
+        "01",
+        "-0",
+        ".5",
+        "5.",
+        "'a",
+        "a",
+        "Null",
+        "1E+999999999999",
+    ],
 )
 def test_a_text_that_is_no_written_result(text: str) -> None:
     with pytest.raises(ValueError):
@@ -322,8 +339,11 @@ def test_a_text_that_is_no_written_result(text: str) -> None:
         ("1e+16\n0.5", [(1e16,), (0.5,)], True),
         ("1e+16\n0.5", [(10**16 + 1,), (0.5,)], False),
         ("nan\n-inf\n1", [(math.nan,), (-math.inf,), (1,)], True),
-        # more digits than a double has
-        ("1E+1000000\n1", [(0.5,), (1,)], False),
+        ("1" + "0" * 30 + ".0\n0.5", [(1e30,), (0.5,)], True),
+        ("1E+30\n0.5", [(1e30,), (0.5,)], True),
+        ("1" + "0" * 30 + ".5", [(0.5,)], False),
+        # beyond the range of a double, and more digits than a double has
+        ("1E+1000\n1", [(0.5,), (1,)], False),
         ("333.33333333333333333\n2", [(333.3333333333333,), (2,)], False),
         # rows are a multiset
         ("2\n1\n1", [(1,), (2,), (1,)], True),

@@ -152,6 +152,7 @@ _VALUE = re.compile(
     r"|-?inf|nan|-?Infinity|NaN)"
     r"|(?P<whole>0|-?[1-9][0-9]*)"
 )
+MOST_DIGITS = 131072  # before the point of a numeric of PostgreSQL, the longest number
 _WORDS = {"NULL": None, "true": True, "false": False}
 _END = re.compile(r", |\n|\Z")
 
@@ -169,9 +170,12 @@ def _read_value(found: re.Match[str]) -> Any:
             raise ValueError(f"{found['number']} is no double")
         return double
     try:
-        return Decimal(found["number"])
+        number = Decimal(found["number"])
     except ArithmeticError as error:
         raise ValueError(f"{found['number']} is no number") from error
+    if number.is_finite() and abs(number.adjusted()) > MOST_DIGITS:
+        raise ValueError(f"{found['number']} has more digits than an engine returns")
+    return number
 
 
 def _is_error_of(engine: str, code: str) -> bool:
@@ -220,9 +224,11 @@ def _as_returned(rows: list[Row], returned: list[Row]) -> list[Row]:
     floats = {i for row in returned for i, value in enumerate(row) if isinstance(value, float)}
 
     def cell(i: int, value: Any) -> Any:
-        if i not in floats or not isinstance(value, float | Decimal) or math.isinf(float(value)):
+        if i not in floats or not isinstance(value, float | Decimal):
             return value
-        if value % 1 == 0:
+        if not math.isfinite(float(value)):  # also a decimal beyond the range of a double
+            return value
+        if value == int(value):
             return int(value)
         return float(value) if Decimal(repr(float(value))) == value else value
 

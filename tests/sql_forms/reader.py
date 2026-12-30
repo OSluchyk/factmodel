@@ -144,8 +144,8 @@ def _ctes_seen_from(node: exp.Expr) -> set[str]:
     while (parent := node.parent) is not None:
         if isinstance(parent, exp.With):
             # inside a CTE: the ones before it. With RECURSIVE also itself, but only in the second
-            # part of a plain UNION. Elsewhere, and behind BY NAME, DuckDB takes its name for a
-            # table of the database, and the name of a later CTE too
+            # part of a plain UNION. Elsewhere, as behind BY NAME, the name is not known to be
+            # the CTE: DuckDB can take it, and the name of a later CTE, for a table
             names |= {cte.alias for cte in parent.expressions[: node.index or 0]}
             union = node.this
             if (
@@ -160,6 +160,32 @@ def _ctes_seen_from(node: exp.Expr) -> set[str]:
         passed.append(node)
         node = parent
     return names
+
+
+# The tables that an empty database has on the three engines. The engines do not agree on where the
+# name of a CTE holds, so a CTE has none of these names: a name that is taken for no CTE is then an
+# error of the query, and no table is read.
+_SYSTEM = re.compile(r"pg_|sqlite_|duckdb_|pragma_|dbstat$", re.IGNORECASE)
+
+
+def _check_nodes(tree: exp.Expr, what: str) -> None:
+    for node in tree.walk():
+        if isinstance(node, _WRITES) or (
+            isinstance(node, exp.CTE) and not isinstance(node.this, exp.Query | exp.Values)
+        ):
+            raise Refused(f"{what} writes, defines or runs a command")
+        if isinstance(node, exp.In) and node.args.get("field") is not None:
+            raise Refused(f"{what} has IN with a name behind it, which can be a table")
+        if isinstance(node, exp.Lateral) and not isinstance(node.this, exp.Subquery | exp.Unnest):
+            raise Refused(f"{what} has LATERAL before a name, which can be a table or a function")
+        if isinstance(node, exp.Table) and (
+            not isinstance(node.this, exp.Identifier)
+            or node.args.get("db") is not None
+            or node.name not in _ctes_seen_from(node)
+        ):
+            raise Refused(f"{what} reads {node.sql()}, which is not known to be a CTE of it")
+        if isinstance(node, exp.Table) and _SYSTEM.match(node.name):
+            raise Refused(f"{what} has a CTE with the name of a system table, {node.name}")
 
 
 def _statement(value: object, what: str) -> str:
@@ -181,21 +207,12 @@ def _statement(value: object, what: str) -> str:
     before = zip([None, *words], words, strict=False)
     if any(b == TokenType.TABLE and a not in (TokenType.DOT, TokenType.ALIAS) for a, b in before):
         raise Refused(f"{what} has the word TABLE, which reads a table")
-    for node in tree.walk():
-        if isinstance(node, _WRITES) or (
-            isinstance(node, exp.CTE) and not isinstance(node.this, exp.Query | exp.Values)
-        ):
-            raise Refused(f"{what} writes, defines or runs a command")
-        if isinstance(node, exp.In) and node.args.get("field") is not None:
-            raise Refused(f"{what} has IN with a name behind it, which can be a table")
-        if isinstance(node, exp.Lateral) and not isinstance(node.this, exp.Subquery | exp.Unnest):
-            raise Refused(f"{what} has LATERAL before a name, which can be a table or a function")
-        if isinstance(node, exp.Table) and (
-            not isinstance(node.this, exp.Identifier)
-            or node.args.get("db") is not None
-            or node.name not in _ctes_seen_from(node)
-        ):
-            raise Refused(f"{what} reads {node.sql()}, which is no CTE of the statement")
+    _check_nodes(tree, what)
+    # what runs is not this text but one written from the tree, which can lack a part of it
+    try:
+        _check_nodes(sqlglot.parse_one(tree.sql()), what)
+    except SqlglotError as error:
+        raise Refused(f"{what} does not parse when it is written again") from error
     return sql
 
 
@@ -232,9 +249,7 @@ def _gives(check: Check, value: object) -> Held:
     """What a mark says the code gives; for the outcomes it may name one of the two sides."""
     if isinstance(check.held, str):
         text = _result(check.engine, value, "gives")
-        if text == check.held or engines.same(
-            check.engine, text, engines.read(check.engine, check.held)
-        ):
+        if engines.same(check.engine, text, engines.read(check.engine, check.held)):
             raise Refused("a mark gives what the case holds")
         return text
     sides = _keys(value, "gives", set(), set(SIDES))

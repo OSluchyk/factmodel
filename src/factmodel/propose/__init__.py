@@ -16,7 +16,7 @@ prunings, adequate for tens of tables (``spec/ALGORITHMS.md``, section 4).
 """
 
 import re
-from collections.abc import Callable, Collection, Hashable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import combinations
@@ -445,6 +445,10 @@ def name_note(a: str, b: str) -> str:
     return "names differ (reported, not a criterion)"
 
 
+class KeysDraftError(ValueError):
+    """A keys draft that is there and cannot be used; the message says why."""
+
+
 def unique_pairs(
     snap: Snapshot, keys: Mapping[str, Sequence[Sequence[str]]]
 ) -> dict[str, list[tuple[str, ...]]]:
@@ -711,6 +715,9 @@ def propose_joins(
 
     An inclusion of one column that uses only the low end of its target key (D-055,
     ``low_in_target``) goes to ``session.low``, not to the candidates.
+
+    Raises KeysDraftError when a pair of ``keys`` that is to be tried holds a list or a mapping
+    in place of a column name.
     """
     if not 0 < threshold <= 1:
         raise ValueError("--threshold is a share between 0 and 1")
@@ -808,6 +815,10 @@ def propose_joins(
                         else:
                             session.low.append(low)
             for b_pair in pairs.get(tgt.name, []):
+                if not all(isinstance(f, Hashable) for f in b_pair):
+                    raise KeysDraftError(
+                        f"a pair of {tgt.name!r} holds an entry that is not a column name"
+                    )
                 b1, b2 = (stats[tgt.name].get(f) for f in b_pair)
                 if b1 is None or b2 is None:
                     continue
@@ -1300,10 +1311,6 @@ def repeat_lines(session: Session) -> list[str]:
     return lines
 
 
-class KeysDraftError(ValueError):
-    """A keys draft that is there and cannot be used; the message says why."""
-
-
 def _items(value: Any, where: str) -> list[Any]:
     """The items of a list; ``where`` names it in the error."""
     try:
@@ -1329,18 +1336,11 @@ def _key_fields(candidate: Mapping[str, Any], where: str) -> list[Any]:
     return _items(candidate["fields"], f"`fields` of {where}")
 
 
-def compared_tables(snap: Snapshot) -> list[str]:
-    """The tables whose columns ``propose_joins`` compares with those of another table."""
-    names = [o.name for o in _tables(snap) if _candidate_fields(o)]
-    return names if len(names) > 1 else []
-
-
-def keys_from_document(doc: Any, tables: Collection[str] = ()) -> dict[str, list[list[Any]]]:
+def keys_from_document(doc: Any) -> dict[str, list[list[Any]]]:
     """The candidate key fields per object of a ``keys`` proposal document; an empty document
-    holds none. Raises KeysDraftError when the fields cannot be taken from it, or when a pair
-    of one of ``tables``, whose columns it is looked up in, holds a list or a mapping: a run
-    that took such a document for empty would leave its pairs out without a word. A name that
-    no table or column has is no error."""
+    holds none. Raises KeysDraftError when the fields cannot be taken from it: a run that took
+    such a document for empty would leave its pairs out without a word. The names are not
+    looked at here."""
     if doc and not isinstance(doc, Mapping):
         raise KeysDraftError("the top level is not a mapping")
     out: dict[str, list[list[Any]]] = {}
@@ -1357,8 +1357,4 @@ def keys_from_document(doc: Any, tables: Collection[str] = ()) -> dict[str, list
             _key_fields(c, f"entry {n} of `candidates` of {where}")
             for n, c in enumerate(candidates, 1)
         ]
-    for name in tables:
-        for fields in out.get(name, []):
-            if len(fields) == 2 and not all(isinstance(f, Hashable) for f in fields):
-                raise KeysDraftError(f"a pair of {name!r} holds an entry that is not a column name")
     return out

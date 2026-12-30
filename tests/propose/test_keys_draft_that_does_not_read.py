@@ -2,6 +2,7 @@
 and cannot be used ends the command with one line, and what it could use before it still can."""
 
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -199,15 +200,21 @@ def test_a_keys_draft_that_is_a_folder_or_a_dead_link_counts_as_absent(
     assert _propose(root, "joins").exit_code == 0
 
 
-def test_a_pair_of_a_table_that_is_compared_with_no_other_is_passed_over(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
+def test_a_pair_that_is_not_tried_stops_nothing(tmp_path: Path, monkeypatch: Any) -> None:
     root = _model(tmp_path, monkeypatch, "CREATE TABLE picture (p BLOB, q BLOB);")
     keys = root / "drafts" / "shop" / "keys.yaml"
     keys.parent.mkdir(parents=True, exist_ok=True)
     keys.write_text(
         "objects:\n- object: picture\n  candidates:\n  - fields: [[p], [q]]\n", encoding="utf-8"
     )
+    done = _propose(root, "joins")
+    assert done.exit_code == 0, done.output
+    # the table of the pair is gone from the database, so none of its columns is measured
+    keys.write_text(
+        "objects:\n- object: item\n  candidates:\n  - fields: [[p], [q]]\n", encoding="utf-8"
+    )
+    with sqlite3.connect(tmp_path / "shop.db") as conn:
+        conn.execute("DROP TABLE item")
     done = _propose(root, "joins")
     assert done.exit_code == 0, done.output
 

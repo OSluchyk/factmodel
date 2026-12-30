@@ -1252,7 +1252,7 @@ def _propose_setup(
     return snap, session, pin, day
 
 
-def _keys_draft(path: Path, snap: Snapshot) -> dict[str, list[list[Any]]]:
+def _keys_draft(path: Path) -> dict[str, list[list[Any]]]:
     """The candidate keys of a keys draft, none when there is no such file. A draft that cannot
     be used raises KeysDraftError: a run that took it for absent would write a joins draft
     without its pairs."""
@@ -1272,7 +1272,7 @@ def _keys_draft(path: Path, snap: Snapshot) -> dict[str, list[list[Any]]]:
         said = " ".join(f"{type(error).__name__}: {error}".split())
         said = f"{said[:240]}..." if len(said) > 240 else said
         raise propose_module.KeysDraftError(f"the YAML reader fails on it ({said})") from error
-    return propose_module.keys_from_document(doc, propose_module.compared_tables(snap))
+    return propose_module.keys_from_document(doc)
 
 
 def _show(warned: list[warnings.WarningMessage]) -> None:
@@ -1412,7 +1412,17 @@ def propose_joins_command(
     try:
         with warnings.catch_warnings(record=True) as warned:
             snap, session, pin, day = _propose_setup(root, source_id, snapshot, date, data_quality)
-            keys = _keys_draft(keys_path, snap)
+            keys = _keys_draft(keys_path)
+            start = time.perf_counter()
+            try:
+                candidates, skipped = propose_module.propose_joins(
+                    snap, session, threshold, keys, duplicate_share
+                )
+            except propose_module.KeysDraftError:
+                raise
+            except ValueError as error:
+                typer.echo(str(error), err=True)
+                raise typer.Exit(2) from error
     except propose_module.KeysDraftError as error:
         typer.echo(
             f"the keys draft {keys_path.relative_to(root).as_posix()} does not read: {error}; "
@@ -1424,14 +1434,6 @@ def propose_joins_command(
         _show(warned)
         raise
     _show(warned)
-    start = time.perf_counter()
-    try:
-        candidates, skipped = propose_module.propose_joins(
-            snap, session, threshold, keys, duplicate_share
-        )
-    except ValueError as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(2) from error
     _stop_when_nothing_was_measured(root, source_id, session)
     meta = {"environment": environment, "data_quality": data_quality}
     doc = propose_module.joins_document(

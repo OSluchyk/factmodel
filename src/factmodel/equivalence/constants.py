@@ -70,7 +70,7 @@ _UUID = re.compile(r"[0-9a-f]{32}", re.ASCII)
 _SAME_WORD = ({"t", "true"}, {"f", "false"}, {"y", "yes"}, {"n", "no"})
 # a FLOAT holds each whole number up to this one
 _EXACT = 2**24
-# the digits a text may have that is no date in another spelling with a time: 2024-01
+# more digits than these may be a date and a time in another spelling
 _SHORT = 6
 # how many different values of a list are compared with each other
 _MOST = 50
@@ -159,7 +159,9 @@ def _are_two(one: exp.Expr, other: exp.Expr) -> bool:
     x, y, casts = _value(a), _value(b), [*casts, *others]
     numbers = [_whole(v) if isinstance(v, str) else v for v in (x, y)]
     if numbers[0] is not None and numbers[1] is not None:
-        return _are_two_numbers(numbers[0], numbers[1], casts)
+        # a text may be longer than its number: '0012'
+        length = max(len(v if isinstance(v, str) else str(v)) for v in (x, y) if v is not None)
+        return _are_two_numbers(numbers[0], numbers[1], length, casts)
     if not isinstance(x, str) or not isinstance(y, str):
         return False  # a number beside a word
     day, next_day = _day(x), _day(y)
@@ -197,8 +199,7 @@ def _whole(text: str) -> int | None:
     return int(number) if number == number.to_integral_value() else None
 
 
-def _are_two_numbers(a: int, b: int, casts: Sequence[exp.DataType]) -> bool:
-    length = max(len(str(a)), len(str(b)))
+def _are_two_numbers(a: int, b: int, length: int, casts: Sequence[exp.DataType]) -> bool:
     return a != b and all(
         _keeps_a_text(to, length)
         or to.is_type("int", "bigint", "decimal")
@@ -218,8 +219,8 @@ def _keeps_a_text(to: exp.DataType, length: int) -> bool:
 
 
 def _day(text: str) -> tuple[str, bool] | None:
-    """The day a text begins with, and whether it is that day in each time zone and with its time
-    rounded: 24:00 is the next one, and 23:59:59.999 may be."""
+    """The day a text begins with, and whether it has no more than a plain time: with a zone or a
+    fraction, or at 24:00, it may be another day."""
     found = _DAY.fullmatch(text.rstrip())
     if found is None:
         return None

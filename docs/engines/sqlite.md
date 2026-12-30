@@ -68,7 +68,7 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: not handled.
+- In factmodel: `fact export --target dbt` leaves out a metric that rounds a division to a number of digits, and names it (`tests/export/test_dbt_divisions.py::test_a_rounded_division_is_not_exported`).
 
 ## Rounding a double to two digits
 
@@ -349,7 +349,7 @@ no rows
 
 ## A declared foreign key
 
-The key is declared and not enforced: a row without a parent is accepted. An `INSERT` returns no rows.
+The key is declared and not enforced: a value that no parent has is accepted. An `INSERT` returns no rows.
 
 ```sql
 CREATE TABLE fk_p (id INTEGER PRIMARY KEY);
@@ -385,7 +385,7 @@ Result:
 
 ## Order of text
 
-Text is ordered by its bytes, so every capital letter comes before every small one.
+Text is ordered by its bytes, so a capital letter A to Z comes before every small letter a to z.
 
 ```sql
 SELECT x FROM (SELECT 'a' AS x UNION ALL SELECT 'B') t ORDER BY x

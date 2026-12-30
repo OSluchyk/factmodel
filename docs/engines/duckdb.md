@@ -51,7 +51,7 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: `fact equivalence` compares a number below 1 by its first seven significant digits, so the digits after them make no difference ([D-030](../../decisions/D-030-small-numbers.md)).
+- In factmodel: `fact equivalence` rounds this quotient to seven significant digits before it compares it ([D-030](../../decisions/D-030-small-numbers.md)).
 
 ## Rounding after a decimal division
 
@@ -68,7 +68,7 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: not handled.
+- In factmodel: `fact export --target dbt` leaves out a metric that rounds a division to a number of digits, and names it (`tests/export/test_dbt_divisions.py::test_a_rounded_division_is_not_exported`).
 
 ## Rounding a double to two digits
 
@@ -349,7 +349,7 @@ no rows
 
 ## A declared foreign key
 
-The key is enforced: a row without a parent is refused.
+The key is enforced: a value that no parent has is refused.
 
 ```sql
 CREATE TABLE fk_p (id INTEGER PRIMARY KEY);
@@ -385,7 +385,7 @@ error OutOfRangeException
 
 ## Order of text
 
-Text is ordered by its bytes, so every capital letter comes before every small one.
+Text is ordered by its bytes, so a capital letter A to Z comes before every small letter a to z.
 
 ```sql
 SELECT x FROM (SELECT 'a' AS x UNION ALL SELECT 'B') t ORDER BY x

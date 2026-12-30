@@ -8,6 +8,7 @@ compares the statements in one table. The words of a page are for a reader to ch
 run through ``tests/engines.py``."""
 
 import ast
+import html
 import re
 from collections import Counter
 from collections.abc import Mapping
@@ -33,6 +34,7 @@ ROWS = [*map(str, range(1, 12)), "12a", "12b", "13a", "13b", *map(str, range(14,
 
 RUN, DOCUMENTED, NOT_VERIFIED = "run", "documented", "not verified"
 IS_DOCUMENTED = re.compile(rf"`{DOCUMENTED}`, \[[^\]]+\]\(https://[^)\s]+\), read for [^`]*\d[^`]*")
+ENTRY = re.compile(r"- `(\w+)`: (.+)")
 FENCE = re.compile(r"[\s>*+-]*(```|~~~)")
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 CELL = re.compile(r"\[(?P<text>.+)\]\((?P<page>[\w-]+\.md)#(?P<anchor>[\w-]+)\)")
@@ -99,10 +101,10 @@ class Statement:
 
 
 @cache
-def _ids(text: str) -> tuple[tuple[int, str], ...]:
-    """The level and the id of each heading, as the site gives them."""
+def _on_the_site(text: str) -> tuple[str, tuple[tuple[int, str], ...]]:
+    """The HTML the site makes of a page, and the level and the id of each heading."""
     page = markdown.Markdown(extensions=["tables", "pymdownx.superfences", "toc"])
-    page.convert(text)
+    shown = page.convert(text)
     found: list[tuple[int, str]] = []
 
     def walk(tokens: list[dict[str, object]]) -> None:
@@ -111,7 +113,11 @@ def _ids(text: str) -> tuple[tuple[int, str], ...]:
             walk(token["children"])  # type: ignore[arg-type]
 
     walk(page.toc_tokens)  # type: ignore[attr-defined]
-    return tuple(found)
+    return shown, tuple(found)
+
+
+def _ids(text: str) -> tuple[tuple[int, str], ...]:
+    return _on_the_site(text)[1]
 
 
 def _kind(line: str) -> str:
@@ -133,7 +139,7 @@ def _read(text: str) -> tuple[list[Section], list[str]]:
     wrong: list[str] = []
     language: str | None = None
     block: list[str] = []
-    for line in text.splitlines():
+    for line in map(str.rstrip, text.splitlines()):
         if language is not None:
             if line == "```":
                 sections[-1].blocks.append((language, "\n".join(block)))
@@ -141,6 +147,8 @@ def _read(text: str) -> tuple[list[Section], list[str]]:
                 language = None
             else:
                 block.append(line)
+                if FENCE.match(line):  # GitHub may end the block here, where the site does not
+                    wrong.append(f"a block with {line!r} in it")
         elif FENCE.match(line):
             language, block = line.removeprefix("```"), []
             if line not in ("```sql", "```text", "```bash"):
@@ -148,12 +156,37 @@ def _read(text: str) -> tuple[list[Section], list[str]]:
         elif line.startswith("## "):
             sections.append(Section(line[3:].strip(), next(ids, ""), [], []))
         else:
-            line = line.rstrip()
             sections[-1].lines.append(line)
             sections[-1].shape += _kind(line)
     if language is not None:
         wrong.append("a block with no end")
     return sections, wrong
+
+
+def _faults_of_the_site(page: str, text: str) -> list[str]:
+    """What a reader of the site sees and ``_read`` does not, or the other way round."""
+    shown = re.split(r"(?=<h2[ >])", _on_the_site(text)[0])
+    sections = _read(text)[0]
+    if len(shown) != len(sections) or len(re.findall(r"<h[13-6][ >]", "".join(shown))) != 1:
+        return [f"{page}: the site shows other headings"]
+    out = []
+    for section, part in zip(sections, shown, strict=True):
+        blocks = [
+            html.unescape(re.sub(r"<[^>]*>", "", block)).strip()
+            for block in re.findall(r"<pre>(.*?)</pre>", part, re.DOTALL)
+        ]
+        if blocks != [block.strip() for _, block in section.blocks]:
+            out.append(f"{page}, {section.title}: the site shows other blocks: {blocks}")
+        is_table = page == INDEX and section.title == "The differences"
+        if (part.count("<table"), part.count("<tr")) != (
+            (1, len(_table(text)) - 1) if is_table else (0, 0)
+        ):
+            out.append(f"{page}, {section.title}: the site shows another table")
+        if page == INDEX and section.title == "The engines":
+            entries = [line for line in section.lines if ENTRY.fullmatch(line)]
+            if part.count("<li") != len(entries):
+                out.append(f"{page}: the site shows other engines")
+    return out
 
 
 def _statements(engine: str, text: str) -> list[Statement]:
@@ -318,8 +351,10 @@ def _faults_of_engines(index: str, known: set[str]) -> list[str]:
     (section,) = [s for s in _read(index)[0] if s.title == "The engines"] or [None]
     if section is None:
         return [f"{INDEX}: no section 'The engines'"]
-    lines = [line for line in section.lines if line][1:]  # the first one says what the list is
-    named = [m.groups() for line in lines if (m := re.fullmatch(r"- `(\w+)`: (.+)", line))]
+    lines = [line for line in section.lines if line]
+    while lines and not ENTRY.fullmatch(lines[0]):  # what the list is, in words
+        del lines[0]
+    named = [m.groups() for line in lines if (m := ENTRY.fullmatch(line))]
     engines_named = [name for name, _ in named]
     out = [f"{INDEX}: the engine {name} is not named" for name in sorted(known - {*engines_named})]
     out += [f"{INDEX}: {name} is no engine" for name in sorted({*engines_named} - known)]
@@ -348,6 +383,7 @@ def faults(pages: Mapping[str, str], site: str, known: set[str]) -> list[str]:
         sections, wrong = _read(text)
         out += [f"{page}: {fault}" for fault in wrong]
         out += _faults_of_names(page, text, pages)
+        out += _faults_of_the_site(page, text)
         if page == INDEX:
             continue
         if sections[0].blocks:
@@ -415,29 +451,31 @@ def test_the_engine_returns_what_the_page_shows(statement: Statement) -> None:
     engines.check(statement.result or "", result, statement.where)
 
 
-# a setting the first section of the index names, the row it changes, and the result it gives
+# the settings the first section of the index names; the row and its new result stand there
 SETTINGS = [
-    (engines.SQLITE, "PRAGMA foreign_keys=ON", "19", "error IntegrityError"),
-    (engines.SQLITE, "PRAGMA case_sensitive_like=ON", "16", "0"),
-    (engines.DUCKDB, "SET integer_division=true", "1", "0"),
+    (engines.SQLITE, "PRAGMA foreign_keys=ON"),
+    (engines.SQLITE, "PRAGMA case_sensitive_like=ON"),
+    (engines.DUCKDB, "SET integer_division=true"),
 ]
 
 
-@pytest.mark.parametrize(("engine", "setting", "row", "result"), SETTINGS)
-def test_a_setting_changes_the_row_the_index_names(
-    engine: str, setting: str, row: str, result: str
-) -> None:
+@pytest.mark.parametrize(("engine", "setting"), SETTINGS)
+def test_a_setting_changes_the_row_the_index_names(engine: str, setting: str) -> None:
     pages = _pages()
-    says = "an error" if result.startswith("error") else f"return {result}"
-    assert re.search(rf"`{re.escape(setting)}` makes row {row} {says}\b", pages[INDEX])
-    (cells,) = [cells for cells in _table(pages[INDEX]) if cells[0] == row]
+    says = re.search(
+        rf"`{re.escape(setting)}` makes row (\w+) (?:an (error)|return (\S+?))[.,]?\s", pages[INDEX]
+    )
+    assert says is not None
+    (cells,) = [cells for cells in _table(pages[INDEX]) if cells[0] == says[1]]
     link = CELL.fullmatch(cells[2 + list(NAMES).index(engine)])
     assert link is not None
     (statement,) = [
         s for s in _statements(engine, pages[link["page"]]) if s.section.anchor == link["anchor"]
     ]
     *setup, sql = statement.sql
-    assert engines.write(engines.run(engine, sql, [setting, *setup])) == result != statement.result
+    result = engines.write(engines.run(engine, sql, [setting, *setup]))
+    assert result.split()[0] == (says[2] or says[3])
+    assert result != statement.result
 
 
 # --- a page that is wrong is seen --------------------------------------------------------------
@@ -445,6 +483,94 @@ def test_a_setting_changes_the_row_the_index_names(
 LITE, PG, DUCK = PAGES[1:]
 UNMARKED = "\n## One more\n\n- In factmodel: not handled.\n"
 TABLE_END = "\n\n## The engines"
+EXAMPLE_ENGINES = {*NAMES, "bigquery", "mysql", "oracle"}
+EXAMPLE_SITE = "nav:\n  - Guides:\n" + "".join(f"      - a: {FOLDER}/{page}\n" for page in PAGES)
+
+
+def _example() -> dict[str, str]:
+    """Four small pages with nothing wrong. The cases below change these and not the real ones,
+    so an example of a real page can change, or a row be added, and no case is in the way. Their
+    SQL is not run."""
+    names = 'CREATE TABLE NameCase (Id INTEGER);\nSELECT "Id" FROM "NameCase"'
+    own = {  # the heading, the words of the row, the SQL, and the result on each engine
+        "1": (
+            "Whole-number division",
+            "Whole-number division, `1 / 2`",
+            "SELECT 1 / 2",
+            "0",
+            "0",
+            "0.5",
+        ),
+        "12a": (
+            "Remainder by zero",
+            "By zero, `7 % 0`",
+            "SELECT 7 % 0",
+            "NULL",
+            "error 22012",
+            "NULL",
+        ),
+        "5": ("Rounding", "Rounding", "SELECT 5", "5", "error 42883", "5"),
+        "13a": ("Order", "Order", "SELECT 13", "NULL\n1\n2", "1\n2\nNULL", "1\n2\nNULL"),
+        "14": ("NULL", "`NULL = NULL`: the same on the three", "SELECT NULL = NULL", *["NULL"] * 3),
+        "17": ("Case", "The same letters: the same on the three", "SELECT 17", *["1"] * 3),
+        "18": ("Names", "Names", names, *["no rows"] * 3),
+        "21": ("Text", "Text", "SELECT 21", "1", "", "1"),
+    }
+    does = {
+        "18": "the names ([D-048](../../decisions/D-048-postgresql-names-in-lower-case.md)).",
+        "19": "a key ([modes](../../spec/VOCABULARY.md#access-modes), "
+        "`tests/adapters/test_duckdb.py::test_duckdb_enforces_foreign_keys`).",
+    }
+    documented = "[Collation Support](https://www.postgresql.org/docs/16/collation.html)"
+    pages = {f"{engine}.md": f"# {name}\n\nSee [it]({INDEX}).\n" for engine, name in NAMES.items()}
+    table = [
+        "| # | Difference | " + " | ".join(NAMES.values()) + " |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for row in (*ROWS, "21"):
+        title, words, sql, *results = own.get(row, (f"Row {row}", f"Row {row}", "SELECT 1", *"111"))
+        cells = []
+        for engine, result in zip(NAMES, results, strict=True):
+            what = does.get(row, "not handled.")
+            if row in REWRITTEN[engine]:
+                what = (
+                    "`fact equivalence` divides, so it returns another result than the one shown."
+                )
+            mark = f"`{RUN}`" if result else f"`{DOCUMENTED}`, {documented}, read for PostgreSQL 16"
+            shown = f"Result:\n\n```text\n{result}\n```\n\n" if result else ""
+            pages[f"{engine}.md"] += (
+                f"\n## {title}\n\nThe query {'fails' if 'error' in result else 'runs'}.\n\n"
+                f"```sql\n{sql}\n```\n\n{shown}- Mark: {mark}\n- In factmodel: {what}\n"
+            )
+            text = result.replace("\n", "<br>") or DOCUMENTED
+            cells.append(f"[{text}]({engine}.md#{title.lower().replace(' ', '-')})")
+        table.append(f"| {row} | {words} | {' | '.join(cells)} |")
+    entries = [
+        f"- `{engine}`: [How {name} computes]({engine}.md)" for engine, name in NAMES.items()
+    ]
+    link = "[BigQuery adopters](../adopters/bigquery.md)"
+    entries += [f"- `bigquery`: `{NOT_VERIFIED}`. How to set it up is in {link}."]
+    entries += [f"- `{engine}`: `{NOT_VERIFIED}`" for engine in ("mysql", "oracle")]
+    pages[INDEX] = (
+        "# The index\n\n## How to read it\n\nThe page says where it does.\n\n"
+        "```bash\nuv run pytest\n```\n\n"
+        "## The differences\n\n"
+        + "\n".join(table)
+        + f"{TABLE_END}\n\nThe engines.\n\n"
+        + "\n".join(entries)
+        + "\n"
+    )
+    return pages
+
+
+def _faults_of_example(pages: Mapping[str, str]) -> list[str]:
+    return faults(pages, EXAMPLE_SITE, EXAMPLE_ENGINES)
+
+
+def test_the_example_has_no_fault() -> None:
+    assert _faults_of_example(_example()) == []
+
+
 # page, what stands there, what is written instead, what is said
 WRONG: dict[str, tuple[str, str, str, str]] = {
     "a page out of the navigation": ("mkdocs.yml", f"{FOLDER}/{PG}", "docs/faq.md", f"no {PG}"),
@@ -502,9 +628,39 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
     ),
     "the same where it is not": (
         INDEX,
-        "| `REAL` against",
-        "| the same on the three, `REAL` against",
+        "| Row 7 |",
+        "| Row 7, the same on the three |",
         "row 7:",
+    ),
+    "SQL after a block that ends with a space": (
+        INDEX,
+        "uv run pytest\n```\n",
+        "uv run pytest\n``` \n\n```sql\nSELECT 1\n```\n",
+        "SQL stands on",
+    ),
+    "SQL after a block that ends with more marks": (
+        INDEX,
+        "uv run pytest\n```\n",
+        "uv run pytest\n````\n\n```sql\nSELECT 1\n```\n",
+        "a block with '````' in it",
+    ),
+    "an engine in place of the words of the list": (
+        INDEX,
+        "\nThe engines.\n",
+        "\n- `exasol`: `not verified`\n",
+        "exasol is no engine",
+    ),
+    "an engine in another list before the words": (
+        INDEX,
+        "\nThe engines.\n",
+        "\n* exasol\n\nThe engines.\n",
+        "the site shows other engines",
+    ),
+    "a heading written with a line under it": (
+        PG,
+        "\nThe query fails.\n",
+        "\nMore\n===\n\nThe query fails.\n",
+        "other headings",
     ),
     "SQL in the index": (
         INDEX,
@@ -652,39 +808,39 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
 @pytest.mark.parametrize("name", WRONG)
 def test_a_page_that_is_wrong_is_seen(name: str) -> None:
     page, old, new, said = WRONG[name]
-    texts = {**_pages(), "mkdocs.yml": _site()}
+    texts = {**_example(), "mkdocs.yml": EXAMPLE_SITE}
     assert old in texts[page]
     texts[page] = texts[page].replace(old, new, 1)
     site = texts.pop("mkdocs.yml")
-    assert any(said in fault for fault in faults(texts, site, _known()))
+    assert any(said in fault for fault in faults(texts, site, EXAMPLE_ENGINES))
 
 
 def test_one_of_the_rows_that_no_test_runs_is_seen() -> None:
     """Also when the page and the index agree, and when the index has one row more."""
-    pages = _pages()
+    pages = _example()
     mark = "`documented`, [Functions](https://www.postgresql.org/docs/16/), read for PostgreSQL 16"
     pages[PG] = pages[PG].replace(
         "Result:\n\n```text\nerror 42883\n```\n\n- Mark: `run`", f"- Mark: {mark}"
     )
     pages[INDEX] = pages[INDEX].replace(f"[error 42883]({PG}", f"[documented]({PG}")
-    assert faults(pages, _site(), _known()) == [
+    assert _faults_of_example(pages) == [
         f"{INDEX}, row 5: the statement of {engines.POSTGRES} is not marked run"
     ]
 
 
 @pytest.mark.parametrize("change", ["one more", "one less"])
 def test_the_folder_holds_the_pages_and_nothing_else(change: str) -> None:
-    pages = _pages()
+    pages = _example()
     if change == "one more":
         pages["mysql.md"] = pages[PG]
     else:
         del pages[PG]
-    (fault,) = faults(pages, _site(), _known())
+    (fault,) = _faults_of_example(pages)
     assert fault.startswith(f"{FOLDER} holds")
 
 
 def test_an_engine_added_to_the_vocabulary_is_asked_for() -> None:
-    assert faults(_pages(), _site(), _known() | {"exasol"}) == [
+    assert faults(_example(), EXAMPLE_SITE, EXAMPLE_ENGINES | {"exasol"}) == [
         f"{INDEX}: the engine exasol is not named"
     ]
 
@@ -784,6 +940,7 @@ RIGHT: dict[str, tuple[str, str, str]] = {
     "a list": (PG, "\nThe query fails.\n", "\nThe query fails:\n\n- `a || b`\n- 1 < 2\n"),
     "a space at the end": (PG, "Result:\n", "Result: \n"),
     "a table with its sides": (INDEX, "| --- | --- |", "| :-- | --: |"),
+    "another number for the last row": (INDEX, "\n| 21 | ", "\n| 22 | "),
     "a path at the end": (INDEX, "says where it does.", "says where. See tests/engines.py."),
 }
 
@@ -791,12 +948,12 @@ RIGHT: dict[str, tuple[str, str, str]] = {
 @pytest.mark.parametrize("name", RIGHT)
 def test_a_page_written_a_little_differently_is_right(name: str) -> None:
     page, old, new = RIGHT[name]
-    pages = _pages()
+    pages = _example()
     assert old in pages[page]
     # the SQL of a row is the same on the three pages
     for each in pages if "SELECT" in old else [page]:
         pages[each] = pages[each].replace(old, new)
-    assert faults(pages, _site(), _known()) == []
+    assert _faults_of_example(pages) == []
 
 
 def test_a_mark_in_a_text_is_no_end_of_a_statement() -> None:
@@ -811,7 +968,7 @@ def test_a_setup_that_fails_is_no_result(engine: str) -> None:
 
 
 def test_a_row_beyond_the_22_may_be_the_same_on_the_three() -> None:
-    pages = _pages()
+    pages = _example()
     more = (
         "\n## One more\n\nIt is a sum.\n\n```sql\nSELECT 1 + 1\n```\n\nResult:\n\n```text\n2\n```\n"
     )
@@ -821,4 +978,4 @@ def test_a_row_beyond_the_22_may_be_the_same_on_the_three() -> None:
         pages[page] += more
     row = f"\n| 22 | `1 + 1`: the same on the three | {cells} |"
     pages[INDEX] = pages[INDEX].replace(TABLE_END, row + TABLE_END)
-    assert faults(pages, _site(), _known()) == []
+    assert _faults_of_example(pages) == []

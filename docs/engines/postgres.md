@@ -38,7 +38,7 @@ Result:
 
 ## Precision of a decimal division
 
-The result is a `NUMERIC` with more digits than its two sides have.
+The result is a `NUMERIC`, here with more digits than its two sides have.
 
 ```sql
 SELECT CAST(1 AS DECIMAL(18,2)) / CAST(3 AS DECIMAL(18,2))
@@ -51,11 +51,11 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: `fact equivalence` compares a number below 1 by its first seven significant digits, so the digits after them make no difference ([D-030](../../decisions/D-030-small-numbers.md)).
+- In factmodel: `fact equivalence` rounds this quotient to seven significant digits before it compares it ([D-030](../../decisions/D-030-small-numbers.md)).
 
 ## Rounding after a decimal division
 
-The division is exact, and `ROUND` of a `NUMERIC` takes a half away from 0.
+The division is exact here, and `ROUND` of a `NUMERIC` takes a half away from 0.
 
 ```sql
 SELECT ROUND(CAST(14.50 AS DECIMAL(18,2)) / 100, 2)
@@ -68,7 +68,7 @@ Result:
 ```
 
 - Mark: `run`
-- In factmodel: not handled.
+- In factmodel: `fact export --target dbt` leaves out a metric that rounds a division to a number of digits, and names it (`tests/export/test_dbt_divisions.py::test_a_rounded_division_is_not_exported`).
 
 ## Rounding a double to two digits
 
@@ -349,7 +349,7 @@ error 42P01
 
 ## A declared foreign key
 
-The key is enforced: a row without a parent is refused.
+The key is enforced: a value that no parent has is refused.
 
 ```sql
 CREATE TABLE fk_p (id INTEGER PRIMARY KEY);

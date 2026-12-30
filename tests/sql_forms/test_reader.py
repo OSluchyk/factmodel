@@ -192,7 +192,9 @@ def _with(sql: str) -> str:
         "WITH RECURSIVE t AS (SELECT 1 AS a UNION ALL SELECT a + 1 FROM t WHERE a < 3) "
         "SELECT * FROM t",
         "SELECT * FROM (VALUES (1), (2)) AS t(a) WHERE a IN (1, 2)",
-        "WITH RECURSIVE t AS (SELECT * FROM u), u AS (SELECT 1 AS a) SELECT * FROM t",
+        "WITH RECURSIVE u AS (SELECT 1 AS a), t AS (SELECT a FROM u) SELECT * FROM t",
+        "WITH RECURSIVE t AS (SELECT 1 AS a UNION (WITH u AS (SELECT a FROM t WHERE a < 3) "
+        "SELECT a + 1 FROM u)) SELECT * FROM t",
         "SELECT * FROM UNNEST([1, 2]) AS t(a)",
         "SELECT * FROM (SELECT [1] AS a) AS s, LATERAL UNNEST(s.a) AS t",
         'SELECT "table" FROM (SELECT 1 AS "table") AS t',
@@ -235,6 +237,21 @@ def test_a_statement_that_is_permitted(sql: str) -> None:
         ("WITH t AS (SELECT 1) SELECT * FROM s.t", "reads s.t"),
         ("WITH t AS (SELECT * FROM t) SELECT * FROM t", "reads t"),
         ("WITH t AS (SELECT * FROM u), u AS (SELECT 1) SELECT * FROM t", "reads u"),
+        # DuckDB takes each of these for the table of its catalog
+        (
+            "WITH RECURSIVE t AS (SELECT COUNT(*) FROM pg_class), pg_class AS (SELECT 1) "
+            "SELECT * FROM t",
+            "reads pg_class",
+        ),
+        (
+            "WITH RECURSIVE pg_class AS (SELECT COUNT(*) FROM pg_class) SELECT * FROM pg_class",
+            "reads pg_class",
+        ),
+        (
+            "WITH RECURSIVE pg_class AS (SELECT COUNT(*) FROM pg_class UNION ALL SELECT 1) "
+            "SELECT * FROM pg_class",
+            "reads pg_class",
+        ),
         ("SELECT * FROM (WITH t AS (SELECT 1) SELECT * FROM t) AS s, t", "reads t"),
     ],
 )
@@ -281,6 +298,11 @@ def test_a_text_that_is_no_written_result(text: str) -> None:
         ("333.3333333333333", [(333.3333435058594,)], False),
         # a column of SQLite that mixes the two kinds of number
         ("333.3333333333333\n2", [(2,), (333.3333333333333,)], True),
+        # there a whole number keeps its last digit, whichever way it is written
+        ("9007199254740993.0\n0.5\n3", [(9007199254740993,), (0.5,), (3,)], True),
+        ("9007199254740993.0\n0.5\n3", [(9007199254740992,), (0.5,), (3,)], False),
+        ("9007199254740992.0\n0.5", [(9007199254740993,), (0.5,)], False),
+        ("1e+300\n1", [(1e300,), (1,)], True),
         # rows are a multiset
         ("2\n1\n1", [(1,), (2,), (1,)], True),
         ("2\n1\n1", [(1,), (2,), (2,)], False),

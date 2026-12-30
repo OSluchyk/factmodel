@@ -137,13 +137,23 @@ _WRITES = (exp.DDL, exp.DML, exp.Into, exp.Drop, exp.Alter, exp.Command)
 def _ctes_seen_from(node: exp.Expr) -> set[str]:
     """The names of the CTEs that a table at this place can mean."""
     names: set[str] = set()
+    passed: list[exp.Expr] = []  # the nodes from the place up to ``node``
     while (parent := node.parent) is not None:
         if isinstance(parent, exp.With):
-            # inside a CTE: the ones before it, and with RECURSIVE all of them
-            seen = parent.expressions if parent.recursive else parent.expressions[: node.index or 0]
-            names |= {cte.alias for cte in seen}
+            # inside a CTE: the ones before it. With RECURSIVE also itself, but only in the second
+            # part of its UNION: elsewhere DuckDB takes its name, and the name of a later one, for
+            # a table of the database
+            names |= {cte.alias for cte in parent.expressions[: node.index or 0]}
+            union = node.this
+            if (
+                parent.recursive
+                and isinstance(union, exp.Union)
+                and any(inner is union.expression for inner in passed)
+            ):
+                names.add(node.alias)
         elif isinstance(parent, exp.Query) and not isinstance(node, exp.With):
             names |= {cte.alias for cte in parent.ctes}
+        passed.append(node)
         node = parent
     return names
 

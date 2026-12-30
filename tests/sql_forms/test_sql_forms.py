@@ -172,7 +172,11 @@ def _outcome(result: harness.RunResult, name: str) -> str:
     return item.outcome
 
 
-def _both_ways(case: Case, engine: str, tmp_path: Path) -> Outcomes:
+def _both_ways(
+    case: Case, engine: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Outcomes:
+    # the database is named without its folder, so nothing depends on the path of that folder
+    monkeypatch.chdir(tmp_path)
     root = tmp_path / "model"
     _model(root, case, engine)
     model = load_model(root)
@@ -193,8 +197,10 @@ def _both_ways(case: Case, engine: str, tmp_path: Path) -> Outcomes:
 
 
 @pytest.mark.parametrize(("case", "check"), _checks(SCRIPT))
-def test_path_2_script(case: Case, check: Check, tmp_path: Path) -> None:
-    given = _both_ways(case, check.engine, tmp_path)
+def test_path_2_script(
+    case: Case, check: Check, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given = _both_ways(case, check.engine, tmp_path, monkeypatch)
     _judge(case, check, given, given.__eq__)
 
 
@@ -217,4 +223,26 @@ def test_a_shell_that_runs_nothing_is_no_error_of_a_form(
     # two widths: from a shell that works the script gives an error too
     case = Case("a-case", "SELECT 1 AS x", "VALUES (NULL, NULL)", "same_count", None, ())
     with pytest.raises(AssertionError, match="the shell of sqlite does not run SELECT 1"):
-        _both_ways(case, engines.SQLITE, tmp_path)
+        _both_ways(case, engines.SQLITE, tmp_path, monkeypatch)
+
+
+def test_the_folder_of_a_check_may_have_any_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shell gets one name with no folder in it, and it and the local run stay in the folder
+    of the check: a space, a ``?`` or a ``%`` in its path would split or cut an address."""
+    shell = tmp_path / "bin" / "sqlite3"
+    shell.parent.mkdir()
+    log = '{ pwd; printf "%s\\n" "$#" "$@"; } > "$SHELL_LOG"'
+    shell.write_text(f"#!/bin/sh\n{log}\nexit 1\n", encoding="utf-8")
+    shell.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shell.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("SHELL_LOG", str(tmp_path / "log"))
+    folder = tmp_path / "two words?a=1 %20 #1"
+    folder.mkdir()
+    case = Case("a-case", "SELECT 1 AS x", "SELECT 1 AS x", "same_rows", None, ())
+    with pytest.raises(AssertionError, match="the shell of sqlite does not run SELECT 1"):
+        _both_ways(case, engines.SQLITE, folder, monkeypatch)
+    said = (tmp_path / "log").read_text(encoding="utf-8").splitlines()
+    assert said == [str(folder), "1", "empty.sqlite"]
+    assert {path.name for path in tmp_path.iterdir()} == {"bin", "log", folder.name}

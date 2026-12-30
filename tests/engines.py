@@ -16,6 +16,7 @@ stops on it. ``same`` compares a written result with one of an engine by its val
 ``1`` and ``1.0000`` are the same, and a text is the same as that text only.
 """
 
+import math
 import os
 import re
 import sqlite3
@@ -110,16 +111,18 @@ def _check_type(engine: str, value: object, column_type: object) -> None:
 
 def empty_database(engine: str, folder: Path) -> tuple[str, dict[str, str]]:
     """A database with nothing in it: its address for SQLAlchemy, and the variables that the
-    shell of the engine reads it from. On PostgreSQL it is the one of ``FACT_PG_DSN``, as it is."""
+    shell of the engine reads it from. On PostgreSQL it is the one of ``FACT_PG_DSN``, as it is.
+    On the others it is a file of ``folder``, named without the folder: both are to be used from
+    inside it, so no character of its path has a meaning in an address or in a shell."""
     if engine == POSTGRES:
         assert PG_DSN, "FACT_PG_DSN is not set"
         return re.sub(r"^postgres(ql)?://", "postgresql+psycopg://", PG_DSN), {}
-    path = folder / f"empty.{engine}"
+    name = f"empty.{engine}"
     if engine == SQLITE:
-        sqlite3.connect(path).close()
-        return f"sqlite:///{path}", {"SQLITE_DB": str(path)}
-    duckdb.connect(str(path)).close()
-    return f"duckdb:///{path}", {"DUCKDB_DB": str(path)}
+        sqlite3.connect(folder / name).close()
+        return f"sqlite:///{name}", {"SQLITE_DB": name}
+    duckdb.connect(str(folder / name)).close()
+    return f"duckdb:///{name}", {"DUCKDB_DB": name}
 
 
 # --- the written form --------------------------------------------------------------------------
@@ -160,6 +163,11 @@ def _read_value(found: re.Match[str]) -> Any:
         return found["text"][1:-1].replace("''", "'")
     if found["whole"]:
         return int(found["whole"])
+    if "e" in found["number"]:  # Python writes a double so, and a decimal with an E
+        double = float(found["number"])
+        if math.isinf(double):
+            raise ValueError(f"{found['number']} is no double")
+        return double
     try:
         return Decimal(found["number"])
     except ArithmeticError as error:
@@ -175,8 +183,8 @@ def _is_error_of(engine: str, code: str) -> bool:
 
 
 def read(engine: str, text: str) -> Result:
-    """The result a text writes down; a number with a point becomes a ``Decimal``. Raises
-    ``ValueError`` when the text is not written as this module says."""
+    """The result a text writes down; a number with a point becomes a ``Decimal``, one with an
+    ``e`` a float. Raises ``ValueError`` when the text is not written as this module says."""
     if text == NO_ROWS:
         return []
     if text.startswith("error "):
@@ -205,12 +213,18 @@ def read(engine: str, text: str) -> Result:
 
 
 def _as_returned(rows: list[Row], returned: list[Row]) -> list[Row]:
-    """The rows with a ``Decimal`` made a float in each column where the engine returned one:
-    the text of a number does not say which of the two it was."""
+    """The rows with a ``Decimal`` made what Python has for its text in each column where the
+    engine returned a float. The text does not say which of the two a number was, and a column of
+    SQLite holds both. A whole number becomes an ``int`` and keeps each digit; another one becomes
+    a float when it is the text of one."""
     floats = {i for row in returned for i, value in enumerate(row) if isinstance(value, float)}
 
     def cell(i: int, value: Any) -> Any:
-        return float(value) if i in floats and isinstance(value, Decimal) else value
+        if i not in floats or not isinstance(value, Decimal) or not value.is_finite():
+            return value
+        if value == value.to_integral_value():
+            return int(value)
+        return float(value) if Decimal(repr(float(value))) == value else value
 
     return [tuple(cell(i, value) for i, value in enumerate(row)) for row in rows]
 

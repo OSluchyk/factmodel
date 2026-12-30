@@ -113,12 +113,14 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
-def _is_in_a_number_of_rows(node: exp.Expr) -> bool:
+def _gives_a_number_of_rows(node: exp.Expr) -> bool:
     """Whether it stands in LIMIT, OFFSET, FETCH or a ROWS or GROUPS frame.
 
-    A bound of a RANGE frame is no number of rows but a distance between values."""
-    around = node.find_ancestor(exp.Limit, exp.Offset, exp.Fetch, exp.WindowSpec)
-    return around is not None and around.text("kind").upper() != "RANGE"
+    A bound of a RANGE frame is no number of rows but a distance between values, and a number that
+    is compared there is none either."""
+    rows = (exp.Limit, exp.Offset, exp.Fetch, exp.WindowSpec)
+    around = node.find_ancestor(*rows, exp.Predicate)
+    return isinstance(around, rows) and around.text("kind").upper() != "RANGE"
 
 
 def _bare_divisions(tree: exp.Expr) -> list[exp.Div]:
@@ -129,7 +131,7 @@ def _bare_divisions(tree: exp.Expr) -> list[exp.Div]:
     only, so in ``a / 2 / CAST(b AS DECIMAL)`` it leaves ``a / 2`` as it is. The first division of
     a chain is enough: with a fraction there, each later one has it too.
 
-    A chain in a number of rows is left as it is: SQLite stops at one with a fraction."""
+    A chain that gives a number of rows is left as it is: SQLite stops at one with a fraction."""
     real = exp.DataType.REAL_TYPES
     bare = []
     for first in tree.find_all(exp.Div):
@@ -137,7 +139,7 @@ def _bare_divisions(tree: exp.Expr) -> list[exp.Div]:
             continue
         if first.this.is_type(*real) or first.expression.is_type(*real):
             continue
-        if _is_in_a_number_of_rows(first):
+        if _gives_a_number_of_rows(first):
             continue
         node: exp.Expr = first
         while isinstance(node.parent, exp.Div) and node.arg_key == "this":

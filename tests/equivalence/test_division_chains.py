@@ -328,6 +328,14 @@ def test_a_chain_can_be_a_number_of_rows(chain: str, engine: str) -> None:
 
 
 @pytest.mark.parametrize("engine", ENGINES)
+def test_a_chain_compared_in_a_number_of_rows_keeps_its_fraction(engine: str) -> None:
+    """1 / 2 is 0.5, so all four rows count."""
+    count = f"SELECT COUNT(*) FROM {FOUR} WHERE n / 2 / {BY_1} > 0.4"
+    rows = _run(engine, f"SELECT n FROM {FOUR} ORDER BY n LIMIT ({count})")
+    assert compare.same_rows(rows, [(1,), (2,), (3,), (4,)])
+
+
+@pytest.mark.parametrize("engine", ENGINES)
 def test_a_distance_in_a_frame_keeps_its_fraction(engine: str) -> None:
     """3.4 is 2.4 after 1, within 2.5 and not within 2."""
     values = "(SELECT CAST(1 AS DECIMAL(10, 2)) AS n UNION ALL SELECT 3.4) AS t"

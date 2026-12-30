@@ -911,10 +911,10 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     (
         "That a chain of divisions of whole numbers gives the same on PostgreSQL as on DuckDB.",
         "In a chain with a later divisor cast to a type with a fraction, such as `a / b / "
-        "CAST(c AS DECIMAL(10, 2))`, PostgreSQL computes a decimal and DuckDB a `DOUBLE`. The "
-        "two can lie on two sides of a rounding limit or of a comparison. Then a number that is"
-        " rounded or cast to a whole number can differ by one step, or a row be kept on one "
-        "engine and left out on the other. The gate runs no query.",
+        "CAST(c AS DECIMAL(10, 2))`, PostgreSQL divides the first numbers as decimals and "
+        "DuckDB as `DOUBLE`. The two results can lie on two sides of a rounding limit or of a "
+        "comparison. Then a number that is rounded or cast to a whole number can differ, or a "
+        "row be kept on one engine and left out on the other. The gate runs no query.",
         "Read the number of the item where that matters, or round less.",
     ): [
         f"{HERE}::test_a_chain_of_divisions_that_an_engine_may_round_otherwise_passes",

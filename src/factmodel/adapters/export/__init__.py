@@ -131,8 +131,8 @@ def yes(value: Any) -> bool:
 
 
 def schema_of(source: Source) -> str | None:
-    """The schema a source reads, the last part of its location: ``s`` of ``db.s``. The queries
-    ask for it and the read keeps it, so both take it from here."""
+    """The schema a source reads, the last part of its location: ``s`` of ``db.s``; None without a
+    location. The read keeps its rows, and the queries that filter on a schema ask for it."""
     return source.location.split(".")[-1] if source.location else None
 
 

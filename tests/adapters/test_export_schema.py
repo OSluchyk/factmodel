@@ -87,7 +87,7 @@ def test_without_a_location_the_filter_is_the_flavours_own(engine: str) -> None:
 @pytest.mark.parametrize("location", ["db.", "a.db.", ".", ".."])
 def test_an_empty_last_part_asks_for_no_schema(tmp_path: Path, engine: str, location: str) -> None:
     """An unfinished location is not a location left out: it never widens the export to every
-    schema, nor to the default one. The read keeps none of those rows."""
+    schema, nor to the default one."""
     src = _source(engine, location)
     for view, query in _queries(src).items():
         column = "constraint_schema" if view == "REFERENTIAL_CONSTRAINTS" else "table_schema"

@@ -155,7 +155,6 @@ ROW = """["1", "-2.50", "'it''s'"]"""
         (EXPRESSION, "item.a", "write it in quotes or as a block"),
         (EXPRESSION, '"item.a +"', "does not parse"),
         (EXPRESSION, '"item.a, item.b"', "does not parse"),
-        (EXPRESSION, '"VAR_MAP(item.a)"', "it does not read: IndexError"),
         (EXPRESSION, '"item.a) + (item.b"', "does not parse"),
         (EXPRESSION, '""', "is empty or has a comment"),
         (EXPRESSION, '"item.a; item.b"', "is not one expression"),
@@ -197,6 +196,24 @@ ROW = """["1", "-2.50", "'it''s'"]"""
 )
 def test_an_element_that_is_refused(old: str, new: str, said: str) -> None:
     assert said in _refused((old, new))
+
+
+def test_an_error_of_python_names_the_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    def parse(*_: Any, **__: Any) -> None:
+        raise IndexError("list index out of range")
+
+    monkeypatch.setattr(reader.sqlglot, "parse", parse)
+    cases, problems = reader.read(ENTRY)
+    assert not cases
+    assert problems == [
+        "entry 1 (one-element): it does not read: IndexError('list index out of range')"
+    ]
+
+
+def test_a_character_that_yaml_cannot_have() -> None:
+    cases, (problem,) = reader.read(_changed(("A sum.", "\\U00110000")))
+    assert not cases
+    assert problem.startswith("the file does not read: ")
 
 
 def test_the_states_that_an_element_can_have() -> None:
@@ -513,7 +530,7 @@ def test_the_measures_beside_a_formula(formula: str, helpers: list[tuple[str, st
 )
 def test_a_formula_whose_measures_would_hold_another_expression(formula: str) -> None:
     quoted = "'" + formula.replace("'", "''") + "'"
-    assert "which is another expression" in _refused(*BARE, (MEASURE, f"formula: {quoted}"))
+    assert "does not read back as the same" in _refused(*BARE, (MEASURE, f"formula: {quoted}"))
 
 
 def test_such_an_expression_can_stand_outside_the_formula() -> None:

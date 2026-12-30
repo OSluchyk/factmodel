@@ -401,8 +401,8 @@ def helpers_of(formula: str) -> list[tuple[str, str]]:
     """The measures that stand beside a formula in the model, for a derived metric of dbt reads
     the metrics of such measures: one for each SUM, COUNT, AVG, MIN or MAX of one argument that
     names a field and has no DISTINCT. Each holds the argument as sqlglot writes it. For some forms
-    that is another expression, ``a DIV b`` is one, and the check could blame the export for it:
-    such a formula is refused."""
+    that text does not read back as the same expression, ``a DIV b`` is one, and the check could
+    blame the export for it: such a formula is refused."""
     found = []
     for call in sqlglot.parse_one(formula).find_all(exp.AggFunc):
         kind, argument = type(call).__name__.lower(), call.this
@@ -422,7 +422,7 @@ def helpers_of(formula: str) -> list[tuple[str, str]]:
         if again != argument:
             raise Refused(
                 f"sqlglot writes what stands in an aggregate of the formula as {text}, "
-                "which is another expression"
+                "which does not read back as the same expression"
             )
         found.append((kind, text))
     return found
@@ -632,7 +632,7 @@ def read(text: str) -> tuple[list[Case], list[str]]:
     """The cases of the file, and what is wrong with each entry that is none."""
     try:
         root = YAML(typ="safe", pure=True).compose(text)
-    except (YAMLError, RecursionError) as error:
+    except (YAMLError, RecursionError, ValueError) as error:  # ValueError: "\U00110000"
         return [], [f"the file does not read: {error}"]
     if not isinstance(root, SequenceNode) or not root.value:
         return [], ["the file is no list of cases"]

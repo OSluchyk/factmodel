@@ -749,6 +749,20 @@ def probe_run(
     root: RootOption = Path("."),
 ) -> None:
     """Run a source's probes through the sql adapter (counts only); write probes/results/."""
+    day = today() if date is None else date
+    options = {
+        "--environment": ("environment", environment),
+        "--data-quality": ("data_quality", data_quality),
+        "--date": ("ran_on", day),
+    }
+    wrong = [
+        f"{option} {why}"
+        for option, (key, value) in options.items()
+        if (why := probe_intake_module.refused(key, value))
+    ]
+    if wrong:
+        # intake would refuse the header, after every query was run
+        _wrong_call("\n".join(wrong))
     source = _source(root, source_id)
     model = whole_model(root).model
     try:
@@ -765,7 +779,6 @@ def probe_run(
             f"{_no_probe_to_run(model, source_id, dialect, probes)}; no file written", err=True
         )
         raise typer.Exit(1)
-    day = date or today()
     header = {
         "source": source.id,
         "pin": warehouse_pin(source.engine or dialect, sql_adapter.target_of(source, url), day),
@@ -773,6 +786,14 @@ def probe_run(
         "data_quality": data_quality,
         "ran_on": day,
     }
+    if why := probe_intake_module.refused("pin", header["pin"]):
+        # the pin is built from the source, so no option is wrong
+        typer.echo(
+            f"source {source.id}: its location or database name gives a pin that no evidence "
+            f"record can hold: {why}; no probe run, no file written",
+            err=True,
+        )
+        raise typer.Exit(1)
     prints = {p.id: probes_module.fingerprint(p) for p in probes}
     measured = sql_adapter.measure(url, queries)
     # D-033: each line says which version of the probe made it

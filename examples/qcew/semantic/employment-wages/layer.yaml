@@ -256,6 +256,7 @@ measures:
   time: {field: qtrly.qtr, granularity: quarter}
   suppressed: exclude
   companion: suppressed_oty_cells
+  applies: disclosed_oty
   hazards: [H-0003]
 - id: suppressed_cells
   meaning: Quarterly cells in the selection that BLS withheld; reported next to every measure.

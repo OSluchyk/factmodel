@@ -135,5 +135,5 @@ strict = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # With -n (pytest-xdist), tests marked with the same xdist_group run on one worker: they write
-# the same files of the tree (docs/_site/pages).
+# the same files of the tree (docs/_site/pages), or their tables meet in the test database.
 addopts = "--dist=loadgroup"

@@ -135,16 +135,16 @@ def test_two_layers_read_one_entity_file_in_two_ways(tmp_path: Path, url: str) -
 
 
 def test_a_consumer_that_applies_a_rule_loses_the_closed_versions(tmp_path: Path, url: str) -> None:
-    """The layer as the gate took it before, with the rule copied: the reference reads three
-    versions and the consumer two. The persons are the same two either way."""
+    """The layer as the gate took it before, with the rule copied: the references read three
+    versions and the consumer two. Each reference misses the rule its layer lists (D-075)."""
     root = _history(tmp_path, {"entity": "person", "current_row_rule": RULE})
     assert _codes(root) == []
     where = {"url": url, "source": "stats-db", "dialect": "sqlite", "ran_on": "2026-12-24"}
     result = harness.run(root, load_model(root), "history", **where)
     assert {i.id: i.outcome for i in result.items} == {
-        "versions-kept": "fail",
-        "persons-ever": "pass",
-        "versions-by-state": "fail",
+        "versions-kept": "error",
+        "persons-ever": "error",
+        "versions-by-state": "error",
     }
 
 

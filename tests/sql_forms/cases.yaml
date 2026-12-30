@@ -389,8 +389,8 @@
     postgres: {local: pass, script: pass}
 
 # --- condition: a join or a current-row rule in its place in a model, through fact probe generate;
-# also through the check of the evidence in fact check where it cites a measurement, and through both
-# exports where it is a join of a layer
+# also through the check of the evidence in fact check where it cites its own measurement, and through
+# both exports where it is a join of a layer
 
 - name: join-plain-equality
   kind: condition

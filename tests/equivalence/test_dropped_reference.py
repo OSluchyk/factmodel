@@ -360,16 +360,13 @@ def test_a_comment_on_a_join_with_a_filter_leaves_it_not_measured(comment: str) 
     assert found.dropped == (f"track.to-genre: {why}",)
 
 
-@pytest.mark.parametrize("name", ["genre.GenreId = 1.0", "genre.Name = 'Sci.Fi'"])
-def test_a_join_with_a_comment_and_a_filter_is_not_measured_for_a_role(name: str) -> None:
-    """Under the name of a role the join is written anew, and with no comment its text has the
-    look of the equality form, whose sides would be fields."""
+def _for_a_role(join: str, name: str) -> tracing.Trace:
+    """The trace of a reference that joins on the key and ``name``, where the layer reads
+    ``genre`` in a role."""
     model = load_model(ROOT / "examples" / "chinook")
     track = model.entities["track"]
     links = [
-        link.model_copy(update={"join": f"track.GenreId = /* key */ genre.GenreId AND {name}"})
-        if link.key == "to-genre"
-        else link
+        link.model_copy(update={"join": join}) if link.key == "to-genre" else link
         for link in track.relationships
     ]
     changed = track.model_copy(update={"relationships": links})
@@ -385,9 +382,24 @@ def test_a_join_with_a_comment_and_a_filter_is_not_measured_for_a_role(name: str
     layer = layer.model_copy(update={"entities": entities, "joins": joins, "concepts": []})
     on = f"track.GenreId = style.GenreId AND {name.replace('genre.', 'style.')}"
     query = f"SELECT COUNT(DISTINCT style.GenreId) FROM genre AS style JOIN track ON {on}"
-    found = tracing.trace(query, layer, model)
+    return tracing.trace(query, layer, model)
+
+
+@pytest.mark.parametrize("name", ["genre.GenreId = 1.0", "genre.Name = 'Sci.Fi'"])
+def test_a_join_with_a_comment_and_a_filter_is_not_measured_for_a_role(name: str) -> None:
+    """Under the name of a role the join is written anew, and with no comment its text has the
+    look of the equality form, whose sides would be fields."""
+    found = _for_a_role(f"track.GenreId = /* key */ genre.GenreId AND {name}", name)
     why = "rows of style without a row of track are not measured"
     assert found.dropped == (f"track.to-genre: {why}",)
+
+
+@pytest.mark.parametrize("name", ["genre.Name = genre.Name", "genre.GenreId = 1.0"])
+def test_a_join_with_no_comment_is_left_as_it_is_for_a_role(name: str) -> None:
+    """Only a comment makes a join SQL here. One that has none is read as it was."""
+    found = _for_a_role(f"track.GenreId =  genre.GenreId AND {name}", name)
+    assert (found.joins_as_declared, found.joins_otherwise) == (("track.to-genre",), ())
+    assert found.dropped == ()
 
 
 GENRE = "track.GenreId = genre.GenreId AND genre.Name = genre.Name"

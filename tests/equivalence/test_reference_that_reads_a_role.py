@@ -1521,7 +1521,7 @@ CLINIC_DECLARED = (("visit.cl",), ("visit.to-stored-version",), (NO_CLINIC,))
 BESIDE = {
     "call, block after ;": ("= person.pct(90); /* c */", BOTH_DECLARED),
     "call, block at the end": ("= person.pct(90) /* c */", BOTH_DECLARED),
-    "call, two spaces": ("=  person.pct(90)", BOTH_DECLARED),
+    "call, two spaces": ("= person.pct(90)", BOTH_DECLARED),
     "field": ("= person.pct(90)", CLINIC_DECLARED),
     "usual name, block after ;": ("= person.valid_to; /* c */", BOTH_DECLARED),
     "usual name, block at the end": ("= person.valid_to /* c */", BOTH_DECLARED),
@@ -1534,12 +1534,15 @@ def test_a_join_with_a_comment_beside_another_join(tmp_path: Path, name: str) ->
     """A SELECT that writes one condition of a declared join in ``WHERE`` is not judged. So what
     the other join of it says depends on how this one is read."""
     text, expected = BESIDE[name]
-    root = _joined_by(tmp_path, f"{TO_STORED} AND visit.amount {text}")
+    join = f"{TO_STORED} AND visit.amount {text}"
+    if name == "call, two spaces":
+        join = join.replace("= ", "=  ", 1)
+    root = _joined_by(tmp_path, join)
 
     def beside(visit: dict[str, Any]) -> None:
         (link,) = (r for r in visit["relationships"] if r["key"] == "to-clinic")
-        join = "visit.clinic_id = clinic.clinic_id"
-        visit["relationships"].append({**link, "key": "cl", "join": join})
+        on = "visit.clinic_id = clinic.clinic_id"
+        visit["relationships"].append({**link, "key": "cl", "join": on})
 
     def read_it(layer: dict[str, Any]) -> None:
         layer["entities"].append({"entity": "clinic", "current_row_rule": None})

@@ -145,8 +145,8 @@ _WRITTEN = (
 
 @dataclass(frozen=True)
 class _Written:
-    """An expression with its parentheses, casts and minus signs taken off. ``value``: that of a number
-    or a text."""
+    """An expression without its parentheses, casts and minus signs. ``value``: that of a number
+    or a text, with its sign."""
 
     node: exp.Expr
     value: Decimal | str | None

@@ -39,7 +39,7 @@ from factmodel.equivalence.flat import CannotTell, Condition, Flat, tests
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model import joins as join_text
 from factmodel.model.loader import Model
-from factmodel.model.types import Concept, Layer, LayerEntity, Measure
+from factmodel.model.types import Concept, Entity, Layer, LayerEntity, Measure
 
 EVALUATED_FORMS = ("field", "predicate")
 CONCEPT_FORMS = ("field", "predicate", "distinct", "values_table")
@@ -987,16 +987,21 @@ class _Asked:
     of_any: bool = False  # leave out an aggregate that is right for one measure of the layer
 
 
-def _names_in(rule: str | None) -> set[str] | None:
-    """The names a current-row rule holds, lower case, a nested field by each part of its path;
-    None for a rule that does not parse."""
+def _rule_fields(entity: Entity) -> set[str] | None:
+    """The fields the current-row rule of an entity reads, lower case, a nested one by each part
+    of its path. None where that is not clear: the rule does not parse, or it names no field or
+    something else than one, as a rule in words does."""
+    rule = entity.keys.current_row_rule
+    if not rule:
+        return set()
     try:
-        tree = sqlglot.parse_one(rule) if rule else None
+        tree = sqlglot.parse_one(rule)
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return None
-    if tree is None or isinstance(tree, exp.Command):  # a text in words, such as "call it ..."
-        return None if rule else set()
-    return {n.name.lower() for n in tree.find_all(exp.Identifier)}
+    read = {n.name.lower() for n in tree.find_all(exp.Identifier)}
+    read -= {part.lower() for part in [entity.id, *entity.physical_name.split(".")]}
+    fields = {p.lower() for f in entity.fields for p in [f.name, *(f.path or "").split(".")]}
+    return read if read and read <= fields else None
 
 
 def _over_distinct(node: exp.Expr) -> bool:
@@ -1063,9 +1068,13 @@ class _FlatRows:
             entity: [{part for name in key for part in name.split(".")} for key in keys]
             for entity, keys in self.keys.items()
         }
-        self.rule_fields = {
-            entity.id: _names_in(entity.keys.current_row_rule) for entity in model.entities.values()
+        # the columns the model knows, a nested field by the column that holds it
+        self.known = {
+            entity.id: {(f.path or f.name).split(".")[0].lower() for f in entity.fields}
+            | {f.name.lower() for f in entity.fields}
+            for entity in model.entities.values()
         }
+        self.rule_fields = {entity.id: _rule_fields(entity) for entity in model.entities.values()}
         self.pairs: list[tuple[Place, Place]] = []
         # (one, other): in each row where the first has a value, the second has the same
         self.same: list[tuple[Place, Place]] = []
@@ -1133,12 +1142,11 @@ class _FlatRows:
     def keys_of(self, columns: Iterable[exp.Column]) -> set[Picked]:
         """The entities one row of which these columns may pick: by a field of a declared key or
         of the current-row rule, or by a column a condition holds equal to one. ``CannotTell``: a
-        column of no table of the query, or the number an engine gives a row."""
+        column the model does not know."""
+        columns = self.of_the_model(columns)
         found: set[Picked] = set()
         for column in columns:
-            name, own = column.name.lower(), self.entities.get(column.table)
-            if own is None or (name in _ROW_IDS and self.names.column(own, name) is None):
-                raise CannotTell
+            name = column.name.lower()
             whole: exp.Expr = column
             while isinstance(whole.parent, exp.Dot):
                 whole = whole.parent
@@ -1150,6 +1158,16 @@ class _FlatRows:
                 elif rule is None or parts & rule:  # any column, where the rule does not parse
                     found.add(Picked(entity, by_rule=True))
         return found
+
+    def of_the_model(self, columns: Iterable[exp.Column]) -> list[exp.Column]:
+        """The columns, when the model knows each. Another may be the number an engine gives a
+        row, the whole row (``l.*``, or the alias of the table), or a field left out."""
+        columns = list(columns)
+        for column in columns:
+            entity = self.entities.get(column.table)
+            if entity is None or column.name.lower() not in self.known[entity]:
+                raise CannotTell
+        return columns
 
     def _holds_key(
         self, places: Iterable[Place], wanted: Callable[[str], list[frozenset[str]]]
@@ -1303,6 +1321,7 @@ def _repeated_distinct(scopes: list[Scope], names: _Names, layer: Layer, model: 
                 plain = rows.flat.write(node)
                 by = _parts(select, node)
                 by = [rows.flat.write(e) for e in by] if by is not None else None
+                rows.of_the_model(c for e in by or [] for c in _columns(e))
                 group = [rows.flat.write(e) for e in _parts(select) or []]
             except CannotTell:
                 continue
@@ -1354,6 +1373,8 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
             return set()
         outputs = [rows.write(s.unalias()) for s in select.selects if not s.is_star]
         group = [rows.write(c) for c in _group_columns(select)]
+        if any(g.find(exp.Func) and not _columns(g) for g in group):  # a new number for each row
+            return set()
         having = select.args.get("having")
         kept = list(conjuncts(rows.write(having.this))) if having is not None else []
     except CannotTell:
@@ -1416,10 +1437,6 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
     return rows.ask(query, layer, model, asks) if query.expressions else set()
 
 
-# names an engine gives the number of a row, a key no model declares
-_ROW_IDS = {"rowid", "_rowid_", "oid", "ctid"}
-
-
 def _columns(node: exp.Expr) -> list[exp.Column]:
     return list(node.find_all(exp.Column))
 
@@ -1473,7 +1490,10 @@ def _beside(node: exp.Expr) -> list[exp.Expr] | None:
     while over is not None and not isinstance(over, exp.Select):
         plain = isinstance(over, exp.Add | exp.Sub | exp.Mul | exp.Div | exp.Neg | exp.Paren)
         if isinstance(over, exp.Coalesce | exp.Nullif):  # with a constant, no other value
-            plain = all(n is top or isinstance(n, exp.Literal) for n in over.iter_expressions())
+            plain = all(
+                n is top or n.find(exp.Column, exp.Func, exp.Query) is None
+                for n in over.iter_expressions()
+            )
         if not plain and not isinstance(over, exp.Cast | exp.Round | exp.Filter):
             return None
         top, over = over, over.parent

@@ -538,6 +538,10 @@ OVER_DISTINCT = {
         f"{D} {LJ} AND l.InvoiceLineId = i.CustomerId WHERE i.CustomerId = 1",
     ),
     "a key compared with NULL": (SUM, f"{D} {J} WHERE i.InvoiceId = NULL"),
+    "each invoice, by an expression of its key, known to stay stopped": (
+        SUM,
+        f"SELECT 'INV' || i.InvoiceId, SUM(DISTINCT i.Total) {J} GROUP BY 1",
+    ),
 }
 RIGHT_OVER_DISTINCT = {
     "G1": (
@@ -613,6 +617,12 @@ RIGHT_OVER_DISTINCT = {
     "each invoice, by an ordinal beside a column the model lacks": (
         SUM,
         f"SELECT i.InvoiceId, SUM(DISTINCT i.Total) {J} WHERE l.Discount = 0 GROUP BY 1",
+    ),
+    "each invoice, by its whole row": (
+        SUM,
+        "WITH v AS (SELECT InvoiceId, Total, i AS r FROM invoice AS i) SELECT v.r, "
+        "SUM(DISTINCT v.Total) FROM v JOIN invoice_line AS l ON l.InvoiceId = v.InvoiceId "
+        "GROUP BY v.r",
     ),
 }
 PASSED_ON = {
@@ -695,8 +705,9 @@ PASSED_ON = {
         f"{J} LEFT JOIN track AS t ON t.TrackId = l.TrackId) SELECT track, SUM(b) FROM x "
         "GROUP BY track",
     ),
+    "a negative number for no sum": (SUM, _of("COALESCE(SUM(b), -1)")),
 }
-# HAVING, an output and a group: each leaves or gives a sum that the join does not change
+# a line by its key, written in other ways
 NAMES_A_LINE = [
     "line + 0",
     "CAST(line AS TEXT)",
@@ -881,6 +892,26 @@ NOT_ONLY_REPEATED = {
     ),
     "by all that is no aggregate": (SUM, _of("line, SUM(b)", "GROUP BY ALL")),
     "each line, with a total": (SUM, _of("line, SUM(b)", "GROUP BY ROLLUP (line)")),
+    "a line, by its whole row": (
+        SUM,
+        _cte(J, "h, SUM(b)", "i.Total AS b, md5(CAST(l.* AS TEXT)) AS h") + " GROUP BY h",
+    ),
+    "each invoice on average, by its whole row": (
+        AVG,
+        _cte(J, "h, AVG(b)", "i.Total AS b, md5(CAST(i.* AS TEXT)) AS h") + " GROUP BY h",
+    ),
+    "a line, by the whole row of a table read alone": (
+        SUM,
+        "WITH q AS (SELECT InvoiceId, hash(l) AS h FROM invoice_line AS l), "
+        "x AS (SELECT i.Total AS b, q.h FROM invoice AS i JOIN q ON q.InvoiceId = i.InvoiceId) "
+        "SELECT h, SUM(b) FROM x GROUP BY h",
+    ),
+    "a line, by the number an engine gives it": (SUM, _cte(f"{J} WHERE l._rowid = 1")),
+    "a line, by a column the model lacks": (SUM, _cte(f"{J} WHERE l.LineNumber = 1")),
+    "a line, by a new value for each row": (
+        SUM,
+        _cte(J, "u, SUM(b)", "i.Total AS b, uuid() AS u") + " GROUP BY u",
+    ),
     "columns under other names": (
         SUM,
         "WITH x AS (SELECT i.Total AS b, l.InvoiceLineId AS line, l.UnitPrice AS p "
@@ -1086,6 +1117,8 @@ def test_the_current_row_rule_keeps_one_version(tmp_path: Path) -> None:
         ("`Quantity` = 1", "l.Quantity = 1"),
         ("the row with Quantity = 1", "l.Quantity = 1"),
         ("latest Quantity", "l.Quantity = 1"),
+        ("latest version", "l.Quantity = 1"),
+        ("is_current()", "l.Quantity = 1"),
         ("call it current when Quantity = 1", "l.Quantity = 1"),
     ],
 )

@@ -32,6 +32,9 @@ is rejected and no file is written. A line without one (an older script, a runne
 hand) is taken in as before, its record holds no fingerprint, and the command counts it;
 once the model holds a record of the probe that names a fingerprint, such a line is rejected
 too, for it would stand in for a result that says which query made it.
+
+A header value that the evidence schema refuses stops intake before it writes: each record
+would hold it.
 """
 
 import hashlib
@@ -49,6 +52,7 @@ from ruamel.yaml.nodes import ScalarNode
 from ruamel.yaml.representer import SafeRepresenter
 from sqlglot.errors import SqlglotError
 
+from factmodel import vocabulary
 from factmodel.io.yaml_strict import loads
 from factmodel.model.loader import Model, inspect_model, whole_model
 from factmodel.model.types import EvidenceRecord, Probe
@@ -65,6 +69,8 @@ from factmodel.probes.build import (
 from factmodel.schemas.build import pattern
 
 HEADER_KEYS = ("source", "pin", "environment", "data_quality", "ran_on")
+# the shared definition whose form a header value has; ``data_quality`` is a vocabulary block
+HEADER_FORMS = {"source": "slug", "pin": "pin", "environment": "slug", "ran_on": "date"}
 SLUG = re.compile(pattern("slug"))
 # the note of a record whose probe read no row (D-032)
 READ_NO_ROW = "The probe read no row, so the result confirms nothing (D-032)."
@@ -121,6 +127,22 @@ def _whole_number(text: str) -> float | int:
         return math.inf
 
 
+def refused(key: str, value: Any) -> str | None:
+    """Why the evidence schema refuses the value under a header key, or None when it takes it.
+    Each value is a text there: the number 123 is refused, the text "123" is a slug."""
+    if not isinstance(value, str):
+        return f"{json.dumps(value)} is not a text"
+    if key == "data_quality":
+        allowed = vocabulary.load()["data_quality"]
+        return None if value in allowed else f"{value!r} is not one of {', '.join(allowed)}"
+    form = pattern(HEADER_FORMS[key])
+    # fullmatch: `$` alone would let a line break through at the end
+    if not re.fullmatch(form, value):
+        return f"{value!r} does not match {form}"
+    # half of a character pair, as in a file name that is not UTF-8: no reader takes it as text
+    return f"{value!r} is not Unicode text" if re.search("[\ud800-\udfff]", value) else None
+
+
 def read_results(path: Path) -> tuple[dict[str, str], list[dict[str, Any]]]:
     lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     try:
@@ -130,13 +152,19 @@ def read_results(path: Path) -> tuple[dict[str, str], list[dict[str, Any]]]:
     if not rows or not all(isinstance(r, dict) for r in rows):
         raise IntakeError(f"{path}: expected JSON objects, one per line")
     header = rows[0]
-    missing = [k for k in HEADER_KEYS if not header.get(k)]
+    missing = [k for k in HEADER_KEYS if header.get(k) in (None, "")]
     if missing:
         raise IntakeError(f"{path}: the header line lacks {missing}")
     too_large = [k for k in HEADER_KEYS if header[k] == math.inf]
     if too_large:
         raise IntakeError(f"{path}: the header line holds a number too large under {too_large}")
-    return {k: str(header[k]) for k in HEADER_KEYS}, rows[1:]
+    values = {k: header[k] for k in HEADER_KEYS}
+    wrong = [f"{k} {why}" for k, v in values.items() if (why := refused(k, v))]
+    if wrong:
+        raise IntakeError(
+            f"{path}: the header line holds what an evidence record cannot: {'; '.join(wrong)}"
+        )
+    return values, rows[1:]
 
 
 def clean_measurement(raw: Any) -> dict[str, float | int] | None:

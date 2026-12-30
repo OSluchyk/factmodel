@@ -130,6 +130,12 @@ def yes(value: Any) -> bool:
     return str(value).strip().upper() in ("YES", "TRUE", "1")
 
 
+def schema_of(source: Source) -> str | None:
+    """The schema a source reads, the last part of its location: ``s`` of ``db.s``; None without a
+    location. The read keeps its rows, and the queries that filter on a schema ask for it."""
+    return source.location.split(".")[-1] if source.location else None
+
+
 def _schema_filter(rows: Rows, schema: str | None) -> Rows:
     if schema is None:
         return rows
@@ -271,8 +277,7 @@ def build(
     """A snapshot from standard rows, after the flavour adds what its engine has."""
     engine = source.engine or "generic"
     module = flavour_module or flavour(source.engine)
-    schema = source.location.split(".")[-1] if source.location else None
-    rows = _schema_filter(rows, schema)
+    rows = _schema_filter(rows, schema_of(source))
     enforced = module.enforced(engine)
     one_schema_each(rows["TABLES"], "set location to the schema to read")
     objects = []
@@ -346,9 +351,11 @@ class ExportAdapter:
 
 
 def standard_queries(prefix: str, schema: str | None) -> dict[str, str]:
-    """Standard INFORMATION_SCHEMA queries; ``prefix`` qualifies the schema where needed."""
-    where = f" WHERE table_schema = '{schema}'" if schema else ""
-    cwhere = f" WHERE constraint_schema = '{schema}'" if schema else ""
+    """Standard INFORMATION_SCHEMA queries; ``prefix`` qualifies the schema where needed.
+    No filter only when ``schema`` is None: an empty one, of a location such as ``db.``, asks for
+    no schema."""
+    where = f" WHERE table_schema = '{schema}'" if schema is not None else ""
+    cwhere = f" WHERE constraint_schema = '{schema}'" if schema is not None else ""
     return {
         "TABLES": f"SELECT table_schema, table_name, table_type FROM {prefix}TABLES{where}",
         "COLUMNS": (

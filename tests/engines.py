@@ -141,8 +141,8 @@ def _new_file(engine: str, folder: Path, name: str, rows: str) -> tuple[str, dic
 
 def database(engine: str, folder: Path, rows: str) -> tuple[str, dict[str, str]]:
     """A new file of SQLite or DuckDB in ``folder`` with the tables that the statements ``rows``
-    make. It is named as ``empty_database`` says. DuckDB writes no table into a file whose path
-    holds a ``?``."""
+    make: its address and its variables, as ``empty_database`` gives them. DuckDB writes no table
+    into a file whose path holds a ``?``."""
     return _new_file(engine, folder, _file(engine), rows)
 
 
@@ -210,6 +210,11 @@ def _read_value(found: re.Match[str]) -> Any:
     return number
 
 
+def failed(text: str) -> bool:
+    """Whether the text writes down a query that fails."""
+    return text.startswith("error ")
+
+
 def _is_error_of(engine: str, code: str) -> bool:
     if engine == POSTGRES:
         return re.fullmatch(r"[0-9A-Z]{5}", code) is not None
@@ -223,7 +228,7 @@ def read(engine: str, text: str) -> Result:
     ``e`` a float. Raises ``ValueError`` when the text is not written as this module says."""
     if text == NO_ROWS:
         return []
-    if text.startswith("error "):
+    if failed(text):
         code = text.removeprefix("error ")
         if not _is_error_of(engine, code):
             raise ValueError(f"{code!r} is no error of {engine}")

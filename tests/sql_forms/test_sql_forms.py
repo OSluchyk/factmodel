@@ -13,7 +13,8 @@ how a result is written. The paths:
    the trace of the reference finds: the trace itself, ``fact status``, and the gate on an
    accepted run that counts the reference as passed.
 
-The paths 1 and 2 take such a reference too: on the tables, and as an item, of its model.
+The paths 1 and 2 take such a reference too: on the tables, and as an item, of its model. No other
+item stands beside it there: its result on path 1 shows that the engine ran.
 
 A check that the code does not meet today carries a mark in its entry. It fails as soon as the
 code gives anything but what the mark says: the right answer too, so that the change that repairs

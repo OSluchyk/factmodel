@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from factmodel.equivalence.trace import Trace
-from factmodel.gate.runner import GateReport
+from factmodel.gate.runner import SKIP, GateReport
 
 NONE, NO_RULE, UNVERIFIED, REPEATS = "none", "without the rule", "unverified", "repeats rows"
 KINDS = (NONE, NO_RULE, UNVERIFIED, REPEATS)
@@ -31,7 +31,7 @@ class Finding:
 
 # --- what a finding asks -----------------------------------------------------------------------
 
-# the fields of a trace that say something is wrong with a reference
+# the fields of a trace that name a fault of a reference, or that it cannot tell
 FIELDS = (
     "repeated",
     "dropped",
@@ -91,9 +91,9 @@ IN_A_ROLE = "layers that read an entity in a role"
 
 
 def of_status(lines: Iterable[str], layer: str, item: str) -> Lines:
-    """The lines of ``fact status`` that name the item. One that does not stand under the line of
-    the layer, in the block of the current-row rule, is given with the place where it stands. The
-    block of the roles is not read."""
+    """The lines of ``fact status`` that name the item: ``<kind>: <item>: <text>``. One that does
+    not stand under the line of the layer, in the block of the current-row rule, is given with the
+    place where it stands. The block of the roles is not read."""
     block = under = ""
     found = []
     for line in lines:
@@ -102,7 +102,8 @@ def of_status(lines: Iterable[str], layer: str, item: str) -> Lines:
             block, under = line.partition(":")[0], ""
         elif depth == 2:
             under = line.strip()
-        if f": {item}: " not in line or block == IN_A_ROLE:
+        # a text can start with the name of an entity, so only the second part is the item
+        if line.split(": ", 2)[1:2] != [item] or block == IN_A_ROLE:
             continue
         here = block == BY_RULE and under.startswith(f"{layer} (") and depth > 2
         found.append(line.strip() if here else f"{line.strip()} [in {block!r}, {under!r}]")
@@ -112,6 +113,17 @@ def of_status(lines: Iterable[str], layer: str, item: str) -> Lines:
 def _listed(line: str) -> list[str]:
     """The items that a ``not checked`` line lists in its brackets."""
     return line.partition("(")[2].partition(")")[0].split(", ")
+
+
+# with one of these the gate stops before it reads the references of the accepted run
+_UNREAD = {"not_accepted", "no_fingerprint", "stale_accepted", "inconsistent_accepted"}
+
+
+def not_read(report: GateReport) -> list[str]:
+    """Why the gate read no reference of the accepted run; nothing when it did."""
+    (layers,) = [stage for stage in report.stages if stage.name == "layers"]
+    skipped = ["the stage of the layers did not run"] if layers.verdict == SKIP else []
+    return skipped + [str(issue) for issue in layers.issues if issue.code in _UNREAD]
 
 
 def of_gate(report: GateReport, item: str) -> Lines:

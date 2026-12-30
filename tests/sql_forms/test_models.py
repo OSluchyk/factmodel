@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 
 from factmodel.equivalence.trace import Trace
-from factmodel.gate.runner import GateReport, NotChecked, StageResult
-from tests.sql_forms import findings
-from tests.sql_forms.models import MODELS, Built
+from factmodel.gate.runner import SKIP, GateReport, NotChecked, StageResult, run_gate
+from tests.sql_forms import findings, models
+from tests.sql_forms.models import CONSUMER, MODELS, Built
 
 NO_RULE = "person: it is read, and no condition is on a field of its current-row rule"
 
@@ -33,6 +33,7 @@ def test_a_line_of_the_status_counts_under_its_layer() -> None:
         "  visits (draft): references without the rule 2",
         "    without the rule: a-case: person",
         "    without the rule: not-a-case: person",
+        "    without the rule: b: a-case: is an entity here",
         "hazards (permanent, not issues): 1",
         "  H-0001: a-case: elsewhere",
     ]
@@ -58,6 +59,24 @@ def test_a_line_of_the_gate_names_a_whole_item() -> None:
     assert findings.of_gate(report, "a-case") == named
     assert findings.of_gate(report, "case") == ()
     assert findings.of_gate(report, "c") not in ((), named)
+
+
+def test_a_gate_that_reads_no_reference_is_no_silence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sql = "SELECT COUNT(*) FROM person WHERE valid_to IS NULL"
+    built = Built("visits", "sqlite", tmp_path, {"one": sql, "two": sql})
+    assert built.says(findings.CHECK, "one") == ()
+
+    def on_other_files(root: Path) -> GateReport:
+        (root / built.of.consumer).write_text(f"{CONSUMER}# changed\n", encoding="utf-8")
+        return run_gate(root)
+
+    monkeypatch.setattr(models, "run_gate", on_other_files)
+    with pytest.raises(AssertionError, match="does not read the run that counts two as passed"):
+        built.says(findings.CHECK, "two")
+    skipped = GateReport((StageResult("layers", SKIP, ()),))
+    assert findings.not_read(skipped) == ["the stage of the layers did not run"]
 
 
 def test_a_wrong_case_leaves_the_others(tmp_path: Path) -> None:
@@ -86,3 +105,10 @@ def test_only_a_layer_with_a_rule_stands_in_the_status(tmp_path: Path) -> None:
         says = any(line.startswith(findings.BY_RULE) for line in built._status)
         assert says == of.by_rule, name
         assert not of.by_rule or built.model.layers[of.layer].status == "draft"
+
+
+def test_the_trace_and_the_status_make_no_database(tmp_path: Path) -> None:
+    built = Built("visits", "sqlite", tmp_path, {"one": "SELECT COUNT(*) FROM person"})
+    assert built.says(findings.TRACE, "one") and built.says(findings.STATUS, "one")
+    assert [path.name for path in tmp_path.iterdir()] == ["model"]
+    assert built.rows("one") == [(3,)]

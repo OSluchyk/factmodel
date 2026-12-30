@@ -217,16 +217,21 @@ class Built:
             entry = {"id": item, "request": {"sql": sql}, "reference": sql, "mode": "same_rows"}
             write_item(corpus, entry)
         self.model = load_model(self.root)
-        self.database = engines.database(engine, folder, self.of.rows)
         self.how: dict[str, Any] = {"source": self.of.source, "dialect": engine, "ran_on": DAY}
 
     def _corpus(self, root: Path) -> Path:
         return root / "semantic" / self.of.layer / "corpus"
 
+    @cached_property
+    def database(self) -> tuple[str, dict[str, str]]:
+        """Made when a check needs it: the trace and ``fact status`` read files only."""
+        return engines.database(self.engine, self.folder, self.of.rows)
+
     def rows(self, item: str) -> engines.Result:
         """What the engine returns for the reference, rendered for the tables of the model."""
         tables = harness.setup(self.root, self.model, self.of.layer).tables
         sql = compare.render(compare.bind(self.references[item], tables), self.engine)
+        assert self.database  # the file is there
         return engines.run(self.engine, sql, self.folder)
 
     @cached_property
@@ -276,6 +281,6 @@ class Built:
         done = CliRunner().invoke(app, ["project", "--root", str(root)])
         assert done.exit_code == 0, done.output
         report = run_gate(root)
-        refused = [i.message for s in report.stages for i in s.issues if i.code == "not_accepted"]
-        assert not refused, f"the run that counts {item} as passed is not accepted: {refused}"
+        unread = findings.not_read(report)
+        assert not unread, f"the gate does not read the run that counts {item} as passed: {unread}"
         return findings.of_gate(report, item)

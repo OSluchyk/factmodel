@@ -6,7 +6,8 @@
 # written. In "by-name-case-outside-ascii" the two names are the capital and the small E with an
 # acute accent.
 #
-# A mark names a check that fails today, what factmodel gives there, and why. The change that
+# A mark says what factmodel gives today in place of what the case holds, and why. In a query or a
+# pair it names the check that fails; in a reference it follows from the finding. The change that
 # repairs the form takes the mark off.
 
 # --- query: one statement whose rows stand in it, on the paths render and script
@@ -441,7 +442,7 @@
   kind: reference
   about: >-
     An EXISTS that reads every version and gives out a star; a field that is only given out is no
-    condition on it.
+    condition on it, and was taken for one.
   model: visits
   sql: >-
     SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT * FROM person b WHERE b.person_id =
@@ -464,7 +465,7 @@
   kind: reference
   about: >-
     An EXISTS that reads every version and gives out the field of the rule; a field that is only
-    given out is no condition on it.
+    given out is no condition on it, and was taken for one.
   model: visits
   sql: >-
     SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT b.valid_to FROM person b WHERE b.person_id =
@@ -487,7 +488,7 @@
   kind: reference
   about: >-
     A second read of the entity, in an EXISTS that gives out the field of the rule; the first read
-    has the rule and the second has not.
+    has the rule and the second has not, which was not seen.
   model: visits
   sql: >-
     SELECT COUNT(*) FROM person a WHERE a.valid_to IS NULL AND EXISTS (SELECT b.valid_to FROM
@@ -519,7 +520,8 @@
 - name: field-with-its-schema
   kind: reference
   about: >-
-    The field of the rule written with the schema and the table; the rule was not found in it.
+    The field of the rule written with the schema and the table; the rule was not found in that
+    form.
   model: visits-main-schema
   sql: "SELECT COUNT(*) FROM main.person WHERE main.person.valid_to IS NULL"
   result: {sqlite: "2", duckdb: "2"}
@@ -539,7 +541,7 @@
   kind: reference
   about: >-
     Two tables with one last name in two schemas; the one with the rule is read without it, and
-    was taken for the other.
+    the check could not tell which table was read.
   model: visits-two-schemas
   sql: "SELECT COUNT(*) FROM dwh.dim_person"
   result: {duckdb: "3"}
@@ -549,7 +551,9 @@
 
 - name: one-of-two-tables-rule-applied
   kind: reference
-  about: "Two tables with one last name in two schemas; the one with the rule is read with it."
+  about: >-
+    Two tables with one last name in two schemas; the one with the rule is read with it, and the
+    check could not tell which table was read.
   model: visits-two-schemas
   sql: "SELECT COUNT(*) FROM dwh.dim_person WHERE valid_to IS NULL"
   result: {duckdb: "2"}
@@ -559,7 +563,7 @@
   kind: reference
   about: >-
     The table of the entity shares its last name with the table of a role; it is read without the
-    rule, and was taken for the role.
+    rule, and that passed in silence as a read of the role.
   model: visits-shared-last-name
   sql: "SELECT COUNT(*) FROM dwh.clinic"
   result: {duckdb: "3"}
@@ -613,7 +617,7 @@
   kind: reference
   about: >-
     The same sum outside a CTE that also names a WINDOW which no function uses; the name changes
-    no row.
+    no row, and a change missed the repeat for it.
   model: invoices
   sql: >-
     WITH x AS (SELECT i.Total AS b FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId =
@@ -642,14 +646,14 @@
   mark:
     gives: {kind: none}
     reason: >-
-      The check does not read a sum of distinct values, so it does not see that the join repeats
-      the invoices.
+      The check takes a sum of distinct values for one that a repeated row does not change, so it
+      says nothing of it.
 
 - name: distinct-sum-by-a-key-in-parentheses
   kind: reference
   about: >-
     A sum of distinct totals for each invoice, by a key that a CTE gives out in parentheses; each
-    group holds one total.
+    group holds one total, and a change called it wrong for the parentheses.
   model: invoices
   sql: >-
     WITH x AS (SELECT (i.InvoiceId) AS id, i.Total AS b FROM invoice AS i JOIN invoice_line AS l
@@ -674,8 +678,8 @@
 - name: distinct-sum-left-join-null-rejected
   kind: reference
   about: >-
-    A sum of distinct totals by the key of the lines, over a LEFT JOIN whose rows without a line
-    are left out; each group holds one invoice.
+    A sum of distinct totals by the invoice that a line names, over a LEFT JOIN whose rows without
+    a line are left out; each group holds one invoice, and a change called it wrong.
   model: invoices
   sql: >-
     SELECT SUM(DISTINCT i.Total) AS value FROM invoice AS i LEFT JOIN invoice_line AS l ON
@@ -695,7 +699,9 @@
 
 - name: distinct-sum-of-one-invoice-by-in
   kind: reference
-  about: "A sum of distinct totals over the lines of one invoice, picked by IN with one value."
+  about: >-
+    A sum of distinct totals over the lines of one invoice, picked by IN with one value; a change
+    called it wrong, though not the same with an equals sign.
   model: invoices
   sql: >-
     SELECT SUM(DISTINCT i.Total) AS value FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId
@@ -707,7 +713,7 @@
   kind: reference
   about: >-
     A sum of distinct totals over the lines of one invoice, picked by BETWEEN with one value at
-    both ends.
+    both ends; a change called it wrong, though not the same with an equals sign.
   model: invoices
   sql: >-
     SELECT SUM(DISTINCT i.Total) AS value FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId
@@ -719,7 +725,7 @@
   kind: reference
   about: >-
     A CTE that keeps the first line of each invoice by a pair of keys; the join then repeats no
-    invoice.
+    invoice, and a change called the sum wrong.
   model: invoices
   sql: >-
     WITH x AS (SELECT i.Total AS b FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId =
@@ -731,8 +737,8 @@
 - name: first-line-by-a-join-in-a-cte
   kind: reference
   about: >-
-    A CTE that keeps the first line of each invoice by a join to the first lines; the join then
-    repeats no invoice.
+    A CTE that keeps the first line of each invoice by a join to the first lines; no invoice is
+    then repeated, and a change called the sum wrong.
   model: invoices
   sql: >-
     WITH x AS (SELECT i.Total AS b FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId =

@@ -9,7 +9,7 @@ A case is one entry. Its kind says which paths of factmodel take it:
 - ``pair``, a consumer and a reference: ``script``, on the engines the case names;
 - ``reference``, one statement that is read against a model of the set (``models.py``), and the
   finding it must get (``findings.py``): ``render`` and ``script``, on the engines of the model,
-  and ``model``, at each place that reads the trace of the reference.
+  and ``model``, at each place that reads the trace and says something of this model.
 
 One case on one path on one engine, or at one place, is a check.
 """
@@ -243,8 +243,9 @@ def _statement(value: object, what: str) -> str:
 
 
 def _reference(value: object, what: str) -> str:
-    """One query that writes nothing. It reads the tables of its model; one that the model does
-    not have is an error of the engine, and no result a case holds."""
+    """One query, which is to read the tables of its model; the reader does not know them. A table
+    that the engine does not find gives an error, which no reference holds as its result. As in
+    ``_statement``, a function with a side effect is not seen, nor one that reads a file."""
     sql, _, tree = _one_statement(value, what)
     if not isinstance(tree, exp.Select | exp.SetOperation):
         raise Refused(f"{what} is no SELECT or set operation")
@@ -385,6 +386,9 @@ def _case(entry: Any) -> Case:
         consumer = reference = _reference(entry["sql"], "sql")
         mode, expect = "same_rows", None
         results = _by_engine(entry["result"], "result", _result, MODELS[model].engines)
+        if any(engines.failed(held) for _, held in results):
+            # the trace can answer before the engine is asked, so no other check would see it
+            raise Refused("result is an error: a reference runs on each engine of its model")
         checks = [Check(RENDER, engine, held) for engine, held in results]
         finding = _finding(entry["finding"], "finding")
         checks += _checks_of(name, model, finding, entry.get("mark"))

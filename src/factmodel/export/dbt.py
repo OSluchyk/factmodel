@@ -12,7 +12,8 @@ the join, where MetricFlow cannot make it (D-069), see ``_tables``. A formula me
 (aggregation ``none``) becomes a derived metric when every aggregate in it is an exported measure
 of the same entity with the same filters. A chain of divisions that ends in a cast to a decimal type
 is not exported, nor is a division rounded to a number of digits (``_no_text``). Evidence status,
-hazards and the layer status travel in ``config.meta``.
+hazards and the layer status travel in ``config.meta``. The name of a field stands in an ``expr``
+as it is, and in the quotes of the dialect of its source where it is no plain name (``PLAIN``).
 
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
 a layer). Round-trip notes (what MetricFlow cannot hold, reported as warnings): a time field
@@ -100,12 +101,24 @@ NO_END = (
     "the export does not find where a divisor in it ends, and PostgreSQL would drop the fraction; "
     "write parentheses around each division and around its divisor"
 )
+# A name that the export writes without quotes. A word that an engine reserves is one too: the
+# export does not know which words those are.
+PLAIN = re.compile(r"(?![0-9$])[A-Za-z0-9_$\u0080-\U0010ffff]+")
 JINJA = re.compile(r"\{[{%#]")
 REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
 
 def _name(text: str) -> str:
     return re.sub(r"[^a-z0-9_]", "_", text.lower())
+
+
+def _column(field: str, dialect: str | None) -> str:
+    """The text that reads a field, each segment of a nested path by itself: a plain name as it is,
+    another in the quotes of the dialect, since ``unit-code`` reads as unit minus code."""
+    return ".".join(
+        name if PLAIN.fullmatch(name) else exp.to_identifier(name, quoted=True).sql(dialect)
+        for name in field.split(".")
+    )
 
 
 def _allowed(name: str) -> bool:
@@ -390,13 +403,14 @@ class _Table:
 @dataclass(frozen=True)
 class _Picked:
     """The join ``fact`` that a dbt model makes: ``key`` is the column that holds, in each row,
-    the key ``of`` the row that found it. It holds a value once where each probe of ``needs``, a
-    kind and a fact, finds that: a key that repeats is no fault of the join, and ``fan_out`` does
-    not see it."""
+    the key ``of`` the row that found it, and ``text`` reads that key in the file. It holds a value
+    once where each probe of ``needs``, a kind and a fact, finds that: a key that repeats is no
+    fault of the join, and ``fan_out`` does not see it."""
 
     fact: str
     key: str
     of: Column
+    text: str
     needs: tuple[tuple[str, str], ...]
 
 
@@ -1071,9 +1085,10 @@ def _made(
         f"join {{{{ ref('{entity.id}') }}}} {far}\n  on {on}\n"
     )
     fact, of = model.origin(ref), (source.id, _one_text(keys.primary, dialect))
+    written = _one_text([_column(field, dialect) for field in keys.primary], dialect)
     keeps = f"the row that {fact} finds for each row of {source.id}"
     before = carried.needs if carried else (("key_duplicates", model.origin(source.id)),)
-    made = _Picked(fact, key, of, (*before, ("fan_out", fact)))
+    made = _Picked(fact, key, of, written, (*before, ("fan_out", fact)))
     return _Table(file, text, keeps, picked=made), key
 
 
@@ -1120,6 +1135,26 @@ def _names(models: list[dict[str, Any]], out: Export) -> dict[Column, str]:
             fields |= {(sm["name"], d["expr"]): d["name"] for d in dimensions}
         taken |= given
     return fields
+
+
+def _write_columns(
+    models: list[dict[str, Any]], ids: dict[str, str], model: Model, tables: dict[str, _Table]
+) -> None:
+    """Put the text that reads the column in each ``expr`` of an entity and a dimension. Until here
+    it is the field as the model names it, or the key of several, by which the export finds the
+    names, the types and the notes."""
+    owners = {name: entity_id for entity_id, name in ids.items()}
+    picked = [table.picked for table in tables.values() if table.picked is not None]
+    for sm in models:
+        entity = model.entities[owners[sm["name"]]]
+        dialect = source_dialect(model, entity.id)
+        keys = {p.of[1]: p.text for p in picked if p.of[0] == entity.id}
+        if entity.keys.primary:
+            names = [_column(field, dialect) for field in entity.keys.primary]
+            keys[_key(entity.keys.primary)] = _key(names)
+        for element in [*sm["entities"], *sm["dimensions"]]:
+            text = element["expr"]
+            element["expr"] = keys[text] if text in keys else _column(text, dialect)
 
 
 def export(model: Model, layer_id: str) -> Export:
@@ -1280,6 +1315,7 @@ def export(model: Model, layer_id: str) -> Export:
         models.append(sm)
     metrics = [m for m in metrics if m["label"] in written]
     fields = _names(models, out)
+    _write_columns(models, ids, model, tables)
     for measure in layer.measures or []:
         if measure.id in written:
             _note_not_applied(layer, measure, out)

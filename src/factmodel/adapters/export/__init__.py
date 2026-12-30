@@ -10,6 +10,20 @@ Standard views read by every flavour: ``TABLES``, ``COLUMNS`` (required), ``TABL
 extra files its engine has; engines without a flavour use ``generic``. Whether a key is enforced
 is the engine's value: the views do not say whether it was switched off (D-028).
 
+The ``table_type`` of a ``TABLES`` row, in any letter case, gives the object type:
+
+- ``table``: ``BASE TABLE``, ``TABLE``, ``SNAPSHOT``, ``CLONE``, ``MANAGED``,
+  ``MANAGED_SHALLOW_CLONE``, ``STREAMING_TABLE``, ``EVENT TABLE``;
+- ``view``: ``VIEW``;
+- ``materialized_view``: ``MATERIALIZED VIEW``, ``MATERIALIZED_VIEW``;
+- ``external``: ``EXTERNAL``, ``EXTERNAL TABLE``, ``EXTERNAL_SHALLOW_CLONE``, ``FOREIGN``,
+  ``FOREIGN TABLE``.
+
+Any other kind stops the read. So does a temporary table (``TEMPORARY TABLE``, ``LOCAL
+TEMPORARY``): it belongs to a session, not to the catalog. Export again from a session that has
+no temporary table. Or take its row out of ``TABLES``, with its rows in the other views and the
+foreign keys to it: a key left there can name a table the snapshot does not hold, or a wrong one.
+
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
 found, and both keys of a name used twice in one schema with two targets (the views do not say
@@ -56,9 +70,16 @@ OBJECT_TYPES = {
     "TABLE": "table",
     "SNAPSHOT": "table",
     "CLONE": "table",
+    "MANAGED": "table",
+    "MANAGED_SHALLOW_CLONE": "table",
+    "STREAMING_TABLE": "table",
+    "EVENT TABLE": "table",
     "VIEW": "view",
     "MATERIALIZED VIEW": "materialized_view",
+    "MATERIALIZED_VIEW": "materialized_view",
     "EXTERNAL": "external",
+    "EXTERNAL TABLE": "external",
+    "EXTERNAL_SHALLOW_CLONE": "external",
     "FOREIGN": "external",
     "FOREIGN TABLE": "external",
 }
@@ -107,6 +128,12 @@ def _int(value: Any) -> int | None:
 
 def yes(value: Any) -> bool:
     return str(value).strip().upper() in ("YES", "TRUE", "1")
+
+
+def schema_of(source: Source) -> str | None:
+    """The schema a source reads, the last part of its location: ``s`` of ``db.s``; None without a
+    location. The read keeps its rows, and the queries that filter on a schema ask for it."""
+    return source.location.split(".")[-1] if source.location else None
 
 
 def _schema_filter(rows: Rows, schema: str | None) -> Rows:
@@ -250,8 +277,7 @@ def build(
     """A snapshot from standard rows, after the flavour adds what its engine has."""
     engine = source.engine or "generic"
     module = flavour_module or flavour(source.engine)
-    schema = source.location.split(".")[-1] if source.location else None
-    rows = _schema_filter(rows, schema)
+    rows = _schema_filter(rows, schema_of(source))
     enforced = module.enforced(engine)
     one_schema_each(rows["TABLES"], "set location to the schema to read")
     objects = []
@@ -325,9 +351,11 @@ class ExportAdapter:
 
 
 def standard_queries(prefix: str, schema: str | None) -> dict[str, str]:
-    """Standard INFORMATION_SCHEMA queries; ``prefix`` qualifies the schema where needed."""
-    where = f" WHERE table_schema = '{schema}'" if schema else ""
-    cwhere = f" WHERE constraint_schema = '{schema}'" if schema else ""
+    """Standard INFORMATION_SCHEMA queries; ``prefix`` qualifies the schema where needed.
+    No filter only when ``schema`` is None: an empty one, of a location such as ``db.``, asks for
+    no schema."""
+    where = f" WHERE table_schema = '{schema}'" if schema is not None else ""
+    cwhere = f" WHERE constraint_schema = '{schema}'" if schema is not None else ""
     return {
         "TABLES": f"SELECT table_schema, table_name, table_type FROM {prefix}TABLES{where}",
         "COLUMNS": (

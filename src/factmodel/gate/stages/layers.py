@@ -6,6 +6,11 @@ joins are resolved relationships between entities the layer reads; concepts and 
 and use only the layer's fields; every inherited hazard is listed; a measure that excludes
 suppressed cells names its companion; a reviewed layer has an accepted equivalence run.
 
+D-071: the concept a measure names under ``applies`` is a predicate concept of the layer that reads
+only the entity of the measure's grain, the measure excludes suppressed cells, and its companion
+is at the same entity (``bad_applies``). Whether the companion counts the rows the predicate leaves
+out is not checked: some of them may be no withheld cell.
+
 D-021: the verdict of an accepted run follows from its items. The stage computes it again from
 the items, with the harness's own functions, and a run that says another thing than its items
 give proves nothing: the D-023 and D-029 checks against it are skipped.
@@ -67,6 +72,10 @@ roles (``unknown_role``), or a role with a current-row rule and no condition on 
 rule (``missing_current_rule``). Where the trace cannot tell, a ``not checked`` line names the
 items.
 
+D-075: nor may it count as passed an item whose reference reads an entity the layer lists once,
+with no role, by its current-row rule, and in some place has no condition on a field of the rule
+(``missing_current_rule`` too). Where the trace cannot tell, a ``not checked`` line names the items.
+
 D-043: an item that compares results passes only on a reference that read a row, or by
 ``expect: empty`` on one that read none. An item of the accepted run that says another thing is
 part of the D-021 check (``inconsistent_accepted``). A reviewed layer whose accepted run holds a
@@ -76,18 +85,19 @@ before the record, and is run and accepted again (``no_reference_read``).
 
 import json
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 from factmodel.core import fan_out, one_to_one, roles
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import harness
 from factmodel.equivalence import trace as tracing
-from factmodel.equivalence.corpus import CorpusError, read_corpus
+from factmodel.equivalence.corpus import CorpusError, CorpusItem, read_corpus
 from factmodel.gate.runner import GateContext
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
 from factmodel.model.loader import LoadIssue, Model
-from factmodel.model.types import Entity, Hazard, Layer, LayerEntity
+from factmodel.model.types import Entity, Hazard, Layer, LayerEntity, Measure
 
 STAGE = "layers"
 HINTS = {
@@ -176,6 +186,11 @@ HINTS = {
     "missing_hazard": "list the hazard under hazards; the layer inherits it",
     "measure_hazard": "list the measure's hazards under the layer's hazards too",
     "missing_companion": "name the measure that counts the suppressed cells in companion",
+    "bad_applies": (
+        "name in applies a predicate concept of this layer that reads only the entity of the "
+        "measure's grain, on a measure with suppressed: exclude and a companion at the same "
+        "entity; leave applies out when the default filters are enough (D-071)"
+    ),
     "missing_evidence": "cite an existing evidence record",
     "not_accepted": "run fact equivalence run and fact equivalence accept, or keep status draft",
     "unknown_untested": "name an element of this layer, once, with its kind (D-023)",
@@ -213,6 +228,13 @@ HINTS = {
         "name a resolved single-target hierarchy, a grain field and a predicate concept (D-020)"
     ),
 }
+# the hint of ``missing_current_rule`` where the reference reads an entity with no role
+ENTITY_RULE_HINT = (
+    "apply the current-row rule of the entity in the reference, as the layer writes it, in ON or "
+    "in WHERE, in each place where the reference reads it; for a question about every version, "
+    "make a layer or a role of its own that says rows: all_versions; or record a finding on the "
+    "item; then run fact equivalence run and fact equivalence accept (D-075)"
+)
 # the checks of an accepted run that read the corpus, and so are not made for a corpus named
 # by a pin: each is one ``not checked`` line of the stage
 PINNED = (
@@ -232,6 +254,11 @@ PINNED_PICKED = (
 PINNED_ROLES = (
     "that no item the accepted run counts as passed has a reference that names no role of an "
     "entity, or reads a role without its current-row rule (D-063)"
+)
+# one more, for a layer with an entity with no role that is read by its current-row rule
+PINNED_RULED = (
+    "that no item the accepted run counts as passed has a reference that reads an entity "
+    "without its current-row rule (D-075)"
 )
 ACCEPTED = Path("equivalence") / "accepted.json"
 SHOWN = 5  # item ids named in one message
@@ -270,6 +297,32 @@ def accepted_not_told(root: Path, layer_id: str) -> list[str]:
     """The passing items of the layer's accepted run, in a mode that compares results, that do
     not say whether their reference read a row (D-043)."""
     return harness.passes_not_told(_runs(root).get(layer_id, {}))
+
+
+def _passed(root: Path, model: Model, layer: Layer) -> list[CorpusItem]:
+    """The items of the corpus that the layer's accepted run counts as passed. None for a corpus
+    named by a pin, which is not opened, or one that does not read, which the check of the
+    fingerprint says."""
+    folder = prints.corpus_folder(root, model, layer)
+    if prints.pinned(model, layer) or folder is None or not folder.is_dir():
+        return []
+    items = _runs(root).get(layer.id, {}).get("items")
+    if not isinstance(items, dict):
+        return []
+    passed = {k for k, v in items.items() if isinstance(v, dict) and v.get("outcome") == "pass"}
+    try:
+        return [item for item in read_corpus(folder) if item.id in passed]
+    except CorpusError:
+        return []
+
+
+def accepted_without_entity_rule(root: Path, model: Model, layer: Layer) -> bool:
+    """Whether the layer's accepted run counts as passed an item whose reference reads an entity
+    with no role without its current-row rule (D-075). A role without its rule is not one."""
+    return any(
+        tracing.trace(item.reference, layer, model).entity_no_rule
+        for item in _passed(root, model, layer)
+    )
 
 
 def _untested(ctx: GateContext, layer: Layer, path: str, issue: Issue) -> Iterator[LoadIssue]:
@@ -365,26 +418,12 @@ def _repeated_references(
     entity it reads no field of by an inner join the model does not show to keep every row.
     D-062: nor one whose reference reads an entity without the join that picks its rows.
     D-063: nor one whose reference names no role, or reads a role without its current-row rule.
+    D-075: nor one whose reference reads an entity with no role without its current-row rule.
     Files only: the corpus text, the outcomes of the accepted run and, for D-034, the newest
     ``join_match`` results. A corpus named by a pin is not opened."""
-    folder = prints.corpus_folder(ctx.root, ctx.model, layer)
-    if prints.pinned(ctx.model, layer) or folder is None or not folder.is_dir():
-        return
-    items = _runs(ctx.root).get(layer.id, {}).get("items")
-    passed = (
-        {k for k, v in items.items() if isinstance(v, dict) and v.get("outcome") == "pass"}
-        if isinstance(items, dict)
-        else set()
-    )
-    try:
-        corpus = read_corpus(folder)
-    except CorpusError:
-        return  # the fingerprint check has said that the corpus does not read
     dropped, unpicked, unverified = [], [], []
-    by_role, rule_unverified = [], []
-    for item in corpus:
-        if item.id not in passed:
-            continue
+    by_role, rule_unverified, entity_unverified = [], [], []
+    for item in _passed(ctx.root, ctx.model, layer):
         traced = tracing.trace(item.reference, layer, ctx.model)
         if traced.repeated:
             message = (
@@ -412,20 +451,28 @@ def _repeated_references(
                 f"in which role it reads: {'; '.join(traced.no_role)}"
             )
             by_role.append(issue("unknown_role", ["status"], message))
-        if traced.no_rule:
-            message = (
-                f"the accepted run counts {item.id!r} as passed, and its reference misses the "
-                f"rule that picks its rows: {'; '.join(traced.no_rule)}"
-            )
-            by_role.append(issue("missing_current_rule", ["status"], message))
+        for missed, hint in (
+            (traced.no_rule, HINTS["missing_current_rule"]),
+            (traced.entity_no_rule, ENTITY_RULE_HINT),
+        ):
+            if missed:
+                message = (
+                    f"the accepted run counts {item.id!r} as passed, and its reference misses the "
+                    f"rule that picks its rows: {'; '.join(missed)}"
+                )
+                found = issue("missing_current_rule", ["status"], message)
+                by_role.append(replace(found, hint=hint))
         if traced.rule_unverified:
             rule_unverified.append(item.id)
+        if traced.entity_rule_unverified:
+            entity_unverified.append(item.id)
     yield from dropped
     yield from unpicked
     yield from by_role
     for ids, what in (
         (unverified, "an entity that its join picks (D-062)"),
         (rule_unverified, "a role that its current-row rule leaves (D-063)"),
+        (entity_unverified, "an entity that its current-row rule leaves (D-075)"),
     ):
         if ids:
             shown = ", ".join(ids[:SHOWN]) + (", ..." if len(ids) > SHOWN else "")
@@ -518,7 +565,8 @@ def _not_opened(ctx: GateContext, layer: Layer, path: str) -> None:
     )
     picked = (PINNED_PICKED,) if tracing.picked_entities(layer) else ()
     named = (PINNED_ROLES,) if layer.reads_by_role else ()
-    for what in (*PINNED, *picked, *named):
+    ruled = (PINNED_RULED,) if tracing.ruled_entities(layer) else ()
+    for what in (*PINNED, *picked, *named, *ruled):
         ctx.skip(STAGE, path, what, why)
 
 
@@ -648,6 +696,38 @@ def _grain_keys(entity: Entity) -> list[list[str]] | None:
     keys = [key for key in (entity.keys.primary, *(entity.keys.unique or [])) if key]
     named = [key for key in keys if not any("." in address for address in key)]
     return named if named or not keys else None
+
+
+def _not_applicable(layer: Layer, measure: Measure) -> Iterator[str]:
+    """What is wrong with the concept a measure names under ``applies`` (D-071). A predicate that
+    does not read is left to ``bad_expression``."""
+    if measure.applies is None:
+        return
+    name, grain = measure.applies, measure.grain.entity
+    concept = next((c for c in layer.concepts or [] if c.id == name), None)
+    if concept is None:
+        yield f"measure {measure.id!r} applies {name!r}, which is no concept of this layer"
+    elif concept.predicate is None:
+        yield f"measure {measure.id!r} applies {name!r}, which has no predicate"
+    else:
+        try:
+            read = {entity for entity, _ in layer_uses.columns(concept.predicate, "predicate")}
+        except joins.JoinError:
+            read = set()
+        if others := sorted(read - {grain}):
+            yield (
+                f"measure {measure.id!r} at the grain of {grain!r} applies {name!r}, which reads "
+                f"{', '.join(others)}"
+            )
+    if measure.suppressed != "exclude":
+        said = measure.suppressed or "not stated"
+        yield f"measure {measure.id!r} applies {name!r}, and its suppressed is {said}, not exclude"
+    companion = next((m for m in layer.measures or [] if m.id == measure.companion), None)
+    if companion is not None and companion.grain.entity != grain:
+        yield (
+            f"measure {measure.id!r} applies {name!r} at the grain of {grain!r}, and its companion "
+            f"{companion.id!r} is at the grain of {companion.grain.entity!r}"
+        )
 
 
 def _check(ctx: GateContext, given: Layer, path: str) -> Iterator[LoadIssue]:
@@ -810,6 +890,8 @@ def _check(ctx: GateContext, given: Layer, path: str) -> Iterator[LoadIssue]:
         if measure.suppressed == "exclude" and measure.companion not in measures:
             message = f"measure {measure.id!r} excludes suppressed cells but names no companion"
             yield issue("missing_companion", ["measures", i], message)
+        for message in _not_applicable(layer, measure):
+            yield issue("bad_applies", ["measures", i, "applies"], message)
     for hazard, origin in sorted(inherited_hazards(ctx.model, given).items()):
         if hazard not in listed:
             message = f"the layer inherits {hazard} from {origin} but does not list it"

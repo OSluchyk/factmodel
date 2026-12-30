@@ -109,9 +109,9 @@ def _equality(text: str) -> Join:
 def _of_head(head: str) -> Join:
     """The join that had an ending. A text that looks like the equality form is in it when SQL
     reads the same fields, or does not read it, as with most nested fields; a text with a call
-    or a quote in it must read, but for a name such as ``pct(90)``. Otherwise it is the expression that SQL reads
-    (``LOWER(a.x) = LOWER(b.y)``, ``a.x+1 = b.y``), also where a field has such a name (``a.x-1``,
-    ``a.pct(90)``): the text alone does not tell them apart."""
+    or a quote in it must read, but for a name such as ``pct(90)``. Otherwise it is the
+    expression that SQL reads (``LOWER(a.x) = LOWER(b.y)``, ``a.x+1 = b.y``), also where a field
+    has such a name (``a.x-1``, ``a.pct(90)``): the text alone does not tell them apart."""
     plain = _equality(head) if EQUALITY.match(head) else None
     try:
         read = _expression(head, "join")

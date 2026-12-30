@@ -11,7 +11,7 @@ probe is now, a record can still fail against the file; one that agrees with it 
 """
 
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import sqlglot
@@ -155,6 +155,7 @@ NOT_WRITTEN = (
     "fact probe generate wrote this probe before and writes none now, by the same rule: {}"
 )
 BESIDE = "it is no result of the probe now, and the other citation beside it is not judged"
+NOT_ASKED = "nothing in the fact asks for it"
 KEY_GONE = "the key gets no probe now"
 SHARED = "it holds for some of the facts whose probes have this ID, and not for all: {}"
 ELSEWHERE = "it measured {}, and it is cited on {}"
@@ -311,9 +312,9 @@ class Citations:
 
     def _why_gone(self, fact: _Fact) -> str:
         part = {"current_row_ties": " current_row_rule"}.get(fact.kind, "")
-        kind = fact.kind if fact.kind in ("null_rate", "rollup") else ""
+        kind = fact.kind if fact.kind in ("null_rate", "value_set", "rollup") else ""
         why = self.lacks.get((f"{fact.fact}{part}", kind, fact.measure))
-        return why or "nothing in the fact asks for it"
+        return why or NOT_ASKED
 
     def _reworded(self, pid: str, fact: _Fact | None, now: Probe) -> str | None:
         """The fingerprint of the generated file, when it holds the query of the same fact in
@@ -400,7 +401,9 @@ class Citations:
         verdicts = [self._verdict(record, pid, fact) for fact in facts]
         outdated = [v for v in verdicts if isinstance(v, Outdated)]
         if len(outdated) == len(verdicts):
-            return next((v for v in outdated if v.gone is None), outdated[0])
+            changed = next((v for v in outdated if v.gone is None), None)
+            whys = dict.fromkeys(v.gone for v in outdated if v.gone and v.gone != NOT_ASKED)
+            return changed or replace(outdated[0], gone="; ".join(whys) or NOT_ASKED)
         if outdated:
             return NotJudged(record.id, pid, SHARED.format(", ".join(map(str, facts))))
         found = next((v for v in verdicts if v is not None), None)

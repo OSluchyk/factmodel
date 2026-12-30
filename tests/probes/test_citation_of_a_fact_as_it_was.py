@@ -331,6 +331,59 @@ def test_each_measure_over_one_hierarchy_has_its_own_reason(tmp_path: Path, stat
 
 
 @each_state
+def test_a_probe_of_measures_named_alike_has_the_reason_of_each(tmp_path: Path, state: str) -> None:
+    """Layers can name a measure alike, and their rollups share a probe: the reason is that of
+    the measures that ask for it, not that the first of them does not."""
+    root, _ = _rollup_model(tmp_path)
+    layer = root / measured.LAYER
+    doc = load(layer).data
+    (one,) = (m for m in doc["measures"] if m["id"] == "employment")
+    without = {k: v for k, v in one.items() if k != "rollups"}
+    first = layer.with_name("aaa.yaml")
+    first.write_text(dump(doc | {"id": "aaa", "measures": [without]}), encoding="utf-8")
+    assert _issues(root) == ()
+    path = root / "physical" / "entities" / "industries.yaml"
+    entity = load(path).data
+    entity["relationships"][0]["status"] = "unresolved"
+    path.write_text(dump(entity), encoding="utf-8")
+    STATES[state](root)
+    assert _reasons(root) == {"ev-rollup": NO_HIERARCHY}
+    # each measure has a reason of its own, and the message has both
+    del entity["relationships"][0]["status"]
+    path.write_text(dump(entity), encoding="utf-8")
+    for file, end in ((first, " +"), (layer, " + (")):
+        broken = one | {"expression": one["expression"] + end}
+        file.write_text(dump(doc | {"id": file.stem, "measures": [broken]}), encoding="utf-8")
+    STATES[state](root)
+    assert _reasons(root)["ev-rollup"].count("a text does not read") == 2
+
+
+@each_state
+def test_a_field_does_not_get_the_reason_of_a_relationship(tmp_path: Path, state: str) -> None:
+    """A field that lists no values any more, with the name of an unresolved relationship."""
+    root, _ = _rollup_model(tmp_path)
+    old = load_model(root).evidence["ev-rollup"].model_dump(mode="json", exclude_none=True)
+    del old["probe_fingerprint"]
+    values = old | {"id": "ev-vals", "probe": "value-set-industries-parent"}
+    measured._records(root, "hierarchy", [values])
+    path = root / "physical" / "entities" / "industries.yaml"
+    entity = load(path).data
+    entity["fields"].append(
+        {
+            "name": "parent",
+            "type": "text",
+            "nullable": True,
+            "meaning": "The parent.",
+            "evidence": ["ev-vals"],
+        }
+    )
+    entity["relationships"][0]["status"] = "unresolved"
+    path.write_text(dump(entity), encoding="utf-8")
+    STATES[state](root)
+    assert _reasons(root) == {"ev-vals": NOT_ASKED, "ev-rollup": NO_HIERARCHY}
+
+
+@each_state
 @pytest.mark.parametrize(
     ("entity", "declared", "stops"),
     [("industry_titles", True, 0), ("industry_titles", False, 2), ("qtrly", False, 0)],

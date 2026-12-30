@@ -311,7 +311,9 @@ def generate(
             nested = "." in fld.address
             if nested and dialect not in nested_dialects():
                 skipped.append(
-                    Skipped(f"{entity_id}.{fld.address}", "nested field on this dialect")
+                    Skipped(
+                        f"{entity_id}.{fld.address}", "nested field on this dialect", "value_set"
+                    )
                 )
                 continue
             probes.append(

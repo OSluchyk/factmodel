@@ -44,12 +44,12 @@ engine but BigQuery, whose flavour does not read that view: the target columns a
 constraint of that name on that table, compared by its exact name. A unique key and a foreign key
 of one name on one table are not told apart. A foreign key may have such a row and one that names
 no table, as in a folder with the rows of an old and a new export: the table is the one that is
-named. When two tables have a foreign key of that name, both are held only if the row that names
-no table reads as the same table.
+named. When two tables of the schema have a foreign key of that name, both are held
+only if the row that names no table reads as the same table.
 
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
-found, also on the table that its row names, a key whose row has a null for the name of its
+found, or not found on the table that its row names, a key whose row has a null for the name of its
 target, and every key of a name whose rows in one schema have two targets (the read does not
 tell which target belongs to which table, so none is held).
 
@@ -348,9 +348,11 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
                 continue
             positions = [_int(u.get("position_in_unique_constraint")) for u in cols]
             if all(p is not None and 0 < p <= len(target) for p in positions):
-                ref_fields = [target[p - 1]["column_name"] for p in positions if p is not None]
+                ref_fields = [target[p - 1].get("column_name") for p in positions if p is not None]
             else:
-                ref_fields = [t["column_name"] for t in target]
+                ref_fields = [t.get("column_name") for t in target]
+            if None in ref_fields:
+                continue  # the export does not say which column the key points at
             item["references"] = {"object": target[0]["table_name"], "fields": ref_fields}
         item["enforced"] = enforced
         out.append(item)

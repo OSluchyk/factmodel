@@ -25,6 +25,7 @@ OPQ: Tables = {
     "p": [("PRIMARY", PK, ["id"])],
     "q": [("PRIMARY", PK, ["z"])],
 }
+Q: Tables = {"q": [("PRIMARY", PK, ["z"])]}
 COLUMN = "REFERENCED_TABLE_NAME"
 
 
@@ -182,6 +183,48 @@ def test_a_row_without_the_table_beside_the_key_of_another_table(tmp_path: Path)
     assert _read(_write(tmp_path, _rows(q_first, references))) == ([], ["a.fk", "b.fk"])
 
 
+def test_two_keys_of_one_name_to_one_table_are_both_held(tmp_path: Path) -> None:
+    tables: Tables = {**TWO, "b": [("fk", FK, ["p_id"])]}
+    rows = _rows(tables, [("fk", "shop", "PRIMARY", "p"), ("fk", "shop", "PRIMARY", "")])
+    held = ["a.fk ['p_id'] -> p ['id']", "b.fk ['p_id'] -> p ['id']"]
+    assert _read(_write(tmp_path, rows)) == (held, [])
+
+
+def test_a_unique_key_with_the_name_of_a_foreign_key_is_no_second_foreign_key(
+    tmp_path: Path,
+) -> None:
+    tables: Tables = {
+        "q": [("PRIMARY", PK, ["z"])],
+        "p": [("PRIMARY", PK, ["id"])],
+        "o": [("fk", FK, ["p_id"])],
+        "z": [("fk", UQ, ["n"])],
+    }
+    rows = _rows(tables, [("fk", "shop", "PRIMARY", "p"), ("fk", "shop", "PRIMARY", "")])
+    assert _read(_write(tmp_path, rows)) == TO_P
+
+
+@pytest.mark.parametrize("absent", [True, False])
+@pytest.mark.parametrize("position", [1, None])
+def test_a_target_row_without_its_column_does_not_stop_the_read(
+    tmp_path: Path, absent: bool, position: int | None
+) -> None:
+    tables: Tables = {name: OPQ[name] for name in ("q", "p")}
+    tables["o"] = [("fk", FK, ["p_id"])]
+    rows = _rows(tables, [("fk", "shop", "PRIMARY", "p")])
+    rows["TABLE_CONSTRAINTS"] = [r for r in rows["TABLE_CONSTRAINTS"] if r["CONSTRAINT_TYPE"] == FK]
+    _, target, own = rows["KEY_COLUMN_USAGE"]
+    own["POSITION_IN_UNIQUE_CONSTRAINT"] = position
+    complete = dict(target)
+    target["COLUMN_NAME"] = None
+    if absent:
+        del target["COLUMN_NAME"]
+    assert _read(_write(tmp_path, rows)) == LOST
+    # a row that the key does not use says nothing against it
+    rows["KEY_COLUMN_USAGE"].insert(1, {**complete, "ORDINAL_POSITION": 1})
+    target["ORDINAL_POSITION"] = 2
+    assert _read(_write(tmp_path, rows)) == (TO_P if position else LOST)
+
+
 def test_two_keys_of_one_name_take_the_columns_of_the_named_table_only(tmp_path: Path) -> None:
     tables: Tables = {
         "p": [("PRIMARY", PK, ["k1", "k2"])],
@@ -220,14 +263,16 @@ def test_a_row_without_the_table_and_another_target_key_is_a_second_target(
 def test_a_key_row_without_its_table_does_not_stop_the_read(
     tmp_path: Path, table: str, extra: bool, cut: str | None
 ) -> None:
-    tables: Tables = {table: [("PRIMARY", PK, ["id"])], "o": [("fk", FK, ["p_id"])]}
+    tables: Tables = {**Q, table: [("PRIMARY", PK, ["id"])], "o": [("fk", FK, ["p_id"])]}
     references: list[Reference] = [("fk", "shop", "PRIMARY", table)]
     rows = _rows(tables, references + [("fk", "shop", "PRIMARY", "")] * extra)
     rows["TABLE_CONSTRAINTS"] = [r for r in rows["TABLE_CONSTRAINTS"] if r["CONSTRAINT_TYPE"] == FK]
-    row = {**rows["KEY_COLUMN_USAGE"][0], "COLUMN_NAME": "z", "TABLE_NAME": cut}
+    row = {**rows["KEY_COLUMN_USAGE"][1], "COLUMN_NAME": "z", "TABLE_NAME": cut}
     if cut == "no column":
         del row["TABLE_NAME"]
-    rows["KEY_COLUMN_USAGE"].insert(0, row)
+    rows["KEY_COLUMN_USAGE"].append(row)
+    assert _read(_write(tmp_path, rows)) == ([f"o.fk ['p_id'] -> {table} ['id']"], [])
+    rows["KEY_COLUMN_USAGE"].insert(0, rows["KEY_COLUMN_USAGE"].pop())
     assert _read(_write(tmp_path, rows)) == ([f"o.fk ['p_id'] -> {table} ['id']"], [])
 
 
@@ -273,6 +318,10 @@ def test_many_keys_without_a_named_table_do_not_scan_the_target_for_each_row() -
         def __getitem__(self, key: str) -> Any:
             Counted.reads += key == "table_name"
             return super().__getitem__(key)
+
+        def get(self, key: str, default: Any = None) -> Any:
+            Counted.reads += key == "table_name"
+            return super().get(key, default)
 
     size = 40
     usage = [

@@ -99,11 +99,12 @@ OWN = {"source": "chinook-sqlite"}
     [
         {"source": "chinook-pg"},
         {"source": "not-registered"},
+        {"source": "chinook-sqlite2"},
         {"source": "chinook-pg", "pin": None},
         {"source": "chinook-pg", "objects": []},
         {"source": "chinook-pg", "extensions": {"statements_not_read": ["a"]}},
     ],
-    ids=["registered", "not registered", "no pin", "no object", "a list"],
+    ids=["registered", "not registered", "begins the same", "no pin", "no object", "a list"],
 )
 def test_a_read_of_another_source_is_refused(
     root: Path, monkeypatch: pytest.MonkeyPatch, response: dict[str, Any], args: list[str]

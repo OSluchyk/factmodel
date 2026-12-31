@@ -24,7 +24,7 @@ Rules for `snapshot`:
 - Write a list of values as the type and the class of its element, with `repeated: true`: `tags TEXT[]` is `type: TEXT`, `type_class: text`, `repeated: true`. Keep the class `array`, without `repeated`, for a list whose element the engine does not tell (D-040).
 - Set `enforced` on constraints from `factmodel.adapters.base.enforces_foreign_keys(engine)`, which reads the vocabulary. Do not decide it in code. An adapter whose source says that a key was not checked writes `false` for that key (D-028).
 - Give the snapshot a pin. Warehouses use `warehouse_pin(engine, target, taken_on)`, which is `<engine>:<target>@<YYYY-MM-DD>`. A pin that ends in `@<YYYY-MM-DD>` holds the date of `taken_on` there; with another date, `fact draft`, `fact propose` and `fact sync` stop when they use the file that `fact snapshot` wrote (`spec/VOCABULARY.md`, section 12).
-- Set `source` to the ID of the source you were given (`source.id`). `fact snapshot` refuses a snapshot that names another source with exit code 1, and writes nothing.
+- Set `source` to the ID of the source you were given (`source.id`). When it is another ID, `fact snapshot` stops with exit code 1 and writes nothing.
 - Take secrets only from the environment variable the source names in `dsn_env`. Never write them to the snapshot, a log or an error message.
 - Raise `factmodel.adapters.base.AdapterError` with a plain message when the source cannot be read as configured.
 

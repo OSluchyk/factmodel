@@ -32,7 +32,7 @@ from factmodel.core import derived
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import harness
 from factmodel.equivalence.corpus import CorpusError
-from factmodel.export import ExportError
+from factmodel.export import ExportError, warnings_held
 from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
@@ -1266,12 +1266,14 @@ def export_command(
     if spec_version is not None and target != "ossie":
         typer.echo("--spec-version applies to --target ossie only", err=True)
         raise typer.Exit(2)
-    model = whole_model(root).model
     try:
-        if target == "ossie":
-            result = export_ossie.export(model, layer, spec_version or export_ossie.DEFAULT_VERSION)
-        else:
-            result = exporters[target].export(model, layer)
+        with warnings_held():
+            model = whole_model(root).model
+            if target == "ossie":
+                version = spec_version or export_ossie.DEFAULT_VERSION
+                result = export_ossie.export(model, layer, version)
+            else:
+                result = exporters[target].export(model, layer)
     except ExportError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error

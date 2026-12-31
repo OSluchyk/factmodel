@@ -49,7 +49,7 @@ from factmodel.equivalence.unmet import conjuncts
 from factmodel.export import (
     Export,
     entities_in,
-    layer_of,
+    export_of,
     source_dialect,
     status_of,
     unqualified,
@@ -1135,7 +1135,10 @@ def _names(models: list[dict[str, Any]], out: Export) -> dict[Column, str]:
 
 
 def export(model: Model, layer_id: str) -> Export:
-    whole, asked = model, layer_of(model, layer_id)
+    return export_of(model, layer_id, lambda asked: _export(model, asked))
+
+
+def _export(whole: Model, asked: Layer) -> Export:
     model, layer = roles.view(whole, asked)  # below, a role is an entity of its own (D-063)
     out = Export()
     vocabulary.load()

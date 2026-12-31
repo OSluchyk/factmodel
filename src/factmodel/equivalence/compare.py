@@ -118,8 +118,6 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
 
 COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 COMPARED = (*COMPARISONS, exp.NullSafeEQ, exp.NullSafeNEQ)
-# What sqlglot writes with a NOT in front when it is negated. ``x NOT LIKE p`` keeps its NOT inside.
-NEGATED_IN_FRONT = (exp.In, exp.Between, exp.Glob, exp.SimilarTo, exp.RegexpLike)
 # An operand that no operator beside it can split, and a quantifier, which takes no parentheses.
 ONE_OPERAND = (
     exp.Column,
@@ -146,6 +144,15 @@ def _in_condition(node: exp.Expr) -> bool:
     return isinstance(node, exp.And | exp.Or) or _in_predicate(node)
 
 
+def _before_a_comparison(part: exp.Expr) -> bool:
+    """Whether a comparison follows a node in the text, so that a NOT there would take it in."""
+    while isinstance(part.parent, COMPARISONS):
+        if part is part.parent.this:
+            return True
+        part = part.parent
+    return False
+
+
 def _operators(top: exp.Expr, inside: Callable[[exp.Expr], bool]) -> Iterator[exp.Expr]:
     """The operators and parentheses from ``top`` down to the operands."""
     rest = [top]
@@ -169,12 +176,16 @@ def _parenthesise_negated_operands(tree: exp.Expr, chains: bool) -> None:
     The tree of ``x NOT IN (1) < y`` says ``(NOT x IN (1)) < y`` and sqlglot writes
     ``NOT x IN (1) < y``, which every engine reads as ``NOT (x IN (1) < y)``.
 
+    A NOT that is written in front in the query takes in what follows it, so only a negated part
+    can stand before a comparison. After the last comparison its NOT takes in nothing else, and
+    the text stays as it is.
+
     The NOT in front also held together what follows it, so parentheses around the negated part
     alone would give a third reading: SQLite reads ``(NOT x IN (1)) = y LIKE z`` as
     ``((NOT x IN (1)) = y) LIKE z``, and in ``CONCAT('a', x NOT IN (1) = y)``, which is written with
     ``||``, it would join the text to the negated part. So the operands of the comparisons
-    around such a part get parentheses, and so does the condition as a whole. What stands beside
-    it with AND or OR keeps its text.
+    around such a part get parentheses, and so do a NOT inside a function there, such as ``NVL2``,
+    and the condition as a whole. What stands beside it with AND or OR keeps its text.
 
     With ``chains``, so does a comparison that is an operand of a comparison. DuckDB and PostgreSQL
     refuse ``a = b = c``, and ``a = NOT x IN (1) = c`` runs there only because the NOT takes the
@@ -183,28 +194,36 @@ def _parenthesise_negated_operands(tree: exp.Expr, chains: bool) -> None:
 
     In ``[x NOT IN (1) = y FOR x IN z]`` sqlglot hangs the FOR on ``y``, inside the condition, so
     no parentheses are right there and the text stays as it is."""
+    # each whole condition by its id, and whether a FOR hangs in it
+    conditions: dict[int, tuple[exp.Expr, bool]] = {}
     for part in list(tree.find_all(exp.Not)):
-        negated = part.this.this if isinstance(part.this, exp.Escape) else part.this
-        if not isinstance(negated, NEGATED_IN_FRONT):  # another NOT keeps its text
+        if part.parent is None or not _before_a_comparison(part):
             continue
-        if not isinstance(part.parent, COMPARISONS):  # also one that got its parentheses before
-            continue
-        top: exp.Expr = part.parent
+        top = part.parent
         while top.parent is not None and _in_predicate(top.parent):
             top = top.parent
         whole = top
         while whole.parent is not None and _in_condition(whole.parent):
             whole = whole.parent
-        parts = [child for n in _operators(whole, _in_condition) for child in n.iter_expressions()]
-        if any(isinstance(child, exp.Comprehension) for child in parts):
+        if id(whole) not in conditions:
+            parts = (n.iter_expressions() for n in _operators(whole, _in_condition))
+            looped = any(isinstance(child, exp.Comprehension) for some in parts for child in some)
+            conditions[id(whole)] = (whole, looped)
+        if conditions[id(whole)][1]:
             continue
         compared = [n for n in _operators(top, _in_predicate) if isinstance(n, COMPARED)]
-        for operand in [child for n in compared for child in n.iter_expressions()]:
-            if isinstance(operand, ONE_OPERAND):
+        inside = [
+            n
+            for n in top.find_all(exp.Not)
+            if n.parent and not _in_condition(n.parent) and not n.find(exp.Comprehension)
+        ]
+        for operand in [child for n in compared for child in n.iter_expressions()] + inside:
+            if isinstance(operand, ONE_OPERAND) or isinstance(operand.parent, exp.Paren):
                 continue
             if chains or not isinstance(operand, COMPARISONS):
                 _parenthesise(operand)
-        if whole.parent is not None and not isinstance(whole, exp.Paren):
+    for whole, looped in conditions.values():
+        if not looped and whole.parent is not None and not isinstance(whole, exp.Paren):
             _parenthesise(whole)
 
 

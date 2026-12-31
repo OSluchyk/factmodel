@@ -111,12 +111,6 @@ NEGATED: dict[str, tuple[str, Any, Any, Any]] = {
     ),
     "in a text join": (_select(f"CONCAT('x', {NOT_IN} = item.flag)"), "x1", "xtrue", "xtrue"),
     "beside another not": (_select(f"item.off = NOT {NOT_IN} < item.off"), 0, False, False),
-    "on the right in a text join": (
-        _select(f"CONCAT('a', item.flag = {NOT_IN}, 'b')"),
-        "a1b",
-        "atrueb",
-        "atrueb",
-    ),
     "in a text join beside <=>": (
         _select(f"CONCAT('a', {NOT_IN} = item.flag <=> item.off, 'b')"),
         "a0b",
@@ -135,10 +129,9 @@ NEGATED: dict[str, tuple[str, Any, Any, Any]] = {
         1,
         1,
     ),
-    "behind a not in nvl2": (_select(f"NVL2(NOT {NOT_IN} < item.off, 1, 2)"), 1, 1, 1),
     # the neutral dialect compares the quantifier with the negated part, which no engine can do
     "after a quantifier": (
-        _select(f"item.j = ANY(SELECT 5) < {NOT_IN}"),
+        _select(f"item.j = ANY(SELECT 5) < {NOT_IN} < item.off"),
         REFUSED,
         REFUSED,
         REFUSED,
@@ -219,6 +212,19 @@ CONTROLS: dict[str, tuple[str, Any, Any, Any]] = {
         REFUSED,
         True,
     ),
+    "behind a not in nvl2": (_select(f"NVL2(NOT {NOT_IN} < item.off, 1, 2)"), 1, 1, 1),
+    "beside a not in a list comprehension": (
+        _select(f"{NOT_IN} = (LEN([NOT x = 1 FOR x IN [1, 5]]) = 2)"),
+        REFUSED,
+        True,
+        REFUSED,
+    ),
+    "beside nvl2 of a negated part": (
+        _select("item.i NOT IN (3) = NVL2(item.i NOT IN (3), 1, 2)"),
+        1,
+        True,
+        REFUSED,
+    ),
     "null": (_select("item.n NOT IN (0, 1) < item.off"), None, None, None),
 }
 ALL = NEGATED | CONTROLS
@@ -296,13 +302,17 @@ def test_a_chain_without_a_negated_part_keeps_its_text(engine: str) -> None:
         "CONCAT('a', item.flag = NOT (item.flag AND item.off))",
         "CONCAT('a', item.flag = NOT item.s LIKE 'a%')",
         "CONCAT('a', item.j IS NOT NULL = item.flag)",
+        "item.j = ANY(SELECT 5) < item.j NOT IN (0, 1)",
+        "CONCAT('a', item.flag = item.j NOT IN (0, 1), 'b')",
+        "CONCAT('a', item.flag = NOT REGEXP_LIKE(item.t, '8'))",
+        "'7' NOT LIKE '8' < NOT REGEXP_LIKE(item.t, '7')",
         "'7' NOT LIKE '8' < NOT EXISTS (SELECT 1)",
         "item.flag = NOT item.off = item.off",
         "NOT item.j IN (0, 1) < item.off",
         "item.s LIKE 'a%' = item.flag AND item.j NOT IN (0, 1)",
     ],
 )
-def test_another_not_keeps_its_text(expression: str, engine: str) -> None:
+def test_a_not_with_no_comparison_after_it_keeps_its_text(expression: str, engine: str) -> None:
     tree = compare.bind(_select(expression), {})
     assert compare.render(tree, engine) == tree.sql(dialect=engine, identify=True)
 

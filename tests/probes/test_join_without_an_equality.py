@@ -336,15 +336,19 @@ def test_an_error_of_the_command_elsewhere_does_not_hide_the_join(
     assert _named(root) == BOTH
 
 
-def test_the_stage_logs_nothing_of_a_join_it_does_not_judge(
+def test_the_stage_logs_nothing_of_a_join_it_makes_a_probe_of(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The gate writes no SQL, so it has no warning of what a dialect cannot express."""
+    """The gate makes the probe of the changed join in memory (D-085) and keeps the warning of what
+    the dialect cannot express to itself."""
     root = _chinook(tmp_path, GENRE)
     album = "join: track.AlbumId = album.AlbumId"
     quarter = "DATE_DIFF(track.Name, album.Title, QUARTER) > 1"
     _edit(root, f"{album}\n", f"{album} AND {quarter}\n", TRACK)
-    assert _issues(root) == ()
+    assert _named(root) == [
+        ("probe_changed", TRACK, f"ev-{kind}-track-to-album-2026-10-23")
+        for kind in ("fan-out", "join-match")
+    ]
     assert caplog.records == []
 
 

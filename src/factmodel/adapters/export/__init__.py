@@ -37,10 +37,16 @@ foreign keys to it: a key left there can name a table the snapshot does not hold
 DuckDB lists temporary objects under a catalog of their own, ``temp``: beside a table of the same
 schema they are a second catalog, and a location that names that of the table leaves them out.
 
+The standard views name the target of a foreign key by schema and constraint name, and MySQL
+names every primary key ``PRIMARY``. So the ``mysql`` query of ``REFERENTIAL_CONSTRAINTS`` asks
+for ``referenced_table_name`` too. A row that names its target table there, in the export of any
+engine, is read by it: the target columns are those of the key on that table, by its exact name.
+
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
-found, and both keys of a name used twice in one schema with two targets (the views do not say
-which target belongs to which table, so neither is held).
+found, also on the table that its row names, a key whose row has a null for the name of its
+target, and both keys of a name used twice in one schema with two targets (neither is held, as
+the read does not tell which target belongs to which table).
 
 A column whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left
 out, with every key that uses it on either side, and listed under ``extensions.read_in_part`` as
@@ -102,6 +108,8 @@ OBJECT_TYPES = {
 CONSTRAINT_TYPES = {"PRIMARY KEY": "primary_key", "FOREIGN KEY": "foreign_key", "UNIQUE": "unique"}
 
 Rows = dict[str, list[dict[str, Any]]]
+# what a foreign key points at: schema, constraint name, table; None is what no row says
+Target = tuple[str | None, str | None, str | None]
 
 
 def flavour(engine: str | None) -> ModuleType:
@@ -231,8 +239,8 @@ def standard_fields(columns: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _schema(row: dict[str, Any], *keys: str) -> str | None:
-    """The schema, or the catalog, a row names under the first of ``keys`` it holds; None when
-    an export has no such column."""
+    """The schema, the catalog or the target table a row names under the first of ``keys`` it
+    holds; None when an export has no such column."""
     return next((str(row[k]) for k in keys if row.get(k) not in (None, "")), None)
 
 
@@ -252,7 +260,8 @@ def one_schema_each(tables: list[dict[str, Any]], hint: str) -> None:
 
 def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[str, Any]]:
     """Constraints from TABLE_CONSTRAINTS, KEY_COLUMN_USAGE and REFERENTIAL_CONSTRAINTS. A key's
-    columns are paired by schema and name, as two schemas may hold a constraint of one name."""
+    columns are paired by schema and name, as two schemas may hold a constraint of one name, and
+    those of a target by its table too where the row names it."""
     usage = rows.get("KEY_COLUMN_USAGE", [])
     columns_of: dict[tuple[str | None, str], list[dict[str, Any]]] = {}
     for u in usage:
@@ -260,7 +269,9 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
         columns_of.setdefault((where, str(u["constraint_name"])), []).append(u)
     columns_of = {k: _ordered(v) for k, v in columns_of.items()}
 
-    def columns(schema: str | None, name: str) -> list[dict[str, Any]]:
+    def columns(schema: str | None, name: str | None) -> list[dict[str, Any]]:
+        if name is None:
+            return []
         found = columns_of.get((schema, name)) or columns_of.get((None, name))
         if found is None and schema is None:
             # an export without schema columns: the name alone, when it is one constraint
@@ -268,12 +279,20 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
             found = named[0] if len(named) == 1 else None
         return found or []
 
-    # A foreign key name may repeat on two tables of a schema; the view does not say which
+    # A foreign key name may repeat on two tables of a schema; the read does not tell which
     # table each row belongs to, so a name with two targets resolves to neither.
-    targets: dict[tuple[str | None, str], set[tuple[str | None, str]]] = {}
+    targets: dict[tuple[str | None, str], set[Target]] = {}
     for r in rows.get("REFERENTIAL_CONSTRAINTS", []):
         where = _schema(r, "constraint_schema")
-        unique = (_schema(r, "unique_constraint_schema"), str(r["unique_constraint_name"]))
+        target_schema, target_name = _schema(r, "unique_constraint_schema"), None
+        if r["unique_constraint_name"] is not None:
+            target_name = str(r["unique_constraint_name"])
+        target_table = _schema(r, "referenced_table_name")
+        if target_table is None:
+            # the one table with a key of that name is the same target as a row that names it
+            found = {str(u["table_name"]) for u in columns(target_schema, target_name)}
+            target_table = found.pop() if len(found) == 1 else None
+        unique = (target_schema, target_name, target_table)
         targets.setdefault((where, str(r["constraint_name"])), set()).add(unique)
         targets.setdefault((None, str(r["constraint_name"])), set()).add(unique)
     referential = {k: next(iter(v)) for k, v in targets.items() if len(v) == 1}
@@ -299,7 +318,9 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
             if own in two:
                 continue
             key = referential.get((schema, name)) or referential.get((None, name))
-            target = columns(*key) if key else []
+            target = columns(key[0], key[1]) if key else []
+            if key and key[2] is not None:
+                target = [u for u in target if str(u["table_name"]) == key[2]]
             if not target:
                 continue
             positions = [_int(u.get("position_in_unique_constraint")) for u in cols]

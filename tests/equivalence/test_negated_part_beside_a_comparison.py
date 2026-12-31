@@ -110,6 +110,19 @@ NEGATED: dict[str, tuple[str, Any, Any, Any]] = {
         False,
     ),
     "in a text join": (_select(f"CONCAT('x', {NOT_IN} = item.flag)"), "x1", "xtrue", "xtrue"),
+    "in a text join beside <=>": (
+        _select(f"CONCAT('a', {NOT_IN} = item.flag <=> item.off, 'b')"),
+        "a0b",
+        "afalseb",
+        "afalseb",
+    ),
+    # the neutral dialect compares the quantifier with the negated part, which no engine can do
+    "after a quantifier": (
+        _select(f"item.j = ANY(SELECT 5) < {NOT_IN}"),
+        REFUSED,
+        REFUSED,
+        REFUSED,
+    ),
 }
 # these were right before, and stay so
 CONTROLS: dict[str, tuple[str, Any, Any, Any]] = {
@@ -136,6 +149,12 @@ CONTROLS: dict[str, tuple[str, Any, Any, Any]] = {
         0,
         False,
         REFUSED,
+    ),
+    "before a comparison behind a not": (
+        _select(f"{NOT_IN} <= NOT item.off < item.s LIKE 'a%'"),
+        0,
+        False,
+        False,
     ),
     "null": (_select("item.n NOT IN (0, 1) < item.off"), None, None, None),
 }

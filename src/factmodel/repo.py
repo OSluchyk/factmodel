@@ -48,8 +48,8 @@ class RepoError(ValueError):
     """The repository cannot be created or changed as asked."""
 
 
-# a plain text that a YAML 1.1 reader takes for a boolean or for a number in base 60, and the
-# YAML 1.2 writer leaves without quotes; it quotes every other text of that kind itself
+# a plain text that PyYAML, the YAML 1.1 reader of dbt, takes for a boolean or for a number in
+# base 60; ruamel.yaml writes YAML 1.2, where it is text, and so leaves it without quotes
 YAML_1_1_VALUE = re.compile(
     r"yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF"
     r"|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+"
@@ -69,9 +69,9 @@ _ExportRepresenter.add_representer(str, _ExportRepresenter.represent_text)
 
 
 def dump_export_yaml(doc: dict[str, Any]) -> str:
-    """The YAML of a file that another tool reads: a YAML 1.1 reader, such as dbt, and a YAML 1.2
-    reader get the same text from it. ``dump_yaml`` writes the files FactModel reads back; a
-    snapshot is compared with its file byte for byte, so their form stays."""
+    """The YAML of an exported file. It is ``dump_yaml`` with quotes around each text that
+    ``YAML_1_1_VALUE`` matches, so that dbt reads it as text. ``dump_yaml`` itself stays as it is:
+    a snapshot is compared with its file byte for byte."""
     return _dump(doc, _ExportRepresenter)
 
 

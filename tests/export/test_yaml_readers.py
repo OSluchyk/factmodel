@@ -1,7 +1,7 @@
-"""The files of both exports read the same in YAML 1.1 and YAML 1.2.
+"""PyYAML and ruamel.yaml read the same from the files of both exports.
 
-dbt reads its files as YAML 1.1, where a plain ``yes`` is a boolean and a plain ``1:30`` is the
-number 90. FactModel reads and writes YAML 1.2, where both are text.
+dbt reads its files with PyYAML, as YAML 1.1, where a plain ``yes`` is a boolean and a plain
+``1:30`` is the number 90. FactModel reads and writes YAML 1.2, where both are text.
 """
 
 from collections.abc import Callable
@@ -21,8 +21,23 @@ from tests.export.test_export import LAYERS, dbt_parse
 LAYER = LAYERS["chinook"]
 WORDS = ("yes", "Yes", "YES", "no", "No", "NO", "on", "On", "ON", "off", "Off", "OFF")
 CLOCKS = ("1:30", "12:30:00", "-1:30", "+1:30", "1_0:30", "1:02.5", "190:20:30")
-PLAIN = ("yEs", "oN", "yes_", "No way", "1:60", "01:30", "12:30:00 UTC", "1:30:", "Units", "a:b")
-QUOTED = ("true", "null", "~", "y", "N", "1_000", "0x1F", "2001-01-01", "12", "1.5", "")
+# more forms of a number in base 60: a short group, a zero in front, a sign, no digit at the end
+MORE_CLOCKS = ("1:5", "9_:1", "01:30.5", "-1:30.5", "+0:5.5", "1:30.", "1_0:30.5", "1:30:00.5")
+PLAIN = (
+    "y",
+    "N",
+    "yEs",
+    "oN",
+    "yes_",
+    "No way",
+    "1:60",
+    "01:30",
+    "12:30:00 UTC",
+    "1:30:",
+    "Units",
+    "a:b",
+)
+QUOTED = ("true", "null", "~", "1_000", "0x1F", "2001-01-01", "12", "1.5", "")
 
 Edits = dict[str, Callable[[dict[str, Any]], Any]]
 
@@ -104,7 +119,7 @@ def test_both_readers_get_the_text_of_the_model(text: str, edits: Edits, tmp_pat
         assert ("str", text) in new.values(), target
 
 
-@pytest.mark.parametrize("text", WORDS + CLOCKS)
+@pytest.mark.parametrize("text", WORDS + CLOCKS + MORE_CLOCKS)
 def test_the_quotes_are_all_that_changes(text: str) -> None:
     doc = {text: [text, {"a": text}]}
     quoted = dump_export_yaml(doc)

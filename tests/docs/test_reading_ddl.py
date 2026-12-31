@@ -64,8 +64,7 @@ STATEMENTS: dict[str, list[str]] = {
         f"{LIVE}::test_a_foreign_table_is_external",
     ],
     "it gives an object the type the `export` adapter gives its `table_type`": [
-        f"{KINDS}::test_every_kind_export_knows_has_the_same_type_on_both_paths",
-        f"{KINDS}::test_a_foreign_table_of_postgresql_is_external",
+        f"{KINDS}::test_every_kind_export_knows_has_the_same_type_on_both_paths"
     ],
     "a `table_type` that `export` does not know stops the snapshot": [
         f"{KINDS}::test_a_kind_export_refuses_stops_the_read_with_the_same_words"

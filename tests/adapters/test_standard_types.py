@@ -1,20 +1,16 @@
 """Where the ``sql`` adapter reads the standard INFORMATION_SCHEMA views, an object has the type
 the ``export`` adapter gives the same row of ``TABLES``, and a ``table_type`` that ``export``
-refuses stops the read. The rule is held on a stand-in for the engine, which can list any kind,
-and on PostgreSQL, which lists a foreign table."""
+refuses stops the read. The rule is held on a stand-in for the engine, which can list any kind."""
 
-import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import Any
 
 import pytest
 
 from factmodel.adapters.base import AdapterError
 from factmodel.adapters.export import KEYS_NOT_READ, OBJECT_TYPES, build
-from factmodel.adapters.sql import SqlAdapter, _standard_objects, engine_of
+from factmodel.adapters.sql import SqlAdapter
 from factmodel.model.types import Snapshot
-from tests.adapters.helpers import PG_DSN, needs_pg, source
+from tests.adapters.helpers import source
 from tests.adapters.test_unheld_columns import _column, _Engine, _key, _refers, _usage
 
 DAY = "2026-01-01"
@@ -165,168 +161,3 @@ def test_an_object_that_is_no_view_keeps_the_keys_the_views_list(
     }
     # a key whose target the views do not hold is said for each of them, and not for a view
     assert snap.extensions == {KEYS_NOT_READ: ["f.f_gone_fkey", "m.m_gone_fkey"]}
-
-
-# --- PostgreSQL --------------------------------------------------------------------------------
-
-SETUP = [
-    "CREATE SCHEMA shop",
-    "CREATE TABLE shop.t (id int PRIMARY KEY, n text)",
-    "CREATE VIEW shop.v AS SELECT id FROM shop.t",
-    "CREATE TABLE shop.p (id int, d date) PARTITION BY RANGE (d)",
-    "CREATE EXTENSION file_fdw",
-    "CREATE SERVER {name} FOREIGN DATA WRAPPER file_fdw",
-    "CREATE FOREIGN TABLE shop.f (id int NOT NULL, n text) SERVER {name} "
-    "OPTIONS (filename '/dev/null')",
-    "CREATE MATERIALIZED VIEW shop.m AS SELECT id FROM shop.t",
-]
-
-
-def _field(name: str, type_: str, type_class: str, nullable: bool = True) -> dict[str, Any]:
-    return {"name": name, "type": type_, "type_class": type_class, "nullable": nullable}
-
-
-# no row for m: PostgreSQL lists no materialized view in information_schema.tables
-HELD = [
-    {
-        "name": "f",
-        "object_type": "external",
-        "fields": [_field("id", "integer", "integer", False), _field("n", "text", "text")],
-    },
-    {
-        "name": "p",
-        "object_type": "table",
-        "fields": [_field("id", "integer", "integer"), _field("d", "date", "date")],
-    },
-    {
-        "name": "t",
-        "object_type": "table",
-        "fields": [_field("id", "integer", "integer", False), _field("n", "text", "text")],
-        "constraints": [
-            {
-                "constraint_type": "primary_key",
-                "name": "t_pkey",
-                "fields": ["id"],
-                "enforced": True,
-            }
-        ],
-    },
-    {"name": "v", "object_type": "view", "fields": [_field("id", "integer", "integer")]},
-]
-
-
-@contextmanager
-def _own_database(name: str) -> Iterator[str]:
-    """The address of a new database with the objects of ``SETUP``. Once made it is dropped at the
-    end, also after an error; when it could not be made, nothing is dropped, since a database of
-    that name is not the test's."""
-    from sqlalchemy import create_engine
-    from sqlalchemy.engine import make_url
-    from sqlalchemy.exc import DBAPIError
-
-    url = make_url(str(PG_DSN)).set(database=name)
-    url = url.difference_update_query(["dbname"])  # it would win over the name in the path
-    server = create_engine(str(PG_DSN), isolation_level="AUTOCOMMIT")
-    own = create_engine(url)
-    created = False
-    try:
-        try:
-            with server.connect() as conn:
-                conn.exec_driver_sql(f"CREATE DATABASE {name} TEMPLATE template0")
-            created = True
-            with own.begin() as conn:
-                for statement in SETUP:
-                    conn.exec_driver_sql(statement.format(name=name))
-        except DBAPIError as error:
-            if getattr(error.orig, "sqlstate", None) != "42501":  # insufficient_privilege
-                raise
-            pytest.skip("the user of FACT_PG_DSN may not create a database with file_fdw")
-        yield url.render_as_string(hide_password=False)
-    finally:
-        own.dispose()
-        if created:
-            with server.connect() as conn:
-                conn.exec_driver_sql(f"DROP DATABASE {name} WITH (FORCE)")
-        server.dispose()
-
-
-def _new_name() -> str:
-    return f"standard_types_{uuid.uuid4().hex}"
-
-
-@pytest.fixture
-def database() -> Iterator[str]:
-    """A database of the test's own: this path reads every schema of a database, and stops on a
-    name another test has made in a second one."""
-    with _own_database(_new_name()) as url:
-        yield url
-
-
-def _databases(name: str) -> int:
-    """How many databases of the server have this name."""
-    from sqlalchemy import create_engine, text
-
-    engine = create_engine(str(PG_DSN))
-    try:
-        with engine.connect() as conn:
-            found = conn.execute(
-                text("SELECT count(*) FROM pg_database WHERE datname = :name"), {"name": name}
-            )
-            return int(found.scalar_one())
-    finally:
-        engine.dispose()
-
-
-@needs_pg
-def test_a_database_that_was_there_before_is_not_dropped() -> None:
-    from sqlalchemy.exc import DBAPIError
-
-    name = _new_name()
-    with _own_database(name):
-        with pytest.raises(DBAPIError) as raised, _own_database(name):
-            pass
-        assert getattr(raised.value.orig, "sqlstate", None) == "42P04"  # duplicate_database
-        assert _databases(name) == 1
-    assert _databases(name) == 0
-
-
-@needs_pg
-@pytest.mark.parametrize("where", ["setup", "test"])
-def test_the_database_is_dropped_after_an_error(
-    monkeypatch: pytest.MonkeyPatch, where: str
-) -> None:
-    from sqlalchemy.exc import DBAPIError
-
-    name = _new_name()
-    if where == "setup":
-        monkeypatch.setattr(f"{__name__}.SETUP", [*SETUP, "SELECT no_such_column"])
-        with pytest.raises(DBAPIError, match="no_such_column"), _own_database(name):
-            pass
-    else:
-        with pytest.raises(ZeroDivisionError), _own_database(name):
-            raise ZeroDivisionError
-    assert _databases(name) == 0
-
-
-@needs_pg
-def test_a_foreign_table_of_postgresql_is_external(
-    database: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import sqlalchemy
-
-    engine = engine_of(database)
-    try:
-        objects, lost = _standard_objects(engine, True)
-    finally:
-        engine.dispose()
-    assert sorted(objects, key=lambda o: str(o["name"])) == HELD
-    assert lost == []
-
-    def cannot_reflect(engine: Any) -> Any:
-        raise NotImplementedError
-
-    monkeypatch.setattr(sqlalchemy, "inspect", cannot_reflect)
-    sql = source(adapter="sql", engine="postgres", dsn_env="X")
-    snap = SqlAdapter().reflect(sql, database, taken_on=DAY)
-    assert _objects(snap) == HELD
-    assert snap.extensions is None

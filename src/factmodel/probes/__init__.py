@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import ErrorLevel, exp
 
 from factmodel import vocabulary
 from factmodel.core.drafts import slug
@@ -164,7 +164,7 @@ def _doc(
     if kind in vocabulary.load()["volatile_probe_kind"]:
         doc["volatile"] = True  # re-run by a maintenance pack (fact probe generate --set volatile)
     doc["dialect"] = dialect
-    doc["sql"] = query.sql(dialect=dialect, identify=True)
+    doc["sql"] = _text(query, dialect)
     if nested:
         others = [d for d in known_dialects() if d not in nested_dialects()]
         doc["unsupported_on_dialect"] = others
@@ -616,7 +616,80 @@ def render(probe: Probe, dialect: str) -> str | None:
     if dialect in (probe.unsupported_on_dialect or []):
         return None
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)
+    return _text(tree, dialect)
+
+
+def _text(tree: exp.Expr, dialect: str) -> str:
+    """The SQL of a query in ``dialect``, with the reading the tree has."""
+    if _joins_first(dialect):
+        tree = tree.copy()
+        _parenthesise_joined_operations(tree, dialect)
     return tree.sql(dialect=dialect, identify=True)
+
+
+@lru_cache
+def _joins_first(dialect: str) -> bool:
+    """Whether the dialect binds ``||`` tighter than arithmetic, as SQLite does."""
+    try:
+        return isinstance(sqlglot.parse_one("a || b + c", read=dialect), exp.Add)
+    except sqlglot.errors.SqlglotError:  # a language with no such expression
+        return False
+
+
+# The arithmetic and bitwise operators of two operands, which SQLite binds looser than ``||``.
+# ``^`` is not here: SQLite has no such operator.
+_LOOSER_THAN_JOIN = (
+    exp.Add,
+    exp.Sub,
+    exp.Mul,
+    exp.Div,
+    exp.Mod,
+    exp.BitwiseAnd,
+    exp.BitwiseOr,
+    exp.BitwiseLeftShift,
+    exp.BitwiseRightShift,
+)
+
+
+def _as_written(node: exp.Expr, dialect: str) -> exp.Expr:
+    """The argument of a function that sqlglot writes as its one argument alone, for SQLite such
+    as ``GREATEST(n + 1)``; any other expression as it is."""
+
+    def text(part: exp.Expr) -> str:
+        return part.sql(dialect=dialect, comments=False, unsupported_level=ErrorLevel.IGNORE)
+
+    while isinstance(node, exp.Func):
+        arguments = list(node.iter_expressions())
+        if len(arguments) != 1 or text(node) != text(arguments[0]):
+            break
+        node = arguments[0]
+    return node
+
+
+def _joined(node: exp.Expr) -> list[exp.Expr]:
+    """The operands that the text for SQLite joins with ``||``: those of ``||``, and the arguments
+    of a ``CONCAT``, but not of ``CONCAT_WS`` or of a ``CONCAT`` that takes a NULL as an empty text
+    (``coalesce``), which SQLite gets as functions."""
+    if isinstance(node, exp.DPipe):
+        return [node.this, node.expression]
+    if type(node) is exp.Concat and not node.args.get("coalesce") and len(node.expressions) > 1:
+        return list(node.expressions)
+    return []
+
+
+def _parenthesise_joined_operations(tree: exp.Expr, dialect: str) -> None:
+    """Put parentheses around each operation that is an operand of a text join, for a
+    dialect that joins first.
+
+    The neutral dialect reads ``a || n + 1`` as ``a || (n + 1)`` (D-017) and sqlglot writes that
+    tree without parentheses, which SQLite reads as ``(a || n) + 1``."""
+    for join in list(tree.find_all(exp.DPipe, exp.Concat)):
+        for operand in _joined(join):
+            if isinstance(_as_written(operand, dialect), _LOOSER_THAN_JOIN):
+                # the operand itself and not a copy: a join inside it is still to come
+                paren = exp.Paren()
+                operand.replace(paren)
+                paren.set("this", operand)
 
 
 FINGERPRINT_PREFIX = "sha256:"

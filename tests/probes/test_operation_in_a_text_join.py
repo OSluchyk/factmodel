@@ -1,0 +1,285 @@
+"""A probe on SQLite reads an operation joined to a text as one operand (D-017).
+
+The neutral dialect reads ``a || n + 1`` as ``a || (n + 1)``, and an argument of ``CONCAT`` is one
+operand. SQLite binds ``||`` tighter than the arithmetic and bitwise operators of two operands, so
+the text for it needs parentheses. Counts are known by construction.
+"""
+
+import sqlite3
+from collections.abc import Iterator
+from typing import Any
+
+import duckdb
+import pytest
+import sqlglot
+
+from factmodel.model.types import Entity, Layer, Probe
+from factmodel.probes import fingerprint, generate, render
+
+DDL = (
+    "CREATE TABLE item (id INTEGER PRIMARY KEY, a TEXT, n INTEGER, m INTEGER)",
+    "CREATE TABLE target (id INTEGER PRIMARY KEY, c TEXT)",
+    "INSERT INTO item VALUES (1, 'A', 2, 5), (2, 'B', 4, 1)",
+    "INSERT INTO target VALUES (1, 'A3'), (2, 'A1'), (3, 'A4'), (4, 'A2'), (5, '3A'), (6, '4A'),"
+    " (7, 'A7A'), (8, 'A3x'), (9, '2A'), (10, '16A'), (11, '1A'), (12, 'A-2')",
+)
+MATCH, FAN = "join-match-item-to-target", "fan-out-item-to-target"
+STORED = ("sqlite", "duckdb", "postgres")
+
+# item 1 meets one target and item 2 none
+ONE = {"source_rows": 2, "orphans_left": 1, "orphans_right": 11, "target_rows": 12}
+BOTH = {"source_rows": 2, "orphans_left": 0, "orphans_right": 10, "target_rows": 12}
+KEYS = {"max_fan_out": 1, "rows_read": 12}
+FROM_SOURCE = {"max_fan_out": 1, "rows_read": 1, "repeated_rows": 0}
+
+JOINED = {
+    "plus on the right": "item.a || item.n + 1 = target.c",
+    "minus on the right": "item.a || item.n - 1 = target.c",
+    "times on the right": "item.a || item.n * 2 = target.c",
+    "remainder on the right": "item.a || item.n % 3 = target.c",
+    "plus on the left": "item.n + 1 || item.a = target.c",
+    "minus on the left": "item.m - item.n || item.a = target.c",
+    "times on the left": "item.n * 2 || item.a = target.c",
+    "in the middle of a chain": "item.a || item.n + item.m || item.a = target.c",
+    "concat, last": "CONCAT(item.a, item.n + 1) = target.c",
+    "concat, middle": "CONCAT(item.a, item.n + 1, 'x') = target.c",
+    "concat in a chain": "CONCAT(item.a, CONCAT(item.n + item.m, item.a)) = target.c",
+    "and on the left": "item.n & 3 || item.a = target.c",
+    "or on the left": "item.n | 1 || item.a = target.c",
+    "shift left on the left": "item.n << 3 || item.a = target.c",
+    "shift right on the left": "item.n >> 1 || item.a = target.c",
+    "right of the equality": "target.c = item.a || item.n + 1",
+    "beside a range": "item.a || item.n + 1 = target.c AND item.m >= target.id",
+    "on the target side": "SUBSTRING(target.c, 1, 1) || target.id - 2 = item.a || item.n",
+    "in a function": "UPPER(item.a || item.n + 1) = target.c",
+    # sqlglot writes these functions of one argument for SQLite as the argument
+    "concat of one": "item.a || CONCAT(item.n + 1) = target.c",
+    "greatest of one": "item.a || GREATEST(item.n + 1) = target.c",
+}
+# joins that SQLite read as meant: the text of the condition, and the counts
+KEPT: dict[str, tuple[str, str, dict[str, int]]] = {
+    "two columns": ("item.a || item.n = target.c", '"s"."a" || "s"."n" = "t"."c"', ONE),
+    "cast": (
+        "item.a || CAST(item.n + 1 AS TEXT) = target.c",
+        '"s"."a" || CAST("s"."n" + 1 AS TEXT) = "t"."c"',
+        ONE,
+    ),
+    "unary minus": ("item.a || -item.n = target.c", '"s"."a" || -"s"."n" = "t"."c"', ONE),
+    "parentheses": (
+        "item.a || (item.n + 1) = target.c",
+        '"s"."a" || ("s"."n" + 1) = "t"."c"',
+        ONE,
+    ),
+    "function": (
+        "item.a || ABS(item.n + 1) = target.c",
+        '"s"."a" || ABS("s"."n" + 1) = "t"."c"',
+        ONE,
+    ),
+    "no text join": (
+        "item.n + item.m * 2 = target.id",
+        '"s"."n" + "s"."m" * 2 = "t"."id"',
+        BOTH,
+    ),
+    "bitwise after the join": (
+        "item.a || item.n & 3 = target.id - 1",
+        '"s"."a" || "s"."n" & 3 = "t"."id" - 1',
+        # a text is 0 as a number, so both items meet target 1
+        {"source_rows": 2, "orphans_left": 0, "orphans_right": 11, "target_rows": 12},
+    ),
+}
+WRITTEN_BY_HAND = {
+    "duckdb, on the right": ("duckdb", "s.a || s.n + 1 = t.c"),
+    "postgres, on the right": ("postgres", "s.a || s.n + 1 = t.c"),
+    "duckdb, on the left": ("duckdb", "s.n + 1 || s.a = t.c"),
+}
+
+
+@pytest.fixture(scope="module")
+def sqlite() -> Iterator[sqlite3.Connection]:
+    conn = sqlite3.connect(":memory:")
+    for statement in DDL:
+        conn.execute(statement)
+    yield conn
+    conn.close()
+
+
+def _counted(conn: Any, sql: str | None) -> dict[str, Any]:
+    assert sql is not None
+    cursor = conn.execute(sql)
+    (row,) = cursor.fetchall()
+    return dict(zip([column[0] for column in cursor.description], row, strict=True))
+
+
+def _entity(eid: str, fields: dict[str, str], join: str | None = None, to: str = "") -> Entity:
+    doc: dict[str, Any] = {
+        "kind": "entity",
+        "id": eid,
+        "physical_name": eid,
+        "source": "db",
+        "grain": f"one row per {eid}",
+        "class": "data",
+        "status": "draft",
+        "keys": {"primary": ["id"]},
+        "evidence": ["ev-catalog"],
+        "fields": [
+            {"name": n, "type": t, "nullable": True, "meaning": f"The {n}."}
+            for n, t in fields.items()
+        ],
+    }
+    if join is not None:
+        doc["relationships"] = [
+            {
+                "key": f"to-{to}",
+                "to": to,
+                "join": join,
+                "meaning": "The target of the item.",
+                "mechanism": "inferred_join",
+                "cardinality": "many_to_one",
+                "evidence": ["ev-catalog"],
+            }
+        ]
+    return Entity.model_validate(doc)
+
+
+ITEM = {"id": "INTEGER", "a": "TEXT", "n": "INTEGER", "m": "INTEGER"}
+
+
+def _probes(join: str, stored: str) -> dict[str, Probe]:
+    entities = {
+        "target": _entity("target", {"id": "INTEGER", "c": "TEXT"}),
+        "item": _entity("item", ITEM, join, "target"),
+    }
+    docs, skipped = generate(entities, {}, {"db": stored})
+    assert skipped == []
+    return {d["id"]: Probe.model_validate(d) for d in docs}
+
+
+def _by_hand(stored: str, where: str) -> Probe:
+    return Probe.model_validate(
+        {
+            "kind": "probe",
+            "id": "row-count-item",
+            "probe_kind": "row_count",
+            "entity": "item",
+            "fact": "item",
+            "dialect": stored,
+            "sql": "SELECT COUNT(*) AS row_count FROM item AS s CROSS JOIN target AS t WHERE "
+            + where,
+        }
+    )
+
+
+@pytest.mark.parametrize("stored", STORED)
+@pytest.mark.parametrize("case", JOINED)
+def test_an_operation_in_a_text_join_is_one_operand(
+    sqlite: sqlite3.Connection, case: str, stored: str
+) -> None:
+    probes = _probes(JOINED[case], stored)
+    assert _counted(sqlite, render(probes[MATCH], "sqlite")) == ONE
+    assert _counted(sqlite, render(probes[FAN], "sqlite")) == (
+        FROM_SOURCE if case == "beside a range" else KEYS
+    )
+
+
+def test_a_bitwise_argument_of_concat_is_one_operand(sqlite: sqlite3.Connection) -> None:
+    probes = _probes("CONCAT(item.a, item.n & 3) = target.c", "sqlite")
+    assert _counted(sqlite, render(probes[MATCH], "sqlite")) == ONE
+    assert _counted(sqlite, render(probes[FAN], "sqlite")) == KEYS
+
+
+@pytest.mark.parametrize("case", WRITTEN_BY_HAND)
+def test_a_probe_of_another_dialect_keeps_its_reading(
+    sqlite: sqlite3.Connection, case: str
+) -> None:
+    probe = _by_hand(*WRITTEN_BY_HAND[case])
+    assert _counted(sqlite, render(probe, "sqlite")) == {"row_count": 1}
+
+
+@pytest.mark.parametrize("stored", STORED)
+@pytest.mark.parametrize("case", KEPT)
+def test_every_other_form_keeps_its_text(
+    sqlite: sqlite3.Connection, case: str, stored: str
+) -> None:
+    join, text, counts = KEPT[case]
+    probe = _probes(join, stored)[MATCH]
+    sql = render(probe, "sqlite")
+    assert text in probe.sql
+    assert sql == sqlglot.parse_one(probe.sql, read=stored).sql(dialect="sqlite", identify=True)
+    assert _counted(sqlite, sql) == counts
+
+
+def test_a_probe_written_for_sqlite_is_read_as_sqlite_reads_it(sqlite: sqlite3.Connection) -> None:
+    probe = _by_hand("sqlite", "s.a || s.n + 1 = t.c")
+    assert _counted(sqlite, render(probe, "sqlite")) == {"row_count": 0}
+    assert '("s"."a" || "s"."n") + 1' in (render(probe, "duckdb") or "")
+    written = _by_hand("sqlite", "s.a || (s.n + 1) = t.c")
+    assert _counted(sqlite, render(written, "sqlite")) == {"row_count": 1}
+
+
+def test_a_comparison_beside_a_text_join_in_parentheses(sqlite: sqlite3.Connection) -> None:
+    probe = _by_hand("duckdb", "(s.a || s.n) = t.c OR s.n + 1 = t.id")
+    assert _counted(sqlite, render(probe, "sqlite")) == {"row_count": 3}
+
+
+def test_a_concat_that_sqlite_gets_as_a_function_keeps_its_text() -> None:
+    probe = _by_hand("duckdb", "CONCAT(s.a, s.n + 1) = t.c")
+    assert 'CONCAT("s"."a", "s"."n" + 1) = "t"."c"' in (render(probe, "sqlite") or "")
+
+
+@pytest.mark.parametrize("stored", ["duckdb", "postgres"])
+def test_only_the_text_for_sqlite_changes(stored: str) -> None:
+    probe = _probes(JOINED["plus on the right"], stored)[MATCH]
+    text = '"s"."a" || "s"."n" + 1 = "t"."c"'
+    assert text in probe.sql
+    for dialect in ("duckdb", "postgres"):
+        assert text in (render(probe, dialect) or "")
+    with duckdb.connect() as conn:
+        for statement in DDL:
+            conn.execute(statement)
+        assert _counted(conn, render(probe, "duckdb")) == ONE
+
+
+def test_every_dialect_but_sqlite_gets_the_text_it_got() -> None:
+    probe = _probes(JOINED["plus on the right"], "duckdb")[MATCH]
+    tree = sqlglot.parse_one(probe.sql, read="duckdb")
+    for dialect in sorted(sqlglot.Dialect.classes):
+        same = render(probe, dialect) == tree.sql(dialect=dialect, identify=True)
+        assert same == (dialect != "sqlite"), dialect
+
+
+def test_the_probe_of_a_sqlite_source_holds_the_parentheses() -> None:
+    probe = _probes(JOINED["plus on the right"], "sqlite")[MATCH]
+    written = _probes("item.a || (item.n + 1) = target.c", "sqlite")[MATCH]
+    assert '"s"."a" || ("s"."n" + 1) = "t"."c"' in probe.sql
+    assert (probe.sql, fingerprint(probe)) == (written.sql, fingerprint(written))
+
+
+@pytest.mark.parametrize("stored", STORED)
+def test_a_rollup_reads_its_measure_the_same_way(sqlite: sqlite3.Connection, stored: str) -> None:
+    """Item 2 is the parent of item 1, and ``LENGTH(a || m + 5)`` is 2 for it (``B6``) and 3 for
+    its child (``A10``), so they differ. Read as ``(a || m) + 5`` it is 1 for both."""
+    layer = Layer.model_validate(
+        {
+            "kind": "layer",
+            "id": "texts",
+            "purpose": "Lengths of texts.",
+            "consumer": "report",
+            "status": "draft",
+            "entities": [{"entity": "item", "current_row_rule": "not_applicable"}],
+            "measures": [
+                {
+                    "id": "length",
+                    "meaning": "The length of the text.",
+                    "expression": "LENGTH(item.a || item.m + 5)",
+                    "aggregation": "sum",
+                    "grain": {"entity": "item", "fields": ["id"]},
+                    "rollups": [{"hierarchy": "item.to-item", "field": "id"}],
+                }
+            ],
+        }
+    )
+    item = _entity("item", ITEM, "item.id + 1 = item.id", "item")
+    docs, _ = generate({"item": item}, {}, {"db": stored}, layers={"texts": layer})
+    (doc,) = (d for d in docs if d["probe_kind"] == "rollup")
+    got = _counted(sqlite, render(Probe.model_validate(doc), "sqlite"))
+    assert (got["parents_compared"], got["exact"]) == (1, 0)

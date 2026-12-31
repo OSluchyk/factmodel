@@ -2,7 +2,7 @@
 
   Without the word `RECURSIVE` a name in the body of its own CTE gets the physical name of the entity, as PostgreSQL and DuckDB read it. This holds for SQLite too, which takes such a query as written for a recursive one.
 
-  On PostgreSQL such a query can also write one column in two cases, as in `WITH e AS (SELECT x AS X FROM e) SELECT x FROM e`. The run puts every name in quotes, so PostgreSQL would look for `"x"` where the CTE has `"X"`, and could take a column of a query around for it. The run now writes such a name in one case: that of the field in the model, or lower case if it is no field, as PostgreSQL reads it. A name that the query puts in quotes and that has a capital letter stays as it is.
+  On PostgreSQL such a query can also write one column in two cases, as in `WITH e AS (SELECT x AS X FROM e) SELECT x FROM e`. The run puts every name in quotes, so PostgreSQL would look for `"x"` where the CTE has `"X"`, and could take a column of a query around for it. The run now writes such a name in lower case, as PostgreSQL reads it. A name that the query puts in quotes and that has a capital letter stays as it is. So does a name that can be a column with a capital letter: a field of the model is written so, or the query only reads the name so.
 
   Some queries are read as before, every name of an entity as its table, because engines do not agree on a name in them or can take it for another one. For example:
 

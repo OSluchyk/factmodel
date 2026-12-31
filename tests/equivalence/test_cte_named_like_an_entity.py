@@ -498,20 +498,27 @@ def test_a_column_is_found_in_the_case_that_the_cte_gives_it(form: str, engine: 
 @pytest.mark.parametrize(
     ("sql", "bound"),
     [
-        # the field Id has its own case, any other name is in lower case
+        # a name in two cases is in lower case, and one in one case stays, unless it is the field n
         (
-            "WITH e AS (SELECT ID AS id, 1 AS Y FROM e) SELECT Id, y, 2 AS One FROM e",
-            'WITH "e" AS (SELECT "Id" AS "Id", 1 AS "y" FROM "s"."t" AS "e") '
-            'SELECT "Id", "y", 2 AS "One" FROM "e"',
+            "WITH e AS (SELECT N, 1 AS Y FROM e) SELECT y, 2 AS One FROM e",
+            'WITH "e" AS (SELECT "n", 1 AS "y" FROM "s"."t" AS "e") '
+            'SELECT "y", 2 AS "One" FROM "e"',
         ),
+        # the field Id has a capital letter: each name stays
         (
-            "WITH e AS (SELECT id FROM e) SELECT id FROM e",
-            'WITH "e" AS (SELECT "Id" FROM "s"."t" AS "e") SELECT "Id" FROM "e"',
+            "WITH e AS (SELECT Id AS id FROM e GROUP BY Id) SELECT id FROM e",
+            'WITH "e" AS (SELECT "Id" AS "id" FROM "s"."t" AS "e" GROUP BY "Id") '
+            'SELECT "id" FROM "e"',
+        ),
+        # Extra can be a column that the model does not name
+        (
+            "WITH e AS (SELECT * FROM e) SELECT SUM(Extra) AS extra FROM e",
+            'WITH "e" AS (SELECT * FROM "s"."t" AS "e") SELECT SUM("Extra") AS "extra" FROM "e"',
         ),
         # a list of columns, USING, and the names of a query that does not read the CTE
         (
-            "WITH e(Y) AS (SELECT id FROM e) SELECT y FROM e JOIN (SELECT 1 AS y) AS q USING (Y)",
-            'WITH "e"("y") AS (SELECT "Id" FROM "s"."t" AS "e") '
+            "WITH e(Y) AS (SELECT n FROM e) SELECT y FROM e JOIN (SELECT 1 AS y) AS q USING (Y)",
+            'WITH "e"("y") AS (SELECT "n" FROM "s"."t" AS "e") '
             'SELECT "y" FROM "e" JOIN (SELECT 1 AS "y") AS "q" USING ("y")',
         ),
         # the alias of a function is also the name of its column
@@ -561,7 +568,7 @@ def test_a_column_is_found_in_the_case_that_the_cte_gives_it(form: str, engine: 
     ],
 )
 def test_a_name_in_several_cases_gets_one_on_postgres(sql: str, bound: str) -> None:
-    fields = {"e": ["Id", "Two", "two"], "f": ["ID"]}
+    fields = {"e": ["Id", "Two", "two", "n"], "f": ["Y"]}
     tree = compare.bind(sql, {"e": "s.t", "f": "s.f"}, fields)
     plain = compare.bind(sql, {"e": "s.t"})
     assert compare.render(tree, "postgres") == bound
@@ -594,15 +601,13 @@ def test_a_name_in_several_cases_gets_one_on_postgres(sql: str, bound: str) -> N
         ),
     ],
 )
-@pytest.mark.parametrize("field", ["id", "Id"])
-def test_the_model_tells_the_case_of_a_column_of_a_table(field: str, sql: str, number: int) -> None:
-    fields = {"e": [field]}
+def test_a_field_in_lower_case_is_read_in_any_case(sql: str, number: int) -> None:
     with psycopg.connect(PG_DSN or "") as conn:  # never committed
-        conn.execute(f'CREATE TEMP TABLE t_e ("{field}" INTEGER)')
+        conn.execute("CREATE TEMP TABLE t_e (id INTEGER)")
         conn.execute("INSERT INTO t_e VALUES (1), (2), (3)")
         conn.execute("CREATE TEMP TABLE h AS SELECT 9 AS k")
-        conn.execute(f'CREATE TEMP TABLE g AS SELECT "{field}" FROM t_e LIMIT 2')
-        text = compare.render(compare.bind(sql, {"e": "pg_temp.t_e"}, fields), "postgres")
+        conn.execute("CREATE TEMP TABLE g AS SELECT id FROM t_e LIMIT 2")
+        text = compare.render(compare.bind(sql, {"e": "pg_temp.t_e"}, {"e": ["id"]}), "postgres")
         row = conn.execute(text).fetchone()
         conn.rollback()
     assert row == (number,)

@@ -231,8 +231,8 @@ def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
     reading without them, for a dialect that writes ``CONCAT`` as ``||``:
 
     - a bitwise operation that is an operand of a text join and begins neither the text nor an
-      index or the argument of a function, ``CONCAT(a, b & c)``: PostgreSQL reads the operators from the left
-      and takes it apart;
+      index or the argument of a function, ``CONCAT(a, b & c)``: PostgreSQL reads the operators
+      from the left and takes it apart;
     - ``&``, ``|``, ``<<`` or ``>>`` whose left operand is a text join, ``a || b & c``: DuckDB
       binds them tighter than ``||`` and takes the text join apart.
 

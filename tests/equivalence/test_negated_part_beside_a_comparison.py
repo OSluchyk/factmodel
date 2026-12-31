@@ -235,7 +235,8 @@ def _same(got: Any, want: Any) -> bool:
 
 @pytest.fixture(scope="module")
 def postgres() -> Iterator[Any]:
-    psycopg = pytest.importorskip("psycopg")
+    import psycopg
+
     with psycopg.connect(PG_DSN, autocommit=True) as connection:
         yield connection
 
@@ -255,7 +256,7 @@ def test_the_value_on_duckdb(name: str) -> None:
         assert _same(_value(connection, "duckdb", query, duckdb.Error), value)
 
 
-@pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN not set")
+@pytest.mark.skipif(PG_DSN is None, reason="needs FACT_PG_DSN")
 @pytest.mark.parametrize("name", ALL)
 def test_the_value_on_postgres(name: str, postgres: Any) -> None:
     import psycopg

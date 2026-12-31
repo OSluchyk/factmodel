@@ -1261,8 +1261,9 @@ def export(model: Model, layer_id: str) -> Export:
                             f"metric {measure.id}: required concept {cid} has no fixed value;"
                             " the query must set it"
                         )
-            filters[measure.id] = (entity.id, _predicates(layer, measure))
-            unwritten[measure.id] = [c for c, p in _applied(layer, measure) if _is_template(p)]
+            applied = _applied(layer, measure)
+            filters[measure.id] = (entity.id, [p for _, p in applied if not _is_template(p)])
+            unwritten[measure.id] = [cid for cid, p in applied if _is_template(p)]
             metrics.append(metric)
         if measures:
             if time_dim is None:
@@ -1361,20 +1362,19 @@ def _applied(layer: Layer, measure: Measure) -> list[tuple[str, str]]:
 
 
 def _predicates(layer: Layer, measure: Measure) -> list[str]:
-    """The conditions of ``_applied`` that the filter of the metric holds."""
-    return [predicate for _, predicate in _applied(layer, measure) if not _is_template(predicate)]
+    """The conditions of ``_applied``."""
+    return [predicate for _, predicate in _applied(layer, measure)]
 
 
-def _rows(layer: Layer, measure: Measure) -> list[str]:
-    """The conditions by which a formula finds its measures: those of ``_applied``, also one that
-    dbt reads as Jinja, so a measure that keeps suppressed rows never gives a formula that should
-    leave them out. ``applies`` on such a default filter says nothing new: every metric with that
-    default filter lost it."""
+def _without_a_repeat(layer: Layer, measure: Measure) -> Measure:
+    """The measure without its ``applies`` where that names a default filter it has already and
+    dbt reads the condition as Jinja: the metrics of that default filter lost it, with the key
+    and without."""
     if measure.applies in _default_filters(layer, measure):
         concept = next((c for c in layer.concepts or [] if c.id == measure.applies), None)
         if concept is not None and concept.predicate and _is_template(concept.predicate):
-            measure = measure.model_copy(update={"applies": None})
-    return [predicate for _, predicate in _applied(layer, measure)]
+            return measure.model_copy(update={"applies": None})
+    return measure
 
 
 def _lost_filter(layer: Layer, measure: Measure, out: Export) -> str | None:
@@ -1488,7 +1488,8 @@ def _over_metrics(
         read = {other.grain.entity, *entities_in(other.expression)}
         if other.aggregation in AGG and read == {grain}:
             known.setdefault(_call(_computed(other)), []).append(other)
-    filters = _rows(layer, measure)
+    filters = _predicates(layer, measure)
+    plain = _predicates(layer, _without_a_repeat(layer, measure))
     used: list[exp.Column] = []
 
     def metric(node: exp.Expr) -> str:
@@ -1496,7 +1497,9 @@ def _over_metrics(
         same = known.get(_call(node), [])
         if not same:
             raise _Refused(_no_measure(node, entity))
-        by_filter = [other for other in same if _rows(layer, other) == filters]
+        by_filter = [other for other in same if _predicates(layer, other) == filters] or [
+            other for other in same if _predicates(layer, _without_a_repeat(layer, other)) == plain
+        ]
         if not by_filter:
             included = (same[-1].suppressed == "include", measure.suppressed == "include")
             key = "applies" if included[0] == included[1] else "suppressed"

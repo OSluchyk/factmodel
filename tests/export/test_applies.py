@@ -285,7 +285,9 @@ def test_a_formula_reads_metrics_that_lost_the_same_default_filter(
     _parse(result, "qcew", tmp_path)
 
 
-def test_braces_beside_a_division_with_no_sure_form_leave_the_metrics_out(tmp_path: Path) -> None:
+def test_braces_beside_a_division_with_no_sure_form_are_named_only_under_applies(
+    tmp_path: Path,
+) -> None:
     predicate = "ROUND(qtrly.own_code / qtrly.qtr, 2) > 1 AND qtrly.area_fips <> '{{ area }}'"
 
     def layer(data: dict[str, Any]) -> None:
@@ -302,7 +304,7 @@ def test_braces_beside_a_division_with_no_sure_form_leave_the_metrics_out(tmp_pa
     assert set(_braces("disclosed", *named)) <= set(result.warnings)
 
 
-def test_a_formula_that_names_no_concept_of_the_layer_is_left_out_with_a_note(
+def test_a_formula_that_names_no_concept_of_the_layer_ends_in_no_error(
     tmp_path: Path,
 ) -> None:
     def layer(data: dict[str, Any]) -> None:
@@ -313,6 +315,18 @@ def test_a_formula_that_names_no_concept_of_the_layer_is_left_out_with_a_note(
 
     result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
     assert any("avg_weekly_wage: a formula, not exported" in w for w in result.warnings)
+
+
+def test_a_formula_with_a_note_still_reads_measures_that_keep_every_row(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed")["predicate"] = "qtrly.area_fips <> '{{ area }}'"
+        _find(data, "measures", "avg_weekly_wage")["applies"] = "disclosed"
+        for name in ("total_wages", "employment_avg"):
+            _find(data, "measures", name)["suppressed"] = "include"
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    assert "avg_weekly_wage" in _metrics(result)
+    assert _not_applied(result) == _braces("disclosed", "avg_weekly_wage", "employment_month3", OTY)
 
 
 def test_a_measure_that_keeps_suppressed_rows_has_no_note_and_gives_no_formula_of_others(

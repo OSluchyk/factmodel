@@ -323,6 +323,40 @@ class Hides(Made354):
         return None
 
 
+class Wraps(Made354):
+    """An error that gives the attributes of the one inside it."""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.__dict__["inside"], name)
+
+
+class Names(Made354):
+    """An error that names the attribute it does not have, and not itself."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AttributeError(f"no {name}", name=name)
+
+
+class Late(Made354):
+    """An error that fills its attribute when it is first asked for it."""
+
+    __slots__ = ("sqlstate",)
+
+    def __getattr__(self, name: str) -> Any:
+        if name != "sqlstate":
+            raise AttributeError(name)
+        self.sqlstate = "22012"
+        return self.sqlstate
+
+
+class Once(Made354):
+    """An error that gives its attribute one time."""
+
+    @property
+    def sqlstate(self) -> Any:
+        return self.states.pop()
+
+
 class Refuses(Made354):
     """An error that has the attribute and does not give it."""
 
@@ -413,6 +447,10 @@ def detail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Detail:
         (Fallback(sqlite_errorname="SQLITE_BUSY"), "SQLITE_BUSY"),
         (Computes(sqlstate="22012"), "SQLSTATE 22012 (a division by zero)"),
         (Hides(sqlite_errorname="SQLITE_BUSY"), "SQLITE_BUSY"),
+        (Wraps(inside=Made354(sqlite_errorname="SQLITE_BUSY")), "SQLITE_BUSY"),
+        (Wraps(inside=Made354()), "Wraps"),
+        (Names(sqlite_errorname="SQLITE_BUSY"), "SQLITE_BUSY"),
+        (Late(sqlite_errorname="SQLITE_BUSY"), "SQLSTATE 22012 (a division by zero)"),
         (Slot(sqlstate="22012"), "SQLSTATE 22012 (a division by zero)"),
         (type("Declared", (Made354,), {"sqlstate": None, "orig": None})(), "Declared"),
         # an attribute after the one that gives the code is not read
@@ -474,6 +512,20 @@ def test_an_error_that_cannot_be_read_leaves_the_detail_without_a_cause(
     error: BaseException, detail: Detail
 ) -> None:
     assert detail(error) == "consumer query failed"
+
+
+def test_an_attribute_is_read_once() -> None:
+    assert causes.cause(Once(states=["22012"])) == "SQLSTATE 22012 (a division by zero)"
+
+
+def test_an_interrupt_of_the_person_is_let_through() -> None:
+    class Interrupted(Made354):
+        @property
+        def sqlstate(self) -> str:
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        causes.cause(Interrupted())
 
 
 # --- the table of the specification -----------------------------------------------------------

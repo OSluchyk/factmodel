@@ -57,19 +57,19 @@ _ABSENT = object()
 
 
 def _attribute(error: BaseException, name: str) -> object:
-    """The attribute, or None when the error has none of this name. Raises when it cannot be read:
-    an attribute that the error or its class declares and that gives no value, or one that is
-    looked up by a method of the class which fails on something else."""
+    """The attribute, or None when the error has none of this name. A value that Python gives is
+    taken. Raises when there is none because the read failed: the error or its class declares the
+    attribute, or a method of the class that looks it up misses an attribute of another name."""
     declared = inspect.getattr_static(error, name, _ABSENT) is not _ABSENT
-    if declared:
-        object.__getattribute__(error, name)  # ``__getattr__`` would hide that this fails
     try:
-        return getattr(error, name)
+        value = getattr(error, name)
     except AttributeError as failed:
-        # Python names the object and the attribute that was not there
-        if not declared and failed.obj is error and failed.name == name:
-            return None
-        raise
+        if declared or failed.name != name:
+            raise
+        return None
+    if value is None and declared:
+        object.__getattribute__(error, name)  # raises when ``__getattr__`` hid a failed read
+    return value
 
 
 def _code(error: BaseException) -> str:

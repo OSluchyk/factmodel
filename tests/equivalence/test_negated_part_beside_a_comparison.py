@@ -176,6 +176,24 @@ CONTROLS: dict[str, tuple[str, Any, Any, Any]] = {
         [False, True],
         REFUSED,
     ),
+    "in a list comprehension beside and": (
+        _select("[x NOT IN (1) = item.flag AND item.flag FOR x IN [1, 5]]"),
+        REFUSED,
+        [False, True],
+        REFUSED,
+    ),
+    "between two in a list comprehension": (
+        _select("[item.flag = x NOT IN (1) = item.off FOR x IN [1, 5]]"),
+        REFUSED,
+        [True, False],
+        REFUSED,
+    ),
+    "beside and a quantifier": (
+        _select(f"{NOT_IN} = item.flag AND item.i = ANY(SELECT 2) >= item.off"),
+        REFUSED,
+        True,
+        True,
+    ),
     "like with an escape": (
         _select(f"({NOT_IN} = item.flag) IS NULL OR item.s LIKE 'a%' ESCAPE '!'"),
         1,

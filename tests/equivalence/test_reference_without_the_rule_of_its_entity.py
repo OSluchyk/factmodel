@@ -277,6 +277,12 @@ IN_FOUR_PARTS = {
     "SELECT COUNT(*) FROM {t}, c WHERE {t}.valid_to IS NULL",
     "beside a CTE that deletes": "WITH c AS (DELETE FROM x RETURNING y) SELECT COUNT(*) "
     "FROM {t}, c WHERE {t}.valid_to IS NULL",
+    "beside a function in a CTE": "WITH c AS (SELECT dbo.srv(1)) SELECT COUNT(*) FROM {t}, c "
+    "WHERE {t}.valid_to IS NULL",
+    "beside a CTE that names its columns": "WITH c(k) AS (SELECT visit.lake FROM visit) "
+    "SELECT COUNT(*) FROM {t}, c WHERE {t}.valid_to IS NULL",
+    "beside a function after APPLY": "SELECT COUNT(*) FROM {t} CROSS APPLY dwh(1) "
+    "WHERE {t}.valid_to IS NULL",
     "beside a table after APPLY": "SELECT COUNT(*) FROM {t} CROSS APPLY dwh AS a "
     "WHERE {t}.valid_to IS NULL",
     "into a table": "INSERT INTO srv SELECT {t}.sk FROM {t} WHERE {t}.valid_to IS NULL",
@@ -354,6 +360,8 @@ MAY_BE_ANOTHER = {
     "a table under a part of the name": "{t} JOIN visit AS dwh ON dwh.person_id = {t}.person_id "
     "WHERE {t}.valid_to IS NULL",
     "a table with a part as its name": "{t} JOIN dwh ON dwh.k = {t}.sk WHERE {t}.valid_to IS NULL",
+    "a table after APPLY": "{t} CROSS APPLY dwh WHERE {t}.valid_to IS NULL",
+    "a table in brackets after APPLY": "{t} CROSS APPLY (dwh) WHERE {t}.valid_to IS NULL",
     "a table after APPLY with a part as its name": "{t} CROSS APPLY x.dwh "
     "WHERE {t}.valid_to IS NULL",
     "a table after APPLY with the same last part": "{t} CROSS APPLY x.dim_person AS a "
@@ -399,7 +407,9 @@ def test_a_cte_with_a_column_named_like_a_part_leaves_the_field_unread(tmp_path:
     layer, model = _four_parts(tmp_path / "m", BY_RULE)
     rest = f"SELECT COUNT(*) FROM {FOUR} CROSS JOIN c WHERE {FOUR}.valid_to IS NULL"
     assert _asked(f"WITH c(k) AS (SELECT 1) {rest}", layer, model) == ((), ())
-    for cte in ("c(lake) AS (SELECT 1)", "c AS (SELECT visit.lake FROM visit)"):
+    selected = ("visit.lake", "(visit.lake)", "visit.a.b.c.lake")
+    named = [f"c AS (SELECT {field} FROM visit)" for field in selected]
+    for cte in ("c(lake) AS (SELECT 1)", *named):
         assert "person.valid_to" not in tracing.trace(f"WITH {cte} {rest}", layer, model).fields
 
 

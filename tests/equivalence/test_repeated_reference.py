@@ -485,7 +485,7 @@ def _repeats_of(root: Path, measure: tuple[str, str], text: str) -> tuple[str, .
 
 @pytest.fixture(scope="module")
 def copy(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    return chinook(tmp_path_factory.mktemp("distinct"))[0]
+    return chinook(tmp_path_factory.mktemp("behind"))[0]
 
 
 # the measure, and the text; a letter and a number only keep a name short
@@ -546,6 +546,14 @@ PASSED_ON = {
         _of("SUM(b) AS value", "WHERE b BETWEEN 0 AND 0"),
     ),
     "a LEFT JOIN of the later invoices": (SUM, _cte(f"{LJ} AND i.InvoiceId > 0")),
+    "a LEFT JOIN that meets no line the query keeps, known to stay stopped": (
+        SUM,
+        _cte(
+            f"{LJ} AND i.BillingCountry = 'B'",
+            columns="i.Total AS b, i.BillingCountry AS c",
+        )
+        + " WHERE c = 'A'",
+    ),
     "a LEFT JOIN that meets no line, known to stay stopped": (
         SUM,
         _cte(f"{LJ} AND l.InvoiceId IS NULL"),
@@ -955,6 +963,19 @@ NOT_ONLY_REPEATED |= {
         f"limit C1: the parameter {name}": (SUM, _cte(f"{J} WHERE l.UnitPrice > {name}"))
         for name in [":p", "?", "@p", "$1"]
     },
+    "a parameter in an argument the parser leaves out": (
+        SUM,
+        _cte(f"{J} WHERE i.BillingCountry = uuid(:p)"),
+    ),
+    "limit: another operator": (SUM, f"{X} SELECT SUM(b) % 7 AS value FROM x"),
+    "limit: a join in parentheses": (
+        SUM,
+        _cte(
+            "FROM invoice AS i JOIN (invoice_line AS l JOIN track AS t ON t.TrackId = l.TrackId) "
+            "ON l.InvoiceId = i.InvoiceId"
+        ),
+    ),
+    "a number with a sign as a condition": (SUM, _cte(f"{J} WHERE -1")),
     "a sum of an avg measure": (AVG, f"{X} SELECT SUM(b) AS value FROM x"),
     "limit L11": (SUM, f"{X} SELECT SUM(b) AS value FROM x WHERE line > 0"),
 }
@@ -1047,6 +1068,19 @@ WITH_DISTINCT = {
         SUM,
         f"WITH x AS (SELECT i.Total AS b, some_function(DISTINCT l.TrackId) AS q {J}) "
         "SELECT SUM(b) AS value FROM x",
+    ),
+    **{
+        f"a distinct value the parser leaves out: {call}": (
+            (),
+            SUM,
+            f"{X} SELECT SUM(b) AS value, {call} AS o FROM x",
+        )
+        for call in ["UUID(DISTINCT p)", "HEX(p, DISTINCT p)", "MOD(1, 2, DISTINCT p)"]
+    },
+    "GROUP BY DISTINCT is no such word": (
+        FLAG,
+        SUM,
+        f"{X} SELECT country, SUM(b) AS value FROM x GROUP BY DISTINCT ROLLUP (country)",
     ),
     "DISTINCT in a nested query": (
         (),
@@ -1165,6 +1199,27 @@ def test_a_second_relationship_may_keep_one_line(
     assert _repeats_of(root, SUM, _cte(J)) == FLAG
     assert _repeats_of(root, SUM, _cte(f"{J} AND {more}")) == ()
     assert _repeats_of(root, SUM, _cte(f"{J} WHERE {more}")) == ()
+
+
+def test_a_chain_of_one_to_one_joins_is_known_to_stay_stopped(tmp_path: Path) -> None:
+    """One track for each invoice and one line for each track keep one row, which no key says."""
+    root, _ = chinook(tmp_path)
+
+    def track(doc: dict[str, Any]) -> None:
+        field = {"name": "InvoiceId", "type": "INTEGER", "nullable": True, "meaning": "x"}
+        doc["fields"].append(field)
+        join = {"key": "of-invoice", "to": "invoice", "join": "track.InvoiceId = invoice.InvoiceId"}
+        join |= {"meaning": "x", "mechanism": "declared_fk", "cardinality": "one_to_one"}
+        doc["relationships"].append(join | {"evidence": ["ev-invoice-to-customer"]})
+
+    def line(doc: dict[str, Any]) -> None:
+        (join,) = (r for r in doc["relationships"] if r["to"] == "track")
+        join["cardinality"] = "one_to_one"
+
+    _change(root, "track", track)
+    _change(root, "invoice_line", line)
+    joined = f"{J} JOIN track AS t ON t.TrackId = l.TrackId"
+    assert _repeats_of(root, SUM, _cte(joined)) == FLAG
 
 
 def test_a_join_of_unknown_cardinality_that_reaches_a_key(tmp_path: Path) -> None:
@@ -1325,6 +1380,7 @@ EVIDENCE = "ev-invoice_line-to-invoice"
 NEW_FORMS = {
     "T1": f"WITH x AS (SELECT i.Total AS b, l.UnitPrice AS v {JOINED}) SELECT SUM(b) AS value "
     "FROM x",
+    "T3": f"SELECT SUM(x.b) AS value FROM (SELECT i.Total AS b {JOINED}) AS x",
 }
 
 

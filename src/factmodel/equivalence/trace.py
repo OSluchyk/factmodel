@@ -37,7 +37,7 @@ from factmodel.core import derived, fan_out, roles
 from factmodel.equivalence import by_role, in_full
 from factmodel.equivalence.by_role import spelled
 from factmodel.equivalence.comments import uncommented
-from factmodel.equivalence.flat import CannotTell, Condition, Flat, tests
+from factmodel.equivalence.flat import CannotTell, Condition, Flat, is_whole, tests
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model import joins as join_text
 from factmodel.model.loader import Model
@@ -2157,8 +2157,9 @@ def _trace(
     repeats = {*_repeated(scopes, resolver, names, layer, model)}
     # a text too deep to be read written flat keeps its result
     with contextlib.suppress(RecursionError):
-        if scopes:
-            repeats |= _repeated_behind(scopes[-1], names, layer, model)
+        behind = _repeated_behind(scopes[-1], names, layer, model) if scopes else set()
+        if not behind <= repeats and is_whole(sql):
+            repeats |= behind
     dropped = _dropped(scopes, resolver, names, layer, model)
     unpicked: tuple[str, ...] = ()
     unverified: tuple[str, ...] = ()

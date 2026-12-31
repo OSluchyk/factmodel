@@ -8,7 +8,9 @@ not show raises ``CannotTell``, and the caller keeps the result it has without t
 
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from typing import Any
 
+import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import Scope
 
@@ -22,10 +24,34 @@ _JOIN = {"this", "on", "side", "kind"}
 _KINDS = {"", "INNER", "CROSS", "OUTER"}
 # nodes one column may hold when it is written out: a CTE that names a column twice doubles it
 _WIDEST = 3000
+_ASKED = (exp.Distinct, exp.Parameter, exp.Placeholder, exp.Query, exp.Window)
 
 
 class CannotTell(Exception):
     """The text does not show what a part of the query reads."""
+
+
+class _Whole(sqlglot.Dialect):
+    """The dialect the check reads, with an error where a call loses an argument: the parser
+    leaves out what a function it knows does not take, as in ``UUID(DISTINCT x)``."""
+
+    class Parser(sqlglot.Parser):
+        def validate_expression(self, expression: Any, args: list[Any] | None = None) -> Any:
+            kept = {id(n) for n in expression.walk()} if args else set()
+            for arg in args or ():
+                if isinstance(arg, exp.Expr) and id(arg) not in kept and arg.find(*_ASKED):
+                    raise CannotTell
+            return super().validate_expression(expression, args)
+
+
+def is_whole(sql: str) -> bool:
+    """Whether the tree of a text that parses holds each part that ``plain`` and the check of a
+    parameter ask for."""
+    try:
+        sqlglot.parse_one(sql, dialect=_Whole)
+    except CannotTell:
+        return False
+    return True
 
 
 @dataclass(frozen=True)

@@ -92,6 +92,8 @@ class Trace:
     outside_layer: tuple[str, ...] = ()
     unknown_tables: int = 0
     unresolved: int = 0
+    # tables whose last part is that of an entity, while their whole name is that of none (D-081)
+    unattributed: int = 0
 
     @property
     def joins(self) -> tuple[str, ...]:
@@ -141,13 +143,14 @@ def join_form(ref: str, model: Model) -> str:
 class _Table:
     """A table a query names. ``name`` is what it is called when the query runs: a name with no
     schema that is an entity id stands for the physical name of that entity, as ``bind`` writes
-    it; any other name runs as written. ``entity`` is what the trace reads it as, by the last
-    part of the name. It is ``known`` when it may be the table of that entity: ``raw.visit``
+    it; any other name runs as written. ``entity`` is what the trace reads it as (``_entity``).
+    It is ``known`` when it may be the table of that entity: ``raw.visit``
     reads as the entity ``visit``, which may stand for another table. It is ``sure`` when it can
     be no other table: ``raw.visit`` may be that of ``visit`` where the physical name of the
     entity has no schema, and it is not sure there. ``in_role``: the query says how it reads the
     table, in the role that ``entity`` names, or in the current-row rule of one where ``entity``
-    is None. So it is the table of no other entity of the layer."""
+    is None. So it is the table of no other entity of the layer. ``not_of`` is the entity that the
+    last part of the name is of, where the whole name can not be its table, nor that of another."""
 
     name: str
     entity: str | None
@@ -155,6 +158,7 @@ class _Table:
     known: bool
     sure: bool
     in_role: bool = False
+    not_of: str | None = None
 
 
 def _same_table(name: str, other: str) -> bool:
@@ -162,6 +166,12 @@ def _same_table(name: str, other: str) -> bool:
     ``visit`` may be ``main.visit`` and ``raw.visit`` is not."""
     parts = zip(reversed(name.lower().split(".")), reversed(other.lower().split(".")), strict=False)
     return all(a == b for a, b in parts)
+
+
+def _said(node: exp.Table) -> _Table | None:
+    """What a table that got another name is in the query."""
+    said = node.meta.get(by_role.SAID, node.meta.get(by_role.READ))
+    return said if isinstance(said, _Table) else None
 
 
 @dataclass
@@ -172,7 +182,8 @@ class _Names:
     fields: dict[str, dict[str, str]]
     schema: dict[str, object]
     physical: dict[str, str]  # entity id -> its physical name
-    in_full: bool = False  # a table is looked up by its whole name before the last part of it
+    own: dict[str, str]  # the same without the roles of a layer
+    in_full: bool = False  # what only the check of D-075 does with a name (``_entity``)
 
     @classmethod
     def of(cls, model: Model, in_full: bool = False) -> "_Names":
@@ -200,6 +211,7 @@ class _Names:
             fields,
             schema,
             {e: x.physical_name for e, x in model.entities.items()},
+            {e: x.physical_name for e, x in model.entities.items() if model.origin(e) == e},
             in_full,
         )
 
@@ -215,8 +227,8 @@ class _Names:
 
     def named(self, node: exp.Table) -> _Table:
         """What the query names a table, whatever it reads it for."""
-        said = node.meta.get(by_role.SAID)
-        if isinstance(said, _Table):
+        said = _said(node)
+        if said is not None:
             return said
         name = node.name.lower()
         entity = self._entity(node)
@@ -225,7 +237,8 @@ class _Names:
         written = ".".join(part.name.lower() for part in node.parts)
         known = entity is not None and _same_table(written, self.physical[entity])
         sure = entity is not None and known and self._no_other(written, entity)
-        return _Table(written, entity, by_id=False, known=known, sure=sure)
+        not_of = self.entities.get(name) if entity is None and not self.in_full else None
+        return _Table(written, entity, by_id=False, known=known, sure=sure, not_of=not_of)
 
     def _no_other(self, written: str, entity: str) -> bool:
         """Whether a name that may be the table of ``entity`` can be no other table. It is the
@@ -237,17 +250,24 @@ class _Names:
         return not longer and not any(_same_table(written, p) for p in others)
 
     def entity_of(self, node: exp.Table) -> str | None:
-        """The entity whose id, or whose physical name, is the last part of the name the query
-        gives the table. ``in_full``: the one entity whose physical name the whole name may be
-        comes first."""
-        said = node.meta.get(by_role.SAID)
-        return said.entity if isinstance(said, _Table) else self._entity(node)
+        """The entity whose table the query names."""
+        said = _said(node)
+        return said.entity if said is not None else self._entity(node)
 
     def _entity(self, node: exp.Table) -> str | None:
+        """The entity a table is of, by the whole name the query gives it (D-081): the one with
+        that id, else the one whose physical name it may be. Where it may be that of several, the
+        last part decides. A name with a schema that is that of no entity is of none. ``in_full``:
+        it is still that of its last part, which ``known`` says is not so, and one of several
+        that has exactly this name comes first."""
         name = node.name.lower()
         by_last_part = self.entities.get(name)
         if not self.in_full:
-            return by_last_part
+            if not node.db:
+                return by_last_part
+            written = ".".join(part.name for part in node.parts)
+            fits = [e for e, own in self.own.items() if _same_table(written, own)]
+            return fits[0] if len(fits) == 1 else by_last_part if fits else None
         if by_last_part is not None and by_last_part.lower() == name and not node.db:
             return by_last_part  # an entity id
         written = ".".join(part.name.lower() for part in node.parts)
@@ -275,6 +295,8 @@ class _Names:
     def read_as(self, node: exp.Table) -> str | None:
         """The entity of a table, or the name in the query for one that is known to be of none."""
         table = self.named(node)
+        if not self.in_full:
+            return table.name if table.not_of else table.entity
         return table.entity if table.known else table.name
 
     def is_table_of(self, node: exp.Table, entity: str) -> bool:
@@ -1447,6 +1469,49 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
+def _name_by_entity(tree: exp.Expr, names: _Names, taken: set[str]) -> None:
+    """Give each table that is not read by the last part of its name the id of its entity in that
+    place, or a name of no entity, so that every reader of ``tree`` takes it for what it is. Its
+    alias stays, and is the last part where it has none. The schema stays too: such a name is
+    never that of a CTE. ``taken`` holds the names a layer reads its entities by."""
+    moved: dict[int, tuple[exp.Table, _Table]] = {}
+    for table in tree.find_all(exp.Table):
+        read = names.named(table)
+        if table.db and read.entity != names.entities.get(table.name):
+            moved[id(table)] = (table, read)
+    in_full.tell_apart(tree, in_full.Tables(names.full_name, names.may_have), set(moved))
+    used = {ident.name for ident in tree.find_all(exp.Identifier)} | set(names.entities)
+    fresh = by_role.fresh_names(used | {name.lower() for name in taken})
+    of_none: dict[str, str] = {}  # one name for each last part: the unknown tables are counted so
+    for table, read in moved.values():
+        name = table.name
+        if not table.alias:
+            alias = table.args.get("alias") or exp.TableAlias()
+            alias.set("this", exp.to_identifier(name))
+            table.set("alias", alias)
+        if read.entity is None and name not in of_none:
+            of_none[name] = fresh(name)
+        table.set("this", exp.to_identifier((read.entity or of_none[name]).lower()))
+        table.meta[by_role.READ] = read
+
+
+def _not_attributed(
+    layer: Layer, model: Model, ruled: Iterable[LayerEntity], tables: Iterable[_Table]
+) -> tuple[set[str], set[str]]:
+    """What is not known of an entity whose rows a join picks, and of a role that its rule picks
+    the rows of, where the reference names a table that only shares the last part of its name
+    (D-081): '<join>: <why>' and '<role>: <why>'."""
+    of = {t.not_of for t in tables} - {None}
+    why = "the reference names a table the trace cannot attribute: only its last part is that of"
+    picks = set()
+    for entity in picked_entities(layer):
+        if model.origin(entity) in of:
+            refs = fan_out.joins_to(model, layer, entity)
+            picks.add(f"{refs[0] if len(refs) == 1 else entity}: {why} {model.origin(entity)}")
+    rules = {f"{e.name}: {why} {e.entity}" for e in ruled if e.entity in of}
+    return picks, rules
+
+
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``, each entity by the name the layer reads it by. SQL that
     does not parse gives ``parsed=False``."""
@@ -1485,7 +1550,9 @@ def _trace(
     unnamed: tuple[str, ...] = ()
     if by_id:
         in_full.shorten(tree, in_full.Tables(said.full_name, said.may_have))
-    read_as = said.read_as if by_id else said.entity_of
+    else:
+        _name_by_entity(tree, said, {e.name for e in written.entities})
+    read_as = said.read_as
     by_role.mark_rules(tree, written, said.entity_of, said.is_table_of, read_as)
     if written.reads_by_role:
         unnamed = by_role.bind(tree, written, said.entity_of, said.named)
@@ -1586,6 +1653,7 @@ def _trace(
     measures = [m.id for m in layer.measures or [] if _measure_used(m, used, aggs, names)]
     repeated = _repeated(scopes, resolver, names, layer, model)
     dropped = _dropped(scopes, resolver, names, layer, model)
+    lost = {names.table(t) for t in _not_followed(qualified, every, scopes)}
     unpicked: tuple[str, ...] = ()
     unverified: tuple[str, ...] = ()
     no_rule: tuple[str, ...] = ()
@@ -1596,7 +1664,6 @@ def _trace(
         unverified, rule_unverified = _nothing_read(layer, model), _role_not_read(ruled)
     elif ruled or picked_entities(layer):
         conditions = by_role.Conditions(qualified, every, scopes, resolver)
-        lost = {names.table(t) for t in _not_followed(qualified, every, scopes)}
         joins = (set(as_declared), set(otherwise))
         unpicked, unverified = _picked(
             layer,
@@ -1615,6 +1682,8 @@ def _trace(
         rule_unverified += tuple(f"{e.name}: {by_role.HIDDEN}" for e in hidden)
         if by_id:
             rule_unverified += _described_twice(ruled, files, layer, named | lost)
+    of_none = {t for t in named | lost if t.not_of is not None}
+    picks, by_rule = _not_attributed(layer, model, ruled, of_none) if every else (set(), set())
     # an entity the layer reads in roles only is read by none of them, not outside the layer
     outside = tables - layer_entities - {e.entity for e in written.entities}
     return Trace(
@@ -1629,13 +1698,14 @@ def _trace(
         repeated=repeated,
         dropped=dropped,
         unpicked=unpicked,
-        unverified=unverified,
+        unverified=tuple(sorted({*unverified, *picks})),
         no_role=tuple(_roles_of(written, entity) for entity in unnamed),
         no_rule=no_rule,
-        rule_unverified=tuple(sorted(rule_unverified)),
+        rule_unverified=tuple(sorted([*rule_unverified, *by_rule])),
         outside_layer=tuple(sorted(outside)),
         unknown_tables=len(unknown),
         unresolved=unresolved,
+        unattributed=len(of_none),
     )
 
 
@@ -1869,7 +1939,7 @@ def coverage(
                 passing_no_row=sum(1 for o, _, none_read in using if o == "pass" and none_read),
             )
         )
-    unresolved = sum(1 for _, t in rows if not t.parsed or t.unresolved)
+    unresolved = sum(1 for _, t in rows if not t.parsed or t.unresolved or t.unattributed)
     return Coverage(tuple(elements), unresolved)
 
 

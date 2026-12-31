@@ -97,5 +97,6 @@ The records were curated once, for the first public release; the development his
 | [D-073](D-073-a-model-that-lacks-a-file-is-not-used.md) | A command that uses the model stops when a file of it does not load or repeats an ID | accepted | 2026-12-29 |
 | [D-074](D-074-one-to-one-against-its-own-counts.md) | A one_to_one relationship is held against its own counts | accepted | 2026-12-28 |
 | [D-075](D-075-a-reference-applies-the-rule-of-an-entity-with-no-role.md) | A reference applies the current-row rule of an entity with no role too | accepted | 2026-12-28 |
+| [D-081](D-081-the-whole-name-says-which-entity-a-table-is.md) | The whole name of a table says which entity a reference reads | accepted | 2026-12-31 |
 
 D-003 and D-008 were withdrawn before the first release.

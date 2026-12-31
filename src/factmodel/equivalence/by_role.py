@@ -31,6 +31,8 @@ from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model.types import Layer, LayerEntity
 
 SAID = "factmodel_said"  # on a table that ``bind`` renamed: what the query names it
+READ = "factmodel_read"  # on a table that got the id of its entity as its name: the same
+CALLED = "factmodel_called"  # on a table that got an alias nothing else has: its name before
 IN_A_RULE = "factmodel_rule"  # on a table that stands in the current-row rule of an entity
 ROW = "row_of_the_role"  # stands for the table a rule is about, in the text of a condition
 # a column under one of these can decide which rows a query reads or what it makes of them
@@ -133,7 +135,8 @@ def bind(
         listed = items.get(entity or "", [])
         role = None
         if not (ruled := IN_A_RULE in table.meta):
-            role = next((item for item in listed if item.name == alias), None)
+            called = table.meta.get(CALLED, alias)
+            role = next((item for item in listed if item.name == called), None)
             if role is None and len(listed) == 1:
                 role = listed[0]
         if role is not None and role.role is None and table.name == role.entity:

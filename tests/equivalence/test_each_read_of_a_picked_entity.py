@@ -15,6 +15,7 @@ from tests.equivalence.test_reference_without_its_picking_join import (
     BY_STATE,
     DECLARED,
     NO_DATES,
+    OF_NONE,
     OTHERWISE,
     STAGING,
     _asks,
@@ -583,19 +584,19 @@ def test_a_table_that_may_be_another_is_not_called_alone(tmp_path: Path) -> None
     root = _model(tmp_path)
     _change(root, PERSON, lambda d: d.update(physical_name="hr.people"))
     beside = f"SELECT COUNT(*) FROM {JOINED}, hr.person AS p"
-    assert _traced(root, beside) == ((), (OTHERWISE,))
+    assert _traced(root, beside) == ((), (OF_NONE,))
     assert _traced(root, beside.replace("hr.person", "hr.people")) == ((AGAIN,), ())
 
 
 @pytest.mark.parametrize(
-    ("own", "other", "written", "sure"),
+    ("own", "other", "written", "said"),
     [
         ("person", "raw.person", "person", True),
         ("person", "raw.person", "raw.person", False),
         ("person", "raw.person", "stage.person", False),
         ("person", None, "main.person", False),
         ("main.person", "raw.person", "main.person", True),
-        ("main.person", "raw.person", "raw.person", False),
+        ("main.person", "raw.person", "raw.person", None),  # that of the other alone (D-081)
         ("main.person", "person", "main.person", True),
         ("main.person", "main.person", "main.person", False),
         ("db.main.person", "raw.person", "main.person", True),
@@ -606,7 +607,7 @@ def test_a_table_that_may_be_another_is_not_called_alone(tmp_path: Path) -> None
     ],
 )
 def test_only_a_table_that_can_be_no_other_is_called_alone(
-    own: str, other: str | None, written: str, sure: bool, tmp_path: Path
+    own: str, other: str | None, written: str, said: bool | None, tmp_path: Path
 ) -> None:
     """A staging table may have the name of the entity in another schema."""
     root = _model(tmp_path)
@@ -616,7 +617,8 @@ def test_only_a_table_that_can_be_no_other_is_called_alone(
         staged |= {"id": "raw_person", "physical_name": other}
         _write(root, "physical/entities/raw_person.yaml", staged)
     beside = f"SELECT COUNT(*) FROM {JOINED} WHERE EXISTS (SELECT 1 FROM {written} AS p)"
-    assert _traced(root, beside) == (((AGAIN,), ()) if sure else ((), (OTHERWISE,)))
+    answers = {True: ((AGAIN,), ()), False: ((), (OTHERWISE,)), None: ((), ())}
+    assert _traced(root, beside) == answers[said]
 
 
 @pytest.mark.parametrize(("table", "said"), [("visit", OTHERWISE), ("clinic", STAGING)])

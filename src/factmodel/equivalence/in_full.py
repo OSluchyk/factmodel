@@ -5,6 +5,9 @@ another table nearer to the field: ``raw.person``, an alias or a CTE ``person``.
 first finds the table of each field, and then gives each table that a field names with its schema
 an alias that nothing else in the query has. A field that may be of two tables is of none after
 that, so what the query does with it is not known. One whose table is not found stays as it is.
+
+``tell_apart`` does less, for a query whose tables keep the names they are read by: it changes only
+the fields that name their table in full, and the names that would lead to another table.
 """
 
 from collections import Counter
@@ -13,7 +16,7 @@ from dataclasses import dataclass
 
 from sqlglot import exp
 
-from factmodel.equivalence.by_role import cte_of, fresh_names, selects_around
+from factmodel.equivalence.by_role import CALLED, cte_of, fresh_names, selects_around
 
 
 @dataclass(frozen=True)
@@ -50,18 +53,61 @@ def shorten(tree: exp.Expr, tables: Tables) -> None:
             table.set("alias", exp.TableAlias(this=exp.to_identifier(aliases[id(table)])))
     for column, found in fields:
         alias = fresh("unknown") if found.table is None else aliases.get(id(found.table))
-        if alias is None:
-            continue
-        name, *path = [part.copy() for part in column.parts[found.size :]]
-        written: exp.Expr = exp.Column(this=name, table=exp.to_identifier(alias))
-        for part in path:
-            written = exp.Dot(this=written, expression=part)
-        column.replace(written)
+        if alias is not None:
+            _write(column, found.size, alias)
     # a CTE that nothing reads is not the table of its name
     read = {id(cte_of(table)) for table in tree.find_all(exp.Table)}
     for cte in tree.find_all(exp.CTE):
         if id(cte) not in read:
             cte.args["alias"].set("this", exp.to_identifier(fresh(cte.alias)))
+
+
+def tell_apart(tree: exp.Expr, tables: Tables, moved: set[int]) -> None:
+    """Write each field of ``tree`` that names its table with its schema by the name of that table
+    alone, in place. Where that name would lead to another table, the table gets an alias of its
+    own: a nearer table has the name, or one beside it in the same FROM, if one of the two is among
+    ``moved``, the tables, by ``id``, that are not read by the last part of their names."""
+    fields = [
+        (column, found.table, found.size)
+        for column in tree.find_all(exp.Column)
+        if (found := _table_of(column, tables)) is not None and found.table is not None
+    ]
+    apart = [t for c, t, size in fields if size > 1 and not t.alias and _nearest(c, t) is not t]
+    for select in tree.find_all(exp.Select) if moved else ():
+        sources = list(_sources(select))
+        times = Counter(source.alias_or_name for source in sources)
+        shared = {s.alias_or_name for s in sources if id(s) in moved and times[s.alias_or_name] > 1}
+        apart += [t for t in _base(sources) if not t.alias and t.name in shared]
+    fresh = fresh_names({ident.name for ident in tree.find_all(exp.Identifier)})
+    aliases: dict[int, str] = {}
+    for table in apart:
+        if id(table) not in aliases:
+            aliases[id(table)] = fresh(table.name)
+            table.meta[CALLED] = table.name
+            table.set("alias", exp.TableAlias(this=exp.to_identifier(aliases[id(table)])))
+    for column, table, size in fields:
+        if id(table) in aliases:
+            _write(column, size, aliases[id(table)])
+        elif size > 1 and not table.alias:
+            _write(column, size, table.name)
+
+
+def _nearest(column: exp.Column, table: exp.Table) -> exp.Expr | None:
+    """What the name of ``table`` alone stands for at a field; None for two tables."""
+    for select in selects_around(column):
+        named = [s for s in _sources(select) if s.alias_or_name == table.name]
+        if named:
+            return named[0] if len(named) == 1 else None
+    return None
+
+
+def _write(column: exp.Column, size: int, alias: str) -> None:
+    """The field under the name ``alias`` for the first ``size`` parts, which name its table."""
+    name, *path = [part.copy() for part in column.parts[size:]]
+    written: exp.Expr = exp.Column(this=name, table=exp.to_identifier(alias))
+    for part in path:
+        written = exp.Dot(this=written, expression=part)
+    column.replace(written)
 
 
 def _base(sources: list[exp.Expr]) -> list[exp.Table]:

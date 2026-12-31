@@ -58,6 +58,10 @@ STAGING = (
 NOT_READ = (
     f"{AS_OF}: the trace cannot read the reference, so it does not know whether person is read"
 )
+OF_NONE = (
+    f"{AS_OF}: the reference names a table the trace cannot attribute: only its last part is that "
+    "of person"
+)
 NOT_FOLLOWED = f"{AS_OF}: the reference names person in a part the trace does not follow"
 BY_STATE = "SELECT person.state, SUM(visit.amount) FROM {} GROUP BY person.state"
 SWAPPED = RANGE.replace("visit.day >= person.valid_from", "person.valid_from <= visit.day")
@@ -335,18 +339,13 @@ def _encounters(root: Path, url: str, other: str = "main.raw_encounter") -> None
 def test_a_table_of_the_other_end_under_the_id_of_another_entity_is_no_error(
     tmp_path: Path, url: str
 ) -> None:
-    """A reference may name a table by its physical name. The trace reads the last part as an
-    entity id first, so the table of ``visit`` reads as ``encounter``: the join is there, and a
-    right reference is not stopped."""
+    """A reference may name a table by its physical name. The whole name is that of ``visit``
+    alone, though its last part is the id of ``encounter``: the join is there (D-081)."""
     root = _model(tmp_path)
     _encounters(root, url)
     query = BY_STATE.format(f"main.encounter AS visit JOIN person ON {RANGE}")
     assert _rows(url, query) == OF_THE_DAY
-    why = (
-        f"{AS_OF}: person is read, and the reference names a table that visit and another entity "
-        "describe"
-    )
-    assert _traced(root, query) == ((), (why,))
+    assert _traced(root, query) == ((), ())
     _asks(root, "asked", query)
     result = _run(root, url)
     assert {i.outcome for i in result.items} == {"pass"} and result.proven()
@@ -379,8 +378,8 @@ def test_the_table_of_a_picked_entity_under_the_id_of_another_is_named(tmp_path:
         assert _traced(root, f"SELECT COUNT(*) FROM {name}") == ((), (why,))
     assert _traced(root, "SELECT COUNT(*) FROM sales.people") == ((), ())
     assert _traced(root, "SELECT COUNT(*) FROM person") == ((ALONE,), ())
-    # the id in a schema that is not the one of its table: not known to be read
-    assert _traced(root, "SELECT COUNT(*) FROM hr.person") == ((), (STAGING,))
+    # the id in a schema that is not the one of its table: the table of no entity (D-081)
+    assert _traced(root, "SELECT COUNT(*) FROM hr.person") == ((), (OF_NONE,))
     _change(
         root,
         LAYER,

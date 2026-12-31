@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
 from sqlglot.errors import ParseError
 
 from factmodel.core import fan_out, roles
@@ -109,6 +109,20 @@ SWAP = {"many_to_one": False, "one_to_one": False, "one_to_many": True}
 def _extension(spec: Spec, data: dict[str, Any]) -> list[dict[str, str]]:
     payload = data if spec.vendor == VENDOR else {VENDOR: data}
     return [{"vendor_name": spec.vendor, "data": json.dumps(payload, sort_keys=True)}]
+
+
+def _aggregate(aggregation: str, expression: str) -> str:
+    """The expression inside its aggregate. The semicolons at its end are left out, and the
+    closing parenthesis stands on a line of its own, so that a line comment does not take it.
+    With the aggregation ``none`` nothing stands around the text, and it stays as it is."""
+    text = expression.strip()
+    if aggregation != "none":
+        tokens = sqlglot.tokenize(text)
+        while tokens[-1].token_type == TokenType.SEMICOLON:
+            at = tokens.pop().start
+            text = f"{text[:at]} {text[at + 1 :]}"  # a comment after it stays
+        text += "\n"
+    return AGGREGATE[aggregation].format(text)
 
 
 def _render(tree: exp.Expr, dialects: list[str], spec: Spec) -> list[dict[str, str]]:
@@ -336,8 +350,7 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
     }
     metrics = []
     for measure in layer.measures or []:
-        expression = AGGREGATE[measure.aggregation].format(measure.expression.strip())
-        tree = sqlglot.parse_one(expression)
+        tree = sqlglot.parse_one(_aggregate(measure.aggregation, measure.expression))
         rendered = _render(tree, dialects, spec)
         extra: dict[str, Any] = {"aggregation": measure.aggregation}
         extra["grain"] = {"entity": measure.grain.entity, "fields": list(measure.grain.fields)}

@@ -901,16 +901,9 @@ def parse_named_key(text: str) -> tuple[str, tuple[str, ...]]:
     return table.strip(), fields
 
 
-def measure_named_keys(
-    snap: Snapshot, session: Session, named: Sequence[tuple[str, Sequence[str]]]
-) -> list[NamedKey]:
-    """Row count, rows without a null and distinct combinations of every named column list.
-
-    Two queries per list, whatever its length. The table and every column must be in the
-    snapshot; a type class that cannot carry a key is not refused, because the person named it.
-    """
+def check_named_keys(snap: Snapshot, named: Sequence[tuple[str, Sequence[str]]]) -> None:
+    """Refuse a named key whose table or column is not in the snapshot, before any query runs."""
     tables = {o.name: o for o in _tables(snap)}
-    out: list[NamedKey] = []
     for table, fields in named:
         obj = tables.get(table)
         if obj is None:
@@ -919,9 +912,22 @@ def measure_named_keys(
         missing = [f for f in fields if f not in known]
         if missing:
             raise ValueError(f"--key: {table} has no column {', '.join(missing)}")
+
+
+def measure_named_keys(
+    session: Session, named: Sequence[tuple[str, Sequence[str]]]
+) -> list[NamedKey]:
+    """Row count, rows without a null and distinct combinations of every named column list.
+
+    Two queries per list, whatever its length. The table and every column are in the
+    snapshot (``check_named_keys``); a type class that cannot carry a key is not refused,
+    because the person named it.
+    """
+    out: list[NamedKey] = []
+    for table, fields in named:
         key_id = "-".join(slug(f) for f in fields)
-        rows = session.one(f"rows-{slug(table)}", build.row_count(obj.name))
-        got = session.one(f"named-{slug(table)}-{key_id}", pair_stats(obj.name, list(fields)))
+        rows = session.one(f"rows-{slug(table)}", build.row_count(table))
+        got = session.one(f"named-{slug(table)}-{key_id}", pair_stats(table, list(fields)))
         if rows is None or got is None:
             continue
         out.append(

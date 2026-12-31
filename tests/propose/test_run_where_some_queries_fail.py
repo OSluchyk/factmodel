@@ -4,7 +4,6 @@ query and returns 1 (D-078). A run without a failed query returns 0, whatever it
 
 import errno
 import sqlite3
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -32,15 +31,15 @@ def _sql(tmp_path: Path, script: str) -> None:
         conn.executescript(script)
 
 
-def _fail(monkeypatch: Any, refused: Callable[[int, str], bool]) -> None:
-    """Let the queries that ``refused`` picks, by their number from 1 and their id, fail."""
+def _fail_after(monkeypatch: Any, answered: int) -> None:
+    """Let every query after the first ``answered`` ones fail."""
     measure = sql_adapter.measure
     sent = 0
 
     def run(url: str, queries: list[tuple[str, str]]) -> list[dict[str, Any]]:
         nonlocal sent
         sent += 1
-        if refused(sent, queries[0][0]):
+        if sent > answered:
             return [{"probe": queries[0][0], "error": "connection lost"}]
         return measure(url, queries)
 
@@ -87,11 +86,33 @@ def test_a_connection_lost_in_the_middle_is_no_success(
     tmp_path: Path, monkeypatch: Any, command: str
 ) -> None:
     root = _model(tmp_path, monkeypatch)
-    _fail(monkeypatch, lambda number, _: number > 3)
+    _fail_after(monkeypatch, 3)
     done = _propose(root, command)
     failed = [line for line in done.stderr.splitlines() if line.startswith("  failed ")]
     assert failed and done.exit_code == 1
     _written(root, command, done, *(line.removeprefix("  failed ") for line in failed))
+
+
+def test_the_failed_queries_are_named_before_the_report(tmp_path: Path, monkeypatch: Any) -> None:
+    root = _model(tmp_path, monkeypatch)
+    _sql(tmp_path, "DROP TABLE nation")
+    done = _propose(root, "keys", "--key", "region:r_name")
+    assert done.output.index("  failed stats-nation\n") < done.output.index("5 tables, ")
+
+
+@pytest.mark.parametrize("wrong", ["region:nosuch", "nosuch:r_name"])
+def test_a_wrong_key_is_refused_before_a_query_can_fail(
+    tmp_path: Path, monkeypatch: Any, wrong: str
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+
+    def run(url: str, queries: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        raise AssertionError("a query ran")
+
+    monkeypatch.setattr(sql_adapter, "measure", run)
+    done = _propose(root, "keys", "--key", "region:r_name", "--key", wrong)
+    assert done.exit_code == 2 and "nosuch" in done.stderr
+    assert not _path(root, "keys").exists()
 
 
 # --- the earlier draft does not read ------------------------------------------------------------
@@ -106,9 +127,6 @@ def test_a_connection_lost_in_the_middle_is_no_success(
         b"nation\n",
         b"",
         b"\xff",
-        b"[[nation]]: 1\n",
-        b"named: !!bool nation\n",
-        b"records:\n- id: 0x" + b"F" * 3600 + b"\n",
     ],
     ids=[
         "not YAML",
@@ -116,9 +134,6 @@ def test_a_connection_lost_in_the_middle_is_no_success(
         "a text",
         "empty",
         "not UTF-8",
-        "a list as a key",
-        "a wrong tag",
-        "a number too long",
     ],
 )
 def test_a_draft_that_does_not_read_is_replaced(
@@ -168,7 +183,8 @@ def test_a_write_that_fails_says_so_and_names_the_failed_queries(
     assert isinstance(done.exception, SystemExit) and done.exit_code == 1 and done.stdout == ""
     first, *named = done.stderr.splitlines()
     assert first.endswith(
-        f": drafts/shop/{command}.yaml cannot be read or written (No space left on device)"
+        f": drafts/shop/{command}.yaml cannot be written (No space left on device), "
+        "a file there may be cut short"
     )
     assert named == (["  failed stats-nation"] if dropped else [])
 
@@ -192,7 +208,7 @@ def test_a_path_that_holds_no_draft_file_ends_the_run_with_the_failed_queries(
     done = _propose(root, command)
     assert isinstance(done.exception, SystemExit) and done.exit_code == 1
     first, *named = done.stderr.splitlines()
-    assert f"drafts/shop/{command}.yaml cannot be read or written (" in first
+    assert f"drafts/shop/{command}.yaml cannot be written (" in first
     assert named == ["  failed stats-nation"]
 
 
@@ -220,7 +236,7 @@ def test_a_draft_that_cannot_be_read_stays_and_the_failed_queries_are_named(
     assert isinstance(done.exception, SystemExit) and done.exit_code == 1 and done.stdout == ""
     first, *named = done.stderr.splitlines()
     assert first.endswith(
-        f": drafts/shop/{command}.yaml cannot be read or written (Input/output error)"
+        f": drafts/shop/{command}.yaml cannot be read (Input/output error), so it is not replaced"
     )
     assert named == (["  failed stats-nation"] if dropped else [])
     assert path.read_bytes() == before

@@ -1334,7 +1334,9 @@ def _queries_run(session: propose_module.Session) -> str:
     return _n(session.queries, "query", "queries") + failed
 
 
-def _name_failed_queries(session: propose_module.Session) -> None:
+def _say(session: propose_module.Session, what: str) -> None:
+    """What became of the draft and which queries failed, on standard error (D-078)."""
+    typer.echo(f"{_queries_run(session)}: {what}", err=True)
     for query_id in session.failed:
         typer.echo(f"  failed {query_id}", err=True)
 
@@ -1342,34 +1344,38 @@ def _name_failed_queries(session: propose_module.Session) -> None:
 def _write_proposal(
     root: Path, source_id: str, name: str, doc: dict[str, Any], session: propose_module.Session
 ) -> str:
-    """Write the draft and say so. An error of the file system ends the command with the failed
-    queries named (D-078)."""
+    """Write the draft and say so. The failed queries are named here, before the report of the
+    run, so a reader that closes the report early does not hide them."""
     path = root / "drafts" / source_id / name
     shown = path.relative_to(root).as_posix()
     text = propose_module.HEADER + "\n" + repo.dump_yaml(doc)
     try:
-        try:
-            changed = repo.write_text_if_changed(path, text)
-        except UnicodeDecodeError:  # an earlier draft that is not UTF-8 text
-            path.write_text(text, encoding="utf-8")
-            changed = True
+        held = path.read_text(encoding="utf-8") if path.is_file() else None
+    except UnicodeDecodeError:
+        held = None
     except OSError as error:
-        why = f"{shown} cannot be read or written ({error.strerror or error})"
-        typer.echo(f"{_queries_run(session)}: {why}", err=True)
-        _name_failed_queries(session)
+        why = error.strerror or error
+        _say(session, f"{shown} cannot be read ({why}), so it is not replaced")
         raise typer.Exit(1) from error
-    return f"{'wrote' if changed else 'unchanged'} {shown}"
+    note, more = f"unchanged {shown}", ", an earlier run wrote the same results"
+    if held != text:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        except OSError as error:
+            why = error.strerror or error
+            _say(session, f"{shown} cannot be written ({why}), a file there may be cut short")
+            raise typer.Exit(1) from error
+        note, more = f"wrote {shown}", ""
+    if session.failed:
+        _say(session, f"{note}{more}; the failed queries gave no result")
+    return note
 
 
-def _stop_when_a_query_failed(session: propose_module.Session, note: str) -> None:
+def _stop_when_a_query_failed(session: propose_module.Session) -> None:
     """A run in which a query failed is not a success, whatever it wrote (D-078)."""
-    if not session.failed:
-        return
-    if note.startswith("unchanged"):
-        note += ", an earlier run wrote the same results"
-    typer.echo(f"{_queries_run(session)}: {note}; the failed queries gave no result", err=True)
-    _name_failed_queries(session)
-    raise typer.Exit(1)
+    if session.failed:
+        raise typer.Exit(1)
 
 
 SnapshotOption = Annotated[
@@ -1411,8 +1417,9 @@ def propose_keys_command(
     start = time.perf_counter()
     try:
         wanted = [propose_module.parse_named_key(text) for text in named or []]
+        propose_module.check_named_keys(snap, wanted)
         candidates, skipped = propose_module.propose_keys(snap, session, max_columns)
-        measured = propose_module.measure_named_keys(snap, session, wanted)
+        measured = propose_module.measure_named_keys(session, wanted)
     except ValueError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(2) from error
@@ -1440,7 +1447,7 @@ def propose_keys_command(
             f"{_n(key.duplicate_rows, 'duplicate row')}, {_n(key.row_count, 'row')}"
             + (f", {_n(nulls, 'row')} with a null" if nulls else "")
         )
-    _stop_when_a_query_failed(session, note)
+    _stop_when_a_query_failed(session)
 
 
 @propose_app.command("joins")
@@ -1508,4 +1515,4 @@ def propose_joins_command(
         )
     for line in propose_module.repeat_lines(session):
         typer.echo(f"  {line}")
-    _stop_when_a_query_failed(session, note)
+    _stop_when_a_query_failed(session)

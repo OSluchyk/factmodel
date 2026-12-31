@@ -2,6 +2,7 @@
 
 import json
 import time
+import warnings
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast
 
@@ -31,11 +32,11 @@ from factmodel.core import derived
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import harness
 from factmodel.equivalence.corpus import CorpusError
-from factmodel.export import ExportError
+from factmodel.export import ExportError, warnings_held
 from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
-from factmodel.io.yaml_strict import load
+from factmodel.io.yaml_strict import YamlLoadError, load
 from factmodel.model.loader import LeftOutError, Model, ModelFileError, inspect_model, whole_model
 from factmodel.model.types import Probe, Snapshot, Source
 from factmodel.probes import intake as probe_intake_module
@@ -459,8 +460,7 @@ def draft_command(
     """Turn a snapshot into entity drafts under drafts/ (never physical/)."""
     _source(root, source_id)
     try:
-        path = snapshot or repo.latest_snapshot(root, source_id)
-        snap = repo.read_snapshot(path)
+        snap = repo.snapshot_to_use(root, source_id, snapshot)
         drafts = to_facts(snap)
         changed = repo.write_drafts(root, drafts)
     except (ValueError, repo.RepoError) as error:
@@ -729,11 +729,13 @@ def _counts_of(path: Path) -> set[str]:
     A file that is not there holds none, and a line that does not read holds none.
     """
     try:
-        text = path.read_bytes().decode("utf-8", errors="replace")
+        # read_text turns CR LF and CR into a line feed. str.splitlines would also end a line at
+        # U+0085, U+2028 and others, which JSON takes inside a text or nowhere
+        text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return set()
     held: set[str] = set()
-    for line in text.splitlines():
+    for line in text.split("\n"):
         try:
             row = json.loads(line)
         except ValueError:
@@ -1264,12 +1266,14 @@ def export_command(
     if spec_version is not None and target != "ossie":
         typer.echo("--spec-version applies to --target ossie only", err=True)
         raise typer.Exit(2)
-    model = whole_model(root).model
     try:
-        if target == "ossie":
-            result = export_ossie.export(model, layer, spec_version or export_ossie.DEFAULT_VERSION)
-        else:
-            result = exporters[target].export(model, layer)
+        with warnings_held():
+            model = whole_model(root).model
+            if target == "ossie":
+                version = spec_version or export_ossie.DEFAULT_VERSION
+                result = export_ossie.export(model, layer, version)
+            else:
+                result = exporters[target].export(model, layer)
     except ExportError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
@@ -1301,8 +1305,7 @@ def _propose_setup(
         raise typer.Exit(2)
     source = _source(root, source_id)
     try:
-        path = snapshot or repo.latest_snapshot(root, source_id)
-        snap = repo.read_snapshot(path)
+        snap = repo.snapshot_to_use(root, source_id, snapshot)
         url = sql_adapter.connection(source)
         dialect = dialect_for(source.engine, source.dialect)
     except (AdapterError, repo.RepoError, ValueError) as error:
@@ -1312,6 +1315,34 @@ def _propose_setup(
     pin = warehouse_pin(source.engine or dialect, sql_adapter.target_of(source, url), day)
     session = propose_module.Session(run=lambda q: sql_adapter.measure(url, q), dialect=dialect)
     return snap, session, pin, day
+
+
+def _keys_draft(path: Path) -> dict[str, list[list[Any]]]:
+    """The candidate keys of a keys draft, none when no file is found there. A file that is
+    found and cannot be used raises KeysDraftError: a run that took it for absent would write a
+    joins draft without its pairs."""
+    try:
+        doc = load(path).data if path.is_file() else None
+    except YamlLoadError as error:
+        # of a file that is not UTF-8 text the reader does not know the place
+        text = not isinstance(error.__cause__, UnicodeDecodeError)
+        place = f"line {error.line}, column {error.column}: " if text else ""
+        raise propose_module.KeysDraftError(
+            f"{place}{error.message} (fix: {error.hint})"
+        ) from error
+    except OSError as error:
+        why = f" ({error.strerror})" if error.strerror else ""
+        raise propose_module.KeysDraftError(f"the file cannot be opened{why}") from error
+    except Exception as error:  # the YAML library lets some errors of its own through
+        said = " ".join(f"{type(error).__name__}: {error}".split())
+        said = f"{said[:240]}..." if len(said) > 240 else said
+        raise propose_module.KeysDraftError(f"the YAML reader fails on it ({said})") from error
+    return propose_module.keys_from_document(doc)
+
+
+def _show(warned: list[warnings.WarningMessage]) -> None:
+    for w in warned:
+        warnings.showwarning(w.message, w.category, w.filename, w.lineno)
 
 
 def _stop_when_nothing_was_measured(
@@ -1440,18 +1471,35 @@ def propose_joins_command(
     a little, or whose rows follow each other in time as versions do, is listed apart, and the
     table of such rows is named. So is an inclusion that uses only the low end of the target
     key, as any column of small numbers does."""
-    snap, session, pin, day = _propose_setup(root, source_id, snapshot, date, data_quality)
     keys_path = root / "drafts" / source_id / propose_module.KEYS_FILE
-    keys_doc = load(keys_path).data if keys_path.is_file() else None
-    keys = propose_module.keys_from_document(keys_doc)
-    start = time.perf_counter()
+    # The YAML library warns in several lines, of an anchor used twice for example. The line for
+    # a keys draft that cannot be used stands without them; in the other cases they are shown
+    # after the measurement or after the error that stops it.
     try:
-        candidates, skipped = propose_module.propose_joins(
-            snap, session, threshold, keys, duplicate_share
+        with warnings.catch_warnings(record=True) as warned:
+            snap, session, pin, day = _propose_setup(root, source_id, snapshot, date, data_quality)
+            keys = _keys_draft(keys_path)
+            start = time.perf_counter()
+            try:
+                candidates, skipped = propose_module.propose_joins(
+                    snap, session, threshold, keys, duplicate_share
+                )
+            except propose_module.KeysDraftError:
+                raise
+            except ValueError as error:
+                typer.echo(str(error), err=True)
+                raise typer.Exit(2) from error
+    except propose_module.KeysDraftError as error:
+        typer.echo(
+            f"the keys draft {keys_path.relative_to(root).as_posix()} does not read: {error}; "
+            "mend the file, or remove it and run `fact propose keys` again",
+            err=True,
         )
-    except ValueError as error:
-        typer.echo(str(error), err=True)
-        raise typer.Exit(2) from error
+        raise typer.Exit(1) from error
+    except BaseException:
+        _show(warned)
+        raise
+    _show(warned)
     _stop_when_nothing_was_measured(root, source_id, session)
     meta = {"environment": environment, "data_quality": data_quality}
     doc = propose_module.joins_document(

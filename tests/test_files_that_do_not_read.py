@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from click.testing import Result
 from ruamel.yaml import YAML
+from ruamel.yaml.constructor import RoundTripConstructor
 from ruamel.yaml.error import YAMLError
 from typer.testing import CliRunner
 
@@ -268,26 +269,27 @@ def test_a_snapshot_with_a_number_too_long_is_named(root: Path, command: str, fo
 # a text that the YAML library fails on with an error that is not its own
 
 ADDED = "physical/entities/zz.yaml"
+# the text and the class of the library's error; its words differ between versions of Python
 FAILS = {
-    "bool tag on text": ("n: !!bool x\n", "KeyError: 'x'"),
-    "bool tag on nothing": ("n: !!bool\n", "KeyError: ''"),
-    "int tag on nothing": ("[!!int ]\n", "IndexError: "),
-    "omap tag on text": ("!!omap m\n", "AttributeError: "),
-    "set tag on text": ("!!set x\n", "AttributeError: "),
-    "omap with a key twice": ("!!omap [a: 1, a: 2]\n", "AssertionError)"),
-    "text that looks like a number": ("n: +_\n", "IndexError: "),
-    "version of YAML it does not know": ("%YAML 1.3\n---\na: 1\n", "AssertionError: version"),
+    "bool tag on text": ("n: !!bool x\n", "KeyError"),
+    "bool tag on nothing": ("n: !!bool\n", "KeyError"),
+    "int tag on nothing": ("[!!int ]\n", "IndexError"),
+    "omap tag on text": ("!!omap m\n", "AttributeError"),
+    "set tag on text": ("!!set x\n", "AttributeError"),
+    "omap with a key twice": ("!!omap [a: 1, a: 2]\n", "AssertionError"),
+    "text that looks like a number": ("n: +_\n", "IndexError"),
+    "version of YAML it does not know": ("%YAML 1.3\n---\na: 1\n", "AssertionError"),
     "comment after a key, then a text and an empty line": (
         "a: # why\n  text\n\nb: 1\n",
-        "NotImplementedError: overlap in comment",
+        "NotImplementedError",
     ),
     "comment above a block text and one beside it": (
         "a:\n  # c\n  > # d\n  text\n",
-        "AssertionError)",
+        "AssertionError",
     ),
-    "key is a mapping that holds a mapping": ("? {a: {b: c}}\n: d\n", "TypeError: unhashable"),
-    "key is a list that holds a mapping": ("? - {a: b}\n: c\n", "TypeError: unhashable"),
-    "key is a list that holds a list": ("? - [a]\n: c\n", "TypeError: unhashable"),
+    "key is a mapping that holds a mapping": ("? {a: {b: c}}\n: d\n", "TypeError"),
+    "key is a list that holds a mapping": ("? - {a: b}\n: c\n", "TypeError"),
+    "key is a list that holds a list": ("? - [a]\n: c\n", "TypeError"),
 }
 FAILED = "the file, a value or a key of it cannot be read as YAML ("
 # a file that reads, on which the library warns
@@ -305,6 +307,7 @@ def test_the_loader_says_what_the_yaml_library_fails_on_as_a_yaml_error(form: st
     error = caught.value
     assert (error.file, error.line, error.column) == ("m.yaml", 1, 1)
     assert error.message.startswith(FAILED + cause)
+    assert error.hint.startswith("take parts of the file out until it reads")
     assert "\n" not in str(error)
 
 
@@ -385,6 +388,47 @@ def test_no_stack_left_for_the_reader_itself_is_a_yaml_error(
     monkeypatch.setattr(yaml_strict, "_yaml", none_left)
     with pytest.raises(YamlLoadError, match="nests too deep"):
         loads("a: 1\n")
+
+
+def _stop_in(place: str, stop: BaseException, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The error is raised in the course of the load of a text that reads."""
+
+    def stops(*args: object, **kwargs: object) -> None:
+        raise stop
+
+    owner = {"official_plug_ins": YAML, "construct_mapping": RoundTripConstructor}[place]
+    monkeypatch.setattr(owner, place, stops)
+
+
+@pytest.mark.parametrize("place", ["official_plug_ins", "construct_mapping"])
+@pytest.mark.parametrize(
+    "stop",
+    [
+        KeyboardInterrupt(),
+        MemoryError(),
+        TimeoutError("time budget exceeded"),
+        ModuleNotFoundError("no plug-in"),
+        KeyError("of other code"),
+        RuntimeError("of other code"),
+    ],
+    ids=lambda stop: type(stop).__name__,
+)
+def test_an_error_of_other_code_during_the_load_passes_through(
+    stop: BaseException, place: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stop_in(place, stop, monkeypatch)
+    with pytest.raises(type(stop)) as caught:
+        loads("a: 1\n", "m.yaml")
+    assert caught.value is stop
+
+
+def test_a_plug_in_of_the_library_that_is_missing_is_no_yaml_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    missing = ["ruamel/yaml/missing_plugin/__plug_in__"]
+    monkeypatch.setattr(YAML, "official_plug_ins", lambda self: missing)
+    with pytest.raises(ModuleNotFoundError):
+        loads("a: 1\n", "m.yaml")
 
 
 @pytest.mark.parametrize("stop", [KeyboardInterrupt, MemoryError])

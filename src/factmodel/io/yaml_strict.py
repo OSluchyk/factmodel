@@ -162,20 +162,66 @@ def _unreadable_value(text: str, file: str, error: Exception) -> NotReadError:
     )
 
 
+def _failed_on_the_text(error: BaseException) -> bool:
+    """Whether the code of the YAML library itself failed, with an error that is not one of its
+    own and that ``loads`` does not name otherwise.
+
+    The library has no list of the errors its code can end in on a text, so the place where the
+    error was raised decides, not its class. An error raised by other code that ran during the
+    load, such as a timeout in a signal handler, is not about the text, nor is a lack of memory,
+    of a file or of a module."""
+    if not isinstance(error, Exception) or isinstance(
+        error, (YAMLError, ValueError, RecursionError, MemoryError, OSError, ImportError)
+    ):
+        return False
+    place = error.__traceback__
+    while place is not None and place.tb_next is not None:
+        place = place.tb_next
+    if place is None:
+        return False
+    module = str(place.tb_frame.f_globals.get("__name__"))
+    return module.partition(".")[0] == "ruamel"
+
+
+def _library_failed(text: str, file: str, error: BaseException) -> YamlLoadError:
+    """The error for a text that the code of the YAML library fails on. Its error carries no mark
+    of the place, as a MarkedYAMLError does."""
+    if isinstance(error, OverflowError):
+        # a number, or an escape that names no character, which later versions of Python say as
+        # a ValueError
+        return _unreadable_value(text, file, error)
+    name = type(error).__name__
+    cause = f"{name}: {error}" if str(error) else name
+    return YamlLoadError(
+        file,
+        1,
+        1,
+        f"the file, a value or a key of it cannot be read as YAML ({_said(cause)})",
+        "take parts of the file out until it reads, to find the place; often it is a tag such "
+        "as !!bool, a key that is not plain text, a text such as +_ without quotes, or a "
+        "comment between a key and its value",
+    )
+
+
 def loads(text: str, file: str = "<string>") -> Document:
     """Parse one YAML document from ``text``. A text that does not read raises YamlLoadError,
-    also when the YAML library fails on it with an error that is not its own. No warning of the
-    library leaves here, whatever filters the caller has set."""
+    also when the YAML library fails on it with an error that is not its own. An error that is
+    not about the text passes through. No warning of the library leaves here, whatever filters
+    the caller has set."""
     try:
         yaml = _yaml()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", YAMLWarning)
             try:
                 tree = yaml.load(text)
-            except BaseException:
+            except BaseException as error:
                 yaml.constructor.close()
+                if _failed_on_the_text(error):
+                    raise _library_failed(text, file, error) from error
                 raise
         data = plain(tree)
+    except YamlLoadError:
+        raise
     except MarkedYAMLError as error:
         mark = error.problem_mark or error.context_mark
         line, column = (mark.line + 1, mark.column + 1) if mark else (1, 1)
@@ -195,26 +241,10 @@ def loads(text: str, file: str = "<string>") -> Document:
         raise YamlLoadError(
             file, 1, 1, "the file nests too deep to read", "write it with fewer levels of nesting"
         ) from error
-    except (ValueError, OverflowError) as error:
+    except ValueError as error:
         # the parser (a number, or an escape that names no character) or the conversion of a key
         # to text (any number)
         raise _unreadable_value(text, file, error) from error
-    except MemoryError:
-        raise  # says nothing about the text
-    except Exception as error:
-        # Only the library and the conversion of what it read run above. The library has no list
-        # of the errors its own code can end in, and they carry no mark as a MarkedYAMLError does.
-        name = type(error).__name__
-        cause = f"{name}: {error}" if str(error) else name
-        raise YamlLoadError(
-            file,
-            1,
-            1,
-            f"the file, a value or a key of it cannot be read as YAML ({_said(cause)})",
-            "take parts of the file out until it reads, to find the place; often it is a tag such "
-            "as !!bool, a key that is not plain text, a text such as +_ without quotes, or a "
-            "comment between a key and its value",
-        ) from error
     return Document(file=file, data=data, tree=tree)
 
 

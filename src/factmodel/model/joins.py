@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 import sqlglot
-from sqlglot import TokenType, exp
+from sqlglot import Token, TokenType, exp
 from sqlglot.errors import ParseError, SqlglotError, TokenError
 
 from factmodel.model.same_code import joins_a_code_to_itself
@@ -268,13 +268,15 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
     return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
 
 
+_OPENING, _CLOSING = ("(", "[", "{"), (")", "]", "}")
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 
 
 def strict(text: str, source: str, target: str, fields: Collection[tuple[str, str]]) -> bool:
     """Whether a join is known to give no partner to a source row without a value in a field it
-    compares (D-080): each condition that reads both ends is one comparison, by ``=``, ``<>``,
-    ``!=``, ``<``, ``<=``, ``>`` or ``>=``, of a field with a field. A condition of one end may
+    compares (D-080), as far as the parser shows its ends: each condition that reads both ends
+    is one comparison, by ``=``, ``<>``, ``!=``, ``<``, ``<=``, ``>`` or ``>=``, of a field
+    with a field. A condition of one end may
     have any form in which the parser loses no name (``_drops_a_name``). False for every other
     join, for one that compares nothing and for a text that does not read. ``fields`` holds the
     fields of both ends, as (entity, field address)."""
@@ -336,24 +338,38 @@ def _is_variable(name: exp.Expr) -> bool:
 
 
 def _drops_a_name(text: str, tree: exp.Expr, ends: set[str]) -> bool:
-    """Whether the parser loses what a text reads: the name of an end before a point, or a map
-    in braces. It takes that for a struct, whose keys are plain words: of ``MAP{card.x: 1}`` it
-    keeps ``x``, and the probe compares a struct where the join compares a map."""
+    """Whether the parser loses what a text reads: the name of an end before a point, or the
+    key of a map in braces. It takes the map for a struct, whose keys are plain words: of
+    ``MAP{card.x: 1}`` it keeps ``x``, and so does the probe."""
     kept = {
         name.meta.get("start")
         for name in tree.find_all(exp.Identifier)
         if isinstance(name.parent, exp.Column | exp.Dot)
     }
-    return any(
-        (token.text.lower() == "map" and after.text == "{")
-        or (
-            token.text.lower() in ends
-            and token.token_type != TokenType.STRING
-            and after.token_type == TokenType.DOT
-            and token.start not in kept
-        )
-        for token, after in pairwise(sqlglot.tokenize(text))
-    )
+    tokens = sqlglot.tokenize(text)
+    for i, (token, after) in enumerate(pairwise(tokens)):
+        if token.token_type == TokenType.STRING:
+            continue
+        word = token.text.lower()
+        if word in ends and after.token_type == TokenType.DOT and token.start not in kept:
+            return True
+        if word == "map" and after.text == "{" and _reads_a_key(tokens[i + 1 :]):
+            return True
+    return False
+
+
+def _reads_a_key(tokens: list[Token]) -> bool:
+    """Whether a map, from its brace on, has a key that is not one plain text or number."""
+    depth = 0
+    for before, key, after in zip(tokens, tokens[1:], tokens[2:], strict=False):
+        depth += (before.text in _OPENING) - (before.text in _CLOSING)
+        if depth == 0:
+            break
+        if depth == 1 and before.text in ("{", ",") and key.text != "}":
+            plain = key.token_type in (TokenType.STRING, TokenType.NUMBER)
+            if not plain or after.token_type != TokenType.COLON:
+                return True
+    return False
 
 
 def _is_field(node: exp.Expr) -> bool:

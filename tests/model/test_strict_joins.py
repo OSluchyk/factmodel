@@ -76,6 +76,8 @@ STRICT = [
     f"{BY_HOLDER} AND {{x: seat.kind}}.x = 7 AND {{card: seat.kind}}.card = 7",
     f"{BY_HOLDER} AND seat.map = 7 AND 'MAP' <> '{{'",
     f"{BY_HOLDER} AND MAP([seat.kind], [1])[7] = 1",
+    f"{BY_HOLDER} AND MAP{{'k': seat.kind, 7: f(seat.id, 1)}}['k'] = 7 AND MAP{{}} IS NOT NULL",
+    f"{BY_HOLDER} AND MAP{{'k': {{x: seat.kind, y: 1}}}}['k'].x = 7 AND {{x: seat.kind}}.x = 7",
     f".5 < seat.kind AND {BY_HOLDER} AND seat.kind <> 'card'",
     f"{BY_HOLDER} AND seat.5 = 1 AND seat.kind>.5 AND card.fee IN (.5,.7)",
 ]
@@ -131,14 +133,16 @@ NOT_STRICT = [
     # the parser drops the name of an end
     f"{BY_HOLDER} AND MAP{{seat.kind: 1}}[7] = 1",
     f"{BY_HOLDER} AND {{'a': 1}}.a = 1 AND (seat.until IS NULL OR @card.issued = 10)",
-    f'{BY_HOLDER} AND (seat.until IS NULL OR @"card".issued = 10)',
+    f'{BY_HOLDER} AND (seat.until IS NULL OR @"CARD".issued = 10)',
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{(card).issued: 1}} = MAP{{10: 1}})",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{card['issued'].abs(): 1}} = MAP{{10: 1}})",
-    f"{BY_HOLDER} AND (seat.until IS NULL OR map {{card['issued']: 1}} = MAP{{10: 1}})",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR map {{card['issued']: 1}} IS NULL)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{issued: 1}} = MAP{{10: 1}})",
     f"{BY_HOLDER} AND {{'id': 1}}.id = 1"
     " AND (seat.until IS NULL OR MAP{(card).id: 1} = MAP{10: 1})",
-    f"{BY_HOLDER} AND (seat.until IS NULL OR CAST(MAP{{'10': 1}} AS TEXT) = '{{10=1}}')",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{'a': 1, card['id']: 1}} = MAP{{10: 1}})",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{'a': MAP{{card['id']: 1}}}} IS NULL)",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{'a' || card['id']: 1}} IS NULL)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > main.CARD.pct(90))",
     # a schema with the name of an end
     f"{BY_HOLDER} AND card.f(seat.until) = 7",

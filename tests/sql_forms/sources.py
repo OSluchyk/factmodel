@@ -1,14 +1,17 @@
 """What a statement of the set reads: a CTE of its own, a table that is known, or something else."""
 
 import re
-from collections.abc import Set
+from collections.abc import Iterable, Set
+from functools import cache
+from itertools import pairwise
 
+import duckdb
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
 
 from tests import engines
 
-_PLAIN_UNION = {"this", "expression", "distinct"}
+_PLAIN_UNION = {"this", "expression", "distinct", "with_"}
 
 
 def ctes_seen_from(node: exp.Expr) -> set[str]:
@@ -46,25 +49,31 @@ CTE_NAME = re.compile(
 
 # --- the sources of a reference ----------------------------------------------------------------
 
-# a name that means a system table, or a file by its ending, where it is not the name of a CTE
-_NO_CTE = re.compile(r"(pg_|sqlite_|duckdb_|pragma_|json_(each|tree)$|dbstat$)|.*\.", re.IGNORECASE)
+
+def _parts(names: Iterable[str]) -> tuple[str, ...]:
+    """The name of a table as SQLite and DuckDB compare it: ``main`` is the schema of a bare one."""
+    lower = tuple(name.lower() for name in names)
+    return lower[1:] if len(lower) == 2 and lower[0] == "main" else lower
 
 
-def _plain(name: str) -> str:
-    """A name of a table as SQLite and DuckDB compare it: ``main`` is the schema of a bare name."""
-    return name.lower().removeprefix("main.")
-
-
-def _is_cte(name: str, node: exp.Expr) -> bool:
-    seen = {cte.lower() for cte in ctes_seen_from(node)}
-    return name.lower() in seen and not _NO_CTE.match(name)
+@cache
+def _macros_that_read() -> frozenset[str]:
+    """The functions of DuckDB that are a query on its catalogue, such as ``format_type``."""
+    with duckdb.connect() as connection:
+        rows = connection.execute(
+            "SELECT function_name FROM duckdb_functions() "
+            "WHERE function_type = 'macro' AND macro_definition ILIKE '%from %'"
+        ).fetchall()
+    return frozenset(name.lower() for (name,) in rows)
 
 
 def outside(sql: str, engine: str, tables: Set[str]) -> list[str]:
     """What the statement, as SQLite or DuckDB runs it, reads that is neither a CTE of it nor one
-    of the tables: another table, a system table, a file, or a function in the place of a table.
-    What this cannot place is outside too."""
-    known = {_plain(table) for table in tables}
+    of the tables: another table, a system table, a file, a function in the place of a table, or a
+    function that DuckDB answers from its catalogue. A name whose CTE is not known to be seen from
+    there is outside too. A function that gives a setting, the version or the clock of the engine
+    is not seen."""
+    known = {_parts(table.split(".")) for table in tables}
     found = []
     for node in sqlglot.parse_one(sql, dialect=engine).walk():
         source: exp.Expr | None = None
@@ -80,7 +89,15 @@ def outside(sql: str, engine: str, tables: Set[str]) -> list[str]:
         if not all(isinstance(part, exp.Identifier) for part in parts):
             found.append(source.sql(dialect=engine))
             continue
-        name = ".".join(part.name for part in parts)
-        if _plain(name) not in known and not (len(parts) == 1 and _is_cte(name, node)):
-            found.append(name)
+        name = _parts(part.name for part in parts)
+        is_cte = len(parts) == 1 and name[0] in {cte.lower() for cte in ctes_seen_from(node)}
+        if name not in known and not is_cte:
+            found.append(".".join(part.name for part in parts))
+    if engine == engines.DUCKDB:
+        words = sqlglot.tokenize(sql, dialect=engine)
+        found += [
+            f"{word.text}()"
+            for word, behind in pairwise(words)
+            if behind.token_type == TokenType.L_PAREN and word.text.lower() in _macros_that_read()
+        ]
     return found

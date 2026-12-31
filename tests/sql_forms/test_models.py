@@ -95,7 +95,7 @@ def test_a_wrong_case_leaves_the_others(tmp_path: Path) -> None:
             "no-rule": "SELECT COUNT(*) FROM person",
         },
     )
-    with pytest.raises(AssertionError, match="no-table reads nowhere, which is no table of visits"):
+    with pytest.raises(AssertionError, match="no-table reads nowhere, no table of visits"):
         built.says(findings.CHECK, "no-table")
     with pytest.raises(AssertionError, match="no accepted run counts no-row as passed"):
         built.says(findings.CHECK, "no-row")
@@ -112,6 +112,7 @@ def test_a_wrong_case_leaves_the_others(tmp_path: Path) -> None:
         ("visits-two-schemas", "duckdb", "pg_class"),
         ("visits-two-schemas", "duckdb", "'{file}'"),
         ("visits-two-schemas", "duckdb", "read_csv('{file}')"),
+        ("visits-two-schemas", "duckdb", "raw.dim_person WHERE get_block_size('x') IS NULL"),
     ],
 )
 def test_a_reference_reads_the_tables_of_its_model_alone(
@@ -126,7 +127,7 @@ def test_a_reference_reads_the_tables_of_its_model_alone(
     assert built.says(findings.TRACE, "outside") == built.says(findings.STATUS, "outside") == ()
     asked = (built.rows, built.outcomes, lambda item: built.says(findings.CHECK, item))
     for ask in asked:
-        with pytest.raises(AssertionError, match=f"outside reads .*, which is no table of {model}"):
+        with pytest.raises(AssertionError, match=f"outside reads .*, no table of {model} "):
             ask("outside")
 
 

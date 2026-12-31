@@ -22,6 +22,12 @@ BOTH = (SQLITE, DUCKDB)
         "SELECT * FROM person WHERE EXISTS (SELECT 1 FROM visit) OR 1 IN (SELECT sk FROM person)",
         "WITH Open AS (SELECT * FROM person), b AS (SELECT * FROM open) SELECT * FROM B",
         'WITH "open visits" AS (SELECT 1) SELECT * FROM "open visits"',
+        # each engine takes the CTE, not its system table or the file
+        "WITH pg_class AS (SELECT 1), sqlite_master AS (SELECT * FROM pg_class) "
+        "SELECT * FROM sqlite_master",
+        'WITH "a.csv" AS (SELECT 1) SELECT * FROM "a.csv"',
+        "WITH RECURSIVE n AS (WITH z AS (SELECT 1 AS i) SELECT i FROM z UNION ALL "
+        "SELECT i + 1 FROM n WHERE i < 3) SELECT * FROM n",
         "WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i + 1 FROM n WHERE i < 3) "
         "SELECT * FROM n",
     ],
@@ -47,9 +53,8 @@ def test_the_tables_and_the_ctes_are_not_outside(sql: str, engine: str) -> None:
         ("WITH a AS (SELECT * FROM a) SELECT * FROM a", ["a"]),
         ("SELECT * FROM (WITH a AS (SELECT 1) SELECT * FROM a) AS d, a", ["a"]),
         ("WITH a AS (SELECT 1) SELECT * FROM main.a", ["main.a"]),
-        # a system table or a file, whatever a CTE is called
-        ("WITH pg_class AS (SELECT 1) SELECT * FROM pg_class", ["pg_class"]),
-        ('WITH "a.csv" AS (SELECT 1) SELECT * FROM "a.csv"', ["a.csv"]),
+        ('WITH "a.b" AS (SELECT 1) SELECT * FROM a.b', ["a.b"]),
+        ('SELECT * FROM "main.person"', ["main.person"]),
         ("SELECT (SELECT MAX(x) FROM nowhere) FROM person ORDER BY 1", ["nowhere"]),
     ],
 )
@@ -62,6 +67,8 @@ def test_another_source_is_outside(sql: str, names: list[str], engine: str) -> N
     [
         ("SELECT * FROM read_text('/a.txt')", DUCKDB, "READ_TEXT('/a.txt')"),
         ("SELECT * FROM person, LATERAL duckdb_tables()", DUCKDB, "LATERAL DUCKDB_TABLES()"),
+        ("SELECT Format_Type(23, NULL)", DUCKDB, "FORMAT_TYPE()"),
+        ("SELECT * FROM person WHERE get_block_size('x') > 0", DUCKDB, "GET_BLOCK_SIZE()"),
         ("SELECT * FROM pragma_table_list()", SQLITE, "PRAGMA_TABLE_LIST()"),
         ("SELECT 1 IN pragma_table_list()", SQLITE, "PRAGMA_TABLE_LIST()"),
         ("SELECT 1 IN sqlite_master", SQLITE, "sqlite_master"),
@@ -69,12 +76,14 @@ def test_another_source_is_outside(sql: str, names: list[str], engine: str) -> N
 )
 def test_a_function_or_a_name_behind_in_is_a_source(sql: str, engine: str, name: str) -> None:
     (found,) = outside(sql, engine, TABLES)
-    assert name in found
+    assert name in (found, found.upper())
 
 
 def test_what_stands_behind_in_is_a_table_on_sqlite_alone() -> None:
     assert outside("SELECT 1 IN person", SQLITE, TABLES) == []
     assert outside("WITH a AS (SELECT 1) SELECT 1 IN A", SQLITE, TABLES) == []
     assert outside("SELECT 1 IN l FROM (SELECT [1, 2] AS l) AS d", DUCKDB, TABLES) == []
-    lateral = "SELECT * FROM person, LATERAL (SELECT person.sk) AS d, UNNEST([1, 2]) AS u(x)"
+    lateral = (
+        "SELECT * FROM person, LATERAL (SELECT person.sk) AS d, LATERAL UNNEST([1, 2]) AS u(x)"
+    )
     assert outside(lateral, DUCKDB, TABLES) == []

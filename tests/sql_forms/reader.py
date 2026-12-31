@@ -9,7 +9,7 @@ A case is one entry. Its kind says which paths of factmodel take it:
 - ``pair``, a consumer and a reference: ``script``, on the engines the case names;
 - ``reference``, one statement that is read against a model of the set (``models.py``), and the
   finding it must get (``findings.py``): ``render`` and ``script``, on the engines of the model,
-  and ``model``, at each place that reads the trace and says something of this model.
+  and ``model``, at each place that reads the trace and says something of this model;
 - ``condition``, a join or a current-row rule in a place of a model that ``test_sql_forms.py``
   builds: the steps of ``STEPS`` that the parts of the entry name, on no engine.
 
@@ -291,9 +291,9 @@ def _statement(value: object, what: str) -> str:
 
 
 def _reference(value: object, what: str) -> str:
-    """One query. The reader does not know the tables of its model: ``Built`` in ``models.py``
-    refuses to run a reference that reads anything else. Neither sees a function with a side
-    effect."""
+    """One query. The reader does not know the tables of its model: in ``Built`` of ``models.py``
+    each check that runs a reference fails when it reads anything else. Neither sees a function
+    with a side effect."""
     sql, _, tree = _one_statement(value, what)
     if not isinstance(tree, exp.Select | exp.SetOperation):
         raise Refused(f"{what} is no SELECT or set operation")
@@ -404,8 +404,6 @@ def _checks_of(name: str, model: str, finding: Finding, mark: Any) -> list[Check
         for check, given in zip(checks, _asked(name, model, gives), strict=True)
     ]
 
-
-KINDS = ("query", "pair", "reference")
 
 # --- a condition -------------------------------------------------------------------------------
 

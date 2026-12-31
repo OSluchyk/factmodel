@@ -13,8 +13,8 @@ how a result is written. The paths:
    the trace of the reference finds: the trace itself, ``fact status``, and the gate on an
    accepted run that counts the reference as passed.
 
-The paths 1 and 2 take such a reference too: on the tables, and as an item, of its model. What
-runs reads these tables alone (``sources.py``); another source fails both paths and the gate. Path 2
+The paths 1 and 2 take such a reference too: on the tables, and as an item, of its model. A
+reference that reads anything else (``sources.py``) fails both paths and the gate check. Path 2
 then asks the comparison on the engine first, without the trace, and it has to pass. It adds no
 item that always passes: where the trace gives an error, it does so before the output of the shell
 is read, so that check does not show that the shell ran.

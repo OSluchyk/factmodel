@@ -6,6 +6,7 @@ rank, so ``compare.render`` has to write parentheses there.
 """
 
 import os
+import re
 from typing import Any
 
 import duckdb
@@ -126,6 +127,10 @@ JOINED: dict[str, tuple[str, Any]] = {
     "a call in parentheses and a concat that starts with a number": (
         _select("(REGEXP_LIKE(item.s, item.a)) || CONCAT(1, 'y')"),
         "true1y",
+    ),
+    "a number and a concat of one call in parentheses": (
+        _select("1 || (CONCAT(REGEXP_LIKE(item.s, item.a)))"),
+        "1true",
     ),
     "two calls in a concat in the pattern": (
         _select(
@@ -302,11 +307,26 @@ def test_a_pattern_of_many_parts() -> None:
     assert compare.render(tree, "postgres") == f"SELECT 'a' ~ ({parts})"
 
 
+# a call `m` that is true
+APPENDED = {
+    "after": ("ARRAY[FALSE] || m", [False, True]),
+    "before": ("m || ARRAY[FALSE]", [True, False]),
+    "twice": ("ARRAY[FALSE] || m || m", [False, True, True]),
+    "both sides": ("m || ARRAY[FALSE] || m", [True, False, True]),
+    "in parentheses": ("m || (ARRAY[FALSE])", [True, False]),
+    "nested": ("m || (m || ARRAY[FALSE])", [True, True, False]),
+    "a cast": ("m || CAST('{f}' AS BOOLEAN[])", [True, False]),
+    "an aggregate": ("m || (SELECT ARRAY_AGG(FALSE))", [True, False]),
+}
+
+
 @needs_postgres
-def test_a_call_is_appended_to_an_array_on_postgres() -> None:
+@pytest.mark.parametrize("name", APPENDED)
+def test_a_call_is_appended_to_an_array_on_postgres(name: str) -> None:
     """DuckDB has no such operator."""
-    sql = "SELECT ARRAY[FALSE] || REGEXP_LIKE('abc', 'b'), REGEXP_LIKE('abc', 'b') || ARRAY[FALSE]"
-    assert _run("postgres", compare.bind(sql, {})) == [([False, True], [True, False])]
+    expression, value = APPENDED[name]
+    sql = "SELECT " + re.sub(r"\bm\b", "REGEXP_LIKE('abc', 'b')", expression)
+    assert _run("postgres", compare.bind(sql, {})) == [(value,)]
 
 
 def test_only_the_text_for_postgres_changes_and_not_the_tree() -> None:

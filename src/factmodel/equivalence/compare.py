@@ -177,35 +177,49 @@ def _parenthesise_pattern(pattern: exp.Expr, join: exp.Expr) -> None:
     """Put parentheses around a pattern for which PostgreSQL gets a join.
 
     They change what an operator inside takes: in ``x ~ ('a' || j ->> k)`` it would take the joined
-    text. So each operand that is not surely one for PostgreSQL gets its own. A match is left to
-    ``_make_text``."""
+    text. So each operand that is not surely one for PostgreSQL gets its own."""
     operands = _operands(join)
     while operands:
         operand, written = _under_collation(operands.pop())
         if _is_join(written):
             operands += _operands(written)
-        elif not isinstance(written, (*ONE_OPERAND, *MATCHES)):
+        elif not isinstance(written, ONE_OPERAND):
             _enclose(operand, exp.Paren())
     _enclose(pattern, exp.Paren())
 
 
-def _make_text(match: exp.Expr, join: exp.Expr) -> None:
-    """Make a match one operand of the join it stands in, and the text that the join takes it for.
+def _is_match(written: exp.Expr) -> bool:
+    """Whether it is a match, also in parentheses that the author wrote."""
+    while isinstance(written, exp.Paren):
+        written = _under_collation(written.this)[1]
+    return isinstance(written, MATCHES)
 
-    PostgreSQL has no ``||`` for two truth values, or for one and a number, and sqlglot writes
-    nested joins in ``CONCAT`` as one chain, so what stands beside the match there is not what the
-    tree has beside it. Beside an ``ARRAY[...]`` it stays a truth value, to be appended."""
-    beside_an_array = any(isinstance(operand, exp.Array) for operand in _operands(join))
-    _enclose(match, exp.Paren() if beside_an_array else exp.Cast(to=exp.DataType.build("text")))
+
+def _shows_an_array(tree: exp.Expr) -> bool:
+    return any(
+        isinstance(node, exp.Array | exp.ArrayAgg) or node.this == exp.DType.ARRAY
+        for node in tree.find_all(exp.Array, exp.ArrayAgg, exp.DataType)
+    )
+
+
+def _whole_join(join: exp.Expr) -> exp.Expr:
+    """The outermost join that this one is a part of."""
+    while isinstance(join.parent, exp.DPipe | exp.Concat | exp.Paren):
+        join = join.parent
+    return join
 
 
 def _keep_matches_whole(tree: exp.Expr) -> None:
     """For PostgreSQL, keep a ``REGEXP_LIKE`` beside a text join in the order the tree has.
 
     sqlglot writes the call as ``x ~ p``. PostgreSQL gives ``~`` and ``||`` one rank and reads from
-    the left. So a pattern that is a join gets parentheses, and a call that is an operand of a join
-    is cast to a text. ``COLLATE`` binds tighter than both, so a pattern under it gets its
-    parentheses inside: ``x ~ (a || b) COLLATE c``.
+    the left. So a pattern that is a join gets parentheses. ``COLLATE`` binds tighter than both, so
+    a pattern under it gets them inside: ``x ~ (a || b) COLLATE c``.
+
+    A call that is an operand of a join is cast to a text, which the join takes it for. PostgreSQL
+    has no ``||`` for two truth values, or for one and a number, and sqlglot writes nested joins in
+    ``CONCAT`` as one chain, so what stands beside the call there is not what the tree has beside
+    it. Where the join shows an array the call only gets parentheses: PostgreSQL appends it.
 
     ``REGEXP_I_LIKE``, which is ``x ~* p``, has the same rank and gets the same: one may stand in
     the pattern of the other, and a change of one alone changes what the other takes."""
@@ -213,12 +227,16 @@ def _keep_matches_whole(tree: exp.Expr) -> None:
         pattern, written = _under_collation(match.expression)
         if _is_join(written):
             _parenthesise_pattern(pattern, written)
+    arrays = _shows_an_array(tree)
     for join in list(tree.find_all(exp.DPipe, exp.Concat)):
-        if _is_join(join):
-            for operand in _operands(join):
-                node, written = _under_collation(operand)
-                if isinstance(written.unnest(), MATCHES):
-                    _make_text(node, join)
+        if not _is_join(join):
+            continue
+        for operand in _operands(join):
+            node, written = _under_collation(operand)
+            if _is_match(written):
+                appended = arrays and _shows_an_array(_whole_join(join))
+                text = exp.Cast(to=exp.DataType.build("text"))
+                _enclose(node, exp.Paren() if appended else text)
 
 
 def render(tree: exp.Expr, dialect: str) -> str:

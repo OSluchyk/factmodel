@@ -318,8 +318,8 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
             owners = {
                 c.get("table_name")
                 for c in rows.get("TABLE_CONSTRAINTS", [])
-                if str(c["constraint_name"]) == name
-                and CONSTRAINT_TYPES.get(str(c["constraint_type"]).upper()) == "foreign_key"
+                if str(c.get("constraint_name")) == name
+                and CONSTRAINT_TYPES.get(str(c.get("constraint_type")).upper()) == "foreign_key"
                 and _schema(c, "constraint_schema", "table_schema") == schema
             }
             if len(owners) > 1:

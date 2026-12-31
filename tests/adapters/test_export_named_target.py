@@ -182,6 +182,19 @@ def test_a_row_without_the_table_beside_the_key_of_another_table(tmp_path: Path)
     assert _read(_write(tmp_path, _rows(q_first, references))) == ([], ["a.fk", "b.fk"])
 
 
+def test_two_keys_of_one_name_take_the_columns_of_the_named_table_only(tmp_path: Path) -> None:
+    tables: Tables = {
+        "p": [("PRIMARY", PK, ["k1", "k2"])],
+        "q": [("PRIMARY", PK, ["z"])],
+        "a": [("fk", FK, ["f1", "f2"])],
+        "b": [("fk", FK, ["g1", "g2"])],
+    }
+    rows = _rows(tables, [("fk", "shop", "PRIMARY", "p"), ("fk", "shop", "PRIMARY", "")])
+    to_p = "-> p ['k1', 'k2']"
+    held = [f"a.fk ['f1', 'f2'] {to_p}", f"b.fk ['g1', 'g2'] {to_p}"]
+    assert _read(_write(tmp_path, rows)) == (held, [])
+
+
 @pytest.mark.parametrize("schema", ["no column", None, ""])
 def test_a_named_row_without_its_schema_counts(tmp_path: Path, schema: str | None) -> None:
     references: list[Reference] = [("fk", "shop", "PRIMARY", "p"), ("fk", "shop", "PRIMARY", "")]

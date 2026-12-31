@@ -17,8 +17,8 @@ _NO_FUNCTION = {
     *("SELECT", "DISTINCTROW", "FROM", "WITH", "VALUES", "TABLE", "SYMMETRIC", "ASYMMETRIC"),
 }
 _TESTS = ("ISNULL", "NOTNULL")  # after a value they are a test and no alias
-NUMBER = re.compile(r"(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?", re.ASCII)
-_A_NUMBER = re.compile(rf"(?:{NUMBER.pattern})(?![\w.])", re.ASCII)
+NUMBER = re.compile(r"([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
+_A_NUMBER = re.compile(rf"(?:{NUMBER.pattern})(?![\w.])")
 _NO_NUMBER = re.compile(r"[+-]|[\w.]+")
 
 
@@ -52,14 +52,12 @@ class Words:
     @staticmethod
     def of(sql: str) -> "Words":
         out: list[Word] = []
-        read = 0  # the text before it is in words
+        read = 0  # the text before it is in words; a token may still begin before it (1a$b)
         for token in sqlglot.tokenize(sql):
             if token.end < read:
                 continue
-            number = token.token_type == _T.NUMBER
-            if token.text == "." and sql[token.end + 1 : token.end + 2].isdigit():
-                number = not (out and out[-1].name and out[-1].end == token.start)  # i.5
-            if number:
+            point = token.text == "." and sql[token.end + 1 : token.end + 2].isdigit()
+            if point or token.token_type == _T.NUMBER:
                 out += _numbers(sql, max(token.start, read), token.end)
                 read = out[-1].end
                 continue

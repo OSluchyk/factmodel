@@ -12,20 +12,26 @@ _OPEN, _CLOSE = ("(", "[", "{"), (")", "]", "}")
 # words that a parenthesis may follow and that call nothing
 _NO_FUNCTION = {
     *("DISTINCT", "ALL", "ANY", "SOME", "NOT", "AND", "OR", "IN", "IS", "LIKE", "BETWEEN", "AS"),
-    *("CASE", "WHEN", "THEN", "ELSE", "END", "EXISTS", "INTERVAL"),
+    *("CASE", "WHEN", "THEN", "ELSE", "END", "EXISTS", "INTERVAL", "VALUES"),
 }
 _TESTS = ("ISNULL", "NOTNULL")  # after a value they are a test and no alias
-_ARITHMETIC = ("+", "-", "*", "/", "%")
+_OPERATORS = ("+", "-", "*", "/", "%", "||")
 
 
 @dataclass(frozen=True)
 class Word:
-    text: str  # in upper case; what stands in quotes as "'"
+    # in upper case; "'" for what stands in quotes, and for a name after a point, a mark of a
+    # parameter or AS, which may be any word
+    text: str
     name: str | None  # in lower case, where the word can be a name
     quoted: bool
     start: int
     end: int
     kind: sqlglot.TokenType
+
+    @property
+    def is_text(self) -> bool:
+        return self.kind == _T.STRING and self.text == "'"
 
 
 @dataclass(frozen=True)
@@ -45,12 +51,21 @@ class Words:
                 not quoted and text[:1] != "$" and text.replace("$", "_").isidentifier()
             )
             before = out[-1].text if out else ""
+            start, kind = token.start, token.token_type
+            if out and out[-1].end == start:
+                if out[-1].kind == _T.NUMBER and is_name and not quoted:
+                    is_name, kind = False, _T.UNKNOWN  # 0x1F and 1_000, and not 0 AS x1F
+                    start = out.pop().start
+                elif kind == _T.NUMBER and before == "." and not _is_after_name(out):
+                    start = out.pop().start  # .5
+                if start != token.start:
+                    text = sql[start : token.end + 1].upper()
             if not quoted and is_name and before in (".", "@", ":", "AS"):
-                text = "'"  # a field, a parameter and an alias may have the name of any word
+                text = "'"
             if token.token_type == _T.HINT:
                 text = "/*+"
             name = token.text.lower() if is_name else None
-            out.append(Word(text, name, quoted, token.start, token.end + 1, token.token_type))
+            out.append(Word(text, name, quoted, start, token.end + 1, kind))
         return Words(sql, tuple(out))
 
     def __len__(self) -> int:
@@ -130,8 +145,9 @@ class Words:
         whole = self.starts("(") and self.close(0) == len(self) - 1
         return self[1:-1] if whole else self[:0]
 
-    def call(self) -> tuple[str, "Words"] | None:
-        """The function and what stands in its parentheses, where all of it is one call."""
+    def call(self) -> tuple[list[Word], "Words"] | None:
+        """The parts of the name of a function and what stands in its parentheses, where all of it
+        is one call."""
         at = 0
         while at + 1 < len(self) and self.words[at].name and self.words[at + 1].text == ".":
             at += 2
@@ -141,8 +157,7 @@ class Words:
             return None
         if self.words[at].text in _NO_FUNCTION and not self.words[at].quoted:
             return None
-        # of a schema a function is not the one of the engine by that name
-        return self.words[at].text, self[at + 2 : -1]
+        return list(self.words[: at + 1 : 2]), self[at + 2 : -1]
 
     def alias(self) -> tuple["Words", str | None]:
         """What is named, and its name."""
@@ -154,16 +169,24 @@ class Words:
             return self[:-1], self.words[-1].name
         return self, None
 
-    def operands(self) -> list["Words"]:
-        """The parts that ``+ - * / %`` join, each with its signs."""
-        parts, start = [], 0
+    def operands(self) -> tuple[list["Words"], list[str]]:
+        """The parts that ``+ - * / %`` or ``||`` join, each with its signs, and what joins them."""
+        parts, operators, start = [], [], 0
         for n in self.places():
-            if self.words[n].text in _ARITHMETIC and self._ends_operand(n - 1) and n > start:
+            if n > start and self.words[n].text in _OPERATORS and self._ends_operand(n - 1):
                 parts.append(self[start:n])
+                operators.append(self.words[n].text)
                 start = n + 1
-        return [*parts, self[start:]]
+        return [*parts, self[start:]], operators
 
     def _ends_operand(self, n: int) -> bool:
-        """Whether a value may end here: a name, a number, a text or a bracket."""
+        """Whether a value may end here: a name, a number, a parameter, a text or a bracket."""
         word = self.words[n]
-        return word.text == ")" or word.quoted or word.name is not None or word.kind == _T.NUMBER
+        if word.text in (")", "?") or word.text.startswith("$") or word.quoted:
+            return True
+        return word.kind == _T.NUMBER or (word.name is not None and word.text != "INTERVAL")
+
+
+def _is_after_name(words: list[Word]) -> bool:
+    """Whether the last word, a point, stands directly after a name."""
+    return len(words) > 1 and words[-2].end == words[-1].start and words[-2].name is not None

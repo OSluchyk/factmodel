@@ -1,27 +1,36 @@
 """A statement of plain form, in which the trace judges a sum over DISTINCT values (D-079).
 
-``read`` reads the words of a statement by a closed list of forms, the list of item 1 of D-079. It
-does not ask the parser, which reads several ways to write a form as one and leaves out words it
-does not need. What the list does not name raises ``NotListed``, however harmless it looks, and the
-reference keeps the result it has without this module. So a new form is taken in only on purpose.
+``read`` reads the words of a statement by a closed list of forms, the list of item 1 of D-079, and
+``plain_values`` the values in it. Neither asks the parser, which reads several ways to write a form
+as one and leaves out words it does not need. What the list does not name raises ``NotListed``,
+however harmless it looks, and the reference keeps the result it has without this module. So a new
+form is taken in only on purpose.
 """
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from itertools import pairwise
+from functools import partial
 
 import sqlglot
 from sqlglot import exp
 
-from factmodel.equivalence import constants, plain_values
+from factmodel.equivalence import plain_values
 from factmodel.equivalence.plain_values import NotListed as NotListed
+from factmodel.equivalence.plain_values import Value
 from factmodel.equivalence.words import Words
 
 Field = tuple[str, str]  # (entity, field in lower case): no table is read twice
-Columns = dict[str, Field | None]  # name -> what it is; None for a name that means two fields
+
+
+class Columns(dict[str, Field | None]):
+    """The columns of a source: name -> what it is; None for a name that means two fields."""
+
+    def __init__(self, columns: Iterable[tuple[str, Field | None]] = ()) -> None:
+        super().__init__(columns)
+        self.twice: set[str] = set()  # the names that the source gives to several columns
+
 
 _COMPARISONS = {"=", "<>", "!=", "<", "<=", ">", ">="}
-_AGGREGATES = {"COUNT", "SUM", "AVG", "TOTAL", "MIN", "MAX"}
 _ADDS_UP = {"SUM", "AVG", "TOTAL"}
 _CLAUSES = ("SELECT", "FROM", "WHERE", "GROUP BY", "ORDER BY")
 # what may stand before JOIN
@@ -153,13 +162,16 @@ def distinct_sum(words: Words) -> DistinctSum | None:
     """The sum over DISTINCT values that the words are. Which columns the names mean is for
     the caller to find."""
     called = words.call()
-    if called is None or called[0] not in _ADDS_UP or not called[1].starts("DISTINCT"):
+    if called is None or len(called[0]) > 1 or not called[1].starts("DISTINCT"):
+        return None
+    function = called[0][0].text
+    if function not in _ADDS_UP:
         return None
     argument, order = called[1][1:].cut("ORDER BY")
     try:
         if order is not None and order.last() in ("ASC", "DESC"):
             order = order[:-1]
-        return DistinctSum(called[0], _name(argument), None if order is None else _name(order))
+        return DistinctSum(function, _name(argument), None if order is None else _name(order))
     except NotListed:
         return None
 
@@ -285,17 +297,19 @@ class _Reader:
             raise NotListed
         self.origins.add(origin)
         self.out.entities.append(entity)
-        columns = {f.lower(): (entity, f.lower()) for f in self.tables.fields(entity)}
-        return name or parts[-1], dict(columns)
+        fields = [f.lower() for f in self.tables.fields(entity)]
+        return name or parts[-1], Columns((f, (entity, f)) for f in fields)
 
     def passing(self, words: Words) -> Columns:
         """The columns of a query that only passes columns on."""
         select, from_, where, group, order = self.clauses(words)
         _need(group is None and order is None)
         sources = self.rows(from_, where)
-        out: Columns = {}
+        out = Columns()
 
         def add(name: str, column: Field | None) -> None:
+            if name in out:
+                out.twice.add(name)
             out[name] = None if name in out and out[name] != column else column
 
         for item in select.split(","):
@@ -327,6 +341,7 @@ class _Reader:
             here, there = sources[left[0][0]][column], columns.get(column)
             if here is None or there is None:
                 raise NotListed
+            _need(not any(column in c.twice for c in (columns, *sources.values())))
             self.out.equal.append((here, there))
             # of several names after the first join, D-029 does not read one that more tables have
             if n == 1 or len(shared) == 1 or len(left) == 1:
@@ -403,7 +418,7 @@ class _Reader:
         """A comparison; ``held``: the two sides are equal in each row."""
         sides = [self.side(words, sources) for words in (left, right)]
         columns = [side for side in sides if isinstance(side, tuple)]
-        values = [side for side in sides if isinstance(side, exp.Expr)]
+        values = [side for side in sides if isinstance(side, Value)]
         if len(columns) + len(values) == 1:  # one side is neither
             _need(isinstance(sides[0], tuple) and _is_nested(right))
             if held:
@@ -418,7 +433,7 @@ class _Reader:
         else:
             _need(len(columns) + len(values) == 2)
 
-    def side(self, words: Words, sources: dict[str, Columns]) -> Field | exp.Expr | None:
+    def side(self, words: Words, sources: dict[str, Columns]) -> Field | Value | None:
         """A side of a comparison: a column, a value, or None for another thing."""
         if _is_nested(words):
             return None
@@ -427,23 +442,16 @@ class _Reader:
         except NotListed:
             return self.value(words, sources)
 
-    def value(
-        self, words: Words, sources: dict[str, Columns], alone: bool = True, operand: bool = False
-    ) -> exp.Expr:
-        """A value (``plain_values``), with no column that is called or asked for a part: the
-        parser reads ``l.TrackId(+)`` and ``i.BillingCountry.upper()`` as calls."""
-        known = {*sources, *(name for columns in sources.values() for name in columns)}
-        _need(not any(w.name in known and after.text == "." for w, after in pairwise(words)))
-        _need("(+)" not in "".join(w.text for w in words))
-        return plain_values.value(words, alone, operand)
+    def value(self, words: Words, sources: dict[str, Columns]) -> Value:
+        return plain_values.value(words, partial(_is_column, sources))
 
-    def hold(self, column: Field, values: list[exp.Expr]) -> None:
+    def hold(self, column: Field, values: list[Value]) -> None:
         """What a term says of its column: it has one of the values, or lies between them."""
-        shown = [constants.fixed(value) for value in values]
+        shown = [value.shown for value in values]
         if None not in shown:
             if len(set(shown)) == 1:
                 self.out.fixed.add(column)
-        elif len(values) == 1 and not constants.may_change(values[0]):
+        elif len(values) == 1 and not values[0].may_change:
             self.out.unknown.add(column)
 
     # outputs -------------------------------------------------------------------------------
@@ -454,67 +462,41 @@ class _Reader:
         try:
             return alias, self.column(body, sources)
         except NotListed:
-            _need("CASE" not in [w.text for w in body if not w.quoted])
-            self.output(body, sources)
-            return alias, None
+            pass
+        sums = len(self.out.sums)
+        try:  # the last word may be one of a type or a unit
+            self.output(words, sources)
+            return None, None
+        except NotListed:
+            del self.out.sums[sums:]
+        self.output(body, sources)
+        return alias, None
 
-    def output(self, words: Words, sources: dict[str, Columns], operand: bool = False) -> None:
-        """An expression of aggregates, values and calls. What has no aggregate is one value.
-        ``operand``: it stands beside ``+ - * / %``."""
-        if not any(
-            w.text in _AGGREGATES and not w.quoted and after.text == "("
-            for w, after in pairwise(words)
-        ):
-            self.value(words, sources, alone=False, operand=operand)
-            return
-        for part in words.operands():
-            while part.starts("+", "-"):
-                part = part[1:]
-            if part.starts("(") and part.close(0) == len(part) - 1:
-                self.output(part[1:-1], sources)
-            elif len(part) != len(words):
-                self.output(part, sources, operand=True)
-            else:
-                self.call(part, sources)
+    def output(self, words: Words, sources: dict[str, Columns]) -> None:
+        plain_values.output(
+            words, partial(_is_column, sources), partial(self.aggregate, sources=sources)
+        )
 
-    def call(self, words: Words, sources: dict[str, Columns]) -> None:
-        called = words.call()
-        if called is None:
-            raise NotListed
-        function, inside = called
-        parts = inside.split(",")
-        if function in _AGGREGATES and not (function in ("MIN", "MAX") and len(parts) > 1):
-            self.aggregate(function, words, inside, sources)
-        elif function == "CAST":
-            value, type_ = inside.cut("AS")
-            _need(type_ is not None and len(type_) > 0 and all(not w.quoted for w in type_))
-            self.output(value, sources)
-        else:
-            _need(function != "TRY_CAST" and words[0].name not in sources)
-            unit = plain_values.unit(function, parts)
-            for n, part in enumerate(parts):
-                if n != unit:
-                    self.output(part, sources)
-
-    def aggregate(
-        self, function: str, words: Words, inside: Words, sources: dict[str, Columns]
-    ) -> None:
+    def aggregate(self, words: Words, sources: dict[str, Columns]) -> None:
         found = distinct_sum(words)
         if found is not None:
-            node = sqlglot.parse_one(f"{function}(a)")
+            node = sqlglot.parse_one(f"{found.function}(a)")
             one = Sum(node, self.named(found.column, sources))
             if found.order is not None:
                 _need(self.named(found.order, sources) == one.column)
                 _need(self.measured(one))  # any other aggregate has no ORDER BY
             self.out.sums.append(one)
             return
-        argument = inside[1:] if inside.starts("DISTINCT") else inside
+        called = words.call()
+        if called is None or len(called[0]) > 1 or called[0][0].quoted:
+            raise NotListed
+        argument = called[1][1:] if called[1].starts("DISTINCT") else called[1]
         if len(argument) == 1 and argument[0].text == "*":
             return
         try:
             self.column(argument, sources)
         except NotListed:
-            self.value(argument, sources, alone=False)
+            self.value(argument, sources)
 
     def group(
         self,
@@ -524,11 +506,12 @@ class _Reader:
     ) -> Field:
         column: Field | None
         words = words.opened()
-        aliases = {alias for alias, of in items if alias and of is not None}
+        aliases = {alias for alias, _ in items if alias}
         if words.is_number():
             column = items[_ordinal(words, len(items))][1]
         elif len(words) == 1 and words[0].name in aliases:
             name = words[0].name
+            _need(not any(name in columns for columns in sources.values()))
             _need(not any(name in map(str.lower, self.tables.fields(e)) for e in self.out.entities))
             named = {of for alias, of in items if alias == name}
             column = named.pop() if len(named) == 1 else None
@@ -561,6 +544,13 @@ _OPERATORS = {*_COMPARISONS, "IN", "BETWEEN", "LIKE", "IS"}
 def _need(holds: bool) -> None:
     if not holds:
         raise NotListed
+
+
+def _is_column(sources: dict[str, Columns], parts: list[str]) -> bool:
+    *table, column = parts
+    return any(
+        column in columns and (not table or table[-1] == name) for name, columns in sources.items()
+    )
 
 
 def _only_name(words: Words) -> str:

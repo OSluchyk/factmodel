@@ -520,7 +520,6 @@ OVER_DISTINCT = {
             "BETWEEN 1 AND CAST(2 AS DECIMAL(10, 2))",
             "BETWEEN @a AND @b",
             "BETWEEN CAST('2024-01-01' AS TIMESTAMP(3)) AND CAST('2024-01-02' AS TIMESTAMP(3))",
-            "BETWEEN N'A' AND N'B'",
             "IN (abs(-1), abs(-2), 1, 2)",
             "IN (abs(-1), 1, 2)",
             "IN (1, 2, abs(-1))",
@@ -1418,6 +1417,10 @@ OUTER_JOINED = {
 # the sum has the result it had: a part of the statement is not on the list of D-079, or the key is
 # held to one value of which the check cannot tell
 NOT_LISTED = {
+    "no one invoice, another form of a text": (
+        SUM,
+        f"{D} {J} WHERE i.InvoiceId BETWEEN N'A' AND N'B'",
+    ),
     "a total of all groups": (SUM, f"{D} {J} GROUP BY ROLLUP (i.InvoiceId)"),
     "in a scalar subquery of each customer": (
         SUM,
@@ -1706,7 +1709,6 @@ PLAIN_FORM = {
         "D J WHERE (l.InvoiceId, l.InvoiceLineId) IN (SELECT InvoiceId, MIN(InvoiceLineId) "
         "FROM invoice_line GROUP BY InvoiceId)",
     ),
-    "collate value": (SUM, "D J WHERE i.BillingCountry = 'a' COLLATE NOCASE"),
     "or in parens": (SUM, "D J WHERE (i.InvoiceId = 1) OR (i.InvoiceId = 1)"),
     "random in": (SUM, "D J WHERE i.InvoiceId IN (RANDOM())"),
     "text number two": (SUM, "D J WHERE i.InvoiceId IN (1, '1')"),
@@ -1717,26 +1719,12 @@ PLAIN_FORM = {
         SUM,
         "SELECT CAST(SUM(DISTINCT i.Total) AS INT) AS value J WHERE i.InvoiceDate >= NOW()::DATE",
     ),
-    "a unit in a call": (
-        SUM,
-        "D J WHERE i.InvoiceDate >= DATEADD(month, -1, GETDATE())",
-    ),
     **{
         f"a value: {held}": (SUM, f"D J WHERE i.InvoiceDate {held}")
         for held in [
             ">= :InvoiceDate",
             "BETWEEN @from AND @to",
-            ">= $since",
-            ">= TIMESTAMP WITH TIME ZONE '2024-01-01 00:00:00+00'",
             ">= '2024-01-01'::timestamp with time zone",
-            ">= DATEADD(days, -30, CURRENT_DATE)",
-            ">= DATE_TRUNC(CURRENT_DATE(), WEEK(MONDAY))",
-            ">= SUBSTRING(UPPER('abc') FROM 1 FOR 1)",
-            ">= CASE WHEN :p IS TRUE THEN 1 ELSE 0 END",
-            "> SYSDATE",
-            ">= CONVERT(date, GETDATE())",
-            ">= TRUNC(CURRENT_DATE(), MONTH)",
-            ">= DATE_DIFF(day, '2024-01-01', CURRENT_DATE)",
             "> pg_catalog.now()",
         ]
     },
@@ -1783,7 +1771,6 @@ PLAIN_FORM = {
     "a call read as an operator": (SUM, "SELECT JSON_EXTRACT(SUM(DISTINCT i.Total), '$') J"),
     "an object": (SUM, "SELECT JSON_OBJECT('total', SUM(DISTINCT i.Total)) AS value J"),
     "a call by its schema": (SUM, "SELECT dbo.MY_FN(SUM(DISTINCT i.Total)) AS value J"),
-    "a test in parentheses": (SUM, "D J WHERE l.UnitPrice > (1 IS TRUE)"),
     "a sign of a value": (SUM, "SELECT +SUM(DISTINCT i.Total) AS value J WHERE l.UnitPrice > +1"),
     "a hint": (SUM, "SELECT /*+ x */ SUM(DISTINCT i.Total) AS value J"),
     **{
@@ -1792,6 +1779,92 @@ PLAIN_FORM = {
             "SUM(invoice.Total) - SUM(DISTINCT invoice.Total * 2)",
             "SUM(invoice.Total) + SUM(DISTINCT invoice.Total) FILTER (WHERE invoice.Total > 1)",
             "SUM(invoice.Total) - SUM(DISTINCT invoice.Total ORDER BY invoice.Total NULLS LAST)",
+        ]
+    },
+    # each form of a value and of an item
+    **{
+        name: (SUM, f"D J WHERE {term}")
+        for name, term in {
+            "Y1": "i.InvoiceDate >= CURRENT_DATE - INTERVAL '30' DAY",
+            "Y2": "i.InvoiceDate >= DATE '2024-01-01'",
+            "Y3": "i.InvoiceDate >= CAST('2024-01-01' AS DATE)",
+            "Y4": "i.InvoiceDate >= '2024-01-01'::date",
+            "Y5": "i.InvoiceDate >= DATE('now', '-30 day')",
+            "Y6": "i.InvoiceDate >= DATE_TRUNC('month', CURRENT_DATE)",
+            "Y7": "i.InvoiceDate >= GETDATE()",
+            "Y8": "i.InvoiceDate >= dbo.my_fn(1, 'a')",
+            "Y9": "i.InvoiceDate >= @since",
+            "Y9 ?": "i.InvoiceDate >= ?",
+            "Y9 $1": "i.InvoiceDate >= $1",
+            "Y10": "i.BillingCountry > 'A' || :x",
+            "Y11": "i.Total > CAST(1 AS DECIMAL(10, 2))",
+            "Y12": "i.InvoiceDate >= CURRENT_TIMESTAMP - INTERVAL 30 DAY",
+            "Y13": "i.InvoiceDate >= TIMESTAMP '2024-01-01 00:00:00'",
+            "Y14": "i.InvoiceDate >= CURRENT_DATE - INTERVAL '30 day'",
+            "Y15": "i.Total > 1e1",
+            "Z1": "i.InvoiceDate >= DATE_SUB(CURRENT_DATE, INTERVAL 30 DAY)",
+            "Z2": "i.InvoiceDate >= DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY)",
+            "Z3": "i.InvoiceDate BETWEEN CURRENT_DATE - INTERVAL '30' DAY AND CURRENT_DATE",
+            "Z7": "i.InvoiceId IN (1, '1'::text::int)",
+            "Z12": "i.InvoiceDate >= CURRENT_DATE - INTERVAL -30 DAY",
+            "Z13 as a cast": "i.InvoiceDate >= CAST('2024-01-01' AS TIMESTAMPTZ)",
+            "Z15": "i.InvoiceDate >= '2024-01-01'::date AND l.UnitPrice > 0",
+            "Z16": "i.InvoiceDate >= CAST('2024-01-01' AS TIMESTAMP(3) WITH TIME ZONE)",
+            "Z17": "i.Total > 1::double precision",
+            "Z19": 'i.InvoiceId > "my_fn"(1)',
+            "Z22": "i.InvoiceId > CURRENT_TIMESTAMP(3)",
+            "Z24": "i.Total > 1.",
+            "Z25": "i.InvoiceId > MAX(1, 2)",
+        }.items()
+    },
+    **{
+        f"a value beside a column: {value}": (SUM, f"D J WHERE i.InvoiceId <> {value}")
+        for value in [
+            *(".5", "-.5e-3", "1.e3", "1E+3", "? - 1", "$1 - 1", ":a_1 % 2", "((1) - (-(2)))"),
+            *("CURRENT_TIME", "TIME '10:00'", "INTERVAL 1.5 HOURS", "interval '1' - interval +2"),
+            *("CAST(1 AS CHARACTER  VARYING (3))", "1::TIME WITHOUT TIME ZONE", "CAST(:x AS date)"),
+            *("(1 + 2)::numeric(4)", "f()", '"s"."f"(\'a\', g(1))', "LEFT('ab', 1)"),
+        ]
+    },
+    "a schema by the name of a table": (SUM, "D J WHERE i.InvoiceId > i.my_fn(1)"),
+    "Z8": (SUM, "D J JOIN track AS t USING (TrackId) JOIN playlist_track AS p USING (TrackId)"),
+    "Z9": (SUM, "SELECT CONCAT(SUM(DISTINCT i.Total), 'x') AS value J"),
+    "Z10": (SUM, "SELECT MAX(SUM(DISTINCT i.Total), 0) AS value J"),
+    "Z11": (
+        SUM,
+        "SELECT i.BillingCountry, SUM(DISTINCT i.Total) AS value J GROUP BY BillingCountry",
+    ),
+    "Z18": (
+        SUM,
+        "WITH x AS (SELECT i.InvoiceDate AS day, i.Total AS b J) SELECT SUM(DISTINCT b) AS value "
+        "FROM x WHERE day >= CURRENT_DATE - INTERVAL 1 DAY",
+    ),
+    "P1b": (
+        SUM,
+        "D J JOIN customer AS c ON c.CustomerId = i.CustomerId JOIN track AS t USING (TrackId)",
+    ),
+    "P2b": (A_TOTAL, "SELECT SUM(i.Total) AS value LJ"),
+    "P2c": (SUM, "SELECT TOTAL(i.Total) AS value LJ"),
+    "P2d": (A_TOTAL, "D J"),
+    "P2e": (SUM, "SELECT TOTAL(DISTINCT i.Total) AS value J"),
+    "P3b": (
+        SUM,
+        "WITH x AS (SELECT i.Total AS b, i.BillingCountry AS c, i.InvoiceId AS k J) SELECT "
+        "c AS kk, SUM(DISTINCT b) AS value FROM x GROUP BY kk",
+    ),
+    "P4": (SUM, "SELECT SUM(DISTINCT i.Total) AS value, COUNT_BIG(1) AS n J"),
+    "P4d": (SUM, "SELECT CAST(SUM(DISTINCT i.Total) AS INT) AS value J"),
+    "P4e": (SUM, "SELECT SUM(DISTINCT i.Total)::INT AS value J"),
+    "P4h": (SUM, "SELECT SUM(DISTINCT i.Total) AS value, 'a' || 'b' AS n J"),
+    **{
+        f"an item: {item}": (SUM, f"SELECT {item} J")
+        for item in [
+            "SUM(DISTINCT i.Total)::TIMESTAMP WITH TIME ZONE",
+            "(SUM(DISTINCT i.Total) + 1)::text::DOUBLE PRECISION AS value",
+            "SUM(DISTINCT i.Total), CURRENT_DATE - INTERVAL '1' DAY",
+            "SUM(DISTINCT i.Total), GROUP_CONCAT('a')",
+            "SUM(DISTINCT i.Total), MAX('a' || 'b')",
+            "f(-SUM(DISTINCT i.Total) % 2, ?)",
         ]
     },
     "limit in nested": (SUM, "D J WHERE i.InvoiceId IN (SELECT InvoiceId FROM invoice LIMIT 1)"),
@@ -1880,6 +1953,22 @@ HOLDS_A_KEY = {
         "invoice) AS i NATURAL JOIN (SELECT InvoiceId, UnitPrice FROM invoice_line) AS l",
     ),
     "unknown in one": (SUM, "D J WHERE i.InvoiceId IN (:x)"),
+    "P2a": (("TOTAL(DISTINCT invoice.Total)", "none"), "D J"),
+    "P2f": (("AVG(DISTINCT invoice.Total)", "none"), "D J"),
+    "P3c": (
+        SUM,
+        "WITH x AS (SELECT i.Total AS b, i.BillingCountry AS c, i.InvoiceId AS k J) SELECT "
+        "c AS k, SUM(DISTINCT b) AS value FROM x GROUP BY x.k",
+    ),
+    "Z23": (
+        SUM,
+        "WITH x AS (SELECT i.Total AS b, i.InvoiceId AS k J) SELECT k, SUM(DISTINCT b) AS value "
+        "FROM x GROUP BY x.k",
+    ),
+    "Z4": (SUM, "D J WHERE i.InvoiceId = 1e0"),
+    "Z5": (SUM, "D J WHERE i.InvoiceId = - -1"),
+    "Z6": (SUM, "D J WHERE i.InvoiceId = 1::int"),
+    "Z6 in": (SUM, "D J WHERE i.InvoiceId IN (CAST(1 AS INT))"),
 }
 # one part of the statement is not on the list
 A_PART_NOT_LISTED = {
@@ -1997,7 +2086,6 @@ A_PART_NOT_LISTED = {
     "COUNT(ALL ...)": (SUM, "SELECT SUM(DISTINCT i.Total) AS value, COUNT(ALL l.UnitPrice) AS n J"),
     "notnull": (SUM, "D J WHERE l.UnitPrice NOTNULL"),
     "isnull": (SUM, "D J WHERE l.UnitPrice ISNULL"),
-    "a cast by two colons": (SUM, "SELECT SUM(DISTINCT i.Total)::INT AS value J"),
     "from first": (
         SUM,
         "FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId SELECT "
@@ -2068,6 +2156,7 @@ A_PART_NOT_LISTED = {
             "D FROM invoice AS i, invoice_line AS l, track AS t WHERE l.InvoiceId = i.InvoiceId "
             "AND l.TrackId = t.TrackId(+)",
             "D J WHERE i.BillingCountry.upper() = 'A'",
+            "D J WHERE 'A' = i.BillingCountry.upper()",
             "D J WHERE BillingCountry.upper() = 'A'",
             "SELECT SUM(DISTINCT Total) AS value FROM invoice SEMI JOIN invoice_line USING "
             "(InvoiceId)",
@@ -2095,6 +2184,80 @@ A_PART_NOT_LISTED = {
             "SELECT SUM(DISTINCT i.Total) -> '$' AS value J",
             "WITH x AS NOT MATERIALIZED (SELECT i.Total AS b J) SELECT SUM(DISTINCT b) AS value "
             "FROM x",
+        ]
+    },
+    "X1": (SUM, "D J WHERE DATE_TRUNC(InvoiceDate, MONTH) = '2024-01-01'"),
+    "X2": (SUM, "D J WHERE DATEDIFF(day, '2024-01-01', InvoiceDate) >= 0"),
+    "X3": (
+        SUM,
+        "WITH x AS (SELECT i.InvoiceDate AS day, i.Total AS b J) SELECT DATE_ADD(day, INTERVAL 1 "
+        "DAY) AS next_day, SUM(DISTINCT b) AS value FROM x GROUP BY day",
+    ),
+    "X4": (SUM, "D J WHERE i.InvoiceDate >= DATEADD(day, -30, GETDATE())"),
+    "P1": (
+        SUM,
+        "D J JOIN track AS t ON t.TrackId = l.TrackId JOIN playlist_track AS p USING (TrackId)",
+    ),
+    "P1 of one source": (
+        SUM,
+        "WITH x AS (SELECT l.TrackId, l.TrackId, i.Total AS b J) SELECT SUM(DISTINCT b) AS value "
+        "FROM x JOIN track AS t USING (TrackId)",
+    ),
+    "P3": (
+        SUM,
+        "WITH x AS (SELECT i.Total AS b, i.BillingCountry AS c, i.InvoiceId AS k J) SELECT "
+        "c AS k, SUM(DISTINCT b) AS value FROM x GROUP BY k",
+    ),
+    "P3 of a sum": (
+        SUM,
+        "SELECT SUM(DISTINCT i.Total) AS BillingCountry J GROUP BY BillingCountry",
+    ),
+    "Z14": (SUM, "D J WHERE i.BillingCountry LIKE 'A!%' ESCAPE '!'"),
+    "Z26": (SUM, "SELECT MAX(SUM(DISTINCT i.Total)) AS value J"),
+    **{
+        f"P4b, P4c: {item}": (SUM, f"SELECT SUM(DISTINCT i.Total) AS value, {item} AS n J")
+        for item in [
+            *("COUNT_BIG(*)", "GROUP_CONCAT(i.BillingCountry)", "SUM(DISTINCT i.Total) || 'x'"),
+            *("MY_FN(DISTINCT 1)", "DATE_TRUNC(MONTH, CURRENT_DATE)", "MAX(i.Total * 1)"),
+            *("COUNT(*) FILTER (WHERE TRUE)", "COUNT()", "(MAX(i.Total) || 'x')", '"day"'),
+            *("SUM(DISTINCT i.Total)::VARCHAR(MAX)", "MAX(SUM(DISTINCT i.Total)::int)"),
+        ]
+    },
+    **{
+        f"X5, X6, Z13, Z20, no value: {value}": (SUM, f"D J WHERE i.InvoiceDate >= {value}")
+        for value in [
+            *("EXTRACT(YEAR FROM CURRENT_DATE)", "CONVERT(date, '2024-01-01')"),
+            "CASE WHEN 1 = 1 THEN '2024-01-01' ELSE '2025-01-01' END",
+            *("DATE_TRUNC(MONTH, CURRENT_DATE)", "TRY_CAST('2024-01-01' AS DATE)"),
+            *("CURRENT_DATE - INTERVAL '1' DAY TO SECOND", "CURRENT_DATE AT TIME ZONE 'UTC'"),
+            *("CURRENT_USER", "0x1F", "(1 > 0)", "MY_FN(DISTINCT 1)", "COUNT(*)", "1 & 3"),
+            *('"day"', "TIMESTAMPTZ '2024-01-01'", "COUNT(1)", ":1"),
+            # one or more of each group of what is no value
+            *("NULL", "COALESCE(NULL, 1)", "day", "MONTH", "SYSDATE", "`day`", "[day]"),
+            *("X'00'", "N'a'", "E'a'", "1_000", "'a' 'b'", "DATETIME '2024-01-01'"),
+            *("?1", "$name", "%s", "%(name)s", "@@since", ": since", "'2024' + (SELECT 1)"),
+            *("(1 = 1)", "(TRUE AND TRUE)", "(TRUE OR TRUE)", "(NOT TRUE)", "(1 IS TRUE)"),
+            *("(1 IN (1))", "('a' LIKE 'a')", "(1 BETWEEN 1 AND 2)", "MY_FN(1 = 1)"),
+            *("1 | 2", "1 ^ 2", "~1", "1 << 2", "1 >> 2", "'a' COLLATE NOCASE"),
+            *("SUBSTRING('abc' FROM 1 FOR 1)", "MY_FN('a')[1]", "MY_FN('a').b", "f(1).g(2)"),
+            # another form of what is one
+            *("CAST('a' AS VARCHAR(MAX))", "'a'::INT[]", "'a'::public.mytype", "'a'::LONG VARCHAR"),
+            *("CAST('a' AS \"text\")", "CAST('a')", "CAST('a' AS)", "'a'::NUMERIC(1, 2, 3)"),
+            *("'a'::DATE WITH TIME ZONE", "'a'::TIMESTAMP(1, 2) WITH TIME ZONE", "'a'::NUMERIC()"),
+            *(
+                "INTERVAL",
+                "INTERVAL ?",
+                "INTERVAL '1' FORTNIGHT",
+                "INTERVAL (1) DAY",
+                "INTERVAL - -1",
+            ),
+            *(
+                "TIMESTAMP WITH TIME ZONE '2024-01-01'",
+                "DATE ('a' ORDER BY 1)",
+                "SUM('a')",
+                "f(1,)",
+            ),
+            *("NOW() OVER ()", "MY_FN('a') FILTER (WHERE TRUE)", "MY_FN(ALL 1)", "(VALUES (1))"),
         ]
     },
     "two semis": (SUM, "D J;;"),

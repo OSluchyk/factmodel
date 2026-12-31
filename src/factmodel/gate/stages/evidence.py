@@ -16,7 +16,12 @@ It also fails a relationship whose ``evidence`` cites a record, not retracted, o
 generated ``join_match`` or ``fan_out`` probe, when ``fact probe generate`` skips its join as
 not an equality between its two ends (D-076). And it fails a field that declares no ``values``
 when its ``evidence`` cites a record, not retracted, of the generated ``value_set`` probe such a
-list gives it (D-084). The model says so, not the generated probe files, whichever command wrote
+list gives it (D-084). And it fails an entity whose own ``evidence`` cites a record, not
+retracted, of its generated ``current_row_ties`` probe, when the command writes no such probe for it
+(D-086): it states no rule, has no fields to group by, or its rule gets none. For a rule that
+releases up to 0.9.0 measured and the command refuses now, only a record that names the fingerprint
+of another query fails, and only while no record cited beside it names the one of the rule as it is.
+The model says so, not the generated probe files, whichever command wrote
 them last.
 """
 
@@ -26,13 +31,15 @@ from typing import Any
 
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.core.status import effective_status
-from factmodel.gate.runner import GateContext
+from factmodel.gate.runner import GateContext, on_one_line
 from factmodel.model.loader import LoadIssue, Model
 from factmodel.model.types import Entity, Probe
 from factmodel.probes import (
     NO_EQUALITY,
+    NoTies,
     is_generated,
     no_equality,
+    no_ties,
     probe_id,
     results_of,
 )
@@ -53,6 +60,11 @@ HINTS = {
 }
 NO_VALUES = "it declares no list of `values`"
 FACT_KEYS = ("evidence", "retirement_evidence")
+
+
+# the IDs of probes a fact does not get, why, and for a rule that older releases measured the
+# fingerprints they gave it (``probes.NoTies.older``)
+Gone = tuple[frozenset[str], str, frozenset[str] | None]
 
 
 def _evidence_lists(
@@ -82,17 +94,23 @@ def run(ctx: GateContext) -> list[LoadIssue]:
                 message = f"every evidence record cited here is retracted: {', '.join(known)}"
                 hint = HINTS["retracted_only"]
                 issues.append(ctx.issue(STAGE, "retracted_only", name, location, message, hint))
-            ids, why = no_probe.get((name, *location), (frozenset(), ""))
+            ids, why, older = no_probe.get((name, *location), (frozenset(), "", None))
             gone = [
                 ref
                 for ref in known
                 if evidence[ref].status != "retracted" and evidence[ref].probe in ids
             ]
+            if older is not None:
+                prints = {ref: evidence[ref].probe_fingerprint for ref in gone}
+                measured = any(value in older for value in prints.values())
+                gone = [] if measured else [ref for ref in gone if prints[ref] is not None]
             for ref in gone:
                 message = f"evidence {ref} was measured by probe {evidence[ref].probe}, and {why}"
                 hint = HINTS["probe_gone"]
                 issues.append(ctx.issue(STAGE, "probe_gone", name, location, message, hint))
-            for ref, pid, named in _made_before(ctx.model, [r for r in known if r not in gone]):
+            # the command writes no probe under these IDs, so an old file says nothing of them
+            rest = [ref for ref in known if evidence[ref].probe not in ids]
+            for ref, pid, named in _made_before(ctx.model, rest):
                 message = (
                     f"evidence {ref} was measured by probe {pid} before the probe changed"
                     if named
@@ -105,12 +123,13 @@ def run(ctx: GateContext) -> list[LoadIssue]:
     return issues
 
 
-def _probes_gone(ctx: GateContext) -> dict[tuple[str | int, ...], tuple[frozenset[str], str]]:
+def _probes_gone(ctx: GateContext) -> dict[tuple[str | int, ...], Gone]:
     """The place (file, location) of the ``evidence`` list of each fact that gets no probe of a
     kind now, with the IDs ``fact probe generate`` gives its probes of that kind, less those of a
     probe written by hand, and the reason: a relationship whose join is not an equality between
-    its two ends (D-076), and a field that declares no ``values`` (D-084). None while a file of
-    the model does not load or repeats an ID: the command does nothing then (D-073)."""
+    its two ends (D-076), a field that declares no ``values`` (D-084), and an entity that gets no
+    ``current_row_ties`` probe (D-086). None while a file of the model does not load or repeats
+    an ID: the command does nothing then (D-073)."""
     if ctx.result.left_out():
         return {}
     skipped = _without_equality(ctx.model)
@@ -120,22 +139,55 @@ def _probes_gone(ctx: GateContext) -> dict[tuple[str | int, ...], tuple[frozense
         for file in ctx.model.files
         if isinstance(file.obj, Probe) and not is_generated(ctx.model.root / file.path)
     }
-    gone: dict[tuple[str | int, ...], tuple[frozenset[str], str]] = {}
+    gone: dict[tuple[str | int, ...], Gone] = {}
     for file in ctx.model.files:
         entity = file.obj
         if not isinstance(entity, Entity):
             continue
+        ties = probe_id("current_row_ties", entity.id)
+        if ties not in by_hand and _cites(ctx.model, entity, ties):
+            none = _no_ties(ctx.model, entity)
+            if none is not None:
+                why = f"the entity {entity.id} gets no such probe now: {on_one_line(none.reason)}"
+                gone[file.path, "evidence"] = frozenset({ties}), why, none.older
         for i, rel in enumerate(entity.relationships):
             if f"{entity.id}.{rel.key}" in skipped:
                 ids = {probe_id(kind, entity.id, rel.key) for kind in ("join_match", "fan_out")}
                 why = f"the relationship gets no such probe now: {NO_EQUALITY}"
-                gone[file.path, "relationships", i, "evidence"] = frozenset(ids - by_hand), why
+                gone[file.path, "relationships", i, "evidence"] = (
+                    frozenset(ids - by_hand),
+                    why,
+                    None,
+                )
         for i, fld in enumerate(entity.fields):
             if fld.values is None:
                 ids = {probe_id("value_set", entity.id, fld.address)}
                 why = f"the field {entity.id}.{fld.address} gets no such probe now: {NO_VALUES}"
-                gone[file.path, "fields", i, "evidence"] = frozenset(ids - by_hand), why
+                gone[file.path, "fields", i, "evidence"] = frozenset(ids - by_hand), why, None
     return gone
+
+
+def _cites(model: Model, entity: Entity, probe: str) -> bool:
+    """Whether the entity itself cites a record, not retracted, of the probe."""
+    cited = (model.evidence.get(ref) for ref in entity.evidence or [])
+    return any(r is not None and r.probe == probe and r.status != "retracted" for r in cited)
+
+
+def _no_ties(model: Model, entity: Entity) -> NoTies | None:
+    """Why ``fact probe generate`` writes no ``current_row_ties`` probe for the entity; None when
+    it writes one, for an entity whose own source has no SQL dialect or one nobody knows, and for a
+    rule on which the command ends with an error."""
+    source = model.sources.get(entity.source or "")
+    if source is None:
+        return None
+    try:
+        dialect = dialect_for(source.engine, source.dialect)
+    except AdapterError:
+        return None
+    try:
+        return no_ties(entity, dialect, model.entities)
+    except Exception:  # such as a rule nested deeper than Python goes: it says nothing of it
+        return None
 
 
 def _without_equality(model: Model) -> set[str]:

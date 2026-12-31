@@ -23,7 +23,7 @@ from factmodel.core.drafts import slug
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
 from factmodel.model.sql_text import sql_of
-from factmodel.model.types import Entity, EvidenceRecord, Layer, Probe, Source
+from factmodel.model.types import Entity, EvidenceRecord, Layer, Probe, Range, Source
 from factmodel.probes import build
 from factmodel.probes.rule import RuleError, name_of_the_table
 
@@ -43,6 +43,16 @@ class Kept:
     id: str
     by: str
     reason: str
+
+
+@dataclass(frozen=True)
+class NoTies:
+    """Why an entity gets no ``current_row_ties`` probe. ``older`` is None where no release wrote
+    a query for such a rule that an engine runs, and else the fingerprints of the ones that
+    releases up to 0.9.0 wrote for the rule as it is now (D-086)."""
+
+    reason: str
+    older: frozenset[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +77,12 @@ NOT_ONE = "the bound is for a relationship that promises one target row"
 NESTED_BOUND = "the join reads a nested field, so the source rows are not counted"
 # why a join that reads gets no probe; the gate reads it too (D-076)
 NO_EQUALITY = "the join is not an equality between the two ends"
+# what an entity without a ``current_row_ties`` probe lacks where the command prints no line
+NO_RULE = "it states no `current_row_rule`"
+NO_KEYS = "it has no fields to group by: no key under `primary`, `unique` or `version_of`"
+NESTED = "nested field on this dialect"
+# how the reason begins when the rule parses and cannot be applied to the table of the entity
+REFUSED = "the current-row rule has no probe: "
 
 
 def probe_id(kind: str, *parts: str) -> str:
@@ -210,12 +226,67 @@ def _rule(
             return "the current-row rule holds several statements; write it as one condition"
         return condition, name_of_the_table(condition, entity, dialect, ids | tables)
     except RuleError as error:
-        return f"the current-row rule has no probe: {error}"
+        return f"{REFUSED}{error}"
     except sqlglot.errors.ParseError as error:
         why = error.errors[0]["description"] if error.errors else str(error)
         return f"cannot parse current-row rule: {why}"
     except sqlglot.errors.TokenError as error:
         return f"cannot parse current-row rule: {error}"
+
+
+def _ties_keys(entity: Entity) -> list[str]:
+    """The fields a ``current_row_ties`` probe groups by: the key of the thing when the entity
+    names it, since a primary key that holds the version field can never tie after the rule."""
+    return entity.keys.version_of or (entity.keys.unique or [entity.keys.primary])[0]
+
+
+def no_ties(entity: Entity, dialect: str, known: Mapping[str, Entity]) -> NoTies | None:
+    """Why ``generate`` writes no ``current_row_ties`` probe for an entity whose source has
+    ``dialect``; None when it writes one, or keeps the one a person wrote. ``known`` holds every
+    entity of the model. No file is read."""
+    rule, keys = entity.keys.current_row_rule, _ties_keys(entity)
+    if not rule:
+        return NoTies(NO_RULE)
+    if not keys:
+        return NoTies(NO_KEYS)
+    condition = _rule(entity, rule, dialect, known)
+    nested = any("." in key for key in keys) and dialect not in nested_dialects()
+    if not isinstance(condition, str):
+        return NoTies(NESTED) if nested else None
+    if nested or not condition.startswith(REFUSED):
+        return NoTies(condition)
+    return NoTies(condition, _older_ties(entity, rule, dialect))
+
+
+def _older_ties(entity: Entity, rule: str, dialect: str) -> frozenset[str]:
+    """The fingerprints of the queries that releases up to 0.9.0 wrote for a rule that ``_rule``
+    refuses (D-086). They read the table as ``t`` whatever name the rule gives it. 0.9.0 counted
+    the rows it read; the releases before it did not, and knew no ``version_of``."""
+    condition = sqlglot.condition(rule, dialect=dialect)  # anew: ``_rule`` may change its names
+    queries = [build.current_row_ties(entity.physical_name, _ties_keys(entity), condition)]
+    if not entity.keys.version_of:
+        first = queries[0].copy()
+        first.set("expressions", first.expressions[:1])
+        queries.append(first)
+    prints = set()
+    for query in queries:
+        try:
+            # as those releases wrote it: ``sql_of`` came later
+            sql = query.sql(dialect=dialect, identify=True)
+        except (sqlglot.errors.SqlglotError, ValueError):
+            continue  # they ended on it too
+        probe = Probe(
+            kind="probe",
+            id=probe_id("current_row_ties", entity.id),
+            probe_kind="current_row_ties",
+            entity=entity.id,
+            fact=entity.id,
+            expected={"tied_keys": Range(max=0)},
+            dialect=dialect,
+            sql=sql,
+        )
+        prints.add(fingerprint(probe))
+    return frozenset(prints)
 
 
 def generate(
@@ -288,15 +359,13 @@ def generate(
                 )
             )
         rule = entity.keys.current_row_rule
-        # the key of the thing when the entity names it: a primary key that holds the
-        # version field can never tie after the rule
-        keys = entity.keys.version_of or (entity.keys.unique or [entity.keys.primary])[0]
+        keys = _ties_keys(entity)
         condition = _rule(entity, rule, dialect, known or entities) if rule and keys else None
         ties_nested = any("." in k for k in keys)
         if isinstance(condition, str):
             skipped.append(Skipped(f"{entity_id} current_row_rule", condition))
         elif condition is not None and ties_nested and dialect not in nested_dialects():
-            skipped.append(Skipped(f"{entity_id} current_row_rule", "nested field on this dialect"))
+            skipped.append(Skipped(f"{entity_id} current_row_rule", NESTED))
         elif condition is not None:
             probes.append(
                 _doc(

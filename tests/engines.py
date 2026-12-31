@@ -34,7 +34,6 @@ import duckdb
 import psycopg
 import sqlglot
 from sqlglot import exp
-from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
 
 from factmodel.equivalence import compare
@@ -73,19 +72,34 @@ Result = list[Row] | Failed
 # --- the engines -------------------------------------------------------------------------------
 
 
-def _words(engine: str, sql: str) -> list[tuple[str, int]]:
-    """Each word and sign of a text in upper case, and the place where it ends. A text or a name in
-    quotes is no word: it stands as an empty one."""
-    return [
-        (token.text.upper() if sql[token.start : token.end + 1] == token.text else "", token.end)
-        for token in Dialect.get_or_raise(engine).tokenize(sql)
-    ]
+# The texts and the names in quotes, by the lexical rules in the documentation of each engine. In
+# a text after an E a backslash takes the next sign with it.
+_QUOTES = r"""'(?:[^']|'')*'|"(?:[^"]|"")*\""""
+QUOTED = {
+    SQLITE: re.compile(rf"{_QUOTES}|`(?:[^`]|``)*`|\[[^\]]*\]"),
+    POSTGRES: re.compile(
+        r"(?<![\w$])[eE]'(?:[^'\\]|\\.|'')*'"
+        rf"|{_QUOTES}|(?<![\w$])\$(?P<tag>(?:[^\W\d]\w*)?)\$.*?\$(?P=tag)\$",
+        re.DOTALL,
+    ),
+}
+QUOTED[DUCKDB] = QUOTED[POSTGRES]
+IN_QUOTES = "\0"
+
+
+def _bare(engine: str, sql: str) -> str:
+    """The text with another sign for each one in quotes, so each place stays the same."""
+    return QUOTED[engine].sub(lambda found: IN_QUOTES * len(found[0]), sql)
+
+
+def _words(bare: str) -> list[str]:
+    return re.findall(rf"\w+|{IN_QUOTES}+|\S", bare.upper())
 
 
 def _start(words: Sequence[str]) -> list[str]:
     """The words a statement starts with, without those that can stand before TABLE or VIEW."""
-    found = " ".join(word or "''" for word in words[:9]).split()
-    return [*(word for word in found if word not in BEFORE_TABLE), "", ""]
+    found = [word for word in words[:9] if word not in BEFORE_TABLE]
+    return [*found, "", ""]
 
 
 BEFORE_TABLE = {"OR", "REPLACE", "TEMP", "TEMPORARY", "LOCAL", "GLOBAL", "UNLOGGED"}
@@ -93,61 +107,57 @@ BEFORE_TABLE |= {"RECURSIVE", "MATERIALIZED", "VIRTUAL", "FOREIGN"}
 # On PostgreSQL every statement of a page runs in one transaction, which is taken back, so none
 # may open or end it. The first word of a statement says that it does.
 TRANSACTION = {"BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE"}
-# What can hold a ``;`` of its own, and the word or sign that opens its body. None of them is an
-# example of a page, so one that is not closed is refused with all that follows it.
-BODIES = {
-    (SQLITE, "TRIGGER"): "BEGIN",
-    (POSTGRES, "FUNCTION"): "ATOMIC",
-    (POSTGRES, "PROCEDURE"): "ATOMIC",
-    (POSTGRES, "RULE"): "(",
-}
 
 
-def _ends(engine: str, words: Sequence[str]) -> list[int]:
-    """The places of the ``;`` that end a statement: each but those in the body of a statement,
-    which goes on to an END right after a ``;``, or to the parenthesis that closes it."""
-    found, first, depth = [], 0, 0
-    for at, word in enumerate(words):
-        create, what, *_ = _start(words[first:at])
-        opens = BODIES.get((engine, what)) if create == "CREATE" else None
-        if opens and word == opens:
-            depth += 1
-        elif depth and (word == ")" if opens == "(" else words[at - 1 : at + 1] == [";", "END"]):
-            depth -= 1
-        elif word == ";" and not depth:
-            found.append(at)
-            first = at + 1
-    return found
+def _ends_here(engine: str, words: Sequence[str]) -> bool:
+    """Whether a ``;`` after these words ends the statement, and does not stand in its body. A
+    trigger of SQLite goes on to an END after a ``;``, as ``sqlite3_complete`` says; on PostgreSQL
+    a function can have a body from BEGIN ATOMIC to END, and a rule can have one in parentheses."""
+    create, what, *_ = _start(words)
+    if create != "CREATE":
+        return True
+    if (engine, what) == (SQLITE, "TRIGGER"):
+        return [*words[-2:]] == [";", "END"]
+    if engine == POSTGRES and what in ("FUNCTION", "PROCEDURE"):
+        has_body = ("BEGIN", "ATOMIC") in pairwise(words)
+        return not has_body or [*words[-2:]] in ([";", "END"], ["ATOMIC", "END"])
+    if (engine, what) == (POSTGRES, "RULE"):
+        return words.count("(") == words.count(")")
+    return True
+
+
+def _cut(engine: str, sql: str) -> list[tuple[int, int]]:
+    """Where each statement of a text starts and ends, without the ``;``."""
+    bare = _bare(engine, sql)
+    found, start = [], 0
+    for sign in re.finditer(";", bare):
+        if _ends_here(engine, _words(bare[start : sign.start()])):
+            found.append((start, sign.start()))
+            start = sign.end()
+    return [*found, (start, len(sql))]
 
 
 def statements(engine: str, text: str) -> list[str]:
     """The statements of a text, each but the last ended by ``;`` at the end of a line."""
-    try:
-        words = _words(engine, text)
-    except SqlglotError:
-        return [text]
     found, start = [], 0
-    for end in (words[at][1] for at in _ends(engine, [word for word, _ in words])):
+    for _, end in _cut(engine, text):
         if not text[end + 1 :].split("\n")[0].strip():
             found.append(text[start:end].strip())
             start = end + 1
-    return [*found, *filter(None, [text[start:].strip()])]
+    return [each for each in found if each]
 
 
 def one_statement(engine: str, sql: str) -> None:
     """Fails unless the text is one statement that leaves the transaction of PostgreSQL alone, for
     a page to ask before it runs a text. The drivers do not agree on the result of two, and a
     comment could hide where one ends."""
-    try:
-        words = [word for word, _ in _words(engine, sql)]
-        comments = any(token.comments for token in Dialect.get_or_raise(engine).tokenize(sql))
-    except SqlglotError as error:
-        raise NotOneStatement(f"{engine} cannot read: {sql}") from error
-    if not words or comments:
-        raise NotOneStatement(f"no statement, or a comment: {sql}")
-    if _ends(engine, words):
+    bare = _bare(engine, sql)
+    words = _words(bare)
+    if not words or re.search(r"--|/\*|['\"]", bare):
+        raise NotOneStatement(f"no statement, a comment, or a quote that is not closed: {sql}")
+    if len(_cut(engine, sql)) > 1:
         raise NotOneStatement(f"not one statement: {sql}")
-    prepares = re.match(r"(?i)\s*prepare\s+transaction\b(?!\s*(\(|as\b))", sql)
+    prepares = words[:2] == ["PREPARE", "TRANSACTION"] and words[2:3] not in (["AS"], ["("])
     if engine == POSTGRES and (words[0] in TRANSACTION or prepares):
         raise NotOneStatement(f"a page is one transaction on PostgreSQL: {sql}")
 
@@ -158,7 +168,7 @@ def is_known(engine: str, sql: str) -> bool:
     be known whether it returns rows of its own; the drivers of the other two engines say it."""
     if engine == DUCKDB:
         return _returns_rows(sql) is not None
-    words = [word for word, _ in _words(engine, sql)]
+    words = _words(_bare(engine, sql))
     first, second, *_ = _start(words)
     if first in ("CREATE", "ALTER", "DROP"):
         return second in ("TABLE", "VIEW")
@@ -204,8 +214,9 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
     is committed on PostgreSQL, and SQLite and DuckDB are in memory. The statements of ``setup``
     run first on that connection; one that fails is an error of the test and not a result. A
     statement that has no rows to return, such as an ``INSERT``, gives none, also on DuckDB, whose
-    driver returns the number of rows it changed. ``real`` says whether a ``REAL`` of 4 bytes has
-    a written form."""
+    driver returns the number of rows it changed. ``real`` is false for a
+    page: a ``REAL`` of 4 bytes has no written form there, and PostgreSQL is asked to refuse a text
+    of two statements."""
     connection: Any
     if engine == SQLITE:
         connection = sqlite3.connect(":memory:", isolation_level=None)
@@ -214,12 +225,14 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
     else:
         assert engine == POSTGRES and PG_DSN, f"{engine}: no engine, or FACT_PG_DSN is not set"
         connection = psycopg.connect(PG_DSN)
+    # PostgreSQL prepares no two statements, so a text of a page cannot hide a commit
+    prepare = None if real else True
     statement = ""
     try:
         for statement in setup:
-            if engine == POSTGRES:  # it prepares no two statements, so none can hide a commit
-                connection.execute(statement, prepare=True)
-                # and a constraint does not wait for a commit that never comes
+            if engine == POSTGRES:
+                connection.execute(statement, prepare=prepare)
+                # a constraint does not wait for a commit that never comes
                 connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
             else:  # SQLite and DuckDB can fail on a later row, when it is read
                 connection.execute(statement).fetchall()
@@ -228,7 +241,10 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
         connection.close()
         raise SetupFailed(f"{engine}: {statement}: {error}") from error
     try:
-        cursor = connection.execute(sql)
+        if engine == POSTGRES:
+            cursor = connection.execute(sql, prepare=prepare)
+        else:
+            cursor = connection.execute(sql)
         if cursor.description is None:
             return []
         rows = [tuple(row) for row in cursor.fetchall()]

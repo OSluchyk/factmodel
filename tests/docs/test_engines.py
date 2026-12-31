@@ -1175,6 +1175,9 @@ def test_a_semicolon_inside_a_statement_does_not_end_it() -> None:
         ["CREATE TEMP TABLE visits (a INTEGER) ON COMMIT PRESERVE ROWS", "LOCK TABLE visits"],
         ["SET LOCAL search_path = public", "SET CONSTRAINTS ALL DEFERRED"],
         ["PREPARE transaction AS SELECT 1", "EXECUTE transaction"],
+        [VISITS, "PREPARE p AS INSERT INTO visits VALUES ($1,$2)", "EXECUTE p (7, 'a')"],
+        ["CREATE PROCEDURE engines_q () BEGIN ATOMIC END", "CALL engines_q()"],
+        ["CREATE FUNCTION engines_f (atomic INTEGER) RETURNS INTEGER LANGUAGE sql AS 'SELECT 1'"],
     ],
 )
 def test_a_setup_of_postgresql_can_be_of_any_other_kind(setup: list[str]) -> None:
@@ -1202,15 +1205,16 @@ def test_a_parenthesis_does_not_hide_the_end_of_a_statement(engine: str) -> None
         assert _run(engine, last, [VISITS, insert]) == [(value,)]
 
 
-def test_a_trigger_can_name_a_column_end() -> None:
+def test_a_trigger_can_name_a_column_as_a_word_of_its_body() -> None:
     setup = [
-        "CREATE TABLE spans (start INTEGER, end INTEGER)",
-        "CREATE TRIGGER t AFTER INSERT ON spans BEGIN\n  UPDATE spans SET end = start + 1;\nEND",
+        "CREATE TABLE spans (begin INTEGER, end INTEGER)",
+        "CREATE TRIGGER t AFTER INSERT ON spans WHEN new.begin > 0 BEGIN\n"
+        "  UPDATE spans SET end = begin + 1;\n  UPDATE spans SET begin = 5;\nEND",
         "INSERT INTO spans VALUES (1, 0)",
     ]
-    last = "SELECT end FROM spans"
+    last = "SELECT begin, end FROM spans"
     assert engines.statements(engines.SQLITE, ";\n".join([*setup, last])) == [*setup, last]
-    assert _run(engines.SQLITE, last, setup) == [(2,)]
+    assert _run(engines.SQLITE, last, setup) == [(5, 2)]
 
 
 def test_a_body_that_is_not_closed_is_refused() -> None:
@@ -1222,12 +1226,14 @@ def test_a_body_that_is_not_closed_is_refused() -> None:
 
 @needs_pg
 @pytest.mark.xdist_group("engines_on_postgresql")
-def test_a_setup_cannot_hide_a_commit() -> None:
-    name = "CREATE FUNCTION engines_f (atomic INTEGER) RETURNS INTEGER"
-    hidden = f"{name} LANGUAGE sql AS 'SELECT 1';\nCOMMIT"
-    engines.one_statement(engines.POSTGRES, hidden)  # it takes the name for the start of a body
+def test_a_text_cannot_hide_a_commit() -> None:
+    """A setting can change what stands in quotes, and then PostgreSQL itself refuses the text."""
+    setting = "SET standard_conforming_strings = off"
+    hidden = "SELECT '\\'' ; COMMIT; --'"
+    engines.one_statement(engines.POSTGRES, hidden)
+    assert _run(engines.POSTGRES, hidden, [setting]) == engines.Failed("42601")
     with pytest.raises(engines.SetupFailed, match="multiple commands"):
-        _run(engines.POSTGRES, "SELECT 1", [hidden])
+        _run(engines.POSTGRES, "SELECT 1", [setting, hidden])
 
 
 # page, what stands there, what a person may write instead

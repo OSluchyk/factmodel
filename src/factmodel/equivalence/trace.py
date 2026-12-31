@@ -37,7 +37,7 @@ from factmodel.core import derived, fan_out, roles
 from factmodel.equivalence import by_role, in_full
 from factmodel.equivalence.by_role import spelled
 from factmodel.equivalence.comments import uncommented
-from factmodel.equivalence.flat import CannotTell, Condition, Flat, is_whole, tests
+from factmodel.equivalence.flat import CannotTell, Condition, Flat, loses_a_distinct, tests
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model import joins as join_text
 from factmodel.model.loader import Model
@@ -1260,7 +1260,9 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
     if any(True for part in kept for _ in _unknown_functions(part)):
         return set()
     parts = [*outputs, *group, *kept, *(c.node for c in flat.conditions), select.args.get("order")]
-    if any(p.find(exp.Window, exp.Parameter, exp.Placeholder) for p in parts if p is not None):
+    # the parser drops what stands in a UUID(...)
+    unclear = (exp.Window, exp.Parameter, exp.Placeholder, exp.Uuid)
+    if any(p.find(*unclear) for p in parts if p is not None):
         return set()
     asked = [
         *(replace(c, node=rows.merged(c.node)) for c in flat.conditions),
@@ -2158,7 +2160,7 @@ def _trace(
     # a text too deep to be read written flat keeps its result
     with contextlib.suppress(RecursionError):
         behind = _repeated_behind(scopes[-1], names, layer, model) if scopes else set()
-        if not behind <= repeats and is_whole(sql):
+        if not behind <= repeats and not loses_a_distinct(sql):
             repeats |= behind
     dropped = _dropped(scopes, resolver, names, layer, model)
     unpicked: tuple[str, ...] = ()

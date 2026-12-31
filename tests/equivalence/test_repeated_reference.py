@@ -950,11 +950,22 @@ PASSED_ON |= {
             "UPPER(HEX(:p))",
             "DATE_TRUNC('month', @p)",
             "COALESCE(?, 1)",
+            "uuid(:p)",
+            "ARRAY[1, 2][:2]",
         ]
     },
+    "an output named over": (
+        SUM,
+        f"WITH x AS (SELECT i.Total AS b {J}) SELECT SUM(b) AS over FROM x",
+    ),
     "an output named by the word": (
         SUM,
         f"WITH x AS (SELECT i.Total AS b {J}) SELECT SUM(b) AS distinct FROM x",
+    ),
+    "a sorted list of distinct values nobody reads": (
+        SUM,
+        f"WITH x AS (SELECT i.Total AS b {J}), "
+        f"z AS (SELECT SORT_ARRAY(COLLECT_LIST(DISTINCT CustomerId)) AS q FROM invoice) {S}",
     ),
     "the word in a set operation nobody reads": (
         SUM,
@@ -990,7 +1001,7 @@ NOT_ONLY_REPEATED |= {
             SUM,
             _cte(f"{J} WHERE i.BillingCountry = {call}"),
         )
-        for call in ["uuid(:p)", "uuid(?)", "uuid(@p)", "uuid((SELECT 1))", "uuid(MAX(1) OVER ())"]
+        for call in ["uuid(:p)", "uuid($1)", "uuid((SELECT 1))", "uuid(MAX(1) OVER ())"]
     },
     "limit: another operator": (SUM, f"{X} SELECT SUM(b) % 7 AS value FROM x"),
     "limit: a join in parentheses": (
@@ -1108,6 +1119,12 @@ WITH_DISTINCT = {
             "MAX_BY(p, p, p, DISTINCT p)",
         ]
     },
+    "a distinct value the parser leaves out, and one it copies": (
+        (),
+        SUM,
+        f"{X}, z AS (SELECT SORT_ARRAY(1, DISTINCT line) AS k FROM x) "
+        "SELECT SUM(b) AS value, UUID(DISTINCT p) AS o FROM x",
+    ),
     "GROUP BY DISTINCT is no such word": (
         FLAG,
         SUM,

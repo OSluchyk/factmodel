@@ -6,7 +6,6 @@ stands in WHERE beside what is known of it, whichever ON or level it came from. 
 not show raises ``CannotTell``, and the caller keeps the result it has without this module.
 """
 
-from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 
@@ -24,12 +23,6 @@ _JOIN = {"this", "on", "side", "kind"}
 _KINDS = {"", "INNER", "CROSS", "OUTER"}
 # nodes one column may hold when it is written out: a CTE that names a column twice doubles it
 _WIDEST = 3000
-_WORDS = {
-    TokenType.SELECT: "query",
-    TokenType.OVER: "window",
-    TokenType.PLACEHOLDER: "parameter",
-    TokenType.PARAMETER: "parameter",
-}
 # a DISTINCT after one of these is no part of a SELECT or a call: IS DISTINCT FROM, a name, UNION
 _NO_DISTINCT = {
     TokenType.IS,
@@ -40,43 +33,29 @@ _NO_DISTINCT = {
     TokenType.EXCEPT,
     TokenType.INTERSECT,
 }
-_VALUE_ENDS = {
-    TokenType.VAR,
-    TokenType.IDENTIFIER,
-    TokenType.STRING,
-    TokenType.NUMBER,
-    TokenType.R_PAREN,
-    TokenType.R_BRACKET,
-}
 
 
 class CannotTell(Exception):
     """The text does not show what a part of the query reads."""
 
 
-def is_whole(sql: str) -> bool:
-    """Whether the tree of a text that parses holds each ``DISTINCT``, nested query, window and
-    parameter the text has. The parser leaves out what a function it knows does not take, as in
-    ``UUID(DISTINCT x)``, so the words are counted."""
-    said, before, last = Counter[str](), None, None
-    for token in sqlglot.tokenize(sql):
-        kind = token.token_type
-        if kind == TokenType.DISTINCT:
-            negated = last == TokenType.NOT and before == TokenType.IS
-            said["distinct"] += last not in _NO_DISTINCT and not negated
-        elif kind == TokenType.COLON:  # :name, and not a path in a value (a:b)
-            said["parameter"] += last not in _VALUE_ENDS
-        else:
-            said[_WORDS.get(kind, "")] += 1
-        before, last = last, kind
+def loses_a_distinct(sql: str) -> bool:
+    """Whether a text that parses has a ``DISTINCT`` that its tree does not hold: the parser leaves
+    out what a function it knows does not take, as in ``UUID(DISTINCT x)``. So the words are
+    counted. ``SORT_ARRAY`` gives the tree a copy of its second argument, which is not."""
+    kinds = [None, None, *(token.token_type for token in sqlglot.tokenize(sql))]
+    said = sum(
+        kind == TokenType.DISTINCT
+        and last not in _NO_DISTINCT
+        and (before, last) != (TokenType.IS, TokenType.NOT)
+        for before, last, kind in zip(kinds, kinds[1:], kinds[2:], strict=False)
+    )
+    if not said:
+        return False
     tree = sqlglot.parse_one(sql)
-    held = {
-        "distinct": len(list(tree.find_all(exp.Distinct))),
-        "query": len(list(tree.find_all(exp.Select))),
-        "window": sum(n.arg_key != "windows" for n in tree.find_all(exp.Window)),
-        "parameter": len(list(tree.find_all(exp.Parameter, exp.Placeholder))),
-    }
-    return all(said[part] <= n for part, n in held.items())
+    for node in tree.find_all(exp.ArraySort):
+        node.set("nulls_first", None)
+    return said > len(list(tree.find_all(exp.Distinct)))
 
 
 @dataclass(frozen=True)

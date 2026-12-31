@@ -6,9 +6,9 @@
 # written. In "by-name-case-outside-ascii" the two names are the capital and the small E with an
 # acute accent.
 #
-# A mark says what factmodel gives today in place of what the case holds, and why. In a query or a
-# pair it names the check that fails; in a reference it names the finding that factmodel gives. The
-# change that repairs the form takes the mark off.
+# A mark names a check that fails today, what factmodel gives there, and why. The one mark of a
+# reference names the finding that factmodel gives today. The change that repairs the form takes the
+# mark off.
 
 # --- query: one statement whose rows stand in it, on the paths render and script
 
@@ -746,3 +746,200 @@
     AS firsts ON firsts.first_id = l.InvoiceLineId) SELECT SUM(b) AS value FROM x
   result: {sqlite: "100", duckdb: "100"}
   finding: {kind: none}
+
+# --- condition: a join or a current-row rule in its place in a model, through fact probe generate;
+# also through the check of the evidence in fact check where it cites its own measurement, and through
+# both exports where it is a join of a layer
+
+- name: join-plain-equality
+  kind: condition
+  about: >-
+    The join as it was measured: its two probes stay, the records it cites hold, and both targets
+    take it.
+  model: chinook
+  place: track.to-genre
+  condition: "track.GenreId = genre.GenreId"
+  generate:
+    probes: [fan-out-track-to-genre, join-match-track-to-genre]
+    skips: []
+  citations: {before: pass, after: pass}
+  export: {dbt: exported, ossie: exported}
+
+- name: join-and-zero
+  kind: condition
+  about: >-
+    A join that matches no row any more still cites the records of the join before the change.
+  model: chinook
+  place: track.to-genre
+  condition: "track.GenreId = genre.GenreId AND 0"
+  generate:
+    probes: [fan-out-track-to-genre, join-match-track-to-genre]
+    skips: []
+  citations:
+    before:
+      - {record: ev-fan-out-track-to-genre-2026-10-23, code: probe_changed}
+      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_changed}
+    after:
+      - {record: ev-fan-out-track-to-genre-2026-10-23, code: probe_changed}
+      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_changed}
+  export:
+    dbt: "not a single-field equality; not exported"
+    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
+  marks:
+    - step: citations-before
+      gives: pass
+      reason: >-
+        The gate compares a record with the probe file, which still holds the old join until the
+        probes are generated again.
+
+- name: join-second-equality-in-one-table
+  kind: condition
+  about: >-
+    A second equality inside one table: the join gets no probe any more, and what it cites was
+    measured on another join.
+  model: chinook
+  place: track.to-genre
+  condition: "track.GenreId = genre.GenreId AND track.GenreId = track.MediaTypeId"
+  generate:
+    probes: []
+    skips:
+      - reason: "the join is not an equality between the two ends"
+  citations:
+    before:
+      - {record: ev-fan-out-track-to-genre-2026-10-23}
+      - {record: ev-join-match-track-to-genre-2026-10-23}
+    after:
+      - {record: ev-fan-out-track-to-genre-2026-10-23}
+      - {record: ev-join-match-track-to-genre-2026-10-23}
+  export:
+    dbt: "not a single-field equality; not exported"
+    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
+  marks:
+    - step: citations-before
+      gives: pass
+      reason: >-
+        The gate compares a record with the probe file, which still holds the old join until the
+        probes are generated again.
+    - step: citations-after
+      gives: pass
+      reason: >-
+        The probe files of the join are removed, and the gate judges no record whose probe is not
+        there.
+
+- name: rule-plain
+  kind: condition
+  about: "The current-row rule as it was measured: its probe stays and its record holds."
+  model: measured-shop
+  place: customer_version
+  condition: '"IsCurrent" = 1'
+  generate:
+    probes: [current-row-ties-customer-version]
+    skips: []
+  citations: {before: pass, after: pass}
+
+- name: rule-and-zero
+  kind: condition
+  about: >-
+    A current-row rule that keeps no row any more still cites the record of the rule before the
+    change.
+  model: measured-shop
+  place: customer_version
+  condition: '"IsCurrent" = 1 AND 0'
+  generate:
+    probes: [current-row-ties-customer-version]
+    skips: []
+  citations:
+    before:
+      - {record: ev-current-row-ties-customer-version-2026-10-23, code: probe_changed}
+    after:
+      - {record: ev-current-row-ties-customer-version-2026-10-23, code: probe_changed}
+  marks:
+    - step: citations-before
+      gives: pass
+      reason: >-
+        The gate compares a record with the probe file, which still holds the old rule until the
+        probes are generated again.
+
+- name: hierarchy-parent-computed-from-the-code
+  kind: condition
+  about: >-
+    A hierarchy inside one table whose parent is computed from the code of the child: the
+    parent need not be the row itself, so the rollup gets its probe.
+  model: hierarchy
+  place: areas.in-state
+  condition: "substr(areas.area_code, 1, 2) = areas.area_code"
+  generate:
+    probes: [fan-out-areas-in-state, join-match-areas-in-state, rollup-employment-areas-in-state]
+    skips: []
+
+- name: hierarchy-or-false
+  kind: condition
+  about: >-
+    A hierarchy of two equal codes beside a condition that never holds: a rollup would compare
+    each row with itself.
+  model: hierarchy
+  place: employment.in-area
+  condition: "employment.area_code = areas.area_code OR 1 = 0"
+  generate:
+    probes: [fan-out-employment-in-area, join-match-employment-in-area]
+    skips:
+      - reason: >-
+          the hierarchy holds a code against itself once the one grain field of a rollup stands for
+          both the parent and the child, so each parent would be compared with itself
+  export:
+    dbt: "not a single-field equality; not exported"
+    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
+
+- name: hierarchy-or-the-same
+  kind: condition
+  about: >-
+    A hierarchy of two equal codes with the same equality on both sides of OR: a rollup would
+    compare each row with itself.
+  model: hierarchy
+  place: employment.in-area
+  condition: >-
+    employment.area_code = areas.area_code OR employment.area_code = areas.area_code
+  generate:
+    probes: [fan-out-employment-in-area, join-match-employment-in-area]
+    skips:
+      - reason: >-
+          the hierarchy holds a code against itself once the one grain field of a rollup stands for
+          both the parent and the child, so each parent would be compared with itself
+  export:
+    dbt: "not a single-field equality; not exported"
+    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
+
+- name: hierarchy-not-unequal
+  kind: condition
+  about: >-
+    A hierarchy inside one table that says in other words that the two codes are equal: a rollup
+    would compare each row with itself.
+  model: hierarchy
+  place: areas.in-state
+  condition: "NOT (areas.area_code <> areas.area_code)"
+  generate:
+    probes: [fan-out-areas-in-state, join-match-areas-in-state]
+    skips:
+      - reason: >-
+          the hierarchy holds a code against itself once the one grain field of a rollup stands for
+          both the parent and the child, so each parent would be compared with itself
+
+- name: hierarchy-or-computed-parent
+  kind: condition
+  about: >-
+    A hierarchy that holds for the computed parent or for the code itself: a rollup would count
+    each parent among its own children.
+  model: hierarchy
+  place: employment.in-area
+  condition: >-
+    employment.area_code = areas.area_code
+    OR substr(employment.area_code, 1, 2) = areas.area_code
+  generate:
+    probes: [fan-out-employment-in-area, join-match-employment-in-area]
+    skips:
+      - reason: >-
+          the hierarchy holds a code against itself once the one grain field of a rollup stands for
+          both the parent and the child, so each parent would be compared with itself
+  export:
+    dbt: "not a single-field equality; not exported"
+    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"

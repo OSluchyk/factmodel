@@ -2,6 +2,7 @@
 
 import datetime
 import io
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -217,6 +218,11 @@ def snapshot_files(root: Path, source_id: str) -> list[Path]:
     return sorted(found, key=snapshot_sequence)
 
 
+# a pin that ends in the date of the read, and in the day's sequence from the second read on; a
+# pin that names a commit does not
+DATED_PIN = re.compile(r"@(?P<date>\d{4}-\d{2}-\d{2})(?:_(?P<seq>\d+))?$")
+
+
 def _sequenced(snap: Snapshot, seq: int) -> Snapshot:
     """The snapshot with the day's sequence on its pin: ``<pin>_<n>`` from the second read on."""
     if snap.pin is None or seq == 1:
@@ -340,6 +346,85 @@ def read_snapshot(path: Path) -> Snapshot:
                 f"not shown (the first {LINES} are above)"
             )
         raise RepoError("\n".join(lines)) from error
+
+
+def check_snapshot_name(path: Path, snap: Snapshot) -> None:
+    """Raise RepoError, in one line, when a snapshot file holds another source, date or sequence
+    than its name says. The name decides which snapshot is the latest, so a result built on such
+    a file would be a guess. A pin that does not end in a date (a commit) and a missing pin are
+    not compared: two different reads of one commit are valid. A name of another form says
+    nothing to compare."""
+    match = SNAPSHOT_NAME.fullmatch(path.name)
+    if match is None:
+        return
+    source, day = match.group("source"), match.group("date")
+    number = match.group("seq") or "1"
+    wrong = []
+    if snap.source is None:
+        wrong.append(f"source is missing, the name says {_shown(source)}")
+    elif snap.source != source:
+        wrong.append(f"source is {_shown(snap.source)}, the name says {_shown(source)}")
+    if snap.taken_on != day:
+        wrong.append(f"taken_on is {_shown(snap.taken_on)}, the name says {_shown(day)}")
+    dated = DATED_PIN.search(snap.pin or "")
+    # compared as text: Python does not read a number of more than 4,300 digits
+    if dated and (dated.group("date"), (dated.group("seq") or "1").lstrip("0")) != (day, number):
+        ending = f"@{day}" if number == "1" else f"@{day}_{number}"
+        wrong.append(f"pin is {_shown(snap.pin)}, the name says it ends in {_shown(ending)}")
+    if wrong:
+        name = path.name if path.name.isprintable() else _shown(path.name)
+        raise RepoError(
+            f"the snapshot {name} does not agree with its name: {'; '.join(wrong)} "
+            "(fix: correct what is wrong, the name or the content, or remove the file and take "
+            "the snapshot again)"
+        )
+
+
+def _is_under(path: Path, folder: Path) -> bool:
+    """Whether the folder that holds the file ``path`` is ``folder`` or one below it. The place of
+    the folder decides, not the way it is written: links of folders are followed, and the folders
+    are compared as the file system knows them, since a volume may take ``Sources`` for
+    ``sources``. So a folder and a link to it have one answer, and a folder that is only linked
+    into ``folder`` is not below it. The file itself is not followed: a link to
+    a file stands where the link is."""
+    try:
+        wanted = folder.stat()
+        parent = path.parent.resolve()
+        return any(os.path.samestat(above.stat(), wanted) for above in (parent, *parent.parents))
+    except OSError:
+        return False
+
+
+def _as_stored(path: Path) -> Path:
+    """The path with the file name as its folder lists it: a volume that takes one letter case for
+    the other opens a file by a name it does not have. In a folder that cannot be listed the
+    stored name is not known. There a snapshot name is taken in small letters, as a source ID is
+    written, when the file has that name too, and a name of another form stays as it is given."""
+    try:
+        names = os.listdir(path.parent)
+    except OSError:
+        if SNAPSHOT_NAME.fullmatch(path.name) is None:
+            return path
+        small = path.with_name(path.name.casefold())
+        try:
+            return small if os.path.samestat(small.lstat(), path.lstat()) else path
+        except OSError:
+            return path
+    if path.name in names:
+        return path
+    folded = path.name.casefold()
+    return path.with_name(next((n for n in names if n.casefold() == folded), path.name))
+
+
+def snapshot_to_use(root: Path, source_id: str, given: Path | None = None) -> Snapshot:
+    """The snapshot a command works on: the file ``given``, or the latest of the source. A file
+    in ``sources/snapshots/`` or in a folder below it has to agree with its name; one given from
+    elsewhere may have any name."""
+    path = given or latest_snapshot(root, source_id)
+    snap = read_snapshot(path)
+    if given is None or _is_under(path, root / "sources" / "snapshots"):
+        check_snapshot_name(_as_stored(path), snap)
+    return snap
 
 
 def write_drafts(root: Path, drafts: list[EntityDraft]) -> list[Path]:

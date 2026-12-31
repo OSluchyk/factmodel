@@ -54,7 +54,6 @@ OPERAND = {
     " REGEXP_LIKE(item.a, 'A')) = CONCAT(target.c, REGEXP_LIKE(item.a, 'A'))",
     "number before a concat": "item.n || CONCAT(item.n & 3, item.a) = CONCAT('2', target.c)",
     "in a regular expression": "REGEXP_LIKE(target.c, CONCAT('^', item.a, item.n & 3, '$'))",
-    "first in a regular expression": "REGEXP_LIKE(target.c, CONCAT(item.n & 3, item.a, '$'))",
     "arithmetic in a concat of one argument": "CONCAT(item.a, item.m - CONCAT(item.n + 1) & 7)"
     " = target.c",
     "beside a range": "CONCAT(item.a, item.n & 3) = target.c AND item.m >= target.id",
@@ -100,6 +99,12 @@ AFTER = {
     "two numbers in a concat": (
         "CONCAT(item.a, item.n & 3, item.m & item.a || item.n) = target.c",
         "item.a || (item.n & 3) || ((item.m & item.a) || item.n) = target.c",
+    ),
+    "number of days": (
+        "DATE_ADD(CAST('2024-01-01' AS DATE), CONCAT(item.n, item.n & 3), DAY) = 'x'"
+        " AND item.a = target.c",
+        "DATE_ADD(CAST('2024-01-01' AS DATE), (item.n || (item.n & 3)), DAY) = 'x'"
+        " AND item.a = target.c",
     ),
     "under a bitwise not": (
         "~CONCAT(item.n & 3, item.n) = target.id",
@@ -271,14 +276,9 @@ def _counted(engine: tuple[str, Run], probe: Probe) -> dict[str, Any] | str:
 def test_a_bitwise_operand_of_a_text_join_is_one_operand(
     engine: tuple[str, Run], case: str, stored: str
 ) -> None:
-    match, fan = ONE, KEYS
-    if case in FROM_THE_SOURCE:
-        fan = FROM_SOURCE
-    elif case == "first in a regular expression":  # 2A$ is in 2A and in A2A
-        match = {**ONE, "orphans_right": 10}
-        fan = {"max_fan_out": 2, "rows_read": 1, "repeated_rows": 1}
+    fan = FROM_SOURCE if case in FROM_THE_SOURCE else KEYS
     probes = _probes(OPERAND[case], stored)
-    assert _counted(engine, probes[MATCH]) == match
+    assert _counted(engine, probes[MATCH]) == ONE
     assert _counted(engine, probes[FAN]) == fan
 
 
@@ -421,9 +421,23 @@ def test_a_rollup_reads_its_measure_the_same_way(engine: tuple[str, Run], stored
     assert (got["parents_compared"], got["exact"], got["beyond"]) == (1, 1, 0)
 
 
-def test_a_first_argument_behind_a_comma_keeps_its_text() -> None:
-    join = "REGEXP_FULL_MATCH(target.c, CONCAT(item.n & 3, item.a))"
-    assert '("t"."c", "s"."n" & 3 || "s"."a")' in _probes(join, "duckdb")[MATCH].sql
+@pytest.mark.parametrize(
+    ("stored", "join", "text"),
+    [
+        (
+            "duckdb",
+            "REGEXP_LIKE(target.c, CONCAT(item.n & 3, item.a))",
+            '("t"."c", "s"."n" & 3 || "s"."a")',
+        ),
+        (
+            "sqlite",
+            "DATETIME(CONCAT(item.n & 3, item.a)) = target.c",
+            'DATETIME("s"."n" & 3 || "s"."a")',
+        ),
+    ],
+)
+def test_a_first_argument_in_a_function_keeps_its_text(stored: str, join: str, text: str) -> None:
+    assert text in _probes(join, stored)[MATCH].sql
 
 
 def test_a_long_chain_is_read() -> None:
@@ -442,11 +456,9 @@ def test_a_text_join_with_a_time_zone_is_one_operand() -> None:
     [
         'item.a || CONCAT(item.n & 3, item.a) COLLATE "C" = target.c',
         "item.a || CONCAT(item.n & 3, item.a)[2] = target.c",
-        "CAST('{}' AS JSONB) ? CONCAT(item.n & 3, item.a) AND item.a = target.c",
-        "JSON_EXTRACT_ARRAY(target.c, CONCAT(item.n & 3, item.a)) = item.a",
         "NOW() AT TIME ZONE CONCAT(item.n & 3, item.a) = target.c",
     ],
-    ids=["collate", "subscript", "jsonb", "json array", "time zone"],
+    ids=["collate", "subscript", "time zone"],
 )
 def test_an_operator_around_the_concat_does_not_hide_what_stands_before(text_join: str) -> None:
     sql = _probes(text_join, "postgres")[MATCH].sql

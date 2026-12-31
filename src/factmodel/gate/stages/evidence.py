@@ -188,8 +188,9 @@ def _no_ties(model: Model, entity: Entity) -> NoTies | None:
     # a thread has a stack of its own: a rule nested so deep that a command just reads it is read
     # here too, and so is each query an older release could give a fingerprint
     with ThreadPoolExecutor(max_workers=1) as pool:
+        judged = pool.submit(no_ties, entity, dialect, model.entities)
         try:
-            return pool.submit(no_ties, entity, dialect, model.entities).result()
+            return judged.result()
         except Exception:  # such as a rule nested deeper than Python goes
             return None
 

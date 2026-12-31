@@ -707,7 +707,7 @@ def _continues_from_the_left(node: exp.Expr, parent: exp.Expr) -> bool:
 def _needs_parentheses(node: exp.Expr, dialect: str) -> bool:
     """Whether the text of an operator or a text join could lose its grouping: under another
     operator or a sign, or in a function that is not written; a comparison, ``AND``, ``OR`` or
-    ``NOT`` in any function but ``CASE``, because some are written as an expression. What SQLite
+    ``NOT`` in any function but ``CASE`` and ``IF``, as some are written as an expression. What SQLite
     reads the same way without them gets none: a sign under an operator, a text join in a text
     join, a chain of one rank, and what binds tighter under a comparison, ``AND``, ``OR`` or
     ``NOT``."""

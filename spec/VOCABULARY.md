@@ -588,6 +588,8 @@ A **semantic layer** is a named set of concepts and measures for one use case, b
 | `untested` | Elements of the layer that no passing corpus item uses, each `{kind, id, reason}` (D-023): `kind` from `layer_element_kind`; `id` the entity id or its role, the join ref, the concept id or the measure id; `reason` what needs the element and what would test it (it may cite a probe or an evidence id). Each entry names an element of the layer, once. | `{kind: entity, id: industry_titles, reason: "..."}` |
 | `hazards` | Every active hazard the layer inherits: one that applies to an entity or relationship the layer reads, or is listed on a field it uses. | `[H-0001, H-0002]` |
 
+**A side with no space in it (D-017).** A predicate whose every side is written with no space, as `<entity>.<field> = <entity>.<field>`, is read as an equality of two fields, also when a side holds an operator such as `/` or `-`: in `qtrly.total_qtrly_wages/2 = qtrly.taxable_qtrly_wages` the first field is `total_qtrly_wages/2`. A space on each side of the operator makes the text an expression: `qtrly.total_qtrly_wages / 2 = qtrly.taxable_qtrly_wages`. A text with a quote, a parenthesis, a semicolon or a number with a point can be an expression without those spaces, and the `expression` of a measure is read in the same way.
+
 **Which rows of an entity a layer reads (D-053, D-063).** `rows` on an entity of a layer says it. A table with a row for each version of a thing is read in three ways, and each layer says which one it means.
 
 | Value | The layer reads | `current_row_rule` of the item | A consumer must |

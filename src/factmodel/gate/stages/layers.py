@@ -235,6 +235,12 @@ ENTITY_RULE_HINT = (
     "make a layer or a role of its own that says rows: all_versions; or record a finding on the "
     "item; then run fact equivalence run and fact equivalence accept (D-075)"
 )
+# what a finding for a side of the equality form adds where the text, read as an expression, has
+# no such finding: an operator with no space around it is part of the name
+ONE_NAME = (
+    "; a side with no space in it is read as the name of one field: put a space on each side of "
+    "an operator to write an expression"
+)
 # the checks of an accepted run that read the corpus, and so are not made for a corpus named
 # by a pin: each is one ``not checked`` line of the stage
 PINNED = (
@@ -806,17 +812,36 @@ def _check(ctx: GateContext, given: Layer, path: str) -> Iterator[LoadIssue]:
         message = f"{ref!r} reaches {entity_id!r} {again}: the layer reads it in two roles"
         yield issue("second_path", ["joins", i], message)
 
-    def expression(loc: list[str | int], text: str) -> Iterator[LoadIssue]:
+    def not_a_field(entity: str, address: str) -> tuple[str, str] | None:
+        """The code and the message for a column that is no field of an entity of the layer."""
+        if entity not in entities:
+            return "outside_layer", absent(entity)
+        if address not in _fields(model, entity):
+            return "bad_expression", f"{entity}.{address} is not a field"
+        return None
+
+    def reads_as_expression(text: str, what: str) -> bool:
+        """Whether a text reads as an expression in which every column is a field of an entity of
+        the layer. A call is no column, so a misspelled ``pct(90)`` does not count against it."""
         try:
-            columns = layer_uses.columns(text, str(loc[-1]))
+            columns = joins.as_expression(text, what).columns
+        except joins.JoinError:
+            return False
+        return not any(not_a_field(entity, address) for entity, address in columns)
+
+    def expression(loc: list[str | int], text: str) -> Iterator[LoadIssue]:
+        what = str(loc[-1])
+        try:
+            read = joins.parse(text, what)
         except joins.JoinError as error:
             yield issue("bad_expression", loc, f"{text!r}: {error}")
             return
-        for entity, address in columns:
-            if entity not in entities:
-                yield issue("outside_layer", loc, absent(entity))
-            elif address not in _fields(model, entity):
-                yield issue("bad_expression", loc, f"{entity}.{address} is not a field")
+        found = [wrong for column in read.columns if (wrong := not_a_field(*column)) is not None]
+        more = ""
+        if found and not read.expression and reads_as_expression(text, what):
+            more = ONE_NAME
+        for code, message in found:
+            yield issue(code, loc, message + more)
 
     def within(loc: list[str | int], ref: str) -> Iterator[LoadIssue]:
         entity = layer_uses.split(ref)[0]

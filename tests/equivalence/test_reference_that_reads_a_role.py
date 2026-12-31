@@ -559,7 +559,13 @@ GIVEN_OUT = {
     "the first rows by the place of another field": BESIDE_CLINIC.format(
         f"{CLOSED}, c.valid_to", "2"
     ),
-    "the first rows by a place in *, of another field": BESIDE_CLINIC.format("*", "5"),
+    "the first rows by a place before the *": BESIDE_CLINIC.format("c.clinic_id, *", "1"),
+    "a derived table in the order of another field": (
+        f"{OF_VISITS} EXISTS (SELECT z.v FROM (SELECT {CLOSED} AS v, current_person.sk FROM {CUR} "
+        "ORDER BY 2 LIMIT 1) z)"
+    ),
+    "a recursive CTE": f"WITH RECURSIVE r AS (SELECT {CLOSED} AS n FROM {CUR} UNION ALL "
+    f"SELECT r.n FROM r) {OF_VISITS} EXISTS (SELECT r.n FROM r)",
     "the first rows by a place in brackets, of another field": BESIDE_CLINIC.format(
         f"{CLOSED}, c.valid_to", "(2)"
     ),
@@ -626,7 +632,51 @@ STILL_READ = {
     "the first rows of a name given twice": BESIDE_CLINIC.format(
         f"{CLOSED} AS d, c.valid_to AS d", "d"
     ),
-    "the first rows of *, by the place of the field": BESIDE_CLINIC.format("*", "4"),
+    # the model may list the fields in another order than the table, so no place in * is known
+    **{
+        f"the first rows of *, by the place {place}": BESIDE_CLINIC.format("*", place)
+        for place in ("4", "5", "(4) DESC")
+    },
+    "the first rows by a place in * of one table": (
+        f"{OF_VISITS} EXISTS (SELECT * {OF_IT} ORDER BY 5 LIMIT 1)"
+    ),
+    "the first rows by a place behind a * that is not known": (
+        f"{OF_VISITS} EXISTS (SELECT o.*, {CLOSED} FROM {CUR} JOIN other_t o ON 1 = 1 WHERE "
+        "current_person.person_id = visit.person_id ORDER BY 9 LIMIT 1)"
+    ),
+    **{
+        f"the rows by {order}": f"{OF_VISITS} EXISTS (SELECT {CLOSED} AS c {OF_IT} {order})"
+        for order in (
+            *("SORT BY c", "SORT BY 1", "CLUSTER BY c", "DISTRIBUTE BY c", "LIMIT 1 BY c"),
+            "ORDER BY ALL",
+        )
+    },
+    "the first rows of a UNION, by a field one side lacks": (
+        f"{OF_VISITS} EXISTS (SELECT {CLOSED} {OF_IT} UNION ALL SELECT 1, 2 ORDER BY 1 LIMIT 1)"
+    ),
+    **{
+        f"the first rows of a derived table, {how}": (
+            f"{OF_VISITS} EXISTS (SELECT z.v FROM (SELECT {query}) z)"
+        )
+        for how, query in {
+            "by place": f"{CLOSED} AS v FROM {CUR} ORDER BY (1) DESC LIMIT 1",
+            "of a UNION": f"{CLOSED} AS v FROM {CUR} UNION ALL SELECT 1 ORDER BY (1) LIMIT 1",
+            "by a field given twice": f"{CLOSED}, {CLOSED} AS v FROM {CUR} ORDER BY (1) LIMIT 1",
+            "by DISTINCT ON": f"DISTINCT ON ({CLOSED}) {CLOSED} AS v FROM {CUR}",
+            "two levels down": (
+                f"y.v FROM (SELECT {CLOSED} AS v FROM {CUR} ORDER BY (1) LIMIT 1) y"
+            ),
+        }.items()
+    },
+    "the first rows of a CTE, by place": (
+        f"WITH z AS (SELECT {CLOSED}, current_person.person_id FROM {CUR} "
+        f"ORDER BY 1 COLLATE NOCASE LIMIT 1) {OF_VISITS} EXISTS "
+        "(SELECT * FROM z WHERE z.person_id = visit.person_id)"
+    ),
+    "a column the entity does not declare, out of an ordered CTE": (
+        f"WITH x AS (SELECT * FROM {CUR} ORDER BY 4 LIMIT 1) {OF_VISITS} EXISTS "
+        "(SELECT x.is_current FROM x)"
+    ),
     **{
         f"the first rows by the place {place}": (
             f"{OF_VISITS} EXISTS ({GIVES} ORDER BY {place} LIMIT 1)"

@@ -53,6 +53,9 @@ PASSING = (
 )
 # out of these a value goes no further, or only by the name of a column
 ENDING = (exp.Select, exp.CTE, exp.From, exp.Join, exp.Lateral, exp.Group, exp.Exists)
+# the parts of a query that may name what it gives out, by its name or its place
+ORDERS = ("order", "sort", "cluster", "distribute", "limit")
+STAR = "factmodel_star"  # on a SELECT: the place of a * in its list, where an order goes by it
 # with one of these a SELECT gives the first rows of its order
 FIRST_ROWS = ("limit", "offset", "distinct")
 
@@ -87,6 +90,9 @@ class Columns(Protocol):
 
     def places(self, scope: Scope, column: exp.Column) -> Places:
         """Where a column takes its value from."""
+
+    def owner(self, scope: Scope, col: exp.Column) -> Scope:
+        """The SELECT a column stands in."""
 
 
 def named_by_id(layer: Layer, items: Iterable[LayerEntity]) -> Layer:
@@ -395,6 +401,43 @@ class Conditions:
             ordered = _ordered_by_name(at)
             self.tested += [columns.places(at, column) for column in ordered]
             self.first |= {id(column) for column in ordered}
+            self.tested += [
+                self.places[id(column)]
+                for column in at.columns
+                if _end(column) is False and self._ordered_below(at, column, columns)
+            ]
+
+    def _ordered_below(
+        self, scope: Scope, column: exp.Column, columns: Columns, seen: frozenset[int] = frozenset()
+    ) -> bool:
+        """Whether a derived table or a CTE may order its rows by what it gives out as a column.
+        That the query of an EXISTS only gives the column out in turn says nothing of the order."""
+        source = columns.source(scope, column.table) if column.table else None
+        if not isinstance(source, Scope) or id(column) in seen:
+            return False  # a recursive CTE reads itself
+        seen |= {id(column)}
+        places = columns.places(scope, column)
+        for select in _selects_of(source.expression):
+            for query in _levels(select):
+                terms = _order_terms(query)
+                if terms and places is None:
+                    return True
+                read = [c for term in terms for c in term.find_all(exp.Column) if c.table]
+                for projection in _ordered_projections(query, select):
+                    read += value_columns(projection)
+                for other in read:
+                    found = columns.places(columns.owner(source, other), other)
+                    if places is None or found is None or places & found:
+                        return True
+            for projection in select.expressions:
+                if isinstance(source.expression, exp.Select) and (
+                    projection.alias_or_name.lower() != column.name.lower()
+                ):
+                    continue
+                for inner in value_columns(projection):
+                    if self._ordered_below(columns.owner(source, inner), inner, columns, seen):
+                        return True
+        return False
 
     def may_test(
         self, table: exp.Table, fields: set[str], declared: set[str] | None = None
@@ -559,32 +602,80 @@ def _end(column: exp.Column, top: exp.Expr | None = None) -> bool | None:
 
 
 def _orders_by(query: exp.Expr, select: exp.Select, projection: exp.Expr) -> bool:
-    """Whether the ORDER BY or the DISTINCT ON of a query refers to what a projection of ``select``
-    gives out, by its name or by its place. ``query`` is that SELECT, or a UNION or brackets around
-    it: there a name is that of the first SELECT, and stands for its place in each other."""
-    on = getattr(query.args.get("distinct"), "args", {}).get("on")
-    order = query.args.get("order")
-    terms = [*(order.expressions if order is not None else ()), *(on.expressions if on else ())]
-    if not terms:
-        return False
-    at = next(i for i, other in enumerate(select.expressions) if other is projection)
-    stars = any(other.is_star for other in select.expressions[:at])  # its place is not known
+    """Whether an order of a query refers to what a projection of ``select`` gives out."""
+    return any(projection is other for other in _ordered_projections(query, select))
+
+
+def _selects_of(query: exp.Expr) -> list[exp.Select]:
+    """The SELECTs that give the rows of a query: itself, or the sides of a UNION."""
+    if isinstance(query, exp.Select):
+        return [query]
+    sides = [query.this, query.expression] if isinstance(query, exp.SetOperation) else [query.this]
+    return [found for side in sides if isinstance(side, exp.Expr) for found in _selects_of(side)]
+
+
+def _order_terms(query: exp.Expr) -> list[exp.Expr]:
+    """What a query orders, divides or keeps its rows by: its ORDER BY, DISTINCT ON and the like."""
+    found = [query.args.get(key) for key in ORDERS]
+    distinct = query.args.get("distinct")
+    found.append(distinct.args.get("on") if isinstance(distinct, exp.Distinct) else None)
+    return [term for node in found if isinstance(node, exp.Expr) for term in node.expressions]
+
+
+def _ordered_projections(query: exp.Expr, select: exp.Select) -> list[exp.Expr]:
+    """The projections of ``select`` that an order of ``query`` refers to, by name or by place.
+    ``query`` is that SELECT, or a UNION or brackets around it: there a name is that of the first
+    SELECT, and stands for its place in each other. What place a field has behind a ``*`` is not
+    known, as the model may list the fields in another order than the table."""
     first = query
     while not isinstance(first, exp.Select) and isinstance(first.this, exp.Expr):
         first = first.this
     given = first.expressions if isinstance(first, exp.Select) else []
-    names = {"all", projection.alias_or_name}
-    names |= {given[at].alias_or_name} if at < len(given) else set()
-    for term in terms:
-        place = term
-        while isinstance(place, exp.Ordered | exp.Paren | exp.Collate):
-            place = place.this
-        if isinstance(place, exp.Literal) and place.is_int:
-            if int(place.name) == at + 1 or (stars and int(place.name) > at):
-                return True
-        elif any(not c.table and c.name in names for c in term.find_all(exp.Column)):
-            return True
-    return False
+    star = select.meta.get(STAR, len(select.expressions))
+    places = _places_of(query)
+    names = {
+        c.name for term in _order_terms(query) for c in term.find_all(exp.Column) if not c.table
+    }
+    return [
+        projection
+        for at, projection in enumerate(select.expressions)
+        if at in places
+        or at >= star
+        or "all" in names
+        or projection.alias_or_name in names
+        or (at < len(given) and given[at].alias_or_name in names)
+    ]
+
+
+def mark_stars(tree: exp.Expr) -> None:
+    """Keep on a SELECT the place of the first ``*`` in its list where an order names a place there
+    or after it. It comes before the ``*`` and the place are written out as fields and names."""
+    for select in tree.find_all(exp.Select):
+        star = next((at for at, given in enumerate(select.expressions) if given.is_star), None)
+        if star is not None and any(
+            place >= star for query in _levels(select) for place in _places_of(query)
+        ):
+            select.meta[STAR] = star
+
+
+def _levels(select: exp.Select) -> Iterator[exp.Expr]:
+    """A SELECT, and each UNION and pair of brackets around it that gives out its rows."""
+    query: exp.Expr = select
+    yield query
+    while isinstance(query.parent, exp.SetOperation | exp.Subquery):
+        query = query.parent
+        yield query
+
+
+def _places_of(query: exp.Expr) -> set[int]:
+    """The places in its list, from 0, by which a query orders its rows."""
+    found = set()
+    for term in _order_terms(query):
+        while isinstance(term, exp.Ordered | exp.Paren | exp.Collate):
+            term = term.this
+        if isinstance(term, exp.Literal) and term.is_int:
+            found.add(int(term.name) - 1)
+    return found
 
 
 def _meets(

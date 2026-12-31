@@ -531,7 +531,7 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         "For each `reviewed` layer an accepted run that counts as passed no item whose "
         "reference reads an entity listed more than once under a name that is none of its roles, "
         "or a role, or an entity with no role, by a current-row rule and with no condition on a "
-        "field of that rule.",
+        "field of that rule, where the trace can tell.",
         "layers",
     ): (
         "unknown_role missing_current_rule",
@@ -957,9 +957,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "conditions, so the item is unverified and a `not checked` line names it. Nor does it "
         "stop one that keeps the versions no row meets, by an outer join or `NOT EXISTS`: it is "
         "unverified too, and so are some right ones, such as a sum by state over an outer join "
-        "(D-066). So is one that reads the entity inside an `EXISTS` whose value a CTE or a "
-        "derived table gives out, where a query inside that `EXISTS` gives such a field out "
-        "(D-082, consequences). It does not see a condition beside the join. No stage reads the "
+        "(D-066). So may be one that reads the entity in a derived table or a CTE inside an "
+        "`EXISTS` whose value is given out in turn (D-082, consequences). It does not "
+        "see a condition beside the join. No stage reads the "
         "consumer's own SQL, or a measure whose grain is that entity: read alone, it reads "
         "every version.",
         "Run the `fan_out` and `join_match` probes of the join and read the join in `fact "

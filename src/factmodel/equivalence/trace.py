@@ -1555,6 +1555,7 @@ def _trace(
     if written.reads_by_role:
         unnamed = by_role.bind(tree, written, said.entity_of, said.named)
         names = _Names.of(model)
+    by_role.mark_stars(tree)
     try:
         qualified = qualify(
             tree.copy(),

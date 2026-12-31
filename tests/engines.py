@@ -35,7 +35,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
 from sqlglot.errors import SqlglotError
-from sqlglot.tokens import TokenType
+from sqlglot.tokens import Token, TokenType
 
 from factmodel.equivalence import compare
 
@@ -52,7 +52,8 @@ class NotWritten(Exception):
 
 
 class NotOneStatement(Exception):
-    """No statement, more than one, a comment, or a commit."""
+    """A text that a page cannot run: no statement, more than one, a comment, one that opens or
+    ends a transaction on PostgreSQL, or a last statement of a kind that is no example."""
 
 
 class SetupFailed(Exception):
@@ -72,20 +73,70 @@ Result = list[Row] | Failed
 # --- the engines -------------------------------------------------------------------------------
 
 
-def one_statement(engine: str, sql: str) -> None:
-    """Fails unless the text is one statement that commits nothing, for a page to ask before it
-    runs a text. The drivers do not agree on the result of two, and a comment could hide where
-    one ends."""
+def _tokens(engine: str, sql: str) -> list[Token]:
+    return Dialect.get_or_raise(engine).tokenize(sql)
+
+
+def _start(tokens: Sequence[Token]) -> list[str]:
+    """The words a statement starts with, without those that can stand before TABLE or VIEW."""
+    words = " ".join(token.text.upper() for token in tokens[:9]).split()
+    return [word for word in words if word not in BEFORE_TABLE]
+
+
+BEFORE_TABLE = {"OR", "REPLACE", "TEMP", "TEMPORARY", "LOCAL", "GLOBAL", "UNLOGGED"}
+BEFORE_TABLE |= {"RECURSIVE", "MATERIALIZED", "VIRTUAL", "FOREIGN"}
+# On PostgreSQL every statement of a page runs in one transaction, which is taken back, so none
+# may end it, and none may do what it does only inside a transaction.
+TRANSACTION = {"BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE"}
+IN_TRANSACTION = {("PREPARE", "TRANSACTION"), ("SET", "TRANSACTION"), ("SET", "CONSTRAINTS")}
+
+
+def statements(engine: str, text: str) -> list[str]:
+    """The statements of a text, each but the last ended by ``;`` at the end of a line. A ``;`` in
+    quotes or in the body of a trigger ends none."""
     try:
-        tokens = Dialect.get_or_raise(engine).tokenize(sql)
+        tokens = _tokens(engine, text)
+    except SqlglotError:
+        return [text]
+    found, first, start = [], 0, 0
+    for at, token in enumerate(tokens):
+        if token.token_type != TokenType.SEMICOLON or _in_trigger(tokens[first:at]):
+            continue
+        if text[token.end + 1 :].split("\n")[0].strip():
+            continue
+        found.append(text[start : token.start].strip())
+        first, start = at + 1, token.end + 1
+    return [*found, *filter(None, [text[start:].strip()])]
+
+
+def _in_trigger(tokens: Sequence[Token]) -> bool:
+    """Whether the tokens are a trigger of SQLite that has not come to its END."""
+    if _start(tokens)[:2] != ["CREATE", "TRIGGER"]:
+        return False
+    ends = [token.token_type == TokenType.SEMICOLON for token in tokens[-2:]]
+    return not (tokens[-1].text.upper() == "END" and ends[0])
+
+
+def one_statement(engine: str, sql: str) -> None:
+    """Fails unless the text is one statement that leaves no transaction of PostgreSQL, for a page
+    to ask before it runs a text. The drivers do not agree on the result of two, and a comment
+    could hide where one ends."""
+    try:
+        tokens = _tokens(engine, sql)
     except SqlglotError as error:
         raise NotOneStatement(f"{engine} cannot read: {sql}") from error
-    ends = [token for token in tokens if token.token_type == TokenType.SEMICOLON or token.comments]
-    if not tokens or ends or tokens[0].text.upper() in ("COMMIT", "END"):
-        raise NotOneStatement(f"not one statement, or a comment, or a commit: {sql}")
-
-
-BEFORE_TABLE = {"OR", "REPLACE", "TEMP", "TEMPORARY", "UNLOGGED", "RECURSIVE", "MATERIALIZED"}
+    if not tokens or any(token.comments for token in tokens):
+        raise NotOneStatement(f"no statement, or a comment: {sql}")
+    ends = [i for i, token in enumerate(tokens) if token.token_type == TokenType.SEMICOLON]
+    if any(not _in_trigger(tokens[:i]) for i in ends):
+        raise NotOneStatement(f"not one statement: {sql}")
+    words = " ".join(token.text.upper() for token in tokens[:2]).split()[:2]
+    if engine == POSTGRES and (
+        words[0] in TRANSACTION
+        or tuple(words) in IN_TRANSACTION
+        or (words[0] == "SET" and words[-1] == "LOCAL")
+    ):
+        raise NotOneStatement(f"a page is one transaction on PostgreSQL: {sql}")
 
 
 def is_known(engine: str, sql: str) -> bool:
@@ -94,12 +145,24 @@ def is_known(engine: str, sql: str) -> bool:
     be known whether it returns rows of its own; the drivers of the other two engines say it."""
     if engine == DUCKDB:
         return _returns_rows(sql) is not None
-    first, *more = [token.text.upper() for token in Dialect.get_or_raise(engine).tokenize(sql)]
+    tokens = _tokens(engine, sql)
+    first, *more = [*_start(tokens), ""]
     if first in ("CREATE", "ALTER", "DROP"):
-        words = " ".join(more).split()
-        return next((word for word in words if word not in BEFORE_TABLE), "") in ("TABLE", "VIEW")
-    changes = ("INSERT", "REPLACE", "UPDATE", "DELETE")
-    return first in ("SELECT", "VALUES", "TABLE", "WITH", "(", *changes)
+        return more[0] in ("TABLE", "VIEW")
+    kinds = ("SELECT", "VALUES", "TABLE", "(", "INSERT", "UPDATE", "DELETE")
+    if first == "WITH":  # the statement stands after the queries in parentheses
+        depth = 0
+        for token in tokens:
+            depth += {"(": 1, ")": -1}.get(token.text, 0) if not _is_quoted(token) else 0
+            word = token.text.upper()
+            if depth == 0 and not _is_quoted(token) and word in (*kinds, "REPLACE", "MERGE"):
+                return word != "MERGE"
+        return True  # a query in parentheses
+    return first in kinds or tokens[0].text.upper() == "REPLACE"
+
+
+def _is_quoted(token: Token) -> bool:
+    return token.token_type in (TokenType.IDENTIFIER, TokenType.STRING)
 
 
 def _returns_rows(sql: str) -> bool | None:
@@ -109,7 +172,7 @@ def _returns_rows(sql: str) -> bool | None:
     and for a text that sqlglot cannot read."""
     try:
         parsed = [each for each in sqlglot.parse(sql, read=DUCKDB) if each is not None]
-    except SqlglotError:
+    except (SqlglotError, IndexError):  # the second for SHOW ALL
         return None
     statements = [each for each in parsed if not isinstance(each, exp.Semicolon)]
     if not statements:
@@ -142,21 +205,20 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
     else:
         assert engine == POSTGRES and PG_DSN, f"{engine}: no engine, or FACT_PG_DSN is not set"
         connection = psycopg.connect(PG_DSN)
-        # a constraint that waits for the commit is checked at once, as in a statement run alone
+        # each statement is checked as if it were committed, as in a statement run alone
         connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    statement = ""
     try:
         for statement in setup:
             cursor = connection.execute(statement)
-            if engine != POSTGRES:  # SQLite and DuckDB can fail on a later row, when it is read
+            if engine == POSTGRES:
+                connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
+            else:  # SQLite and DuckDB can fail on a later row, when it is read
                 cursor.fetchall()
-        # what a setup has left for the end of its transaction
-        if engine == POSTGRES:
-            connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
-        elif engine == SQLITE and connection.in_transaction:
-            connection.execute("COMMIT")
+        _end_transaction(engine, connection)
     except (sqlite3.Error, duckdb.Error, psycopg.Error) as error:
         connection.close()
-        raise SetupFailed(f"{engine}: {'; '.join(setup)}: {error}") from error
+        raise SetupFailed(f"{engine}: {statement}: {error}") from error
     try:
         cursor = connection.execute(sql)
         if cursor.description is None:
@@ -181,6 +243,18 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
             if not real and value is not None and column_type in REAL_TYPES:
                 raise NotWritten(f"{engine} returns a REAL, which has no written form here")
     return rows
+
+
+def _end_transaction(engine: str, connection: Any) -> None:
+    """Commits what a setup has begun on SQLite or DuckDB, which are in memory."""
+    if engine == SQLITE and connection.in_transaction:
+        connection.execute("COMMIT")
+    if engine == DUCKDB:
+        try:
+            connection.execute("COMMIT")
+        except duckdb.TransactionException as error:
+            if "no transaction is active" not in str(error):  # the driver does not say it before
+                raise
 
 
 # The types of PostgreSQL with a written form: bool; int8, int2, int4, oid; float4, float8;
@@ -350,7 +424,9 @@ def check(text: str, result: Result, where: str) -> None:
     """Fails unless ``text`` is the written form of ``result``, character for character. A text
     that a cell of a Markdown table cannot hold is refused, so that no example uses one."""
     for value in [] if isinstance(result, Failed) else [value for row in result for value in row]:
-        if isinstance(value, str) and re.search(r"[|\r\n]|<br>", value):
+        if isinstance(value, str) and (
+            len(f"{value}.".splitlines()) > 1 or re.search(r"\||<br>", value)
+        ):
             raise NotWritten(f"{where}: {value!r} does not fit in a cell of a table")
     returned = write(result, exponent=False)
     assert returned == text, f"{where}: the engine returns {returned!r}, the page shows {text!r}"

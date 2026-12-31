@@ -117,8 +117,7 @@ class Statement:
     @property
     def sql(self) -> list[str]:
         """The setup statements and, last, the one whose result is compared."""
-        text = "\n".join(self.blocks("sql")).strip().removesuffix(";").strip()
-        return re.split(r";[ \t]*\n", text) if text else []
+        return engines.statements(self.engine, "\n".join(self.blocks("sql")))
 
     @property
     def result(self) -> str | None:
@@ -417,7 +416,7 @@ def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
                 if bool(says) != (number in REWRITTEN[engine]):
                     out.append(f"{where}: {engine}.md and REWRITTEN do not agree")
             if statement.sql:
-                compared.add(tuple(statement.sql))
+                compared.add("\n".join(statement.blocks("sql")).strip().removesuffix(";"))
         if len(compared) > 1:
             out.append(f"{where}: the engines do not run the same SQL")
     for link_to, statement in by_link.items():
@@ -443,7 +442,7 @@ def _is_right(entry: str, name: str) -> bool:
     link = rf"{LINKED}\(\.\./adopters/bigquery\.md\)"
     return (
         mark == f"`{NOT_VERIFIED}`"
-        and re.search(r"[`\d]", says) is None
+        and re.search(r"[`\d]|[.!?][^.]*\]", says) is None
         and re.fullmatch(rf"{words}{link}{words}[.!?]", says) is not None
     )
 
@@ -989,7 +988,7 @@ def test_another_result_is_not_the_one_shown(text: str, result: engines.Result) 
         engines.check(text, result, "here")
 
 
-@pytest.mark.parametrize("value", ["a|b", "a\nb", "a<br>b"])
+@pytest.mark.parametrize("value", ["a|b", "a\nb", "a\n", "a\u2028b", "a<br>b"])
 def test_a_text_that_no_cell_can_hold_is_refused(value: str) -> None:
     with pytest.raises(engines.NotWritten, match="does not fit"):
         engines.check(f"'{value}'", [(value,)], "here")
@@ -1078,6 +1077,7 @@ def test_a_statement_that_changes_rows_returns_those_it_names(
     [
         (engines.DUCKDB, "EXECUTE p"),
         (engines.DUCKDB, "PRAGMA version"),
+        (engines.DUCKDB, "SHOW ALL"),
         (engines.DUCKDB, "SET threads = 1"),
         (engines.DUCKDB, "COPY visits TO 'a.csv'"),
         (engines.DUCKDB, "CREATE INDEX i ON visits (visits)"),
@@ -1085,24 +1085,70 @@ def test_a_statement_that_changes_rows_returns_those_it_names(
         (engines.SQLITE, "PRAGMA user_version"),
         (engines.SQLITE, "CREATE INDEX i ON visits (visits)"),
         (engines.SQLITE, 'CREATE INDEX "view" ON visits (visits)'),
+        _on(
+            engines.POSTGRES,
+            engines.POSTGRES,
+            "WITH s AS (SELECT 1 AS n) MERGE INTO visits USING s ON visits = n "
+            "WHEN MATCHED THEN DELETE",
+            name="merge",
+        ),
     ],
 )
 def test_a_statement_of_another_kind_is_no_example(engine: str, sql: str) -> None:
     setup = [VISITS]
     if engine == engines.DUCKDB:
         setup.append("PREPARE p AS INSERT INTO visits VALUES (9, 'p')")
-    with pytest.raises(engines.NotOneStatement, match="is not known"):
+    with pytest.raises(engines.NotOneStatement, match=r"is not known|cannot read"):
         _run(engine, sql, setup)
 
 
 @pytest.mark.parametrize(
     "sql",
-    ["COMMIT", " end", "/* a */ COMMIT", "SELECT 1; COMMIT", "SELECT 1 -- a", "SELECT 1;", ""],
+    ["/* a */ COMMIT", "SELECT 1; COMMIT", "SELECT 1 -- a", "SELECT 1;", "", "SELECT 'a"],
 )
-def test_only_one_statement_that_commits_nothing_is_run(sql: str) -> None:
+def test_only_one_statement_is_run(sql: str) -> None:
     for statements in ((sql, []), ("SELECT 1", [sql])):
         with pytest.raises(engines.NotOneStatement):
             _run(engines.SQLITE, *statements)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "COMMIT",
+        " end",
+        "BEGIN",
+        "ROLLBACK",
+        "SAVEPOINT a",
+        "START TRANSACTION",
+        "SET LOCAL a.b = 1",
+        "SET CONSTRAINTS ALL DEFERRED",
+        "PREPARE TRANSACTION 'a'",
+    ],
+)
+def test_no_page_leaves_the_transaction_of_postgresql(sql: str) -> None:
+    """It holds what a page creates, so that nothing stays in the database of the tests."""
+    with pytest.raises(engines.NotOneStatement, match="one transaction"):
+        engines.one_statement(engines.POSTGRES, sql)
+
+
+TRIGGER = (
+    "CREATE TRIGGER t AFTER INSERT ON visits BEGIN\n"
+    "  UPDATE visits SET visits = CASE WHEN visits > 1 THEN 9 END;\n"
+    "  DELETE FROM visits WHERE visits IS NULL;\nEND"
+)
+
+
+def test_a_semicolon_inside_a_statement_does_not_end_it() -> None:
+    insert = "INSERT INTO visits VALUES (7, 'a;\nb')"
+    last = "SELECT visits FROM visits"
+    setup = [VISITS, TRIGGER, insert]
+    text = ";\n".join([*setup, last])
+    assert engines.statements(engines.SQLITE, text) == [*setup, last]
+    assert engines.statements(engines.SQLITE, f"{text};\n") == [*setup, last]
+    assert engines.write(_run(engines.SQLITE, last, setup)) == "9"
+    body = "DO $$ BEGIN\n  NULL;\nEND $$"
+    assert engines.statements(engines.POSTGRES, f"{body};\nSELECT 1") == [body, "SELECT 1"]
 
 
 # page, what stands there, what a person may write instead
@@ -1242,6 +1288,7 @@ IN_THE_LIST = [
     ("[BigQuery adopters]", "BigQuery adopters]", "of bigquery says"),
     ("[BigQuery adopters]", "\\[BigQuery adopters]", "of bigquery says"),
     ("[BigQuery adopters]", "[BigQuery adopters 2]", "of bigquery says"),
+    ("[BigQuery adopters]", "[It is slow. BigQuery adopters]", "of bigquery says"),
     ("[How SQLite computes]", "[How SQLite computes\\]", "of sqlite says"),
     ("\n## The engines\n", "\n## Engines\n", "not one section"),
     ("\n- `mysql`:", "\n## More\n\n- `mysql`:", "0 entries of mysql"),
@@ -1364,13 +1411,30 @@ def test_a_constraint_that_waits_for_the_commit_is_checked(engine: str) -> None:
     before = ["PRAGMA foreign_keys=ON"] if engine == engines.SQLITE else []
     code = "IntegrityError" if engine == engines.SQLITE else "23503"
     assert engines.run(engine, DEFERRED[-1], [*before, *DEFERRED[:-1]]) == engines.Failed(code)
-    later = "BEGIN" if engine == engines.SQLITE else "SET CONSTRAINTS ALL DEFERRED"
-    for setup in (DEFERRED, [*DEFERRED[:-1], later, DEFERRED[-1]]):
-        with pytest.raises(engines.SetupFailed, match="INSERT"):
-            engines.run(engine, "SELECT 1", [*before, *setup])
-    # and a row that comes in time is right
-    setup = [*DEFERRED[:-1], later, DEFERRED[-1], "INSERT INTO engines_p VALUES (1)"]
-    assert engines.run(engine, "SELECT 1", [*before, *setup]) == [(1,)]
+    with pytest.raises(engines.SetupFailed, match="INSERT"):
+        engines.run(engine, "SELECT 1", [*before, *DEFERRED])
+
+
+OPEN = {  # a transaction that the setup leaves open, and that cannot be committed
+    engines.SQLITE: ["PRAGMA foreign_keys=ON", *DEFERRED[:-1], "BEGIN", DEFERRED[-1]],
+    engines.DUCKDB: [
+        "CREATE TABLE u (a INTEGER)",
+        "INSERT INTO u VALUES (2)",
+        "BEGIN",
+        "INSERT INTO u VALUES (2)",
+        "ALTER TABLE u ADD PRIMARY KEY (a)",
+    ],
+}
+
+
+@pytest.mark.parametrize("engine", OPEN)
+def test_a_transaction_of_a_setup_is_committed(engine: str) -> None:
+    with pytest.raises(engines.SetupFailed, match="constraint"):
+        _run(engine, "SELECT 1", OPEN[engine])
+    setup = [VISITS, "BEGIN", "INSERT INTO visits VALUES (7, 'x')", "COMMIT", "BEGIN"]
+    assert _run(engine, "SELECT visits FROM visits", setup) == [(7,)]
+    setup = [VISITS, "BEGIN", "INSERT INTO visits VALUES (7, 'x')", "ROLLBACK"]
+    assert _run(engine, "SELECT visits FROM visits", setup) == []
 
 
 def test_a_missing_table_is_not_a_variable_of_python() -> None:

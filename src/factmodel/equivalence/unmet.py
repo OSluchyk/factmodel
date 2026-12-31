@@ -118,6 +118,11 @@ class _Frame:
     outer: "_Frame | None" = None
     empty: bool = False
 
+    @property
+    def gone(self) -> bool:
+        """Whether the row, or one of a query around it, stands in the place of the followed one."""
+        return self.row.gone or (self.outer is not None and self.outer.gone)
+
 
 @dataclass(frozen=True)
 class _Carrier:
@@ -277,7 +282,7 @@ class Walk:
         gone = row.gone
         if outer is not None:
             facts |= outer.row.facts
-            gone = gone or outer.row.gone
+            gone = gone or outer.gone
         if not gone and any(need <= facts for need in self.needs):
             return None
         row = replace(row, facts=facts)

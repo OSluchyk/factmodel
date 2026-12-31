@@ -669,6 +669,9 @@ def test_a_date_an_exists_gives_out_picks_nothing(tmp_path: Path, name: str) -> 
         IN_EXISTS.format("person.valid_from", " AND visit.day >= person.valid_from"),
         IN_EXISTS.format("person.valid_from - visit.day", ""),
         IN_EXISTS.format("person.valid_from AS c", " ORDER BY c LIMIT 1"),
+        IN_EXISTS.format("person.valid_from", " ORDER BY (1) LIMIT 1"),
+        IN_EXISTS.format("person.valid_from", " ORDER BY 1 COLLATE NOCASE LIMIT 1"),
+        IN_EXISTS.format("person.valid_from, visit.day AS valid_from", " ORDER BY 1 LIMIT 1"),
         "SELECT o.seen FROM (SELECT EXISTS (SELECT person.valid_from - visit.day FROM person "
         f"WHERE {BY_ID}) AS seen FROM visit) o",
         IN_EXISTS.format("SIGN(visit.day - person.valid_from)", ""),

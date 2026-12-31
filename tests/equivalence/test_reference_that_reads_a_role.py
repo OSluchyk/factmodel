@@ -496,17 +496,20 @@ def test_a_rule_that_keeps_the_rows_is_named(read: tuple[Layer, Model], name: st
 # --- a field that the query of an EXISTS only gives out (D-082) -----------------------------------
 
 CLOSED = "current_person.valid_to"
-THE_PERSON = f"FROM {CUR} WHERE current_person.person_id = visit.person_id"
+OF_IT = f"FROM {CUR} WHERE current_person.person_id = visit.person_id"
 OF_VISITS = "SELECT COUNT(*) FROM visit WHERE"
-GIVES = f"SELECT {CLOSED} {THE_PERSON}"
-IN_A_STATE = (
-    f"{OF_VISITS} EXISTS (SELECT {{}} {THE_PERSON} AND current_person.state IN ('MA', 'CA'))"
-)
+GIVES = f"SELECT {CLOSED} {OF_IT}"
+IN_A_STATE = f"{OF_VISITS} EXISTS (SELECT {{}} {OF_IT} AND current_person.state IN ('MA', 'CA'))"
 OUT_OF = (
     f"{OF_VISITS} EXISTS (SELECT {{}} FROM (SELECT * FROM {CUR}) x "
     "WHERE x.person_id = visit.person_id{})"
 )
 BY_ANOTHER = "current_person.person_id = visit.person_id"
+# the role has the fields of ROWS: its date is the fourth, and the clinic has another of that name
+BESIDE_CLINIC = (
+    f"{OF_VISITS} EXISTS (SELECT {{}} FROM {CUR} JOIN clinic c ON c.clinic_id = visit.clinic_id "
+    "WHERE current_person.person_id = visit.person_id ORDER BY {} LIMIT 1)"
+)
 GIVEN_OUT = {
     "nothing of the table": IN_A_STATE.format("1"),
     "every field": IN_A_STATE.format("*"),
@@ -542,23 +545,30 @@ GIVEN_OUT = {
     "EXISTS read out of a CTE": f"WITH o AS (SELECT visit.id, EXISTS ({GIVES}) AS seen FROM visit) "
     "SELECT COUNT(*) FROM o WHERE o.seen",
     "EXISTS read out of a derived table": "SELECT SUM(CASE WHEN o.seen THEN 1 END) FROM "
-    f"(SELECT NOT EXISTS (SELECT * {THE_PERSON}) AS seen FROM visit) o",
+    f"(SELECT NOT EXISTS (SELECT * {OF_IT}) AS seen FROM visit) o",
     "a value of EXISTS read out of a CTE": "WITH o AS (SELECT CASE WHEN EXISTS "
     f"({GIVES}) THEN 1 ELSE 0 END AS seen FROM visit) SELECT COUNT(*) FROM o WHERE o.seen = 1",
     "the first rows by an EXISTS": f"SELECT visit.id, EXISTS (SELECT {CLOSED} FROM {CUR}) AS seen "
     "FROM visit ORDER BY seen LIMIT 1",
     "DISTINCT ON another field": (
-        f"{OF_VISITS} EXISTS (SELECT DISTINCT ON (visit.id) {CLOSED} {THE_PERSON})"
+        f"{OF_VISITS} EXISTS (SELECT DISTINCT ON (visit.id) {CLOSED} {OF_IT})"
     ),
     "DISTINCT ON a field with the name given": (
-        f"{OF_VISITS} EXISTS (SELECT DISTINCT ON (visit.day) {CLOSED} AS day {THE_PERSON})"
+        f"{OF_VISITS} EXISTS (SELECT DISTINCT ON (visit.day) {CLOSED} AS day {OF_IT})"
+    ),
+    "the first rows by the place of another field": BESIDE_CLINIC.format(
+        f"{CLOSED}, c.valid_to", "2"
+    ),
+    "the first rows by a place in *, of another field": BESIDE_CLINIC.format("*", "5"),
+    "the first rows by a place in brackets, of another field": BESIDE_CLINIC.format(
+        f"{CLOSED}, c.valid_to", "(2)"
     ),
     "UNION ALL": f"{OF_VISITS} EXISTS ({GIVES} UNION ALL SELECT 1 WHERE 1 = 0)",
     "UNION": f"{OF_VISITS} EXISTS (SELECT 1 WHERE 1 = 0 UNION {GIVES})",
     "UNION with a side that has the rule": (
         f"{OF_VISITS} EXISTS ({GIVES} UNION ALL {GIVES} AND {OPEN})"
     ),
-    "grouped by": f"{OF_VISITS} EXISTS (SELECT 1 {THE_PERSON} GROUP BY {CLOSED})",
+    "grouped by": f"{OF_VISITS} EXISTS (SELECT 1 {OF_IT} GROUP BY {CLOSED})",
     "given out and grouped by": f"{OF_VISITS} EXISTS ({GIVES} GROUP BY {CLOSED})",
     "grouped by, with HAVING on the count": (
         f"{OF_VISITS} EXISTS ({GIVES} GROUP BY {CLOSED} HAVING COUNT(*) > 1)"
@@ -580,45 +590,71 @@ STILL_READ = {
     "CASE": IN_A_STATE.format(f"CASE WHEN {OPEN} THEN 1 END"),
     "NULLIF": IN_A_STATE.format(f"NULLIF({CLOSED}, 30)"),
     "a window by its order": (
-        f"{OF_VISITS} EXISTS (SELECT ROW_NUMBER() OVER (ORDER BY {CLOSED}) {THE_PERSON})"
+        f"{OF_VISITS} EXISTS (SELECT ROW_NUMBER() OVER (ORDER BY {CLOSED}) {OF_IT})"
     ),
     "a window by its parts": (
-        f"{OF_VISITS} EXISTS (SELECT COUNT(*) OVER (PARTITION BY {CLOSED}) {THE_PERSON})"
+        f"{OF_VISITS} EXISTS (SELECT COUNT(*) OVER (PARTITION BY {CLOSED}) {OF_IT})"
     ),
     "in the WHERE of a subquery given out": (
-        f"{OF_VISITS} EXISTS (SELECT (SELECT 1 FROM visit w WHERE w.day = {CLOSED}) {THE_PERSON})"
+        f"{OF_VISITS} EXISTS (SELECT (SELECT 1 FROM visit w WHERE w.day = {CLOSED}) {OF_IT})"
     ),
     "IN": f"{OF_VISITS} visit.day IN ({GIVES})",
     "a value that is compared": f"{OF_VISITS} ({GIVES.replace(CLOSED, f'MAX({CLOSED})')}) IS NULL",
     "INTERSECT": f"{OF_VISITS} EXISTS ({GIVES} INTERSECT SELECT NULL)",
     "EXCEPT": f"{OF_VISITS} EXISTS ({GIVES} EXCEPT SELECT 30)",
     "HAVING": f"{OF_VISITS} EXISTS ({GIVES} GROUP BY {CLOSED} HAVING {OPEN})",
-    "an order": f"{OF_VISITS} EXISTS (SELECT current_person.sk {THE_PERSON} ORDER BY {CLOSED})",
+    "an order": f"{OF_VISITS} EXISTS (SELECT current_person.sk {OF_IT} ORDER BY {CLOSED})",
     "an order by the field given out": f"{OF_VISITS} EXISTS ({GIVES} ORDER BY {CLOSED})",
     "the first rows of an order": f"{OF_VISITS} EXISTS ({GIVES} ORDER BY valid_to LIMIT 1)",
     "the first rows of an order by place": f"{OF_VISITS} EXISTS ({GIVES} ORDER BY 1 LIMIT 1)",
-    "an order by another name": f"{OF_VISITS} EXISTS (SELECT {CLOSED} AS c {THE_PERSON} ORDER BY c)",
+    "an order by another name": f"{OF_VISITS} EXISTS (SELECT {CLOSED} AS c {OF_IT} ORDER BY c)",
     "the first rows by another name": (
-        f"{OF_VISITS} EXISTS (SELECT COALESCE({CLOSED}, 1) AS c {THE_PERSON} ORDER BY c + 1 LIMIT 1)"
+        f"{OF_VISITS} EXISTS (SELECT COALESCE({CLOSED}, 1) AS c {OF_IT} ORDER BY c + 1 LIMIT 1)"
     ),
     "the first rows by the place of a name": (
-        f"{OF_VISITS} EXISTS (SELECT {CLOSED} AS c {THE_PERSON} ORDER BY 1 LIMIT 1)"
+        f"{OF_VISITS} EXISTS (SELECT {CLOSED} AS c {OF_IT} ORDER BY 1 LIMIT 1)"
     ),
     "the first rows of a subquery given out": (
-        f"{OF_VISITS} EXISTS (SELECT (SELECT {CLOSED} AS c FROM clinic ORDER BY c LIMIT 1) {THE_PERSON})"
+        f"{OF_VISITS} EXISTS (SELECT (SELECT {CLOSED} AS c FROM clinic ORDER BY c LIMIT 1) {OF_IT})"
+    ),
+    **{
+        f"the first rows of two fields of one name, by {order}": BESIDE_CLINIC.format(
+            f"{CLOSED}, c.valid_to", order
+        )
+        for order in ("1", "(1)", "c.valid_to, 1 DESC", CLOSED)
+    },
+    "the first rows of a name given twice": BESIDE_CLINIC.format(
+        f"{CLOSED} AS d, c.valid_to AS d", "d"
+    ),
+    "the first rows of *, by the place of the field": BESIDE_CLINIC.format("*", "4"),
+    **{
+        f"the first rows by the place {place}": (
+            f"{OF_VISITS} EXISTS ({GIVES} ORDER BY {place} LIMIT 1)"
+        )
+        for place in ("(1)", "((1)) DESC", "1 COLLATE NOCASE", "(1) COLLATE NOCASE NULLS LAST")
+    },
+    "the order of a UNION by a place in brackets": (
+        f"{OF_VISITS} EXISTS ({GIVES} UNION ALL SELECT 1 ORDER BY (1) LIMIT 1)"
+    ),
+    "the order of a UNION by a name of its other side": (
+        f"{OF_VISITS} EXISTS (SELECT 1 AS n UNION ALL {GIVES} ORDER BY n LIMIT 1)"
+    ),
+    "the order around brackets": f"{OF_VISITS} EXISTS (({GIVES}) ORDER BY 1 LIMIT 1)",
+    "DISTINCT ON a place in brackets": (
+        f"{OF_VISITS} EXISTS (SELECT DISTINCT ON ((1)) {CLOSED} {OF_IT})"
     ),
     "the first rows of a UNION": (
         f"{OF_VISITS} EXISTS ({GIVES} UNION ALL SELECT 1 ORDER BY valid_to LIMIT 1)"
     ),
-    "DISTINCT ON": f"{OF_VISITS} EXISTS (SELECT DISTINCT ON ({CLOSED}) 1 {THE_PERSON})",
+    "DISTINCT ON": f"{OF_VISITS} EXISTS (SELECT DISTINCT ON ({CLOSED}) 1 {OF_IT})",
     "DISTINCT ON, by another name": (
-        f"{OF_VISITS} EXISTS (SELECT DISTINCT ON (closed) {CLOSED} AS closed {THE_PERSON})"
+        f"{OF_VISITS} EXISTS (SELECT DISTINCT ON (closed) {CLOSED} AS closed {OF_IT})"
     ),
     "DISTINCT ON in a subquery given out": (
-        f"{OF_VISITS} EXISTS (SELECT (SELECT DISTINCT ON ({CLOSED}) 1 FROM visit w) {THE_PERSON})"
+        f"{OF_VISITS} EXISTS (SELECT (SELECT DISTINCT ON ({CLOSED}) 1 FROM visit w) {OF_IT})"
     ),
     "a comparison in EXISTS read out of a CTE": (
-        f"WITH o AS (SELECT EXISTS (SELECT {OPEN} {THE_PERSON}) AS seen FROM visit) "
+        f"WITH o AS (SELECT EXISTS (SELECT {OPEN} {OF_IT}) AS seen FROM visit) "
         "SELECT COUNT(*) FROM o WHERE o.seen"
     ),
     "in a LATERAL": f"{OF_VISITS} EXISTS (SELECT 1 FROM {CUR}, LATERAL (SELECT {CLOSED}) z)",
@@ -628,7 +664,7 @@ STILL_READ = {
 }
 WITH_THE_RULE = {
     **{
-        f"in the EXISTS, with {given}": f"{OF_VISITS} EXISTS (SELECT {given} {THE_PERSON} AND {OPEN})"
+        f"in the EXISTS, with {given}": f"{OF_VISITS} EXISTS (SELECT {given} {OF_IT} AND {OPEN})"
         for given in ("1", "*", CLOSED)
     },
     "outside the EXISTS": f"SELECT COUNT(*) FROM {CUR} WHERE {OPEN} AND EXISTS "

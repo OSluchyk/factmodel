@@ -537,10 +537,13 @@ def _end(column: exp.Column, top: exp.Expr | None = None) -> bool | None:
     False where an EXISTS leaves it unread, and None where it is given out."""
     node: exp.Expr = column
     given_out = None  # whether each SELECT up to here holds the column in its list or GROUP BY
+    listed: tuple[exp.Select, exp.Expr] | None = None  # the last SELECT, and its projection
     while node is not top and (parent := node.parent) is not None:
         if isinstance(parent, exp.Select):
-            listed = node.arg_key == "expressions" and not _names_first_rows(parent, node)
-            given_out = given_out is not False and (listed or node.arg_key == "group")
+            listed = (parent, node) if node.arg_key == "expressions" else None
+            given_out = given_out is not False and node.arg_key in ("expressions", "group")
+        if given_out and listed is not None and _orders_by(parent, *listed):
+            given_out = False
         if given_out and isinstance(parent, exp.Exists) and parent.expression is None:
             return False  # with an expression it is the function that tests each value of a list
         if isinstance(parent, DECIDING):
@@ -555,13 +558,33 @@ def _end(column: exp.Column, top: exp.Expr | None = None) -> bool | None:
     return None
 
 
-def _names_first_rows(select: exp.Select, projection: exp.Expr) -> bool:
-    """Whether the DISTINCT ON of a SELECT names what a projection gives out by its alias."""
-    on = getattr(select.args.get("distinct"), "args", {}).get("on")
-    return on is not None and any(
-        not column.table and column.name == projection.alias_or_name
-        for column in on.find_all(exp.Column)
-    )
+def _orders_by(query: exp.Expr, select: exp.Select, projection: exp.Expr) -> bool:
+    """Whether the ORDER BY or the DISTINCT ON of a query refers to what a projection of ``select``
+    gives out, by its name or by its place. ``query`` is that SELECT, or a UNION or brackets around
+    it: there a name is that of the first SELECT, and stands for its place in each other."""
+    on = getattr(query.args.get("distinct"), "args", {}).get("on")
+    order = query.args.get("order")
+    terms = [*(order.expressions if order is not None else ()), *(on.expressions if on else ())]
+    if not terms:
+        return False
+    at = next(i for i, other in enumerate(select.expressions) if other is projection)
+    stars = any(other.is_star for other in select.expressions[:at])  # its place is not known
+    first = query
+    while not isinstance(first, exp.Select) and isinstance(first.this, exp.Expr):
+        first = first.this
+    given = first.expressions if isinstance(first, exp.Select) else []
+    names = {"all", projection.alias_or_name}
+    names |= {given[at].alias_or_name} if at < len(given) else set()
+    for term in terms:
+        place = term
+        while isinstance(place, exp.Ordered | exp.Paren | exp.Collate):
+            place = place.this
+        if isinstance(place, exp.Literal) and place.is_int:
+            if int(place.name) == at + 1 or (stars and int(place.name) > at):
+                return True
+        elif any(not c.table and c.name in names for c in term.find_all(exp.Column)):
+            return True
+    return False
 
 
 def _meets(

@@ -87,10 +87,13 @@ def two_fields(conditions: list[exp.Expr]) -> tuple[tuple[str, str], ...] | None
 def parse(text: str, what: str = "join") -> Join:
     """Read a join; raise JoinError when it is neither form. ``what`` names the text in the
     message: a join, a predicate or an expression, all read the same way, but for one thing: a side
-    of a predicate or an expression may be a value or a call, as in ``<entity>.<field> = 'a.b'``."""
-    if EQUALITY.match(text) and (what == "join" or not _has_more(text, what)):
+    of a predicate or an expression may be a value or a call, as in ``<entity>.<field> = 'a.b'``.
+    One line end after the equality form, which a YAML block (``predicate: |``) leaves there, is
+    no part of its last field."""
+    form = text.removesuffix("\n")
+    if EQUALITY.fullmatch(form) and (what == "join" or not _has_more(form, what)):
         columns = []
-        for condition in text.split(" AND "):
+        for condition in form.split(" AND "):
             for side in condition.split(" = "):
                 entity, _, address = side.partition(".")
                 columns.append((entity, address))

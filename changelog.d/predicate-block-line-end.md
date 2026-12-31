@@ -1,0 +1,3 @@
+- **A predicate or an expression in the equality form may end with one line end (#455).** YAML ends the text of a block (`predicate: |`) with a line end, and FactModel took it for a part of the last field. So `fact check` refused `invoice_line.Quantity = invoice_line.UnitPrice` in a block with `is not a field`, in a finding broken over two lines, though it passed the same text on one line, and the Ossie export did not mark that field as a dimension. The text is now read as it is on one line.
+
+  What changes for a model that exists: nothing for a layer that passed `fact check`. A predicate or a measure expression that was written on one line, or with `|-`, only to pass can now stand in a block.

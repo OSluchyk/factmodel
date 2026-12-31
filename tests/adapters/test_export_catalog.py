@@ -306,11 +306,14 @@ def test_a_byte_order_mark_hides_neither_catalog_nor_schema(
 
 
 @pytest.mark.parametrize("engine", ["duckdb", "postgres", "bigquery"])
-@pytest.mark.parametrize("location", ["project.shop", "project.Shop", "shop"])
-def test_a_byte_order_mark_in_files_without_a_catalog_reads_as_before(
-    tmp_path: Path, engine: str, location: str
+@pytest.mark.parametrize(
+    ("location", "objects"),
+    [("project.shop", [("t", ["id"], [])]), ("shop", [("t", ["id"], [])]), ("project.Shop", [])],
+)
+def test_a_byte_order_mark_does_not_hide_the_schema_of_files_without_a_catalog(
+    tmp_path: Path, engine: str, location: str, objects: list[Any]
 ) -> None:
-    """An export of an earlier version: the mark hides the schema, so a location cuts nothing."""
+    """An export of an earlier version: the read keeps the schema of the location, by its case."""
     tables = [["shop", "t", "BASE TABLE"], ["other", "u", "BASE TABLE"]]
     columns = [["shop", "t", "id", 1, "NO", "INT64"], ["other", "u", "id", 1, "NO", "INT64"]]
     _save(tmp_path, "TABLES", ["table_schema", "table_name", "table_type"], tables)
@@ -318,13 +321,13 @@ def test_a_byte_order_mark_in_files_without_a_catalog_reads_as_before(
     _save(tmp_path, "COLUMNS", [*names, "data_type"], columns)
     for path in tmp_path.iterdir():
         path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8-sig")
-    assert _read(tmp_path, _source(engine, location)) == [("t", ["id"], []), ("u", ["id"], [])]
+    assert _read(tmp_path, _source(engine, location)) == objects
 
 
 @pytest.mark.parametrize(
     ("engine", "column"), [("bigquery", "table_catalog"), ("duckdb", '"table_catalog"')]
 )
-def test_the_mark_stays_where_the_read_has_no_catalog(
+def test_a_byte_order_mark_does_not_hide_the_schema_where_the_read_has_no_catalog(
     tmp_path: Path, engine: str, column: str
 ) -> None:
     """BigQuery does not look at the catalog, and a name that holds quotes is another column."""
@@ -334,24 +337,15 @@ def test_the_mark_stays_where_the_read_has_no_catalog(
         ordered = [{"table_schema": row["table_schema"], **row} for row in rows]
         names = [column if name == "table_catalog" else name for name in ordered[0]]
         _marked(tmp_path, view, ordered, names, csv.QUOTE_MINIMAL)
-    assert [o[0] for o in _read(tmp_path, _source(engine, "a.s"))] == ["t", "u"]
+    assert [o[0] for o in _read(tmp_path, _source(engine, "a.s"))] == ["t"]
 
 
-def test_a_byte_order_mark_before_a_long_open_quote_reads_as_before(tmp_path: Path) -> None:
-    """Without the mark the quote would open a field that holds the whole file."""
-    rows = "".join(f"s,t{n:06},BASE TABLE\n" for n in range(8000))
-    text = '\ufeff"table_schema,table_name,table_type\n' + rows
-    (tmp_path / "TABLES.csv").write_text(text, encoding="utf-8")
-    _save(tmp_path, "COLUMNS", ["table_schema", "table_name", "column_name", "data_type"], [])
-    assert len(_read(tmp_path, _source("duckdb", "p.s"))) == 8000
-
-
-def test_an_open_quote_before_the_catalog_reads_as_before(tmp_path: Path) -> None:
-    """The first name is compared exactly: with one quote it is no catalog column."""
+def test_an_open_quote_after_the_mark_gives_no_object(tmp_path: Path) -> None:
+    """As without the mark: the quote opens a field that holds the whole file, so no row is left."""
     text = '\ufeff"table_catalog,table_schema,table_name,table_type\na,s,t,BASE TABLE\n'
     (tmp_path / "TABLES.csv").write_text(text, encoding="utf-8")
     _save(tmp_path, "COLUMNS", ["table_schema", "table_name", "column_name", "data_type"], [])
-    assert _read(tmp_path, _source("duckdb", "a.s")) == [("t", [], [])]
+    assert _read(tmp_path, _source("duckdb", "a.s")) == []
 
 
 def test_a_temporary_table_of_duckdb_is_in_a_catalog_of_its_own(tmp_path: Path) -> None:

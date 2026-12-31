@@ -235,13 +235,14 @@ class Built:
 
     def _rendered(self, item: str) -> str:
         """What the engine runs for the reference. One that reads anything but the tables of the
-        model and its own CTEs, such as a system table or a file, is no case."""
+        model and its own CTEs, such as a system table or a file, is no case, and neither is one
+        whose CTE is not known to be seen where it is read."""
         tables = harness.setup(self.root, self.model, self.of.layer).tables
         sql = compare.render(compare.bind(self.references[item], tables), self.engine)
         named = {entity.physical_name for entity in self.model.entities.values()}
         found = sources.outside(sql, self.engine, named)
         assert not found, (
-            f"{item} reads {', '.join(found)}, no table of {self.name} or CTE seen from there"
+            f"{item} reads {', '.join(found)}, not known to be a table of {self.name} or a CTE"
         )
         return sql
 

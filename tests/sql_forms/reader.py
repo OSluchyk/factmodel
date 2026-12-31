@@ -10,8 +10,8 @@ A case is one entry. Its kind says which paths of factmodel take it:
 - ``reference``, one statement that is read against a model of the set (``models.py``), and the
   finding it must get (``findings.py``): ``render`` and ``script``, on the engines of the model,
   and ``model``, at each place that reads the trace and says something of this model. It reads
-  the tables of the model and its own CTEs; with another source, which ``sources.py`` names,
-  the checks that run it fail;
+  the tables of the model and its own CTEs; with a source that ``sources.py`` does not know as
+  one of these, the checks that run it fail;
 - ``condition``, a join or a current-row rule in a place of a model that ``test_sql_forms.py``
   builds: the steps of ``STEPS`` that the parts of the entry name, on no engine.
 

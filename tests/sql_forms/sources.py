@@ -48,13 +48,18 @@ CTE_NAME = re.compile(
 # --- the sources of a reference ----------------------------------------------------------------
 
 
+def _folded(name: str) -> str:
+    """The name as SQLite and DuckDB compare it: the case of an ASCII letter alone is nothing."""
+    return "".join(letter.lower() if letter.isascii() else letter for letter in name)
+
+
 def _parts(names: Iterable[str]) -> tuple[str, ...]:
-    """The name of a table as SQLite and DuckDB compare it: ``main`` is the schema of a bare one."""
-    lower = tuple(name.lower() for name in names)
+    """The name of a table; ``main`` is the schema of a bare one."""
+    lower = tuple(_folded(name) for name in names)
     return lower[1:] if len(lower) == 2 and lower[0] == "main" else lower
 
 
-# The functions of DuckDB that hold a query on its catalogue. The other ones read no row.
+# The functions of DuckDB that hold a query on its catalogue. No other macro of it does.
 CATALOGUE = {"format_type", "get_block_size", "pg_get_constraintdef", "pg_get_viewdef"}
 
 
@@ -63,7 +68,7 @@ def outside(sql: str, engine: str, tables: Set[str]) -> list[str]:
     of the tables: another table, a system table, a file, a function in the place of a table, or
     one of ``CATALOGUE``. A name whose CTE is not known to be seen from there is outside too. Not
     seen is a function that says something of the engine or the session, such as its version, its
-    clock, a setting or ``current_database``."""
+    clock, a setting or ``current_database``, or of a column, such as ``stats``."""
     known = {_parts(table.split(".")) for table in tables}
     try:
         tree = sqlglot.parse_one(sql, dialect=engine)
@@ -87,7 +92,7 @@ def outside(sql: str, engine: str, tables: Set[str]) -> list[str]:
             found.append(source.sql(dialect=engine))
             continue
         name = _parts(part.name for part in parts)
-        is_cte = len(parts) == 1 and name[0] in {cte.lower() for cte in ctes_seen_from(node)}
+        is_cte = len(parts) == 1 and name[0] in {_folded(cte) for cte in ctes_seen_from(node)}
         if name not in known and not is_cte:
             found.append(".".join(part.name for part in parts))
     return found

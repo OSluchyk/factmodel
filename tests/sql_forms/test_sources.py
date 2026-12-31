@@ -49,6 +49,10 @@ def test_the_tables_and_the_ctes_are_not_outside(sql: str, engine: str) -> None:
         ("SELECT * FROM dim_person", ["dim_person"]),
         ("SELECT * FROM raw.dim_person", ["raw.dim_person"]),
         ("SELECT * FROM other.main.person", ["other.main.person"]),
+        ("SELECT * FROM main.dwh.dim_person", ["main.dwh.dim_person"]),
+        # the engines fold the case of ASCII letters alone; the first letter k is the Kelvin sign
+        ('WITH "\u212a" AS (SELECT 1) SELECT * FROM k', ["k"]),
+        ('WITH "\u00c9.csv" AS (SELECT 1) SELECT * FROM "\u00e9.csv"', ["\u00e9.csv"]),
         # a CTE that is not seen from there, or that a schema stands before
         ("WITH a AS (SELECT * FROM a) SELECT * FROM a", ["a"]),
         ("SELECT * FROM (WITH a AS (SELECT 1) SELECT * FROM a) AS d, a", ["a"]),

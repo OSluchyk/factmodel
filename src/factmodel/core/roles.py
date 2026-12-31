@@ -14,7 +14,6 @@ import re
 from collections.abc import Iterator
 from dataclasses import replace
 
-import sqlglot
 from sqlglot import exp
 
 from factmodel.model import joins as conditions
@@ -62,7 +61,7 @@ def _renamed(join: str, condition: exp.Expr) -> str | None:
     body = conditions.without_ending(join)
     text = join if conditions.comment_at_end(join) else body
     # both trees hold the same columns from left to right
-    before = sqlglot.parse_one(body).find_all(exp.Column, bfs=False)
+    before = conditions.tree_of(body).find_all(exp.Column, bfs=False)
     names = {}  # the parser may give one column twice
     for old, new in zip(before, condition.find_all(exp.Column, bfs=False), strict=True):
         entity = old.args.get("table")

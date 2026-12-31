@@ -39,7 +39,6 @@ from typing import Any
 
 import sqlglot
 from sqlglot import Token, TokenType, exp
-from sqlglot.errors import ParseError
 from sqlglot.parser import Parser
 
 from factmodel import probes, status, vocabulary
@@ -303,8 +302,8 @@ def _text_with_fractions(text: str) -> str | None:
 
     # a mark in place of each 1 shows which division of the tree it stands in
     try:
-        tree = sqlglot.parse_one(written({i: f"{mark}{i}" for i in range(len(slashes))}))
-    except ParseError:
+        tree = joins.tree_of(written({i: f"{mark}{i}" for i in range(len(slashes))}), "predicate")
+    except joins.JoinError:
         return None
     ones, quoted = {}, set()
     for paren in list(tree.find_all(exp.Paren)):
@@ -321,7 +320,7 @@ def _text_with_fractions(text: str) -> str | None:
             else:
                 ones[at] = ONE
     # without the marks it is the tree of the text only where each divisor was found as it is read
-    return written(ones, quoted) if tree == sqlglot.parse_one(text) else None
+    return written(ones, quoted) if tree == joins.tree_of(text, "predicate") else None
 
 
 def _condition(predicate: str) -> str:
@@ -333,7 +332,7 @@ def _condition(predicate: str) -> str:
     read = joins.predicate(predicate)
     if not read.one or not joins.parse(predicate, "predicate").expression:
         return predicate
-    if why := _no_text(sqlglot.parse_one(read.text)):
+    if why := _no_text(joins.tree_of(read.text, "predicate")):
         raise _Refused(why)
     text = _text_with_fractions(read.text)
     if text is None:

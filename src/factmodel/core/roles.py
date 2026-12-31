@@ -54,13 +54,12 @@ def _between(rel: Relationship, source: str, near: str, far: str) -> str | None:
 
 
 def _renamed(join: str, condition: exp.Expr) -> str | None:
-    """The text of a join as it stands, with only its entities under the names ``condition`` has for
-    them: it is read as the join is, and compares with a rule or a reference as the join does. None
+    """The text of a join with only its entities under the names ``condition`` has for them, and
+    nothing cut from it: it is read as the join is, and compares with a rule or a reference as the
+    join does. A space in front keeps it from the equality form, which the join does not have. None
     for a join with a column that names no entity, which the loader refuses."""
-    body = conditions.without_ending(join)
-    text = join if conditions.comment_at_end(join) else body
     # both trees hold the same columns from left to right
-    before = sqlglot.parse_one(body).find_all(exp.Column, bfs=False)
+    before = sqlglot.parse_one(conditions.without_ending(join)).find_all(exp.Column, bfs=False)
     names = {}  # the parser may give one column twice
     for old, new in zip(before, condition.find_all(exp.Column, bfs=False), strict=True):
         entity = old.args.get("table")
@@ -69,9 +68,9 @@ def _renamed(join: str, condition: exp.Expr) -> str | None:
         names[entity.meta["start"], entity.meta["end"] + 1] = new.args["table"].sql()
     for (start, end), name in sorted(names.items(), reverse=True):
         # quotes may be all that parts the entity from the word before it, as in AND"person".state
-        space = " " if re.search(r"\w$", text[:start]) else ""
-        text = text[:start] + space + name + text[end:]
-    return text
+        space = " " if re.search(r"\w$", join[:start]) else ""
+        join = join[:start] + space + name + join[end:]
+    return f" {join}" if conditions.EQUALITY.match(join) else join
 
 
 def view(model: Model, layer: Layer) -> tuple[Model, Layer]:

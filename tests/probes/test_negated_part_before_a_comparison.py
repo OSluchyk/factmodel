@@ -20,6 +20,7 @@ from sqlglot import exp
 
 from factmodel.adapters.sql import measure
 from factmodel.core import roles
+from factmodel.model import joins
 from factmodel.model.types import Entity, Probe
 from factmodel.probes import fingerprint, generate, render
 from tests.export.test_dbt_joins import _copy
@@ -356,8 +357,18 @@ def _of_a_role(join: str) -> str | None:
         ),
         pytest.param(
             "item.id = target.id AND item.j NOT IN (0) < target.lim;",
-            "near.id = far.id AND near.j NOT IN (0) < far.lim",
+            "near.id = far.id AND near.j NOT IN (0) < far.lim;",
             id="F41-a-semicolon-at-the-end",
+        ),
+        pytest.param(  # with no space in front it would be read as the equality form
+            """item.id = target.id AND"item".j/**/NOT/**/IN('0.5') = target.lim""",
+            " near.id = far.id AND near.j/**/NOT/**/IN('0.5') = far.lim",
+            id="F41-like-the-equality-form",
+        ),
+        pytest.param(
+            "item.j/**/NOT/**/IN('0.5') = target.lim ;",
+            "near.j/**/NOT/**/IN('0.5') = far.lim ;",
+            id="F41-like-the-equality-form-with-an-ending",
         ),
         pytest.param(  # the quotes alone part the entity from the word before it
             """item.id = target.id AND"item".j NOT IN (0) = CASE WHEN"target".lim THEN 1 END""",
@@ -388,6 +399,7 @@ def _of_a_role(join: str) -> str | None:
 )
 def test_the_join_of_a_layer_that_reads_by_role(join: str, want: str) -> None:
     assert _of_a_role(join) == want
+    assert joins.parse(want).expression
 
 
 @pytest.mark.parametrize("stored", DIALECTS)

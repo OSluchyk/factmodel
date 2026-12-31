@@ -31,11 +31,20 @@ runner = CliRunner()
 
 CONSUMER = "def compile(request, layer):\n    return request['sql']\n"
 # runs one query as a database shell does: the text on stdin, the one value on stdout
-SHELL = """import json, sys
-from sqlalchemy import create_engine, text
-with create_engine(sys.argv[1]).connect() as conn:
-    value = conn.exec_driver_sql(sys.stdin.read()).scalar_one()
-    print(value if isinstance(value, str) else json.dumps(value))
+SHELL = """import json, os, sys
+kind, _, place = os.environ["SCRIPT_URL"].partition(":")
+query = sys.stdin.read()
+if kind == "sqlite":
+    import sqlite3
+    conn = sqlite3.connect(place.removeprefix("///"))
+elif kind == "duckdb":
+    import duckdb
+    conn = duckdb.connect(place.removeprefix("///"))
+else:
+    import psycopg
+    conn = psycopg.connect("postgresql:" + place)
+((value,),) = conn.execute(query).fetchall()
+print(value if isinstance(value, str) else json.dumps(value))
 """
 
 
@@ -456,7 +465,9 @@ def _output(root: Path, dialect: str, url: str) -> Path:
     shell, script = root.parent / "shell.py", root.parent / "eq.sh"
     shell.write_text(SHELL, encoding="utf-8")
     script.write_text(_script(root, dialect), encoding="utf-8")
-    env = {**os.environ, "RUN_SQL": f"'{sys.executable}' -W ignore '{shell}' '{url}'"}
+    # the address may hold a password, and a path a quote: the command names neither
+    env = {**os.environ, "RUN_SQL": '"$SCRIPT_PYTHON" -W ignore "$SCRIPT_SHELL"'}
+    env |= {"SCRIPT_PYTHON": sys.executable, "SCRIPT_SHELL": str(shell), "SCRIPT_URL": url}
     done = subprocess.run(
         ["bash", str(script)], env=env, capture_output=True, text=True, check=True
     )
@@ -1017,34 +1028,33 @@ def _tables(url: str, dialect: str) -> Iterator[str]:
     """``TABLES`` in the engine, and what stands before the name of each."""
     from sqlalchemy import create_engine
 
-    schema = "" if dialect == "sqlite" else "script_sides."
+    name = "" if dialect == "sqlite" else f"sides_{uuid.uuid4().hex[:8]}"
+    schema = f"{name}." if name else ""
     engine = create_engine(url)
     try:
         with engine.begin() as conn:
-            if schema:
-                conn.exec_driver_sql("DROP SCHEMA IF EXISTS script_sides CASCADE")
-                conn.exec_driver_sql("CREATE SCHEMA script_sides")
+            if name:
+                conn.exec_driver_sql(f"CREATE SCHEMA {name}")
             for statement in TABLES:
                 conn.exec_driver_sql(statement.format(s=schema, read=READ[dialect]))
             if dialect == "postgres":
                 conn.exec_driver_sql(
-                    "CREATE TABLE script_sides.big AS SELECT i, MOD(i, 7) AS k, "
+                    f"CREATE TABLE {name}.big AS SELECT i, MOD(i, 7) AS k, "
                     "CASE WHEN i = 2500 THEN 'bad' ELSE '1' END AS txt "
                     "FROM GENERATE_SERIES(0, 4999) AS s(i)"
                 )
-                conn.exec_driver_sql("CREATE INDEX ON script_sides.big (i)")
-                conn.exec_driver_sql("ANALYZE script_sides.big")
+                conn.exec_driver_sql(f"CREATE INDEX ON {name}.big (i)")
+                conn.exec_driver_sql(f"ANALYZE {name}.big")
         engine.dispose()  # DuckDB has one process at a time
         yield schema
     finally:
-        if schema:
+        if name:
             with engine.begin() as conn:
-                conn.exec_driver_sql("DROP SCHEMA IF EXISTS script_sides CASCADE")
+                conn.exec_driver_sql(f"DROP SCHEMA IF EXISTS {name} CASCADE")
         engine.dispose()
 
 
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.xdist_group("script_sides")
 @pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
 def test_a_side_is_counted_as_it_runs_alone(
     tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
@@ -1408,12 +1418,133 @@ def test_a_count_beside_a_star_is_never_a_guess(
     if dialect != "sqlite":
         assert owner["items"] == local["items"]
         return
-    for name in ("star-then-count", "count-then-star"):
+    for name in ("star-then-count", "count-then-star", "star-count-fail"):
         assert owner["items"][name]["outcome"] == "error"
         assert "reference_read" not in owner["items"][name]
         assert details[name] == harness.NOT_TOLD
-    assert owner["items"]["star-count-fail"]["outcome"] == "fail"
     assert owner["items"]["star-count-none"] == local["items"]["star-count-none"]
+
+
+NULLS = "(SELECT NULL AS a, NULL AS b) AS s"
+STAR_COUNT = f"SELECT s.*, COUNT(s.a) AS n FROM {NULLS}"
+COUNT_STAR = f"SELECT COUNT(s.a) AS n, s.* FROM {NULLS}"
+GROUPED = f"(SELECT {NULL} AS a, {NULL} AS b) AS s GROUP BY s.a, s.b"
+# references with a ``*`` beside a ``COUNT``: whether a local run takes the one row for a value
+BESIDE = {
+    "star-count": (STAR_COUNT, True),
+    "count-star": (COUNT_STAR, False),
+    "bare-star": (f"SELECT *, COUNT(a) AS n FROM {NULLS}", True),
+    "value": ("SELECT s.*, COUNT(s.a) AS n FROM (SELECT 1 AS a, NULL AS b) AS s", True),
+    "grouped": (f"SELECT s.*, COUNT(s.a) AS n FROM {GROUPED}", True),
+    "grouped-first": (f"SELECT COUNT(s.a) AS n, s.* FROM {GROUPED}", False),
+}
+GIVEN = {
+    "two": ROWS_TWO,
+    "one": ONE,
+    "none": ONE + NO_ROW,
+    "nulls-zero": f"SELECT {NULL} AS a, {NULL} AS b, 0 AS n",
+    "zero-nulls": f"SELECT 0 AS n, {NULL} AS a, {NULL} AS b",
+}
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("dialect", ["sqlite", "duckdb", "postgres"])
+def test_a_count_beside_a_star_whatever_the_consumer_gives(
+    tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An item marked ``expect: empty`` is an ``error`` when its reference read a row (D-043).
+    Where the script cannot tell, no item is a ``fail``: the mark may be wrong, and a run says of
+    each outcome whether the reference read a row."""
+    url = _engine(tmp_path, dialect)
+    root = _model(tmp_path, [])
+    reads = {}
+    for about, (reference, read) in BESIDE.items():
+        for given, sql in GIVEN.items():
+            if dialect != "sqlite" and not about.startswith("grouped") and given != "two":
+                continue
+            for mode in ("same_count", "same_rows"):
+                reads[f"{about}-{given}-{mode[5:]}"] = (mode, sql, reference, "", read)
+    _write_reads(root, reads)
+    _source(root, dialect)
+    monkeypatch.setenv("FACT_DSN_ENGINE", url)
+    local, said = _run(root)
+    owner, details = _run(root, "--results", str(_output(root, dialect, url)))
+    for name, (mode, *_, read) in reads.items():
+        about, given = next((a, g) for a in BESIDE for g in GIVEN if name == f"{a}-{g}-{mode[5:]}")
+        for item in (name, f"{name}-expected"):
+            mine, theirs = owner["items"][item], local["items"][item]
+            if dialect != "sqlite" and not about.startswith("grouped"):
+                # the engine takes no column beside an aggregate
+                assert (mine["outcome"], theirs["outcome"]) == ("error", "error"), item
+                assert (details[item], said[item]) == ("no result", "reference query failed")
+                continue
+            assert theirs["reference_read"] is read, item
+            assert mine["outcome"] in ("error", theirs["outcome"]), item
+            if mine["outcome"] != "error":
+                assert mine == theirs, item
+            else:
+                assert details[item] != "no result", item
+        if (dialect == "sqlite" or about.startswith("grouped")) and read:
+            assert theirs["outcome"] == "error" and said[item] == harness.EXPECTED_EMPTY, item
+            assert mine["outcome"] == "error", item
+    if dialect == "sqlite":
+        same = {"star-count": "nulls-zero", "count-star": "zero-nulls"}
+        for about, given in same.items():
+            row = local["items"][f"{about}-{given}-rows"]
+            assert row["outcome"] == ("pass" if BESIDE[about][1] else "empty")
+        for given in ("two", "none"):
+            assert local["items"][f"star-count-{given}-count"]["outcome"] == "fail"
+            for item in (f"star-count-{given}-count", f"star-count-{given}-count-expected"):
+                assert details[item] == harness.NOT_TOLD
+
+
+@pytest.mark.parametrize("newer", [True, False])
+def test_an_item_of_which_the_script_does_not_say_the_read(tmp_path: Path, newer: bool) -> None:
+    """No count of values in the output: only a script that asks for none makes a ``fail`` an
+    ``error``, and output of an older one, whose first line names no dialect, is read as it was."""
+    root = _model(tmp_path, [])
+    reads = {
+        "asked": ("same_count", ONE, ONE, "", True),
+        "not-asked": ("same_count", ONE, STAR_COUNT, "", True),
+        "no-row": ("same_count", ONE, STAR_COUNT, "", False),
+        "same-text": ("same_predicate", STAR_COUNT, STAR_COUNT, "", True),
+        "other-text": ("same_predicate", ONE, STAR_COUNT, "", True),
+    }
+    _write_reads(root, reads, marked=False)
+    _source(root, "sqlite")
+    script = _script(root, "sqlite")
+    stamp = json.loads(next(x for x in script.splitlines() if '"fingerprint"' in x).split("'")[3])
+    if not newer:
+        del stamp["dialect"]
+    lines = [stamp]
+    for name, theirs in (("asked", 1), ("not-asked", 1), ("no-row", 0)):
+        counts = {"consumer_rows": 2, "reference_rows": theirs}
+        lines.append({"item": name, "measurement": counts})
+    results = tmp_path / "results.jsonl"
+    results.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    owner, details = _run(root, "--results", str(results))
+    assert {k: v["outcome"] for k, v in owner["items"].items()} == {
+        "asked": "fail",
+        "not-asked": "error" if newer else "fail",
+        "no-row": "fail",
+        "same-text": "pass",
+        "other-text": "fail",
+    }
+    assert (details["not-asked"] == harness.NOT_TOLD) is newer
+
+
+def test_the_settings_of_a_dialect_change_no_comparison() -> None:
+    for dialect in ("sqlite", "duckdb", "postgres"):
+        sides = [sqlglot.parse_one(sql, dialect=dialect) for sql in (ONE, ONE)]
+        for mode in ("same_rows", "same_count"):
+            plain, given = (
+                compare.count_query(*sides, mode, name) for name in (dialect, f"{dialect}, a=1")
+            )
+            assert plain == given
+        plain, given = (
+            compare.value_query(sides[1], name) for name in (dialect, f"{dialect}, a=1")
+        )
+        assert plain == given
 
 
 @pytest.mark.parametrize("counted", [(3, 3), (5, 1)])

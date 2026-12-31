@@ -85,11 +85,16 @@ def _names(tree: exp.Expr, dialect: str) -> list[str] | None:
     ] or None
 
 
+def engine(dialect: str) -> str:
+    """The engine a dialect names: settings can follow, as in ``duckdb, version=1.0``."""
+    return dialect.split(",")[0].strip()
+
+
 def width(tree: exp.Expr, dialect: str = "") -> int | None:
     """The number of columns a query returns, or None when its SQL does not say: a column of it
     can stand for more than one, or it puts two queries together by the names of their columns
     and leaves one to the engine to name."""
-    names = _names(tree, dialect)
+    names = _names(tree, engine(dialect))
     return None if names is None else len(names)
 
 
@@ -214,6 +219,7 @@ def count_query(
     A side is counted by a query that reads each of its values: with ``COUNT(*)`` over the side
     itself an engine can leave the values out, and a side that fails when it is run would be
     counted. SQLite and PostgreSQL hold the side first (``_HOLDS``), DuckDB takes a hash of it."""
+    dialect = engine(dialect)
 
     def sql(form: str) -> exp.Expr:
         return sqlglot.parse_one(form, dialect=dialect)
@@ -413,6 +419,7 @@ def value_query(theirs: exp.Expr, dialect: str = "") -> exp.Select | None:
     meets nothing gives NULL in each column of the reference.
 
     None when no query can tell: elsewhere the place of a ``COUNT`` beside a ``*`` is not known."""
+    dialect = engine(dialect)
     counts = count_columns(theirs)
     if dialect not in _CELLS and counts and width(theirs, dialect) is None:
         return None

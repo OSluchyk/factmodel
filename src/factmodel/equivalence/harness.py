@@ -822,6 +822,15 @@ def _measured_read(
     return None
 
 
+def _asks_values(item: CorpusItem, s: Setup, dialect: str) -> bool:
+    """Whether the script asks for the count of values of this reference: where it does not, it
+    says of no item with it whether the reference read a row."""
+    try:
+        return compare.value_query(compare.bind(item.reference, s.tables), dialect) is not None
+    except Exception:  # SQL sqlglot cannot parse
+        return False
+
+
 def _measured(
     fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | None, dialect: str
 ) -> ItemResult:
@@ -847,7 +856,7 @@ def _measured(
             return ItemResult(item.id, item.mode, "error", _no_result(fn, item, s))
         compared = None not in widths and widths[0] == widths[1]
         printed: tuple[str, ...] = UNMATCHED if compared else ()
-        if compared and dialect in compare.OTHER_TYPES:
+        if compared and compare.engine(dialect) in compare.OTHER_TYPES:
             printed = (*UNMATCHED, UNTOLD)
         if not whole or held != printed:  # not a line the script prints
             return ItemResult(item.id, item.mode, "error", "no result")
@@ -1372,7 +1381,14 @@ def from_results(
         )
         read = _measured_read(item, measured.get(item.id), values.get(item.id))
         found = replace(found, reference_read=read)
-        result.items.append(_explained(item, _judged(item, found)))
+        judged = _judged(item, found)
+        # Where the script asks for no count of values, it cannot say of a fail whether the
+        # reference read a row, and an item marked as empty would be an error if it did. The
+        # output of an older script, which names no dialect, is read as it was.
+        unsaid = item.mode in COMPARING_MODES and judged.outcome == "fail" and read is None
+        if unsaid and "dialect" in first and not _asks_values(item, s, written_for):
+            judged = replace(judged, outcome="error", detail=NOT_TOLD)
+        result.items.append(_explained(item, judged))
     result.regressions = regressions(root, result)
     _cover(result, s, fn, model, traced)
     result.fingerprint = current

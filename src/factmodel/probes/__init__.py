@@ -651,38 +651,20 @@ _LOOSER_THAN_JOIN = (
 )
 
 
-def _is_operation(node: exp.Expr) -> bool:
-    while isinstance(node, exp.Collate):  # written after the operation, with no parentheses
-        node = node.this
-    return isinstance(node, _LOOSER_THAN_JOIN)
-
-
-def _is_written_alone(node: exp.Expr, dialect: str) -> bool:
-    """Whether sqlglot writes the function around the node as the node alone, for SQLite such as
-    ``GREATEST(n + 1)``."""
+def _is_written_as_operation(node: exp.Expr, dialect: str) -> bool:
+    """Whether the text of the node is an operation with no parentheses: an operation, also under
+    ``COLLATE``, or a function that sqlglot writes as its first argument alone, for SQLite such
+    as ``GREATEST(n + 1)``, around one."""
 
     def text(part: exp.Expr) -> str:
         return part.sql(dialect=dialect, comments=False, unsupported_level=ErrorLevel.IGNORE)
 
-    parent = node.parent
-    if not isinstance(parent, exp.Func) or next(parent.iter_expressions(), None) is not node:
-        return False
-    return text(parent) == text(node)
-
-
-def _loses_its_function(node: exp.Expr, dialect: str) -> bool:
-    """Whether the function around the node is not written and an operator is next to it then."""
-    if not _is_written_alone(node, dialect):
-        return False
-    while _is_written_alone(node, dialect):
-        assert node.parent is not None
-        node = node.parent
-    parent = node.parent
-    if parent is None or isinstance(parent, exp.DPipe | exp.Collate | exp.Neg | exp.BitwiseNot):
-        return parent is not None
-    enclosed = exp.Func | exp.Predicate | exp.Connector
-    operator = isinstance(parent, exp.Binary) and not isinstance(parent, enclosed)
-    return operator or bool(_joined(parent))
+    while isinstance(node, exp.Func):  # COLLATE is one too
+        first = next(node.iter_expressions(), None)
+        if first is None or not (isinstance(node, exp.Collate) or text(node) == text(first)):
+            return False
+        node = first
+    return isinstance(node, _LOOSER_THAN_JOIN)
 
 
 def _joined(node: exp.Expr) -> list[exp.Expr]:
@@ -697,27 +679,18 @@ def _joined(node: exp.Expr) -> list[exp.Expr]:
 
 
 def _parenthesise_joined_operations(tree: exp.Expr, dialect: str) -> None:
-    """Put parentheses around each operation that is an operand of a text join, and around each
-    one inside an operand that stands beside an operator because its function is not written, for
-    a dialect that joins first.
+    """Put parentheses around each operation that is an operand of a text join, for a dialect that
+    joins first.
 
     The neutral dialect reads ``a || n + 1`` as ``a || (n + 1)`` (D-017) and sqlglot writes that
-    tree without parentheses, which SQLite reads as ``(a || n) + 1``. It writes
-    ``GREATEST(n + 1) * 2`` as ``n + 1 * 2``."""
-    found = []
-    parts = [(tree, False)]
-    while parts:
-        node, in_join = parts.pop()
-        operands = _joined(node)
-        found += [part for part in operands if _is_operation(part)]
-        if in_join and _is_operation(node) and _loses_its_function(node, dialect):
-            found.append(node)
-        parts += [(part, in_join or bool(operands)) for part in node.iter_expressions()]
-    for node in found:
-        # the node itself and not a copy: one inside it is still to come
-        paren = exp.Paren()
-        node.replace(paren)
-        paren.set("this", node)
+    tree without parentheses, which SQLite reads as ``(a || n) + 1``."""
+    for join in list(tree.find_all(exp.DPipe, exp.Concat)):
+        for operand in _joined(join):
+            if _is_written_as_operation(operand, dialect):
+                # the operand itself and not a copy: a join inside it is still to come
+                paren = exp.Paren()
+                operand.replace(paren)
+                paren.set("this", operand)
 
 
 FINGERPRINT_PREFIX = "sha256:"

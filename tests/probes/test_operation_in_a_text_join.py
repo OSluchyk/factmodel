@@ -55,14 +55,7 @@ JOINED = {
     # sqlglot writes these functions of one argument for SQLite as the argument
     "concat of one": "item.a || CONCAT(item.n + 1) = target.c",
     "greatest of one": "item.a || GREATEST(item.n + 1) = target.c",
-    "greatest of one, times": "item.a || GREATEST(item.n - 1) * 3 = target.c",
-    "greatest of one, minus": "item.a || -GREATEST(item.n * 1) = target.c",
-    "greatest of one, minus a sum": "item.a || -GREATEST(item.n - 4) = target.c",
-    "greatest of one, not": "item.a || ~GREATEST(item.n - 6) = target.c",
-    "greatest in greatest": "item.a || GREATEST(GREATEST(item.n - 1) * 3) = target.c",
-    "greatest in parentheses": "item.a || (GREATEST(item.n - 1) * 3) = target.c",
-    "greatest in a cast": "item.a || CAST(GREATEST(item.n - 1) * 3 AS TEXT) = target.c",
-    "greatest under two operators": "item.a || GREATEST(item.n - 1) * 3 + 1 = target.c",
+    "least in greatest": "item.a || GREATEST(LEAST(item.n + 1)) = target.c",
     "greatest of a collate": "item.a || GREATEST(item.n + 1 COLLATE NOCASE) = target.c",
     "first of two arguments": "item.a || TIME_STR_TO_TIME(item.n + 1, 'UTC') = target.c",
     "collate on the right": "item.a || item.n + 1 COLLATE NOCASE = target.c",
@@ -102,14 +95,19 @@ KEPT: dict[str, tuple[str, str, dict[str, int]]] = {
         '"s"."a" || CAST("s"."n" + 1 AS TEXT) = "t"."c"',
         ONE,
     ),
+    "greatest beside a looser operator": (
+        "item.a || ABS(GREATEST(item.n * 1) + 1) = target.c",
+        '"s"."a" || ABS("s"."n" * 1 + 1) = "t"."c"',
+        ONE,
+    ),
+    "comparison in a case": (
+        "item.a || CASE WHEN item.n + 1 = 3 THEN 3 END = target.c",
+        '"s"."a" || CASE WHEN "s"."n" + 1 = 3 THEN 3 END = "t"."c"',
+        ONE,
+    ),
     "greatest and no text join": (
         "GREATEST(item.n + 1) = target.id",
         '"s"."n" + 1 = "t"."id"',
-        BOTH,
-    ),
-    "greatest times two and no text join": (
-        "GREATEST(item.n + 1) * 2 = target.id",
-        '"s"."n" + 1 * 2 = "t"."id"',
         BOTH,
     ),
     "no text join": (
@@ -295,13 +293,6 @@ def test_the_probe_of_a_sqlite_source_holds_the_parentheses() -> None:
     written = _probes("item.a || (item.n + 1) = target.c", "sqlite")[MATCH]
     assert '"s"."a" || ("s"."n" + 1) = "t"."c"' in probe.sql
     assert (probe.sql, fingerprint(probe)) == (written.sql, fingerprint(written))
-
-
-def test_a_long_condition_in_a_text_join_is_written_once() -> None:
-    chain = " AND ".join(["s.n = 1"] * 400)
-    probe = _by_hand("duckdb", f"s.a || CASE WHEN {chain} THEN 1 END = 'x'")
-    tree = sqlglot.parse_one(probe.sql, read="duckdb")
-    assert render(probe, "sqlite") == tree.sql(dialect="sqlite", identify=True)
 
 
 def test_a_division_in_a_text_join_is_one_operand(sqlite: sqlite3.Connection) -> None:

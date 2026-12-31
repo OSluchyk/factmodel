@@ -107,7 +107,7 @@ def _parenthesise_compared_truth_values(tree: exp.Expr) -> None:
     one argument of a function counts too, because sqlglot writes some functions, such as
     ``GREATEST``, as that argument alone; where it writes the function, they change nothing. A
     comparison that is an operand of another needs none: SQLite reads such a chain as the tree is,
-    and with parentheses a long one is too deep for it."""
+    and a long one with parentheses is too deep for sqlglot and for some versions of SQLite."""
     for node in list(tree.find_all(*COMPARISONS, exp.Func)):
         operands = list(node.iter_expressions())
         compared = isinstance(node, COMPARISONS)

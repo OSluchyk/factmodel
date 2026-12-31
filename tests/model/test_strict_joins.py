@@ -19,7 +19,13 @@ from tests.equivalence.test_rows_that_meet_more_than_one import _entity, _link
 
 SEAT = ("id", "holder_id", "until", "kind")
 CARD = ("card_id", "holder_id", "issued", "fee")
-FIELDS = {("seat", "5"), ("card", "5")} | {("seat", f) for f in SEAT} | {("card", f) for f in CARD}
+NESTED = {("seat", f) for f in ("card", "info", "cards")}
+FIELDS = (
+    NESTED
+    | {("seat", "5"), ("card", "5")}
+    | {("seat", f) for f in SEAT}
+    | {("card", f) for f in CARD}
+)
 BY_HOLDER = "seat.holder_id = card.holder_id"
 TO_SEAT = "seat.holder_id = seat.id"
 
@@ -51,6 +57,15 @@ STRICT = [
     f"{BY_HOLDER} AND CAST(seat.kind AS pg_catalog.int4) = 7",
     f"{BY_HOLDER} AND seat.pct(90) > 1 AND card.pct(90) > 1",
     f"{BY_HOLDER} AND seat.5 > card.5",
+    # the name of an end that is a field, a key or a variable
+    f"{BY_HOLDER} AND (seat.card).level > 1",
+    f"{BY_HOLDER} AND (seat.info).card.level > 1",
+    f"{BY_HOLDER} AND (seat.card).abs() = 7",
+    f"{BY_HOLDER} AND seat.card.abs() = 7",
+    f"{BY_HOLDER} AND main.f(seat.kind).card = 1",
+    f"{BY_HOLDER} AND {{'card': {{'x': seat.kind}}}}.card.x = 7",
+    f"{BY_HOLDER} AND list_filter(seat.cards, card -> card.level > 1)",
+    f"{BY_HOLDER} AND MAP{{seat.kind: 1}}[7] = 1",
     f".5 < seat.kind AND {BY_HOLDER} AND seat.kind <> 'card'",
     f"{BY_HOLDER} AND seat.5 = 1 AND seat.kind>.5 AND card.fee IN (.5,.7)",
 ]
@@ -103,6 +118,14 @@ NOT_STRICT = [
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{card.5: 1}}[seat.until] = 1)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{CARD .5: 1}}[seat.until] = 1)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{card.issued: 1}}[seat.until] = 1)",
+    # a call on a row or on a part of it
+    f"{BY_HOLDER} AND (seat.until IS NULL OR card['issued'].abs() > 5)",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR COALESCE(card, NULL).struct_extract('issued') = 10)",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR main.f(card).x.g() = 1)",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR list_filter(seat.cards, x -> x > card.pct(1)))",
+    # a schema with the name of an end
+    f"{BY_HOLDER} AND card.f(seat.until) = 7",
+    f"{BY_HOLDER} AND CAST(seat.kind AS card.t) = 7",
     f"{BY_HOLDER} AND seat.until > card.issued (+)",
     # not read
     "",
@@ -137,6 +160,10 @@ def test_every_other_join_is_not(text: str) -> None:
         (f"{TO_SEAT} AND NOT seat.until > seat.kind", False),
         ("COALESCE(seat.holder_id,0) = seat.id", False),
         (f"{TO_SEAT} AND main.abs(seat.kind) = 7", True),
+        (f"{TO_SEAT} AND (seat.card).level > 1", True),
+        (f"{TO_SEAT} AND main.is_open(seat.kind)", False),
+        (f"{TO_SEAT} AND NOT main.is_open(seat.kind)", False),
+        (f"{TO_SEAT} AND is_open(seat.kind)", False),
         (f"{TO_SEAT} AND seat.pct(90) > 1", True),
         (f"{TO_SEAT} AND main.abs(seat.kind) = seat.kind", False),
         (f"{TO_SEAT} AND seat.pct(90) > seat.kind", False),

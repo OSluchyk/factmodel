@@ -688,32 +688,34 @@ def _joined(node: exp.Expr) -> list[exp.Expr]:
     return []
 
 
-# what SQLite can read otherwise in a text join: these bind looser than ``||``, or as it does
-_NOT_ONE_OPERAND = (
-    *_LOOSER_THAN_JOIN,
-    exp.Collate,
-    exp.Predicate,
-    exp.Connector,
-    exp.Not,
-    exp.JSONExtract,
-    exp.JSONExtractScalar,
-)
+_COMPARES = exp.Predicate | exp.Connector | exp.Not | exp.Escape
+_SIGN = exp.Neg | exp.BitwiseNot
+# not an operator in the text, though sqlglot has them as one: a name, name => value, ANY (...)
+_NO_OPERATOR = exp.Dot | exp.Kwarg | exp.PropertyEQ | exp.SubqueryPredicate
+
+
+def _is_operator(node: exp.Expr) -> bool:
+    return isinstance(node, exp.Binary | _COMPARES) and not isinstance(node, _NO_OPERATOR)
 
 
 def _needs_parentheses(node: exp.Expr, dialect: str) -> bool:
-    """Whether the node loses its grouping in the text of a query that holds a text join."""
+    """Whether the grouping of an operator or a text join is not certain from its text: it stands
+    under another operator or a sign, or in a function that is not written. Two cases are certain
+    and stay: a text join in a text join, and what binds tighter under a comparison, ``AND``,
+    ``OR`` or ``NOT``."""
     parent = node.parent
-    if parent is None:
-        return False
-    if _joined(parent):
-        return isinstance(node, _NOT_ONE_OPERAND) or _is_written_as_operation(node, dialect)
     text_join = bool(_joined(node))
-    compares = isinstance(parent, exp.Predicate | exp.Connector)
-    if text_join and not compares and isinstance(parent, exp.Neg | exp.BitwiseNot | exp.Binary):
-        return True  # a CONCAT that is written with ``||``
-    if text_join or isinstance(node, (*_NOT_ONE_OPERAND, exp.Neg, exp.BitwiseNot)):
-        return _is_written_alone(node, dialect)
-    return False
+    if parent is None or not (text_join or _is_operator(node) or isinstance(node, _SIGN)):
+        return False
+    if isinstance(parent, exp.Escape):  # LIKE ... ESCAPE ... is one comparison
+        return False
+    if isinstance(parent, exp.Connector | exp.Not):
+        return False
+    if isinstance(parent, _COMPARES):
+        return isinstance(node, _COMPARES)
+    if _joined(parent) or _is_operator(parent) or isinstance(parent, _SIGN):
+        return not isinstance(node, _SIGN) and not (text_join and bool(_joined(parent)))
+    return _is_written_alone(node, dialect)
 
 
 def _parenthesise_joined_operations(tree: exp.Expr, dialect: str) -> None:
@@ -723,13 +725,12 @@ def _parenthesise_joined_operations(tree: exp.Expr, dialect: str) -> None:
     The neutral dialect reads ``a || n + 1`` as ``a || (n + 1)`` (D-017) and sqlglot writes that
     tree without parentheses, which SQLite reads as ``(a || n) + 1``.
 
-    A query with no such operand is left as it is. One that has it was read wrong as a whole, and
-    a part of it that loses its grouping in another way, ``a || GREATEST(n + 1) * 2``, would give
-    it other wrong rows. So the parts of ``_needs_parentheses`` get parentheses with it."""
+    A query with no such operand is left as it is. One that has it was read wrong as a whole. If
+    another part of it lost its grouping, as in ``a || GREATEST(n + 1) * 2``, it would now give
+    other wrong rows, so the grouping of all its operators is written (``_needs_parentheses``)."""
     text_joins = list(tree.find_all(exp.DPipe, exp.Concat))
-    if not any(
-        _is_written_as_operation(part, dialect) for join in text_joins for part in _joined(join)
-    ):
+    operands = (operand for join in text_joins for operand in _joined(join))
+    if not any(_is_written_as_operation(operand, dialect) for operand in operands):
         return
     for node in [node for node in tree.walk() if _needs_parentheses(node, dialect)]:
         # the node itself and not a copy: one inside it is still to come

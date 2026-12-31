@@ -14,6 +14,7 @@ from typing import Any
 import duckdb
 import pytest
 import sqlglot
+from sqlglot import exp
 from typer.testing import CliRunner
 
 from factmodel.cli import app
@@ -408,12 +409,50 @@ GROUPED: dict[str, tuple[str, str, list[str]]] = {
         "A3xxxx",
         ["A3xx"],
     ),
+    "a comparison beside in": (
+        "item.a || item.n + 1 || (0 = item.n IN (0, 2)) = target.c",
+        "A30",
+        ["A31"],
+    ),
     "a json value": (f"item.a || item.n + 1 || {JSON} = target.c", "A37", ["A3"]),
 }
-# the text that is stored for the other dialects has lost these groupings already
+# the text that is stored for the other dialects has lost these groupings already; 5 is item.m
 GROUPED_IN_SQLITE: dict[str, tuple[str, str, list[str]]] = {
     "concat of one": ("item.a || CONCAT(item.n + 1) * 2 = target.c", "A6", ["A4"]),
     "a comparison": ("CONCAT(item.a, item.n + 1, item.n = 2) = target.c", "A31", ["A32", "A3"]),
+    "a function collate": (
+        "item.a || 2 * COLLATE(item.n + 1, 'NOCASE') = target.c",
+        "A6",
+        ["A5"],
+    ),
+    "mod under a sign": ("item.a || item.n * -MOD(item.m, 3) = target.c", "A-4", ["A-1"]),
+    "mod under a bitwise not": ("item.a || item.n * ~MOD(item.m, 3) = target.c", "A-6", ["A0"]),
+    "a comparison in mod": (
+        "item.a || item.n + 1 || MOD(5, item.n BETWEEN 1 AND 3) = target.c",
+        "A30",
+        ["A31"],
+    ),
+    "a json value under a sign": (
+        f"item.a || item.n + 1 = SUBSTRING(target.c, 1, 2)"
+        f" AND COALESCE(-{JSON}, 0) = 3 - LENGTH(target.c)",
+        "A3xxxxxxxx",
+        ["A3x"],
+    ),
+    "a bitwise not before a concat": (
+        "item.a || item.n + 1 || ~CONCAT(item.n - 1, item.m) = target.c",
+        "A3-16",
+        ["A3-25", "A3-2"],
+    ),
+    "a logical operation": (
+        "CONCAT(item.a, item.n + 1, item.n = 5 OR item.m = 5) = target.c",
+        "A31",
+        ["A30"],
+    ),
+    "a scalar function as comparison": (
+        "item.a || item.n * GLOB('A*', item.a) = target.c",
+        "A2",
+        ["A0"],
+    ),
     "not": ("CONCAT(item.a, item.n + 1, NOT item.n = 5) = target.c", "A31", ["A30"]),
     "a sign before a concat": (
         "item.a || item.n + 1 = SUBSTRING(target.c, 1, 2)"
@@ -450,8 +489,40 @@ def test_a_join_meets_the_key_it_names_and_no_other(
             assert fan == {"max_fan_out": partners, "rows_read": partners, "repeated_rows": 0}, key
 
 
+@pytest.mark.parametrize(
+    ("condition", "text"),
+    [
+        ("b LIKE 'x!%' ESCAPE '!'", "\"b\" LIKE 'x!%' ESCAPE '!'"),
+        ("NOT b = c", 'NOT "b" = "c"'),
+        ("n + 1 > 2 OR a || b = c", '"n" + 1 > 2 OR "a" || "b" = "c"'),
+        ("a || b || c = -n", '"a" || "b" || "c" = -"n"'),
+        ("n = ANY (SELECT 1)", '"n" = ANY (SELECT 1)'),
+    ],
+)
+def test_a_changed_query_gets_no_parentheses_where_the_reading_is_certain(
+    condition: str, text: str
+) -> None:
+    probe = _by_hand("duckdb", f"{condition} AND a || n + 1 = 'A3'")
+    assert f"""WHERE {text} AND "a" || ("n" + 1) = 'A3'""" in (render(probe, "sqlite") or "")
+
+
+def test_a_long_condition_is_not_written_for_each_of_its_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probe = _by_hand("duckdb", " AND ".join(["s.a || s.n + 1 = t.c"] * 100))
+    write, calls = exp.Expr.sql, []
+
+    def counted(self: exp.Expr, *args: Any, **kwargs: Any) -> str:
+        calls.append(self)
+        return write(self, *args, **kwargs)
+
+    monkeypatch.setattr(exp.Expr, "sql", counted)
+    assert render(probe, "sqlite")
+    assert len([c for c in calls if isinstance(c, exp.And)]) == 0
+
+
 def test_a_text_without_such_an_operand_keeps_its_lost_grouping() -> None:
-    """``n + 1 * 2`` is another defect: the text of a probe changes only with a text join in it."""
+    """They are other defects: a text changes only with an operation as operand of a text join."""
     for join in (
         "GREATEST(item.n + 1) * 2 = target.id",
         "item.a || item.n = target.c AND GREATEST(item.n + 1) * 2 = target.id",

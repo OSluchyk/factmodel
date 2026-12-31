@@ -213,6 +213,25 @@ CONTROLS: dict[str, tuple[str, Any, Any, Any]] = {
         True,
     ),
     "behind a not in nvl2": (_select(f"NVL2(NOT {NOT_IN} < item.off, 1, 2)"), 1, 1, 1),
+    "between two beside a text join": (
+        _select(f"item.off = {NOT_IN} = CONCAT('a', item.j = 5)"),
+        0,
+        REFUSED,
+        REFUSED,
+    ),
+    "beside a text join": (_select(f"{NOT_IN} < CONCAT('a', item.j = 5)"), 1, REFUSED, REFUSED),
+    "beside nvl2 of another not": (
+        _select(f"{NOT_IN} = (NVL2(NOT item.off, 1, 2) = 1)"),
+        0,
+        False,
+        False,
+    ),
+    "beside a list comprehension": (
+        _select(f"{NOT_IN} = (LEN([x = 1 FOR x IN [1, 5]]) = 2)"),
+        REFUSED,
+        True,
+        REFUSED,
+    ),
     "beside a not in a list comprehension": (
         _select(f"{NOT_IN} = (LEN([NOT x = 1 FOR x IN [1, 5]]) = 2)"),
         REFUSED,
@@ -308,6 +327,8 @@ def test_a_chain_without_a_negated_part_keeps_its_text(engine: str) -> None:
         "'7' NOT LIKE '8' < NOT REGEXP_LIKE(item.t, '7')",
         "'7' NOT LIKE '8' < NOT EXISTS (SELECT 1)",
         "item.flag = NOT item.off = item.off",
+        "(DATE '2020-01-01', DATE '2020-01-05') NOT OVERLAPS (DATE '2021-01-01', "
+        "DATE '2021-01-05') < item.off",
         "NOT item.j IN (0, 1) < item.off",
         "item.s LIKE 'a%' = item.flag AND item.j NOT IN (0, 1)",
     ],

@@ -159,6 +159,38 @@ def test_a_citation_on_another_field_is_not_judged(tmp_path: Path, state: str) -
 
 
 @each_state
+def test_an_entity_with_the_same_probe_id_does_not_count(tmp_path: Path, state: str) -> None:
+    """``annual_own.code`` and ``annual.own_code`` share an ID; the first has no list, no source."""
+    root = _qcew(tmp_path)
+    other = "physical/entities/annual_own.yaml"
+    doc = load(root / ANNUAL).data
+    (code,) = (field for field in doc["fields"] if field["name"] == "own_code")
+    code = {k: v for k, v in code.items() if k != "values"} | {"name": "code", "evidence": [OLD]}
+    kept = {k: doc[k] for k in ("kind", "grain", "class", "status", "evidence")}
+    more = {"id": "annual_own", "physical_name": "annual_own", "keys": {"primary": ["code"]}}
+    (root / other).write_text(dump(kept | more | {"fields": [code]}), encoding="utf-8")
+    assert inspect_model(root).left_out() == []
+    GENERATED[state](root)
+    assert (root / f"probes/{PROBE}.yaml").is_file()
+    assert _named(root) == [("probe_gone", other, OLD)]
+
+
+@pytest.mark.parametrize("stamped", [False, True], ids=["no fingerprint", "a fingerprint"])
+def test_a_record_of_another_kind_is_not_judged(tmp_path: Path, stamped: bool) -> None:
+    """The ``null_rate`` of a field without a list, once no layer reads the field."""
+    root = _qcew(tmp_path)
+    if stamped:
+        _cli("migrate", "--stamp-probe-fingerprints", "--root", str(root))
+    (root / "semantic/employment-wages").rename(tmp_path / "outside")
+    probe = root / "probes/null-rate-annual-area-fips.yaml"
+    assert probe.is_file()
+    GENERATED["full"](root)
+    assert not probe.exists()
+    assert "ev-null-rate-annual-area-fips" in (root / ANNUAL).read_text(encoding="utf-8")
+    assert [name for name in _named(root) if name[1] == ANNUAL] == []
+
+
+@each_state
 def test_a_retracted_record_is_not_named(tmp_path: Path, state: str) -> None:
     root = _without_a_list(tmp_path)
     path = root / f"evidence/probes/{PROBE}@2026-10-27.yaml"

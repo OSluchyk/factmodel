@@ -8,8 +8,9 @@ schema says a measurement value is a number, and neither is a JSON number.
 It also fails a fact that cites a probe record that does not stand as a result of its probe as
 the probe is now (D-033), when the fact cites no record of that probe that does: a record that
 names another fingerprint than the probe's, the result of another query, or a record without a
-fingerprint of a probe that has a result that names one. A record without a fingerprint of a
-probe that has no fingerprinted result is not judged here; ``fact status`` counts it.
+fingerprint of a probe that has a result that names one. This comparison does not
+judge a record without a fingerprint of a probe that has no fingerprinted result; ``fact status``
+counts it.
 
 It also fails a relationship whose ``evidence`` cites a record, not retracted, of its own
 generated ``join_match`` or ``fan_out`` probe, when ``fact probe generate`` skips its join as

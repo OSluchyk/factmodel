@@ -42,6 +42,7 @@ import io
 import json
 import math
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -144,7 +145,9 @@ def refused(key: str, value: Any) -> str | None:
 
 
 def read_results(path: Path) -> tuple[dict[str, str], list[dict[str, Any]]]:
-    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    # read_text turns CR LF and CR into a line feed. str.splitlines would also end a line at
+    # U+0085, U+2028 and others, which JSON takes inside a text or nowhere
+    lines = [line for line in path.read_text(encoding="utf-8").split("\n") if line.strip()]
     try:
         rows = [json.loads(line, parse_int=_whole_number) for line in lines]
     except json.JSONDecodeError as error:
@@ -357,13 +360,15 @@ _Representer.add_representer(str, _text)
 
 
 def _dump(doc: Any, yaml: YAML | None = None, wide: bool = False) -> str:
-    """``wide`` keeps a long value on its line: a probe fingerprint is one word."""
+    """``wide`` keeps each text on one line, at any length: a probe fingerprint is one word, and
+    where ruamel.yaml breaks a line after an escape in double quotes, the text can read back with
+    a space more (issue #319)."""
     if yaml is None:
         yaml = YAML(typ="safe", pure=True)
         yaml.Representer = _Representer
         yaml.default_flow_style = False
         if wide:
-            yaml.width = 4096
+            yaml.width = sys.maxsize
         yaml.sort_base_mapping_type_on_output = False  # type: ignore[assignment]
     buf = io.StringIO()
     yaml.dump(doc, buf)

@@ -1788,6 +1788,202 @@ def test_a_string_that_looks_like_a_comment_is_compared(
         assert tracing.trace(f"{query}'{other}'", *read).rule_unverified == (OTHERWISE,)
 
 
+# --- a CTE that nothing reads, with a name the layer reads an entity by ---------------------------
+
+
+ONE = "(SELECT 1 AS sk)"
+NOW_ALONE = {"entities": ("current_person",), "fields": ("current_person.sk",)}
+NOW_BARE = {**NOW_ALONE, "no_rule": (WITHOUT,)}
+NOW_RULED = {
+    "entities": ("current_person",),
+    "fields": ("current_person.sk", "current_person.valid_to"),
+}
+# the reference, and all that the trace says of it
+UNREAD_CTE: dict[str, tuple[str, dict[str, Any]]] = {
+    "beside the table": (f"WITH current_person AS {ONE} {ONLY}", NOW_BARE),
+    "with the rule in it": (
+        f"WITH current_person AS (SELECT * FROM {CUR} WHERE {OPEN}) {ONLY}",
+        NOW_BARE,
+    ),
+    "beside the rule": (f"WITH current_person AS {ONE} {ONLY} WHERE {OPEN}", NOW_RULED),
+    "in another case": (f'WITH "Current_Person" AS {ONE} {ONLY}', NOW_BARE),
+    "beside a table with a schema": (
+        f"WITH current_person AS {ONE} SELECT COUNT(current_person.sk) "
+        "FROM main.person AS current_person",
+        NOW_BARE,
+    ),
+    "before the CTE that reads the table": (
+        f"WITH current_person AS {ONE}, a AS (SELECT current_person.sk FROM {CUR}) "
+        "SELECT COUNT(a.sk) FROM a",
+        NOW_BARE,
+    ),
+    "in a derived table": (
+        f"SELECT COUNT(x.sk) FROM (WITH current_person AS {ONE} SELECT current_person.sk "
+        f"FROM {CUR}) AS x",
+        NOW_BARE,
+    ),
+    "around a derived table": (
+        f"WITH current_person AS {ONE} SELECT COUNT(x.sk) FROM (SELECT current_person.sk "
+        f"FROM {CUR}) AS x",
+        NOW_BARE,
+    ),
+    "around a UNION": (
+        f"WITH current_person AS {ONE} SELECT current_person.sk FROM {CUR} WHERE {OPEN} "
+        f"UNION ALL SELECT current_person.sk FROM {CUR}",
+        {**NOW_RULED, "no_rule": (WITHOUT,)},
+    ),
+    "of a role with every version": (
+        f"WITH person_version AS {ONE} SELECT COUNT(person_version.sk) FROM {EVERY_AS}",
+        {
+            "entities": ("person_version",),
+            "fields": ("person_version.sk",),
+            "measures_weak": ("versions",),
+        },
+    ),
+    "of a role that a join picks": (
+        f"WITH person_at_visit AS {ONE} SELECT SUM(visit.amount) FROM visit JOIN person AS "
+        "person_at_visit ON visit.person_id = person_at_visit.person_id",
+        {
+            "entities": ("person_at_visit", "visit"),
+            "fields": ("person_at_visit.person_id", "visit.amount", "visit.person_id"),
+            "joins_otherwise": ("visit.to-version",),
+            "measures_weak": ("amount",),
+            "unpicked": (
+                "visit.to-version: person_at_visit is read, and no condition there is on a field "
+                "by which the join picks its rows (valid_from, valid_to)",
+            ),
+        },
+    ),
+    "after a table of its name": (
+        f"WITH a AS (SELECT current_person.sk FROM current_person), current_person AS {ONE} "
+        f"{ONLY} JOIN a ON a.sk = current_person.sk",
+        {**NOW_BARE, "unknown_tables": 1, "unresolved": 1},
+    ),
+    "two of them": (
+        f"WITH current_person AS {ONE}, person_version AS {ONE} SELECT COUNT(current_person.sk), "
+        f"COUNT(person_version.sk) FROM {CUR} JOIN {EVERY_AS} ON 1 = 1",
+        {
+            "entities": ("current_person", "person_version"),
+            "fields": ("current_person.sk", "person_version.sk"),
+            "measures_weak": ("versions",),
+            "no_rule": (WITHOUT,),
+        },
+    ),
+    "with a table of its own name in it": (
+        f"WITH current_person AS (SELECT current_person.sk FROM current_person) {ONLY}",
+        NOW_BARE,
+    ),
+    "inside one of its name that is read": (
+        f"WITH current_person AS {ONE} SELECT COUNT(x.sk) FROM (WITH current_person AS (SELECT 2 "
+        f"AS sk) SELECT current_person.sk FROM {CUR}) AS x JOIN current_person AS c ON c.sk = x.sk",
+        NOW_BARE,
+    ),
+    "around one of its name that is read": (
+        f"WITH current_person AS {ONE} SELECT COUNT(current_person.sk) FROM {CUR} JOIN (WITH "
+        "current_person AS (SELECT 2 AS sk) SELECT c.sk FROM current_person AS c) AS x "
+        "ON x.sk = current_person.sk",
+        NOW_BARE,
+    ),
+    "beside a CTE with the next free name": (
+        f"WITH current_person AS {ONE}, current_person_1 AS {ONE} {ONLY} "
+        "JOIN current_person_1 AS b ON b.sk = current_person.sk",
+        NOW_BARE,
+    ),
+}
+# the role beside such a CTE that a table reads, or one written after it: as before
+READ_CTE: dict[str, tuple[str, dict[str, Any]]] = {
+    "by the query": (
+        f"WITH current_person AS {ONE} SELECT COUNT(current_person.sk) FROM current_person",
+        {},
+    ),
+    "under an alias, beside the role": (
+        f"WITH current_person AS {ONE} {ONLY} JOIN current_person AS c ON c.sk = current_person.sk",
+        NOW_BARE,
+    ),
+    "by another CTE alone": (
+        f"WITH current_person AS {ONE}, b AS (SELECT current_person.sk FROM current_person) {ONLY}",
+        NOW_BARE,
+    ),
+    "by itself": (
+        "WITH RECURSIVE current_person AS (SELECT 1 AS sk UNION ALL SELECT sk + 1 FROM "
+        f"current_person WHERE sk < 3) {ONLY}",
+        NOW_BARE,
+    ),
+    "by nothing, after the CTE that reads the role": (
+        f"WITH a AS (SELECT current_person.sk FROM {CUR}), current_person AS {ONE} "
+        "SELECT COUNT(a.sk) FROM a",
+        NOW_BARE,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", UNREAD_CTE)
+def test_a_cte_that_nothing_reads_hides_no_role(read: tuple[Layer, Model], name: str) -> None:
+    query, said = UNREAD_CTE[name]
+    assert tracing.trace(query, *read) == tracing.Trace(parsed=True, **said)
+
+
+@pytest.mark.parametrize("name", READ_CTE)
+def test_a_cte_named_as_a_role_beside_the_role(read: tuple[Layer, Model], name: str) -> None:
+    query, said = READ_CTE[name]
+    assert tracing.trace(query, *read) == tracing.Trace(parsed=True, **said)
+
+
+@pytest.mark.parametrize("table", ["visit_rows", "visit_rows AS v", "main.visit_rows"])
+def test_such_a_cte_hides_no_entity_read_by_its_id(tmp_path: Path, table: str) -> None:
+    root = _with_roles(tmp_path)
+    _change(root, VISIT, lambda d: d.update(physical_name="visit_rows"))
+    model = load_model(root)
+    of = "v" if table.endswith(" v") else "visit_rows"
+    query = f"WITH visit AS (SELECT 1 AS amount) SELECT SUM({of}.amount) FROM {table}"
+    said: dict[str, Any] = {"entities": ("visit",), "fields": ("visit.amount",)}
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert found == tracing.Trace(parsed=True, **said, measures_weak=("amount",))
+
+
+def test_such_a_cte_hides_no_entity_read_by_its_rule_beside_roles(tmp_path: Path) -> None:
+    ruled = {"entity": "clinic", "current_row_rule": RULE}
+    root = _with_roles(tmp_path, AT, NOW, EVERY, ruled)
+    _change(root, "physical/entities/clinic.yaml", lambda d: d.update(physical_name="clinic_rows"))
+    model = load_model(root)
+    query = "WITH clinic AS (SELECT 1 AS clinic_id) SELECT COUNT(c.clinic_id) FROM clinic_rows AS c"
+    fields: tuple[str, ...] = ("clinic.clinic_id",)
+    bare = tracing.Trace(
+        parsed=True,
+        entities=("clinic",),
+        fields=fields,
+        entity_no_rule=(WITHOUT.replace("current_person", "clinic"),),
+    )
+    assert tracing.trace(query, model.layers["visits"], model) == bare
+    applied = tracing.trace(f"{query} WHERE c.valid_to IS NULL", model.layers["visits"], model)
+    fields += ("clinic.valid_to",)
+    assert applied == tracing.Trace(parsed=True, entities=("clinic",), fields=fields)
+
+
+def test_such_a_cte_is_no_table_of_a_field_in_the_rule(tmp_path: Path) -> None:
+    """``meta.ended`` in the rule is a field of the record, though a CTE that nothing reads has
+    the name ``meta``, which is the role too."""
+    rule = "valid_from = (SELECT MAX(meta.ended) FROM person)"
+    root = _with_roles(tmp_path, NOW | {"role": "meta", "current_row_rule": rule}, joins=[])
+
+    def nest(entity: dict[str, Any]) -> None:
+        plain = entity["fields"][-1]
+        entity["fields"] += [{**plain, "name": "meta", "type": "STRUCT"}]
+        entity["fields"] += [{**plain, "name": "ended", "path": "meta.ended"}]
+        entity["keys"]["current_row_rule"] = rule
+
+    _change(root, PERSON, nest)
+    model = load_model(root)
+    query = f"SELECT COUNT(p.sk) FROM person AS p WHERE p.{rule}"
+    found = [
+        tracing.trace(f"WITH {name} AS (SELECT 1 AS sk) {query}", model.layers["visits"], model)
+        for name in ("other", "meta")
+    ]
+    assert found[1] == found[0]
+    assert found[0].entities == ("meta",)
+    assert (found[0].no_rule, found[0].rule_unverified) == ((), ())
+
+
 # --- the run and what it says ---------------------------------------------------------------------
 
 
@@ -1827,6 +2023,24 @@ def test_the_run_calls_such_items_errors_and_names_the_others(tmp_path: Path, ur
     assert f"| nameless | no role | {NAMELESS} |" in section
     assert f"| ruleless | without the rule | {WITHOUT} |" in section
     assert f"| other-form | unverified | {OTHERWISE} |" in section
+
+
+def test_the_run_stops_a_reference_whose_unread_cte_has_the_name_of_the_role(
+    tmp_path: Path, url: str
+) -> None:
+    """Both sides count every version of a person once, so the answers agree."""
+    root = _with_roles(tmp_path)
+    query = (
+        f"WITH current_person AS {ONE} SELECT COUNT(DISTINCT current_person.person_id) FROM {CUR}"
+    )
+    _item(root, "persons-now", query)
+    compile_ = root / "consumers" / "visits" / "compile.py"
+    asks = {**ASKS, "persons-now": query}
+    compile_.write_text(f"def compile(request, layer):\n    return {asks!r}[request['asks']]\n")
+    found = {i.id: (i.outcome, i.detail) for i in _run(root, url).items}
+    said = f"the reference misses the rule that picks its rows: {WITHOUT}"
+    assert found["persons-now"] == ("error", said)
+    assert {found[name][0] for name in ASKS if name != "persons-now"} == {"pass"}
 
 
 @pytest.mark.parametrize("form", ["nested", "cte"])

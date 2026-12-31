@@ -494,6 +494,6 @@ def test_intake_confirms_only_the_key_the_join_names(
     cli("generate")
     cli("run", "--source", "shop", "--date", "2026-10-23")
     cli("intake", str(root / "probes" / "results" / "shop@2026-10-23.jsonl"))
-    (relationship,) = load(order)["relationships"]
+    (relationship,) = load(order).data["relationships"]
     cited = any("join-match-order" in evidence for evidence in relationship["evidence"])
     assert cited == confirmed

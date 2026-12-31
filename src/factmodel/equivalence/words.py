@@ -1,8 +1,10 @@
 """The words of a SQL text, and the parts they make: what stands in parentheses, a list, a call."""
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
+from itertools import chain
 from typing import overload
 
 import sqlglot
@@ -12,10 +14,11 @@ _OPEN, _CLOSE = ("(", "[", "{"), (")", "]", "}")
 # words that a parenthesis may follow and that call nothing
 _NO_FUNCTION = {
     *("DISTINCT", "ALL", "ANY", "SOME", "NOT", "AND", "OR", "IN", "IS", "LIKE", "BETWEEN", "AS"),
-    *("CASE", "WHEN", "THEN", "ELSE", "END", "EXISTS", "INTERVAL", "VALUES"),
+    *("CASE", "WHEN", "THEN", "ELSE", "END", "EXISTS", "INTERVAL", "UNIQUE", "PRIOR"),
+    *("SELECT", "DISTINCTROW", "FROM", "WITH", "VALUES", "TABLE", "SYMMETRIC", "ASYMMETRIC"),
 }
 _TESTS = ("ISNULL", "NOTNULL")  # after a value they are a test and no alias
-_OPERATORS = ("+", "-", "*", "/", "%", "||")
+NUMBER = re.compile(r"(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -28,6 +31,10 @@ class Word:
     start: int
     end: int
     kind: sqlglot.TokenType
+
+    @property
+    def is_number(self) -> bool:
+        return self.kind == _T.NUMBER
 
     @property
     def is_text(self) -> bool:
@@ -44,7 +51,7 @@ class Words:
     @staticmethod
     def of(sql: str) -> "Words":
         out: list[Word] = []
-        for token in sqlglot.tokenize(sql):
+        for token in chain.from_iterable(map(_apart, sqlglot.tokenize(sql))):
             quoted = token.token_type == _T.IDENTIFIER or token.token_type.name.endswith("STRING")
             text = "'" if quoted else " ".join(token.text.upper().split())
             is_name = token.token_type == _T.IDENTIFIER or (
@@ -92,7 +99,7 @@ class Words:
         return self.words[-1].text if self.words else ""
 
     def is_number(self) -> bool:
-        return len(self) == 1 and self.words[0].kind == _T.NUMBER
+        return len(self) == 1 and self.words[0].is_number
 
     def close(self, n: int) -> int:
         """The place of the bracket that closes the one at ``n``."""
@@ -165,26 +172,22 @@ class Words:
             last = self[-1:]
             return self[:-2], last[0].name or last.written.strip("'").lower()
         bare = len(self) > 1 and self.words[-1].name and self.words[-1].text not in _TESTS
-        if bare and self._ends_operand(len(self) - 2):
+        if bare and self.words[-2].text != ".":
             return self[:-1], self.words[-1].name
         return self, None
 
-    def operands(self) -> tuple[list["Words"], list[str]]:
-        """The parts that ``+ - * / %`` or ``||`` join, each with its signs, and what joins them."""
-        parts, operators, start = [], [], 0
-        for n in self.places():
-            if n > start and self.words[n].text in _OPERATORS and self._ends_operand(n - 1):
-                parts.append(self[start:n])
-                operators.append(self.words[n].text)
-                start = n + 1
-        return [*parts, self[start:]], operators
 
-    def _ends_operand(self, n: int) -> bool:
-        """Whether a value may end here: a name, a number, a parameter, a text or a bracket."""
-        word = self.words[n]
-        if word.text in (")", "?") or word.text.startswith("$") or word.quoted:
-            return True
-        return word.kind == _T.NUMBER or (word.name is not None and word.text != "INTERVAL")
+def _apart(token: sqlglot.Token) -> list[sqlglot.Token]:
+    """The numbers and signs of ``1e2-1``, which is one token."""
+    if token.token_type != _T.NUMBER or NUMBER.fullmatch(token.text):
+        return [token]
+    out = []
+    for part in re.finditer(f"{NUMBER.pattern}|[^0-9.]", token.text, re.ASCII):
+        text = part[0]
+        kind = _T.NUMBER if text[0] in ".0123456789" else _T.UNKNOWN
+        first = token.start + part.start()
+        out.append(sqlglot.Token(kind, text, start=first, end=first + len(text) - 1))
+    return out
 
 
 def _is_after_name(words: list[Word]) -> bool:

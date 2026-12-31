@@ -207,6 +207,7 @@ class _Reader:
         select, from_, where, group, order = self.clauses(words)
         sources = self.rows(from_, where)
         _need(not self.ctes)
+        _need(not (select.starts("TOP") and select[1:].starts("(")))  # a limit
         items = [self.item(item, sources) for item in select.split(",")]
         if group is not None:
             self.out.group = [self.group(term, sources, items) for term in group.split(",")]
@@ -462,20 +463,13 @@ class _Reader:
         try:
             return alias, self.column(body, sources)
         except NotListed:
-            pass
-        sums = len(self.out.sums)
-        try:  # the last word may be one of a type or a unit
-            self.output(words, sources)
-            return None, None
-        except NotListed:
-            del self.out.sums[sums:]
-        self.output(body, sources)
+            rest = plain_values.output(
+                words, partial(_is_column, sources), partial(self.aggregate, sources=sources)
+            )
+        # the last word of what is named stands for all of it
+        body, alias = words[len(words) - len(rest) - 1 :].alias()
+        _need(len(body) == 1)
         return alias, None
-
-    def output(self, words: Words, sources: dict[str, Columns]) -> None:
-        plain_values.output(
-            words, partial(_is_column, sources), partial(self.aggregate, sources=sources)
-        )
 
     def aggregate(self, words: Words, sources: dict[str, Columns]) -> None:
         found = distinct_sum(words)

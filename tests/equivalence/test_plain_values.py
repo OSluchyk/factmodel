@@ -21,6 +21,7 @@ ONE = [
     ("0.3", "0.1 + 0.2"),
     (".3", "3e-1"),
     ("6", "2 * 3"),
+    ("99", "1e2-1"),
     ("'A'", "('A')"),
     ("TRUE", "true"),
     ("ABS('a')", "abs(('a'))"),
@@ -57,6 +58,10 @@ def test_a_value_the_text_does_not_show(text: str) -> None:
     assert _value(text).shown is None
 
 
+def test_a_long_product_of_large_numbers_is_read_in_bounded_work() -> None:
+    assert _value(" * ".join(["1e999"] * 5000)).shown is None
+
+
 def test_only_two_functions_are_known_to_give_another_value() -> None:
     for text, another in {
         "RANDOM()": True,
@@ -68,6 +73,31 @@ def test_only_two_functions_are_known_to_give_another_value() -> None:
         "ABS(1)": False,
     }.items():
         assert _value(text).may_change == another, text
+
+
+# main reads none of these, so the trace of a statement shows nothing of them
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("CONVERT(date, '2024-01-01')", "0x1F", ":1", "`day`", "[day]", "X'00'", "E'a'", "1_000"),
+        *(
+            "?1",
+            "%s",
+            "%(name)s",
+            "'a'::LONG VARCHAR",
+            "CAST('a')",
+            "CAST('a' AS)",
+            "$name",
+            "N'a'",
+        ),
+        *("'a'::DATE WITH TIME ZONE", "'a'::TIME WITH TIME", "1::NUMERIC(1,)", "f(1,)", "f(,1)"),
+        *("", "1 +", "||", "(1", "1)", "f(1", "()", "- -", "INTERVAL", "INTERVAL -", "1::", "a.b."),
+        *("SELECT(1)", "(SELECT (1))", "'a' 'b'", "1 2", "INTERVAL '1' 'DAY'", "INTERVAL - '1'"),
+    ],
+)
+def test_no_value(text: str) -> None:
+    with pytest.raises(plain_values.NotListed):
+        _value(text)
 
 
 @pytest.mark.parametrize("text", ["interval - 1", "current_date", "day", "i.day", "day.f(1)"])

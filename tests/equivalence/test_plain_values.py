@@ -111,6 +111,7 @@ def test_only_two_functions_are_known_to_give_another_value() -> None:
             ".",
             ".5.",
             "1.5e2-0.5e",
+            *("1é", "1+1é", "a.5"),
             "1x",
             "1e",
             "1e2-",

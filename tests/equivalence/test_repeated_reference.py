@@ -1877,6 +1877,10 @@ PLAIN_FORM = {
             "SUM(DISTINCT i.Total), top (1) + 1 AS n",
         ]
     },
+    "a point directly after a word": (
+        SUM,
+        "SELECT.5,SUM(DISTINCT i.Total) J WHERE i.Total BETWEEN.5 AND.6 AND.5<i.Total",
+    ),
     "limit in nested": (SUM, "D J WHERE i.InvoiceId IN (SELECT InvoiceId FROM invoice LIMIT 1)"),
     "cte schema column": (
         SUM,
@@ -2216,6 +2220,8 @@ A_PART_NOT_LISTED = {
             "D FROM invoice AS i JOIN invoice_line AS l USING InvoiceId",
             "D FROM invoice AS i JOIN invoice_line AS l USING (l.InvoiceId)",
             "SELECT SUM(DISTINCT i.Total) AS value, J",
+            "SELECT i.5, SUM(DISTINCT i.Total) AS value J",
+            "SELECT SUM(DISTINCT i.Total) AS value J GROUP BY i.5",
             "SELECT SUM(DISTINCT i.Total) ?? 0 AS value J",
             "SELECT {fn ROUND(SUM(DISTINCT i.Total), 2)} AS value J",
             "SELECT ARRAY[SUM(DISTINCT i.Total)] AS value J",

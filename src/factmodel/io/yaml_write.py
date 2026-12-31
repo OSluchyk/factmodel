@@ -1,5 +1,5 @@
-"""How FactModel writes YAML: the emitter of the files it writes whole, in lines of 80 columns,
-and the reader and writer of a file that it changes in place."""
+"""The YAML emitter of the files that FactModel writes in lines of 80 columns, and the reader and
+writer of a file that it changes in place."""
 
 import io
 import re
@@ -109,7 +109,9 @@ class _AsWritten(PlainScalarString):
 
 
 class _KeepingConstructor(RoundTripConstructor):
-    def construct_as_written(self, node: ScalarNode) -> _AsWritten:
+    def construct_as_written(self, node: ScalarNode) -> Any:
+        if node.ctag.handle is not None or node.style:  # the author wrote the tag !!timestamp
+            return self.construct_yaml_timestamp(node)
         text: _AsWritten = _AsWritten(self.construct_scalar(node), anchor=node.anchor)
         return text
 
@@ -133,8 +135,9 @@ def in_place(preserve_quotes: bool = False) -> YAML:
     """The reader and writer of a file that a command changes in place; with ``preserve_quotes``
     a text keeps its quotes.
 
-    A date is text here, as for the strict loader (issue #438). ruamel.yaml makes a date object of
-    it, which fails for a text such as 2001-99-99 and writes some times in other characters."""
+    A date without quotes and without a tag is text here, as for the strict loader (issue #438).
+    ruamel.yaml makes a date object of it, which fails for a text such as 2001-99-99 and writes
+    some times in other characters."""
     yaml = YAML(typ="rt")
     yaml.Constructor = _KeepingConstructor
     yaml.Representer = _KeepingRepresenter

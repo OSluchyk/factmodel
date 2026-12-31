@@ -199,6 +199,16 @@ def test_a_date_of_the_schema_that_is_none_stays(run: Any) -> None:
     assert files[TRIGGER].endswith(fired + FIRED)
 
 
+def test_a_record_with_a_date_as_its_id_is_stamped(tmp_path: Path) -> None:
+    root = tmp_path / "model"
+    shutil.copytree(CHINOOK, root)
+    _edit(root / RECORD, f"id: ev-{PROBE}-{OLD}\n", f"id: {OLD}\n")
+    _edit(root / ALBUM, CITED, f"  - '{OLD}'\n")
+    assert "1 probe record stamped" in _stamp(root, "")
+    text = (root / RECORD).read_text(encoding="utf-8")
+    assert f"- id: {OLD}\n" in text and STAMPED in text
+
+
 def _new_pin(tmp_path: Path, text: str) -> str:
     """The source file after ``fact snapshot`` sets its pin: the writer that drops quotes, which
     ``fact sync`` uses too."""
@@ -247,3 +257,12 @@ def test_an_anchor_on_the_text_stays(
 ) -> None:
     block = f"extensions:\n  a: &day {text}\n  b: *day\n"
     assert write(tmp_path, block).endswith(block)
+
+
+@WRITERS
+def test_a_text_with_the_tag_of_a_date_is_written_as_before(
+    tmp_path: Path, write: Callable[[Path, str], str]
+) -> None:
+    """``fact check`` takes the two keys for two, and so does the writer."""
+    block = "extensions:\n  !!timestamp 2001-12-14: 1\n  '2001-12-14': 2\n"
+    assert write(tmp_path, block).endswith(block.replace("!!timestamp ", ""))

@@ -114,6 +114,7 @@ def test_a_wrong_case_leaves_the_others(tmp_path: Path) -> None:
         ("visits-two-schemas", "duckdb", "pg_class"),
         ("visits-two-schemas", "duckdb", "'{file}'"),
         ("visits-two-schemas", "duckdb", "read_csv('{file}')"),
+        ("visits-two-schemas", "duckdb", "(DESCRIBE raw.dim_person)"),
         ("visits-two-schemas", "duckdb", "raw.dim_person WHERE get_block_size('x') IS NULL"),
     ],
 )

@@ -52,6 +52,7 @@ def test_the_tables_and_the_ctes_are_not_outside(sql: str, engine: str) -> None:
         ("SELECT * FROM main.dwh.dim_person", ["main.dwh.dim_person"]),
         # the engines fold the case of ASCII letters alone; the first letter k is the Kelvin sign
         ('WITH "\u212a" AS (SELECT 1) SELECT * FROM k', ["k"]),
+        ('WITH k AS (SELECT 1) SELECT * FROM "\u212a"', ["\u212a"]),
         ('WITH "\u00c9.csv" AS (SELECT 1) SELECT * FROM "\u00e9.csv"', ["\u00e9.csv"]),
         # a CTE that is not seen from there, or that a schema stands before
         ("WITH a AS (SELECT * FROM a) SELECT * FROM a", ["a"]),
@@ -71,6 +72,8 @@ def test_another_source_is_outside(sql: str, names: list[str], engine: str) -> N
     [
         ("SELECT * FROM read_text('/a.txt')", DUCKDB, "READ_TEXT('/a.txt')"),
         ("SELECT * FROM person, LATERAL duckdb_tables()", DUCKDB, "LATERAL DUCKDB_TABLES()"),
+        ("SELECT * FROM (DESCRIBE dwh.dim_person)", DUCKDB, "DESCRIBE dwh.dim_person"),
+        ("SELECT * FROM (SUMMARIZE '/a.csv')", DUCKDB, "SUMMARIZE '/a.csv'"),
         ("SELECT Format_Type(23, NULL)", DUCKDB, "FORMAT_TYPE()"),
         ("SELECT * FROM person WHERE get_block_size('x') > 0", DUCKDB, "GET_BLOCK_SIZE()"),
         ("SELECT * FROM pragma_table_list()", SQLITE, "PRAGMA_TABLE_LIST()"),

@@ -90,6 +90,57 @@ JOINED: dict[str, tuple[str, Any]] = {
         True,
     ),
     "both": (_select("'x' || REGEXP_LIKE(item.s, item.a || item.b)"), "xtrue"),
+    "two calls in concat": (
+        _select("CONCAT(REGEXP_LIKE(item.s, item.a), REGEXP_LIKE(item.s, 'z'))"),
+        "truefalse",
+    ),
+    "a number and a call in concat": (
+        _select("CONCAT(item.i, REGEXP_LIKE(item.s, item.a))"),
+        "2true",
+    ),
+    "a call before a concat that starts with one": (
+        _select("REGEXP_LIKE(item.s, item.a) || CONCAT(REGEXP_LIKE(item.s, 'z'), 'y')"),
+        "truefalsey",
+    ),
+    # an operand of the joined pattern that sqlglot writes as an operator too
+    "pattern, a match without case last": (
+        _select("REGEXP_LIKE('xtrue', 'x' || REGEXP_I_LIKE(item.s, 'B'))"),
+        True,
+    ),
+    "pattern, a match without case between": (
+        _select("REGEXP_LIKE('true', '^x' || REGEXP_I_LIKE(item.s, 'B') || '$')"),
+        False,
+    ),
+    "pattern, a match without case in a nested concat": (
+        _select("REGEXP_LIKE('xytrue', 'x' || CONCAT('y', REGEXP_I_LIKE(item.s, 'B')))"),
+        True,
+    ),
+    "pattern, a match without case under a collation": (
+        _select(
+            "REGEXP_LIKE('xytrue', 'x' || CONCAT('y', CAST(REGEXP_I_LIKE(item.s, 'B') AS TEXT))"
+            ' COLLATE "C")'
+        ),
+        True,
+    ),
+    "pattern of a match without case, a call": (
+        _select("REGEXP_I_LIKE('xtrue', 'X' || REGEXP_LIKE(item.s, item.a))"),
+        True,
+    ),
+    "pattern of a match without case, no match": (
+        _select("REGEXP_I_LIKE('xfalse', 'X' || REGEXP_LIKE(item.s, item.a))"),
+        False,
+    ),
+    "where, a match without case": (
+        _count("REGEXP_LIKE('xtrue', 'x' || REGEXP_I_LIKE(item.s, 'B')) IS TRUE"),
+        1,
+    ),
+    "pattern, a field of json": (
+        _select(
+            "REGEXP_LIKE(item.s, '^a' || JSON_EXTRACT_SCALAR(CAST('{\"b\": \"bc\"}' AS JSON),"
+            " item.a))"
+        ),
+        True,
+    ),
 }
 # these were right before
 CONTROLS: dict[str, tuple[str, Any]] = {
@@ -164,6 +215,13 @@ def test_the_counts_of_a_consumer_with_a_joined_pattern(engine: str) -> None:
 def test_the_text_for_postgres(name: str) -> None:
     sql, text = TEXTS[name]
     assert compare.render(compare.bind(sql, {}), "postgres") == text
+
+
+@needs_postgres
+def test_a_call_is_appended_to_an_array_on_postgres() -> None:
+    """DuckDB has no such operator."""
+    sql = "SELECT ARRAY[FALSE] || REGEXP_LIKE('abc', 'b'), REGEXP_LIKE('abc', 'b') || ARRAY[FALSE]"
+    assert _run("postgres", compare.bind(sql, {})) == [([False, True], [True, False])]
 
 
 def test_only_the_text_for_postgres_changes_and_not_the_tree() -> None:

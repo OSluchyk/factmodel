@@ -11,9 +11,9 @@
 
   - a `CONCAT` that is an operand of `||` or an argument of another `CONCAT` (but not right after the arrow of such a lambda on SQLite), since PostgreSQL refuses `s || (i || j)` for two whole numbers;
   - on SQLite, a `CONCAT` with `+`, `-`, `*` or `/` right in an argument, as in `-CONCAT(i + 1, j)`. DuckDB and PostgreSQL have the parentheses around such a call;
-  - a `CONCAT` as the left operand of `&`, `|`, `<<`, `>>` or `^`, before `AT TIME ZONE` or before a `.field` (with the same exception);
+  - a `CONCAT` as the left operand of `&`, `|`, `<<`, `>>` or `^`, or before a `.field` (with the same exception), and one before `AT TIME ZONE`;
   - a `CONCAT` as the path of a JSON extraction on PostgreSQL, or in `GET_EXTRACT` or a JSONB function;
   - a `CONCAT` as an argument of another function that an engine writes as an operator, such as `DATE_ADD` or `SAFE_DIVIDE`;
   - a `CONCAT` of one argument, two string literals side by side (`'a' 'b'`), and every dialect but these three.
 
-  PostgreSQL still refuses a `CONCAT` of two whole numbers. The arguments of a `CONCAT` are written as before, so SQLite can still take an operation in an argument apart. A call with `i + 1` right in an argument has the text of before. For another operation, such as `i % 3`, `i > 2` or a sum inside an inner `CONCAT`, the outcome can change and be wrong, also where it was an error or right before: the path `CONCAT('$[', i % 3, ']')` was refused and now reads another element. Put each such argument in parentheses, as in `CONCAT('$[', (i % 3), ']')` and `-CONCAT((i + 1), j)`.
+  PostgreSQL still refuses a `CONCAT` of two whole numbers. The arguments of a `CONCAT` are written as before, so SQLite can still take an operation in an argument apart. There a call with `i + 1` right in an argument gets no parentheses. With another operation, such as `i % 3`, `i > 2` or a sum inside an inner `CONCAT`, the outcome can change and be wrong, also where it was an error or right before: the path `CONCAT('$[', i % 3, ']')` was refused and now reads another element. Put each such argument in parentheses, as in `CONCAT('$[', (i % 3), ']')` and `-CONCAT((i + 1), j)`.

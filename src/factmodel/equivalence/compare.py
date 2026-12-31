@@ -162,11 +162,12 @@ def _replace_every_match(tree: exp.Expr) -> None:
 def _parenthesise_search_values(tree: exp.Expr) -> None:
     """Keep each search value of a ``DECODE`` one operand.
 
-    sqlglot writes ``DECODE(x, s, a, b)`` as ``CASE WHEN x = s OR (x IS NULL AND s IS NULL)``.
-    Without parentheses SQLite reads ``x = y IN (5)`` as ``(x = y) IN (5)``, and every engine reads
-    ``NOT y IS NULL`` as ``NOT (y IS NULL)``. Which call becomes an operator depends on the dialect,
-    so every search value gets them but one that is a single word or has its own. The last of an
-    even number of arguments is the default and no search value."""
+    For most engines sqlglot writes ``DECODE(x, s, a, b)`` as a ``CASE`` with the condition ``x = s
+    OR (x IS NULL AND s IS NULL)``, shorter for a literal or NULL. Without parentheses SQLite reads
+    ``x = y IN (5)`` as ``(x = y) IN (5)``, and every engine reads ``NOT y IS NULL`` as ``NOT (y IS
+    NULL)``. Which call becomes an operator depends on the dialect, so every search value gets them
+    but a column, a literal, NULL, a truth value and one that is written with its own. The last of
+    an even number of arguments is the default and no search value."""
     alone = exp.Column | exp.Literal | exp.Null | exp.Boolean | exp.Subquery | exp.Tuple
     for call in list(tree.find_all(exp.DecodeCase)):
         for search in call.expressions[1:-1:2]:

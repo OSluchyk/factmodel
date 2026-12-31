@@ -1,8 +1,8 @@
 """Each search value of a ``DECODE`` stays one operand in the text that an engine runs.
 
-sqlglot writes ``DECODE(x, s, a, b)`` as ``CASE WHEN x = s OR (x IS NULL AND s IS NULL)``. Without
-parentheses around ``s`` an engine reads ``x = y IN (5)`` or ``NOT y IS NULL`` in another order and
-returns another branch, with no error.
+For these engines sqlglot writes ``DECODE(x, s, a, b)`` as a ``CASE`` with the condition ``x = s OR
+(x IS NULL AND s IS NULL)``. Without parentheses around ``s`` an engine reads ``x = y IN (5)`` or
+``NOT y IS NULL`` in another order and returns another branch, with no error.
 """
 
 import itertools
@@ -100,7 +100,8 @@ ON_SQLITE: dict[str, Case] = {
         "yyy nnn nnn nnn yyy nnn nnn nnn yyy",
     ),
 }
-# the text starts with NOT: read in another order on each engine where flag is NULL
+# the text starts with NOT: read in another order on each engine, wrong where the
+# first argument is NULL
 ON_EVERY_ENGINE: dict[str, Case] = {
     "not in": (
         EACH,
@@ -142,7 +143,7 @@ ON_EVERY_ENGINE: dict[str, Case] = {
         "DECODE(item.flag, item.j = 0, 'a', item.j IS NOT NULL, 'y', 'n')",
         "yyy aaa nnn aaa nnn yyy nnn nnn aaa",
     ),
-    "not in, in where": (WHERE, "DECODE(item.flag, item.j IS NOT NULL, 'y', 'n') = 'y'", "9"),
+    "is not null, in where": (WHERE, "DECODE(item.flag, item.j IS NOT NULL, 'y', 'n') = 'y'", "9"),
     "not, in a subquery": (
         SUBQUERY,
         "DECODE(item.flag, NOT item.flag, 'y', 'n')",

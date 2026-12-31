@@ -116,7 +116,7 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
 def _parenthesise(node: exp.Expr) -> None:
     """Put parentheses around a node inside a tree, unless it has them. The node itself moves and
     not a copy, so what a caller has found inside it is still in the tree."""
-    if node.parent is None or isinstance(node.parent, exp.Paren):
+    if node.parent is None or isinstance(node, exp.Paren) or isinstance(node.parent, exp.Paren):
         return
     paren = exp.Paren()
     node.replace(paren)
@@ -129,14 +129,19 @@ def _parenthesise_matches(tree: exp.Expr) -> None:
     sqlglot writes the call as ``x REGEXP p``. SQLite gives REGEXP the rank of ``=``, read from the
     left, and binds ``||``, arithmetic and ``<`` tighter. What sqlglot writes around the call or in
     an argument is not looked at: some functions, such as ``CONCAT`` and ``GREATEST``, become an
-    operator or their one argument there. A NOT right before the call gets parentheses too:
-    ``x NOT RLIKE p`` is one operand, and sqlglot writes it as ``NOT x REGEXP p``."""
+    operator or their one argument there. An ESCAPE belongs to its operator and stays with the call.
+    A NOT right before the call gets parentheses too: ``x NOT RLIKE p`` is one operand, and sqlglot
+    writes it as ``NOT x REGEXP p``. A call that is the first argument of another needs none: SQLite
+    reads such a chain as the tree is, and a long one with parentheses is too deep for sqlglot."""
     for call in list(tree.find_all(exp.RegexpLike)):
         for argument in (call.this, call.expression):
-            if not isinstance(argument, exp.Column | exp.Literal | exp.Paren):
+            if not isinstance(argument, exp.Column | exp.Literal | exp.RegexpLike):
                 _parenthesise(argument)
-        _parenthesise(call)
-        outer = call.parent.parent if call.parent else None
+        if isinstance(call.parent, exp.RegexpLike) and call.arg_key == "this":
+            continue
+        operand = call.parent if isinstance(call.parent, exp.Escape) else call
+        _parenthesise(operand)
+        outer = operand.parent.parent if operand.parent else None
         if isinstance(outer, exp.Not):
             _parenthesise(outer)
 

@@ -1,17 +1,18 @@
 """On SQLite a ``REGEXP_LIKE`` and each of its arguments stay one operand.
 
 sqlglot writes the call as ``x REGEXP p``, and SQLite binds ``||``, arithmetic and ``<`` tighter and
-reads ``=`` from the left. The Python driver has no ``REGEXP``, so the tests register one, as the
-``sqlite3`` shell has it.
+reads ``=`` from the left. A bare connection of the Python driver has no ``REGEXP``, so the tests
+register one; SQLAlchemy, through which ``fact equivalence run`` connects, registers its own.
 """
 
 import re
 import sqlite3
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from factmodel.equivalence import compare
+from factmodel.equivalence import compare, harness
 
 ROW = (
     "(SELECT 'abc' AS s, 'b' AS a, 'c$' AS b, '1' AS o, '0' AS z, 2 AS i, TRUE AS flag, "
@@ -54,15 +55,15 @@ CASES: dict[str, tuple[str, str, Any]] = {
         0,
     ),
     "rlike": ("item.flag = item.s RLIKE item.a", "item.flag = (item.s RLIKE item.a)", 1),
-    "not rlike": (
-        "item.s NOT RLIKE item.a = item.flag",
-        "(item.s NOT RLIKE item.a) = item.flag",
+    "not rlike before less than": (
+        "item.s NOT RLIKE item.a < FALSE",
+        "(item.s NOT RLIKE item.a) < FALSE",
         0,
     ),
-    "not rlike beside false": (
-        "item.s NOT RLIKE item.a = FALSE",
-        "(item.s NOT RLIKE item.a) = FALSE",
-        1,
+    "not rlike beside a number": (
+        "item.s NOT RLIKE item.a = 2",
+        "(item.s NOT RLIKE item.a) = 2",
+        0,
     ),
     "a function written as its argument": (f"GREATEST({CALL}) || 'x'", f"({CALL}) || 'x'", "1x"),
     "such a function as the pattern": (
@@ -76,6 +77,7 @@ CONTROLS: dict[str, tuple[str, Any]] = {
     "C2 not before the call": ("NOT REGEXP_LIKE('Abc', 'a')", 1),
     "C4 a join as the pattern": ("REGEXP_LIKE(item.s, item.a || item.b)", 1),
     "C6 a join as the text": ("REGEXP_LIKE(item.s || 'x', 'cx$')", 1),
+    "a chain": ("item.s RLIKE item.a RLIKE '^1$'", 1),
     "C10 parentheses written": (f"'x' || ({CALL})", "x1"),
     "C12 left of an equality": (f"{CALL} = item.flag", 1),
     "C14 is null": (f"{CALL} IS NULL", 0),
@@ -150,6 +152,25 @@ def test_the_counts_of_a_consumer_beside_a_reference(sqlite: sqlite3.Connection)
     theirs = compare.bind("SELECT t.s FROM t WHERE REGEXP_LIKE(t.s, 'b')", {})
     text = compare.render(compare.count_query(mine, theirs), "sqlite")
     assert sqlite.execute(text).fetchall() == [(3, 2, 1, 0)]
+
+
+def test_the_connection_of_an_equivalence_run_has_the_value(tmp_path: Path) -> None:
+    query = compare.bind(f"SELECT 'x' || {CALL} AS v, item.flag = {CALL} AS w FROM {ROW}", {})
+    url = f"sqlite:///{tmp_path / 'empty.db'}"
+    assert harness._fetch(url, compare.render(query, "sqlite")) == [("x1", 1)]
+
+
+def test_an_escape_stays_with_its_call(sqlite: sqlite3.Connection) -> None:
+    sqlite.create_function("regexp", 3, lambda pattern, value, _: _regexp(pattern, value))
+    query = f"SELECT item.flag = item.s RLIKE item.a ESCAPE '!' AS v FROM {ROW}"
+    assert _same(_value(sqlite, query), 1)
+    query = f"SELECT item.s NOT RLIKE item.a ESCAPE '!' < FALSE AS v FROM {ROW}"
+    assert _same(_value(sqlite, query), 0)
+
+
+def test_a_long_chain_is_written_as_before() -> None:
+    chain = "SELECT s" + " RLIKE a" * 900 + " AS v FROM t"
+    assert compare.render(compare.bind(chain, {}), "sqlite").count("REGEXP") == 900
 
 
 def test_only_sqlite_changes_and_the_tree_stays() -> None:

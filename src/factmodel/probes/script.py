@@ -5,7 +5,8 @@ running it. It prints JSON lines that ``fact probe intake`` reads: a header, the
 probe, with the fingerprint of the probe the line was made by (D-033). ``RUN_SQL`` is the
 command that reads one statement on stdin and prints one JSON object; the vocabulary blocks
 ``dialect_json_wrap`` and ``dialect_runner`` give the wrapping and a default command per
-dialect; any other dialect needs ``RUN_SQL`` set.
+dialect; any other dialect needs ``RUN_SQL`` set. ``runner_lines`` is shared with the script of
+``fact equivalence script``.
 """
 
 from factmodel import vocabulary
@@ -19,14 +20,36 @@ def _quote(text: str) -> str:
     return "'" + text.replace("'", "'\"'\"'") + "'"
 
 
+def runner_lines(dialect: str) -> list[str]:
+    """The shell lines that define ``run_statement``, which runs the statement on its stdin.
+
+    ``RUN_SQL`` is a command line of the owner, so ``bash -c`` reads it. The default command
+    stands in the script as code: read by ``bash -c`` after its variables are filled in, a space
+    or a ``;`` in the value of one would be shell text. It runs without the ``-u`` and
+    ``pipefail`` of the script; the subshell of the pipe keeps that there. The line before the
+    function expands the default once under ``-u``, so a variable that is not set stops there."""
+    default = vocabulary.text_map("dialect_runner").get(dialect, "").strip()
+    if not default:
+        return [
+            'RUN_SQL="${RUN_SQL:?set RUN_SQL to a command that prints one JSON object per query}"',
+            'run_statement() { bash -c "$RUN_SQL"; }',
+        ]
+    return [
+        "# without RUN_SQL, stop here, before any query, when the default command lacks a variable",
+        f': "${{RUN_SQL:-{default}}}"',
+        "run_statement() {",
+        '  if [ -n "${RUN_SQL:-}" ]; then',
+        '    bash -c "$RUN_SQL"',
+        "  else",
+        "    set +uo pipefail",
+        f"    {default}",
+        "  fi",
+        "}",
+    ]
+
+
 def script(source_id: str, dialect: str, probes: list[Probe]) -> tuple[str, list[str]]:
     """The script text, and the IDs of probes left out because the dialect lacks a construct."""
-    default = vocabulary.text_map("dialect_runner").get(dialect)
-    run_sql = (
-        f'RUN_SQL="${{RUN_SQL:-{default}}}"'
-        if default
-        else 'RUN_SQL="${RUN_SQL:?set RUN_SQL to a command that prints one JSON object per query}"'
-    )
     lines = [
         "#!/usr/bin/env bash",
         HEADER,
@@ -34,7 +57,7 @@ def script(source_id: str, dialect: str, probes: list[Probe]) -> tuple[str, list
         "# Read the SQL before running. Output: JSON lines, a header then one line per probe.",
         "# Save it to a file and run: fact probe intake <file>",
         "set -uo pipefail",
-        run_sql,
+        *runner_lines(dialect),
         'PIN="${PIN:?set PIN to <engine>:<target>@<YYYY-MM-DD>}"',
         'ENVIRONMENT="${ENVIRONMENT:-prod}"',
         'DATA_QUALITY="${DATA_QUALITY:-unknown}"',
@@ -44,7 +67,7 @@ def script(source_id: str, dialect: str, probes: list[Probe]) -> tuple[str, list
         f'{_quote(source_id)} "$PIN" "$ENVIRONMENT" "$DATA_QUALITY" "$RAN_ON"',
         "run_probe() {",
         '  local id="$1" print="$2" out',
-        '  if out=$(printf "%s" "$3" | bash -c "$RUN_SQL" 2>/dev/null) && [ -n "$out" ]; then',
+        '  if out=$(printf "%s" "$3" | run_statement 2>/dev/null) && [ -n "$out" ]; then',
         '    printf \'{"probe": "%s", "probe_fingerprint": "%s", "measurement": %s}\\n\' \\',
         '      "$id" "$print" "$out"',
         "  else",

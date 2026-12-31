@@ -21,9 +21,6 @@ from tests.adapters.helpers import PG_DSN, needs_pg, source
 runner = CliRunner()
 CHINOOK = Path(__file__).resolve().parents[2] / "examples" / "chinook"
 DAY = "2026-01-01"
-# on one worker with the test that reads the standard views of the whole database: that read
-# stops when two schemas hold a table of one name, as the schemas of these tests do
-pytestmark = pytest.mark.xdist_group("tables_of_the_database")
 
 PLAIN = [
     "CREATE TABLE t (id int PRIMARY KEY, n text)",

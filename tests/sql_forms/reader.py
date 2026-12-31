@@ -6,9 +6,11 @@ A case is one entry. Its kind says which paths of factmodel take it:
 
 - ``query``, one statement whose rows stand in the statement: ``render`` and ``script``, on the
   three engines;
-- ``pair``, a consumer and a reference: ``script``, on the engines the case names.
+- ``pair``, a consumer and a reference: ``script``, on the engines the case names;
+- ``condition``, a join or a current-row rule in a place of a model that ``test_sql_forms.py``
+  builds: the steps of ``STEPS`` that the parts of the entry name, on no engine.
 
-One case on one path on one engine is a check.
+One case on one path on one engine is a check, and so is one ``condition`` on one step.
 """
 
 import re
@@ -31,6 +33,13 @@ OUTCOMES = ("pass", "fail", "error", "empty")
 MODES = ("same_rows", "same_count")
 SIDES = ("local", "script")
 
+MODELS = ("chinook", "measured-shop", "hierarchy")
+GENERATE = "generate"
+BEFORE, AFTER = "citations-before", "citations-after"
+EXPORTS = {"export-dbt": "dbt", "export-ossie": "ossie"}
+STEPS = (GENERATE, BEFORE, AFTER, *EXPORTS)
+PASS, EXPORTED, ERROR = "pass", "exported", "error"
+
 
 class Refused(Exception):
     """An entry of the file that is not a case."""
@@ -51,7 +60,56 @@ class Outcomes:
         return f"local {self.local}, script {self.script}"
 
 
-Held = str | Outcomes
+@dataclass(frozen=True)
+class Generated:
+    """What ``fact probe generate`` makes of a fact: the IDs of its probes, and the reasons for
+    which it is skipped, in the order of the output. A reason that is None is not known yet."""
+
+    probes: tuple[str, ...]
+    skips: tuple[str | None, ...]
+
+    def __str__(self) -> str:
+        skips = [reason or "a reason not held" for reason in self.skips]
+        return f"probes {', '.join(self.probes) or 'none'}; skips {'; '.join(skips) or 'none'}"
+
+    @property
+    def whole(self) -> bool:
+        return None not in self.skips
+
+    def met_by(self, given: object) -> bool:
+        return (
+            isinstance(given, Generated)
+            and set(self.probes) == set(given.probes)
+            and len(self.skips) == len(given.skips)
+            and all(a in (None, b) for a, b in zip(self.skips, given.skips, strict=True))
+        )
+
+
+@dataclass(frozen=True)
+class Findings:
+    """What the stage ``evidence`` of the gate finds: a record and a code for each finding, and
+    none when it passes. A code that is None is not known yet."""
+
+    found: frozenset[tuple[str, str | None]]
+
+    def __str__(self) -> str:
+        found = sorted(f"{code or 'a code not held'} {record}" for record, code in self.found)
+        return ", ".join(found) or PASS
+
+    @property
+    def whole(self) -> bool:
+        return all(code is not None for _, code in self.found)
+
+    def met_by(self, given: object) -> bool:
+        if not isinstance(given, Findings) or len(self.found) != len(given.found):
+            return False
+        open_ones = sorted(record for record, _ in self.found - given.found)
+        return all(code is None for _, code in self.found - given.found) and open_ones == sorted(
+            record for record, _ in given.found - self.found
+        )
+
+
+Held = str | Outcomes | Generated | Findings
 
 
 @dataclass(frozen=True)
@@ -65,6 +123,8 @@ class Mark:
 
 @dataclass(frozen=True)
 class Check:
+    """``path`` is the step of a ``condition``, which has no ``engine``."""
+
     path: str
     engine: str
     held: Held
@@ -79,6 +139,27 @@ class Case:
     mode: str
     expect: str | None
     checks: tuple[Check, ...]
+
+
+@dataclass(frozen=True)
+class Condition:
+    """``place`` is ``<entity>.<key>`` for the join of that relationship, or ``<entity>`` for the
+    current-row rule of that entity."""
+
+    name: str
+    model: str
+    place: str
+    text: str
+    checks: tuple[Check, ...]
+
+    @property
+    def entity(self) -> str:
+        return self.place.partition(".")[0]
+
+    @property
+    def key(self) -> str:
+        """The key of the relationship; empty for a current-row rule."""
+        return self.place.partition(".")[2]
 
 
 # --- the parts of an entry ---------------------------------------------------------------------
@@ -282,11 +363,130 @@ def _marked(checks: list[Check], marks: object) -> tuple[Check, ...]:
     return tuple(checks)
 
 
+# --- a condition -------------------------------------------------------------------------------
+
+_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
+_RECORD = re.compile(r"ev-[a-z0-9_-]+")
+_CODE = re.compile(r"[a-z][a-z0-9_]*")
+_PLACE = re.compile(rf"{_ID.pattern}(\.{_ID.pattern})?")
+
+
+def _name_like(value: object, what: str, pattern: re.Pattern[str]) -> str:
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise Refused(f"{what} is {value!r}, which is no such name")
+    return str(value)
+
+
+def _condition_text(value: object) -> str:
+    """One line with something in it and no semicolon; the set takes no other text."""
+    text = _quoted(value, "condition")
+    if not text.strip() or text.splitlines() != [text] or ";" in text:
+        raise Refused("condition is empty, has more than one line or holds a semicolon")
+    return text
+
+
+def _list(value: object, what: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise Refused(f"{what} is no list")
+    return value
+
+
+def _line(value: object, what: str) -> str:
+    text = _quoted(value, what)
+    if not text.strip():
+        raise Refused(f"{what} is empty")
+    return text
+
+
+def _generated(value: object, what: str) -> Generated:
+    parts = _keys(value, what, {"probes", "skips"})
+    probes = [_name_like(one, "a probe", _ID) for one in _list(parts["probes"], f"{what}.probes")]
+    if len(set(probes)) != len(probes):
+        raise Refused(f"{what}.probes names a probe twice")
+    skips = []
+    for one in _list(parts["skips"], f"{what}.skips"):
+        _keys(one, "a skip", set(), {"reason"})
+        skips.append(_line(one["reason"], "the reason of a skip") if "reason" in one else None)
+    return Generated(tuple(sorted(probes)), tuple(skips))
+
+
+def _findings(value: object, what: str) -> Findings:
+    if isinstance(value, str):
+        _word(value, what, (PASS,))
+        return Findings(frozenset())
+    found = []
+    for one in _list(value, what):
+        _keys(one, "a finding", {"record"}, {"code"})
+        code = _name_like(one["code"], "a code", _CODE) if "code" in one else None
+        found.append((_name_like(one["record"], "a record", _RECORD), code))
+    if not found or len(set(found)) != len(found):
+        raise Refused(f"{what} names no finding, or one twice")
+    return Findings(frozenset(found))
+
+
+def _exported(value: object, what: str) -> str:
+    """One of the two words, or the note with which the target leaves the join out."""
+    return str(value) if value in (EXPORTED, ERROR) else _line(value, what)
+
+
+def _held_by(step: str) -> Callable[[object, str], Held]:
+    if step == GENERATE:
+        return _generated
+    return _findings if step in (BEFORE, AFTER) else _exported
+
+
+def _condition_marks(checks: dict[str, Check], marks: object) -> None:
+    for entry in _list(marks, "marks"):
+        _keys(entry, "a mark", {"step", "gives", "reason"})
+        step = _word(entry["step"], "the step of a mark", STEPS)
+        if step not in checks:
+            raise Refused(f"a mark names {step}, which this case has not")
+        check = checks[step]
+        if check.mark is not None:
+            raise Refused(f"two marks name {step}")
+        gives = _held_by(step)(entry["gives"], "gives")
+        if not isinstance(gives, str) and not gives.whole:
+            raise Refused("a mark gives a finding without a code or a skip without a reason")
+        if meets(check.held, gives):
+            raise Refused("a mark gives what the case holds")
+        checks[step] = replace(check, mark=Mark(gives, _sentence(entry["reason"], "a reason")))
+
+
+def meets(held: Held, given: object) -> bool:
+    """Whether what a step gives is what the case, or a mark, holds for it."""
+    return held.met_by(given) if isinstance(held, Generated | Findings) else held == given
+
+
+def _condition(name: str, entry: Any) -> Condition:
+    needed = {"model", "place", "condition", "generate"}
+    _keys(entry, "it", COMMON | needed, {"citations", "export", "marks"})
+    parts = {GENERATE: entry["generate"]}
+    if "citations" in entry:
+        citations = _keys(entry["citations"], "citations", {"before", "after"})
+        parts |= {BEFORE: citations["before"], AFTER: citations["after"]}
+    if "export" in entry:
+        export = _keys(entry["export"], "export", set(EXPORTS.values()))
+        parts |= {step: export[target] for step, target in EXPORTS.items()}
+    checks = {step: Check(step, "", _held_by(step)(part, step)) for step, part in parts.items()}
+    _sentence(entry["about"], "about")
+    _condition_marks(checks, entry.get("marks", []))
+    for step, check in checks.items():
+        if (
+            check.mark is None
+            and isinstance(check.held, Generated | Findings)
+            and not check.held.whole
+        ):
+            raise Refused(f"{step} lacks a code or a reason, and only a marked check may")
+    model = _word(entry["model"], "model", MODELS)
+    place = _name_like(entry["place"], "place", _PLACE)
+    return Condition(name, model, place, _condition_text(entry["condition"]), (*checks.values(),))
+
+
 NAME = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 COMMON = {"name", "kind", "about"}
 
 
-def _case(entry: Any) -> Case:
+def _case(entry: Any) -> Case | Condition:
     if not isinstance(entry, Mapping):
         raise Refused("it is no mapping")
     name = entry.get("name")
@@ -294,7 +494,10 @@ def _case(entry: Any) -> Case:
     if not isinstance(name, str) or not NAME.fullmatch(name) or len(name) > 64:
         raise Refused("its name is not lower-case words joined by hyphens, 64 characters at most")
     checks: list[Check]
-    if _word(entry.get("kind"), "kind", ("query", "pair")) == "query":
+    kind = _word(entry.get("kind"), "kind", ("query", "pair", "condition"))
+    if kind == "condition":
+        return _condition(str(name), entry)
+    if kind == "query":
         _keys(entry, "it", COMMON | {"sql", "result", "outcome"}, {"marks"})
         consumer = reference = _statement(entry["sql"], "sql")
         mode, expect = "same_rows", None
@@ -342,7 +545,7 @@ def _name(node: Node) -> str:
     return str(names[0]) if names and isinstance(names[0], str) else "no name"
 
 
-def read(text: str) -> tuple[list[Case], list[str]]:
+def read(text: str) -> tuple[list[Case | Condition], list[str]]:
     """The cases of the file, and what is wrong with each entry that is none."""
     try:
         root = YAML(typ="safe", pure=True).compose(text)
@@ -350,7 +553,7 @@ def read(text: str) -> tuple[list[Case], list[str]]:
         return [], [f"the file does not read: {error}"]
     if not isinstance(root, SequenceNode) or not root.value:
         return [], ["the file is no list of cases"]
-    cases: dict[str, Case] = {}
+    cases: dict[str, Case | Condition] = {}
     problems = []
     for number, node in enumerate(root.value, start=1):
         try:

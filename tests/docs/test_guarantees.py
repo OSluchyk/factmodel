@@ -271,8 +271,9 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         "No fact that rests on retracted evidence alone, or on a fingerprinted result of a probe "
         "the model holds, made before that probe changed, no relationship whose `evidence` cites a "
         "result of its own generated join probes that is not retracted while `fact probe "
-        "generate` skips its join as not an equality between its two ends, and no measurement "
-        "that is not a finite number.",
+        "generate` skips its join as not an equality between its two ends, no field without a "
+        "list of `values` whose `evidence` cites a result of its own generated `value_set` probe "
+        "that is not retracted, and no measurement that is not a finite number.",
         "evidence",
     ): (
         "retracted_only non_finite_measurement probe_changed probe_gone",
@@ -283,6 +284,7 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             f"{HARD}[probe-changed-current-row-rule]",
             f"{HARD}[probe-changed-values]",
             "probes/test_join_without_an_equality.py::test_such_a_join_does_not_keep_its_measurements",
+            "probes/test_value_set_without_a_list.py::test_a_field_without_its_list_does_not_keep_the_measurement",
         ],
     ),
     (

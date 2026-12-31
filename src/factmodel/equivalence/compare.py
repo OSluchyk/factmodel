@@ -87,7 +87,8 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     """Parse neutral SQL and replace each table named by an entity id with its physical name. A
     name that the query gives to a CTE stays as it is written where it means that CTE. In a query
     with a name that is not decided (``_names_a_cte``, ``_near_ctes``) each one is replaced.
-    Where a CTE is read by such a name, a column is written in one case (``column_case``)."""
+    Where a CTE is read by such a name, ``render`` finds its columns in another case too
+    (``column_case``)."""
     tree = sqlglot.parse_one(sql)
     named = [
         table
@@ -98,7 +99,7 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     undecided = None in of_ctes or _near_ctes(tree, tables, {table.name for table in named})
     if not undecided and any(of_ctes):
         entities = {id(t) for t, of_a_cte in zip(named, of_ctes, strict=True) if not of_a_cte}
-        column_case.unify(tree, lambda t: None if id(t) in entities else cte_of(t))
+        column_case.mark(tree, lambda t: None if id(t) in entities else cte_of(t))
     for table, of_a_cte in zip(named, of_ctes, strict=True):
         if of_a_cte and not undecided:
             continue
@@ -203,6 +204,8 @@ def render(tree: exp.Expr, dialect: str) -> str:
     if dialect == "sqlite":
         tree = tree.copy()
         _cast_divided_to_real(tree)
+    elif dialect == "postgres":
+        tree = column_case.apply(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

@@ -14,7 +14,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 
 import sqlglot
-from sqlglot import TokenType, exp
+from sqlglot import exp
 
 from factmodel.model import joins as conditions
 from factmodel.model.loader import Model
@@ -52,17 +52,17 @@ def _between(rel: Relationship, source: str, near: str, far: str) -> str | None:
 
 def _renamed(join: str, condition: exp.Expr) -> str:
     """The text of a join as it stands, with only its entities under the names ``condition`` has for
-    them: it is read as the join is, and compares with a rule or a reference as the join does. Where
-    the place of an entity in the text is not sure, the condition is written anew."""
+    them: it is read as the join is, and compares with a rule or a reference as the join does. A
+    join with a column that names no entity, which the loader refuses, is written anew."""
     text = conditions.without_ending(join)
-    tokens = sqlglot.tokenize(text)
-    at = {token.start: i for i, token in enumerate(tokens)}
+    # both trees hold the same columns from left to right
+    before = sqlglot.parse_one(text).find_all(exp.Column, bfs=False)
     names = {}  # the parser may give one column twice
-    for column in condition.find_all(exp.Column):
-        i = at.get(column.this.meta.get("start", -1), 0)  # none for a field named true
-        if i < 2 or tokens[i - 1].token_type != TokenType.DOT:  # a column is <entity> . <field>
+    for old, new in zip(before, condition.find_all(exp.Column, bfs=False), strict=True):
+        entity = old.args.get("table")
+        if entity is None or "start" not in entity.meta:
             return sql_of(condition)
-        names[tokens[i - 2].start, tokens[i - 2].end + 1] = column.args["table"].sql()
+        names[entity.meta["start"], entity.meta["end"] + 1] = new.args["table"].sql()
     for (start, end), name in sorted(names.items(), reverse=True):
         text = text[:start] + name + text[end:]
     return text.strip()

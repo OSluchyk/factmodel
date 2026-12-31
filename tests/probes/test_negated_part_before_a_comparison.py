@@ -351,7 +351,7 @@ def _of_a_role(join: str) -> str | None:
         ),
         pytest.param(
             f"item.id = target.id AND item.true IS NULL AND {N} < target.lim",
-            "near.id = far.id AND near.true IS NULL AND (NOT near.j IN (0, 1)) < far.lim",
+            "near.id = far.id AND near.true IS NULL AND near.j NOT IN (0, 1) < far.lim",
             id="F41-field-named-true",
         ),
         pytest.param(  # the loader names the field without an entity

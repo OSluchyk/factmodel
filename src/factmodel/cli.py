@@ -333,7 +333,7 @@ def export_sql(
     typer.echo(ExportAdapter().export_sql(source))
 
 
-def _not_of_another_source(source_id: str, adapter: str, snap: Snapshot) -> None:
+def _not_of_another_source(source_id: str, adapter: str | None, snap: Snapshot) -> None:
     """Refuse a read that names another source than the one it was asked for: it belongs to the
     history of neither. The schema lets an adapter leave ``source`` out; such a read names none
     and is not refused here."""

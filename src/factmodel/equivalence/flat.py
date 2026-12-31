@@ -1,0 +1,293 @@
+"""One SELECT written flat: each derived table or CTE that only passes columns on is read as part
+of the query that reads it (D-079).
+
+The flat query is for reading, not for running: every table has a new alias, and each condition
+stands in WHERE beside what is known of it, whichever ON or level it came from. What the text does
+not show raises ``CannotTell``, and the caller keeps the result it has without this module.
+"""
+
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field
+
+import sqlglot
+from sqlglot import TokenType, exp
+from sqlglot.optimizer.scope import Scope
+
+from factmodel.equivalence.unmet import conjuncts, joined
+
+# the parts a SELECT may have and still give each row its tables and conditions give
+_PASSING = {"with_", "hint", "expressions", "from_", "joins", "where", "windows", "order"}
+_READ = _PASSING | {"group", "having"}
+_TABLE = {"this", "db", "catalog", "alias"}
+_JOIN = {"this", "on", "side", "kind"}
+_KINDS = {"", "INNER", "CROSS", "OUTER"}
+# nodes one column may hold when it is written out: a CTE that names a column twice doubles it
+_WIDEST = 3000
+# a DISTINCT after one of these is no part of a SELECT or a call: IS DISTINCT FROM, a name, UNION
+_NO_DISTINCT = {
+    TokenType.IS,
+    TokenType.ALIAS,
+    TokenType.DOT,
+    TokenType.GROUP_BY,
+    TokenType.UNION,
+    TokenType.EXCEPT,
+    TokenType.INTERSECT,
+}
+
+
+class CannotTell(Exception):
+    """The text does not show what a part of the query reads."""
+
+
+def loses_a_distinct(sql: str) -> bool:
+    """Whether a text that parses has a ``DISTINCT`` that its tree does not hold: the parser leaves
+    out what a function it knows does not take, as in ``UUID(DISTINCT x)``. So the words are
+    counted. ``SORT_ARRAY`` gives the tree a copy of its second argument, which is not."""
+    kinds = [None, None, *(token.token_type for token in sqlglot.tokenize(sql))]
+    said = sum(
+        kind == TokenType.DISTINCT
+        and last not in _NO_DISTINCT
+        and (before, last) != (TokenType.IS, TokenType.NOT)
+        for before, last, kind in zip(kinds, kinds[1:], kinds[2:], strict=False)
+    )
+    if not said:
+        return False
+    tree = sqlglot.parse_one(sql)
+    for node in tree.find_all(exp.ArraySort):
+        node.set("nulls_first", None)
+    return said > len(list(tree.find_all(exp.Distinct)))
+
+
+@dataclass(frozen=True)
+class Condition:
+    """A term of a WHERE or an ON. ``join`` is the number of its join, None for a WHERE.
+    ``holds``: it is true in each row the flat query gives, where every join is of a
+    kind this module knows."""
+
+    node: exp.Expr
+    join: int | None
+    holds: bool
+
+
+@dataclass
+class _Rows:
+    """What the columns of one SELECT stand for: alias -> the alias of a table in the flat query,
+    or the outputs of a query that is read through."""
+
+    aliases: dict[str, "str | dict[str, exp.Expr | None]"] = field(default_factory=dict)
+
+
+class Flat:
+    """``scope`` written flat. ``fields`` gives the columns of a table, None when not known."""
+
+    def __init__(
+        self,
+        scope: Scope,
+        fields: Callable[[exp.Table], list[str] | None],
+        aggregates: Callable[[exp.Expr], Iterable[exp.Expr]],
+    ) -> None:
+        self._fields, self._aggregates = fields, aggregates
+        self.tables: dict[str, exp.Table | None] = {}  # None: a query that is not read through
+        self.conditions: list[Condition] = []
+        self.empty: dict[str, set[int]] = {}  # alias -> the outer joins that may leave it empty
+        self.joined_by: dict[int, set[str]] = {}  # join -> the aliases it adds
+        self.through = 0  # the queries read through
+        # whether every part only gives the rows of tables of the text: no other query, no
+        # DISTINCT, no join or table of a kind this module does not know
+        self.plain = True
+        self._seen: list[Scope] = []
+        self._joins = 0
+        self.select = scope.expression
+        self._rows = self._read(scope, holds=True, outer=set())
+        self.plain &= _only(self.select, _READ)
+
+    def passes(self, scope: Scope) -> bool:
+        """Whether a derived table or CTE only passes columns on. A WINDOW that no function uses
+        does not matter."""
+        select = scope.expression
+        if not isinstance(select, exp.Select) or not _only(select, _PASSING):
+            return False
+        if select.args.get("from_") is None:
+            return False  # one row of constants
+        declared = {id(n) for w in select.args.get("windows") or [] for n in w.walk()}
+        return not any(
+            id(node) not in declared and _select_of(node) is select
+            for node in [*select.find_all(exp.Window), *self._aggregates(select)]
+        )
+
+    def _read(self, scope: Scope, holds: bool, outer: set[int]) -> _Rows:
+        select, rows = scope.expression, _Rows()
+        if any(scope is s for s in self._seen) or select.args.get("from_") is None:
+            raise CannotTell
+        self._seen.append(scope)
+        asked = [v for k, v in select.args.items() if k not in ("with_", "from_", "joins")]
+        asked += [j.args.get("on") for j in select.args.get("joins") or []]
+        nodes = [n for v in asked for n in (v if isinstance(v, list) else [v])]
+        self.plain &= not any(
+            isinstance(n, exp.Expr) and n.find(exp.Query, exp.Distinct) for n in nodes
+        )
+        sources, joins = joined(scope), list(select.args.get("joins") or [])
+        holders = [select.args["from_"], *joins]
+        numbers = range(self._joins, self._joins + len(holders))
+        self._joins += len(holders)
+        for n, holder in enumerate(holders):
+            alias = holder.this.alias_or_name
+            source = sources.get(alias)
+            if source is None or alias in rows.aliases or holder.args.get("using"):
+                raise CannotTell
+            its_own = isinstance(source, exp.Table) or self.passes(source)
+            if its_own and holder.this.alias_column_names:  # y(a, b): other names for the columns
+                raise CannotTell
+            # this join leaves the new side empty, a later one what stands before it
+            left_out = outer | ({numbers[n]} if _side(holder) in ("LEFT", "FULL") else set())
+            left_out |= {
+                numbers[m] for m, j in enumerate(holders) if m > n and _side(j) in ("RIGHT", "FULL")
+            }
+            self.plain &= _only(holder, _JOIN) and _kind(holder) in _KINDS
+            self.plain &= bool(_side(holder)) or _kind(holder) != "OUTER"  # it says no side
+            self.plain &= _only(holder.this, _TABLE)
+            before = set(self.tables)
+            if isinstance(source, Scope) and _only(holder.this, _TABLE) and self.passes(source):
+                self.through += 1
+                inner = self._read(source, holds and not left_out, left_out)
+                read = self._outputs(source, inner)
+                if left_out:  # a constant of a side that may be left empty is NULL there
+                    read = {k: v if v and v.find(exp.Column) else None for k, v in read.items()}
+                rows.aliases[alias] = read
+                self.joined_by[numbers[n]] = set(self.tables) - before
+                continue
+            name = f"flat {len(self.tables)}"  # no alias a text gives
+            # a SEMI JOIN gives no row of its table
+            gives = _kind(holder) in _KINDS
+            self.tables[name] = source if gives and isinstance(source, exp.Table) else None
+            self.plain &= isinstance(source, exp.Table)
+            self.empty[name] = left_out
+            self.joined_by[numbers[n]] = {name}
+            rows.aliases[alias] = name
+        for n, holder in enumerate(holders):
+            on = holder.args.get("on")
+            later = any(_side(j) in ("RIGHT", "FULL") for j in holders[n + 1 :])
+            for part in conjuncts(on) if on is not None else ():
+                sure = holds and not _side(holder) and not later
+                self.conditions.append(Condition(self._write(part, rows), numbers[n], sure))
+        where = select.args.get("where")
+        for part in conjuncts(where.this) if where is not None else ():
+            written = self._write(part, rows)
+            self.conditions += [Condition(p, None, holds) for p in conjuncts(written)]
+        return rows
+
+    def _outputs(self, scope: Scope, rows: _Rows) -> dict[str, exp.Expr | None]:
+        """Output -> what it stands for; None where that is not known, as for a name that two
+        columns have."""
+        out: dict[str, exp.Expr | None] = {}
+
+        def add(name: str, node: exp.Expr | None) -> None:
+            name = name.lower()
+            out[name] = None if name in out and out[name] != node else node
+
+        for select in scope.expression.expressions:
+            node = select.unalias().unnest()
+            star = node.this if isinstance(node, exp.Column) else node
+            if not isinstance(star, exp.Star):
+                try:
+                    add(select.alias_or_name, self._write(node, rows).unnest())
+                except CannotTell:  # only when the query that reads it names it
+                    add(select.alias_or_name, None)
+                continue
+            if any(star.args.values()):
+                raise CannotTell  # EXCEPT, REPLACE
+            wanted = [node.table] if isinstance(node, exp.Column) else list(rows.aliases)
+            for alias in wanted:
+                read = rows.aliases.get(alias)
+                if isinstance(read, dict):
+                    for name, value in read.items():
+                        add(name, value)
+                elif read is not None and (table := self.tables[read]) is not None:
+                    for name in self._fields(table) or ():
+                        add(name, exp.column(name.lower(), table=read))
+        return out
+
+    def write(self, node: exp.Expr) -> exp.Expr:
+        """A copy of a part of the SELECT with its columns written as those of the tables."""
+        return self._write(node, self._rows)
+
+    def _write(self, node: exp.Expr, rows: _Rows) -> exp.Expr:
+        copy, size = node.copy(), 0
+        for col in list(copy.find_all(exp.Column)):
+            if col.find_ancestor(exp.Query) is not None:
+                continue  # a nested query is not read
+            read = rows.aliases.get(col.table)
+            if not col.table and len(rows.aliases) == 1:
+                read = next(iter(rows.aliases.values()))
+            if read is None:
+                if not col.table:
+                    raise CannotTell
+                continue  # a column of an outer query
+            if isinstance(read, str):
+                col.set("table", exp.to_identifier(read))
+                continue
+            value = read.get(col.name.lower())
+            if value is None:
+                raise CannotTell
+            new = value.copy()
+            size += sum(1 for _ in new.walk())
+            if size > _WIDEST:
+                raise CannotTell
+            if col is copy:
+                return new
+            col.replace(new)
+        return copy
+
+    def query(
+        self,
+        expressions: Iterable[exp.Expr],
+        conditions: Iterable[exp.Expr],
+        group: exp.Expr | None = None,
+    ) -> exp.Select:
+        """A flat SELECT over the same tables."""
+        tables = []
+        for name, table in self.tables.items():
+            new = exp.to_table("not_read_through") if table is None else table.copy()
+            new.set("alias", exp.TableAlias(this=exp.to_identifier(name)))
+            tables.append(new)
+        select = exp.Select(expressions=list(expressions), from_=exp.From(this=tables[0]))
+        select.set("joins", [exp.Join(this=t, kind="CROSS") for t in tables[1:]])
+        held = [c.copy() for c in conditions]
+        if held:
+            select.set("where", exp.Where(this=exp.and_(*held, copy=False)))
+        select.set("group", group)
+        return select
+
+
+def tests(node: exp.Expr) -> Iterator[exp.Expr]:
+    """What a value depends on by a test: each comparison, and what a CASE or a FILTER asks. A
+    COALESCE or NULLIF is one where it chooses a value an aggregate reads."""
+    for found in node.find_all(exp.Predicate, exp.Not, exp.Connector, exp.If, exp.Case, exp.Filter):
+        case = found.parent.this if isinstance(found.parent, exp.Case) else None
+        if isinstance(found, exp.If) and case is not None:  # CASE a WHEN b
+            yield exp.EQ(this=case.copy(), expression=found.this.copy())
+        elif isinstance(found, exp.If):
+            yield found.this
+        elif isinstance(found, exp.Case):
+            continue
+        else:
+            yield found.expression if isinstance(found, exp.Filter) else found
+    for found in node.find_all(exp.Coalesce, exp.Nullif, exp.DecodeCase):
+        if isinstance(found, exp.DecodeCase) or found.find_ancestor(exp.AggFunc) is not None:
+            yield found
+
+
+def _only(node: exp.Expr, allowed: set[str]) -> bool:
+    return not any(value for key, value in node.args.items() if key not in allowed)
+
+
+def _side(holder: exp.Expr) -> str:
+    return str(holder.args.get("side") or "").upper()
+
+
+def _kind(holder: exp.Expr) -> str:
+    return str(holder.args.get("kind") or "").upper()
+
+
+def _select_of(node: exp.Expr) -> exp.Expr | None:
+    return node.find_ancestor(exp.Select)

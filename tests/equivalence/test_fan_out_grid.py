@@ -10,6 +10,7 @@ its own verdict: a check that flags every text and one that flags none both fail
 """
 
 import importlib.util
+import itertools
 import random
 import shutil
 import sqlite3
@@ -756,6 +757,146 @@ def test_the_page_d029_and_the_vocabulary_name_the_forms_and_numbers_of_the_grid
     # a GROUP BY of a key counts only while no outer query sums its groups again
     vocabulary = " ".join((ROOT / "spec" / "VOCABULARY.md").read_text(encoding="utf-8").split())
     assert "a key of that side whose aggregates no outer query adds up again" in vocabulary
+
+
+# A join behind a query that passes columns on (D-079): FROM clause and conditions, in a CTE. ---
+# The rows are of the test, so that each invoice a condition keeps has two lines or more unless
+# the text itself keeps one: a text is right here only when it is right for every set of rows.
+
+MIN_LINE = "SELECT MIN(InvoiceLineId) FROM invoice_line GROUP BY"
+BEHIND_FROM = {
+    "lines": f"invoice AS i JOIN invoice_line AS l ON {IL}",
+    "lines, turned": f"invoice_line AS l JOIN invoice AS i ON {IL}",
+    "lines, in WHERE": f"invoice AS i CROSS JOIN invoice_line AS l WHERE {IL}",
+    "LEFT JOIN": f"invoice AS i LEFT JOIN invoice_line AS l ON {IL}",
+    "RIGHT JOIN": f"invoice_line AS l RIGHT JOIN invoice AS i ON {IL}",
+    "lines and tracks": f"invoice AS i JOIN invoice_line AS l ON {IL} JOIN track AS t ON "
+    "t.TrackId = l.TrackId",
+    "customer, invoices, lines": "customer AS c JOIN invoice AS i ON i.CustomerId = c.CustomerId "
+    f"JOIN invoice_line AS l ON {IL}",
+    "a line in ON": f"invoice AS i JOIN invoice_line AS l ON {IL} AND l.InvoiceLineId = 5",
+    "a price in ON": f"invoice AS i JOIN invoice_line AS l ON {IL} AND l.UnitPrice > 1",
+    "lines numbered": f"invoice AS i JOIN (SELECT *, ROW_NUMBER() OVER (PARTITION BY InvoiceId "
+    f"ORDER BY InvoiceLineId) AS n FROM invoice_line) AS l ON {IL} AND l.n = 1",
+    "a first line joined": f"invoice AS i JOIN invoice_line AS l ON {IL} JOIN (SELECT "
+    "MIN(InvoiceLineId) AS k FROM invoice_line GROUP BY InvoiceId) AS f ON f.k = l.InvoiceLineId",
+}
+BEHIND_WHERE = [
+    "1 = 1",
+    "l.UnitPrice > 1",
+    "l.Quantity = 0",
+    "l.UnitPrice > 1 OR l.Quantity = 1",
+    "l.TrackId IN (1, 2)",
+    "i.BillingCountry = 'A'",
+    "i.InvoiceId = 2",
+    "i.InvoiceId <> 2 AND i.Total > 10",
+    "l.InvoiceId = 2",
+    "l.InvoiceLineId = 5",
+    "l.InvoiceLineId IN (5, 6, 40)",
+    "l.InvoiceLineId % 16 = 1",
+    "l.InvoiceId IS NULL",
+    "l.InvoiceId IS NULL OR l.UnitPrice > 1",
+    "CASE WHEN l.InvoiceLineId % 16 = 1 THEN 1 ELSE 0 END = 1",
+    "EXISTS (SELECT 1 FROM track AS z WHERE z.TrackId = l.TrackId)",
+    f"l.InvoiceLineId IN ({MIN_LINE} InvoiceId)",
+    f"l.InvoiceLineId IN ({MIN_LINE} InvoiceId, TrackId)",
+    "NOT EXISTS (SELECT 1 FROM invoice_line AS z WHERE z.InvoiceId = l.InvoiceId AND "
+    "z.InvoiceLineId < l.InvoiceLineId)",
+]
+# the outer query, and the group and the condition of its sum, over the names the CTE gives
+BEHIND_SUM = [
+    ("SELECT SUM(b) FROM x", "1", "1"),
+    ("SELECT country, SUM(b) FROM x GROUP BY country", "country", "1"),
+    ("SELECT id, SUM(b) FROM x GROUP BY id", "id", "1"),
+    ("SELECT line, SUM(b) FROM x GROUP BY line", "line", "1"),
+    ("SELECT SUM(b) FROM x WHERE price > 1", "1", "price > 1"),
+    ("SELECT SUM(CASE WHEN line % 16 = 1 THEN b END) FROM x", "1", "line % 16 = 1"),
+    ("SELECT SUM(b) FILTER (WHERE price = 2) FROM x", "1", "price = 2"),
+    ("SELECT 'L' || line, SUM(b) FROM x GROUP BY 'L' || line", "line", "1"),
+    ("SELECT price + 0, SUM(b) FROM x GROUP BY price + 0", "price", "1"),
+    ("SELECT country, SUM(b) FROM x GROUP BY country HAVING SUM(b) > 60", "country", "1"),
+    ("SELECT id, ROUND(SUM(b), 2) / COUNT(*) FROM x GROUP BY id", "id", "1"),
+    ("SELECT id, SUM(b) / COUNT(DISTINCT id) FROM x GROUP BY id", "id", "1"),
+    ("SELECT AVG(b) FROM x", "1", "1"),
+    ("SELECT country, AVG(b) FROM x GROUP BY country", "country", "1"),
+    ("SELECT id, AVG(b) FROM x GROUP BY id", "id", "1"),
+]
+# right, flagged, and named so in D-079
+STAYS_STOPPED = [
+    "SELECT SUM(b) * 0 FROM x",
+    "SELECT SUM(b * 0) FROM x",
+    "SELECT SUM(b) FROM x WHERE b = 0",
+    "SELECT SUM(b) FROM x WHERE b BETWEEN 0 AND 0",
+]
+BEHIND = {"wrong, flagged": 464, "wrong, not flagged": 605, "right, not flagged": 1349}
+
+
+def _many_lines() -> sqlite3.Connection:
+    """Seven invoices with sixteen or twenty-four lines each: every pair of a track, a price and a
+    quantity two or three times."""
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        "CREATE TABLE customer (CustomerId);"
+        "CREATE TABLE track (TrackId);"
+        "CREATE TABLE invoice (InvoiceId, CustomerId, BillingCountry, Total);"
+        "CREATE TABLE invoice_line (InvoiceLineId, InvoiceId, TrackId, UnitPrice, Quantity);"
+        "INSERT INTO customer VALUES (1), (2), (3);"
+        "INSERT INTO track VALUES (1), (2);"
+        "INSERT INTO invoice VALUES (1, 1, 'A', 50), (2, 1, 'A', 50), (3, 2, 'A', 7), "
+        "(4, 2, 'B', 50), (5, 3, 'B', 40), (6, 3, 'B', 40), (7, 3, 'C', 0);"
+    )
+    kinds = [
+        kind
+        for *kind, copy in itertools.product(range(1, 8), (1, 2), (1, 2), (0, 1), (1, 2, 3))
+        if copy < 3 or kind[0] % 2
+    ]
+    lines = [(n, *kind) for n, kind in enumerate(kinds, 1)]
+    conn.executemany("INSERT INTO invoice_line VALUES (?, ?, ?, ?, ?)", lines)
+    return conn
+
+
+def test_no_right_text_behind_a_cte_is_flagged(
+    grid: tuple[Model, Layer, sqlite3.Connection],
+) -> None:
+    """The engine judges each text against the same sum over the rows of the grain, each once. A
+    text that selects no row is not counted."""
+    model, layer, _ = grid
+    conn, check, seen = _many_lines(), _trace(model, layer), Counter[str]()
+    columns = (
+        "i.Total AS b, i.InvoiceId AS id, i.BillingCountry AS country, l.InvoiceLineId AS line, "
+        "l.UnitPrice AS price"
+    )
+    flagged_right = []
+    for (name, source), where in itertools.product(BEHIND_FROM.items(), BEHIND_WHERE):
+        condition = f"{'AND' if ' WHERE ' in source else 'WHERE'} ({where})"
+        inner = f"WITH x AS (SELECT {columns} FROM {source} {condition})"
+        for outer, key, kept in BEHIND_SUM:
+            text = f"{inner} {outer}"
+            having = " HAVING " + outer.partition(" HAVING ")[2] if " HAVING " in outer else ""
+            once = f"SELECT DISTINCT {key} AS k, id, b FROM x WHERE {kept}"
+            fn = "AVG" if "AVG(" in outer else "SUM"
+            answer = Counter(row[-1] for row in conn.execute(text))
+            truth = Counter(
+                row[0]
+                for row in conn.execute(f"{inner} SELECT {fn}(b) FROM ({once}) GROUP BY k{having}")
+            )
+            if not truth or set(truth) == {None}:
+                continue
+            flagged = ("inv_avg" if fn == "AVG" else "inv_total") in check(text)
+            right = answer == truth
+            seen[f"{'right' if right else 'wrong'}, {'' if flagged else 'not '}flagged"] += 1
+            if right and flagged:
+                flagged_right.append((name, where, outer))
+    assert flagged_right == []
+    assert dict(seen) == BEHIND
+    inner = f"WITH x AS (SELECT {columns} FROM {BEHIND_FROM['lines']})"
+    for outer in STAYS_STOPPED:
+        assert conn.execute(f"{inner} {outer}").fetchall() == [(0,)]
+        assert "inv_total" in check(f"{inner} {outer}")
+    (record,) = (ROOT / "decisions").glob("D-079-*.md")
+    wrong, missed, right = BEHIND.values()
+    said = f"{wrong} wrong ones are flagged, {missed} are missed, and none of the {right} right"
+    assert said in record.read_text(encoding="utf-8")
 
 
 def test_an_outer_sum_by_a_bare_name_is_read_on_sql_that_is_not_qualified() -> None:

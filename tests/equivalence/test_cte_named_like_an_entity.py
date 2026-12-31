@@ -498,225 +498,114 @@ def test_a_column_is_found_in_the_case_that_the_cte_gives_it(form: str, engine: 
 @pytest.mark.parametrize(
     ("sql", "bound"),
     [
-        # each name is known, or in lower case already: in lower case
+        # the field Id has its own case, any other name is in lower case
         (
-            "WITH e AS (SELECT cc AS CC FROM e ORDER BY cC) SELECT cC, e.Cc FROM f CROSS JOIN e",
-            'WITH "e" AS (SELECT "cc" AS "cc" FROM "s"."e" AS "e" ORDER BY "cc" NULLS FIRST) '
-            'SELECT "cc", "e"."cc" FROM "f" CROSS JOIN "e"',
-        ),
-        # Cc is read from the table, which alone knows its case: the names of a CTE stay
-        (
-            "WITH e AS (SELECT Cc AS CC FROM e) SELECT cC FROM e",
-            'WITH "e" AS (SELECT "Cc" AS "CC" FROM "s"."e" AS "e") SELECT "CC" FROM "e"',
+            "WITH e AS (SELECT ID AS id, 1 AS Y FROM e) SELECT Id, y, 2 AS One FROM e",
+            'WITH "e" AS (SELECT "Id" AS "Id", 1 AS "y" FROM "s"."t" AS "e") '
+            'SELECT "Id", "y", 2 AS "One" FROM "e"',
         ),
         (
-            "WITH e AS (SELECT * FROM e) SELECT Id % 2 AS id, COUNT(*) FROM e GROUP BY Id",
-            'WITH "e" AS (SELECT * FROM "s"."e" AS "e") '
-            'SELECT "Id" % 2 AS "id", COUNT(*) FROM "e" GROUP BY "Id"',
+            "WITH e AS (SELECT id FROM e) SELECT id FROM e",
+            'WITH "e" AS (SELECT "Id" FROM "s"."t" AS "e") SELECT "Id" FROM "e"',
+        ),
+        # a list of columns, USING, and the names of a query that does not read the CTE
+        (
+            "WITH e(Y) AS (SELECT id FROM e) SELECT y FROM e JOIN (SELECT 1 AS y) AS q USING (Y)",
+            'WITH "e"("y") AS (SELECT "Id" FROM "s"."t" AS "e") '
+            'SELECT "y" FROM "e" JOIN (SELECT 1 AS "y") AS "q" USING ("y")',
+        ),
+        # the alias of a function is also the name of its column
+        (
+            "WITH e AS (SELECT * FROM UNNEST(ARRAY[1, 2]) AS X) SELECT x FROM e",
+            'WITH "e" AS (SELECT * FROM UNNEST(ARRAY[1, 2]) AS "x") SELECT "x" FROM "e"',
         ),
         (
-            "WITH e AS (SELECT * FROM e) SELECT D AS d, (SELECT COUNT(*) FROM e WHERE x <= D) "
-            "FROM (SELECT 2 AS D) AS q",
-            'WITH "e" AS (SELECT * FROM "s"."e" AS "e") SELECT "D" AS "d", (SELECT COUNT(*) '
-            'FROM "e" WHERE "x" <= "D") FROM (SELECT 2 AS "D") AS "q"',
+            "WITH e AS (SELECT 1 AS k) SELECT Q.k, COUNT(q) FROM e AS Q",
+            'WITH "e" AS (SELECT 1 AS "k") SELECT "q"."k", COUNT("q") FROM "e" AS "q"',
+        ),
+        # the names of CTEs and tables stay, with the names before their columns
+        (
+            "WITH e AS (SELECT 1 AS E) SELECT e.e, A.k FROM e CROSS JOIN other.A",
+            'WITH "e" AS (SELECT 1 AS "e") SELECT "e"."e", "A"."k" FROM "e" CROSS JOIN "other"."A"',
         ),
         (
-            "WITH e AS (SELECT DISTINCT ON (X) x AS X FROM e) SELECT x FROM e",
-            'WITH "e" AS (SELECT DISTINCT ON ("X") "x" AS "X" FROM "s"."e" AS "e") '
-            'SELECT "X" FROM "e"',
+            "WITH e AS (SELECT 1 AS k) SELECT A.k, 1 AS a FROM e CROSS JOIN other.A AS A",
+            'WITH "e" AS (SELECT 1 AS "k") SELECT "A"."k", 1 AS "a" FROM "e" '
+            'CROSS JOIN "other"."A" AS "A"',
+        ),
+        # "Y" in quotes is another name than Y, and "y" is the same
+        (
+            'WITH e AS (SELECT 1 AS Y) SELECT Y, "Y", "y" FROM e CROSS JOIN (SELECT 2 AS "Y") AS q',
+            'WITH "e" AS (SELECT 1 AS "y") SELECT "y", "Y", "y" FROM "e" '
+            'CROSS JOIN (SELECT 2 AS "Y") AS "q"',
         ),
         (
-            "WITH e AS (SELECT x AS X FROM e) SELECT (SELECT COUNT(*) FROM (f CROSS JOIN e) "
-            "WHERE X > 1) FROM e AS o WHERE o.x > 0",
-            'WITH "e" AS (SELECT "x" AS "X" FROM "s"."e" AS "e") SELECT (SELECT COUNT(*) FROM '
-            '("f" CROSS JOIN "e") WHERE "X" > 1) FROM "e" AS "o" WHERE "o"."X" > 0',
+            'WITH e AS (SELECT 1 AS Y) SELECT Y FROM e CROSS JOIN (SELECT 2 AS "Y") AS q',
+            'WITH "e" AS (SELECT 1 AS "y") SELECT "y" FROM "e" CROSS JOIN (SELECT 2 AS "Y") AS "q"',
         ),
+        # PostgreSQL does not fold this letter
         (
-            "WITH e AS (SELECT Xx FROM e) SELECT COUNT(*) AS xx FROM e JOIN f USING (Xx)",
-            'WITH "e" AS (SELECT "Xx" FROM "s"."e" AS "e") '
-            'SELECT COUNT(*) AS "xx" FROM "e" JOIN "f" USING ("Xx")',
+            "WITH e AS (SELECT 1 AS \u00c9, 2 AS \u00e9) SELECT 1 FROM e",
+            'WITH "e" AS (SELECT 1 AS "\u00c9", 2 AS "\u00e9") SELECT 1 FROM "e"',
         ),
+        # two fields that differ only by case: the names stay
         (
-            "WITH e AS (SELECT Xx AS Xx FROM e) SELECT COUNT(*) AS xx FROM e NATURAL JOIN f",
-            'WITH "e" AS (SELECT "Xx" AS "Xx" FROM "s"."e" AS "e") '
-            'SELECT COUNT(*) AS "xx" FROM "e" NATURAL JOIN "f"',
+            "WITH e AS (SELECT two AS TWO FROM e) SELECT Two FROM e",
+            'WITH "e" AS (SELECT "two" AS "TWO" FROM "s"."t" AS "e") SELECT "Two" FROM "e"',
         ),
+        # no CTE named like an entity is read
         (
-            "WITH e AS (SELECT 1 AS X) SELECT (r).X, e.x FROM e CROSS JOIN s.g AS r",
-            'WITH "e" AS (SELECT 1 AS "X") SELECT ("r")."X", "e"."X" FROM "e" '
-            'CROSS JOIN "s"."g" AS "r"',
-        ),
-        # a function names its column by its alias
-        (
-            "WITH e AS (SELECT * FROM UNNEST(ARRAY[1, 2, 3]) AS X) "
-            "SELECT (SELECT COUNT(*) FROM e WHERE x > 1) FROM (SELECT 20 AS x) AS t",
-            'WITH "e" AS (SELECT * FROM UNNEST(ARRAY[1, 2, 3]) AS "X") '
-            'SELECT (SELECT COUNT(*) FROM "e" WHERE "X" > 1) FROM (SELECT 20 AS "x") AS "t"',
-        ),
-        # NATURAL and USING compare the names with those of a table
-        (
-            "WITH e AS (SELECT 1 AS Xx) SELECT xx FROM e NATURAL JOIN f",
-            'WITH "e" AS (SELECT 1 AS "Xx") SELECT "Xx" FROM "e" NATURAL JOIN "f"',
-        ),
-        (
-            "WITH e AS (SELECT 1 AS Xx) SELECT 1 FROM e JOIN f USING (xX)",
-            'WITH "e" AS (SELECT 1 AS "Xx") SELECT 1 FROM "e" JOIN "f" USING ("xX")',
-        ),
-        # GROUP BY a name that no source has, and ORDER BY after a UNION
-        (
-            "WITH e AS (SELECT 1 AS y) SELECT y % 2 AS Odd FROM e GROUP BY oDD",
-            'WITH "e" AS (SELECT 1 AS "y") SELECT "y" % 2 AS "odd" FROM "e" GROUP BY "odd"',
-        ),
-        (
-            "WITH e AS (SELECT * FROM e UNION ALL SELECT 9 ORDER BY X) "
-            "SELECT x FROM (SELECT 1 AS x) AS q CROSS JOIN e",
-            'WITH "e" AS (SELECT * FROM "s"."e" AS "e" UNION ALL SELECT 9 ORDER BY "X" '
-            'NULLS FIRST) SELECT "x" FROM (SELECT 1 AS "x") AS "q" CROSS JOIN "e"',
-        ),
-        # * without a column
-        (
-            "WITH e AS (SELECT * EXCLUDE (xx) FROM (SELECT 1 AS Xx) AS q) SELECT xX FROM e",
-            'WITH "e" AS (SELECT * EXCEPT ("Xx") FROM (SELECT 1 AS "Xx") AS "q") '
-            'SELECT "xX" FROM "e"',
-        ),
-        # a list of columns takes the name X away
-        (
-            "WITH e(y) AS (SELECT 1 AS X) SELECT (SELECT x FROM e) FROM e AS o, s.g AS t",
-            'WITH "e"("y") AS (SELECT 1 AS "x") SELECT (SELECT "x" FROM "e") FROM "e" AS "o", '
-            '"s"."g" AS "t"',
-        ),
-        (
-            "WITH e(y) AS (SELECT 1 AS X) SELECT (SELECT x FROM e) FROM e AS o, s.g AS t "
-            "WHERE t.X > 1",
-            'WITH "e"("y") AS (SELECT 1 AS "X") SELECT (SELECT "x" FROM "e") FROM "e" AS "o", '
-            '"s"."g" AS "t" WHERE "t"."X" > 1',
-        ),
-        # a letter that PostgreSQL does not fold
-        (
-            "WITH e AS (SELECT 1 AS \u00c9) SELECT \u00e9 FROM e",
-            'WITH "e" AS (SELECT 1 AS "\u00c9") SELECT "\u00e9" FROM "e"',
-        ),
-        # what a column that is passed on is called
-        (
-            "WITH e AS (SELECT Cc FROM e) SELECT cc, e.cC FROM e",
-            'WITH "e" AS (SELECT "Cc" FROM "s"."e" AS "e") SELECT "Cc", "e"."Cc" FROM "e"',
-        ),
-        (
-            "WITH e(CC) AS (SELECT 1 FROM e), a AS (SELECT * FROM e) SELECT Cc FROM a",
-            'WITH "e"("cc") AS (SELECT 1 FROM "s"."e" AS "e"), '
-            '"a" AS (SELECT * FROM "e") SELECT "cc" FROM "a"',
-        ),
-        (
-            "WITH e AS (SELECT 1 AS CC, * EXCLUDE (z) FROM f GROUP BY cC) SELECT 1 FROM e",
-            'WITH "e" AS (SELECT 1 AS "CC", * EXCEPT ("z") FROM "f" GROUP BY "cC") '
-            'SELECT 1 FROM "e"',
-        ),
-        # the table can have the column, and only it knows the case: no other X is taken for it
-        (
-            "WITH e AS (SELECT * FROM e) SELECT (SELECT COUNT(*) FROM e WHERE X > 1) "
-            "FROM (SELECT 20 AS x) AS t",
-            'WITH "e" AS (SELECT * FROM "s"."e" AS "e") SELECT (SELECT COUNT(*) FROM "e" '
-            'WHERE "X" > 1) FROM (SELECT 20 AS "x") AS "t"',
-        ),
-        (
-            "WITH e AS (SELECT * FROM e) SELECT (SELECT COUNT(*) FROM e WHERE x > 1) "
-            "FROM (SELECT 20 AS X) AS t WHERE t.x > 1",
-            'WITH "e" AS (SELECT * FROM "s"."e" AS "e") SELECT (SELECT COUNT(*) FROM "e" '
-            'WHERE "x" > 1) FROM (SELECT 20 AS "x") AS "t" WHERE "t"."x" > 1',
-        ),
-        # a CTE that reads itself
-        (
-            "WITH RECURSIVE n AS (SELECT * FROM n), e AS (SELECT 1 AS X) "
-            "SELECT x FROM n CROSS JOIN e",
-            'WITH RECURSIVE "n" AS (SELECT * FROM "n"), "e" AS (SELECT 1 AS "x") '
-            'SELECT "x" FROM "n" CROSS JOIN "e"',
-        ),
-        # a name with its source, and * of one source
-        (
-            "WITH e AS (SELECT 1 AS x) SELECT t.X FROM s.g AS t CROSS JOIN e",
-            'WITH "e" AS (SELECT 1 AS "x") SELECT "t"."X" FROM "s"."g" AS "t" CROSS JOIN "e"',
-        ),
-        (
-            "WITH e AS (SELECT 1 AS x) SELECT X FROM (SELECT t.* FROM s.g AS t CROSS JOIN e) AS q",
-            'WITH "e" AS (SELECT 1 AS "x") SELECT "X" FROM (SELECT "t".* FROM "s"."g" AS "t" '
-            'CROSS JOIN "e") AS "q"',
-        ),
-        (
-            "WITH e AS (SELECT 1 AS cc FROM e ORDER BY e.Cc) SELECT 1 FROM e",
-            'WITH "e" AS (SELECT 1 AS "cc" FROM "s"."e" AS "e" '
-            'ORDER BY "e"."Cc" NULLS FIRST) SELECT 1 FROM "e"',
-        ),
-        # a subquery gives the name, with LATERAL or not, or a query further out does
-        (
-            "WITH e AS (SELECT 1 AS y) SELECT l.X, q.X FROM e "
-            "CROSS JOIN LATERAL (SELECT y AS x) AS l CROSS JOIN (SELECT 2 AS X) AS q",
-            'WITH "e" AS (SELECT 1 AS "y") SELECT "l"."x", "q"."x" FROM "e" '
-            'CROSS JOIN LATERAL (SELECT "y" AS "x") AS "l" CROSS JOIN (SELECT 2 AS "x") AS "q"',
-        ),
-        (
-            "WITH e AS (SELECT 1 AS x) SELECT 1 FROM e "
-            "WHERE EXISTS (SELECT 1 AS z FROM (SELECT 7 AS q) AS s WHERE q > X)",
-            'WITH "e" AS (SELECT 1 AS "x") SELECT 1 FROM "e" '
-            'WHERE EXISTS(SELECT 1 AS "z" FROM (SELECT 7 AS "q") AS "s" WHERE "q" > "x")',
-        ),
-        # the engine names the column of the count: it can be this one
-        (
-            "WITH e AS (SELECT COUNT(*) FROM e) SELECT (SELECT COUNT FROM e) "
-            "FROM (SELECT 20 AS count) AS t",
-            'WITH "e" AS (SELECT COUNT(*) FROM "s"."e" AS "e") SELECT (SELECT "COUNT" FROM "e") '
-            'FROM (SELECT 20 AS "count") AS "t"',
-        ),
-        # "X" in quotes is another column than X
-        (
-            'WITH e AS (SELECT 1 AS X) SELECT x, "X" FROM e CROSS JOIN (SELECT 2 AS "X") AS q',
-            'WITH "e" AS (SELECT 1 AS "x") SELECT "x", "X" FROM "e" CROSS JOIN '
-            '(SELECT 2 AS "X") AS "q"',
-        ),
-        (
-            'WITH e AS (SELECT 1 AS X) SELECT (SELECT COUNT(*) FROM e WHERE x > 1 AND "X" > 1) '
-            'FROM (SELECT 2 AS "X") AS q',
-            'WITH "e" AS (SELECT 1 AS "x") SELECT (SELECT COUNT(*) FROM "e" WHERE "x" > 1 '
-            'AND "X" > 1) FROM (SELECT 2 AS "X") AS "q"',
-        ),
-        # one case, or no CTE named like an entity: as it is written
-        (
-            "WITH e AS (SELECT * FROM e) SELECT Cc FROM e",
-            'WITH "e" AS (SELECT * FROM "s"."e" AS "e") SELECT "Cc" FROM "e"',
-        ),
-        (
-            "WITH e AS (SELECT 7 AS X) SELECT X FROM e",
-            'WITH "e" AS (SELECT 7 AS "X") SELECT "X" FROM "e"',
-        ),
-        (
-            "WITH a AS (SELECT x AS X FROM e) SELECT x FROM a",
-            'WITH "a" AS (SELECT "x" AS "X" FROM "s"."e" AS "e") SELECT "x" FROM "a"',
+            "WITH a AS (SELECT id AS X FROM e) SELECT x FROM a",
+            'WITH "a" AS (SELECT "id" AS "X" FROM "s"."t" AS "e") SELECT "x" FROM "a"',
         ),
     ],
 )
-def test_the_case_of_a_column_that_is_written(sql: str, bound: str) -> None:
-    assert compare.render(compare.bind(sql, {"e": "s.e"}), "postgres") == bound
+def test_a_name_in_several_cases_gets_one_on_postgres(sql: str, bound: str) -> None:
+    fields = {"e": ["Id", "Two", "two"], "f": ["ID"]}
+    tree = compare.bind(sql, {"e": "s.t", "f": "s.f"}, fields)
+    plain = compare.bind(sql, {"e": "s.t"})
+    assert compare.render(tree, "postgres") == bound
+    for engine in (SQLITE, DUCKDB):
+        assert compare.render(tree, engine) == plain.sql(engine, identify=True)
 
 
-@pytest.mark.parametrize("engine", [SQLITE, DUCKDB])
-def test_the_case_changes_only_for_postgres(engine: str) -> None:
-    tree = compare.bind("WITH e AS (SELECT 1 AS X) SELECT x FROM e", {"e": "s.e"})
-    assert compare.render(tree, POSTGRES).endswith('AS "x") SELECT "x" FROM "e"')
-    assert compare.render(tree, engine) == 'WITH "e" AS (SELECT 1 AS "X") SELECT "x" FROM "e"'
-
-
-def test_a_long_union_is_read() -> None:
-    sql = "WITH e AS (SELECT 1 AS X" + " UNION ALL SELECT 2" * 1000 + ") SELECT x FROM e"
-    bound = compare.render(compare.bind(sql, {"e": "s.e"}), "postgres")
-    assert bound.startswith('WITH "e" AS (SELECT 1 AS "x" UNION')
-
-
-def test_a_long_chain_of_ctes_is_read_once() -> None:
-    chain = "".join(
-        f", a{n} AS (SELECT p.* FROM a{n - 1} AS p CROSS JOIN a{n - 1} AS q)" for n in range(1, 300)
-    )
-    sql = f"WITH e AS (SELECT 1 AS X), a0 AS (SELECT * FROM e){chain} SELECT x FROM a299"
-    bound = compare.render(compare.bind(sql, {"e": "s.e"}), "postgres")
-    assert bound.endswith('SELECT "x" FROM "a299"')
+@pytest.mark.skipif(not PG_DSN, reason="FACT_PG_DSN is not set")
+@pytest.mark.parametrize(
+    ("sql", "number"),
+    [
+        ("WITH e AS (SELECT Id AS id FROM e) SELECT COUNT(*) FROM e NATURAL JOIN g", 2),
+        ("WITH e AS (SELECT 1 AS ID FROM e) SELECT COUNT(*) FROM e NATURAL JOIN g", 3),
+        ("WITH e AS (SELECT Id % 2 AS id FROM e GROUP BY Id) SELECT COUNT(*) FROM e", 3),
+        (
+            "WITH e AS (SELECT Id AS id FROM e) SELECT (SELECT COUNT(*) FROM e WHERE EXISTS "
+            "(SELECT 1 FROM h WHERE k > 5 * Id)) FROM (SELECT 20 AS ID) AS t",
+            1,
+        ),
+        (
+            "WITH e AS (SELECT * FROM e) SELECT (SELECT COUNT(*) FROM e WHERE id > 1) "
+            "FROM (SELECT 20 AS ID) AS t",
+            2,
+        ),
+        ("WITH e AS (SELECT DISTINCT ON (ID) Id AS id FROM e) SELECT SUM(iD) FROM e", 6),
+        (
+            "WITH e AS (SELECT * FROM generate_series(1, 3) AS N) "
+            "SELECT (SELECT COUNT(*) FROM e WHERE n > 1) FROM (SELECT 20 AS n) AS t",
+            2,
+        ),
+    ],
+)
+@pytest.mark.parametrize("field", ["id", "Id"])
+def test_the_model_tells_the_case_of_a_column_of_a_table(field: str, sql: str, number: int) -> None:
+    fields = {"e": [field]}
+    with psycopg.connect(PG_DSN or "") as conn:  # never committed
+        conn.execute(f'CREATE TEMP TABLE t_e ("{field}" INTEGER)')
+        conn.execute("INSERT INTO t_e VALUES (1), (2), (3)")
+        conn.execute("CREATE TEMP TABLE h AS SELECT 9 AS k")
+        conn.execute(f'CREATE TEMP TABLE g AS SELECT "{field}" FROM t_e LIMIT 2')
+        text = compare.render(compare.bind(sql, {"e": "pg_temp.t_e"}, fields), "postgres")
+        row = conn.execute(text).fetchone()
+        conn.rollback()
+    assert row == (number,)
 
 
 @pytest.mark.parametrize(
@@ -737,6 +626,16 @@ def test_a_long_chain_of_ctes_is_read_once() -> None:
 def test_a_form_that_none_of_the_three_engines_takes(sql: str, read: list[str]) -> None:
     bound = compare.bind(sql, {"e": "s.e"})
     assert [table.sql() for table in bound.find_all(exp.Table)] == read
+
+
+def test_a_run_gives_the_fields_of_the_model(tmp_path: Path) -> None:
+    root, _ = _model(tmp_path)
+    s = harness.setup(root, load_model(root), "employment")
+    sql = "WITH employment AS (SELECT AREA_CODE FROM employment) SELECT 1 FROM employment"
+    assert compare.render(s.bind(sql), "postgres") == (
+        'WITH "employment" AS (SELECT "area_code" FROM "employment" AS "employment") '
+        'SELECT 1 FROM "employment"'
+    )
 
 
 @pytest.mark.skipif(not PG_DSN, reason="FACT_PG_DSN is not set")

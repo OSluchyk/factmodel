@@ -181,7 +181,7 @@ def consumer_source(root: Path, s: harness.Setup, dialect: str) -> Source:
     def answer(ask: Ask) -> Answer:
         try:
             sql = fn(dict(by_id[ask.item].request), s.layer)
-            return Answer(compare.render(compare.bind(sql, s.tables), dialect))
+            return Answer(compare.render(s.bind(sql), dialect))
         except Exception:  # a consumer that cannot answer gives no SQL
             return Answer(None)
 
@@ -294,7 +294,7 @@ def _reference(item: CorpusItem, s: harness.Setup, model: Model, url: str, diale
     if item.mode == "same_count":
         return "the item compares counts only, which does not prove an answer (D-021)"
     try:
-        tree = compare.bind(item.reference, s.tables)
+        tree = s.bind(item.reference)
         rows = harness._fetch(url, compare.render(tree, dialect))
     except Exception:  # SQL sqlglot cannot parse
         rows = None

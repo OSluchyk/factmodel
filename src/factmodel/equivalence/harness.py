@@ -15,6 +15,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from sqlglot import exp
+
 from factmodel import vocabulary
 from factmodel.adapters.sql import engine_of
 from factmodel.core import fan_out
@@ -403,7 +405,11 @@ class Setup:
     consumer: Consumer
     items: list[CorpusItem]
     tables: dict[str, str]
+    fields: dict[str, list[str]]
     corpus: Path
+
+    def bind(self, sql: str) -> exp.Expr:
+        return compare.bind(sql, self.tables, self.fields)
 
 
 def setup(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -> Setup:
@@ -423,7 +429,8 @@ def setup(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -
         if item.entity not in model.entities:
             raise EquivalenceError(f"layer {layer_id!r}: entity {item.entity!r} not found")
     tables = {e.entity: model.entities[e.entity].physical_name for e in layer.entities}
-    return Setup(layer, layer_dir, consumer, read_corpus(corpus), tables, corpus)
+    fields = {entity: [f.name for f in model.entities[entity].fields] for entity in tables}
+    return Setup(layer, layer_dir, consumer, read_corpus(corpus), tables, fields, corpus)
 
 
 def compares_rows(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -> bool:
@@ -737,7 +744,7 @@ def _reference_read(item: CorpusItem, s: Setup, url: str, dialect: str) -> bool 
     """Run the reference alone, to learn whether it read a row. None when it does not run,
     for any reason: this is for the record, and no run fails on it."""
     try:
-        tree = compare.bind(item.reference, s.tables)
+        tree = s.bind(item.reference)
         rows = _fetch(url, compare.render(tree, dialect))
         return None if rows is None else compare.holds_a_value(rows, compare.count_columns(tree))
     except Exception:  # SQL that does not parse, an address no driver loads
@@ -752,8 +759,8 @@ def _one(fn: Compile, item: CorpusItem, s: Setup, url: str, dialect: str) -> Ite
         if item.mode == "same_predicate":
             same = compare.normalise(sql) == compare.normalise(item.reference)
             return ItemResult(item.id, item.mode, "pass" if same else "fail", "predicate")
-        mine = compare.render(compare.bind(sql, s.tables), dialect)
-        tree = compare.bind(item.reference, s.tables)
+        mine = compare.render(s.bind(sql), dialect)
+        tree = s.bind(item.reference)
         theirs = compare.render(tree, dialect)
     except Exception:  # SQL sqlglot cannot parse
         return ItemResult(item.id, item.mode, "error", "SQL does not parse")
@@ -829,8 +836,8 @@ def _no_result(fn: Compile, item: CorpusItem, s: Setup) -> str:
     try:
         sql = _compile(fn, item, s.layer)
         if sql is not None:
-            compare.bind(sql, s.tables)
-            compare.bind(item.reference, s.tables)
+            s.bind(sql)
+            s.bind(item.reference)
     except Exception:  # SQL sqlglot cannot parse
         return "SQL does not parse"
     return "no result"
@@ -1206,7 +1213,7 @@ def script(
     for item in s.items:
         parsed = True
         try:
-            values = compare.value_query(compare.bind(item.reference, s.tables))
+            values = compare.value_query(s.bind(item.reference))
         except Exception:  # SQL sqlglot cannot parse
             parsed = False
             lines.append(f"# {item.id}: the reference does not parse")
@@ -1223,9 +1230,7 @@ def script(
             continue  # said above; fact equivalence run --results reads the item as an error
         try:
             query = compare.render(
-                compare.count_query(
-                    compare.bind(sql, s.tables), compare.bind(item.reference, s.tables)
-                ),
+                compare.count_query(s.bind(sql), s.bind(item.reference)),
                 dialect,
             )
         except Exception:  # SQL sqlglot cannot parse

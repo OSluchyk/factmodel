@@ -83,12 +83,14 @@ def _near_ctes(tree: exp.Expr, tables: Mapping[str, str], read: set[str]) -> boo
     )
 
 
-def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
+def bind(
+    sql: str, tables: Mapping[str, str], fields: Mapping[str, Iterable[str]] | None = None
+) -> exp.Expr:
     """Parse neutral SQL and replace each table named by an entity id with its physical name. A
     name that the query gives to a CTE stays as it is written where it means that CTE. In a query
     with a name that is not decided (``_names_a_cte``, ``_near_ctes``) each one is replaced.
-    Where a CTE is read by such a name, ``render`` finds its columns in another case too
-    (``column_case``)."""
+    Where a CTE is read by such a name, a name in several cases gets one on PostgreSQL
+    (``column_case``), for which ``fields`` holds the names of the fields of each entity."""
     tree = sqlglot.parse_one(sql)
     named = [
         table
@@ -96,10 +98,8 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
         if table.name in tables and table.args.get("db") is None
     ]
     of_ctes = [_names_a_cte(table) for table in named]
-    undecided = None in of_ctes or _near_ctes(tree, tables, {table.name for table in named})
-    if not undecided and any(of_ctes):
-        entities = {id(t) for t, of_a_cte in zip(named, of_ctes, strict=True) if not of_a_cte}
-        column_case.mark(tree, lambda t: None if id(t) in entities else cte_of(t))
+    read = {table.name for table in named}
+    undecided = None in of_ctes or _near_ctes(tree, tables, read)
     for table, of_a_cte in zip(named, of_ctes, strict=True):
         if of_a_cte and not undecided:
             continue
@@ -114,6 +114,8 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
         if not table.alias:
             # columns stay qualified by the entity id the consumer wrote
             table.set("alias", exp.TableAlias(this=exp.to_identifier(entity)))
+    if not undecided and any(of_ctes):
+        column_case.mark(tree, [name for e in read for name in (fields or {}).get(e, ())])
     return tree
 
 

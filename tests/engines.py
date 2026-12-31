@@ -214,9 +214,8 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
     is committed on PostgreSQL, and SQLite and DuckDB are in memory. The statements of ``setup``
     run first on that connection; one that fails is an error of the test and not a result. A
     statement that has no rows to return, such as an ``INSERT``, gives none, also on DuckDB, whose
-    driver returns the number of rows it changed. ``real`` is false for a
-    page: a ``REAL`` of 4 bytes has no written form there, and PostgreSQL is asked to refuse a text
-    of two statements."""
+    driver returns the number of rows it changed. ``real`` is false for a page: a ``REAL`` of 4
+    bytes has no written form there, and PostgreSQL is asked to refuse a text of two statements."""
     connection: Any
     if engine == SQLITE:
         connection = sqlite3.connect(":memory:", isolation_level=None)

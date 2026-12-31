@@ -72,6 +72,9 @@ STRICT = [
     f"{BY_HOLDER} AND (seat.info::card).issued > 1",
     f"{BY_HOLDER} AND (seat.info::public.card).issued > 1",
     f"{BY_HOLDER} AND 'card'.upper() = 'CARD'",
+    f"{BY_HOLDER} AND main.card(seat.kind) = 7",
+    f"{BY_HOLDER} AND {{x: seat.kind}}.x = 7 AND {{card: seat.kind}}.card = 7",
+    f"{BY_HOLDER} AND MAP{{'k': seat.kind, 'n': 1}}['k'] = 7 AND MAP{{7: seat.kind}}[7] = 7",
     f".5 < seat.kind AND {BY_HOLDER} AND seat.kind <> 'card'",
     f"{BY_HOLDER} AND seat.5 = 1 AND seat.kind>.5 AND card.fee IN (.5,.7)",
 ]
@@ -127,6 +130,12 @@ NOT_STRICT = [
     # the parser drops the name of an end
     f"{BY_HOLDER} AND MAP{{seat.kind: 1}}[7] = 1",
     f"{BY_HOLDER} AND {{'a': 1}}.a = 1 AND (seat.until IS NULL OR @card.issued = 10)",
+    f'{BY_HOLDER} AND (seat.until IS NULL OR @"card".issued = 10)',
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{(card).issued: 1}} = MAP{{10: 1}})",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{card['issued'].abs(): 1}} = MAP{{10: 1}})",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR map {{card['issued']: 1}} = MAP{{10: 1}})",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{issued: 1}} = MAP{{10: 1}})",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > main.CARD.pct(90))",
     # a schema with the name of an end
     f"{BY_HOLDER} AND card.f(seat.until) = 7",
     f"{BY_HOLDER} AND CAST(seat.kind AS card.t) = 7",
@@ -166,6 +175,7 @@ def test_every_other_join_is_not(text: str) -> None:
         (f"{TO_SEAT} AND main.abs(seat.kind) = 7", True),
         (f"{TO_SEAT} AND (seat.card).level > 1", True),
         (f"{TO_SEAT} AND (seat.info).flag", True),
+        (f"{TO_SEAT} AND seat.kind = ABS(7)", True),
         (f"{TO_SEAT} AND main.is_open(seat.kind)", False),
         (f"{TO_SEAT} AND NOT main.is_open(seat.kind)", False),
         (f"{TO_SEAT} AND is_open(seat.kind)", False),

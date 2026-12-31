@@ -275,8 +275,7 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
     """Whether a join is known to give no partner to a source row without a value in a field it
     compares (D-080): each condition that reads both ends is one comparison, by ``=``, ``<>``,
     ``!=``, ``<``, ``<=``, ``>`` or ``>=``, of a field with a field. A condition of one end may
-    have any form, as long as the parser keeps each name of an end before a point in it; a
-    function whose schema has the name of an end counts as that end. False for every other
+    have any form in which the parser loses no name (``_drops_a_name``). False for every other
     join, for one that compares nothing and for a text that does not read. ``fields`` holds the
     fields of both ends, as (entity, field address)."""
     try:
@@ -295,7 +294,7 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
             if source == target:
                 sides = _comparison(part)
                 if isinstance(sides, exp.Dot) and isinstance(sides.expression, exp.Func):
-                    return False  # ``main.f(a.x)`` alone: the schema is no side
+                    return False  # a call alone: what stands before the point is no side
                 both = all(_ends(side, ends) for side in (sides.this, sides.expression))
             else:
                 both = ends <= _ends(part, ends)
@@ -337,17 +336,31 @@ def _is_variable(name: exp.Expr) -> bool:
 
 
 def _drops_a_name(text: str, tree: exp.Expr, ends: set[str]) -> bool:
-    """Whether the text names an end before a point and the tree does not, as in the key of a
-    map: of ``MAP{card.x: 1}`` the parser keeps ``x`` alone."""
-    kept = {name.meta.get("start") for name in tree.find_all(exp.Identifier)}
+    """Whether the parser loses what a text reads: the name of an end before a point, or the
+    key of a map that is no literal. It takes a map for a struct, whose keys are plain names:
+    of ``MAP{card.x: 1}`` it keeps the word ``x``, and so does the probe."""
+    names = list(tree.find_all(exp.Identifier))
+    kept = {n.meta.get("start") for n in names if isinstance(n.parent, exp.Column | exp.Dot)}
     tokens = sqlglot.tokenize(text)
-    return any(
+    if any(
         token.text.lower() in ends
         and token.token_type != TokenType.STRING
         and after.token_type == TokenType.DOT
         and token.start not in kept
         for token, after in pairwise(tokens)
-    )
+    ):
+        return True
+    if not any(a.text.lower() == "map" and b.text == "{" for a, b in pairwise(tokens)):
+        return False
+    literals = {
+        key.text
+        for before, key, after in zip(tokens, tokens[1:], tokens[2:], strict=False)
+        if before.text in ("{", ",")
+        and key.token_type in (TokenType.STRING, TokenType.NUMBER)
+        and after.token_type == TokenType.COLON
+    }
+    keys = {n.name for n in names if isinstance(n.parent, exp.PropertyEQ) and n.arg_key == "this"}
+    return not keys <= literals
 
 
 def _is_field(node: exp.Expr) -> bool:

@@ -65,11 +65,11 @@ CATALOGUE = {"format_type", "get_block_size", "pg_get_constraintdef", "pg_get_vi
 
 def outside(sql: str, engine: str, tables: Set[str]) -> list[str]:
     """What the statement, as SQLite or DuckDB runs it, reads that is neither a CTE of it nor one
-    of the tables: another table, a system table, a file, a function in the place of a table, the
-    columns of a table by DESCRIBE or SUMMARIZE, or one of ``CATALOGUE``. A name whose CTE is not
-    known to be seen from there is outside too. Not seen is a function that says something of the
-    engine or the session, such as its version, its clock, a setting or ``current_database``, or
-    of a column, such as ``stats``."""
+    of the tables: another table, a system table, a file, a function in the place of a table, or
+    one of ``CATALOGUE``; also any DESCRIBE or SUMMARIZE. A name whose CTE is not known to be seen
+    from there is outside too. Not seen is a function that says something of the engine or the
+    session, such as its version, its clock, a setting or ``current_database``, or of a column,
+    such as ``stats``."""
     known = {_parts(table.split(".")) for table in tables}
     try:
         tree = sqlglot.parse_one(sql, dialect=engine)

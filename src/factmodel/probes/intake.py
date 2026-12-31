@@ -42,6 +42,7 @@ import io
 import json
 import math
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -359,13 +360,15 @@ _Representer.add_representer(str, _text)
 
 
 def _dump(doc: Any, yaml: YAML | None = None, wide: bool = False) -> str:
-    """``wide`` keeps a long value on its line: a probe fingerprint is one word."""
+    """``wide`` keeps each text on one line, at any length: a probe fingerprint is one word, and
+    where ruamel.yaml breaks a line after an escape in double quotes, the text can read back with
+    a space more (issue #319)."""
     if yaml is None:
         yaml = YAML(typ="safe", pure=True)
         yaml.Representer = _Representer
         yaml.default_flow_style = False
         if wide:
-            yaml.width = 4096
+            yaml.width = sys.maxsize
         yaml.sort_base_mapping_type_on_output = False  # type: ignore[assignment]
     buf = io.StringIO()
     yaml.dump(doc, buf)

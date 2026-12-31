@@ -165,6 +165,15 @@
   result: {sqlite: "2", postgres: "2", duckdb: "2"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
 
+- name: text-joined-to-greatest-of-one
+  kind: query
+  about: >-
+    A text joined to GREATEST of one argument; sqlglot writes the argument alone for SQLite, which
+    reads the join first.
+  sql: "SELECT q.s || GREATEST(q.i + 1) FROM (SELECT 'abc' AS s, 2 AS i) AS q"
+  result: {sqlite: "'abc3'", postgres: "'abc3'", duckdb: "'abc3'"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
 - name: literal-that-looks-like-a-field
   kind: query
   about: "A quoted text that looks like a qualified field; it was rewritten as if it were one."

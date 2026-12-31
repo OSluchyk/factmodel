@@ -59,6 +59,7 @@ JOINED: dict[str, tuple[str, Any]] = {
     "concat of one in concat": (_select("CONCAT(CONCAT(item.i + 1), item.s)"), "3abc"),
     "concat of one, twice": (_select("item.s || CONCAT(CONCAT(item.i + 1))"), "abc3"),
     "greatest of one": (_select("item.s || GREATEST(item.i + 1)"), "abc3"),
+    "greatest of one, a comment": (_select("item.s || GREATEST(item.i + 1) /* c */"), "abc3"),
     "least of one in concat": (_select("CONCAT(LEAST(item.i * 2), item.s)"), "4abc"),
     "a join in an operand": (_select("item.s || LENGTH(item.s || item.i + 1) * 2"), "abc8"),
 }
@@ -80,6 +81,7 @@ CONTROLS: dict[str, tuple[str, Any]] = {
     "concat_ws in a join": (_select("item.s || CONCAT_WS('-', item.i + 1, item.t)"), "abc3-7"),
     "concat of one": (_select("CONCAT(item.s)"), "abc"),
     "concat of one operation": (_select("CONCAT(item.i + 1)"), 3),
+    "function without an argument": (_select("LENGTH(item.s || CURRENT_DATE)"), 13),
     "greatest of two": (_select("item.s || GREATEST(item.i + 1, item.i)"), "abc3"),
 }
 

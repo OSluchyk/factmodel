@@ -130,8 +130,8 @@ LOOSER_THAN_JOIN_ON_SQLITE = (
 
 
 def _as_written_for_sqlite(node: exp.Expr) -> exp.Expr:
-    """The argument of a function that sqlglot writes for SQLite as that argument alone, such as
-    ``CONCAT``, ``GREATEST`` or ``LEAST`` of one argument; any other expression as it is."""
+    """The argument of a function with one argument that sqlglot writes for SQLite as that argument
+    alone, such as ``CONCAT``, ``GREATEST`` or ``LEAST``; any other expression as it is."""
 
     def text(part: exp.Expr) -> str:
         return part.sql(dialect="sqlite", comments=False, unsupported_level=ErrorLevel.IGNORE)

@@ -65,7 +65,6 @@ JOINED = {
     "greatest of one": "item.a || GREATEST(item.n + 1) = target.c",
     "least in greatest": "item.a || GREATEST(LEAST(item.n + 1)) = target.c",
     "greatest of a collate": "item.a || GREATEST(item.n + 1 COLLATE NOCASE) = target.c",
-    "first of two arguments": "item.a || TIME_STR_TO_TIME(item.n + 1, 'UTC') = target.c",
     "collate on the right": "item.a || item.n + 1 COLLATE NOCASE = target.c",
     "collate on the left": "item.n + 1 COLLATE NOCASE || item.a = target.c",
 }
@@ -427,6 +426,16 @@ GROUPED_IN_SQLITE: dict[str, tuple[str, str, list[str]]] = {
     ),
     "mod under a sign": ("item.a || item.n * -MOD(item.m, 3) = target.c", "A-4", ["A-1"]),
     "mod under a bitwise not": ("item.a || item.n * ~MOD(item.m, 3) = target.c", "A-6", ["A0"]),
+    "first of two arguments": (
+        "item.a || TIME_STR_TO_TIME(item.n + 1, 'UTC') * 2 = target.c",
+        "A6",
+        ["A4"],
+    ),
+    "not in a function that is written as an expression": (
+        "CONCAT(item.a, item.n + 1, COALESCE(CONCAT_WS('-', NOT item.m, item.n), 'z')) = target.c",
+        "A30-2",
+        ["A3z"],
+    ),
     "a comparison in mod": (
         "item.a || item.n + 1 || MOD(5, item.n BETWEEN 1 AND 3) = target.c",
         "A30",
@@ -434,7 +443,7 @@ GROUPED_IN_SQLITE: dict[str, tuple[str, str, list[str]]] = {
     ),
     "a json value under a sign": (
         f"item.a || item.n + 1 = SUBSTRING(target.c, 1, 2)"
-        f" AND COALESCE(-{JSON}, 0) = 3 - LENGTH(target.c)",
+        f" AND COALESCE(-{JSON}, 0) + item.m = 8 - LENGTH(target.c)",
         "A3xxxxxxxx",
         ["A3x"],
     ),
@@ -494,6 +503,10 @@ def test_a_join_meets_the_key_it_names_and_no_other(
     [
         ("b LIKE 'x!%' ESCAPE '!'", "\"b\" LIKE 'x!%' ESCAPE '!'"),
         ("NOT b = c", 'NOT "b" = "c"'),
+        ("0 = (b LIKE 'x!%' ESCAPE '!')", "0 = (\"b\" LIKE 'x!%' ESCAPE '!')"),
+        ("n - 1 + n * 2 / 3 - n = 4", '"n" - 1 + (CAST("n" * 2 AS REAL) / 3) - "n" = 4'),
+        ("n & 3 | 1 = 1", '"n" & 3 | 1 = 1'),
+        ("CASE WHEN n = 1 THEN 2 END = 2", 'CASE WHEN "n" = 1 THEN 2 END = 2'),
         ("n + 1 > 2 OR a || b = c", '"n" + 1 > 2 OR "a" || "b" = "c"'),
         ("a || b || c = -n", '"a" || "b" || "c" = -"n"'),
         ("n = ANY (SELECT 1)", '"n" = ANY (SELECT 1)'),
@@ -504,6 +517,19 @@ def test_a_changed_query_gets_no_parentheses_where_the_reading_is_certain(
 ) -> None:
     probe = _by_hand("duckdb", f"{condition} AND a || n + 1 = 'A3'")
     assert f"""WHERE {text} AND "a" || ("n" + 1) = 'A3'""" in (render(probe, "sqlite") or "")
+
+
+def test_a_long_sum_beside_a_text_join_runs(sqlite: sqlite3.Connection) -> None:
+    probe = _by_hand("duckdb", "s.a || " + " + ".join(["s.n"] * 200) + " = 'A400' AND t.id = 1")
+    assert _counted(sqlite, render(probe, "sqlite")) == {"row_count": 1}
+
+
+def test_a_chained_comparison_with_escape_keeps_its_grouping(sqlite: sqlite3.Connection) -> None:
+    where = "s.a || s.n + 1 = t.c AND 1 = s.a LIKE 'A' ESCAPE '!'"
+    probe = _by_hand("duckdb", where)
+    tree = sqlglot.parse_one(probe.sql, read="duckdb")
+    assert tree.find(exp.Escape)
+    assert _counted(sqlite, render(probe, "sqlite")) == {"row_count": 1}
 
 
 def test_a_long_condition_is_not_written_for_each_of_its_parts(

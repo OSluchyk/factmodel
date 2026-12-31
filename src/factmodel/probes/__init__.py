@@ -620,7 +620,7 @@ def render(probe: Probe, dialect: str) -> str | None:
 
 
 def _text(tree: exp.Expr, dialect: str) -> str:
-    """The SQL of a query in ``dialect``, with the reading the tree has."""
+    """The SQL of a query in ``dialect``; an operand of a text join stays one operand."""
     if _joins_first(dialect):
         tree = tree.copy()
         _parenthesise_joined_operations(tree, dialect)
@@ -636,19 +636,14 @@ def _joins_first(dialect: str) -> bool:
         return False
 
 
-# The arithmetic and bitwise operators of two operands, which SQLite binds looser than ``||``.
-# ``^`` is not here: SQLite has no such operator.
-_LOOSER_THAN_JOIN = (
-    exp.Add,
-    exp.Sub,
-    exp.Mul,
-    exp.Div,
-    exp.Mod,
-    exp.BitwiseAnd,
-    exp.BitwiseOr,
-    exp.BitwiseLeftShift,
-    exp.BitwiseRightShift,
+# The arithmetic and bitwise operators of two operands, which SQLite binds looser than ``||``, by
+# rank: those of one rank are read from the left. ``^`` is not here: SQLite has no such operator.
+_RANKS = (
+    (exp.Mul, exp.Div, exp.Mod),
+    (exp.Add, exp.Sub),
+    (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift),
 )
+_LOOSER_THAN_JOIN = tuple(operator for rank in _RANKS for operator in rank)
 
 
 def _is_written_alone(node: exp.Expr, dialect: str) -> bool:
@@ -698,11 +693,18 @@ def _is_operator(node: exp.Expr) -> bool:
     return isinstance(node, exp.Binary | _COMPARES) and not isinstance(node, _NO_OPERATOR)
 
 
+def _continues_from_the_left(node: exp.Expr, parent: exp.Expr) -> bool:
+    """Whether the node is ``a + b`` in ``a + b - c``."""
+    one_rank = any(isinstance(node, rank) and isinstance(parent, rank) for rank in _RANKS)
+    return one_rank and parent.this is node
+
+
 def _needs_parentheses(node: exp.Expr, dialect: str) -> bool:
-    """Whether the grouping of an operator or a text join is not certain from its text: it stands
-    under another operator or a sign, or in a function that is not written. Two cases are certain
-    and stay: a text join in a text join, and what binds tighter under a comparison, ``AND``,
-    ``OR`` or ``NOT``."""
+    """Whether the text of an operator or a text join could lose its grouping: under another
+    operator or a sign, or in a function that is not written or is written as an expression. What
+    SQLite reads the same way without them gets none: a sign under an operator, a text join in a
+    text join, a chain of one rank, and what binds tighter under a comparison, ``AND``, ``OR`` or
+    ``NOT``."""
     parent = node.parent
     text_join = bool(_joined(node))
     if parent is None or not (text_join or _is_operator(node) or isinstance(node, _SIGN)):
@@ -714,7 +716,12 @@ def _needs_parentheses(node: exp.Expr, dialect: str) -> bool:
     if isinstance(parent, _COMPARES):
         return isinstance(node, _COMPARES)
     if _joined(parent) or _is_operator(parent) or isinstance(parent, _SIGN):
-        return not isinstance(node, _SIGN) and not (text_join and bool(_joined(parent)))
+        if isinstance(node, _SIGN) or _continues_from_the_left(node, parent):
+            return False
+        return not (text_join and bool(_joined(parent)))
+    if isinstance(node, _COMPARES) and isinstance(parent, exp.Func):
+        # CONCAT_WS('-', NOT a) is written with NOT a IS NULL in it
+        return not isinstance(parent, exp.If | exp.Case)
     return _is_written_alone(node, dialect)
 
 
@@ -727,7 +734,8 @@ def _parenthesise_joined_operations(tree: exp.Expr, dialect: str) -> None:
 
     A query with no such operand is left as it is. One that has it was read wrong as a whole. If
     another part of it lost its grouping, as in ``a || GREATEST(n + 1) * 2``, it would now give
-    other wrong rows, so the grouping of all its operators is written (``_needs_parentheses``)."""
+    other wrong rows, so each operator whose grouping could be lost gets them
+    (``_needs_parentheses``)."""
     text_joins = list(tree.find_all(exp.DPipe, exp.Concat))
     operands = (operand for join in text_joins for operand in _joined(join))
     if not any(_is_written_as_operation(operand, dialect) for operand in operands):

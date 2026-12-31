@@ -84,9 +84,11 @@ def _measurement(done: subprocess.CompletedProcess[str]) -> Any:
 def test_a_default_command_with_a_pipe_ends_as_its_last_part(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """As the same command does in RUN_SQL, and as the pipefail of the script does not."""
+    """As the same command does in RUN_SQL: the pipefail of the script does not reach it."""
     command = '(printf \'"%s"\' "${TRINO_URL:?set TRINO_URL}"; false) | cat'
     done = _run_default(monkeypatch, tmp_path, command, TRINO_URL="a ;b")
+    assert _measurement(done) == "a ;b"
+    done = _run_default(monkeypatch, tmp_path, command, TRINO_URL="a ;b", RUN_SQL=command)
     assert _measurement(done) == "a ;b"
 
 

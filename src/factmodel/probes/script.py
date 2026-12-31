@@ -26,7 +26,8 @@ def runner_lines(dialect: str) -> list[str]:
     ``RUN_SQL`` is a command line of the owner, so ``bash -c`` reads it. The default command
     stands in the script as code: read by ``bash -c`` after its variables are filled in, a space
     or a ``;`` in the value of one would be shell text. It runs without the ``-u`` and
-    ``pipefail`` of the script, as ``RUN_SQL`` does; the subshell of the pipe keeps that there."""
+    ``pipefail`` of the script; the subshell of the pipe keeps that there. The line before the
+    function expands the default once under ``-u``, so a variable that is not set stops there."""
     default = vocabulary.text_map("dialect_runner").get(dialect, "").strip()
     if not default:
         return [
@@ -34,7 +35,7 @@ def runner_lines(dialect: str) -> list[str]:
             'run_statement() { bash -c "$RUN_SQL"; }',
         ]
     return [
-        "# stop here, before any query, when RUN_SQL and a variable it needs are not set or empty",
+        "# without RUN_SQL, stop here, before any query, when the default command lacks a variable",
         f': "${{RUN_SQL:-{default}}}"',
         "run_statement() {",
         '  if [ -n "${RUN_SQL:-}" ]; then',

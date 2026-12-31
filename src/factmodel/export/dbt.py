@@ -58,7 +58,7 @@ from factmodel.model import joins
 from factmodel.model.loader import Model
 from factmodel.model.types import Concept, Entity, Keys, Layer, Measure, Relationship
 from factmodel.probes import build, intake
-from factmodel.repo import dump_yaml
+from factmodel.repo import dump_export_yaml
 
 AGG = {
     "sum": "sum",
@@ -1312,7 +1312,7 @@ def export(model: Model, layer_id: str) -> Export:
             f"untested {entry.kind} {entry.id}: MetricFlow has no place for the reason (D-023); "
             "not exported"
         )
-    out.files[f"{layer.id}.yml"] = dump_yaml({"semantic_models": models, "metrics": metrics})
+    out.files[f"{layer.id}.yml"] = dump_export_yaml({"semantic_models": models, "metrics": metrics})
     out.warnings = sorted(set(out.warnings))
     return out
 

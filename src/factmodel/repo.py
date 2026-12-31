@@ -9,6 +9,8 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 from ruamel.yaml import YAML
+from ruamel.yaml.nodes import ScalarNode
+from ruamel.yaml.representer import SafeRepresenter
 
 from factmodel import __version__
 from factmodel.core import derived
@@ -46,8 +48,40 @@ class RepoError(ValueError):
     """The repository cannot be created or changed as asked."""
 
 
+# a plain text that a YAML 1.1 reader takes for a boolean or for a number in base 60, and the
+# YAML 1.2 writer leaves without quotes; it quotes every other text of that kind itself
+YAML_1_1_VALUE = re.compile(
+    r"yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF"
+    r"|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+"
+    r"|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*"
+)
+
+
+class _ExportRepresenter(SafeRepresenter):
+    """Puts a text that ``YAML_1_1_VALUE`` matches in quotes, and writes the rest as usual."""
+
+    def represent_text(self, data: str) -> ScalarNode:
+        style = "'" if YAML_1_1_VALUE.fullmatch(data) else None
+        return self.represent_scalar("tag:yaml.org,2002:str", data, style=style)
+
+
+_ExportRepresenter.add_representer(str, _ExportRepresenter.represent_text)
+
+
+def dump_export_yaml(doc: dict[str, Any]) -> str:
+    """The YAML of a file that another tool reads: a YAML 1.1 reader, such as dbt, and a YAML 1.2
+    reader get the same text from it. ``dump_yaml`` writes the files FactModel reads back; a
+    snapshot is compared with its file byte for byte, so their form stays."""
+    return _dump(doc, _ExportRepresenter)
+
+
 def dump_yaml(doc: dict[str, Any]) -> str:
+    return _dump(doc, SafeRepresenter)
+
+
+def _dump(doc: dict[str, Any], representer: type[SafeRepresenter]) -> str:
     yaml = YAML(typ="safe", pure=True)
+    yaml.Representer = representer
     yaml.default_flow_style = False
     yaml.sort_base_mapping_type_on_output = False  # type: ignore[assignment]
     buf = io.StringIO()

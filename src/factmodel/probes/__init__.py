@@ -651,19 +651,21 @@ _LOOSER_THAN_JOIN = (
 )
 
 
-def _as_written(node: exp.Expr, dialect: str) -> exp.Expr:
-    """The argument of a function that sqlglot writes as its first argument alone, for SQLite
-    such as ``GREATEST(n + 1)``; any other expression as it is."""
+def _is_operation(node: exp.Expr) -> bool:
+    while isinstance(node, exp.Collate):  # written after the operation, with no parentheses
+        node = node.this
+    return isinstance(node, _LOOSER_THAN_JOIN)
+
+
+def _written_alone(node: exp.Expr, dialect: str) -> exp.Expr | None:
+    """The first argument of a function that sqlglot writes as that argument alone, for SQLite
+    such as ``GREATEST(n + 1)``; None for any other expression."""
 
     def text(part: exp.Expr) -> str:
         return part.sql(dialect=dialect, comments=False, unsupported_level=ErrorLevel.IGNORE)
 
-    while isinstance(node, exp.Func):
-        first = next(node.iter_expressions(), None)
-        if first is None or text(node) != text(first):
-            break
-        node = first
-    return node
+    first = next(node.iter_expressions(), None) if isinstance(node, exp.Func) else None
+    return first if first is not None and text(node) == text(first) else None
 
 
 def _joined(node: exp.Expr) -> list[exp.Expr]:
@@ -677,42 +679,26 @@ def _joined(node: exp.Expr) -> list[exp.Expr]:
     return []
 
 
-def _loose_operations(operand: exp.Expr, dialect: str) -> list[exp.Expr]:
-    """The parts of an operand of a text join that need parentheses: the operand itself when it is
-    written as an operation; an operation under ``COLLATE``, which is written after it; and one
-    that loses the parentheses of its function (``GREATEST(n + 1) * 2``)."""
-    found = [operand] if isinstance(_as_written(operand, dialect), _LOOSER_THAN_JOIN) else []
-    parts = [operand]
-    while parts:
-        part = parts.pop()
-        if isinstance(part, exp.Collate):
-            inside = [part.this]
-        elif isinstance(part, (exp.Neg, exp.BitwiseNot, *_LOOSER_THAN_JOIN)):
-            inside = list(part.iter_expressions())
-        else:
-            continue
-        for node in inside:
-            written = _as_written(node, dialect)
-            hidden = written is not node or isinstance(part, exp.Collate)
-            if hidden and isinstance(written, _LOOSER_THAN_JOIN):
-                found.append(node)
-        parts += inside
-    return found
-
-
 def _parenthesise_joined_operations(tree: exp.Expr, dialect: str) -> None:
-    """Put parentheses around each operation that is an operand of a text join, for a
-    dialect that joins first.
+    """Put parentheses around each operation that is an operand of a text join, and around each
+    one inside an operand whose function is not written, for a dialect that joins first.
 
     The neutral dialect reads ``a || n + 1`` as ``a || (n + 1)`` (D-017) and sqlglot writes that
-    tree without parentheses, which SQLite reads as ``(a || n) + 1``."""
-    for join in list(tree.find_all(exp.DPipe, exp.Concat)):
-        for operand in _joined(join):
-            for node in _loose_operations(operand, dialect):
-                # the node itself and not a copy: a join inside it is still to come
-                paren = exp.Paren()
-                node.replace(paren)
-                paren.set("this", node)
+    tree without parentheses, which SQLite reads as ``(a || n) + 1``. It writes
+    ``GREATEST(n + 1) * 2`` as ``n + 1 * 2``."""
+    found = []
+    parts = [(tree, False)]
+    while parts:
+        node, in_join = parts.pop()
+        operands = _joined(node)
+        alone = _written_alone(node, dialect) if in_join else None
+        found += [part for part in (*operands, alone) if part is not None and _is_operation(part)]
+        parts += [(part, in_join or bool(operands)) for part in node.iter_expressions()]
+    for node in found:
+        # the node itself and not a copy: one inside it is still to come
+        paren = exp.Paren()
+        node.replace(paren)
+        paren.set("this", node)
 
 
 FINGERPRINT_PREFIX = "sha256:"

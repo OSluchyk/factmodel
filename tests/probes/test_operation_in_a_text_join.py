@@ -58,6 +58,13 @@ JOINED = {
     "greatest of one, times": "item.a || GREATEST(item.n - 1) * 3 = target.c",
     "greatest of one, minus": "item.a || -GREATEST(item.n * 1) = target.c",
     "greatest of one, minus a sum": "item.a || -GREATEST(item.n - 4) = target.c",
+    "greatest of one, not": "item.a || ~GREATEST(item.n - 6) = target.c",
+    "greatest in greatest": "item.a || GREATEST(GREATEST(item.n - 1) * 3) = target.c",
+    "greatest in parentheses": "item.a || (GREATEST(item.n - 1) * 3) = target.c",
+    "greatest in a cast": "item.a || CAST(GREATEST(item.n - 1) * 3 AS TEXT) = target.c",
+    "greatest under two operators": "item.a || GREATEST(item.n - 1) * 3 + 1 = target.c",
+    "greatest of a collate": "item.a || GREATEST(item.n + 1 COLLATE NOCASE) = target.c",
+    "first of two arguments": "item.a || TIME_STR_TO_TIME(item.n + 1, 'UTC') = target.c",
     "collate on the right": "item.a || item.n + 1 COLLATE NOCASE = target.c",
     "collate on the left": "item.n + 1 COLLATE NOCASE || item.a = target.c",
 }

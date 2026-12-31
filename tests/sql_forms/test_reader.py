@@ -177,6 +177,21 @@ def test_a_file_that_is_no_list_of_cases(text: str) -> None:
     assert _problem(text).startswith("the file ")
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        '- "\\UFFFFFFFF"\n',
+        '- "\\U80000000"\n',
+        '- "\\U7FFFFFFF"\n',
+        '- "\\U00110000"\n',
+        '"\\UFFFFFFFF": 1\n',
+        'a: 1\nb:\n  - "x\\U80000000y"\n',
+    ],
+)
+def test_a_file_with_an_escape_that_names_no_character_does_not_read(text: str) -> None:
+    assert _problem(text).startswith("the file does not read: ")
+
+
 def _with(sql: str) -> str:
     return _changed(QUERY, QUERY_SQL, "|-\n    " + sql)
 

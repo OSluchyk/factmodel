@@ -286,8 +286,8 @@ class _Names:
         return self.entity_of(node) == entity or (own is not None and _same_table(written, own))
 
     def only_a_table(self, name: list[str]) -> bool:
-        """Whether no part of the name of a table is that of a field, and no entity has another
-        table with the same last part."""
+        """Whether no part of the name of a table is that of a field, and at most one entity has a
+        table with the same last part, which then may be this one."""
         fields = {f for own in self.fields.values() for f in own}
         described = [p for p in self.physical.values() if p.lower().split(".")[-1] == name[-1]]
         return not fields & set(name) and (

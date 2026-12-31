@@ -228,7 +228,9 @@ QUALIFIED = {
 }
 
 
-@pytest.mark.parametrize("name", ["main.person", "dwh.dim_person", "lake.dwh.dim_person"])
+@pytest.mark.parametrize(
+    "name", ["main.person", "dwh.dim_person", "lake.dwh.dim_person", "srv.lake.dwh.dim_person"]
+)
 @pytest.mark.parametrize("prefix", ["", "person.", "{t}."])
 def test_a_field_with_the_schema_of_its_table_is_a_field_of_it(
     tmp_path: Path, name: str, prefix: str
@@ -266,6 +268,11 @@ IN_FOUR_PARTS = {
     "ON {t}.sk = s.l.d.other.sk WHERE {t}.valid_to IS NULL",
     "beside a CTE that nothing reads": "WITH srv AS (SELECT 1 AS k) SELECT COUNT(*) FROM {t} "
     "WHERE {t}.valid_to IS NULL",
+    "beside a CTE under another name": "WITH srv AS (SELECT 1 AS k) SELECT COUNT(*) FROM {t}, "
+    "srv AS q WHERE {t}.valid_to IS NULL",
+    "beside a literal": "WITH c AS (SELECT 'srv') SELECT COUNT(*) FROM {t}, c "
+    "WHERE {t}.valid_to IS NULL",
+    "into a table": "INSERT INTO srv SELECT {t}.sk FROM {t} WHERE {t}.valid_to IS NULL",
     "beside a UNION of VALUES": "WITH e AS ((VALUES (1)) UNION SELECT 1) SELECT COUNT(*) "
     "FROM {t}, e WHERE {t}.valid_to IS NULL",
 }
@@ -277,7 +284,7 @@ def _four_parts(
     item: dict[str, object],
     rule: str = RULE,
     name: str = FOUR,
-    clinic: str = "clinic",
+    other: tuple[str, str] = ("clinic", "clinic"),
 ) -> tuple[Layer, Model]:
     """The layer with the item, and ``person`` with a table of four parts and the rule."""
     folder.mkdir()
@@ -288,8 +295,8 @@ def _four_parts(
         d["keys"].update(current_row_rule=rule)
 
     _change(root, PERSON, change)
-    of_clinic = PERSON.replace("person", "clinic")
-    _change(root, of_clinic, lambda d: d.update(physical_name=clinic))
+    entity, table = other
+    _change(root, PERSON.replace("person", entity), lambda d: d.update(physical_name=table))
     return _load(root)
 
 
@@ -339,6 +346,7 @@ MAY_BE_ANOTHER = {
     "six parts": "{t} WHERE {t}.valid_to.sub IS NULL",
     "a table under a part of the name": "{t} JOIN visit AS dwh ON dwh.person_id = {t}.person_id "
     "WHERE {t}.valid_to IS NULL",
+    "a table with a part as its name": "{t} JOIN dwh ON dwh.k = {t}.sk WHERE {t}.valid_to IS NULL",
     "a column under a part of the name": "{t} JOIN (SELECT visit.person_id AS srv FROM visit) v "
     "ON v.srv = {t}.person_id WHERE {t}.valid_to IS NULL",
     "a table with the same last part": "{t} JOIN oth.lake.dwh.dim_person AS o "
@@ -349,6 +357,7 @@ UNREAD = ((), (_of(OTHERWISE),))
 # of the columns that are not resolved
 GIVEN = {
     "named twice": ((), UNREAD, 4),
+    "a table with a part as its name": ((), ((_of(WITHOUT),), ()), 3),
     "a table under a part of the name": (("visit.person_id",), ((_of(WITHOUT),), ()), 2),
     "a column under a part of the name": (("visit.person_id",), ((_of(WITHOUT),), ()), 0),
     "a table with the same last part": (("person.person_id",), UNREAD, 2),
@@ -384,8 +393,10 @@ def test_a_model_that_gives_a_part_another_meaning_leaves_the_field_unread(tmp_p
     layer, model = _four_parts(tmp_path / "rule", BY_RULE, f"{name}.{RULE}", name)
     assert _asked("SELECT COUNT(*) FROM person WHERE valid_to IS NULL", layer, model) == UNREAD
     # another entity has a table with the last part, or the only table with it is another one
-    layer, model = _four_parts(tmp_path / "two", BY_RULE, clinic="raw.dim_person")
-    assert tracing.trace(query.format(t=FOUR), layer, model).unresolved == 1
+    for entity in ("clinic", "visit"):
+        two = (entity, "raw.dim_person")
+        layer, model = _four_parts(tmp_path / entity, BY_RULE, other=two)
+        assert tracing.trace(query.format(t=FOUR), layer, model).unresolved == 1
     layer, model = _four_parts(tmp_path / "raw", BY_RULE, name="raw.dim_person")
     assert _asked(query.format(t=FOUR), layer, model) == ((), (_of(OTHERWISE),))
 
@@ -424,6 +435,7 @@ def test_a_rule_may_name_its_table_by_all_four_parts(tmp_path: Path, rule: str) 
         f"{FOUR}.valid_to IS NULL AND {THREE}.valid_from IS NOT NULL",
         f"{FOUR}.valid_to IS NULL AND person.valid_from IS NOT NULL",
         f"{FOUR}.valid_from = (SELECT MAX(valid_from) FROM person)",
+        f"{FOUR}.valid_to IS NULL AND {FOUR}.sk IN (SELECT person_id FROM visit)",
     ],
 )
 def test_a_rule_with_another_name_beside_the_four_parts_stays_unverified(

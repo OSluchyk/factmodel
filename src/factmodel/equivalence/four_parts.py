@@ -1,9 +1,10 @@
 """A field that names a table of four parts in full, as in ``srv.lake.dwh.dim_person.valid_to``.
 
 The parser keeps four names in a column. A fifth is a path below it, so the text above reads as the
-field ``valid_to`` of a column ``dim_person``. Where the text can mean only the table, the field is
-written with the last three parts of the name, and in a current-row rule with none. A name that may
-be that of something else stays as it is.
+field ``valid_to`` of a column ``dim_person``. ``shorten`` writes such a field with the last three
+parts of the name, and ``bare`` a field of a current-row rule with none. A text stays as it is
+where a part of the name is also that of another source, an alias of a SELECT list, a column of a
+CTE or a field of the model.
 """
 
 from collections.abc import Callable
@@ -30,7 +31,7 @@ def shorten(tree: exp.Expr, is_clear: Callable[[list[str]], bool]) -> None:
             continue
         own = tables[names.index(name)]
         others = [table for table in tables if table is not own]
-        sources = aliases | {table.name for table in others if not table.alias}
+        sources = aliases | {t.name for t in others if not t.alias and _is_source(t)}
         if (
             not own.alias
             and _is_source(own)
@@ -86,8 +87,8 @@ def _is_source(table: exp.Table) -> bool:
 
 
 def _columns(tree: exp.Expr) -> set[str]:
-    """The names a query gives to columns: the aliases of its SELECT lists, and the columns of its
-    CTEs."""
+    """The aliases of the SELECT lists of a query, and the names of the columns of its CTEs. A
+    literal gives a column no name, though the parser takes its text for one."""
     names: set[str] = set()
     for select in tree.find_all(exp.Select):
         for item in select.expressions:
@@ -98,5 +99,6 @@ def _columns(tree: exp.Expr) -> set[str]:
     for cte in tree.find_all(exp.CTE):
         names |= set(cte.alias_column_names)
         if isinstance(cte.this, exp.Query):
-            names |= set(cte.this.named_selects)
+            items = cte.this.selects
+            names |= {i.output_name for i in items if not isinstance(i, exp.Literal)}
     return names

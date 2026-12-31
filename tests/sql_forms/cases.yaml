@@ -387,3 +387,17 @@
   mode: same_rows
   outcomes:
     postgres: {local: pass, script: pass}
+
+- name: match-with-a-collated-concat
+  kind: pair
+  about: >-
+    REGEXP_LIKE whose pattern is a CONCAT with a collation; PostgreSQL gives ~ and || one rank and
+    read the match first.
+  consumer: >-
+    SELECT REGEXP_LIKE(q.s, CONCAT(q.a, q.b) COLLATE "C") AS v
+    FROM (SELECT 'abc' AS s, 'b' AS a, 'c$' AS b) AS q
+  reference: "SELECT TRUE AS v"
+  mode: same_rows
+  outcomes:
+    postgres: {local: pass, script: pass}
+    duckdb: {local: pass, script: pass}

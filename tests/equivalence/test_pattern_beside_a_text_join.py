@@ -44,6 +44,26 @@ JOINED: dict[str, tuple[str, Any]] = {
         True,
     ),
     "pattern, a comment": (_select("REGEXP_LIKE(item.s, item.a || item.b /* c */)"), True),
+    "pattern, concat of one join, a comment": (
+        _select("REGEXP_LIKE(item.s, CONCAT(item.a || item.b) /* c */)"),
+        True,
+    ),
+    "pattern, concat of one, twice": (
+        _select("REGEXP_LIKE(item.s, CONCAT(CONCAT(item.a || item.b)))"),
+        True,
+    ),
+    "pattern, concat with a collation": (
+        _select('REGEXP_LIKE(item.s, CONCAT(item.a, item.b) COLLATE "C")'),
+        True,
+    ),
+    "pattern, concat with two collations": (
+        _select('REGEXP_LIKE(item.s, CONCAT(CONCAT(item.a, item.b) COLLATE "C") COLLATE "C")'),
+        True,
+    ),
+    "where, concat with a collation": (
+        _count('item.s RLIKE CONCAT(item.a, item.b) COLLATE "C"'),
+        1,
+    ),
     "rlike": (_select("item.s RLIKE item.a || item.b"), True),
     "not rlike": (_select("item.s NOT RLIKE item.a || item.b"), False),
     "not": (_select("NOT REGEXP_LIKE(item.s, item.a || item.b)"), False),
@@ -89,6 +109,15 @@ TEXTS = {
     "not": ("SELECT NOT REGEXP_LIKE('Abc', 'a') AS v", "SELECT NOT 'Abc' ~ 'a' AS \"v\""),
     "rlike": ("SELECT 'Abc' RLIKE 'A' AS v", "SELECT 'Abc' ~ 'A' AS \"v\""),
     "concat of one": ("SELECT REGEXP_LIKE('b', CONCAT('b')) AS v", "SELECT 'b' ~ 'b' AS \"v\""),
+    "concat_ws": (
+        "SELECT REGEXP_LIKE('b', CONCAT_WS('', 'b', 'c')) AS v",
+        "SELECT 'b' ~ CASE WHEN '' IS NULL OR 'b' IS NULL OR 'c' IS NULL THEN NULL"
+        " ELSE CONCAT_WS('', 'b', 'c') END AS \"v\"",
+    ),
+    "a collation of a column": (
+        'SELECT REGEXP_LIKE(t.s, t.a COLLATE "C") AS v',
+        'SELECT "t"."s" ~ "t"."a" COLLATE "C" AS "v"',
+    ),
     "parentheses once": (
         "SELECT REGEXP_LIKE('b', ('b' || 'c')) AS v",
         "SELECT 'b' ~ ('b' || 'c') AS \"v\"",

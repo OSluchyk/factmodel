@@ -133,8 +133,9 @@ def _parenthesise_patterns_and_joins(tree: exp.Expr) -> None:
 
     sqlglot writes the call as ``x ~ p``, and ``CONCAT`` of two or more arguments as ``||``.
     PostgreSQL gives ``~`` and ``||`` one rank and reads from the left. So a pattern that is a join,
-    and a call that is an operand of a join, need parentheses. ``CONCAT_WS``, for sqlglot a kind of
-    ``CONCAT``, has no ``||`` there."""
+    and a call that is an operand of a join, need parentheses. ``COLLATE`` binds tighter than both,
+    so a join under it gets them inside: ``x ~ (a || b) COLLATE c``. ``CONCAT_WS``, for sqlglot a
+    kind of ``CONCAT``, has no ``||`` there."""
 
     def is_join(node: exp.Expr) -> bool:
         if isinstance(node, exp.Concat):
@@ -152,7 +153,11 @@ def _parenthesise_patterns_and_joins(tree: exp.Expr) -> None:
         else:
             continue
         for operand in operands:
-            if needs_them(_written_as_its_argument(operand, "postgres")):
+            written = _written_as_its_argument(operand, "postgres")
+            while isinstance(written, exp.Collate):
+                operand = written.this
+                written = _written_as_its_argument(operand, "postgres")
+            if needs_them(written):
                 # the operand itself and not a copy: a call or a join inside it is still to come
                 paren = exp.Paren()
                 operand.replace(paren)

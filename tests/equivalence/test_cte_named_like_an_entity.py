@@ -1,5 +1,6 @@
 """A query that names its own CTE like an entity runs as it is written: the name is the CTE where
-the CTE is visible, and the table of the entity elsewhere."""
+the CTE is visible, and the table of the entity elsewhere. Where engines can read a name of the
+query in two ways, every name of an entity is its table."""
 
 import json
 import os
@@ -22,9 +23,9 @@ from tests.engines import DUCKDB, PG_DSN, POSTGRES, SQLITE
 from tests.equivalence.test_harness import DAY, TOTAL, _model, _outcomes, _run
 
 # The table of e holds x = 1, 2, 3, that of f y = 10, that of g "Id" = 1, 2, 3 and that of h
-# x = 1, 2, 4. In the first test they have other
-# names than the entities, so an engine finds no table for a name that is left as it is written: it
-# can only be a CTE. Each form: the query, and the rows its run returns.
+# x = 1, 2, 4. Where they have other names than the entities, an engine finds no table for a name
+# that is left as it is written: it can only be a CTE. Each form: the query, and the rows its run
+# returns.
 FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
     "F1-final-read": ("WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM e", [(7,)]),
     "F2-own-body": ("WITH e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM e", [(5,)]),
@@ -411,7 +412,8 @@ def test_other_names_do_not_hold_a_query_back(
     assert [table.sql() for table in compare.bind(sql, tables).find_all(exp.Table)] == read
 
 
-# Which column a name reads depends on the engine, so every name of an entity is its table.
+# A name in two cases, a NATURAL JOIN, a column list or a column with no name: every name of an
+# entity is its table.
 DEPENDS: dict[str, tuple[str, int]] = {
     "T1-alias-two-cases-outer-column": (
         "WITH e AS (SELECT x AS X FROM e) SELECT (SELECT COUNT(*) FROM e WHERE x > 1) "
@@ -479,7 +481,7 @@ DEPENDS: dict[str, tuple[str, int]] = {
         3,
     ),
 }
-# The same forms with no such name: the CTE is read.
+# Forms beside those that hold none of these: the CTE is read.
 SETTLED: dict[str, tuple[str, int]] = {
     "S1-one-case-outer-column": (
         "WITH e AS (SELECT x AS x FROM e) SELECT (SELECT COUNT(*) FROM e WHERE x > 1) "
@@ -641,7 +643,7 @@ def test_a_name_that_depends_on_the_engine_holds_the_query_back(sql: str) -> Non
         (f'{FILTERED} SELECT "Abs"(x) + "ABS"(x) FROM e WHERE x > 2', 6),
     ],
 )
-def test_names_that_every_engine_reads_alike_do_not_hold_it_back(sql: str, value: int) -> None:
+def test_what_does_not_hold_a_query_back_on_duckdb(sql: str, value: int) -> None:
     assert _rows(DUCKDB, sql, APART) == [(value,)]
 
 
@@ -655,6 +657,12 @@ def test_names_that_every_engine_reads_alike_do_not_hold_it_back(sql: str, value
 def test_a_parameter_and_an_alias_in_brackets_do_not_hold_it_back(sql: str) -> None:
     tables = [table.sql() for table in compare.bind(sql, {"e": "s.e"}).find_all(exp.Table)]
     assert sorted(tables) == ["e", "s.e AS e"]
+
+
+def test_a_union_with_another_word_does_not_recurse() -> None:
+    sql = "WITH RECURSIVE e AS (SELECT 1 AS x LEFT UNION ALL SELECT x FROM e) SELECT x FROM e"
+    found = [table.sql() for table in compare.bind(sql, {"e": "s.e"}).find_all(exp.Table)]
+    assert found == ["e", "s.e AS e"]
 
 
 def test_a_name_in_a_place_that_is_not_read_is_the_entity() -> None:

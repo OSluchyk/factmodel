@@ -9,6 +9,6 @@
   - `WITH RECURSIVE e AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE x < 5 INTERSECT SELECT 3) SELECT x FROM e`: engines read the `UNION` and the `INTERSECT` in different orders.
   - A query that names the entity `e` and has a CTE `E`, or whose entity `e` has the table `jobs` with no schema and which has a CTE `jobs`.
 
-  A query with such a CTE also runs as before where the engine decides which column a name reads: it writes one name in two cases (`x` and `X`), holds a `NATURAL JOIN`, or its CTE has a column list or a first `SELECT` with an item that has no name of its own, as `x + 1` without `AS`.
+  A query with a CTE named like an entity also runs as before if it writes one name in two cases (`x` and `X`), holds a `NATURAL JOIN`, or if that CTE has a column list or its first `SELECT` has a column with no name, as `x + 1` without `AS`. Engines can read another column by a name there.
 
   What changes for a model that exists: an item whose consumer SQL or reference has such a CTE can change its outcome. An accepted run that holds such an item must be run and accepted again.

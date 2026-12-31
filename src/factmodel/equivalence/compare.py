@@ -14,13 +14,14 @@ from factmodel.equivalence.by_role import cte_of
 from factmodel.equivalence.comments import uncommented
 
 
-def _names_a_cte(table: exp.Table) -> bool | None:
+def _means_a_cte(table: exp.Table) -> bool | None:
     """Whether the name of a table is a CTE of the query (``cte_of``). In the body of a CTE of that
     name it is a CTE defined in that body, if one is visible, or that CTE itself in the right part
     of a ``UNION`` that recurses. For any other name in such a body the answer is None where it is
     not decided: at another place of a body that recurses, in a chain that engines read in another
-    order (``_ends_a_union``), and where a CTE of the same name is visible further out."""
-    if table.find_ancestor(exp.RecursiveWithSearch):  # in no query of the WITH
+    order (``_ends_a_union``), and where a CTE of the same name is visible further out. It is None
+    too in the ``SEARCH`` or ``CYCLE`` words after a CTE, which are no part of a query."""
+    if table.find_ancestor(exp.RecursiveWithSearch):
         return None
     found = cte_of(table)
     if found is None:
@@ -84,7 +85,8 @@ _LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
 
 
 def _is_a_name(node: exp.Identifier) -> bool:
-    """Not the name of a function or of a parameter, which the tree holds so where it is quoted."""
+    """The tree also holds the quoted name of a function or a parameter as an identifier. Those
+    do not count."""
     return not isinstance(node.parent, exp.Anonymous | exp.Parameter)
 
 
@@ -96,8 +98,8 @@ def _two_cases(tree: exp.Expr) -> bool:
 
 
 def _unnamed_column(cte: exp.CTE) -> bool:
-    """Whether the text of a CTE does not name each column as every engine does: the CTE has a
-    column list, or an item of its first select has no alias and is no column and no star."""
+    """Whether a CTE has a column list, or its first select has an item with no alias that is no
+    column and no star. Engines give such an item different names."""
     if cte.args["alias"].args.get("columns"):
         return True
     first = cte.this.unnest()
@@ -110,7 +112,8 @@ def _unnamed_column(cte: exp.CTE) -> bool:
 
 
 def _columns_depend(tree: exp.Expr, tables: Mapping[str, str]) -> bool:
-    """Whether the engine, and not the text, decides which column a name of the query is."""
+    """Whether the text shows that engines can read another column by a name of the query: a name
+    in two cases, a ``NATURAL JOIN``, or a CTE named like an entity with ``_unnamed_column``."""
     return (
         _two_cases(tree)
         or any(join.method == "NATURAL" for join in tree.find_all(exp.Join))
@@ -121,7 +124,7 @@ def _columns_depend(tree: exp.Expr, tables: Mapping[str, str]) -> bool:
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     """Parse neutral SQL, without its comments, and replace each table named by an entity id with
     its physical name. A name that the query gives to a CTE stays as it is written where it means
-    that CTE. In a query with a name that is not decided (``_names_a_cte``, ``_near_ctes``,
+    that CTE. In a query with a name that is not decided (``_means_a_cte``, ``_near_ctes``,
     ``_columns_depend``) each one is replaced."""
     tree = sqlglot.parse_one(uncommented(sql))
     named = [
@@ -129,7 +132,7 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
         for table in tree.find_all(exp.Table)
         if table.name in tables and table.args.get("db") is None
     ]
-    of_ctes = [_names_a_cte(table) for table in named]
+    of_ctes = [_means_a_cte(table) for table in named]
     whole = (
         None in of_ctes
         or _near_ctes(tree, tables, {table.name for table in named})

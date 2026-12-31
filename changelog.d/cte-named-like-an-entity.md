@@ -2,13 +2,13 @@
 
   Without the word `RECURSIVE` a name in the body of its own CTE gets the physical name of the entity, as PostgreSQL and DuckDB read it. This holds for SQLite too, which takes such a query as written for a recursive one.
 
-  On PostgreSQL such a query can also write one column in two cases, as in `WITH e AS (SELECT x AS X FROM e) SELECT x FROM e`. The run puts every name in quotes, so PostgreSQL would look for `"x"` where the CTE has `"X"`, and could take a column of a query around for it. The run now writes such a name in lower case, as PostgreSQL reads it. A name that the query puts in quotes and that has a capital letter stays as it is. So does a name that can be a column with a capital letter: a field of the model is written so, or the query only reads the name so.
-
   Some queries are read as before, every name of an entity as its table, because engines do not agree on a name in them or can take it for another one. For example:
 
   - `WITH e AS (SELECT 7 AS x) SELECT x FROM (WITH e AS (SELECT * FROM e) SELECT * FROM e)`: SQLite refuses it, PostgreSQL and DuckDB read the first CTE in the innermost place.
   - `WITH RECURSIVE e AS (SELECT x FROM e UNION ALL SELECT 9) SELECT x FROM e`: the name stands in the first part of the body. DuckDB reads the table there, SQLite and PostgreSQL refuse the query.
   - `WITH RECURSIVE e AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE x < 5 INTERSECT SELECT 3) SELECT x FROM e`: engines read the `UNION` and the `INTERSECT` in different orders.
   - A query that names the entity `e` and has a CTE `E`, or whose entity `e` has the table `jobs` with no schema and which has a CTE `jobs`.
+
+  A query with such a CTE also runs as before where the engine decides which column a name reads: it writes one name in two cases (`x` and `X`), holds a `NATURAL JOIN`, or its CTE has a column list or a first `SELECT` with an item that has no name of its own, as `x + 1` without `AS`.
 
   What changes for a model that exists: an item whose consumer SQL or reference has such a CTE can change its outcome. An accepted run that holds such an item must be run and accepted again.

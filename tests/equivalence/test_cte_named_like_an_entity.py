@@ -3,6 +3,7 @@ the CTE is visible, and the table of the entity elsewhere."""
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -20,7 +21,8 @@ from factmodel.model.loader import load_model
 from tests.engines import DUCKDB, PG_DSN, POSTGRES, SQLITE
 from tests.equivalence.test_harness import DAY, TOTAL, _model, _outcomes, _run
 
-# The table of e holds x = 1, 2, 3 and that of f holds y = 10. In the first test they have other
+# The table of e holds x = 1, 2, 3, that of f y = 10, that of g "Id" = 1, 2, 3 and that of h
+# x = 1, 2, 4. In the first test they have other
 # names than the entities, so an engine finds no table for a name that is left as it is written: it
 # can only be a CTE. Each form: the query, and the rows its run returns.
 FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
@@ -297,6 +299,10 @@ def _rows(
         conn.execute(f"INSERT INTO {e} VALUES (1), (2), (3)")
         conn.execute(f"CREATE TABLE {f} (y INTEGER)")
         conn.execute(f"INSERT INTO {f} VALUES (10)")
+        conn.execute(f'CREATE TABLE {schema}.t_g ("Id" INTEGER)')
+        conn.execute(f"INSERT INTO {schema}.t_g VALUES (1), (2), (3)")
+        conn.execute(f"CREATE TABLE {schema}.t_h (x INTEGER)")
+        conn.execute(f"INSERT INTO {schema}.t_h VALUES (1), (2), (4)")
         text = compare.render(compare.bind(sql.format(s=schema), tables), engine)
         return sorted(tuple(row) for row in conn.execute(text).fetchall())
     finally:
@@ -396,264 +402,281 @@ FILTERED = "WITH e AS (SELECT * FROM e WHERE x > 1)"
         (f'{FILTERED}, "s.e" AS (SELECT 1) SELECT x FROM e', {"e": "s.e"}, ["e", "s.e AS e"]),
         # a table, and no CTE, with such a name, or the entity id with a schema
         (f"{FILTERED} SELECT e.x FROM e JOIN p ON p.x = e.x", {"e": "p"}, ["e", "p", "p AS e"]),
-        (f"{FILTERED} SELECT e.x FROM e JOIN E AS o ON o.x = e.x", {"e": "s.e"}, None),
-        (f"{FILTERED} SELECT e.x FROM e JOIN other.E AS o ON o.x = e.x", {"e": "s.e"}, None),
         ("SELECT x FROM other.e", {"e": "s.e"}, ["other.e"]),
     ],
 )
 def test_other_names_do_not_hold_a_query_back(
-    sql: str, tables: dict[str, str], read: list[str] | None
+    sql: str, tables: dict[str, str], read: list[str]
 ) -> None:
-    found = [table.sql() for table in compare.bind(sql, tables).find_all(exp.Table)]
-    if read is None:
-        assert "e" in found and "s.e AS e" in found
-    else:
-        assert found == read
+    assert [table.sql() for table in compare.bind(sql, tables).find_all(exp.Table)] == read
 
 
-# The CTE gives a column a name in another case than a part of the query reads it by. Each number
-# but the last two is the same on every engine; there PostgreSQL tells "X" from x.
-OUTER = "FROM (SELECT 20 AS x) AS t"
-COLUMN_CASES: dict[str, tuple[str, int]] = {
-    "outer-column": (
-        f"WITH e AS (SELECT x AS X FROM e) SELECT (SELECT COUNT(*) FROM e WHERE x > 1) {OUTER}",
+# Which column a name reads depends on the engine, so every name of an entity is its table.
+DEPENDS: dict[str, tuple[str, int]] = {
+    "T1-alias-two-cases-outer-column": (
+        "WITH e AS (SELECT x AS X FROM e) SELECT (SELECT COUNT(*) FROM e WHERE x > 1) "
+        "FROM (SELECT 20 AS x) AS t",
         2,
     ),
-    "outer-column-below": (
+    "T2-the-same-outer-zero": (
         "WITH e AS (SELECT x AS X FROM e) SELECT (SELECT COUNT(*) FROM e WHERE x > 1) "
         "FROM (SELECT 0 AS x) AS t",
         2,
     ),
-    "filter-in-the-cte": (
-        "WITH e AS (SELECT x AS X FROM e WHERE x > 1) "
-        f"SELECT (SELECT COUNT(*) FROM e WHERE x > 2) {OUTER}",
-        1,
+    "T3-alias-two-cases": (
+        "WITH e AS (SELECT x AS X FROM e) SELECT SUM(x) FROM e",
+        6,
     ),
-    "same-case": (
-        f"WITH e AS (SELECT x AS x FROM e) SELECT (SELECT COUNT(*) FROM e WHERE x > 1) {OUTER}",
+    "T4-alias-in-quotes": (
+        'WITH e AS (SELECT x AS "X" FROM e) SELECT SUM(x) FROM e',
+        6,
+    ),
+    "T5-capital-column-outer-column": (
+        "WITH g AS (SELECT Id AS id FROM g) SELECT (SELECT COUNT(*) FROM g WHERE Id > 1) "
+        "FROM (SELECT 20 AS Id) AS t",
         2,
     ),
-    "no-outer-column": ("WITH e AS (SELECT x AS X FROM e) SELECT SUM(x) FROM e", 6),
-    "column-list": ("WITH e(X) AS (SELECT x FROM e WHERE x > 1) SELECT SUM(e.x) FROM e", 5),
-    "beside-a-quoted-name": (
-        "WITH e AS (SELECT x AS X FROM e) SELECT (SELECT COUNT(*) FROM e WHERE X > 1) "
-        'FROM (SELECT 20 AS "X") AS t',
+    "T6-capital-column": (
+        "WITH g AS (SELECT Id AS id FROM g) SELECT SUM(Id) FROM g",
+        6,
+    ),
+    "T7-capital-column-filter": (
+        "WITH g AS (SELECT Id AS id FROM g WHERE Id > 1) SELECT SUM(id) FROM g",
+        6,
+    ),
+    "T8-table-alias-two-cases": (
+        "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(T.x) FROM e AS t",
+        6,
+    ),
+    "T9-other-entity-two-cases": (
+        "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM e WHERE EXISTS "
+        "(SELECT Id AS id FROM g)",
+        6,
+    ),
+    "N1-natural-join-column-list": (
+        "WITH e(X) AS (SELECT * FROM e) SELECT COUNT(*) FROM e NATURAL JOIN h",
         2,
     ),
-    "after-a-union": (
-        "WITH e AS (SELECT x AS X FROM e UNION ALL SELECT 9 ORDER BY x DESC LIMIT 2) "
-        "SELECT SUM(x) FROM e",
-        12,
-    ),
-    "through-another-cte": (
-        "WITH e AS (SELECT x AS X FROM e WHERE x > 1), a AS (SELECT * FROM e) SELECT SUM(x) FROM a",
-        5,
-    ),
-    "through-a-subquery": (
-        "WITH e AS (SELECT x AS X FROM e WHERE x > 1) "
-        "SELECT SUM(x) FROM (SELECT q.* FROM e AS q) AS s",
-        5,
-    ),
-    "using": ("WITH e AS (SELECT x AS X FROM e) SELECT COUNT(*) FROM e JOIN e AS o USING (X)", 3),
-    "order-by": (
-        "WITH e AS (SELECT x AS X FROM e ORDER BY x DESC LIMIT 2) SELECT SUM(x) FROM e",
-        5,
-    ),
-    "group-by": ("WITH e AS (SELECT x + 1 AS X FROM e GROUP BY x) SELECT SUM(x) FROM e", 9),
-    "recursive": (
-        "WITH RECURSIVE e AS (SELECT 1 AS X UNION ALL SELECT x + 1 FROM e WHERE x < 5) "
-        "SELECT SUM(X) FROM e",
-        15,
-    ),
-    "quoted-in-both": (
-        'WITH e AS (SELECT x + 1 AS "X" FROM e) SELECT SUM("X") FROM e',
-        9,
-    ),
-    "quoted-as-it-is-folded": (
-        f'WITH e AS (SELECT x AS X FROM e) SELECT (SELECT COUNT(*) FROM e WHERE "x" > 1) {OUTER}',
-        2,
-    ),
-    "quoted-given": (
-        f'WITH e AS (SELECT x AS "X" FROM e) SELECT (SELECT COUNT(*) FROM e WHERE x > 1) {OUTER}',
+    "L1-column-list": (
+        "WITH e(y) AS (SELECT x FROM e WHERE x > 1) SELECT COUNT(*) FROM e",
         3,
     ),
-    "quoted-read": (
-        'WITH e AS (SELECT x AS X FROM e) SELECT (SELECT COUNT(*) FROM e WHERE "X" > 1) '
-        'FROM (SELECT 20 AS "X") AS t',
+    "N2-natural-join-filter": (
+        "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT COUNT(*) FROM e NATURAL JOIN h",
+        2,
+    ),
+    "P1-item-without-a-name": (
+        "WITH e AS (SELECT CAST(x AS BIGINT) FROM e) SELECT SUM(x) FROM e",
+        6,
+    ),
+    "P2-item-without-a-name-filter": (
+        "WITH e AS (SELECT x + 0 FROM e WHERE x > 1) SELECT COUNT(*) FROM e",
+        3,
+    ),
+    "P3-item-without-a-name-first": (
+        "WITH e AS (SELECT x + 0 FROM e WHERE x > 2 UNION ALL SELECT x AS x FROM e WHERE "
+        "x > 2) SELECT COUNT(*) FROM e",
         3,
     ),
 }
-QUOTED = {"quoted-given", "quoted-read"}
+# The same forms with no such name: the CTE is read.
+SETTLED: dict[str, tuple[str, int]] = {
+    "S1-one-case-outer-column": (
+        "WITH e AS (SELECT x AS x FROM e) SELECT (SELECT COUNT(*) FROM e WHERE x > 1) "
+        "FROM (SELECT 20 AS x) AS t",
+        2,
+    ),
+    "S2-other-alias-outer-column": (
+        "WITH e AS (SELECT x AS y FROM e) SELECT (SELECT COUNT(*) FROM e WHERE x > 1) "
+        "FROM (SELECT 20 AS x) AS t",
+        3,
+    ),
+    "S3-capital-column-one-case": (
+        "WITH g AS (SELECT * FROM g WHERE Id > 1) SELECT SUM(Id) FROM g",
+        5,
+    ),
+    "S4-function-two-cases": (
+        "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT sum(x) + SUM(x) FROM e",
+        10,
+    ),
+    "S5-text-two-cases": (
+        "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM e WHERE 'X' <> 'x'",
+        5,
+    ),
+    "S6-keyword-two-cases": (
+        "with e as (SELECT * FROM e WHERE x > 1) select SUM(x) from e",
+        5,
+    ),
+    "S7-alias-names-the-item": (
+        "WITH e AS (SELECT x + 1 AS y FROM e WHERE x > 1) SELECT SUM(y) FROM e",
+        7,
+    ),
+    "S8-column-with-its-table": (
+        "WITH e AS (SELECT e.x FROM e WHERE x > 1) SELECT SUM(x) FROM e",
+        5,
+    ),
+    "S9-item-without-a-name-later": (
+        "WITH e AS (SELECT x AS x FROM e WHERE x > 2 UNION ALL SELECT x + 0 FROM e WHERE "
+        "x > 2) SELECT COUNT(*) FROM e",
+        2,
+    ),
+    "S10-letters-outside-a-to-z": (
+        "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) AS \u00e9, "
+        "COUNT(*) AS \u00c9 FROM e",
+        5,
+    ),
+    "S11-quotes-alone": (
+        'WITH e AS (SELECT * FROM e WHERE "x" > 1) SELECT SUM(x) FROM e',
+        5,
+    ),
+}
+# PostgreSQL reads the names of the run in quotes, so these end as an error there.
+NOT_FOUND = {
+    "T7-capital-column-filter": 'column "id" does not exist',
+    "T8-table-alias-two-cases": 'missing FROM-clause entry for table "T"',
+}
+APART = {entity: f"{SCHEMA}.t_{entity}" for entity in "efgh"}
+
+
+def _every_name_bound(sql: str, tables: dict[str, str]) -> str:
+    """The query with each table of ``tables`` written out by hand."""
+
+    def written(found: re.Match[str]) -> str:
+        word, entity, alias = found.groups()
+        return f"{word} {tables[entity]}{alias or f' AS {entity}'}"
+
+    text = re.sub(r"\b(FROM|JOIN) ([efgh])\b(?!\.)( AS \w+)?", written, sql)
+    return compare.render(sqlglot.parse_one(text), "duckdb")
 
 
 @pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
-@pytest.mark.parametrize("form", COLUMN_CASES)
-def test_a_column_is_found_in_the_case_that_the_cte_gives_it(form: str, engine: str) -> None:
-    sql, number = COLUMN_CASES[form]
-    tables = {"e": f"{SCHEMA}.t_e", "f": f"{SCHEMA}.t_f"}
-    wanted = 2 if form in QUOTED and engine != POSTGRES else number
-    assert _rows(engine, sql, tables) == [(wanted,)]
+@pytest.mark.parametrize("form", DEPENDS)
+def test_a_query_whose_columns_depend_on_the_engine_reads_the_table(form: str, engine: str) -> None:
+    sql, value = DEPENDS[form]
+    assert compare.render(compare.bind(sql, APART), "duckdb") == _every_name_bound(sql, APART)
+    if engine == POSTGRES and form in NOT_FOUND:
+        with pytest.raises(psycopg.Error, match=NOT_FOUND[form]):
+            _rows(engine, sql, APART)
+        return
+    assert _rows(engine, sql, APART) == [(value,)]
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
+@pytest.mark.parametrize("form", SETTLED)
+def test_a_query_beside_those_forms_reads_its_cte(form: str, engine: str) -> None:
+    sql, value = SETTLED[form]
+    assert _rows(engine, sql, APART)[0][0] == value
 
 
 @pytest.mark.parametrize(
-    ("sql", "bound"),
+    ("form", "text"),
     [
-        # a name in two cases is in lower case, and one in one case stays, unless it is the field n
         (
-            "WITH e AS (SELECT N, 1 AS Y FROM e) SELECT y, 2 AS One FROM e",
-            'WITH "e" AS (SELECT "n", 1 AS "y" FROM "s"."t" AS "e") '
-            'SELECT "y", 2 AS "One" FROM "e"',
-        ),
-        # the field Id has a capital letter: each name stays
-        (
-            "WITH e AS (SELECT Id AS id FROM e GROUP BY Id) SELECT id FROM e",
-            'WITH "e" AS (SELECT "Id" AS "id" FROM "s"."t" AS "e" GROUP BY "Id") '
-            'SELECT "id" FROM "e"',
-        ),
-        # Extra can be a column that the model does not name
-        (
-            "WITH e AS (SELECT * FROM e) SELECT SUM(Extra) AS extra FROM e",
-            'WITH "e" AS (SELECT * FROM "s"."t" AS "e") SELECT SUM("Extra") AS "extra" FROM "e"',
-        ),
-        # a list of columns, USING, and the names of a query that does not read the CTE
-        (
-            "WITH e(Y) AS (SELECT n FROM e) SELECT y FROM e JOIN (SELECT 1 AS y) AS q USING (Y)",
-            'WITH "e"("y") AS (SELECT "n" FROM "s"."t" AS "e") '
-            'SELECT "y" FROM "e" JOIN (SELECT 1 AS "y") AS "q" USING ("y")',
-        ),
-        # the alias of a function is also the name of its column
-        (
-            "WITH e AS (SELECT * FROM UNNEST(ARRAY[1, 2]) AS X) SELECT x FROM e",
-            'WITH "e" AS (SELECT * FROM UNNEST(ARRAY[1, 2]) AS "x") SELECT "x" FROM "e"',
+            "T1-alias-two-cases-outer-column",
+            'WITH "e" AS (SELECT "x" AS "X" FROM "s"."e" AS "e") SELECT (SELECT COUNT(*) FROM '
+            '"s"."e" AS "e" WHERE "x" > 1) FROM (SELECT 20 AS "x") AS "t"',
         ),
         (
-            "WITH e AS (SELECT 1 AS k) SELECT Q.k, COUNT(q) FROM e AS Q",
-            'WITH "e" AS (SELECT 1 AS "k") SELECT "q"."k", COUNT("q") FROM "e" AS "q"',
-        ),
-        # the names of CTEs and tables stay, with the names before their columns
-        (
-            "WITH e AS (SELECT 1 AS E) SELECT e.e, A.k FROM e CROSS JOIN other.A",
-            'WITH "e" AS (SELECT 1 AS "e") SELECT "e"."e", "A"."k" FROM "e" CROSS JOIN "other"."A"',
+            "N1-natural-join-column-list",
+            'WITH "e"("X") AS (SELECT * FROM "s"."e" AS "e") SELECT COUNT(*) FROM "s"."e" AS "e" '
+            'NATURAL JOIN "s"."h" AS "h"',
         ),
         (
-            "WITH e AS (SELECT 1 AS k) SELECT A.k, 1 AS a FROM e CROSS JOIN other.A AS A",
-            'WITH "e" AS (SELECT 1 AS "k") SELECT "A"."k", 1 AS "a" FROM "e" '
-            'CROSS JOIN "other"."A" AS "A"',
-        ),
-        # "Y" in quotes is another name than Y, and "y" is the same
-        (
-            'WITH e AS (SELECT 1 AS Y) SELECT Y, "Y", "y" FROM e CROSS JOIN (SELECT 2 AS "Y") AS q',
-            'WITH "e" AS (SELECT 1 AS "y") SELECT "y", "Y", "y" FROM "e" '
-            'CROSS JOIN (SELECT 2 AS "Y") AS "q"',
-        ),
-        (
-            'WITH e AS (SELECT 1 AS Y) SELECT Y FROM e CROSS JOIN (SELECT 2 AS "Y") AS q',
-            'WITH "e" AS (SELECT 1 AS "y") SELECT "y" FROM "e" CROSS JOIN (SELECT 2 AS "Y") AS "q"',
-        ),
-        # PostgreSQL does not fold this letter
-        (
-            "WITH e AS (SELECT 1 AS \u00c9, 2 AS \u00e9) SELECT 1 FROM e",
-            'WITH "e" AS (SELECT 1 AS "\u00c9", 2 AS "\u00e9") SELECT 1 FROM "e"',
-        ),
-        # two fields that differ only by case: the names stay
-        (
-            "WITH e AS (SELECT two AS TWO FROM e) SELECT Two FROM e",
-            'WITH "e" AS (SELECT "two" AS "TWO" FROM "s"."t" AS "e") SELECT "Two" FROM "e"',
-        ),
-        # no CTE named like an entity is read
-        (
-            "WITH a AS (SELECT id AS X FROM e) SELECT x FROM a",
-            'WITH "a" AS (SELECT "id" AS "X" FROM "s"."t" AS "e") SELECT "x" FROM "a"',
+            "P1-item-without-a-name",
+            'WITH "e" AS (SELECT CAST("x" AS INTEGER) FROM "s"."e" AS "e") SELECT SUM("x") FROM '
+            '"s"."e" AS "e"',
         ),
     ],
 )
-def test_a_name_in_several_cases_gets_one_on_postgres(sql: str, bound: str) -> None:
-    fields = {"e": ["Id", "Two", "two", "n"], "f": ["Y"]}
-    tree = compare.bind(sql, {"e": "s.t", "f": "s.f"}, fields)
-    plain = compare.bind(sql, {"e": "s.t"})
-    assert compare.render(tree, "postgres") == bound
-    for engine in (SQLITE, DUCKDB):
-        assert compare.render(tree, engine) == plain.sql(engine, identify=True)
+def test_the_text_of_a_query_that_is_bound_whole(form: str, text: str) -> None:
+    tree = compare.bind(DEPENDS[form][0], {"e": "s.e", "h": "s.h"})
+    assert compare.render(tree, "sqlite") == text
 
 
-@pytest.mark.skipif(not PG_DSN, reason="FACT_PG_DSN is not set")
 @pytest.mark.parametrize(
-    ("sql", "number"),
+    "sql",
     [
-        ("WITH e AS (SELECT Id AS id FROM e) SELECT COUNT(*) FROM e NATURAL JOIN g", 2),
-        ("WITH e AS (SELECT 1 AS ID FROM e) SELECT COUNT(*) FROM e NATURAL JOIN g", 3),
-        ("WITH e AS (SELECT Id % 2 AS id FROM e GROUP BY Id) SELECT COUNT(*) FROM e", 3),
+        # one name in two cases, whatever it names
+        f"{FILTERED} SELECT SUM(x) OVER W FROM e WINDOW w AS (ORDER BY x)",
+        f"{FILTERED} SELECT SUM(x) AS 'X' FROM e",
+        f'{FILTERED} SELECT SUM(x) AS "X" FROM e',
+        f"{FILTERED} SELECT SUM(e.x) FROM e JOIN h USING (X)",
+        f"{FILTERED} SELECT /*+ BROADCAST(E) */ x FROM e",
+        f"{FILTERED} SELECT x FROM e JOIN E AS o ON o.x = e.x",
+        f"{FILTERED} SELECT x FROM e JOIN other.E AS o ON o.x = e.x",
+        f"{FILTERED} SELECT x FROM e JOIN S.a AS o ON TRUE JOIN s.b AS p ON TRUE",
+        f"{FILTERED}, a(b) AS (SELECT 1) SELECT x AS B FROM e",
+        # a NATURAL JOIN at any place
+        f"{FILTERED} SELECT x FROM e WHERE EXISTS (SELECT 1 FROM f NATURAL LEFT JOIN h)",
+        # an item of the first select that has no name of its own
+        "WITH e AS ((SELECT x + 1 FROM e)) SELECT COUNT(*) FROM e",
+        "WITH e AS (SELECT (x) FROM e) SELECT COUNT(*) FROM e",
+        "WITH e AS (SELECT x, 7 FROM e) SELECT COUNT(*) FROM e",
+        "WITH e AS (SELECT (SELECT x) FROM e) SELECT COUNT(*) FROM e",
+        "WITH e AS (SELECT COUNT(*) FROM e) SELECT COUNT(*) FROM e",
+        "WITH e AS (SELECT SUM(x) OVER w FROM e WINDOW w AS (ORDER BY x)) SELECT 1 FROM e",
+        "WITH e AS ((SELECT x + 1 FROM e INTERSECT SELECT x FROM e) UNION SELECT x FROM e) "
+        "SELECT COUNT(*) FROM e",
+        # the CTE of the entity stands in a subquery
+        "SELECT x FROM (WITH e AS (SELECT x + 1 FROM e) SELECT 1 AS x FROM e) AS s",
+    ],
+)
+def test_a_name_that_depends_on_the_engine_holds_the_query_back(sql: str) -> None:
+    tables = {entity: f"s.{entity}" for entity in "efh"}
+    assert compare.render(compare.bind(sql, tables), "duckdb") == _every_name_bound(sql, tables)
+
+
+@pytest.mark.parametrize(
+    ("sql", "value"),
+    [
+        (f"{FILTERED} SELECT COUNT(*) FROM e JOIN h USING (x)", 1),
         (
-            "WITH e AS (SELECT Id AS id FROM e) SELECT (SELECT COUNT(*) FROM e WHERE EXISTS "
-            "(SELECT 1 FROM h WHERE k > 5 * Id)) FROM (SELECT 20 AS ID) AS t",
-            1,
-        ),
-        (
-            "WITH e AS (SELECT * FROM e) SELECT (SELECT COUNT(*) FROM e WHERE id > 1) "
-            "FROM (SELECT 20 AS ID) AS t",
+            "WITH a AS (SELECT x + 1 FROM e), e AS (SELECT x FROM e WHERE x > 1) "
+            "SELECT COUNT(*) FROM e",
             2,
         ),
-        ("WITH e AS (SELECT DISTINCT ON (ID) Id AS id FROM e) SELECT SUM(iD) FROM e", 6),
-        (
-            "WITH e AS (SELECT * FROM generate_series(1, 3) AS N) "
-            "SELECT (SELECT COUNT(*) FROM e WHERE n > 1) FROM (SELECT 20 AS n) AS t",
-            2,
-        ),
+        ("WITH a(y) AS (SELECT 1), e AS (SELECT x FROM e WHERE x > 1) SELECT SUM(x) FROM e", 5),
+        ("WITH e AS (SELECT DISTINCT x FROM e WHERE x > 1) SELECT SUM(x) FROM e", 5),
+        ("WITH e AS (SELECT e.* FROM e WHERE x > 1) SELECT SUM(x) FROM e", 5),
+        (f'{FILTERED} SELECT "Abs"(x) + "ABS"(x) FROM e WHERE x > 2', 6),
     ],
 )
-def test_a_field_in_lower_case_is_read_in_any_case(sql: str, number: int) -> None:
-    with psycopg.connect(PG_DSN or "") as conn:  # never committed
-        conn.execute("CREATE TEMP TABLE t_e (id INTEGER)")
-        conn.execute("INSERT INTO t_e VALUES (1), (2), (3)")
-        conn.execute("CREATE TEMP TABLE h AS SELECT 9 AS k")
-        conn.execute("CREATE TEMP TABLE g AS SELECT id FROM t_e LIMIT 2")
-        text = compare.render(compare.bind(sql, {"e": "pg_temp.t_e"}, {"e": ["id"]}), "postgres")
-        row = conn.execute(text).fetchone()
-        conn.rollback()
-    assert row == (number,)
+def test_names_that_every_engine_reads_alike_do_not_hold_it_back(sql: str, value: int) -> None:
+    assert _rows(DUCKDB, sql, APART) == [(value,)]
 
 
 @pytest.mark.parametrize(
-    ("sql", "read"),
+    "sql",
     [
-        # no plain UNION: its body does not recurse
-        (
-            "WITH RECURSIVE e AS (SELECT 1 AS x LEFT UNION ALL SELECT x FROM e) SELECT * FROM e",
-            ["e", "s.e AS e"],
-        ),
-        (
-            "WITH RECURSIVE e AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE x < 5) "
-            "CYCLE x SET z TO (SELECT x FROM e) DEFAULT 0 USING p SELECT * FROM e",
-            ["s.e AS e"] * 3,
-        ),
+        f'{FILTERED} SELECT x + @"X" FROM e',
+        "WITH e AS (SELECT x AS (a, b) FROM e) SELECT a FROM e",
     ],
 )
-def test_a_form_that_none_of_the_three_engines_takes(sql: str, read: list[str]) -> None:
-    bound = compare.bind(sql, {"e": "s.e"})
-    assert [table.sql() for table in bound.find_all(exp.Table)] == read
+def test_a_parameter_and_an_alias_in_brackets_do_not_hold_it_back(sql: str) -> None:
+    tables = [table.sql() for table in compare.bind(sql, {"e": "s.e"}).find_all(exp.Table)]
+    assert sorted(tables) == ["e", "s.e AS e"]
 
 
-def test_a_run_gives_the_fields_of_the_model(tmp_path: Path) -> None:
-    root, _ = _model(tmp_path)
-    s = harness.setup(root, load_model(root), "employment")
-    sql = "WITH employment AS (SELECT AREA_CODE FROM employment) SELECT 1 FROM employment"
-    assert compare.render(s.bind(sql), "postgres") == (
-        'WITH "employment" AS (SELECT "area_code" FROM "employment" AS "employment") '
-        'SELECT 1 FROM "employment"'
+def test_a_name_in_a_place_that_is_not_read_is_the_entity() -> None:
+    sql = (
+        "WITH RECURSIVE e AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE x < 5) "
+        "CYCLE x SET z TO (SELECT x FROM e) DEFAULT 0 USING p SELECT * FROM e"
     )
+    assert compare.bind(sql, {"e": "s.e"}).sql() == sql.replace("FROM e", "FROM s.e AS e")
 
 
 @pytest.mark.skipif(not PG_DSN, reason="FACT_PG_DSN is not set")
 @pytest.mark.parametrize("turned", [False, True], ids=["reference", "consumer"])
-def test_the_column_of_the_cte_decides_the_outcome_on_postgres(
-    tmp_path: Path, turned: bool
+@pytest.mark.parametrize(("column", "alias"), [("x", "X"), ("Id", "id")], ids=["T1", "T5"])
+def test_an_outer_column_does_not_change_the_outcome_on_postgres(
+    tmp_path: Path, column: str, alias: str, turned: bool
 ) -> None:
     """The query with an outer column of the same name, on each side of the comparison. Its answer
     is 2; it would be 3 if the filter read the outer column."""
     query = (
-        "WITH employment AS (SELECT employment AS Employment FROM employment) "
-        "SELECT (SELECT COUNT(*) FROM employment WHERE employment > 1) AS n "
-        "FROM (SELECT 20 AS employment) AS t"
+        f"WITH employment AS (SELECT {column} AS {alias} FROM employment) "
+        f"SELECT (SELECT COUNT(*) FROM employment WHERE {column} > 1) AS n "
+        f"FROM (SELECT 20 AS {column}) AS t"
     )
     root, _ = _model(tmp_path)
     schema = f"case_{os.getpid()}"
@@ -670,9 +693,9 @@ def test_the_column_of_the_cte_decides_the_outcome_on_postgres(
     with psycopg.connect(PG_DSN or "", autocommit=True) as conn:
         conn.execute(f"CREATE SCHEMA {schema}")
         try:
-            conn.execute(f"CREATE TABLE {schema}.job_counts (employment INTEGER)")
+            conn.execute(f'CREATE TABLE {schema}.job_counts ("{column}" INTEGER)')
             conn.execute(f"INSERT INTO {schema}.job_counts VALUES (1), (2), (3)")
-            for number, condition in ((2, " WHERE employment.employment > 1"), (3, "")):
+            for number, condition in ((2, f" WHERE {column} > 1"), (3, "")):
                 other = f"SELECT COUNT(*) AS n FROM employment{condition}"
                 sides = (query, other) if turned else (other, query)
                 item["reference"] = sides[1]

@@ -31,11 +31,11 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
-from sqlglot.tokens import Tokenizer
 
 from factmodel.core import derived, fan_out, roles
 from factmodel.equivalence import by_role, in_full
 from factmodel.equivalence.by_role import spelled
+from factmodel.equivalence.comments import uncommented
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model import joins as join_text
 from factmodel.model.loader import Model
@@ -1448,25 +1448,6 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
-def _uncommented(text: str) -> str:
-    """The text without its ``--`` and ``/* */`` comments, a space where one stood between two
-    words. What stands in a string is none. A text that does not tokenize, or holds nothing else,
-    stays as it is."""
-    if "--" not in text and "/*" not in text:
-        return text
-    try:
-        tokens = Tokenizer().tokenize(text)
-    except sqlglot.errors.TokenError:
-        return text
-    out, at = [], 0
-    for token in tokens:
-        between, end = text[at : token.start], token.end + 1
-        out.append(" " if between.lstrip().startswith(("--", "/*")) else between)
-        out.append(text[token.start : end])
-        at = end
-    return "".join(out).strip() or text
-
-
 def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
     """The layer and the model with no comment in what the trace reads of them as SQL: the rules,
     predicates and expressions of the layer, and the joins to one target. They are taken out
@@ -1479,7 +1460,7 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
         # the equality form is no SQL: it takes a name as it stands, also one with ``--`` in it
         if not isinstance(join, str) or join_text.EQUALITY.match(join):
             return rel
-        bare = _uncommented(join)
+        bare = uncommented(join)
         if bare == join:
             return rel
         # SQL with the comment, so SQL without it: the space keeps the text out of the equality
@@ -1492,18 +1473,17 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
         for name, entity in model.entities.items()
     }
     items = [
-        e.model_copy(update={"current_row_rule": _uncommented(e.current_row_rule)})
+        e.model_copy(update={"current_row_rule": uncommented(e.current_row_rule)})
         if e.current_row_rule
         else e
         for e in layer.entities
     ]
     concepts = [
-        c.model_copy(update={"predicate": _uncommented(c.predicate)}) if c.predicate else c
+        c.model_copy(update={"predicate": uncommented(c.predicate)}) if c.predicate else c
         for c in layer.concepts or []
     ]
     measures = [
-        m.model_copy(update={"expression": _uncommented(m.expression)})
-        for m in layer.measures or []
+        m.model_copy(update={"expression": uncommented(m.expression)}) for m in layer.measures or []
     ]
     update = {"entities": items, "concepts": concepts, "measures": measures}
     return layer.model_copy(update=update), replace(model, entities=entities)
@@ -1512,7 +1492,7 @@ def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``, each entity by the name the layer reads it by. SQL that
     does not parse gives ``parsed=False``. A comment is no part of any text it reads."""
-    sql = _uncommented(sql)
+    sql = uncommented(sql)
     layer, model = _without_comments(layer, model)
     found = _trace(sql, layer, model, ruled_roles(layer))
     if not (items := ruled_entities(layer)):

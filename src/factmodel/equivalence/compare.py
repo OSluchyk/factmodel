@@ -4,13 +4,14 @@ import math
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal
+from string import ascii_lowercase, ascii_uppercase
 from typing import Any
 
 import sqlglot
 from sqlglot import exp
 
-from factmodel.equivalence import column_case
 from factmodel.equivalence.by_role import cte_of
+from factmodel.equivalence.comments import uncommented
 
 
 def _names_a_cte(table: exp.Table) -> bool | None:
@@ -68,40 +69,74 @@ def _stands_in(node: exp.Expr, part: exp.Expr) -> bool:
 
 
 def _near_ctes(tree: exp.Expr, tables: Mapping[str, str], read: set[str]) -> bool:
-    """Whether an engine can take a CTE for an entity, or for its table, where ``cte_of`` does not:
-    the name of the CTE is not the entity id and differs only by case, or not at all, from the
-    entity id or from a physical name of one part. ``read`` holds the ids that the query names."""
+    """Whether an engine can take a CTE for the table of an entity where ``cte_of`` does not: the
+    name of the CTE is not the entity id and differs only by case, or not at all, from a physical
+    name of one part. ``read`` holds the ids that the query names."""
     ctes = {cte.alias for cte in tree.find_all(exp.CTE)}
     return any(
-        name != entity
-        and (
-            name.lower() == entity.lower()
-            or ("." not in tables[entity] and name.lower() == tables[entity].lower())
-        )
+        name != entity and "." not in tables[entity] and name.lower() == tables[entity].lower()
         for entity in read
         for name in ctes
     )
 
 
-def bind(
-    sql: str, tables: Mapping[str, str], fields: Mapping[str, Iterable[str]] | None = None
-) -> exp.Expr:
-    """Parse neutral SQL and replace each table named by an entity id with its physical name. A
-    name that the query gives to a CTE stays as it is written where it means that CTE. In a query
-    with a name that is not decided (``_names_a_cte``, ``_near_ctes``) each one is replaced.
-    Where a CTE is read by such a name, a name in several cases gets one on PostgreSQL
-    (``column_case``), for which ``fields`` holds the names of the fields of each entity."""
-    tree = sqlglot.parse_one(sql)
+_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
+
+
+def _is_a_name(node: exp.Identifier) -> bool:
+    """Not the name of a function or of a parameter, which the tree holds so where it is quoted."""
+    return not isinstance(node.parent, exp.Anonymous | exp.Parameter)
+
+
+def _two_cases(tree: exp.Expr) -> bool:
+    """Whether two names of the query differ only by the case of the letters A to Z. The run writes
+    each name in quotes, so PostgreSQL reads two names there, and SQLite and DuckDB one."""
+    names = {name.this for name in tree.find_all(exp.Identifier) if _is_a_name(name)}
+    return len({name.translate(_LOWER) for name in names}) < len(names)
+
+
+def _unnamed_column(cte: exp.CTE) -> bool:
+    """Whether the text of a CTE does not name each column as every engine does: the CTE has a
+    column list, or an item of its first select has no alias and is no column and no star."""
+    if cte.args["alias"].args.get("columns"):
+        return True
+    first = cte.this.unnest()
+    while isinstance(first, exp.SetOperation):
+        first = first.this.unnest()
+    return isinstance(first, exp.Select) and any(
+        not isinstance(item, exp.Alias | exp.Aliases | exp.Column | exp.Star)
+        for item in first.expressions
+    )
+
+
+def _columns_depend(tree: exp.Expr, tables: Mapping[str, str]) -> bool:
+    """Whether the engine, and not the text, decides which column a name of the query is."""
+    return (
+        _two_cases(tree)
+        or any(join.method == "NATURAL" for join in tree.find_all(exp.Join))
+        or any(cte.alias in tables and _unnamed_column(cte) for cte in tree.find_all(exp.CTE))
+    )
+
+
+def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
+    """Parse neutral SQL, without its comments, and replace each table named by an entity id with
+    its physical name. A name that the query gives to a CTE stays as it is written where it means
+    that CTE. In a query with a name that is not decided (``_names_a_cte``, ``_near_ctes``,
+    ``_columns_depend``) each one is replaced."""
+    tree = sqlglot.parse_one(uncommented(sql))
     named = [
         table
         for table in tree.find_all(exp.Table)
         if table.name in tables and table.args.get("db") is None
     ]
     of_ctes = [_names_a_cte(table) for table in named]
-    read = {table.name for table in named}
-    undecided = None in of_ctes or _near_ctes(tree, tables, read)
+    whole = (
+        None in of_ctes
+        or _near_ctes(tree, tables, {table.name for table in named})
+        or _columns_depend(tree, tables)
+    )
     for table, of_a_cte in zip(named, of_ctes, strict=True):
-        if of_a_cte and not undecided:
+        if of_a_cte and not whole:
             continue
         entity = table.name
         physical = tables[entity]
@@ -114,8 +149,6 @@ def bind(
         if not table.alias:
             # columns stay qualified by the entity id the consumer wrote
             table.set("alias", exp.TableAlias(this=exp.to_identifier(entity)))
-    if not undecided and any(of_ctes):
-        column_case.mark(tree, [name for e in read for name in (fields or {}).get(e, ())])
     return tree
 
 
@@ -206,8 +239,6 @@ def render(tree: exp.Expr, dialect: str) -> str:
     if dialect == "sqlite":
         tree = tree.copy()
         _cast_divided_to_real(tree)
-    elif dialect == "postgres":
-        tree = column_case.apply(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 
@@ -220,8 +251,8 @@ def _sorted_conjuncts(node: exp.Expr) -> exp.Expr:
 
 def normalise(sql: str) -> str:
     """The predicate-level form of a query: lower-case identifiers, no quoting, conjunctions
-    sorted, literals kept. Two queries with the same form ask the same thing."""
-    tree = sqlglot.parse_one(sql)
+    sorted, literals kept, no comment. Two queries with the same form ask the same thing."""
+    tree = sqlglot.parse_one(uncommented(sql))
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)

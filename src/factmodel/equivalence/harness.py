@@ -15,8 +15,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from sqlglot import exp
-
 from factmodel import vocabulary
 from factmodel.adapters.sql import engine_of
 from factmodel.core import fan_out
@@ -27,6 +25,7 @@ from factmodel.equivalence.corpus import COMPARING_MODES, EMPTY, CorpusItem, rea
 from factmodel.model.loader import Model, whole_model
 from factmodel.model.types import Consumer, Layer
 from factmodel.probes import WRAPS
+from factmodel.probes.script import runner_lines
 
 LAST_RUN = Path("equivalence") / "last-run.json"
 ACCEPTED = Path("equivalence") / "accepted.json"
@@ -405,11 +404,7 @@ class Setup:
     consumer: Consumer
     items: list[CorpusItem]
     tables: dict[str, str]
-    fields: dict[str, list[str]]
     corpus: Path
-
-    def bind(self, sql: str) -> exp.Expr:
-        return compare.bind(sql, self.tables, self.fields)
 
 
 def setup(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -> Setup:
@@ -429,8 +424,7 @@ def setup(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -
         if item.entity not in model.entities:
             raise EquivalenceError(f"layer {layer_id!r}: entity {item.entity!r} not found")
     tables = {e.entity: model.entities[e.entity].physical_name for e in layer.entities}
-    fields = {entity: [f.name for f in model.entities[entity].fields] for entity in tables}
-    return Setup(layer, layer_dir, consumer, read_corpus(corpus), tables, fields, corpus)
+    return Setup(layer, layer_dir, consumer, read_corpus(corpus), tables, corpus)
 
 
 def compares_rows(root: Path, model: Model, layer_id: str, corpus: Path | None = None) -> bool:
@@ -744,7 +738,7 @@ def _reference_read(item: CorpusItem, s: Setup, url: str, dialect: str) -> bool 
     """Run the reference alone, to learn whether it read a row. None when it does not run,
     for any reason: this is for the record, and no run fails on it."""
     try:
-        tree = s.bind(item.reference)
+        tree = compare.bind(item.reference, s.tables)
         rows = _fetch(url, compare.render(tree, dialect))
         return None if rows is None else compare.holds_a_value(rows, compare.count_columns(tree))
     except Exception:  # SQL that does not parse, an address no driver loads
@@ -759,8 +753,8 @@ def _one(fn: Compile, item: CorpusItem, s: Setup, url: str, dialect: str) -> Ite
         if item.mode == "same_predicate":
             same = compare.normalise(sql) == compare.normalise(item.reference)
             return ItemResult(item.id, item.mode, "pass" if same else "fail", "predicate")
-        mine = compare.render(s.bind(sql), dialect)
-        tree = s.bind(item.reference)
+        mine = compare.render(compare.bind(sql, s.tables), dialect)
+        tree = compare.bind(item.reference, s.tables)
         theirs = compare.render(tree, dialect)
     except Exception:  # SQL sqlglot cannot parse
         return ItemResult(item.id, item.mode, "error", "SQL does not parse")
@@ -836,8 +830,8 @@ def _no_result(fn: Compile, item: CorpusItem, s: Setup) -> str:
     try:
         sql = _compile(fn, item, s.layer)
         if sql is not None:
-            s.bind(sql)
-            s.bind(item.reference)
+            compare.bind(sql, s.tables)
+            compare.bind(item.reference, s.tables)
     except Exception:  # SQL sqlglot cannot parse
         return "SQL does not parse"
     return "no result"
@@ -1168,13 +1162,7 @@ def script(
     counts only: rows on each side and rows only one side has (EXCEPT, so duplicates collapse)."""
     s = setup(root, model, layer_id, corpus)
     fn = load_compile(root, s.consumer)
-    default = vocabulary.text_map("dialect_runner").get(dialect)
     strategy = vocabulary.text_map("dialect_json_wrap").get(dialect)
-    run_sql = (
-        f'RUN_SQL="${{RUN_SQL:-{default}}}"'
-        if default
-        else 'RUN_SQL="${RUN_SQL:?set RUN_SQL to a command that prints one JSON object per query}"'
-    )
     stamp = json.dumps({"fingerprint": prints.fingerprint(root, model, layer_id, s.corpus)})
     lines = [
         "#!/usr/bin/env bash",
@@ -1184,10 +1172,10 @@ def script(
         "# The first output line is the fingerprint of the files this script was written from.",
         "set -uo pipefail",
         f"printf '%s\\n' '{stamp}'",
-        run_sql,
+        *runner_lines(dialect),
         "run_item() {",
         '  local id="$1" out',
-        '  if out=$(printf "%s" "$2" | bash -c "$RUN_SQL" 2>/dev/null) && [ -n "$out" ]; then',
+        '  if out=$(printf "%s" "$2" | run_statement 2>/dev/null) && [ -n "$out" ]; then',
         '    printf \'{"item": "%s", "measurement": %s}\\n\' "$id" "$out"',
         "  else",
         '    printf \'{"item": "%s", "error": "QUERY FAILED"}\\n\' "$id"',
@@ -1196,7 +1184,7 @@ def script(
         "# whether a reference read a row: the count of its rows that hold a value",
         "run_reference() {",
         '  local id="$1" out',
-        '  if out=$(printf "%s" "$2" | bash -c "$RUN_SQL" 2>/dev/null) && [ -n "$out" ]; then',
+        '  if out=$(printf "%s" "$2" | run_statement 2>/dev/null) && [ -n "$out" ]; then',
         '    printf \'{"reference": "%s", "measurement": %s}\\n\' "$id" "$out"',
         "  else",
         '    printf \'{"reference": "%s", "error": "QUERY FAILED"}\\n\' "$id"',
@@ -1213,7 +1201,7 @@ def script(
     for item in s.items:
         parsed = True
         try:
-            values = compare.value_query(s.bind(item.reference))
+            values = compare.value_query(compare.bind(item.reference, s.tables))
         except Exception:  # SQL sqlglot cannot parse
             parsed = False
             lines.append(f"# {item.id}: the reference does not parse")
@@ -1230,7 +1218,9 @@ def script(
             continue  # said above; fact equivalence run --results reads the item as an error
         try:
             query = compare.render(
-                compare.count_query(s.bind(sql), s.bind(item.reference)),
+                compare.count_query(
+                    compare.bind(sql, s.tables), compare.bind(item.reference, s.tables)
+                ),
                 dialect,
             )
         except Exception:  # SQL sqlglot cannot parse

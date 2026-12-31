@@ -15,6 +15,7 @@ from factmodel import __version__
 from factmodel.core import derived
 from factmodel.core.drafts import EntityDraft
 from factmodel.io.yaml_strict import YamlLoadError, loads
+from factmodel.io.yaml_write import TextEmitter
 from factmodel.model.loader import (
     CONFIG_FILE,
     bundled_profile,
@@ -49,6 +50,7 @@ class RepoError(ValueError):
 
 def dump_yaml(doc: dict[str, Any]) -> str:
     yaml = YAML(typ="safe", pure=True)
+    yaml.Emitter = TextEmitter
     yaml.default_flow_style = False
     yaml.sort_base_mapping_type_on_output = False  # type: ignore[assignment]
     buf = io.StringIO()

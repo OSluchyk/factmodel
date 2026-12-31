@@ -115,6 +115,8 @@ KEPT: dict[str, tuple[str, str, str, str]] = {
         "xbab",
     ),
 }
+# a sign before 0 or 1: sqlglot reads the number, so the text and the value were right before too
+SIGNED = {"-0": "xbxb", "+0": "xbxb", "- -1": "xbab", "+1": "xbab"}
 
 
 def _text(expression: str, engine: str) -> str:
@@ -169,6 +171,12 @@ def test_postgres_gives_the_same_value(name: str) -> None:
     assert _on_postgres(_text(expression, "postgres")) == (value,)
 
 
+@pytest.mark.parametrize("occurrence", SIGNED)
+def test_a_sign_before_0_or_1_keeps_the_value(occurrence: str) -> None:
+    text = _text(f"REGEXP_REPLACE('abab', 'a', 'x', 1, {occurrence})", "duckdb")
+    assert _on_duckdb(text) == (SIGNED[occurrence],)
+
+
 def _counts(engine: str) -> str:
     mine, theirs = (
         compare.bind(f"SELECT REGEXP_REPLACE(t.s, 'a', 'x', 1, {n}) AS v FROM {ROWS}", {})
@@ -196,3 +204,14 @@ def test_only_the_text_for_duckdb_changes_and_not_the_tree() -> None:
     # the call can be the whole tree
     alone = sqlglot.parse_one("REGEXP_REPLACE(s, 'a', 'x', 1, 2)")
     assert compare.render(alone, "duckdb") == call
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "REGEXP_REPLACE('aBAb', 'a', 'x', 1, 2, 'i')",
+        "REGEXP_REPLACE(REGEXP_REPLACE('abab', 'a', 'x', 1, 2), 'b', 'y', 1, 2)",
+    ],
+)
+def test_the_text_for_duckdb_keeps_each_argument(call: str) -> None:
+    assert _text(call, "duckdb").startswith(f"SELECT {call} FROM (")

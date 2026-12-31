@@ -114,18 +114,20 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
 
 
 def _occurrence_as_asked(node: exp.Expr) -> exp.Expr:
-    """For DuckDB, a ``REGEXP_REPLACE`` whose text there would drop the occurrence, as the call the
-    layer has.
+    """For DuckDB, keep the occurrence of a ``REGEXP_REPLACE`` that its text there would drop.
 
-    sqlglot writes the occurrences 0 and 1 for DuckDB with and without the flag ``g``. It leaves
-    out any other, and the text replaces the first match. DuckDB has no ``REGEXP_REPLACE`` that
-    takes an occurrence, so the call with it fails there and gives no wrong value."""
+    sqlglot writes the occurrence 1 for DuckDB as a call without the flag ``g``, and 0 as one with
+    it. It leaves out any other, and the text then replaces another match than the one asked for.
+    DuckDB has no ``REGEXP_REPLACE`` of its own that takes an occurrence, so a call that keeps it
+    fails there and gives no wrong value."""
     if not isinstance(node, exp.RegexpReplace):
         return node
     occurrence = node.args.get("occurrence")
     if occurrence is None or (occurrence.is_int and occurrence.to_py() in (0, 1)):
         return node
-    return exp.Anonymous(this="REGEXP_REPLACE", expressions=list(node.iter_expressions()))
+    # transform does not go into a node that was replaced
+    arguments = [part.transform(_occurrence_as_asked) for part in node.iter_expressions()]
+    return exp.Anonymous(this="REGEXP_REPLACE", expressions=arguments)
 
 
 def render(tree: exp.Expr, dialect: str) -> str:

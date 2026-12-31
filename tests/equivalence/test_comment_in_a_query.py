@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 from sqlglot import exp
+from sqlglot.errors import ParseError, TokenError
 from typer.testing import CliRunner
 
 from factmodel.cli import app
@@ -33,6 +34,10 @@ def after(comment: str) -> Edit:
 def in_group_by(sql: str) -> str:
     assert "GROUP BY" in sql
     return sql.replace("GROUP BY", "GROUP /* c */ BY")
+
+
+def at_a_fetch(sql: str) -> str:
+    return sql + " ORDER BY i.begin FETCH /* c */ FIRST 5 ROWS ONLY; -- c"
 
 
 def comment_on(root: Path, item: str, edit: Edit) -> None:
@@ -106,10 +111,16 @@ def test_a_condition_inside_a_comment_is_not_applied() -> None:
 
 
 @pytest.mark.parametrize("text", ["/* c */", "/* c */ -- d", "; -- c", A + " /* x", A + "; /* x"])
-def test_a_text_that_is_no_query_stays_one(text: str) -> None:
+def test_a_text_that_is_no_query_does_not_parse(text: str) -> None:
     for read in (compare.normalise, lambda sql: compare.bind(sql, {})):
-        with pytest.raises(Exception, match=r"."):
+        with pytest.raises((ParseError, TokenError)):
             read(text)
+
+
+def test_an_item_whose_reference_is_a_comment_does_not_parse(tmp_path: Path) -> None:
+    root, url = chinook(tmp_path, None)
+    comment_on(root, GROUPED, lambda _: "/* c */")
+    assert outcome(_run(root, url), GROUPED)[:2] == ("error", "SQL does not parse")
 
 
 @pytest.mark.parametrize("text", ["SELECT 1; SELECT 2", "SELECT 1; /* c */ SELECT 2 -- d"])
@@ -127,9 +138,22 @@ def test_a_semicolon_beside_a_comment_is_kept(ending: str) -> None:
     assert type(read) is type(plain) and read.sql() == plain.sql()
 
 
-@pytest.mark.parametrize("text", ["EXPLAIN /* c */ SELECT a.x FROM a", "CALL /* c */ f(1)"])
-def test_a_command_keeps_its_text(text: str) -> None:
-    assert uncommented(text) == text
+FETCHED = "SELECT a.x FROM a GROUP BY a.x ORDER BY a.begin FETCH FIRST 5 ROWS ONLY"
+
+
+@pytest.mark.parametrize(
+    ("commented", "plain"),
+    [
+        ("EXPLAIN /* c */ SELECT a.x FROM a -- d", "EXPLAIN SELECT a.x FROM a"),
+        (FETCHED.replace("FETCH", "FETCH /* c */") + "; -- c", FETCHED + ";"),
+        (in_group_by(FETCHED).replace("5", "5 /* c */") + " -- c", FETCHED),
+        ("SELECT a.x FROM a AS begin FETCH 5 /* c */", "SELECT a.x FROM a AS begin FETCH 5"),
+    ],
+)
+def test_a_word_that_starts_a_command_hides_no_comment(commented: str, plain: str) -> None:
+    """After EXPLAIN, and after FETCH behind a column named begin, sqlglot reads one string."""
+    assert uncommented(commented) == plain
+    assert compare.normalise(commented) == compare.normalise(plain)
 
 
 @pytest.mark.parametrize("text", [A, A + ";;", "SELECT /*+ h */ a.x  FROM a", "SELECT '--' ;;"])
@@ -180,7 +204,7 @@ def test_a_comment_after_the_last_semicolon_leaves_one_query(tmp_path: Path) -> 
         assert outcome(_run(root, url), COUNTED) == plain
 
 
-@pytest.mark.parametrize("edit", [in_group_by, after("; -- c")])
+@pytest.mark.parametrize("edit", [in_group_by, after("; -- c"), at_a_fetch])
 def test_a_comment_hides_no_reference_that_repeats_rows(tmp_path: Path, edit: Edit) -> None:
     root, url = repeated.chinook(tmp_path)
     comment_on(root, "invoice-total-by-country-2024", edit)

@@ -3,29 +3,35 @@ the trace share. A comment is no part of a query, but the parser keeps it on a n
 counts in a comparison, reads one after the last ``;`` as a second statement, and does not read
 one inside ``GROUP BY``. So it is taken out of the text before the parser sees it."""
 
+from typing import Any, ClassVar
+
 from sqlglot.errors import TokenError
 from sqlglot.tokens import Tokenizer
 
 
+class _Words(Tokenizer):
+    """The neutral tokenizer with no commands: it gives what follows a word such as ``EXPLAIN`` or
+    ``FETCH`` token by token, where it would give it as one string whose start is not the true
+    one. So nothing but space and comments stands between two tokens."""
+
+    COMMANDS: ClassVar[set[Any]] = set()
+
+
 def uncommented(text: str) -> str:
-    """The text with a space in place of each ``--`` and ``/* */`` comment, and none at its ends.
-    What stands in a string or a quoted name is no comment. A text that does not tokenize, holds
-    nothing but comments, or starts a command that sqlglot does not read, stays as it is."""
+    """The text with a space in place of the ``--`` and ``/* */`` comments between two words, and
+    none of those at its ends. What stands in a string or a quoted name is no comment, and an
+    optimizer hint after ``SELECT`` is kept. A text that does not tokenize, or holds nothing but
+    comments, stays as it is."""
     if "--" not in text and "/*" not in text:
         return text
     try:
-        tokens = Tokenizer().tokenize(text)
+        tokens = _Words().tokenize(text)
     except TokenError:
         return text
     out, at = [], 0
     for token in tokens:
         between, end = text[at : token.start], token.end + 1
-        if between.lstrip().startswith(("--", "/*")):
-            # the rest of a command, as EXPLAIN, is one token that says a wrong start
-            if Tokenizer().tokenize(between):
-                return text
-            between = " "
-        out.append(between)
+        out.append(" " if between.lstrip().startswith(("--", "/*")) else between)
         out.append(text[token.start : end])
         at = end
     return "".join(out).strip() or text

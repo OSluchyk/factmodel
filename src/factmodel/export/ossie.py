@@ -44,8 +44,9 @@ from factmodel.export import (
 )
 from factmodel.model import joins
 from factmodel.model.loader import Model
+from factmodel.model.sql_text import sql_of
 from factmodel.model.types import Layer, LayerEntity
-from factmodel.repo import dump_yaml
+from factmodel.repo import dump_export_yaml
 
 
 @dataclass(frozen=True)
@@ -136,11 +137,11 @@ def _render(tree: exp.Expr, dialects: list[str], spec: Spec) -> list[dict[str, s
     out: dict[str, str] = {}
     for dialect in dialects:
         if spec.dialects is None:
-            out.setdefault(dialect, tree.sql(dialect=dialect))
+            out.setdefault(dialect, sql_of(tree, dialect))
         elif dialect in spec.dialects:
-            out.setdefault(spec.dialects[dialect], tree.sql(dialect=dialect))
+            out.setdefault(spec.dialects[dialect], sql_of(tree, dialect))
         else:
-            out.setdefault("ANSI_SQL", tree.sql())
+            out.setdefault("ANSI_SQL", sql_of(tree))
     return [{"dialect": name, "expression": sql} for name, sql in out.items()]
 
 
@@ -399,7 +400,7 @@ def _export(whole: Model, asked: Layer, spec: Spec) -> Export:
     )
     if not spec.flat:
         document = {"semantic_model": [document]}
-    out.files[f"{layer.id}.ossie.yaml"] = dump_yaml(document)
+    out.files[f"{layer.id}.ossie.yaml"] = dump_export_yaml(document)
     where = f"vendor {spec.vendor}" + ("" if spec.vendor == VENDOR else f", key {VENDOR}")
     out.warnings += [
         f"pinned to the Ossie core specification {spec.version} ({spec.note}), read "

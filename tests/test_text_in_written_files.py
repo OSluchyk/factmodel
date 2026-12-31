@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from factmodel.cli import app
 from factmodel.io.yaml_strict import YamlLoadError, load, loads
 from factmodel.probes.intake import _dump as intake_dump
-from factmodel.repo import dump_yaml
+from factmodel.repo import dump_export_yaml, dump_yaml
 from factmodel.sync import _dump as sync_dump
 
 CHINOOK = Path(__file__).resolve().parents[1] / "examples" / "chinook"
@@ -24,7 +24,7 @@ GENRE = "physical/entities/genre.yaml"
 EXPORT = ["export", "--layer", "customer-purchases", "--out", "OUT", "--target"]
 RELEASE = ["release", "--version", "9.9.9", "--date", "2026-12-30", "--out", "OUT"]
 ESCAPES = {"\\": "\\\\", '"': '\\"', "\t": "\\t", "\x85": "\\N"}
-WRITERS: list[Callable[[Any], str]] = [dump_yaml, intake_dump, sync_dump]
+WRITERS: list[Callable[[Any], str]] = [dump_yaml, dump_export_yaml, intake_dump, sync_dump]
 CODES = [0x09, 0x00, 0x01, 0x0D, 0x1B, 0x7F, 0x80, 0x85, 0x9F, 0x2028, 0x2029, 0xFEFF, 0xFFFE]
 FORMS: dict[str, Callable[[str, int], str]] = {
     "literal": lambda c, n: f"a.Name IN ('United{'x' * n}{c}New States') OR a.Total > 3",
@@ -155,12 +155,12 @@ def test_each_writer_keeps_a_text_at_every_place_of_the_break(code: int, form: s
         "keys": [{text: "value"} for text in texts],
     }
     written = {writer(doc) for writer in WRITERS}
-    assert len(written) == 1  # the three writers write the same
+    assert len(written) == 1  # the writers write the same
     same = loads(written.pop()).data == doc
     assert same
 
 
-@pytest.mark.parametrize("writer", WRITERS, ids=["repo", "intake", "sync"])
+@pytest.mark.parametrize("writer", WRITERS, ids=["repo", "export", "intake", "sync"])
 def test_a_key_longer_than_the_line_reads_back(writer: Callable[[Any], str]) -> None:
     for n in range(100):
         key = "a key " + "x" * n + " of several words " + "y" * 9

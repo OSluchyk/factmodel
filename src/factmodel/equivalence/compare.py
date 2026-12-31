@@ -7,7 +7,7 @@ from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, ROUND_HALF_EVEN, Context, Deci
 from typing import Any
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import ErrorLevel, exp
 
 
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
@@ -113,10 +113,59 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
+def _written_as_its_argument(node: exp.Expr, dialect: str) -> exp.Expr:
+    """What the text of the engine holds in place of a function of one argument that sqlglot writes
+    as that argument alone, such as ``CONCAT(a)``; any other expression as it is."""
+
+    def text(part: exp.Expr) -> str:
+        return part.sql(dialect=dialect, comments=False, unsupported_level=ErrorLevel.IGNORE)
+
+    while isinstance(node, exp.Func):
+        arguments = list(node.iter_expressions())
+        if len(arguments) != 1 or text(node) != text(arguments[0]):
+            break
+        node = arguments[0]
+    return node
+
+
+def _parenthesise_patterns_and_joins(tree: exp.Expr) -> None:
+    """For PostgreSQL, keep a ``REGEXP_LIKE`` beside a text join in the order the tree has.
+
+    sqlglot writes the call as ``x ~ p``, and ``CONCAT`` of two or more arguments as ``||``.
+    PostgreSQL gives ``~`` and ``||`` one rank and reads from the left. So a pattern that is a join,
+    and a call that is an operand of a join, need parentheses. ``CONCAT_WS``, for sqlglot a kind of
+    ``CONCAT``, has no ``||`` there."""
+
+    def is_join(node: exp.Expr) -> bool:
+        if isinstance(node, exp.Concat):
+            return len(node.expressions) > 1 and not isinstance(node, exp.ConcatWs)
+        return isinstance(node, exp.DPipe)
+
+    def is_match(node: exp.Expr) -> bool:
+        return isinstance(node, exp.RegexpLike)
+
+    for node in list(tree.find_all(exp.RegexpLike, exp.DPipe, exp.Concat)):
+        if is_match(node):
+            operands, needs_them = [node.expression], is_join
+        elif is_join(node):
+            operands, needs_them = node.expressions or [node.this, node.expression], is_match
+        else:
+            continue
+        for operand in operands:
+            if needs_them(_written_as_its_argument(operand, "postgres")):
+                # the operand itself and not a copy: a call or a join inside it is still to come
+                paren = exp.Paren()
+                operand.replace(paren)
+                paren.set("this", operand)
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
     if dialect == "sqlite":
         tree = tree.copy()
         _cast_divided_to_real(tree)
+    elif dialect == "postgres":
+        tree = tree.copy()
+        _parenthesise_patterns_and_joins(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

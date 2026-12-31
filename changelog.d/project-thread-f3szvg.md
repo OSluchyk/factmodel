@@ -2,9 +2,9 @@
 
   What changes for a model that exists: no probe file and no fingerprint changes. For a probe whose `dialect` is `duckdb`, `postgres` or `sqlite` and whose SQL holds this form:
 
-  - A `duckdb` probe is read on PostgreSQL and on SQLite as on DuckDB, so it counts there what it counts on DuckDB.
+  - A `duckdb` probe has the operation with this form read on PostgreSQL and on SQLite as on DuckDB, so a query that differed only by this counts there what it counts on DuckDB.
   - A `postgres` or `sqlite` probe is refused on DuckDB from now on where the reading of its own engine has no value there. Write the parentheses that say which reading is meant, for example `a || (b & c)`.
-  - A `postgres` probe with arithmetic or a further `||` beside the form (`n + 1 || a & 3`) can count other rows on SQLite than before: SQLite now reads it as PostgreSQL does.
+  - A `postgres` probe with another operator beside the form (`n + 1 || a & 3`, `n & 1 || a & 3`) can count other rows on SQLite than before: SQLite now reads the operation as PostgreSQL does.
   - On its own engine a probe keeps its count, but for a `duckdb` probe with `<<` or `>>` followed by another bitwise operator (`a || n << 1 | 1`): its text for DuckDB had parentheses in the wrong place, so DuckDB refused it, and it is counted now.
 
-  This also holds for a stored probe that `fact probe generate` wrote with this form, for example from a current-row rule. A prefix `~` before arithmetic is still read in another order on SQLite. A probe of another dialect keeps its text. New vocabulary block `dialect_text_join_order`: how the engine of a dialect reads this form.
+  Only the operation with this form changes. Not changed are another operation of the same probe with arithmetic beside `||`, which SQLite still reads in its own order; an operation with a prefix `~` beside arithmetic (`a || ~n + 1 & 3`); and a `sqlite` probe with `<<` or `>>` before `||` and no bitwise operator after it (`n << 1 || a`), which DuckDB and PostgreSQL still read from the left. Write the parentheses there. A probe of another dialect keeps its text. New vocabulary block `dialect_text_join_order`: how the engine of a dialect reads this form.

@@ -617,15 +617,17 @@ def render(probe: Probe, dialect: str) -> str | None:
         return None
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)
     order = vocabulary.text_map("dialect_text_join_order").get(probe.dialect)
-    # sqlglot reads the text as every engine but DuckDB does, so it is right there as it stands
+    if order is not None and order not in TEXT_JOIN_ORDERS:
+        raise ValueError(f"dialect_text_join_order: unknown order {order!r} for {probe.dialect}")
+    # sqlglot has the other two orders, and writes a text for the own engine as that one reads it
     if order == BITWISE_FIRST or (order is not None and dialect != probe.dialect):
         _group_text_joins(tree, order)
     return tree.sql(dialect=dialect, identify=True)
 
 
-# the values of ``dialect_text_join_order`` for which the code does more than sqlglot
-BITWISE_FIRST = "bitwise_first"
-JOIN_FIRST = "join_first"
+# The orders the code implements; which dialect has which is vocabulary.
+BITWISE_FIRST, LEFT_TO_RIGHT, JOIN_FIRST = "bitwise_first", "left_to_right", "join_first"
+TEXT_JOIN_ORDERS = (BITWISE_FIRST, LEFT_TO_RIGHT, JOIN_FIRST)
 _BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift)
 _CHAIN = (exp.DPipe, *_BITWISE)
 _ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod)
@@ -634,33 +636,51 @@ _OPERATION = (*_CHAIN, exp.BitwiseXor, *_ARITHMETIC)
 
 def _group_text_joins(tree: exp.Expr, order: str) -> None:
     """Write the parentheses of the probe's own engine into each operation of ``tree`` in which
-    ``&``, ``|``, ``<<`` or ``>>`` stands after ``||`` with none, as in ``a || b & c``: PostgreSQL
-    and SQLite take the text join first there, DuckDB the bitwise operation. The operators beside
-    these two are grouped too, but not arithmetic in arithmetic, which each engine reads alike.
-    An operation without this form stays as it is."""
-    after = [node for node in tree.find_all(*_BITWISE) if _follows_text_join(node, order)]
+    ``&``, ``|``, ``<<`` or ``>>`` stands after ``||``, as in ``a || b & c``: PostgreSQL and SQLite
+    take the text join first there, DuckDB the bitwise operation. The operators beside these two
+    are grouped too, but not arithmetic in arithmetic. Any other operation keeps its text, and so
+    does one with a prefix ``~`` beside arithmetic: how far the ``~`` reaches differs by engine,
+    and the tree of sqlglot does not say it."""
+    after = [
+        node
+        for node in tree.find_all(*_BITWISE)
+        if _follows_text_join(node, order) and not _has_not_beside_arithmetic(_operation_of(node))
+    ]
     if order == BITWISE_FIRST:
         for node in after:
             _bitwise_first(node)
     for node in after:
-        top: exp.Expr = node
-        while isinstance(top.parent, _OPERATION):
-            top = top.parent
-        for part in list(top.walk(prune=lambda n: not isinstance(n, _OPERATION))):
+        for part in _parts(_operation_of(node)):
             if isinstance(part, _OPERATION):
                 _parenthesise_operands(part)
 
 
+def _operation_of(node: exp.Expr) -> exp.Expr:
+    """The outermost operation that holds the node with no parentheses between them."""
+    while isinstance(node.parent, _OPERATION):
+        node = node.parent
+    return node
+
+
+def _parts(operation: exp.Expr) -> list[exp.Expr]:
+    """The operators of an operation and their operands, not what stands inside an operand."""
+    return list(operation.walk(prune=lambda n: not isinstance(n, _OPERATION)))
+
+
+def _has_not_beside_arithmetic(operation: exp.Expr) -> bool:
+    parts = _parts(operation)
+    return any(isinstance(p, exp.BitwiseNot) for p in parts) and any(
+        isinstance(p, _ARITHMETIC) for p in parts
+    )
+
+
 def _follows_text_join(node: exp.Expr, order: str) -> bool:
-    """Whether the text before a bitwise operator ends in ``||`` and its right operand. Where
-    ``||`` binds tightest it can be the last part of what stands there (``n << a || b & c``), and
-    sqlglot puts it in parentheses beside most operators."""
-    left = node.this
+    """Whether ``||`` stands before a bitwise operator. Where ``||`` binds tightest it can be a
+    part of what stands there (``n << a || b & c``), and sqlglot puts it in parentheses beside
+    most operators."""
     if order == JOIN_FIRST:
-        while isinstance(left, _OPERATION) and not isinstance(left, exp.DPipe):
-            left = left.expression
-        left = left.unnest()
-    return isinstance(left, exp.DPipe)
+        return any(isinstance(part.unnest(), exp.DPipe) for part in _parts(node.this))
+    return isinstance(node.this, exp.DPipe)
 
 
 def _bitwise_first(node: exp.Expr) -> None:

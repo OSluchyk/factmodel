@@ -229,8 +229,9 @@ def test_p1_keeps_its_outcome_on_its_own_engine(run: Run, engine: str, count: in
         ("s.n || s.m << 1", 50, 50),
         ("s.n + 1 || s.n & 7", 0, 2 + (12 & 7)),
         ("s.n || s.m & 3 || s.n", 12, 25 & 32),
+        ("s.m / 2 || s.n & 7", 22 & 7, 5 // 22 & 7),
     ],
-    ids=["and", "shift left", "arithmetic first", "in a chain"],
+    ids=["and", "shift left", "arithmetic first", "in a chain", "division first"],
 )
 def test_sqlite_computes_the_reading_of_the_dialect(
     run: Run, engine: str, stored: str, text: str, postgres: int, sqlite: int
@@ -270,12 +271,16 @@ def test_every_other_form_keeps_its_outcome(run: Run, engine: str, case: str, st
         ("duckdb", "sqlite", "n * 2 - 1 || n & 3", '("n" * 2 - 1) || ("n" & 3)'),
         ("duckdb", "sqlite", "n % 2 || n & 3", '("n" % 2) || ("n" & 3)'),
         ("duckdb", "sqlite", "a || n & 3 || a & 1", '"a" || ("n" & 3) || ("a" & 1)'),
-        # DuckDB reads ~(m + 1 - k); parentheses inside the sum would take it apart (#399)
-        ("duckdb", "duckdb", "a || ~m + 1 - k & 7", '"a" || ((~"m" + 1 - "k") & 7)'),
+        ("duckdb", "sqlite", "n * 3 || n & 3", '("n" * 3) || ("n" & 3)'),
+        ("duckdb", "postgres", "a || ~n & 3", '"a" || (~"n" & 3)'),
+        # how far a ~ beside arithmetic reaches is not known, so the text stays
+        ("duckdb", "duckdb", "a || ~m + 1 - k & 7", '"a" || ~"m" + 1 - "k" & 7'),
+        ("duckdb", "duckdb", "n - ~m & 1 || m & 3", '"n" - ~"m" & 1 || "m" & 3'),
         # a function that PostgreSQL gets as an operator
         ("duckdb", "postgres", "xor(n, a || m & 3)", '"n" # ("a" || ("m" & 3))'),
         # SQLite: || is a part of the operand of a shift
         ("sqlite", "duckdb", "n << 1 || m << 1", '"n" << (1 || "m") << 1'),
+        ("sqlite", "postgres", "1 || n + 1 << m || a", '((1 || "n") + 1) << ("m" || "a")'),
         ("sqlite", "postgres", "n >> 1 || m & 1", '("n" >> (1 || "m")) & 1'),
         ("sqlite", "postgres", "a || n & 1 << a || n", '(("a" || "n") & 1) << ("a" || "n")'),
     ],

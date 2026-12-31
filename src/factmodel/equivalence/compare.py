@@ -142,13 +142,6 @@ def _joined(node: exp.Expr) -> list[exp.Expr]:
     return []
 
 
-def _stands_beside_a_join(node: exp.Expr) -> bool:
-    """Whether the select item or the clause that holds this expression has a text join too."""
-    while node.parent is not None and not isinstance(node.parent, exp.Query):
-        node = node.parent
-    return any(_joined(join) for join in node.find_all(exp.DPipe, exp.Concat))
-
-
 def _parenthesise(node: exp.Expr) -> None:
     # not exp.paren: it copies the node, and what is still to be done inside it would be lost
     paren = exp.Paren()
@@ -156,38 +149,46 @@ def _parenthesise(node: exp.Expr) -> None:
     paren.set("this", node)
 
 
-def _parenthesise_joined_operations(tree: exp.Expr) -> None:
-    """For SQLite, put parentheses around an operation that is an operand of a text join.
+def _parenthesise_lost_arguments(tree: exp.Expr) -> None:
+    """For SQLite, put parentheses around an operation that is the argument of a call written as
+    its first argument alone: ``GREATEST(b + 1) * 2`` would be ``b + 1 * 2``.
 
-    The tree says ``a || (b + 1)`` and sqlglot writes ``a || b + 1``, which SQLite reads as
-    ``(a || b) + 1``. sqlglot also writes some calls as their first argument alone, such as
-    ``GREATEST(b + 1)``. In an expression with a text join that argument gets parentheses first:
-    else ``a || GREATEST(b + 1) * 2`` is right about the join and wrong about the product."""
+    This is done in the whole query, with a text join or without: when the join of one part becomes
+    right, a wrong value in another part could give the row of the reference by mistake."""
 
     def text(node: exp.Expr) -> str:
         return node.sql(dialect="sqlite", comments=False, unsupported_level=ErrorLevel.IGNORE)
 
     for call in list(tree.find_all(exp.Func, exp.IgnoreNulls, exp.RespectNulls)):
+        if isinstance(call, exp.Connector):  # AND and OR, for sqlglot functions too
+            continue
         argument = next(call.iter_expressions(), None)
-        if (
-            argument is not None
-            and (isinstance(argument, exp.Binary | exp.Predicate | exp.Not) or _joined(argument))
-            and _stands_beside_a_join(call)
-            and text(call) == text(argument)
+        if argument is None or not (
+            isinstance(argument, exp.Binary | exp.Predicate | exp.Not) or _joined(argument)
         ):
+            continue
+        if text(call) == text(argument):
             _parenthesise(argument)
+
+
+def _parenthesise_joined_operations(tree: exp.Expr) -> None:
+    """For SQLite, put parentheses around an operation that is an operand of a text join.
+
+    The tree says ``a || (b + 1)`` and sqlglot writes ``a || b + 1``, which SQLite reads as
+    ``(a || b) + 1``. ``-MOD(b, 2)`` is written ``-b % 2``, so there the remainder gets them."""
     for join in list(tree.find_all(exp.DPipe, exp.Concat)):
         for operand in _joined(join):
-            if isinstance(operand, LOOSER_THAN_JOIN_ON_SQLITE):
-                _parenthesise(operand)
-        if _joined(join) and isinstance(join.parent, exp.Neg | exp.BitwiseNot):
-            _parenthesise(join)  # -CONCAT(a, b): a sign binds tighter than the join
+            signed = isinstance(operand, exp.Neg | exp.BitwiseNot)
+            operation = operand.this if signed else operand
+            if isinstance(operation, LOOSER_THAN_JOIN_ON_SQLITE):
+                _parenthesise(operation)
 
 
 def render(tree: exp.Expr, dialect: str) -> str:
     if dialect == "sqlite":
         tree = tree.copy()
         _cast_divided_to_real(tree)
+        _parenthesise_lost_arguments(tree)
         _parenthesise_joined_operations(tree)
     return tree.sql(dialect=dialect, identify=True)
 

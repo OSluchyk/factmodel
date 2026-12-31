@@ -7,6 +7,7 @@ operand. SQLite binds ``||`` tighter than the arithmetic and bitwise operators o
 
 import json
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -79,6 +80,21 @@ JOINED: dict[str, tuple[str, Any]] = {
         f"SELECT COUNT(*) FROM {ROWS} WHERE item.s || GREATEST(item.i + 1) * 2 = 'abc4'",
         0,
     ),
+    "minus before a remainder": (_select("item.s || -MOD(item.j, 3)"), "abc-2"),
+    "greatest of one, in a subquery": (
+        _select("item.s || (SELECT GREATEST(item.i + 1) * 2) + 1"),
+        "abc7",
+    ),
+    "in a cte beside the join": (
+        f"WITH c AS (SELECT item.s, GREATEST(item.i + 1) * 2 AS n FROM {ROWS}) "
+        "SELECT COUNT(*) FROM c WHERE c.s || c.n + 1 = 'abc5'",
+        0,
+    ),
+    "in a join condition": (
+        f"SELECT COUNT(*) FROM {ROWS} JOIN (SELECT 1 AS o) AS z ON GREATEST(item.i + 1) * 2 = 4 "
+        "WHERE item.s || item.i + 1 = 'abc3'",
+        0,
+    ),
     "beside the join, in the select item": (
         _select("LENGTH(item.s || item.i + 1) * GREATEST(item.i + 1) * 2"),
         24,
@@ -88,6 +104,7 @@ JOINED: dict[str, tuple[str, Any]] = {
         "WHERE item.s || item.i + 1 = 'abc3' AND GREATEST(item.i + 1) * 2 = 6",
         1,
     ),
+    "concat of one operation": (_select("CONCAT(item.i + 1)"), 3),
     "a join in an operand": (_select("item.s || LENGTH(item.s || item.i + 1) * 2"), "abc8"),
 }
 # these were right before, and their text stays as it is
@@ -107,8 +124,8 @@ CONTROLS: dict[str, tuple[str, Any]] = {
     "concat_ws": (_select("CONCAT_WS('-', item.s, item.i + 1)"), "abc-3"),
     "concat_ws in a join": (_select("item.s || CONCAT_WS('-', item.i + 1, item.t)"), "abc3-7"),
     "concat of one": (_select("CONCAT(item.s)"), "abc"),
+    "minus before concat": (_select("-CONCAT(item.i, item.t)"), "-27"),
     "greatest of one, a column": (_select("item.s || GREATEST(item.i)"), "abc2"),
-    "concat of one operation": (_select("CONCAT(item.i + 1)"), 3),
     "function without an argument": (_select("LENGTH(item.s || CURRENT_DATE)"), 13),
     "greatest of two": (_select("item.s || GREATEST(item.i + 1, item.i)"), "abc3"),
 }
@@ -142,8 +159,14 @@ SQLITE_ONLY: dict[str, tuple[str, Any]] = {
     "concat of one, remainder": (_select("CONCAT(item.s, CONCAT(item.i + 1) % 2)"), "abc1"),
     "a second argument": (_select("item.s || TIME_STR_TO_TIME(item.i + 1, 'UTC') * 2"), "abc6"),
     "respect nulls": (_select("item.s || GREATEST(item.i + 1 RESPECT NULLS) * 2"), "abc6"),
+    "greatest of one over in": (
+        _select("item.s || LENGTH(GREATEST(item.i IN (2, 3)) + 10)"),
+        "abc2",
+    ),
+    "ignore nulls": (_select("item.s || GREATEST(item.i + 1 IGNORE NULLS) * 2"), "abc6"),
+    "not in greatest of one": (_select("item.s || GREATEST(NOT item.i) + 10"), "abc10"),
+    "minus before a join in greatest": (_select("-GREATEST(CONCAT(item.i, item.t))"), -27),
     "a comparison in greatest of one": (_select("item.s || GREATEST(item.i = 2) + 10"), "abc11"),
-    "minus before a join": (_select("-CONCAT(item.i + 1, item.t)"), -37),
 }
 
 
@@ -165,12 +188,24 @@ def test_only_the_text_for_sqlite_changes_and_not_the_tree() -> None:
     assert tree == before
 
 
-@pytest.mark.parametrize(("code", "outcome"), [("A11", "fail"), ("A14", "pass")])
-def test_a_consumer_with_a_wrong_filter_does_not_pass(
-    tmp_path: Path, code: str, outcome: str
-) -> None:
-    """The title of area A1 has 3 letters, so the filter joins A1 to (3 - 1) * 2. Read as
-    3 - 1 * 2 it is A11, and the consumer returned the row of the reference by mistake."""
+AREA = "SELECT areas.area_code FROM areas WHERE "
+TITLE = "LENGTH(areas.area_title)"  # 3 for area A1
+WRONG_CONSUMERS = {
+    # A1 joined to (3 - 1) * 2 is A14; read as 3 - 1 * 2 it was A11
+    "one expression": f"{AREA} areas.area_code || GREATEST({TITLE} - 1) * 2 = 'A11'",
+    "a subquery": f"{AREA} areas.area_code || (SELECT GREATEST({TITLE} - 1) * 2) + 1 = 'A12'",
+    "two conditions": (
+        f"{AREA} areas.area_code || {TITLE} + 1 = 'A14' AND GREATEST({TITLE} - 1) * 2 = 1"
+    ),
+    "a cte": (
+        f"WITH c AS (SELECT areas.area_code, areas.area_code || {TITLE} + 1 AS a, {TITLE} AS n "
+        "FROM areas) SELECT c.area_code FROM c WHERE c.a = 'A14' AND GREATEST(c.n - 1) * 2 = 1"
+    ),
+}
+
+
+def _outcome(tmp_path: Path, query: str) -> str:
+    """The outcome of one item whose reference is the row of area A1."""
     root, url = _model(tmp_path)
     corpus = root / "semantic" / "employment" / "corpus"
     for path in corpus.iterdir():
@@ -178,15 +213,39 @@ def test_a_consumer_with_a_wrong_filter_does_not_pass(
     item = {
         "id": "area",
         "request": {"kind": "area"},
-        "reference": "SELECT areas.area_code FROM areas WHERE areas.area_code = 'A1'",
+        "reference": f"{AREA} areas.area_code = 'A1'",
         "mode": "same_rows",
     }
     (corpus / "area.yaml").write_text(json.dumps(item), encoding="utf-8")
-    query = (
-        "SELECT areas.area_code FROM areas WHERE "
-        f"areas.area_code || GREATEST(LENGTH(areas.area_title) - 1) * 2 = '{code}'"
-    )
     (root / "consumers" / "right" / "compile.py").write_text(
         f"def compile(request, layer):\n    return {query!r}\n", encoding="utf-8"
     )
-    assert _outcomes(_run(root, url)) == {"area": outcome}
+    return _outcomes(_run(root, url))["area"]
+
+
+@pytest.mark.parametrize("name", WRONG_CONSUMERS)
+def test_a_consumer_with_a_wrong_filter_does_not_pass(tmp_path: Path, name: str) -> None:
+    assert _outcome(tmp_path, WRONG_CONSUMERS[name]) == "fail"
+
+
+def test_a_consumer_with_the_right_filter_passes(tmp_path: Path) -> None:
+    query = f"{AREA} areas.area_code || GREATEST({TITLE} - 1) * 2 = 'A14'"
+    assert _outcome(tmp_path, query) == "pass"
+
+
+def test_a_union_is_ordered_by_the_item_it_selects() -> None:
+    """SQLite looks for the item with the same text, so both need the same parentheses."""
+    sql = (
+        f"SELECT 1 + GREATEST(item.i + 1) AS a, item.s || item.t AS b FROM {ROWS} "
+        "UNION ALL SELECT 9, 'z' ORDER BY 1 + GREATEST(item.i + 1), item.s || item.t"
+    )
+    text = compare.render(compare.bind(sql, {}), "sqlite")
+    assert sqlite3.connect(":memory:").execute(text).fetchall() == [(4, "abc7"), (9, "z")]
+
+
+def test_a_long_condition_is_written_once() -> None:
+    """AND and OR are functions for sqlglot; writing each to look at it would take minutes."""
+    condition = " OR ".join(f"(t.i = {n} AND t.s || t.i + 1 = 'a{n}')" for n in range(600))
+    start = time.monotonic()
+    compare.render(compare.bind(f"SELECT t.i FROM t WHERE {condition}", {}), "sqlite")
+    assert time.monotonic() - start < 10

@@ -1,0 +1,272 @@
+"""A command that changes a file of the model in place leaves every other text of it as it was,
+and the value it adds reads back as it was given (issue #437)."""
+
+import io
+import json
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+from ruamel.yaml import YAML
+from typer.testing import CliRunner
+
+from factmodel.cli import app
+from factmodel.io.yaml_strict import YamlLoadError, load, loads
+from factmodel.io.yaml_write import in_place
+
+CHINOOK = Path(__file__).resolve().parents[1] / "examples" / "chinook"
+RESULTS = "probes/results/chinook-sqlite@2026-10-23.jsonl"
+PROBE = "fan-out-album-to-artist"
+RECORD = f"evidence/probes/{PROBE}@2026-10-23.yaml"
+ALBUM = "physical/entities/album.yaml"
+SOURCE = "sources/chinook-sqlite.yaml"
+TRIGGER = "maintenance/pin-moved.yaml"
+SNAPSHOT = "sources/snapshots/chinook-sqlite@2026-10-23.yaml"
+PIN = "sqlite:chinook@2026-10-23"
+TAIL = "d e@2026-10-23"
+ESCAPES = {"\\": "\\\\", '"': '\\"', "\t": "\\t", "\x01": "\\x01", "\x7f": "\\x7F"}
+ESCAPES |= {"\x85": "\\N", "\u2028": "\\L", "\u2029": "\\P", "\ufeff": "\\uFEFF", "\n": "\\n"}
+
+Prepared = tuple[str, Callable[[], None]]
+
+
+def _quoted(text: str) -> str:
+    return '"' + "".join(ESCAPES.get(c, c) for c in text) + '"'
+
+
+def _replace(path: Path, old: str, new: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    assert old in text
+    path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def _fact(root: Path, *arguments: str) -> None:
+    done = CliRunner().invoke(app, [*arguments, "--root", str(root)])
+    assert done.exit_code == 0, done.output
+
+
+def _results(root: Path, pin: str, fingerprint: bool) -> str:
+    """A results file with the line of one probe."""
+    header, *lines = (CHINOOK / RESULTS).read_text(encoding="utf-8").splitlines()
+    line = next(v for v in map(json.loads, lines) if v.get("probe") == PROBE)
+    if not fingerprint:
+        del line["probe_fingerprint"]
+    path = root.parent / "results.jsonl"
+    text = json.dumps({**json.loads(header), "pin": pin}) + "\n" + json.dumps(line) + "\n"
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def _no_record(root: Path) -> None:
+    (root / RECORD).unlink()
+    _replace(root / ALBUM, f"  - ev-{PROBE}-2026-10-23\n", "")
+
+
+def _stamp(root: Path, text: str, monkeypatch: pytest.MonkeyPatch) -> Prepared:
+    _replace(root / RECORD, f"  pin: {PIN}\n", f"  pin: {_quoted(text)}\n")
+    lines = (root / RECORD).read_text(encoding="utf-8").splitlines(keepends=True)
+    kept = [line for line in lines if "probe_fingerprint:" not in line]
+    assert len(kept) == len(lines) - 1
+    (root / RECORD).write_text("".join(kept), encoding="utf-8")
+    return RECORD, lambda: _fact(root, "migrate", "--stamp-probe-fingerprints")
+
+
+def _cite(root: Path, text: str, monkeypatch: pytest.MonkeyPatch) -> Prepared:
+    _no_record(root)
+    lines = (root / ALBUM).read_text(encoding="utf-8").splitlines(keepends=True)
+    old = next(line for line in lines if line.startswith("meaning: "))
+    _replace(root / ALBUM, old, f"meaning: {_quoted(text)}\n")
+    return ALBUM, lambda: _fact(root, "probe", "intake", _results(root, PIN, True))
+
+
+def _pin(root: Path, text: str, monkeypatch: pytest.MonkeyPatch) -> Prepared:
+    database = root.parent / "chinook.db"
+    seed = [sys.executable, str(root / "seed" / "seed.py"), "sqlite", str(database)]
+    subprocess.run(seed, check=True, capture_output=True)
+    monkeypatch.setenv("FACT_DSN_CHINOOK_SQLITE", f"sqlite:///{database}")
+    new = f"meaning: {_quoted(text)}\ncurrent_pin: old@1\n"
+    _replace(root / SOURCE, f"current_pin: {PIN}\n", new)
+    command = ["snapshot", "--source", "chinook-sqlite", "--date", "2026-12-31"]
+    return SOURCE, lambda: _fact(root, *command)
+
+
+def _fire(root: Path, text: str, monkeypatch: pytest.MonkeyPatch) -> Prepared:
+    path = root / TRIGGER
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        f"kind: trigger\nid: pin-moved\nevent: source_pin_moved\nmeaning: {_quoted(text)}\n"
+        "follow_up: Read the evidence again.\n",
+        encoding="utf-8",
+    )
+    later = (root / SNAPSHOT).read_text(encoding="utf-8").replace("2026-10-23", "2026-11-23")
+    (root / SNAPSHOT.replace("2026-10-23", "2026-11-23")).write_text(later, encoding="utf-8")
+    return TRIGGER, lambda: _fact(root, "sync", "--source", "chinook-sqlite")
+
+
+def _without_change(data: Any) -> Any:
+    """The data of the file without what the commands add or set."""
+    if isinstance(data, dict):
+        added = ("probe_fingerprint", "evidence", "current_pin", "fired")
+        return {k: _without_change(v) for k, v in data.items() if k not in added}
+    if isinstance(data, list):
+        return [_without_change(v) for v in data]
+    return data
+
+
+CASES = [
+    pytest.param(_stamp, "s" + "\x01" * 1023 + TAIL, id="stamp"),
+    pytest.param(_stamp, "s" + "\x01" * 1022 + TAIL, id="stamp-control"),
+    pytest.param(_cite, "s" + "\t" * 2049 + TAIL, id="intake"),
+    pytest.param(_cite, "s" + "_" * 5000 + TAIL, id="intake-control"),
+    pytest.param(_pin, "s" + "\x85" * 2049 + TAIL, id="snapshot"),
+    pytest.param(_pin, "s" + "_" * 5000 + TAIL, id="snapshot-control"),
+    pytest.param(_fire, "s" + "\x7f" * 1023 + TAIL, id="sync"),
+    pytest.param(_fire, "s" + "_" * 5000 + TAIL, id="sync-control"),
+    pytest.param(_pin, "Rows\x85read here.", id="next-line"),
+    pytest.param(_pin, "Rows_read here.", id="next-line-control"),
+    pytest.param(_pin, "s" + "a" * 4092 + "  d e.", id="two-spaces"),
+    pytest.param(_pin, "s" + "a" * 4092 + " d e.", id="two-spaces-control"),
+]
+
+
+@pytest.mark.parametrize(("prepare", "text"), CASES)
+def test_a_command_leaves_the_other_texts_of_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare: Callable[..., Prepared], text: str
+) -> None:
+    root = tmp_path / "chinook"
+    shutil.copytree(CHINOOK, root)
+    file, command = prepare(root, text, monkeypatch)
+    before = load(root / file).data
+    record = before["records"][0] if file == RECORD else before
+    held = record["pin" if file == RECORD else "meaning"] == text
+    assert held
+    command()
+    after = load(root / file).data
+    # compared outside the assert: pytest takes minutes to show how two such texts differ
+    changed, same = after != before, _without_change(after) == _without_change(before)
+    assert changed
+    assert same
+
+
+@pytest.mark.parametrize("count", [1023, 1022], ids=["case", "control"])
+def test_a_result_taken_in_again_after_the_stamp_writes_nothing(tmp_path: Path, count: int) -> None:
+    root, pin = tmp_path / "chinook", "s" + "\x01" * count + TAIL
+    shutil.copytree(CHINOOK, root)
+    _no_record(root)
+    _fact(root, "probe", "intake", _results(root, pin, False))
+    _fact(root, "migrate", "--stamp-probe-fingerprints")
+    record = load(root / RECORD).data["records"][0]
+    assert "probe_fingerprint" in record
+    kept = record["pin"] == pin
+    assert kept
+
+    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    _fact(root, "probe", "intake", _results(root, pin, True))
+    after = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    changed = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
+    if count == 1022:  # the stamp breaks the line of this pin, and intake writes it on one line
+        changed.discard(root / RECORD)
+        same = load(root / RECORD).data["records"] == [record]
+        assert same
+    assert changed == set()
+
+
+def _written(yaml: YAML, source: str, change: Callable[[Any], None] | None = None) -> str:
+    document = yaml.load(source)
+    if change is not None:
+        change(document)
+    buf = io.StringIO()
+    yaml.dump(document, buf)
+    return buf.getvalue()
+
+
+def _as_before(source: str, quotes: bool, width: int) -> str:
+    yaml = YAML(typ="rt")
+    yaml.preserve_quotes = quotes or None
+    yaml.width = width
+    return _written(yaml, source)
+
+
+CHARACTERS = [
+    "\t",
+    "\x01",
+    "\x7f",
+    "\x85",
+    "\u2028",
+    "\u2029",
+    "\ufeff",
+    "\\",
+    "\n",
+    "  ",
+    "_",
+    "é",
+]
+
+
+@pytest.mark.parametrize("quotes", [False, True], ids=["as-chosen", "keeps-quotes"])
+@pytest.mark.parametrize("character", CHARACTERS, ids=ascii)
+def test_a_text_reads_back_at_every_place_of_the_break(character: str, quotes: bool) -> None:
+    """In lines of 60 columns, so that the break falls at each place of a short text."""
+    kept = 0
+    for n in range(70):
+        for text in (f"{'x' * n}{character}d e", f"{'x' * n} {character} d: e, 'f'{character}g"):
+            source = (
+                f"a: {_quoted(text)}  # note\nlist:\n- {_quoted(text)}\n- b:\n"
+                f"    c: {_quoted(text)}\n    d: [{_quoted(text)}, {{e: {_quoted(text)}}}]\n"
+                f"    ? {_quoted(text)}\n    : 1\n"
+            )
+            wanted = loads(source).data
+            yaml = in_place(quotes)
+            yaml.width = 60
+            written = _written(yaml, source)
+            same = loads(written).data == wanted
+            assert same
+            put = _written(yaml, "k: old\n", lambda d, text=text: d.__setitem__("k", text))
+            same = loads(put).data == {"k": text}
+            assert same
+            before = _as_before(source, quotes, 60)
+            try:
+                right = loads(before).data == wanted
+            except YamlLoadError:
+                right = False
+            if right:  # a file that read back right keeps its bytes
+                kept += 1
+                assert written == before
+    if character in ("_", "é"):
+        assert kept > 0
+
+
+OTHER_FORMS = {
+    # the source, and whether it came back as it was before
+    "folded-with-an-indented-line": (f"k: >\n  a b\n    {'x' * 4100} c d\n  e\n", False),
+    "folded-that-ends-in-spaces": ("k: >-\n  a b  \n# note\nn: 1\n", False),
+    "colon-first-in-brackets": ('k: [": a", "? b"]\n', False),
+    "time-with-one-digit": ("k: 2026-10-23 1:00:00\nn: 2026-10-23 1:00:00.5 +2\n", False),
+    "no-date": ("k: 2026-13-45\n", False),
+    "time": ("k: 2026-10-23 10:00:00\nn: 2026-10-23\n", True),
+    "literal": ("k: |  # note\n  a\n\n    b\n  c\n\n# more\nn: >-\n  d\n  e\n", True),
+    "literal-that-keeps-its-end": ("k:\n- |+\n  a é\n\n\n- |2\n    b é\n", True),
+}
+
+
+@pytest.mark.parametrize("name", OTHER_FORMS)
+def test_a_text_in_another_form_reads_back(name: str) -> None:
+    source, right = OTHER_FORMS[name]
+    for quotes in (False, True):
+        written = _written(in_place(quotes), source)
+        assert loads(written).data == loads(source).data
+        assert written.count("#") == source.count("#")
+        try:
+            before = _as_before(source, quotes, 4096)
+            came_back = loads(before).data == loads(source).data
+        except ValueError:
+            came_back = False
+        assert came_back == right or (
+            quotes and came_back
+        )  # some losses need a new choice of quotes
+        if right:
+            assert written == before

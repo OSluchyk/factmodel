@@ -15,7 +15,7 @@ from factmodel import __version__
 from factmodel.core import derived
 from factmodel.core.drafts import EntityDraft
 from factmodel.io.yaml_strict import YamlLoadError, loads
-from factmodel.io.yaml_write import TextEmitter
+from factmodel.io.yaml_write import TextEmitter, in_place
 from factmodel.model.loader import (
     CONFIG_FILE,
     bundled_profile,
@@ -176,8 +176,7 @@ def _source_path(root: Path, source_id: str) -> Path:
 def set_current_pin(root: Path, source_id: str, pin: str) -> None:
     """Record the version last read on the source file, keeping its layout and comments."""
     path = _source_path(root, source_id)
-    yaml = YAML(typ="rt")
-    yaml.width = 4096  # keep the author's line breaks; never re-wrap text
+    yaml = in_place()
     doc = yaml.load(path.read_text(encoding="utf-8"))
     if doc.get("current_pin") == pin:
         return

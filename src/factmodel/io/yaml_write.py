@@ -14,6 +14,7 @@ from ruamel.yaml.error import MarkedYAMLError, YAMLError
 from ruamel.yaml.events import CollectionEndEvent, Event, NodeEvent, ScalarEvent
 from ruamel.yaml.nodes import ScalarNode
 from ruamel.yaml.representer import RoundTripRepresenter
+from ruamel.yaml.scalarstring import FoldedScalarString
 
 from factmodel.io.yaml_strict import YamlLoadError, loads
 
@@ -105,6 +106,8 @@ class ExportEmitter(TextEmitter):
 
 TIMESTAMP = "tag:yaml.org,2002:timestamp"
 _BLOCK = ("|", ">")
+# what YAML holds only as an escape, and a text in | or > has none; a raw \r reads as a line end
+_ESCAPED = re.compile("[^\t\n\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 TRIES = 5  # times to quote texts next to a place that does not read, before it is left
 ROUNDS = 20  # times to read a file again, before all its texts are quoted at once
 
@@ -128,11 +131,22 @@ class _KeepingRepresenter(RoundTripRepresenter):
         node: ScalarNode = self.represent_scalar(TIMESTAMP, str(data))
         return node
 
+    def represent_folded(self, data: FoldedScalarString) -> ScalarNode:
+        """A command can put a value with a U+0007 of its own in place of a text in >, and there
+        ruamel.yaml takes each U+0007 for a fold."""
+        node: ScalarNode = (
+            self.represent_literal_scalarstring(data)
+            if "\a" in data
+            else self.represent_folded_scalarstring(data)
+        )
+        return node
+
     def ignore_aliases(self, data: Any) -> bool:
         return not isinstance(data, _AsWritten) and bool(super().ignore_aliases(data))
 
 
 _KeepingRepresenter.add_representer(_AsWritten, _KeepingRepresenter.represent_as_written)
+_KeepingRepresenter.add_representer(FoldedScalarString, _KeepingRepresenter.represent_folded)
 
 
 def _node(event: Event) -> tuple[str, str] | None:
@@ -165,7 +179,8 @@ def _nodes(text: str) -> tuple[list[tuple[str, str]], int]:
 
 class _InPlaceEmitter(RoundTripEmitter):
     """The emitter of ruamel.yaml, which notes the nodes it gets and writes the texts named in
-    ``quoted`` of its ``InPlaceYAML`` in double quotes on one line."""
+    ``quoted`` of its ``InPlaceYAML`` in double quotes on one line, and each text in | or > that
+    holds a character which YAML has only as an escape."""
 
     def __init__(self, *arguments: Any, **options: Any) -> None:
         super().__init__(*arguments, **options)
@@ -183,7 +198,10 @@ class _InPlaceEmitter(RoundTripEmitter):
             self.dumper.nodes.append(node)
             if isinstance(event, ScalarEvent):
                 is_text = event.implicit[1] or not event.implicit[0]  # no number and no null
-                beside = self._quote(event, node[1]) if place in self.dumper.quoted else None
+                # a new value takes the | or > of the text that it replaces
+                lost = event.style in _BLOCK and _ESCAPED.search(node[1])
+                quote = lost or place in self.dumper.quoted
+                beside = self._quote(event, node[1]) if quote else None
                 self.waiting.append((place, is_text, beside))
         super().emit(event)
 
@@ -226,7 +244,8 @@ class InPlaceYAML(YAML):
 
     ruamel.yaml writes some texts in a form that YAML does not read as the text. So the written
     file is read again, node by node. Where every node reads back, the file is what ruamel.yaml
-    writes. Else the texts that read back changed, and those next to a place that does not read,
+    writes, and a new value in place of a text in | or > keeps that form where the form can hold
+    it. Else the texts that read back changed, and those next to a place that does not read,
     are written in double quotes on one line, with escapes, and the file is read again. After
     ``ROUNDS`` readings every text is. A place that quotes do not repair, such as a raw U+0085 in
     a comment, stays as ruamel.yaml writes it, and so can the texts after it."""

@@ -85,11 +85,15 @@ def _cite(root: Path, text: str, monkeypatch: pytest.MonkeyPatch) -> Prepared:
     return ALBUM, lambda: _fact(root, "probe", "intake", _results(root, PIN, True))
 
 
-def _pin(root: Path, text: str, monkeypatch: pytest.MonkeyPatch) -> Prepared:
+def _database(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     database = root.parent / "chinook.db"
     seed = [sys.executable, str(root / "seed" / "seed.py"), "sqlite", str(database)]
     subprocess.run(seed, check=True, capture_output=True)
     monkeypatch.setenv("FACT_DSN_CHINOOK_SQLITE", f"sqlite:///{database}")
+
+
+def _pin(root: Path, text: str, monkeypatch: pytest.MonkeyPatch) -> Prepared:
+    _database(root, monkeypatch)
     new = f"meaning: {_quoted(text)}\ncurrent_pin: old@1\n"
     _replace(root / SOURCE, f"current_pin: {PIN}\n", new)
     command = ["snapshot", "--source", "chinook-sqlite", "--date", "2026-12-31"]
@@ -180,6 +184,63 @@ def test_a_pin_that_a_command_puts_into_the_file_reads_back(tmp_path: Path, coun
     set_current_pin(root, "chinook-sqlite", pin)
     same = load(root / SOURCE).data["current_pin"] == pin
     assert same
+
+
+OLD_PINS = {
+    "plain": " old@1\n",
+    "quoted": ' "old@1"\n',
+    "folded": " >-\n  sqlite:chinook\n  seed@2026-10-23\n",
+    "literal": " |-\n  sqlite:chinook seed@2026-10-23\n",
+    "commented": " >- # the last version\n  sqlite:chinook\n  seed@2026-10-23\n# the next key\n",
+}
+IN_THE_PIN = ["\x01", "\x07", "\x0c", "\r", "\x1b", "\x7f", "\x85", "\u2028", "\ufeff", "-"]
+
+
+@pytest.mark.parametrize("old", ["folded", "literal", "plain"])
+@pytest.mark.parametrize("character", ["\x01", "\x07", "-"])
+def test_a_snapshot_puts_its_pin_in_place_of_a_pin_in_any_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, character: str
+) -> None:
+    root = tmp_path / "chinook"
+    shutil.copytree(CHINOOK, root)
+    _database(root, monkeypatch)
+    location = next(
+        line
+        for line in (root / SOURCE).read_text(encoding="utf-8").splitlines()
+        if line.startswith("location: ")
+    )
+    _replace(root / SOURCE, location, f'location: "chinook\\x{ord(character):02x}db"')
+    _replace(root / SOURCE, f"current_pin: {PIN}\n", f"current_pin:{OLD_PINS[old]}")
+    before = load(root / SOURCE).data
+    _fact(root, "snapshot", "--source", "chinook-sqlite", "--date", "2026-12-31")
+    pin = f"sqlite:chinook{character}db@2026-12-31"
+    assert load(root / SOURCE).data == {**before, "current_pin": pin}
+    assert load(root / SNAPSHOT.replace("2026-10-23", "2026-12-31")).data["pin"] == pin
+    _fact(root, "check")
+
+
+@pytest.mark.parametrize("old", OLD_PINS)
+@pytest.mark.parametrize("character", IN_THE_PIN)
+def test_a_new_pin_reads_back_in_place_of_a_pin_in_any_form(
+    tmp_path: Path, old: str, character: str
+) -> None:
+    root = tmp_path / "chinook"
+    shutil.copytree(CHINOOK, root)
+    _replace(root / SOURCE, f"current_pin: {PIN}\n", f"current_pin:{OLD_PINS[old]}")
+    before = load(root / SOURCE).data
+    for pin in (f"s{character}t@1", f"s {character} t@1", f"{character}s t@1{character}"):
+        set_current_pin(root, "chinook-sqlite", pin)
+        assert load(root / SOURCE).data == {**before, "current_pin": pin}
+
+
+def test_a_new_pin_that_a_folded_text_can_hold_keeps_the_form(tmp_path: Path) -> None:
+    root = tmp_path / "chinook"
+    shutil.copytree(CHINOOK, root)
+    _replace(root / SOURCE, f"current_pin: {PIN}\n", f"current_pin:{OLD_PINS['folded']}")
+    old = (root / SOURCE).read_text(encoding="utf-8")
+    set_current_pin(root, "chinook-sqlite", "new@2")
+    new = old.replace(OLD_PINS["folded"], " >-\n  new@2\n")
+    assert (root / SOURCE).read_text(encoding="utf-8") == new
 
 
 @pytest.mark.parametrize("count", [1023, 1022], ids=["case", "control"])

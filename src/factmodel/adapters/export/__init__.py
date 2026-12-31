@@ -2,8 +2,9 @@
 
 The owner runs the SQL that ``fact export-sql`` prints and saves each result in one folder,
 one file per view (``TABLES.csv``, ``COLUMNS.json``, ...; CSV with a header row, or JSON as an
-array of objects; column names as the standard names them, in any case). The default folder
-is ``sources/exports/<source-id>/``; ``fact snapshot --from-export`` names another.
+array of objects; column names as the standard names them, in any case). A file is UTF-8, with
+or without a byte order mark. The default folder is ``sources/exports/<source-id>/``;
+``fact snapshot --from-export`` names another.
 
 Standard views read by every flavour: ``TABLES``, ``COLUMNS`` (required), ``TABLE_CONSTRAINTS``,
 ``KEY_COLUMN_USAGE``, ``REFERENTIAL_CONSTRAINTS``. A flavour (``flavours/<engine>.py``) reads
@@ -48,7 +49,9 @@ snapshot does not hold are found first, so a key lost with such a column is list
 """
 
 import csv
+import io
 import json
+from codecs import BOM_UTF8
 from collections.abc import Mapping
 from importlib import import_module
 from pathlib import Path
@@ -111,25 +114,16 @@ def flavour(engine: str | None) -> ModuleType:
     return import_module("factmodel.adapters.export.flavours.generic")
 
 
-def _csv_rows(path: Path, reads_catalog: bool) -> list[dict[str, Any]]:
-    """The rows of a CSV file. A byte order mark, as in "CSV UTF-8" of Excel, hides the name of
-    the first column. It is taken off only where the read looks at the catalog and the file has
-    a catalog column: other files, such as those of the queries of an earlier version, read as
-    they did."""
-    with path.open(newline="", encoding="utf-8") as handle:
-        reader = csv.DictReader(handle)
-        first, *others = [name.lower() for name in reader.fieldnames or [""]]
-        # behind the mark, quotes around the first name are read as part of it
-        marked = {f"\ufeff{q}{name}{q}" for name in CATALOG_COLUMNS for q in ("", '"')}
-        has_catalog = first in marked or not set(CATALOG_COLUMNS).isdisjoint(others)
-        if not (reads_catalog and has_catalog):
-            return list(reader)
-    with path.open(newline="", encoding="utf-8-sig") as handle:
-        return list(csv.DictReader(handle))
+def _text(path: Path) -> str:
+    """The text of a view file: UTF-8, with or without a byte order mark. Left in place, the mark
+    would be part of the name of the first CSV column. Opened with the codec ``utf-8-sig``, a file
+    that holds only a part of the mark would read as an empty one."""
+    return path.read_bytes().removeprefix(BOM_UTF8).decode("utf-8")
 
 
-def read_rows(folder: Path, views: tuple[str, ...], reads_catalog: bool) -> Rows:
-    """Read the views present in ``folder``; keys of every row are lowercased."""
+def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
+    """Read the views present in ``folder``, each a CSV or JSON file in UTF-8, with or without a
+    byte order mark; keys of every row are lowercased."""
     if not folder.is_dir():
         raise AdapterError(f"export folder {folder} does not exist")
     files = {p.stem.upper(): p for p in folder.iterdir() if p.suffix.lower() in (".csv", ".json")}
@@ -139,11 +133,11 @@ def read_rows(folder: Path, views: tuple[str, ...], reads_catalog: bool) -> Rows
         if path is None:
             continue
         if path.suffix.lower() == ".json":
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(_text(path))
             if not isinstance(data, list):
                 raise AdapterError(f"{path}: expected a JSON array of rows")
         else:
-            data = _csv_rows(path, reads_catalog)
+            data = list(csv.DictReader(io.StringIO(_text(path), newline="")))
         rows[view] = [{str(k).lower(): v for k, v in row.items()} for row in data]
     missing = [view for view in REQUIRED_VIEWS if view not in rows]
     if missing:
@@ -403,7 +397,7 @@ class ExportAdapter:
 
     def read(self, folder: Path, source: Source, taken_on: str | None = None) -> Snapshot:
         module = flavour(source.engine)
-        rows = read_rows(folder, (*STANDARD_VIEWS, *module.EXTRA_VIEWS), module.READS_CATALOG)
+        rows = read_rows(folder, (*STANDARD_VIEWS, *module.EXTRA_VIEWS))
         return build(rows, source=source, taken_on=taken_on or today(), flavour_module=module)
 
     def export_sql(self, source: Source) -> str:

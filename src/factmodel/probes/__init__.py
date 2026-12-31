@@ -620,7 +620,8 @@ def render(probe: Probe, dialect: str) -> str | None:
 
 
 def _text(tree: exp.Expr, dialect: str) -> str:
-    """The SQL of a query in ``dialect``; an operand of a text join stays one operand."""
+    """The SQL of a query in ``dialect``. An arithmetic or bitwise operand of a text join stays
+    one operand."""
     if _joins_first(dialect):
         tree = tree.copy()
         _parenthesise_joined_operations(tree, dialect)
@@ -694,16 +695,21 @@ def _is_operator(node: exp.Expr) -> bool:
 
 
 def _continues_from_the_left(node: exp.Expr, parent: exp.Expr) -> bool:
-    """Whether the node is ``a + b`` in ``a + b - c``."""
+    """Whether the node is ``a + b`` in ``a + b - c``. ``a / b`` in ``a / b / CAST(c AS REAL)`` is
+    none: sqlglot writes such a chain in one piece and leaves out the cast that keeps the fraction
+    of ``a / b``."""
+    if isinstance(node, exp.Div) and isinstance(parent, exp.Div):
+        return not isinstance(parent.expression, exp.Cast)
     one_rank = any(isinstance(node, rank) and isinstance(parent, rank) for rank in _RANKS)
     return one_rank and parent.this is node
 
 
 def _needs_parentheses(node: exp.Expr, dialect: str) -> bool:
     """Whether the text of an operator or a text join could lose its grouping: under another
-    operator or a sign, or in a function that is not written or is written as an expression. What
-    SQLite reads the same way without them gets none: a sign under an operator, a text join in a
-    text join, a chain of one rank, and what binds tighter under a comparison, ``AND``, ``OR`` or
+    operator or a sign, or in a function that is not written; a comparison, ``AND``, ``OR`` or
+    ``NOT`` in any function but ``CASE``, because some are written as an expression. What SQLite
+    reads the same way without them gets none: a sign under an operator, a text join in a text
+    join, a chain of one rank, and what binds tighter under a comparison, ``AND``, ``OR`` or
     ``NOT``."""
     parent = node.parent
     text_join = bool(_joined(node))

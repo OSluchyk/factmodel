@@ -413,6 +413,22 @@ GROUPED: dict[str, tuple[str, str, list[str]]] = {
         "A30",
         ["A31"],
     ),
+    "a chain of divisions": (
+        "item.a || item.m / 2 / CAST(item.n AS REAL) = target.c",
+        "A1.25",
+        ["A1.0"],
+    ),
+    "a longer chain of divisions": (
+        "CONCAT(item.a, item.m / 2 / CAST(item.n AS REAL) / 5) = target.c",
+        "A0.25",
+        ["A0.2"],
+    ),
+    "a chain of divisions in another condition": (
+        "item.a || item.n + 1 = SUBSTRING(target.c, 1, 2)"
+        " AND item.m / 2 / CAST(item.n AS REAL) = LENGTH(target.c) / 4",
+        "A3xxx",
+        ["A3xx"],
+    ),
     "a json value": (f"item.a || item.n + 1 || {JSON} = target.c", "A37", ["A3"]),
 }
 # the text that is stored for the other dialects has lost these groupings already; 5 is item.m
@@ -470,7 +486,13 @@ GROUPED_IN_SQLITE: dict[str, tuple[str, str, list[str]]] = {
         ["A3", "A3xxxx"],
     ),
 }
-CASES = [(case, *GROUPED[case], stored) for case in GROUPED for stored in STORED]
+CASES = [
+    (case, *GROUPED[case], stored)
+    for case in GROUPED
+    for stored in STORED
+    # the text for PostgreSQL holds a chain of divisions without the cast that keeps the fraction
+    if not ("divisions" in case and stored == "postgres")
+]
 CASES += [(case, *GROUPED_IN_SQLITE[case], "sqlite") for case in GROUPED_IN_SQLITE]
 
 
@@ -512,7 +534,7 @@ def test_a_join_meets_the_key_it_names_and_no_other(
         ("n = ANY (SELECT 1)", '"n" = ANY (SELECT 1)'),
     ],
 )
-def test_a_changed_query_gets_no_parentheses_where_the_reading_is_certain(
+def test_a_changed_query_gets_parentheses_only_where_they_are_needed(
     condition: str, text: str
 ) -> None:
     probe = _by_hand("duckdb", f"{condition} AND a || n + 1 = 'A3'")

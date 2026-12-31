@@ -1135,7 +1135,6 @@ def export(model: Model, layer_id: str) -> Export:
     written: dict[str, dict[str, Any]] = {}  # measure ID -> the measure in the file
     stated = layer.measures or []
     model, layer, tables = _tables(whole, model, layer, asked, out)
-    layer, dropped = _without_statements(layer)
     ids = _entity_names(layer, out)
     ends = _Ends(whole, model, layer, tables, ids, out).found
     for item in layer.entities:
@@ -1285,10 +1284,9 @@ def export(model: Model, layer_id: str) -> Export:
     for measure in layer.measures or []:
         if measure.id in written:
             _note_not_applied(layer, measure, out)
-            if measure.suppressed != "include":
-                for cid in dropped.get(measure.grain.entity, []):
-                    if cid != measure.applies:  # the note above speaks of it
-                        out.warnings.append(_without(measure, cid, NOT_ONE))
+            for cid in _default_filters(layer, measure)[1]:
+                if cid != measure.applies:  # the note above speaks of it
+                    out.warnings.append(_without(measure, cid, NOT_ONE))
     for metric in metrics:
         metric["type_params"]["measure"] = written[metric["label"]]["name"]
         entity_id, predicates = filters[metric["label"]]
@@ -1328,32 +1326,31 @@ INSIDE = (exp.Distinct, exp.Order, exp.Limit, exp.HavingMax)
 AROUND = (exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
 
 
-def _without_statements(layer: Layer) -> tuple[Layer, dict[str, list[str]]]:
-    """The layer without the default filters that are not one condition, several statements or a
-    named value, which no filter can hold; and those of each entity."""
-    several = {
-        c.id
-        for c in layer.concepts or []
-        if c.predicate is not None and not joins.predicate(c.predicate).one
-    }
-    entities, dropped = [], {}
-    for item in layer.entities:
-        ids = item.default_filters or []
-        dropped[item.entity] = [cid for cid in ids if cid in several]
-        kept = [cid for cid in ids if cid not in several]
-        entities.append(item.model_copy(update={"default_filters": kept}))
-    return layer.model_copy(update={"entities": entities}), dropped
+def _default_filters(layer: Layer, measure: Measure) -> tuple[list[str], list[str]]:
+    """The default filters that the measure applies: those that the filter of a metric can hold,
+    and those that are not one condition, which are named in a note."""
+    if measure.suppressed == "include":
+        return [], []
+    predicates = {c.id: c.predicate for c in layer.concepts or []}
+    filters = [e.default_filters or [] for e in layer.entities if e.entity == measure.grain.entity]
+    held: list[str] = []
+    several: list[str] = []
+    for cid in (cid for found in filters for cid in found):
+        predicate = predicates[cid]
+        one = predicate is None or joins.predicate(predicate).one
+        (held if one else several).append(cid)
+    return held, several
 
 
 def _applied(layer: Layer, measure: Measure) -> list[tuple[str, str]]:
     """The default filters that the measure applies, and the concept it names under ``applies``
     (D-071), each once with its condition. A concept that ``_not_applied`` gives a reason for is
-    not among them, also when it is a default filter: the note speaks for the metric."""
+    not among them, also when it is a default filter, nor is a default filter that is not one
+    condition: the note speaks for the metric."""
     if measure.suppressed == "include":
         return []
     concepts = {c.id: c for c in layer.concepts or []}
-    filters = [e.default_filters or [] for e in layer.entities if e.entity == measure.grain.entity]
-    ids = [cid for found in filters for cid in found]
+    ids = _default_filters(layer, measure)[0]
     if measure.applies is not None:
         if _not_applied(layer, measure) is None:
             ids.append(measure.applies)
@@ -1365,6 +1362,12 @@ def _applied(layer: Layer, measure: Measure) -> list[tuple[str, str]]:
 def _predicates(layer: Layer, measure: Measure) -> list[str]:
     """The conditions of ``_applied``."""
     return [predicate for _, predicate in _applied(layer, measure)]
+
+
+def _filters(layer: Layer, measure: Measure) -> tuple[list[str], list[str]]:
+    """What two measures have alike when their metrics keep the same rows: the conditions, and the
+    default filters that the metrics lose, for only a metric that should have one has its note."""
+    return _predicates(layer, measure), _default_filters(layer, measure)[1]
 
 
 def _lost_filter(layer: Layer, measure: Measure, out: Export) -> str | None:
@@ -1478,7 +1481,7 @@ def _over_metrics(
         read = {other.grain.entity, *entities_in(other.expression)}
         if other.aggregation in AGG and read == {grain}:
             known.setdefault(_call(_computed(other)), []).append(other)
-    filters = _predicates(layer, measure)
+    filters = _filters(layer, measure)
     used: list[exp.Column] = []
 
     def metric(node: exp.Expr) -> str:
@@ -1486,7 +1489,7 @@ def _over_metrics(
         same = known.get(_call(node), [])
         if not same:
             raise _Refused(_no_measure(node, entity))
-        by_filter = [other for other in same if _predicates(layer, other) == filters]
+        by_filter = [other for other in same if _filters(layer, other) == filters]
         if not by_filter:
             included = (same[-1].suppressed == "include", measure.suppressed == "include")
             key = "applies" if included[0] == included[1] else "suppressed"

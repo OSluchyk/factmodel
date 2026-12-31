@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 
 import sqlglot
 from sqlglot import TokenType, exp
+from sqlglot.errors import TokenError
 
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.core import roles
@@ -57,7 +58,10 @@ def layer_of(model: Model, layer_id: str) -> Layer:
 
 def _without_semicolons(text: str) -> str:
     """The text before the semicolons that only semicolons and comments follow."""
-    tokens = sqlglot.tokenize(text)
+    try:
+        tokens = sqlglot.tokenize(text)
+    except TokenError:  # an equality of two names that SQL does not read
+        return text
     while tokens and tokens[-1].token_type == TokenType.SEMICOLON:
         text = text[: tokens.pop().start].rstrip()
     return text

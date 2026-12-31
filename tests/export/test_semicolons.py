@@ -10,7 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from factmodel.cli import app
-from factmodel.export import Export, dbt, ossie
+from factmodel.export import Export, _without_semicolons, dbt, ossie
 from tests.export.test_dbt_joins import _copy
 from tests.export.test_export import LAYERS
 
@@ -99,8 +99,9 @@ def _line(metric: str, concept: str = "dear") -> str:
         (TWO, [_concept(f"{Q} < 9", "few")], ["revenue", "tracks_bought"]),
         (TWO, [_set(0, suppressed="include")], ["tracks_bought"]),
         (TWO, [_measure(FORMULA, "none")], ["revenue", "tracks_bought"]),
+        (TWO, [APPLIES, _measure(FORMULA, "none")], ["revenue", "tracks_bought"]),
     ],
-    ids=["two", "equalities", "named", "applies", "another", "include", "formula"],
+    ids=["two", "equalities", "named", "applies", "another", "include", "formula", "both"],
 )
 def test_a_default_filter_that_is_not_one_condition_is_left_out_and_named(
     tmp_path: Path, predicate: str, beside: list[Edit], metrics: list[str]
@@ -109,6 +110,47 @@ def test_a_default_filter_that_is_not_one_condition_is_left_out_and_named(
     without = _export(tmp_path / "out", "dbt", _concept(predicate, default=False), *beside)
     assert result.files == without.files
     assert sorted(result.warnings) == sorted({*without.warnings, *map(_line, metrics)})
+
+
+def test_each_default_filter_that_is_not_one_condition_has_its_note(tmp_path: Path) -> None:
+    result = _export(tmp_path, "dbt", _concept(TWO), _concept(f"{Q} < 9; {P} < 8", "few"))
+    assert "filter" not in result.files[f"{LAYER}.yml"]
+    lines = {_line(name, cid) for name in ("revenue", "tracks_bought") for cid in ("dear", "few")}
+    assert lines == {w for w in result.warnings if "is not applied" in w}
+
+
+def test_one_note_speaks_of_a_default_filter_that_the_measure_names_too(tmp_path: Path) -> None:
+    """The reason is that of ``applies``, which looks at the entities first."""
+    result = _export(tmp_path, "dbt", _concept(f"{Q} > 1; track.Milliseconds > 2"), APPLIES)
+    (note,) = [w for w in result.warnings if w.startswith("metric tracks_bought:")]
+    assert "because it reads track" in note
+    assert _line("revenue") in result.warnings
+
+
+@pytest.mark.parametrize("included", [[0], [0, 1], [-1]])
+def test_a_formula_reads_no_metric_that_should_keep_other_rows(
+    tmp_path: Path, included: list[int]
+) -> None:
+    """No filter holds the condition, and the note that says so is on the metrics that lose it."""
+    include = [_set(i, suppressed="include") for i in included]
+    result = _export(tmp_path, "dbt", _concept(TWO), _measure(FORMULA, "none"), *include)
+    (note,) = [w for w in result.warnings if w.startswith("measure ratio:")]
+    assert "keeps other rows, because its suppressed is another" in note
+    assert "label: ratio" not in result.files[f"{LAYER}.yml"]
+
+
+def test_a_formula_reads_the_metrics_that_have_its_note(tmp_path: Path) -> None:
+    def every_row(data: dict[str, Any]) -> None:
+        data["measures"] += [
+            data["measures"][i] | {"id": f"all_{i}", "suppressed": "include"} for i in (0, 1)
+        ]
+
+    result = _export(tmp_path, "dbt", _concept(TWO), _measure(FORMULA, "none"), every_row)
+    assert "expr: revenue / (SIGN(1) * tracks_bought)" in result.files[f"{LAYER}.yml"]
+
+
+def test_an_expression_that_does_not_tokenize_stays_as_it_is() -> None:
+    assert _without_semicolons(f"invoice_line.Quan'tity = {P}") == f"invoice_line.Quan'tity = {P}"
 
 
 def test_the_notes_file_names_each_metric_that_loses_the_filter(tmp_path: Path) -> None:

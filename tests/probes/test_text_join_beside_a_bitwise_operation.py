@@ -43,6 +43,14 @@ AFTER = {
         "item.a || item.n & 3 || item.a = target.c",
         "((item.a || item.n) & 3) || item.a = target.c",
     ),
+    "inside a concat": (
+        "CONCAT(item.a || item.n & 3, 'x') = target.c",
+        "((item.a || item.n) & 3) || 'x' = target.c",
+    ),
+    "in a function": (
+        "ABS(item.a || item.n & 3) = target.c",
+        "ABS((item.a || item.n) & 3) = target.c",
+    ),
     "after arithmetic": (
         "item.a || item.n + 1 & 3 = target.c",
         "(item.a || (item.n + 1)) & 3 = target.c",
@@ -98,6 +106,7 @@ KEPT: dict[str, tuple[str, str, dict[str, int] | None]] = {
         '"s"."a" || ABS("s"."n" & 3) = "t"."c"',
         ONE,
     ),
+    # the counts of a wrong reading, ``(n & n) || a``: the join has no value
     "concat on the right of a bitwise operator": (
         "item.n & CONCAT(item.n, item.a) = target.c",
         '"s"."n" & "s"."n" || "s"."a" = "t"."c"',
@@ -257,9 +266,10 @@ def test_every_other_form_keeps_its_text(engine: tuple[str, Run], case: str, sto
         "one argument before the operator",
     ],
 )
-def test_a_join_with_no_text_join_before_the_operator_keeps_its_text(
+def test_a_join_of_another_form_keeps_its_text_where_an_engine_misreads_it(
     stored: str, join: str, text: str
 ) -> None:
+    """As before, not as meant: each of these texts has another reading in one engine or both."""
     assert text in _probes(join, stored)[MATCH].sql
 
 
@@ -338,8 +348,7 @@ def test_a_current_row_rule_keeps_the_text_of_its_dialect(stored: str) -> None:
     assert """"a" || "n" & 3 = 'A2'""" in ties
 
 
-@pytest.mark.parametrize("stored", STORED)
-def test_a_rollup_reads_its_measure_the_same_way(engine: tuple[str, Run], stored: str) -> None:
+def _rollup(expression: str, stored: str) -> Probe:
     layer = Layer.model_validate(
         {
             "kind": "layer",
@@ -352,7 +361,7 @@ def test_a_rollup_reads_its_measure_the_same_way(engine: tuple[str, Run], stored
                 {
                     "id": "bits",
                     "meaning": "The bits of the text.",
-                    "expression": "LENGTH(item.a || item.n & 3)",
+                    "expression": expression,
                     "aggregation": "sum",
                     "grain": {"entity": "item", "fields": ["id"]},
                     "rollups": [{"hierarchy": "item.to-item", "field": "id"}],
@@ -364,7 +373,14 @@ def test_a_rollup_reads_its_measure_the_same_way(engine: tuple[str, Run], stored
     item = _entity("item", fields, "item.id + 1 = item.id", "item")
     docs, _ = generate({"item": item}, {}, {"db": stored}, layers={"texts": layer})
     (doc,) = (d for d in docs if d["probe_kind"] == "rollup")
-    assert isinstance(_counted(engine, Probe.model_validate(doc)), str)
+    return Probe.model_validate(doc)
+
+
+@pytest.mark.parametrize("stored", STORED)
+def test_a_rollup_reads_its_measure_the_same_way(engine: tuple[str, Run], stored: str) -> None:
+    refused = _counted(engine, _rollup("LENGTH(item.a || item.n & 3)", stored))
+    assert isinstance(refused, str)
+    assert refused == _counted(engine, _rollup("LENGTH((item.a || item.n) & 3)", stored))
 
 
 def test_a_long_chain_is_read() -> None:

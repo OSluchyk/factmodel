@@ -11,6 +11,8 @@ from ruamel.yaml.constructor import RoundTripConstructor
 from ruamel.yaml.emitter import Emitter
 from ruamel.yaml.nodes import ScalarNode
 from ruamel.yaml.representer import RoundTripRepresenter
+from ruamel.yaml.scalarstring import PlainScalarString
+from ruamel.yaml.serializer import templated_id
 
 from factmodel.io.yaml_strict import YamlLoadError, loads
 
@@ -103,16 +105,20 @@ class ExportEmitter(TextEmitter):
 TIMESTAMP = "tag:yaml.org,2002:timestamp"
 
 
-class _AsWritten(str):
+class _AsWritten(PlainScalarString):
     """A text without quotes that YAML takes for a date or a time, as the author wrote it."""
 
 
 class _KeepingConstructor(RoundTripConstructor):
     def construct_as_written(self, node: ScalarNode) -> Any:
         """The text that the strict loader reads, so both take the same two keys for one."""
-        node.anchor = None  # ruamel.yaml names the anchor of a date anew, so no two names meet
         text = self.construct_yaml_str(node)
-        return _AsWritten(text) if type(text) is str and not node.style else text
+        if node.ctag.handle is not None or node.style:
+            return text
+        # ruamel.yaml gives such a name, id001, to an anchor of its own, so a date does not keep
+        # it: each alias of the date is written as the date
+        generated = node.anchor and templated_id(node.anchor)
+        return _AsWritten(text, anchor=None if generated else node.anchor)
 
 
 _KeepingConstructor.add_constructor(TIMESTAMP, _KeepingConstructor.construct_as_written)
@@ -121,11 +127,10 @@ _KeepingConstructor.add_constructor(TIMESTAMP, _KeepingConstructor.construct_as_
 class _KeepingRepresenter(RoundTripRepresenter):
     def represent_as_written(self, data: _AsWritten) -> ScalarNode:
         """With the tag that YAML gives it, so that it gets no quotes."""
-        node: ScalarNode = self.represent_scalar(TIMESTAMP, str(data))
+        node: ScalarNode = self.represent_scalar(
+            TIMESTAMP, str(data), anchor=data.yaml_anchor(any=True)
+        )
         return node
-
-    def ignore_aliases(self, data: Any) -> bool:
-        return not isinstance(data, _AsWritten) and bool(super().ignore_aliases(data))
 
 
 _KeepingRepresenter.add_representer(_AsWritten, _KeepingRepresenter.represent_as_written)

@@ -350,6 +350,10 @@ OTHER_FORMS = {
     "items-after-an-empty-map": ("k: # note\n- {}\n- a\n- b\n- 5\nn: 1\n", False),
     "tag": ("!!str k: a\nn: {o: b}\n", True),
     "set": ("k: !!set {a, b}\n", True),
+    "set-beside-a-text": ('k: !!set\n  ? a\n  ? b\nz: "a\\Nb"\n', False),
+    "set-after-a-text": ('z: "a\\Nb"\nk: !!set\n  ? a\n  ? b\nn: 1\n', False),
+    "set-with-a-null": ('k: !!set\n  ? null\n  ? b\nz: "a\\Nb"\n', False),
+    "set-of-a-text-to-repair": (f"k: !!set\n  ? a\n  ? {'a' * 4090}  b c\n", False),
     "comment-of-the-item-after-a-comment": ("k:\n- |\n  a\n# b\n- # note\n  b: 1\n", True),
     "time-with-one-digit": ("k: 2026-10-23 1:00:00\nn: 2026-10-23 1:00:00.5 +2\n", False),
     "time-at-the-break": (f"k: [{'a' * 4070}, 2026-10-23  1:00:00, b]\nn: a\n", False),
@@ -373,6 +377,18 @@ def test_a_comment_beside_a_text_stays_there_alone(count: int) -> None:
         f'- a: "b:\\n\\tc\\n" # note {n}' for n in range(count)
     ]
     assert len(lines) == 3 * count
+
+
+def test_an_item_of_a_set_keeps_its_form_beside_a_text_with_quotes() -> None:
+    source = '- !!set\n  ? a\n  ? b\n- [": b", c]\n- !!set\n  ? d\n'
+    assert _written(in_place(), source) == source
+
+
+def test_a_comment_of_a_list_with_a_tag_stays_when_the_file_is_written_again() -> None:
+    source = "k: !foo # why\n  - a\n"
+    before = _as_before(source, False, 4096)
+    assert "# why" in before
+    assert _written(in_place(), source + 'z: "a\\Nb"\n') == before + 'z: "a\\Nb"\n'
 
 
 def test_a_comment_after_a_text_keeps_its_own_line() -> None:

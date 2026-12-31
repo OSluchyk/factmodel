@@ -17,6 +17,7 @@ from ruamel.yaml.events import CollectionEndEvent, Event, NodeEvent, ScalarEvent
 from ruamel.yaml.nodes import ScalarNode
 from ruamel.yaml.representer import RoundTripRepresenter
 from ruamel.yaml.scalarstring import FoldedScalarString
+from ruamel.yaml.tokens import CommentToken
 
 from factmodel.io.yaml_strict import YamlLoadError, loads
 
@@ -107,6 +108,7 @@ class ExportEmitter(TextEmitter):
 
 
 TIMESTAMP = "tag:yaml.org,2002:timestamp"
+NULL = "tag:yaml.org,2002:null"
 _BLOCK = ("|", ">")
 # what YAML holds only as an escape, and a text in | or > has none; a raw \r reads as a line end
 _ESCAPED = re.compile("[^\t\n\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
@@ -152,9 +154,9 @@ def _node(event: Event) -> tuple[str, str] | None:
     if isinstance(event, ScalarEvent):
         # ruamel.yaml marks the folds of a text after ">" with U+0007, which no file holds raw
         text = event.value.replace("\a", "") if event.style == ">" else event.value
-        # a null is written as nothing or as a word, and only a plain scalar can be one
+        # a null is written as nothing, as a word or, in a set, with its tag
         empty = not text and event.implicit[0] and not event.implicit[1]
-        return "scalar", "null" if empty else text
+        return "scalar", "null" if empty or event.tag == NULL else text
     if isinstance(event, NodeEvent | CollectionEndEvent):
         return type(event).__name__, ""
     return None
@@ -167,7 +169,7 @@ def _nodes(text: str) -> list[tuple[str, str]]:
         for event in YAML(typ="rt", pure=True).parse(io.StringIO(text)):
             if (node := _node(event)) is not None:
                 nodes.append(node)
-    except YAMLError:
+    except (YAMLError, NotImplementedError):  # the second for some comments, before 0.18.11
         pass
     return nodes
 
@@ -219,14 +221,28 @@ class _InPlaceEmitter(RoundTripEmitter):
                 event.comment = [event.comment[0], None]
             if event.comment[0]:
                 beside += "\n"  # the comment after the text keeps its own line
-        event.value, event.style = text, '"'
+        event.value = text
+        if event.style != "?":  # ruamel.yaml marks an item of a set so, and writes its ? by that
+            event.style = '"'
         if event.tag == TIMESTAMP:
-            event.implicit = (False, True)  # else ruamel.yaml writes its tag beside the quotes
+            event.implicit = (
+                False,
+                True,
+                True,
+            )  # else ruamel.yaml writes its tag beside the quotes
         return beside
 
     def process_scalar(self) -> None:
         self.beside = self.waiting.popleft()  # written in the order they came in
+        if self.beside is not None:
+            self.style = '"'
         super().process_scalar()
+
+    def write_pre_comment(self, event: Any) -> bool:
+        written = bool(super().write_pre_comment(event))
+        if event.comment and event.comment[1]:
+            self.dumper.comments += event.comment[1]
+        return written
 
     def write_double_quoted(self, text: Any, split: Any = True) -> None:
         beside = self.beside
@@ -266,20 +282,34 @@ class InPlaceYAML(YAML):
         self.repairs = False  # whether the first writing did not read back
         self.nodes: list[tuple[str, str]] = []
         self.texts: list[int] = []  # the places of the texts among the nodes
+        self.comments: list[Any] = []  # those written before a node
 
     def dump(self, data: Any, stream: Any = None, *, transform: Any = None) -> None:
         def write(quoted: Iterable[int]) -> str:
             self.quoted = set(quoted)
             buf = io.StringIO()
             super(InPlaceYAML, self).dump(data, buf, transform=transform)
+            while self.comments:  # ruamel.yaml marks some as written, and leaves them out next time
+                if isinstance(comment := self.comments.pop(), CommentToken):
+                    comment.reset()
             return buf.getvalue()
 
         self.repairs = False
         written = write(())
         if _nodes(written) != self.nodes:
             self.repairs = True
-            written = self._repair(write)
+            repaired = self._repair(write)
+            if self._reads(repaired) > self._reads(written):
+                written = repaired
         stream.write(written)
+
+    def _reads(self, written: str) -> tuple[bool, int]:
+        """How well a file reads: whether all its nodes are there, and how many are right, or are
+        right before the first that is not."""
+        read = _nodes(written)
+        if _kinds(read) == _kinds(self.nodes):
+            return True, sum(a == b for a, b in zip(read, self.nodes, strict=True))
+        return False, _right(read, self.nodes)
 
     def _repair(self, write: Callable[[Iterable[int]], str]) -> str:
         """The file with quotes on the texts that need them, so that it reads as with quotes on

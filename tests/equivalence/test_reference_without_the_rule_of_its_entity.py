@@ -18,17 +18,25 @@ from factmodel.model.loader import Model, load_model
 from factmodel.model.types import Layer
 from tests.equivalence.test_reference_that_reads_a_role import (
     APPLIED,
+    BY_ANOTHER_TABLE,
+    BY_ITS_OWN_DATE,
+    DEEPER,
+    DIRECTLY,
+    IN_AN_EXISTS,
     KEEPS,
     KEPT,
+    LAST_DAY,
     LEFT_TO_IT,
     MISSING,
     NESTED_BESIDE,
+    NO_LIMIT,
     OTHER,
     OTHERWISE,
     OVER_A_CTE,
     OVER_THE_TABLE,
     RULES,
     WITHOUT,
+    _ordered,
 )
 from tests.gate.test_roles_of_an_entity import AT, EVERY, NOW, TO_AT, _with_roles
 from tests.gate.test_rows_picked_by_a_join import LAYER, PERSON, RULE, _change
@@ -527,3 +535,46 @@ def test_the_picking_join_is_named_before_the_rule_of_an_entity() -> None:
     )
     assert first is not None and first.detail.endswith(": join")
     assert second is not None and second.detail.endswith(": rule")
+
+
+@pytest.mark.parametrize("derived", [False, True], ids=["top", "derived"])
+@pytest.mark.parametrize("name", [*BY_ANOTHER_TABLE, "F8 and C8 no LIMIT"])
+def test_an_order_by_a_field_of_another_table_is_no_condition(
+    tmp_path: Path, name: str, derived: bool
+) -> None:
+    layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
+    query = _ordered(BY_ANOTHER_TABLE.get(name, NO_LIMIT), "p", derived)
+    assert _asked(query, layer, model) == ((_of(WITHOUT),), ())
+
+
+@pytest.mark.parametrize("derived", [False, True], ids=["top", "derived"])
+@pytest.mark.parametrize("name", BY_ITS_OWN_DATE)
+def test_an_order_by_the_date_of_the_entity_may_be_its_rule(
+    tmp_path: Path, name: str, derived: bool
+) -> None:
+    layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
+    query = _ordered(BY_ITS_OWN_DATE[name], "p", derived)
+    assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
+
+
+def test_such_an_order_directly_in_an_exists_is_not_told_apart(tmp_path: Path) -> None:
+    layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
+    assert _asked(IN_AN_EXISTS.format(p="p"), layer, model) == ((), (_of(OTHERWISE),))
+
+
+@pytest.mark.parametrize("where", DIRECTLY)
+def test_a_value_ordered_by_another_field_directly_in_an_exists_is_as_before(
+    tmp_path: Path, where: str
+) -> None:
+    layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
+    query = DIRECTLY[where].format(LAST_DAY).format(p="p")
+    assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
+
+
+@pytest.mark.parametrize("where", DEEPER)
+def test_a_value_ordered_by_another_field_deeper_in_an_exists_is_no_condition(
+    tmp_path: Path, where: str
+) -> None:
+    layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
+    query = DEEPER[where].format(LAST_DAY).format(p="p")
+    assert _asked(query, layer, model) == ((_of(WITHOUT),), ())

@@ -1934,7 +1934,7 @@ BESIDE_A_CLINIC = (
     "visit JOIN person AS {p} ON {p}.person_id = visit.person_id "
     "JOIN clinic c ON c.clinic_id = visit.clinic_id"
 )
-# the list and the order of a query that takes its first rows by the date of the clinic
+# the list and the order of a query that takes its first rows by a field of another table
 BY_ANOTHER_TABLE = {
     "F1 the same name": ("{p}.valid_to", "ORDER BY c.valid_to LIMIT 1"),
     "F2 the same name as an alias": ("{p}.valid_to AS valid_to", "ORDER BY c.valid_to LIMIT 1"),
@@ -1990,7 +1990,7 @@ def _ordered(case: tuple[str, str], name: str, derived: bool) -> str:
 def test_an_order_by_a_field_of_another_table_is_no_condition(
     read: tuple[Layer, Model], name: str, derived: bool
 ) -> None:
-    """The date of the role is only given out: the order reads the one of the clinic."""
+    """The date of the role is only given out: the order reads a field of another table."""
     found = tracing.trace(_ordered(BY_ANOTHER_TABLE[name], "current_person", derived), *read)
     assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())
 

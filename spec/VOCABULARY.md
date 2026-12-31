@@ -813,7 +813,7 @@ bigquery: true
 duckdb: true
 ```
 
-How the engine of a dialect reads `a || b & c` with no parentheses (`&`, `|`, `<<` or `>>`): `bitwise_first` is `a || (b & c)`, `left_to_right` is `(a || b) & c`, and `join_first` is `(a || b) & c` with `||` before arithmetic too. A probe written in a dialect of this block is rendered for another one with the parentheses of its own engine in each operation of this form, but for one with a prefix `~` beside arithmetic.
+How the engine of a dialect reads `a || b & c` with no parentheses (`&`, `|`, `<<` or `>>`): `bitwise_first` is `a || (b & c)`, `left_to_right` is `(a || b) & c`, and `join_first` is `(a || b) & c` with `||` before arithmetic too. A probe written in a dialect of this block is rendered with the parentheses of its own engine in each operation of this form, but for one that also holds `<->` or a prefix `~` as an operand of arithmetic (`~a + b`).
 
 ```yaml vocabulary-map:dialect_text_join_order
 duckdb: bitwise_first

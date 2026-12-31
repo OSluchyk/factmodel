@@ -273,8 +273,11 @@ def test_every_other_form_keeps_its_outcome(run: Run, engine: str, case: str, st
         ("duckdb", "sqlite", "a || n & 3 || a & 1", '"a" || ("n" & 3) || ("a" & 1)'),
         ("duckdb", "sqlite", "n * 3 || n & 3", '("n" * 3) || ("n" & 3)'),
         ("duckdb", "postgres", "a || ~n & 3", '"a" || (~"n" & 3)'),
-        # how far a ~ beside arithmetic reaches is not known, so the text stays
+        # sqlglot has the reach of these wrong, so they get no parentheses
         ("duckdb", "duckdb", "a || ~m + 1 - k & 7", '"a" || ~"m" + 1 - "k" & 7'),
+        ("duckdb", "duckdb", "a || n & 3 <-> k", '"a" || "n" & 3 <-> "k"'),
+        ("duckdb", "sqlite", "a || n + 1 & ~8", '"a" || (("n" + 1) & ~8)'),
+        ("duckdb", "sqlite", "a || n & ~k || m + 1", '"a" || ("n" & ~"k") || ("m" + 1)'),
         ("duckdb", "duckdb", "n - ~m & 1 || m & 3", '"n" - ~"m" & 1 || "m" & 3'),
         # a function that PostgreSQL gets as an operator
         ("duckdb", "postgres", "xor(n, a || m & 3)", '"n" # ("a" || ("m" & 3))'),

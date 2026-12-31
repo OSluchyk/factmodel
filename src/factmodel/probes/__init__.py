@@ -638,13 +638,13 @@ def _group_text_joins(tree: exp.Expr, order: str) -> None:
     """Write the parentheses of the probe's own engine into each operation of ``tree`` in which
     ``&``, ``|``, ``<<`` or ``>>`` stands after ``||``, as in ``a || b & c``: PostgreSQL and SQLite
     take the text join first there, DuckDB the bitwise operation. The operators beside these two
-    are grouped too, but not arithmetic in arithmetic. Any other operation keeps its text, and so
-    does one with a prefix ``~`` beside arithmetic: how far the ``~`` reaches differs by engine,
-    and the tree of sqlglot does not say it."""
+    are grouped too, but not arithmetic in arithmetic. An operation with no such form is written
+    as sqlglot writes it, and so is one that sqlglot groups in another way than the engine
+    (``_is_misread``)."""
     after = [
         node
         for node in tree.find_all(*_BITWISE)
-        if _follows_text_join(node, order) and not _has_not_beside_arithmetic(_operation_of(node))
+        if _follows_text_join(node, order) and not _is_misread(_operation_of(node))
     ]
     if order == BITWISE_FIRST:
         for node in after:
@@ -667,10 +667,13 @@ def _parts(operation: exp.Expr) -> list[exp.Expr]:
     return list(operation.walk(prune=lambda n: not isinstance(n, _OPERATION)))
 
 
-def _has_not_beside_arithmetic(operation: exp.Expr) -> bool:
-    parts = _parts(operation)
-    return any(isinstance(p, exp.BitwiseNot) for p in parts) and any(
-        isinstance(p, _ARITHMETIC) for p in parts
+def _is_misread(operation: exp.Expr) -> bool:
+    """Whether the tree holds an operator whose reach sqlglot has wrong: a prefix ``~`` that is an
+    operand of arithmetic (``~a + b``, ``a - ~b``), or ``<->``."""
+    return any(
+        isinstance(part, exp.Distance)
+        or (isinstance(part, exp.BitwiseNot) and isinstance(part.parent, _ARITHMETIC))
+        for part in _parts(operation)
     )
 
 

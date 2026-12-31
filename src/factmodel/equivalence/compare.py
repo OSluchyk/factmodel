@@ -9,10 +9,13 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
+from factmodel.equivalence.comments import uncommented
+
 
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
-    """Parse neutral SQL and replace each table named by an entity id with its physical name."""
-    tree = sqlglot.parse_one(sql)
+    """Parse neutral SQL, without its comments, and replace each table named by an entity id with
+    its physical name."""
+    tree = sqlglot.parse_one(uncommented(sql))
     for table in tree.find_all(exp.Table):
         entity = table.name
         physical = tables.get(entity)
@@ -129,8 +132,8 @@ def _sorted_conjuncts(node: exp.Expr) -> exp.Expr:
 
 def normalise(sql: str) -> str:
     """The predicate-level form of a query: lower-case identifiers, no quoting, conjunctions
-    sorted, literals kept. Two queries with the same form ask the same thing."""
-    tree = sqlglot.parse_one(sql)
+    sorted, literals kept, no comment. Two queries with the same form ask the same thing."""
+    tree = sqlglot.parse_one(uncommented(sql))
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)

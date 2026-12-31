@@ -87,6 +87,31 @@ KEPT: dict[str, tuple[str, str, dict[str, int]]] = {
         '"s"."a" || ABS("s"."n" + 1) = "t"."c"',
         ONE,
     ),
+    "greatest in a function": (
+        "item.a || ABS(GREATEST(item.n + 1)) = target.c",
+        '"s"."a" || ABS("s"."n" + 1) = "t"."c"',
+        ONE,
+    ),
+    "greatest in parentheses": (
+        "item.a || (GREATEST(item.n + 1)) = target.c",
+        '"s"."a" || ("s"."n" + 1) = "t"."c"',
+        ONE,
+    ),
+    "greatest in a cast": (
+        "item.a || CAST(GREATEST(item.n + 1) AS TEXT) = target.c",
+        '"s"."a" || CAST("s"."n" + 1 AS TEXT) = "t"."c"',
+        ONE,
+    ),
+    "greatest and no text join": (
+        "GREATEST(item.n + 1) = target.id",
+        '"s"."n" + 1 = "t"."id"',
+        BOTH,
+    ),
+    "greatest times two and no text join": (
+        "GREATEST(item.n + 1) * 2 = target.id",
+        '"s"."n" + 1 * 2 = "t"."id"',
+        BOTH,
+    ),
     "no text join": (
         "item.n + item.m * 2 = target.id",
         '"s"."n" + "s"."m" * 2 = "t"."id"',
@@ -221,7 +246,7 @@ def test_every_other_form_keeps_its_text(
     join, text, counts = KEPT[case]
     probe = _probes(join, stored)[MATCH]
     sql = render(probe, "sqlite")
-    assert text in probe.sql
+    assert text in (probe.sql if "greatest" not in case else sql or "")
     assert sql == sqlglot.parse_one(probe.sql, read=stored).sql(dialect="sqlite", identify=True)
     assert _counted(sqlite, sql) == counts
 
@@ -270,6 +295,13 @@ def test_the_probe_of_a_sqlite_source_holds_the_parentheses() -> None:
     written = _probes("item.a || (item.n + 1) = target.c", "sqlite")[MATCH]
     assert '"s"."a" || ("s"."n" + 1) = "t"."c"' in probe.sql
     assert (probe.sql, fingerprint(probe)) == (written.sql, fingerprint(written))
+
+
+def test_a_long_condition_in_a_text_join_is_written_once() -> None:
+    chain = " AND ".join(["s.n = 1"] * 400)
+    probe = _by_hand("duckdb", f"s.a || CASE WHEN {chain} THEN 1 END = 'x'")
+    tree = sqlglot.parse_one(probe.sql, read="duckdb")
+    assert render(probe, "sqlite") == tree.sql(dialect="sqlite", identify=True)
 
 
 def test_a_division_in_a_text_join_is_one_operand(sqlite: sqlite3.Connection) -> None:

@@ -145,6 +145,8 @@ NOT_STRICT = [
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{'a': MAP{{card['id']: 1}}}} IS NULL)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{'a' || card['id']: 1}} IS NULL)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{'a': [1, 2], card['id']: 1}} IS NULL)",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{'a': f(1), card['id']: 1}} IS NULL)",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{'a': {{x: 1}}, card['id']: 1}} IS NULL)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{1: ')', card['id']: ']'}} IS NULL)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{1: '}}', card['id']: '('}} IS NULL)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > main.CARD.pct(90))",

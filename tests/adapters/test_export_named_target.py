@@ -344,6 +344,18 @@ def test_the_mysql_query_asks_for_the_target_table(location: str | None) -> None
     assert len(mysql) == 4
 
 
+def test_a_target_column_without_a_name_reads_as_before_where_no_row_names_the_table(
+    tmp_path: Path,
+) -> None:
+    tables: Tables = {"p": [("PRIMARY", PK, ["a b", "c"])], "o": [("fk", FK, ["f", "g"])]}
+    rows = _rows(tables, [("fk", "shop", "PRIMARY", "")])
+    rows["TABLE_CONSTRAINTS"] = [r for r in rows["TABLE_CONSTRAINTS"] if r["CONSTRAINT_TYPE"] == FK]
+    rows["KEY_COLUMN_USAGE"][1]["COLUMN_NAME"] = None
+    snap = ExportAdapter().read(_write(tmp_path, rows), _source(), "2026-12-31")
+    assert "o" in (snap.extensions or {})["read_in_part"]
+    assert KEYS_NOT_READ not in (snap.extensions or {})
+
+
 def test_many_keys_without_a_named_table_do_not_scan_the_target_for_each_row() -> None:
     class Counted(dict[str, Any]):
         reads = 0

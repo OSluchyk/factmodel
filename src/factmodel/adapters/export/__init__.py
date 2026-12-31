@@ -49,8 +49,8 @@ if the row that names no table reads as the same table.
 
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
-found, or not found on the table that its row names or without a name there, a key whose row has a
-null for the name of its target, and every key of a name whose rows in one schema have two targets
+found, or not found on the table that its row names or with a null for a name there, a key whose
+row has a null for the name of its target, and every key of a name whose rows in one schema have two targets
 (the read does not tell which target belongs to which table, so none is held).
 
 A column whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left
@@ -301,8 +301,8 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
         references.setdefault(str(r["constraint_name"]), []).append(reference)
 
     def target_of(schema: str | None, name: str) -> tuple[list[dict[str, Any]], bool]:
-        """The columns a foreign key points at, and whether a row names their table; no columns
-        when its rows name no target or two."""
+        """The columns a foreign key points at, and whether they are those of a named table; no
+        columns when its rows name no target or two."""
         every = references.get(name, [])
         mine = [r for r in every if r.schema == schema] if schema is not None else []
         # a row without a schema counts beside those of the schema when it names its table
@@ -353,7 +353,7 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
             else:
                 ref_fields = [t.get("column_name") for t in target]
             if named and not all(isinstance(field, str) for field in ref_fields):
-                continue  # the row names the table, and the export does not name the column
+                continue  # the row names the table, and the export has no text for the column
             item["references"] = {"object": target[0]["table_name"], "fields": ref_fields}
         item["enforced"] = enforced
         out.append(item)
@@ -363,7 +363,7 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
 def keys_not_held(rows: Rows, objects: list[dict[str, Any]]) -> list[str]:
     """The foreign keys the views list for a table that the table does not hold, as
     ``<table>.<constraint>``: a name used twice in one schema with two targets, or a key whose
-    target columns are not found. Sorted, each once."""
+    target is not found. Sorted, each once."""
     held = {
         (o["name"], k["name"])
         for o in objects

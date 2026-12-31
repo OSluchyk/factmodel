@@ -32,6 +32,7 @@ from factmodel.model.types import Layer, LayerEntity
 
 SAID = "factmodel_said"  # on a table that ``bind`` renamed: what the query names it
 IN_A_RULE = "factmodel_rule"  # on a table that stands in the current-row rule of an entity
+UNREAD = "factmodel unread"  # the name of a CTE that nothing reads; an id has no space
 ROW = "row_of_the_role"  # stands for the table a rule is about, in the text of a condition
 # a column under one of these can decide which rows a query reads or what it makes of them
 DECIDING = (
@@ -101,18 +102,18 @@ def named_by_id(layer: Layer, items: Iterable[LayerEntity]) -> Layer:
     return layer.model_copy(update={"entities": entities, **left_out})
 
 
-def rename_unread(tree: exp.Expr, layer: Layer, ids: Iterable[str]) -> None:
+def rename_unread(tree: exp.Expr, layer: Layer) -> None:
     """Give each CTE that no table reads another name, in place, where it has one that the layer
     reads an entity by. ``bind`` writes the table of the entity under that name, and the table
-    would then be read as the CTE. ``ids`` are those of the entities of the model: ``bind`` may
-    write a table under any of them, so no CTE gets one. It comes before ``mark_rules``, which
-    takes the first part of a field for a table where the query has that name."""
+    would then be read as the CTE. The new name is one that no entity id can be, and it is not
+    counted on from the old one, so no table that gets a name later meets it or gets another one
+    for it. It comes before all that reads or gives names in ``tree``."""
     names = {item.name for item in layer.entities}
     read = {id(cte_of(table)) for table in tree.find_all(exp.Table)}
     unread = [cte for cte in tree.find_all(exp.CTE) if cte.alias in names and id(cte) not in read]
-    fresh = fresh_names({ident.name for ident in tree.find_all(exp.Identifier)} | names | set(ids))
+    fresh = fresh_names({ident.name for ident in tree.find_all(exp.Identifier)})
     for cte in unread:
-        cte.args["alias"].set("this", exp.to_identifier(fresh(cte.alias)))
+        cte.args["alias"].set("this", exp.to_identifier(fresh(UNREAD)))
 
 
 def bind(

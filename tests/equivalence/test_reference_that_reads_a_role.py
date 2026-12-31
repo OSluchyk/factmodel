@@ -2000,6 +2000,41 @@ def test_such_a_cte_gets_no_name_of_an_entity_outside_the_layer(
     assert found[1].no_rule == ((WITHOUT,) if beside else ())
 
 
+def test_such_a_cte_gets_no_name_of_an_entity_beside_one_read_by_its_rule(tmp_path: Path) -> None:
+    """The rule is on the table of ``clinic_1``, which the layer does not list."""
+    root = _with_roles(tmp_path, AT, NOW, EVERY, {"entity": "clinic", "current_row_rule": RULE})
+    _change(root, "physical/entities/clinic.yaml", lambda d: d.update(physical_name="k_rows"))
+    _copy_of_clinic(root, "clinic_1", "clinic")
+    model = load_model(root)
+    query = (
+        "SELECT COUNT(k.clinic_id) FROM k_rows AS k JOIN main.clinic AS c "
+        "ON k.clinic_id = c.clinic_id WHERE c.valid_to IS NULL"
+    )
+    found = [
+        tracing.trace(f"WITH {name} AS {ONE} {query}", model.layers["visits"], model)
+        for name in ("unused", "clinic")
+    ]
+    assert found[1] == found[0]
+    assert found[1].entity_no_rule == (WITHOUT.replace("current_person", "clinic"),)
+
+
+@pytest.mark.parametrize("number", [1, 2])
+def test_such_a_cte_changes_no_name_that_another_table_gets(tmp_path: Path, number: int) -> None:
+    """``raw.current_person`` is of no entity, and gets the next free name after the role."""
+    root = _with_roles(tmp_path)
+    _change(root, VISIT, lambda d: d.update(physical_name=f"dwh.current_person_{number}"))
+    model = load_model(root)
+    query = (
+        f"SELECT SUM(x.amount) FROM raw.current_person AS x JOIN {CUR} "
+        f"ON x.person_id = current_person.person_id AND {OPEN}"
+    )
+    found = [
+        tracing.trace(f"WITH {name} AS {ONE} {query}", model.layers["visits"], model)
+        for name in ("unused", "current_person")
+    ]
+    assert found[1] == found[0]
+
+
 def _copy_of_clinic(root: Path, name: str, physical_name: str) -> None:
     clinic = root / "physical" / "entities" / "clinic.yaml"
     copy = clinic.with_name(f"{name}.yaml")

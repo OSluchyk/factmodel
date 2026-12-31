@@ -821,6 +821,13 @@ PICKED = "SELECT SUM(visit.amount) FROM visit JOIN person AS person_at_visit ON 
             + "visit.person_id = person_at_visit.person_id",
             {"missing_picking_join"},
         ),
+        # it has the rule and the join, and the join may drop visits
+        (
+            UNREAD.replace("sk", "person_id, 1 AS valid_to")
+            + "SELECT SUM(visit.amount) FROM visit JOIN person AS current_person ON "
+            + ON_NOW,
+            {"dropped_reference"},
+        ),
     ],
 )
 def test_the_accepted_run_that_took_the_table_of_a_role_for_an_unread_cte(

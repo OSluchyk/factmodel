@@ -106,7 +106,8 @@ def _regexp(pattern: Any, value: Any) -> bool | None:
 
 def _register_regexp(engine: Any) -> None:
     """Put ``_regexp`` in the place of the function SQLAlchemy registers on each connection of
-    ``pysqlite``, which fails on a number or a NULL pattern beside a text. Any other engine is left alone."""
+    ``pysqlite``, which fails on a number or a NULL pattern beside a text. Any other engine is
+    left alone."""
     dialect = getattr(engine, "dialect", None)
     served = (getattr(dialect, "name", None), getattr(dialect, "driver", None))
     if served != ("sqlite", "pysqlite"):

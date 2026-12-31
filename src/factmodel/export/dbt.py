@@ -1149,6 +1149,12 @@ def _export(whole: Model, asked: Layer) -> Export:
     unwritten: dict[str, list[str]] = {}  # measure ID -> default filters dbt reads as Jinja
     written: dict[str, dict[str, Any]] = {}  # measure ID -> the measure in the file
     stated = layer.measures or []
+    out.warnings += [
+        f"concept {cid}: not exported as a filter: {NO_CONCEPT}"
+        for item in layer.entities
+        for cid in item.default_filters or []
+        if cid not in concepts
+    ]
     model, layer, tables = _tables(whole, model, layer, asked, out)
     ids = _entity_names(layer, out)
     ends = _Ends(whole, model, layer, tables, ids, out).found
@@ -1260,8 +1266,8 @@ def _export(whole: Model, asked: Layer) -> Export:
                 if item2.entity != entity.id:
                     continue
                 for cid in item2.default_filters or []:
-                    concept = concepts[cid]
-                    if concept.required and not concept.predicate:
+                    known = concepts.get(cid)  # None for one that is no concept of the layer
+                    if known is not None and known.required and not known.predicate:
                         out.warnings.append(
                             f"metric {measure.id}: required concept {cid} has no fixed value;"
                             " the query must set it"
@@ -1341,15 +1347,33 @@ INSIDE = (exp.Distinct, exp.Order, exp.Limit, exp.HavingMax)
 AROUND = (exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
 
 
+NO_CONCEPT = "it is no concept of the layer"
+
+
+def _default_filters(layer: Layer, measure: Measure) -> list[str]:
+    """The default filters of the measure's entity, or none where it keeps suppressed rows."""
+    if measure.suppressed == "include":
+        return []
+    filters = [e.default_filters or [] for e in layer.entities if e.entity == measure.grain.entity]
+    return [cid for found in filters for cid in found]
+
+
+def _absent(layer: Layer, measure: Measure) -> list[str]:
+    """The default filters of the measure that are no concept of the layer. The gate refuses such
+    a layer, and an export does not ask the gate."""
+    known = {c.id for c in layer.concepts or []}
+    return [cid for cid in _default_filters(layer, measure) if cid not in known]
+
+
 def _applied(layer: Layer, measure: Measure) -> list[tuple[str, str]]:
     """The default filters that the measure applies, and the concept it names under ``applies``
     (D-071), each once with its condition. A concept that ``_not_applied`` gives a reason for is
-    not among them, also when it is a default filter: the note speaks for the metric."""
+    not among them, also when it is a default filter: the note speaks for the metric. Nor is one
+    of ``_absent``, which has no condition."""
     if measure.suppressed == "include":
         return []
     concepts = {c.id: c for c in layer.concepts or []}
-    filters = [e.default_filters or [] for e in layer.entities if e.entity == measure.grain.entity]
-    ids = [cid for found in filters for cid in found]
+    ids = [cid for cid in _default_filters(layer, measure) if cid in concepts]
     if measure.applies is not None:
         if _not_applied(layer, measure) is None:
             ids.append(measure.applies)
@@ -1378,7 +1402,7 @@ def _held(layer: Layer, measure: Measure) -> tuple[list[str], list[str]]:
 def _lost_filter(layer: Layer, measure: Measure, out: Export) -> str | None:
     """Why the measure has no metric: a filter it applies has no sure form. Without the filter the
     metric would count other rows. The filter gets a note of its own."""
-    lost = []
+    lost = list(dict.fromkeys(_absent(layer, measure)))
     for cid, predicate in _applied(layer, measure):
         try:
             _condition(predicate)
@@ -1399,7 +1423,7 @@ def _not_applied(layer: Layer, measure: Measure) -> str | None:
         return None
     concept = next((c for c in layer.concepts or [] if c.id == measure.applies), None)
     if concept is None:
-        return "it is no concept of the layer"
+        return NO_CONCEPT
     if concept.predicate is None:
         return "it has no predicate"
     if others := sorted(_reads(concept) - {measure.grain.entity}):
@@ -1494,11 +1518,13 @@ def _over_metrics(
         same = known.get(_call(node), [])
         if not same:
             raise _Refused(_no_measure(node, entity))
-        by_filter = [other for other in same if _predicates(layer, other) == filters]
+        # `_lost_filter` stopped a formula with an absent filter, so one here keeps other rows
+        whole = [other for other in same if not _absent(layer, other)]
+        by_filter = [other for other in whole if _predicates(layer, other) == filters]
         if not by_filter:
             # a condition that dbt reads as Jinja is in no filter, so it parts no rows here
             held = _held(layer, measure)[0]
-            alike = [other for other in same if _held(layer, other)[0] == held]
+            alike = [other for other in whole if _held(layer, other)[0] == held]
             near = (alike or same)[-1]
             differs = "does not match the formula" if alike else "keeps other rows"
             included = (near.suppressed == "include", measure.suppressed == "include")

@@ -7,6 +7,7 @@ register one; SQLAlchemy, through which ``fact equivalence run`` connects, regis
 
 import re
 import sqlite3
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,16 @@ CASES: dict[str, tuple[str, str, Any]] = {
     "F1 after a join": (f"'x' || {CALL}", f"'x' || ({CALL})", "x1"),
     "F2 before a join": (f"{CALL} || 'x'", f"({CALL}) || 'x'", "1x"),
     "F4 in concat": (f"CONCAT('x', {CALL})", f"CONCAT('x', ({CALL}))", "x1"),
+    "in the middle of concat": (
+        "CONCAT('q', item.s RLIKE item.a, 'z')",
+        "CONCAT('q', (item.s RLIKE item.a), 'z')",
+        "q1z",
+    ),
+    "no match in the middle of concat": (
+        "CONCAT('q', item.s RLIKE 'z', 'z')",
+        "CONCAT('q', (item.s RLIKE 'z'), 'z')",
+        "q0z",
+    ),
     "F8 before a plus": (f"{CALL} + 1", f"({CALL}) + 1", 2),
     "F11 negative": (f"-{CALL}", f"-({CALL})", -1),
     "F12 bitwise": (f"{CALL} & 1", f"({CALL}) & 1", 1),
@@ -95,10 +106,11 @@ def _regexp(pattern: Any, value: Any) -> int | None:
 
 
 @pytest.fixture
-def sqlite() -> sqlite3.Connection:
+def sqlite() -> Iterator[sqlite3.Connection]:
     con = sqlite3.connect(":memory:")
     con.create_function("regexp", 2, _regexp, deterministic=True)
-    return con
+    yield con
+    con.close()
 
 
 def _value(con: sqlite3.Connection, query: str) -> Any:
@@ -158,6 +170,23 @@ def test_the_connection_of_an_equivalence_run_has_the_value(tmp_path: Path) -> N
     query = compare.bind(f"SELECT 'x' || {CALL} AS v, item.flag = {CALL} AS w FROM {ROW}", {})
     url = f"sqlite:///{tmp_path / 'empty.db'}"
     assert harness._fetch(url, compare.render(query, "sqlite")) == [("x1", 1)]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "rows"),
+    [
+        pytest.param("NULL, 1 = 1", [(None,)], id="no text and a condition"),
+        pytest.param("CAST('abc' AS BLOB), CAST('b' AS BLOB)", [("x1",)], id="two blobs"),
+        pytest.param("'1', 1 = 1", None, id="a condition as the pattern"),
+        pytest.param("2, '2'", None, id="a number as the text"),
+    ],
+)
+def test_what_the_function_of_sqlalchemy_takes(
+    arguments: str, rows: list[tuple[Any, ...]] | None
+) -> None:
+    """None is a query error: a number, also the result of a condition, can cause one there."""
+    query = compare.bind(f"SELECT 'x' || REGEXP_LIKE({arguments}) AS v", {})
+    assert harness._fetch("sqlite://", compare.render(query, "sqlite")) == rows
 
 
 def test_an_escape_stays_with_its_call(sqlite: sqlite3.Connection) -> None:

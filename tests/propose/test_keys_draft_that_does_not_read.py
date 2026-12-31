@@ -1,5 +1,5 @@
-"""``fact propose joins`` reads the pairs of ``drafts/<source>/keys.yaml``: a draft that is there
-and cannot be used ends the command with one line, and what it could use before it still can."""
+"""``fact propose joins`` reads the pairs of ``drafts/<source>/keys.yaml``: a draft that it finds
+and cannot use ends the command with one line, and what it could use before it still can."""
 
 import os
 import sqlite3
@@ -138,6 +138,8 @@ def test_joins_print_one_line_beside_an_anchor_used_twice(tmp_path: Path, monkey
     assert twice.count("&a") == 2
     source.write_text(twice, encoding="utf-8")
     stops(b"objects:\n")
+    # this one is found only while the pairs are measured
+    stops(ENTRY + b"  candidates:\n  - fields: [[i_nationkey], [i_seq]]\n")
     keys.write_bytes(b"")
     done = run()
     assert done.returncode == 0 and "ReusedAnchorWarning" in done.stderr, done.stderr

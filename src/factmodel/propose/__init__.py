@@ -446,7 +446,7 @@ def name_note(a: str, b: str) -> str:
 
 
 class KeysDraftError(ValueError):
-    """A keys draft that is there and cannot be used; the message says why."""
+    """A keys draft that was found and cannot be used; the message says why."""
 
 
 def unique_pairs(
@@ -716,8 +716,8 @@ def propose_joins(
     An inclusion of one column that uses only the low end of its target key (D-055,
     ``low_in_target``) goes to ``session.low``, not to the candidates.
 
-    Raises KeysDraftError when a pair of ``keys`` that is to be tried holds something in
-    place of a column name that can be none, such as a list.
+    Raises KeysDraftError when a pair of ``keys`` that is to be tried holds a list, or
+    another value whose type has no hash, in place of a column name.
     """
     if not 0 < threshold <= 1:
         raise ValueError("--threshold is a share between 0 and 1")

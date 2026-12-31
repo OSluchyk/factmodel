@@ -1253,9 +1253,9 @@ def _propose_setup(
 
 
 def _keys_draft(path: Path) -> dict[str, list[list[Any]]]:
-    """The candidate keys of a keys draft, none when there is no such file. A draft that cannot
-    be used raises KeysDraftError: a run that took it for absent would write a joins draft
-    without its pairs."""
+    """The candidate keys of a keys draft, none when no file is found there. A file that is
+    found and cannot be used raises KeysDraftError: a run that took it for absent would write a
+    joins draft without its pairs."""
     try:
         doc = load(path).data if path.is_file() else None
     except YamlLoadError as error:

@@ -310,6 +310,9 @@ QUOTED = [
     ('"p.d"."db.dwh"."x.people"', '"x.people"', '"x.people"'),
     ('"a""b.c".people', '"a""b.c".people', "people"),
     ("`db.dwh`.`people`", '"db.dwh".people', "people"),
+    ("[db.dwh].[people]", '"db.dwh".people', "people"),
+    ('"dwh" . people ', "dwh.people", "people"),
+    ('"dwh.people', "dwh.people", "people"),
 ]
 
 
@@ -336,6 +339,7 @@ def test_a_physical_name_with_a_dot_in_quotes_reads_as_its_id(
     ("person", "name", "counted"),
     [
         ('"dwh.people"', "dwh.people", 0),
+        ("`dwh.people`", "dwh.people", 0),
         ('"dwh.people"', "people", 0),
         ("dwh.people", '"dwh.people"', 0),
         ('"db.dwh".people', "db.dwh.people", 1),
@@ -369,20 +373,48 @@ def test_a_table_with_a_dot_in_its_name_is_not_a_cte(tmp_path: Path) -> None:
     assert _trace(cte, read).entities == ("p", "visit")
 
 
-def test_a_rule_names_the_table_with_a_dot_in_quotes(tmp_path: Path) -> None:
-    root = _with_roles(tmp_path, NOW | {"role": "p"}, joins=[])
-    _change(root, PERSON, lambda d: d.update(physical_name='"db.dwh".people'))
-    rule = '"db.dwh".people.valid_to IS NULL'
-    for path in (root / "semantic").rglob("*.yaml"):
-        text = path.read_text(encoding="utf-8")
-        path.write_text(text.replace("valid_to IS NULL", f"'{rule}'"), encoding="utf-8")
+@pytest.mark.parametrize("name", ['"db.dwh".people', "a.b.person", 'a."b.c".people'])
+def test_a_rule_and_a_field_name_the_table_in_full(tmp_path: Path, name: str) -> None:
+    rule = f"{name}.valid_to IS NULL"
+    root = _with_roles(tmp_path, NOW | {"role": "p", "current_row_rule": rule}, joins=[])
+    _change(root, PERSON, lambda d: d.update(physical_name=name))
     model = load_model(root)
-    layer = model.layers["visits"]
-    assert [e.current_row_rule for e in layer.entities if e.role] == [rule]
-    found = _trace(
-        'SELECT COUNT(*) FROM "db.dwh".people AS p WHERE p.valid_to IS NULL', (layer, model)
-    )
-    assert (found.entities, found.no_rule, found.rule_unverified) == (("p",), (), ())
+    read = (model.layers["visits"], model)
+    assert [e.current_row_rule for e in read[0].entities if e.role] == [rule]
+    last = name.rpartition(".")[2]
+    for query in (
+        f"SELECT COUNT(*) FROM {name} AS p WHERE p.valid_to IS NULL",
+        f"SELECT COUNT(*) FROM {name} WHERE {rule}",
+        f"SELECT COUNT(*) FROM {last} WHERE {rule}",
+    ):
+        found = _trace(query, read)
+        assert (found.entities, found.no_rule, found.rule_unverified) == (("p",), (), ()), query
+
+
+@pytest.mark.parametrize(
+    ("clinic", "name"),
+    [
+        ('raw."people"', "people"),
+        ('"people"', "dwh.people"),
+        ('"dwh"."people"', "dwh.people"),
+    ],
+)
+def test_a_name_of_two_entities_reads_as_before_with_quotes(
+    tmp_path: Path, clinic: str, name: str
+) -> None:
+    found = _trace(COUNT.format(t=name), _read(tmp_path / "role", "role", "dwh.people", clinic))
+    assert (found.entities, found.no_rule) == (("p",), (WITHOUT,))
+    found = _trace(COUNT.format(t=name), _read(tmp_path / "two", "picked", "dwh.people", clinic))
+    assert found.unpicked == (f"{AS_OF}: person is read, and visit is not",)
+
+
+def test_a_last_part_that_was_read_as_an_entity_is_named(tmp_path: Path) -> None:
+    for mode in ("role", "picked"):
+        read = _read(tmp_path / mode, mode, "dwh.people", 'raw."people"')
+        found = _trace(COUNT.format(t="stage.people"), read)
+        assert (found.entities, found.unattributed) == ((), 1)
+        lines = found.rule_unverified if mode == "role" else found.unverified
+        assert any(NOT_KNOWN in line for line in lines)
 
 
 def test_a_name_of_four_parts(tmp_path: Path) -> None:

@@ -168,8 +168,8 @@ def _same_table(name: str, other: str) -> bool:
     return all(a == b for a, b in parts)
 
 
-# a part of a name in double quotes or backticks, a quote inside it written twice
-_QUOTED = re.compile(r"""(^|\.)(["`])((?:(?!\2).|\2\2)*)\2(?=\.|$)""", re.DOTALL)
+# a part of a name in double quotes, backticks or brackets, the closing one written twice inside it
+_QUOTED = re.compile(r'("(?:[^"]|"")*"|`(?:[^`]|``)*`|\[(?:[^\]]|\]\])*\])')
 
 
 def _one_name(parts: Iterable[str]) -> str:
@@ -179,10 +179,15 @@ def _one_name(parts: Iterable[str]) -> str:
 
 
 def _own_name(physical_name: str) -> str:
-    """The same of a name as the model holds it, without its quotes."""
-    return _QUOTED.sub(
-        lambda part: part[1] + _one_name([part[3].replace(part[2] * 2, part[2])]), physical_name
-    )
+    """The same of a name as the model holds it, without its quotes and the spaces beside a dot.
+    A quote that nothing closes is dropped."""
+    out = []
+    for at, piece in enumerate(_QUOTED.split(physical_name.strip())):
+        if at % 2:
+            out.append(_one_name([piece[1:-1].replace(piece[-1] * 2, piece[-1])]))
+        else:
+            out.append(re.sub(r"\s*\.\s*", ".", re.sub(r'["`]', "", piece)))
+    return "".join(out)
 
 
 def _said(node: exp.Table) -> _Table | None:
@@ -198,25 +203,25 @@ class _Names:
     entities: dict[str, str]
     fields: dict[str, dict[str, str]]
     schema: dict[str, object]
-    physical: dict[str, str]  # entity id -> its physical name, as ``_own_name`` writes it
-    own: dict[str, str]  # the same without the roles of a layer
+    held: dict[str, str]  # entity id -> its physical name, as the model holds it
+    physical: dict[str, str]  # the same as ``_own_name`` writes it, but not ``in_full``
+    own: dict[str, str]  # ``physical`` without the roles of a layer
     in_full: bool = False  # what only the check of D-075 does with a name (``_entity``)
 
     @classmethod
     def of(cls, model: Model, in_full: bool = False) -> "_Names":
         entities = {e.lower(): e for e in model.entities}
-        names = {e: x.physical_name for e, x in model.entities.items()}
-        if not in_full:
-            names = {e: _own_name(name) for e, name in names.items()}
+        held = {e: x.physical_name for e, x in model.entities.items()}
+        names = held if in_full else {e: _own_name(name) for e, name in held.items()}
         # a reference may name a table by its physical name, as bind leaves it: read the last
         # part of the physical name as the entity when no entity id and no other entity has it
         physical: dict[str, list[str]] = {}
-        for e, own in names.items():
+        for e, own in held.items():
             if model.origin(e) != e:
                 continue  # a role: its tables are renamed before they are looked up
             physical.setdefault(own.split(".")[-1].lower(), []).append(e)
         for last, ids in physical.items():
-            if last not in entities and len(ids) == 1 and "\0" not in last:
+            if last not in entities and len(ids) == 1:
                 entities[last] = ids[0]
         fields = {
             key: {f.name.lower(): f.name for f in model.entities[e].fields}
@@ -230,6 +235,7 @@ class _Names:
             entities,
             fields,
             schema,
+            held,
             names,
             {e: name for e, name in names.items() if model.origin(e) == e},
             in_full,
@@ -253,17 +259,20 @@ class _Names:
         name = node.name.lower()
         entity = self._entity(node)
         if entity is not None and entity.lower() == name and not node.db:
-            return _Table(self.physical[entity].lower(), entity, by_id=True, known=True, sure=True)
-        written = self._written(node).lower()
-        known = entity is not None and _same_table(written, self.physical[entity])
-        sure = entity is not None and known and self._no_other(written, entity)
+            return _Table(self.held[entity].lower(), entity, by_id=True, known=True, sure=True)
+        written, names = self._compared(node)
+        known = entity is not None and _same_table(written, names[entity])
+        sure = entity is not None and known and self._no_other(written, entity, names)
         not_of = self._last_part_of(name) if entity is None and not self.in_full else None
         return _Table(written, entity, by_id=False, known=known, sure=sure, not_of=not_of)
 
-    def _written(self, node: exp.Table) -> str:
-        """The name the query gives a table, to compare with ``physical``."""
-        parts = [part.name for part in node.parts]
-        return ".".join(parts) if self.in_full else _one_name(parts)
+    def _compared(self, node: exp.Table) -> tuple[str, dict[str, str]]:
+        """The name the query gives a table, and the physical names to compare it with. A name
+        that may be that of several entities is compared as before D-081, quotes and all."""
+        parts = [part.name.lower() for part in node.parts]
+        if self.in_full or len(self._fits(node)) > 1:
+            return ".".join(parts), self.held
+        return _one_name(parts), self.physical
 
     def _last_part_of(self, name: str) -> str | None:
         """The entity with this id, or the one whose physical name alone ends in this part."""
@@ -271,13 +280,13 @@ class _Names:
         ends = [e for e, own in self.own.items() if own.lower().split(".")[-1] == last]
         return self.entities.get(name) or (ends[0] if len(ends) == 1 else None)
 
-    def _no_other(self, written: str, entity: str) -> bool:
+    def _no_other(self, written: str, entity: str, names: dict[str, str]) -> bool:
         """Whether a name that may be the table of ``entity`` can be no other table. It is the
         physical name of this entity alone, or the end of it and of no other."""
-        others = [name for e, name in self.physical.items() if e != entity]
-        if written == self.physical[entity].lower():
+        others = [name for e, name in names.items() if e != entity]
+        if written == names[entity].lower():
             return written not in (p.lower() for p in others)
-        longer = written.count(".") > self.physical[entity].count(".")
+        longer = written.count(".") > names[entity].count(".")
         return not longer and not any(_same_table(written, p) for p in others)
 
     def entity_of(self, node: exp.Table) -> str | None:
@@ -311,7 +320,7 @@ class _Names:
 
     def _fits(self, node: exp.Table) -> list[str]:
         """The entities whose table the query may name here. A dot in quotes parts nothing."""
-        written = self._written(node)
+        written = _one_name(part.name for part in node.parts)
         return [e for e, own in self.own.items() if _same_table(written, own)]
 
     def of_several(self, node: exp.Table) -> bool:
@@ -322,8 +331,9 @@ class _Names:
         """The parts of the name of a table with its schema: those of the physical name of the
         entity where that is longer than the name in the query and may be the same."""
         table = self.named(node)
-        own = self.physical[table.entity].lower() if table.entity and table.known else ""
-        longer = max(table.name, own, key=lambda name: name.count("."))
+        written, names = self._compared(node)
+        own = names[table.entity].lower() if table.entity and table.known else ""
+        longer = max(own if table.by_id else written, own, key=lambda name: name.count("."))
         return [part.replace("\0", ".") for part in longer.split(".")]
 
     def may_have(self, node: exp.Table, name: str) -> bool:
@@ -342,8 +352,8 @@ class _Names:
     def is_table_of(self, node: exp.Table, entity: str) -> bool:
         """Whether a table of this name is that of ``entity``, by its id or its physical name,
         which another entity may have too."""
-        written = self._written(node)
-        own = self.physical.get(entity)  # none where the model lacks the entity
+        written, names = self._compared(node)
+        own = names.get(entity)  # none where the model lacks the entity
         return self.entity_of(node) == entity or (own is not None and _same_table(written, own))
 
     def column(self, table: str, name: str) -> Column | None:
@@ -1372,7 +1382,7 @@ def _picked(
     for entity in picked_entities(layer):
         refs = fan_out.joins_to(model, layer, entity)
         ref = refs[0] if len(refs) == 1 else None
-        own = resolver.names.physical[entity]
+        own = model.entities[entity].physical_name
         source = ref.partition(".")[0] if ref is not None else entity
         # a table read in a role says which: another role of its entity is not read there
         hidden = any(
@@ -1397,7 +1407,8 @@ def _picked(
             unverified.add(f"{ref or entity}: {entity} is read, and {why} picks its rows")
             continue
         described = any(
-            _same_table(t.name, resolver.names.physical[source]) and not t.in_role for t in tables
+            _same_table(t.name, model.entities[source].physical_name) and not t.in_role
+            for t in tables
         )
         if source not in read and not described and not lost and all(t.known for t in tables):
             missing.add(f"{ref}: {entity} is read, and {source} is not")

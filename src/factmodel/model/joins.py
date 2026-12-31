@@ -285,9 +285,11 @@ def _start(name: exp.Expr) -> int | None:
 
 
 def _columns_of(text: str, tree: exp.Expr) -> list[exp.Column]:
-    """The columns of a text, also those left of an arrow. What is a column does not depend on the
-    operator beside it, so they are those of the text with a plus in the place of each arrow. The
-    arrow of a lambda stays: it says which names are no columns."""
+    """The columns of a text, also those left of an arrow: those of the text with a plus in the
+    place of each arrow. It may group the text in another way, but each column stays where it is,
+    and only its place counts. Where the grammar takes a column with its arrows and no sum, as for
+    a key of ``JSON_OBJECT`` or after ``IS NULL``, the arrow stays and gets a minus behind it:
+    ``-ABS(0)`` is no call. The arrow of a lambda stays: it says which names are no columns."""
     tokens = sqlglot.tokenize(text)
     ends = {node.expressions[-1].meta.get("end") for node in tree.find_all(exp.Lambda)}
     arrows = []
@@ -299,24 +301,26 @@ def _columns_of(text: str, tree: exp.Expr) -> list[exp.Column]:
             before -= 1  # (x, y) -> ...
         if tokens[before].end not in ends:
             arrows.append(i)
-    read = _with_a_plus(tokens, arrows, text)
-    if read is None:  # a question mark can be a value too
-        done: list[int] = []
+    plus, minus = Token(TokenType.PLUS, "+"), Token(TokenType.DASH, "-")
+    instead = {i: [plus] for i in arrows}
+    read = _parsed_with(instead, tokens, text)
+    if read is None:  # one by one: a question mark that is a value is no arrow and stays
+        instead = {}
         for i in arrows:
-            if (one := _with_a_plus(tokens, [*done, i], text)) is not None:
-                done, read = [*done, i], one
+            for one in ([plus], [tokens[i], minus]):
+                if (found := _parsed_with(instead | {i: one}, tokens, text)) is not None:
+                    instead, read = instead | {i: one}, found
+                    break
     return list((read or tree).find_all(exp.Column))
 
 
-def _with_a_plus(tokens: list[Token], at: list[int], text: str) -> exp.Expr | None:
-    """The tree of the tokens with a plus at these places; None when they do not parse."""
-    tokens = list(tokens)
-    for i in at:
-        old = tokens[i]
-        place = (old.line, old.col, old.start, old.end)
-        tokens[i] = Token(TokenType.PLUS, "+", *place, comments=list(old.comments))
+def _parsed_with(
+    instead: dict[int, list[Token]], tokens: list[Token], text: str
+) -> exp.Expr | None:
+    """The tree of the tokens with others in the place of some; None when they do not parse."""
+    given = [one for i, token in enumerate(tokens) for one in instead.get(i, [token])]
     try:
-        found = [tree for tree in Dialect().parser().parse(tokens, text) if tree is not None]
+        found = [tree for tree in Dialect().parser().parse(given, text) if tree is not None]
     except ParseError:
         return None
     return exp.Block(expressions=found)

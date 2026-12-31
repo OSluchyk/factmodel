@@ -98,6 +98,10 @@ def test_the_text_is_read_as_its_twin(right: str, what: str) -> None:
         ("seat.until = ? AND {} ? ABS(0)", "seat.until = ? AND {} ? (ABS(0))"),
         ("{} -> ARRAY[1] -> ABS(0) = 1", "{} -> ARRAY[1] -> (ABS(0)) = 1"),
         ("F(x -> {} -> x -> ABS(0)) = 1", "F(x -> {} -> x -> (ABS(0))) = 1"),
+        ("JSON_OBJECT({} -> ABS(0), 1) = 1", "JSON_OBJECT({} -> (ABS(0)), 1) = 1"),
+        ("seat.until IN {} -> ABS(0)", "seat.until IN {} -> (ABS(0))"),
+        ("{} IS NULL -> ABS(0)", "{} IS NULL -> (ABS(0))"),
+        ("{} -> ABS(0) COLLATE x = 1", "{} -> (ABS(0)) COLLATE x = 1"),
         ("{} -> 'a' = {} -> ABS(0)", "{} -> 'a' = {} -> (ABS(0))"),
     ],
 )
@@ -243,6 +247,10 @@ def _found(root: Path, join: str) -> tuple[list[str], list[str]]:
         ("seat.until = card.nofield -> <ABS(0)>; -- c", "entity 'card' has no field 'nofield'"),
         ("seat.until = card.nofield -> <seat.kind -> 'a'>", "entity 'card' has no field 'nofield'"),
         ("COALESCE(seat.until, card.nofield ? <[1]>) = 5", "entity 'card' has no field 'nofield'"),
+        (
+            "JSON_OBJECT(card.nofield -> <ABS(0)>, seat.until) = 'x'",
+            "entity 'card' has no field 'nofield'",
+        ),
         ("seat.until = issued -> <ABS(0)>", "column 'issued' must be <entity>.<field>"),
         (
             "COALESCE(seat.until, issued ->> <ABS(0)>) = 5",

@@ -82,9 +82,9 @@ def outside(sql: str, engine: str, tables: Set[str]) -> list[str]:
             source = node
         elif isinstance(node, exp.In) and engine == engines.SQLITE:
             source = node.args.get("field")  # in DuckDB it is a value, such as a list
-        elif isinstance(node, exp.Lateral) and not isinstance(node.this, exp.Subquery | exp.Unnest):
-            found.append(node.sql(dialect=engine))
-        elif isinstance(node, exp.Describe | exp.Summarize):
+        elif isinstance(node, exp.Describe | exp.Summarize) or (
+            isinstance(node, exp.Lateral) and not isinstance(node.this, exp.Subquery | exp.Unnest)
+        ):
             found.append(node.sql(dialect=engine))
         elif isinstance(node, exp.Anonymous) and node.name.lower() in CATALOGUE:
             found.append(f"{node.name}()")

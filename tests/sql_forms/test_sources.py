@@ -73,6 +73,7 @@ def test_another_source_is_outside(sql: str, names: list[str], engine: str) -> N
         ("SELECT * FROM read_text('/a.txt')", DUCKDB, "READ_TEXT('/a.txt')"),
         ("SELECT * FROM person, LATERAL duckdb_tables()", DUCKDB, "LATERAL DUCKDB_TABLES()"),
         ("SELECT * FROM (DESCRIBE dwh.dim_person)", DUCKDB, "DESCRIBE dwh.dim_person"),
+        ("SELECT * FROM (DESCRIBE (SELECT 1))", DUCKDB, "DESCRIBE (SELECT 1)"),
         ("SELECT * FROM (SUMMARIZE '/a.csv')", DUCKDB, "SUMMARIZE '/a.csv'"),
         ("SELECT Format_Type(23, NULL)", DUCKDB, "FORMAT_TYPE()"),
         ("SELECT * FROM person WHERE get_block_size('x') > 0", DUCKDB, "GET_BLOCK_SIZE()"),

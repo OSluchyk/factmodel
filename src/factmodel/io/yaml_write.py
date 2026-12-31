@@ -2,6 +2,7 @@
 and the reader and writer of a file that it changes in place."""
 
 import io
+import re
 import sys
 from collections import deque
 from typing import Any
@@ -72,6 +73,34 @@ class TextEmitter(Emitter):
             return
         self.line, self.column, self.whitespace, self.indention, self.open_ended = before
         super().write_double_quoted(text, False)
+
+
+# a plain text that PyYAML, the YAML 1.1 reader of dbt, takes for a boolean or for a number in
+# base 60; ruamel.yaml writes YAML 1.2, where it is text, and so leaves it without quotes
+YAML_1_1_VALUE = re.compile(
+    r"yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF"
+    r"|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+"
+    r"|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*"
+)
+
+
+class ExportEmitter(TextEmitter):
+    """Puts a text that ``YAML_1_1_VALUE`` matches in quotes. The quotes are not counted in the
+    width of the line, so every line breaks where ``TextEmitter`` breaks it."""
+
+    def write_plain(self, text: Any, split: Any = True) -> None:
+        if not YAML_1_1_VALUE.fullmatch(text):
+            super().write_plain(text, split)
+            return
+        target = self.stream
+        self.stream = io.StringIO()
+        try:
+            super().write_plain(text, split)
+            written = self.stream.getvalue()
+        finally:
+            self.stream = target
+        # the text has no space, so it stands whole at the end of what was written
+        target.write(f"{written.removesuffix(text)}'{text}'")
 
 
 TIMESTAMP = "tag:yaml.org,2002:timestamp"

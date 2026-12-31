@@ -7,6 +7,7 @@ import shlex
 import shutil
 import sqlite3
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -136,6 +137,48 @@ def test_a_reference_that_read_no_row_is_not_scored(db: Path, tmp_path: Path) ->
     assert result.not_scored == {"revenue-genre-5-2024": "the reference read no row"}
     assert len(result.scored) == 30
     assert "not scored: revenue-genre-5-2024" in bench.report(result)
+
+
+def _with_comment(root: Path, name: str, old: str, new: str) -> None:
+    path = root / "semantic" / LAYER / "corpus" / name
+    text = path.read_text(encoding="utf-8")
+    assert text.count(old) == 1
+    path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda r: r + " /* c */",
+        lambda r: r + "; -- c",
+        lambda r: r.replace("GROUP BY", "GROUP /* c */ BY"),
+    ],
+)
+def test_a_comment_in_a_reference_hides_no_column(edit: Callable[[str], str]) -> None:
+    reference = edit("SELECT a.x AS key, COUNT(*) AS value FROM a GROUP BY a.x")
+    assert bench.columns(reference) == ["key", "value"]
+    asked = bench.prompt("Schema:", "How many?", reference, "sqlite")
+    assert "Return exactly these columns, in this order: key, value." in asked
+
+
+def test_a_comment_in_a_reference_changes_no_score(db: Path, tmp_path: Path) -> None:
+    grouped, counted = "customers-active-by-country-2024", "customers-active-country-a-2024q1"
+    root = tmp_path / "chinook"
+    shutil.copytree(ROOT, root)
+    _with_comment(root, f"26-{counted}.yaml", "= 'Country A'", "= 'Country A' AND 1 = 0")
+
+    def scored() -> tuple[list[str], dict[str, str], dict[str, list[str]]]:
+        setup = harness.setup(root, load_model(root), LAYER)
+        sources = {"consumer": bench.consumer_source(root, setup, "sqlite")}
+        result = _run(db, sources, root=root, runs=1)
+        return result.scored, result.not_scored, result.cell("consumer", "layer").outcomes
+
+    plain = scored()
+    assert plain[1] == {counted: "the reference read no row"}
+    assert plain[2][grouped] == ["pass"]
+    _with_comment(root, f"19-{grouped}.yaml", "GROUP BY", "GROUP /* c */ BY")
+    _with_comment(root, f"26-{counted}.yaml", "AND 1 = 0", "AND 1 = 0; -- c")
+    assert scored() == plain
 
 
 def test_a_question_is_needed_for_every_item(db: Path, tmp_path: Path) -> None:

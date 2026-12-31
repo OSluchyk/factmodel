@@ -113,9 +113,72 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
+COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
+# An operand that no operator beside it can split, and a quantifier, which takes no parentheses.
+ONE_OPERAND = (
+    exp.Column,
+    exp.Literal,
+    exp.Boolean,
+    exp.Null,
+    exp.Paren,
+    exp.Subquery,
+    exp.Tuple,
+    exp.Any,
+    exp.All,
+)
+
+
+def _parenthesise(node: exp.Expr) -> None:
+    """Put parentheses around a node inside a tree. The node itself moves and not a copy, so what
+    a caller has found inside it is still in the tree."""
+    paren = exp.Paren()
+    node.replace(paren)
+    paren.set("this", node)
+
+
+def _parenthesise_negated_operands(tree: exp.Expr, chains: bool) -> None:
+    """Keep a negated part, such as ``x NOT IN (1)``, one operand of a comparison.
+
+    The tree of ``x NOT IN (1) < y`` says ``(NOT x IN (1)) < y`` and sqlglot writes
+    ``NOT x IN (1) < y``, which every engine reads as ``NOT (x IN (1) < y)``.
+
+    The other operands of that comparison get parentheses too, and so do those of the comparisons
+    it is an operand of or has as one: with parentheses around the negated part alone, SQLite reads
+    ``(NOT x IN (1)) = y LIKE z`` as ``((NOT x IN (1)) = y) LIKE z``, a third reading. A function
+    counts, because sqlglot writes some, such as ``XOR``, with operators. For the same reason the
+    whole condition gets them as an argument of a function: ``CONCAT('a', x NOT IN (1) = y)`` is
+    written with ``||`` for SQLite.
+
+    With ``chains``, so does a comparison that is an operand of a comparison. DuckDB and PostgreSQL
+    refuse ``a = b = c``, and ``a = NOT x IN (1) = c`` runs there only because the NOT takes the
+    second comparison with it. SQLite reads such a chain as the tree is, and a long one with
+    parentheses is too deep for some versions of it."""
+    for part in list(tree.find_all(exp.Not)):
+        top = part.parent
+        if not isinstance(top, COMPARISONS):  # also a part that got its parentheses with another
+            continue
+        while isinstance(top.parent, COMPARISONS):
+            top = top.parent
+        chain = [top]
+        while chain:
+            comparison = chain.pop()
+            for operand in (comparison.this, comparison.expression):
+                if isinstance(operand, COMPARISONS):
+                    chain.append(operand)
+                    if not chains:
+                        continue
+                if not isinstance(operand, ONE_OPERAND):
+                    _parenthesise(operand)
+        while isinstance(top.parent, exp.And | exp.Or | exp.Not):
+            top = top.parent
+        if isinstance(top.parent, exp.Func):
+            _parenthesise(top)
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
+    tree = tree.copy()
+    _parenthesise_negated_operands(tree, chains=dialect != "sqlite")
     if dialect == "sqlite":
-        tree = tree.copy()
         _cast_divided_to_real(tree)
     return tree.sql(dialect=dialect, identify=True)
 

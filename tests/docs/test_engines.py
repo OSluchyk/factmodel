@@ -1121,11 +1121,7 @@ def test_only_one_statement_is_run(sql: str) -> None:
         "ROLLBACK",
         "SAVEPOINT a",
         "START TRANSACTION",
-        "SET LOCAL a.b = 1",
-        "SET CONSTRAINTS ALL DEFERRED",
         "PREPARE TRANSACTION 'a'",
-        "LOCK TABLE a",
-        "CREATE TEMP TABLE a (i INTEGER) ON COMMIT DELETE ROWS",
     ],
 )
 def test_no_page_leaves_the_transaction_of_postgresql(sql: str) -> None:
@@ -1157,8 +1153,42 @@ def test_a_semicolon_inside_a_statement_does_not_end_it() -> None:
             "END",
             "SELECT 1",
         ]
-    body = "DO $$ BEGIN\n  NULL;\nEND $$"
-    assert engines.statements(engines.POSTGRES, f"{body};\nSELECT 1") == [body, "SELECT 1"]
+
+
+@needs_pg
+@pytest.mark.xdist_group("engines_on_postgresql")
+@pytest.mark.parametrize(
+    "setup",
+    [
+        ["DO $$ BEGIN\n  NULL;\nEND $$"],
+        [
+            "CREATE FUNCTION engines_f (a INTEGER) RETURNS INTEGER LANGUAGE sql BEGIN ATOMIC\n"
+            "  SELECT CASE WHEN a > 1 THEN 9 END;\n  SELECT a * 2;\nEND",
+            "SELECT engines_f(4)",
+        ],
+        [
+            VISITS,
+            "CREATE RULE engines_r AS ON DELETE TO visits DO ALSO (\n  SELECT 1;\n  SELECT 2)",
+        ],
+        ['CREATE TABLE "commit" (id INTEGER)', 'SELECT 1 FROM "commit" a JOIN "commit" ON true'],
+        ["CREATE TEMP TABLE visits (a INTEGER) ON COMMIT PRESERVE ROWS", "LOCK TABLE visits"],
+        ["SET LOCAL search_path = public", "SET CONSTRAINTS ALL DEFERRED"],
+    ],
+)
+def test_a_setup_of_postgresql_can_be_of_any_other_kind(setup: list[str]) -> None:
+    text = ";\n".join([*setup, "SELECT 1"])
+    assert engines.statements(engines.POSTGRES, text) == [*setup, "SELECT 1"]
+    assert _run(engines.POSTGRES, "SELECT 1", setup) == [(1,)]
+
+
+@needs_pg
+@pytest.mark.xdist_group("engines_on_postgresql")
+def test_postgresql_takes_one_statement_at_a_time() -> None:
+    body = "CREATE FUNCTION engines_f () RETURNS INTEGER LANGUAGE sql BEGIN ATOMIC"
+    hidden = f"{body} SELECT 1 AS case; END;\nCOMMIT"
+    engines.one_statement(engines.POSTGRES, hidden)  # it takes the CASE for one with an END
+    with pytest.raises(engines.SetupFailed, match="multiple commands"):
+        _run(engines.POSTGRES, "SELECT 1", [hidden])
 
 
 # page, what stands there, what a person may write instead

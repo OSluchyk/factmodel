@@ -87,59 +87,59 @@ def _start(tokens: Sequence[Token]) -> list[str]:
 BEFORE_TABLE = {"OR", "REPLACE", "TEMP", "TEMPORARY", "LOCAL", "GLOBAL", "UNLOGGED"}
 BEFORE_TABLE |= {"RECURSIVE", "MATERIALIZED", "VIRTUAL", "FOREIGN"}
 # On PostgreSQL every statement of a page runs in one transaction, which is taken back, so none
-# may end it, and none may do what it does only inside a transaction.
+# may open or end it. The first word of a statement says that it does.
 TRANSACTION = {"BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE"}
-TRANSACTION |= {"LOCK", "DECLARE"}
-IN_TRANSACTION = {("PREPARE", "TRANSACTION"), ("SET", "TRANSACTION"), ("SET", "CONSTRAINTS")}
+# what can hold statements that end with ``;`` between a BEGIN and its END
+WITH_A_BODY = {SQLITE: {"TRIGGER"}, POSTGRES: {"FUNCTION", "PROCEDURE"}, DUCKDB: set()}
+
+
+def _ends(engine: str, tokens: Sequence[Token]) -> list[int]:
+    """The places of the ``;`` that end a statement. One in parentheses or in a body does not, by
+    the rule with which psql cuts its input: a BEGIN and a CASE wait for an END."""
+    found, first = [], 0
+    in_parentheses = in_body = 0
+    for at, token in enumerate(tokens):
+        word = "" if _is_quoted(token) else token.text.upper()
+        in_parentheses = max(0, in_parentheses + {"(": 1, ")": -1}.get(word, 0))
+        if (word == "BEGIN" and not in_parentheses) or (word == "CASE" and in_body):
+            start = [*_start(tokens[first:at]), ""][:2]
+            in_body += start[0] == "CREATE" and start[1] in WITH_A_BODY[engine]
+        elif word == "END" and in_body:
+            in_body -= 1
+        elif token.token_type == TokenType.SEMICOLON and not (in_parentheses or in_body):
+            found.append(at)
+            first = at + 1
+    return found
 
 
 def statements(engine: str, text: str) -> list[str]:
-    """The statements of a text, each but the last ended by ``;`` at the end of a line. A ``;`` in
-    quotes or in the body of a trigger ends none."""
+    """The statements of a text, each but the last ended by ``;`` at the end of a line."""
     try:
         tokens = _tokens(engine, text)
     except SqlglotError:
         return [text]
-    found, first, start = [], 0, 0
-    for at, token in enumerate(tokens):
-        if token.token_type != TokenType.SEMICOLON or _in_trigger(engine, tokens[first:at]):
-            continue
-        if text[token.end + 1 :].split("\n")[0].strip():
-            continue
-        found.append(text[start : token.start].strip())
-        first, start = at + 1, token.end + 1
+    found, start = [], 0
+    for token in (tokens[at] for at in _ends(engine, tokens)):
+        if not text[token.end + 1 :].split("\n")[0].strip():
+            found.append(text[start : token.start].strip())
+            start = token.end + 1
     return [*found, *filter(None, [text[start:].strip()])]
 
 
-def _in_trigger(engine: str, tokens: Sequence[Token]) -> bool:
-    """Whether the tokens are a trigger of SQLite that has not come to its END. One of PostgreSQL
-    or DuckDB holds no ``;``."""
-    if engine != SQLITE or _start(tokens)[:2] != ["CREATE", "TRIGGER"]:
-        return False
-    ends = [token.token_type == TokenType.SEMICOLON for token in tokens[-2:]]
-    return not (tokens[-1].text.upper() == "END" and ends[0])
-
-
 def one_statement(engine: str, sql: str) -> None:
-    """Fails unless the text is one statement that leaves no transaction of PostgreSQL, for a page
-    to ask before it runs a text. The drivers do not agree on the result of two, and a comment
-    could hide where one ends."""
+    """Fails unless the text is one statement that leaves the transaction of PostgreSQL alone, for
+    a page to ask before it runs a text. The drivers do not agree on the result of two, and a
+    comment could hide where one ends."""
     try:
         tokens = _tokens(engine, sql)
     except SqlglotError as error:
         raise NotOneStatement(f"{engine} cannot read: {sql}") from error
     if not tokens or any(token.comments for token in tokens):
         raise NotOneStatement(f"no statement, or a comment: {sql}")
-    ends = [i for i, token in enumerate(tokens) if token.token_type == TokenType.SEMICOLON]
-    if any(not _in_trigger(engine, tokens[:i]) for i in ends):
+    if _ends(engine, tokens):
         raise NotOneStatement(f"not one statement: {sql}")
     words = " ".join(token.text.upper() for token in tokens[:2]).split()[:2]
-    if engine == POSTGRES and (
-        words[0] in TRANSACTION
-        or tuple(words) in IN_TRANSACTION
-        or (words[0] == "SET" and words[-1] == "LOCAL")
-        or ("ON", "COMMIT") in pairwise(token.text.upper() for token in tokens)
-    ):
+    if engine == POSTGRES and (words[0] in TRANSACTION or words == ["PREPARE", "TRANSACTION"]):
         raise NotOneStatement(f"a page is one transaction on PostgreSQL: {sql}")
 
 
@@ -210,10 +210,12 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
     else:
         assert engine == POSTGRES and PG_DSN, f"{engine}: no engine, or FACT_PG_DSN is not set"
         connection = psycopg.connect(PG_DSN)
+    # PostgreSQL refuses to prepare two statements, so a text cannot hold a commit after another
+    options = {"prepare": True} if engine == POSTGRES else {}
     statement = ""
     try:
         for statement in setup:
-            cursor = connection.execute(statement)
+            cursor = connection.execute(statement, **options)
             if engine == POSTGRES:  # a constraint does not wait for a commit that never comes
                 connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
             else:  # SQLite and DuckDB can fail on a later row, when it is read
@@ -223,7 +225,7 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
         connection.close()
         raise SetupFailed(f"{engine}: {statement}: {error}") from error
     try:
-        cursor = connection.execute(sql)
+        cursor = connection.execute(sql, **options)
         if cursor.description is None:
             return []
         rows = [tuple(row) for row in cursor.fetchall()]

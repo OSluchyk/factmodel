@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 from click.testing import Result
 from ruamel.yaml import YAML
-from ruamel.yaml.constructor import RoundTripConstructor
+from ruamel.yaml.constructor import BaseConstructor, RoundTripConstructor
 from ruamel.yaml.error import YAMLError
 from typer.testing import CliRunner
 
@@ -321,38 +321,49 @@ def test_nothing_is_printed_for_a_node_the_library_left_unfinished(
     monkeypatch.setattr(sys, "unraisablehook", left.append)
     with pytest.raises(YamlLoadError) as caught:
         loads(text)
+    # the unfinished node of ``!!omap`` stands before a value that is no pair
+    assert caught.value.message.startswith((FAILED + "KeyError", "expected"))
     del caught
     gc.collect()
     assert left == [] and capsys.readouterr().err == ""
 
 
+def _reads(load: Callable[[str], object], inside: str, levels: int) -> bool:
+    try:
+        load("k: " + "!x {a: " * levels + inside + "}" * levels + "\n")
+    except (YAMLError, YamlLoadError):
+        return False
+    return True
+
+
+def _levels_of_the_library() -> int:
+    load = YAML(typ="rt", pure=True).load
+    return next(n for n in range(50, 1_000) if not _reads(load, "1", n))
+
+
 def test_tags_nested_as_deep_as_the_library_reads_are_read() -> None:
     """The loader takes no more of Python's stack for a node with a tag than the library does."""
-
-    def reads(load: Callable[[str], object], levels: int) -> bool:
-        try:
-            load("k: " + "!x {a: " * levels + "1" + "}" * levels + "\n")
-        except (YAMLError, YamlLoadError):
-            return False
-        return True
-
-    library = next(n for n in range(50, 1_000) if not reads(YAML(typ="rt", pure=True).load, n))
     # a level or two for the frames of the loader itself
-    assert reads(loads, library - 3)
+    assert _reads(loads, "1", _levels_of_the_library() - 3)
 
 
 def test_a_fault_at_the_last_level_that_python_has_stack_for_is_a_yaml_error() -> None:
-    for levels in range(200, 260):
-        with pytest.raises(YamlLoadError):
+    said = set()
+    most = _levels_of_the_library()
+    for levels in range(most - 20, most + 20):
+        with pytest.raises(YamlLoadError) as caught:
             loads("{a: " * levels + "!!set x" + "}" * levels + "\n")
+        said.add(caught.value.message)
+    # both sides of the last level were tried
+    assert "the file nests too deep to read" in said and len(said) == 2
 
 
-@pytest.mark.parametrize("form", list(FAILS))
-def test_the_same_fault_in_many_files_is_named_each_time(form: str) -> None:
-    """Python runs code that is warm in another way than at first."""
-    for _ in range(50):
-        with pytest.raises(YamlLoadError):
-            loads(FAILS[form][0])
+def test_a_fault_in_the_first_text_of_a_process_is_named() -> None:
+    """Python 3.12 counts the instructions of a line in another way once its code is warm, so the
+    first two loads of a process fail at the same line and not at the same instruction."""
+    code = "from factmodel.io.yaml_strict import loads; loads('n: !!bool x', 'm.yaml')"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    assert "YamlLoadError: m.yaml:1:1: " in done.stderr.splitlines()[-1]
 
 
 def test_the_text_of_the_library_is_cut() -> None:
@@ -425,6 +436,7 @@ def _stop_in(place: str, stop: BaseException, monkeypatch: pytest.MonkeyPatch) -
         TimeoutError("time budget exceeded"),
         ModuleNotFoundError("no plug-in"),
         KeyError("of other code"),
+        OverflowError("of other code"),
         RuntimeError("of other code"),
     ],
     ids=lambda stop: type(stop).__name__,
@@ -439,18 +451,20 @@ def test_an_error_of_other_code_during_the_load_passes_through(
 
 
 def _raising_in_the_library(
-    stop: Exception, times: int, then: Exception | None = None
+    stop: Exception, times: int, then: Exception | None = None, first: Exception | None = None
 ) -> Callable[..., None]:
     """A function whose code counts as the library's own, as for an error that Python or another
-    thread raises there. It raises ``stop`` that many times, and ``then`` at another place."""
+    thread raises there. It raises ``stop`` that many times, and ``then`` at another place from
+    there on; ``first``, if given, comes before them, at the place of ``then``."""
     held: dict[str, Any] = {"__name__": "ruamel.yaml.constructor", "left": [stop] * times}
-    held["then"] = then
+    held |= {"then": then, "first": [first] if first else []}
     code = """
 def stops(*args, **kwargs):
-    if left:
+    fault = first.pop() if first else None
+    if left and not fault:
         raise left.pop()
-    if then:
-        raise then
+    if fault or then:
+        raise fault or then
 """
     exec(code, held)
     stops: Callable[..., None] = held["stops"]
@@ -482,15 +496,57 @@ def test_an_error_that_the_same_text_does_not_give_again_passes_through(
     assert caught.value is stop
 
 
-def test_a_stop_that_comes_twice_at_two_places_passes_through(
+class _Stop(Exception):
+    """A stop with a class of its own."""
+
+
+@pytest.mark.parametrize("stop", [_Stop(), RuntimeError("time budget exceeded")], ids=repr)
+def test_a_stop_in_the_first_load_of_a_text_with_a_fault_passes_through(
+    stop: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fault = KeyError("x")
+    stops = _raising_in_the_library(stop, times=1, then=fault)
+    monkeypatch.setattr(RoundTripConstructor, "construct_mapping", stops)
+    with pytest.raises(type(stop)) as caught:
+        loads("a: 1\n", "m.yaml")
+    assert caught.value is stop
+
+
+@pytest.mark.parametrize("stop", [_Stop(), RuntimeError("time budget exceeded")], ids=repr)
+def test_a_stop_in_the_second_load_of_a_text_with_a_fault_passes_through(
+    stop: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stops = _raising_in_the_library(stop, times=1, then=KeyError("x"), first=KeyError("x"))
+    monkeypatch.setattr(RoundTripConstructor, "construct_mapping", stops)
+    with pytest.raises(type(stop)) as caught:
+        loads("a: 1\n", "m.yaml")
+    assert caught.value is stop
+
+
+def test_a_stop_with_a_class_of_its_own_that_repeats_passes_through(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    first, second = RuntimeError("time budget exceeded"), RuntimeError("time budget exceeded")
-    stops = _raising_in_the_library(first, times=1, then=second)
+    stops = _raising_in_the_library(_Stop(), times=2)
     monkeypatch.setattr(RoundTripConstructor, "construct_mapping", stops)
-    with pytest.raises(RuntimeError) as caught:
+    with pytest.raises(_Stop):
         loads("a: 1\n", "m.yaml")
-    assert caught.value is first
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt(), MemoryError(), TimeoutError()], ids=repr)
+def test_a_stop_while_the_reader_is_built_passes_through(
+    stop: BaseException, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The library hands the constructor out before it is whole."""
+    whole = BaseConstructor.__init__
+
+    def stops(self: Any, *args: Any, **kwargs: Any) -> None:
+        whole(self, *args, **kwargs)
+        raise stop
+
+    monkeypatch.setattr(BaseConstructor, "__init__", stops)
+    with pytest.raises(type(stop)) as caught:
+        loads("a: 1\n", "m.yaml")
+    assert caught.value is stop
 
 
 def test_other_code_that_fails_in_a_load_of_its_own_is_no_yaml_error(

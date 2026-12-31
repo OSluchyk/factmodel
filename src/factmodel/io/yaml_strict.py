@@ -10,7 +10,6 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from types import CodeType
 from typing import Any
 
 from ruamel.yaml import YAML
@@ -28,8 +27,9 @@ class _Constructor(RoundTripConstructor):
     """Round-trip constructor that reads timestamps as plain strings."""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
+        # first, since the library can hand this object out before it is whole
         self._begun: list[Any] = []
+        super().__init__(*args, **kwargs)
 
     def construct_unknown(self, node: Any) -> Any:
         """The generator of the library for a node whose tag it keeps (one it does not know, or
@@ -176,16 +176,16 @@ def _quiet(yaml: YAML) -> Iterator[None]:
             raise
 
 
-def _place_in_the_library(error: Exception) -> list[tuple[CodeType, int]] | None:
-    """Where the code of the YAML library ended in ``error``, as the calls that led there, or None
-    for an error that ``loads`` does not take as a failure of that code: one with a class of its
-    own, one that ``loads`` names otherwise, a lack of memory, of a file or of a module, and one
-    that other code raised, such as a signal handler."""
+def _place_in_the_library(error: Exception) -> list[Any] | None:
+    """Where the code of the YAML library ended in ``error``: its class and the calls that led
+    there. None for an error that ``loads`` does not take as a failure of that code: one with a
+    class of its own, one that ``loads`` names otherwise, a lack of memory, of a file or of a
+    module, and one that other code raised, such as a signal handler."""
     if type(error).__module__ != "builtins" or isinstance(
         error, (ValueError, RecursionError, MemoryError, OSError, ImportError)
     ):
         return None
-    calls = []
+    calls: list[Any] = [type(error)]
     call = error.__traceback__
     while call is not None:
         module = str(call.tb_frame.f_globals.get("__name__"))
@@ -222,14 +222,14 @@ def loads(text: str, file: str = "<string>") -> Document:
     also when the YAML library fails on it with an error that is not its own.
 
     The library has no list of the errors its code can end in on a text. So a text that its code
-    fails on is loaded once more. An error that comes again at the same place is about the text;
-    one that does not, such as a stop that another thread sends, passes through, unless the second
-    load names a fault of the text. Taken as said of the text are also a ValueError, a
-    RecursionError and a YAMLError, whoever raises them, and whatever is raised in a node with a
-    tag the library does not know: there the library puts an error of its own in its place."""
-    failed: Exception | None = None
+    fails on is loaded again. An error that comes twice at the same place is about the text. One
+    that does not, such as a stop that another thread sends, passes through, unless a later load
+    names a fault of the text. Taken as said of the text are also a ValueError, a RecursionError
+    and a YAMLError, whoever raises them, and what is raised while the library builds a node whose
+    tag it keeps, when it puts an error of its own in its place."""
+    failures: list[tuple[Exception, list[Any]]] = []
     try:
-        while True:
+        while True:  # here and not in a function, so that each load has as much stack
             yaml = _yaml()
             try:
                 with _quiet(yaml):
@@ -238,15 +238,19 @@ def loads(text: str, file: str = "<string>") -> Document:
                 place = _place_in_the_library(error)
                 if place is None:
                     raise
-                if failed is None:
-                    failed = error
-                    continue  # here and not in a function, so that it has as much stack
-                if place != _place_in_the_library(failed):
-                    raise failed from None
-                raise _library_failed(text, file, error) from error
-            if failed is not None:
-                raise failed
-            break
+                failures.append((error, place))
+            else:
+                if failures:
+                    raise failures[0][0]
+                break
+            last, place = failures[-1]
+            elsewhere = [error for error, other in failures if other != place]
+            if len(failures) - len(elsewhere) == 2:
+                if elsewhere:
+                    raise elsewhere[0]
+                raise _library_failed(text, file, last) from last
+            if len(failures) == 3:
+                raise failures[0][0]
         data = plain(tree)
     except YamlLoadError:
         raise

@@ -1012,19 +1012,17 @@ def _distinct_sums(layer: Layer, names: _Names) -> set[tuple[type[exp.Expr], fro
         if measure.aggregation != "none":
             continue
         try:
-            tree = sqlglot.parse_one(measure.expression)
-        except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+            sums = plain_form.distinct_sums(measure.expression)
+        except sqlglot.errors.TokenError:
             continue
-        for node in _aggregate_nodes(tree):
-            found, kind = plain_form.distinct_sum(node), _kind(node)
-            if found is None or kind is None or isinstance(node.parent, exp.Filter | exp.Window):
-                continue
-            if not isinstance(found.argument.unnest(), exp.Column) or found.nulls_placed:
-                continue
-            by = plain_form.order_of(node) if found.ordered else None
-            read = [_model_columns(n, names) for n in (found.argument, by) if n is not None]
+        for one in sums:
+            kind = _kind(sqlglot.parse_one(f"{one.function}(a)"))
+            read = [
+                _model_columns(exp.column(*reversed(name)), names)
+                for name in (one.column, one.order or one.column)
+            ]
             columns = [frozenset(r.values()) if r else None for r in read]
-            if columns[0] and columns[0] == columns[-1]:
+            if kind is not None and columns[0] and columns[0] == columns[1]:
                 out.add((kind[0], columns[0]))
     return out
 
@@ -1276,7 +1274,6 @@ def _repeated_distinct(
         entity=lambda table: names.entities.get(table.name.lower()),
         origin=lambda table: names.named(table).entity,
         fields=lambda entity: names.fields[entity.lower()],
-        is_table=lambda name: name in names.entities,
     )
     try:
         plain = plain_form.read(
@@ -1289,7 +1286,7 @@ def _repeated_distinct(
         declared = model.entities[entity].keys
         own = [*([declared.primary] if declared.expected is None else []), *(declared.unique or [])]
         keys += [[(entity, name.lower()) for name in key] for key in own]
-    formulas = _distinct_sums(layer, names)
+    formulas = _distinct_sums(layer, names)  # and what is judged below
 
     def right(measure: Measure, _: exp.Expr) -> bool:
         grain = [(measure.grain.entity, name.lower()) for name in measure.grain.fields]
@@ -1300,6 +1297,7 @@ def _repeated_distinct(
         kind, columns = read(one)
         if (kind[0], columns) in formulas:
             continue
+        formulas.add((kind[0], columns))  # once is enough
         scopes = traverse_scope(plain.query(one))
         asked = _Asked(right)
         found |= {*_repeated(scopes, _Resolver(names, scopes), names, layer, model, asked)}
@@ -2149,6 +2147,7 @@ def _trace(
         tree = sqlglot.parse_one(sql)
     except Exception:  # SQL sqlglot cannot read; the error text may quote literals
         return unread()
+    plain_form.mark_places(tree)
     # the model is read case-insensitively, so quoting and case carry no meaning here
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())

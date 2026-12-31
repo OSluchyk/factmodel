@@ -1721,6 +1721,34 @@ PLAIN_FORM = {
         SUM,
         "D J WHERE i.InvoiceDate >= DATEADD(month, -1, GETDATE())",
     ),
+    **{
+        f"a value: {held}": (SUM, f"D J WHERE i.InvoiceDate {held}")
+        for held in [
+            ">= :InvoiceDate",
+            "BETWEEN @from AND @to",
+            ">= $since",
+            ">= TIMESTAMP WITH TIME ZONE '2024-01-01 00:00:00+00'",
+            ">= '2024-01-01'::timestamp with time zone",
+            ">= DATEADD(days, -30, CURRENT_DATE)",
+            ">= DATE_TRUNC(CURRENT_DATE(), WEEK(MONDAY))",
+            ">= SUBSTRING(UPPER('abc') FROM 1 FOR 1)",
+            ">= CASE WHEN :p IS TRUE THEN 1 ELSE 0 END",
+            "> SYSDATE",
+        ]
+    },
+    "a parameter in a nested query": (
+        SUM,
+        "D J WHERE EXISTS (SELECT 1 FROM track AS t WHERE t.TrackId = :TrackId)",
+    ),
+    "aliases that are words": (
+        SUM,
+        "WITH materialized AS (SELECT i.Total AS isnull, i.CustomerId AS nulls J) SELECT "
+        "SUM(DISTINCT isnull) AS all FROM materialized",
+    ),
+    "an object with a parameter": (
+        SUM,
+        "SELECT JSON_OBJECT('a', :p, 'b', SUM(DISTINCT i.Total)) AS value J",
+    ),
     "a parameter by a number": (SUM, "D J WHERE l.UnitPrice > $1"),
     "a CTE before the one it reads": (
         SUM,
@@ -2002,6 +2030,20 @@ A_PART_NOT_LISTED = {
             "D J WHERE l.UnitPrice == (1)",
             "D J WHERE i.BillingCountry ~~ ('A%')",
             "D J WHERE LIKE('A%', i.BillingCountry)",
+            "D J WHERE i.BillingCountry LIKE ALL ('A%')",
+            "D J WHERE i.Total > COALESCE(q, 0)",
+            "SELECT UPPER(month) AS m, SUM(DISTINCT i.Total) AS value J",
+            "WITH x AS (SELECT i.InvoiceDate AS day, i.Total AS b J) SELECT SUM(DISTINCT b) AS "
+            "value FROM x WHERE DATE(day) >= '2024-01-01'",
+            "WITH x AS (SELECT i.InvoiceDate AS day, i.Total AS b J) SELECT SUM(DISTINCT b) AS "
+            "value FROM x WHERE '2024-01-01' <= DATE_TRUNC('week', day)",
+            "WITH x (SELECT i.Total AS b J) SELECT SUM(DISTINCT b) AS value FROM x",
+            "D J WHERE +TRUE",
+            "D J WHERE i.InvoiceId IN (1,, 2)",
+            "SELECT i.BillingCountry,, SUM(DISTINCT i.Total) AS value J",
+            "D J GROUP BY i.BillingCountry, ORDER BY 1",
+            "SELECT i.InvoiceId, SUM(DISTINCT i.Total) AS value J GROUP BY 0000000012",
+            "D J ORDER BY 0000000012",
             "D J WHERE l.UnitPrice NOT NULL",
             "D J WHERE l.UnitPrice IS UNKNOWN",
             "D J WHERE ! (l.UnitPrice > 0)",

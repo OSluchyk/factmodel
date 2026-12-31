@@ -1,0 +1,167 @@
+"""The words of a SQL text, and the parts they make: what stands in parentheses, a list, a call."""
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from functools import cached_property
+from typing import overload
+
+import sqlglot
+
+_T = sqlglot.TokenType
+_OPEN, _CLOSE = ("(", "[", "{"), (")", "]", "}")
+# words that a parenthesis may follow and that call nothing
+_NO_FUNCTION = {
+    *("DISTINCT", "ALL", "ANY", "SOME", "NOT", "AND", "OR", "IN", "IS", "LIKE", "BETWEEN", "AS"),
+    *("CASE", "WHEN", "THEN", "ELSE", "END", "EXISTS", "INTERVAL"),
+}
+_ARITHMETIC = ("+", "-", "*", "/", "%")
+
+
+@dataclass(frozen=True)
+class Word:
+    text: str  # in upper case; what stands in quotes as "'"
+    name: str | None  # in lower case, where the word can be a name
+    quoted: bool
+    start: int
+    end: int
+    kind: sqlglot.TokenType
+
+
+@dataclass(frozen=True)
+class Words:
+    """Some words of a text that stand one after the other."""
+
+    sql: str
+    words: tuple[Word, ...]
+
+    @staticmethod
+    def of(sql: str) -> "Words":
+        out: list[Word] = []
+        for token in sqlglot.tokenize(sql):
+            quoted = token.token_type == _T.IDENTIFIER or token.token_type.name.endswith("STRING")
+            text = "'" if quoted else " ".join(token.text.upper().split())
+            is_name = token.token_type == _T.IDENTIFIER or (
+                not quoted and text[:1] != "$" and text.replace("$", "_").isidentifier()
+            )
+            before = out[-1].text if out else ""
+            if not quoted and is_name and before in (".", "@", ":"):
+                text = "'"  # a field and a parameter may have the name of any word
+            if token.token_type == _T.HINT:
+                text = "/*+"
+            name = token.text.lower() if is_name else None
+            out.append(Word(text, name, quoted, token.start, token.end + 1, token.token_type))
+        return Words(sql, tuple(out))
+
+    def __len__(self) -> int:
+        return len(self.words)
+
+    def __iter__(self) -> Iterator[Word]:
+        return iter(self.words)
+
+    @overload
+    def __getitem__(self, n: int) -> Word: ...
+    @overload
+    def __getitem__(self, n: slice) -> "Words": ...
+    def __getitem__(self, n: int | slice) -> "Word | Words":
+        return Words(self.sql, self.words[n]) if isinstance(n, slice) else self.words[n]
+
+    @cached_property
+    def written(self) -> str:
+        return self.sql[self.words[0].start : self.words[-1].end] if self.words else ""
+
+    def starts(self, *texts: str) -> bool:
+        return bool(self.words) and self.words[0].text in texts
+
+    def last(self) -> str:
+        return self.words[-1].text if self.words else ""
+
+    def is_number(self) -> bool:
+        return len(self) == 1 and self.words[0].kind == _T.NUMBER
+
+    def close(self, n: int) -> int:
+        """The place of the bracket that closes the one at ``n``."""
+        depth = 0
+        for k in range(n, len(self)):
+            depth += (self.words[k].text in _OPEN) - (self.words[k].text in _CLOSE)
+            if depth == 0:
+                return k
+        return len(self)
+
+    def places(self) -> Iterator[int]:
+        """The places of the words outside brackets and CASE."""
+        depth = 0
+        for n, word in enumerate(self.words):
+            if word.text in _CLOSE or word.text == "END":
+                depth -= 1
+            elif depth == 0 and word.text not in _OPEN and word.text != "CASE":
+                yield n
+            depth += word.text in _OPEN or word.text == "CASE"
+
+    def split(self, text: str, between: bool = False) -> list["Words"]:
+        """The parts between the words of this text; ``between``: not at the AND of a BETWEEN."""
+        parts, start, bounds = [], 0, False
+        for n in self.places():
+            if between and self.words[n].text == "BETWEEN":
+                bounds = True
+            elif self.words[n].text == text:
+                if bounds:
+                    bounds = False
+                    continue
+                parts.append(self[start:n])
+                start = n + 1
+        return [*parts, self[start:]]
+
+    def cut(self, text: str) -> tuple["Words", "Words | None"]:
+        """The parts before and after the first word of this text, None where there is none."""
+        at = next((n for n in self.places() if self.words[n].text == text), None)
+        return (self, None) if at is None else (self[:at], self[at + 1 :])
+
+    def opened(self) -> "Words":
+        """Without the parentheses around all of it."""
+        words = self
+        while words.starts("(") and len(words) > 2 and words.close(0) == len(words) - 1:
+            words = words[1:-1]
+        return words
+
+    def inside(self) -> "Words":
+        """What stands in one pair of parentheses around all of it; nothing where there is none."""
+        whole = self.starts("(") and self.close(0) == len(self) - 1
+        return self[1:-1] if whole else self[:0]
+
+    def call(self) -> tuple[str, "Words"] | None:
+        """The function and what stands in its parentheses, where all of it is one call."""
+        at = 0
+        while at + 1 < len(self) and self.words[at].name and self.words[at + 1].text == ".":
+            at += 2
+        if len(self) < at + 3 or self.words[at].name is None:
+            return None
+        if self.words[at + 1].text != "(" or self.close(at + 1) != len(self) - 1:
+            return None
+        if self.words[at].text in _NO_FUNCTION and not self.words[at].quoted:
+            return None
+        # of a schema a function is not the one of the engine by that name
+        return self.words[at].text, self[at + 2 : -1]
+
+    def alias(self) -> tuple["Words", str | None]:
+        """What is named, and its name."""
+        if len(self) > 2 and self.words[-2].text == "AS":
+            word = self.words[-1]
+            is_text = word.kind == _T.STRING
+            return self[:-2], word.name or (word.text if is_text else None)
+        if len(self) > 1 and self.words[-1].name and self._ends_operand(len(self) - 2):
+            return self[:-1], self.words[-1].name
+        return self, None
+
+    def operands(self) -> list["Words"]:
+        """The parts that ``+ - * / %`` join, each with its signs."""
+        parts, start = [], 0
+        for n in self.places():
+            if self.words[n].text in _ARITHMETIC and self._ends_operand(n - 1) and n > start:
+                parts.append(self[start:n])
+                start = n + 1
+        return [*parts, self[start:]]
+
+    def _ends_operand(self, n: int) -> bool:
+        """Whether a value may end here: a name, a number, a text or a bracket."""
+        word = self.words[n]
+        return word.text == ")" or word.quoted or word.name is not None or word.kind == _T.NUMBER

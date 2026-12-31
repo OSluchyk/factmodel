@@ -1,36 +1,41 @@
 """A statement of plain form, in which the trace judges a sum over DISTINCT values (D-079).
 
-``read`` takes a statement apart by a closed list of forms, the list of item 1 of D-079. A part
-that the list does not name raises ``NotListed``, however harmless it looks, and the reference
-keeps the result it has without this module. So a new form is taken in only on purpose.
+``read`` reads the words of a statement by a closed list of forms, the list of item 1 of D-079. It
+does not ask the parser, which reads several ways to write a form as one and leaves out words it
+does not need. What the list does not name raises ``NotListed``, however harmless it looks, and the
+reference keeps the result it has without this module. So a new form is taken in only on purpose.
 """
 
-import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from itertools import pairwise
 
+import sqlglot
 from sqlglot import exp
 
-from factmodel.equivalence import constants
-from factmodel.equivalence.plain_words import Words
-from factmodel.equivalence.unmet import conjuncts
+from factmodel.equivalence import constants, plain_values
+from factmodel.equivalence.plain_values import NotListed as NotListed
+from factmodel.equivalence.words import Words
 
 Field = tuple[str, str]  # (entity, field in lower case): no table is read twice
 Columns = dict[str, Field | None]  # name -> what it is; None for a name that means two fields
 
-_COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
-_ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod)
-_AGGREGATES = (exp.Count, exp.Sum, exp.Avg, exp.Min, exp.Max)
-# a unit in a call, which the parser reads as a column: DATEADD(month, -1, GETDATE())
-_UNITS = {
-    *("year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond"),
-    *("microsecond", "nanosecond", "isoyear", "isoweek", "dayofyear", "dayofweek", "weekday"),
-    *("yy", "yyyy", "qq", "q", "mm", "m", "ww", "wk", "dd", "d", "dy", "hh", "mi", "ss", "ms"),
+_COMPARISONS = {"=", "<>", "!=", "<", "<=", ">", ">="}
+_AGGREGATES = {"COUNT", "SUM", "AVG", "TOTAL", "MIN", "MAX"}
+_ADDS_UP = {"SUM", "AVG", "TOTAL"}
+_CLAUSES = ("SELECT", "FROM", "WHERE", "GROUP BY", "ORDER BY")
+# what may stand before JOIN, and what else starts one, which is then not on the list
+_JOINS = {
+    *("", "INNER", "CROSS", "NATURAL", "NATURAL INNER", "NATURAL CROSS"),
+    *(
+        f"{natural}{side}{outer}"
+        for natural in ("", "NATURAL ")
+        for side in ("LEFT", "RIGHT", "FULL")
+        for outer in ("", " OUTER")
+    ),
 }
-
-
-class NotListed(Exception):
-    """A part of the statement is not on the list."""
+_Later = tuple[Words | None, Words | None, Words | None]  # WHERE, GROUP BY, ORDER BY
+_JOIN_WORDS = {"INNER", "CROSS", "NATURAL", "LEFT", "RIGHT", "FULL", "OUTER"}
 
 
 @dataclass(frozen=True)
@@ -40,7 +45,6 @@ class Tables:
     entity: Callable[[exp.Table], str | None]  # the name its entity is read by
     origin: Callable[[exp.Table], str | None]  # the entity, whatever role it is read in
     fields: Callable[[str], Iterable[str]]  # the fields of an entity
-    is_table: Callable[[str], bool]  # whether a table of the model has this name
 
 
 @dataclass
@@ -107,198 +111,208 @@ class Plain:
 
 
 def read(tree: exp.Expr, sql: str, tables: Tables, measured: Callable[[Sum], bool]) -> Plain:
-    """The statement, with ``sql`` as it is written. ``measured`` says whether a measure of the
-    layer adds up that sum without the DISTINCT. ``NotListed`` where a part is not on the list."""
-    return _Reader(tables, measured).statement(tree, sql)
+    """The statement ``sql``. ``tree`` is what the parser made of it, with the place of each table
+    in the text (``mark_places``). ``measured`` says whether a measure of the layer adds up that sum
+    without the DISTINCT. ``NotListed`` where a part is not on the list. A CTE under the name of a
+    table is for the caller to leave out: it knows the names the model has."""
+    return _Reader(tree, tables, measured).statement(Words.of(sql))
+
+
+def mark_places(tree: exp.Expr) -> None:
+    """Keeps the place of each table in the text, whatever name the caller gives it later."""
+    for table in tree.find_all(exp.Table):
+        table.meta["at"] = table.this.meta.get("start")
+
+
+def _name(words: Words) -> list[str]:
+    """The parts of a name, in lower case: ``schema.table.column``."""
+    words = words.opened()
+    parts = [words[n].name for n in range(0, len(words), 2)]
+    _need(len(words) % 2 == 1 and None not in parts)
+    _need(all(words[n].text == "." for n in range(1, len(words), 2)))
+    _need(len(words) > 1 or words[0].quoted or words[0].text not in ("NULL", "TRUE", "FALSE"))
+    return [part for part in parts if part is not None]
 
 
 @dataclass(frozen=True)
 class DistinctSum:
-    """A SUM, AVG or TOTAL over the DISTINCT values of one argument. ``plain`` has no DISTINCT and
-    no ORDER BY."""
+    """A SUM, AVG or TOTAL over the DISTINCT values of one column, ordered by one or by none."""
 
-    plain: exp.Expr
-    argument: exp.Expr
-    ordered: bool
-    nulls_placed: bool  # by NULLS FIRST or NULLS LAST, other than the engine places them
+    function: str
+    column: list[str]
+    order: list[str] | None
 
 
-def distinct_sum(node: exp.Expr) -> DistinctSum | None:
-    """The sum over DISTINCT values that a node is, ordered by one column or by nothing. By which
-    column is for the caller to ask (``order_of``)."""
-    if isinstance(node, exp.Sum | exp.Avg):
-        inner = node.this if _only(node, {"this"}) else None
-    elif _is_total(node):
-        inner = node.expressions[0] if len(node.expressions) == 1 else None
-    else:
+def distinct_sum(words: Words) -> DistinctSum | None:
+    """The sum over DISTINCT values that the words are. Which columns the names mean is for
+    the caller to find."""
+    called = words.call()
+    if called is None or called[0] not in _ADDS_UP or not called[1].starts("DISTINCT"):
         return None
-    order = inner if isinstance(inner, exp.Order) else None
-    if order is not None:
-        inner = order.this
-    if not isinstance(inner, exp.Distinct) or not _only(inner, {"expressions"}):
+    argument, order = called[1][1:].cut("ORDER BY")
+    try:
+        if order is not None and order.last() in ("ASC", "DESC"):
+            order = order[:-1]
+        return DistinctSum(called[0], _name(argument), None if order is None else _name(order))
+    except NotListed:
         return None
-    if len(inner.expressions) != 1:
-        return None
-    argument = inner.expressions[0]
-    if order is not None:
-        by = order.expressions
-        if len(by) != 1 or not _only(by[0], {"this", "desc", "nulls_first"}):
-            return None
-        if not isinstance(_open(by[0].this), exp.Column) or not isinstance(
-            _open(argument), exp.Column
-        ):
-            return None
-    plain = node.copy()
-    if isinstance(plain, exp.Anonymous):
-        plain.set("expressions", [argument.copy()])
-    else:
-        plain.set("this", argument.copy())
-    by_ = order.expressions[0].args if order is not None else {}
-    placed = order is not None and bool(by_.get("desc")) == bool(by_.get("nulls_first"))
-    return DistinctSum(plain, argument, order is not None, placed)
 
 
-def order_of(node: exp.Expr) -> exp.Expr | None:
-    """The column that a sum over DISTINCT values is ordered by."""
-    order = node.find(exp.Ordered)
-    return _open(order.this) if order is not None else None
+def distinct_sums(formula: str) -> list[DistinctSum]:
+    """The sums over DISTINCT values that a formula holds, with no FILTER and no OVER."""
+    words, out = Words.of(formula), []
+    for n in range(len(words) - 1):
+        if words[n].quoted or words[n].text not in _ADDS_UP or words[n + 1].text != "(":
+            continue
+        end = words.close(n + 1) + 1
+        found = distinct_sum(words[n:end])
+        while end < len(words) and words[end].text == ")":
+            end += 1
+        if found and (end == len(words) or words[end].text not in ("FILTER", "OVER")):
+            out.append(found)
+    return out
 
 
 class _Reader:
-    def __init__(self, tables: Tables, measured: Callable[[Sum], bool]) -> None:
+    def __init__(self, tree: exp.Expr, tables: Tables, measured: Callable[[Sum], bool]) -> None:
         self.tables, self.measured = tables, measured
+        self.places = {t.meta.get("at"): t for t in tree.find_all(exp.Table)}
         self.out = Plain()
         self.origins: set[str] = set()
-        self.ctes: dict[str, exp.Expr] = {}
-        self.unread: set[str] = set()  # the CTEs that no query has read yet
-        self.words: Words
-        self.random_dropped = False
+        self.ctes: dict[str, Words] = {}  # those that no query has read yet
 
-    def statement(self, tree: exp.Expr, sql: str) -> Plain:
-        allowed = {"hint", "with_", "expressions", "from_", "joins", "where", "group", "order"}
-        _need(isinstance(tree, exp.Select) and _only(tree, allowed))
-        self.words = self.read_words(tree, sql)
-        self.random_dropped = self.words.random_dropped()
-        with_ = tree.args.get("with_")
-        ctes = with_.expressions if with_ is not None else []
-        _need(with_ is None or _only(with_, {"expressions"}))
-        for cte in ctes:
-            _need(_only(cte, {"this", "alias"}) and _only(cte.args["alias"], {"this"}))
-            _need(cte.alias not in self.unread and not self.tables.is_table(cte.alias))
-            self.unread.add(cte.alias)
-            self.ctes[cte.alias] = cte.this
-        sources = self.rows(tree)
-        _need(not self.unread)
-        items = [self.item(item, sources) for item in tree.expressions]
-        self.out.group = self.group(tree, sources, items)
-        self.order(tree, sources)
+    def statement(self, words: Words) -> Plain:
+        if words.last() == ";":
+            words = words[:-1]
+        if words.starts("WITH"):
+            words = self.with_(words[1:])
+        select, from_, where, group, order = self.clauses(words)
+        sources = self.rows(from_, where)
+        _need(not self.ctes)
+        items = [self.item(item, sources) for item in select.split(",")]
+        if group is not None:
+            self.out.group = [self.group(term, sources, items) for term in group.split(",")]
+        for term in order.split(",") if order is not None else []:
+            self.order(term, sources, items)
         return self.out
 
-    def read_words(self, tree: exp.Expr, sql: str) -> Words:
-        """The words of the text. What the parser took for a column and is a parameter (``$1``) or a
-        unit is made a value of the tree."""
-        read = [e for t in tree.find_all(exp.Table) if (e := self.tables.entity(t)) is not None]
-        fields = {name.lower() for entity in read for name in self.tables.fields(entity)}
-        words = Words(sql, tree, fields)
-        _need(words.listed())
-        for node in list(tree.find_all(exp.Column)):
-            if node.table or node.name in fields:
-                continue
-            if re.fullmatch(r"\$\d+", node.name):
-                node.replace(exp.Parameter(this=exp.Literal.number(node.name[1:])))
-            elif node.name in _UNITS and _is_call(node.parent):
-                node.replace(exp.Var(this=node.name))
-        return words
+    def with_(self, words: Words) -> Words:
+        """Keeps each CTE, and gives the words after them."""
+        while True:
+            _need(len(words) > 3 and words[1].text == "AS" and words[2].text == "(")
+            name, end = words[0].name, words.close(2)
+            _need(name is not None and name not in self.ctes)
+            self.ctes[name or ""] = words[3:end]
+            words = words[end + 1 :]
+            if not words.starts(","):
+                return words
+            words = words[1:]
+
+    def clauses(self, words: Words) -> tuple[Words, Words, *_Later]:
+        """The words of SELECT, FROM, WHERE, GROUP BY and ORDER BY, which stand in this order."""
+        found = [n for n in words.places() if words[n].text in _CLAUSES]
+        names = [words[n].text for n in found]
+        _need(names[:2] == ["SELECT", "FROM"] and found[0] == 0)
+        _need(names == [c for c in _CLAUSES if c in names])
+        parts = {
+            name: words[start + 1 : end]
+            for name, start, end in zip(names, found, [*found[1:], len(words)], strict=True)
+        }
+        if parts["SELECT"].starts("/*+"):
+            parts["SELECT"] = parts["SELECT"][1:]
+        later = parts.get("WHERE"), parts.get("GROUP BY"), parts.get("ORDER BY")
+        return parts["SELECT"], parts["FROM"], *later
 
     # sources -------------------------------------------------------------------------------
 
-    def rows(self, select: exp.Expr) -> dict[str, Columns]:
+    def rows(self, from_: Words, where: Words | None) -> dict[str, Columns]:
         """Reads FROM, the joins and WHERE. Gives the columns of each source by its name."""
-        _need(select.args.get("from_") is not None and _only(select.args["from_"], {"this"}))
         sources: dict[str, Columns] = {}
         merged: list[set[tuple[str, str]]] = []  # (source, name) that a USING made one column
         terms = []
-        for n, holder in enumerate([select.args["from_"], *(select.args.get("joins") or [])]):
-            name = holder.this.alias_or_name or f"source {n}"
+        for n, (kind, words) in enumerate(_joined(from_)):
+            source, on = words.cut("ON")
+            source, using = source.cut("USING")
+            name, columns = self.source(source, n)
             _need(name not in sources)
-            columns = self.source(holder.this)
-            if n:
-                self.join(holder, n, sources, columns, name, merged)
-                if (on := holder.args.get("on")) is not None:
-                    terms.append(on)
+            natural = kind.startswith("NATURAL")
+            _need((on is not None) + (using is not None) + natural <= (1 if n else 0))
+            shared = []
+            if using is not None:
+                shared = [_only_name(part) for part in using.inside().split(",")]
+            elif natural:
+                shared = [c for c in columns if any(c in s for s in sources.values())]
+            self.merge(shared, n, sources, columns, name, merged)
+            if on is not None:
+                terms.append(on)
             sources[name] = columns
-        if (where := select.args.get("where")) is not None:
-            terms.append(where.this)
+        if where is not None:
+            terms.append(where)
         for condition in terms:
-            self.condition(condition, sources)
-            for term in conjuncts(condition):
-                self.hold(_open(term), sources)
+            self.condition(condition, sources, held=True)
         return sources
 
-    def source(self, node: exp.Expr) -> Columns:
-        alias = node.args.get("alias")
-        _need(alias is None or _only(alias, {"this"}))
-        if isinstance(node, exp.Subquery):
-            _need(_only(node, {"this", "alias"}))
-            return self.passing(node.this)
-        if not isinstance(node, exp.Table) or not isinstance(node.this, exp.Identifier):
-            raise NotListed
-        _need(_only(node, {"this", "db", "catalog", "alias"}))
-        if not node.db and node.name in self.ctes:
-            _need(node.name in self.unread)
-            self.unread.discard(node.name)
-            return self.passing(self.ctes[node.name])
-        entity, origin = self.tables.entity(node), self.tables.origin(node)
+    def source(self, words: Words, n: int) -> tuple[str, Columns]:
+        """The name of a source, one that no text can have where it has none, and its columns."""
+        _need(len(words) > 0)
+        nested = words[0].text == "("
+        end = words.close(0) + 1 if nested else 1
+        while not nested and end < len(words) and words[end].text == ".":
+            end += 2
+        body, alias = words[:end], words[end:]
+        if alias.starts("AS"):
+            alias = alias[1:]
+            _need(len(alias) == 1)
+        _need(len(alias) <= 1)
+        name = _only_name(alias) if alias else None
+        if nested:
+            return name or f"source {n}", self.passing(body[1:-1])
+        parts = _name(body)
+        if len(parts) == 1 and parts[0] in self.ctes:
+            return name or parts[0], self.passing(self.ctes.pop(parts[0]))
+        table = self.places.get(body[-1].start)
+        entity, origin = (
+            (self.tables.entity(table), self.tables.origin(table)) if table else (None, None)
+        )
         if entity is None or origin is None or origin in self.origins:
             raise NotListed
         self.origins.add(origin)
         self.out.entities.append(entity)
-        return {name.lower(): (entity, name.lower()) for name in self.tables.fields(entity)}
+        columns = {f.lower(): (entity, f.lower()) for f in self.tables.fields(entity)}
+        return name or parts[-1], dict(columns)
 
-    def passing(self, select: exp.Expr) -> Columns:
+    def passing(self, words: Words) -> Columns:
         """The columns of a query that only passes columns on."""
-        _need(isinstance(select, exp.Select))
-        _need(_only(select, {"expressions", "from_", "joins", "where"}))
-        sources = self.rows(select)
+        select, from_, where, group, order = self.clauses(words)
+        _need(group is None and order is None)
+        sources = self.rows(from_, where)
         out: Columns = {}
 
         def add(name: str, column: Field | None) -> None:
             out[name] = None if name in out and out[name] != column else column
 
-        for item in select.expressions:
-            node = _open(item.this if isinstance(item, exp.Alias) else item)
-            star = node.this if isinstance(node, exp.Column) else node
-            if not isinstance(star, exp.Star):
-                name = item.alias if isinstance(item, exp.Alias) else node.name
-                add(name, self.column(node, sources))
+        for item in select.split(","):
+            if item.last() != "*":
+                body, alias = item.alias()
+                add(alias or _name(body)[-1], self.column(body, sources))
                 continue
-            _need(item is node and _only(star, set()))
-            table = node.table if isinstance(node, exp.Column) else ""
-            _need(star is node or (table in sources and _only(node, {"this", "table"})))
+            table = _only_name(item[:-2]) if len(item) == 3 and item[1].text == "." else None
+            _need(len(item) == 1 or table in sources)
             for name in [table] if table else sources:
                 for passed, column in sources[name].items():
                     add(passed, column)
         return out
 
-    def join(
+    def merge(
         self,
-        node: exp.Expr,
+        shared: list[str],
         n: int,
         sources: dict[str, Columns],
         columns: Columns,
         name: str,
         merged: list[set[tuple[str, str]]],
     ) -> None:
-        words = [str(node.args.get(k) or "").upper() for k in ("side", "kind", "method")]
-        side, kind, method = words
-        _need(_only(node, {"this", "on", "using", "side", "kind", "method"}))
-        _need(side in ("", "LEFT", "RIGHT", "FULL") and method in ("", "NATURAL"))
-        _need(kind in (("", "OUTER") if side else ("", "INNER", "CROSS")))
-        using = node.args.get("using")
-        _need(sum(map(bool, (node.args.get("on"), using, method))) <= 1)
-        shared = [u.name for u in using or []]
-        if method:
-            shared = [c for c in columns if any(c in s for s in sources.values())]
+        """Holds the columns equal that a USING or a NATURAL joins."""
         for column in shared:
             left = [(s, column) for s, known in sources.items() if column in known]
             one = next((m for m in merged if left and left[0] in m), set(left[:1]))
@@ -315,15 +329,15 @@ class _Reader:
             else:
                 merged.append({*one, (name, column)})
 
-    def column(self, node: exp.Expr, sources: dict[str, Columns]) -> Field:
-        node = _open(node)
-        if not isinstance(node, exp.Column) or not isinstance(node.this, exp.Identifier):
-            raise NotListed
-        _need(_only(node, {"this", "table", "db", "catalog"}))
+    def column(self, words: Words, sources: dict[str, Columns]) -> Field:
+        return self.named(_name(words), sources)
+
+    def named(self, parts: list[str], sources: dict[str, Columns]) -> Field:
+        *table, column = parts
         found = [
-            columns[node.name]
+            columns[column]
             for name, columns in sources.items()
-            if node.name in columns and node.table in ("", name)
+            if column in columns and (not table or table[-1] == name)
         ]
         if len(found) != 1 or found[0] is None:
             raise NotListed
@@ -331,187 +345,199 @@ class _Reader:
 
     # conditions ----------------------------------------------------------------------------
 
-    def condition(self, node: exp.Expr, sources: dict[str, Columns]) -> None:
-        todo = [node]
-        while todo:
-            node = _open(todo.pop())
-            if isinstance(node, exp.And | exp.Or):
-                todo += [node.this, node.expression]
-            elif isinstance(node, exp.Not):
-                todo.append(node.this)
-            else:
-                self.term(node, sources)
+    def condition(self, words: Words, sources: dict[str, Columns], held: bool) -> None:
+        """``held``: it is joined by AND alone, so what it says holds for each row."""
+        either = words.split("OR")
+        for part in either:
+            for term in part.split("AND", between=True):
+                own = held and len(either) == 1
+                while term.starts("NOT"):
+                    term, own = term[1:], False
+                if term.starts("(") and term.close(0) == len(term) - 1:
+                    self.condition(term[1:-1], sources, own)
+                else:
+                    self.term(term, sources, own)
 
-    def term(self, node: exp.Expr, sources: dict[str, Columns]) -> None:
-        if isinstance(node, exp.Boolean):
-            _need(bool(node.this))
-        elif isinstance(node, _COMPARISONS):
-            left, right = node.this, node.expression
-            if _is_value(left):
-                _need(_is_value(right) or self.column(right, sources) is not None)
-            else:
-                self.column(left, sources)
-                if not _is_value(right) and not _is_nested(right):
-                    self.column(right, sources)
-        elif isinstance(node, exp.In) and node.args.get("query") is not None:
-            _need(_only(node, {"this", "query"}) and _is_nested(node.args["query"]))
-            row = node.this
-            for part in row.expressions if isinstance(row, exp.Tuple) else [row]:
-                self.column(part, sources)
-        elif isinstance(node, exp.In):
-            _need(_only(node, {"this", "expressions"}) and bool(node.expressions))
-            self.column(node.this, sources)
-            _need(all(map(_is_value, node.expressions)))
-        elif isinstance(node, exp.Between):
-            _need(_only(node, {"this", "low", "high"}))
-            self.column(node.this, sources)
-            _need(_is_value(node.args["low"]) and _is_value(node.args["high"]))
-        elif isinstance(node, exp.Is):
-            self.column(node.this, sources)
-            _need(isinstance(node.expression, exp.Null))
-        elif isinstance(node, exp.Exists):
-            _need(isinstance(node.this, exp.Select | exp.SetOperation))
-        else:
-            _need(isinstance(node, exp.Like) and _only(node, {"this", "expression", "negate"}))
-            self.column(node.this, sources)
-            _need(_is_value(node.expression))
-
-    def hold(self, node: exp.Expr, sources: dict[str, Columns]) -> None:
-        """What a term that is joined by AND alone says of its columns."""
-        if isinstance(node, exp.EQ):
-            sides = [node.this, node.expression]
-            if not any(_is_value(s) or _is_nested(s) for s in sides):
-                one, other = (self.column(s, sources) for s in sides)
-                self.out.equal.append((one, other))
-                if one[0] != other[0]:
-                    self.out.joined.append((one, other))
-                return
-            if _is_value(sides[0]):
-                sides.reverse()
-            if _is_value(sides[0]):
-                return
-            column, values = self.column(sides[0], sources), sides[1:]
-            if _is_nested(values[0]):
-                self.out.nested.add(column)
-                return
-        elif isinstance(node, exp.In) and node.expressions:
-            column, values = self.column(node.this, sources), node.expressions
-        elif isinstance(node, exp.Between):
-            column = self.column(node.this, sources)
-            values = [node.args["low"], node.args["high"]]
-        else:
+    def term(self, words: Words, sources: dict[str, Columns], held: bool) -> None:
+        if words.starts("TRUE") and len(words) == 1:
             return
+        if words.starts("EXISTS"):
+            _need(_is_nested(words[1:]))
+            return
+        at = next((n for n in words.places() if words[n].text in _OPERATORS), None)
+        if at is None:
+            raise NotListed
+        left, word, right = words[:at], words[at].text, words[at + 1 :]
+        if word in _COMPARISONS:
+            self.compare(left, right, sources, held and word == "=")
+            return
+        if word == "IS":
+            self.column(left, sources)
+            _need([w.text for w in right] in (["NULL"], ["NOT", "NULL"]))
+            return
+        if left.last() == "NOT":
+            left, held = left[:-1], False
+        if word == "IN" and _is_nested(right):
+            row = left.starts("(") and left.close(0) == len(left) - 1
+            for part in left[1:-1].split(",") if row else [left]:
+                self.column(part, sources)
+            return
+        column = self.column(left, sources)
+        if word == "BETWEEN":
+            bounds = right.split("AND")
+            _need(len(bounds) == 2)
+        else:
+            bounds = right.inside().split(",") if word == "IN" else [right]
+        values = [plain_values.value(bound) for bound in bounds]
+        if held and word != "LIKE":
+            self.hold(column, values)
+
+    def compare(self, left: Words, right: Words, sources: dict[str, Columns], held: bool) -> None:
+        """A comparison; ``held``: the two sides are equal in each row."""
+        sides = [self.side(words, sources) for words in (left, right)]
+        columns = [side for side in sides if isinstance(side, tuple)]
+        values = [side for side in sides if isinstance(side, exp.Expr)]
+        if len(columns) + len(values) == 1:  # one side is neither
+            _need(isinstance(sides[0], tuple) and _is_nested(right))
+            if held:
+                self.out.nested.add(columns[0])
+        elif held and len(columns) == 2:
+            one, other = columns
+            self.out.equal.append((one, other))
+            if one[0] != other[0]:
+                self.out.joined.append((one, other))
+        elif held and len(columns) == 1:
+            self.hold(columns[0], values)
+        else:
+            _need(len(columns) + len(values) == 2)
+
+    def side(self, words: Words, sources: dict[str, Columns]) -> Field | exp.Expr | None:
+        """A side of a comparison: a column, a value, or None for another thing."""
+        if _is_nested(words):
+            return None
+        try:
+            return self.column(words, sources)
+        except NotListed:
+            return plain_values.value(words)
+
+    def hold(self, column: Field, values: list[exp.Expr]) -> None:
+        """What a term says of its column: it has one of the values, or lies between them."""
         shown = [constants.fixed(value) for value in values]
         if None not in shown:
             if len(set(shown)) == 1:
                 self.out.fixed.add(column)
-        elif len(values) == 1 and not self.may_change(values[0]):
+        elif len(values) == 1 and not constants.may_change(values[0]):
             self.out.unknown.add(column)
-
-    def may_change(self, value: exp.Expr) -> bool:
-        dropped = self.random_dropped and value.find(exp.Uuid) is not None
-        return dropped or constants.may_change(value)
 
     # outputs -------------------------------------------------------------------------------
 
-    def item(self, item: exp.Expr, sources: dict[str, Columns]) -> tuple[str, Field | None]:
+    def item(self, words: Words, sources: dict[str, Columns]) -> tuple[str | None, Field | None]:
         """(the alias, the column) of an item; no column for an expression."""
-        node = item.this if isinstance(item, exp.Alias) else item
-        if isinstance(_open(node), exp.Column):
-            return item.alias, self.column(node, sources)
-        _need(node.find(exp.Case) is None)
-        self.output(node, sources)
-        return item.alias, None
+        body, alias = words.alias()
+        try:
+            return alias, self.column(body, sources)
+        except NotListed:
+            _need("CASE" not in [w.text for w in body if not w.quoted])
+            self.output(body, sources)
+            return alias, None
 
-    def output(self, node: exp.Expr, sources: dict[str, Columns]) -> None:
-        node = _open(node)
-        many = isinstance(node, exp.Max | exp.Min) and bool(node.expressions)  # MAX(1, 2) is none
-        if (isinstance(node, _AGGREGATES) or _is_total(node)) and not many:
-            self.aggregate(node, sources)
-        elif node.find(exp.AggFunc, exp.Column, exp.Star) is None and not _holds_total(node):
-            _need(_is_value(node, alone=False))
-        elif isinstance(node, _ARITHMETIC):
-            self.output(node.this, sources)
-            self.output(node.expression, sources)
-        elif isinstance(node, exp.Neg):
-            self.output(node.this, sources)
+    def output(self, words: Words, sources: dict[str, Columns]) -> None:
+        """An expression of aggregates, values and calls. What has no aggregate is one value."""
+        if not any(
+            w.text in _AGGREGATES and not w.quoted and after.text == "("
+            for w, after in pairwise(words)
+        ):
+            plain_values.value(words, alone=False)
+            return
+        for operand in words.operands():
+            while operand.starts("+", "-"):
+                operand = operand[1:]
+            if operand.starts("(") and operand.close(0) == len(operand) - 1:
+                self.output(operand[1:-1], sources)
+            elif len(operand) != len(words):
+                self.output(operand, sources)
+            else:
+                self.call(operand, sources)
+
+    def call(self, words: Words, sources: dict[str, Columns]) -> None:
+        called = words.call()
+        if called is None:
+            raise NotListed
+        function, inside = called
+        parts = inside.split(",")
+        if function in _AGGREGATES and not (function in ("MIN", "MAX") and len(parts) > 1):
+            self.aggregate(function, words, inside, sources)
+        elif function == "CAST":
+            value, type_ = inside.cut("AS")
+            _need(type_ is not None and len(type_) > 0 and all(not w.quoted for w in type_))
+            self.output(value, sources)
         else:
-            if isinstance(node, exp.Dot) and isinstance(node.this, exp.Identifier):
-                node = node.expression  # a function by its schema
-            if not isinstance(node, exp.Func) or isinstance(node, exp.TryCast):
-                raise NotListed
-            _need(many or not isinstance(node, exp.AggFunc | exp.And | exp.Or | exp.Exists))
-            if isinstance(node, exp.Binary):  # the function, not an operator read as the same
-                written = sum(type(n) is type(node) for n in node.root().walk())
-                _need(self.words.calls(node.sql_names()) >= written)
-            for part in node.iter_expressions():
-                if isinstance(part, exp.JSONKeyValue):
-                    self.output(part.this, sources)
-                    self.output(part.expression, sources)
-                elif not isinstance(part, exp.DataType | exp.Var):
+            _need(function not in ("TRY_CAST", "EXISTS") and words[0].name not in sources)
+            unit = plain_values.unit(function, parts)
+            for n, part in enumerate(parts):
+                if n != unit:
                     self.output(part, sources)
 
-    def aggregate(self, node: exp.Expr, sources: dict[str, Columns]) -> None:
-        found = distinct_sum(node)
-        if found is not None and isinstance(_open(found.argument), exp.Column):
-            one = Sum(found.plain, self.column(found.argument, sources))
-            if found.ordered:
-                by = order_of(node)
-                _need(by is not None and self.column(by, sources) == one.column)
+    def aggregate(
+        self, function: str, words: Words, inside: Words, sources: dict[str, Columns]
+    ) -> None:
+        found = distinct_sum(words)
+        if found is not None:
+            node = sqlglot.parse_one(f"{function}(a)")
+            one = Sum(node, self.named(found.column, sources))
+            if found.order is not None:
+                _need(self.named(found.order, sources) == one.column)
                 _need(self.measured(one))  # any other aggregate has no ORDER BY
             self.out.sums.append(one)
             return
-        if _is_total(node):
-            _need(len(node.expressions) == 1)
-            argument = node.expressions[0]
-        else:
-            _need(_only(node, {"this", "big_int"}) and node.this is not None)
-            argument = node.this
-        if isinstance(argument, exp.Distinct):
-            _need(_only(argument, {"expressions"}) and len(argument.expressions) == 1)
-            argument = argument.expressions[0]
-        if not isinstance(argument, exp.Star) and not _is_value(argument, alone=False):
+        argument = inside[1:] if inside.starts("DISTINCT") else inside
+        if len(argument) == 1 and argument[0].text == "*":
+            return
+        try:
             self.column(argument, sources)
+        except NotListed:
+            plain_values.value(argument, alone=False)
 
     def group(
         self,
-        select: exp.Expr,
+        words: Words,
         sources: dict[str, Columns],
-        items: list[tuple[str, Field | None]],
-    ) -> list[Field] | None:
-        group = select.args.get("group")
-        if group is None:
-            return None
-        _need(_only(group, {"expressions"}) and bool(group.expressions))
-        aliases = {alias for alias, column in items if alias and column is not None}
-        out = []
-        for term in map(_open, group.expressions):
-            if isinstance(term, exp.Literal):
-                column = items[_ordinal(term, len(items))][1]
-            elif isinstance(term, exp.Column) and not term.table and term.name in aliases:
-                _need(not any(term.name in self.tables.fields(e) for e in self.out.entities))
-                named = {column for alias, column in items if alias == term.name}
-                column = named.pop() if len(named) == 1 else None
-            else:
-                column = self.column(term, sources)
-            if column is None:
-                raise NotListed
-            out.append(column)
-        return out
+        items: list[tuple[str | None, Field | None]],
+    ) -> Field:
+        column: Field | None
+        words = words.opened()
+        aliases = {alias for alias, of in items if alias and of is not None}
+        if words.is_number():
+            column = items[_ordinal(words, len(items))][1]
+        elif len(words) == 1 and words[0].name in aliases:
+            name = words[0].name
+            _need(not any(name in map(str.lower, self.tables.fields(e)) for e in self.out.entities))
+            named = {of for alias, of in items if alias == name}
+            column = named.pop() if len(named) == 1 else None
+        else:
+            column = self.column(words, sources)
+        if column is None:
+            raise NotListed
+        return column
 
-    def order(self, select: exp.Expr, sources: dict[str, Columns]) -> None:
-        order = select.args.get("order")
-        if order is None:
-            return
-        _need(_only(order, {"expressions"}))
-        aliases = {i.alias for i in select.expressions if isinstance(i, exp.Alias)}
-        for item in order.expressions:
-            _need(isinstance(item, exp.Ordered) and _only(item, {"this", "desc", "nulls_first"}))
-            term = _open(item.this)
-            if isinstance(term, exp.Literal):
-                _ordinal(term, len(select.expressions))
-            elif not (isinstance(term, exp.Column) and not term.table and term.name in aliases):
-                self.column(term, sources)
+    def order(
+        self,
+        words: Words,
+        sources: dict[str, Columns],
+        items: list[tuple[str | None, Field | None]],
+    ) -> None:
+        if len(words) > 2 and words[-2].text == "NULLS" and words.last() in ("FIRST", "LAST"):
+            words = words[:-2]
+        if len(words) > 1 and words.last() in ("ASC", "DESC"):
+            words = words[:-1]
+        words = words.opened()
+        if words.is_number():
+            _ordinal(words, len(items))
+        elif not (len(words) == 1 and words[0].name in [alias for alias, _ in items if alias]):
+            self.column(words, sources)
+
+
+_OPERATORS = {*_COMPARISONS, "IN", "BETWEEN", "LIKE", "IS"}
 
 
 def _need(holds: bool) -> None:
@@ -519,48 +545,44 @@ def _need(holds: bool) -> None:
         raise NotListed
 
 
-def _only(node: exp.Expr, allowed: set[str]) -> bool:
-    return not any(v for k, v in node.args.items() if k not in allowed and not k.startswith("_"))
+def _only_name(words: Words) -> str:
+    """The one word of a name."""
+    name = words[0].name if len(words) == 1 else None
+    if name is None:
+        raise NotListed
+    return name
 
 
-def _open(node: exp.Expr) -> exp.Expr:
-    while isinstance(node, exp.Paren):
-        node = node.this
-    return node
-
-
-def _is_call(node: exp.Expr | None) -> bool:
-    others = exp.AggFunc | exp.Binary | exp.Cast
-    return isinstance(node, exp.Func) and not isinstance(node, others)
-
-
-def _ordinal(term: exp.Expr, items: int) -> int:
-    _need(not term.is_string and term.name.isdecimal() and 1 <= int(term.name[:9]) <= items)
-    return int(term.name) - 1
-
-
-def _is_total(node: exp.Expr) -> bool:
-    return isinstance(node, exp.Anonymous) and str(node.this).lower() == "total"
-
-
-def _holds_total(node: exp.Expr) -> bool:
-    return any(_is_total(n) for n in node.find_all(exp.Anonymous))
-
-
-def _is_nested(node: exp.Expr) -> bool:
+def _is_nested(words: Words) -> bool:
+    """Whether the words are a nested query in parentheses."""
     return (
-        isinstance(node, exp.Subquery)
-        and _only(node, {"this"})
-        and isinstance(node.this, exp.Select | exp.SetOperation)
+        len(words) > 2
+        and words[0].text == "("
+        and words[1].text in ("SELECT", "WITH", "FROM")
+        and words.close(0) == len(words) - 1
     )
 
 
-def _is_value(node: exp.Expr, alone: bool = True) -> bool:
-    """Whether an expression reads no column and holds no nested query, no NULL and no window
-    function. ``alone``: it is a side of a term, where a test has parentheses around it."""
-    no_value = (exp.Column, exp.Query, exp.Null, exp.Window, exp.Star, exp.Tuple, exp.Any, exp.All)
-    if node.find(*no_value) is not None or isinstance(node, exp.Values):
-        return False
-    if isinstance(node, exp.Anonymous) and str(node.this).lower() == "some":
-        return False
-    return not alone or not isinstance(node, exp.Predicate | exp.Connector | exp.Not)
+def _joined(words: Words) -> list[tuple[str, Words]]:
+    """Each source with its condition, and the words before its JOIN; a comma has none."""
+    out, kind, start = [], "", 0
+    places = list(words.places())
+    for n in places:
+        text = words[n].text
+        if text == ",":
+            out.append((kind, words[start:n]))
+            kind, start = "", n + 1
+        elif text == "JOIN":
+            first = n
+            while first > start and words[first - 1].text in _JOIN_WORDS:
+                first -= 1
+            out.append((kind, words[start:first]))
+            kind, start = " ".join(w.text for w in words[first:n]), n + 1
+            _need(kind in _JOINS)
+    return [*out, (kind, words[start:])]
+
+
+def _ordinal(words: Words, items: int) -> int:
+    digits = words[0].text.lstrip("0")
+    _need(digits.isdecimal() and len(digits) < 9 and int(digits) <= items)
+    return int(digits) - 1

@@ -269,17 +269,20 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
     ),
     (
         "No fact that rests on retracted evidence alone, or on a fingerprinted result of a probe "
-        "the model holds, made before that probe changed, and no measurement that is not a finite "
-        "number.",
+        "the model holds, made before that probe changed, no relationship whose `evidence` cites a "
+        "result of its own generated join probes that is not retracted while `fact probe "
+        "generate` skips its join as not an equality between its two ends, and no measurement "
+        "that is not a finite number.",
         "evidence",
     ): (
-        "retracted_only non_finite_measurement probe_changed",
+        "retracted_only non_finite_measurement probe_changed probe_gone",
         [
             f"{STAGE}[evidence]",
             f"{HARD}[evidence-not-finite]",
             f"{HARD}[probe-changed-join]",
             f"{HARD}[probe-changed-current-row-rule]",
             f"{HARD}[probe-changed-values]",
+            "probes/test_join_without_an_equality.py::test_such_a_join_does_not_keep_its_measurements",
         ],
     ),
     (
@@ -982,8 +985,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "names it. So a condition that cancels the rule or reverses it passes with that line, "
         "and a wrong number with it. The same holds with no condition on the rule at all where the "
         "`SELECT` of an `EXISTS` gives out a field of the rule, as `*` or by its name: that counts "
-        "as a condition on it. Two rare forms pass with no line (D-075, consequences). No stage "
-        "reads the consumer's own SQL.",
+        "as a condition on it. A condition with the text of the rule can pass with no "
+        "line where its subquery names a CTE written later in the same `WITH`. No stage reads the "
+        "consumer's own SQL.",
         "Write the rule in each reference as the layer writes it. Read `fact status`, which "
         "lists the unverified references of each layer. In the corpus, ask a question whose "
         "answer changes when a closed version is read.",
@@ -992,6 +996,7 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{BY_RULE}::test_another_form_passes_and_is_named_in_each_output",
         f"{ROLES}::test_status_names_the_roles_and_the_references_that_do_not_say_which_rows",
         f"{BY_ROLE}::test_a_rule_that_keeps_the_rows_is_named",
+        f"{BY_ROLE}::test_the_known_limit_a_cte_written_after_the_query_that_names_it",
     ],
     (
         "That a layer means it when it says that every version is read.",

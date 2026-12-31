@@ -43,6 +43,47 @@ class Join:
         return {entity for entity, _ in self.columns}
 
 
+def without_ending(text: str) -> str:
+    """A join without its ending: the first semicolon after which no token but semicolons follows,
+    and the rest of the text (white space and comments). A text of several statements stays as it
+    is, and so does one with nothing before the semicolon, and one in the equality form, where a
+    semicolon with no space before it is a part of a field.
+
+    What is left may look like the equality form. ``parse`` takes the join for an expression all
+    the same, so its filters, its first period and its keys are read as those of one."""
+    if ";" not in text or EQUALITY.match(text):
+        return text
+    try:
+        tokens = sqlglot.tokenize(text)
+    except TokenError:
+        return text  # the parser says why
+    ends = [token.start for token in tokens if token.token_type == TokenType.SEMICOLON]
+    before = len(tokens) - len(ends)
+    if not ends or not before or tokens[before].start != ends[0]:
+        return text
+    return text[: ends[0]].rstrip()
+
+
+def comment_at_end(text: str) -> str:
+    """The ending of a join where it holds a comment, else an empty text."""
+    ending = text[len(without_ending(text)) :].strip()
+    return ending if ending.replace(";", "").strip() else ""
+
+
+def two_fields(conditions: list[exp.Expr]) -> tuple[tuple[str, str], ...] | None:
+    """The (entity, field) of both sides where the conditions are one equality of two fields, a
+    quoted name with its quotes. None for any other, and for one with a comment in it: the
+    equality form holds none."""
+    if len(conditions) != 1 or not isinstance(both := conditions[0], exp.EQ):
+        return None
+    if both.sql() != both.sql(comments=False):
+        return None
+    sides = (both.this, both.expression)
+    if not all(isinstance(side, exp.Column) and side.table for side in sides):
+        return None
+    return tuple((side.args["table"].sql(), side.this.sql()) for side in sides)
+
+
 def parse(text: str, what: str = "join") -> Join:
     """Read a join; raise JoinError when it is neither form. ``what`` names the text in the
     message: a join, a predicate or an expression, all read the same way, but for one thing: a side
@@ -147,7 +188,10 @@ def _argument(col: exp.Column) -> bool:
 
 
 def _tree(text: str, what: str = "join") -> exp.Expr:
-    """The tree of a text; JoinError when it does not tokenize or does not parse."""
+    """The tree of a text, of a join without its ending; JoinError when it does not tokenize or
+    does not parse."""
+    if what == "join":
+        text = without_ending(text)
     try:
         tree = sqlglot.parse_one(text)
     except ParseError as error:

@@ -173,12 +173,12 @@ def _under_collation(node: exp.Expr) -> tuple[exp.Expr, exp.Expr]:
     return node, written
 
 
-def _enclose_join(node: exp.Expr, join: exp.Expr) -> None:
-    """Put parentheses around a join, which is what PostgreSQL gets for ``node``.
+def _parenthesise_pattern(pattern: exp.Expr, join: exp.Expr) -> None:
+    """Put parentheses around a pattern for which PostgreSQL gets a join.
 
     They change what an operator inside takes: in ``x ~ ('a' || j ->> k)`` it would take the joined
     text. So each operand that is not surely one for PostgreSQL gets its own. A match is left to
-    ``_keep_match_whole``."""
+    ``_make_text``."""
     operands = _operands(join)
     while operands:
         operand, written = _under_collation(operands.pop())
@@ -186,62 +186,39 @@ def _enclose_join(node: exp.Expr, join: exp.Expr) -> None:
             operands += _operands(written)
         elif not isinstance(written, (*ONE_OPERAND, *MATCHES)):
             _enclose(operand, exp.Paren())
-    _enclose(node, exp.Paren())
+    _enclose(pattern, exp.Paren())
 
 
-def _keep_match_whole(match: exp.Expr, join: exp.Expr) -> None:
-    """Make a match one operand of the join it stands in. An argument of ``CONCAT`` is taken as a
-    text, so it is cast to one: PostgreSQL has no ``||`` for two truth values. An operand of ``||``
-    gets parentheses only: PostgreSQL also appends a truth value to an array with it."""
-    if isinstance(join, exp.Concat):
-        _enclose(match, exp.Cast(to=exp.DataType.build("text")))
-    else:
-        _enclose(match, exp.Paren())
+def _make_text(match: exp.Expr, join: exp.Expr) -> None:
+    """Make a match one operand of the join it stands in, and the text that the join takes it for.
+
+    PostgreSQL has no ``||`` for two truth values, or for one and a number, and sqlglot writes
+    nested joins in ``CONCAT`` as one chain, so what stands beside the match there is not what the
+    tree has beside it. Beside an ``ARRAY[...]`` it stays a truth value, to be appended."""
+    beside_an_array = any(isinstance(operand, exp.Array) for operand in _operands(join))
+    _enclose(match, exp.Paren() if beside_an_array else exp.Cast(to=exp.DataType.build("text")))
 
 
-def _starts_with_a_match(join: exp.Expr) -> bool:
-    """Whether the first operand of the innermost first ``||`` is a match, so a truth value."""
-    first = join
-    while _is_join(first):
-        join = first
-        first = _under_collation(_operands(join)[0])[1]
-    return isinstance(join, exp.DPipe) and isinstance(first, MATCHES)
-
-
-def _parenthesise_patterns_and_joins(tree: exp.Expr) -> None:
+def _keep_matches_whole(tree: exp.Expr) -> None:
     """For PostgreSQL, keep a ``REGEXP_LIKE`` beside a text join in the order the tree has.
 
     sqlglot writes the call as ``x ~ p``. PostgreSQL gives ``~`` and ``||`` one rank and reads from
-    the left. So a pattern that is a join, and a call that is an operand of a join, are kept whole.
-    ``REGEXP_I_LIKE``, which is ``x ~* p``, has the same rank and gets the same: one may stand in
-    the pattern of the other, and a change of one alone changes what the other takes.
+    the left. So a pattern that is a join gets parentheses, and a call that is an operand of a join
+    is cast to a text. ``COLLATE`` binds tighter than both, so a pattern under it gets its
+    parentheses inside: ``x ~ (a || b) COLLATE c``.
 
-    A call that is a truth value beside a text also needs the grouping that sqlglot drops when it
-    writes ``CONCAT``: ``CONCAT(1, REGEXP_LIKE(x, p) || 'y')`` is ``1 || ((x ~ p) || 'y')``, and a
-    join under ``COLLATE``, which binds tighter than ``||``, is ``(a || b) COLLATE c``. A query with
-    no such call stays as it is."""
-    if tree.find(*MATCHES) is None:
-        return
-    for collation in list(tree.find_all(exp.Collate)):
-        written = _written_as_its_argument(collation.this, "postgres")
-        if _is_join(written):
-            _enclose_join(collation.this, written)
+    ``REGEXP_I_LIKE``, which is ``x ~* p``, has the same rank and gets the same: one may stand in
+    the pattern of the other, and a change of one alone changes what the other takes."""
     for match in list(tree.find_all(*MATCHES)):
-        written = _written_as_its_argument(match.expression, "postgres")
+        pattern, written = _under_collation(match.expression)
         if _is_join(written):
-            _enclose_join(match.expression, written)
+            _parenthesise_pattern(pattern, written)
     for join in list(tree.find_all(exp.DPipe, exp.Concat)):
-        if not _is_join(join):
-            continue
-        after_a_match = False
-        for position, operand in enumerate(_operands(join)):
-            node, written = _under_collation(operand)
-            if isinstance(written, MATCHES):
-                _keep_match_whole(node, join)
-                after_a_match = isinstance(join, exp.DPipe)
-            elif position and _is_join(written):
-                if after_a_match or _starts_with_a_match(written):
-                    _enclose_join(node, written)
+        if _is_join(join):
+            for operand in _operands(join):
+                node, written = _under_collation(operand)
+                if isinstance(written.unnest(), MATCHES):
+                    _make_text(node, join)
 
 
 def render(tree: exp.Expr, dialect: str) -> str:
@@ -250,7 +227,7 @@ def render(tree: exp.Expr, dialect: str) -> str:
         _cast_divided_to_real(tree)
     elif dialect == "postgres":
         tree = tree.copy()
-        _parenthesise_patterns_and_joins(tree)
+        _keep_matches_whole(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

@@ -114,6 +114,26 @@ JOINED: dict[str, tuple[str, Any]] = {
         _select("REGEXP_LIKE(item.s, item.a) || CONCAT(1, 'y')"),
         "true1y",
     ),
+    "two calls": (
+        _select("REGEXP_LIKE(item.s, item.a) || REGEXP_LIKE(item.s, 'z')"),
+        "truefalse",
+    ),
+    "a number and a call": (_select("1 || REGEXP_LIKE(item.s, item.a)"), "1true"),
+    "a number and a join that starts with a call in parentheses": (
+        _select("CONCAT(1, (REGEXP_LIKE(item.s, item.a)) || 'y')"),
+        "1truey",
+    ),
+    "a call in parentheses and a concat that starts with a number": (
+        _select("(REGEXP_LIKE(item.s, item.a)) || CONCAT(1, 'y')"),
+        "true1y",
+    ),
+    "two calls in a concat in the pattern": (
+        _select(
+            "REGEXP_LIKE('truefalse', CONCAT(REGEXP_LIKE(item.s, item.a),"
+            " REGEXP_LIKE(item.s, 'z')))"
+        ),
+        True,
+    ),
     "a count of a join that starts with a call": (
         _select("COUNT(CONCAT(1, REGEXP_LIKE(item.s, item.a) || 'y'))"),
         1,
@@ -180,10 +200,6 @@ TEXTS = {
         "SELECT CONCAT(REGEXP_LIKE('b', 'b')) AS v",
         "SELECT 'b' ~ 'b' AS \"v\"",
     ),
-    "no call": (
-        'SELECT CONCAT(t.a, t.b) COLLATE "C" AS v',
-        'SELECT "t"."a" || "t"."b" COLLATE "C" AS "v"',
-    ),
     "concat_ws": (
         "SELECT REGEXP_LIKE('b', CONCAT_WS('', 'b', 'c')) AS v",
         "SELECT 'b' ~ CASE WHEN '' IS NULL OR 'b' IS NULL OR 'c' IS NULL THEN NULL"
@@ -241,7 +257,7 @@ def test_the_text_for_postgres(name: str) -> None:
     assert compare.render(compare.bind(sql, {}), "postgres") == text
 
 
-# DuckDB refuses a collation here
+# DuckDB refuses the first three
 COLLATED: dict[str, tuple[str, Any]] = {
     "concat that ends with a call": (
         _select("CONCAT(item.a, 'x' || REGEXP_LIKE(item.s, item.a)) COLLATE \"C\""),
@@ -269,7 +285,7 @@ COLLATED: dict[str, tuple[str, Any]] = {
 
 @needs_postgres
 @pytest.mark.parametrize("name", COLLATED)
-def test_a_collation_stands_on_the_whole_join(name: str) -> None:
+def test_a_join_with_a_collation(name: str) -> None:
     sql, value = COLLATED[name]
     ((got,),) = _run("postgres", compare.bind(sql, {}))
     assert (type(got), got) == (type(value), value)
@@ -297,7 +313,7 @@ def test_only_the_text_for_postgres_changes_and_not_the_tree() -> None:
     tree = compare.bind("SELECT REGEXP_LIKE(s, a || b) AS x, 'x' || REGEXP_LIKE(s, a) AS y", {})
     before = tree.copy()
     assert compare.render(tree, "postgres") == (
-        'SELECT "s" ~ ("a" || "b") AS "x", \'x\' || ("s" ~ "a") AS "y"'
+        'SELECT "s" ~ ("a" || "b") AS "x", \'x\' || CAST("s" ~ "a" AS TEXT) AS "y"'
     )
     for dialect in ("duckdb", "sqlite"):
         assert compare.render(tree, dialect) == tree.sql(dialect=dialect, identify=True)

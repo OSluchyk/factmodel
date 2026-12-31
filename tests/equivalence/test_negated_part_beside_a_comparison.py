@@ -110,6 +110,13 @@ NEGATED: dict[str, tuple[str, Any, Any, Any]] = {
         False,
     ),
     "in a text join": (_select(f"CONCAT('x', {NOT_IN} = item.flag)"), "x1", "xtrue", "xtrue"),
+    "beside another not": (_select(f"item.off = NOT {NOT_IN} < item.off"), 0, False, False),
+    "on the right in a text join": (
+        _select(f"CONCAT('a', item.flag = {NOT_IN}, 'b')"),
+        "a1b",
+        "atrueb",
+        "atrueb",
+    ),
     "in a text join beside <=>": (
         _select(f"CONCAT('a', {NOT_IN} = item.flag <=> item.off, 'b')"),
         "a0b",
@@ -277,6 +284,26 @@ def test_the_tree_stays(name: str, engine: str) -> None:
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb", "postgres"])
 def test_a_chain_without_a_negated_part_keeps_its_text(engine: str) -> None:
     tree = compare.bind(_select("item.i = item.j = item.off"), {})
+    assert compare.render(tree, engine) == tree.sql(dialect=engine, identify=True)
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb", "postgres"])
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "CONCAT('ok=', item.flag = NOT item.off)",
+        "CONCAT('a', TRUE = NOT EXISTS (SELECT 1))",
+        "CONCAT('a', item.flag = NOT (item.flag AND item.off))",
+        "CONCAT('a', item.flag = NOT item.s LIKE 'a%')",
+        "CONCAT('a', item.j IS NOT NULL = item.flag)",
+        "'7' NOT LIKE '8' < NOT EXISTS (SELECT 1)",
+        "item.flag = NOT item.off = item.off",
+        "NOT item.j IN (0, 1) < item.off",
+        "item.s LIKE 'a%' = item.flag AND item.j NOT IN (0, 1)",
+    ],
+)
+def test_another_not_keeps_its_text(expression: str, engine: str) -> None:
+    tree = compare.bind(_select(expression), {})
     assert compare.render(tree, engine) == tree.sql(dialect=engine, identify=True)
 
 

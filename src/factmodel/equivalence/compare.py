@@ -115,6 +115,8 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
 
 COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 COMPARED = (*COMPARISONS, exp.NullSafeEQ, exp.NullSafeNEQ)
+# What sqlglot writes with a NOT in front when it is negated. ``x NOT LIKE p`` keeps its NOT inside.
+NEGATED_IN_FRONT = (exp.In, exp.Between, exp.Glob, exp.SimilarTo, exp.RegexpLike)
 # An operand that no operator beside it can split, and a quantifier, which takes no parentheses.
 ONE_OPERAND = (
     exp.Column,
@@ -179,6 +181,9 @@ def _parenthesise_negated_operands(tree: exp.Expr, chains: bool) -> None:
     In ``[x NOT IN (1) = y FOR x IN z]`` sqlglot hangs the FOR on ``y``, inside the condition, so
     no parentheses are right there and the text stays as it is."""
     for part in list(tree.find_all(exp.Not)):
+        negated = part.this.this if isinstance(part.this, exp.Escape) else part.this
+        if not isinstance(negated, NEGATED_IN_FRONT):  # another NOT keeps its text
+            continue
         if not isinstance(part.parent, COMPARISONS):  # also one that got its parentheses before
             continue
         top: exp.Expr = part.parent

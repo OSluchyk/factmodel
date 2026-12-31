@@ -116,6 +116,12 @@ NEGATED: dict[str, tuple[str, Any, Any, Any]] = {
         "afalseb",
         "afalseb",
     ),
+    "in a condition in nvl2": (
+        _select(f"NVL2(({NOT_IN} = item.flag) NOT IN (TRUE), 1, 2)"),
+        1,
+        1,
+        1,
+    ),
     "behind a not in nvl2": (_select(f"NVL2(NOT {NOT_IN} < item.off, 1, 2)"), 1, 1, 1),
     # the neutral dialect compares the quantifier with the negated part, which no engine can do
     "after a quantifier": (
@@ -163,6 +169,19 @@ CONTROLS: dict[str, tuple[str, Any, Any, Any]] = {
         {"a": True},
         REFUSED,
     ),
+    "as a pattern": (_select(f"REGEXP_LIKE('1', {NOT_IN} = item.flag)"), 1, REFUSED, REFUSED),
+    "in a list comprehension": (
+        _select("[x NOT IN (1) = item.flag FOR x IN [1, 5]]"),
+        REFUSED,
+        [False, True],
+        REFUSED,
+    ),
+    "like with an escape": (
+        _select(f"({NOT_IN} = item.flag) IS NULL OR item.s LIKE 'a%' ESCAPE '!'"),
+        1,
+        True,
+        True,
+    ),
     "in a named argument": (
         _select(f"MAKE_INTERVAL(days => CAST({NOT_IN} = item.flag AS INTEGER)) = INTERVAL '1 day'"),
         REFUSED,
@@ -175,7 +194,7 @@ ALL = NEGATED | CONTROLS
 
 
 def _regexp(pattern: str, value: str) -> int:
-    return int(re.search(pattern, value) is not None)
+    return int(re.search(str(pattern), value) is not None)
 
 
 def _value(connection: Any, engine: str, query: str, refusal: type[Exception]) -> Any:

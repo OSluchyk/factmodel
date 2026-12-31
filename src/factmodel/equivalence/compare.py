@@ -114,7 +114,8 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
 
 
 COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
-# An operand that no operator beside it can split, and a quantifier, which takes no parentheses.
+COMPARED = (*COMPARISONS, exp.NullSafeEQ, exp.NullSafeNEQ)
+# An operand that no operator beside it can split, and what takes no parentheses.
 ONE_OPERAND = (
     exp.Column,
     exp.Literal,
@@ -125,9 +126,16 @@ ONE_OPERAND = (
     exp.Tuple,
     exp.Any,
     exp.All,
+    exp.Comprehension,
 )
-# What a comparison is a part of while it is still inside one condition.
-PARTS_OF_A_CONDITION = (exp.And, exp.Or, exp.Not, exp.NullSafeEQ, exp.NullSafeNEQ, exp.Paren)
+
+
+def _in_condition(node: exp.Expr | None) -> bool:
+    """Whether a node is an operator or parentheses of a condition: not an operand, and not a
+    function such as ``REGEXP_LIKE``, each argument of which is a condition of its own."""
+    if isinstance(node, exp.And | exp.Or | exp.Not | exp.Paren | exp.Escape):
+        return True
+    return isinstance(node, exp.Predicate) and not isinstance(node, exp.Func)
 
 
 def _parenthesise(node: exp.Expr) -> None:
@@ -147,35 +155,40 @@ def _parenthesise_negated_operands(tree: exp.Expr, chains: bool) -> None:
     The NOT in front also held together what follows it, so parentheses around the negated part
     alone would give a third reading: SQLite reads ``(NOT x IN (1)) = y LIKE z`` as
     ``((NOT x IN (1)) = y) LIKE z``, and in ``CONCAT('a', x NOT IN (1) = y)``, which is written with
-    ``||``, it would join the text to the negated part. So the other operands get parentheses too,
-    also those of a comparison behind a NOT there, and so does the whole condition around them.
+    ``||``, it would join the text to the negated part. So every operand of a comparison in the
+    condition that holds such a part gets parentheses, and so does the condition as a whole.
 
     With ``chains``, so does a comparison that is an operand of a comparison. DuckDB and PostgreSQL
     refuse ``a = b = c``, and ``a = NOT x IN (1) = c`` runs there only because the NOT takes the
     second comparison with it. SQLite reads such a chain as the tree is, and a long one with
-    parentheses is too deep for some versions of it."""
+    parentheses is too deep for some versions of it.
+
+    In ``[x NOT IN (1) = y FOR x IN z]`` sqlglot hangs the FOR on ``y``, so there nothing that
+    ends with ``y`` can have parentheses."""
     for part in list(tree.find_all(exp.Not)):
-        top = part.parent
-        if not isinstance(top, COMPARISONS):  # also a part that got its parentheses with another
+        if not isinstance(part.parent, COMPARISONS):  # also one that got its parentheses before
             continue
-        while isinstance(top.parent, COMPARISONS):
+        top: exp.Expr = part.parent
+        while top.parent is not None and _in_condition(top.parent):
             top = top.parent
-        chain = [top]
-        while chain:
-            comparison = chain.pop()
-            for operand in (comparison.this, comparison.expression):
-                behind = operand
-                while isinstance(behind, exp.Not):
-                    behind = behind.this
-                if isinstance(behind, COMPARISONS):
-                    chain.append(behind)
-                if isinstance(operand, COMPARISONS) and not chains:
-                    continue
-                if not isinstance(operand, ONE_OPERAND):
-                    _parenthesise(operand)
-        while isinstance(top.parent, PARTS_OF_A_CONDITION):
-            top = top.parent
-        if top.parent is not None and not isinstance(top, exp.Paren):
+        rest: list[exp.Expr] = [top]
+        operands: list[exp.Expr] = []
+        comparisons: list[exp.Expr] = []
+        while rest:
+            node = rest.pop()
+            children = list(node.iter_expressions())
+            rest += [child for child in children if _in_condition(child)]
+            if isinstance(node, COMPARED):
+                comparisons += [child for child in children if isinstance(child, COMPARISONS)]
+                operands += [child for child in children if not isinstance(child, COMPARISONS)]
+        looped = any(isinstance(operand, exp.Comprehension) for operand in operands)
+        for operand in operands:
+            if not isinstance(operand, ONE_OPERAND):
+                _parenthesise(operand)
+        if chains and not looped:
+            for comparison in comparisons:
+                _parenthesise(comparison)
+        if not looped and top.parent is not None and not isinstance(top, exp.Paren):
             _parenthesise(top)
 
 

@@ -1,0 +1,3 @@
+- **The dbt export gives no measure, dimension or entity a name that dbt refuses as an SQL word.** dbt refuses 26 words, such as `select`, `on` and `left`, as such a name, and with one of them it refuses the whole file. The export wrote the name as it stands and said nothing. Now it writes another name with a note, as it already does for `day` or a name of one letter: the measure `select` becomes `measure_select`, the field `left` of `genre` becomes the dimension `genre_left`, and the entity `on` becomes `entity_on`. A metric keeps its name, because dbt takes such a word there.
+
+  What changes for a model that exists: nothing for a file that dbt accepted. A layer with one of these names gets a file with the new names and one note for each.

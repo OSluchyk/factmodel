@@ -78,6 +78,13 @@ Column = tuple[str, str]  # (entity ID, field, or the expression of a key of sev
 ALLOWED = re.compile(r"[a-z]((?!__)[a-z0-9_])*[a-z0-9]")
 GRANULARITIES = "nanosecond microsecond millisecond second minute hour day week month quarter year"
 RESERVED = {*GRANULARITIES.split(), "metric_time", "mf_internal_uuid"}
+# The SQL words dbt refuses as the name of a measure, a dimension or an entity, not of a metric
+# (metricflow-semantic-interfaces, validations/reserved_keywords.py)
+WORDS = (
+    "and as create distinct for from full having in inner into is join left like natural not null "
+    "on or right select union using where with"
+)
+SQL_WORDS = {*WORDS.split()}
 NO_ALIAS = "a table in its subquery has no alias, and here dbt needs one"
 # 1 in double precision on PostgreSQL, and a whole number of the smallest type on DuckDB (see
 # _with_fractions)
@@ -123,11 +130,13 @@ def _settle(
     elements: list[dict[str, Any]], prefix: str, what: str, taken: dict[str, str], out: Export
 ) -> None:
     """Rename each element whose name dbt does not allow or something else has, with a note.
+    A metric may have an SQL word as its name.
     ``taken`` holds what has each name, and takes the names of the elements."""
     refused = []
+    words = set() if what == "a metric" else SQL_WORDS
     for element in elements:
         name = element["name"]
-        if name in taken or not _allowed(name):
+        if name in taken or name in words or not _allowed(name):
             refused.append((element, taken.get(name)))
         else:
             taken[name] = what

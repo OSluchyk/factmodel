@@ -6,6 +6,7 @@ Each file goes through ``dbt parse``.
 """
 
 from collections.abc import Callable
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,19 @@ def _reads(data: dict[str, Any], *fields: str) -> None:
     """A concept on each field, so that the export writes a dimension for it."""
     for i, field in enumerate(fields):
         data["concepts"].append({"id": f"read_{i}", "meaning": "A field.", "field": field})
+
+
+def _calendar(entity: str) -> Edit:
+    """A new entity with the fields of ``genre``."""
+
+    def edit(data: dict[str, Any]) -> None:
+        text = (ROOT / "examples/chinook/physical/entities/genre.yaml").read_text(encoding="utf-8")
+        data.update(yaml.safe_load(text.replace("genre.", f"{entity}.")))
+        data.update(id=entity, physical_name="Calendar")
+        data["evidence"] = ["ev-genre-catalog"]
+        del data["records"]
+
+    return edit
 
 
 def _models(result: Export) -> dict[str, dict[str, Any]]:
@@ -224,6 +238,80 @@ def test_an_entity_takes_no_name_dbt_refuses(entity: str, name: str, tmp_path: P
     )
     names = {"invoice_line", "invoice", "track", "genre", entity}
     dbt_parse(result, sorted(names), tmp_path)
+
+
+def test_the_sql_words_are_those_of_dbt() -> None:
+    package = "metricflow_semantic_interfaces.validations.reserved_keywords"
+    assert {w.upper() for w in dbt.SQL_WORDS} == {*import_module(package).RESERVED_KEYWORDS}
+
+
+def test_no_measure_dimension_or_entity_has_an_sql_word_as_its_name(tmp_path: Path) -> None:
+    """dbt takes such a word as the name of a metric. A word is matched whole."""
+    words = sorted(dbt.SQL_WORDS)
+    near, measures = ["user", "left_side"], ["order", "nulls"]
+    upper = {"select": "Select", "on": "ON"}
+    fields = [upper.get(w, w) for w in words]
+
+    def track(data: dict[str, Any]) -> None:
+        to = {"to": "on", "cardinality": "many_to_one"}
+        join = {"key": "by-id", "join": "track.GenreId = on.GenreId"}
+        data["relationships"].append(_link(data, "to-genre") | to | join)
+
+    def layer(data: dict[str, Any]) -> None:
+        _reads(data, *(f"genre.{f}" for f in [*fields, *near]), "on.Name")
+        data["concepts"].append({"id": "rock", "meaning": "Rock.", "predicate": 'genre."left" = 1'})
+        (genre,) = [e for e in data["entities"] if e["entity"] == "genre"]
+        genre["default_filters"] = ["rock"]
+        data["entities"].append({"entity": "on", "current_row_rule": None})
+        data["joins"].append("track.by-id")
+        (line,) = [m for m in data["measures"] if m["id"] == "revenue"]
+        data["measures"] += [line | {"id": i} for i in [*words, *measures]]
+        grain = {"entity": "genre", "fields": ["GenreId"]}
+        count = {"expression": "genre.GenreId", "aggregation": "count", "grain": grain}
+        data["measures"].append(line | count | {"id": "genres"})
+
+    model = _copy(
+        tmp_path,
+        "chinook",
+        genre=_with(*fields, *near),
+        on=_calendar("on"),
+        track=track,
+        layer=layer,
+    )
+    result = dbt.export(model, LAYERS["chinook"])
+    dimensions = _dimensions(result, "genre")
+    renamed = {("categorical", f): f"genre_{w}" for f, w in zip(fields, words, strict=True)}
+    assert dimensions.items() >= (renamed | {("categorical", n): n for n in near}).items()
+    metrics = _metrics(result)
+    given = {n: metrics[n]["type_params"]["measure"] for n in [*words, *measures]}
+    assert given == {w: f"measure_{w}" for w in words} | {n: n for n in measures}
+    assert metrics["genres"]["filter"] == "{{ Dimension('genre__genre_left') }} = 1"
+    assert _ends(result, "chinook")["entity_on"] == {"entity_on": ("primary", "GenreId")}
+    assert _ends(result, "chinook")["track"]["entity_on"] == ("foreign", "GenreId")
+    because = "because dbt does not allow that name"
+    assert [w for w in result.warnings if because in w] == sorted(
+        [f"{w}, a measure: written as measure_{w}, {because}" for w in words]
+        + [f"{w}, a dimension of genre: written as genre_{w}, {because}" for w in words]
+        + [f"on, an entity: written as entity_on, {because}"]
+    )
+    dbt_parse(result, ["genre", "invoice", "invoice_line", "on", "track"], tmp_path)
+
+
+def test_an_entity_named_metric_has_no_dimension_with_an_sql_word_as_its_name(
+    tmp_path: Path,
+) -> None:
+    """Only a metric may have such a name, not a dimension of an entity called ``metric``."""
+
+    def entity(data: dict[str, Any]) -> None:
+        _calendar("metric")(data)
+        data["fields"].append(_field("select"))
+
+    def layer(data: dict[str, Any]) -> None:
+        _reads(data, "metric.select")
+        data["entities"].append({"entity": "metric", "current_row_rule": None})
+
+    result = dbt.export(_copy(tmp_path, "chinook", metric=entity, layer=layer), LAYERS["chinook"])
+    assert _dimensions(result, "metric") == {("categorical", "select"): "metric_select"}
 
 
 def test_a_join_takes_no_name_dbt_refuses(tmp_path: Path) -> None:

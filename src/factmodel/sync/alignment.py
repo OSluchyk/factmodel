@@ -251,23 +251,28 @@ def align(root: Path, a_id: str, b_id: str, patterns: Mapping[str, str] | None =
     entity models; by default the model's own, ``unmodelled_objects`` in its root file."""
     if a_id == b_id:
         raise AlignmentError(f"--against names the source itself, {a_id!r}")
-    pair: list[Snapshot] = []
+    read: list[tuple[Path, Snapshot]] = []
     for source_id in (a_id, b_id):
         paths = snapshots(root, source_id)
         if not paths:
             raise AlignmentError(f"no snapshot for source {source_id!r}; run fact snapshot first")
         try:
-            snap = _snapshot(paths[-1])
+            read.append((paths[-1], _snapshot(paths[-1])))
         except repo.RepoError as error:
             raise AlignmentError(str(error)) from error
-        _names(snap, paths[-1].name)
+    for path, snap in read:
+        try:
+            repo.check_snapshot_name(path, snap)
+        except repo.RepoError as error:
+            raise AlignmentError(str(error)) from error
+    for path, snap in read:
+        _names(snap, path.name)
         if snap.pin is None:
             raise AlignmentError(
-                f"the snapshot {paths[-1].name} has no pin, so what it read cannot be named; "
+                f"the snapshot {path.name} has no pin, so what it read cannot be named; "
                 "take it again with fact snapshot"
             )
-        pair.append(snap)
-    a, b = pair
+    a, b = (snap for _, snap in read)
     loaded = inspect_model(root)
     if loaded.issues:
         first = loaded.issues[0]

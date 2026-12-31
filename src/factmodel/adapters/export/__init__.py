@@ -2,13 +2,24 @@
 
 The owner runs the SQL that ``fact export-sql`` prints and saves each result in one folder,
 one file per view (``TABLES.csv``, ``COLUMNS.json``, ...; CSV with a header row, or JSON as an
-array of objects; column names as the standard names them, in any case). The default folder
-is ``sources/exports/<source-id>/``; ``fact snapshot --from-export`` names another.
+array of objects; column names as the standard names them, in any case). A file is UTF-8, with
+or without a byte order mark. The default folder is ``sources/exports/<source-id>/``;
+``fact snapshot --from-export`` names another.
 
 Standard views read by every flavour: ``TABLES``, ``COLUMNS`` (required), ``TABLE_CONSTRAINTS``,
 ``KEY_COLUMN_USAGE``, ``REFERENTIAL_CONSTRAINTS``. A flavour (``flavours/<engine>.py``) reads
 extra files its engine has; engines without a flavour use ``generic``. Whether a key is enforced
 is the engine's value: the views do not say whether it was switched off (D-028).
+
+The files may carry a catalog column (``table_catalog``, ``constraint_catalog``), and the
+printed queries of every flavour but BigQuery select it. A snapshot names an object without its
+catalog, so the read keeps one. The catalogs of an export are those that ``TABLES`` and
+``COLUMNS`` name in the schema that is read; the key views are not asked, as an engine may
+write another name there. A location such as ``db.s`` names the catalog ``db``: rows of the
+other catalogs are left out, and an export that holds other catalogs only stops the read. When
+the location names no catalog, two catalogs stop the read. Files without the column are read as
+one catalog. The BigQuery flavour does not look at the catalog: its queries name the project
+and the dataset.
 
 The ``table_type`` of a ``TABLES`` row, in any letter case, gives the object type:
 
@@ -23,6 +34,8 @@ Any other kind stops the read. So does a temporary table (``TEMPORARY TABLE``, `
 TEMPORARY``): it belongs to a session, not to the catalog. Export again from a session that has
 no temporary table. Or take its row out of ``TABLES``, with its rows in the other views and the
 foreign keys to it: a key left there can name a table the snapshot does not hold, or a wrong one.
+DuckDB lists temporary objects under a catalog of their own, ``temp``: beside a table of the same
+schema they are a second catalog, and a location that names that of the table leaves them out.
 
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
@@ -36,7 +49,9 @@ snapshot does not hold are found first, so a key lost with such a column is list
 """
 
 import csv
+import io
 import json
+from codecs import BOM_UTF8
 from collections.abc import Mapping
 from importlib import import_module
 from pathlib import Path
@@ -63,6 +78,7 @@ STANDARD_VIEWS = (
     "REFERENTIAL_CONSTRAINTS",
 )
 REQUIRED_VIEWS = ("TABLES", "COLUMNS")
+CATALOG_COLUMNS = ("table_catalog", "constraint_catalog")
 # extensions: the foreign keys the views list that the snapshot does not hold
 KEYS_NOT_READ = "keys_not_read"
 OBJECT_TYPES = {
@@ -98,8 +114,16 @@ def flavour(engine: str | None) -> ModuleType:
     return import_module("factmodel.adapters.export.flavours.generic")
 
 
+def _text(path: Path) -> str:
+    """The text of a view file: UTF-8, with or without a byte order mark. Left in place, the mark
+    would be part of the name of the first CSV column. Opened with the codec ``utf-8-sig``, a file
+    that holds only a part of the mark would read as an empty one."""
+    return path.read_bytes().removeprefix(BOM_UTF8).decode("utf-8")
+
+
 def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
-    """Read the views present in ``folder``; keys of every row are lowercased."""
+    """Read the views present in ``folder``, each a CSV or JSON file in UTF-8, with or without a
+    byte order mark; keys of every row are lowercased."""
     if not folder.is_dir():
         raise AdapterError(f"export folder {folder} does not exist")
     files = {p.stem.upper(): p for p in folder.iterdir() if p.suffix.lower() in (".csv", ".json")}
@@ -109,12 +133,11 @@ def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
         if path is None:
             continue
         if path.suffix.lower() == ".json":
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(_text(path))
             if not isinstance(data, list):
                 raise AdapterError(f"{path}: expected a JSON array of rows")
         else:
-            with path.open(newline="", encoding="utf-8") as handle:
-                data = list(csv.DictReader(handle))
+            data = list(csv.DictReader(io.StringIO(_text(path), newline="")))
         rows[view] = [{str(k).lower(): v for k, v in row.items()} for row in data]
     missing = [view for view in REQUIRED_VIEWS if view not in rows]
     if missing:
@@ -134,6 +157,47 @@ def schema_of(source: Source) -> str | None:
     """The schema a source reads, the last part of its location: ``s`` of ``db.s``; None without a
     location. The read keeps its rows, and the queries that filter on a schema ask for it."""
     return source.location.split(".")[-1] if source.location else None
+
+
+def catalog_of(source: Source) -> str | None:
+    """The catalog a location names, the part before the schema: ``db`` of ``db.s`` and of
+    ``a.db.s``; None when it has one part, or when one of its last two parts is empty."""
+    parts = (source.location or "").split(".")[-2:]
+    return parts[0] if len(parts) == 2 and all(parts) else None
+
+
+def _one_catalog(rows: Rows, source: Source) -> Rows:
+    """The rows of the catalog that the location names, of rows already cut to the schema that
+    is read. Rows of other catalogs only stop with one line, and so do two catalogs when the
+    location names none, also when no name repeats: keys are paired by schema and name."""
+    catalog = catalog_of(source)
+    held = {
+        str(row["table_catalog"])
+        for view in REQUIRED_VIEWS
+        for row in rows[view]
+        if row.get("table_catalog") not in (None, "")
+    }
+    names = ", ".join(repr(name) for name in sorted(held))
+    if catalog is None:
+        if len(held) > 1:
+            raise AdapterError(
+                f"the export holds {len(held)} catalogs ({names}); a snapshot names an object "
+                "without its catalog, so a source reads one catalog: set location to "
+                "<catalog>.<schema>"
+            )
+        return rows
+    if held and catalog not in held:
+        raise AdapterError(
+            f"location {source.location!r} names the catalog {catalog!r}, and the export holds "
+            f"the schema {schema_of(source)!r} of {names} only: set location to "
+            "<catalog>.<schema> as the export has them"
+        )
+    # a key row that names no catalog of the export says nothing (ClickHouse writes ``def``)
+    others = held - {catalog}
+    return {
+        view: [r for r in items if _schema(r, *CATALOG_COLUMNS) not in others]
+        for view, items in rows.items()
+    }
 
 
 def _schema_filter(rows: Rows, schema: str | None) -> Rows:
@@ -167,8 +231,8 @@ def standard_fields(columns: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _schema(row: dict[str, Any], *keys: str) -> str | None:
-    """The schema a row names under the first of ``keys`` it holds; None when an export has
-    no schema column."""
+    """The schema, or the catalog, a row names under the first of ``keys`` it holds; None when
+    an export has no such column."""
     return next((str(row[k]) for k in keys if row.get(k) not in (None, "")), None)
 
 
@@ -278,6 +342,8 @@ def build(
     engine = source.engine or "generic"
     module = flavour_module or flavour(source.engine)
     rows = _schema_filter(rows, schema_of(source))
+    if module.READS_CATALOG:
+        rows = _one_catalog(rows, source)
     enforced = module.enforced(engine)
     one_schema_each(rows["TABLES"], "set location to the schema to read")
     objects = []
@@ -338,6 +404,7 @@ class ExportAdapter:
         """The SQL the owner runs to produce the export, one query per view."""
         module = flavour(source.engine)
         queries: Mapping[str, str] = module.export_queries(source)
+        catalog = catalog_of(source) if module.READS_CATALOG else None
         lines = [
             f"-- Export for source {source.id} (engine {source.engine or 'generic'}).",
             "-- Run each query and save its result in one folder as <VIEW>.csv (with a header",
@@ -345,34 +412,51 @@ class ExportAdapter:
             f"--   fact snapshot --source {source.id} --from-export <folder>",
             "",
         ]
+        if catalog:
+            # quoted as Python does, so a name with a line break stays on the comment line
+            lines.insert(1, f"-- Run the queries in a session that reads the catalog {catalog!r}.")
         for view, sql in queries.items():
             lines += [f"-- {view}", sql.rstrip(";") + ";", ""]
         return "\n".join(lines)
 
 
-def standard_queries(prefix: str, schema: str | None) -> dict[str, str]:
+def standard_queries(prefix: str, schema: str | None, catalog: str | None = None) -> dict[str, str]:
     """Standard INFORMATION_SCHEMA queries; ``prefix`` qualifies the schema where needed.
     No filter only when ``schema`` is None: an empty one, of a location such as ``db.``, asks for
-    no schema."""
-    where = f" WHERE table_schema = '{schema}'" if schema is not None else ""
-    cwhere = f" WHERE constraint_schema = '{schema}'" if schema is not None else ""
+    no schema. The catalog is a column, not a prefix: DuckDB and MySQL refuse a catalog in front
+    of the view, and PostgreSQL refuses another database there. The key views are asked for
+    ``constraint_catalog``: MySQL has no ``table_catalog`` in ``TABLE_CONSTRAINTS``."""
+
+    def where(catalog_column: str, schema_column: str) -> str:
+        asked = {catalog_column: catalog, schema_column: schema}
+        terms = [f"{column} = '{name}'" for column, name in asked.items() if name is not None]
+        return f" WHERE {' AND '.join(terms)}" if terms else ""
+
+    tables = where("table_catalog", "table_schema")
+    keys = where("constraint_catalog", "table_schema")
+    references = where("constraint_catalog", "constraint_schema")
     return {
-        "TABLES": f"SELECT table_schema, table_name, table_type FROM {prefix}TABLES{where}",
+        "TABLES": (
+            "SELECT table_catalog, table_schema, table_name, table_type "
+            f"FROM {prefix}TABLES{tables}"
+        ),
         "COLUMNS": (
-            "SELECT table_schema, table_name, column_name, ordinal_position, is_nullable, "
-            f"data_type FROM {prefix}COLUMNS{where}"
+            "SELECT table_catalog, table_schema, table_name, column_name, ordinal_position, "
+            f"is_nullable, data_type FROM {prefix}COLUMNS{tables}"
         ),
         "TABLE_CONSTRAINTS": (
-            "SELECT table_schema, table_name, constraint_name, constraint_type "
-            f"FROM {prefix}TABLE_CONSTRAINTS{where}"
+            "SELECT constraint_catalog, table_schema, table_name, constraint_name, constraint_type "
+            f"FROM {prefix}TABLE_CONSTRAINTS{keys}"
         ),
         "KEY_COLUMN_USAGE": (
-            "SELECT table_schema, table_name, constraint_name, column_name, ordinal_position, "
-            f"position_in_unique_constraint FROM {prefix}KEY_COLUMN_USAGE{where}"
+            "SELECT constraint_catalog, table_schema, table_name, constraint_name, column_name, "
+            "ordinal_position, position_in_unique_constraint "
+            f"FROM {prefix}KEY_COLUMN_USAGE{keys}"
         ),
         "REFERENTIAL_CONSTRAINTS": (
-            "SELECT constraint_schema, constraint_name, unique_constraint_schema, "
-            f"unique_constraint_name FROM {prefix}REFERENTIAL_CONSTRAINTS{cwhere}"
+            "SELECT constraint_catalog, constraint_schema, constraint_name, "
+            "unique_constraint_schema, unique_constraint_name "
+            f"FROM {prefix}REFERENTIAL_CONSTRAINTS{references}"
         ),
     }
 

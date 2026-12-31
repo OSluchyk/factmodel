@@ -63,15 +63,26 @@ def _round_trip(src: Source, folder: Path) -> dict[str, list[str]]:
 
 @pytest.mark.parametrize("engine", PREFIX)
 @pytest.mark.parametrize(
-    ("location", "schema"),
-    [("s", "s"), ("db.s", "s"), ("a.db.s", "s"), ("db.Sales_1", "Sales_1")],
+    ("location", "catalog", "schema"),
+    [
+        ("s", None, "s"),
+        ("db.s", "db", "s"),
+        ("a.db.s", "db", "s"),
+        ("db.Sales_1", "db", "Sales_1"),
+    ],
 )
-def test_each_query_filters_on_the_last_part(engine: str, location: str, schema: str) -> None:
+def test_each_query_filters_on_the_last_part(
+    engine: str, location: str, catalog: str | None, schema: str
+) -> None:
     queries = _queries(_source(engine, location))
     assert list(queries) == VIEWS
     for view, query in queries.items():
         column = "constraint_schema" if view == "REFERENTIAL_CONSTRAINTS" else "table_schema"
-        assert query.split(" FROM ")[1] == f"{PREFIX[engine]}{view} WHERE {column} = '{schema}';"
+        named = "table_catalog" if view in ("TABLES", "COLUMNS") else "constraint_catalog"
+        where = f"{named} = '{catalog}' AND " if catalog else ""
+        assert query.split(" FROM ")[1] == (
+            f"{PREFIX[engine]}{view} WHERE {where}{column} = '{schema}';"
+        )
     assert ("udt_name" in queries["COLUMNS"]) == (engine == "postgres")
 
 
@@ -122,5 +133,8 @@ def test_the_command_prints_the_schema_alone(tmp_path: Path) -> None:
     )
     result = CliRunner().invoke(app, ["export-sql", "--root", str(tmp_path), "--source", "lake"])
     assert result.exit_code == 0, result.output
-    assert "INFORMATION_SCHEMA.TABLES WHERE table_schema = 's';" in result.output
+    assert (
+        "INFORMATION_SCHEMA.TABLES WHERE table_catalog = 'db' AND table_schema = 's';"
+        in result.output
+    )
     assert "'db.s'" not in result.output

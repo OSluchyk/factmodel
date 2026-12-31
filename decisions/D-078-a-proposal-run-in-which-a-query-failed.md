@@ -31,5 +31,5 @@ On a copy of the Chinook example with the snapshot kept and the table `PlaylistT
 
 ## Evidence
 
-- `tests/propose/test_run_where_some_queries_fail.py`: each command with a failed query, without an earlier draft, over one, and over the same one; a connection lost in the middle; drafts that do not read; a draft that cannot be read or written; a wrong `--key`, refused before the first query.
+- `tests/propose/test_run_where_some_queries_fail.py`: each command with a failed query, without an earlier draft and over the same one; a connection lost in the middle; drafts that do not read; a draft that cannot be read or written; a wrong `--key`, refused before the first query. `tests/propose/test_run_where_every_query_fails.py`: each command with a failed query over the draft of a whole run.
 - On the copy of the Chinook example above: exit 1 for both commands, with `stats-playlist_track`, and with `rows-playlist_track` and `named-playlist_track-track_id`, on standard error. After a new snapshot, 341 queries and exit 0.

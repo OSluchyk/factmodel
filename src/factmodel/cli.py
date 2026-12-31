@@ -333,17 +333,15 @@ def export_sql(
     typer.echo(ExportAdapter().export_sql(source))
 
 
-def _of_source(source: Source, snap: Snapshot) -> Snapshot:
-    """The read as a snapshot of the source it was asked for. The schema lets an adapter leave
-    ``source`` out; a read that names another source belongs to the history of neither."""
-    if snap.source is None:
-        return snap.model_copy(update={"source": source.id})
-    if snap.source != source.id:
+def _not_of_another_source(source_id: str, adapter: str, snap: Snapshot) -> None:
+    """Refuse a read that names another source than the one it was asked for: it belongs to the
+    history of neither. The schema lets an adapter leave ``source`` out; such a read names none
+    and is not refused here."""
+    if snap.source is not None and snap.source != source_id:
         raise AdapterError(
-            f"source {source.id!r}: the adapter {source.adapter!r} gave a snapshot of the source "
+            f"source {source_id!r}: the adapter {adapter!r} gave a snapshot of the source "
             f"{snap.source!r}; nothing is written"
         )
-    return snap
 
 
 UNREAD_SHOWN = 10  # places of statements not read that the refusal of an empty read names
@@ -397,7 +395,7 @@ def snapshot_command(
             adapter = registry.get(source.adapter)
             ddl = type(adapter) is GitAdapter
             snap = adapter.snapshot(source, root.resolve())
-        snap = _of_source(source, snap)
+            _not_of_another_source(source_id, source.adapter, snap)
         if date is not None:
             snap = with_date(snap, date)
         _holds_an_object(source.id, snap, ddl)
@@ -420,17 +418,14 @@ def snapshot_command(
     count = len(snap.objects)
     objects = f"{count} object" if count == 1 else f"{count} objects"
     typer.echo(f"{'wrote' if changed else 'unchanged'} {rel} ({objects})")
-    # the schema lets an adapter give any value here, and only a list is counted; in the JSON
-    # form, where a tuple of a Python adapter is the list that the file holds
-    held = snap.model_dump(mode="json", include={"extensions"}).get("extensions") or {}
-    lists = {key: value for key, value in held.items() if isinstance(value, list)}
-    kept = lists.get(PARSER_TYPES)
+    extensions = snap.extensions or {}
+    kept = extensions.get(PARSER_TYPES) or []
     if kept:
         typer.echo(
             f"{len(kept)} {'column keeps' if len(kept) == 1 else 'columns keep'} the parser's "
             f"type text (extensions.{PARSER_TYPES})"
         )
-    unread = lists.get(NOT_READ)
+    unread = extensions.get(NOT_READ) or []
     if unread:
         # a table or view that gave no object, a change to a table's columns, or a key the
         # snapshot cannot hold
@@ -438,7 +433,7 @@ def snapshot_command(
             f"{len(unread)} {'statement' if len(unread) == 1 else 'statements'} the snapshot "
             f"does not hold (extensions.{NOT_READ})"
         )
-    lost = lists.get(KEYS_NOT_READ)
+    lost = extensions.get(KEYS_NOT_READ) or []
     if lost:
         # a foreign key name used twice in one schema with two targets, or a key whose target
         # columns are not found
@@ -446,21 +441,21 @@ def snapshot_command(
             f"{len(lost)} foreign {'key' if len(lost) == 1 else 'keys'} the snapshot does not "
             f"hold (extensions.{KEYS_NOT_READ})"
         )
-    partly = lists.get(IN_PART)
+    partly = extensions.get(IN_PART) or []
     if partly:
         # a column cut to what sqlglot reads, or a table that lost an item or was read by items
         typer.echo(
             f"{len(partly)} {'table or column' if len(partly) == 1 else 'tables and columns'} "
             f"read in part (extensions.{IN_PART})"
         )
-    unknown = lists.get(NOT_KNOWN)
+    unknown = extensions.get(NOT_KNOWN) or []
     if unknown:
         # a type no file creates and sqlglot does not know: the class `other` says nothing
         typer.echo(
             f"{len(unknown)} {'column' if len(unknown) == 1 else 'columns'} of a type no file "
             f"creates and sqlglot does not know (extensions.{NOT_KNOWN})"
         )
-    schemas = lists.get(SCHEMAS)
+    schemas = extensions.get(SCHEMAS) or []
     if schemas:
         # a name stands without its schema, so the objects of all of them are read as of one
         typer.echo(f"{len(schemas)} schemas read as one (extensions.{SCHEMAS})")
@@ -477,8 +472,7 @@ def draft_command(
     """Turn a snapshot into entity drafts under drafts/ (never physical/)."""
     _source(root, source_id)
     try:
-        path = snapshot or repo.latest_snapshot(root, source_id)
-        snap = repo.read_snapshot(path)
+        snap = repo.snapshot_to_use(root, source_id, snapshot)
         drafts = to_facts(snap)
         changed = repo.write_drafts(root, drafts)
     except (ValueError, repo.RepoError) as error:
@@ -1319,8 +1313,7 @@ def _propose_setup(
         raise typer.Exit(2)
     source = _source(root, source_id)
     try:
-        path = snapshot or repo.latest_snapshot(root, source_id)
-        snap = repo.read_snapshot(path)
+        snap = repo.snapshot_to_use(root, source_id, snapshot)
         url = sql_adapter.connection(source)
         dialect = dialect_for(source.engine, source.dialect)
     except (AdapterError, repo.RepoError, ValueError) as error:

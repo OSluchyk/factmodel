@@ -23,9 +23,8 @@ Rules for `snapshot`:
 - Fill `type_class` on every field with `factmodel.adapters.types.type_class(type_text)` (D-013), unless your engine needs a mapping of its own.
 - Write a list of values as the type and the class of its element, with `repeated: true`: `tags TEXT[]` is `type: TEXT`, `type_class: text`, `repeated: true`. Keep the class `array`, without `repeated`, for a list whose element the engine does not tell (D-040).
 - Set `enforced` on constraints from `factmodel.adapters.base.enforces_foreign_keys(engine)`, which reads the vocabulary. Do not decide it in code. An adapter whose source says that a key was not checked writes `false` for that key (D-028).
-- Give the snapshot a pin. Warehouses use `warehouse_pin(engine, target, taken_on)`, which is `<engine>:<target>@<YYYY-MM-DD>`.
-- Set `source` to the ID of the source you were given (`source.id`), or leave it out: `fact snapshot` then writes the ID given with `--source`. A snapshot that names another source is refused with exit code 1, and nothing is written.
-- Write what a reader has to know about the read as lists under the keys of `extensions` that `fact snapshot` reports: `types_from_parser`, `statements_not_read`, `keys_not_read`, `read_in_part`, `types_not_known` and `schemas_read_as_one` (`spec/VOCABULARY.md`, Snapshot). Unless it refuses the read, the command prints one line with the length of each of these lists that is not empty. A number, a text or a map gets no line.
+- Give the snapshot a pin. Warehouses use `warehouse_pin(engine, target, taken_on)`, which is `<engine>:<target>@<YYYY-MM-DD>`. A pin that ends in `@<YYYY-MM-DD>` holds the date of `taken_on` there; with another date, `fact draft`, `fact propose` and `fact sync` stop when they use the file that `fact snapshot` wrote (`spec/VOCABULARY.md`, section 12).
+- Set `source` to the ID of the source you were given (`source.id`). `fact snapshot` refuses a snapshot that names another source with exit code 1, and writes nothing.
 - Take secrets only from the environment variable the source names in `dsn_env`. Never write them to the snapshot, a log or an error message.
 - Raise `factmodel.adapters.base.AdapterError` with a plain message when the source cannot be read as configured.
 

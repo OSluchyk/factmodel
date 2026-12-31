@@ -1,16 +1,12 @@
-"""`fact snapshot` with an adapter of another package (docs/adapters/packaging.md): the schema
-lets a response leave `source` out and hold any value under `extensions`, so the command names
-the snapshot by the source it was asked for, refuses the read of another source, and counts
-only lists."""
+"""`fact snapshot` with an adapter of another package (docs/adapters/packaging.md) whose response
+names another source than the one asked: it is refused, and nothing is written."""
 
-import itertools
 import shutil
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import model_serializer
 from typer.testing import CliRunner
 
 from factmodel.adapters import registry
@@ -24,20 +20,6 @@ FILE = f"sources/snapshots/chinook-sqlite@{DAY}.yaml"
 WROTE = f"wrote {FILE} (1 object)"
 OLD_PIN = "sqlite:chinook@2026-10-23"
 NEW_PIN = f"sqlite:chinook@{DAY}"
-# each key the command reports, with its line for a list of two entries
-LINES = {
-    "types_from_parser": "2 columns keep the parser's type text (extensions.types_from_parser)",
-    "statements_not_read": (
-        "2 statements the snapshot does not hold (extensions.statements_not_read)"
-    ),
-    "keys_not_read": "2 foreign keys the snapshot does not hold (extensions.keys_not_read)",
-    "read_in_part": "2 tables and columns read in part (extensions.read_in_part)",
-    "types_not_known": (
-        "2 columns of a type no file creates and sqlglot does not know (extensions.types_not_known)"
-    ),
-    "schemas_read_as_one": "2 schemas read as one (extensions.schemas_read_as_one)",
-}
-NO_LISTS: list[Any] = [3, 1.5, True, "abc", {"a": 1, "b": 2}]
 
 runner = CliRunner()
 RESPONSE: dict[str, Any] = {}
@@ -108,136 +90,55 @@ def _files(root: Path) -> dict[str, bytes]:
     }
 
 
-@pytest.mark.parametrize("response", [{}, {"source": None}], ids=["left out", "null"])
-def test_a_read_that_names_no_source_is_of_the_source_asked(
-    root: Path, monkeypatch: pytest.MonkeyPatch, response: dict[str, Any]
-) -> None:
-    before = _files(root)
-    assert _snapshot(root, monkeypatch, **response) == (0, [WROTE], [])
-    assert set(_files(root)) - set(before) == {FILE}
-    assert load(root / FILE).data["source"] == "chinook-sqlite"
-    assert _pin(root) == NEW_PIN
-    unchanged = WROTE.replace("wrote", "unchanged")
-    assert _snapshot(root, monkeypatch, **response) == (0, [unchanged], [])
-    # the same read with its source named is the same file
-    assert _snapshot(root, monkeypatch, source="chinook-sqlite") == (0, [unchanged], [])
+OWN = {"source": "chinook-sqlite"}
 
 
 @pytest.mark.parametrize("args", [[], ["--date", "2026-12-29"]], ids=["", "date"])
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"source": "chinook-pg"},
+        {"source": "not-registered"},
+        {"source": "chinook-pg", "pin": None},
+        {"source": "chinook-pg", "objects": []},
+        {"source": "chinook-pg", "extensions": {"statements_not_read": ["a"]}},
+    ],
+    ids=["registered", "not registered", "no pin", "no object", "a list"],
+)
 def test_a_read_of_another_source_is_refused(
-    root: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+    root: Path, monkeypatch: pytest.MonkeyPatch, response: dict[str, Any], args: list[str]
 ) -> None:
     before = _files(root)
-    code, out, err = _snapshot(root, monkeypatch, *args, source="chinook-pg")
+    code, out, err = _snapshot(root, monkeypatch, *args, **response)
     assert (code, out) == (1, [])
     assert err == [
         "source 'chinook-sqlite': the adapter 'testad' gave a snapshot of the source "
-        "'chinook-pg'; nothing is written"
+        f"{response['source']!r}; nothing is written"
     ]
     assert _files(root) == before
 
 
-@pytest.mark.parametrize(("key", "value"), list(itertools.product(LINES, NO_LISTS)), ids=repr)
-def test_a_value_that_is_no_list_is_not_counted(
-    root: Path, monkeypatch: pytest.MonkeyPatch, key: str, value: Any
-) -> None:
-    response = {"source": "chinook-sqlite", "extensions": {key: value}}
-    assert _snapshot(root, monkeypatch, **response) == (0, [WROTE], [])
-    held = load(root / FILE).data["extensions"]
-    assert held == {key: value} and type(held[key]) is type(value)
-    assert _pin(root) == NEW_PIN
-
-
-@pytest.mark.parametrize("key", LINES)
-def test_a_list_beside_values_that_are_none_is_counted(
-    root: Path, monkeypatch: pytest.MonkeyPatch, key: str
-) -> None:
-    others = dict(zip([k for k in LINES if k != key], NO_LISTS, strict=True))
-    response = {"source": "chinook-sqlite", "extensions": {**others, key: ["a", "b"]}}
-    assert _snapshot(root, monkeypatch, **response) == (0, [WROTE, LINES[key]], [])
-
-
-def test_every_list_has_its_line(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    response = {"source": "chinook-sqlite", "extensions": {key: ["a", "b"] for key in LINES}}
-    assert _snapshot(root, monkeypatch, **response) == (0, [WROTE, *LINES.values()], [])
-
-
-@pytest.mark.parametrize("value", [("a", "b"), {"a", "b"}], ids=["tuple", "set"])
-def test_what_the_file_holds_as_a_list_is_counted(
-    root: Path, monkeypatch: pytest.MonkeyPatch, value: Any
-) -> None:
-    response = {"source": "chinook-sqlite", "extensions": {"read_in_part": value}}
-    assert _snapshot(root, monkeypatch, **response) == (0, [WROTE, LINES["read_in_part"]], [])
-    assert sorted(load(root / FILE).data["extensions"]["read_in_part"]) == ["a", "b"]
-
-
-# texts of one line, of several, and with separators of lines and paragraphs
-TEXTS = ["a b", "a\nb\n", "a\r\nb", "a\u2028b", "a\u2029b", "a\tb", "3", "- a", "\u0416 \U0001f600"]
-
-
-@pytest.mark.parametrize("value", TEXTS, ids=ascii)
-def test_a_text_reads_back_as_the_adapter_gave_it(
-    root: Path, monkeypatch: pytest.MonkeyPatch, value: str
-) -> None:
-    response = {"source": "chinook-sqlite", "extensions": {"statements_not_read": value}}
-    assert _snapshot(root, monkeypatch, **response) == (0, [WROTE], [])
-    assert load(root / FILE).data["extensions"] == {"statements_not_read": value}
-    assert _pin(root) == NEW_PIN
-
-
-@pytest.mark.parametrize(
-    ("value", "folded"),
-    [
-        ("a\x85b", "a b"),
-        (
-            "CREATE TABLE report_" + "x" * 36 + "\tAS SELECT 1",
-            "CREATE TABLE report_" + "x" * 36 + "\t AS SELECT 1",
-        ),
-        ("CREATE TABLE " + "x" * 41 + "  AS SELECT 1", "CREATE TABLE " + "x" * 41 + " AS SELECT 1"),
-    ],
-    ids=["next line", "tab where the line is broken", "two spaces where the line is broken"],
-)
-def test_a_text_that_the_yaml_writer_folds_is_not_counted(
-    root: Path, monkeypatch: pytest.MonkeyPatch, value: str, folded: str
-) -> None:
-    """The writer of the YAML files folds some texts, such as these, so they may read back
-    changed; the changelog and the packaging page promise nothing about it. The
-    read is written, without a line, and the other values of this response are as given."""
-    extensions = {"statements_not_read": value, "read_in_part": ["a", "b"], "other": "a b"}
-    response = {"source": "chinook-sqlite", "extensions": extensions}
-    assert _snapshot(root, monkeypatch, **response) == (0, [WROTE, LINES["read_in_part"]], [])
-    held = load(root / FILE).data["extensions"]
-    assert held["statements_not_read"] in (value, folded)
-    assert {**held, "statements_not_read": value} == extensions
-    assert _pin(root) == NEW_PIN
-
-
-def test_an_empty_read_of_another_source_names_both(
-    root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_read_of_the_source_asked_is_written(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     before = _files(root)
-    code, out, err = _snapshot(root, monkeypatch, source="chinook-pg", objects=[])
-    assert (code, out, len(err)) == (1, [], 1)
-    assert "'chinook-sqlite'" in err[0] and "'chinook-pg'" in err[0]
-    assert _files(root) == before
+    assert _snapshot(root, monkeypatch, **OWN) == (0, [WROTE], [])
+    assert set(_files(root)) - set(before) == {FILE}
+    assert load(root / FILE).data["source"] == "chinook-sqlite"
+    assert _pin(root) == NEW_PIN
 
 
-class _Compact(Snapshot):
-    """A response of a class whose dump leaves out the keys that hold nothing."""
-
-    @model_serializer(mode="wrap")
-    def _filled(self, handler: Any) -> dict[str, Any]:
-        return {key: value for key, value in handler(self).items() if value is not None}
-
-
-def test_a_response_whose_dump_has_no_extensions(
+def test_after_a_refusal_the_corrected_read_is_the_first_of_the_day(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plain = _Adapter.snapshot
+    assert _snapshot(root, monkeypatch, source="chinook-pg")[0] == 1
+    assert _snapshot(root, monkeypatch, **OWN) == (0, [WROTE], [])
+    unchanged = WROTE.replace("wrote", "unchanged")
+    assert _snapshot(root, monkeypatch, source="chinook-pg")[0] == 1
+    assert _snapshot(root, monkeypatch, **OWN) == (0, [unchanged], [])
 
-    def compact(self: _Adapter, source: Any, model_root: Path) -> Snapshot:
-        return _Compact.model_validate(plain(self, source, model_root).model_dump(by_alias=True))
 
-    monkeypatch.setattr(_Adapter, "snapshot", compact)
-    assert _snapshot(root, monkeypatch) == (0, [WROTE], [])
-    assert load(root / FILE).data["source"] == "chinook-sqlite"
+def test_a_read_that_names_no_source_is_not_refused(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, _, err = _snapshot(root, monkeypatch)
+    assert (code, err) == (0, [])
+    assert _pin(root) == NEW_PIN

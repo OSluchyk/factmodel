@@ -422,6 +422,52 @@ def test_an_error_of_other_code_during_the_load_passes_through(
     assert caught.value is stop
 
 
+def _raising_in_the_library(stop: Exception, times: int) -> Callable[..., None]:
+    """A function whose code counts as the library's own, as for an error that Python or another
+    thread raises there. It raises ``times`` times."""
+    held: dict[str, Any] = {"__name__": "ruamel.yaml.constructor", "left": [stop] * times}
+    exec("def stops(*args, **kwargs):\n    if left:\n        raise left.pop()\n", held)
+    stops: Callable[..., None] = held["stops"]
+    return stops
+
+
+@pytest.mark.parametrize(
+    "stop", [MemoryError(), OSError("no file"), ImportError("no module")], ids=repr
+)
+def test_a_lack_of_the_system_in_the_code_of_the_library_passes_through(
+    stop: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stops = _raising_in_the_library(stop, times=2)
+    monkeypatch.setattr(RoundTripConstructor, "construct_mapping", stops)
+    with pytest.raises(type(stop)) as caught:
+        loads("a: 1\n", "m.yaml")
+    assert caught.value is stop
+
+
+def test_an_error_that_the_same_text_does_not_give_again_passes_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Such as the stop that another thread sends: it has no code of its own to be known by."""
+    stop = RuntimeError("time budget exceeded")
+    stops = _raising_in_the_library(stop, times=1)
+    monkeypatch.setattr(RoundTripConstructor, "construct_mapping", stops)
+    with pytest.raises(RuntimeError) as caught:
+        loads("a: 1\n", "m.yaml")
+    assert caught.value is stop
+
+
+def test_other_code_that_fails_in_a_load_of_its_own_is_no_yaml_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def other(*args: object, **kwargs: object) -> None:
+        monkeypatch.undo()
+        YAML(typ="rt", pure=True).load("limit: !!bool x\n")
+
+    monkeypatch.setattr(RoundTripConstructor, "construct_mapping", other)
+    with pytest.raises(KeyError):
+        loads("a: 1\n", "m.yaml")
+
+
 def test_a_plug_in_of_the_library_that_is_missing_is_no_yaml_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

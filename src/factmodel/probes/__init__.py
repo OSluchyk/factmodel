@@ -22,6 +22,7 @@ from factmodel import vocabulary
 from factmodel.core.drafts import slug
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
+from factmodel.model.sql_text import sql_of
 from factmodel.model.types import Entity, EvidenceRecord, Layer, Probe, Source
 from factmodel.probes import build
 from factmodel.probes.rule import RuleError, name_of_the_table
@@ -178,7 +179,7 @@ def _doc(
     if kind in vocabulary.load()["volatile_probe_kind"]:
         doc["volatile"] = True  # re-run by a maintenance pack (fact probe generate --set volatile)
     doc["dialect"] = dialect
-    doc["sql"] = query.sql(dialect=dialect, identify=True)
+    doc["sql"] = sql_of(query, dialect, identify=True)
     if nested:
         others = [d for d in known_dialects() if d not in nested_dialects()]
         doc["unsupported_on_dialect"] = others
@@ -630,7 +631,7 @@ def render(probe: Probe, dialect: str) -> str | None:
     if dialect in (probe.unsupported_on_dialect or []):
         return None
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)
-    return tree.sql(dialect=dialect, identify=True)
+    return sql_of(tree, dialect, identify=True)
 
 
 FINGERPRINT_PREFIX = "sha256:"
@@ -658,7 +659,7 @@ def fingerprint(probe: Probe) -> str:
 @lru_cache(maxsize=4096)
 def _neutral(sql: str, dialect: str) -> str:
     try:
-        return sqlglot.parse_one(sql, read=dialect).sql(identify=True)
+        return sql_of(sqlglot.parse_one(sql, read=dialect), identify=True)
     except (sqlglot.errors.SqlglotError, ValueError):
         return " ".join(sql.split())
 

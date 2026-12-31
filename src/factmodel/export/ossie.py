@@ -38,6 +38,7 @@ from factmodel.core import fan_out, roles
 from factmodel.export import Export, ExportError, layer_of, source_dialect, status_of
 from factmodel.model import joins
 from factmodel.model.loader import Model
+from factmodel.model.sql_text import sql_of
 from factmodel.model.types import Layer, LayerEntity
 from factmodel.repo import dump_yaml
 
@@ -116,11 +117,11 @@ def _render(tree: exp.Expr, dialects: list[str], spec: Spec) -> list[dict[str, s
     out: dict[str, str] = {}
     for dialect in dialects:
         if spec.dialects is None:
-            out.setdefault(dialect, tree.sql(dialect=dialect))
+            out.setdefault(dialect, sql_of(tree, dialect))
         elif dialect in spec.dialects:
-            out.setdefault(spec.dialects[dialect], tree.sql(dialect=dialect))
+            out.setdefault(spec.dialects[dialect], sql_of(tree, dialect))
         else:
-            out.setdefault("ANSI_SQL", tree.sql())
+            out.setdefault("ANSI_SQL", sql_of(tree))
     return [{"dialect": name, "expression": sql} for name, sql in out.items()]
 
 

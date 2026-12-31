@@ -15,6 +15,7 @@ from factmodel.core import roles
 from factmodel.core.status import effective_status
 from factmodel.model import uses
 from factmodel.model.loader import Model
+from factmodel.model.sql_text import sql_of
 from factmodel.model.types import Layer
 
 
@@ -56,7 +57,7 @@ def unqualified(expression: str | exp.Expr, dialect: str | None = None) -> str:
     tree = sqlglot.maybe_parse(expression)
     for col in tree.find_all(exp.Column):
         col.set("table", None)
-    return tree.sql(dialect=dialect)
+    return sql_of(tree, dialect)
 
 
 def status_of(model: Model, entity_id: str) -> str:

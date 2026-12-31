@@ -349,6 +349,12 @@ ID = "visit.person_id = person.person_id"
             f"{ID} AND (person.valid_to IS NULL OR person.state = 'XX')",
             True,
         ),
+        # a negated part before a comparison keeps its text under the name of the role
+        (
+            f"{RULE} AND state NOT IN ('XX') >= (1 = 1)",
+            f"{ID} AND person.valid_to IS NULL AND person.state NOT IN ('XX') >= (1 = 1)",
+            True,
+        ),
         # a condition that the rows of the dbt model do not hold already
         (RULE, f"{ID} AND person.valid_to IS NULL AND visit.day >= person.valid_from", False),
         (RULE, f"{ID} AND person.state IS NULL", False),

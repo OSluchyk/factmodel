@@ -56,6 +56,7 @@ from factmodel.export import (
 )
 from factmodel.model import joins
 from factmodel.model.loader import Model
+from factmodel.model.sql_text import sql_of
 from factmodel.model.types import Concept, Entity, Keys, Layer, Measure, Relationship
 from factmodel.probes import build, intake
 from factmodel.repo import dump_yaml
@@ -1060,7 +1061,7 @@ def _made(
         sides = [build.column(end, field) for end, field in parsed.columns]
         equal = zip(sides[::2], sides[1::2], strict=True)
         condition = exp.and_(*(exp.EQ(this=a, expression=b) for a, b in equal))
-    on = condition.sql(dialect, identify=True)
+    on = sql_of(condition, dialect, identify=True)
     if JINJA.search(value + on):
         raise _Refused(f"{ref} picks its rows, and dbt would read its braces as Jinja")
     key, fields = f"key_of_{_name(source.id)}", {f.name.lower() for f in entity.fields}
@@ -1397,7 +1398,7 @@ def _call(node: exp.Expr) -> str:
     node = node.copy()
     for column in node.find_all(exp.Column):
         column.set("table", None)
-    return node.sql(comments=False)
+    return sql_of(node, comments=False)
 
 
 def _computed(measure: Measure) -> exp.Expr:
@@ -1411,7 +1412,7 @@ def _computed(measure: Measure) -> exp.Expr:
 
 def _no_measure(node: exp.Expr, entity: Entity) -> str:
     """Why no measure of the entity gives an aggregate, and what to write instead."""
-    aggregate = node.sql(comments=False)
+    aggregate = sql_of(node, comments=False)
     if node.find(exp.Star) or not node.find(exp.Column):
         key = next((f for f in entity.keys.primary if "." not in f), "<field of the key>")
         return (
@@ -1456,7 +1457,7 @@ def _over_metrics(
     used: list[exp.Column] = []
 
     def metric(node: exp.Expr) -> str:
-        aggregate = node.sql(comments=False)
+        aggregate = sql_of(node, comments=False)
         same = known.get(_call(node), [])
         if not same:
             raise _Refused(_no_measure(node, entity))
@@ -1504,7 +1505,7 @@ def _over_metrics(
                 "metric gives one number for many rows; write it inside an aggregate, as in "
                 f"MAX({column.sql()}), and add a measure for that aggregate"
             )
-    return _with_fractions(formula).sql(), list(dict.fromkeys(m.name for m in used))
+    return sql_of(_with_fractions(formula)), list(dict.fromkeys(m.name for m in used))
 
 
 def _derived(

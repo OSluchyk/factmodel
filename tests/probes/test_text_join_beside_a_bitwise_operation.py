@@ -51,6 +51,9 @@ OPERAND = {
     "right of the equality": "target.c = CONCAT(item.a, item.n & 3)",
     "number before a concat": "item.n || CONCAT(item.n & 3, item.a) = CONCAT('2', target.c)",
     "in a regular expression": "REGEXP_LIKE(target.c, CONCAT('^', item.a, item.n & 3, '$'))",
+    "first in a regular expression": "REGEXP_LIKE(target.c, CONCAT(item.n & 3, item.a, '$'))",
+    "arithmetic in a concat of one argument": "CONCAT(item.a, item.m - CONCAT(item.n + 1) & 7)"
+    " = target.c",
     "beside a range": "CONCAT(item.a, item.n & 3) = target.c AND item.m >= target.id",
     "on the target side": "CONCAT(target.c, target.id & 3) = CONCAT(item.a, item.n)",
 }
@@ -90,6 +93,14 @@ AFTER = {
         "CONCAT(item.a, item.n & 3, item.m & item.a || item.n) = target.c",
         "item.a || (item.n & 3) || ((item.m & item.a) || item.n) = target.c",
     ),
+    "in a date function": (
+        "DATE_ADD(CONCAT(item.a, item.n & 3), INTERVAL 1 DAY) = target.c",
+        "DATE_ADD((item.a || (item.n & 3)), INTERVAL 1 DAY) = target.c",
+    ),
+    "under a sign": (
+        "-CONCAT(item.n & 3, item.n) = target.id",
+        "-((item.n & 3) || item.n) = target.id",
+    ),
     # the argument of the CONCAT and the CONCAT itself both need them
     "a concat with a bitwise argument": (
         "item.n | CONCAT(item.n, item.m & 3) = target.c",
@@ -127,6 +138,11 @@ KEPT: dict[str, tuple[str, str, dict[str, int] | None]] = {
     "in a function": (
         "item.a || ABS(item.n & 3) = target.c",
         '"s"."a" || ABS("s"."n" & 3) = "t"."c"',
+        ONE,
+    ),
+    "concat on the right of a bitwise operator": (
+        "item.n & CONCAT(item.n, item.a) = target.c",
+        '"s"."n" & "s"."n" || "s"."a" = "t"."c"',
         ONE,
     ),
     "in concat_ws": (
@@ -238,10 +254,15 @@ def _counted(engine: tuple[str, Run], probe: Probe) -> dict[str, Any] | str:
 def test_a_bitwise_operand_of_a_text_join_is_one_operand(
     engine: tuple[str, Run], case: str, stored: str
 ) -> None:
+    match, fan = ONE, KEYS
+    if case in ("beside a range", "in a regular expression"):
+        fan = FROM_SOURCE
+    elif case == "first in a regular expression":  # 2A$ is in 2A and in A2A
+        match = {**ONE, "orphans_right": 10}
+        fan = {"max_fan_out": 2, "rows_read": 1, "repeated_rows": 1}
     probes = _probes(OPERAND[case], stored)
-    assert _counted(engine, probes[MATCH]) == ONE
-    from_source = case in ("beside a range", "in a regular expression")
-    assert _counted(engine, probes[FAN]) == (FROM_SOURCE if from_source else KEYS)
+    assert _counted(engine, probes[MATCH]) == match
+    assert _counted(engine, probes[FAN]) == fan
 
 
 @pytest.mark.parametrize("stored", STORED)
@@ -381,3 +402,12 @@ def test_a_rollup_reads_its_measure_the_same_way(engine: tuple[str, Run], stored
     got = _counted(engine, Probe.model_validate(doc))
     assert isinstance(got, dict)
     assert (got["parents_compared"], got["exact"], got["beyond"]) == (1, 1, 0)
+
+
+@pytest.mark.parametrize("stored", STORED)
+def test_a_subscript_reads_the_whole_text_join(engine: tuple[str, Run], stored: str) -> None:
+    """DuckDB takes a character of the text; PostgreSQL has no subscript for one."""
+    probe = _probes("CONCAT(item.a, item.n & 3)[1] = target.c", stored)[MATCH]
+    assert '("s"."a" || ("s"."n" & 3))[1]' in probe.sql
+    if engine[0] == "duckdb":
+        assert _counted(engine, probe) == ONE

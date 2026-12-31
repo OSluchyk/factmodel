@@ -356,9 +356,9 @@ def _of_a_role(join: str) -> str | None:
             id="F41-a-line-comment-before-the-ending",
         ),
         pytest.param(
-            "item.id = target.id AND item.j NOT IN (0) < target.lim;",
-            "near.id = far.id AND near.j NOT IN (0) < far.lim;",
-            id="F41-a-semicolon-at-the-end",
+            "item.id = target.id AND item.j NOT IN (0) < target.lim; ;",
+            "near.id = far.id AND near.j NOT IN (0) < far.lim",
+            id="F41-semicolons-at-the-end",
         ),
         pytest.param(  # with no space in front it would be read as the equality form
             """item.id = target.id AND"item".j/**/NOT/**/IN('0.5') = target.lim""",
@@ -367,7 +367,7 @@ def _of_a_role(join: str) -> str | None:
         ),
         pytest.param(
             "item.j/**/NOT/**/IN('0.5') = target.lim ;",
-            "near.j/**/NOT/**/IN('0.5') = far.lim ;",
+            " near.j/**/NOT/**/IN('0.5') = far.lim",
             id="F41-like-the-equality-form-with-an-ending",
         ),
         pytest.param(  # the quotes alone part the entity from the word before it

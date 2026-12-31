@@ -36,6 +36,7 @@ VALUES: dict[str, tuple[str, Any]] = {
     "p12": ("REGEXP_REPLACE('ab', 'b', 'x') || " + A + "2{0})", "axabxbxb"),
     "p13": ("CASE WHEN " + A + "2{0}) = 'abxbxb' THEN 1 ELSE 0 END", 1),
     "p14": ("REGEXP_REPLACE(t.s, t.p, t.r, t.n{0})", "abxbxb"),
+    "a smallint": (A + "CAST(2 AS SMALLINT){0})", "abxbxb"),
     "one in another": ("REGEXP_REPLACE(" + A + "2{0}), 'b', 'y', 3{0})", "abxyxy"),
 }
 # PostgreSQL refuses these positions; a text there is a position too, never a flag
@@ -46,6 +47,7 @@ REFUSED: dict[str, str] = {
     "r4": A + "'i'{0})",
     "r5": A + "'g'{0})",
     "r6": A + "t.f{0})",
+    "a bigint": A + "CAST(2 AS BIGINT){0})",
 }
 # these were right before, and stay so: the expression, the engine, its text there, the value
 B = "REGEXP_REPLACE('aBaBAb', 'a', 'x', "

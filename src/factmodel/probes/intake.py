@@ -53,7 +53,7 @@ from sqlglot.errors import SqlglotError
 
 from factmodel import vocabulary
 from factmodel.io.yaml_strict import loads
-from factmodel.io.yaml_write import TextEmitter
+from factmodel.io.yaml_write import TextEmitter, in_place
 from factmodel.model.loader import Model, inspect_model, whole_model
 from factmodel.model.types import EvidenceRecord, Probe
 from factmodel.probes import fingerprint, metrics, on_counted_data, results_of
@@ -337,10 +337,7 @@ def in_range(probe: Probe, measurement: dict[str, float | int]) -> bool | None:
 
 
 def yaml_rt() -> YAML:
-    yaml = YAML(typ="rt")
-    yaml.preserve_quotes = True
-    yaml.width = 4096  # keep the author's line breaks; never re-wrap text
-    return yaml
+    return in_place(preserve_quotes=True)
 
 
 def _dump(doc: Any, yaml: YAML | None = None, wide: bool = False) -> str:

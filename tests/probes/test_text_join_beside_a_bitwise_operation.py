@@ -118,6 +118,14 @@ AFTER = {
         "-CONCAT(item.n & 3, item.n) = target.id",
         "-((item.n & 3) || item.n) = target.id",
     ),
+    "after a bitwise operator": (
+        "item.n & CONCAT(item.n & 3, item.a) = target.c",
+        "item.n & ((item.n & 3) || item.a) = target.c",
+    ),
+    "after arithmetic with a concat": (
+        "item.n + CONCAT(item.n & 3, item.a) = target.c",
+        "item.n + ((item.n & 3) || item.a) = target.c",
+    ),
     # the argument of the CONCAT and the CONCAT itself both need them
     "a concat with a bitwise argument": (
         "item.n | CONCAT(item.n, item.m & 3) = target.c",
@@ -430,6 +438,11 @@ def test_a_rollup_reads_its_measure_the_same_way(engine: tuple[str, Run], stored
             '("t"."c", "s"."n" & 3 || "s"."a")',
         ),
         (
+            "duckdb",
+            "STR_SPLIT(target.c, '')[CONCAT(item.n & 3, item.m)] = item.a",
+            '["s"."n" & 3 || "s"."m"]',
+        ),
+        (
             "sqlite",
             "DATETIME(CONCAT(item.n & 3, item.a)) = target.c",
             'DATETIME("s"."n" & 3 || "s"."a")',
@@ -456,9 +469,11 @@ def test_a_text_join_with_a_time_zone_is_one_operand() -> None:
     [
         'item.a || CONCAT(item.n & 3, item.a) COLLATE "C" = target.c',
         "item.a || CONCAT(item.n & 3, item.a)[2] = target.c",
+        "item.a OPERATOR(pg_catalog.||) CONCAT(item.n & 3, item.a) = target.c",
+        "item.a || CONCAT(item.n & 3, item.a) <-> 'x' = target.c",
         "NOW() AT TIME ZONE CONCAT(item.n & 3, item.a) = target.c",
     ],
-    ids=["collate", "subscript", "time zone"],
+    ids=["collate", "subscript", "named operator", "distance", "time zone"],
 )
 def test_an_operator_around_the_concat_does_not_hide_what_stands_before(text_join: str) -> None:
     sql = _probes(text_join, "postgres")[MATCH].sql

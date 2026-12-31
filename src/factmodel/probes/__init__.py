@@ -145,9 +145,6 @@ def _expression_queries(
 # DuckDB binds these tighter than ``||``; it has no ``^`` and gets the function XOR
 _BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift)
 _BITS = (*_BITWISE, exp.BitwiseXor)
-_ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod)
-# what the text of a join writes with no comma or parenthesis around its operands
-_OPERATORS = (*_BITS, *_ARITHMETIC, exp.Collate, exp.AtTimeZone, exp.Bracket)
 
 
 def _is_concat(node: exp.Expr | None) -> bool:
@@ -177,6 +174,16 @@ def _compares(node: exp.Expr | None) -> bool:
     return isinstance(node, exp.Connector | exp.Not)
 
 
+def _is_operator(node: exp.Expr | None) -> bool:
+    """Whether the text of a join writes the node with no comma, parenthesis or comparison around
+    its first operand."""
+    if isinstance(node, exp.Collate | exp.IntDiv | exp.AtTimeZone | exp.Bracket):
+        return True
+    named = isinstance(node, exp.Kwarg | exp.PropertyEQ | exp.Escape)  # name => value, ESCAPE
+    other = named or _compares(node) or isinstance(node, exp.Func)
+    return isinstance(node, exp.Binary) and not other
+
+
 def _is_first(node: exp.Expr) -> bool:
     """Whether the node is the first operand of the text join or the operator it stands in."""
     outer = _outer(node)
@@ -188,12 +195,12 @@ def _is_first(node: exp.Expr) -> bool:
 def _follows(node: exp.Expr) -> bool:
     """Whether an operand or a sign stands before the node in the text of the join, with no
     parenthesis, comma or comparison between them. A function has them around its arguments,
-    also one that an engine writes as an operator (``REGEXP_LIKE``)."""
+    also one that an engine writes as an operator (``REGEXP_LIKE``); ``MOD`` is read as ``%``."""
     while True:
         parent = _outer(node).parent
         if isinstance(parent, exp.Neg | exp.BitwiseNot):
             return True
-        if not (_is_text_join(parent) or isinstance(parent, _OPERATORS)):
+        if not (_is_text_join(parent) or _is_operator(parent)):
             return False
         if not _is_first(node):
             return not isinstance(parent, exp.Bracket)
@@ -222,8 +229,9 @@ def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
     ``CONCAT``) and the operations in them when it holds one of two forms that lose their neutral
     reading without them, for a dialect that writes ``CONCAT`` as ``||``:
 
-    - a bitwise operation that is an operand of a text join and does not begin the text,
-      ``CONCAT(a, b & c)``: PostgreSQL reads the operators from the left and takes it apart;
+    - a bitwise operation that is an operand of a text join and begins neither the text nor the
+      argument of a function, ``CONCAT(a, b & c)``: PostgreSQL reads the operators from the left
+      and takes it apart;
     - ``&``, ``|``, ``<<`` or ``>>`` whose left operand is a text join, ``a || b & c``: DuckDB
       binds them tighter than ``||`` and takes the text join apart.
 

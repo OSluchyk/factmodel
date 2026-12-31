@@ -90,6 +90,34 @@ def value_query(theirs: exp.Expr) -> exp.Select:
     return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
 
 
+COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
+# What gives a truth value and is written with an operator or a keyword, such as ``b IN (1)``.
+TRUTH_VALUES = (exp.Predicate, exp.Escape, exp.Not, exp.Connector)
+
+
+def _parenthesise_compared_truth_values(tree: exp.Expr) -> None:
+    """For SQLite, put parentheses around a truth value that is an operand of a comparison.
+
+    The tree says ``a = (b IN (1))`` and sqlglot writes ``a = b IN (1)``. In the neutral dialect IN,
+    BETWEEN, LIKE, GLOB and ILIKE bind tighter than a comparison. SQLite gives them the rank of
+    ``=``, read from the left, and binds ``<`` tighter, so it reads ``(a = b) IN (1)``.
+
+    Every truth value counts, not only those five: sqlglot writes ``(a NOT IN (1)) < (b LIKE c)`` as
+    ``NOT a IN (1) < b LIKE c``, and with parentheses on one side only it has a third reading. The
+    one argument of a function counts too, because sqlglot writes some functions, such as
+    ``GREATEST``, as that argument alone; where it writes the function, they change nothing."""
+    for node in list(tree.find_all(*COMPARISONS, exp.Func)):
+        operands = list(node.iter_expressions())
+        if not isinstance(node, COMPARISONS) and len(operands) != 1:
+            continue
+        for operand in operands:
+            if isinstance(operand, TRUTH_VALUES):
+                # the operand itself and not a copy: a comparison inside it is still to come
+                paren = exp.Paren()
+                operand.replace(paren)
+                paren.set("this", operand)
+
+
 # Types that sqlglot reads as types with a fraction and writes for SQLite by a name SQLite does not
 # know. The three left out are written as REAL.
 NOT_REAL_ON_SQLITE = exp.DataType.REAL_TYPES - {
@@ -116,6 +144,7 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
 def render(tree: exp.Expr, dialect: str) -> str:
     if dialect == "sqlite":
         tree = tree.copy()
+        _parenthesise_compared_truth_values(tree)
         _cast_divided_to_real(tree)
     return tree.sql(dialect=dialect, identify=True)
 

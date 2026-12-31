@@ -636,11 +636,18 @@ def render(probe: Probe, dialect: str) -> str | None:
     if dialect in (probe.unsupported_on_dialect or []):
         return None
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)
-    # sqlglot reads ``x ~ a || b`` of PostgreSQL, and of a dialect it makes from it (Redshift), as
-    # the function with a joined pattern, which PostgreSQL does not: no reading to keep there
-    if _is_postgres(dialect) and not isinstance(Dialect.get_or_raise(probe.dialect), Postgres):
+    if _is_postgres(dialect) and _matches_with_a_function(probe.dialect):
         tree = _group_pattern_matches(tree)
     return tree.sql(dialect=dialect, identify=True)
+
+
+@lru_cache
+def _matches_with_a_function(dialect: str) -> bool:
+    """Whether the dialect writes ``REGEXP_LIKE(x, p)`` as a function. Where it writes an operator,
+    as PostgreSQL, Redshift and SQLite do, the author may have meant the order of that engine:
+    sqlglot reads ``x ~ a || b`` as the function with a joined pattern, and PostgreSQL does not."""
+    call = exp.RegexpLike(this=exp.column("x"), expression=exp.column("p"))
+    return call.sql(dialect=dialect).endswith(")")
 
 
 def _is_postgres(dialect: str) -> bool:
@@ -650,23 +657,33 @@ def _is_postgres(dialect: str) -> bool:
 
 def _group_pattern_matches(query: exp.Expr) -> exp.Expr:
     """A copy of the query with parentheses around a text join that is the pattern of a two-argument
-    ``REGEXP_LIKE``, and around such a call behind ``||`` (``_behind_a_join``).
+    ``REGEXP_LIKE``, and around such a call behind ``||``.
 
     sqlglot writes the call as ``x ~ p`` with none, and PostgreSQL gives ``~`` and ``||`` one rank
     and reads them from the left: ``x ~ a || b`` is ``(x ~ a) || b``, and ``a || x ~ p`` is
-    ``(a || x) ~ p``. A call that begins the outermost join is read right as it is, and gets none,
-    so the fingerprint of its probe stays."""
+    ``(a || x) ~ p``. A query that needs them also gets them around each text join that is a later
+    operand of another: ``'x' || CONCAT(a, b)`` is written ``'x' || a || b``, which has a value for
+    two numbers where ``a || b`` has none. A query that needs none is returned as it is, so the
+    fingerprint of its probe stays."""
     query = query.copy()
-    for call in list(query.find_all(exp.RegexpLike)):
+    grouped = []
+    for call in query.find_all(exp.RegexpLike):
         if call.args.get("flag") is not None:
             continue
         pattern = call.expression
         while isinstance(pattern, exp.Collate):
             pattern = pattern.this
         if _is_text_join(pattern):
-            _parenthesise(pattern)
-        for operand in _behind_a_join(call):
-            _parenthesise(operand)
+            grouped.append(pattern)
+        if _is_behind_a_join(call):
+            grouped.append(call)
+    if grouped:
+        inner = [n for n in query.find_all(exp.DPipe, exp.Concat) if _is_text_join(n)]
+        grouped += [n for n in inner if _is_later_operand(n)]
+    for node in grouped:
+        paren = exp.Paren()
+        node.replace(paren)
+        paren.set("this", node)
     return query
 
 
@@ -679,25 +696,24 @@ def _is_text_join(node: exp.Expr | None) -> bool:
     return isinstance(node, exp.DPipe)
 
 
-def _behind_a_join(call: exp.Expr) -> list[exp.Expr]:
-    """What needs parentheses when ``||`` stands before the call in the text: the call, and the
-    text join that it begins, as the inner one of ``'x' || CONCAT(REGEXP_LIKE(s, p), 'y')``. Nothing
-    when no ``||`` stands before it."""
-    begun: list[exp.Expr] = []
-    node, parent = call, call.parent
-    while parent is not None and (_is_text_join(parent) or isinstance(parent, exp.Collate)):
-        if next(parent.iter_expressions()) is not node:
-            return [call, *begun[-1:]] if _is_text_join(parent) else []
-        if _is_text_join(parent):
-            begun.append(parent)
-        node, parent = parent, parent.parent
-    return []
+def _is_first(node: exp.Expr) -> bool:
+    return node.parent is not None and next(node.parent.iter_expressions()) is node
 
 
-def _parenthesise(node: exp.Expr) -> None:
-    paren = exp.Paren()
-    node.replace(paren)
-    paren.set("this", node)
+def _is_later_operand(node: exp.Expr) -> bool:
+    """Whether the node, also under ``COLLATE``, is an operand of a text join but not the first."""
+    while isinstance(node.parent, exp.Collate) and _is_first(node):
+        node = node.parent
+    return _is_text_join(node.parent) and not _is_first(node)
+
+
+def _is_behind_a_join(node: exp.Expr) -> bool:
+    """Whether ``||`` stands before the node in the text, with no parentheses between them. The
+    node can begin an operand of the join, as in ``'x' || CONCAT(REGEXP_LIKE(s, p), 'y')``."""
+    while _is_first(node) and (_is_text_join(node.parent) or isinstance(node.parent, exp.Collate)):
+        assert node.parent is not None
+        node = node.parent
+    return _is_text_join(node.parent) and not _is_first(node)
 
 
 FINGERPRINT_PREFIX = "sha256:"

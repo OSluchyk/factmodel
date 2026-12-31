@@ -215,6 +215,41 @@ def test_two_meanings_have_two_fingerprints(one: str, other: str) -> None:
     assert fingerprint(_probe(one, "postgres")) != fingerprint(_probe(other, "postgres"))
 
 
+@pytest.mark.parametrize(
+    ("join", "explicit"),
+    [
+        (
+            "REGEXP_LIKE(item.s, CONCAT('^', target.id || item.id))",
+            "REGEXP_LIKE(item.s, (CONCAT('^', (target.id || item.id))))",
+        ),
+        (
+            f"CONCAT('x', target.id || {CALL}) = target.c",
+            f"CONCAT('x', (target.id || ({CALL}))) = target.c",
+        ),
+        (
+            f"CONCAT('x', ({CALL}) || REGEXP_LIKE(item.s, target.q)) = target.c",
+            f"CONCAT('x', (({CALL}) || (REGEXP_LIKE(item.s, target.q)))) = target.c",
+        ),
+        (
+            "REGEXP_LIKE(CONCAT('^', target.id || item.id), target.p || target.q)",
+            "REGEXP_LIKE(CONCAT('^', (target.id || item.id)), (target.p || target.q))",
+        ),
+    ],
+    ids=["two numbers in a pattern", "a number and a call", "two calls", "in the subject"],
+)
+def test_an_inner_text_join_stays_one_operand(on_postgres: Count, join: str, explicit: str) -> None:
+    """The inner join has no value on PostgreSQL, and has one when its operands are joined to the
+    text before it one by one."""
+    probe = _probe(ID + join, "postgres")
+    assert probe.sql == _probe(ID + explicit, "postgres").sql
+    assert on_postgres(probe) == FAILED
+
+
+def test_a_probe_stored_for_sqlite_keeps_its_order(on_postgres: Count) -> None:
+    """SQLite gets the call as an operator too, so the stored text has no reading to correct."""
+    assert on_postgres(_probe(LEFT, "sqlite")) == _named(CONTROLS["L1"][1])
+
+
 def test_a_call_that_begins_a_text_join_keeps_its_text_and_fingerprint() -> None:
     probe = _probe(LEFT, "postgres")
     assert """ AND "s"."s" ~ "t"."p" || 'x' = "t"."c")""" in probe.sql

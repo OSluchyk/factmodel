@@ -283,10 +283,8 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
         # a text of the equality form with a side that is no field (``LOWER(a.x)``) is read as SQL
         if not set(_expression(text, "join").columns) <= set(fields):
             return False
-        for part in _conjuncts(_tree(text)):
-            called = _called(part) & {source, target}
-            if called and {source, target} <= called | _owner(part):
-                return False  # it reads both ends, one of them by a call
+        if _tree(text).find(exp.Dot):
+            return False  # ``seat.pct(90)``: which end a name that is no column reads is unknown
         split = parts(text, source, target)
     # a text that holds no SQL, and one in very many parentheses
     except (JoinError, SqlglotError, IndexError, RecursionError):
@@ -296,16 +294,6 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
         return False
     operands = [*split.pairs, *((part.this, part.expression) for part in other)]
     return all(_is_field(left) and _is_field(right) for left, right in operands)
-
-
-def _called(node: exp.Expr) -> set[str]:
-    """The first names of the calls with a point, in lower case. ``seat.pct(90)`` may be a field
-    of ``seat`` with a number in its name, and is no column to the parser."""
-    return {
-        dot.this.name.lower()
-        for dot in node.find_all(exp.Dot)
-        if isinstance(dot.this, exp.Identifier)
-    }
 
 
 def _is_field(node: exp.Expr) -> bool:

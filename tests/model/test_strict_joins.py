@@ -76,6 +76,11 @@ NOT_STRICT = [
     f"{BY_HOLDER} AND (seat.pct(90) IS NULL OR seat.pct(90) > card.issued)",
     f"{BY_HOLDER} AND (SEAT.pct(90) IS NULL OR SEAT.pct(90) > card.issued)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > CARD.pct(90))",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > main.card.pct(90))",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > (card).pct(90))",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > [card].pct(90))",
+    f"{BY_HOLDER} AND seat.pct(90) > 1",
+    f"{BY_HOLDER} AND tools.f(seat.until) = 1",
     f"{BY_HOLDER} AND seat.until > card.issued (+)",
     # not read
     "",
@@ -116,14 +121,10 @@ def test_a_self_reference_is_read_by_its_operands(text: str, strict: bool) -> No
     assert joins.strict(text, "seat", "seat", FIELDS) is strict
 
 
-def test_a_condition_of_one_end_may_call_a_field_and_a_field_may_have_the_name_of_an_end() -> None:
-    assert joins.strict(f"{BY_HOLDER} AND seat.pct(90) > 1 AND seat.id > 0", "seat", "card", FIELDS)
+def test_a_field_may_have_the_name_of_an_end() -> None:
     fields = {("seat", "card"), ("card", "seat")}
     assert joins.strict("seat.card >= card.seat", "seat", "card", fields)
-    named = f"{BY_HOLDER} AND seat.kind COLLATE card = 'a' AND tools.f(seat.until) = 1"
-    assert joins.strict(named, "seat", "card", FIELDS)
-    text = f"{TO_SEAT} AND seat.pct(90) IS NULL"
-    assert not joins.strict(text, "seat", "seat", FIELDS)
+    assert joins.strict(f"{BY_HOLDER} AND seat.kind COLLATE card = 'a'", "seat", "card", FIELDS)
 
 
 def test_the_equality_form_keeps_names_that_sql_reads_as_something_else() -> None:
@@ -135,19 +136,29 @@ def test_the_equality_form_keeps_names_that_sql_reads_as_something_else() -> Non
 # --- the form against the rows ----------------------------------------------------------------
 
 
-def _hidden(text: str) -> int:
-    """Over every pair of one seat and one card with small values: how often the seat has a
-    partner that the probe of ``fact probe generate`` does not count."""
+def _probe(text: str, kind: str) -> str:
+    """The SQL of the probe ``fact probe generate`` writes for the join."""
     link = _link("to-card", "card", text, "one_to_one")
     entities = {
         "seat": Entity.model_validate(_entity("seat", list(SEAT), link)),
         "card": Entity.model_validate(_entity("card", list(CARD))),
     }
     docs, _ = generate(entities, {}, {"stats-db": "sqlite"})
-    (sql,) = [doc["sql"] for doc in docs if doc["probe_kind"] == "join_match"]
+    (sql,) = [doc["sql"] for doc in docs if doc["probe_kind"] == kind]
+    return str(sql)
+
+
+def _tables(seat: str = "holder_id", card: str = "holder_id") -> sqlite3.Connection:
     db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE seat (id, holder_id, until, kind)")
-    db.execute("CREATE TABLE card (card_id, holder_id, issued, fee)")
+    db.execute(f"CREATE TABLE seat (id, {seat}, until, kind)")
+    db.execute(f"CREATE TABLE card (card_id, {card}, issued, fee)")
+    return db
+
+
+def _hidden(text: str) -> int:
+    """Over every pair of one seat and one card with small values: how often the seat has a
+    partner that the probe does not count."""
+    sql, db = _probe(text, "join_match"), _tables()
     met = f"SELECT COUNT(*) FROM seat WHERE EXISTS (SELECT 1 FROM card WHERE {text})"
     values = (None, 0, 7)
     hidden = 0
@@ -174,21 +185,23 @@ def test_the_counts_of_another_join_can_leave_one_out(text: str) -> None:
     assert _hidden(text) > 0
 
 
-def test_equal_counts_can_mislead_where_the_ends_compare_values_differently() -> None:
-    """A source without regard to case meets targets ``a`` and ``A``, which ``fan_out`` counts
-    apart: 2 and 2 are matched, ``max_fan_out`` is 1, and each target row meets two."""
-    db = sqlite3.connect(":memory:")
-    db.execute("CREATE TABLE s (k TEXT COLLATE NOCASE)")
-    db.execute("CREATE TABLE t (k TEXT)")
-    db.execute("INSERT INTO s VALUES ('a'), ('A')")
-    db.execute("INSERT INTO t VALUES ('a'), ('A')")
-    match = build.join_match("s", "t", [("k", "k")]).sql(dialect="sqlite")
-    assert dict(zip(build.JOIN_COUNTS, db.execute(match).fetchone(), strict=True)) == {
-        "source_rows": 2,
-        "orphans_left": 0,
-        "orphans_right": 0,
-        "target_rows": 2,
-    }
-    assert db.execute(build.fan_out("t", ["k"]).sql(dialect="sqlite")).fetchone()[0] == 1
-    assert db.execute("SELECT COUNT(*) FROM s JOIN t ON s.k = t.k").fetchone()[0] == 4
+@pytest.mark.parametrize(
+    "text", [BY_HOLDER, "card.holder_id = seat.holder_id AND seat.until > card.issued"]
+)
+def test_equal_counts_can_mislead_where_the_ends_compare_values_differently(text: str) -> None:
+    """The seat ignores case and the card does not. ``fan_out`` groups the cards of the first
+    join and the seats of the second by their own values: the counts are equal, ``max_fan_out``
+    is 1, and a card meets more than one seat."""
+    db = _tables("holder_id TEXT COLLATE NOCASE", "holder_id TEXT")
+    if text == BY_HOLDER:
+        seats, cards = ["a", "A"], ["a", "A"]
+    else:
+        seats, cards = ["A", "A", "a"], ["A", "a", "a"]
+    db.executemany("INSERT INTO seat VALUES (1, ?, 5, 7)", [(k,) for k in seats])
+    db.executemany("INSERT INTO card VALUES (1, ?, 1, 10)", [(k,) for k in cards])
+    match, fan = (db.execute(_probe(text, kind)).fetchone() for kind in ("join_match", "fan_out"))
+    assert match == (len(seats), 0, 0, len(cards)) and len(seats) == len(cards)
+    assert fan[0] == 1
+    met = f"SELECT COUNT(*) FROM seat JOIN card ON {text} GROUP BY card.rowid"
+    assert max(n for (n,) in db.execute(met)) > 1
     db.close()

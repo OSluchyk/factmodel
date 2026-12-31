@@ -15,31 +15,22 @@ from factmodel.equivalence.comments import uncommented
 
 
 def _means_a_cte(table: exp.Table) -> bool | None:
-    """Whether the name of a table is a CTE of the query (``cte_of``). In the body of a CTE of that
-    name it is a CTE defined in that body, if one is visible, or that CTE itself in the right part
-    of a ``UNION`` that recurses. For any other name in such a body the answer is None where it is
-    not decided: at another place of a body that recurses, in a chain that engines read in another
-    order (``_ends_a_union``), and where a CTE of the same name is visible further out. It is None
-    too in the ``SEARCH`` or ``CYCLE`` words after a CTE, which are no part of a query."""
+    """Whether the name of a table is a CTE of the query (``cte_of``), in a query with no second CTE
+    of that name (``_two_ctes``). In the body of the CTE itself it is that CTE in the right part of
+    a ``UNION`` that recurses. The answer is None where it is not decided: at another place of a
+    body that recurses, in a chain that engines read in another order (``_ends_a_union``), and in
+    the ``SEARCH`` or ``CYCLE`` words after a CTE, which are no part of a query."""
     if table.find_ancestor(exp.RecursiveWithSearch):
         return None
     found = cte_of(table)
     if found is None:
         return False
-    own = table.find_ancestor(exp.CTE)
-    while own is not None and own.alias != table.name:
-        own = own.find_ancestor(exp.CTE)
-    if own is None or _stands_in(found, own):
+    if not _stands_in(table, found):
         return True
-    body = own.this.unnest()
-    if found is own and _is_plain_union(body):
+    body = found.this.unnest()
+    if _is_plain_union(body):
         return True if _stands_in(table, body.expression) else None
-    if found is own and _ends_a_union(body):
-        return None
-    # the name where the query that defines this CTE stands: is it a CTE there?
-    outside = exp.Table(this=exp.to_identifier(table.name))
-    outside.parent = own.parent.parent.parent if own.parent and own.parent.parent else None
-    return False if cte_of(outside) is None else None
+    return None if _ends_a_union(body) else False
 
 
 def _is_plain_union(body: exp.Expr) -> bool:
@@ -67,6 +58,13 @@ def _stands_in(node: exp.Expr, part: exp.Expr) -> bool:
     while above is not None and above is not part:
         above = above.parent
     return above is part
+
+
+def _two_ctes(tree: exp.Expr, tables: Mapping[str, str]) -> bool:
+    """Whether two CTEs of the query have the name of one entity. The engine decides which of them
+    a name means, and engines do not agree."""
+    named = [cte.alias for cte in tree.find_all(exp.CTE) if cte.alias in tables]
+    return len(set(named)) < len(named)
 
 
 def _near_ctes(tree: exp.Expr, tables: Mapping[str, str], read: set[str]) -> bool:
@@ -121,11 +119,14 @@ def _columns_depend(tree: exp.Expr, tables: Mapping[str, str]) -> bool:
     )
 
 
+_WRITES = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Into)
+
+
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     """Parse neutral SQL, without its comments, and replace each table named by an entity id with
     its physical name. A name that the query gives to a CTE stays as it is written where it means
-    that CTE. In a query with a name that is not decided (``_means_a_cte``, ``_near_ctes``,
-    ``_columns_depend``) each one is replaced."""
+    that CTE. Each one is replaced in a statement that writes, and in a query with a name that is
+    not decided (``_means_a_cte``, ``_two_ctes``, ``_near_ctes``, ``_columns_depend``)."""
     tree = sqlglot.parse_one(uncommented(sql))
     named = [
         table
@@ -135,8 +136,10 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     of_ctes = [_means_a_cte(table) for table in named]
     whole = (
         None in of_ctes
+        or _two_ctes(tree, tables)
         or _near_ctes(tree, tables, {table.name for table in named})
         or _columns_depend(tree, tables)
+        or tree.find(*_WRITES) is not None
     )
     for table, of_a_cte in zip(named, of_ctes, strict=True):
         if of_a_cte and not whole:

@@ -95,10 +95,6 @@ FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
         "SELECT SUM(x) FROM e",
         [(15,)],
     ),
-    "N1-with-in-own-body": (
-        "WITH e AS (WITH e AS (SELECT * FROM e WHERE x > 1) SELECT x FROM e) SELECT SUM(x) FROM e",
-        [(5,)],
-    ),
     "I1-intersect-right-part": (
         "WITH RECURSIVE e AS (SELECT x FROM (SELECT 1 AS x UNION ALL SELECT 2 "
         "UNION ALL SELECT 3 UNION ALL SELECT 9) AS f INTERSECT SELECT x FROM e) "
@@ -175,16 +171,6 @@ FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
         "FROM (SELECT x FROM e) AS s) SELECT SUM(x) FROM e",
         [(5,)],
     ),
-    "D1-recursion-inside-a-cte": (
-        "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM (WITH RECURSIVE e AS "
-        "(SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE x < 5) SELECT x FROM e) AS z",
-        [(15,)],
-    ),
-    "D2-nearest-of-three": (
-        "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM (WITH e AS "
-        "(WITH e AS (SELECT 1 AS x) SELECT x FROM e) SELECT x FROM e) AS z",
-        [(1,)],
-    ),
     "D3-brackets-then-two-intersects": (
         "WITH RECURSIVE e AS ((SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE x < 5) "
         "INTERSECT SELECT 3 INTERSECT SELECT 3) SELECT SUM(x) FROM e",
@@ -205,6 +191,14 @@ FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
 }
 # What a name of these means is not decided, so each e is the entity, as if it were no CTE.
 UNDECIDED = {
+    "N1-with-in-own-body": "WITH e AS (WITH e AS (SELECT * FROM e WHERE x > 1) SELECT x "
+    "FROM e) SELECT SUM(x) FROM e",
+    "D1-recursion-inside-a-cte": "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM (WITH RECURSIVE"
+    " e AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE x <"
+    " 5) SELECT x FROM e) AS z",
+    "D2-nearest-of-three": "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM (WITH e AS "
+    "(WITH e AS (SELECT 1 AS x) SELECT x FROM e) SELECT x FROM e)"
+    " AS z",
     "C7-inner-all-rows": "WITH e AS (SELECT * FROM e) SELECT SUM(x) FROM "
     "(WITH e AS (SELECT * FROM e) SELECT x FROM e) AS z",
     "C8-outer-filter": "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM "
@@ -263,8 +257,6 @@ TEXTS = {
     'WHERE "x" < 5) SELECT SUM("x") FROM "e"',
     "R2-recursive-filter": 'WITH RECURSIVE "e" AS (SELECT * FROM "main"."e" AS "e" WHERE "x" > 1) '
     'SELECT SUM("x") FROM "e"',
-    "N1-with-in-own-body": 'WITH "e" AS (WITH "e" AS (SELECT * FROM "main"."e" AS "e" '
-    'WHERE "x" > 1) SELECT "x" FROM "e") SELECT SUM("x") FROM "e"',
     "C9-outer-constant": 'WITH "e" AS (SELECT 7 AS "x") SELECT SUM("x") FROM (WITH "e" AS '
     '(SELECT * FROM "main"."e" AS "e") SELECT "x" FROM "main"."e" AS "e") AS "z"',
     "I3-except-left-part": 'WITH RECURSIVE "e" AS (SELECT "x" FROM "main"."e" AS "e" EXCEPT '
@@ -568,6 +560,30 @@ SETTLED: dict[str, tuple[str, int]] = {
         'WITH e AS (SELECT * FROM e WHERE "x" > 1) SELECT SUM(x) FROM e',
         5,
     ),
+    "Q1-one-cte": (
+        "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM e",
+        5,
+    ),
+    "Q2-two-entities": (
+        "WITH e AS (SELECT * FROM e WHERE x > 1), h AS (SELECT * FROM h WHERE x > 1) SELECT"
+        " SUM(e.x) + SUM(h.x) FROM e, h",
+        22,
+    ),
+    "Q3-two-of-another-name": (
+        "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM e WHERE x IN (WITH a AS"
+        " (SELECT 1 AS x) SELECT x FROM a) OR x IN (WITH a AS (SELECT 3 AS x) SELECT x FROM"
+        " a)",
+        3,
+    ),
+    "Q4-cte-and-a-read-of-h": (
+        "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT COUNT(*) FROM e JOIN h USING (x)",
+        1,
+    ),
+    "Q5-word-in-a-text-value": (
+        "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT COUNT(*) FROM e WHERE 'DELETE FROM "
+        "e' <> 'x'",
+        2,
+    ),
 }
 # PostgreSQL reads the names of the run in quotes, so these end as an error there.
 NOT_FOUND = {
@@ -607,6 +623,161 @@ def test_a_query_beside_those_forms_reads_its_cte(form: str, engine: str) -> Non
     assert _rows(engine, sql, APART)[0][0] == value
 
 
+# Two CTEs with the name of one entity, or a statement that writes: the query, its text with every
+# name of an entity as its table, and the number the run of a query returns.
+WHOLE: dict[str, tuple[str, str, int | None]] = {
+    "Y1-with-in-own-body": (
+        "WITH e AS (WITH e AS (SELECT * FROM e WHERE x > 1) SELECT x FROM e) SELECT SUM(x) FROM e",
+        "WITH e AS (WITH e AS (SELECT * FROM s.e AS e WHERE x > 1) SELECT x FROM s.e AS e) "
+        "SELECT SUM(x) FROM s.e AS e",
+        6,
+    ),
+    "Y2-inner-and-union": (
+        "WITH e AS (WITH e AS (SELECT x FROM e) SELECT 1 AS x UNION SELECT x FROM e) SELECT"
+        " SUM(x) FROM e",
+        "WITH e AS (WITH e AS (SELECT x FROM s.e AS e) SELECT 1 AS x UNION SELECT x FROM "
+        "s.e AS e) SELECT SUM(x) FROM s.e AS e",
+        6,
+    ),
+    "Y3-the-same-recursive": (
+        "WITH RECURSIVE e AS (WITH e AS (SELECT x FROM h) SELECT 1 AS x UNION SELECT x FROM"
+        " e) SELECT SUM(x) FROM e",
+        "WITH RECURSIVE e AS (WITH e AS (SELECT x FROM s.h AS h) SELECT 1 AS x UNION SELECT"
+        " x FROM s.e AS e) SELECT SUM(x) FROM s.e AS e",
+        6,
+    ),
+    "Y4-defined-later-between": (
+        "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM (WITH a AS (SELECT x FROM e), e AS "
+        "(SELECT 9 AS x) SELECT x FROM a) AS q",
+        "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM (WITH a AS (SELECT x FROM s.e AS e), "
+        "e AS (SELECT 9 AS x) SELECT x FROM a) AS q",
+        6,
+    ),
+    "Y5-the-same-recursive": (
+        "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM (WITH RECURSIVE a AS (SELECT x FROM "
+        "e), e AS (SELECT 9 AS x) SELECT x FROM a) AS q",
+        "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM (WITH RECURSIVE a AS (SELECT x FROM "
+        "s.e AS e), e AS (SELECT 9 AS x) SELECT x FROM a) AS q",
+        6,
+    ),
+    "Y6-two-subqueries": (
+        "SELECT (WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM e) + (WITH e AS (SELECT 9 AS "
+        "x) SELECT SUM(x) FROM e)",
+        "SELECT (WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM s.e AS e) + (WITH e AS "
+        "(SELECT 9 AS x) SELECT SUM(x) FROM s.e AS e)",
+        12,
+    ),
+    "Y7-in-quotes": (
+        'WITH "e" AS (SELECT 7 AS x) SELECT SUM(x) FROM (WITH e AS (SELECT 9 AS x) SELECT x'
+        " FROM e) AS q",
+        'WITH "e" AS (SELECT 7 AS x) SELECT SUM(x) FROM (WITH e AS (SELECT 9 AS x) SELECT x'
+        " FROM s.e AS e) AS q",
+        6,
+    ),
+    "Y8-pair-not-read": (
+        "WITH e AS (SELECT 7 AS x), h AS (SELECT * FROM h WHERE x > 1) SELECT SUM(x) FROM h"
+        " WHERE EXISTS (WITH e AS (SELECT 9 AS x) SELECT 1)",
+        "WITH e AS (SELECT 7 AS x), h AS (SELECT * FROM s.h AS h WHERE x > 1) SELECT SUM(x)"
+        " FROM s.h AS h WHERE EXISTS(WITH e AS (SELECT 9 AS x) SELECT 1)",
+        7,
+    ),
+    "Y9-pair-of-another-entity": (
+        "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM e WHERE x IN (WITH h AS"
+        " (SELECT 1 AS x) SELECT x FROM h) OR x IN (WITH h AS (SELECT 2 AS x) SELECT x FROM"
+        " h)",
+        "WITH e AS (SELECT * FROM s.e AS e WHERE x > 1) SELECT SUM(x) FROM s.e AS e WHERE x"
+        " IN (WITH h AS (SELECT 1 AS x) SELECT x FROM s.h AS h) OR x IN (WITH h AS (SELECT "
+        "2 AS x) SELECT x FROM s.h AS h)",
+        3,
+    ),
+    "X1-delete": (
+        "WITH e AS (SELECT 2 AS x) DELETE FROM e WHERE x IN (SELECT x FROM e) RETURNING x",
+        "WITH e AS (SELECT 2 AS x) DELETE FROM s.e AS e WHERE x IN (SELECT x FROM s.e AS e)"
+        " RETURNING x",
+        None,
+    ),
+    "X2-update": (
+        "WITH e AS (SELECT 2 AS x) UPDATE e SET x = x WHERE x IN (SELECT x FROM e) RETURNING x",
+        "WITH e AS (SELECT 2 AS x) UPDATE s.e AS e SET x = x WHERE x IN (SELECT x FROM s.e "
+        "AS e) RETURNING x",
+        None,
+    ),
+    "X3-insert": (
+        "WITH e AS (SELECT 2 AS x) INSERT INTO e SELECT x FROM e WHERE x > 5 RETURNING x",
+        "WITH e AS (SELECT 2 AS x) INSERT INTO s.e AS e SELECT x FROM s.e AS e WHERE x > 5 "
+        "RETURNING x",
+        None,
+    ),
+    "X4-delete-in-a-cte": (
+        "WITH e AS (DELETE FROM e WHERE x > 5 RETURNING x) SELECT COUNT(*) FROM e",
+        "WITH e AS (DELETE FROM s.e AS e WHERE x > 5 RETURNING x) SELECT COUNT(*) FROM s.e AS e",
+        None,
+    ),
+    "X5-select-into": (
+        "WITH e AS (SELECT 2 AS x) SELECT x INTO e FROM e",
+        "CREATE TABLE s.e AS e AS WITH e AS (SELECT 2 AS x) SELECT x FROM s.e AS e",
+        None,
+    ),
+    "three-ctes": (
+        "WITH e AS (WITH e AS (WITH e AS (SELECT x FROM e) SELECT x FROM e) SELECT x FROM "
+        "e) SELECT x FROM e",
+        "WITH e AS (WITH e AS (WITH e AS (SELECT x FROM s.e AS e) SELECT x FROM s.e AS e) "
+        "SELECT x FROM s.e AS e) SELECT x FROM s.e AS e",
+        None,
+    ),
+    "two-in-one-with": (
+        "WITH e AS (SELECT 7 AS x), e AS (SELECT 9 AS x) SELECT SUM(x) FROM e",
+        "WITH e AS (SELECT 7 AS x), e AS (SELECT 9 AS x) SELECT SUM(x) FROM s.e AS e",
+        None,
+    ),
+    "merge": (
+        "WITH e AS (SELECT 2 AS x) MERGE INTO e USING h ON e.x = h.x WHEN MATCHED THEN DELETE",
+        "WITH e AS (SELECT 2 AS x) MERGE INTO s.e AS e USING s.h AS h ON e.x = h.x "
+        "WHEN MATCHED THEN DELETE",
+        None,
+    ),
+    "insert-around-a-query": (
+        "INSERT INTO e WITH e AS (SELECT 2 AS x) SELECT x FROM e",
+        "INSERT INTO s.e AS e WITH e AS (SELECT 2 AS x) SELECT x FROM s.e AS e",
+        None,
+    ),
+    "update-around-a-query": (
+        "UPDATE h SET x = (WITH e AS (SELECT * FROM e WHERE x > 1) SELECT MAX(x) FROM e)",
+        "UPDATE s.h AS h SET x = (WITH e AS (SELECT * FROM s.e AS e WHERE x > 1) SELECT "
+        "MAX(x) FROM s.e AS e)",
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize("form", WHOLE)
+def test_the_text_with_two_ctes_of_one_entity_or_that_writes(form: str) -> None:
+    sql, text, _ = WHOLE[form]
+    assert compare.bind(sql, {"e": "s.e", "h": "s.h"}).sql() == text
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
+@pytest.mark.parametrize("form", [form for form, (_, _, value) in WHOLE.items() if value])
+def test_a_query_with_two_ctes_of_one_entity_reads_the_table(form: str, engine: str) -> None:
+    sql, _, value = WHOLE[form]
+    assert _rows(engine, sql, APART) == [(value,)]
+
+
+@pytest.mark.parametrize(
+    "last",
+    ["DELETE FROM e", "WITH e AS (SELECT 2 AS x) SELECT x FROM e"],
+    ids=["writes", "second-cte"],
+)
+def test_each_statement_of_a_text_counts(last: str) -> None:
+    bound = compare.bind(f"WITH e AS (SELECT 1 AS x) SELECT x FROM e; {last}", {"e": "s.e"})
+    assert [table.sql() for table in bound.find_all(exp.Table)] == ["s.e AS e"] * 2
+
+
+def test_a_query_that_locks_its_rows_does_not_write() -> None:
+    bound = compare.bind(f"{FILTERED} SELECT x FROM e FOR UPDATE", {"e": "s.e"})
+    assert sorted(table.sql() for table in bound.find_all(exp.Table)) == ["e", "s.e AS e"]
+
+
 # "{c}" is the name of the CTE. What an engine does with it does not depend on that name.
 ANY_NAME = {
     "A-no-name-in-an-earlier-cte": "WITH a AS (SELECT CAST(x AS BIGINT) FROM e), "
@@ -616,6 +787,8 @@ ANY_NAME = {
     "C-computed-column": "WITH {c} AS (SELECT COALESCE(x, 0) AS x FROM e) "
     "SELECT COUNT(*) FROM {c} WHERE x = '2'",
     "F-computed-column-filter": "WITH {c} AS (SELECT COALESCE(x, 0) AS x FROM e WHERE x > 2) "
+    "SELECT COUNT(*) FROM {c} WHERE x = '2'",
+    "D-full-join": "WITH {c} AS (SELECT x FROM e FULL JOIN h USING (x)) "
     "SELECT COUNT(*) FROM {c} WHERE x = '2'",
     "G-word-after-the-name": "WITH {c} AS (SELECT * FROM e) "
     "SELECT COUNT(*) FROM {c} ANTI JOIN h USING (x)",
@@ -706,7 +879,6 @@ def test_a_name_that_depends_on_the_engine_holds_the_query_back(sql: str) -> Non
         ("WITH a(y) AS (SELECT 1), e AS (SELECT x FROM e WHERE x > 1) SELECT SUM(x) FROM e", 5),
         ("WITH e AS (SELECT DISTINCT x FROM e WHERE x > 1) SELECT SUM(x) FROM e", 5),
         ("WITH e AS (SELECT e.* FROM e WHERE x > 1) SELECT SUM(x) FROM e", 5),
-        (f'{FILTERED} SELECT "Abs"(x) + "ABS"(x) FROM e WHERE x > 2', 6),
     ],
 )
 def test_what_does_not_hold_a_query_back_on_duckdb(sql: str, value: int) -> None:
@@ -717,10 +889,11 @@ def test_what_does_not_hold_a_query_back_on_duckdb(sql: str, value: int) -> None
     "sql",
     [
         f'{FILTERED} SELECT x + @"X" FROM e',
+        f'{FILTERED} SELECT "MyFn"(x) + "MYFN"(x) FROM e',
         "WITH e AS (SELECT x AS (a, b) FROM e) SELECT a FROM e",
     ],
 )
-def test_a_parameter_and_an_alias_in_brackets_do_not_hold_it_back(sql: str) -> None:
+def test_what_is_no_name_or_has_an_alias_does_not_hold_it_back(sql: str) -> None:
     tables = [table.sql() for table in compare.bind(sql, {"e": "s.e"}).find_all(exp.Table)]
     assert sorted(tables) == ["e", "s.e AS e"]
 

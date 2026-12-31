@@ -274,13 +274,14 @@ def _by_column(tree: exp.Expr, outer: Callable[[exp.Table], bool]) -> exp.Expr:
         around = {n for select in selects_around(column) for n in _tables(select)}
         table, path = "", parts
         for size in range(1, len(parts)):
-            named = exp.table_(parts[size - 1], db=".".join(parts[: size - 1]) or None)
+            catalog, db, name = [None, None, *parts[:size]][-3:]
+            named = exp.table_(name or "", db=db, catalog=catalog)
             if named.name.lower() in around or outer(named):
                 table, path = named.name, parts[size:]
                 break
         written: exp.Expr = exp.column(path[0], table=table or None)
-        for name in path[1:]:
-            written = exp.Dot(this=written, expression=exp.to_identifier(name))
+        for below in path[1:]:
+            written = exp.Dot(this=written, expression=exp.to_identifier(below))
         if column is tree:
             return written
         column.replace(written)

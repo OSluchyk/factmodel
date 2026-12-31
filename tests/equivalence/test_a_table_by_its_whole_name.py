@@ -3,6 +3,7 @@ name with a schema that is the table of no entity gives none, and the item says 
 
 import json
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -300,6 +301,90 @@ def test_the_quotes_of_a_physical_name_are_no_part_of_it(tmp_path: Path) -> None
     assert found.unpicked == (f"{AS_OF}: person is read, and visit is not",)
 
 
+# a dot in quotes is part of a name in the model too: the physical name, and the same in a query
+QUOTED = [
+    ('"dwh.people"', '"dwh.people"', '"dwh.people"'),
+    ('"db.dwh".people', '"db.dwh".people', "people"),
+    ('"db.dwh".clinic', '"DB.dwh"."Clinic"', "clinic"),
+    ('"p.d"."db.dwh"."x.people"', '"p.d"."db.dwh"."x.people"', '"x.people"'),
+    ('"p.d"."db.dwh"."x.people"', '"x.people"', '"x.people"'),
+    ('"a""b.c".people', '"a""b.c".people', "people"),
+    ("`db.dwh`.`people`", '"db.dwh".people', "people"),
+]
+
+
+@pytest.mark.parametrize("mode", ["role", "picked", "three roles"])
+@pytest.mark.parametrize(("person", "name", "last"), QUOTED)
+def test_a_physical_name_with_a_dot_in_quotes_reads_as_its_id(
+    tmp_path: Path, mode: str, person: str, name: str, last: str
+) -> None:
+    read = _read(tmp_path, mode, person)
+    for form, query in FORMS.items():
+        by_id = _trace(query.format(t="person", c="person"), read)
+        for field in (last, name):
+            found = _trace(query.format(t=name, c=field), read)
+            # the check of D-075 reads the names of the model as before
+            found = replace(
+                found,
+                entity_no_rule=by_id.entity_no_rule,
+                entity_rule_unverified=by_id.entity_rule_unverified,
+            )
+            assert found == by_id, (form, field)
+
+
+@pytest.mark.parametrize(
+    ("person", "name", "counted"),
+    [
+        ('"dwh.people"', "dwh.people", 0),
+        ('"dwh.people"', "people", 0),
+        ("dwh.people", '"dwh.people"', 0),
+        ('"db.dwh".people', "db.dwh.people", 1),
+        ('"db.dwh".people', "dwh.people", 1),
+        ("db.dwh.people", '"db.dwh".people', 1),
+        ('db."dwh.people"', "db.dwh.people", 0),
+        ('db."dwh.people"', 'x."dwh.people"', 1),
+    ],
+)
+def test_a_dot_in_quotes_makes_another_table(
+    tmp_path: Path, person: str, name: str, counted: int
+) -> None:
+    for mode in MODES:
+        read = _read(tmp_path / mode, mode, person)
+        for query in (COUNT, GROUP):
+            found = _trace(query.format(t=name), read)
+            assert (found.entities, found.fields, found.concepts) == ((), (), ())
+            assert (found.unknown_tables, found.unattributed) == (1, counted)
+            assert (found.no_rule, found.unpicked, found.no_role) == ((), (), ())
+            assert any(NOT_KNOWN in line for line in found.rule_unverified) == (
+                counted == 1 and "role" in mode
+            )
+
+
+def test_a_table_with_a_dot_in_its_name_is_not_a_cte(tmp_path: Path) -> None:
+    read = _read(tmp_path, "role", '"dwh.people"')
+    cte = 'WITH "dwh.people" AS (SELECT day FROM visit) SELECT COUNT(*) FROM "dwh.people"'
+    found = _trace(cte, read)
+    assert (found.entities, found.unknown_tables, found.no_rule) == (("visit",), 0, ())
+    cte = 'WITH person AS (SELECT day FROM visit) SELECT COUNT(*) FROM "dwh.people", person'
+    assert _trace(cte, read).entities == ("p", "visit")
+
+
+def test_a_rule_names_the_table_with_a_dot_in_quotes(tmp_path: Path) -> None:
+    root = _with_roles(tmp_path, NOW | {"role": "p"}, joins=[])
+    _change(root, PERSON, lambda d: d.update(physical_name='"db.dwh".people'))
+    rule = '"db.dwh".people.valid_to IS NULL'
+    for path in (root / "semantic").rglob("*.yaml"):
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("valid_to IS NULL", f"'{rule}'"), encoding="utf-8")
+    model = load_model(root)
+    layer = model.layers["visits"]
+    assert [e.current_row_rule for e in layer.entities if e.role] == [rule]
+    found = _trace(
+        'SELECT COUNT(*) FROM "db.dwh".people AS p WHERE p.valid_to IS NULL', (layer, model)
+    )
+    assert (found.entities, found.no_rule, found.rule_unverified) == (("p",), (), ())
+
+
 def test_a_name_of_four_parts(tmp_path: Path) -> None:
     read = _read(tmp_path, "role", "dwh.clinic")
     found = _trace(COUNT.format(t="srv.db.dwh.clinic"), read)
@@ -441,6 +526,27 @@ def test_a_coverage_made_from_the_last_part_is_refused(tmp_path: Path) -> None:
     assert any("tested" in line for line in disagreements("stage.person", older))
     assert disagreements("stage.person", made("stage.person")) == []
     assert disagreements("person", older) == []
+
+
+def test_a_coverage_with_the_same_elements_and_another_count_is_refused(tmp_path: Path) -> None:
+    """Another item uses the same elements, and the count of the items is compared too."""
+    read = _read(tmp_path, "plain", "dwh.person")
+    right = "SELECT COUNT(*) FROM person WHERE valid_to IS NULL"
+
+    def summary(*queries: str) -> dict[str, object]:
+        return tracing.coverage(*read, [("pass", _trace(q, read)) for q in queries]).summary()
+
+    older = summary(right, COUNT.format(t="person"))
+    newer = summary(right, COUNT.format(t="stage.person"))
+    assert {k for k in newer if newer[k] != older[k]} == {"unresolved_items"}
+    corpus = [
+        CorpusItem(id=name, reference=query, request={}, mode="same_rows")
+        for name, query in (("right", right), ("other", COUNT.format(t="stage.person")))
+    ]
+    items = {item.id: {"outcome": "pass", "reference_read": True} for item in corpus}
+    found = harness.coverage_disagreements({"items": items, "coverage": older}, *read, corpus)
+    assert found == ["coverage.unresolved_items is 0, and its items give 1"]
+    assert harness.coverage_disagreements({"items": items, "coverage": newer}, *read, corpus) == []
 
 
 def test_the_gate_asks_for_the_run_again(tmp_path: Path, url: str) -> None:

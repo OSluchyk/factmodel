@@ -23,7 +23,7 @@ from factmodel.equivalence.by_role import CALLED, cte_of, fresh_names, selects_a
 class Tables:
     """What is known of the tables of a query."""
 
-    full_name: Callable[[exp.Table], str]  # with its schema, as far as that is known
+    full_name: Callable[[exp.Table], list[str]]  # with its schema, as far as that is known
     may_have: Callable[[exp.Table, str], bool]  # whether a table may have a field of that name
 
 
@@ -170,7 +170,7 @@ def _table_of(column: exp.Column, tables: Tables) -> _Named | None:
         for table in base:
             if table.alias or of_record is not None:
                 continue
-            full = tables.full_name(table).split(".")
+            full = tables.full_name(table)
             if size := _named_by(parts, full):
                 return _Named(None, size) if nearer or in_doubt else _Named(table, size)
             in_doubt |= len(full) == 1 and table.name in parts[1:-1]

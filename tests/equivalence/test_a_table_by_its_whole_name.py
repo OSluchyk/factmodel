@@ -367,15 +367,24 @@ def test_a_dot_in_quotes_makes_another_table(
             )
 
 
-def test_a_name_with_an_empty_schema(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["db..people", "srv.db..people", "srv...people", 'db."".people'])
+def test_a_name_with_an_empty_part(tmp_path: Path, name: str) -> None:
     for mode in MODES:
-        read = _read(tmp_path / mode, mode, "db..people")
+        read = _read(tmp_path / mode, mode, name.replace('""', ""))
         for query in (COUNT, GROUP):
-            found = _trace(query.format(t="db..people"), read)
+            found = _trace(query.format(t=name), read)
             by_id = _trace(query.format(t="person"), read)
             assert found.entities == by_id.entities and found.concepts == by_id.concepts
             assert (found.no_rule, found.unpicked) == (by_id.no_rule, by_id.unpicked)
         assert _trace(COUNT.format(t="db.dbo.people"), read).entities == ()
+
+
+def test_a_name_with_an_empty_part_that_two_entities_may_have(tmp_path: Path) -> None:
+    found = _trace(COUNT.format(t="db..person"), _read(tmp_path, "picked", "db..person", "person"))
+    assert found.unpicked == (f"{AS_OF}: person is read, and visit is not",)
+    # and the check of D-075 takes it for the id, as before
+    found = _trace(COUNT.format(t="db..clinic"), _read(tmp_path / "of", "role", "db..clinic"))
+    assert [line.partition(":")[0] for line in found.entity_no_rule] == ["clinic"]
 
 
 def test_a_table_with_a_dot_in_its_name_is_not_a_cte(tmp_path: Path) -> None:

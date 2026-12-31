@@ -179,9 +179,15 @@ def _one_name(parts: Iterable[str]) -> str:
 
 
 def _parts(node: exp.Table) -> list[str]:
-    """The parts of the name of a table, with the empty one of ``db..person``."""
-    parts = [part.name for part in node.parts]
-    return [parts[0], "", *parts[1:]] if node.catalog and not node.db else parts
+    """The parts of the name of a table, with the empty one of ``db..person``, which sqlglot holds
+    as a text and leaves out of ``parts``."""
+    below = []
+    last = node.args.get("this")
+    while isinstance(last, exp.Dot):
+        below.append(last.args["expression"])
+        last = last.args["this"]
+    parts = [node.args.get("catalog"), node.args.get("db"), last, *reversed(below)]
+    return [part if isinstance(part, str) else part.name for part in parts if part is not None]
 
 
 def _is_bare(node: exp.Table) -> bool:
@@ -275,7 +281,8 @@ class _Names:
             return said
         name = node.name.lower()
         entity = self._entity(node)
-        bare = not node.db if self.in_full else _is_bare(node)
+        # ``db..person`` is no id, but where two entities may have that name it reads as before
+        bare = _is_bare(node) or (not node.db and self._as_before(node))
         if entity is not None and entity.lower() == name and bare:
             return _Table(self.held[entity].lower(), entity, by_id=True, known=True, sure=True)
         written, names = self._compared(node)
@@ -284,10 +291,13 @@ class _Names:
         not_of = self._last_part_of(name) if entity is None and not self.in_full else None
         return _Table(written, entity, by_id=False, known=known, sure=sure, not_of=not_of)
 
+    def _as_before(self, node: exp.Table) -> bool:
+        return self.in_full or len(self._fits(node)) > 1
+
     def _compared(self, node: exp.Table) -> tuple[str, dict[str, str]]:
         """The name the query gives a table, and the physical names to compare it with. A name
         that may be that of several entities is compared as before D-081, quotes and all."""
-        if self.in_full or len(self._fits(node)) > 1:
+        if self._as_before(node):
             return ".".join(part.name.lower() for part in node.parts), self.held
         return _one_name(_parts(node)).lower(), self.physical
 

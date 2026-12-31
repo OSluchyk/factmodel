@@ -3,6 +3,7 @@
 
 import io
 import shutil
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -58,7 +59,8 @@ def _expression(literal: str) -> str:
     return f"CASE WHEN invoice.BillingCountry IN ({literal}) THEN invoice_line.Quantity ELSE 0 END"
 
 
-# file, key, value on main, text around the character, how the key holds it, command, where, files
+# file, line of the model, text around the character, how the key holds it, command, folder, files,
+# number of texts that hold it
 CASES: dict[str, tuple[Any, ...]] = {
     "ossie-literal": (
         LAYER,
@@ -166,10 +168,12 @@ def test_a_key_longer_than_the_line_reads_back(writer: Callable[[Any], str]) -> 
         assert loads(writer(doc)).data == doc
 
 
-def _as_before(doc: Any) -> str:
+def _as_before(doc: Any, width: int | None = None) -> str:
     yaml = YAML(typ="safe", pure=True)
     yaml.default_flow_style = False
     yaml.sort_base_mapping_type_on_output = False  # type: ignore[assignment]
+    if width is not None:
+        yaml.width = width
     buf = io.StringIO()
     yaml.dump(doc, buf)
     return buf.getvalue()
@@ -190,3 +194,19 @@ def test_a_text_that_read_back_right_keeps_its_bytes(character: str) -> None:
                 kept += 1
                 assert dump_yaml(doc) == before
     assert kept > 0
+
+
+@pytest.mark.parametrize("character", ["\t", "\\"])
+def test_a_text_that_came_back_changed_is_written_on_one_line(character: str) -> None:
+    changed = 0
+    for n in range(80):
+        # the quotes of the literal put the text in double quotes, also with a backslash alone
+        text = f"'{'w ' * 20}{'x' * n}{character}selected here' and the rest"
+        doc = {"a": [{"k": text, "next": "a: b"}]}
+        written = dump_yaml(doc)
+        assert loads(written).data == doc
+        before = _as_before(doc)
+        if loads(before).data != doc:
+            changed += 1
+            assert written == _as_before(doc, width=sys.maxsize)
+    assert changed > 0

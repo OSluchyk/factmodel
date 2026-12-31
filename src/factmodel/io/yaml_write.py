@@ -27,10 +27,10 @@ class TextEmitter(Emitter):
     U+0085 (next line) stands raw in single quotes, where YAML reads it as a line break and folds
     it to a space. Such a text is written in double quotes, with the escape ``\\N``.
 
-    A key without quotes that passes the width is broken over two lines, and YAML reads no key of
-    two lines. It stays on one line.
+    A key without quotes and without ``? `` before it is broken where it passes the width, and
+    YAML reads no such key of two lines. It stays on one line.
 
-    One loss is left: of two or more spaces in a row, a text without quotes that is broken there
+    A loss that is left: of two or more spaces in a row, a text without quotes that is broken there
     keeps one.
     """
 
@@ -40,7 +40,7 @@ class TextEmitter(Emitter):
 
     def write_plain(self, text: Any, split: Any = True) -> None:
         width = self.best_width
-        if not split:  # a key: ruamel.yaml breaks it all the same before a word that is too long
+        if not split:  # a key: ruamel.yaml breaks it all the same where it passes the width
             self.best_width = sys.maxsize
         try:
             super().write_plain(text, split)

@@ -466,8 +466,7 @@ def draft_command(
     """Turn a snapshot into entity drafts under drafts/ (never physical/)."""
     _source(root, source_id)
     try:
-        path = snapshot or repo.latest_snapshot(root, source_id)
-        snap = repo.read_snapshot(path)
+        snap = repo.snapshot_to_use(root, source_id, snapshot)
         drafts = to_facts(snap)
         changed = repo.write_drafts(root, drafts)
     except (ValueError, repo.RepoError) as error:
@@ -1308,8 +1307,7 @@ def _propose_setup(
         raise typer.Exit(2)
     source = _source(root, source_id)
     try:
-        path = snapshot or repo.latest_snapshot(root, source_id)
-        snap = repo.read_snapshot(path)
+        snap = repo.snapshot_to_use(root, source_id, snapshot)
         url = sql_adapter.connection(source)
         dialect = dialect_for(source.engine, source.dialect)
     except (AdapterError, repo.RepoError, ValueError) as error:

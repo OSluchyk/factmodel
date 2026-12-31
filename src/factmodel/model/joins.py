@@ -283,14 +283,28 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
         # a text of the equality form with a side that is no field (``LOWER(a.x)``) is read as SQL
         if not set(_expression(text, "join").columns) <= set(fields):
             return False
+        if any(_hides_an_end(part, source, target) for part in _conjuncts(_tree(text))):
+            return False
         split = parts(text, source, target)
-    except (JoinError, SqlglotError, IndexError):  # IndexError: a text that holds no SQL
+    # a text that holds no SQL, and one in very many parentheses
+    except (JoinError, SqlglotError, IndexError, RecursionError):
         return False
     other = [part for part in split.other if {source, target} <= _owner(part)]
     if not (split.pairs or other) or not all(isinstance(part, _COMPARISONS) for part in other):
         return False
     operands = [*split.pairs, *((part.this, part.expression) for part in other)]
     return all(_is_field(left) and _is_field(right) for left, right in operands)
+
+
+def _hides_an_end(part: exp.Expr, source: str, target: str) -> bool:
+    """Whether a condition reads both ends, or for a self-reference may do so, by a name that
+    the parser takes for no column: ``seat.pct(90)`` is a call to it."""
+    called = {
+        node.name
+        for node in part.find_all(exp.Identifier, exp.Var)
+        if node.name in (source, target) and not isinstance(node.parent, exp.Column)
+    }
+    return bool(called) and {source, target} <= called | _owner(part)
 
 
 def _is_field(node: exp.Expr) -> bool:

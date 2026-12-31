@@ -64,24 +64,27 @@ def source_side(model: Model, ref: str) -> SourceSide | None:
     side = SourceSide(ref, source - left, target - right)
     if side.contradicted or _strict(model, *pair):
         return side
-    return SourceSide(
-        ref,
-        unknown=(
-            "the join may give a partner to a source row without a value in a field it compares, "
-            f"and the counts of {match.id} leave such a row out, D-080"
-        ),
+    row, leave = "a source row without a value in a field it compares", "leave"
+    if _by_period(*pair):
+        row, leave = f"{row} or to one of the first period", "can leave"
+    why = (
+        f"the join may give a partner to {row}, and the counts of {match.id} {leave} such a row out"
     )
+    return SourceSide(ref, unknown=f"{why}, D-080")
+
+
+def _by_period(source: Entity, rel: Relationship) -> bool:
+    """A self-reference that states ``first_period``. The probe of an expression join leaves the
+    rows of the first period out of ``source_rows`` (D-026)."""
+    return rel.first_period is not None and rel.targets == (source.id,)
 
 
 def _strict(model: Model, source: Entity, rel: Relationship) -> bool:
-    """Whether the counts of ``join_match`` hold every source row that may find a partner. Read
-    from the text of the join; a self-reference that states ``first_period`` leaves out the rows
-    of the first period too (D-026)."""
-    if not isinstance(rel.join, str) or rel.is_target_set or rel.status is not None:
+    """Whether the counts of ``join_match`` are known to hold every source row that may find a
+    partner. Read from the text of the join and ``first_period``."""
+    if not isinstance(rel.join, str) or rel.status is not None or _by_period(source, rel):
         return False
     target = rel.targets[0]
-    if rel.first_period is not None and target == source.id:
-        return False
     ends = [source, *([model.entities[target]] if target in model.entities else [])]
     fields = {(entity.id, f.address) for entity in ends for f in entity.fields}
     return joins.strict(rel.join, source.id, target, fields)

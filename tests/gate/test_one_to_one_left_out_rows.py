@@ -21,10 +21,8 @@ from factmodel.cli import app
 from factmodel.core.one_to_one import source_side
 from factmodel.gate.runner import run_gate
 from factmodel.model.loader import inspect_model, load_model
-from factmodel.probes import fingerprint
 from tests.equivalence.test_rows_that_meet_more_than_one import CASE, _entity, _link, _measure
 from tests.gate.test_contradicted_one_to_one import _edit, _not_checked, _status
-from tests.gate.test_roles_of_an_entity import TO_AT, TO_NOW, _with_roles
 
 JOIN = "seat.to-card"
 SEAT = "physical/entities/seat.yaml"
@@ -259,35 +257,16 @@ def test_a_range_with_an_open_end_keeps_its_line(tmp_path: Path) -> None:
     assert _check(root) == (0, [LINE], "gate: pass")
 
 
-def test_a_join_to_two_roles_has_one_line(tmp_path: Path) -> None:
-    """``visit.to-version`` is a range with an open end that the layer joins to two roles."""
-    second = {"join": "visit.to-version", "to": "person_version"}
-    root = _with_roles(tmp_path, joins=[TO_AT, TO_NOW, second])
-    _edit(root, "semantic/visits/layer.yaml", lambda d: d.update(status="reviewed"))
-    link = lambda d: next(r for r in d["relationships"] if r["key"] == "to-version")  # noqa: E731
-    _edit(root, "physical/entities/visit.yaml", lambda d: link(d).update(cardinality="one_to_one"))
-    _cli("probe", "generate", "--root", str(root))
-    model = load_model(root)
-    (probe,) = [
-        p
-        for p in model.probes.values()
-        if (p.probe_kind, p.fact) == ("join_match", "visit.to-version")
-    ]
-    record = {
-        "id": "ev-roles",
-        "source": next(iter(model.sources)),
-        "pin": "clinic@1",
-        "measurement": {"source_rows": 3, "orphans_left": 0, "orphans_right": 0, "target_rows": 3},
-        "status": "inferred",
-        "read_on": "2026-12-01",
-        "probe": probe.id,
-        "probe_fingerprint": fingerprint(probe),
-        "environment": "local",
-        "data_quality": "synthetic",
-    }
-    _write(root, "evidence/roles.yaml", {"kind": "evidence", "records": [record]})
-    (line,) = _not_checked(root)
-    assert "'visit.to-version'" in line and "the counts of ev-roles leave such a row out" in line
+def test_a_join_from_two_roles_has_one_line(root: Path) -> None:
+    def roles(doc: dict[str, Any]) -> None:
+        seat, card = doc["entities"]
+        every = [seat | {"role": role} for role in ("a_seat", "b_seat")]
+        joins = [{"join": JOIN, "from": role} for role in ("a_seat", "b_seat")]
+        doc.update(entities=[*every, card], joins=joins)
+        doc["concepts"][0]["field"] = "a_seat.kind"
+
+    _edit(root, LAYER, roles)
+    assert _not_checked(root) == [LINE]
 
 
 def test_a_join_that_no_layer_reads_is_not_named(root: Path) -> None:
@@ -357,6 +336,9 @@ def test_counts_that_cannot_be_compared_keep_their_own_reason(
 # --- forms the tables above do not fit --------------------------------------------------------
 
 SELF = "seat.holder_id = seat.id"
+BY_PERIOD = WHY.replace("compares, and", "compares or to one of the first period, and").replace(
+    "leave such", "can leave such"
+)
 FORMS: dict[str, tuple[dict[str, Any], bool]] = {
     "a self-reference": ({"to": "seat", "join": f"{SELF} AND seat.until > seat.kind"}, True),
     "one by period": (
@@ -375,6 +357,7 @@ FORMS: dict[str, tuple[dict[str, Any], bool]] = {
     "an unresolved link": ({"join": BY_HOLDER, "status": "unresolved", "missing": "All."}, False),
     "a side that is no field": ({"join": "COALESCE(seat.holder_id,0) = card.holder_id"}, False),
     "a text that does not read": ({"join": f"{BY_HOLDER} AND ((("}, False),
+    "very many parentheses": ({"join": "(" * 90 + BY_HOLDER + ")" * 90}, False),
     "nothing compared": ({"join": "seat.kind = 7 AND card.fee = 10"}, False),
 }
 
@@ -386,7 +369,8 @@ def test_the_relationship_decides_with_counts_that_stand(root: Path, form: str) 
     keys, strict = FORMS[form]
     _edit(root, SEAT, lambda d: d["relationships"][0].update(keys))
     side = source_side(inspect_model(root).model, JOIN)
-    assert side is not None and side.unknown == (None if strict else WHY)
+    why = BY_PERIOD if keys.get("to") == "seat" and "first_period" in keys else WHY
+    assert side is not None and side.unknown == (None if strict else why)
     assert _block(root)[1:] == (
-        [] if strict else [f"  source side not compared: {JOIN} (read by seats (reviewed)): {WHY}"]
+        [] if strict else [f"  source side not compared: {JOIN} (read by seats (reviewed)): {why}"]
     )

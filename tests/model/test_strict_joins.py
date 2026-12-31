@@ -72,6 +72,9 @@ NOT_STRICT = [
     f"{BY_HOLDER} AND seat.gone > card.issued",
     "seat.gone = card.holder_id",
     f"{BY_HOLDER} AND seat.period.until > card.issued",
+    # a field with a number in its name is a call to the parser
+    f"{BY_HOLDER} AND (seat.pct(90) IS NULL OR seat.pct(90) > card.issued)",
+    f"{BY_HOLDER} AND seat.until > card.issued (+)",
     # not read
     "",
     "-- a comment",
@@ -109,6 +112,14 @@ def test_every_other_join_is_not(text: str) -> None:
 )
 def test_a_self_reference_is_read_by_its_operands(text: str, strict: bool) -> None:
     assert joins.strict(text, "seat", "seat", FIELDS) is strict
+
+
+def test_a_condition_of_one_end_may_call_a_field_and_a_field_may_have_the_name_of_an_end() -> None:
+    assert joins.strict(f"{BY_HOLDER} AND seat.pct(90) > 1 AND seat.id > 0", "seat", "card", FIELDS)
+    fields = {("seat", "card"), ("card", "seat")}
+    assert joins.strict("seat.card >= card.seat", "seat", "card", fields)
+    text = f"{TO_SEAT} AND seat.pct(90) IS NULL"
+    assert not joins.strict(text, "seat", "seat", FIELDS)
 
 
 def test_the_equality_form_keeps_names_that_sql_reads_as_something_else() -> None:

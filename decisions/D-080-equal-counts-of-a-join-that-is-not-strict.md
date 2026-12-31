@@ -27,9 +27,9 @@ Three ways were open: correct the texts alone; also say where the comparison is 
 
 ## Decision
 
-1. **The sentence of D-074 holds for a strict join only.** Equal counts with a `fan_out` result of at most one target row for each source row prove `one_to_one` when the join is strict. For any other join they prove nothing. The rest of D-074 stands.
-2. **Strict.** The conditions of a join are its parts joined by `AND`. A join is strict when at least one condition reads both ends, and each condition that does is one comparison, by `=`, `<>`, `!=`, `<`, `<=`, `>` or `>=`, of one field of the source with one field of the target, with nothing around a field but parentheses. A condition that reads one end only, or no field, may have any form. The parsed text decides, not its spelling. The equality form of D-017 is strict.
-3. **Every other join is not strict.** So are a self-reference that states `first_period` (D-026: its probe leaves the rows of the first period out of `source_rows`, and the join may still give them a partner), a self-reference with a condition that has a field on each side of its top operator and is no such comparison, a join for each target of a set, an unresolved relationship, and a text that does not read.
+1. **The sentence of D-074 holds for a strict join only.** Equal counts with a `fan_out` result of at most one target row for each source row prove `one_to_one` only when the join is strict, and when both ends compare values the same way: a text without regard to case on one end only, or a number held against a text, can match values that `fan_out` counts apart. For any other join they prove nothing. The rest of D-074 stands.
+2. **Strict.** The conditions of a join are its parts joined by `AND`. A join is strict when at least one condition reads both ends, and each condition that does is one comparison, by `=`, `<>`, `!=`, `<`, `<=`, `>` or `>=`, of one field of the source with one field of the target, with nothing around a field but parentheses. A condition that reads one end only, or no field, may have any form. The parsed text decides, not its spelling. The equality form of D-017 is strict. Each condition of a self-reference must be a comparison (D-017), so one with `TRUE` or `IN` does not split into conditions and is not strict.
+3. **Every other join is not strict.** So are a self-reference that states `first_period` (D-026: the probe of an expression join leaves the rows of the first period out of `source_rows`, and the join may still give them a partner; the equality form, whose probe counts them, is not told apart), a self-reference with a condition that has a field on each side of its top operator and is no such comparison, a join that compares nothing, a join for each target of a set, an unresolved relationship, and a text that does not read.
 4. **Only the text and `first_period` are read.** A field declared `nullable: false`, or a `null_rate` result without a null, does not make a join strict.
 5. **Not checked.** Where the counts of a join that is not strict can be compared and do not contradict `one_to_one`, the gate prints a `not checked` line for each `reviewed` layer that reads it, with the relationship and the reason, and `fact status` says `source side not compared` for a relationship a layer reads, of a `draft` too. Nothing fails.
 6. **A contradiction still fails**, whatever the form of the join. The rows left out can only add to the matched source rows, so more matched source rows than matched target rows is a contradiction with them or without.
@@ -37,15 +37,15 @@ Three ways were open: correct the texts alone; also say where the comparison is 
 
 ## Consequences
 
-- No model that passed fails. A `reviewed` layer over a `one_to_one` join that is not strict gets one more `not checked` line, and `fact status` one more line.
+- No model that passed fails. A `reviewed` layer over a `one_to_one` join that is not strict gets a `not checked` line, and `fact status` a line, where the counts can be compared and do not contradict the declaration.
 - The wrong sum is named and not stopped.
 - **A range with an open end is not strict**, `... AND (card.fee IS NULL OR seat.until < card.fee)`, and keeps its line, though a source row without `until` may find no partner there because another condition asks for the value. The same holds for `NOT` of a comparison, `BETWEEN` and arithmetic. The rule reads one condition at a time and knows plain comparisons only; a longer list of forms would be a second reading of SQL that can be wrong.
 - Strict is not proven. It says that the two counts are about the same rows; the proof still needs the `fan_out` result.
-- No probe, no schema key and no fingerprint changes. The three examples declare no `one_to_one`, and their output is unchanged.
+- No probe, no schema key and no fingerprint changes. No accepted entity file of the three examples declares `one_to_one`, and their output is unchanged.
 - **Left out: a count of the rows left out.** A `join_match` probe that also counts source rows without a value that find a partner would turn the case above into a contradiction, 2 and 1. It needs a new measurement key and every such probe run again. It can follow if such joins turn up in real models.
 
 ## Evidence
 
 - Maintainer decision, 2026-12-30: name the join and stop nothing; strict is only a conjunction of plain comparisons.
 - `tests/gate/test_one_to_one_left_out_rows.py`: the case above and three other forms, each proven and accepted, with the line; two strict joins without it; a third seat, which contradicts the declaration in both forms.
-- `tests/model/test_strict_joins.py`: the forms; and the generated probe in SQLite over every pair of one seat and one card with small values, where the counts of a strict join miss no row with a partner, and those of the other forms do.
+- `tests/model/test_strict_joins.py`: the forms; and the generated probe in SQLite over every pair of one seat and one card with small values, where the counts of a strict join miss no row with a partner, and those of the four forms of the case above do.

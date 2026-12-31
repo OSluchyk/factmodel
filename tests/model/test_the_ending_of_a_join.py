@@ -29,8 +29,7 @@ def test_an_expression_is_read_without_its_ending(head: str, ending: str) -> Non
 
 @pytest.mark.parametrize("ending", [" ;", "; ;", "; -- c", ";; /* c */"])
 def test_a_plain_equality_with_an_ending_is_an_expression(ending: str) -> None:
-    """The equality form stands for one field of each end, which holds of no other text: so its
-    readers look at no filter, at no first period and at no key."""
+    """The readers of the equality form look at no filter, at no first period and at no key."""
     read = joins.parse(f"a.x = b.y{ending}")
     assert read.expression
     assert read.columns == (("a", "x"), ("b", "y"))
@@ -85,7 +84,8 @@ def test_a_role_keeps_an_ending_that_holds_a_comment(head: str) -> None:
 def test_the_changes_of_a_release_read_the_join_without_its_ending() -> None:
     (found,) = changes._keys("l", "join a.k", {"join": FILTERED}, {"join": f"{FILTERED}; -- c"})
     assert (found.kind, found.what) == (changes.TEXT, "join: other text, same expression")
-    (found,) = changes._keys("l", "join a.k", {"join": "a.x-1 = b.y"}, {"join": "a.x-1 = b.y ;"})
+    # the equality form does not follow the rules of an expression
+    (found,) = changes._keys("l", "join a.k", {"join": "a.x = b.y"}, {"join": "a.x = b.y; -- c"})
     assert found.kind == changes.MEANING
     (found,) = changes._keys("l", "join a.k", {"join": FILTERED}, {"join": TWO[0]})
     assert found.kind == changes.MEANING

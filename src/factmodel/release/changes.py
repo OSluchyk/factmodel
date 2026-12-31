@@ -149,11 +149,9 @@ def _shown(value: Any) -> str:
 
 
 def _same_sql(one: str, other: str, key: str) -> bool:
-    if key == "join":
-        heads = joins.without_ending(one), joins.without_ending(other)
-        if heads != (one, other) and _columns(one) != _columns(other):
-            return False  # with an ending, SQL reads a field named ``x-1`` as ``x`` less 1
-        one, other = heads
+    # a join with an ending is an expression, and the equality form is read by other rules
+    if key == "join" and not (joins.EQUALITY.match(one) or joins.EQUALITY.match(other)):
+        one, other = joins.without_ending(one), joins.without_ending(other)
     try:
         return bool(sqlglot.parse_one(one) == sqlglot.parse_one(other))
     except (SqlglotError, RecursionError):

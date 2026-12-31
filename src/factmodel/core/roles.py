@@ -30,7 +30,8 @@ def _between(rel: Relationship, source: str, near: str, far: str) -> str | None:
     """The condition of a relationship with its two ends under the names ``near`` and ``far``.
     A text that does not read stays as it is: the loader has named it. A space in front, by which
     the trace keeps a text SQL that had a comment, stays too, and so does an ending that holds a
-    comment: with neither, ``LOWER(a.x) = LOWER(b.y)`` would be read as the equality form."""
+    comment: with neither, ``LOWER(a.x) = LOWER(b.y)`` is read as the equality form, as it still is
+    after an ending of semicolons alone."""
     if not isinstance(rel.join, str):
         return None
     if conditions.EQUALITY.match(rel.join):

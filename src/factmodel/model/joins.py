@@ -48,8 +48,8 @@ def without_ending(text: str) -> str:
     is, and so does one with nothing before the semicolon, and one in the equality form, where a
     semicolon with no space before it is a part of a field.
 
-    What is left may look like the equality form. A join with an ending is none: its tree is that
-    of an expression, whose filters, first period and keys are read as such."""
+    What is left may look like the equality form. ``parse`` takes the join for an expression all
+    the same, so its filters, its first period and its keys are read as those of one."""
     if ";" not in text or EQUALITY.match(text):
         return text
     try:

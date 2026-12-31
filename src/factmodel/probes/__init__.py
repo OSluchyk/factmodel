@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
 
 from factmodel import vocabulary
 from factmodel.core.drafts import slug
@@ -172,16 +172,27 @@ def _doc(
     return doc
 
 
+def _several_statements(text: str, dialect: str) -> bool:
+    """Whether a semicolon is left without those at the end. A parsed ``exp.Block`` does not say
+    so: ``a = 1;;`` is one too."""
+    kinds = [token.token_type for token in sqlglot.tokenize(text, read=dialect)]
+    while kinds and kinds[-1] == TokenType.SEMICOLON:
+        kinds.pop()
+    return TokenType.SEMICOLON in kinds
+
+
 def _rule(
     entity: Entity, rule: str, dialect: str, known: Mapping[str, Entity]
 ) -> tuple[exp.Expr, str] | str:
     """A current-row rule as a condition with the alias it needs for the table, or why there is
-    none: it does not tokenize or does not parse in the source's dialect, or it reads the row
-    of another table."""
+    none: it does not tokenize or does not parse in the source's dialect, it holds several
+    statements, or it reads the row of another table."""
     ids = {e.id for e in known.values()}
     tables = {e.physical_name.rpartition(".")[2].lower() for e in known.values()}
     try:
         condition = sqlglot.condition(rule, dialect=dialect)
+        if _several_statements(rule, dialect):
+            return "the current-row rule holds several statements; write it as one condition"
         return condition, name_of_the_table(condition, entity, dialect, ids | tables)
     except RuleError as error:
         return f"the current-row rule has no probe: {error}"

@@ -1,0 +1,3 @@
+- **`fact probe generate` writes no probe for a current-row rule of several statements.** For a rule such as `Name = 'Rock'; Name = 'Pop'` it wrote a `current_row_ties` probe whose SQL held both conditions. `fact probe render` and `fact probe run` cannot read such a query and ended in a traceback, so the other probes of that source got no script and no result. Now the command skips the rule: `the current-row rule holds several statements; write it as one condition`. The probe of a rule of one statement stays as it is, also where the rule ends in a semicolon or holds one in a string.
+
+  What changes for a model that exists: a full `fact probe generate` removes the probe file it wrote for such a rule and says why. The gate still does not read the rule.

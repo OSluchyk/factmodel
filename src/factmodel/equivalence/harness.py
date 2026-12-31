@@ -1280,7 +1280,9 @@ def script(
             lines.append(f"# {item.id}: the reference does not parse")
         else:
             if values is None:
-                lines.append(f"# {item.id}: a COUNT beside * does not say whether a row was read")
+                lines.append(
+                    f"# {item.id}: a COUNT beside * or the like does not say if a row was read"
+                )
             else:
                 counted = quote(compare.render(values, dialect), ["reference_values"])
                 lines.append(f"run_reference {item.id} {counted}")
@@ -1382,11 +1384,12 @@ def from_results(
         read = _measured_read(item, measured.get(item.id), values.get(item.id))
         found = replace(found, reference_read=read)
         judged = _judged(item, found)
-        # Where the script asks for no count of values, it cannot say of a fail whether the
-        # reference read a row, and an item marked as empty would be an error if it did. The
-        # output of an older script, which names no dialect, is read as it was.
+        # The output does not say whether the reference of a fail read a row. An item marked as
+        # empty is an error if it did, and where the script asks for no count of values it says it
+        # of no item. The output of an older script, which names no dialect, is read as it was.
         unsaid = item.mode in COMPARING_MODES and judged.outcome == "fail" and read is None
-        if unsaid and "dialect" in first and not _asks_values(item, s, written_for):
+        unsaid = unsaid and "dialect" in first
+        if unsaid and (item.expect == EMPTY or not _asks_values(item, s, written_for)):
             judged = replace(judged, outcome="error", detail=NOT_TOLD)
         result.items.append(_explained(item, judged))
     result.regressions = regressions(root, result)

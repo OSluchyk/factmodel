@@ -43,8 +43,11 @@ elif kind == "duckdb":
 else:
     import psycopg
     conn = psycopg.connect("postgresql:" + place)
-((value,),) = conn.execute(query).fetchall()
-print(value if isinstance(value, str) else json.dumps(value))
+found = conn.execute(query)
+(row,) = found.fetchall()
+if len(row) > 1 or isinstance(row[0], int):  # the counts, not put together as JSON
+    row = [dict(zip((column[0] for column in found.description), row))]
+print(row[0] if isinstance(row[0], str) else json.dumps(row[0]))
 """
 
 
@@ -1500,8 +1503,9 @@ def test_a_count_beside_a_star_whatever_the_consumer_gives(
 
 @pytest.mark.parametrize("newer", [True, False])
 def test_an_item_of_which_the_script_does_not_say_the_read(tmp_path: Path, newer: bool) -> None:
-    """No count of values in the output: only a script that asks for none makes a ``fail`` an
-    ``error``, and output of an older one, whose first line names no dialect, is read as it was."""
+    """No count of values in the output: a ``fail`` is an ``error`` where the item is marked or the
+    script asks for no such count. Output of an older script, whose first line names no dialect, is
+    read as it was."""
     root = _model(tmp_path, [])
     reads = {
         "asked": ("same_count", ONE, ONE, "", True),
@@ -1511,13 +1515,16 @@ def test_an_item_of_which_the_script_does_not_say_the_read(tmp_path: Path, newer
         "other-text": ("same_predicate", ONE, STAR_COUNT, "", True),
     }
     _write_reads(root, reads, marked=False)
+    marked = json.loads((root / CORPUS / "asked.yaml").read_text(encoding="utf-8"))
+    marked |= {"id": "asked-marked", "expect": "empty"}
+    (root / CORPUS / "asked-marked.yaml").write_text(json.dumps(marked), encoding="utf-8")
     _source(root, "sqlite")
     script = _script(root, "sqlite")
     stamp = json.loads(next(x for x in script.splitlines() if '"fingerprint"' in x).split("'")[3])
     if not newer:
         del stamp["dialect"]
     lines = [stamp]
-    for name, theirs in (("asked", 1), ("not-asked", 1), ("no-row", 0)):
+    for name, theirs in (("asked", 1), ("asked-marked", 1), ("not-asked", 1), ("no-row", 0)):
         counts = {"consumer_rows": 2, "reference_rows": theirs}
         lines.append({"item": name, "measurement": counts})
     results = tmp_path / "results.jsonl"
@@ -1525,6 +1532,7 @@ def test_an_item_of_which_the_script_does_not_say_the_read(tmp_path: Path, newer
     owner, details = _run(root, "--results", str(results))
     assert {k: v["outcome"] for k, v in owner["items"].items()} == {
         "asked": "fail",
+        "asked-marked": "error" if newer else "fail",
         "not-asked": "error" if newer else "fail",
         "no-row": "fail",
         "same-text": "pass",
@@ -1533,18 +1541,63 @@ def test_an_item_of_which_the_script_does_not_say_the_read(tmp_path: Path, newer
     assert (details["not-asked"] == harness.NOT_TOLD) is newer
 
 
-def test_the_settings_of_a_dialect_change_no_comparison() -> None:
-    for dialect in ("sqlite", "duckdb", "postgres"):
-        sides = [sqlglot.parse_one(sql, dialect=dialect) for sql in (ONE, ONE)]
-        for mode in ("same_rows", "same_count"):
-            plain, given = (
-                compare.count_query(*sides, mode, name) for name in (dialect, f"{dialect}, a=1")
-            )
-            assert plain == given
-        plain, given = (
-            compare.value_query(sides[1], name) for name in (dialect, f"{dialect}, a=1")
-        )
-        assert plain == given
+SETTINGS = {"sqlite": "version=3", "duckdb": "version=1.0", "postgres": "version=16"}
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("dialect", list(SETTINGS))
+def test_a_dialect_with_settings_is_compared_as_its_engine(
+    tmp_path: Path, dialect: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    half = "SELECT CAST(3 AS BIGDECIMAL) / 2 AS x"
+    items = {
+        "repeats": ("same_rows", rows("1", "2", "2"), rows("1", "1", "2"), "fail"),
+        "half": ("same_rows", half, "SELECT 1.5 AS x", "pass"),
+        "half-whole": ("same_rows", half, "SELECT 1 AS x", "fail"),
+        "bad-cast": ("same_count", REJECTED[dialect]["later"], ONE, "error"),
+    }
+    if dialect == "postgres":  # the type is not one of PostgreSQL
+        del items["half"], items["half-whole"]
+    url = _engine(tmp_path, dialect)
+    root = _model(tmp_path, [])
+    _write_reads(root, {k: (*v[:3], "", True) for k, v in items.items()}, marked=False)
+    _source(root, dialect)
+    monkeypatch.setenv("FACT_DSN_ENGINE", url)
+    local, _ = _run(root)
+    results = _output(root, f"{dialect}, {SETTINGS[dialect]}", url)
+    owner, _ = _run(root, "--results", str(results))
+    for run in (local, owner):
+        found = {k: v["outcome"] for k, v in run["items"].items()}
+        assert found == {k: v[3] for k, v in items.items()}
+
+
+def test_the_row_counts_are_plain_numbers_on_duckdb() -> None:
+    """A HUGEINT is a text in the JSON the shell of DuckDB prints, and a text is no count."""
+    duckdb = pytest.importorskip("duckdb")
+    side = sqlglot.parse_one(ONE, dialect="duckdb")
+    for mode in ("same_rows", "same_count"):
+        query = compare.render(compare.count_query(side, side, mode, "duckdb"), "duckdb")
+        kinds = {str(kind) for kind in duckdb.connect().sql(query).types}
+        assert kinds == {"BIGINT"}
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_a_marked_item_is_an_error_when_only_the_count_of_values_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PostgreSQL returns 1664 columns at most, and the count of values needs one more."""
+    url = _engine(tmp_path, "postgres")
+    wide = "SELECT " + ", ".join(f"{i} AS c{i}" for i in range(1664))
+    root = _model(tmp_path, [])
+    _write_reads(root, {"wide": ("same_count", ROWS_TWO, wide, "", True)})
+    _source(root, "postgres")
+    monkeypatch.setenv("FACT_DSN_ENGINE", url)
+    local, _ = _run(root)
+    owner, details = _run(root, "--results", str(_output(root, "postgres", url)))
+    for run in (local, owner):
+        found = {k: v["outcome"] for k, v in run["items"].items()}
+        assert found == {"wide": "fail", "wide-expected": "error"}
+    assert details["wide-expected"] == harness.NOT_TOLD
 
 
 @pytest.mark.parametrize("counted", [(3, 3), (5, 1)])

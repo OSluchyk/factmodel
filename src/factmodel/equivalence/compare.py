@@ -231,9 +231,9 @@ def count_query(
     def read(source: exp.Expr, part: str) -> exp.Expr:
         # the name of the table stands for the whole row, so it is no name of a column
         name = _name(part, source)
-        form = (
-            f"COUNT(*) + 0 * COALESCE(MAX(HASH({name})), 0)" if dialect == "duckdb" else "COUNT(*)"
-        )
+        form = "COUNT(*)"
+        if dialect == "duckdb":  # the sum is a HUGEINT, which the shell prints as a text
+            form = f"CAST(COUNT(*) + 0 * COALESCE(MAX(HASH({name})), 0) AS BIGINT)"
         return exp.Subquery(this=exp.select(sql(form)).from_(_wrapped(source, name)))
 
     def side(source: exp.Expr, alias: str) -> exp.Select:
@@ -343,7 +343,7 @@ def count_query(
         return count(rows, "u")
 
     def held_rows(table: str) -> exp.Expr:
-        form = "COUNT(*) + 0 * COALESCE(MAX(whole), 0)" if ends else "COUNT(*)"
+        form = "CAST(COUNT(*) + 0 * COALESCE(MAX(whole), 0) AS BIGINT)" if ends else "COUNT(*)"
         return exp.Subquery(this=exp.select(sql(form)).from_(table))
 
     query = exp.select(
@@ -418,7 +418,8 @@ def value_query(theirs: exp.Expr, dialect: str = "") -> exp.Select | None:
     SQL says how many columns there are (``width``), and where it does not, an outer join that
     meets nothing gives NULL in each column of the reference.
 
-    None when no query can tell: elsewhere the place of a ``COUNT`` beside a ``*`` is not known."""
+    None when no query can tell: elsewhere the place of a ``COUNT`` beside a column that can
+    stand for several, such as ``*``, is not known."""
     dialect = engine(dialect)
     counts = count_columns(theirs)
     if dialect not in _CELLS and counts and width(theirs, dialect) is None:
@@ -478,7 +479,7 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
 
 
 def render(tree: exp.Expr, dialect: str) -> str:
-    if dialect == "sqlite":
+    if engine(dialect) == "sqlite":
         tree = tree.copy()
         _cast_divided_to_real(tree)
     return tree.sql(dialect=dialect, identify=True)

@@ -15,10 +15,11 @@ from typer.testing import CliRunner
 
 from factmodel.cli import app
 from factmodel.equivalence import compare, harness
+from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.comments import uncommented
 from factmodel.model.loader import load_model
 from tests.equivalence import test_repeated_reference as repeated
-from tests.equivalence.test_reference_read_no_row import _run, chinook
+from tests.equivalence.test_reference_read_no_row import ROOT, _run, chinook
 
 LAYER = "customer-purchases"
 PREDICATE = "predicate-customers-genre-2-2024q2"  # same_predicate
@@ -210,6 +211,26 @@ def test_a_comment_hides_no_reference_that_repeats_rows(tmp_path: Path, edit: Ed
     comment_on(root, "invoice-total-by-country-2024", edit)
     found = repeated._wrong(repeated._run(root, url))
     assert found["invoice-total-by-country-2024"] == ("same_rows", "error", repeated.REPEATS)
+
+
+@pytest.mark.parametrize(
+    ("commented", "plain", "parsed"),
+    [
+        # the comment was taken for the text of the command, so this did not parse
+        ("begin show -- shows", "begin show", True),
+        # the condition went with the comment, so this parsed without it
+        ("begin call /* c */ WHERE InvoiceId > 0\n;", "begin call   WHERE InvoiceId > 0\n;", False),
+        ("begin show -- c\nWHERE InvoiceId > 0\n;", "begin show   WHERE InvoiceId > 0\n;", False),
+    ],
+)
+def test_the_trace_reads_a_command_word_as_without_the_comment(
+    commented: str, plain: str, parsed: bool
+) -> None:
+    model = load_model(ROOT / "examples" / "chinook")
+    query = "WITH begin AS (SELECT * FROM invoice) SELECT COUNT(*) FROM "
+    found = tracing.trace(query + commented, model.layers[LAYER], model)
+    assert found.parsed is parsed
+    assert found == tracing.trace(query + plain, model.layers[LAYER], model)
 
 
 # --- the script ------------------------------------------------------------------------------

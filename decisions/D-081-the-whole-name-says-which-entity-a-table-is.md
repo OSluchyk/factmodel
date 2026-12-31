@@ -20,7 +20,7 @@ The ways were: the whole name decides, and `stage.person` is still read as `pers
 ## Decision
 
 1. **How a reference names a table.** By the entity id with no schema, or by the physical name. Where the physical name may also be that of another entity (`person` is `dwh.clinic` and `clinic` is `clinic`), only the entity id is sure.
-2. **Which entity a table is.** The first line that fits decides. A name *fits* a physical name when the parts both have are equal, read from the end, whatever the case and the quotes.
+2. **Which entity a table is.** The first line that fits decides. A name *fits* a physical name when the parts both have are equal, read from the end, whatever the case and the quotes the query writes.
 
    | The reference names | It is |
    | --- | --- |
@@ -37,7 +37,7 @@ The ways were: the whole name decides, and `stage.person` is still read as `pers
    - the item is counted among those whose reference the trace cannot fully attribute (`unresolved_items`), also when each column resolves;
    - where a join picks the rows of that entity, the join is unverified: `the reference names a table the trace cannot attribute: only its last part is that of <entity>`;
    - where a role with `rows: current` reads that entity, the role is unverified with the same words.
-5. **A field may name its table in full.** `main.person.valid_to IS NULL` is the rule `valid_to IS NULL` of `main.person` for a role too. Two tables with one last part are told apart by it, beside each other or one around the other; a field that names only that last part, where both stand in one `FROM`, is of neither. So it is where one of the two is read otherwise than by its last part alone; two others make a reference the trace cannot read, as before. A field of a table that may be that of two entities is read as before, and so is one that names a table by four parts.
+5. **A field may name its table in full.** `main.person.valid_to IS NULL` is the rule `valid_to IS NULL` of `main.person` for a role too. Two tables with one last part are told apart by it, beside each other or one around the other; a field that names only that last part, where both stand in one `FROM`, is of neither. So it is where one of the two is read otherwise than by its last part alone; two others are read as before. A field of a table that may be that of two entities is read as before, and so is one that names a table by four parts.
 6. **The gate.** The coverage of an accepted run is computed again from the references (D-023). Where a reference names a table whose reading changes and the coverage changes with it, the gate says `inconsistent_accepted` until the layer is run and accepted again. The coverage stays the same when other items use the same elements; then the accepted run stands. A role that such a reference reads without its rule stops the gate with `missing_current_rule`, and an entity it reads without the join that picks its rows with `missing_picking_join`. Any other check of a reference can now see the entity too, with its own code: `unknown_role`, `dropped_reference`, `repeated_reference`. A corpus named by a pin and a run without coverage are not compared.
 
 **What this replaces.**
@@ -50,7 +50,7 @@ The rest of these records stands.
 
 ## Consequences
 
-- **This breaks a model on a release** whose references name a table by a physical name that ends in the id or the last part of another entity, or by an entity id in another schema. No file of the model changes, and `fact check` can fail for a `reviewed` layer with the codes of item 6. The way out: name the table by the entity id, or by its physical name where that is of one entity alone, write the rule or the join the reference misses, then run and accept again. `fact migrate` does not name these layers. How many real models have such references was not measured. No reference of the three examples names a table with a schema.
+- **This breaks a model on a release** whose references name a table by a physical name that ends in the id or the last part of another entity, or by an entity id in another schema, or that name a table in full at a nested field beside a star. No file of the model changes, and `fact check` can fail for a `reviewed` layer with the codes of item 6. The way out: name the table by the entity id, or by its physical name where that is of one entity alone, write the rule or the join the reference misses, then run and accept again. `fact migrate` does not name these layers. How many real models have such references was not measured. No reference of the three examples names a table with a schema.
 - A reference that reads a table of no entity on purpose, such as a staging table with the name of the entity, tests no part of the layer. Its item is counted as not fully attributed.
 - A name that fits two entities is read as before, also where it is an `error` of a role. No line says that it is in doubt but those D-068 and D-075 give. A name of no entity whose last part two entities share, and neither has as its id, is counted among the unknown tables and in no report, as before.
 - A role whose current-row rule itself reads a table of no entity with the last part of one, such as `stage.person`, is unverified in each reference that writes the rule. Rename the table or read it under the name of an entity of its own.

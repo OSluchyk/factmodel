@@ -55,6 +55,8 @@ PASSING = (
 ENDING = (exp.Select, exp.CTE, exp.From, exp.Join, exp.Lateral, exp.Group, exp.Exists)
 # with one of these a SELECT gives the first rows of its order
 FIRST_ROWS = ("limit", "offset", "distinct")
+# what may stand around a whole query and leaves it the same query
+BRACKETS = (exp.Subquery, exp.Paren, exp.Order, exp.Limit, exp.Offset, exp.Fetch)
 
 # what a query does with the current-row rule of a role
 APPLIED = ""
@@ -605,11 +607,13 @@ def _takes_first_rows(ordered: exp.Expr | None) -> bool:
 
 
 def _under_exists(select: exp.Expr) -> bool:
-    """Whether a SELECT is itself the query of an ``EXISTS``, in brackets or not."""
-    parent = select.parent
-    while isinstance(parent, exp.Subquery | exp.Paren):
-        parent = parent.parent
-    return isinstance(parent, exp.Exists)
+    """Whether a SELECT is itself the query of an ``EXISTS``, in brackets or not. The brackets may
+    have an order or a limit of their own. ``EXISTS(array, x -> ...)`` asks no query."""
+    node = select
+    while node.arg_key == "this" and isinstance(node.parent, BRACKETS):
+        node = node.parent
+    asks = node.parent
+    return isinstance(asks, exp.Exists) and node.arg_key == "this" and not asks.expression
 
 
 def _ordered_by_name(scope: Scope) -> list[exp.Column]:

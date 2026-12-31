@@ -1985,11 +1985,19 @@ DIRECTLY = {
     "EXISTS": "SELECT COUNT(*) FROM visit WHERE EXISTS ({})",
     "NOT EXISTS": "SELECT COUNT(*) FROM visit WHERE NOT EXISTS ({})",
     "EXISTS with more brackets": "SELECT COUNT(*) FROM visit WHERE EXISTS (({}))",
+    "EXISTS with a limit outside the brackets": (
+        "SELECT COUNT(*) FROM visit WHERE EXISTS (({}) LIMIT 1)"
+    ),
+    "EXISTS with an order outside the brackets": (
+        "SELECT COUNT(*) FROM visit WHERE EXISTS (({}) ORDER BY 1)"
+    ),
     "EXISTS in the list": "SELECT EXISTS ({}) FROM visit",
 }
 DEEPER = {
     "EXISTS": "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT 1 FROM ({}) AS d)",
     "NOT EXISTS": "SELECT COUNT(*) FROM visit WHERE NOT EXISTS (SELECT 1 FROM ({}) AS d)",
+    "a side of a UNION": "SELECT COUNT(*) FROM visit WHERE EXISTS (({}) UNION ALL SELECT NULL)",
+    "an array": "SELECT EXISTS(({}), x -> x > 1) FROM visit",
 }
 # the SELECT stands directly under an EXISTS: not told apart, a known limit
 IN_AN_EXISTS = (

@@ -99,8 +99,14 @@ RANGE_PARTS = (exp.In, exp.Between, exp.Like, exp.ILike, exp.Glob, exp.Escape)
 TRUTH_VALUES = (exp.Predicate, exp.Escape, exp.Not, exp.Connector)
 
 
-# Where an expression ends: what stands outside of it has a text of its own.
-CLAUSES = (exp.Query, exp.Alias, exp.Join, exp.Where, exp.Having, exp.Group, exp.Order)
+def _expression_of(node: exp.Expr) -> exp.Expr:
+    """The whole select item, condition or item of GROUP BY or ORDER BY that a node stands in."""
+    while node.parent is not None and not isinstance(node.parent, exp.Query):
+        clause = node.parent
+        if isinstance(clause, exp.Group | exp.Order) and isinstance(clause.parent, exp.Query):
+            break
+        node = clause
+    return node
 
 
 def _parenthesise_compared_ranges(tree: exp.Expr) -> None:
@@ -112,31 +118,29 @@ def _parenthesise_compared_ranges(tree: exp.Expr) -> None:
     ``(a = b) IN (1)``.
 
     An expression in which no range part is an operand of a comparison keeps its text. In one that
-    has such an operand every truth value that is compared or given to a function gets parentheses,
-    not the range part alone: beside it sqlglot also writes ``(a NOT IN (1)) < b`` as
-    ``NOT a IN (1) < b``, and ``CONCAT(a = b)`` as ``a = b``, and with parentheses in one place only
-    SQLite can read the whole in a third way."""
-    expressions: dict[int, exp.Expr] = {}
+    has such an operand each truth value that is an operand of a comparison or an argument of a
+    function gets parentheses, not the range part alone: sqlglot also writes ``(a NOT IN (1)) < b``
+    as ``NOT a IN (1) < b``, and ``CONCAT(a = b)`` as ``a = b``, and with parentheses in one place
+    only SQLite can read the whole in a third way. Two need none: a comparison that is an operand of
+    another, since SQLite reads such a chain as the tree is, and a part of CASE or IF."""
+    expressions = {}
     for comparison in tree.find_all(*COMPARISONS):
         if isinstance(comparison.this, RANGE_PARTS) or isinstance(
             comparison.expression, RANGE_PARTS
         ):
-            whole: exp.Expr = comparison
-            while whole.parent is not None and not isinstance(whole.parent, CLAUSES):
-                whole = whole.parent
+            whole = _expression_of(comparison)
             expressions[id(whole)] = whole
     for whole in expressions.values():
+        # a query inside of it has expressions of its own
         for node in list(whole.walk(prune=lambda n: isinstance(n, exp.Query))):
             outer = node.parent
             if not isinstance(node, TRUTH_VALUES):
                 continue
             if isinstance(outer, COMPARISONS):
-                # SQLite reads a chain of comparisons as the tree is
                 needed = not isinstance(node, COMPARISONS)
             else:
-                # the parts of CASE and IF stand between words or commas
                 needed = isinstance(outer, exp.Func) and not isinstance(
-                    outer, (*TRUTH_VALUES, exp.If)
+                    outer, (*TRUTH_VALUES, exp.Case, exp.If)
                 )
             if needed:
                 # the node itself and not a copy: its parts are still to come

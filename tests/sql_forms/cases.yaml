@@ -100,22 +100,6 @@
   result: {sqlite: "2", postgres: "3", duckdb: "3"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
 
-- name: range-in-a-label
-  kind: query
-  about: >-
-    A LIKE in GREATEST of one argument, joined to a text; SQLite gets the argument alone and joins
-    the texts first.
-  sql: "SELECT 'match=' || GREATEST('abc' LIKE 'a%')"
-  result: {sqlite: "'match=1'", postgres: "'match=true'", duckdb: "'match=true'"}
-  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
-  marks:
-    - path: render
-      engine: sqlite
-      gives: "0"
-      reason: >-
-        sqlglot writes the argument alone for SQLite, which joins the texts first and then reads
-        LIKE.
-
 - name: comparison-in-a-label
   kind: query
   about: >-

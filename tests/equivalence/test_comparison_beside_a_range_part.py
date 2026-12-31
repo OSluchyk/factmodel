@@ -179,17 +179,56 @@ def test_a_long_chain_of_comparisons_keeps_its_text() -> None:
     assert _run("sqlite", sql) == 1
 
 
-@pytest.mark.parametrize("name", UNTOUCHED)
-def test_a_text_with_no_compared_range_part_stays(name: str) -> None:
-    tree = compare.bind(_select(UNTOUCHED[name]), {})
-    assert compare.render(tree, "sqlite") == tree.sql(dialect="sqlite", identify=True)
-
-
-def test_another_expression_of_the_query_keeps_its_text() -> None:
-    label = "'x' || CONCAT(item.s LIKE 'a%') AS w"
-    sql = f"SELECT item.flag = item.j IN (5) AS v, {label} FROM {ROW} WHERE item.j NOT IN (1) < 9"
+def _changed(sql: str) -> str:
+    """The query with the parentheses of this change alone, whatever else the text for SQLite
+    needs."""
     tree = compare.bind(sql, {})
-    before = tree.sql(dialect="sqlite", identify=True)
-    one = '"item"."j" IN (5)'
-    assert before.count(one) == 1
-    assert compare.render(tree, "sqlite") == before.replace(one, f"({one})")
+    compare._parenthesise_compared_ranges(tree)
+    return tree.sql()
+
+
+@pytest.mark.parametrize("name", UNTOUCHED)
+def test_an_expression_with_no_compared_range_part_stays(name: str) -> None:
+    sql = _select(UNTOUCHED[name])
+    assert _changed(sql) == compare.bind(sql, {}).sql()
+
+
+COMPARED, NEW = "flag = j IN (5)", "flag = (j IN (5))"
+LABEL = "'x' || CONCAT(i = 2)"  # it would get parentheses in the expression of COMPARED
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        f"SELECT {COMPARED}, {LABEL} FROM item",
+        f"SELECT {COMPARED} AS v, {LABEL} AS w FROM item WHERE {LABEL} = 'x1'",
+        f"SELECT {LABEL} FROM item JOIN other ON {COMPARED} WHERE {LABEL} = 'x1'",
+        f"SELECT {LABEL} FROM item GROUP BY {COMPARED}, {LABEL} HAVING {LABEL} = 'x1'",
+        f"SELECT {LABEL} FROM item ORDER BY {COMPARED}, {LABEL}",
+        f"SELECT {COMPARED} AND 'x1' = (SELECT {LABEL}) FROM item",
+        f"SELECT {LABEL} = (SELECT {COMPARED}) FROM item",
+        f"SELECT CASE WHEN {COMPARED} THEN i = 2 ELSE i = 3 END FROM item",
+    ],
+)
+def test_only_the_expression_of_the_comparison_changes(sql: str) -> None:
+    assert _changed(sql) == compare.bind(sql.replace(COMPARED, NEW), {}).sql()
+
+
+def test_a_filter_and_a_window_belong_to_their_expression() -> None:
+    label = "'x' || CONCAT((i = 2))"
+    for outer in ("COUNT(*) FILTER(WHERE {} = 'x1')", "ROW_NUMBER() OVER (ORDER BY {})"):
+        sql = f"SELECT {outer} = 1 AND {COMPARED} FROM item"
+        assert (
+            _changed(sql.format(LABEL))
+            == compare.bind(sql.format(label).replace(COMPARED, NEW), {}).sql()
+        )
+
+
+def test_a_statement_that_is_no_select() -> None:
+    assert _changed("VALUES (1 = 1 IN (1))") == "VALUES (1 = (1 IN (1)))"
+
+
+@pytest.mark.parametrize("end", ["", " IN (1)"])
+def test_a_long_chain_of_comparisons_runs(end: str) -> None:
+    sql = "SELECT 1" + " = 1" * 200 + end + " AS v"
+    assert _run("sqlite", sql) == 1

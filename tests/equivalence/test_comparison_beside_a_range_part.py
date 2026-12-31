@@ -59,7 +59,7 @@ RANGES: dict[str, tuple[str, Any]] = {
     "in a cte": (f"WITH c AS ({_select('item.flag = item.j IN (5)')}) SELECT c.v FROM c", 1),
     "in a subquery": (f"SELECT q.v FROM ({_select("item.t LIKE '7' >= item.flag")}) AS q", 1),
     # a comparison inside a range part inside a comparison
-    "in a range part": (_select("item.i = item.k IN (item.flag = item.j IN (0))"), 0),
+    "in a range part": (_select("item.k = item.k IN (item.flag = item.j IN (0))"), 0),
     # sqlglot writes the argument alone for SQLite
     "argument written alone": (_select("item.flag = GREATEST(item.j IN (5))"), 1),
     "argument written alone in a range part": (
@@ -80,13 +80,14 @@ CONTROLS: dict[str, tuple[str, Any]] = {
     "sum in": (_select("item.i + item.k IN (3)"), 1),
     "text join like": (_select("item.s || item.t LIKE 'abc7'"), 1),
     "range part alone": (_select("item.j BETWEEN 0 AND 9"), 1),
-    "beside and": (
+    "range parts beside and": (
         f"SELECT COUNT(*) FROM {ROW} WHERE item.i = 2 AND item.t LIKE '7' AND item.j IN (5)",
         1,
     ),
 }
 # NOT IN, NOT BETWEEN and NOT GLOB on the left: the texts for PostgreSQL and DuckDB have no
-# parentheses here, so only SQLite is asked. The last two had this value before too.
+# parentheses here, so only SQLite is asked. "not glob > not like" had this value before too, by
+# luck: with parentheses on the right side only it has another.
 NEGATED: dict[str, tuple[str, Any]] = {
     "not in <": (_select("item.j NOT IN (0, 1) < FALSE"), 0),
     "not between <": (_select("item.j NOT BETWEEN 0 AND 1 < FALSE"), 0),
@@ -124,13 +125,18 @@ def test_the_rest_keeps_its_value(name: str) -> None:
     assert _run("duckdb", sql) == value
 
 
-@pytest.mark.parametrize(
-    "sql", [sql for sql, _ in (*RANGES.values(), *NEGATED.values(), *CONTROLS.values())]
-)
-def test_only_the_text_for_sqlite_changes_and_not_the_tree(sql: str) -> None:
+@pytest.mark.parametrize("name", [*RANGES, *NEGATED, *CONTROLS])
+def test_only_the_text_for_sqlite_changes_and_not_the_tree(name: str) -> None:
+    sql, _ = (RANGES | NEGATED | CONTROLS)[name]
     tree = compare.bind(sql, {})
     before = tree.copy()
     compare.render(tree, "sqlite")
     assert tree == before
     for dialect in ("duckdb", "postgres"):
         assert compare.render(tree, dialect) == before.sql(dialect=dialect, identify=True)
+
+
+def test_a_long_chain_of_comparisons_keeps_its_text() -> None:
+    sql = "SELECT 1" + " = 1" * 200 + " AS v"
+    assert compare.render(compare.bind(sql, {}), "sqlite") == sql.replace("v", '"v"')
+    assert _run("sqlite", sql) == 1

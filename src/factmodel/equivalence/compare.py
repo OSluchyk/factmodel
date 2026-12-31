@@ -105,12 +105,17 @@ def _parenthesise_compared_truth_values(tree: exp.Expr) -> None:
     Every truth value counts, not only those five: sqlglot writes ``(a NOT IN (1)) < (b LIKE c)`` as
     ``NOT a IN (1) < b LIKE c``, and with parentheses on one side only it has a third reading. The
     one argument of a function counts too, because sqlglot writes some functions, such as
-    ``GREATEST``, as that argument alone; where it writes the function, they change nothing."""
+    ``GREATEST``, as that argument alone; where it writes the function, they change nothing. A
+    comparison that is an operand of another needs none: SQLite reads such a chain as the tree is,
+    and with parentheses a long one is too deep for it."""
     for node in list(tree.find_all(*COMPARISONS, exp.Func)):
         operands = list(node.iter_expressions())
-        if not isinstance(node, COMPARISONS) and len(operands) != 1:
+        compared = isinstance(node, COMPARISONS)
+        if not compared and len(operands) != 1:
             continue
         for operand in operands:
+            if compared and isinstance(operand, COMPARISONS):
+                continue
             if isinstance(operand, TRUTH_VALUES):
                 # the operand itself and not a copy: a comparison inside it is still to come
                 paren = exp.Paren()

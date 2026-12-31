@@ -588,7 +588,7 @@ class _Orders:
         self.own: dict[int, set[Places]] = {}
 
     def below(self, scope: Scope) -> set[Places]:
-        """What a query and each derived table and CTE it reads order their rows by."""
+        """What a query and each derived table, CTE and subquery in it order their rows by."""
         found: set[Places] = set()
         todo, seen = [scope], {id(scope)}
         while todo:
@@ -597,7 +597,7 @@ class _Orders:
                 self.own[id(at)] = self._of(at)
             found |= self.own[id(at)]
             sources = [s for _, s in at.selected_sources.values() if isinstance(s, Scope)]
-            for other in (*sources, *at.set_operation_scopes):
+            for other in (*sources, *at.set_operation_scopes, *at.subquery_scopes):
                 if id(other) not in seen:
                     seen.add(id(other))
                     todo.append(other)
@@ -609,7 +609,11 @@ class _Orders:
             return set()  # a UNION: its sides ask for its order
         found: set[Places] = set()
         for query in _levels(select):
-            read = [c for term in _order_terms(query) for c in term.find_all(exp.Column) if c.table]
+            named = [c for term in _order_terms(query) for c in term.find_all(exp.Column)]
+            read = [c for c in named if c.table]
+            given = {projection.alias_or_name for projection in select.expressions}
+            if query is select and any(not c.table and c.name not in given for c in named):
+                found.add(None)  # a field, and the trace could not tell of which table
             for projection in _ordered_projections(query, select):
                 read += value_columns(projection)
                 if _is_star(projection):

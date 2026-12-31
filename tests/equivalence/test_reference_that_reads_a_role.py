@@ -697,8 +697,20 @@ STILL_READ = {
         f"ORDER BY 1 COLLATE NOCASE LIMIT 1) {OF_VISITS} EXISTS "
         "(SELECT * FROM z WHERE z.person_id = visit.person_id)"
     ),
+    "the first rows of a subquery in a derived table": (
+        f"{OF_VISITS} EXISTS (SELECT z.v FROM (SELECT (SELECT {CLOSED} FROM {CUR} "
+        "ORDER BY (1) LIMIT 1) AS v) z)"
+    ),
+    "the first rows below a subquery in a derived table": (
+        f"{OF_VISITS} EXISTS (SELECT z.v FROM (SELECT (SELECT y.w FROM (SELECT {CLOSED} AS w "
+        f"FROM {CUR} ORDER BY (1) LIMIT 1) y) AS v) z)"
+    ),
+    "DISTINCT ON a field with no table, beside a column that is not declared": (
+        f"WITH x AS (SELECT DISTINCT ON (valid_to) * FROM {CUR}) {OF_VISITS} EXISTS "
+        "(SELECT x.is_current FROM x)"
+    ),
     "a column with no table, out of an ordered derived table": (
-        "SELECT COUNT(*) FROM (SELECT * FROM visit) v WHERE v.kind = 1 AND EXISTS "
+        "SELECT v.kind FROM (SELECT * FROM visit) v WHERE EXISTS "
         f"(SELECT closed FROM (SELECT {CLOSED} AS closed FROM {CUR} ORDER BY 1 LIMIT 1) z)"
     ),
     "a column the entity does not declare, out of an ordered CTE": (

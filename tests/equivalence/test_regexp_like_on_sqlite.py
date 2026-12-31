@@ -2,7 +2,7 @@
 
 sqlglot writes the call as ``x REGEXP p``, and SQLite binds ``||``, arithmetic and ``<`` tighter and
 reads ``=`` from the left. A bare connection of the Python driver has no ``REGEXP``, so the tests
-register one; SQLAlchemy, through which ``fact equivalence run`` connects, registers its own.
+register one; ``fact equivalence run`` registers its own (tests/adapters/test_sqlite_regexp.py).
 """
 
 import re

@@ -18,6 +18,7 @@ under ``extensions.read_in_part``, as the ``export`` adapter does.
 """
 
 import os
+import re
 import sys
 import warnings
 from collections.abc import Mapping
@@ -79,12 +80,42 @@ def connection(source: Source, env: Mapping[str, str] | None = None) -> str:
 
 def engine_of(url: str) -> Any:
     """An engine for ``url``. A warning the driver gives about the address is not printed: it
-    names a part of the connection string. ``connection`` says that there is one."""
+    names a part of the connection string. ``connection`` says that there is one. A connection
+    of the SQLite driver of Python gets the ``REGEXP`` of ``_regexp``."""
     from sqlalchemy import create_engine
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return create_engine(url)
+        engine = create_engine(url)
+    _register_regexp(engine)
+    return engine
+
+
+def _regexp(pattern: Any, value: Any) -> bool | None:
+    """``value REGEXP pattern`` on SQLite, which has no such function of its own.
+
+    NULL when either is NULL. A whole number, as a truth value is one there, is read by its
+    decimal text. A real or a BLOB is left as it is, so beside a text it raises and the query
+    fails: the text SQLite gives a real is not the one Python gives."""
+    if pattern is None or value is None:
+        return None
+    pattern, value = (str(v) if isinstance(v, int) else v for v in (pattern, value))
+    return re.search(pattern, value) is not None
+
+
+def _register_regexp(engine: Any) -> None:
+    """Put ``_regexp`` in the place of the function SQLAlchemy registers on each connection of
+    ``pysqlite``, which takes no number and no NULL pattern. Any other engine is left alone."""
+    dialect = getattr(engine, "dialect", None)
+    served = (getattr(dialect, "name", None), getattr(dialect, "driver", None))
+    if served != ("sqlite", "pysqlite"):
+        return
+    from sqlalchemy import event
+
+    @event.listens_for(engine, "connect")
+    def add(connection: Any, _record: Any) -> None:
+        # deterministic, or a database whose index or generated column names REGEXP is not read
+        connection.create_function("regexp", 2, _regexp, deterministic=True)
 
 
 def _unusable(url: str) -> tuple[str | None, bool]:

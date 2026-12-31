@@ -27,8 +27,8 @@ from factmodel.model.loader import LoadIssue, Model
 from factmodel.model.types import Entity, Probe
 from factmodel.probes import (
     NO_EQUALITY,
-    generate,
     is_generated,
+    no_equality,
     probe_id,
     results_of,
 )
@@ -108,15 +108,15 @@ def _join_probes_gone(ctx: GateContext) -> dict[tuple[str | int, ...], set[str]]
     not an equality between its two ends, with the IDs ``fact probe generate`` gives its join
     probes, less those of a probe written by hand (D-076). None while a file of the model does
     not load or repeats an ID: the command does nothing then (D-073)."""
-    if ctx.result.left_out():
+    skipped = set() if ctx.result.left_out() else _without_equality(ctx.model)
+    if not skipped:
         return {}
     # from the files of the model alone: probes/ may be a link to a folder the gate does not read
-    by_hand = frozenset(
+    by_hand = {
         file.obj.id
         for file in ctx.model.files
         if isinstance(file.obj, Probe) and not is_generated(ctx.model.root / file.path)
-    )
-    skipped = _without_equality(ctx.model, by_hand)
+    }
     gone: dict[tuple[str | int, ...], set[str]] = {}
     for file in ctx.model.files:
         if not isinstance(file.obj, Entity):
@@ -128,25 +128,28 @@ def _join_probes_gone(ctx: GateContext) -> dict[tuple[str | int, ...], set[str]]
     return gone
 
 
-def _without_equality(model: Model, by_hand: frozenset[str]) -> set[str]:
+def _without_equality(model: Model) -> set[str]:
     """The relationships ``fact probe generate`` skips because the join is not an equality
-    between the two ends. None where the command stops and says nothing: with a dialect nobody
-    knows, or in an error."""
-    dialects = {}
-    try:
-        for source in model.sources.values():
-            try:
-                dialects[source.id] = dialect_for(source.engine, source.dialect)
-            except UnknownDialect:
-                return set()
-            except AdapterError:
-                continue
-        _, skipped = generate(
-            model.entities, model.sources, dialects, layers=model.layers, by_hand=by_hand
-        )
-    except Exception:  # the traceback of the command is no verdict on the join
-        return set()
-    return {item.fact for item in skipped if item.reason == NO_EQUALITY}
+    between the two ends. It says so of no entity without a SQL dialect, and of nothing while
+    a source names a dialect nobody knows."""
+    dialects = set()
+    for source in model.sources.values():
+        try:
+            dialect_for(source.engine, source.dialect)
+        except UnknownDialect:
+            return set()
+        except AdapterError:
+            continue
+        dialects.add(source.id)
+    return {
+        f"{entity.id}.{rel.key}"
+        for entity in model.entities.values()
+        if entity.source in dialects
+        for rel in entity.relationships
+        if rel.status is None and not rel.is_target_set and isinstance(rel.join, str)
+        if rel.targets[0] in model.entities
+        if no_equality(rel.join, entity.id, rel.targets[0])
+    }
 
 
 def _made_before(model: Model, refs: list[str]) -> list[tuple[str, str, bool]]:

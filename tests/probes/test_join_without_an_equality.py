@@ -15,12 +15,14 @@ from factmodel.cli import app
 from factmodel.gate.runner import run_gate
 from factmodel.io.yaml_strict import load
 from factmodel.model.loader import LoadIssue, load_model
-from factmodel.probes import GENERATED_HEADER, NO_EQUALITY, probe_id
+from factmodel.model.types import Relationship
+from factmodel.probes import GENERATED_HEADER, NO_EQUALITY, generate, no_equality, probe_id
 from tests.gate.test_layers import _edit
 from tests.model.helpers import dump
 from tests.probes.test_join_that_compares_nothing import _chinook, _cli, runner
 from tests.probes.test_old_generated_probes import ONE_SIDED
 
+ROOT = Path(__file__).parents[2]
 TRACK = "physical/entities/track.yaml"
 GENRE = "track.GenreId = genre.GenreId"
 OTHER_FIELD = "track.MediaTypeId = genre.GenreId"
@@ -295,12 +297,76 @@ def test_nothing_is_judged_while_the_command_does_nothing(
     assert "probe_gone" not in {issue.code for issue in _issues(root)}
 
 
-def test_a_command_that_ends_in_an_error_is_no_verdict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("break_it", ["another join", "a broken link"])
+def test_an_error_of_the_command_elsewhere_does_not_hide_the_join(
+    tmp_path: Path, break_it: str
 ) -> None:
-    def stop(*args: object, **kwargs: object) -> None:
-        raise ValueError("a text the generator cannot take")
-
     root = _chinook(tmp_path, ONE_SIDED)
-    monkeypatch.setattr("factmodel.gate.stages.evidence.generate", stop)
+    if break_it == "another join":
+        path = "JSON_EXTRACT(track.Name, '$[?(@.a>1)]') IS NULL"
+        album = "join: track.AlbumId = album.AlbumId"
+        _edit(root, f"{album}\n", f"{album} AND {path}\n", TRACK)
+    else:
+        (root / "probes" / "gone.yaml").symlink_to("nowhere.yaml")
+    assert runner.invoke(app, ["probe", "generate", "--root", str(root)]).exception
+    assert _named(root) == BOTH
+
+
+def test_the_stage_logs_nothing_of_a_join_it_does_not_judge(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The gate writes no SQL, so it has no warning of what a dialect cannot express."""
+    root = _chinook(tmp_path, GENRE)
+    album = "join: track.AlbumId = album.AlbumId"
+    quarter = "DATE_DIFF(track.Name, album.Title, QUARTER) > 1"
+    _edit(root, f"{album}\n", f"{album} AND {quarter}\n", TRACK)
     assert _issues(root) == ()
+    assert caplog.records == []
+
+
+FORMS = [
+    GENRE,
+    "genre.GenreId = track.GenreId",
+    ONE_SIDED,
+    f"{ONE_SIDED} AND genre.GenreId = genre.GenreId",
+    f"{GENRE} and track.GenreId = track.MediaTypeId",
+    f"{GENRE}  AND track.GenreId = track.MediaTypeId",
+    f"{GENRE} AND 0",
+    f"{GENRE} AND 1.5 = 1.5",
+    f"{GENRE} AND track.Name = 'a.b'",
+    f"{GENRE} AND LOWER(track.Name) = LOWER(genre.Name)",
+    f"{GENRE} AND track.GenreId = album.AlbumId",
+    f"{GENRE} OR track.MediaTypeId = genre.GenreId",
+    "TRACK.GenreId = GENRE.GenreId",
+    '"track".GenreId = genre.GenreId',
+    "track.a.GenreId = genre.GenreId",
+    "track.a.GenreId = genre.GenreId AND track.a.b = track.GenreId",
+    "track.GenreId = track.MediaTypeId",
+    "track.GenreId = track.MediaTypeId AND genre.GenreId = genre.Name",
+    "track.GenreId >= genre.GenreId",
+    "track.GenreId =",
+    "1 = 1",
+]
+
+
+@pytest.mark.parametrize("target", ["genre", "track"])
+@pytest.mark.parametrize("cardinality", ["many_to_one", "many_to_many"])
+@pytest.mark.parametrize("bound", [False, True], ids=["no bound", "repeated_rows"])
+def test_the_gate_and_the_command_agree_on_the_text(
+    target: str, cardinality: str, bound: bool
+) -> None:
+    model = load_model(ROOT / "examples" / "chinook")
+    track = model.entities["track"]
+    expected = {"expected": {"repeated_rows": 3, "reason": "Known."}} if bound else {}
+    for text in [f.replace("genre.", f"{target}.") for f in FORMS]:
+        rel = Relationship.model_validate(
+            track.relationships[0].model_dump(exclude_none=True, by_alias=True)
+            | {"key": "x", "to": target, "join": text, "cardinality": cardinality}
+            | expected
+        )
+        entities = dict(model.entities) | {
+            "track": track.model_copy(update={"relationships": [rel]})
+        }
+        _, skipped = generate(entities, model.sources, {track.source or "": "sqlite"})
+        said = "track.x" in {item.fact for item in skipped if item.reason == NO_EQUALITY}
+        assert no_equality(text, "track", target) is said, text

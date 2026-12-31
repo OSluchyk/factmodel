@@ -3,6 +3,7 @@ and the value it adds reads back as it was given (issue #437)."""
 
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from typer.testing import CliRunner
 from factmodel.cli import app
 from factmodel.io.yaml_strict import YamlLoadError, load, loads
 from factmodel.io.yaml_write import in_place
+from factmodel.repo import set_current_pin
 
 CHINOOK = Path(__file__).resolve().parents[1] / "examples" / "chinook"
 RESULTS = "probes/results/chinook-sqlite@2026-10-23.jsonl"
@@ -117,6 +119,25 @@ def _without_change(data: Any) -> Any:
     return data
 
 
+ADDED = {
+    RECORD: {"probe_fingerprint"},
+    ALBUM: {f"ev-{PROBE}-2026-10-23"},
+    SOURCE: set(),
+    TRIGGER: {"fired"},
+}
+
+
+def _added(data: Any) -> set[str]:
+    """The keys and the citations that the commands add, at every place of the file."""
+    if isinstance(data, list):
+        return {key for value in data for key in _added(value)}
+    if not isinstance(data, dict):
+        return set()
+    keys = {key for key in ("probe_fingerprint", "fired") if key in data}
+    cited = {ref for ref in data.get("evidence", []) if isinstance(ref, str)}
+    return keys | cited | _added(list(data.values()))
+
+
 CASES = [
     pytest.param(_stamp, "s" + "\x01" * 1023 + TAIL, id="stamp"),
     pytest.param(_stamp, "s" + "\x01" * 1022 + TAIL, id="stamp-control"),
@@ -147,8 +168,17 @@ def test_a_command_leaves_the_other_texts_of_the_file(
     command()
     after = load(root / file).data
     # compared outside the assert: pytest takes minutes to show how two such texts differ
-    changed, same = after != before, _without_change(after) == _without_change(before)
-    assert changed
+    same = _without_change(after) == _without_change(before)
+    assert same
+    assert _added(after) == _added(before) | ADDED[file]
+
+
+@pytest.mark.parametrize("count", [1023, 1022], ids=["case", "control"])
+def test_a_pin_that_a_command_puts_into_the_file_reads_back(tmp_path: Path, count: int) -> None:
+    root, pin = tmp_path / "chinook", "s" + "\x01" * count + TAIL
+    shutil.copytree(CHINOOK, root)
+    set_current_pin(root, "chinook-sqlite", pin)
+    same = load(root / SOURCE).data["current_pin"] == pin
     assert same
 
 
@@ -210,9 +240,9 @@ CHARACTERS = [
 @pytest.mark.parametrize("quotes", [False, True], ids=["as-chosen", "keeps-quotes"])
 @pytest.mark.parametrize("character", CHARACTERS, ids=ascii)
 def test_a_text_reads_back_at_every_place_of_the_break(character: str, quotes: bool) -> None:
-    """In lines of 60 columns, so that the break falls at each place of a short text."""
+    """In lines of 30 columns, so that the break falls at each place of a short text."""
     kept = 0
-    for n in range(70):
+    for n in range(34):
         for text in (f"{'x' * n}{character}d e", f"{'x' * n} {character} d: e, 'f'{character}g"):
             source = (
                 f"a: {_quoted(text)}  # note\nlist:\n- {_quoted(text)}\n- b:\n"
@@ -221,14 +251,14 @@ def test_a_text_reads_back_at_every_place_of_the_break(character: str, quotes: b
             )
             wanted = loads(source).data
             yaml = in_place(quotes)
-            yaml.width = 60
+            yaml.width = 30
             written = _written(yaml, source)
             same = loads(written).data == wanted
             assert same
             put = _written(yaml, "k: old\n", lambda d, text=text: d.__setitem__("k", text))
             same = loads(put).data == {"k": text}
             assert same
-            before = _as_before(source, quotes, 60)
+            before = _as_before(source, quotes, 30)
             try:
                 right = loads(before).data == wanted
             except YamlLoadError:
@@ -245,6 +275,13 @@ OTHER_FORMS = {
     "folded-with-an-indented-line": (f"k: >\n  a b\n    {'x' * 4100} c d\n  e\n", False),
     "folded-that-ends-in-spaces": ("k: >-\n  a b  \n# note\nn: 1\n", False),
     "colon-first-in-brackets": ('k: [": a", "? b"]\n', False),
+    "colon-first-in-a-key": ('k: {e: 1, ":a": 2, b: ":c"}\n', False),
+    "folded-key": ("k:\n  ? >-\n    a\n    b\n  : 1\n", False),
+    "folded-with-a-comment-beside": ("k: > # why\n  a:\n  \tb\n\n# next\nn: 1\n", False),
+    "comment-of-the-next-item": ("k:\n- |\n  a\n- # note\n  b: 1\n- # more\n  b: 2\n", False),
+    "tag": ("!!str k: a\nn: {o: b}\n", True),
+    "set": ("k: !!set {a, b}\n", True),
+    "comment-of-the-item-after-a-comment": ("k:\n- |\n  a\n# b\n- # note\n  b: 1\n", True),
     "time-with-one-digit": ("k: 2026-10-23 1:00:00\nn: 2026-10-23 1:00:00.5 +2\n", False),
     "no-date": ("k: 2026-13-45\n", False),
     "time": ("k: 2026-10-23 10:00:00\nn: 2026-10-23\n", True),
@@ -259,14 +296,13 @@ def test_a_text_in_another_form_reads_back(name: str) -> None:
     for quotes in (False, True):
         written = _written(in_place(quotes), source)
         assert loads(written).data == loads(source).data
-        assert written.count("#") == source.count("#")
+        assert re.findall("# [a-z]+", written) == re.findall("# [a-z]+", source)
         try:
             before = _as_before(source, quotes, 4096)
             came_back = loads(before).data == loads(source).data
         except ValueError:
             came_back = False
-        assert came_back == right or (
-            quotes and came_back
-        )  # some losses need a new choice of quotes
+        if right or not quotes:  # with its quotes kept, a text can have come back right
+            assert came_back == right
         if right:
             assert written == before

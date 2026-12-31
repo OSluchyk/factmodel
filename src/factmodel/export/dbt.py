@@ -1150,6 +1150,12 @@ def _export(whole: Model, asked: Layer) -> Export:
     unwritten: dict[str, list[str]] = {}  # measure ID -> default filters dbt reads as Jinja
     written: dict[str, dict[str, Any]] = {}  # measure ID -> the measure in the file
     stated = layer.measures or []
+    out.warnings += [
+        f"concept {cid}: not exported as a filter: {NO_CONCEPT}"
+        for item in layer.entities
+        for cid in item.default_filters or []
+        if cid not in concepts
+    ]
     model, layer, tables = _tables(whole, model, layer, asked, out)
     ids = _entity_names(layer, out)
     ends = _Ends(whole, model, layer, tables, ids, out).found
@@ -1261,8 +1267,8 @@ def _export(whole: Model, asked: Layer) -> Export:
                 if item2.entity != entity.id:
                     continue
                 for cid in item2.default_filters or []:
-                    concept = concepts[cid]
-                    if concept.required and not concept.predicate:
+                    known = concepts.get(cid)  # None for one that is no concept of the layer
+                    if known is not None and known.required and not known.predicate:
                         out.warnings.append(
                             f"metric {measure.id}: required concept {cid} has no fixed value;"
                             " the query must set it"
@@ -1342,15 +1348,33 @@ INSIDE = (exp.Distinct, exp.Order, exp.Limit, exp.HavingMax)
 AROUND = (exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
 
 
+NO_CONCEPT = "it is no concept of the layer"
+
+
+def _default_filters(layer: Layer, measure: Measure) -> list[str]:
+    """The default filters of the measure's entity, or none where it keeps suppressed rows."""
+    if measure.suppressed == "include":
+        return []
+    filters = [e.default_filters or [] for e in layer.entities if e.entity == measure.grain.entity]
+    return [cid for found in filters for cid in found]
+
+
+def _absent(layer: Layer, measure: Measure) -> list[str]:
+    """The default filters of the measure that are no concept of the layer. The gate refuses such
+    a layer, and an export does not ask the gate."""
+    known = {c.id for c in layer.concepts or []}
+    return [cid for cid in _default_filters(layer, measure) if cid not in known]
+
+
 def _applied(layer: Layer, measure: Measure) -> list[tuple[str, str]]:
     """The default filters that the measure applies, and the concept it names under ``applies``
     (D-071), each once with its condition. A concept that ``_not_applied`` gives a reason for is
-    not among them, also when it is a default filter: the note speaks for the metric."""
+    not among them, also when it is a default filter: the note speaks for the metric. Nor is one
+    of ``_absent``, which has no condition."""
     if measure.suppressed == "include":
         return []
     concepts = {c.id: c for c in layer.concepts or []}
-    filters = [e.default_filters or [] for e in layer.entities if e.entity == measure.grain.entity]
-    ids = [cid for found in filters for cid in found]
+    ids = [cid for cid in _default_filters(layer, measure) if cid in concepts]
     if measure.applies is not None:
         if _not_applied(layer, measure) is None:
             ids.append(measure.applies)
@@ -1377,9 +1401,10 @@ def _held(layer: Layer, measure: Measure) -> tuple[list[str], list[str]]:
 
 
 def _lost_filter(layer: Layer, measure: Measure, out: Export) -> str | None:
-    """Why the measure has no metric: a filter it applies has no sure form. Without the filter the
-    metric would count other rows. The filter gets a note of its own."""
-    lost = []
+    """Why the measure has no metric: a filter it applies has no sure form, or is no concept of
+    the layer. Without the filter the metric would count other rows. The filter gets a note of its
+    own; ``_export`` writes that of a filter that is no concept."""
+    lost = _absent(layer, measure)
     for cid, predicate in _applied(layer, measure):
         try:
             _condition(predicate)
@@ -1400,7 +1425,7 @@ def _not_applied(layer: Layer, measure: Measure) -> str | None:
         return None
     concept = next((c for c in layer.concepts or [] if c.id == measure.applies), None)
     if concept is None:
-        return "it is no concept of the layer"
+        return NO_CONCEPT
     if concept.predicate is None:
         return "it has no predicate"
     if others := sorted(_reads(concept) - {measure.grain.entity}):
@@ -1466,7 +1491,12 @@ def _no_measure(node: exp.Expr, entity: Entity) -> str:
 
 
 def _over_metrics(
-    entity: Entity, layer: Layer, measure: Measure, tree: exp.Expr, written: dict[str, str]
+    entity: Entity,
+    layer: Layer,
+    measure: Measure,
+    tree: exp.Expr,
+    written: dict[str, str],
+    out: Export,
 ) -> tuple[str, list[str]]:
     """A formula with each aggregate replaced by the metric that computes it, and those metrics.
     A metric computes an aggregate when its measure has the entity of the formula's grain, the
@@ -1509,7 +1539,12 @@ def _over_metrics(
                 f"the measure of {aggregate} {differs}, because its {key} is another; "
                 f"add one with the {wanted} of the formula"
             )
-        same = by_filter
+        same = [other for other in by_filter if not _absent(layer, other)] or by_filter
+        if _absent(layer, same[-1]):
+            raise _Refused(
+                f"measure {same[-1].id}, which gives {aggregate}, is not exported: "
+                f"{_lost_filter(layer, same[-1], out)}"
+            )
         if same[-1].id not in written:
             raise _Refused(
                 f"measure {same[-1].id}, which gives {aggregate}, is not exported; the note on its "
@@ -1566,7 +1601,7 @@ def _derived(
             if why := _no_text(tree) or _lost_filter(layer, measure, out):
                 raise _Refused(why)
             entity = model.entities[measure.grain.entity]
-            formula, metrics = _over_metrics(entity, layer, measure, tree, written)
+            formula, metrics = _over_metrics(entity, layer, measure, tree, written, out)
         except _Refused as refused:
             out.warnings.append(f"measure {measure.id}: a formula, not exported: {refused}")
             continue

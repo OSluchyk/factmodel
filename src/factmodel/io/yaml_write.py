@@ -11,7 +11,6 @@ from ruamel.yaml.constructor import RoundTripConstructor
 from ruamel.yaml.emitter import Emitter
 from ruamel.yaml.nodes import ScalarNode
 from ruamel.yaml.representer import RoundTripRepresenter
-from ruamel.yaml.scalarstring import PlainScalarString
 
 from factmodel.io.yaml_strict import YamlLoadError, loads
 
@@ -104,16 +103,16 @@ class ExportEmitter(TextEmitter):
 TIMESTAMP = "tag:yaml.org,2002:timestamp"
 
 
-class _AsWritten(PlainScalarString):
+class _AsWritten(str):
     """A text without quotes that YAML takes for a date or a time, as the author wrote it."""
 
 
 class _KeepingConstructor(RoundTripConstructor):
     def construct_as_written(self, node: ScalarNode) -> Any:
-        if node.ctag.handle is not None or node.style:  # the author wrote the tag !!timestamp
-            return self.construct_yaml_timestamp(node)
-        text: _AsWritten = _AsWritten(self.construct_scalar(node), anchor=node.anchor)
-        return text
+        """The text that the strict loader reads, so both take the same two keys for one."""
+        node.anchor = None  # ruamel.yaml names the anchor of a date anew, so no two names meet
+        text = self.construct_yaml_str(node)
+        return _AsWritten(text) if type(text) is str and not node.style else text
 
 
 _KeepingConstructor.add_constructor(TIMESTAMP, _KeepingConstructor.construct_as_written)
@@ -121,11 +120,12 @@ _KeepingConstructor.add_constructor(TIMESTAMP, _KeepingConstructor.construct_as_
 
 class _KeepingRepresenter(RoundTripRepresenter):
     def represent_as_written(self, data: _AsWritten) -> ScalarNode:
-        """With the tag it was read with, so that it gets no quotes."""
-        node: ScalarNode = self.represent_scalar(
-            TIMESTAMP, str(data), anchor=data.yaml_anchor(any=True)
-        )
+        """With the tag that YAML gives it, so that it gets no quotes."""
+        node: ScalarNode = self.represent_scalar(TIMESTAMP, str(data))
         return node
+
+    def ignore_aliases(self, data: Any) -> bool:
+        return not isinstance(data, _AsWritten) and bool(super().ignore_aliases(data))
 
 
 _KeepingRepresenter.add_representer(_AsWritten, _KeepingRepresenter.represent_as_written)
@@ -135,9 +135,8 @@ def in_place(preserve_quotes: bool = False) -> YAML:
     """The reader and writer of a file that a command changes in place; with ``preserve_quotes``
     a text keeps its quotes.
 
-    A date without quotes and without a tag is text here, as for the strict loader (issue #438).
-    ruamel.yaml makes a date object of it, which fails for a text such as 2001-99-99 and writes
-    some times in other characters."""
+    A date is text here, as for the strict loader (issue #438). ruamel.yaml makes a date object of
+    it, which fails for a text such as 2001-99-99 and writes some times in other characters."""
     yaml = YAML(typ="rt")
     yaml.Constructor = _KeepingConstructor
     yaml.Representer = _KeepingRepresenter

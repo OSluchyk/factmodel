@@ -18,6 +18,7 @@ import pytest
 from typer.testing import CliRunner
 
 from factmodel.cli import app
+from factmodel.io.yaml_strict import loads
 from factmodel.probes.intake import yaml_rt
 from factmodel.repo import set_current_pin
 
@@ -251,18 +252,28 @@ def test_the_writer_keeps_the_text(
 
 
 @WRITERS
-@pytest.mark.parametrize("text", ["2001-99-99", "2001-12-14"])
-def test_an_anchor_on_the_text_stays(
-    tmp_path: Path, write: Callable[[Path, str], str], text: str
+@pytest.mark.parametrize(
+    "block",
+    [
+        "a: &day 2001-99-99\n  b: *day",
+        "a: &id001 2001-12-14\n  b: &x !!timestamp 2001-12-15\n  c: *x\n  d: *id001",
+        "a: &id001 2001-12-14\n  b: &x !!omap [k: 1]\n  c: *x\n  d: *id001",
+    ],
+)
+def test_each_alias_keeps_its_value(
+    tmp_path: Path, write: Callable[[Path, str], str], block: str
 ) -> None:
-    block = f"extensions:\n  a: &day {text}\n  b: *day\n"
-    assert write(tmp_path, block).endswith(block)
+    """The writer gives the anchor of a date a name of its own, as before."""
+    text = f"extensions:\n  {block}\n"
+    written = loads(write(tmp_path, text)).data["extensions"]
+    assert str(written) == str(loads(text).data["extensions"])
 
 
 @WRITERS
-def test_a_text_with_the_tag_of_a_date_is_written_as_before(
-    tmp_path: Path, write: Callable[[Path, str], str]
+@pytest.mark.parametrize("beside", ["2001-12-14", "'2001-12-14'"])
+def test_a_key_with_the_tag_of_a_date_stays_another_key(
+    tmp_path: Path, write: Callable[[Path, str], str], beside: str
 ) -> None:
-    """``fact check`` takes the two keys for two, and so does the writer."""
-    block = "extensions:\n  !!timestamp 2001-12-14: 1\n  '2001-12-14': 2\n"
-    assert write(tmp_path, block).endswith(block.replace("!!timestamp ", ""))
+    """``fact check`` passes the two keys before the command, and so after it."""
+    block = f"extensions:\n  !!timestamp 2001-12-14: 1\n  {beside}: 2\n"
+    assert write(tmp_path, block).endswith(block)

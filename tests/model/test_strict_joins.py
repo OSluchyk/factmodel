@@ -74,6 +74,8 @@ NOT_STRICT = [
     f"{BY_HOLDER} AND seat.period.until > card.issued",
     # a field with a number in its name is a call to the parser
     f"{BY_HOLDER} AND (seat.pct(90) IS NULL OR seat.pct(90) > card.issued)",
+    f"{BY_HOLDER} AND (SEAT.pct(90) IS NULL OR SEAT.pct(90) > card.issued)",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > CARD.pct(90))",
     f"{BY_HOLDER} AND seat.until > card.issued (+)",
     # not read
     "",
@@ -118,6 +120,8 @@ def test_a_condition_of_one_end_may_call_a_field_and_a_field_may_have_the_name_o
     assert joins.strict(f"{BY_HOLDER} AND seat.pct(90) > 1 AND seat.id > 0", "seat", "card", FIELDS)
     fields = {("seat", "card"), ("card", "seat")}
     assert joins.strict("seat.card >= card.seat", "seat", "card", fields)
+    named = f"{BY_HOLDER} AND seat.kind COLLATE card = 'a' AND tools.f(seat.until) = 1"
+    assert joins.strict(named, "seat", "card", FIELDS)
     text = f"{TO_SEAT} AND seat.pct(90) IS NULL"
     assert not joins.strict(text, "seat", "seat", FIELDS)
 
@@ -168,3 +172,23 @@ def test_the_counts_of_a_strict_join_hold_every_row_with_a_partner(text: str) ->
 @pytest.mark.parametrize("text", [NOT_STRICT[0], NOT_STRICT[1], NOT_STRICT[6], NOT_STRICT[9]])
 def test_the_counts_of_another_join_can_leave_one_out(text: str) -> None:
     assert _hidden(text) > 0
+
+
+def test_equal_counts_can_mislead_where_the_ends_compare_values_differently() -> None:
+    """A source without regard to case meets targets ``a`` and ``A``, which ``fan_out`` counts
+    apart: 2 and 2 are matched, ``max_fan_out`` is 1, and each target row meets two."""
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE s (k TEXT COLLATE NOCASE)")
+    db.execute("CREATE TABLE t (k TEXT)")
+    db.execute("INSERT INTO s VALUES ('a'), ('A')")
+    db.execute("INSERT INTO t VALUES ('a'), ('A')")
+    match = build.join_match("s", "t", [("k", "k")]).sql(dialect="sqlite")
+    assert dict(zip(build.JOIN_COUNTS, db.execute(match).fetchone(), strict=True)) == {
+        "source_rows": 2,
+        "orphans_left": 0,
+        "orphans_right": 0,
+        "target_rows": 2,
+    }
+    assert db.execute(build.fan_out("t", ["k"]).sql(dialect="sqlite")).fetchone()[0] == 1
+    assert db.execute("SELECT COUNT(*) FROM s JOIN t ON s.k = t.k").fetchone()[0] == 4
+    db.close()

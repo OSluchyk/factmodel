@@ -208,6 +208,7 @@ def test_a_join_whose_counts_leave_a_partner_out_is_not_checked(
         f"  source side not compared: {JOIN} (read by seats (reviewed)): {WHY}",
     ]
     assert migrate.report(root).one_to_one == ()
+    assert f"state the cardinality the rows of {JOIN}" not in _status(root)  # no action
 
 
 @pytest.mark.parametrize("case", STRICT)
@@ -313,17 +314,21 @@ def test_only_the_text_is_read_and_not_what_the_fields_say(root: Path, nullable:
 @pytest.mark.parametrize(
     ("counts", "why"),
     [
+        (None, "no result of its join_match probe stands"),
         ({"target_rows": 0}, f"{RECORD} read no target row"),
         ({"orphans_left": None}, f"{RECORD} holds no usable orphans_left"),
         ({"orphans_left": 5}, f"the counts of {RECORD} contradict each other"),
     ],
 )
 def test_counts_that_cannot_be_compared_keep_their_own_reason(
-    root: Path, counts: dict[str, int | None], why: str
+    root: Path, counts: dict[str, int | None] | None, why: str
 ) -> None:
     (record,) = (root / "evidence" / "probes").glob("join-match-seat-to-card@*.yaml")
 
     def change(doc: dict[str, Any]) -> None:
+        if counts is None:
+            doc["records"][0]["probe_fingerprint"] = "sha256:" + "0" * 64
+            return
         measured = doc["records"][0]["measurement"] | counts
         doc["records"][0]["measurement"] = {k: v for k, v in measured.items() if v is not None}
 
@@ -336,9 +341,9 @@ def test_counts_that_cannot_be_compared_keep_their_own_reason(
 # --- forms the tables above do not fit --------------------------------------------------------
 
 SELF = "seat.holder_id = seat.id"
-BY_PERIOD = WHY.replace("compares, and", "compares or to one of the first period, and").replace(
-    "leave such", "can leave such"
-)
+BY_PERIOD = WHY.replace(
+    "compares, and", "compares or to one that first_period takes out, and"
+).replace("leave such", "can leave such")
 FORMS: dict[str, tuple[dict[str, Any], bool]] = {
     "a self-reference": ({"to": "seat", "join": f"{SELF} AND seat.until > seat.kind"}, True),
     "one by period": (

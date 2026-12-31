@@ -842,25 +842,25 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "That a join declared `one_to_one` meets at most one source row for each target row.",
         "The gate compares this promise only with the counts of the `join_match` record that "
         "speaks for the relationship (D-074). A relationship without usable counts is not "
-        "checked: a `not checked` line names it for a `reviewed` layer. Nor is one, unless its "
-        "counts contradict it, whose join may give a partner to a source row without a value in"
-        " a field it compares, as `(seat.until IS NULL OR seat.until > card.issued)` does: "
-        "`source_rows` does not count such a row, so the counts cannot show that it shares a "
-        "target row (D-080). The gate knows only one form of join that gives such a row no "
-        "partner: conditions joined by `AND`, where each one between the two ends is a plain "
-        "comparison (`=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`) of a field with a field. It reads "
-        "the text alone, so the line stays for a join that cannot be written so, such as a "
-        "range with an open end, also where no row is left out, and for each self-reference "
-        "that states `first_period`, because `source_rows` can leave the rows of the first "
-        "period out. A join in the plain form is compared, not proven. Equal counts pass and "
-        "are no proof by themselves: two source rows and two target rows of one key count the "
-        "same, and each meets two. They prove the promise only for a join in the plain form, "
-        "and only when a `fan_out` result on the same data shows at most one target row for "
-        "each source row (`max_fan_out <= 1` or `repeated_rows = 0`). A result that meets its "
-        "bound only by a positive `expected.repeated_rows` proves nothing here, and nor do "
-        "equal counts where the two ends compare values in different ways, such as a text "
-        "without regard to case on one end only. A layer that is not `reviewed` passes with "
-        "counts that contradict it.",
+        "checked: a `not checked` line names it for a `reviewed` layer. The same line names a "
+        "relationship whose counts do not contradict it, but whose join may give a partner to a"
+        " source row without a value in a field it compares, as `(seat.until IS NULL OR "
+        "seat.until > card.issued)` does: `source_rows` does not count such a row, so the "
+        "counts cannot show that it shares a target row (D-080). The gate knows only one form "
+        "of join that gives such a row no partner: conditions joined by `AND`, where each one "
+        "between the two ends is a plain comparison (`=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`) of "
+        "a field with a field. It reads the text alone, so the line stays for a join that "
+        "cannot be written so, such as a range with an open end, also where no row is left out,"
+        " and for each self-reference that states `first_period`, because `source_rows` can "
+        "leave the rows of the first period, and those without a period, out. A join in the "
+        "plain form is compared, not proven. Equal counts pass and are no proof by themselves: "
+        "two source rows and two target rows of one key count the same, and each meets two. "
+        "They prove the promise only for a join in the plain form, and only when a `fan_out` "
+        "result on the same data shows at most one target row for each source row (`max_fan_out"
+        " <= 1` or `repeated_rows = 0`). A result that meets its bound only by a positive "
+        "`expected.repeated_rows` proves nothing here. Equal counts can also mislead where the "
+        "two ends compare values in different ways, such as a text without regard to case on "
+        "one end only. A layer that is not `reviewed` passes with counts that contradict it.",
         "Run the `join_match` and `fan_out` probes of the relationship on the same data and "
         "take both results in, and read `max_fan_out` or `repeated_rows` where the relationship"
         " states `expected.repeated_rows`. `fact status` names each `one_to_one` relationship "
@@ -878,7 +878,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{LEFT_OUT}::test_a_strict_join_is_compared_and_gets_no_line",
         f"{LEFT_OUT}::test_a_range_with_an_open_end_keeps_its_line",
         f"{STRICT_JOINS}::test_plain_comparisons_of_fields_are_strict",
+        f"{LEFT_OUT}::test_the_relationship_decides_with_counts_that_stand",
         f"{STRICT_JOINS}::test_every_other_join_is_not",
+        f"{STRICT_JOINS}::test_equal_counts_can_mislead_where_the_ends_compare_values_differently",
     ],
     (
         "That the consumer's own SQL repeats no rows.",

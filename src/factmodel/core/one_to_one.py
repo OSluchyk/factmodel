@@ -66,7 +66,7 @@ def source_side(model: Model, ref: str) -> SourceSide | None:
         return side
     row, leave = "a source row without a value in a field it compares", "leave"
     if _by_period(*pair):
-        row, leave = f"{row} or to one of the first period", "can leave"
+        row, leave = f"{row} or to one that first_period takes out", "can leave"
     why = (
         f"the join may give a partner to {row}, and the counts of {match.id} {leave} such a row out"
     )
@@ -74,8 +74,8 @@ def source_side(model: Model, ref: str) -> SourceSide | None:
 
 
 def _by_period(source: Entity, rel: Relationship) -> bool:
-    """A self-reference that states ``first_period``. The probe of an expression join leaves the
-    rows of the first period out of ``source_rows`` (D-026)."""
+    """A self-reference that states ``first_period``. Its probe can leave the rows of the
+    first period, and those without a period, out of ``source_rows`` (D-026)."""
     return rel.first_period is not None and rel.targets == (source.id,)
 
 

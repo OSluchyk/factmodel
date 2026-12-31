@@ -369,7 +369,7 @@ def test_a_shift_that_duckdb_writes_in_parentheses_keeps_the_counts(
     engine: tuple[str, Run], join: str, operand: str
 ) -> None:
     probe = _probes(join.format(operand), "duckdb")[MATCH]
-    assert '"s"."a" || (' in probe.sql
+    assert '"s"."a" || ("s".' in probe.sql and "((" not in probe.sql
     assert _counted(engine, probe) == ONE
 
 

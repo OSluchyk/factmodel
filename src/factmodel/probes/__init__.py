@@ -146,7 +146,7 @@ def _expression_queries(
 _BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift)
 _BITS = (*_BITWISE, exp.BitwiseXor)
 _ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod, exp.Neg, exp.BitwiseNot)
-_OF_NUMBERS = (*_BITS, *_ARITHMETIC)  # the engines refuse a text for them
+_OF_NUMBERS = (*_BITS, *_ARITHMETIC)  # arithmetic and bitwise, no operator of texts
 
 
 def _is_concat(node: exp.Expr | None) -> bool:
@@ -289,11 +289,11 @@ def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
 
     Only the text between the comparisons, commas and parentheses around such a form changes: there
     each text join has parentheses in an operator, a function or another text join that it does not
-    begin, and each operation in a text join, needed or not. The rest of the query keeps its text,
-    also where that has another reading (``n + CONCAT(a, b)``), because more parentheses can take a
-    value away: PostgreSQL joins ``a || n || m`` and refuses ``a || (n || m)`` for two numbers. A
-    text already in the dialect of the engine (a current-row rule) must not come here: its order is
-    the engine's.
+    begin, and each operation in a text join, needed or not (but for a shift alone, above). The
+    rest of the query keeps its text, also where that has another reading (``n + CONCAT(a, b)``),
+    because more parentheses can take a value away: PostgreSQL joins ``a || n || m`` and refuses
+    ``a || (n || m)`` for two numbers. A text already in the dialect of the engine (a current-row
+    rule) must not come here: its order is the engine's.
     """
     if not _writes_concat_as_operator(dialect):
         return query

@@ -821,7 +821,8 @@ def _check(ctx: GateContext, given: Layer, path: str) -> Iterator[LoadIssue]:
         return None
 
     def reads_as_expression(text: str, what: str) -> bool:
-        """Whether a text, read as an expression, names only fields of entities of the layer."""
+        """Whether a text reads as an expression in which every column is a field of an entity of
+        the layer. A call is no column, so a misspelled ``pct(90)`` does not count against it."""
         try:
             columns = joins.as_expression(text, what).columns
         except joins.JoinError:

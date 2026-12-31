@@ -1,6 +1,6 @@
 """The target of a foreign key in an export: MySQL names every primary key ``PRIMARY``, so a row
-that names its target table is read by it, and a null target name is no name. The rows are those
-MySQL 8.4 gives for the printed queries."""
+that names its target table is read by it, and a null target name is no name. The rows are written
+by hand with the columns MySQL 8.4 gives for the printed queries."""
 
 import csv
 import io
@@ -12,14 +12,14 @@ from typing import Any
 
 import pytest
 
-from factmodel.adapters.export import KEYS_NOT_READ, ExportAdapter
+from factmodel.adapters.export import KEYS_NOT_READ, ExportAdapter, standard_constraints
 from factmodel.model.types import Source
 from tests.adapters.helpers import source
 
 PK, UQ, FK = "PRIMARY KEY", "UNIQUE", "FOREIGN KEY"
 Tables = dict[str, list[tuple[str, str, list[str]]]]
-# foreign key, its own table, schema, name and table of the target; "" leaves the table empty
-Reference = tuple[str, str, str | None, str | None, str | None]
+# foreign key; schema, name and table of the target
+Reference = tuple[str, str | None, str | None, str | None]
 OPQ: Tables = {
     "o": [("PRIMARY", PK, ["id"]), ("fk", FK, ["p_id"])],
     "p": [("PRIMARY", PK, ["id"])],
@@ -55,7 +55,7 @@ def _rows(tables: Tables, references: list[Reference], named: bool = True) -> di
                 if kind != FK:
                     at["POSITION_IN_UNIQUE_CONSTRAINT"] = None  # type: ignore[assignment]
                 rows["KEY_COLUMN_USAGE"].append({**key, "COLUMN_NAME": column, **at})
-    for name, _, schema, unique, target in references:
+    for name, schema, unique, target in references:
         row = {
             **catalog,
             "CONSTRAINT_SCHEMA": "shop",
@@ -101,7 +101,7 @@ LOST = ([], ["o.fk"])
 def test_a_named_target_table_is_read_in_any_order(
     tmp_path: Path, engine: str, suffix: str
 ) -> None:
-    rows = _rows(OPQ, [("fk", "o", "shop", "PRIMARY", "p")])
+    rows = _rows(OPQ, [("fk", "shop", "PRIMARY", "p")])
     for seed in range(8):
         random.Random(seed).shuffle(rows["KEY_COLUMN_USAGE"])
         random.Random(seed).shuffle(rows["TABLE_CONSTRAINTS"])
@@ -114,7 +114,7 @@ def test_a_named_target_of_two_columns_is_paired_by_position(tmp_path: Path) -> 
         "c": [("PRIMARY", PK, ["id"]), ("fkc", FK, ["f1", "f2"])],
         "t": [("PRIMARY", PK, ["k1", "k2"])],
     }
-    rows = _rows(tables, [("fkc", "c", "shop", "PRIMARY", "t")])
+    rows = _rows(tables, [("fkc", "shop", "PRIMARY", "t")])
     assert _read(_write(tmp_path, rows)) == (["c.fkc ['f1', 'f2'] -> t ['k1', 'k2']"], [])
     # f1 refers to the second column of the key
     for row in rows["KEY_COLUMN_USAGE"]:
@@ -129,7 +129,7 @@ def test_a_named_target_with_a_unique_key(tmp_path: Path) -> None:
         "u2": [("uq", UQ, ["m"])],
         "r": [("fkr", FK, ["m"])],
     }
-    rows = _rows(tables, [("fkr", "r", "shop", "uq", "u2")])
+    rows = _rows(tables, [("fkr", "shop", "uq", "u2")])
     assert _read(_write(tmp_path, rows)) == (["r.fkr ['m'] -> u2 ['m']"], [])
 
 
@@ -137,7 +137,7 @@ def test_a_named_target_with_a_unique_key(tmp_path: Path) -> None:
 def test_a_named_table_without_the_target_key_is_listed(
     tmp_path: Path, schema: str, table: str
 ) -> None:
-    rows = _rows(OPQ, [("fk", "o", schema, "PRIMARY", table)])
+    rows = _rows(OPQ, [("fk", schema, "PRIMARY", table)])
     assert _read(_write(tmp_path, rows)) == LOST
 
 
@@ -151,16 +151,16 @@ TWO: Tables = {
 
 def test_one_name_with_two_named_tables_is_held_by_neither(tmp_path: Path) -> None:
     references: list[Reference] = [
-        ("fk", "a", "shop", "PRIMARY", "p"),
-        ("fk", "b", "shop", "PRIMARY", "q"),
+        ("fk", "shop", "PRIMARY", "p"),
+        ("fk", "shop", "PRIMARY", "q"),
     ]
     assert _read(_write(tmp_path, _rows(TWO, references))) == ([], ["a.fk", "b.fk"])
 
 
 def test_a_row_without_the_table_beside_one_that_names_it(tmp_path: Path) -> None:
     references: list[Reference] = [
-        ("fk", "a", "shop", "PRIMARY", "p"),
-        ("fk", "b", "shop", "PRIMARY", ""),
+        ("fk", "shop", "PRIMARY", "p"),
+        ("fk", "shop", "PRIMARY", ""),
     ]
     # two tables have a key of that name: the second row can mean either
     assert _read(_write(tmp_path, _rows(TWO, references))) == ([], ["a.fk", "b.fk"])
@@ -172,7 +172,7 @@ def test_a_row_without_the_table_beside_one_that_names_it(tmp_path: Path) -> Non
 @pytest.mark.parametrize("table", [None, "n"])
 def test_a_null_target_name_is_no_name(tmp_path: Path, table: str | None) -> None:
     tables: Tables = {"n": [("None", UQ, ["v"])], "o": [("fk", FK, ["p_id"])]}
-    rows = _rows(tables, [("fk", "o", "shop", None, table)])
+    rows = _rows(tables, [("fk", "shop", None, table)])
     assert _read(_write(tmp_path, rows), "postgres") == LOST
     # the text None is a name
     rows["REFERENTIAL_CONSTRAINTS"][0]["UNIQUE_CONSTRAINT_NAME"] = "None"
@@ -185,11 +185,11 @@ def test_a_row_that_names_no_table_reads_by_the_name_of_the_key(
 ) -> None:
     tables = {name: keys for name, keys in OPQ.items() if name != "q"}
     tables["o"] = tables["o"][1:]
-    rows = _rows(tables, [("fk", "o", "shop", "PRIMARY", "")], named)
+    rows = _rows(tables, [("fk", "shop", "PRIMARY", "")], named)
     assert _read(_write(tmp_path, rows)) == TO_P
 
 
-@pytest.mark.parametrize("location", ["shop", "def.shop", None])
+@pytest.mark.parametrize("location", ["shop", "def.shop", None, "unique_constraint_name FROM"])
 def test_the_mysql_query_asks_for_the_target_table(location: str | None) -> None:
     def queries(engine: str) -> dict[str, str]:
         lines = ExportAdapter().export_sql(_source(engine, location)).splitlines()
@@ -198,6 +198,35 @@ def test_the_mysql_query_asks_for_the_target_table(location: str | None) -> None
     mysql, generic = queries("mysql"), queries("generic")
     view = "-- REFERENTIAL_CONSTRAINTS"
     asked = "unique_constraint_schema, unique_constraint_name"
-    assert mysql.pop(view) == generic.pop(view).replace(asked, f"{asked}, referenced_table_name")
+    assert mysql.pop(view) == generic.pop(view).replace(asked, f"{asked}, referenced_table_name", 1)
     assert mysql == generic
     assert len(mysql) == 4
+
+
+def test_many_keys_without_a_named_table_do_not_scan_the_target_for_each_row() -> None:
+    class Counted(dict[str, Any]):
+        reads = 0
+
+        def __getitem__(self, key: str) -> Any:
+            Counted.reads += key == "table_name"
+            return super().__getitem__(key)
+
+    size = 40
+    usage = [
+        Counted(table_name=f"t{i}", constraint_name=name, column_name="id", table_schema="s")
+        for i in range(size)
+        for name in ("PRIMARY", f"fk{i}")
+    ]
+    refers = [
+        {"constraint_name": f"fk{i}", "constraint_schema": "s", "unique_constraint_schema": "s"}
+        | {"unique_constraint_name": "PRIMARY"}
+        for i in range(size)
+    ]
+    listed = {"table_schema": "s", "table_name": "t0", "constraint_name": "fk0"}
+    rows = {
+        "TABLE_CONSTRAINTS": [{**listed, "constraint_type": FK}],
+        "KEY_COLUMN_USAGE": usage,
+        "REFERENTIAL_CONSTRAINTS": refers,
+    }
+    assert len(standard_constraints("t0", rows, True)) == 1
+    assert Counted.reads < 2 * size

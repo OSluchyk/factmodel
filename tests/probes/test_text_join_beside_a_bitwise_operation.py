@@ -359,14 +359,17 @@ def test_a_text_join_of_its_own_beside_the_form_keeps_its_text(
     [
         "CONCAT(item.a, {}, CONCAT(item.n, item.m)) = CONCAT(target.c, item.n, item.m)",
         "item.a || CONCAT({}, item.n) = CONCAT(target.c, item.n)",
+        'CONCAT(item.a, {}, CONCAT(item.n, item.m), item.a) COLLATE "C"'
+        " = CONCAT(target.c, item.n, item.m, item.a)",
+        'item.a || CONCAT({}, item.m, item.a) COLLATE "C" = CONCAT(target.c, item.m, item.a)',
     ],
-    ids=["two numbers after it", "first of two numbers"],
+    ids=["two numbers after it", "first of two numbers", "collate", "first under collate"],
 )
-def test_a_shift_that_duckdb_writes_in_parentheses_keeps_the_text(
+def test_a_shift_that_duckdb_writes_in_parentheses_keeps_the_counts(
     engine: tuple[str, Run], join: str, operand: str
 ) -> None:
     probe = _probes(join.format(operand), "duckdb")[MATCH]
-    assert '"s"."a" || ("s".' in probe.sql and "((" not in probe.sql
+    assert '"s"."a" || (' in probe.sql
     assert _counted(engine, probe) == ONE
 
 
@@ -532,9 +535,15 @@ def test_a_first_argument_in_a_function_keeps_its_text(stored: str, join: str, t
     assert text in _probes(join, stored)[MATCH].sql
 
 
+@pytest.mark.parametrize("operand", ["item.n & 3", "item.n << 3"])
+def test_a_collated_text_join_has_a_value(engine: tuple[str, Run], operand: str) -> None:
+    probe = _probes(f'CONCAT(item.a, {operand}) COLLATE "C" = target.c', "duckdb")[MATCH]
+    assert _counted(engine, probe) == ONE
+
+
 def test_a_concat_read_as_a_list_of_arguments_is_written() -> None:
     join = "MATCH_AGAINST(target.c, CONCAT(item.a, item.n & 3)) AND item.a = target.c"
-    assert '"s"."n"' in _probes(join, "postgres")[MATCH].sql
+    assert '"s"."n" & 3) @@ "t"."c"' in _probes(join, "postgres")[MATCH].sql
 
 
 def test_a_long_chain_is_read() -> None:

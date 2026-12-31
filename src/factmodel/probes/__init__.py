@@ -145,6 +145,8 @@ def _expression_queries(
 # DuckDB binds these tighter than ``||``; its ``^`` is a power, so it gets the function XOR
 _BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift)
 _BITS = (*_BITWISE, exp.BitwiseXor)
+_ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod, exp.Neg, exp.BitwiseNot)
+_OF_NUMBERS = (*_BITS, *_ARITHMETIC)  # the engines refuse a text for them
 
 
 def _is_concat(node: exp.Expr | None) -> bool:
@@ -245,13 +247,18 @@ def _is_index(node: exp.Expr) -> bool:
     return isinstance(node.parent, exp.Bracket) and node is not node.parent.this
 
 
-def _in_operator(node: exp.Expr) -> bool:
-    """Whether an operator or a sign takes the outermost text join around the operand."""
-    parent = node.parent
+def _in_operator(node: exp.Expr) -> exp.Expr | None:
+    """The outermost text join around the operand when an operator or a sign takes it. One that
+    can take a text (``COLLATE``) counts only with nothing before the text join: ``a || n || m``
+    has a value in PostgreSQL for two numbers and ``a || (n || m) COLLATE "C"`` has none."""
+    text_join, parent = node, node.parent
     while _is_text_join(parent) or _is_concat(parent):
         assert parent is not None
+        text_join = parent if _is_text_join(parent) else text_join
         node, parent = parent, parent.parent
-    return _reads_on(parent) and not _is_index(node)
+    if not _reads_on(parent) or _is_index(node):
+        return None
+    return text_join if isinstance(parent, _OF_NUMBERS) or not _follows(text_join) else None
 
 
 def _run(node: exp.Expr) -> list[exp.Expr]:
@@ -272,10 +279,11 @@ def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
     reading without them, for a dialect that writes ``CONCAT`` as ``||``:
 
     - a bitwise operation that is an operand of a text join (``||`` or a ``CONCAT`` of two or
-      more arguments) and begins neither the text nor an index or the argument of a function,
+      more arguments) and has an operand or a sign before it (``_follows``),
       ``CONCAT(a, b & c)``: PostgreSQL reads the operators from the left and takes it apart.
-      DuckDB writes the parentheses of a shift itself, so there a shift is no such form unless
-      an operator or a sign takes the text join, ``n & CONCAT(a, b << c)``;
+      DuckDB writes the parentheses of a shift itself, so for a shift alone only the outermost
+      text join gets them there, where an operator or a sign takes it (``_in_operator``),
+      ``n & CONCAT(a, b << c)``;
     - ``&``, ``|``, ``<<`` or ``>>`` whose left operand is a text join, ``a || b & c``: DuckDB
       binds them tighter than ``||`` and takes the text join apart.
 
@@ -293,8 +301,7 @@ def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
     def loses_its_reading(node: exp.Expr) -> bool:
         parent = node.parent
         if isinstance(node, _BITS):
-            lost = _is_text_join(parent) and _follows(node)
-            return lost and (_in_operator(node) or not _writes_parentheses(type(node), dialect))
+            return _is_text_join(parent) and _follows(node)
         return _is_text_join(node) and isinstance(parent, _BITWISE) and node is parent.this
 
     def takes_parentheses(node: exp.Expr) -> bool:
@@ -316,6 +323,11 @@ def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
     seen: set[int] = set()
     for form in list(query.find_all(exp.DPipe, exp.Concat, *_BITS)):
         if id(form) not in seen and loses_its_reading(form):
+            if isinstance(form, _BITS) and _writes_parentheses(type(form), dialect):
+                text_join = _in_operator(form)
+                if text_join is not None:
+                    taking[id(text_join)] = text_join
+                continue
             run = _run(form)
             seen.update(map(id, run))
             taking.update((id(node), node) for node in run if takes_parentheses(node))

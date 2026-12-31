@@ -21,7 +21,8 @@ from tests.export.test_export import LAYERS, dbt_parse
 LAYER = LAYERS["chinook"]
 WORDS = ("yes", "Yes", "YES", "no", "No", "NO", "on", "On", "ON", "off", "Off", "OFF")
 CLOCKS = ("1:30", "12:30:00", "-1:30", "+1:30", "1_0:30", "1:02.5", "190:20:30")
-# more forms of a number in base 60: a short group, a zero in front, a sign, no digit or a `_` at the end
+# more forms of a number in base 60: a short group, a zero in front, a sign, no digit at the end,
+# a `_` in the fraction
 MORE_CLOCKS = (
     "1:5",
     "9_:1",

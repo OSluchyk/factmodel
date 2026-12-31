@@ -95,8 +95,9 @@ def _regexp(pattern: Any, value: Any) -> bool | None:
     """``value REGEXP pattern`` on SQLite, which has no such function of its own.
 
     NULL when either is NULL. A whole number, as a truth value is one there, is read by its
-    decimal text. A real or a BLOB is left as it is, so beside a text it raises and the query
-    fails: the text SQLite gives a real is not the one Python gives."""
+    decimal text. A real or a BLOB is left as it is. Two BLOBs are searched by their bytes; any
+    other pair with one of these raises, and the query fails: the text SQLite gives a real is
+    not always the one Python gives, and a BLOB need not hold a text."""
     if pattern is None or value is None:
         return None
     pattern, value = (str(v) if isinstance(v, int) else v for v in (pattern, value))
@@ -105,7 +106,7 @@ def _regexp(pattern: Any, value: Any) -> bool | None:
 
 def _register_regexp(engine: Any) -> None:
     """Put ``_regexp`` in the place of the function SQLAlchemy registers on each connection of
-    ``pysqlite``, which takes no number and no NULL pattern. Any other engine is left alone."""
+    ``pysqlite``, which fails on a number or a NULL pattern beside a text. Any other engine is left alone."""
     dialect = getattr(engine, "dialect", None)
     served = (getattr(dialect, "name", None), getattr(dialect, "driver", None))
     if served != ("sqlite", "pysqlite"):

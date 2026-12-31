@@ -27,6 +27,7 @@ command wrote them last.
 
 import math
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
@@ -176,7 +177,7 @@ def _cites(model: Model, entity: Entity, probe: str) -> bool:
 def _no_ties(model: Model, entity: Entity) -> NoTies | None:
     """Why ``fact probe generate`` writes no ``current_row_ties`` probe for the entity; None when
     it writes one, for an entity whose own source has no SQL dialect or one nobody knows, and for a
-    rule on which the command ends with an error."""
+    rule that cannot be read for another reason than its text."""
     source = model.sources.get(entity.source or "")
     if source is None:
         return None
@@ -184,10 +185,13 @@ def _no_ties(model: Model, entity: Entity) -> NoTies | None:
         dialect = dialect_for(source.engine, source.dialect)
     except AdapterError:
         return None
-    try:
-        return no_ties(entity, dialect, model.entities)
-    except Exception:  # such as a rule nested deeper than Python goes: it says nothing of it
-        return None
+    # a thread has a stack of its own: a rule nested so deep that a command just reads it is read
+    # here too, and so is each query an older release could give a fingerprint
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            return pool.submit(no_ties, entity, dialect, model.entities).result()
+        except Exception:  # such as a rule nested deeper than Python goes
+            return None
 
 
 def _without_equality(model: Model) -> set[str]:

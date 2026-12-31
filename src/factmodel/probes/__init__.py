@@ -285,7 +285,7 @@ def _older_ties(entity: Entity, rule: str, dialect: str) -> frozenset[str]:
             )
             prints.add(fingerprint(probe))
         except (sqlglot.errors.SqlglotError, ValueError, RecursionError):
-            continue  # those releases ended on such a query too, and wrote no probe
+            continue  # the fingerprint of such a query was none a release could give
     return frozenset(prints)
 
 

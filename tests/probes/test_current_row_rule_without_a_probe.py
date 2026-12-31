@@ -359,9 +359,19 @@ def test_a_rule_on_which_the_command_ends_is_not_judged(tmp_path: Path) -> None:
 
 
 def test_a_rule_whose_older_query_nests_too_deep_is_judged(tmp_path: Path) -> None:
-    """The command reads such a rule and refuses it; 0.9.0 ended on it and wrote no probe."""
+    """The command reads such a rule and refuses it, and 0.9.0 could give it no fingerprint."""
     root = _shop(tmp_path, _rule("orders.id" + "::int" * 60 + " = 1"))
     assert "current_row_rule: " + REFUSED in _cli("probe", "generate", "--root", str(root))
+    assert _named(root) == GONE
+
+
+def test_a_deep_rule_that_an_older_release_measured_stands(tmp_path: Path) -> None:
+    """Its query is read on a stack of its own: 0.9.0 read it, with fewer calls around it."""
+    measured = "sha256:ae286eb8b8178a729878fb1b9e6fb923ea0954bf69ac101336b5e33ca1c34543"
+    rule = "abs(" * 38 + "(orders.id)" + ")" * 38 + " = 1"
+    root = _shop(tmp_path, _names(measured), _rule(rule))
+    assert _issues(root) == ()
+    _names(IS_NULL_090)(root)
     assert _named(root) == GONE
 
 

@@ -49,7 +49,7 @@ from factmodel.equivalence.unmet import conjuncts
 from factmodel.export import (
     Export,
     entities_in,
-    layer_of,
+    export_of,
     source_dialect,
     status_of,
     unqualified,
@@ -101,6 +101,7 @@ NO_END = (
     "write parentheses around each division and around its divisor"
 )
 JINJA = re.compile(r"\{[{%#]")
+BRACES = "dbt would read its braces as Jinja"
 REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
 
@@ -351,6 +352,15 @@ def _filter(predicate: str, entity: str, name: str, fields: dict[Column, str]) -
     return text
 
 
+def _is_template(predicate: str) -> bool:
+    """Whether dbt would read a part of the condition as Jinja: the text for a filter before a
+    dimension takes the place of a column. A division with no sure form leaves no such text."""
+    try:
+        return JINJA.search(joins.predicate(_condition(predicate)).text) is not None
+    except _Refused:
+        return False
+
+
 def _all_of(conditions: list[str]) -> str:
     """The condition that holds where each of them does. One alone keeps its text. Of several
     each has its own parentheses, and a line break ends the comment it may close with."""
@@ -412,8 +422,10 @@ def _equality(model: Model, ref: str, read: dict[str, _Table]) -> tuple[Column, 
     parsed = joins.parse(rel.join)
     if parsed.expression:
         held = {condition for table in read.values() for condition in table.conditions}
-        parts = conjuncts(sqlglot.parse_one(rel.join))
+        parts = conjuncts(sqlglot.parse_one(joins.without_ending(rel.join)))
         if rest := [part for part in parts if part.sql(comments=False) not in held]:
+            if joins.comment_at_end(rel.join):
+                return joins.two_fields(rest)  # their text could look like the equality form
             parsed = joins.parse(exp.and_(*rest).sql())
     return parsed.columns if not parsed.expression and len(parsed.columns) == 2 else None
 
@@ -1123,7 +1135,10 @@ def _names(models: list[dict[str, Any]], out: Export) -> dict[Column, str]:
 
 
 def export(model: Model, layer_id: str) -> Export:
-    whole, asked = model, layer_of(model, layer_id)
+    return export_of(model, layer_id, lambda asked: _export(model, asked))
+
+
+def _export(whole: Model, asked: Layer) -> Export:
     model, layer = roles.view(whole, asked)  # below, a role is an entity of its own (D-063)
     out = Export()
     vocabulary.load()
@@ -1131,6 +1146,7 @@ def export(model: Model, layer_id: str) -> Export:
     models: list[dict[str, Any]] = []
     metrics: list[dict[str, Any]] = []
     filters: dict[str, tuple[str, list[str]]] = {}  # measure ID -> its entity and predicates
+    unwritten: dict[str, list[str]] = {}  # measure ID -> default filters dbt reads as Jinja
     written: dict[str, dict[str, Any]] = {}  # measure ID -> the measure in the file
     stated = layer.measures or []
     model, layer, tables = _tables(whole, model, layer, asked, out)
@@ -1250,7 +1266,8 @@ def export(model: Model, layer_id: str) -> Export:
                             f"metric {measure.id}: required concept {cid} has no fixed value;"
                             " the query must set it"
                         )
-            filters[measure.id] = (entity.id, _predicates(layer, measure))
+            held, unwritten[measure.id] = _held(layer, measure)
+            filters[measure.id] = (entity.id, held)
             metrics.append(metric)
         if measures:
             if time_dim is None:
@@ -1283,6 +1300,8 @@ def export(model: Model, layer_id: str) -> Export:
     for measure in layer.measures or []:
         if measure.id in written:
             _note_not_applied(layer, measure, out)
+            for cid in unwritten[measure.id]:
+                out.warnings.append(_without(measure, cid, BRACES))
     for metric in metrics:
         metric["type_params"]["measure"] = written[metric["label"]]["name"]
         entity_id, predicates = filters[metric["label"]]
@@ -1344,6 +1363,18 @@ def _predicates(layer: Layer, measure: Measure) -> list[str]:
     return [predicate for _, predicate in _applied(layer, measure)]
 
 
+def _held(layer: Layer, measure: Measure) -> tuple[list[str], list[str]]:
+    """The conditions of ``_applied`` that the filter of the metric holds, and the concepts whose
+    condition it does not hold, because dbt would read a part of it as Jinja."""
+    held, lost = [], []
+    for cid, predicate in _applied(layer, measure):
+        if _is_template(predicate):
+            lost.append(cid)
+        else:
+            held.append(predicate)
+    return held, lost
+
+
 def _lost_filter(layer: Layer, measure: Measure, out: Export) -> str | None:
     """Why the measure has no metric: a filter it applies has no sure form. Without the filter the
     metric would count other rows. The filter gets a note of its own."""
@@ -1376,7 +1407,7 @@ def _not_applied(layer: Layer, measure: Measure) -> str | None:
     if measure.suppressed == "include":
         return "suppressed: include keeps every row"
     if JINJA.search(concept.predicate):
-        return "dbt would read its braces as Jinja"
+        return BRACES
     if not joins.predicate(concept.predicate).one:
         return "it is not one condition"
     return None
@@ -1384,10 +1415,15 @@ def _not_applied(layer: Layer, measure: Measure) -> str | None:
 
 def _note_not_applied(layer: Layer, measure: Measure, out: Export) -> None:
     if (why := _not_applied(layer, measure)) is not None:
-        out.warnings.append(
-            f"metric {measure.id}: the predicate of {measure.applies} is not applied, because "
-            f"{why}; the metric counts the rows it should leave out"
-        )
+        out.warnings.append(_without(measure, str(measure.applies), why))
+
+
+def _without(measure: Measure, concept: str, why: str) -> str:
+    """The note on a metric whose filter does not hold the predicate of the concept."""
+    return (
+        f"metric {measure.id}: the predicate of {concept} is not applied, because {why}; "
+        "the metric counts the rows it should leave out"
+    )
 
 
 def _call(node: exp.Expr) -> str:
@@ -1460,11 +1496,17 @@ def _over_metrics(
             raise _Refused(_no_measure(node, entity))
         by_filter = [other for other in same if _predicates(layer, other) == filters]
         if not by_filter:
-            included = (same[-1].suppressed == "include", measure.suppressed == "include")
+            # a condition that dbt reads as Jinja is in no filter, so it parts no rows here
+            held = _held(layer, measure)[0]
+            alike = [other for other in same if _held(layer, other)[0] == held]
+            near = (alike or same)[-1]
+            differs = "does not match the formula" if alike else "keeps other rows"
+            included = (near.suppressed == "include", measure.suppressed == "include")
             key = "applies" if included[0] == included[1] else "suppressed"
+            wanted = "applies and the suppressed" if alike else key
             raise _Refused(
-                f"the measure of {aggregate} keeps other rows, because its {key} is another; "
-                f"add one with the {key} of the formula"
+                f"the measure of {aggregate} {differs}, because its {key} is another; "
+                f"add one with the {wanted} of the formula"
             )
         same = by_filter
         if same[-1].id not in written:

@@ -16,7 +16,7 @@ prunings, adequate for tens of tables (``spec/ALGORITHMS.md``, section 4).
 """
 
 import re
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import combinations
@@ -250,8 +250,6 @@ class Session:
     dialect: str
     queries: int = 0
     failed: list[str] = field(default_factory=list)
-    # the tables the failed queries read, by their name in the snapshot (D-078)
-    failed_on: set[str] = field(default_factory=set)
     # targets propose_joins could not use: (table, column, non-null rows, distinct values)
     not_unique: list[tuple[str, str, int, int]] = field(default_factory=list)
     # inclusions to a target that repeats (D-052), and the tables that may hold a row per
@@ -263,16 +261,12 @@ class Session:
     # columns that were not measured because of their type
     by_type: list["SkippedType"] = field(default_factory=list)
 
-    def one(
-        self, query_id: str, query: exp.Select, reads: Sequence[str]
-    ) -> dict[str, float] | None:
-        """Run one query; ``reads`` are its tables, as the snapshot names them."""
+    def one(self, query_id: str, query: exp.Select) -> dict[str, float] | None:
         sql = query.sql(dialect=self.dialect, identify=True)
         self.queries += 1
         result = self.run([(query_id, sql)])[0]
         if "error" in result:
             self.failed.append(query_id)
-            self.failed_on.update(reads)
             return None
         measurement: dict[str, float] = result["measurement"]
         return measurement
@@ -326,9 +320,7 @@ def stats_of(session: Session, obj: SnapshotObject) -> dict[str, ColumnStats]:
     fields = _candidate_fields(obj)
     if not fields:
         return {}
-    got = session.one(
-        f"stats-{slug(obj.name)}", column_stats(obj.name, [n for n, _ in fields]), [obj.name]
-    )
+    got = session.one(f"stats-{slug(obj.name)}", column_stats(obj.name, [n for n, _ in fields]))
     if got is None:
         return {}
     rows = int(got["row_count"])
@@ -396,7 +388,6 @@ def propose_keys(
             got = session.one(
                 f"pair-{slug(obj.name)}-{slug(a.field)}-{slug(b.field)}",
                 pair_stats(obj.name, [a.field, b.field]),
-                [obj.name],
             )
             if got is None:
                 continue
@@ -592,7 +583,6 @@ def rows_that_follow(
     got = session.one(
         f"before-{slug(table)}",
         starts_before_end(table, [(s.field, e.field) for s, e in pairs], session.dialect),
-        [table],
     )
     if got is None:
         return None
@@ -622,7 +612,6 @@ def rows_that_follow(
                     s.type_class == "timestamp",
                     session.dialect,
                 ),
-                [table],
             )
             if got is None:
                 continue
@@ -693,7 +682,6 @@ def low_in_target(
     got = session.one(
         f"range-{slug(source)}-{slug(a)}-{slug(target)}-{slug(b)}",
         outside_range(source, a, target, b),
-        [source, target],
     )
     if got is None:
         return None
@@ -763,7 +751,6 @@ def propose_joins(
             got = session.one(
                 f"inc-{slug(a.object)}-{slug(a.field)}-{slug(b.object)}-{slug(b.field)}",
                 inclusion(a.object, [a.field], b.object, [b.field]),
-                [a.object, b.object],
             )
             cache[key] = (int(got["source_distinct"]), int(got["included"])) if got else None
         return cache[key]
@@ -840,7 +827,6 @@ def propose_joins(
                         got_pair = session.one(
                             f"inc-{slug(src.name)}-{slug(x.field)}-{slug(y.field)}-{slug(tgt.name)}",
                             inclusion(src.name, [x.field, y.field], tgt.name, list(b_pair)),
-                            [src.name, tgt.name],
                         )
                         if got_pair is None:
                             continue
@@ -852,7 +838,6 @@ def propose_joins(
                             target_distinct = session.one(
                                 f"pair-{slug(tgt.name)}-{slug(b1.field)}-{slug(b2.field)}",
                                 pair_stats(tgt.name, list(b_pair)),
-                                [tgt.name],
                             )
                             candidates.append(
                                 JoinCandidate(
@@ -935,10 +920,8 @@ def measure_named_keys(
         if missing:
             raise ValueError(f"--key: {table} has no column {', '.join(missing)}")
         key_id = "-".join(slug(f) for f in fields)
-        rows = session.one(f"rows-{slug(table)}", build.row_count(obj.name), [obj.name])
-        got = session.one(
-            f"named-{slug(table)}-{key_id}", pair_stats(obj.name, list(fields)), [obj.name]
-        )
+        rows = session.one(f"rows-{slug(table)}", build.row_count(obj.name))
+        got = session.one(f"named-{slug(table)}-{key_id}", pair_stats(obj.name, list(fields)))
         if rows is None or got is None:
             continue
         out.append(
@@ -1259,78 +1242,6 @@ def joins_document(
         **({"low_in_target": low} if low else {}),
         "records": records,
     }
-
-
-# A draft that a run with failed queries does not replace (D-078) ----------------------------------
-
-
-def _entries(doc: Mapping[str, Any], name: str) -> list[Mapping[str, Any]]:
-    found = doc.get(name)
-    return [e for e in found if isinstance(e, Mapping)] if isinstance(found, list) else []
-
-
-def _results(doc: Any, failed_on: Collection[str] = ()) -> dict[tuple[str, ...], bool]:
-    """The entries of every list of results of a draft: what each one is about, without its
-    counts, and whether it names one of the tables ``failed_on``.
-
-    An entry with an ``object`` names that table. The other entries hold entity IDs, and one
-    ID names every table that has it. The entries of two such tables can read the same and are
-    not told apart: they are numbered, so fewer of them than before is a loss. A record names
-    the tables of the entries that cite it; a record that no entry cites names none."""
-    out: dict[tuple[str, ...], bool] = {}
-    if not isinstance(doc, Mapping):
-        return out
-    ids = {slug(table) for table in failed_on}
-    cited: set[str] = set()
-
-    def text(part: Any) -> str:
-        return str([str(name) for name in part] if isinstance(part, list) else part)
-
-    def numbered(*about: Any) -> tuple[str, ...]:
-        key = tuple(text(part) for part in about)
-        number = 1
-        while (*key, str(number)) in out:
-            number += 1
-        return (*key, str(number))
-
-    def add(names: bool, entry: Mapping[str, Any], *about: Any) -> None:
-        out[tuple(text(part) for part in about)] = names
-        evidence = entry.get("evidence")
-        if names and isinstance(evidence, list):
-            cited.update(str(record_id) for record_id in evidence)
-
-    for name in ("candidates", "targets_that_repeat"):
-        for e in _entries(doc, name):
-            names = not ids.isdisjoint((str(e.get("from")), str(e.get("to"))))
-            about = numbered(name, *(e.get(k) for k in ("from", "fields", "to", "to_fields")))
-            add(names, e, *about)
-    for e in _entries(doc, "low_in_target"):
-        # the entry names its ends in the text of the join only: a.x = b.y
-        join = str(e.get("join"))
-        ends = {end.partition(".")[0] for end in join.split(" = ") if "." in end}
-        add(not ids.isdisjoint(ends), e, *numbered("low_in_target", join))
-    for e in _entries(doc, "objects"):
-        for c in _entries(e, "candidates"):
-            add(str(e.get("object")) in failed_on, c, "objects", e.get("object"), c.get("fields"))
-    for name, keys in (
-        ("named", ("object", "fields")),
-        ("targets_not_unique", ("object", "field")),
-        ("rows_per_version", ("object", "fields", "start", "end")),
-    ):
-        for e in _entries(doc, name):
-            add(str(e.get("object")) in failed_on, e, name, *(e.get(k) for k in keys))
-    for e in _entries(doc, "records"):
-        record_id = str(e.get("id"))
-        out["records", record_id] = record_id in cited
-    return out
-
-
-def results_lost(earlier: Any, doc: Mapping[str, Any], session: Session) -> int:
-    """How many entries of an earlier draft name a table that a failed query of this run read,
-    and are not in the document of this run."""
-    now = _results(doc)
-    found = _results(earlier, list(session.failed_on))
-    return sum(1 for about, names in found.items() if names and about not in now)
 
 
 def _n(n: int, one: str, many: str) -> str:

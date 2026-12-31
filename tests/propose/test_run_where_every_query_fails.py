@@ -3,8 +3,8 @@
 ``fact propose joins`` and ``fact propose keys`` wrote a draft without a candidate and returned
 0 when no query of the run returned a result, for example when the database could not be
 opened. The draft of an earlier run was replaced, so its candidates were lost. Now the command
-returns 1 and leaves ``drafts/`` as it was. A run in which some queries failed is not a success
-either: ``test_run_where_some_queries_fail.py`` (D-078).
+returns 1 and leaves ``drafts/`` as it was. A run in which some queries failed writes its draft
+and returns 1 too (D-078).
 """
 
 import sqlite3
@@ -112,21 +112,22 @@ def test_a_named_key_that_cannot_be_measured_is_part_of_the_run(
 
 
 @pytest.mark.parametrize("command", COMMANDS)
-def test_a_run_in_which_some_queries_failed_keeps_a_draft_it_would_shorten(
+def test_a_run_in_which_some_queries_failed_writes_its_draft_and_counts_them(
     tmp_path: Path, monkeypatch: Any, command: str
 ) -> None:
     root = _model(tmp_path, monkeypatch)
     assert _propose(root, command).exit_code == 0
-    before = _drafts(root)
+    whole = _proposed(root, command)
     with sqlite3.connect(tmp_path / "shop.db") as conn:
         conn.execute("DROP TABLE nation")
     done = _propose(root, command)
     assert done.exit_code == 1
-    assert done.stdout == ""
-    first, *named = done.stderr.splitlines()
-    assert " queries, 1 failed: " in first and first.endswith("; the draft is kept, not written")
-    assert named == ["  failed stats-nation"]
-    assert _drafts(root) == before
+    assert done.stderr.splitlines()[1:] == ["  failed stats-nation"]
+    first = done.stdout.splitlines()[0]
+    assert " queries, 1 failed, " in first and first.endswith(f"wrote drafts/shop/{command}.yaml")
+    doc = load(root / "drafts" / "shop" / f"{command}.yaml").data
+    assert "query failed: stats-nation" in doc["skipped"]
+    assert 0 < len(_proposed(root, command)) < len(whole)
 
 
 @pytest.mark.parametrize("command", COMMANDS)

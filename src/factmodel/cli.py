@@ -1,7 +1,6 @@
 """The `fact` command line."""
 
 import json
-import os
 import time
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, cast
@@ -36,7 +35,7 @@ from factmodel.export import ExportError
 from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
-from factmodel.io.yaml_strict import load, loads
+from factmodel.io.yaml_strict import load
 from factmodel.model.loader import LeftOutError, Model, ModelFileError, inspect_model, whole_model
 from factmodel.model.types import Probe, Snapshot, Source
 from factmodel.probes import intake as probe_intake_module
@@ -460,8 +459,7 @@ def draft_command(
     """Turn a snapshot into entity drafts under drafts/ (never physical/)."""
     _source(root, source_id)
     try:
-        path = snapshot or repo.latest_snapshot(root, source_id)
-        snap = repo.read_snapshot(path)
+        snap = repo.snapshot_to_use(root, source_id, snapshot)
         drafts = to_facts(snap)
         changed = repo.write_drafts(root, drafts)
     except (ValueError, repo.RepoError) as error:
@@ -1302,8 +1300,7 @@ def _propose_setup(
         raise typer.Exit(2)
     source = _source(root, source_id)
     try:
-        path = snapshot or repo.latest_snapshot(root, source_id)
-        snap = repo.read_snapshot(path)
+        snap = repo.snapshot_to_use(root, source_id, snapshot)
         url = sql_adapter.connection(source)
         dialect = dialect_for(source.engine, source.dialect)
     except (AdapterError, repo.RepoError, ValueError) as error:
@@ -1342,60 +1339,26 @@ def _name_failed_queries(session: propose_module.Session) -> None:
         typer.echo(f"  failed {query_id}", err=True)
 
 
-def _write_nothing(session: propose_module.Session, why: str) -> NoReturn:
-    typer.echo(f"{_queries_run(session)}: {why}", err=True)
-    _name_failed_queries(session)
-    raise typer.Exit(1)
-
-
 def _write_proposal(
     root: Path, source_id: str, name: str, doc: dict[str, Any], session: propose_module.Session
 ) -> str:
-    """Write the draft and say so. End the command when the earlier draft holds a result that
-    the failed queries of this run took away, or when the file system refuses to read or to
-    write the draft (D-078).
-
-    The earlier draft is read once, and every later step works on that text. So an error of the
-    file system is never taken for a draft that holds no result."""
+    """Write the draft and say so. An error of the file system ends the command with the failed
+    queries named (D-078)."""
     path = root / "drafts" / source_id / name
     shown = path.relative_to(root).as_posix()
-    held: str | None = None
-    try:
-        if not (path.is_fifo() or path.is_char_device()):  # a pipe holds no earlier draft
-            held = path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        pass  # no text: it holds no result
-    except OSError as error:
-        if not isinstance(error, FileNotFoundError) or os.path.exists(path):
-            _write_nothing(
-                session,
-                f"{shown} cannot be read ({error.strerror or error}); "
-                "what is there is kept, not written",
-            )
-    if session.failed and held is not None:
-        try:
-            lost = propose_module.results_lost(loads(held).data, doc, session)
-        except (MemoryError, OSError):
-            raise
-        except Exception:
-            # a text made by hand can fail in the YAML library, or later in one value of it,
-            # with an error of any kind: the whole draft counts as one that does not read
-            lost = 0
-        if lost:
-            _write_nothing(
-                session,
-                f"{shown} holds {_n(lost, 'entry', 'entries')} of an earlier run on the tables "
-                "of the failed queries that this run does not have; the draft is kept, not written",
-            )
     text = propose_module.HEADER + "\n" + repo.dump_yaml(doc)
-    if text == held:
-        return f"unchanged {shown}"
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        try:
+            changed = repo.write_text_if_changed(path, text)
+        except UnicodeDecodeError:  # an earlier draft that is not UTF-8 text
+            path.write_text(text, encoding="utf-8")
+            changed = True
     except OSError as error:
-        _write_nothing(session, f"{shown} cannot be written ({error.strerror or error})")
-    return f"wrote {shown}"
+        why = f"{shown} cannot be read or written ({error.strerror or error})"
+        typer.echo(f"{_queries_run(session)}: {why}", err=True)
+        _name_failed_queries(session)
+        raise typer.Exit(1) from error
+    return f"{'wrote' if changed else 'unchanged'} {shown}"
 
 
 def _stop_when_a_query_failed(session: propose_module.Session, note: str) -> None:

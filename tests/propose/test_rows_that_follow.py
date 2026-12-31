@@ -193,7 +193,7 @@ def _classes(columns: str) -> dict[str, str]:
 
 def _stats(session: propose.Session, table: str, columns: str) -> dict[str, propose.ColumnStats]:
     classes = _classes(columns)
-    got = session.one("stats", propose.column_stats(table, list(classes)), [table])
+    got = session.one("stats", propose.column_stats(table, list(classes)))
     assert got is not None
     return {
         name: propose.ColumnStats(

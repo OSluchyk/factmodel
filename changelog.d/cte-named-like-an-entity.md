@@ -2,6 +2,8 @@
 
   Without the word `RECURSIVE` a name in the body of its own CTE gets the physical name of the entity, as PostgreSQL and DuckDB read it. This holds for SQLite too, which takes such a query as written for a recursive one.
 
+  In a query that reads such a CTE, a column that has a name in one case and is read in another, as in `WITH e AS (SELECT x AS X FROM e) SELECT x FROM e`, is now found on PostgreSQL. The run puts every name in quotes, so PostgreSQL looked for `"x"` where the CTE has `"X"`, and could take a column of a query around for it. A column of a table is still read in the case in which the query writes it, and a name that the query puts in quotes keeps its meaning.
+
   Some queries are read as before, every name of an entity as its table, because engines do not agree on a name in them or can take it for another one. For example:
 
   - `WITH e AS (SELECT 7 AS x) SELECT x FROM (WITH e AS (SELECT * FROM e) SELECT * FROM e)`: SQLite refuses it, PostgreSQL and DuckDB read the first CTE in the innermost place.

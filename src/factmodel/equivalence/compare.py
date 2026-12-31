@@ -9,6 +9,7 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
+from factmodel.equivalence import column_case
 from factmodel.equivalence.by_role import cte_of
 
 
@@ -18,6 +19,8 @@ def _names_a_cte(table: exp.Table) -> bool | None:
     of a ``UNION`` that recurses. For any other name in such a body the answer is None where it is
     not decided: at another place of a body that recurses, in a chain that engines read in another
     order (``_ends_a_union``), and where a CTE of the same name is visible further out."""
+    if table.find_ancestor(exp.RecursiveWithSearch):  # in no query of the WITH
+        return None
     found = cte_of(table)
     if found is None:
         return False
@@ -39,7 +42,8 @@ def _names_a_cte(table: exp.Table) -> bool | None:
 
 def _is_plain_union(body: exp.Expr) -> bool:
     """A ``UNION``, with or without ``ALL``. DuckDB does not recurse through ``UNION BY NAME``."""
-    return isinstance(body, exp.Union) and not body.args.get("by_name")
+    words = ("by_name", "side", "kind")
+    return isinstance(body, exp.Union) and not any(body.args.get(word) for word in words)
 
 
 def _ends_a_union(body: exp.Expr) -> bool:
@@ -82,7 +86,8 @@ def _near_ctes(tree: exp.Expr, tables: Mapping[str, str], read: set[str]) -> boo
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     """Parse neutral SQL and replace each table named by an entity id with its physical name. A
     name that the query gives to a CTE stays as it is written where it means that CTE. In a query
-    with a name that is not decided (``_names_a_cte``, ``_near_ctes``) each one is replaced."""
+    with a name that is not decided (``_names_a_cte``, ``_near_ctes``) each one is replaced.
+    Where a CTE is read by such a name, a column is written in one case (``column_case``)."""
     tree = sqlglot.parse_one(sql)
     named = [
         table
@@ -91,6 +96,9 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     ]
     of_ctes = [_names_a_cte(table) for table in named]
     undecided = None in of_ctes or _near_ctes(tree, tables, {table.name for table in named})
+    if not undecided and any(of_ctes):
+        entities = {id(t) for t, of_a_cte in zip(named, of_ctes, strict=True) if not of_a_cte}
+        column_case.unify(tree, lambda t: None if id(t) in entities else cte_of(t))
     for table, of_a_cte in zip(named, of_ctes, strict=True):
         if of_a_cte and not undecided:
             continue

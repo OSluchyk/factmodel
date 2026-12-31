@@ -7,6 +7,7 @@ filters. The numbers in the comments are the answers of MetricFlow 0.214 on a sm
 """
 
 import copy
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -28,8 +29,11 @@ def _formula(text: str, entity: str = "invoice_line", suppressed: str = "not_app
     return ("ratio", entity, "none", text, suppressed)
 
 
-def _export(tmp_path: Path, *rows: Row, required: bool = False) -> Export:
-    """The export of Chinook with more measures; ``required`` adds a filter to invoice_line."""
+def _export(
+    tmp_path: Path, *rows: Row, required: bool = False, **edits: Callable[[dict[str, Any]], Any]
+) -> Export:
+    """The export of Chinook with more measures; ``required`` adds a filter to invoice_line, and
+    ``edits`` change entity files."""
 
     def layer(data: dict[str, Any]) -> None:
         revenue = next(m for m in data["measures"] if m["id"] == "revenue")
@@ -45,7 +49,7 @@ def _export(tmp_path: Path, *rows: Row, required: bool = False) -> Export:
             (line,) = [e for e in data["entities"] if e["entity"] == "invoice_line"]
             line["default_filters"] = ["dear"]
 
-    return dbt.export(_copy(tmp_path, "chinook", layer=layer), LAYERS["chinook"])
+    return dbt.export(_copy(tmp_path, "chinook", layer=layer, **edits), LAYERS["chinook"])
 
 
 def _metric(result: Export) -> tuple[str, list[str]] | None:
@@ -290,8 +294,11 @@ def test_the_note_says_what_to_write_instead(
 
 
 def test_a_field_with_the_name_of_a_metric_is_no_metric(tmp_path: Path) -> None:
+    def line(data: dict[str, Any]) -> None:
+        data["fields"].append(data["fields"][-1] | {"name": "line_price"})
+
     text = "SUM(invoice_line.UnitPrice) * invoice_line.line_price"
-    why = _why(_export(tmp_path, LINE, _formula(text)))
+    why = _why(_export(tmp_path, LINE, _formula(text), invoice_line=line))
     assert why.startswith("invoice_line.line_price stands outside the aggregates ")
 
 

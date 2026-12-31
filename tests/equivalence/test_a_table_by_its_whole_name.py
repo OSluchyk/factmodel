@@ -131,6 +131,7 @@ OF_NO_ENTITY = [
     ("dwh.dim_person", "raw.dim_person", "stage.dim_person"),
     ("db.main.person", "raw.clinic", "stage.person"),
     ("db.main.person", "raw.clinic", "db.stage.person"),
+    ("dwh.person", "raw.clinic", "srv.db.stage.person"),
     ("db.dwh.clinic", "raw.clinic", "other.dwh.clinic"),
 ]
 
@@ -162,8 +163,10 @@ def test_an_item_that_names_such_a_table_is_counted(tmp_path: Path) -> None:
     # in a part the trace does not follow
     query = "SELECT 1 FROM visit CROSS JOIN LATERAL (hr.person) AS t"
     assert (_trace(query, read).unattributed, _unresolved(query, read)) == (1, 1)
-    picked = _trace(query, _read(tmp_path / "three", "picked", "dwh.person"))
-    assert picked.unverified == (OF_NONE,)
+    read = _read(tmp_path / "three", "picked", "dwh.person")
+    for text in (query, "INSERT INTO stage.person SELECT * FROM visit"):
+        found = _trace(text, read)
+        assert (found.unverified, found.unattributed) == ((OF_NONE,), 1)
 
 
 BESIDE_THE_JOIN = {
@@ -274,6 +277,35 @@ def test_a_field_that_may_be_of_two_tables_is_of_neither(tmp_path: Path, form: s
     assert (found.fields, found.unresolved > 0, found.no_rule) == (("p.valid_to",), True, ())
 
 
+NAMED_AS_ITS_TABLE = {
+    "a column": "SELECT COUNT({0}) FROM {1}",
+    "a condition": "SELECT 1 FROM {1} WHERE {0} = 1",
+    "an output name": "SELECT 1 AS {0}, COUNT(*) FROM {1} GROUP BY {0} ORDER BY {0}",
+    "a star": "SELECT {0}.* FROM {1}",
+    "a record": "SELECT {0}.meta.since FROM {1}",
+}
+
+
+@pytest.mark.parametrize("form", NAMED_AS_ITS_TABLE)
+def test_a_field_with_the_name_that_two_tables_share(tmp_path: Path, form: str) -> None:
+    for mode in ("plain", "role", "picked"):
+        read = _read(tmp_path / mode, mode, "dwh.clinic")
+        found = _trace(NAMED_AS_ITS_TABLE[form].format("clinic", "dwh.clinic, raw.clinic"), read)
+        assert found.entities == ("clinic", "p" if mode == "role" else "person")
+        assert found.fields == () and bool(found.unresolved) == (form != "an output name")
+
+
+def test_the_quotes_of_a_physical_name_are_no_part_of_it(tmp_path: Path) -> None:
+    found = _trace(COUNT.format(t="dwh.people"), _read(tmp_path, "picked", '"dwh"."people"'))
+    assert found.unpicked == (f"{AS_OF}: person is read, and visit is not",)
+
+
+def test_a_name_of_four_parts(tmp_path: Path) -> None:
+    read = _read(tmp_path, "role", "dwh.clinic")
+    found = _trace(COUNT.format(t="srv.db.dwh.clinic"), read)
+    assert (found.entities, found.no_rule) == (("p",), (WITHOUT,))
+
+
 def test_the_rows_of_the_join_in_such_a_subquery_are_not_known(tmp_path: Path) -> None:
     held = RANGE.replace("visit.", "v.")
     query = f"SELECT COUNT(*) FROM visit JOIN person ON {RANGE} WHERE EXISTS "
@@ -286,6 +318,9 @@ def test_a_name_given_to_a_table_is_new_in_the_query_and_the_layer(tmp_path: Pat
     query = "SELECT COUNT(*) FROM stage.person, person_1, person AS person_2"
     found = _trace(query, _read(tmp_path / "one", "plain", "dwh.person"))
     assert (found.entities, found.unknown_tables) == (("person",), 2)
+    read = _read(tmp_path / "id", "plain", "dwh.person", "raw.person_1")
+    found = _trace("SELECT COUNT(person.name) FROM stage.person", read)
+    assert (found.entities, found.fields, found.unknown_tables) == ((), (), 1)
     root = _with_roles(tmp_path / "two", NOW | {"role": "person_1"}, joins=[])
     _change(root, PERSON, lambda d: d.update(physical_name="dwh.person"))
     model = load_model(root)
@@ -376,6 +411,10 @@ def test_a_field_of_a_table_that_may_be_of_two_entities_reads_as_before(tmp_path
     for name in ("raw.person", "RAW.person"):
         found = _trace(f"SELECT COUNT(*) FROM {name} WHERE {name}.valid_to IS NULL", read)
         assert (found.entities, found.no_rule, found.rule_unverified) == (("p",), (), said)
+    # the name leads to the nearer table, as before
+    inner = "SELECT 1 FROM visit AS person WHERE raw.person.valid_to IS NULL"
+    found = _trace(f"SELECT COUNT(*) FROM raw.person WHERE EXISTS ({inner})", read)
+    assert "p.valid_to" not in found.fields
     # no table is read otherwise than by its last part, so nothing is told apart
     both = "SELECT COUNT(*) FROM raw.person JOIN main.person ON raw.person.sk = main.person.sk"
     assert not _trace(both, read).parsed

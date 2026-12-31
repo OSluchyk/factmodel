@@ -161,9 +161,6 @@ class _Table:
     not_of: str | None = None
 
 
-_QUOTES = re.compile(r'["`]')
-
-
 def _same_table(name: str, other: str) -> bool:
     """Whether two names may be one table: the parts both have are equal, read from the end, so
     ``visit`` may be ``main.visit`` and ``raw.visit`` is not."""
@@ -191,16 +188,19 @@ class _Names:
     @classmethod
     def of(cls, model: Model, in_full: bool = False) -> "_Names":
         entities = {e.lower(): e for e in model.entities}
+        names = {e: x.physical_name for e, x in model.entities.items()}
+        if not in_full:  # the quotes of a name are no part of it
+            names = {e: name.replace('"', "").replace("`", "") for e, name in names.items()}
         # a reference may name a table by its physical name, as bind leaves it: read the last
         # part of the physical name as the entity when no entity id and no other entity has it
         physical: dict[str, list[str]] = {}
-        for e, entity in model.entities.items():
+        for e, own in names.items():
             if model.origin(e) != e:
                 continue  # a role: its tables are renamed before they are looked up
-            physical.setdefault(entity.physical_name.split(".")[-1].lower(), []).append(e)
-        for name, ids in physical.items():
-            if name not in entities and len(ids) == 1:
-                entities[name] = ids[0]
+            physical.setdefault(own.split(".")[-1].lower(), []).append(e)
+        for last, ids in physical.items():
+            if last not in entities and len(ids) == 1:
+                entities[last] = ids[0]
         fields = {
             key: {f.name.lower(): f.name for f in model.entities[e].fields}
             for key, e in entities.items()
@@ -213,8 +213,8 @@ class _Names:
             entities,
             fields,
             schema,
-            {e: x.physical_name for e, x in model.entities.items()},
-            {e: x.physical_name for e, x in model.entities.items() if model.origin(e) == e},
+            names,
+            {e: name for e, name in names.items() if model.origin(e) == e},
             in_full,
         )
 
@@ -266,7 +266,7 @@ class _Names:
         name = node.name.lower()
         by_last_part = self.entities.get(name)
         if not self.in_full:
-            if not node.db or not isinstance(node.this, exp.Identifier):  # a table function
+            if not node.db or isinstance(node.this, exp.Func):  # a table function
                 return by_last_part
             fits = self._fits(node)
             return fits[0] if len(fits) == 1 else by_last_part if fits else None
@@ -284,7 +284,7 @@ class _Names:
     def _fits(self, node: exp.Table) -> list[str]:
         """The entities whose table the query may name here. A dot in quotes parts nothing."""
         written = ".".join(part.name.replace(".", "\0") for part in node.parts)
-        return [e for e, own in self.own.items() if _same_table(written, _QUOTES.sub("", own))]
+        return [e for e, own in self.own.items() if _same_table(written, own)]
 
     def of_several(self, node: exp.Table) -> bool:
         """Whether a table with a schema may be that of more than one entity."""
@@ -1480,11 +1480,11 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
-def _name_by_entity(tree: exp.Expr, names: _Names, taken: set[str]) -> None:
+def _name_by_entity(tree: exp.Expr, names: _Names) -> None:
     """Give each table that is not read by the last part of its name the id of its entity in that
     place, or a name of no entity, so that every reader of ``tree`` takes it for what it is. Its
     alias stays, and is the last part where it has none. The schema stays too: such a name is
-    never that of a CTE. ``taken`` holds the names a layer reads its entities by."""
+    never that of a CTE."""
     moved: dict[int, tuple[exp.Table, _Table]] = {}
     for table in tree.find_all(exp.Table):
         read = names.named(table)
@@ -1493,7 +1493,7 @@ def _name_by_entity(tree: exp.Expr, names: _Names, taken: set[str]) -> None:
     tables = in_full.Tables(names.full_name, names.may_have)
     in_full.tell_apart(tree, tables, set(moved), names.of_several)
     used = {ident.name for ident in tree.find_all(exp.Identifier)} | set(names.entities)
-    fresh = by_role.fresh_names(used | {name.lower() for name in taken})
+    fresh = by_role.fresh_names(used)
     of_none: dict[str, str] = {}  # one name for each last part: the unknown tables are counted so
     for table, read in moved.values():
         name = table.name
@@ -1563,7 +1563,7 @@ def _trace(
     if by_id:
         in_full.shorten(tree, in_full.Tables(said.full_name, said.may_have))
     else:
-        _name_by_entity(tree, said, {e.name for e in written.entities})
+        _name_by_entity(tree, said)
     read_as = said.read_as
     by_role.mark_rules(tree, written, said.entity_of, said.is_table_of, read_as)
     if written.reads_by_role:

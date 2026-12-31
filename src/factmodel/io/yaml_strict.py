@@ -10,6 +10,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from types import CodeType
 from typing import Any
 
 from ruamel.yaml import YAML
@@ -175,37 +176,33 @@ def _quiet(yaml: YAML) -> Iterator[None]:
             raise
 
 
-def _failed_on_the_text(text: str, error: Exception) -> bool:
-    """Whether the YAML library failed on ``text`` with an error that is not one of its own.
-
-    The library has no list of the errors its code can end in on a text, so two other things
-    decide: only its own code was running (no signal handler, for example), and the same text
-    fails in the same way again (a stop from another thread does not). A lack of memory, of a
-    file or of a module is never about the text."""
-    if isinstance(error, (MemoryError, OSError, ImportError)):
-        return False
-    place = error.__traceback__
-    while place is not None:
-        module = str(place.tb_frame.f_globals.get("__name__"))
-        # the mappings of the library are built on those of ``collections``
-        if module != __name__ and module.partition(".")[0] not in ("ruamel", "collections"):
-            return False
-        place = place.tb_next
-    yaml = _yaml()
-    try:
-        with _quiet(yaml):
-            yaml.load(text)
-    except type(error):
-        return True
-    return False
+def _place_in_the_library(error: Exception) -> list[tuple[CodeType, int]] | None:
+    """Where the code of the YAML library ended in ``error``, as the calls that led there, or None
+    for an error that ``loads`` does not take as a failure of that code: one with a class of its
+    own, one that ``loads`` names otherwise, a lack of memory, of a file or of a module, and one
+    that other code raised, such as a signal handler."""
+    if type(error).__module__ != "builtins" or isinstance(
+        error, (ValueError, RecursionError, MemoryError, OSError, ImportError)
+    ):
+        return None
+    calls = []
+    call = error.__traceback__
+    while call is not None:
+        module = str(call.tb_frame.f_globals.get("__name__"))
+        if module != __name__ and module.partition(".")[0] != "ruamel":
+            return None
+        # the line, since Python may count the instruction in another way once the code is warm
+        calls.append((call.tb_frame.f_code, call.tb_lineno))
+        call = call.tb_next
+    return calls
 
 
 def _library_failed(text: str, file: str, error: Exception) -> YamlLoadError:
     """The error for a text that the code of the YAML library fails on. Its error carries no mark
     of the place, as a MarkedYAMLError does."""
     if isinstance(error, OverflowError):
-        # a number too large for a float, or on Python 3.12 an escape that names no character,
-        # which later versions say as a ValueError
+        # a number too large for a float, or on Python 3.12 an escape above \U7FFFFFFF, which
+        # later versions say as a ValueError
         return _unreadable_value(text, file, error)
     name = type(error).__name__
     cause = f"{name}: {error}" if str(error) else name
@@ -222,15 +219,37 @@ def _library_failed(text: str, file: str, error: Exception) -> YamlLoadError:
 
 def loads(text: str, file: str = "<string>") -> Document:
     """Parse one YAML document from ``text``. A text that does not read raises YamlLoadError,
-    also when the YAML library fails on it with an error that is not its own. An error of other
-    code that runs during the load passes through, unless it is a ValueError, a RecursionError or
-    a YAMLError, which are taken as said of the text. No warning of the library leaves here,
-    whatever filters the caller has set."""
+    also when the YAML library fails on it with an error that is not its own.
+
+    The library has no list of the errors its code can end in on a text. So a text that its code
+    fails on is loaded once more. An error that comes again at the same place is about the text;
+    one that does not, such as a stop that another thread sends, passes through, unless the second
+    load names a fault of the text. Taken as said of the text are also a ValueError, a
+    RecursionError and a YAMLError, whoever raises them, and whatever is raised in a node with a
+    tag the library does not know: there the library puts an error of its own in its place."""
+    failed: Exception | None = None
     try:
-        yaml = _yaml()
-        with _quiet(yaml):
-            tree = yaml.load(text)
+        while True:
+            yaml = _yaml()
+            try:
+                with _quiet(yaml):
+                    tree = yaml.load(text)
+            except Exception as error:
+                place = _place_in_the_library(error)
+                if place is None:
+                    raise
+                if failed is None:
+                    failed = error
+                    continue  # here and not in a function, so that it has as much stack
+                if place != _place_in_the_library(failed):
+                    raise failed from None
+                raise _library_failed(text, file, error) from error
+            if failed is not None:
+                raise failed
+            break
         data = plain(tree)
+    except YamlLoadError:
+        raise
     except MarkedYAMLError as error:
         mark = error.problem_mark or error.context_mark
         line, column = (mark.line + 1, mark.column + 1) if mark else (1, 1)
@@ -254,10 +273,6 @@ def loads(text: str, file: str = "<string>") -> Document:
         # the parser (a number, or an escape that names no character) or the conversion of a key
         # to text (any number)
         raise _unreadable_value(text, file, error) from error
-    except Exception as error:
-        if not _failed_on_the_text(text, error):
-            raise
-        raise _library_failed(text, file, error) from error
     return Document(file=file, data=data, tree=tree)
 
 

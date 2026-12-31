@@ -311,7 +311,9 @@ def test_the_loader_says_what_the_yaml_library_fails_on_as_a_yaml_error(form: st
     assert "\n" not in str(error)
 
 
-@pytest.mark.parametrize("text", ["- !!str a\n- !!bool x\n", "!!omap [!!str a: 1, b]\n"])
+@pytest.mark.parametrize(
+    "text", ["- !!str a\n- !!bool x\n", "- !x a\n- !!bool x\n", "!!omap [!!str a: 1, b]\n"]
+)
 def test_nothing_is_printed_for_a_node_the_library_left_unfinished(
     text: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -337,6 +339,20 @@ def test_tags_nested_as_deep_as_the_library_reads_are_read() -> None:
     library = next(n for n in range(50, 1_000) if not reads(YAML(typ="rt", pure=True).load, n))
     # a level or two for the frames of the loader itself
     assert reads(loads, library - 3)
+
+
+def test_a_fault_at_the_last_level_that_python_has_stack_for_is_a_yaml_error() -> None:
+    for levels in range(200, 260):
+        with pytest.raises(YamlLoadError):
+            loads("{a: " * levels + "!!set x" + "}" * levels + "\n")
+
+
+@pytest.mark.parametrize("form", list(FAILS))
+def test_the_same_fault_in_many_files_is_named_each_time(form: str) -> None:
+    """Python runs code that is warm in another way than at first."""
+    for _ in range(50):
+        with pytest.raises(YamlLoadError):
+            loads(FAILS[form][0])
 
 
 def test_the_text_of_the_library_is_cut() -> None:
@@ -422,11 +438,21 @@ def test_an_error_of_other_code_during_the_load_passes_through(
     assert caught.value is stop
 
 
-def _raising_in_the_library(stop: Exception, times: int) -> Callable[..., None]:
+def _raising_in_the_library(
+    stop: Exception, times: int, then: Exception | None = None
+) -> Callable[..., None]:
     """A function whose code counts as the library's own, as for an error that Python or another
-    thread raises there. It raises ``times`` times."""
+    thread raises there. It raises ``stop`` that many times, and ``then`` at another place."""
     held: dict[str, Any] = {"__name__": "ruamel.yaml.constructor", "left": [stop] * times}
-    exec("def stops(*args, **kwargs):\n    if left:\n        raise left.pop()\n", held)
+    held["then"] = then
+    code = """
+def stops(*args, **kwargs):
+    if left:
+        raise left.pop()
+    if then:
+        raise then
+"""
+    exec(code, held)
     stops: Callable[..., None] = held["stops"]
     return stops
 
@@ -454,6 +480,17 @@ def test_an_error_that_the_same_text_does_not_give_again_passes_through(
     with pytest.raises(RuntimeError) as caught:
         loads("a: 1\n", "m.yaml")
     assert caught.value is stop
+
+
+def test_a_stop_that_comes_twice_at_two_places_passes_through(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first, second = RuntimeError("time budget exceeded"), RuntimeError("time budget exceeded")
+    stops = _raising_in_the_library(first, times=1, then=second)
+    monkeypatch.setattr(RoundTripConstructor, "construct_mapping", stops)
+    with pytest.raises(RuntimeError) as caught:
+        loads("a: 1\n", "m.yaml")
+    assert caught.value is first
 
 
 def test_other_code_that_fails_in_a_load_of_its_own_is_no_yaml_error(

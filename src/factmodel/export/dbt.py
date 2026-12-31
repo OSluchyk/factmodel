@@ -7,12 +7,12 @@ its concepts use, a time dimension from a measure's ``time``, and the layer's me
 measure becomes a simple metric; a required predicate concept that the measure must apply
 becomes the metric's filter, and so does the concept the measure names under ``applies``
 (D-071), but for one that is not one condition, which a note names. An entity with a current-row
-rule is read through a dbt model that keeps the rows of the rule (D-061), and one whose rows a join picks through a dbt model that makes
-the join, where MetricFlow cannot make it (D-069), see ``_tables``. A formula measure
-(aggregation ``none``) becomes a derived metric when every aggregate in it is an exported measure
-of the same entity with the same filters. A chain of divisions that ends in a cast to a decimal type
-is not exported, nor is a division rounded to a number of digits (``_no_text``). Evidence status,
-hazards and the layer status travel in ``config.meta``.
+rule is read through a dbt model that keeps the rows of the rule (D-061), and one whose rows a join
+picks through a dbt model that makes the join, where MetricFlow cannot make it (D-069), see
+``_tables``. A formula measure (aggregation ``none``) becomes a derived metric when every aggregate
+in it is an exported measure of the same entity with the same filters. A chain of divisions that
+ends in a cast to a decimal type is not exported, nor is a division rounded to a number of digits
+(``_no_text``). Evidence status, hazards and the layer status travel in ``config.meta``.
 
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
 a layer). Round-trip notes (what MetricFlow cannot hold, reported as warnings): a time field

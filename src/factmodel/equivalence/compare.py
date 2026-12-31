@@ -120,7 +120,7 @@ def _regexp_with_its_flag(tree: exp.Expr) -> exp.Expr:
     the flag with no error. PostgreSQL has the function since version 15. SQLite has none, so the
     query fails there: what stands behind its ``REGEXP`` takes no flag."""
     for like in list(tree.find_all(exp.RegexpLike)):
-        # sqlglot reads a fourth argument too, which no engine takes
+        # sqlglot reads a fourth argument too: with it the call fails on both engines
         extra = [like.args[key] for key in ("flag", "full_match") if like.args.get(key) is not None]
         if not extra:
             continue

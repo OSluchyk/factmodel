@@ -83,7 +83,8 @@ def _on_postgres(sql: str) -> Any:
 
 @pytest.fixture
 def sqlite_with_regexp() -> Iterator[sqlite3.Connection]:
-    """SQLite with a function behind REGEXP, as its shell has; the Python driver has none."""
+    """SQLite with a function behind REGEXP. Python's own driver has none; SQLAlchemy, through
+    which ``fact equivalence run`` reads, and the ``sqlite3`` shell each bring one."""
 
     def regexp(pattern: str | None, value: str | None) -> int | None:
         if pattern is None or value is None:

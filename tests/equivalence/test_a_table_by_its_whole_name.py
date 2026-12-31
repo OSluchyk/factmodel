@@ -367,7 +367,9 @@ def test_a_dot_in_quotes_makes_another_table(
             )
 
 
-@pytest.mark.parametrize("name", ["db..people", "srv.db..people", "srv...people", 'db."".people', "a.b.c.d.people"])
+@pytest.mark.parametrize(
+    "name", ["db..people", "srv.db..people", "srv...people", 'db."".people', "a.b.c.d.people"]
+)
 def test_a_name_with_an_empty_part_or_of_many_parts(tmp_path: Path, name: str) -> None:
     for mode in MODES:
         read = _read(tmp_path / mode, mode, name.replace('""', ""))

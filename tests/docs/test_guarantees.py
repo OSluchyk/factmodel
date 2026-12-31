@@ -957,8 +957,11 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "conditions, so the item is unverified and a `not checked` line names it. Nor does it "
         "stop one that keeps the versions no row meets, by an outer join or `NOT EXISTS`: it is "
         "unverified too, and so are some right ones, such as a sum by state over an outer join "
-        "(D-066). It does not see a condition beside the join. No stage reads the consumer's own "
-        "SQL, or a measure whose grain is that entity: read alone, it reads every version.",
+        "(D-066). So is one that reads the entity inside an `EXISTS` whose value a CTE or a "
+        "derived table gives out, where a query inside that `EXISTS` gives such a field out "
+        "(D-082, consequences). It does not see a condition beside the join. No stage reads the "
+        "consumer's own SQL, or a measure whose grain is that entity: read alone, it reads "
+        "every version.",
         "Run the `fan_out` and `join_match` probes of the join and read the join in `fact "
         "status`, which also lists the unverified references: write the join there as the layer "
         "declares it, and ask a question about things without a fact in a layer that reads the "
@@ -972,6 +975,7 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{UNPICKED}::test_the_known_limit_a_condition_beside_the_declared_one",
         f"{EACH_READ}::test_the_run_and_the_gate_stop_such_a_reference",
         f"{EACH_READ}::test_the_known_limit_a_condition_on_a_date_that_picks_nothing",
+        f"{EACH_READ}::test_the_known_limit_a_query_inside_an_exists_whose_value_is_given_out",
         f"{KEPT}::test_a_reference_that_keeps_unmet_rows_passes_the_gate_and_is_named",
         f"{KEPT}::test_the_known_limit_a_right_reference_is_named",
     ],
@@ -993,6 +997,7 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{BY_RULE}::test_another_form_passes_and_is_named_in_each_output",
         f"{ROLES}::test_status_names_the_roles_and_the_references_that_do_not_say_which_rows",
         f"{BY_ROLE}::test_a_rule_that_keeps_the_rows_is_named",
+        f"{BY_ROLE}::test_the_known_limit_a_query_inside_an_exists_whose_value_is_read",
     ],
     (
         "That a layer means it when it says that every version is read.",

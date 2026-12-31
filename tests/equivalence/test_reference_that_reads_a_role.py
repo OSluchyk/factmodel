@@ -640,6 +640,23 @@ def test_what_else_the_query_of_an_exists_reads_is_not_judged(
     assert (found.no_rule, found.rule_unverified) == ((), (OTHERWISE,))
 
 
+@pytest.mark.parametrize("given", ["1", "x.valid_to"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"SELECT {{}} FROM (SELECT * FROM {CUR}) x",
+        f"WITH x AS (SELECT * FROM {CUR}) SELECT {{}} FROM x",
+    ],
+)
+def test_the_known_limit_a_query_inside_an_exists_whose_value_is_read(
+    read: tuple[Layer, Model], query: str, given: str
+) -> None:
+    exists = f"EXISTS ({query.format(given)} WHERE x.person_id = visit.person_id)"
+    flags = f"WITH o AS (SELECT {exists} AS seen FROM visit) SELECT COUNT(*) FROM o WHERE o.seen"
+    found = tracing.trace(flags, *read)
+    assert (found.no_rule, found.rule_unverified) == ((), (OTHERWISE,))
+
+
 @pytest.mark.parametrize("name", WITH_THE_RULE)
 def test_the_rule_applies_whatever_an_exists_gives_out(
     read: tuple[Layer, Model], name: str

@@ -685,6 +685,17 @@ def test_what_may_pick_in_the_query_of_an_exists_is_no_error(tmp_path: Path, que
     assert _traced(_model(tmp_path), query) == ((), (OTHERWISE,))
 
 
+@pytest.mark.parametrize("given", ["1", "x.valid_from"])
+def test_the_known_limit_a_query_inside_an_exists_whose_value_is_given_out(
+    tmp_path: Path, given: str
+) -> None:
+    query = (
+        f"SELECT o.seen FROM (SELECT EXISTS (SELECT {given} FROM (SELECT * FROM person) x "
+        "WHERE x.person_id = visit.person_id) AS seen FROM visit) o"
+    )
+    assert _traced(_model(tmp_path), query) == ((), (OTHERWISE,))
+
+
 @pytest.mark.parametrize("given", ["1", "p.valid_from", "p.is_current", "*"])
 def test_a_second_read_in_an_exists_picks_nothing(tmp_path: Path, given: str) -> None:
     query = (

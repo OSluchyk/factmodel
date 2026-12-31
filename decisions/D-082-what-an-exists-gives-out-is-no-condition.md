@@ -33,7 +33,7 @@ The ways were: leave the limit; name no query of an `EXISTS` as a condition at a
 - A right number does not clear the reference: with `MAX(person.valid_to)` in the list, `EXISTS` is true for each visit, with the rule and without it.
 - A comparison in the list of an `EXISTS` tests no row either, and is unverified, as in the list of the whole answer.
 - An `ORDER BY` in the query of an `EXISTS` cannot change whether it has a row. It is still read as one that may take the first rows, so the reference is unverified.
-- The `EXISTS` may stand in the list of a CTE or a derived table whose value is read outside, and may itself read the entity out of a derived table or a CTE inside it that gives the field out. That is unverified, as with `SELECT 1`: the trace takes each field below such a value for a part of it.
+- The `EXISTS` may stand in the list of a CTE or a derived table whose value is read outside, and may itself read the entity out of a derived table or a CTE inside it that gives the field out. That is unverified, as with `SELECT 1`: the trace takes each field below such a value for a part of it. For a picked entity it is enough that the query outside gives the value out.
 - **A right reference may be an error where the values given out say how many rows there are**: `SELECT DISTINCT person.valid_to ... OFFSET 1`, or a function such as `UNNEST` in the list. The same list in the whole answer is an error too. Answer the item with a finding. A field in `VALUES` is still unverified.
 - No schema key, vocabulary value, message or code changes.
 

@@ -1,3 +1,3 @@
 - **`fact export` puts quotes around a text that dbt reads as a boolean or a number.** dbt reads its files as YAML 1.1, where a plain `yes`, `no`, `on` or `off` is a boolean and a plain `1:30` is the number 90. The export wrote these texts without quotes. For a measure over a field named `yes`, dbt took the expression `True` and nothing said so; for a measure named `no` or with the meaning `12:30:00`, dbt refused the file. Now the dbt export and the Ossie export write such a text in quotes, and dbt reads the text of the model.
 
-  What changes for a model that exists: only the quotes around such a text in the exported file. The other files that FactModel writes, such as snapshots and releases, stay as they were.
+  What changes for a model that exists: only the quotes around such a text in the exported file. This change leaves the other files that FactModel writes, such as snapshots and releases, as they were.

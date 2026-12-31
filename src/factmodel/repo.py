@@ -10,14 +10,12 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 from ruamel.yaml import YAML
-from ruamel.yaml.nodes import ScalarNode
-from ruamel.yaml.representer import SafeRepresenter
 
 from factmodel import __version__
 from factmodel.core import derived
 from factmodel.core.drafts import EntityDraft
 from factmodel.io.yaml_strict import YamlLoadError, loads
-from factmodel.io.yaml_write import TextEmitter
+from factmodel.io.yaml_write import ExportEmitter, TextEmitter
 from factmodel.model.loader import (
     CONFIG_FILE,
     bundled_profile,
@@ -50,41 +48,20 @@ class RepoError(ValueError):
     """The repository cannot be created or changed as asked."""
 
 
-# a plain text that PyYAML, the YAML 1.1 reader of dbt, takes for a boolean or for a number in
-# base 60; ruamel.yaml writes YAML 1.2, where it is text, and so leaves it without quotes
-YAML_1_1_VALUE = re.compile(
-    r"yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF"
-    r"|[-+]?[1-9][0-9_]*(?::[0-5]?[0-9])+"
-    r"|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*"
-)
-
-
-class _ExportRepresenter(SafeRepresenter):
-    """Puts a text that ``YAML_1_1_VALUE`` matches in quotes, and writes the rest as usual."""
-
-    def represent_text(self, data: str) -> ScalarNode:
-        style = "'" if YAML_1_1_VALUE.fullmatch(data) else None
-        return self.represent_scalar("tag:yaml.org,2002:str", data, style=style)
-
-
-_ExportRepresenter.add_representer(str, _ExportRepresenter.represent_text)
-
-
 def dump_export_yaml(doc: dict[str, Any]) -> str:
-    """The YAML of an exported file. It is ``dump_yaml`` with quotes around each text that
-    ``YAML_1_1_VALUE`` matches, so that dbt reads it as text. ``dump_yaml`` itself stays as it is:
-    a snapshot is compared with its file byte for byte."""
-    return _dump(doc, _ExportRepresenter)
+    """The YAML of an exported file. It is ``dump_yaml`` with quotes around each text that dbt
+    would read as another value (``ExportEmitter``). ``dump_yaml`` itself stays as it is: a
+    snapshot is compared with its file byte for byte."""
+    return _dump(doc, ExportEmitter)
 
 
 def dump_yaml(doc: dict[str, Any]) -> str:
-    return _dump(doc, SafeRepresenter)
+    return _dump(doc, TextEmitter)
 
 
-def _dump(doc: dict[str, Any], representer: type[SafeRepresenter]) -> str:
+def _dump(doc: dict[str, Any], emitter: type[TextEmitter]) -> str:
     yaml = YAML(typ="safe", pure=True)
-    yaml.Representer = representer
-    yaml.Emitter = TextEmitter
+    yaml.Emitter = emitter
     yaml.default_flow_style = False
     yaml.sort_base_mapping_type_on_output = False  # type: ignore[assignment]
     buf = io.StringIO()

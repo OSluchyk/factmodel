@@ -22,7 +22,17 @@ LAYER = LAYERS["chinook"]
 WORDS = ("yes", "Yes", "YES", "no", "No", "NO", "on", "On", "ON", "off", "Off", "OFF")
 CLOCKS = ("1:30", "12:30:00", "-1:30", "+1:30", "1_0:30", "1:02.5", "190:20:30")
 # more forms of a number in base 60: a short group, a zero in front, a sign, no digit at the end
-MORE_CLOCKS = ("1:5", "9_:1", "01:30.5", "-1:30.5", "+0:5.5", "1:30.", "1_0:30.5", "1:30:00.5")
+MORE_CLOCKS = (
+    "1:5",
+    "9_:1",
+    "01:30.5",
+    "-1:30.5",
+    "+0:5.5",
+    "1:30.",
+    "1_0:30.5",
+    "1:30:00.5",
+    "1:30.5_0",
+)
 PLAIN = (
     "y",
     "N",
@@ -33,11 +43,10 @@ PLAIN = (
     "1:60",
     "01:30",
     "12:30:00 UTC",
-    "1:30:",
     "Units",
     "a:b",
 )
-QUOTED = ("true", "null", "~", "1_000", "0x1F", "2001-01-01", "12", "1.5", "")
+QUOTED = ("true", "null", "~", "1_000", "0x1F", "2001-01-01", "12", "1.5", "1:30:", "")
 
 Edits = dict[str, Callable[[dict[str, Any]], Any]]
 
@@ -125,6 +134,20 @@ def test_the_quotes_are_all_that_changes(text: str) -> None:
     quoted = dump_export_yaml(doc)
     assert yaml.safe_load(quoted) == doc
     assert quoted.count(f"'{text}'") == 3
+    assert quoted.replace("'", "") == dump_yaml(doc)
+
+
+@pytest.mark.parametrize("groups", [1, 20, 21, 22, 30, 41, 60])
+def test_the_quotes_move_no_line_break(groups: int) -> None:
+    """A long number stands on a line of its own, and the text beside a key breaks by its width."""
+    clock = "1" + ":30" * groups
+    doc = {
+        "a": [{"description": clock, "n": [clock]}],
+        clock: "word " * 40 + "end",
+        "yes": "a" * 69 + "  two spaces and more words",
+    }
+    quoted = dump_export_yaml(doc)
+    assert yaml.safe_load(quoted) == loads(quoted, "x").data == doc
     assert quoted.replace("'", "") == dump_yaml(doc)
 
 

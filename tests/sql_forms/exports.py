@@ -204,10 +204,12 @@ _AGG = {"sum": "SUM", "count": "COUNT", "average": "AVG", "min": "MIN", "max": "
 
 @dataclass(frozen=True)
 class _DbtText:
-    """What the file holds for the element: its text, its filter as it stands there, and that
-    filter as SQL."""
+    """What the file holds for the element: its text, for a formula also its ``expr`` and the
+    aggregate of each metric it reads, its filter as it stands there, and that filter as SQL."""
 
     text: str
+    formula: str | None
+    calls: dict[str, str]
     filter: str | None
     condition: str | None
 
@@ -229,7 +231,7 @@ def _over_calls(formula: str, calls: dict[str, str]) -> str:
     tokens = sqlglot.tokenize(text)
     kinds = [token.token_type for token in tokens]
     parts, rest, at = [], [], len(start)
-    for token, last, following in zip(tokens[1:], kinds, [*kinds[2:], None], strict=True):
+    for token, last, following in zip(tokens[1:], kinds[:-1], [*kinds[2:], None], strict=True):
         written = text[token.start : token.end + 1]
         name = written[1:-1] if written.startswith('"') else written.lower()
         if name in calls and last not in _NO_METRIC_BEHIND and following not in _NO_METRIC_BEFORE:
@@ -265,6 +267,7 @@ def _dbt_text(document: Any) -> _DbtText | None:
             raise _Fault(reader.UNKNOWN_MEASURE)
         return f"{_AGG[measure['agg']]}({_text(measure['expr'])})"
 
+    formula, calls = None, {}
     if metric["type"] == "simple":
         text, filters = call(metric), {metric.get("filter")}
     else:
@@ -273,9 +276,9 @@ def _dbt_text(document: Any) -> _DbtText | None:
         read = [one["name"] for one in inputs]
         if not set(read) <= set(metrics):
             raise _Fault(reader.UNKNOWN_METRIC)
-        text = _over_calls(
-            _text(metric["type_params"]["expr"]), {name: call(metrics[name]) for name in read}
-        )
+        formula = _text(metric["type_params"]["expr"])
+        calls = {name: call(metrics[name]) for name in read}
+        text = _over_calls(formula, calls)
         filters = {metrics[name].get("filter") for name in read}
         # a filter of the formula, or of a metric only here, would hold beside those of the metrics
         filters |= {one["filter"] for one in (metric, *inputs) if "filter" in one}
@@ -283,7 +286,7 @@ def _dbt_text(document: Any) -> _DbtText | None:
         raise _Fault(reader.TWO_FILTERS)
     (written,) = filters
     if written is None:
-        return _DbtText(text, None, None)
+        return _DbtText(text, formula, calls, None, None)
     written = _text(written)
     dimensions = {
         f"{semantic['name']}__{name}": _text(dimension["expr"])
@@ -294,7 +297,7 @@ def _dbt_text(document: Any) -> _DbtText | None:
     condition = _DIMENSION.sub(lambda found: dimensions[found[1]], written)
     if _TEMPLATE.search(condition):
         raise _Fault(reader.TEMPLATE_MARK)
-    return _DbtText(text, written, condition)
+    return _DbtText(text, formula, calls, written, condition)
 
 
 # --- the checks --------------------------------------------------------------------------------
@@ -314,6 +317,28 @@ def _equal(engine: str, one: engines.Result, other: engines.Result) -> bool:
     return engines.same(engine, engines.write(one), other)
 
 
+def _run_dbt(engine: str, element: Element, found: _DbtText) -> engines.Result:
+    """The text over the rows of the case. A formula also runs over one row that holds its metrics
+    and nothing else, as dbt runs it: where that gives another result, a word of the formula read
+    the rows of the case."""
+    rows = f"FROM ({_rows_for(engine, element)}) AS src"
+    if found.condition is not None:
+        rows += f" WHERE {found.condition}"
+    result = engines.run(engine, f"SELECT {found.text} {rows}")
+    if found.formula is not None:
+        columns = {name: f"{OWN}{number}" for number, name in enumerate(found.calls)}
+        metrics = [f"{call} AS {columns[name]}" for name, call in found.calls.items()]
+        formula = _over_calls(found.formula, columns)
+        alone = f"SELECT {formula} FROM (SELECT {', '.join(metrics)} {rows}) AS src"
+        try:
+            same = _equal(engine, engines.run(engine, alone), result)
+        except engines.NotWritten:  # a date, say, which no case holds
+            same = False
+        if not same:
+            raise _Fault(reader.UNKNOWN_METRIC)
+    return result
+
+
 def by_dbt(element: Element, engine: str, folder: Path) -> Given:
     export = _export(folder / "model", element, dbt.export)
     if isinstance(export, Exception):
@@ -323,9 +348,6 @@ def by_dbt(element: Element, engine: str, folder: Path) -> Given:
         found = _dbt_text(_document(export, f"{LAYER}.yml"))
         if found is None:
             return Given(reader.LEFT_OUT if notes else reader.NO_NOTE)
-        sql = f"SELECT {found.text} FROM ({_rows_for(engine, element)}) AS src"
-        if found.condition is not None:
-            sql += f" WHERE {found.condition}"
         lost = [
             line
             for line in notes
@@ -334,7 +356,7 @@ def by_dbt(element: Element, engine: str, folder: Path) -> Given:
         if not lost:
             if element.conditions and not _DIMENSION.search(found.filter or ""):
                 raise _Fault(reader.NO_DIMENSION)
-            return Given(reader.EXPORTED, engines.run(engine, sql))
+            return Given(reader.EXPORTED, _run_dbt(engine, element, found))
         bare = element.without_named()
         other = _export(folder / "bare", bare, dbt.export)
         if isinstance(other, Exception):
@@ -342,7 +364,7 @@ def by_dbt(element: Element, engine: str, folder: Path) -> Given:
         without = _dbt_text(_document(other, f"{LAYER}.yml"))
         if without is None or without.filter != found.filter:
             raise _Fault(reader.ANOTHER_FILTER)
-        result = engines.run(engine, sql)
+        result = _run_dbt(engine, element, found)
         right = _equal(engine, _layer_result(engine, bare), result)
         return Given(reader.NOT_APPLIED, None if right else result)
     except _Fault as fault:

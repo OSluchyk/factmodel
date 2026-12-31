@@ -495,6 +495,7 @@ def _not_applied_with_another_measure(document: Any, notes: list[str]) -> None:
         (NAMED, _not_applied_with_the_note(f"measure a: b\n{NOTE}"), "not applied"),
         (NAMED, _not_applied_with_the_note(NOTE.replace("_named", "_named_2")), "7"),
         (NAMED, _not_applied_with_the_note(NOTE.replace("sqlform_n", "x_sqlform_n")), "7"),
+        (NAMED, _not_applied_with_the_note(NOTE.replace("sqlform_n", "x.sqlform_n")), "7"),
         (NAMED, _not_applied_with_the_note(NOTE.replace("_named", "_named.x")), "7"),
         (NAMED, _not_applied_with_the_note(NOTE.replace("_named", "_named-2")), "7"),
         (NAMED, _not_applied_with_the_note(NOTE.replace(" is not", "\nis not")), "7"),
@@ -573,6 +574,22 @@ def test_a_metric_with_the_name_of_a_column(
 
 
 @pytest.mark.parametrize(
+    "formula",
+    ["current_date", "MAX(current_user)", "interval + 1", "MAX(COLUMNS('b'))", "COUNT(*)", "b"],
+)
+def test_a_formula_that_reads_the_rows(
+    formula: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def change(document: Any, notes: list[str]) -> None:
+        _metric(document)["type_params"]["expr"] = formula
+
+    names = ("a", "b", "interval", "current_date", "current_user")
+    columns = tuple((name, "INTEGER") for name in names)
+    element = Element(columns, (("1", "5", "5", "5", "5"),) * 2, "none", "MAX(item.a)")
+    assert _given(element, "dbt", change, tmp_path, monkeypatch) == reader.UNKNOWN_METRIC
+
+
+@pytest.mark.parametrize(
     ("formula", "text"),
     [
         ("day + \"day\" + 'day' + DAY", "SUM(x) + SUM(x) + 'day' + SUM(x)"),
@@ -590,7 +607,7 @@ def test_only_a_metric_is_replaced(formula: str, text: str) -> None:
 
 @pytest.mark.parametrize("formula", ["month + day", '"Day"', "day.x", "x.day", "comment"])
 def test_a_formula_that_reads_no_metric_of_the_file(formula: str) -> None:
-    with pytest.raises(exports._Fault, match="reads a metric that the file does not have"):
+    with pytest.raises(exports._Fault, match="reads more than metrics"):
         exports._over_calls(formula, {"day": "SUM(x)"})
 
 

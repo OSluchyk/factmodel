@@ -15,7 +15,7 @@ from factmodel import __version__
 from factmodel.core import derived
 from factmodel.core.drafts import EntityDraft
 from factmodel.io.yaml_strict import YamlLoadError, loads
-from factmodel.io.yaml_write import TextEmitter
+from factmodel.io.yaml_write import ExportEmitter, TextEmitter
 from factmodel.model.loader import (
     CONFIG_FILE,
     bundled_profile,
@@ -48,9 +48,20 @@ class RepoError(ValueError):
     """The repository cannot be created or changed as asked."""
 
 
+def dump_export_yaml(doc: dict[str, Any]) -> str:
+    """The YAML of an exported file. It is ``dump_yaml`` with quotes around each text that dbt
+    would read as another value (``ExportEmitter``). ``dump_yaml`` itself stays as it is: a
+    snapshot is compared with its file byte for byte."""
+    return _dump(doc, ExportEmitter)
+
+
 def dump_yaml(doc: dict[str, Any]) -> str:
+    return _dump(doc, TextEmitter)
+
+
+def _dump(doc: dict[str, Any], emitter: type[TextEmitter]) -> str:
     yaml = YAML(typ="safe", pure=True)
-    yaml.Emitter = TextEmitter
+    yaml.Emitter = emitter
     yaml.default_flow_style = False
     yaml.sort_base_mapping_type_on_output = False  # type: ignore[assignment]
     buf = io.StringIO()

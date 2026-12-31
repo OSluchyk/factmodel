@@ -159,7 +159,11 @@ def test_an_item_that_names_such_a_table_is_counted(tmp_path: Path) -> None:
         assert _unresolved(COUNT.format(t=name), read) == counted, name
     read = _read(tmp_path / "two", "plain", "dwh.dim_person", "raw.dim_person")
     assert _unresolved(COUNT.format(t="stage.dim_person"), read) == 0
-    assert _unresolved("SELECT 1 FROM visit CROSS JOIN LATERAL (hr.person) AS t", read) == 1
+    # in a part the trace does not follow
+    query = "SELECT 1 FROM visit CROSS JOIN LATERAL (hr.person) AS t"
+    assert (_trace(query, read).unattributed, _unresolved(query, read)) == (1, 1)
+    picked = _trace(query, _read(tmp_path / "three", "picked", "dwh.person"))
+    assert picked.unverified == (OF_NONE,)
 
 
 BESIDE_THE_JOIN = {
@@ -207,6 +211,16 @@ def test_such_a_table_in_a_rule_is_not_that_of_the_entity(tmp_path: Path) -> Non
     assert found.no_rule == () and len(found.rule_unverified) == 2
 
 
+def test_a_rule_that_reads_such_a_table_itself_is_applied_and_named(tmp_path: Path) -> None:
+    rule = {"current_row_rule": "valid_from = (SELECT MAX(valid_from) FROM stage.person)"}
+    root = _with_roles(tmp_path, NOW | {"role": "p"} | rule, joins=[])
+    _change(root, PERSON, lambda d: d.update(physical_name="dwh.person"))
+    model = load_model(root)
+    query = f"SELECT COUNT(*) FROM person WHERE {rule['current_row_rule']}"
+    found = _trace(query, (model.layers["visits"], model))
+    assert (found.no_rule, found.rule_unverified) == ((), (f"p: {NOT_KNOWN} person",))
+
+
 # --- the fields of a table ----------------------------------------------------------------------
 
 
@@ -237,6 +251,46 @@ def test_two_tables_with_one_last_part_are_told_apart(tmp_path: Path) -> None:
     query = "SELECT COUNT(*) FROM dwh.clinic JOIN stage.clinic ON stage.clinic.sk = dwh.clinic.sk"
     found = _trace(query, read)
     assert (found.entities, found.fields, found.unknown_tables) == (("p",), ("p.sk",), 1)
+
+
+AMBIGUOUS = {
+    "beside a table of no entity": ("person", "dwh.person", "person, stage.person"),
+    "beside the table of another entity": ("person", "dwh.clinic", "dwh.clinic, raw.clinic"),
+    "beside an alias": ("person", "dwh.person", "stage.person JOIN clinic AS person ON 1 = 1"),
+}
+
+
+@pytest.mark.parametrize("form", AMBIGUOUS)
+def test_a_field_that_may_be_of_two_tables_is_of_neither(tmp_path: Path, form: str) -> None:
+    """It is not given to a table around them, nor taken from the one it may be of."""
+    outer, person, tables = AMBIGUOUS[form]
+    read = _read(tmp_path, "role", person)
+    name = person.split(".")[-1]
+    inner = f"SELECT 1 FROM {tables} WHERE {name}.valid_to IS NULL AND {name}.name = 'x'"
+    found = _trace(inner, read)
+    assert (found.fields, found.unresolved > 0, found.no_rule) == ((), True, ())
+    query = f"SELECT COUNT(*) FROM {outer} WHERE {outer}.valid_to IS NULL AND EXISTS ({inner})"
+    found = _trace(query, read)
+    assert (found.fields, found.unresolved > 0, found.no_rule) == (("p.valid_to",), True, ())
+
+
+def test_the_rows_of_the_join_in_such_a_subquery_are_not_known(tmp_path: Path) -> None:
+    held = RANGE.replace("visit.", "v.")
+    query = f"SELECT COUNT(*) FROM visit JOIN person ON {RANGE} WHERE EXISTS "
+    query += f"(SELECT 1 FROM visit AS v, person, stage.person WHERE {held})"
+    found = _trace(query, _read(tmp_path, "picked", "dwh.person"))
+    assert found.unpicked == () and OF_NONE in found.unverified
+
+
+def test_a_name_given_to_a_table_is_new_in_the_query_and_the_layer(tmp_path: Path) -> None:
+    query = "SELECT COUNT(*) FROM stage.person, person_1, person AS person_2"
+    found = _trace(query, _read(tmp_path / "one", "plain", "dwh.person"))
+    assert (found.entities, found.unknown_tables) == (("person",), 2)
+    root = _with_roles(tmp_path / "two", NOW | {"role": "person_1"}, joins=[])
+    _change(root, PERSON, lambda d: d.update(physical_name="dwh.person"))
+    model = load_model(root)
+    found = _trace("SELECT COUNT(*) FROM stage.person", (model.layers["visits"], model))
+    assert (found.entities, found.unknown_tables, found.no_rule) == ((), 1, ())
 
 
 def test_a_cte_with_the_id_of_the_entity_is_not_its_table(tmp_path: Path) -> None:
@@ -289,6 +343,42 @@ def test_a_name_that_may_be_the_table_of_the_entity_reads_as_before(
 def test_a_dot_in_quotes_separates_nothing(tmp_path: Path) -> None:
     found = _trace(COUNT.format(t='"dwh.clinic"'), _read(tmp_path, "plain", "dwh.clinic"))
     assert (found.entities, found.unknown_tables, found.unattributed) == ((), 1, 0)
+
+
+@pytest.mark.parametrize(
+    ("person", "name"),
+    [
+        ("dwh.person", 'main."dwh.person"'),
+        ("dwh.clinic", 'x."dwh.clinic"'),
+        ("db.dwh.person", 'db."dwh.person"'),
+        ("db.dwh.person", '"db.dwh".person'),
+    ],
+)
+def test_a_dot_in_quotes_separates_nothing_beside_a_schema(
+    tmp_path: Path, person: str, name: str
+) -> None:
+    for mode in ("role", "picked"):
+        found = _trace(COUNT.format(t=name), _read(tmp_path / mode, mode, person))
+        assert (found.entities, found.unknown_tables) == ((), 1)
+        assert (found.no_rule, found.unpicked) == ((), ())
+
+
+def test_a_table_function_is_no_table_of_an_entity(tmp_path: Path) -> None:
+    found = _trace("SELECT COUNT(*) FROM dwh.person(1)", _read(tmp_path, "role", "dwh.person"))
+    assert (found.entities, found.no_rule, found.unknown_tables) == ((), (), 1)
+
+
+def test_a_field_of_a_table_that_may_be_of_two_entities_reads_as_before(tmp_path: Path) -> None:
+    said = (
+        "p: it is read, and its current-row rule is not applied to the table as the model has it",
+    )
+    read = _read(tmp_path, "role", "person", "raw.person")
+    for name in ("raw.person", "RAW.person"):
+        found = _trace(f"SELECT COUNT(*) FROM {name} WHERE {name}.valid_to IS NULL", read)
+        assert (found.entities, found.no_rule, found.rule_unverified) == (("p",), (), said)
+    # no table is read otherwise than by its last part, so nothing is told apart
+    both = "SELECT COUNT(*) FROM raw.person JOIN main.person ON raw.person.sk = main.person.sk"
+    assert not _trace(both, read).parsed
 
 
 # --- a run accepted before ----------------------------------------------------------------------

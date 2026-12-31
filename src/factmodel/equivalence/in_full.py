@@ -62,43 +62,73 @@ def shorten(tree: exp.Expr, tables: Tables) -> None:
             cte.args["alias"].set("this", exp.to_identifier(fresh(cte.alias)))
 
 
-def tell_apart(tree: exp.Expr, tables: Tables, moved: set[int]) -> None:
+def tell_apart(
+    tree: exp.Expr, tables: Tables, moved: set[int], in_doubt: Callable[[exp.Table], bool]
+) -> None:
     """Write each field of ``tree`` that names its table with its schema by the name of that table
-    alone, in place. Where that name would lead to another table, the table gets an alias of its
-    own: a nearer table has the name, or one beside it in the same FROM, if one of the two is among
-    ``moved``, the tables, by ``id``, that are not read by the last part of their names."""
-    fields = [
-        (column, found.table, found.size)
-        for column in tree.find_all(exp.Column)
-        if (found := _table_of(column, tables)) is not None and found.table is not None
-    ]
-    apart = [t for c, t, size in fields if size > 1 and not t.alias and _nearest(c, t) is not t]
+    alone, in place. Where a nearer table has that name, the table gets an alias of its own. So do
+    two tables with one name in the same FROM, if one of them is among ``moved``, the tables, by
+    ``id``, that are not read by the last part of their names; a field that says no more than that
+    name is then of neither. The fields of a table ``in_doubt``, which may be that of two entities,
+    stay as they are."""
+    fields = [(c, found) for c in tree.find_all(exp.Column) if (found := _table_of(c, tables))]
+    shared: set[int] = set()
     for select in tree.find_all(exp.Select) if moved else ():
         sources = list(_sources(select))
         times = Counter(source.alias_or_name for source in sources)
-        shared = {s.alias_or_name for s in sources if id(s) in moved and times[s.alias_or_name] > 1}
-        apart += [t for t in _base(sources) if not t.alias and t.name in shared]
+        names = {s.alias_or_name for s in sources if id(s) in moved and times[s.alias_or_name] > 1}
+        shared |= {id(s) for s in sources if s.alias_or_name in names}
+    apart = [t for t in tree.find_all(exp.Table) if id(t) in shared and not t.alias]
+    in_full = [
+        (column, found.table, found.size)
+        for column, found in fields
+        if found.table is not None and (found.size == 1 or not found.table.alias)
+    ]
+    for column, table, size in in_full:
+        nearest = _nearest(column, table.name) if size > 1 and not in_doubt(table) else []
+        if len(nearest) == 1 and nearest[0] is not table:
+            apart.append(table)
+    neither = [
+        (column, size)
+        for column in tree.find_all(exp.Column)
+        if shared and (size := _by_name_alone(column, shared))
+    ]
+    known = {id(column) for column, _, _ in in_full}
     fresh = fresh_names({ident.name for ident in tree.find_all(exp.Identifier)})
     aliases: dict[int, str] = {}
     for table in apart:
-        if id(table) not in aliases:
+        if id(table) not in aliases and cte_of(table) is None:
             aliases[id(table)] = fresh(table.name)
             table.meta[CALLED] = table.name
             table.set("alias", exp.TableAlias(this=exp.to_identifier(aliases[id(table)])))
-    for column, table, size in fields:
+    for column, size in neither:
+        if id(column) not in known:
+            _write(column, size, fresh("unknown"))
+    for column, table, size in in_full:
         if id(table) in aliases:
             _write(column, size, aliases[id(table)])
-        elif size > 1 and not table.alias:
+        elif size > 1 and not in_doubt(table):
             _write(column, size, table.name)
 
 
-def _nearest(column: exp.Column, table: exp.Table) -> exp.Expr | None:
-    """What the name of ``table`` alone stands for at a field; None for two tables."""
-    for select in selects_around(column):
-        named = [s for s in _sources(select) if s.alias_or_name == table.name]
-        if named:
-            return named[0] if len(named) == 1 else None
-    return None
+def _nearest(node: exp.Expr, name: str) -> list[exp.Expr]:
+    """What a name with no schema may stand for at a field: the sources of the nearest FROM that
+    holds one of that name."""
+    for select in selects_around(node):
+        if named := [s for s in _sources(select) if s.alias_or_name == name]:
+            return named
+    return []
+
+
+def _by_name_alone(column: exp.Column, shared: set[int]) -> int:
+    """How many parts of a field name one of two tables that ``shared`` says have one name; 0
+    where they name no such table."""
+    parts = [part.name for part in column.parts]
+    for size in {1, len(parts) - 1} - {0}:
+        named = _nearest(column, parts[size - 1])
+        if len(named) > 1 and any(id(source) in shared for source in named):
+            return size
+    return 0
 
 
 def _write(column: exp.Column, size: int, alias: str) -> None:

@@ -144,8 +144,8 @@ class _Table:
     """A table a query names. ``name`` is what it is called when the query runs: a name with no
     schema that is an entity id stands for the physical name of that entity, as ``bind`` writes
     it; any other name runs as written. ``entity`` is what the trace reads it as (``_entity``).
-    It is ``known`` when it may be the table of that entity: ``raw.visit``
-    reads as the entity ``visit``, which may stand for another table. It is ``sure`` when it can
+    It is ``known`` when it may be the table of that entity. The check of D-075 alone reads
+    ``raw.visit`` as the entity ``visit`` where that is ``dwh.visit``. It is ``sure`` when it can
     be no other table: ``raw.visit`` may be that of ``visit`` where the physical name of the
     entity has no schema, and it is not sure there. ``in_role``: the query says how it reads the
     table, in the role that ``entity`` names, or in the current-row rule of one where ``entity``
@@ -159,6 +159,9 @@ class _Table:
     sure: bool
     in_role: bool = False
     not_of: str | None = None
+
+
+_QUOTES = re.compile(r'["`]')
 
 
 def _same_table(name: str, other: str) -> bool:
@@ -263,10 +266,9 @@ class _Names:
         name = node.name.lower()
         by_last_part = self.entities.get(name)
         if not self.in_full:
-            if not node.db:
+            if not node.db or not isinstance(node.this, exp.Identifier):  # a table function
                 return by_last_part
-            written = ".".join(part.name for part in node.parts)
-            fits = [e for e, own in self.own.items() if _same_table(written, own)]
+            fits = self._fits(node)
             return fits[0] if len(fits) == 1 else by_last_part if fits else None
         if by_last_part is not None and by_last_part.lower() == name and not node.db:
             return by_last_part  # an entity id
@@ -278,6 +280,15 @@ class _Names:
                 return found[0]
         # no entity has a table of this name, or several may have it
         return by_last_part if not may_be or by_last_part in may_be else None
+
+    def _fits(self, node: exp.Table) -> list[str]:
+        """The entities whose table the query may name here. A dot in quotes parts nothing."""
+        written = ".".join(part.name.replace(".", "\0") for part in node.parts)
+        return [e for e, own in self.own.items() if _same_table(written, _QUOTES.sub("", own))]
+
+    def of_several(self, node: exp.Table) -> bool:
+        """Whether a table with a schema may be that of more than one entity."""
+        return bool(node.db) and len(self._fits(node)) > 1
 
     def full_name(self, node: exp.Table) -> str:
         """The name of a table with its schema: the physical name of the entity where that is
@@ -1479,7 +1490,8 @@ def _name_by_entity(tree: exp.Expr, names: _Names, taken: set[str]) -> None:
         read = names.named(table)
         if table.db and read.entity != names.entities.get(table.name):
             moved[id(table)] = (table, read)
-    in_full.tell_apart(tree, in_full.Tables(names.full_name, names.may_have), set(moved))
+    tables = in_full.Tables(names.full_name, names.may_have)
+    in_full.tell_apart(tree, tables, set(moved), names.of_several)
     used = {ident.name for ident in tree.find_all(exp.Identifier)} | set(names.entities)
     fresh = by_role.fresh_names(used | {name.lower() for name in taken})
     of_none: dict[str, str] = {}  # one name for each last part: the unknown tables are counted so

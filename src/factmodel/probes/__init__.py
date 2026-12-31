@@ -142,6 +142,89 @@ def _expression_queries(
     return match, build.fan_out_on(target.physical_name, target_keys, target_filters)
 
 
+_BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift)
+_BITS = (*_BITWISE, exp.BitwiseXor)
+_ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod, exp.Collate)
+# an operator that takes a text join apart when the join stands in it with no parentheses
+_TIGHT = (*_BITS, *_ARITHMETIC, exp.Neg, exp.BitwiseNot)
+
+
+def _is_concat(node: exp.Expr | None) -> bool:
+    return type(node) is exp.Concat  # CONCAT_WS is a subclass, and is written as a function
+
+
+def _is_text_join(node: exp.Expr | None) -> bool:
+    return isinstance(node, exp.DPipe) or (
+        node is not None and _is_concat(node) and len(node.expressions) > 1
+    )
+
+
+def _outer(node: exp.Expr) -> exp.Expr:
+    """The node, or the outermost ``CONCAT`` that holds it as its only argument: that one is
+    written as the argument alone."""
+    parent = node.parent
+    while parent is not None and _is_concat(parent) and len(parent.expressions) == 1:
+        node, parent = parent, parent.parent
+    return node
+
+
+def _follows(node: exp.Expr) -> bool:
+    """Whether an operand or a sign stands before the node with no parenthesis, comma or
+    comparison between them."""
+    node = _outer(node)
+    parent = node.parent
+    if isinstance(parent, exp.Neg | exp.BitwiseNot):
+        return True
+    if parent is None or not (_is_text_join(parent) or isinstance(parent, _TIGHT)):
+        return False
+    first = parent.expressions[0] if _is_concat(parent) else parent.this
+    return node is not first or _follows(parent)
+
+
+@lru_cache
+def _writes_concat_as_operator(dialect: str) -> bool:
+    return "||" in sqlglot.parse_one("CONCAT(a, b)").sql(dialect=dialect)
+
+
+def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
+    """The query of a neutral text, with the parentheses that keep a text join (``||`` or
+    ``CONCAT``) and a bitwise operation beside it apart, for a dialect in which ``CONCAT`` is
+    written as ``||``.
+
+    The neutral dialect reads ``||`` and the bitwise operators from the left, and an argument of
+    ``CONCAT`` is one operand. An engine that reads the operators from the left too (PostgreSQL)
+    takes a bitwise argument apart; one that binds a bitwise operator tighter than ``||``
+    (DuckDB) takes the text join before one apart. A query with neither form is returned as it
+    is, so its text and its fingerprint stay. A text already in the dialect of the engine (a
+    current-row rule) must not come here: its order is the engine's.
+    """
+    if not _writes_concat_as_operator(dialect):
+        return query
+    query = query.copy()
+    # a bitwise operation in a text join, and a text join in an operator
+    operands = [
+        node
+        for node in query.find_all(exp.DPipe, exp.Concat, *_BITS)
+        if (_is_text_join(node) and isinstance(_outer(node).parent, _TIGHT))
+        or (isinstance(node, _BITS) and _is_text_join(_outer(node).parent))
+        # a CONCAT of one argument is written as the argument, with nothing around it
+        or (isinstance(node.parent, exp.Concat) and isinstance(_outer(node).parent, _TIGHT))
+    ]
+
+    def split(node: exp.Expr) -> bool:
+        outer = _outer(node)
+        if isinstance(node, _BITS):
+            return _is_text_join(outer.parent) and _follows(node)
+        return isinstance(outer.parent, _BITWISE) and outer is outer.parent.this
+
+    if any(split(node) for node in operands):
+        for node in operands:
+            paren = exp.Paren()
+            node.replace(paren)
+            paren.set("this", node)
+    return query
+
+
 def _doc(
     kind: str,
     pid: str,
@@ -380,7 +463,7 @@ def generate(
                     probe_id("join_match", entity_id, rel.key),
                     entity_id,
                     ref,
-                    match,
+                    _with_parentheses(match, dialect),
                     dialect,
                     {
                         "orphans_left": {
@@ -403,7 +486,7 @@ def generate(
                         probe_id("fan_out", entity_id, rel.key),
                         entity_id,
                         ref,
-                        fan,
+                        _with_parentheses(fan, dialect),
                         dialect,
                         bound,
                         nested,
@@ -594,8 +677,9 @@ def _rollups(
             query = build.rollup(
                 entity.physical_name, hierarchy, rollup.field, equal, value, suppressed
             )
+            told = _with_parentheses(query, dialect)
             probes.append(
-                _doc("rollup", pid, entity.id, fact, query, dialect, {"beyond": {"max": 0}}, False)
+                _doc("rollup", pid, entity.id, fact, told, dialect, {"beyond": {"max": 0}}, False)
             )
 
 

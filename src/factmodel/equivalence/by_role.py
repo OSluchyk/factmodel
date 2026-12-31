@@ -101,16 +101,16 @@ def named_by_id(layer: Layer, items: Iterable[LayerEntity]) -> Layer:
     return layer.model_copy(update={"entities": entities, **left_out})
 
 
-def rename_unread(tree: exp.Expr, layer: Layer) -> None:
+def rename_unread(tree: exp.Expr, layer: Layer, ids: Iterable[str]) -> None:
     """Give each CTE that no table reads another name, in place, where it has one that the layer
     reads an entity by. ``bind`` writes the table of the entity under that name, and the table
-    would then be read as the CTE. It comes before all that reads a name of ``tree``, so that such
-    a CTE counts as one of any other name does."""
-    taken = {item.name for item in layer.entities}
+    would then be read as the CTE. ``ids`` are those of the entities of the model: ``bind`` may
+    write a table under any of them, so no CTE gets one. It comes before ``mark_rules``, which
+    takes the first part of a field for a table where the query has that name."""
+    names = {item.name for item in layer.entities}
     read = {id(cte_of(table)) for table in tree.find_all(exp.Table)}
-    unread = [c for c in tree.find_all(exp.CTE) if c.alias in taken and id(c) not in read]
-    used = taken | {item.entity for item in layer.entities}
-    fresh = fresh_names({ident.name for ident in tree.find_all(exp.Identifier)} | used)
+    unread = [cte for cte in tree.find_all(exp.CTE) if cte.alias in names and id(cte) not in read]
+    fresh = fresh_names({ident.name for ident in tree.find_all(exp.Identifier)} | names | set(ids))
     for cte in unread:
         cte.args["alias"].set("this", exp.to_identifier(fresh(cte.alias)))
 

@@ -1960,6 +1960,57 @@ def test_such_a_cte_hides_no_entity_read_by_its_rule_beside_roles(tmp_path: Path
     assert applied == tracing.Trace(parsed=True, entities=("clinic",), fields=fields)
 
 
+@pytest.mark.parametrize("other", ["clinic_1", "clinic_1_1"])
+@pytest.mark.parametrize("roles", [(AT, NOW, EVERY), ()])
+def test_such_a_cte_gets_no_name_the_layer_has(
+    tmp_path: Path, roles: tuple[dict[str, Any], ...], other: str
+) -> None:
+    """The names that a CTE ``clinic`` could get are those of other entities."""
+    ruled = [{"entity": name, "current_row_rule": RULE} for name in ("clinic", other)]
+    root = _with_roles(tmp_path, *(roles or (EVERY,)), *ruled)
+    if not roles:
+        plain = [{"entity": "visit", "current_row_rule": None}, *ruled]
+        _change(root, LAYER, lambda d: d.update(entities=plain))
+        _change(root, LAYER, lambda d: [d.pop(key) for key in ("joins", "concepts", "measures")])
+    _copy_of_clinic(root, other, "archive_rows")
+    model = load_model(root)
+    query = "SELECT COUNT(a.clinic_id) FROM archive_rows AS a"
+    found = [
+        tracing.trace(f"WITH {name} AS {ONE} {query}", model.layers["visits"], model)
+        for name in ("unused", "clinic")
+    ]
+    assert found[1] == found[0]
+    assert found[1].entity_no_rule == (WITHOUT.replace("current_person", other),)
+
+
+@pytest.mark.parametrize("beside", ["", f" JOIN {CUR} ON current_person.sk = c.clinic_id"])
+def test_such_a_cte_gets_no_name_of_an_entity_outside_the_layer(
+    tmp_path: Path, beside: str
+) -> None:
+    root = _with_roles(tmp_path)
+    _copy_of_clinic(root, "current_person_1", "current_person")
+    model = load_model(root)
+    query = f"SELECT COUNT(c.clinic_id) FROM main.current_person AS c{beside}"
+    found = [
+        tracing.trace(f"WITH {name} AS {ONE} {query}", model.layers["visits"], model)
+        for name in ("unused", "current_person")
+    ]
+    assert found[1] == found[0]
+    assert found[1].outside_layer == ("current_person_1",)
+    assert found[1].no_rule == ((WITHOUT,) if beside else ())
+
+
+def _copy_of_clinic(root: Path, name: str, physical_name: str) -> None:
+    clinic = root / "physical" / "entities" / "clinic.yaml"
+    copy = clinic.with_name(f"{name}.yaml")
+    copy.write_text(clinic.read_text(encoding="utf-8"), encoding="utf-8")
+    _change(
+        root,
+        f"physical/entities/{name}.yaml",
+        lambda d: d.update(id=name, physical_name=physical_name),
+    )
+
+
 def test_such_a_cte_is_no_table_of_a_field_in_the_rule(tmp_path: Path) -> None:
     """``meta.ended`` in the rule is a field of the record, though a CTE that nothing reads has
     the name ``meta``, which is the role too."""

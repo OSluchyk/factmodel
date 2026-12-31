@@ -1547,10 +1547,10 @@ def _trace(
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)
     unnamed: tuple[str, ...] = ()
-    if written.reads_by_role:
-        by_role.rename_unread(tree, written)
     if by_id:
         in_full.shorten(tree, in_full.Tables(said.full_name, said.may_have))
+    if written.reads_by_role:
+        by_role.rename_unread(tree, written, files.entities)
     read_as = said.read_as if by_id else said.entity_of
     by_role.mark_rules(tree, written, said.entity_of, said.is_table_of, read_as)
     if written.reads_by_role:

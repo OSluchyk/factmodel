@@ -2,6 +2,7 @@
 engine has and says what is missing. A primary or unique key that an export lists without its
 columns is listed under ``extensions.declared_keys_not_read``."""
 
+import csv
 import json
 import re
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from factmodel.adapters.base import IN_PART
+from factmodel.adapters.base import IN_PART, AdapterError
 from factmodel.adapters.export import (
     DECLARED_KEYS_NOT_READ,
     KEYS_NOT_READ,
@@ -25,7 +26,7 @@ from tests.model.helpers import dump
 runner = CliRunner()
 Views = dict[str, list[dict[str, Any]]]
 
-LOCATIONS = ["s", "db.s", None]
+LOCATIONS = ["s", "db.s", "a.db.s", "db.Sales_1", None, ".s", "a..s", "db.", "a.db.", ".", ".."]
 OTHERS = ["databricks", "mysql", "duckdb", "redshift", "oracle", "sqlserver"]
 
 
@@ -101,6 +102,126 @@ def test_another_engine_gets_the_text_of_generic(engine: str, location: str | No
     generic = _text("generic", location)
     assert _text(engine, location) == generic.replace("engine generic", f"engine {engine}")
     assert tuple(_queries(generic)) == STANDARD_VIEWS
+
+
+@pytest.mark.parametrize("engine", ["mssql", "snowflake", "trino"])
+@pytest.mark.parametrize("location", LOCATIONS)
+def test_the_catalog_line_is_that_of_generic(engine: str, location: str | None) -> None:
+    def told(name: str) -> list[str]:
+        header = _text(name, location).split("\n\n")[0].splitlines()
+        return [line for line in header if "catalog" in line]
+
+    assert told(engine) == told("generic")
+    assert len(told(engine)) == (location in ("db.s", "a.db.s", "db.Sales_1"))
+
+
+# --- the printed queries, run ------------------------------------------------------------
+
+# the catalog ``memory`` is the one DuckDB opens; ``o`` is in both, with other columns
+ONE = (
+    "CREATE SCHEMA s; CREATE TABLE s.p (id INT PRIMARY KEY);"
+    "CREATE TABLE s.o (id INT PRIMARY KEY, p_id INT REFERENCES s.p (id));"
+)
+TWO = ONE + (
+    "ATTACH ':memory:' AS other; CREATE SCHEMA other.s;"
+    "CREATE TABLE other.s.x (id INT PRIMARY KEY); CREATE TABLE other.s.o (name VARCHAR);"
+)
+THREE = ONE + "CREATE SCHEMA z; CREATE TABLE z.other (id INT);"
+MEMORY = {"o": ["id", "p_id"], "p": ["id"]}
+OTHER = {"o": ["name"], "x": ["id"]}
+# the tables of the keys each case lists: of a primary key, of a foreign key
+RUNS: list[tuple[str, str | None, dict[str, list[str]], list[str], list[str]]] = [
+    (ONE, "s", MEMORY, ["o", "p"], ["o"]),
+    (ONE, None, MEMORY, ["o", "p"], ["o"]),
+    (ONE, "memory.s", MEMORY, ["o", "p"], ["o"]),
+    (ONE, "a.memory.s", MEMORY, ["o", "p"], ["o"]),
+    (TWO, "memory.s", MEMORY, ["o", "p"], ["o"]),
+    (TWO, "other.s", OTHER, ["x"], []),
+    (TWO, "nocat.s", {}, [], []),
+    (THREE, "memory.z", {"other": ["id"]}, [], []),
+    (ONE, "db.", {}, [], []),
+    (ONE, "a.db.", {}, [], []),
+    (ONE, ".", {}, [], []),
+    (ONE, "..", {}, [], []),
+]
+
+
+def _export(folder: Path, ddl: str, engine: str, location: str | None) -> dict[str, list[Any]]:
+    """Run the printed queries on DuckDB, which has every view, and save each result as the
+    owner does. Returns the rows by view."""
+    duckdb = pytest.importorskip("duckdb")
+    folder.mkdir()
+    saved = {}
+    with duckdb.connect() as conn:
+        conn.execute(ddl)
+        for view, query in _queries(_text(engine, location)).items():
+            result = conn.execute(query)
+            names, rows = [c[0] for c in result.description], result.fetchall()
+            with (folder / f"{view}.csv").open("w", newline="", encoding="utf-8") as handle:
+                csv.writer(handle).writerows([names, *rows])
+            saved[view] = [dict(zip(names, row, strict=True)) for row in rows]
+    return saved
+
+
+def _read_folder(folder: Path, engine: str, location: str | None) -> Any:
+    src = source(adapter="export", engine=engine, location=location)
+    return ExportAdapter().read(folder, src, "2026-01-01")
+
+
+def _columns(snap: Any) -> dict[str, list[str]]:
+    return {o.name: [f.name for f in o.fields] for o in snap.objects}
+
+
+@pytest.mark.parametrize("engine", ["snowflake", "trino"])
+@pytest.mark.parametrize(("ddl", "location", "objects", "primary", "foreign"), RUNS)
+def test_the_export_gives_the_objects_of_generic_and_no_key(
+    tmp_path: Path,
+    engine: str,
+    ddl: str,
+    location: str | None,
+    objects: dict[str, list[str]],
+    primary: list[str],
+    foreign: list[str],
+) -> None:
+    saved = _export(tmp_path / "own", ddl, engine, location)
+    _export(tmp_path / "generic", ddl, "generic", location)
+    snap = _read_folder(tmp_path / "own", engine, location)
+    generic = _read_folder(tmp_path / "generic", "generic", location)
+    assert len(saved) == (4 if engine == "snowflake" else 2)
+    assert _columns(snap) == _columns(generic) == objects
+    assert _keys(snap) == {}
+    assert generic.extensions is None
+    # the names of the constraints are those DuckDB made
+    listed: dict[str, list[str]] = {}
+    for row in saved.get("TABLE_CONSTRAINTS", []):
+        entry = f"{row['table_name']}.{row['constraint_name']}"
+        listed.setdefault(row["constraint_type"], []).append(entry)
+    if engine == "trino":
+        assert snap.extensions is None
+        return
+    extensions = snap.extensions or {}
+    assert [entry.split(".")[0] for entry in extensions.get(DECLARED_KEYS_NOT_READ, [])] == primary
+    assert [entry.split(".")[0] for entry in extensions.get(KEYS_NOT_READ, [])] == foreign
+    expected = {
+        KEYS_NOT_READ: sorted(listed.get("FOREIGN KEY", [])),
+        DECLARED_KEYS_NOT_READ: sorted(listed.get("PRIMARY KEY", [])),
+    }
+    assert extensions == {key: entries for key, entries in expected.items() if entries}
+
+
+@pytest.mark.parametrize("engine", ["snowflake", "trino"])
+@pytest.mark.parametrize("location", ["s", ".s", None])
+def test_two_catalogs_stop_the_read_as_for_generic(
+    tmp_path: Path, engine: str, location: str | None
+) -> None:
+    for name in (engine, "generic"):
+        _export(tmp_path / name, TWO, name, location)
+        with pytest.raises(AdapterError) as raised:
+            _read_folder(tmp_path / name, name, location)
+        assert str(raised.value) == (
+            "the export holds 2 catalogs ('memory', 'other'); a snapshot names an object without "
+            "its catalog, so a source reads one catalog: set location to <catalog>.<schema>"
+        )
 
 
 # --- the read ----------------------------------------------------------------------------

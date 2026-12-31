@@ -1,5 +1,5 @@
 """A predicate or an expression in the equality form that YAML ends with a line end, as a block
-(``predicate: |``) does: the gate and both exports read it as the same text on one line."""
+(``predicate: |``) does: the gate and both exports read its fields as on one line."""
 
 import shutil
 from pathlib import Path
@@ -59,22 +59,22 @@ def _check(root: Path) -> tuple[int, str]:
     return result.exit_code, result.output
 
 
-def _export(root: Path, target: str) -> dict[str, str]:
+def _export(root: Path, target: str) -> dict[str, bytes]:
     out = root.with_name(f"{root.name}-{target}")
     args = ["export", "--target", target, "--layer", "customer-purchases"]
     result = CliRunner().invoke(app, [*args, "--root", str(root), "--out", str(out)])
     assert result.exit_code == 0, result.output
     files = (path for path in sorted(out.rglob("*")) if path.is_file())
-    return {str(path.relative_to(out)): path.read_text(encoding="utf-8") for path in files}
+    return {str(path.relative_to(out)): path.read_bytes() for path in files}
 
 
 def _same_exports(line: Path, block: Path, filters: int) -> None:
     """The Ossie files are equal. The dbt files are too, but for the line end that the text of
-    each filter keeps, as that of any predicate in a block does."""
+    each filter keeps."""
     assert _export(block, "ossie") == _export(line, "ossie")
     one_line, in_block = _export(line, "dbt"), _export(block, "dbt")
-    assert sum(text.count('}}\\n"') for text in in_block.values()) == filters
-    assert {name: text.replace('}}\\n"', '}}"') for name, text in in_block.items()} == one_line
+    assert sum(text.count(b'}}\\n"') for text in in_block.values()) == filters
+    assert {name: text.replace(b'}}\\n"', b'}}"') for name, text in in_block.items()} == one_line
 
 
 @pytest.mark.parametrize("form", FORMS)

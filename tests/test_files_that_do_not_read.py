@@ -417,144 +417,41 @@ def test_no_stack_left_for_the_reader_itself_is_a_yaml_error(
         loads("a: 1\n")
 
 
-def _stop_in(place: str, stop: BaseException, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The error is raised in the course of the load of a text that reads."""
-
-    def stops(*args: object, **kwargs: object) -> None:
-        raise stop
-
-    owner = {"official_plug_ins": YAML, "construct_mapping": RoundTripConstructor}[place]
-    monkeypatch.setattr(owner, place, stops)
-
-
-@pytest.mark.parametrize("place", ["official_plug_ins", "construct_mapping"])
+@pytest.mark.parametrize(
+    ("owner", "name"),
+    [(YAML, "official_plug_ins"), (RoundTripConstructor, "construct_mapping")],
+    ids=["set-up", "load"],
+)
 @pytest.mark.parametrize(
     "stop",
     [
-        KeyboardInterrupt(),
-        MemoryError(),
-        TimeoutError("time budget exceeded"),
-        ModuleNotFoundError("no plug-in"),
-        KeyError("of other code"),
-        OverflowError("of other code"),
-        RuntimeError("of other code"),
+        KeyboardInterrupt,
+        MemoryError,
+        TimeoutError,
+        ModuleNotFoundError,
+        KeyError,
+        OverflowError,
+        RuntimeError,
     ],
-    ids=lambda stop: type(stop).__name__,
 )
-def test_an_error_of_other_code_during_the_load_passes_through(
-    stop: BaseException, place: str, monkeypatch: pytest.MonkeyPatch
+def test_an_error_of_other_code_passes_through(
+    stop: type[BaseException], owner: type, name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _stop_in(place, stop, monkeypatch)
-    with pytest.raises(type(stop)) as caught:
+    """The text reads, and each load of it ends in a new error at one place of other code."""
+
+    def stops(*args: object, **kwargs: object) -> None:
+        raise stop("of other code")
+
+    monkeypatch.setattr(owner, name, stops)
+    with pytest.raises(stop, match="of other code"):
         loads("a: 1\n", "m.yaml")
-    assert caught.value is stop
-
-
-def _raising_in_the_library(
-    stop: Exception, times: int, then: Exception | None = None, first: Exception | None = None
-) -> Callable[..., None]:
-    """A function whose code counts as the library's own, as for an error that Python or another
-    thread raises there. It raises ``stop`` that many times, and ``then`` at another place from
-    there on; ``first``, if given, comes before them, at the place of ``then``."""
-    held: dict[str, Any] = {"__name__": "ruamel.yaml.constructor", "left": [stop] * times}
-    held |= {"then": then, "first": [first] if first else []}
-    code = """
-def stops(*args, **kwargs):
-    fault = first.pop() if first else None
-    if left and not fault:
-        raise left.pop()
-    if fault or then:
-        raise fault or then
-"""
-    exec(code, held)
-    stops: Callable[..., None] = held["stops"]
-    return stops
-
-
-@pytest.mark.parametrize(
-    "stop", [MemoryError(), OSError("no file"), ImportError("no module")], ids=repr
-)
-def test_a_lack_of_the_system_in_the_code_of_the_library_passes_through(
-    stop: Exception, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    stops = _raising_in_the_library(stop, times=2)
-    monkeypatch.setattr(RoundTripConstructor, "construct_mapping", stops)
-    with pytest.raises(type(stop)) as caught:
-        loads("a: 1\n", "m.yaml")
-    assert caught.value is stop
-
-
-def test_an_error_that_the_same_text_does_not_give_again_passes_through(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Such as the stop that another thread sends: it has no code of its own to be known by."""
-    stop = RuntimeError("time budget exceeded")
-    stops = _raising_in_the_library(stop, times=1)
-    monkeypatch.setattr(RoundTripConstructor, "construct_mapping", stops)
-    with pytest.raises(RuntimeError) as caught:
-        loads("a: 1\n", "m.yaml")
-    assert caught.value is stop
-
-
-class _Stop(Exception):
-    """A stop with a class of its own."""
-
-
-@pytest.mark.parametrize("stop", [_Stop(), RuntimeError("time budget exceeded")], ids=repr)
-def test_a_stop_in_the_first_load_of_a_text_with_a_fault_passes_through(
-    stop: Exception, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    fault = KeyError("x")
-    stops = _raising_in_the_library(stop, times=1, then=fault)
-    monkeypatch.setattr(RoundTripConstructor, "construct_mapping", stops)
-    with pytest.raises(type(stop)) as caught:
-        loads("a: 1\n", "m.yaml")
-    assert caught.value is stop
-
-
-@pytest.mark.parametrize("stop", [_Stop(), RuntimeError("time budget exceeded")], ids=repr)
-def test_a_stop_in_the_second_load_of_a_text_with_a_fault_passes_through(
-    stop: Exception, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    stops = _raising_in_the_library(stop, times=1, then=KeyError("x"), first=KeyError("x"))
-    monkeypatch.setattr(RoundTripConstructor, "construct_mapping", stops)
-    with pytest.raises(type(stop)) as caught:
-        loads("a: 1\n", "m.yaml")
-    assert caught.value is stop
-
-
-def test_a_stop_with_a_class_of_its_own_that_repeats_passes_through(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stops = _raising_in_the_library(_Stop(), times=2)
-    monkeypatch.setattr(RoundTripConstructor, "construct_mapping", stops)
-    with pytest.raises(_Stop):
-        loads("a: 1\n", "m.yaml")
-
-
-@pytest.mark.parametrize("stop", [KeyboardInterrupt(), MemoryError(), TimeoutError()], ids=repr)
-def test_a_stop_while_the_reader_is_built_passes_through(
-    stop: BaseException, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The library hands the constructor out before it is whole."""
-    whole = BaseConstructor.__init__
-
-    def stops(self: Any, *args: Any, **kwargs: Any) -> None:
-        whole(self, *args, **kwargs)
-        raise stop
-
-    monkeypatch.setattr(BaseConstructor, "__init__", stops)
-    with pytest.raises(type(stop)) as caught:
-        loads("a: 1\n", "m.yaml")
-    assert caught.value is stop
 
 
 def test_other_code_that_fails_in_a_load_of_its_own_is_no_yaml_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def other(*args: object, **kwargs: object) -> None:
-        monkeypatch.undo()
-        YAML(typ="rt", pure=True).load("limit: !!bool x\n")
+        YAML(typ="rt", pure=True).load("!!bool x")
 
     monkeypatch.setattr(RoundTripConstructor, "construct_mapping", other)
     with pytest.raises(KeyError):
@@ -567,6 +464,80 @@ def test_a_plug_in_of_the_library_that_is_missing_is_no_yaml_error(
     missing = ["ruamel/yaml/missing_plugin/__plug_in__"]
     monkeypatch.setattr(YAML, "official_plug_ins", lambda self: missing)
     with pytest.raises(ModuleNotFoundError):
+        loads("a: 1\n", "m.yaml")
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, MemoryError, TimeoutError])
+def test_a_stop_while_the_reader_is_built_passes_through(
+    stop: type[BaseException], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The library hands the constructor out before it is whole."""
+    whole = BaseConstructor.__init__
+
+    def stops(self: Any, *args: Any, **kwargs: Any) -> None:
+        whole(self, *args, **kwargs)
+        raise stop("time budget exceeded")
+
+    monkeypatch.setattr(BaseConstructor, "__init__", stops)
+    with pytest.raises(stop, match="time budget exceeded"):
+        loads("a: 1\n", "m.yaml")
+
+
+class _Stop(Exception):
+    """A stop with a class of its own."""
+
+
+# what each load of one text ends in, inside the code of the library: the line and the class of a
+# new error, as Python or another thread raises it there. A load after the last one reads.
+Ends = list[tuple[int, type[Exception]]]
+FAULT = (1, KeyError)
+PASSES: dict[str, tuple[Ends, type[Exception]]] = {
+    "no memory, each time": ([(1, MemoryError)] * 3, MemoryError),
+    "no file, each time": ([(1, OSError)] * 3, OSError),
+    "no module, each time": ([(1, ImportError)] * 3, ImportError),
+    "a class of its own, each time": ([(1, _Stop)] * 3, _Stop),
+    "a stop, and the text reads": ([(1, RuntimeError)], RuntimeError),
+    "a stop before a fault": ([(2, RuntimeError), FAULT, FAULT], RuntimeError),
+    "a stop between a fault": ([FAULT, (2, RuntimeError), FAULT], RuntimeError),
+    "a stop at the line of the fault": ([FAULT, (1, RuntimeError), FAULT], RuntimeError),
+    "own class between a fault": ([FAULT, (2, _Stop), FAULT], _Stop),
+    "two stops of a class at two lines": ([(1, RuntimeError), (2, RuntimeError)], RuntimeError),
+    "a stop at a new line each time": ([(n, RuntimeError) for n in (1, 2, 3)], RuntimeError),
+}
+
+
+def _ends_in(ends: Ends, monkeypatch: pytest.MonkeyPatch) -> None:
+    held: dict[str, Any] = {"__name__": "ruamel.yaml.constructor", "ends": list(ends)}
+    code = """
+def ending(*args, **kwargs):
+    line, error = ends.pop(0) if ends else (0, None)
+    if line == 1:
+        raise error("in the library")
+    if line == 2:
+        raise error("in the library")
+    if line == 3:
+        raise error("in the library")
+"""
+    exec(code, held)
+    monkeypatch.setattr(RoundTripConstructor, "construct_mapping", held["ending"])
+
+
+@pytest.mark.parametrize("case", list(PASSES))
+def test_an_error_in_the_library_that_is_not_about_the_text_passes_through(
+    case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ends, stop = PASSES[case]
+    _ends_in(ends, monkeypatch)
+    with pytest.raises(stop, match="in the library") as caught:
+        loads("a: 1\n", "m.yaml")
+    assert type(caught.value) is stop
+
+
+def test_an_error_that_comes_twice_at_one_place_of_the_library_is_about_the_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _ends_in([FAULT, FAULT], monkeypatch)
+    with pytest.raises(YamlLoadError, match="KeyError: 'in the library'"):
         loads("a: 1\n", "m.yaml")
 
 

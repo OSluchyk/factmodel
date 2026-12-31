@@ -125,8 +125,9 @@ def bind(
     """Name each table of ``tree`` by the role it is read in, in place, and give the entities of
     the tables whose role the query does not say. ``said`` is what the query names a table; it is
     kept on each table that gets another name. A CTE or another table whose own name is that of a
-    role gets another one, so that the name stands for the role alone. ``rename_unread`` comes
-    first, for a CTE that no table reads, and then ``mark_rules``: a table in a current-row rule
+    role gets another one, so that the name stands for the role alone. In a layer
+    that has a role ``rename_unread`` comes first, for a CTE that no table reads, and in each
+    ``mark_rules`` before this: a table in a current-row rule
     reads no role."""
     items: dict[str, list[LayerEntity]] = {}
     for item in layer.entities:

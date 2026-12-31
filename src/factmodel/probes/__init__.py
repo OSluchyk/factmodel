@@ -637,7 +637,7 @@ def render(probe: Probe, dialect: str) -> str | None:
         return None
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)
     # sqlglot reads ``x ~ a || b`` of PostgreSQL, and of a dialect it makes from it (Redshift), as
-    # the function with a joined pattern, which PostgreSQL does not: that tree has no reading to keep
+    # the function with a joined pattern, which PostgreSQL does not: no reading to keep there
     if _is_postgres(dialect) and not isinstance(Dialect.get_or_raise(probe.dialect), Postgres):
         tree = _group_pattern_matches(tree)
     return tree.sql(dialect=dialect, identify=True)
@@ -650,10 +650,12 @@ def _is_postgres(dialect: str) -> bool:
 
 def _group_pattern_matches(query: exp.Expr) -> exp.Expr:
     """A copy of the query with parentheses around a text join that is the pattern of a two-argument
-    ``REGEXP_LIKE``, and around such a call behind ``||`` (``_behind_a_join``). sqlglot writes the call as ``x ~ p`` with none, and PostgreSQL gives ``~`` and
-    ``||`` one rank and reads them from the left: ``x ~ a || b`` is ``(x ~ a) || b``, and
-    ``a || x ~ p`` is ``(a || x) ~ p``. A call that begins the outermost join is read right as it
-    is, and gets none, so the fingerprint of its probe stays."""
+    ``REGEXP_LIKE``, and around such a call behind ``||`` (``_behind_a_join``).
+
+    sqlglot writes the call as ``x ~ p`` with none, and PostgreSQL gives ``~`` and ``||`` one rank
+    and reads them from the left: ``x ~ a || b`` is ``(x ~ a) || b``, and ``a || x ~ p`` is
+    ``(a || x) ~ p``. A call that begins the outermost join is read right as it is, and gets none,
+    so the fingerprint of its probe stays."""
     query = query.copy()
     for call in list(query.find_all(exp.RegexpLike)):
         if call.args.get("flag") is not None:

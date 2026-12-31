@@ -104,7 +104,7 @@ def _one_line(message: str) -> str:
 _LONG_NUMBER = re.compile(r"[0-9A-Fa-f_]{3500,}")
 
 
-def _unreadable_value(text: str, file: str, error: ValueError) -> NotReadError:
+def _unreadable_value(text: str, file: str, error: Exception) -> NotReadError:
     """The error for a value the YAML library read and Python refused. A whole number too long
     to turn into text is said as that, at the first long run of digits in the file."""
     if "integer string conversion" not in str(error):
@@ -152,8 +152,9 @@ def loads(text: str, file: str = "<string>") -> Document:
         raise YamlLoadError(
             file, 1, 1, "the file nests too deep to read", "write it with fewer levels of nesting"
         ) from error
-    except ValueError as error:
-        # the parser (a decimal number) or the conversion of a key to text (any number)
+    except (ValueError, OverflowError) as error:
+        # the parser (a number, or an escape that names no character) or the conversion of a key
+        # to text (any number)
         raise _unreadable_value(text, file, error) from error
     return Document(file=file, data=data, tree=tree)
 

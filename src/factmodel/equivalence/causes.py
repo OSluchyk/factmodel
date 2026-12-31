@@ -1,6 +1,7 @@
-"""Why a query failed, in a form that holds no data: a code, and for the common codes an
+"""Why a query failed, without the text of the engine: a code, and for the common codes an
 explanation of our own (spec/VOCABULARY.md, section 9). The text of an engine can hold a value of
-a table, and that of a driver an address, so no part of either is ever given."""
+a table, and that of a driver an address, so no part of either is ever given. A SQLSTATE
+is given as it is, also one that a function of the database chose."""
 
 import re
 
@@ -72,8 +73,8 @@ def _explanation(code: str, error: BaseException) -> str | None:
 
 
 def cause(raised: BaseException) -> str | None:
-    """``<code>`` or ``<code> (<explanation>)`` of the error of the driver, which SQLAlchemy keeps
-    in ``orig``, or of the raised error when it wraps none. None when the error cannot be read."""
+    """``<code>`` or ``<code> (<explanation>)`` of the error that SQLAlchemy keeps in ``orig``,
+    or of the raised error when it wraps none. None when the error cannot be read."""
     try:
         wrapped = getattr(raised, "orig", None)
         error = wrapped if isinstance(wrapped, BaseException) else raised

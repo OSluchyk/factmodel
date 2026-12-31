@@ -1,4 +1,4 @@
-"""The detail of an item whose query fails names a cause that holds no data: a code, and for the
+"""The detail of an item whose query fails names its cause: a code, and for the
 codes of the table in ``spec/VOCABULARY.md``, section 9, an explanation in fixed words. The text
 of the engine, a value of a table and a part of the address reach neither the detail nor the
 report. The queries run on SQLite, DuckDB and, where ``FACT_PG_DSN`` is set, on PostgreSQL; the
@@ -238,7 +238,7 @@ def test_each_failed_query_names_its_cause(
 
 
 @pytest.mark.parametrize("engine", list(AWAY))
-def test_an_address_that_does_not_answer_is_named_by_its_code_alone(
+def test_an_address_that_does_not_answer_is_named_by_its_code(
     engine: str, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
     url, why = AWAY[engine]
@@ -267,7 +267,7 @@ def test_the_command_writes_the_cause_to_the_report(
 # --- errors made here -------------------------------------------------------------------------
 
 
-class Made(Exception):
+class Made354(Exception):
     """An error with the attributes that a test gives it."""
 
     def __init__(self, text: str = "secret-7 is no number", **attributes: Any) -> None:
@@ -276,18 +276,28 @@ class Made(Exception):
             setattr(self, name, value)
 
 
-class StateRaises(Made):
+class StateRaises(Made354):
     @property
     def sqlstate(self) -> str:
         raise RuntimeError("secret-7")
 
 
-class TextRaises(Made):
+class TextRaises(Made354):
     def __str__(self) -> str:
-        raise RuntimeError("secret-7")
+        raise UnicodeError("secret-7")
 
 
-Odd = type("x|y secret-7", (Made,), {})
+class Outer:
+    class Inner(Made354):
+        pass
+
+
+def _named(name: str) -> BaseException:
+    """An error whose class has this name."""
+    error: BaseException = type(name, (Made354,), {})()
+    return error
+
+
 Detail = Callable[[BaseException], str]
 
 
@@ -303,6 +313,7 @@ def detail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Detail:
 
         monkeypatch.setattr(harness, "engine_of", engine_of)
         result = _run(root, "sqlite://", SQLITE)
+        error.__traceback__ = None  # it keeps the frames of the run until the session ends
         first, second = result.items
         assert (first.outcome, second.outcome) == ("error", "error")
         assert first.detail == second.detail and "secret" not in harness.report(result)
@@ -315,25 +326,33 @@ def detail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Detail:
     ("error", "code"),
     [
         *(
-            (Made(sqlstate=state), "Made")
+            (Made354(sqlstate=state), "Made354")
             for state in ("secret-7", "ab123", "123456", 42883, None, "42883\n", "")
         ),
-        (Made(sqlstate="\uff14\uff12\uff18\uff18\uff13"), "Made"),  # full-width digits
-        (Made(sqlstate="P0001"), "SQLSTATE P0001"),
+        (Made354(sqlstate="\uff14\uff12\uff18\uff18\uff13"), "Made354"),  # full-width digits
+        (Made354(sqlstate="P0001"), "SQLSTATE P0001"),
         (
-            Made("no such table: x", sqlstate="ab123", sqlite_errorname="SQLITE_ERROR"),
+            Made354("no such table: x", sqlstate="ab123", sqlite_errorname="SQLITE_ERROR"),
             f"SQLITE_ERROR ({T})",
         ),
-        (Made(sqlite_errorname="secret_7"), "Made"),
-        (Made(sqlite_errorname="SQLITE_ERROR\n"), "Made"),
-        (Made(sqlite_errorname="SQLITE_BUSY"), "SQLITE_BUSY"),
-        (Odd(), "error"),
-        (Made(orig=None), "Made"),
-        (Made(orig="secret-7"), "Made"),
-        (Made(orig=Made(sqlstate="22012")), "SQLSTATE 22012 (a division by zero)"),
+        (Made354(sqlite_errorname="secret_7"), "Made354"),
+        (Made354(sqlite_errorname="SQLITE_ERROR\n"), "Made354"),
+        (Made354(sqlite_errorname="SQLITE_BUSY"), "SQLITE_BUSY"),
+        (Made354(sqlite_errorname="SQLITE_secret_7"), "Made354"),
+        (Made354(sqlite_errorname="SQLITE_\u00c9"), "Made354"),
+        (_named("x|y secret-7"), "error"),
+        (_named("S\u00fcd"), "error"),
+        (_named("7x"), "error"),
+        (Outer.Inner(), "Inner"),
+        (Made354(orig=None), "Made354"),
+        (Made354(orig="secret-7"), "Made354"),
+        (Made354(orig=Made354(sqlstate="22012")), "SQLSTATE 22012 (a division by zero)"),
         # what the wrapped error is, not what wraps it
-        (Made("no such table: x", orig=Made(sqlite_errorname="SQLITE_ERROR")), "SQLITE_ERROR"),
-        (Made(sqlstate="22012", orig=Made()), "Made"),
+        (
+            Made354("no such table: x", orig=Made354(sqlite_errorname="SQLITE_ERROR")),
+            "SQLITE_ERROR",
+        ),
+        (Made354(sqlstate="22012", orig=Made354()), "Made354"),
     ],
     ids=repr,
 )
@@ -364,11 +383,11 @@ def _made(cell: str) -> tuple[str, BaseException]:
     """The code of a row of the table, and an error that has it."""
     code, *texts = re.findall(r"`([^`]*)`", cell)
     if code.startswith("SQLSTATE "):
-        return code, Made(sqlstate=code.removeprefix("SQLSTATE "))
+        return code, Made354(sqlstate=code.removeprefix("SQLSTATE "))
     if code.startswith("SQLITE_"):
         start, end = [*texts, "", ""][:2]
-        return code, Made(f"{start}secret-7{end}", sqlite_errorname=code)
-    return code, type(code, (Made,), {})()
+        return code, Made354(f"{start}secret-7{end}", sqlite_errorname=code)
+    return code, _named(code)
 
 
 def test_the_table_of_the_specification_is_the_whole_table_of_the_harness() -> None:
@@ -394,5 +413,5 @@ def test_each_row_of_the_specification_is_what_the_harness_prints(
 def test_a_text_of_sqlite_outside_the_patterns_has_no_explanation(
     text: str, detail: Detail
 ) -> None:
-    error = Made(text, sqlite_errorname="SQLITE_ERROR")
+    error = Made354(text, sqlite_errorname="SQLITE_ERROR")
     assert detail(error) == "consumer query failed: SQLITE_ERROR"

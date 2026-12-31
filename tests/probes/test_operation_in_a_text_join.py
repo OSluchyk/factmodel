@@ -52,7 +52,8 @@ JOINED = {
     "beside a range": "item.a || item.n + 1 = target.c AND item.m >= target.id",
     "on the target side": "SUBSTRING(target.c, 1, 1) || target.id - 2 = item.a || item.n",
     "in a function": "UPPER(item.a || item.n + 1) = target.c",
-    # sqlglot writes these functions of one argument for SQLite as the argument
+    "a text join in the operand": "item.a || item.n - 3 + LENGTH(item.a || item.n + 1) = target.c",
+    # sqlglot writes these functions for SQLite as their first argument alone
     "concat of one": "item.a || CONCAT(item.n + 1) = target.c",
     "greatest of one": "item.a || GREATEST(item.n + 1) = target.c",
     "least in greatest": "item.a || GREATEST(LEAST(item.n + 1)) = target.c",
@@ -78,6 +79,11 @@ KEPT: dict[str, tuple[str, str, dict[str, int]]] = {
     "function": (
         "item.a || ABS(item.n + 1) = target.c",
         '"s"."a" || ABS("s"."n" + 1) = "t"."c"',
+        ONE,
+    ),
+    "concat_ws": (
+        "CONCAT_WS('', item.a, item.n + 1) = target.c",
+        """CONCAT_WS('', "s"."a", "s"."n" + 1)""",
         ONE,
     ),
     "greatest in a function": (

@@ -113,10 +113,39 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
+def _parenthesise(node: exp.Expr) -> None:
+    """Put parentheses around a node inside a tree, unless it has them. The node itself moves and
+    not a copy, so what a caller has found inside it is still in the tree."""
+    if node.parent is None or isinstance(node.parent, exp.Paren):
+        return
+    paren = exp.Paren()
+    node.replace(paren)
+    paren.set("this", node)
+
+
+def _parenthesise_matches(tree: exp.Expr) -> None:
+    """For SQLite, keep a ``REGEXP_LIKE`` and each of its arguments one operand.
+
+    sqlglot writes the call as ``x REGEXP p``. SQLite gives REGEXP the rank of ``=``, read from the
+    left, and binds ``||``, arithmetic and ``<`` tighter. What sqlglot writes around the call or in
+    an argument is not looked at: some functions, such as ``CONCAT`` and ``GREATEST``, become an
+    operator or their one argument there. A NOT right before the call gets parentheses too:
+    ``x NOT RLIKE p`` is one operand, and sqlglot writes it as ``NOT x REGEXP p``."""
+    for call in list(tree.find_all(exp.RegexpLike)):
+        for argument in (call.this, call.expression):
+            if not isinstance(argument, exp.Column | exp.Literal | exp.Paren):
+                _parenthesise(argument)
+        _parenthesise(call)
+        outer = call.parent.parent if call.parent else None
+        if isinstance(outer, exp.Not):
+            _parenthesise(outer)
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
     if dialect == "sqlite":
         tree = tree.copy()
         _cast_divided_to_real(tree)
+        _parenthesise_matches(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

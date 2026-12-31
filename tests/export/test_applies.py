@@ -232,7 +232,8 @@ def test_a_default_filter_that_dbt_reads_as_jinja_is_in_no_filter_and_in_a_note(
     assert {n: m["filter"] for n, m in metrics.items() if "filter" in m} == {OTY: CHANGE}
     assert _not_applied(result) == _braces("disclosed", *DEFAULT, OTY)
     # the formula has no filter of its own; its metrics have the notes
-    assert metrics["avg_weekly_wage"]["type"] == "derived"
+    plain = _metrics(dbt.export(load_model(ROOT / "examples" / "qcew"), LAYER))
+    assert metrics["avg_weekly_wage"] == plain["avg_weekly_wage"]
     _parse(result, "qcew", tmp_path)
 
 
@@ -251,6 +252,36 @@ def test_another_default_filter_stays_beside_one_that_dbt_reads_as_jinja(tmp_pat
         OTY: f"({first}) AND ({CHANGE})",
     }
     assert _not_applied(result) == _braces("disclosed", *DEFAULT, OTY)
+    _parse(result, "qcew", tmp_path)
+
+
+def test_each_of_two_default_filters_that_dbt_reads_as_jinja_has_its_notes(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed")["predicate"] = "qtrly.area_fips <> '{{ area }}'"
+        second = {"id": "own", "meaning": "x", "predicate": "qtrly.own_code <> '{% own %}'"}
+        data["concepts"].append(second)
+        entity = next(e for e in data["entities"] if e["entity"] == "qtrly")
+        entity["default_filters"].append("own")
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    assert {n: m["filter"] for n, m in _metrics(result).items() if "filter" in m} == {OTY: CHANGE}
+    names = (*DEFAULT, OTY)
+    assert _not_applied(result) == sorted(_braces("disclosed", *names) + _braces("own", *names))
+    _parse(result, "qcew", tmp_path)
+
+
+@pytest.mark.parametrize("named", ["total_wages", "avg_weekly_wage"])
+def test_a_formula_reads_metrics_that_lost_the_same_default_filter(
+    tmp_path: Path, named: str
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed")["predicate"] = "qtrly.area_fips <> '{{ area }}'"
+        _find(data, "measures", named)["applies"] = "disclosed"
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    # the key repeats a default filter, so it changes no row of a metric
+    assert _metrics(result)["avg_weekly_wage"]["type"] == "derived"
+    assert _not_applied(result) == _braces("disclosed", *{*DEFAULT, OTY, named})
     _parse(result, "qcew", tmp_path)
 
 

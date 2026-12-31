@@ -126,6 +126,8 @@ ONE_OPERAND = (
     exp.Any,
     exp.All,
 )
+# What a comparison is a part of while it is still inside one condition.
+PARTS_OF_A_CONDITION = (exp.And, exp.Or, exp.Not, exp.NullSafeEQ, exp.NullSafeNEQ, exp.Paren)
 
 
 def _parenthesise(node: exp.Expr) -> None:
@@ -142,12 +144,11 @@ def _parenthesise_negated_operands(tree: exp.Expr, chains: bool) -> None:
     The tree of ``x NOT IN (1) < y`` says ``(NOT x IN (1)) < y`` and sqlglot writes
     ``NOT x IN (1) < y``, which every engine reads as ``NOT (x IN (1) < y)``.
 
-    The other operands of that comparison get parentheses too, and so do those of the comparisons
-    it is an operand of or has as one, also behind a NOT: with parentheses around the negated part
-    alone, SQLite reads ``(NOT x IN (1)) = y LIKE z`` as ``((NOT x IN (1)) = y) LIKE z``, a third
-    reading. A function counts, because sqlglot writes some, such as ``XOR``, with operators. For
-    the same reason the whole condition gets them as an argument of a function:
-    ``CONCAT('a', x NOT IN (1) = y)`` is written with ``||`` for SQLite.
+    The NOT in front also held together what follows it, so parentheses around the negated part
+    alone would give a third reading: SQLite reads ``(NOT x IN (1)) = y LIKE z`` as
+    ``((NOT x IN (1)) = y) LIKE z``, and in ``CONCAT('a', x NOT IN (1) = y)``, which is written with
+    ``||``, it would join the text to the negated part. So the other operands get parentheses too,
+    also those of a comparison behind a NOT there, and so does the whole condition around them.
 
     With ``chains``, so does a comparison that is an operand of a comparison. DuckDB and PostgreSQL
     refuse ``a = b = c``, and ``a = NOT x IN (1) = c`` runs there only because the NOT takes the
@@ -163,20 +164,18 @@ def _parenthesise_negated_operands(tree: exp.Expr, chains: bool) -> None:
         while chain:
             comparison = chain.pop()
             for operand in (comparison.this, comparison.expression):
-                inner = operand
-                while isinstance(inner, exp.Not):
-                    inner = inner.this
-                if isinstance(inner, COMPARISONS):
-                    chain.append(inner)
+                behind = operand
+                while isinstance(behind, exp.Not):
+                    behind = behind.this
+                if isinstance(behind, COMPARISONS):
+                    chain.append(behind)
                 if isinstance(operand, COMPARISONS) and not chains:
                     continue
                 if not isinstance(operand, ONE_OPERAND):
                     _parenthesise(operand)
-        while isinstance(top.parent, exp.And | exp.Or | exp.Not | exp.Paren) or (
-            isinstance(top.parent, exp.Binary) and not isinstance(top.parent, exp.Func)
-        ):
+        while isinstance(top.parent, PARTS_OF_A_CONDITION):
             top = top.parent
-        if isinstance(top.parent, exp.Func) and not isinstance(top, exp.Paren):
+        if top.parent is not None and not isinstance(top, exp.Paren):
             _parenthesise(top)
 
 

@@ -97,8 +97,8 @@ NEGATED: dict[str, tuple[str, Any, Any, Any]] = {
         False,
         False,
     ),
-    "after two comparisons and before one": (
-        _select(f"item.off = item.off = {NOT_IN} < item.off"),
+    "two in a chain": (
+        _select(f"item.flag = {NOT_IN} = {NOT_IN} < item.off"),
         0,
         False,
         False,
@@ -116,6 +116,7 @@ NEGATED: dict[str, tuple[str, Any, Any, Any]] = {
         "afalseb",
         "afalseb",
     ),
+    "behind a not in nvl2": (_select(f"NVL2(NOT {NOT_IN} < item.off, 1, 2)"), 1, 1, 1),
     # the neutral dialect compares the quantifier with the negated part, which no engine can do
     "after a quantifier": (
         _select(f"item.j = ANY(SELECT 5) < {NOT_IN}"),
@@ -155,6 +156,18 @@ CONTROLS: dict[str, tuple[str, Any, Any, Any]] = {
         0,
         False,
         False,
+    ),
+    "in a struct": (
+        _select(f"STRUCT_PACK(a := {NOT_IN} = item.flag)"),
+        REFUSED,
+        {"a": True},
+        REFUSED,
+    ),
+    "in a named argument": (
+        _select(f"MAKE_INTERVAL(days => CAST({NOT_IN} = item.flag AS INTEGER)) = INTERVAL '1 day'"),
+        REFUSED,
+        REFUSED,
+        True,
     ),
     "null": (_select("item.n NOT IN (0, 1) < item.off"), None, None, None),
 }

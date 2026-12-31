@@ -616,7 +616,90 @@ def render(probe: Probe, dialect: str) -> str | None:
     if dialect in (probe.unsupported_on_dialect or []):
         return None
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)
+    if probe.dialect in _ORDER_KNOWN:
+        _group_text_joins(tree, probe.dialect)
     return tree.sql(dialect=dialect, identify=True)
+
+
+# the dialects whose order of ``||`` and the bitwise operators was held against the engine; a
+# probe of another dialect is written as sqlglot reads it
+_ORDER_KNOWN = frozenset({"duckdb", "postgres", "sqlite"})
+_BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift)
+_CHAIN = (exp.DPipe, *_BITWISE)
+_OPERATION = (
+    *_CHAIN,
+    exp.BitwiseXor,
+    exp.Add,
+    exp.Sub,
+    exp.Mul,
+    exp.Div,
+    exp.IntDiv,
+    exp.Mod,
+)
+
+
+def _group_text_joins(tree: exp.Expr, dialect: str) -> None:
+    """Write the parentheses of the engine of ``dialect`` into each operation of ``tree`` in which
+    ``&``, ``|``, ``<<`` or ``>>`` stands after ``||`` with none, as in ``a || b & c``: PostgreSQL
+    and SQLite take the text join first there, DuckDB the bitwise operation. Any other operation
+    stays as it is."""
+    after = [node for node in tree.find_all(*_BITWISE) if isinstance(node.this, exp.DPipe)]
+    if dialect == "duckdb":
+        for node in after:
+            _bitwise_first(node)
+    for node in after:
+        top: exp.Expr = node
+        while isinstance(top.parent, _OPERATION):
+            top = top.parent
+        for part in list(top.walk(prune=lambda n: not isinstance(n, _OPERATION))):
+            if isinstance(part, _OPERATION):
+                _parenthesise_operands(part)
+
+
+def _bitwise_first(node: exp.Expr) -> None:
+    """Group the operators around ``node`` as DuckDB does. sqlglot reads ``||`` and the bitwise
+    operators from the left, and DuckDB binds the bitwise ones tighter."""
+    if not isinstance(node.this, exp.DPipe):  # grouped with an operator before it
+        return
+    top = node
+    while isinstance(top.parent, _CHAIN) and top.arg_key == "this":
+        top = top.parent
+    operators = []
+    first: exp.Expr = top
+    while isinstance(first, _CHAIN):
+        operators.append(first)
+        first = first.this
+    place = exp.Placeholder()
+    top.replace(place)
+    join: exp.Expr | None = None  # the last ``||``, which still waits for its right operand
+    operand = first
+    for operator in reversed(operators):
+        if isinstance(operator, exp.DPipe):
+            operator.set("this", _joined(join, operand))
+            join, operand = operator, operator.expression
+        else:
+            operator.set("this", operand)
+            operand = operator
+    place.replace(_joined(join, operand))
+
+
+def _joined(join: exp.Expr | None, operand: exp.Expr) -> exp.Expr:
+    if join is None:
+        return operand
+    join.set("expression", operand)
+    return join
+
+
+def _parenthesise_operands(operation: exp.Expr) -> None:
+    """Put parentheses around each operand that is an operation, but for the first one of a chain
+    of one operator (``a || b || c``)."""
+    for key in ("this", "expression"):
+        operand = operation.args[key]
+        in_chain = key == "this" and type(operand) is type(operation)
+        if isinstance(operand, _OPERATION) and not in_chain:
+            paren = exp.Paren()
+            operand.replace(paren)
+            paren.set("this", operand)
 
 
 FINGERPRINT_PREFIX = "sha256:"

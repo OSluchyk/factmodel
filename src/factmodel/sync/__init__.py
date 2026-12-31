@@ -14,6 +14,7 @@ from typing import Any
 from ruamel.yaml import YAML
 
 from factmodel.core.drafts import to_facts
+from factmodel.io.yaml_write import TextEmitter
 from factmodel.model.loader import inspect_model
 from factmodel.model.types import Finding, Snapshot, Trigger
 from factmodel.repo import check_snapshot_name, read_snapshot, snapshot_files
@@ -47,6 +48,7 @@ def _write(path: Path, text: str, written: list[Path]) -> None:
 
 def _dump(doc: Any) -> str:
     yaml = YAML(typ="safe", pure=True)
+    yaml.Emitter = TextEmitter
     yaml.default_flow_style = False
     yaml.sort_base_mapping_type_on_output = False  # type: ignore[assignment]
     buf = io.StringIO()

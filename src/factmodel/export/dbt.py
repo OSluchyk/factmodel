@@ -1400,9 +1400,10 @@ def _held(layer: Layer, measure: Measure) -> tuple[list[str], list[str]]:
 
 
 def _lost_filter(layer: Layer, measure: Measure, out: Export) -> str | None:
-    """Why the measure has no metric: a filter it applies has no sure form. Without the filter the
-    metric would count other rows. The filter gets a note of its own."""
-    lost = list(dict.fromkeys(_absent(layer, measure)))
+    """Why the measure has no metric: a filter it applies has no sure form, or is no concept of
+    the layer. Without the filter the metric would count other rows. The filter gets a note of its
+    own; ``_export`` writes that of a filter that is no concept."""
+    lost = _absent(layer, measure)
     for cid, predicate in _applied(layer, measure):
         try:
             _condition(predicate)
@@ -1489,7 +1490,12 @@ def _no_measure(node: exp.Expr, entity: Entity) -> str:
 
 
 def _over_metrics(
-    entity: Entity, layer: Layer, measure: Measure, tree: exp.Expr, written: dict[str, str]
+    entity: Entity,
+    layer: Layer,
+    measure: Measure,
+    tree: exp.Expr,
+    written: dict[str, str],
+    out: Export,
 ) -> tuple[str, list[str]]:
     """A formula with each aggregate replaced by the metric that computes it, and those metrics.
     A metric computes an aggregate when its measure has the entity of the formula's grain, the
@@ -1518,13 +1524,11 @@ def _over_metrics(
         same = known.get(_call(node), [])
         if not same:
             raise _Refused(_no_measure(node, entity))
-        # `_lost_filter` stopped a formula with an absent filter, so one here keeps other rows
-        whole = [other for other in same if not _absent(layer, other)]
-        by_filter = [other for other in whole if _predicates(layer, other) == filters]
+        by_filter = [other for other in same if _predicates(layer, other) == filters]
         if not by_filter:
             # a condition that dbt reads as Jinja is in no filter, so it parts no rows here
             held = _held(layer, measure)[0]
-            alike = [other for other in whole if _held(layer, other)[0] == held]
+            alike = [other for other in same if _held(layer, other)[0] == held]
             near = (alike or same)[-1]
             differs = "does not match the formula" if alike else "keeps other rows"
             included = (near.suppressed == "include", measure.suppressed == "include")
@@ -1534,7 +1538,12 @@ def _over_metrics(
                 f"the measure of {aggregate} {differs}, because its {key} is another; "
                 f"add one with the {wanted} of the formula"
             )
-        same = by_filter
+        same = [other for other in by_filter if not _absent(layer, other)] or by_filter
+        if _absent(layer, same[-1]):
+            raise _Refused(
+                f"measure {same[-1].id}, which gives {aggregate}, is not exported: "
+                f"{_lost_filter(layer, same[-1], out)}"
+            )
         if same[-1].id not in written:
             raise _Refused(
                 f"measure {same[-1].id}, which gives {aggregate}, is not exported; the note on its "
@@ -1591,7 +1600,7 @@ def _derived(
             if why := _no_text(tree) or _lost_filter(layer, measure, out):
                 raise _Refused(why)
             entity = model.entities[measure.grain.entity]
-            formula, metrics = _over_metrics(entity, layer, measure, tree, written)
+            formula, metrics = _over_metrics(entity, layer, measure, tree, written, out)
         except _Refused as refused:
             out.warnings.append(f"measure {measure.id}: a formula, not exported: {refused}")
             continue

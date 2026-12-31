@@ -104,6 +104,20 @@ def test_where_no_metric_needs_it_the_file_stays_and_one_note_names_it(
     assert result.warnings == sorted([*clean.warnings, NOTE])
 
 
+def test_each_missing_filter_has_one_note_also_when_two_entities_name_it(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _with("qtrly", ["nope", "nada"])(data)
+        _with("annual", ["nope"])(data)
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYERS["qcew"])
+    assert [w for w in result.warnings if "no concept of the layer" in w] == [
+        NOTE.replace("nope", "nada"),
+        NOTE,
+    ]
+    lost = "it applies nope and nada, which are not exported as a filter"
+    assert f"metric total_wages: not exported: {lost}" in result.warnings
+
+
 def test_a_measure_that_names_the_missing_filter_under_applies_too_is_left_out(
     tmp_path: Path,
 ) -> None:
@@ -148,7 +162,10 @@ def test_a_formula_that_keeps_every_row_reads_no_metric_that_needs_the_filter(
     else:
         assert "avg_weekly_wage" not in metrics
         (note,) = notes
-        assert "keeps other rows, because its suppressed is another" in note
+        assert note == (
+            "measure avg_weekly_wage: a formula, not exported: measure total_wages, which gives "
+            f"SUM(qtrly.total_qtrly_wages), is {LOST}"
+        )
 
 
 def test_the_command_writes_the_file_and_the_notes(tmp_path: Path) -> None:

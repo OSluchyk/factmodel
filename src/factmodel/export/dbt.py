@@ -1491,11 +1491,13 @@ def _over_metrics(
             raise _Refused(_no_measure(node, entity))
         by_filter = [other for other in same if _predicates(layer, other) == filters]
         if not by_filter:
-            included = (same[-1].suppressed == "include", measure.suppressed == "include")
-            key = "applies" if included[0] == included[1] else "suppressed"
             # a condition that dbt reads as Jinja is in no filter, so it parts no rows here
-            alike = _held(layer, same[-1])[0] == _held(layer, measure)[0]
+            held = _held(layer, measure)[0]
+            alike = [other for other in same if _held(layer, other)[0] == held]
+            near = (alike or same)[-1]
             differs = "does not match the formula" if alike else "keeps other rows"
+            included = (near.suppressed == "include", measure.suppressed == "include")
+            key = "applies" if included[0] == included[1] else "suppressed"
             raise _Refused(
                 f"the measure of {aggregate} {differs}, because its {key} is another; "
                 f"add one with the {key} of the formula"

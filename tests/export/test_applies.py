@@ -317,7 +317,33 @@ def test_braces_beside_a_division_with_no_sure_form_are_named_only_under_applies
     # named under `applies`, the predicate is not applied, and the note says so
     named = ("total_wages", "employment_avg", "avg_weekly_wage")
     assert not any("filter" in metrics[name] for name in named)
-    assert set(_braces("disclosed", *named)) <= set(result.warnings)
+    assert [w for w in result.warnings if "its braces" in w] == _braces("disclosed", *named)
+
+
+def test_the_reason_of_a_formula_speaks_of_the_measure_that_keeps_the_same_rows(
+    tmp_path: Path,
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed")["predicate"] = "qtrly.area_fips <> '{{ area }}'"
+        wages = _find(data, "measures", "total_wages")
+        data["measures"].append(wages | {"id": "first_wages", "applies": "disclosed_oty"})
+        wages["applies"] = "disclosed"
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    (why,) = [w for w in result.warnings if "a formula, not exported" in w]
+    assert "does not match the formula, because its applies is another" in why
+
+
+def test_a_measure_under_a_division_with_no_sure_form_keeps_other_rows(tmp_path: Path) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed_oty")["predicate"] = (
+            "ROUND(qtrly.own_code / qtrly.qtr, 2) > 1"
+        )
+        _find(data, "measures", "total_wages")["applies"] = "disclosed_oty"
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    (why,) = [w for w in result.warnings if "a formula, not exported" in w]
+    assert "keeps other rows, because its applies is another" in why
 
 
 def test_a_formula_with_a_note_still_reads_measures_that_keep_every_row(tmp_path: Path) -> None:

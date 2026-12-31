@@ -44,14 +44,14 @@ engine but BigQuery, whose flavour does not read that view: the target columns a
 constraint of that name on that table, compared by its exact name. A unique key and a foreign key
 of one name on one table are not told apart. A foreign key may have such a row and one that names
 no table, as in a folder with the rows of an old and a new export: the table is the one that is
-named. When two tables of the schema have a foreign key of that name, both are held
-only if the row that names no table reads as the same table.
+named. When two tables of the schema have a foreign key of that name, both are held only
+if the row that names no table reads as the same table.
 
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
-found, or not found on the table that its row names, a key whose row has a null for the name of its
-target, and every key of a name whose rows in one schema have two targets (the read does not
-tell which target belongs to which table, so none is held).
+found, or not found on the table that its row names or without a name there, a key whose row has a
+null for the name of its target, and every key of a name whose rows in one schema have two targets
+(the read does not tell which target belongs to which table, so none is held).
 
 A column whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left
 out, with every key that uses it on either side, and listed under ``extensions.read_in_part`` as
@@ -300,20 +300,21 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
         )
         references.setdefault(str(r["constraint_name"]), []).append(reference)
 
-    def target_of(schema: str | None, name: str) -> list[dict[str, Any]]:
-        """The columns a foreign key points at; empty when its rows name no target or two."""
+    def target_of(schema: str | None, name: str) -> tuple[list[dict[str, Any]], bool]:
+        """The columns a foreign key points at, and whether a row names their table; no columns
+        when its rows name no target or two."""
         every = references.get(name, [])
         mine = [r for r in every if r.schema == schema] if schema is not None else []
         # a row without a schema counts beside those of the schema when it names its table
         mine = [*mine, *(r for r in every if r.schema is None and r.table)] if mine else every
         keys, tables = {r.key for r in mine}, {r.table for r in mine if r.table}
         if len(keys) != 1 or len(tables) > 1:
-            return []
+            return [], False
         target = columns(*keys.pop())
         if not tables or not target:
-            return target
-        named = tables.pop()
-        if any(r.table is None for r in mine) and _schema(target[0], "table_name") != named:
+            return target, False
+        table_name = tables.pop()
+        if any(r.table is None for r in mine) and _schema(target[0], "table_name") != table_name:
             # the row that names no table may be that of another table with a key of this name
             owners = {
                 c.get("table_name")
@@ -323,8 +324,8 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
                 and _schema(c, "constraint_schema", "table_schema") == schema
             }
             if len(owners) > 1:
-                return []
-        return [u for u in target if _schema(u, "table_name") == named]
+                return [], False
+        return [u for u in target if u.get("table_name") == table_name], True
 
     out = []
     for c in rows.get("TABLE_CONSTRAINTS", []):
@@ -343,7 +344,7 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
         }
         if kind == "foreign_key":
             name = str(c["constraint_name"])
-            target = target_of(schema, name)
+            target, named = target_of(schema, name)
             if not target:
                 continue
             positions = [_int(u.get("position_in_unique_constraint")) for u in cols]
@@ -351,8 +352,8 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
                 ref_fields = [target[p - 1].get("column_name") for p in positions if p is not None]
             else:
                 ref_fields = [t.get("column_name") for t in target]
-            if None in ref_fields:
-                continue  # the export does not say which column the key points at
+            if named and not all(isinstance(field, str) for field in ref_fields):
+                continue  # the row names the table, and the export does not name the column
             item["references"] = {"object": target[0]["table_name"], "fields": ref_fields}
         item["enforced"] = enforced
         out.append(item)

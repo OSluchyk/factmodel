@@ -203,6 +203,39 @@ def test_a_unique_key_with_the_name_of_a_foreign_key_is_no_second_foreign_key(
     assert _read(_write(tmp_path, rows)) == TO_P
 
 
+def test_a_foreign_key_of_another_schema_is_no_second_foreign_key() -> None:
+    def key(schema: str, table: str, name: str, kind: str, column: str) -> dict[str, Any]:
+        where = {"table_schema": schema, "table_name": table, "constraint_name": name}
+        return {**where, "constraint_type": kind, "column_name": column}
+
+    keys = [
+        key("shop", "q", "PRIMARY", PK, "z"),
+        key("shop", "p", "PRIMARY", PK, "id"),
+        key("shop", "o", "fk", FK, "p_id"),
+        key("shop2", "o2", "fk", FK, "p_id"),
+    ]
+    row = {"constraint_schema": "shop", "constraint_name": "fk"}
+    row |= {"unique_constraint_schema": "shop", "unique_constraint_name": "PRIMARY"}
+    rows = {
+        "TABLE_CONSTRAINTS": keys,
+        "KEY_COLUMN_USAGE": keys,
+        "REFERENTIAL_CONSTRAINTS": [{**row, "referenced_table_name": "p"}, row],
+    }
+    (held,) = standard_constraints("o", rows, True)
+    assert held["references"] == {"object": "p", "fields": ["id"]}
+
+
+@pytest.mark.parametrize("field", ["COLUMN_NAME", "TABLE_NAME"])
+def test_a_number_in_the_row_of_a_named_target_does_not_stop_the_read(
+    tmp_path: Path, field: str
+) -> None:
+    tables: Tables = {**Q, "7": [("PRIMARY", PK, ["id"])], "o": [("fk", FK, ["p_id"])]}
+    rows = _rows(tables, [("fk", "shop", "PRIMARY", "7")])
+    rows["TABLE_CONSTRAINTS"] = [r for r in rows["TABLE_CONSTRAINTS"] if r["CONSTRAINT_TYPE"] == FK]
+    rows["KEY_COLUMN_USAGE"][1][field] = 7
+    assert _read(_write(tmp_path, rows)) == LOST
+
+
 @pytest.mark.parametrize("absent", [True, False])
 @pytest.mark.parametrize("position", [1, None])
 def test_a_target_row_without_its_column_does_not_stop_the_read(

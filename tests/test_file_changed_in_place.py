@@ -385,6 +385,19 @@ def test_a_number_and_a_null_beside_a_text_with_quotes_stay_as_they_are() -> Non
     assert _written(in_place(), source) == source
 
 
+@pytest.mark.parametrize("before", [0, 6, 60])
+@pytest.mark.parametrize("quotes", [False, True])
+def test_only_the_text_that_does_not_read_gets_quotes(before: int, quotes: bool) -> None:
+    """YAML gives no node of a list in brackets that does not read, so nothing says which text
+    is the cause."""
+    texts = [f"t{n}" for n in range(before)]
+    listed = f"- [{', '.join([*texts, chr(34) + '? ' + chr(39) + 'a' + chr(34), 'b', '5'])}]\n"
+    mapped = "- {" + "".join(f"{t}: 1, " for t in texts) + 'k: "? \'a", n: b}\n'
+    source = "- 'a b'\n" + listed + mapped + "- c d\n"
+    written = _written(in_place(quotes), source)
+    assert written == (source if quotes else source.replace("'a b'", "a b"))
+
+
 def test_a_text_after_a_time_at_the_break_comes_back_too() -> None:
     source = f'k: [{"a" * 4070}, 2026-10-23  10:00:00, b]\nn: "Rows\\Nread here."\nm: 2026-10-23\n'
     written = _written(in_place(), source)
@@ -399,6 +412,8 @@ def test_a_file_with_many_places_that_do_not_read_is_repaired(count: int) -> Non
     written = _written(yaml, source)
     assert loads(written).data == loads(source).data
     assert loads(_written(yaml, source)).data == loads(source).data
+    if count == 2:
+        assert written == source  # no other text gets quotes
 
 
 def test_a_comment_that_yaml_reads_as_more_stays_as_it_was_written() -> None:

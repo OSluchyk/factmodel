@@ -4,13 +4,15 @@ and the reader and writer of a file that it changes in place."""
 import io
 import re
 import sys
+from bisect import bisect_left
 from collections import deque
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from ruamel.yaml import YAML
 from ruamel.yaml.constructor import RoundTripConstructor
 from ruamel.yaml.emitter import Emitter, RoundTripEmitter
-from ruamel.yaml.error import MarkedYAMLError, YAMLError
+from ruamel.yaml.error import YAMLError
 from ruamel.yaml.events import CollectionEndEvent, Event, NodeEvent, ScalarEvent
 from ruamel.yaml.nodes import ScalarNode
 from ruamel.yaml.representer import RoundTripRepresenter
@@ -108,8 +110,7 @@ TIMESTAMP = "tag:yaml.org,2002:timestamp"
 _BLOCK = ("|", ">")
 # what YAML holds only as an escape, and a text in | or > has none; a raw \r reads as a line end
 _ESCAPED = re.compile("[^\t\n\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
-TRIES = 5  # times to quote texts next to a place that does not read, before it is left
-ROUNDS = 20  # times to read a file again, before all its texts are quoted at once
+ROUNDS = 30  # times to look for the texts to quote, before all from the last place on are quoted
 
 
 class _AsWritten(str):
@@ -159,19 +160,26 @@ def _node(event: Event) -> tuple[str, str] | None:
     return None
 
 
-def _nodes(text: str) -> tuple[list[tuple[str, str]], int]:
-    """The nodes of a YAML text, up to the character where it does not read, and that place."""
+def _nodes(text: str) -> list[tuple[str, str]]:
+    """The nodes of a YAML text, up to the place where it does not read."""
     nodes = []
     try:
         for event in YAML(typ="rt", pure=True).parse(io.StringIO(text)):
             if (node := _node(event)) is not None:
                 nodes.append(node)
-    except MarkedYAMLError as error:
-        mark = error.problem_mark or error.context_mark
-        return nodes, mark.index if mark else 0
     except YAMLError:
-        return nodes, 0
-    return nodes, len(text)
+        pass
+    return nodes
+
+
+def _kinds(nodes: list[tuple[str, str]]) -> list[str]:
+    return [kind for kind, _ in nodes]
+
+
+def _right(read: list[tuple[str, str]], best: list[tuple[str, str]]) -> int:
+    """How many nodes are right before the first that is not."""
+    pairs = enumerate(zip(read, best, strict=False))
+    return next((at for at, (a, b) in pairs if a != b), min(len(read), len(best)))
 
 
 class _InPlaceEmitter(RoundTripEmitter):
@@ -181,12 +189,11 @@ class _InPlaceEmitter(RoundTripEmitter):
 
     def __init__(self, *arguments: Any, **options: Any) -> None:
         super().__init__(*arguments, **options)
-        # of each scalar still to be written: its place among the nodes, whether it is a text, and,
-        # where it is to be quoted, the comment beside its | or >
-        self.waiting: deque[tuple[int, bool, str | None]] = deque()
+        # of each scalar still to be written, if it gets quotes: the comment beside its | or >
+        self.waiting: deque[str | None] = deque()
         self.beside: str | None = None  # the last of these, of the scalar that is written now
         self.dumper.nodes = []
-        self.dumper.starts = {}
+        self.dumper.texts = []
 
     def emit(self, event: Any) -> None:
         node = _node(event)
@@ -195,12 +202,12 @@ class _InPlaceEmitter(RoundTripEmitter):
             self.dumper.nodes.append(node)
             if isinstance(event, ScalarEvent):
                 # no number and no null; FactModel reads a date or time as text
-                is_text = event.implicit[1] or not event.implicit[0] or event.tag == TIMESTAMP
+                if event.implicit[1] or not event.implicit[0] or event.tag == TIMESTAMP:
+                    self.dumper.texts.append(place)
                 # a new value takes the | or > of the text that it replaces
                 lost = event.style in _BLOCK and _ESCAPED.search(node[1])
                 quote = lost or place in self.dumper.quoted
-                beside = self._quote(event, node[1]) if quote else None
-                self.waiting.append((place, is_text, beside))
+                self.waiting.append(self._quote(event, node[1]) if quote else None)
         super().emit(event)
 
     def _quote(self, event: Any, text: str) -> str:
@@ -218,9 +225,7 @@ class _InPlaceEmitter(RoundTripEmitter):
         return beside
 
     def process_scalar(self) -> None:
-        place, is_text, self.beside = self.waiting.popleft()  # written in the order they came in
-        if is_text:
-            self.dumper.starts[place] = self.stream.tell()
+        self.beside = self.waiting.popleft()  # written in the order they came in
         super().process_scalar()
 
     def write_double_quoted(self, text: Any, split: Any = True) -> None:
@@ -245,9 +250,9 @@ class InPlaceYAML(YAML):
     ruamel.yaml writes some texts in a form that YAML does not read as the text. So the written
     file is read again, node by node. Where every node reads back, the file is what ruamel.yaml
     writes, and a new value in place of a text in | or > keeps that form where the form can hold
-    it. Else the texts that read back changed, and those next to a place that does not read,
-    are written in double quotes on one line, with escapes, and the file is read again. After
-    ``ROUNDS`` readings every text is. A place that quotes do not repair, such as a raw U+0085 in
+    it. Else the texts that do not read back are written in double quotes on one line, with
+    escapes. The file with all its texts in quotes shows what quotes can repair, and ``_repair``
+    looks for the texts that need them. A place that quotes do not repair, such as a raw U+0085 in
     a comment, stays as ruamel.yaml writes it, and so can the texts after it."""
 
     def __init__(self, preserve_quotes: bool) -> None:
@@ -260,50 +265,62 @@ class InPlaceYAML(YAML):
         self.quoted: set[int] = set()
         self.repairs = False  # whether the first writing did not read back
         self.nodes: list[tuple[str, str]] = []
-        self.starts: dict[int, int] = {}  # place of a text among the nodes: where it is written
+        self.texts: list[int] = []  # the places of the texts among the nodes
 
     def dump(self, data: Any, stream: Any = None, *, transform: Any = None) -> None:
-        def write() -> str:
+        def write(quoted: Iterable[int]) -> str:
+            self.quoted = set(quoted)
             buf = io.StringIO()
             super(InPlaceYAML, self).dump(data, buf, transform=transform)
             return buf.getvalue()
 
-        self.quoted, self.repairs = set(), False
-        written = write()
-        if _nodes(written)[0] != self.nodes:
+        self.repairs = False
+        written = write(())
+        if _nodes(written) != self.nodes:
             self.repairs = True
-            written = write()
-        best, most, tries, rounds = self.quoted, (False, -1), 0, 0
-        while (found := _nodes(written))[0] != self.nodes:
-            read, end = found
-            pairs = list(zip(self.nodes, read, strict=False))
-            right = next((at for at, (a, b) in enumerate(pairs) if a != b), len(pairs))
-            whole = [kind for kind, _ in self.nodes] == [kind for kind, _ in read]
-            reached = whole, sum(a == b for a, b in pairs) if whole else right
-            if reached > most:
-                best, most, tries = self.quoted, reached, 0
-            tries, rounds = tries + 1, rounds + 1
-            wrong = self._wrong(pairs, right, end, whole) if rounds < ROUNDS else set(self.starts)
-            wrong -= self.quoted
-            if not wrong or tries > TRIES:  # no text is the cause: a comment, for example
-                self.quoted = best
-                written = write()
-                break
-            self.quoted = self.quoted | wrong
-            written = write()
+            written = self._repair(write)
         stream.write(written)
 
-    def _wrong(self, pairs: list[Any], right: int, end: int, whole: bool) -> set[int]:
-        """The places of the texts to write in quotes: each that reads back changed, or, where the
-        file did not come back ``whole``, with other nodes after the first ``right``, the nearest
-        text on each side of that place and the last one before the character ``end``, where the
-        file stopped to read."""
-        if whole:
-            return {at for at, (a, b) in enumerate(pairs) if a != b and at in self.starts}
-        before = [at for at in self.starts if at < right]
-        after = [at for at in self.starts if at >= right and at not in self.quoted]
-        reached = [at for at, start in self.starts.items() if start < end]
-        return {*before[-1:], *after[:1], *reached[-1:]}
+    def _repair(self, write: Callable[[Iterable[int]], str]) -> str:
+        """The file with quotes on the texts that need them, so that it reads as with quotes on
+        every text. A text that reads back changed gets quotes. Where the file has other nodes
+        from some place on, the cause is the first text whose quotes, together with those of the
+        texts between the place and it, let the file read right further than that place."""
+        best = _nodes(write(self.texts))  # as ``self.nodes``, if quotes repair every place
+        aligned = _kinds(best) == _kinds(self.nodes[: len(best)])
+        needed: set[int] = set()
+        read, rounds, start = _nodes(write(needed)), 0, 0
+        while read != best and rounds < ROUNDS:
+            if aligned and _kinds(read) == _kinds(best):
+                needed.update(
+                    at for at, (a, b) in enumerate(zip(read, best, strict=True)) if a != b
+                )
+                read, rounds = _nodes(write(needed)), rounds + 1
+                continue
+            right = _right(read, best)
+            start = max(bisect_left(self.texts, right) - 1, 0)
+            near = self.texts[start:]
+            if near[0] < right:  # the text before the place is the less likely cause
+                near[:2] = reversed(near[:2])
+            near = [at for at in near if at not in needed]
+            low, high, size = 0, len(near) + 1, 1  # the cause is in near[low:high]
+            while high - low > 1 and size <= len(near) and rounds < ROUNDS:
+                tried = _nodes(write(needed.union(near[:size])))
+                rounds += 1
+                if tried == best or _right(tried, best) > right:
+                    high, read = size, tried
+                else:
+                    low = size
+                size = (low + high) // 2 if high <= len(near) else min(2 * size, len(near))
+                if size == low:
+                    break
+            if high > len(near):
+                break
+            needed.add(near[high - 1])
+            if high > 1:
+                read, rounds = _nodes(write(needed)), rounds + 1
+        written = write(needed if read == best else needed.union(self.texts[start:]))
+        return written if _nodes(written) == best else write(self.texts)
 
 
 def in_place(preserve_quotes: bool = False) -> InPlaceYAML:

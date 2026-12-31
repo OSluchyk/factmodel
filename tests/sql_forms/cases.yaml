@@ -174,6 +174,18 @@
   result: {sqlite: "'abc3'", postgres: "'abc3'", duckdb: "'abc3'"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
 
+- name: text-joined-to-a-product-with-greatest-of-one
+  kind: query
+  about: >-
+    A text joined to a product with GREATEST of one argument; the argument that is written alone for
+    SQLite is a sum, and the product took only its last part.
+  sql: >-
+    SELECT COUNT(*)
+    FROM (SELECT 'abc' AS s, 2 AS i) AS q
+    WHERE q.s || GREATEST(q.i + 1) * 2 = 'abc6'
+  result: {sqlite: "1", postgres: "1", duckdb: "1"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
 - name: literal-that-looks-like-a-field
   kind: query
   about: "A quoted text that looks like a qualified field; it was rewritten as if it were one."

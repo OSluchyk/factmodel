@@ -132,41 +132,56 @@ LOOSER_THAN_JOIN_ON_SQLITE = (
 )
 
 
-def _as_written_for_sqlite(node: exp.Expr) -> exp.Expr:
-    """The argument of a function with one argument that sqlglot writes for SQLite as that argument
-    alone, such as ``CONCAT``, ``GREATEST`` or ``LEAST``; any other expression as it is."""
+def _joined(node: exp.Expr) -> list[exp.Expr]:
+    """The operands of a text join: ``||``, or ``CONCAT`` of two or more arguments, which sqlglot
+    writes as ``||`` for SQLite. ``CONCAT_WS``, for sqlglot a kind of ``CONCAT``, has no ``||``."""
+    if isinstance(node, exp.DPipe):
+        return [node.this, node.expression]
+    if isinstance(node, exp.Concat) and not isinstance(node, exp.ConcatWs):
+        return node.expressions if len(node.expressions) > 1 else []
+    return []
 
-    def text(part: exp.Expr) -> str:
-        return part.sql(dialect="sqlite", comments=False, unsupported_level=ErrorLevel.IGNORE)
 
-    while isinstance(node, exp.Func):
-        arguments = list(node.iter_expressions())
-        if len(arguments) != 1 or text(node) != text(arguments[0]):
-            break
-        node = arguments[0]
-    return node
+def _stands_beside_a_join(node: exp.Expr) -> bool:
+    """Whether the select item or the clause that holds this expression has a text join too."""
+    while node.parent is not None and not isinstance(node.parent, exp.Query):
+        node = node.parent
+    return any(_joined(join) for join in node.find_all(exp.DPipe, exp.Concat))
+
+
+def _parenthesise(node: exp.Expr) -> None:
+    # not exp.paren: it copies the node, and what is still to be done inside it would be lost
+    paren = exp.Paren()
+    node.replace(paren)
+    paren.set("this", node)
 
 
 def _parenthesise_joined_operations(tree: exp.Expr) -> None:
     """For SQLite, put parentheses around an operation that is an operand of a text join.
 
-    A text join is ``||``, or ``CONCAT`` of two or more arguments, which sqlglot writes as ``||``
-    for SQLite. The tree says ``a || (b + 1)`` and sqlglot writes ``a || b + 1``, which SQLite reads
-    as ``(a || b) + 1``. ``CONCAT_WS``, for sqlglot a kind of ``CONCAT``, has no ``||`` there."""
+    The tree says ``a || (b + 1)`` and sqlglot writes ``a || b + 1``, which SQLite reads as
+    ``(a || b) + 1``. sqlglot also writes some calls as their first argument alone, such as
+    ``GREATEST(b + 1)``. In an expression with a text join that argument gets parentheses first:
+    else ``a || GREATEST(b + 1) * 2`` is right about the join and wrong about the product."""
+
+    def text(node: exp.Expr) -> str:
+        return node.sql(dialect="sqlite", comments=False, unsupported_level=ErrorLevel.IGNORE)
+
+    for call in list(tree.find_all(exp.Func, exp.IgnoreNulls, exp.RespectNulls)):
+        argument = next(call.iter_expressions(), None)
+        if (
+            argument is not None
+            and (isinstance(argument, exp.Binary | exp.Predicate | exp.Not) or _joined(argument))
+            and _stands_beside_a_join(call)
+            and text(call) == text(argument)
+        ):
+            _parenthesise(argument)
     for join in list(tree.find_all(exp.DPipe, exp.Concat)):
-        if isinstance(join, exp.ConcatWs):
-            continue
-        operands = (
-            join.expressions if isinstance(join, exp.Concat) else [join.this, join.expression]
-        )
-        if len(operands) < 2:
-            continue
-        for operand in operands:
-            if isinstance(_as_written_for_sqlite(operand), LOOSER_THAN_JOIN_ON_SQLITE):
-                # the operand itself and not a copy: a join inside it is still to come
-                paren = exp.Paren()
-                operand.replace(paren)
-                paren.set("this", operand)
+        for operand in _joined(join):
+            if isinstance(operand, LOOSER_THAN_JOIN_ON_SQLITE):
+                _parenthesise(operand)
+        if _joined(join) and isinstance(join.parent, exp.Neg | exp.BitwiseNot):
+            _parenthesise(join)  # -CONCAT(a, b): a sign binds tighter than the join
 
 
 def render(tree: exp.Expr, dialect: str) -> str:

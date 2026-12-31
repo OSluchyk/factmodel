@@ -198,9 +198,9 @@ class InPlaceYAML(YAML):
     ruamel.yaml writes some texts in a form that YAML does not read as the text. So the written
     file is read again, node by node. Where every node reads back, the file is what ruamel.yaml
     writes. Else the texts that read back changed, and those next to a place that does not read,
-    are written in double quotes on one line, with escapes, and the file is read again. A place
-    that quotes do not repair, such as a raw U+0085 in a comment, stays as ruamel.yaml writes it,
-    and so do the texts after it."""
+    are written in double quotes on one line, with escapes, and the file is read again. After
+    ``ROUNDS`` readings every text is. A place that quotes do not repair, such as a raw U+0085 in
+    a comment, stays as ruamel.yaml writes it, and so can the texts after it."""
 
     def __init__(self, preserve_quotes: bool) -> None:
         super().__init__(typ="rt", pure=True)

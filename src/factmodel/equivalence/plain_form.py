@@ -5,14 +5,14 @@ that the list does not name raises ``NotListed``, however harmless it looks, and
 keeps the result it has without this module. So a new form is taken in only on purpose.
 """
 
-from collections.abc import Callable, Iterable, Iterator
+import re
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any
 
-import sqlglot
 from sqlglot import exp
 
 from factmodel.equivalence import constants
+from factmodel.equivalence.plain_words import Words
 from factmodel.equivalence.unmet import conjuncts
 
 Field = tuple[str, str]  # (entity, field in lower case): no table is read twice
@@ -21,8 +21,12 @@ Columns = dict[str, Field | None]  # name -> what it is; None for a name that me
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 _ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod)
 _AGGREGATES = (exp.Count, exp.Sum, exp.Avg, exp.Min, exp.Max)
-# operators the parser reads as one of the list
-_OTHER_WORDS = {"==", "~~", "!~~", "ALL", "NOTNULL", "ISNULL"}
+# a unit in a call, which the parser reads as a column: DATEADD(month, -1, GETDATE())
+_UNITS = {
+    *("year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond"),
+    *("microsecond", "nanosecond", "isoyear", "isoweek", "dayofyear", "dayofweek", "weekday"),
+    *("yy", "yyyy", "qq", "q", "mm", "m", "ww", "wk", "dd", "d", "dy", "hh", "mi", "ss", "ms"),
+}
 
 
 class NotListed(Exception):
@@ -116,6 +120,7 @@ class DistinctSum:
     plain: exp.Expr
     argument: exp.Expr
     ordered: bool
+    nulls_placed: bool  # by NULLS FIRST or NULLS LAST, other than the engine places them
 
 
 def distinct_sum(node: exp.Expr) -> DistinctSum | None:
@@ -148,7 +153,9 @@ def distinct_sum(node: exp.Expr) -> DistinctSum | None:
         plain.set("expressions", [argument.copy()])
     else:
         plain.set("this", argument.copy())
-    return DistinctSum(plain, argument, order is not None)
+    by_ = order.expressions[0].args if order is not None else {}
+    placed = order is not None and bool(by_.get("desc")) == bool(by_.get("nulls_first"))
+    return DistinctSum(plain, argument, order is not None, placed)
 
 
 def order_of(node: exp.Expr) -> exp.Expr | None:
@@ -163,12 +170,15 @@ class _Reader:
         self.out = Plain()
         self.origins: set[str] = set()
         self.ctes: dict[str, exp.Expr] = {}
-        self.unread: set[str] = set()
+        self.unread: set[str] = set()  # the CTEs that no query has read yet
+        self.words: Words
+        self.random_dropped = False
 
     def statement(self, tree: exp.Expr, sql: str) -> Plain:
-        allowed = {"with_", "expressions", "from_", "joins", "where", "group", "order"}
+        allowed = {"hint", "with_", "expressions", "from_", "joins", "where", "group", "order"}
         _need(isinstance(tree, exp.Select) and _only(tree, allowed))
-        _check_words(tree, sql)
+        self.words = self.read_words(tree, sql)
+        self.random_dropped = self.words.random_dropped()
         with_ = tree.args.get("with_")
         ctes = with_.expressions if with_ is not None else []
         _need(with_ is None or _only(with_, {"expressions"}))
@@ -176,18 +186,33 @@ class _Reader:
             _need(_only(cte, {"this", "alias"}) and _only(cte.args["alias"], {"this"}))
             _need(cte.alias not in self.unread and not self.tables.is_table(cte.alias))
             self.unread.add(cte.alias)
-        for cte in ctes:  # each reads those before it
             self.ctes[cte.alias] = cte.this
-        sources = self.rows(tree, [cte.alias for cte in ctes])
+        sources = self.rows(tree)
         _need(not self.unread)
         items = [self.item(item, sources) for item in tree.expressions]
         self.out.group = self.group(tree, sources, items)
         self.order(tree, sources)
         return self.out
 
+    def read_words(self, tree: exp.Expr, sql: str) -> Words:
+        """The words of the text. What the parser took for a column and is a parameter (``$1``) or a
+        unit is made a value of the tree."""
+        read = [e for t in tree.find_all(exp.Table) if (e := self.tables.entity(t)) is not None]
+        fields = {name.lower() for entity in read for name in self.tables.fields(entity)}
+        words = Words(sql, tree, fields)
+        _need(words.listed())
+        for node in list(tree.find_all(exp.Column)):
+            if node.table or node.name in fields:
+                continue
+            if re.fullmatch(r"\$\d+", node.name):
+                node.replace(exp.Parameter(this=exp.Literal.number(node.name[1:])))
+            elif node.name in _UNITS and _is_call(node.parent):
+                node.replace(exp.Var(this=node.name))
+        return words
+
     # sources -------------------------------------------------------------------------------
 
-    def rows(self, select: exp.Expr, before: list[str]) -> dict[str, Columns]:
+    def rows(self, select: exp.Expr) -> dict[str, Columns]:
         """Reads FROM, the joins and WHERE. Gives the columns of each source by its name."""
         _need(select.args.get("from_") is not None and _only(select.args["from_"], {"this"}))
         sources: dict[str, Columns] = {}
@@ -196,7 +221,7 @@ class _Reader:
         for n, holder in enumerate([select.args["from_"], *(select.args.get("joins") or [])]):
             name = holder.this.alias_or_name or f"source {n}"
             _need(name not in sources)
-            columns = self.source(holder.this, before)
+            columns = self.source(holder.this)
             if n:
                 self.join(holder, n, sources, columns, name, merged)
                 if (on := holder.args.get("on")) is not None:
@@ -210,19 +235,19 @@ class _Reader:
                 self.hold(_open(term), sources)
         return sources
 
-    def source(self, node: exp.Expr, before: list[str]) -> Columns:
+    def source(self, node: exp.Expr) -> Columns:
         alias = node.args.get("alias")
         _need(alias is None or _only(alias, {"this"}))
         if isinstance(node, exp.Subquery):
             _need(_only(node, {"this", "alias"}))
-            return self.passing(node.this, before)
+            return self.passing(node.this)
         if not isinstance(node, exp.Table) or not isinstance(node.this, exp.Identifier):
             raise NotListed
         _need(_only(node, {"this", "db", "catalog", "alias"}))
         if not node.db and node.name in self.ctes:
-            _need(node.name in before and node.name in self.unread)
+            _need(node.name in self.unread)
             self.unread.discard(node.name)
-            return self.passing(self.ctes[node.name], before[: before.index(node.name)])
+            return self.passing(self.ctes[node.name])
         entity, origin = self.tables.entity(node), self.tables.origin(node)
         if entity is None or origin is None or origin in self.origins:
             raise NotListed
@@ -230,11 +255,11 @@ class _Reader:
         self.out.entities.append(entity)
         return {name.lower(): (entity, name.lower()) for name in self.tables.fields(entity)}
 
-    def passing(self, select: exp.Expr, before: list[str]) -> Columns:
+    def passing(self, select: exp.Expr) -> Columns:
         """The columns of a query that only passes columns on."""
         _need(isinstance(select, exp.Select))
         _need(_only(select, {"expressions", "from_", "joins", "where"}))
-        sources = self.rows(select, before)
+        sources = self.rows(select)
         out: Columns = {}
 
         def add(name: str, column: Field | None) -> None:
@@ -380,8 +405,12 @@ class _Reader:
         if None not in shown:
             if len(set(shown)) == 1:
                 self.out.fixed.add(column)
-        elif len(values) == 1 and not constants.may_change(values[0]):
+        elif len(values) == 1 and not self.may_change(values[0]):
             self.out.unknown.add(column)
+
+    def may_change(self, value: exp.Expr) -> bool:
+        dropped = self.random_dropped and value.find(exp.Uuid) is not None
+        return dropped or constants.may_change(value)
 
     # outputs -------------------------------------------------------------------------------
 
@@ -407,11 +436,19 @@ class _Reader:
         elif isinstance(node, exp.Neg):
             self.output(node.this, sources)
         else:
-            _need(isinstance(node, exp.Func) and not isinstance(node, exp.TryCast))
-            _need(not isinstance(node, exp.Binary) or isinstance(node, exp.Pow))
-            _need(many or not isinstance(node, exp.AggFunc | exp.Connector | exp.Exists))
+            if isinstance(node, exp.Dot) and isinstance(node.this, exp.Identifier):
+                node = node.expression  # a function by its schema
+            if not isinstance(node, exp.Func) or isinstance(node, exp.TryCast):
+                raise NotListed
+            _need(many or not isinstance(node, exp.AggFunc | exp.And | exp.Or | exp.Exists))
+            if isinstance(node, exp.Binary):  # the function, not an operator read as the same
+                written = sum(type(n) is type(node) for n in node.root().walk())
+                _need(self.words.calls(node.sql_names()) >= written)
             for part in node.iter_expressions():
-                if not isinstance(part, exp.DataType | exp.Var):
+                if isinstance(part, exp.JSONKeyValue):
+                    self.output(part.this, sources)
+                    self.output(part.expression, sources)
+                elif not isinstance(part, exp.DataType | exp.Var):
                     self.output(part, sources)
 
     def aggregate(self, node: exp.Expr, sources: dict[str, Columns]) -> None:
@@ -492,6 +529,11 @@ def _open(node: exp.Expr) -> exp.Expr:
     return node
 
 
+def _is_call(node: exp.Expr | None) -> bool:
+    others = exp.AggFunc | exp.Binary | exp.Cast
+    return isinstance(node, exp.Func) and not isinstance(node, others)
+
+
 def _ordinal(term: exp.Expr, items: int) -> int:
     _need(not term.is_string and term.name.isdecimal() and 1 <= int(term.name[:9]) <= items)
     return int(term.name) - 1
@@ -515,82 +557,10 @@ def _is_nested(node: exp.Expr) -> bool:
 
 def _is_value(node: exp.Expr, alone: bool = True) -> bool:
     """Whether an expression reads no column and holds no nested query, no NULL and no window
-    function. ``alone``: it is a side of a term, where ``1 IS TRUE`` is not one value: the engines
-    read ``a = 1 IS TRUE`` as a test of ``a = 1``, and the parser puts parentheses around the
-    right side of it."""
+    function. ``alone``: it is a side of a term, where a test has parentheses around it."""
     no_value = (exp.Column, exp.Query, exp.Null, exp.Window, exp.Star, exp.Tuple, exp.Any, exp.All)
     if node.find(*no_value) is not None or isinstance(node, exp.Values):
         return False
     if isinstance(node, exp.Anonymous) and str(node.this).lower() == "some":
         return False
-    inner = _open(node)
-    if isinstance(inner, exp.Not):
-        inner = _open(inner.this)
-    unwrapped = isinstance(node, exp.Predicate | exp.Connector | exp.Not)
-    return not alone or not (unwrapped or isinstance(inner, exp.Is))
-
-
-def _check_words(tree: exp.Expr, sql: str) -> None:
-    """Refuses what the parser reads as a form of the list and is written in other words."""
-    cast = any(
-        c.find(exp.AggFunc) is not None or _holds_total(c)
-        for item in tree.expressions
-        for c in item.find_all(exp.Cast)
-    )
-    depth, selected, last = 0, False, None
-    tokens = list(_outside_nested(sqlglot.tokenize(sql)))
-    for n, token in enumerate(tokens):
-        after = tokens[n + 1] if n + 1 < len(tokens) else None
-        text, quoted = (
-            token.text.upper(),
-            token.token_type
-            in (
-                sqlglot.TokenType.STRING,
-                sqlglot.TokenType.IDENTIFIER,
-            ),
-        )
-        if token.token_type == sqlglot.TokenType.L_PAREN:
-            depth += 1
-        elif token.token_type == sqlglot.TokenType.R_PAREN:
-            depth -= 1
-        elif quoted or (last is not None and last.token_type == sqlglot.TokenType.DOT):
-            pass
-        elif text in _OTHER_WORDS:
-            _need(
-                after is not None
-                and after.token_type == sqlglot.TokenType.L_PAREN
-                and text != "ALL"
-            )
-        elif text == "::":
-            _need(not cast or last is None or last.token_type != sqlglot.TokenType.R_PAREN)
-        elif text == "NULLS":
-            _need(depth == 0)
-        elif token.token_type == sqlglot.TokenType.SELECT:
-            selected |= depth == 0
-        elif token.token_type == sqlglot.TokenType.FROM:  # FROM t SELECT a
-            _need(selected or depth > 0)
-            _need(last is not None and last.token_type != sqlglot.TokenType.L_PAREN)
-        last = token
-
-
-def _outside_nested(tokens: list[Any]) -> Iterator[Any]:
-    """The tokens, but for the inside of the nested queries of conditions."""
-    sources = (
-        sqlglot.TokenType.FROM,
-        sqlglot.TokenType.JOIN,
-        sqlglot.TokenType.COMMA,
-        sqlglot.TokenType.ALIAS,
-        sqlglot.TokenType.L_PAREN,
-    )
-    inside, last = 0, None
-    for n, token in enumerate(tokens):
-        opens = token.token_type == sqlglot.TokenType.L_PAREN
-        if inside:
-            inside += opens - (token.token_type == sqlglot.TokenType.R_PAREN)
-            if inside:
-                continue
-        elif opens and last is not None and last.token_type not in sources:
-            after = tokens[n + 1].token_type if n + 1 < len(tokens) else None
-            inside = int(after in (sqlglot.TokenType.SELECT, sqlglot.TokenType.WITH))
-        yield token
-        last = token
+    return not alone or not isinstance(node, exp.Predicate | exp.Connector | exp.Not)

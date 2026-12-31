@@ -949,7 +949,7 @@ def _repeated(
             outputs = frozenset(
                 s.alias_or_name.lower() for s in select.selects if any(n is node for n in s.walk())
             )
-            twice = _summed_again(scope, scopes, outputs) if flat is None else flat.added_again
+            twice = flat is None and _summed_again(scope, scopes, outputs)
             joins = again if twice else alone
             own_rows = _sums_its_own_rows((kind, columns), wanted, joins)
             if (
@@ -983,7 +983,6 @@ def _repeated(
 class _Asked:
     """What ``_repeated`` is told about a query that was written flat."""
 
-    added_again: bool  # an outer query of the text adds the groups up again
     right: Callable[[Measure, exp.Expr], bool]  # an aggregate not to hold against a measure
     cardinality: dict[str, str] = field(default_factory=dict)  # joins read by a declared key
     of_any: bool = False  # leave out an aggregate that is right for one measure of the layer
@@ -1018,7 +1017,9 @@ def _distinct_sums(layer: Layer, names: _Names) -> set[tuple[type[exp.Expr], fro
             continue
         for node in _aggregate_nodes(tree):
             found, kind = plain_form.distinct_sum(node), _kind(node)
-            if found is None or kind is None:
+            if found is None or kind is None or isinstance(node.parent, exp.Filter | exp.Window):
+                continue
+            if not isinstance(found.argument.unnest(), exp.Column) or found.nulls_placed:
                 continue
             by = plain_form.order_of(node) if found.ordered else None
             read = [_model_columns(n, names) for n in (found.argument, by) if n is not None]
@@ -1042,7 +1043,7 @@ class Picked:
 
 class _FlatRows:
     """A SELECT written flat (``Flat``), read with the keys the model declares: which columns its
-    conditions hold equal or to one value, and what its groups part."""
+    conditions hold equal, and what its groups part."""
 
     def __init__(self, scope: Scope, names: _Names, model: Model) -> None:
         def fields(table: exp.Table) -> list[str] | None:
@@ -1300,7 +1301,7 @@ def _repeated_distinct(
         if (kind[0], columns) in formulas:
             continue
         scopes = traverse_scope(plain.query(one))
-        asked = _Asked(added_again=False, right=right)
+        asked = _Asked(right)
         found |= {*_repeated(scopes, _Resolver(names, scopes), names, layer, model, asked)}
     return found
 
@@ -1394,7 +1395,7 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
         [c.node for c in flat.conditions],
         exp.Group(expressions=group) if group else None,
     )
-    asks = _Asked(False, right, cardinality, of_any=True)
+    asks = _Asked(right, cardinality, of_any=True)
     return rows.ask(query, layer, model, asks) if query.expressions else set()
 
 
@@ -2153,7 +2154,8 @@ def _trace(
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)
     # a CTE under the name of a table; ``bind`` may give it another one
-    taken = any(cte.alias in said.entities for cte in tree.find_all(exp.CTE))
+    outer = tree.args.get("with_")
+    taken = any(cte.alias in said.entities for cte in (outer.expressions if outer else []))
     unnamed: tuple[str, ...] = ()
     if by_id:
         in_full.shorten(tree, in_full.Tables(said.full_name, said.may_have))

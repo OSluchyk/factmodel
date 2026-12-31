@@ -14,13 +14,16 @@ Value = tuple[object, ...]
 _SAME = exp.Abs
 _ANOTHER = exp.Rand
 
-_NUMBER = re.compile(r"(\d{1,99}(\.\d{0,99})?|\.\d{1,99})([eE][+-]?\d{1,2})?", re.ASCII)
-_DEPTH = 100
+_NUMBER = re.compile(r"(\d{1,999}(\.\d{0,999})?|\.\d{1,999})([eE][+-]?\d{1,3})?", re.ASCII)
+_DEPTH = 300
 
 
 def may_change(node: exp.Expr) -> bool:
     """Whether a value holds a function that may give another value for each row."""
-    return node.find(_ANOTHER) is not None
+    if node.find(_ANOTHER) is not None:
+        return True
+    # by its schema, as pg_catalog.random()
+    return any(f.name.lower() in ("random", "rand") for f in node.find_all(exp.Anonymous))
 
 
 def fixed(node: exp.Expr, depth: int = 0) -> Value | None:
@@ -30,6 +33,8 @@ def fixed(node: exp.Expr, depth: int = 0) -> Value | None:
         return None
     if isinstance(node, exp.Paren):
         return fixed(node.this, depth + 1)
+    if isinstance(node, exp.National):
+        return ("text", node.name)
     if isinstance(node, exp.Boolean):
         return ("truth", bool(node.this))
     if isinstance(node, exp.Literal):

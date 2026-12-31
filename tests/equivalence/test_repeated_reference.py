@@ -1415,7 +1415,8 @@ OUTER_JOINED = {
         "FROM y",
     ),
 }
-# a part of the statement is not on the list of D-079, so the sum has the result it had
+# the sum has the result it had: a part of the statement is not on the list of D-079, or the key is
+# held to one value of which the check cannot tell
 NOT_LISTED = {
     "a total of all groups": (SUM, f"{D} {J} GROUP BY ROLLUP (i.InvoiceId)"),
     "in a scalar subquery of each customer": (
@@ -1529,11 +1530,9 @@ NOT_LISTED = {
         for held in [
             "BETWEEN (SELECT MIN(InvoiceId) FROM invoice) AND (SELECT MAX(InvoiceId) FROM invoice)",
             "= uuid( /* new */ )",
-            "= uuid(random())",
             "IN UNNEST(@ids)",
             "IN (NULL)",
             "BETWEEN (SELECT abs(random()) % 2) AND (SELECT abs(random()) % 2)",
-            "= pg_catalog.random()",
             "= pg_catalog.gen_random_uuid()",
             "= uuid()",
             "= NULL",
@@ -1712,6 +1711,41 @@ PLAIN_FORM = {
     "random in": (SUM, "D J WHERE i.InvoiceId IN (RANDOM())"),
     "text number two": (SUM, "D J WHERE i.InvoiceId IN (1, '1')"),
     "number e": (SUM, "D J WHERE l.UnitPrice > 1e2"),
+    "random in uuid": (SUM, "D J WHERE i.InvoiceId = uuid(random())"),
+    "random by its schema": (SUM, "D J WHERE i.InvoiceId = pg_catalog.random()"),
+    "a cast value beside a cast sum": (
+        SUM,
+        "SELECT CAST(SUM(DISTINCT i.Total) AS INT) AS value J WHERE i.InvoiceDate >= NOW()::DATE",
+    ),
+    "a unit in a call": (
+        SUM,
+        "D J WHERE i.InvoiceDate >= DATEADD(month, -1, GETDATE())",
+    ),
+    "a parameter by a number": (SUM, "D J WHERE l.UnitPrice > $1"),
+    "a CTE before the one it reads": (
+        SUM,
+        "WITH y AS (SELECT b FROM x), x AS (SELECT i.Total AS b J) SELECT SUM(DISTINCT b) AS "
+        "value FROM y",
+    ),
+    "the name of a table in a nested query": (
+        SUM,
+        "D J WHERE i.InvoiceId IN (WITH track AS (SELECT InvoiceId AS k FROM invoice) SELECT k "
+        "FROM track)",
+    ),
+    "a call read as an operator": (SUM, "SELECT JSON_EXTRACT(SUM(DISTINCT i.Total), '$') J"),
+    "an object": (SUM, "SELECT JSON_OBJECT('total', SUM(DISTINCT i.Total)) AS value J"),
+    "a call by its schema": (SUM, "SELECT dbo.MY_FN(SUM(DISTINCT i.Total)) AS value J"),
+    "a test in parentheses": (SUM, "D J WHERE l.UnitPrice > (1 IS TRUE)"),
+    "a sign of a value": (SUM, "SELECT +SUM(DISTINCT i.Total) AS value J WHERE l.UnitPrice > +1"),
+    "a hint": (SUM, "SELECT /*+ x */ SUM(DISTINCT i.Total) AS value J"),
+    **{
+        f"beside a formula of another aggregate: {formula}": ((formula, "none"), "D J")
+        for formula in [
+            "SUM(invoice.Total) - SUM(DISTINCT invoice.Total * 2)",
+            "SUM(invoice.Total) + SUM(DISTINCT invoice.Total) FILTER (WHERE invoice.Total > 1)",
+            "SUM(invoice.Total) - SUM(DISTINCT invoice.Total ORDER BY invoice.Total NULLS LAST)",
+        ]
+    },
     "limit in nested": (SUM, "D J WHERE i.InvoiceId IN (SELECT InvoiceId FROM invoice LIMIT 1)"),
     "cte schema column": (
         SUM,
@@ -1957,6 +1991,36 @@ A_PART_NOT_LISTED = {
     "escape": (SUM, "D J WHERE i.BillingCountry LIKE 'a' ESCAPE 'b'"),
     "in table": (SUM, "D J WHERE i.InvoiceId IN invoice"),
     "two parentheses around a nested query": (SUM, "D J WHERE i.InvoiceId = ((SELECT 1))"),
+    **{
+        f"another way to write it: {text}": (SUM, text)
+        for text in [
+            "D J WHERE +l.UnitPrice > 0",
+            "SELECT SUM(DISTINCT +i.Total) AS value J",
+            "D J GROUP BY +i.BillingCountry",
+            "SELECT i.BillingCountry, SUM(DISTINCT i.Total) AS value J GROUP BY +1",
+            "D J WHERE i.Total > +(SELECT 1)",
+            "D J WHERE l.UnitPrice == (1)",
+            "D J WHERE i.BillingCountry ~~ ('A%')",
+            "D J WHERE LIKE('A%', i.BillingCountry)",
+            "D J WHERE l.UnitPrice NOT NULL",
+            "D J WHERE l.UnitPrice IS UNKNOWN",
+            "D J WHERE ! (l.UnitPrice > 0)",
+            "D J WHERE l.UnitPrice BETWEEN ASYMMETRIC 1 AND 2",
+            "D J WHERE l.UnitPrice > UUID(l.TrackId)",
+            "D J GROUP BY DISTINCT i.BillingCountry",
+            "D J GROUP BY i.BillingCountry WHERE l.UnitPrice > 0",
+            "D FROM invoice AS i JOIN invoice_line AS l USING InvoiceId",
+            "D FROM invoice AS i JOIN invoice_line AS l USING (l.InvoiceId)",
+            "SELECT SUM(DISTINCT i.Total) AS value, J",
+            "SELECT SUM(DISTINCT i.Total) ?? 0 AS value J",
+            "SELECT {fn ROUND(SUM(DISTINCT i.Total), 2)} AS value J",
+            "SELECT ARRAY[SUM(DISTINCT i.Total)] AS value J",
+            "SELECT JSON_OBJECT('total': SUM(DISTINCT i.Total)) AS value J",
+            "SELECT SUM(DISTINCT i.Total) -> '$' AS value J",
+            "WITH x AS NOT MATERIALIZED (SELECT i.Total AS b J) SELECT SUM(DISTINCT b) AS value "
+            "FROM x",
+        ]
+    },
     "two semis": (SUM, "D J;;"),
     "wrapped": (SUM, "(D J)"),
 }

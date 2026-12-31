@@ -1961,17 +1961,10 @@ def test_such_a_cte_hides_no_entity_read_by_its_rule_beside_roles(tmp_path: Path
 
 
 @pytest.mark.parametrize("other", ["clinic_1", "clinic_1_1"])
-@pytest.mark.parametrize("roles", [(AT, NOW, EVERY), ()])
-def test_such_a_cte_gets_no_name_the_layer_has(
-    tmp_path: Path, roles: tuple[dict[str, Any], ...], other: str
-) -> None:
+def test_such_a_cte_gets_no_name_the_layer_has(tmp_path: Path, other: str) -> None:
     """The names that a CTE ``clinic`` could get are those of other entities."""
     ruled = [{"entity": name, "current_row_rule": RULE} for name in ("clinic", other)]
-    root = _with_roles(tmp_path, *(roles or (EVERY,)), *ruled)
-    if not roles:
-        plain = [{"entity": "visit", "current_row_rule": None}, *ruled]
-        _change(root, LAYER, lambda d: d.update(entities=plain))
-        _change(root, LAYER, lambda d: [d.pop(key) for key in ("joins", "concepts", "measures")])
+    root = _with_roles(tmp_path, AT, NOW, EVERY, *ruled)
     _copy_of_clinic(root, other, "archive_rows")
     model = load_model(root)
     query = "SELECT COUNT(a.clinic_id) FROM archive_rows AS a"

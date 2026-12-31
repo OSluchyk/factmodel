@@ -1514,22 +1514,28 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
     does not parse gives ``parsed=False``. A comment is no part of any text it reads."""
     sql = _uncommented(sql)
     layer, model = _without_comments(layer, model)
-    found = _trace(sql, layer, model, ruled_roles(layer))
+    found = _trace(sql, layer, model, ruled_roles(layer), in_roles=layer.reads_by_role)
     if not (items := ruled_entities(layer)):
         return found
     # read apart, so that what the trace says of the use of the layer stays as it is
     named = by_role.named_by_id(layer, items)
     ruled = [e for e in named.entities if e.entity in {item.entity for item in items}]
-    seen = _trace(sql, named, model, ruled, by_id=True)
+    seen = _trace(sql, named, model, ruled, by_id=True, in_roles=layer.reads_by_role)
     return replace(found, entity_no_rule=seen.no_rule, entity_rule_unverified=seen.rule_unverified)
 
 
 def _trace(
-    sql: str, layer: Layer, model: Model, ruled: list[LayerEntity], by_id: bool = False
+    sql: str,
+    layer: Layer,
+    model: Model,
+    ruled: list[LayerEntity],
+    by_id: bool = False,
+    in_roles: bool = False,
 ) -> Trace:
     """``trace`` with the items of the layer whose current-row rule is asked about. ``by_id`` says
     that these have the id of their entity as a role, which the query does not know: a table that
-    may be another one is then not taken for theirs."""
+    may be another one is then not taken for theirs. ``in_roles`` says that the layer itself reads
+    an entity in a role."""
     written, files = layer, model
     model, layer = roles.view(files, written)
     said = names = _Names.of(files, in_full=by_id)
@@ -1547,7 +1553,7 @@ def _trace(
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)
     unnamed: tuple[str, ...] = ()
-    if written.reads_by_role:
+    if in_roles:
         by_role.rename_unread(tree, written)
     if by_id:
         in_full.shorten(tree, in_full.Tables(said.full_name, said.may_have))

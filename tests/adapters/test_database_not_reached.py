@@ -146,14 +146,15 @@ def test_a_refused_login_is_said_in_one_line(
 @pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
 @pytest.mark.parametrize(
     ("part", "current"),
-    [("username", "current_user"), ("database", "current_database()")],
+    [("username", "session_user"), ("database", "current_database()")],
     ids=["user", "dbname"],
 )
 def test_a_login_named_in_the_query_is_refused_too(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, part: str, current: str
 ) -> None:
     """The driver takes ``user`` and ``dbname`` of the query before the user and the database of
-    the URL, so an address that keeps them opens the real database."""
+    the URL. So an address that keeps them opens the real database, on a server that asks for no
+    password, as in CI."""
     from sqlalchemy.engine import make_url
 
     real = _ask(str(PG_DSN), f"SELECT {current}")

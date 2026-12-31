@@ -167,8 +167,9 @@ def _outer(node: exp.Expr) -> exp.Expr:
 
 
 def _compares(node: exp.Expr | None) -> bool:
-    """A comparison or a logical operation: PostgreSQL and DuckDB bind each looser than ``||``.
-    ``REGEXP_LIKE`` is none: PostgreSQL writes it as ``~``, which it does not."""
+    """A comparison or a logical operation: PostgreSQL and DuckDB bind each looser than ``||``,
+    but for ``&<``, ``&>`` and ``-|-`` of PostgreSQL, which take ranges and no text.
+    ``REGEXP_LIKE`` is none: PostgreSQL writes it as ``~``, which binds as ``||`` does."""
     if isinstance(node, exp.Predicate):
         return not isinstance(node, exp.Func)
     return isinstance(node, exp.Connector | exp.Not)
@@ -229,8 +230,8 @@ def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
     ``CONCAT``) and the operations in them when it holds one of two forms that lose their neutral
     reading without them, for a dialect that writes ``CONCAT`` as ``||``:
 
-    - a bitwise operation that is an operand of a text join and begins neither the text nor the
-      argument of a function, ``CONCAT(a, b & c)``: PostgreSQL reads the operators from the left
+    - a bitwise operation that is an operand of a text join and begins neither the text nor an
+      index or the argument of a function, ``CONCAT(a, b & c)``: PostgreSQL reads the operators from the left
       and takes it apart;
     - ``&``, ``|``, ``<<`` or ``>>`` whose left operand is a text join, ``a || b & c``: DuckDB
       binds them tighter than ``||`` and takes the text join apart.

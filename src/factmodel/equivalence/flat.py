@@ -62,8 +62,8 @@ class Flat:
         self.empty: dict[str, set[int]] = {}  # alias -> the outer joins that may leave it empty
         self.joined_by: dict[int, set[str]] = {}  # join -> the aliases it adds
         self.through = 0  # the queries read through
-        # whether every part only gives the rows of tables of the text: no other query, no join
-        # or table of a kind this module does not know
+        # whether every part only gives the rows of tables of the text: no other query, no
+        # DISTINCT, no join or table of a kind this module does not know
         self.plain = True
         self._seen: list[Scope] = []
         self._joins = 0
@@ -93,7 +93,9 @@ class Flat:
         asked = [v for k, v in select.args.items() if k not in ("with_", "from_", "joins")]
         asked += [j.args.get("on") for j in select.args.get("joins") or []]
         nodes = [n for v in asked for n in (v if isinstance(v, list) else [v])]
-        self.plain &= not any(isinstance(n, exp.Expr) and n.find(exp.Query) for n in nodes)
+        self.plain &= not any(
+            isinstance(n, exp.Expr) and n.find(exp.Query, exp.Distinct) for n in nodes
+        )
         sources, joins = joined(scope), list(select.args.get("joins") or [])
         holders = [select.args["from_"], *joins]
         numbers = range(self._joins, self._joins + len(holders))

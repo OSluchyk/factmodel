@@ -34,7 +34,7 @@ from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from factmodel.core import derived, fan_out, roles
-from factmodel.equivalence import by_role, in_full, plain_form
+from factmodel.equivalence import by_role, in_full
 from factmodel.equivalence.by_role import spelled
 from factmodel.equivalence.comments import uncommented
 from factmodel.equivalence.flat import CannotTell, Condition, Flat, tests
@@ -850,8 +850,8 @@ def _repeated(
     repeats (``_keys``). A formula is not reported for an aggregate that a measure of its own
     declares at a grain nothing repeats here (``_sums_its_own_rows``). Anything else (another
     derived table, a table of an outer query, COUNT(*), one entity named twice) is not
-    evaluated and never reported here. ``_repeated_behind`` and ``_repeated_distinct`` ask it
-    about a query they wrote ``flat``."""
+    evaluated and never reported here. ``_repeated_behind`` asks it about a query it wrote
+    ``flat``."""
     wanted = [(m, _aggregates(m, names)) for m in layer.measures or [] if fan_out.row_sensitive(m)]
     candidates, _ = fan_out.edges(model, layer.join_names)
     if flat is not None:
@@ -952,18 +952,14 @@ def _repeated(
             twice = flat is None and _summed_again(scope, scopes, outputs)
             joins = again if twice else alone
             own_rows = _sums_its_own_rows((kind, columns), wanted, joins)
-            if (
-                flat is not None
-                and flat.of_any
-                and (
-                    any(
-                        (kind, columns) in aggregates
-                        and measure.grain.entity in entities
-                        and not fan_out.repeating(measure.grain.entity, joins)
-                        for measure, aggregates in wanted
-                    )
-                    or not any(fan_out.repeating(entity, joins) for entity, _ in columns)
+            if flat is not None and (
+                any(
+                    (kind, columns) in aggregates
+                    and measure.grain.entity in entities
+                    and not fan_out.repeating(measure.grain.entity, joins)
+                    for measure, aggregates in wanted
                 )
+                or not any(fan_out.repeating(entity, joins) for entity, _ in columns)
             ):
                 continue  # right for that measure, or each value it adds is added once
             for measure, aggregates in wanted:
@@ -984,8 +980,7 @@ class _Asked:
     """What ``_repeated`` is told about a query that was written flat."""
 
     right: Callable[[Measure, exp.Expr], bool]  # an aggregate not to hold against a measure
-    cardinality: dict[str, str] = field(default_factory=dict)  # joins read by a declared key
-    of_any: bool = False  # leave out an aggregate that is right for one measure of the layer
+    cardinality: dict[str, str]  # joins read by a declared key
 
 
 def _rule_fields(entity: Entity) -> set[str] | None:
@@ -1003,30 +998,6 @@ def _rule_fields(entity: Entity) -> set[str] | None:
     read -= {part.lower() for part in [entity.id, *entity.physical_name.split(".")]}
     fields = {p.lower() for f in entity.fields for p in [f.name, *(f.path or "").split(".")]}
     return read if read and read <= fields else None
-
-
-def _distinct_sums(layer: Layer, names: _Names) -> set[tuple[type[exp.Expr], frozenset[Column]]]:
-    """The sums and averages over DISTINCT values that a formula of the layer holds itself."""
-    out = set()
-    for measure in layer.measures or []:
-        if measure.aggregation != "none":
-            continue
-        try:
-            sums = plain_form.distinct_sums(measure.expression)
-        except sqlglot.errors.TokenError:
-            continue
-        for one in sums:
-            if max(len(one.column), len(one.order or [])) > 4:  # no column has so many parts
-                continue
-            kind = _kind(sqlglot.parse_one(f"{one.function}(a)"))
-            read = [
-                _model_columns(exp.column(*reversed(name)), names)
-                for name in (one.column, one.order or one.column)
-            ]
-            columns = [frozenset(r.values()) if r else None for r in read]
-            if kind is not None and columns[0] and columns[0] == columns[1]:
-                out.add((kind[0], columns[0]))
-    return out
 
 
 Place = tuple[str, str]  # (alias in the flat query, column), lower case
@@ -1257,55 +1228,6 @@ def _is_ordinal(term: exp.Expr) -> bool:
     return isinstance(term, exp.Literal) and not term.is_string
 
 
-def _repeated_distinct(
-    tree: exp.Expr, sql: str, names: _Names, layer: Layer, model: Model
-) -> set[str]:
-    """Measures a statement of plain form (``plain_form``) sums over DISTINCT values across a join
-    that repeats the rows of their grain (D-079). Equal values of two rows of the grain count once
-    in such a sum, so it is held against the measure as the plain sum would be with no condition
-    but the equalities of its joins. Not where the groups are parted by the key of the grain or a
-    term holds a key, and not where a formula of the layer holds the same sum itself."""
-    wanted = [(m, _aggregates(m, names)) for m in layer.measures or [] if fan_out.row_sensitive(m)]
-
-    def read(found: plain_form.Sum) -> tuple[Any, frozenset[Column]]:
-        entity, name = found.column
-        column = names.column(entity, name)
-        return _kind(found.node), frozenset([column] if column is not None else [])
-
-    tables = plain_form.Tables(
-        entity=lambda table: names.entities.get(table.name.lower()),
-        origin=lambda table: names.named(table).entity,
-        fields=lambda entity: names.fields[entity.lower()],
-    )
-    try:
-        plain = plain_form.read(
-            tree, sql, tables, lambda one: any(read(one) in held for _, held in wanted)
-        )
-    except plain_form.NotListed:
-        return set()
-    keys = []
-    for entity in plain.entities:
-        declared = model.entities[entity].keys
-        own = [*([declared.primary] if declared.expected is None else []), *(declared.unique or [])]
-        keys += [[(entity, name.lower()) for name in key] for key in own]
-    formulas = _distinct_sums(layer, names)  # and what is judged below
-
-    def right(measure: Measure, _: exp.Expr) -> bool:
-        grain = [(measure.grain.entity, name.lower()) for name in measure.grain.fields]
-        return plain.excused(grain, keys)
-
-    found: set[str] = set()
-    for one in plain.sums:
-        kind, columns = read(one)
-        if (kind[0], columns) in formulas:
-            continue
-        formulas.add((kind[0], columns))  # once is enough
-        scopes = traverse_scope(plain.query(one))
-        asked = _Asked(right)
-        found |= {*_repeated(scopes, _Resolver(names, scopes), names, layer, model, asked)}
-    return found
-
-
 def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> set[str]:
     """Measures the query aggregates over a join that repeats the rows of their grain, where the
     join stands in a derived table or CTE that only passes columns on (D-079). The query is
@@ -1338,11 +1260,7 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
     if any(True for part in kept for _ in _unknown_functions(part)):
         return set()
     parts = [*outputs, *group, *kept, *(c.node for c in flat.conditions), select.args.get("order")]
-    if any(
-        p.find(exp.Window, exp.Distinct, exp.Parameter, exp.Placeholder)
-        for p in parts
-        if p is not None
-    ):
+    if any(p.find(exp.Window, exp.Parameter, exp.Placeholder) for p in parts if p is not None):
         return set()
     asked = [
         *(replace(c, node=rows.merged(c.node)) for c in flat.conditions),
@@ -1395,7 +1313,7 @@ def _repeated_behind(root: Scope, names: _Names, layer: Layer, model: Model) -> 
         [c.node for c in flat.conditions],
         exp.Group(expressions=group) if group else None,
     )
-    asks = _Asked(right, cardinality, of_any=True)
+    asks = _Asked(right, cardinality)
     return rows.ask(query, layer, model, asks) if query.expressions else set()
 
 
@@ -2129,19 +2047,10 @@ def _trace(
         tree = sqlglot.parse_one(sql)
     except Exception:  # SQL sqlglot cannot read; the error text may quote literals
         return unread()
-    plain_form.mark_places(tree)
     # the model is read case-insensitively, so quoting and case carry no meaning here
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)
-    # a CTE under the name of a table; ``bind`` may give it another one
-    outer = tree.args.get("with_")
-    tables_named = {
-        name.lower()
-        for e in files.entities.values()
-        for name in (e.id, e.physical_name.split(".")[-1])
-    }
-    taken = any(cte.alias in tables_named for cte in (outer.expressions if outer else []))
     unnamed: tuple[str, ...] = ()
     if by_id:
         in_full.shorten(tree, in_full.Tables(said.full_name, said.may_have))
@@ -2150,7 +2059,6 @@ def _trace(
     if written.reads_by_role:
         unnamed = by_role.bind(tree, written, said.entity_of, said.named)
         names = _Names.of(model)
-    written_as = tree.copy()  # as written, but for the names of the tables
     _mark_bare_names(tree)
     try:
         qualified = qualify(
@@ -2248,9 +2156,6 @@ def _trace(
     measures = [m.id for m in layer.measures or [] if _measure_used(m, used, aggs, names)]
     repeats = {*_repeated(scopes, resolver, names, layer, model)}
     # a text too deep to be read written flat keeps its result
-    with contextlib.suppress(RecursionError):
-        if not taken:
-            repeats |= _repeated_distinct(written_as, sql, names, layer, model)
     with contextlib.suppress(RecursionError):
         if scopes:
             repeats |= _repeated_behind(scopes[-1], names, layer, model)

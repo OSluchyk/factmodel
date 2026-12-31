@@ -824,6 +824,7 @@ BEHIND_SUM = [
 # right, flagged, and named so in D-079
 STAYS_STOPPED = [
     "SELECT SUM(b) * 0 FROM x",
+    "SELECT SUM(b * 0) FROM x",
     "SELECT SUM(b) FROM x WHERE b = 0",
     "SELECT SUM(b) FROM x WHERE b BETWEEN 0 AND 0",
 ]

@@ -213,7 +213,7 @@ STATEMENTS: dict[str, list[str]] = {
         f"{UNHELD}::"
         "test_the_sql_adapter_reading_the_standard_views_lists_a_key_without_its_columns",
     ],
-    "`KEY_COLUMN_USAGE`, which gives its columns, is not in the export or has no row of it": [
+    "`KEY_COLUMN_USAGE`, which gives its columns, is not there or has no row that matches it": [
         f"{LISTED}::test_a_primary_or_unique_key_without_its_columns_is_listed"
     ],
     "`CREATE TABLE ... AS SELECT`, `LIKE o`, `CLONE` and `PARTITION OF` name no columns": [
@@ -282,6 +282,9 @@ STATEMENTS: dict[str, list[str]] = {
     ],
     "Its target columns are not in the export": [
         f"{ROWS}::test_a_foreign_key_the_snapshot_does_not_hold_is_listed"
+    ],
+    "its own columns are not, as in an export without `KEY_COLUMN_USAGE`": [
+        f"{LISTED}::test_a_primary_or_unique_key_without_its_columns_is_listed"
     ],
     "one schema uses its name twice with two targets": [
         f"{ROWS}::test_a_foreign_key_name_with_two_targets_in_one_schema_is_held_by_neither_table"

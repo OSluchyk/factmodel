@@ -43,14 +43,14 @@ DuckDB lists temporary objects under a catalog of their own, ``temp``: beside a 
 schema they are a second catalog, and a location that names that of the table leaves them out.
 
 A foreign key the views list that a table does not hold is listed under
-``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
-found, and both keys of a name used twice in one schema with two targets (the views do not say
-which target belongs to which table, so neither is held).
+``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose own columns or target
+columns are not found, and both keys of a name used twice in one schema with two targets (the
+views do not say which target belongs to which table, so neither is held).
 
 A primary or unique key the views list that a table does not hold is listed under
 ``extensions.declared_keys_not_read`` in the same form: ``TABLE_CONSTRAINTS`` names it, and
-``KEY_COLUMN_USAGE`` is not in the export or has no row of it, so its columns are not known. A
-key of a view is in neither list.
+``KEY_COLUMN_USAGE`` is not in the export or has no row that matches it by schema, table and
+name, so its columns are not known. A key of a view is in neither list.
 
 A column whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left
 out, with every key that uses it on either side, and listed under ``extensions.read_in_part`` as
@@ -335,8 +335,9 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
 def keys_not_held(rows: Rows, objects: list[dict[str, Any]]) -> list[tuple[str, list[str]]]:
     """The keys the views list for a table that the table does not hold, as
     ``<table>.<constraint>``, each list with its name under ``extensions``. A foreign key: a
-    name used twice in one schema with two targets, or a key whose target columns are not found.
-    A primary or unique key: one whose columns the views do not give. Sorted, each once."""
+    name used twice in one schema with two targets, or a key whose own columns or target columns
+    are not found. A primary or unique key: one whose columns the views do not give. Sorted, each
+    once."""
     held = {
         (o["name"], k["name"], k["constraint_type"])
         for o in objects
@@ -346,8 +347,11 @@ def keys_not_held(rows: Rows, objects: list[dict[str, Any]]) -> list[tuple[str, 
     lost: dict[str, set[str]] = {KEYS_NOT_READ: set(), DECLARED_KEYS_NOT_READ: set()}
     for c in rows.get("TABLE_CONSTRAINTS", []):
         kind = CONSTRAINT_TYPES.get(str(c["constraint_type"]).upper())
-        table, name = c["table_name"], str(c["constraint_name"])
-        if kind is None or table not in tables or (table, name, kind) in held:
+        table = c.get("table_name")
+        if kind is None or table not in tables:
+            continue
+        name = str(c["constraint_name"])
+        if (table, name, kind) in held:
             continue
         key = KEYS_NOT_READ if kind == "foreign_key" else DECLARED_KEYS_NOT_READ
         lost[key].add(f"{table}.{name}")

@@ -1,5 +1,5 @@
 """An engine that lacks a standard view, or a column of one: the printed text has only queries the
-engine has and says what is missing. A primary or unique key that an export lists without its
+engine has and says which view is missing. A primary or unique key that an export lists without its
 columns is listed under ``extensions.declared_keys_not_read``."""
 
 import csv
@@ -102,6 +102,19 @@ def test_another_engine_gets_the_text_of_generic(engine: str, location: str | No
     generic = _text("generic", location)
     assert _text(engine, location) == generic.replace("engine generic", f"engine {engine}")
     assert tuple(_queries(generic)) == STANDARD_VIEWS
+
+
+def test_a_location_with_the_words_of_the_column_stays_whole() -> None:
+    location = "db, position_in_unique_constraint.s, position_in_unique_constraint"
+    generic, mssql = _queries(_text("generic", location)), _queries(_text("mssql", location))
+    usage = mssql["KEY_COLUMN_USAGE"]
+    assert usage.split(" FROM ")[1] == generic["KEY_COLUMN_USAGE"].split(" FROM ")[1]
+    assert "position_in_unique_constraint" not in usage.split(" FROM ")[0]
+
+
+@pytest.mark.parametrize("engine", ["postgres", "bigquery"])
+def test_an_engine_with_its_own_queries_gets_no_other_comment(engine: str) -> None:
+    assert _notes(engine) == ""
 
 
 @pytest.mark.parametrize("engine", ["mssql", "snowflake", "trino"])
@@ -356,6 +369,24 @@ def test_a_key_held_under_another_type_is_not_the_key() -> None:
     snap = _read(views)
     assert set(_keys(snap)) == {"p.k"}
     assert snap.extensions == {KEYS_NOT_READ: ["p.k"]}
+
+
+@pytest.mark.parametrize(
+    ("engine", "enforced"), [("mssql", True), ("snowflake", False), ("trino", False)]
+)
+def test_whether_a_key_is_enforced_is_the_engines_value(engine: str, enforced: bool) -> None:
+    keys = [k for o in _read(_views(), engine).objects for k in o.constraints or []]
+    assert len(keys) == 7
+    assert {k.enforced for k in keys} == {enforced}
+
+
+def test_a_row_of_a_table_that_is_not_held_needs_no_name() -> None:
+    views = _views()
+    views["TABLE_CONSTRAINTS"] += [
+        {"table_schema": "s", "table_name": "gone", "constraint_type": kind}
+        for kind in ("CHECK", "PRIMARY KEY")
+    ]
+    assert _read(views).extensions is None
 
 
 def test_an_export_of_tables_and_columns_lists_nothing() -> None:

@@ -20,9 +20,9 @@ from factmodel.model.loader import load_model
 from tests.engines import DUCKDB, PG_DSN, POSTGRES, SQLITE
 from tests.equivalence.test_harness import DAY, TOTAL, _model, _outcomes, _run
 
-# The table of e holds x = 1, 2, 3 and that of f holds y = 10. The tables have other names than the
-# entities, so an engine finds no table for a name that is left as it is written: it can only be a
-# CTE. Each form: the query, and the rows its run returns.
+# The table of e holds x = 1, 2, 3 and that of f holds y = 10. In the first test they have other
+# names than the entities, so an engine finds no table for a name that is left as it is written: it
+# can only be a CTE. Each form: the query, and the rows its run returns.
 FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
     "F1-final-read": ("WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM e", [(7,)]),
     "F2-own-body": ("WITH e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM e", [(5,)]),
@@ -352,10 +352,20 @@ def test_one_undecided_name_decides_for_every_entity() -> None:
     assert [table.sql() for table in bound.find_all(exp.Table) if not table.db] == []
 
 
+def test_a_cte_near_one_entity_holds_back_every_entity() -> None:
+    sql = (
+        "WITH e AS (SELECT * FROM e WHERE x > 1), F AS (SELECT 9 AS y) "
+        "SELECT (SELECT SUM(x) FROM e) + (SELECT SUM(y) FROM f)"
+    )
+    bound = compare.bind(sql, {"e": "s.e", "f": "s.f"})
+    assert [table.sql() for table in bound.find_all(exp.Table) if not table.db] == []
+
+
 @pytest.mark.parametrize(
     "sql",
     [
         "WITH e AS (WITH p AS (SELECT x - 1 AS x FROM e) SELECT * FROM e) SELECT SUM(x) FROM e",
+        "WITH e AS (SELECT 7 AS x), p AS (SELECT 1 AS x) SELECT SUM(x) FROM e",
         "WITH e AS (WITH P AS (SELECT 5 AS x) SELECT e.x FROM e CROSS JOIN P) SELECT x FROM e",
     ],
 )
@@ -384,7 +394,7 @@ FILTERED = "WITH e AS (SELECT * FROM e WHERE x > 1)"
             ["p", "s.e AS e", "e"],
         ),
         (f'{FILTERED}, "s.e" AS (SELECT 1) SELECT x FROM e', {"e": "s.e"}, ["e", "s.e AS e"]),
-        # a table, and no CTE, with such a name
+        # a table, and no CTE, with such a name, or the entity id with a schema
         (f"{FILTERED} SELECT e.x FROM e JOIN p ON p.x = e.x", {"e": "p"}, ["e", "p", "p AS e"]),
         (f"{FILTERED} SELECT e.x FROM e JOIN E AS o ON o.x = e.x", {"e": "s.e"}, None),
         (f"{FILTERED} SELECT e.x FROM e JOIN other.E AS o ON o.x = e.x", {"e": "s.e"}, None),

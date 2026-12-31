@@ -14,10 +14,10 @@ from factmodel.equivalence.by_role import cte_of
 
 def _names_a_cte(table: exp.Table) -> bool | None:
     """Whether the name of a table is a CTE of the query (``cte_of``). In the body of a CTE of that
-    name it is that CTE only in the right part of a ``UNION`` that recurses. None where the name is
+    name it is a CTE defined in that body, if one is visible, or that CTE itself in the right part
+    of a ``UNION`` that recurses. For any other name in such a body the answer is None where it is
     not decided: at another place of a body that recurses, in a chain that engines read in another
-    order (``_ends_a_union``), and where it means neither the CTE whose body it stands in nor one
-    defined in that body, and a CTE of the same name is visible further out."""
+    order (``_ends_a_union``), and where a CTE of the same name is visible further out."""
     found = cte_of(table)
     if found is None:
         return False

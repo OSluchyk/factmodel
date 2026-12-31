@@ -20,8 +20,6 @@ from factmodel.model import uses
 from factmodel.model.loader import Model
 from factmodel.model.types import Layer
 
-SQLGLOT = logging.getLogger("sqlglot")
-
 
 @dataclass
 class Export:
@@ -32,6 +30,10 @@ class Export:
 
 class ExportError(ValueError):
     """A layer that cannot be exported."""
+
+
+class UndeclaredField(ExportError):
+    """A layer that names a field which an entity it lists does not declare (D-083)."""
 
 
 def layer_of(model: Model, layer_id: str) -> tuple[Layer, uses.Read]:
@@ -71,49 +73,47 @@ def _undeclared(model: Model, layer: Layer, read: uses.Read) -> str | None:
     return None
 
 
+def export_of(model: Model, layer_id: str, write: Callable[[Layer], Export]) -> Export:
+    """What ``write`` gives for the layer, or an ExportError when the layer cannot be exported.
+
+    A layer that names a field which an entity it lists does not declare is refused (D-083). Any
+    other ExportError comes first, one of ``write`` too, such as a dialect that is not known, so
+    ``write`` runs for such a layer as well. It may fail in any way there: the undeclared field
+    is what the person has to mend first."""
+    layer, read = layer_of(model, layer_id)
+    why = _undeclared(model, layer, read)
+    if why is None:
+        return write(layer)
+    try:
+        write(layer)
+    except ExportError:
+        raise
+    except Exception as error:
+        raise UndeclaredField(why) from error
+    raise UndeclaredField(why)
+
+
 @contextmanager
-def _held(said: list[logging.LogRecord]) -> Iterator[None]:
-    """What sqlglot warns of goes into the list and not to the terminal."""
+def warnings_held() -> Iterator[None]:
+    """Holds what sqlglot warns of, and gives it out at the end as it came, but for a layer that
+    is refused for an undeclared field: that refusal is one line (D-083)."""
+    said: list[logging.LogRecord] = []
 
     def keep(record: logging.LogRecord) -> bool:
         said.append(record)
         return False
 
-    SQLGLOT.addFilter(keep)
+    logger = logging.getLogger("sqlglot")
+    logger.addFilter(keep)
     try:
         yield
-    finally:
-        SQLGLOT.removeFilter(keep)
-
-
-def export_of(model: Model, layer_id: str, write: Callable[[Layer], Export]) -> Export:
-    """What ``write`` gives for the layer, or an ExportError when the layer cannot be exported.
-
-    A layer that names a field which an entity it lists does not declare is refused with one
-    line (D-083). Any other ExportError comes first, one of ``write`` too, such as a dialect that
-    is not known, so ``write`` runs for such a layer as well. It may fail in any way there: the
-    undeclared field is what the person has to mend first. The warnings of sqlglot are held until
-    it is known whether the layer is refused for this, and are then given as they came."""
-    said: list[logging.LogRecord] = []
-    why = None
-    try:
-        with _held(said):
-            layer, read = layer_of(model, layer_id)
-            why = _undeclared(model, layer, read)
-    finally:
-        if why is None:
-            for record in said:
-                SQLGLOT.handle(record)
-    if why is None:
-        return write(layer)
-    try:
-        with _held(said):
-            write(layer)
-    except ExportError:
+    except UndeclaredField:
+        said.clear()
         raise
-    except Exception as error:
-        raise ExportError(why) from error
-    raise ExportError(why)
+    finally:
+        logger.removeFilter(keep)
+        for record in said:
+            logger.handle(record)
 
 
 def entities_in(expression: str) -> set[str]:

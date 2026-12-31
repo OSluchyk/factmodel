@@ -339,30 +339,55 @@ def test_a_dialect_that_is_not_known_comes_first_where_the_export_reads_it(
     assert ("dialect 'nosuch'" if read_by_dbt or target == "ossie" else "'Nope'") in line
 
 
-@pytest.mark.parametrize("field", ["Nope", "Quantity"])
+def _json(field: str, path: str) -> Edit:
+    return _tracks(expression=f"JSON_EXTRACT(invoice_line.{field}, '{path}')", aggregation="max")
+
+
+def _warned(edit: Edit, target: str, dialect: str, folder: Path, log: Any) -> tuple[Result, int]:
+    """What the command gives, and how often sqlglot warned."""
+    root = _root(folder, edit)
+    _dialect(root / "sources", dialect)
+    log.clear()
+    done = _run(root, target, folder / "out")
+    assert {r.name for r in log.records} <= {"sqlglot"}
+    assert logging.getLogger("sqlglot").filters == []
+    return done, len(log.records)
+
+
 @pytest.mark.parametrize(
-    ("target", "path", "warned"),
-    [("ossie", "$.a[*]", 1), ("ossie", "$.a[", 2), ("dbt", "$.a[", 6)],
-    ids=["written", "read-ossie", "read-dbt"],
+    ("target", "path", "join", "warned"),
+    [
+        ("ossie", "$.a[*]", None, 1),
+        ("ossie", "$.a[", None, 2),
+        ("dbt", "$.a[", None, 6),
+        ("ossie", "$.a", "JSON_EXTRACT(album.ArtistId, '$.a[') = artist.ArtistId", 3),
+    ],
+    ids=["written", "read-ossie", "read-dbt", "model"],
 )
 def test_the_warnings_of_sqlglot_stay_out_of_a_refusal(
     target: str,
     path: str,
+    join: str | None,
     warned: int,
-    field: str,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """It warns when it reads a text and when it writes one. A layer that is exported gets each
-    warning as often as before."""
-    text = f"JSON_EXTRACT(invoice_line.{field}, '{path}')"
-    root = _root(tmp_path, _tracks(expression=text, aggregation="max"))
-    _dialect(root / "sources", "snowflake")
-    done = _run(root, target, tmp_path / "out")
-    refused = field == "Nope"
-    assert done.exit_code == refused
-    assert [r.name for r in caplog.records] == ["sqlglot"] * (0 if refused else warned)
-    assert logging.getLogger("sqlglot").filters == []
+    """It warns when it reads a text, of the layer or of another entity, and when it writes one.
+    A layer that is exported, or refused for another reason, gets each warning as before."""
+    more = _all() if join is None else _join(join, "album", "to-artist")
+    right, wrong = (_all(more, _json(field, path)) for field in ("Quantity", "Nope"))
+    done, times = _warned(right, target, "snowflake", tmp_path / "right", caplog)
+    assert (done.exit_code, times) == (0, warned)
+    done, times = _warned(wrong, target, "snowflake", tmp_path / "wrong", caplog)
+    assert (done.exit_code, len(done.stderr.splitlines()), times) == (1, 1, 0)
+
+
+def test_another_refusal_keeps_the_warnings(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    done, times = _warned(_json("Nope", "$.a["), "ossie", "nosuch", tmp_path, caplog)
+    assert (done.exit_code, times) == (1, 1)
+    assert "dialect 'nosuch'" in done.stderr
 
 
 def _picked(files: Files) -> None:

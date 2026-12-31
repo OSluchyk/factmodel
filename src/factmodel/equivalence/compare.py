@@ -113,10 +113,27 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
+def _occurrence_as_asked(node: exp.Expr) -> exp.Expr:
+    """For DuckDB, a ``REGEXP_REPLACE`` whose text there would drop the occurrence, as the call the
+    layer has.
+
+    sqlglot writes the occurrences 0 and 1 for DuckDB with and without the flag ``g``. It leaves
+    out any other, and the text replaces the first match. DuckDB has no ``REGEXP_REPLACE`` that
+    takes an occurrence, so the call with it fails there and gives no wrong value."""
+    if not isinstance(node, exp.RegexpReplace):
+        return node
+    occurrence = node.args.get("occurrence")
+    if occurrence is None or (occurrence.is_int and occurrence.to_py() in (0, 1)):
+        return node
+    return exp.Anonymous(this="REGEXP_REPLACE", expressions=list(node.iter_expressions()))
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
     if dialect == "sqlite":
         tree = tree.copy()
         _cast_divided_to_real(tree)
+    elif dialect == "duckdb":
+        tree = tree.transform(_occurrence_as_asked)
     return tree.sql(dialect=dialect, identify=True)
 
 

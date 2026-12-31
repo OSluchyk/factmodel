@@ -84,6 +84,20 @@ def joined(scope: Scope) -> dict[str, exp.Table | Scope]:
     return {alias: source for alias, source in scope.sources.items() if alias in names}
 
 
+def stands_in(column: exp.Column, source: object) -> bool:
+    """Whether a column is written inside a CTE or derived table whose own query is one SELECT. No
+    name in there means that query. The name of a recursive CTE does, and its query is a UNION."""
+    query = source.expression if isinstance(source, Scope) else None
+    if isinstance(query, exp.Lateral):
+        query = query.this.unnest()
+    if not isinstance(query, exp.Select) or isinstance(query.parent, exp.SetOperation):
+        return False
+    node: exp.Expr | None = column
+    while node is not None and node is not query:
+        node = node.parent
+    return node is not None
+
+
 @dataclass(frozen=True)
 class _Row:
     """One kind of row between the tables of a SELECT: the values known in it, as (alias, column,
@@ -357,7 +371,8 @@ class Walk:
             for alias, name, value in at.row.known:
                 if alias == column.table and name in ("*", column.name):
                     return value
-            if column.table in at.scope.selected_sources:
+            _, source = at.scope.selected_sources.get(column.table, (None, None))
+            if source is not None and not stands_in(column, source):
                 return None if at.empty else ANY
             at = at.outer
         return ANY

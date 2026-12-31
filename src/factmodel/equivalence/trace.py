@@ -36,7 +36,7 @@ from factmodel.core import derived, fan_out, roles
 from factmodel.equivalence import by_role, in_full
 from factmodel.equivalence.by_role import spelled
 from factmodel.equivalence.comments import uncommented
-from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
+from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined, stands_in
 from factmodel.model import joins as join_text
 from factmodel.model.loader import Model
 from factmodel.model.types import Concept, Layer, LayerEntity, Measure, Relationship
@@ -307,20 +307,17 @@ class _Resolver:
     _done: dict[tuple[int, str], tuple[frozenset[Column], Column | None]] = field(
         default_factory=dict
     )
+    # the outputs whose columns are being followed: one that comes back to itself has no base
+    _open: set[tuple[int, str]] = field(default_factory=set)
 
-    def source(self, scope: Scope, name: str) -> object | None:
-        current: Scope | None = scope
-        while current is not None:
-            if name in current.sources:
-                return current.sources[name]
-            current = current.parent
-        return None
+    def source(self, scope: Scope, column: exp.Column) -> object | None:
+        at = _named_at(scope, column)
+        return at.sources[column.table] if at is not None else None
 
     def column(self, scope: Scope, col: exp.Column) -> None:
         if id(col) in self.lineage or id(col) in self.unresolved:
             return
-        table = col.table
-        source = self.source(scope, table) if table else None
+        source = self.source(scope, col)
         if isinstance(source, exp.Table):
             base = self.names.column(source.name, col.name)
             if base is None:
@@ -346,6 +343,8 @@ class _Resolver:
         key = (id(scope), name.lower())
         if key in self._done:
             return self._done[key]
+        if key in self._open:
+            return None, None
         select = scope.expression
         if not isinstance(select, exp.Select):
             return None, None
@@ -355,21 +354,27 @@ class _Resolver:
         if projection is None:
             return None, None
         bases: set[Column] = set()
+        self._open.add(key)
         for col in projection.find_all(exp.Column):
             self.column(self.owner(scope, col), col)
             if id(col) not in self.lineage:
+                self._open.remove(key)
                 return None, None
             bases |= self.lineage[id(col)]
+        self._open.remove(key)
         inner = projection.unalias() if isinstance(projection, exp.Alias) else projection
         through = self.passthrough.get(id(inner)) if isinstance(inner, exp.Column) else None
         result = (frozenset(bases), through)
         self._done[key] = result
         return result
 
-    def places(self, scope: Scope, column: exp.Column) -> frozenset[tuple[int, str]] | None:
+    def places(
+        self, scope: Scope, column: exp.Column, seen: frozenset[tuple[int, str]] = frozenset()
+    ) -> frozenset[tuple[int, str]] | None:
         """The tables, by the ``id`` of their node, and their fields a column takes its value from.
-        ``lineage`` names the entity, and one entity may stand in a query more than once."""
-        source = self.source(scope, column.table) if column.table else None
+        ``lineage`` names the entity, and one entity may stand in a query more than once. ``seen``
+        holds the outputs followed on the way: one that comes back to itself has no place."""
+        source = self.source(scope, column)
         if isinstance(source, exp.Table):
             return frozenset({(id(source), column.name.lower())})
         select = source.expression if isinstance(source, Scope) else None
@@ -377,11 +382,12 @@ class _Resolver:
             return None
         name = column.name.lower()
         projection = next((p for p in select.selects if p.alias_or_name.lower() == name), None)
-        if projection is None:
+        if projection is None or (id(source), name) in seen:
             return None
+        seen |= {(id(source), name)}
         out: set[tuple[int, str]] = set()
         for inner in projection.find_all(exp.Column):
-            found = self.places(self.owner(source, inner), inner)
+            found = self.places(self.owner(source, inner), inner, seen)
             if found is None:
                 return None
             out |= found
@@ -393,6 +399,18 @@ class _Resolver:
             if any(c is col for c in candidate.columns):
                 return candidate
         return scope
+
+
+def _named_at(scope: Scope, column: exp.Column) -> Scope | None:
+    """The scope, from ``scope`` outward, that has the source a column is qualified with. A CTE or
+    derived table the column stands in is passed over: the name means something further out."""
+    current: Scope | None = scope if column.table else None
+    while current is not None:
+        source = current.sources.get(column.table)
+        if source is not None and not stands_in(column, source):
+            return current
+        current = current.parent
+    return None
 
 
 def _projection_columns(scope: Scope) -> set[int]:
@@ -1118,18 +1136,16 @@ def _read_entities(
     a column names no table, so what it reads is not known."""
     used: set[str] = set()
     for inner in scopes:
-        chain = []
         current: Scope | None = inner
         while current is not None and current is not scope:
-            chain.append(current)
             current = current.parent
         if current is None:
             continue  # not this SELECT, nor a query inside it
         for col in inner.columns:
             if not col.table:
                 return None
-            if any(col.table in s.sources for s in chain):
-                continue  # a table of the inner query
+            if _named_at(inner, col) is not scope:
+                continue  # a table of the inner query, or of one around this SELECT
             if col.table in own and id(col) not in joining:
                 used.add(own[col.table])
     return used
@@ -1205,7 +1221,7 @@ def _reads(ref: str, resolver: _Resolver, model: Model) -> _Reads:
                 columns: dict[int, Column] = {}
                 for col in part.find_all(exp.Column):
                     resolver.column(scope, col)
-                    table = label.get(id(resolver.source(scope, col.table)))
+                    table = label.get(id(resolver.source(scope, col)))
                     if table is not None and id(col) in resolver.direct:
                         columns[id(col)] = (table, resolver.direct[id(col)][1])
                 text = _canonical(part, columns)

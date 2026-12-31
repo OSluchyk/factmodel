@@ -82,8 +82,8 @@ Places = frozenset[tuple[int, str]] | None
 class Columns(Protocol):
     """What the trace knows of the columns of a query."""
 
-    def source(self, scope: Scope, name: str) -> object | None:
-        """The table, or the query, that a name stands for in a SELECT."""
+    def source(self, scope: Scope, column: exp.Column) -> object | None:
+        """The table, or the query, that the qualifier of a column stands for in a SELECT."""
 
     def places(self, scope: Scope, column: exp.Column) -> Places:
         """Where a column takes its value from."""
@@ -504,7 +504,7 @@ def _applied(
     asked = frozenset(_text(part, lambda _: True, entity_of) or "" for part in conjuncts(tree))
 
     def own(at: Scope) -> Callable[[exp.Column], bool]:
-        return lambda column: columns.source(at, column.table) is table
+        return lambda column: columns.source(at, column) is table
 
     texts: dict[int, str] = {}
     for at in scopes:

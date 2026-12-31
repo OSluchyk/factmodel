@@ -41,6 +41,7 @@ STRICT = [
     "seat.until > card.issued",
     f"{BY_HOLDER} AND seat.kind > 7.5 AND seat.until > .5 AND card.fee <> 'a.b' /* c.d */",
     f"{BY_HOLDER} AND seat.kind BETWEEN 1 AND 9 AND COALESCE(card.fee, card.issued) > 1e3",
+    f"{BY_HOLDER} AND seat.kind BETWEEN.5 AND.7 AND CASE WHEN seat.id = 1 THEN.5 END > 0",
     f"{BY_HOLDER} AND seat.5 = 1 AND seat.kind>.5 AND card.fee IN (.5,.7)",
 ]
 NOT_STRICT = [
@@ -88,6 +89,7 @@ NOT_STRICT = [
     f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > card.5(1))",
     f"{BY_HOLDER} AND seat.5 = 1 AND (seat.until IS NULL OR seat.until > card.pct(90))",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{card.5: 1}}[seat.until] = 1)",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{CARD .5: 1}}[seat.until] = 1)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{card.issued: 1}}[seat.until] = 1)",
     f"{BY_HOLDER} AND seat.until > card.issued (+)",
     # not read

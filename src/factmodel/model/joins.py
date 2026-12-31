@@ -284,7 +284,7 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
         # a text of the equality form with a side that is no field (``LOWER(a.x)``) is read as SQL
         if not set(_expression(text, "join").columns) <= set(fields):
             return False
-        if _holds_another_name(text):
+        if _holds_another_name(text, (source, target)):
             return False
         split = parts(text, source, target)
     # a text that holds no SQL, and one in very many parentheses
@@ -297,20 +297,17 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
     return all(_is_field(left) and _is_field(right) for left, right in operands)
 
 
-def _holds_another_name(text: str) -> bool:
+def _holds_another_name(text: str, ends: tuple[str, str]) -> bool:
     """Whether an expression holds a name with a point that is no column to the parser, as
     ``seat.pct(90)`` or the key of a map: which end it reads is unknown. The point of a number
-    (``.5``) stands behind no name."""
+    (``.5``) is that of a name only behind the name of an end."""
     tree, tokens = _tree(text), sqlglot.tokenize(text)
     at = {token.start: i for i, token in enumerate(tokens)}
     of_columns = {at[col.args["table"].meta["start"]] + 1 for col in tree.find_all(exp.Column)}
     return tree.find(exp.Dot) is not None or any(
         token.token_type == TokenType.DOT
         and i not in of_columns
-        and not (
-            tokens[i + 1].token_type == TokenType.NUMBER
-            and re.search(r"[\s(\[,=<>+*/%|-]$", text[: token.start])
-        )
+        and (tokens[i + 1].token_type != TokenType.NUMBER or tokens[i - 1].text.lower() in ends)
         for i, token in enumerate(tokens)
     )
 

@@ -1,8 +1,8 @@
-"""The detail of an item whose query fails names its cause: a code, and for the
-codes of the table in ``spec/VOCABULARY.md``, section 9, an explanation in fixed words. The text
-of the engine, and with it a value of a table or a part of the address, reaches neither the detail
-nor the report. The queries run on SQLite, DuckDB and, where ``FACT_PG_DSN`` is set, on PostgreSQL; the
-forms no engine gives are errors made here."""
+"""The detail of an item whose query fails names its cause: a code, and for the codes of the
+table in ``spec/VOCABULARY.md``, section 9, an explanation in fixed words. The text of the
+engine, and with it a value of a table or a part of the address, reaches neither the detail nor
+the report. The queries run on SQLite, DuckDB and, where ``FACT_PG_DSN`` is set, on PostgreSQL;
+the forms no engine gives are errors made here."""
 
 import json
 import re

@@ -265,7 +265,7 @@ def test_the_writer_keeps_the_text(
 def test_each_alias_keeps_its_value(
     tmp_path: Path, write: Callable[[Path, str], str], block: str
 ) -> None:
-    """No date and no other value get one name, also where ruamel.yaml makes the name, id001."""
+    """A date without a tag never gets the anchor name of another value, such as id001."""
     text = f"extensions:\n  {block}\n"
     written = loads(write(tmp_path, text)).data["extensions"]
     assert str(written) == str(loads(text).data["extensions"])

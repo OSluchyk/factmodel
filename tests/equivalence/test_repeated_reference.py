@@ -1823,7 +1823,7 @@ PLAIN_FORM = {
             *(".5", "-.5e-3", "1.e3", "1E+3", "? - 1", "$1 - 1", ":a_1 % 2", "((1) - (-(2)))"),
             *("CURRENT_TIME", "TIME '10:00'", "INTERVAL 1.5 HOURS", "interval '1' - interval +2"),
             *("CAST(1 AS CHARACTER  VARYING (3))", "1::TIME WITHOUT TIME ZONE", "CAST(:x AS date)"),
-            *("CURRENT_DATE - '1 day'::interval - '1 hour'::interval * 2", "1e2-1", "1e1-1"),
+            *("CURRENT_DATE - '1 day'::interval - '1 hour'::interval * 2", "1.5e2-0.5", "1e1-1"),
             *("'1 day'::interval + CURRENT_DATE", "1::double precision * 0.5", "$1::text || 'a'"),
             *(":q::character varying || '%'", "1::DOUBLE /* x */ PRECISION / 2", "'1'::time - 1"),
             *("'1'::timestamp(3) with time zone + INTERVAL '1' DAY", "+CAST(- 1 AS INT) - -1"),

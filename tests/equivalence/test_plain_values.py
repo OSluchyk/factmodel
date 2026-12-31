@@ -1,5 +1,7 @@
 """What the words of a value show of it (D-079)."""
 
+import time
+
 import pytest
 
 from factmodel.equivalence import plain_values
@@ -22,6 +24,8 @@ ONE = [
     (".3", "3e-1"),
     ("6", "2 * 3"),
     ("99", "1e2-1"),
+    ("149.5", "1.5e2-0.5"),
+    ("1", "1.e0+.5e1-.5-4.5"),
     ("'A'", "('A')"),
     ("TRUE", "true"),
     ("ABS('a')", "abs(('a'))"),
@@ -59,11 +63,15 @@ def test_a_value_the_text_does_not_show(text: str) -> None:
 
 
 def test_a_long_call_is_read_in_bounded_work() -> None:
+    start = time.monotonic()
     _value(f"f({', '.join(['1'] * 30_000)})")
+    assert time.monotonic() - start < 20
 
 
 def test_a_long_product_of_large_numbers_is_read_in_bounded_work() -> None:
+    start = time.monotonic()
     assert _value(" * ".join(["1e999"] * 5000)).shown is None
+    assert time.monotonic() - start < 20
 
 
 def test_only_two_functions_are_known_to_give_another_value() -> None:
@@ -95,7 +103,20 @@ def test_only_two_functions_are_known_to_give_another_value() -> None:
             "N'a'",
         ),
         *("'a'::DATE WITH TIME ZONE", "'a'::TIME WITH TIME", "1::NUMERIC(1,)", "f(1,)", "f(,1)"),
-        *("1e5.", "1e5.-1", "1e2-1.5.", "1e", "1e2-", "1::BIT VARYING", "1::NATIONAL CHARACTER"),
+        *(
+            "1e5.",
+            "1e5.-1",
+            "1e2-1.5.",
+            "1.5.2",
+            ".",
+            ".5.",
+            "1.5e2-0.5e",
+            "1x",
+            "1e",
+            "1e2-",
+            "1::BIT VARYING",
+            "1::NATIONAL CHARACTER",
+        ),
         *("", "1 +", "||", "(1", "1)", "f(1", "()", "- -", "INTERVAL", "INTERVAL -", "1::", "a.b."),
         *("SELECT(1)", "(SELECT (1))", "'a' 'b'", "1 2", "INTERVAL '1' 'DAY'", "INTERVAL - '1'"),
     ],

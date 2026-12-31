@@ -4,7 +4,6 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import cached_property
-from itertools import chain
 from typing import overload
 
 import sqlglot
@@ -19,6 +18,8 @@ _NO_FUNCTION = {
 }
 _TESTS = ("ISNULL", "NOTNULL")  # after a value they are a test and no alias
 NUMBER = re.compile(r"(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?", re.ASCII)
+_A_NUMBER = re.compile(rf"(?:{NUMBER.pattern})(?![\w.])", re.ASCII)
+_NO_NUMBER = re.compile(r"[+-]|[\w.]+")
 
 
 @dataclass(frozen=True)
@@ -51,28 +52,29 @@ class Words:
     @staticmethod
     def of(sql: str) -> "Words":
         out: list[Word] = []
-        for token in chain.from_iterable(map(_apart, sqlglot.tokenize(sql))):
+        read = 0  # the text before it is in words
+        for token in sqlglot.tokenize(sql):
+            if token.end < read:
+                continue
+            number = token.token_type == _T.NUMBER
+            if token.text == "." and sql[token.end + 1 : token.end + 2].isdigit():
+                number = not (out and out[-1].name and out[-1].end == token.start)  # i.5
+            if number:
+                out += _numbers(sql, max(token.start, read), token.end)
+                read = out[-1].end
+                continue
             quoted = token.token_type == _T.IDENTIFIER or token.token_type.name.endswith("STRING")
             text = "'" if quoted else " ".join(token.text.upper().split())
             is_name = token.token_type == _T.IDENTIFIER or (
                 not quoted and text[:1] != "$" and text.replace("$", "_").isidentifier()
             )
             before = out[-1].text if out else ""
-            start, kind = token.start, token.token_type
-            if out and out[-1].end == start:
-                if out[-1].kind == _T.NUMBER and is_name and not quoted:
-                    is_name, kind = False, _T.UNKNOWN  # 0x1F and 1_000, and not 0 AS x1F
-                    start = out.pop().start
-                elif kind == _T.NUMBER and before == "." and not _is_after_name(out):
-                    start = out.pop().start  # .5
-                if start != token.start:
-                    text = sql[start : token.end + 1].upper()
             if not quoted and is_name and before in (".", "@", ":", "AS"):
                 text = "'"
             if token.token_type == _T.HINT:
                 text = "/*+"
             name = token.text.lower() if is_name else None
-            out.append(Word(text, name, quoted, start, token.end + 1, kind))
+            out.append(Word(text, name, quoted, token.start, token.end + 1, token.token_type))
         return Words(sql, tuple(out))
 
     def __len__(self) -> int:
@@ -177,19 +179,16 @@ class Words:
         return self, None
 
 
-def _apart(token: sqlglot.Token) -> list[sqlglot.Token]:
-    """The numbers and signs of ``1e2-1``, which is one token."""
-    if token.token_type != _T.NUMBER or NUMBER.fullmatch(token.text):
-        return [token]
-    out, start = [], token.start
-    for part in re.finditer(f"{NUMBER.pattern}|[+-]", token.text, re.ASCII):
-        kind = _T.UNKNOWN if part[0] in "+-" else _T.NUMBER
-        end = start + len(part[0])
-        out.append(sqlglot.Token(kind, part[0], start=start, end=end - 1))
+def _numbers(sql: str, start: int, last: int) -> list[Word]:
+    """The numbers, and the signs between them, that begin in this part of the text. They are read
+    from the text, since a token may be a part of a number (``.5``, ``1_000``) or hold several
+    (``1e2-1``). What is no number, as ``0x1F``, is a word of no kind."""
+    out: list[Word] = []
+    while start <= last:
+        found = _A_NUMBER.match(sql, start)
+        kind = _T.NUMBER if found else _T.UNKNOWN
+        found = found or _NO_NUMBER.match(sql, start)
+        end = found.end() if found else last + 1
+        out.append(Word(sql[start:end].upper(), None, False, start, end, kind))
         start = end
-    return out if "".join(part.text for part in out) == token.text else [token]
-
-
-def _is_after_name(words: list[Word]) -> bool:
-    """Whether the last word, a point, stands directly after a name."""
-    return len(words) > 1 and words[-2].end == words[-1].start and words[-2].name is not None
+    return out

@@ -652,17 +652,17 @@ _LOOSER_THAN_JOIN = (
 
 
 def _as_written(node: exp.Expr, dialect: str) -> exp.Expr:
-    """The argument of a function that sqlglot writes as its one argument alone, for SQLite such
-    as ``GREATEST(n + 1)``; any other expression as it is."""
+    """The argument of a function that sqlglot writes as its first argument alone, for SQLite
+    such as ``GREATEST(n + 1)``; any other expression as it is."""
 
     def text(part: exp.Expr) -> str:
         return part.sql(dialect=dialect, comments=False, unsupported_level=ErrorLevel.IGNORE)
 
     while isinstance(node, exp.Func):
-        arguments = list(node.iter_expressions())
-        if len(arguments) != 1 or text(node) != text(arguments[0]):
+        first = next(node.iter_expressions(), None)
+        if first is None or text(node) != text(first):
             break
-        node = arguments[0]
+        node = first
     return node
 
 
@@ -677,6 +677,29 @@ def _joined(node: exp.Expr) -> list[exp.Expr]:
     return []
 
 
+def _loose_operations(operand: exp.Expr, dialect: str) -> list[exp.Expr]:
+    """The parts of an operand of a text join that need parentheses: the operand itself when it is
+    written as an operation; an operation under ``COLLATE``, which is written after it; and one
+    that loses the parentheses of its function (``GREATEST(n + 1) * 2``)."""
+    found = [operand] if isinstance(_as_written(operand, dialect), _LOOSER_THAN_JOIN) else []
+    parts = [operand]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, exp.Collate):
+            inside = [part.this]
+        elif isinstance(part, (exp.Neg, exp.BitwiseNot, *_LOOSER_THAN_JOIN)):
+            inside = list(part.iter_expressions())
+        else:
+            continue
+        for node in inside:
+            written = _as_written(node, dialect)
+            hidden = written is not node or isinstance(part, exp.Collate)
+            if hidden and isinstance(written, _LOOSER_THAN_JOIN):
+                found.append(node)
+        parts += inside
+    return found
+
+
 def _parenthesise_joined_operations(tree: exp.Expr, dialect: str) -> None:
     """Put parentheses around each operation that is an operand of a text join, for a
     dialect that joins first.
@@ -685,11 +708,11 @@ def _parenthesise_joined_operations(tree: exp.Expr, dialect: str) -> None:
     tree without parentheses, which SQLite reads as ``(a || n) + 1``."""
     for join in list(tree.find_all(exp.DPipe, exp.Concat)):
         for operand in _joined(join):
-            if isinstance(_as_written(operand, dialect), _LOOSER_THAN_JOIN):
-                # the operand itself and not a copy: a join inside it is still to come
+            for node in _loose_operations(operand, dialect):
+                # the node itself and not a copy: a join inside it is still to come
                 paren = exp.Paren()
-                operand.replace(paren)
-                paren.set("this", operand)
+                node.replace(paren)
+                paren.set("this", node)
 
 
 FINGERPRINT_PREFIX = "sha256:"

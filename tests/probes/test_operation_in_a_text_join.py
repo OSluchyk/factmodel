@@ -55,6 +55,11 @@ JOINED = {
     # sqlglot writes these functions of one argument for SQLite as the argument
     "concat of one": "item.a || CONCAT(item.n + 1) = target.c",
     "greatest of one": "item.a || GREATEST(item.n + 1) = target.c",
+    "greatest of one, times": "item.a || GREATEST(item.n - 1) * 3 = target.c",
+    "greatest of one, minus": "item.a || -GREATEST(item.n * 1) = target.c",
+    "greatest of one, minus a sum": "item.a || -GREATEST(item.n - 4) = target.c",
+    "collate on the right": "item.a || item.n + 1 COLLATE NOCASE = target.c",
+    "collate on the left": "item.n + 1 COLLATE NOCASE || item.a = target.c",
 }
 # joins that SQLite read as meant: the text of the condition, and the counts
 KEPT: dict[str, tuple[str, str, dict[str, int]]] = {
@@ -110,7 +115,13 @@ def _counted(conn: Any, sql: str | None) -> dict[str, Any]:
     return dict(zip([column[0] for column in cursor.description], row, strict=True))
 
 
-def _entity(eid: str, fields: dict[str, str], join: str | None = None, to: str = "") -> Entity:
+def _entity(
+    eid: str,
+    fields: dict[str, str],
+    join: str | None = None,
+    to: str = "",
+    rule: str | None = None,
+) -> Entity:
     doc: dict[str, Any] = {
         "kind": "entity",
         "id": eid,
@@ -119,7 +130,7 @@ def _entity(eid: str, fields: dict[str, str], join: str | None = None, to: str =
         "grain": f"one row per {eid}",
         "class": "data",
         "status": "draft",
-        "keys": {"primary": ["id"]},
+        "keys": {"primary": ["id"]} | ({"current_row_rule": rule} if rule else {}),
         "evidence": ["ev-catalog"],
         "fields": [
             {"name": n, "type": t, "nullable": True, "meaning": f"The {n}."}
@@ -254,32 +265,66 @@ def test_the_probe_of_a_sqlite_source_holds_the_parentheses() -> None:
     assert (probe.sql, fingerprint(probe)) == (written.sql, fingerprint(written))
 
 
+def test_a_division_in_a_text_join_is_one_operand(sqlite: sqlite3.Connection) -> None:
+    """SQLite writes the quotient 1.0, so the text is compared with that."""
+    probe = _by_hand("duckdb", "s.a || s.n / 2 = 'A1.0' AND t.id = 1")
+    assert _counted(sqlite, render(probe, "sqlite")) == {"row_count": 1}
+
+
+def test_a_current_row_rule_of_another_dialect_keeps_its_reading(
+    sqlite: sqlite3.Connection,
+) -> None:
+    item = _entity("item", ITEM, rule="a || n + 1 = 'A3'")
+    for stored, rows_read in (("duckdb", 1), ("sqlite", 0)):  # SQLite reads (a || n) + 1
+        docs, _ = generate({"item": item}, {}, {"db": stored})
+        (doc,) = (d for d in docs if d["probe_kind"] == "current_row_ties")
+        got = _counted(sqlite, render(Probe.model_validate(doc), "sqlite"))
+        assert got == {"tied_keys": 0, "rows_read": rows_read}
+
+
+LENGTH, PARENT = "LENGTH(item.a || item.m + 5)", "item.id + 1 = item.id"
+# parents_compared, exact, suppressed_parents_disclosed_children
+ROLLUPS = {
+    # LENGTH is 2 for item 2 (B6) and 3 for its child (A10); as (a || m) + 5 it is 1 for both
+    "measure": (LENGTH, PARENT, None, (1, 0, 0)),
+    "hierarchy": ("item.n", "'x' || item.id + 1 = 'x' || item.id", None, (1, 0, 0)),
+    "predicate": ("item.n", PARENT, "item.a || item.n + 1 = 'B5'", (0, 0, 1)),
+}
+
+
 @pytest.mark.parametrize("stored", STORED)
-def test_a_rollup_reads_its_measure_the_same_way(sqlite: sqlite3.Connection, stored: str) -> None:
-    """Item 2 is the parent of item 1, and ``LENGTH(a || m + 5)`` is 2 for it (``B6``) and 3 for
-    its child (``A10``), so they differ. Read as ``(a || m) + 5`` it is 1 for both."""
-    layer = Layer.model_validate(
-        {
-            "kind": "layer",
-            "id": "texts",
-            "purpose": "Lengths of texts.",
-            "consumer": "report",
-            "status": "draft",
-            "entities": [{"entity": "item", "current_row_rule": "not_applicable"}],
-            "measures": [
-                {
-                    "id": "length",
-                    "meaning": "The length of the text.",
-                    "expression": "LENGTH(item.a || item.m + 5)",
-                    "aggregation": "sum",
-                    "grain": {"entity": "item", "fields": ["id"]},
-                    "rollups": [{"hierarchy": "item.to-item", "field": "id"}],
-                }
-            ],
-        }
-    )
-    item = _entity("item", ITEM, "item.id + 1 = item.id", "item")
-    docs, _ = generate({"item": item}, {}, {"db": stored}, layers={"texts": layer})
+@pytest.mark.parametrize("case", ROLLUPS)
+def test_a_rollup_reads_its_texts_the_same_way(
+    sqlite: sqlite3.Connection, case: str, stored: str
+) -> None:
+    """Item 2 is the parent of item 1."""
+    expression, join, predicate, counts = ROLLUPS[case]
+    rollup = {"hierarchy": "item.to-item", "field": "id"}
+    layer: dict[str, Any] = {
+        "kind": "layer",
+        "id": "texts",
+        "purpose": "Lengths of texts.",
+        "consumer": "report",
+        "status": "draft",
+        "entities": [{"entity": "item", "current_row_rule": "not_applicable"}],
+        "measures": [
+            {
+                "id": "length",
+                "meaning": "The length of the text.",
+                "expression": expression,
+                "aggregation": "sum",
+                "grain": {"entity": "item", "fields": ["id"]},
+                "rollups": [rollup],
+            }
+        ],
+    }
+    if predicate:
+        rollup["suppressed"] = "hidden"
+        layer["concepts"] = [{"id": "hidden", "meaning": "Not shown.", "predicate": predicate}]
+    item = _entity("item", ITEM, join, "item")
+    layers = {"texts": Layer.model_validate(layer)}
+    docs, _ = generate({"item": item}, {}, {"db": stored}, layers=layers)
     (doc,) = (d for d in docs if d["probe_kind"] == "rollup")
     got = _counted(sqlite, render(Probe.model_validate(doc), "sqlite"))
-    assert (got["parents_compared"], got["exact"]) == (1, 0)
+    told = ("parents_compared", "exact", "suppressed_parents_disclosed_children")
+    assert tuple(got[k] for k in told) == counts

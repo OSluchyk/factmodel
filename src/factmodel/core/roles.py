@@ -45,30 +45,33 @@ def _between(rel: Relationship, source: str, near: str, far: str) -> str | None:
         condition = conditions.condition(rel.join, source, rel.targets[0], near, far)
     except conditions.JoinError:
         return rel.join
-    text = _renamed(rel.join, condition) if takes_a_comparison(condition) else condition.sql()
+    if takes_a_comparison(condition) and (text := _renamed(rel.join, condition)) is not None:
+        return text
+    text = sql_of(condition)
     if ending := conditions.comment_at_end(rel.join):
         text = f"{text} {ending}"
     return f" {text}" if rel.join.startswith(" ") else text
 
 
-def _renamed(join: str, condition: exp.Expr) -> str:
+def _renamed(join: str, condition: exp.Expr) -> str | None:
     """The text of a join as it stands, with only its entities under the names ``condition`` has for
-    them: it is read as the join is, and compares with a rule or a reference as the join does. A
-    join with a column that names no entity, which the loader refuses, is written anew."""
-    text = conditions.without_ending(join)
+    them: it is read as the join is, and compares with a rule or a reference as the join does. None
+    for a join with a column that names no entity, which the loader refuses."""
+    body = conditions.without_ending(join)
+    text = join if conditions.comment_at_end(join) else body
     # both trees hold the same columns from left to right
-    before = sqlglot.parse_one(text).find_all(exp.Column, bfs=False)
+    before = sqlglot.parse_one(body).find_all(exp.Column, bfs=False)
     names = {}  # the parser may give one column twice
     for old, new in zip(before, condition.find_all(exp.Column, bfs=False), strict=True):
         entity = old.args.get("table")
         if entity is None or "start" not in entity.meta:
-            return sql_of(condition)
+            return None
         names[entity.meta["start"], entity.meta["end"] + 1] = new.args["table"].sql()
     for (start, end), name in sorted(names.items(), reverse=True):
         # quotes may be all that parts the entity from the word before it, as in AND"person".state
         space = " " if re.search(r"\w$", text[:start]) else ""
         text = text[:start] + space + name + text[end:]
-    return text.strip()
+    return text
 
 
 def view(model: Model, layer: Layer) -> tuple[Model, Layer]:

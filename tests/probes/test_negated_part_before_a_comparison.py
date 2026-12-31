@@ -346,8 +346,18 @@ def _of_a_role(join: str) -> str | None:
         ),
         pytest.param(
             "\"item\".id = target.id AND item.t = 'item.t' AND item.j NOT IN (0) < target.lim; --x",
-            "near.id = far.id AND near.t = 'item.t' AND near.j NOT IN (0) < far.lim ; --x",
+            "near.id = far.id AND near.t = 'item.t' AND near.j NOT IN (0) < far.lim; --x",
             id="F41-quotes-and-an-ending",
+        ),
+        pytest.param(  # the line comment ends at the line break, before the ending
+            "item.id = target.id AND item.j NOT IN (0) < target.lim -- a\r; /* b\r c */",
+            "near.id = far.id AND near.j NOT IN (0) < far.lim -- a\r; /* b\r c */",
+            id="F41-a-line-comment-before-the-ending",
+        ),
+        pytest.param(
+            "item.id = target.id AND item.j NOT IN (0) < target.lim;",
+            "near.id = far.id AND near.j NOT IN (0) < far.lim",
+            id="F41-a-semicolon-at-the-end",
         ),
         pytest.param(  # the quotes alone part the entity from the word before it
             """item.id = target.id AND"item".j NOT IN (0) = CASE WHEN"target".lim THEN 1 END""",
@@ -404,3 +414,9 @@ def test_the_probe_of_a_rollup(place: str, tmp_path: Path) -> None:
     docs, _ = generate(model.entities, model.sources, dialects, layers=model.layers)
     (rollup,) = [d for d in docs if re.match(r"rollup-employment-month3-.*in-state", d["id"])]
     assert _reads(rollup["sql"], "duckdb", PART)
+
+
+@pytest.mark.parametrize("stored", DIALECTS)
+def test_semicolons_after_a_rule_are_layout(stored: str) -> None:
+    probes = [_generated(stored, rule=A + end)["current_row_ties"] for end in ("", ";", ";;")]
+    assert len({fingerprint(probe) for probe in probes}) == 1

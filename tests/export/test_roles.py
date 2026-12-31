@@ -385,7 +385,7 @@ def test_a_join_may_repeat_the_conditions_of_the_rule(
 
 @pytest.mark.parametrize("before", ["AND", "AND person.state = 'TX' OR", "AND CASE WHEN"])
 def test_a_quoted_entity_right_after_a_word_exports(before: str, tmp_path: Path) -> None:
-    """The name of a role has no quotes, and the join of a negated part keeps its own text."""
+    """The join of a negated part keeps its own text, and the name of the role has no quotes."""
     end = " THEN TRUE END" if before.endswith("WHEN") else ""
 
     def visit(data: dict[str, Any]) -> None:

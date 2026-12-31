@@ -24,8 +24,8 @@ _ONE_OPERAND = (
     exp.Anonymous,
 )
 _QUANTIFIERS = ("ANY", "ALL", "SOME")
-# what stands around a whole condition with a keyword or parentheses of its own
-_AROUND = (exp.Where, exp.Having, exp.Qualify, exp.Join, exp.Alias, exp.Paren)
+# what stands around a whole condition with a keyword, parentheses or semicolons of its own
+_AROUND = (exp.Where, exp.Having, exp.Qualify, exp.Join, exp.Alias, exp.Paren, exp.Block)
 
 
 def sql_of(

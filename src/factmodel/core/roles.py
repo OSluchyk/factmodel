@@ -13,7 +13,6 @@ entity ids and relationship keys, and ``Model.origin`` leads from a name of the 
 from collections.abc import Iterator
 from dataclasses import replace
 
-import sqlglot
 from sqlglot import exp
 
 from factmodel.model import joins as conditions
@@ -54,15 +53,13 @@ def _renamed(join: str, condition: exp.Expr) -> str:
     """The text of a join as it stands, with only its entities under the names ``condition`` has for
     them: it is read as the join is, and compares with a rule or a reference as the join does."""
     text = conditions.without_ending(join)
-    tokens = sqlglot.tokenize(text)
-    at = {token.start: i for i, token in enumerate(tokens)}
     names = {}  # the parser may give one column twice
     for column in condition.find_all(exp.Column):
-        entity = tokens[at[column.this.meta["start"]] - 2]  # a column is <entity> . <field>
-        names[entity.start, entity.end + 1] = column.args["table"].sql()
+        table = column.args["table"]
+        names[table.meta["start"], table.meta["end"] + 1] = table.sql()
     for (start, end), name in sorted(names.items(), reverse=True):
         text = text[:start] + name + text[end:]
-    return text
+    return text.strip()
 
 
 def view(model: Model, layer: Layer) -> tuple[Model, Layer]:

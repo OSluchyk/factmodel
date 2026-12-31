@@ -14,8 +14,22 @@ from factmodel.model.sql_text import sql_of
         ("x NOT IN (1) = ANY(SELECT 2)", "postgres", "(NOT x IN (1)) = ANY (SELECT 2)"),
         ("x NOT @> z < y", "postgres", "(NOT x @> z) < y"),
         ("a AND x NOT IN (1) < y + 1", None, "a AND (NOT x IN (1)) < (y + 1)"),
-        # sqlglot hangs the FOR on y, so no parentheses are right
-        ("[x NOT IN (1) = y FOR x IN z]", "duckdb", "[NOT x IN (1) = y FOR x IN z]"),
+        # a quantifier takes no parentheses, and no comparison that begins with one does
+        ("x NOT IN (1) = ALL(ARRAY[y])", "postgres", "(NOT x IN (1)) = ALL(ARRAY[y])"),
+        ("x NOT IN (1) = SOME(ARRAY[y])", "postgres", "(NOT x IN (1)) = SOME(ARRAY[y])"),
+        ("x NOT IN (1) = ANY(SELECT 2) >= y", "duckdb", "(NOT x IN (1)) = ANY (SELECT 2) >= y"),
+        # sqlglot hangs the FOR on the last operand
+        ("[x NOT IN (1) = y FOR x IN z]", "duckdb", "[((NOT x IN (1)) = y) FOR x IN z]"),
+        (
+            "[a AND x NOT IN (1) = y FOR x IN z]",
+            "duckdb",
+            "[(a AND (NOT x IN (1)) = y) FOR x IN z]",
+        ),
+        (
+            "[(x NOT IN (1) < y) = z FOR x IN z]",
+            "duckdb",
+            "[(((NOT x IN (1)) < y) = z) FOR x IN z]",
+        ),
     ],
 )
 def test_which_parentheses_are_written(sql: str, dialect: str | None, want: str) -> None:

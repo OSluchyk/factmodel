@@ -184,6 +184,31 @@ def test_the_probe_of_a_join_counts_the_rows_of_the_condition(
     assert render(probe, engine) == probe.sql
 
 
+@pytest.mark.parametrize(
+    ("condition", "rows"),
+    [
+        (f"{N} = ALL(ARRAY[item.flag])", 6),
+        (f"{N} < SOME(ARRAY[item.off])", 2),
+        (f"{N} < ANY(ARRAY[item.off])", 2),
+        (f"{N} = ANY(ARRAY[TRUE]) >= item.off", 8),
+    ],
+)
+@pytest.mark.skipif(not PG_DSN, reason="needs FACT_PG_DSN")
+def test_a_quantifier_beside_a_negated_part_runs(
+    condition: str, rows: int, urls: dict[str, str]
+) -> None:
+    assert _measured(urls, "postgres", _joined("postgres", condition))["source_rows"] == rows
+
+
+def test_a_condition_in_a_list_comprehension(urls: dict[str, str]) -> None:
+    query = (
+        "SELECT SUM(LEN([1 FOR v IN [1, 5] IF v NOT IN (1) < TRUE]))::INT AS row_count FROM item"
+    )
+    assert _measured(urls, "duckdb", _by_hand("duckdb", query))["row_count"] == 10
+    query = "SELECT SUM([v NOT IN (1) < TRUE FOR v IN [1, 5]][1]::INT)::INT AS row_count FROM item"
+    assert _measured(urls, "duckdb", _by_hand("duckdb", query))["row_count"] == 10
+
+
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("stored", DIALECTS)
 def test_a_probe_stored_in_one_dialect_is_right_on_another(
@@ -321,6 +346,11 @@ def _of_a_role(join: str) -> str | None:
             "\"item\".id = target.id AND item.t = 'item.t' AND item.j NOT IN (0) < target.lim; --x",
             "near.id = far.id AND near.t = 'item.t' AND near.j NOT IN (0) < far.lim ; --x",
             id="F41-quotes-and-an-ending",
+        ),
+        pytest.param(
+            f"item.id = target.id AND item.true IS NULL AND {N} < target.lim",
+            "near.id = far.id AND near.true IS NULL AND near.j NOT IN (0, 1) < far.lim",
+            id="F41-field-named-true",
         ),
         pytest.param(
             f"item.id = target.id AND ({N}) < target.lim",

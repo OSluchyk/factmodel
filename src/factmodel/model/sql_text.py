@@ -2,8 +2,8 @@
 
 sqlglot reads ``x NOT IN (1) < y`` as ``(x NOT IN (1)) < y`` and writes that tree as
 ``NOT x IN (1) < y``, which it and every engine read as ``NOT (x IN (1) < y)``. ``sql_of`` puts
-the parentheses in that keep the first reading. A text that a person or an engine gets, and one that
-stands for what an expression means, is written here.
+the parentheses in that keep the first reading. The text of a probe, of its fingerprint and of an
+exported expression is written here.
 """
 
 from collections.abc import Callable, Iterator
@@ -12,7 +12,7 @@ from sqlglot import exp
 
 COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 _COMPARED = (*COMPARISONS, exp.NullSafeEQ, exp.NullSafeNEQ)
-# an operand that no operator beside it can split, and a quantifier, which takes no parentheses
+# an operand that no operator beside it can split
 _ONE_OPERAND = (
     exp.Column,
     exp.Literal,
@@ -21,9 +21,9 @@ _ONE_OPERAND = (
     exp.Paren,
     exp.Subquery,
     exp.Tuple,
-    exp.Any,
-    exp.All,
+    exp.Anonymous,
 )
+_QUANTIFIERS = ("ANY", "ALL", "SOME")
 # what stands around a whole condition with a keyword or parentheses of its own
 _AROUND = (exp.Where, exp.Having, exp.Qualify, exp.Join, exp.Alias, exp.Paren)
 
@@ -40,7 +40,8 @@ def sql_of(
 
 
 def takes_a_comparison(tree: exp.Expr) -> bool:
-    """Whether the text sqlglot writes has a NOT that negates more than the tree says."""
+    """Whether the tree holds a negated part that a comparison follows in the text, so that the NOT
+    sqlglot writes in front negates the comparison too."""
     return any(_is_before_a_comparison(part) for part in tree.find_all(exp.Not))
 
 
@@ -82,6 +83,36 @@ def _operators(top: exp.Expr, inside: Callable[[exp.Expr], bool]) -> Iterator[ex
         rest += [child for child in node.iter_expressions() if inside(child)]
 
 
+def _is_quantifier(node: exp.Expr) -> bool:
+    """``ANY (...)`` and its like, which takes no parentheses. sqlglot reads ``ALL`` and ``SOME``
+    of an array as a function it does not know."""
+    if isinstance(node, exp.Any | exp.All):
+        return True
+    return isinstance(node, exp.Anonymous) and node.name.upper() in _QUANTIFIERS
+
+
+def _needs_none(operand: exp.Expr) -> bool:
+    """Whether an operand takes no parentheses. sqlglot reads ``a = ANY (q) < b`` as
+    ``a = (ANY (q) < b)``, which no engine takes with the parentheses."""
+    if isinstance(operand, COMPARISONS):
+        return _is_quantifier(operand.this)
+    return isinstance(operand, _ONE_OPERAND) or _is_quantifier(operand)
+
+
+def _lift_comprehension(whole: exp.Expr) -> None:
+    """In ``[x NOT IN (1) = y FOR x IN z]`` sqlglot hangs the FOR on ``y``, inside the condition.
+    Put it around the whole condition, where it belongs, so no parentheses enclose it."""
+    if whole.parent is None:
+        return
+    for node in list(_operators(whole, _in_condition)):
+        for child in list(node.iter_expressions()):
+            if isinstance(child, exp.Comprehension):
+                child.replace(child.this)
+                whole.replace(child)
+                child.set("this", whole)
+                return
+
+
 def _wrap(node: exp.Expr) -> None:
     """Put parentheses around a node inside a tree. The node itself moves and not a copy, so what
     a caller has found inside it is still in the tree."""
@@ -99,21 +130,16 @@ def _parenthesise(tree: exp.Expr) -> None:
     ``CONCAT('a', x NOT IN (1) = y)``, written with ``||``, would join the text to the negated part.
     So each operand of the comparisons around such a part gets parentheses, and so does the whole
     condition inside a function or beside an operator. The parentheses are the same for every
-    dialect, because a probe has one fingerprint whatever dialect it is stored in (D-033).
-
-    In ``[x NOT IN (1) = y FOR x IN z]`` sqlglot hangs the FOR on ``y``, inside the condition, so
-    no parentheses are right there and the text stays as it is."""
+    dialect, because a probe has one fingerprint whatever dialect it is stored in (D-033)."""
     for part in list(tree.find_all(exp.Not)):
         if not _is_before_a_comparison(part):  # also one that got its parentheses before
             continue
         top = _outermost(part, _in_predicate)
         whole = _outermost(top, _in_condition)
-        inner = [child for n in _operators(whole, _in_condition) for child in n.iter_expressions()]
-        if any(isinstance(child, exp.Comprehension) for child in inner):
-            continue
+        _lift_comprehension(whole)
         compared = [n for n in _operators(top, _in_predicate) if isinstance(n, _COMPARED)]
         for operand in [child for n in compared for child in n.iter_expressions()]:
-            if not isinstance(operand, _ONE_OPERAND):
+            if not _needs_none(operand):
                 _wrap(operand)
         alone = whole.parent is None or isinstance(whole.parent, _AROUND)
         if not alone and not isinstance(whole, exp.Paren):

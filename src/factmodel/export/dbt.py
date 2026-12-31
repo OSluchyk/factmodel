@@ -166,8 +166,8 @@ def _of_two_numbers(tree: exp.Expr) -> str | None:
     for node in tree.find_all(exp.Div):
         if isinstance(node.this, exp.Div) and node.expression.is_type(*DECIMALS):
             return (
-                f"{node.sql(comments=False)} divides the result of a division by a value cast to "
-                "a decimal type, and for that form PostgreSQL and DuckDB can give the layer "
+                f"{sql_of(node, comments=False)} divides the result of a division by a value cast "
+                "to a decimal type, and for that form PostgreSQL and DuckDB can give the layer "
                 "different numbers, so no text keeps its meaning on both"
             )
     return None
@@ -215,9 +215,9 @@ def _rounded(tree: exp.Expr) -> str | None:
         x = x.this if isinstance(x, exp.TryCast) and x.is_type(*DECIMALS) else x
         rounded.replace(exp.Cast(this=x.copy(), to=exp.DataType.build("DECIMAL(38, 15)")))
     return (
-        f"{node.sql(comments=False)} rounds a division to a number of digits, and PostgreSQL "
+        f"{sql_of(node, comments=False)} rounds a division to a number of digits, and PostgreSQL "
         "has no such ROUND for double precision, in which the export divides. To keep it, "
-        f"write the cast in the layer: {kept.sql(comments=False)}. The cast can change how the "
+        f"write the cast in the layer: {sql_of(kept, comments=False)}. The cast can change how the "
         "value is rounded, in the layer as well as in the export"
     )
 
@@ -233,7 +233,7 @@ def _loose(tree: exp.Expr) -> str | None:
         if isinstance(node, exp.Div):
             text = sign.sql(comments=False)
             return (
-                f"{node.sql(comments=False)} has {text} in a division, and an engine can "
+                f"{sql_of(node, comments=False)} has {text} in a division, and an engine can "
                 f"read more than that after its sign; write ({text})"
             )
     return None
@@ -1480,13 +1480,13 @@ def _over_metrics(
     def swap(node: exp.Expr) -> exp.Expr:
         if isinstance(node, exp.Window):
             raise _Refused(
-                f"a derived metric cannot hold {node.sql(comments=False)}, because a window runs "
-                "over the groups of a result and a metric gives one number for each; add a measure "
-                "for the aggregate and write the window in the query that reads its metric"
+                f"a derived metric cannot hold {sql_of(node, comments=False)}, because a window "
+                "runs over the groups of a result and a metric gives one number for each; add a "
+                "measure for the aggregate and write the window in the query that reads its metric"
             )
         if isinstance(node, exp.Filter):
             raise _Refused(
-                f"a derived metric cannot hold {node.sql(comments=False)}; write the condition "
+                f"a derived metric cannot hold {sql_of(node, comments=False)}; write the condition "
                 "inside the aggregate, as in SUM(CASE WHEN ... THEN ... END), and add a measure "
                 "for that aggregate"
             )

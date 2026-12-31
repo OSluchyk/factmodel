@@ -195,10 +195,17 @@ def _conjuncts(tree: exp.Expr) -> list[exp.Expr]:
     return [tree]
 
 
+def _rename(col: exp.Column, alias: str) -> None:
+    """Give a column another table, which keeps the place of the old one in the text."""
+    name = exp.to_identifier(alias)
+    name.meta.update(col.args["table"].meta)
+    col.set("table", name)
+
+
 def _requalify(node: exp.Expr, alias: str) -> exp.Expr:
     node = node.copy()
     for col in node.find_all(exp.Column):
-        col.set("table", exp.to_identifier(alias))
+        _rename(col, alias)
     return node
 
 
@@ -346,9 +353,7 @@ def condition(
     if source != target:
         tree = _tree(text).copy()
         for col in tree.find_all(exp.Column):
-            col.set(
-                "table", exp.to_identifier(source_alias if col.table == source else target_alias)
-            )
+            _rename(col, source_alias if col.table == source else target_alias)
         return tree
     out = []
     for part in _conjuncts(_tree(text)):

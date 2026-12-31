@@ -174,7 +174,7 @@ def test_a_retracted_record_is_not_named(tmp_path: Path, state: str) -> None:
 @pytest.mark.parametrize(
     "values", ["  values: []\n", "  values:\n"], ids=["an empty list", "no value"]
 )
-def test_a_key_without_values_fails_the_schema_alone(tmp_path: Path, values: str) -> None:
+def test_a_key_without_values_fails_the_schema(tmp_path: Path, values: str) -> None:
     root = _qcew(tmp_path)
     _edit(root, VALUES, values, ANNUAL)
     codes = {stage.name: [i.code for i in stage.issues] for stage in run_gate(root).stages}

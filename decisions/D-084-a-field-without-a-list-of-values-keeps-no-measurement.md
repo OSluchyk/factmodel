@@ -24,11 +24,12 @@ This adds one case to the code `probe_gone` of D-076. D-076 and D-033 stay as th
 
 ## Consequences
 
-- This changes what the stage accepts. A model with a field that lost its list and still cites its `value_set` records turns red at its next check. The fix is to take the citation off; the record stays.
-- A field that is renamed has another probe ID, so the records it cites under the old name are not judged.
-- An upgrade alone changes no verdict for a record that `fact probe generate` of 0.8.0 or 0.9.0 led to: both write a `value_set` probe only for a field with a list, as this version does. Releases before 0.8.0 were not compared.
+- This changes what the stage accepts. A model with a field that lost its list and still cites its `value_set` records turns red at its next check. The fix is to take the citation off, or to put the list back if it was taken off by mistake; the record stays. A field that cites nothing else then has no key `evidence`, since the schema refuses an empty list.
+- The old probe file stays on disk until `fact probe generate` removes it. A result of it that `fact probe intake` takes in before that is cited on the field again, and the gate names it. Generate the probes after the list is taken off.
+- A field renamed so that its probe ID changes is not judged for the records it cites under the old ID. A new name that gives the same ID (`own_code` to `OwnCode`) changes nothing.
+- `fact probe generate` of 0.8.0 and of 0.9.0 writes a `value_set` probe only for a field with a list, as this version does. So a field that these releases measured and that did not lose its list since does not fail. Releases before 0.8.0 were not compared.
 
 ## Evidence
 
-- `tests/probes/test_value_set_without_a_list.py`: the rule and what it leaves alone, on copies of QCEW, with no generation, `--set volatile` and a full one.
+- `tests/probes/test_value_set_without_a_list.py`: the rule and what it leaves alone, on copies of QCEW, mostly with no generation, `--set volatile` and a full one; the forms of the ID and the dialects on a small SQLite model.
 - The QCEW example of 0.8.0 and of 0.9.0, as released and after `fact migrate --stamp-probe-fingerprints`: no `probe_gone`.

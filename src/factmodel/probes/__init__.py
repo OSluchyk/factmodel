@@ -651,17 +651,27 @@ _LOOSER_THAN_JOIN = (
 )
 
 
-def _is_written_as_operation(node: exp.Expr, dialect: str) -> bool:
-    """Whether the text of the node is an operation with no parentheses: an operation, also under
-    ``COLLATE``, or a function that sqlglot writes as its first argument alone, for SQLite such
-    as ``GREATEST(n + 1)``, around one."""
+def _is_written_alone(node: exp.Expr, dialect: str) -> bool:
+    """Whether sqlglot writes the function around the node as the node alone, for SQLite such as
+    ``GREATEST(n + 1)``."""
 
     def text(part: exp.Expr) -> str:
         return part.sql(dialect=dialect, comments=False, unsupported_level=ErrorLevel.IGNORE)
 
+    parent = node.parent
+    if not isinstance(parent, exp.Func) or next(parent.iter_expressions(), None) is not node:
+        return False
+    return text(parent) == text(node)
+
+
+def _is_written_as_operation(node: exp.Expr, dialect: str) -> bool:
+    """Whether the text of the node is an operation with no parentheses: an operation, also under
+    ``COLLATE``, or in a function that is not written."""
     while isinstance(node, exp.Func):  # COLLATE is one too
         first = next(node.iter_expressions(), None)
-        if first is None or not (isinstance(node, exp.Collate) or text(node) == text(first)):
+        if first is None:
+            return False
+        if not (isinstance(node, exp.Collate) or _is_written_alone(first, dialect)):
             return False
         node = first
     return isinstance(node, _LOOSER_THAN_JOIN)
@@ -678,19 +688,54 @@ def _joined(node: exp.Expr) -> list[exp.Expr]:
     return []
 
 
+# what SQLite can read otherwise in a text join: these bind looser than ``||``, or as it does
+_NOT_ONE_OPERAND = (
+    *_LOOSER_THAN_JOIN,
+    exp.Collate,
+    exp.Predicate,
+    exp.Connector,
+    exp.Not,
+    exp.JSONExtract,
+    exp.JSONExtractScalar,
+)
+
+
+def _needs_parentheses(node: exp.Expr, dialect: str) -> bool:
+    """Whether the node loses its grouping in the text of a query that holds a text join."""
+    parent = node.parent
+    if parent is None:
+        return False
+    if _joined(parent):
+        return isinstance(node, _NOT_ONE_OPERAND) or _is_written_as_operation(node, dialect)
+    text_join = bool(_joined(node))
+    compares = isinstance(parent, exp.Predicate | exp.Connector)
+    if text_join and not compares and isinstance(parent, exp.Neg | exp.BitwiseNot | exp.Binary):
+        return True  # a CONCAT that is written with ``||``
+    if text_join or isinstance(node, (*_NOT_ONE_OPERAND, exp.Neg, exp.BitwiseNot)):
+        return _is_written_alone(node, dialect)
+    return False
+
+
 def _parenthesise_joined_operations(tree: exp.Expr, dialect: str) -> None:
     """Put parentheses around each operation that is an operand of a text join, for a dialect that
     joins first.
 
     The neutral dialect reads ``a || n + 1`` as ``a || (n + 1)`` (D-017) and sqlglot writes that
-    tree without parentheses, which SQLite reads as ``(a || n) + 1``."""
-    for join in list(tree.find_all(exp.DPipe, exp.Concat)):
-        for operand in _joined(join):
-            if _is_written_as_operation(operand, dialect):
-                # the operand itself and not a copy: a join inside it is still to come
-                paren = exp.Paren()
-                operand.replace(paren)
-                paren.set("this", operand)
+    tree without parentheses, which SQLite reads as ``(a || n) + 1``.
+
+    A query with no such operand is left as it is. One that has it was read wrong as a whole, and
+    a part of it that loses its grouping in another way, ``a || GREATEST(n + 1) * 2``, would give
+    it other wrong rows. So the parts of ``_needs_parentheses`` get parentheses with it."""
+    text_joins = list(tree.find_all(exp.DPipe, exp.Concat))
+    if not any(
+        _is_written_as_operation(part, dialect) for join in text_joins for part in _joined(join)
+    ):
+        return
+    for node in [node for node in tree.walk() if _needs_parentheses(node, dialect)]:
+        # the node itself and not a copy: one inside it is still to come
+        paren = exp.Paren()
+        node.replace(paren)
+        paren.set("this", node)
 
 
 FINGERPRINT_PREFIX = "sha256:"

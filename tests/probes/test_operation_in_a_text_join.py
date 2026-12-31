@@ -5,16 +5,22 @@ operand. SQLite binds ``||`` tighter than the arithmetic and bitwise operators o
 the text for it needs parentheses. Counts are known by construction.
 """
 
+import json
 import sqlite3
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import duckdb
 import pytest
 import sqlglot
+from typer.testing import CliRunner
 
+from factmodel.cli import app
+from factmodel.io.yaml_strict import load
 from factmodel.model.types import Entity, Layer, Probe
 from factmodel.probes import fingerprint, generate, render
+from tests.probes.helpers import build_model
 
 DDL = (
     "CREATE TABLE item (id INTEGER PRIMARY KEY, a TEXT, n INTEGER, m INTEGER)",
@@ -364,3 +370,130 @@ def test_a_rollup_reads_its_texts_the_same_way(
     got = _counted(sqlite, render(Probe.model_validate(doc), "sqlite"))
     told = ("parents_compared", "exact", "suppressed_parents_disclosed_children")
     assert tuple(got[k] for k in told) == counts
+
+
+JSON = """JSON_EXTRACT_SCALAR('{"x": 7}', '$.x')"""
+# an operand that is written with parentheses now, beside a part that loses its grouping in another
+# way: the key that the join names, and the keys that the text gives without that grouping
+GROUPED: dict[str, tuple[str, str, list[str]]] = {
+    "greatest, times": ("item.a || GREATEST(item.n + 1) * 2 = target.c", "A6", ["A4"]),
+    "least, times": ("item.a || LEAST(item.n + 1) * 2 = target.c", "A6", ["A4"]),
+    "greatest in concat": ("CONCAT(item.a, GREATEST(item.n + 1) * 2) = target.c", "A6", ["A4"]),
+    "greatest on the left": ("2 * GREATEST(item.n + 1) || item.a = target.c", "6A", ["5A"]),
+    "greatest, remainder": ("item.a || GREATEST(item.n + 1) % 2 = target.c", "A1", ["A3"]),
+    "greatest, minus": ("item.a || item.m - GREATEST(item.n - 1) = target.c", "A4", ["A2"]),
+    "greatest in greatest": (
+        "item.a || GREATEST(GREATEST(item.n + 1) * 2) = target.c",
+        "A6",
+        ["A4"],
+    ),
+    "greatest under a sign": (
+        "item.a || item.m * -GREATEST(item.n - 4) = target.c",
+        "A10",
+        ["A-14", "A-6"],
+    ),
+    "greatest in parentheses": (
+        "item.a || item.n + 1 || (GREATEST(item.n + 1) * 2) = target.c",
+        "A36",
+        ["A34"],
+    ),
+    "greatest in a cast": (
+        "item.a || item.n + 1 || CAST(GREATEST(item.n + 1) * 2 AS TEXT) = target.c",
+        "A36",
+        ["A34"],
+    ),
+    "greatest in another condition": (
+        "item.a || item.n + 1 = SUBSTRING(target.c, 1, 2)"
+        " AND GREATEST(item.n + 1) * 2 = LENGTH(target.c)",
+        "A3xxxx",
+        ["A3xx"],
+    ),
+    "a json value": (f"item.a || item.n + 1 || {JSON} = target.c", "A37", ["A3"]),
+}
+# the text that is stored for the other dialects has lost these groupings already
+GROUPED_IN_SQLITE: dict[str, tuple[str, str, list[str]]] = {
+    "concat of one": ("item.a || CONCAT(item.n + 1) * 2 = target.c", "A6", ["A4"]),
+    "a comparison": ("CONCAT(item.a, item.n + 1, item.n = 2) = target.c", "A31", ["A32", "A3"]),
+    "not": ("CONCAT(item.a, item.n + 1, NOT item.n = 5) = target.c", "A31", ["A30"]),
+    "a sign before a concat": (
+        "item.a || item.n + 1 = SUBSTRING(target.c, 1, 2)"
+        " AND -CONCAT(item.n - 3, item.m) = LENGTH(target.c) + 11",
+        "A3xx",
+        ["A3", "A3xxxx"],
+    ),
+}
+CASES = [(case, *GROUPED[case], stored) for case in GROUPED for stored in STORED]
+CASES += [(case, *GROUPED_IN_SQLITE[case], "sqlite") for case in GROUPED_IN_SQLITE]
+
+
+@pytest.mark.parametrize(
+    ("join", "right", "wrong", "stored"),
+    [case[1:] for case in CASES],
+    ids=[f"{case[0]}-{case[-1]}" for case in CASES],
+)
+@pytest.mark.parametrize("beside", ["", " AND item.m >= target.id"], ids=["", "range"])
+def test_a_join_meets_the_key_it_names_and_no_other(
+    join: str, right: str, wrong: list[str], stored: str, beside: str
+) -> None:
+    probes = _probes(join + beside, stored)
+    for key in (right, *wrong):
+        orphans, partners = (0, 1) if key == right else (1, 0)
+        with sqlite3.connect(":memory:") as conn:
+            for statement in DDL[:2]:
+                conn.execute(statement)
+            conn.execute("INSERT INTO item VALUES (1, 'A', 2, 5)")
+            conn.execute("INSERT INTO target VALUES (1, ?)", (key,))
+            match = _counted(conn, render(probes[MATCH], "sqlite"))
+            fan = _counted(conn, render(probes[FAN], "sqlite"))
+        assert (match["orphans_left"], match["orphans_right"]) == (orphans, orphans), key
+        if beside:
+            assert fan == {"max_fan_out": partners, "rows_read": partners, "repeated_rows": 0}, key
+
+
+def test_a_text_without_such_an_operand_keeps_its_lost_grouping() -> None:
+    """``n + 1 * 2`` is another defect: the text of a probe changes only with a text join in it."""
+    for join in (
+        "GREATEST(item.n + 1) * 2 = target.id",
+        "item.a || item.n = target.c AND GREATEST(item.n + 1) * 2 = target.id",
+        "item.a || -GREATEST(item.n + 1) = target.c",
+        "CONCAT(item.a, item.n = 2) = target.c",
+    ):
+        sql = _probes(join, "duckdb")[MATCH].sql
+        plain = sqlglot.parse_one(sql, read="duckdb").sql(dialect="sqlite", identify=True)
+        assert render(_probes(join, "duckdb")[MATCH], "sqlite") == plain
+
+
+@pytest.mark.parametrize(("key", "confirmed"), [("A4", False), ("A6", True)])
+def test_intake_confirms_only_the_key_the_join_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, confirmed: bool
+) -> None:
+    """The probes run at their default bounds: a join to A4 is out of range and cites nothing."""
+    root = build_model(tmp_path)
+    path = tmp_path / "shop.db"
+    with sqlite3.connect(path) as conn:
+        conn.executescript(
+            'CREATE TABLE "Customer" ("CustomerId" INTEGER PRIMARY KEY, "EmailHash" TEXT);'
+            'CREATE TABLE "Order" ("OrderId" INTEGER PRIMARY KEY, "CustomerId" INTEGER);'
+            'CREATE TABLE "CustomerVersion" ("VersionId" INTEGER, "CustomerId" INTEGER,'
+            ' "IsCurrent" INTEGER);'
+            'INSERT INTO "Order" VALUES (1, 2);'
+        )
+        conn.execute('INSERT INTO "Customer" VALUES (1, ?)', (key,))
+    monkeypatch.setenv("FACT_TEST_SHOP_DSN", f"sqlite:///{path}")
+    order = root / "physical" / "entities" / "order.yaml"
+    before = order.read_text(encoding="utf-8")
+    old = "order.CustomerId = customer.CustomerId"
+    assert before.count(old) == 1
+    join = "'A' || GREATEST(order.CustomerId + 1) * 2 = customer.EmailHash"
+    order.write_text(before.replace(old, json.dumps(join)), encoding="utf-8")
+
+    def cli(*args: str) -> None:
+        result = CliRunner().invoke(app, ["probe", *args, "--root", str(root)])
+        assert result.exit_code == 0, result.output
+
+    cli("generate")
+    cli("run", "--source", "shop", "--date", "2026-10-23")
+    cli("intake", str(root / "probes" / "results" / "shop@2026-10-23.jsonl"))
+    (relationship,) = load(order)["relationships"]
+    cited = any("join-match-order" in evidence for evidence in relationship["evidence"])
+    assert cited == confirmed

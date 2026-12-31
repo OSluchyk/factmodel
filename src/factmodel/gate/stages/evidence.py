@@ -15,8 +15,9 @@ counts it.
 It also fails a relationship whose ``evidence`` cites a record, not retracted, of its own
 generated ``join_match`` or ``fan_out`` probe, when ``fact probe generate`` skips its join as
 not an equality between its two ends (D-076). And it fails a field that declares no ``values``
-when its ``evidence`` cites a record, not retracted, of the ``value_set`` probe such a list gives
-it (D-084). The model says so, not the generated probe files, whichever command wrote them last.
+when its ``evidence`` cites a record, not retracted, of the generated ``value_set`` probe such a
+list gives it (D-084). The model says so, not the generated probe files, whichever command wrote
+them last.
 """
 
 import math

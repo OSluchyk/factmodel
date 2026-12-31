@@ -20,14 +20,14 @@ This adds one case to the code `probe_gone` of D-076. D-076 and D-033 stay as th
 3. A citation that fails with `probe_gone` is not named with `probe_changed` too.
 4. While a file of the model does not load or repeats an ID (D-073), the rule is not applied, as in D-076. A dialect that nobody knows stops the rule of D-076, which asks what the command says of a join. It does not stop this one: the field alone says that it has no list.
 5. **Origin.** As in D-076, a record whose `probe` is the generated ID counts as made by the generated probe, unless item 1.3 says otherwise. One made by a probe written by hand under that ID whose file was deleted since fails too. So does one on a nested field of a dialect without nested paths, for which the command never wrote a probe.
-6. Every other citation is judged as before: a list of values that changed, a field that keeps its list and gets no probe for another reason, records of `rollup` and `current_row_ties`, and the same record cited anywhere but in the `evidence` of its own field: by another field, a relationship, a finding, a hazard or a layer.
+6. Every other citation is judged as before: a list of values that changed, a field that keeps its list and gets no probe for another reason, records of `rollup` and `current_row_ties`, and the same record cited anywhere but in the `evidence` of its own field: by a field whose `value_set` probe has another ID, a relationship, a finding, a hazard or a layer.
 
 ## Consequences
 
-- This changes what the stage accepts. A model with a field that lost its list and still cites its `value_set` records turns red at its next check. The fix is to take the citation off, or to put the list back if it was taken off by mistake; the record stays. A field that cites nothing else then has no key `evidence`, since the schema refuses an empty list.
-- The old probe file stays on disk until `fact probe generate` removes it. A result of it that `fact probe intake` takes in before that is cited on the field again, and the gate names it. Generate the probes after the list is taken off.
-- A field renamed so that its probe ID changes is not judged for the records it cites under the old ID. A new name that gives the same ID (`own_code` to `OwnCode`) changes nothing.
-- `fact probe generate` of 0.8.0 and of 0.9.0 writes a `value_set` probe only for a field with a list, as this version does. So a field that these releases measured and that did not lose its list since does not fail. Releases before 0.8.0 were not compared.
+- This changes what the stage accepts. A model with a citation as in item 1 turns red at its next check. The fix is to take the citation off, or to put the list back if it was taken off by mistake; the record stays. A field that cites nothing else then has no key `evidence`, since the schema refuses an empty list.
+- Taking the list off does not remove the old probe file. While it is there, `fact probe intake` of an in-range result that read rows can put a citation back on the field, and the gate names it. Generate the probes after the list is taken off.
+- A field renamed so that its probe ID changes gets no `probe_gone` for the records it cites under the old ID. D-033 still holds for them. A new name that gives the same ID (`own_code` to `OwnCode`) changes nothing.
+- `fact probe generate` of 0.8.0 and of 0.9.0 writes a `value_set` probe only for a field with a list, as this version does. So a field that these releases measured and that did not lose its list since gets no `probe_gone`. Releases before 0.8.0 were not compared.
 
 ## Evidence
 

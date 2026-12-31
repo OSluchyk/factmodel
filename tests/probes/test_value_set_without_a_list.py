@@ -4,6 +4,7 @@ The gate compared a cited record with the probe file of the model. Such a field 
 its old measurement stood while the old file was there, and for good once it was removed.
 """
 
+import json
 import shutil
 from pathlib import Path
 from typing import Any
@@ -179,6 +180,7 @@ def test_an_entity_with_the_same_probe_id_does_not_count(tmp_path: Path, state: 
 def test_a_record_of_another_kind_is_not_judged(tmp_path: Path, stamped: bool) -> None:
     """The ``null_rate`` of a field without a list, once no layer reads the field."""
     root = _qcew(tmp_path)
+    null_rates = {f"ev-null-rate-annual-own-code-{day}" for day in ("2026-10-27", "2026-11-28")}
     if stamped:
         _cli("migrate", "--stamp-probe-fingerprints", "--root", str(root))
     (root / "semantic/employment-wages").rename(tmp_path / "outside")
@@ -188,6 +190,40 @@ def test_a_record_of_another_kind_is_not_judged(tmp_path: Path, stamped: bool) -
     assert not probe.exists()
     assert "ev-null-rate-annual-area-fips" in (root / ANNUAL).read_text(encoding="utf-8")
     assert [name for name in _named(root) if name[1] == ANNUAL] == []
+    # a field that loses both: only the records of its list are named
+    _no_list(root)
+    GENERATED["full"](root)
+    assert not (root / "probes/null-rate-annual-own-code.yaml").exists()
+    assert null_rates <= set(load(root / ANNUAL).data["fields"][1]["evidence"])
+    assert [name for name in _named(root) if name[1] == ANNUAL] == BOTH
+
+
+@pytest.mark.parametrize(
+    ("counts", "cited"),
+    [((0, 0, 0, 0), False), ((1, 1, 1, 1), False), ((1, 0, 0, 1), True)],
+    ids=["read no row", "out of range", "in range"],
+)
+def test_intake_of_the_old_probe_can_cite_its_result_again(
+    tmp_path: Path, counts: tuple[int, ...], cited: bool
+) -> None:
+    """Until ``fact probe generate`` removes the file of the list the field had."""
+    root = _without_a_list(tmp_path)
+    _edit(root, CITED, "", ANNUAL)
+    keys = ("distinct_values", "outside_values", "outside_rows", "rows_read")
+    run = {
+        "source": "qcew-duckdb-real",
+        "pin": "duckdb:qcew@2026-12-15",
+        "environment": "local",
+        "data_quality": "representative",
+        "ran_on": "2026-12-15",
+    }
+    line = {"probe": PROBE, "measurement": dict(zip(keys, counts, strict=True))}
+    results = tmp_path / "results.jsonl"
+    results.write_text(f"{json.dumps(run)}\n{json.dumps(line)}\n", encoding="utf-8")
+    _cli("probe", "intake", str(results), "--root", str(root))
+    new = "ev-value-set-annual-own-code-2026-12-15"
+    assert new in load_model(root).evidence
+    assert _named(root) == ([("probe_gone", ANNUAL, new)] if cited else [])
 
 
 @each_state

@@ -426,12 +426,6 @@
   export:
     dbt: "not a single-field equality; not exported"
     ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
-  marks:
-    - step: citations-before
-      gives: pass
-      reason: >-
-        The gate compares a record with the probe file, which still holds the old join until the
-        probes are generated again.
 
 - name: join-second-equality-in-one-table
   kind: condition
@@ -483,12 +477,6 @@
       - {record: ev-current-row-ties-customer-version-2026-10-23, code: probe_changed}
     after:
       - {record: ev-current-row-ties-customer-version-2026-10-23, code: probe_changed}
-  marks:
-    - step: citations-before
-      gives: pass
-      reason: >-
-        The gate compares a record with the probe file, which still holds the old rule until the
-        probes are generated again.
 
 - name: hierarchy-parent-computed-from-the-code
   kind: condition

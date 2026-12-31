@@ -27,6 +27,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import Scope
 
+from factmodel.equivalence import four_parts
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model.types import Layer, LayerEntity
 
@@ -262,13 +263,18 @@ def _test(select: exp.Select) -> exp.Expr | None:
     return None if isinstance(found, exp.Select) else found
 
 
-def _rule(item: LayerEntity, is_table_of: IsTableOf) -> exp.Expr | None:
-    """The current-row rule of an item; None when it has none or does not parse."""
+def _rule(
+    item: LayerEntity, is_table_of: IsTableOf, table: list[str] | None = None
+) -> exp.Expr | None:
+    """The current-row rule of an item; None when it has none or does not parse. ``table`` is the
+    name of its table, where that has four parts and the rule may write it before a field."""
     try:
         tree = sqlglot.parse_one(item.current_row_rule or "")
     except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
         return None
-    return _by_column(tree, lambda table: is_table_of(table, item.entity))
+    if table is not None:
+        tree = four_parts.bare(tree, table)
+    return _by_column(tree, lambda named: is_table_of(named, item.entity))
 
 
 def _by_column(tree: exp.Expr, outer: Callable[[exp.Table], bool]) -> exp.Expr:
@@ -454,12 +460,14 @@ def rules(
     entity_of: EntityOf,
     is_table_of: IsTableOf,
     in_doubt: Callable[[exp.Table], bool],
+    four_parts_of: Callable[[LayerEntity], list[str] | None],
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """'<role>: <why>' for each role of ``items`` that has a current-row rule and that the query
     reads without it, and for each of which that cannot be told. Every table of the role in the
     query is judged on its own: one that reads the rows of the rule vouches for no other.
     ``scopes`` holds the SELECTs the query reads. A table ``in_doubt`` may be that of no item, so
-    it is not known to miss the rule."""
+    it is not known to miss the rule. ``four_parts_of`` gives the name of the table of an item where
+    the rule may write all its four parts before a field."""
     missing, unverified = [], []
     for item in items:
         found = set()
@@ -471,7 +479,7 @@ def rules(
                     continue
                 why = _applied(
                     *(item, scope, alias, table, scopes, conditions, columns),
-                    *(entity_of, is_table_of),
+                    *(entity_of, is_table_of, four_parts_of(item)),
                 )
                 found.add(IN_DOUBT if why == NO_RULE and in_doubt(table) else why)
         if NO_RULE in found:
@@ -495,9 +503,10 @@ def _applied(
     columns: Columns,
     entity_of: EntityOf,
     is_table_of: IsTableOf,
+    whole_name: list[str] | None,
 ) -> str:
     """What the query does with the current-row rule of a role, for one table that is read in it."""
-    tree = _rule(item, is_table_of)
+    tree = _rule(item, is_table_of, whole_name)
     if tree is None:
         return UNREAD_RULE
     fields = {f for c in tree.find_all(exp.Column) if not _inner(c, tree) for f in _path(c)}

@@ -33,7 +33,7 @@ from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from factmodel.core import derived, fan_out, roles
-from factmodel.equivalence import by_role, in_full
+from factmodel.equivalence import by_role, four_parts, in_full
 from factmodel.equivalence.by_role import spelled
 from factmodel.equivalence.comments import uncommented
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
@@ -284,6 +284,20 @@ class _Names:
         written = ".".join(part.name for part in node.parts)
         own = self.physical.get(entity)  # none where the model lacks the entity
         return self.entity_of(node) == entity or (own is not None and _same_table(written, own))
+
+    def only_a_table(self, name: list[str]) -> bool:
+        """Whether no part of the name of a table is that of a field, and no entity has another
+        table with the same last part."""
+        fields = {f for own in self.fields.values() for f in own}
+        described = [p for p in self.physical.values() if p.lower().split(".")[-1] == name[-1]]
+        return not fields & set(name) and (
+            not described or (len(described) == 1 and _same_table(".".join(name), described[0]))
+        )
+
+    def four_parts_of(self, item: LayerEntity) -> list[str] | None:
+        """The name of the table of an item, if it has four parts and can mean only the table."""
+        name = self.physical.get(item.entity, "").lower().split(".")
+        return name if len(name) == four_parts.PARTS and self.only_a_table(name) else None
 
     def column(self, table: str, name: str) -> Column | None:
         entity = self.entities.get(table.lower())
@@ -1526,6 +1540,7 @@ def _trace(
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)
+    four_parts.shorten(tree, said.only_a_table)
     unnamed: tuple[str, ...] = ()
     if by_id:
         in_full.shorten(tree, in_full.Tables(said.full_name, said.may_have))
@@ -1654,6 +1669,8 @@ def _trace(
         no_rule, rule_unverified = by_role.rules(
             *(ruled, scopes, conditions, resolver, read_as, said.is_table_of),
             in_doubt=lambda table: by_id and not names.table(table).sure,
+            # the rule of a role stays as the model has it
+            four_parts_of=lambda item: said.four_parts_of(item) if by_id else None,
         )
         hidden = [e for e in ruled if any(t.in_role and t.entity == e.name for t in lost)]
         rule_unverified += tuple(f"{e.name}: {by_role.HIDDEN}" for e in hidden)

@@ -1,0 +1,7 @@
+- **The trace reads a field that names its table by all four parts.** SQL Server writes a table of a linked server with four parts. In `FROM srv.lake.dwh.dim_person WHERE srv.lake.dwh.dim_person.valid_to IS NULL` the trace gave the field to no table: it counted it as not resolved, and said that the current-row rule of the entity is not applied. Now it reads `valid_to` of that table, as it does where the field is written `lake.dwh.dim_person.valid_to`. A `current_row_rule` of an entity with no role may write its fields so too.
+
+  For a role the line that its rule is not verified stays, as for each field with a schema (D-075).
+
+  The field stays not resolved, or is given to another table, as before, where the name may mean something else or the query says it otherwise. For example: the table has an alias or stands in the query twice, another table has the same last part, a table, an alias of a `SELECT` list or a field of the model is named like one of the four parts, or the field has a path after it. A rule that writes another name of the table beside the four parts, or that holds a subquery, is read as before too.
+
+  What changes for a model that exists: a reference that applies the rule in one of the new forms loses the line "not applied". One that has only a condition on another field, such as `srv.lake.dwh.dim_person.sk > 1`, is now known to miss the rule, so its item is an `error` where it was not verified before. A join, a concept or a measure that such a reference uses is counted in the coverage of the layer.

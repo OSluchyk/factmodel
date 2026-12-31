@@ -258,6 +258,17 @@ def test_single_precision_stays_as_the_layer_has_it(tmp_path: Path, text: str, e
 
 
 PAGE = Path(__file__).parents[2] / "docs/exporters/round-trip-notes.md"
+TO_CENTS = "CAST(CAST(price AS DECIMAL(18, 2)) / quantity AS DECIMAL(38, 10))"
+WIDE = [
+    "price / quantity",
+    "CAST(price AS DOUBLE) / quantity",
+    "CAST(price AS DECIMAL(18, 4)) / quantity",
+    "CAST(price AS DECIMAL(18, 4)) / CAST(quantity AS DECIMAL(18, 4))",
+    "price / CAST(quantity AS DECIMAL(18, 4))",
+    *[TO_CENTS] * 3,
+    TO_CENTS.replace("(18, 2)", "(18, 4)"),
+    TO_CENTS.replace("DECIMAL(18, 2)", "DOUBLE"),
+]
 
 
 def _wide(root: Path, text: str, price: str, quantity: str, limit: str = "28.5") -> list[Any]:
@@ -275,12 +286,12 @@ def _wide(root: Path, text: str, price: str, quantity: str, limit: str = "28.5")
 
 
 def test_the_page_states_the_numbers_of_a_real_by_a_uhugeint(tmp_path: Path) -> None:
-    # every number and every form of the section is read from the page (#349)
+    # the numbers and the forms of the section are read from the page (#349)
     page = PAGE.read_text(encoding="utf-8")
     section = page.split("### A REAL divided by a UHUGEINT on DuckDB\n")[1].split("\n## ")[0]
     row = r"^\| ([\d.]+) \| (\d+) \| `(.+)` \| (\d+) \| (\d+) \| (\d+) \|$"
     stated = re.findall(row, section, re.MULTILINE)
-    assert len(stated) == section.count("\n| ") - 2  # all but the head and its line
+    assert [text for _, _, text, *_ in stated] == [f"FLOOR({text} * 100)" for text in WIDE]
     numbers = {}
     for at, (price, quantity, text, exact, layer, export) in enumerate(stated):
         assert int(exact) == Decimal(price) * 100 // int(quantity), text
@@ -303,11 +314,11 @@ def test_the_page_states_the_numbers_of_a_real_by_a_uhugeint(tmp_path: Path) -> 
     assert found == [(int(value), 0), (int(value), 0)]
 
     (safe,) = re.findall(r"and the quotient too: `(.+?)`\. ", section)
-    (at_cents,) = re.findall(r"a price such as ([\d.]+) has as a `REAL`", section)
-    for price, quantity in (("29", "100"), (at_cents, "1")):
-        assert numbers[price, quantity, f"FLOOR({safe} * 100)"] == [(29, 1), (29, 1)]
-    as_double = safe.replace("DECIMAL(18, 4)", "DOUBLE")
-    assert numbers[at_cents, "1", f"FLOOR({as_double} * 100)"] == [(28, 0), (28, 0)]
+    assert safe == TO_CENTS
+    (cents,) = re.findall(r"a price such as ([\d.]+) or ([\d.]+) has as a `REAL`", section)
+    for price, quantity in (("29", "100"), *((price, "1") for price in cents)):
+        (layer, _), (export, _) = numbers[price, quantity, f"FLOOR({safe} * 100)"]
+        assert layer == export == Decimal(price) * 100 // int(quantity)
     (zero,) = re.findall(r"A quantity of (\d+) stops this form with an error", section)
     with pytest.raises(duckdb.ConversionException):
         _wide(tmp_path / "zero", safe, "29", zero)

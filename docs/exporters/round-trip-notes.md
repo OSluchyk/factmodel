@@ -32,7 +32,7 @@ Pinned to dbt-core 1.12.6 with dbt-duckdb 1.11.1 (dev dependencies). The tests r
 
 ### A REAL divided by a UHUGEINT on DuckDB
 
-**A filter can lose a row here, or keep one too many, with no error and no note in `EXPORT_NOTES.md`.** On DuckDB, for a `REAL` (`FLOAT`) divided by a `UHUGEINT`, the export divides in double precision and the layer in single precision, unless the layer casts a side of the division to a type with a fraction. A result that is rounded or compared at a boundary can then differ. There is no note because a layer declares no type of a field, and the export looks for none when it writes a division.
+**A filter can lose a row here, or keep one too many, with no error and no note in `EXPORT_NOTES.md`.** On DuckDB, for a `REAL` (`FLOAT`) field divided by a `UHUGEINT` field, the export divides in double precision and the layer in single precision. A result that is rounded or compared at a boundary can then differ. There is no note because a layer declares no type of a field, and the export looks for none when it writes a division.
 
 What DuckDB gives for a `price` that is a `REAL` and a `quantity` that is a `UHUGEINT`:
 
@@ -43,8 +43,10 @@ What DuckDB gives for a `price` that is a `REAL` and a `quantity` that is a `UHU
 | 29 | 100 | `FLOOR(CAST(price AS DECIMAL(18, 4)) / quantity * 100)` | 29 | 28 | 28 |
 | 29 | 100 | `FLOOR(CAST(price AS DECIMAL(18, 4)) / CAST(quantity AS DECIMAL(18, 4)) * 100)` | 29 | 28 | 28 |
 | 21 | 5 | `FLOOR(price / CAST(quantity AS DECIMAL(18, 4)) * 100)` | 420 | 419 | 419 |
-| 29 | 100 | `FLOOR(CAST(CAST(price AS DECIMAL(18, 4)) / quantity AS DECIMAL(38, 10)) * 100)` | 29 | 29 | 29 |
-| 0.29 | 1 | `FLOOR(CAST(CAST(price AS DECIMAL(18, 4)) / quantity AS DECIMAL(38, 10)) * 100)` | 29 | 29 | 29 |
+| 29 | 100 | `FLOOR(CAST(CAST(price AS DECIMAL(18, 2)) / quantity AS DECIMAL(38, 10)) * 100)` | 29 | 29 | 29 |
+| 0.29 | 1 | `FLOOR(CAST(CAST(price AS DECIMAL(18, 2)) / quantity AS DECIMAL(38, 10)) * 100)` | 29 | 29 | 29 |
+| 1024.32 | 1 | `FLOOR(CAST(CAST(price AS DECIMAL(18, 2)) / quantity AS DECIMAL(38, 10)) * 100)` | 102432 | 102432 | 102432 |
+| 1024.32 | 1 | `FLOOR(CAST(CAST(price AS DECIMAL(18, 4)) / quantity AS DECIMAL(38, 10)) * 100)` | 102432 | 102431 | 102431 |
 | 0.29 | 1 | `FLOOR(CAST(CAST(price AS DOUBLE) / quantity AS DECIMAL(38, 10)) * 100)` | 29 | 28 | 28 |
 
 So the filter `FLOOR(price / quantity * 100) > 28.5` keeps the row of 29 and 100 in the layer and drops it in the export.
@@ -52,7 +54,7 @@ So the filter `FLOOR(price / quantity * 100) > 28.5` keeps the row of 29 and 100
 - **To get one number on both sides**, write `CAST(price AS DOUBLE) / quantity` in the layer. The export keeps that text.
 - **That cast makes layer and export the same, and no safer at a boundary.** For 29 and 100 both then give 28, so the filter drops the row in the layer too.
 - **A cast of the price, the quantity or both to a decimal type is not enough either.** DuckDB still divides in double precision, or in single precision where only the quantity is cast.
-- **For a comparison at a boundary**, cast the price to a decimal type and the quotient too: `CAST(CAST(price AS DECIMAL(18, 4)) / quantity AS DECIMAL(38, 10))`. Choose digits that hold your prices and quotients. A `DOUBLE` in place of the inner decimal type keeps the error that a price such as 0.29 has as a `REAL`. A quantity of 0 stops this form with an error; with `NULLIF(quantity, 0)` the result is NULL.
+- **For a comparison at a boundary**, cast the price to a decimal type and the quotient too: `CAST(CAST(price AS DECIMAL(18, 2)) / quantity AS DECIMAL(38, 10))`. Give the price only the decimals it really has, here 2 for cents: more of them, or a `DOUBLE` there, keep the error that a price such as 0.29 or 1024.32 has as a `REAL`. A `REAL` holds only six digits for sure, and no cast brings back what it has lost. The cast of the quotient rounds, so a quotient that is under the boundary by less than half of its last digit counts as on it. A quantity of 0 stops this form with an error; with `NULLIF(quantity, 0)` the result is NULL.
 
 ## Apache Ossie (formerly Open Semantic Interchange)
 

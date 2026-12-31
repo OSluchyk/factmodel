@@ -56,6 +56,7 @@ from factmodel.export import (
 )
 from factmodel.model import joins
 from factmodel.model.loader import Model
+from factmodel.model.sql_text import sql_of
 from factmodel.model.types import Concept, Entity, Keys, Layer, Measure, Relationship
 from factmodel.probes import build, intake
 from factmodel.repo import dump_export_yaml
@@ -166,8 +167,8 @@ def _of_two_numbers(tree: exp.Expr) -> str | None:
     for node in tree.find_all(exp.Div):
         if isinstance(node.this, exp.Div) and node.expression.is_type(*DECIMALS):
             return (
-                f"{node.sql(comments=False)} divides the result of a division by a value cast to "
-                "a decimal type, and for that form PostgreSQL and DuckDB can give the layer "
+                f"{sql_of(node, comments=False)} divides the result of a division by a value cast "
+                "to a decimal type, and for that form PostgreSQL and DuckDB can give the layer "
                 "different numbers, so no text keeps its meaning on both"
             )
     return None
@@ -215,9 +216,9 @@ def _rounded(tree: exp.Expr) -> str | None:
         x = x.this if isinstance(x, exp.TryCast) and x.is_type(*DECIMALS) else x
         rounded.replace(exp.Cast(this=x.copy(), to=exp.DataType.build("DECIMAL(38, 15)")))
     return (
-        f"{node.sql(comments=False)} rounds a division to a number of digits, and PostgreSQL "
+        f"{sql_of(node, comments=False)} rounds a division to a number of digits, and PostgreSQL "
         "has no such ROUND for double precision, in which the export divides. To keep it, "
-        f"write the cast in the layer: {kept.sql(comments=False)}. The cast can change how the "
+        f"write the cast in the layer: {sql_of(kept, comments=False)}. The cast can change how the "
         "value is rounded, in the layer as well as in the export"
     )
 
@@ -233,7 +234,7 @@ def _loose(tree: exp.Expr) -> str | None:
         if isinstance(node, exp.Div):
             text = sign.sql(comments=False)
             return (
-                f"{node.sql(comments=False)} has {text} in a division, and an engine can "
+                f"{sql_of(node, comments=False)} has {text} in a division, and an engine can "
                 f"read more than that after its sign; write ({text})"
             )
     return None
@@ -1070,7 +1071,7 @@ def _made(
         sides = [build.column(end, field) for end, field in parsed.columns]
         equal = zip(sides[::2], sides[1::2], strict=True)
         condition = exp.and_(*(exp.EQ(this=a, expression=b) for a, b in equal))
-    on = condition.sql(dialect, identify=True)
+    on = sql_of(condition, dialect, identify=True)
     if JINJA.search(value + on):
         raise _Refused(f"{ref} picks its rows, and dbt would read its braces as Jinja")
     key, fields = f"key_of_{_name(source.id)}", {f.name.lower() for f in entity.fields}
@@ -1456,7 +1457,7 @@ def _call(node: exp.Expr) -> str:
     node = node.copy()
     for column in node.find_all(exp.Column):
         column.set("table", None)
-    return node.sql(comments=False)
+    return sql_of(node, comments=False)
 
 
 def _computed(measure: Measure) -> exp.Expr:
@@ -1470,7 +1471,7 @@ def _computed(measure: Measure) -> exp.Expr:
 
 def _no_measure(node: exp.Expr, entity: Entity) -> str:
     """Why no measure of the entity gives an aggregate, and what to write instead."""
-    aggregate = node.sql(comments=False)
+    aggregate = sql_of(node, comments=False)
     if node.find(exp.Star) or not node.find(exp.Column):
         key = next((f for f in entity.keys.primary if "." not in f), "<field of the key>")
         return (
@@ -1520,7 +1521,7 @@ def _over_metrics(
     used: list[exp.Column] = []
 
     def metric(node: exp.Expr) -> str:
-        aggregate = node.sql(comments=False)
+        aggregate = sql_of(node, comments=False)
         same = known.get(_call(node), [])
         if not same:
             raise _Refused(_no_measure(node, entity))
@@ -1554,13 +1555,13 @@ def _over_metrics(
     def swap(node: exp.Expr) -> exp.Expr:
         if isinstance(node, exp.Window):
             raise _Refused(
-                f"a derived metric cannot hold {node.sql(comments=False)}, because a window runs "
-                "over the groups of a result and a metric gives one number for each; add a measure "
-                "for the aggregate and write the window in the query that reads its metric"
+                f"a derived metric cannot hold {sql_of(node, comments=False)}, because a window "
+                "runs over the groups of a result and a metric gives one number for each; add a "
+                "measure for the aggregate and write the window in the query that reads its metric"
             )
         if isinstance(node, exp.Filter):
             raise _Refused(
-                f"a derived metric cannot hold {node.sql(comments=False)}; write the condition "
+                f"a derived metric cannot hold {sql_of(node, comments=False)}; write the condition "
                 "inside the aggregate, as in SUM(CASE WHEN ... THEN ... END), and add a measure "
                 "for that aggregate"
             )
@@ -1579,7 +1580,7 @@ def _over_metrics(
                 "metric gives one number for many rows; write it inside an aggregate, as in "
                 f"MAX({column.sql()}), and add a measure for that aggregate"
             )
-    return _with_fractions(formula).sql(), list(dict.fromkeys(m.name for m in used))
+    return sql_of(_with_fractions(formula)), list(dict.fromkeys(m.name for m in used))
 
 
 def _derived(

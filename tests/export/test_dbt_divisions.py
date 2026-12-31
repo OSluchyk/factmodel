@@ -256,6 +256,51 @@ def test_single_precision_stays_as_the_layer_has_it(tmp_path: Path, text: str, e
     assert compare.same_rows(rows, of_the_layer(f"SELECT {P} FROM {lines} WHERE {predicate}"))
 
 
+# The texts of the page for a REAL divided by a UHUGEINT on DuckDB (#349), so that none gets lost.
+PAGE = Path(__file__).parents[2] / "docs/exporters/round-trip-notes.md"
+WIDE = [
+    "FLOOR(price / quantity * 100)",
+    "FLOOR(CAST(price AS DOUBLE) / quantity * 100)",
+    "FLOOR(CAST(price AS DECIMAL(18, 4)) / quantity * 100)",
+    "FLOOR(CAST(price AS DECIMAL(18, 4)) / CAST(quantity AS DECIMAL(18, 4)) * 100)",
+    "FLOOR(CAST(CAST(price AS DOUBLE) / quantity AS DECIMAL(38, 10)) * 100)",
+    "FLOOR(CAST(price AS DOUBLE) / quantity * 100 + 1e-9)",
+]
+
+
+def test_the_page_states_the_numbers_of_a_real_by_a_uhugeint(tmp_path: Path) -> None:
+    page = PAGE.read_text(encoding="utf-8")
+    section = page.split("### A REAL divided by a UHUGEINT on DuckDB\n")[1].split("\n## ")[0]
+    stated = re.findall(r"^\| `(.+)` \| (\d+) \| (\d+) \|$", section, re.MULTILINE)
+    assert [text for text, _, _ in stated] == WIDE
+
+    def lines(price: int, quantity: int) -> str:
+        columns = f"CAST({price} AS REAL) AS UnitPrice, CAST({quantity} AS UHUGEINT) AS Quantity"
+        return f"(SELECT {columns}) AS invoice_line"
+
+    def both(name: str, text: str, rows: str) -> tuple[float, float, bool, bool]:
+        """The number in the layer and in the export, and whether the filter keeps the row."""
+        text = text.replace("price", P).replace("quantity", Q)
+        doc = _file(_model(tmp_path / name, f"{text} > 28.5", [("wide", "sum", text)]))
+        kept = re.sub(r"{{ Dimension\('\w+__(\w+)'\) }}", r"\1", _metrics(doc)["wide"]["filter"])
+        layer = f"SELECT SUM({text}), COUNT(*) FILTER (WHERE {text} > 28.5) FROM {rows}"
+        export = f"SELECT {_measures(doc)['wide']}, COUNT(*) FILTER (WHERE {kept}) FROM {rows}"
+        ((value, keeps),) = _run("duckdb", compare.render(compare.bind(layer, {}), "duckdb"))
+        ((exported, exports),) = _run("duckdb", export)
+        return float(value), float(exported), keeps == 1, exports == 1
+
+    for at, (text, layer, export) in enumerate(stated):
+        found = both(str(at), text, lines(29, 100))
+        assert found == (int(layer), int(export), int(layer) > 28.5, int(export) > 28.5), text
+
+    ((price, quantity, text, value, exact),) = re.findall(
+        r"for (\d+) and (\d+), `(.+)` is (\d+), not (\d+)", section
+    )
+    assert int(exact) == int(price) * 100 // int(quantity)
+    found = both("elsewhere", text, lines(int(price), int(quantity)))
+    assert found[:2] == (int(value), int(value))
+
+
 ONE_AND = "(SIGN(1) * {})".format
 
 

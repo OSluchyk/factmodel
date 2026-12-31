@@ -95,6 +95,11 @@ def test_a_registered_source_without_an_entity(chinook: Path, before: list[str])
     assert _run(chinook, *before, "--source", "chinook-ddl") == (0, NOTHING, "")
 
 
+def test_a_source_is_registered_in_whatever_folder_its_file_is(chinook: Path) -> None:
+    (chinook / "sources" / "chinook-ddl.yaml").rename(chinook / "physical" / "ddl.yaml")
+    assert _run(chinook, "--source", "chinook-ddl") == (0, NOTHING, "")
+
+
 def test_a_source_that_entities_name_and_whose_file_is_gone(chinook: Path) -> None:
     """The command says for each of them what is wrong."""
     (chinook / "sources" / "chinook-sqlite.yaml").unlink()

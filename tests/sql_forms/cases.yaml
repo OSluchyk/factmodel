@@ -447,25 +447,14 @@
       - reason: "the join is not an equality between the two ends"
   citations:
     before:
-      - {record: ev-fan-out-track-to-genre-2026-10-23}
-      - {record: ev-join-match-track-to-genre-2026-10-23}
+      - {record: ev-fan-out-track-to-genre-2026-10-23, code: probe_gone}
+      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_gone}
     after:
-      - {record: ev-fan-out-track-to-genre-2026-10-23}
-      - {record: ev-join-match-track-to-genre-2026-10-23}
+      - {record: ev-fan-out-track-to-genre-2026-10-23, code: probe_gone}
+      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_gone}
   export:
     dbt: "not a single-field equality; not exported"
     ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
-  marks:
-    - step: citations-before
-      gives: pass
-      reason: >-
-        The gate compares a record with the probe file, which still holds the old join until the
-        probes are generated again.
-    - step: citations-after
-      gives: pass
-      reason: >-
-        The probe files of the join are removed, and the gate judges no record whose probe is not
-        there.
 
 - name: rule-plain
   kind: condition

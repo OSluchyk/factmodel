@@ -53,13 +53,18 @@ class Document:
         """Return the 1-based (line, column) of the node at ``location``.
 
         A missing node resolves to the deepest existing parent, so a "required key
-        missing" error points at the object that lacks the key.
+        missing" error points at the object that lacks the key. So does a node that a mapping
+        takes over with a YAML merge (``<<: *anchor``) beside keys of its own: it has no
+        place there, and the mapping that takes it over is named.
         """
         node = self.tree
         line, column = 1, 1
         for step in location:
             if isinstance(node, CommentedMap) and step in node:
-                pos = node.lc.key(step)
+                try:
+                    pos = node.lc.key(step)
+                except KeyError:  # from a merge
+                    break
             elif isinstance(node, CommentedSeq) and isinstance(step, int) and 0 <= step < len(node):
                 pos = node.lc.item(step)
             else:

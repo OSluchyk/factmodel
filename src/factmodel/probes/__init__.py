@@ -180,7 +180,7 @@ def _doc(
     if kind in vocabulary.load()["volatile_probe_kind"]:
         doc["volatile"] = True  # re-run by a maintenance pack (fact probe generate --set volatile)
     doc["dialect"] = dialect
-    if dialect == "postgres" and kind != "current_row_ties":
+    if _matches_with_tilde(dialect) and kind != "current_row_ties":
         # a current-row rule is read in the source's dialect, so its tree does not say whether the
         # author wrote ``~`` or the function; every other expression is read in the neutral one
         query = _group_pattern_matches(query)
@@ -636,48 +636,61 @@ def render(probe: Probe, dialect: str) -> str | None:
     if dialect in (probe.unsupported_on_dialect or []):
         return None
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)
-    # sqlglot reads ``x ~ a || b`` of PostgreSQL, or of a dialect made from it, as the function with
-    # a joined pattern, which PostgreSQL does not: that tree has no reading to keep
-    if dialect == "postgres" and not isinstance(Dialect.get_or_raise(probe.dialect), Postgres):
+    # sqlglot reads ``x ~ a || b`` of PostgreSQL as the function with a joined pattern, which
+    # PostgreSQL does not: the tree of such a text has no reading to keep
+    if _matches_with_tilde(dialect) and not _matches_with_tilde(probe.dialect):
         tree = _group_pattern_matches(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 
+def _matches_with_tilde(dialect: str) -> bool:
+    """Whether the dialect is PostgreSQL or one that sqlglot makes from it, such as Redshift:
+    each gets ``REGEXP_LIKE(x, p)`` as ``x ~ p``."""
+    return isinstance(Dialect.get_or_raise(dialect), Postgres)
+
+
 def _group_pattern_matches(query: exp.Expr) -> exp.Expr:
-    """A copy of the query with the parentheses that a two-argument ``REGEXP_LIKE`` beside a text
-    join needs on PostgreSQL. sqlglot writes the call as ``x ~ p`` with none, and PostgreSQL gives
-    ``~`` and ``||`` one rank and reads them from the left: ``x ~ a || b`` is ``(x ~ a) || b``, and
-    ``a || x ~ p`` is ``(a || x) ~ p``. A call that the text begins with is read right as it is,
-    and gets none, so the fingerprint of its probe stays."""
+    """A copy of the query with parentheses where a two-argument ``REGEXP_LIKE`` stands beside a
+    text join. sqlglot writes the call as ``x ~ p`` with none, and PostgreSQL gives ``~`` and
+    ``||`` one rank and reads them from the left: ``x ~ a || b`` is ``(x ~ a) || b``, and
+    ``a || x ~ p`` is ``(a || x) ~ p``. A call that begins the outermost join is read right as it
+    is, and gets none, so the fingerprint of its probe stays."""
     query = query.copy()
     for call in list(query.find_all(exp.RegexpLike)):
         if call.args.get("flag") is not None:
             continue
         pattern = call.expression
-        if _is_text_join(pattern.this if isinstance(pattern, exp.Collate) else pattern):
+        while isinstance(pattern, exp.Collate):
+            pattern = pattern.this
+        if _is_text_join(pattern):
             _parenthesise(pattern)
-        if _follows_in_text_join(call):
-            _parenthesise(call)
+        for operand in _behind_a_join(call):
+            _parenthesise(operand)
     return query
 
 
 def _is_text_join(node: exp.Expr | None) -> bool:
-    """Whether PostgreSQL gets the node as ``a || b``: a ``CONCAT`` that takes a NULL as an empty
-    text (``coalesce``) stays a function."""
-    if isinstance(node, exp.Concat):
+    """Whether PostgreSQL gets the node as ``a || b``. A ``CONCAT`` that takes a NULL as an empty
+    text (``coalesce``) stays a function, as ``CONCAT_WS`` does (a subclass of ``Concat``), and one
+    of a single argument is written as that argument."""
+    if type(node) is exp.Concat:
         return len(node.expressions) > 1 and not node.args.get("coalesce")
     return isinstance(node, exp.DPipe)
 
 
-def _follows_in_text_join(node: exp.Expr) -> bool:
-    """Whether ``||`` stands before the node in the text, with no parentheses between them. The
-    node can begin an operand of the join: the call in ``'x' || CONCAT(REGEXP_LIKE(s, p), 'y')``."""
-    parent = node.parent
+def _behind_a_join(call: exp.Expr) -> list[exp.Expr]:
+    """What needs parentheses when ``||`` stands before the call in the text: the call, and the
+    text join that it begins, as the inner one of ``'x' || CONCAT(REGEXP_LIKE(s, p), 'y')``. Nothing
+    when no ``||`` stands before it."""
+    begun: list[exp.Expr] = []
+    node, parent = call, call.parent
     while parent is not None and (_is_text_join(parent) or isinstance(parent, exp.Collate)):
         if next(parent.iter_expressions()) is not node:
-            return _is_text_join(parent)
+            return [call, *begun[-1:]] if _is_text_join(parent) else []
+        if _is_text_join(parent):
+            begun.append(parent)
         node, parent = parent, parent.parent
-    return False
+    return []
 
 
 def _parenthesise(node: exp.Expr) -> None:

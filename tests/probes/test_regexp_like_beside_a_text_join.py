@@ -50,6 +50,14 @@ CORRECTED: dict[str, tuple[str, Counts]] = {
         f'{ID}REGEXP_LIKE(item.s, CONCAT(target.p, target.q) COLLATE "C")',
         (7, 3, 3, 7),
     ),
+    "F with two COLLATE": (
+        f'{ID}REGEXP_LIKE(item.s, CONCAT(target.p, target.q) COLLATE "C" COLLATE "POSIX")',
+        (7, 3, 3, 7),
+    ),
+    "F compared with a text": (
+        f"{ID}REGEXP_LIKE(item.s, target.p || target.q) || '' = 'true'",
+        (7, 3, 3, 7),
+    ),
     "G1": (f"{ID}'x' || {CALL} = target.c", (7, 5, 5, 7)),
     "G2": (f"{ID}target.c = 'x' || {CALL}", (7, 5, 5, 7)),
     "G3": (f"{ID}'x' || {CALL} || 'y' = target.c", (7, 6, 6, 7)),
@@ -58,6 +66,10 @@ CORRECTED: dict[str, tuple[str, Counts]] = {
     "G6": (f"{ID}CONCAT('x', {CALL}, 'y') = target.c", (7, 6, 6, 7)),
     "G7": (f"{ID}'x' || REGEXP_LIKE(item.s, target.p || target.q) = target.c", (7, 5, 5, 7)),
     "G first in a later CONCAT": (f"{ID}'x' || CONCAT({CALL}, 'y') = target.c", (7, 6, 6, 7)),
+    "G with COLLATE": (
+        f"{ID}'x' || CONCAT({CALL}, 'y') COLLATE \"C\" = target.c",
+        (7, 6, 6, 7),
+    ),
     "G in a function": (f"{ID}'x' || LOWER('' || {CALL}) = target.c", (7, 5, 5, 7)),
 }
 CONTROLS: dict[str, tuple[str, Counts]] = {
@@ -169,13 +181,25 @@ def test_duckdb_counts_the_same(on_duckdb: Count, case: str, stored: str) -> Non
 
 
 @pytest.mark.parametrize("stored", ["postgres", "duckdb"])
-@pytest.mark.parametrize("kind", ["join_match", "fan_out"])
+@pytest.mark.parametrize("kind", ["join_match", "fan_out"], ids=["R1-join_match", "R1-fan_out"])
 def test_a_join_whose_neutral_reading_has_no_value_fails(
     on_postgres: Count, on_duckdb: Count, kind: str, stored: str
 ) -> None:
     """R1 compares a truth value with a text; PostgreSQL counted it as the join of L1."""
     probe = _probe(NO_VALUE, stored, kind)
     assert (on_postgres(probe), on_duckdb(probe)) == (FAILED, FAILED)
+
+
+def test_a_second_call_that_begins_a_text_join_of_its_own(
+    on_postgres: Count, on_duckdb: Count
+) -> None:
+    """PostgreSQL joins no two truth values, so the inner join needs parentheses too. The text
+    stored for DuckDB, which needs none, does not hold them."""
+    join = f"{ID}{CALL} || CONCAT(REGEXP_LIKE(item.s, target.q), 'y') = 'truetruey'"
+    right = _named((7, 3, 3, 7))
+    assert on_postgres(_probe(join, "postgres")) == right
+    assert on_duckdb(_probe(join, "duckdb")) == right
+    assert on_postgres(_probe(join, "duckdb")) == FAILED
 
 
 @pytest.mark.parametrize(
@@ -195,6 +219,28 @@ def test_a_call_that_begins_a_text_join_keeps_its_text_and_fingerprint() -> None
     assert """ AND "s"."s" ~ "t"."p" || 'x' = "t"."c")""" in probe.sql
     digest = "72e59745f6e8cfd736406e711c624aba018ba0a36d8c75d2ad9892d745953ba7"
     assert fingerprint(probe) == f"sha256:{digest}"
+
+
+@pytest.mark.parametrize(
+    ("condition", "text"),
+    [
+        (
+            "REGEXP_LIKE(item.s, CONCAT_WS('', target.p, target.q))",
+            """"s"."s" ~ CASE WHEN '' IS NULL OR "t"."p" IS NULL OR "t"."q" IS NULL THEN NULL """
+            """ELSE CONCAT_WS('', "t"."p", "t"."q") END""",
+        ),
+        (f"CONCAT_WS('-', 'x', {CALL}) = target.c", """CONCAT_WS('-', 'x', "s"."s" ~ "t"."p")"""),
+    ],
+    ids=["pattern", "argument"],
+)
+def test_concat_ws_is_a_function_and_keeps_its_text(condition: str, text: str) -> None:
+    assert text in _probe(ID + condition, "postgres").sql
+
+
+def test_a_text_with_the_operator_of_redshift_is_kept() -> None:
+    """Redshift is made from PostgreSQL in sqlglot, so its ``~`` beside ``||`` is as unclear."""
+    sql = render(_by_hand("s.s ~ t.p || t.q", "redshift"), "postgres")
+    assert sql is not None and sql.endswith('"s"."s" ~ "t"."p" || "t"."q"')
 
 
 @pytest.mark.parametrize(
@@ -226,14 +272,30 @@ def test_a_current_row_rule_of_postgres_keeps_its_text() -> None:
     assert """("s" ~ "a" || "b") = 'trueb'""" in sql.replace('"item".', "")
 
 
-def test_a_rollup_gets_the_same_parentheses(tmp_path: Path) -> None:
-    """Its hierarchy is a neutral text too: it is written as if the author gave the parentheses."""
+def _set_layer(root: Path, place: str, match: str) -> None:
+    """Put the condition in the measure of the layer or in the concept that suppresses a row."""
+    path = root / rollups.measured.LAYER
+    text = path.read_text(encoding="utf-8")
+    if place == "measure":
+        value = f'"CASE WHEN {match} THEN employment END"'
+        text = text.replace("expression: employment.employment", f"expression: {value}")
+    elif place == "suppressed predicate":
+        concept = f'- id: hidden\n  meaning: A hidden row.\n  predicate: "{match}"\nmeasures:\n'
+        text = text.replace("measures:\n", concept)
+        text = text.replace("field: area_code}", "field: area_code, suppressed: hidden}")
+    path.write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("place", ["hierarchy", "measure", "suppressed predicate"])
+def test_a_rollup_gets_the_same_parentheses(tmp_path: Path, place: str) -> None:
+    """Its texts are neutral too: each is written as if the author gave the parentheses."""
     texts = []
     for name, pattern in (("plain", "'^' || {0}"), ("explicit", "('^' || {0})")):
         joined = pattern.format(rollups.PARENT)
-        join = f"REGEXP_LIKE({rollups.CHILD}, {joined}) AND {rollups.PREFIX}"
+        match = f"REGEXP_LIKE({rollups.CHILD}, {joined}) AND " if place == "hierarchy" else ""
         (tmp_path / name).mkdir()
-        root = rollups._with_rollup(tmp_path / name, rollups.IN_AREA, join)
+        root = rollups._with_rollup(tmp_path / name, rollups.IN_AREA, match + rollups.PREFIX)
+        _set_layer(root, place, f"REGEXP_LIKE(area_code, {pattern.format('area_code')})")
         rollups._generate(root)
         texts.append(rollups._probe_file(root, rollups.IN_AREA).read_text(encoding="utf-8"))
     assert "~ ('^' ||" in " ".join(texts[0].split())

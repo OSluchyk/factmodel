@@ -25,6 +25,7 @@ from factmodel.equivalence.corpus import COMPARING_MODES, EMPTY, CorpusItem, rea
 from factmodel.model.loader import Model, whole_model
 from factmodel.model.types import Consumer, Layer
 from factmodel.probes import WRAPS
+from factmodel.probes.script import runner_lines
 
 LAST_RUN = Path("equivalence") / "last-run.json"
 ACCEPTED = Path("equivalence") / "accepted.json"
@@ -1167,13 +1168,7 @@ def script(
     counts only: rows on each side and rows only one side has (EXCEPT, so duplicates collapse)."""
     s = setup(root, model, layer_id, corpus)
     fn = load_compile(root, s.consumer)
-    default = vocabulary.text_map("dialect_runner").get(dialect)
     strategy = vocabulary.text_map("dialect_json_wrap").get(dialect)
-    run_sql = (
-        f'RUN_SQL="${{RUN_SQL:-{default}}}"'
-        if default
-        else 'RUN_SQL="${RUN_SQL:?set RUN_SQL to a command that prints one JSON object per query}"'
-    )
     stamp = json.dumps({"fingerprint": prints.fingerprint(root, model, layer_id, s.corpus)})
     lines = [
         "#!/usr/bin/env bash",
@@ -1183,10 +1178,10 @@ def script(
         "# The first output line is the fingerprint of the files this script was written from.",
         "set -uo pipefail",
         f"printf '%s\\n' '{stamp}'",
-        run_sql,
+        *runner_lines(dialect),
         "run_item() {",
         '  local id="$1" out',
-        '  if out=$(printf "%s" "$2" | bash -c "$RUN_SQL" 2>/dev/null) && [ -n "$out" ]; then',
+        '  if out=$(printf "%s" "$2" | run_statement 2>/dev/null) && [ -n "$out" ]; then',
         '    printf \'{"item": "%s", "measurement": %s}\\n\' "$id" "$out"',
         "  else",
         '    printf \'{"item": "%s", "error": "QUERY FAILED"}\\n\' "$id"',
@@ -1195,7 +1190,7 @@ def script(
         "# whether a reference read a row: the count of its rows that hold a value",
         "run_reference() {",
         '  local id="$1" out',
-        '  if out=$(printf "%s" "$2" | bash -c "$RUN_SQL" 2>/dev/null) && [ -n "$out" ]; then',
+        '  if out=$(printf "%s" "$2" | run_statement 2>/dev/null) && [ -n "$out" ]; then',
         '    printf \'{"reference": "%s", "measurement": %s}\\n\' "$id" "$out"',
         "  else",
         '    printf \'{"reference": "%s", "error": "QUERY FAILED"}\\n\' "$id"',

@@ -336,31 +336,24 @@ def _is_variable(name: exp.Expr) -> bool:
 
 
 def _drops_a_name(text: str, tree: exp.Expr, ends: set[str]) -> bool:
-    """Whether the parser loses what a text reads: the name of an end before a point, or the
-    key of a map that is no literal. It takes a map for a struct, whose keys are plain names:
-    of ``MAP{card.x: 1}`` it keeps the word ``x``, and so does the probe."""
-    names = list(tree.find_all(exp.Identifier))
-    kept = {n.meta.get("start") for n in names if isinstance(n.parent, exp.Column | exp.Dot)}
-    tokens = sqlglot.tokenize(text)
-    if any(
-        token.text.lower() in ends
-        and token.token_type != TokenType.STRING
-        and after.token_type == TokenType.DOT
-        and token.start not in kept
-        for token, after in pairwise(tokens)
-    ):
-        return True
-    if not any(a.text.lower() == "map" and b.text == "{" for a, b in pairwise(tokens)):
-        return False
-    literals = {
-        key.text
-        for before, key, after in zip(tokens, tokens[1:], tokens[2:], strict=False)
-        if before.text in ("{", ",")
-        and key.token_type in (TokenType.STRING, TokenType.NUMBER)
-        and after.token_type == TokenType.COLON
+    """Whether the parser loses what a text reads: the name of an end before a point, or a map
+    in braces. It takes that for a struct, whose keys are plain words: of ``MAP{card.x: 1}`` it
+    keeps ``x``, and the probe compares a struct where the join compares a map."""
+    kept = {
+        name.meta.get("start")
+        for name in tree.find_all(exp.Identifier)
+        if isinstance(name.parent, exp.Column | exp.Dot)
     }
-    keys = {n.name for n in names if isinstance(n.parent, exp.PropertyEQ) and n.arg_key == "this"}
-    return not keys <= literals
+    return any(
+        (token.text.lower() == "map" and after.text == "{")
+        or (
+            token.text.lower() in ends
+            and token.token_type != TokenType.STRING
+            and after.token_type == TokenType.DOT
+            and token.start not in kept
+        )
+        for token, after in pairwise(sqlglot.tokenize(text))
+    )
 
 
 def _is_field(node: exp.Expr) -> bool:

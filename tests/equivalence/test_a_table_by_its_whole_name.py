@@ -311,8 +311,8 @@ QUOTED = [
     ('"a""b.c".people', '"a""b.c".people', "people"),
     ("`db.dwh`.`people`", '"db.dwh".people', "people"),
     ("[db.dwh].[people]", '"db.dwh".people', "people"),
-    ('"dwh" . people ', "dwh.people", "people"),
-    ('"dwh.people', "dwh.people", "people"),
+    ("dwh.people [2024]", 'dwh."people [2024]"', '"people [2024]"'),
+    ('dwh.peo"ple', 'dwh."peo""ple"', '"peo""ple"'),
 ]
 
 
@@ -340,6 +340,8 @@ def test_a_physical_name_with_a_dot_in_quotes_reads_as_its_id(
     [
         ('"dwh.people"', "dwh.people", 0),
         ("`dwh.people`", "dwh.people", 0),
+        ("dwh.people[old]", "dwh.peopleold", 0),
+        ('dwh.peo"ple', "dwh.people", 0),
         ('"dwh.people"', "people", 0),
         ("dwh.people", '"dwh.people"', 0),
         ('"db.dwh".people', "db.dwh.people", 1),
@@ -406,6 +408,31 @@ def test_a_name_of_two_entities_reads_as_before_with_quotes(
     assert (found.entities, found.no_rule) == (("p",), (WITHOUT,))
     found = _trace(COUNT.format(t=name), _read(tmp_path / "two", "picked", "dwh.people", clinic))
     assert found.unpicked == (f"{AS_OF}: person is read, and visit is not",)
+
+
+def test_such_a_name_is_compared_with_the_text_the_model_holds(tmp_path: Path) -> None:
+    root = _model(tmp_path / "held", PICKED)
+    names = {PERSON: '"m.n".people', CLINICS: '"people"'}
+    for path, name in names.items():
+        _change(root, path, lambda d, name=name: d.update(physical_name=name))
+    model = load_model(root)
+    found = _trace(COUNT.format(t='"m.n".people'), (model.layers["visits"], model))
+    assert (found.unpicked, len(found.unverified)) == ((), 1)
+    names = {PERSON: '"raw".v', CLINICS: "raw.w", "physical/entities/visit.yaml": "raw.v"}
+    for path, name in names.items():
+        _change(root, path, lambda d, name=name: d.update(physical_name=name))
+    model = load_model(root)
+    found = _trace(COUNT.format(t="raw.v"), (model.layers["visits"], model))
+    assert (found.entities, found.unpicked, found.unverified) == ((), (), ())
+
+
+def test_a_quoted_last_part_does_not_hide_the_fields_of_an_entity(tmp_path: Path) -> None:
+    read = _read(tmp_path, "plain", '"dwh"."clinic"', "raw.hospital")
+    for clinic in ("clinic", "raw.hospital"):
+        query = f"SELECT state FROM person JOIN {clinic} AS c ON person.sk = c.clinic_id"
+        found = _trace(query, read)
+        assert ("person.state" in found.fields, found.unresolved) == (True, 0)
+    assert _trace("SELECT * FROM clinic", read).unresolved == 0
 
 
 def test_a_last_part_that_was_read_as_an_entity_is_named(tmp_path: Path) -> None:

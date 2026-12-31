@@ -168,8 +168,8 @@ def _same_table(name: str, other: str) -> bool:
     return all(a == b for a, b in parts)
 
 
-# a part of a name in double quotes, backticks or brackets, the closing one written twice inside it
-_QUOTED = re.compile(r'("(?:[^"]|"")*"|`(?:[^`]|``)*`|\[(?:[^\]]|\]\])*\])')
+# a whole part of a name in double quotes, backticks or brackets, the closing one twice inside it
+_QUOTED = re.compile(r'(?:^|(?<=\.))("(?:[^"]|"")*"|`(?:[^`]|``)*`|\[(?:[^\]]|\]\])*\])(?=\.|$)')
 
 
 def _one_name(parts: Iterable[str]) -> str:
@@ -179,15 +179,14 @@ def _one_name(parts: Iterable[str]) -> str:
 
 
 def _own_name(physical_name: str) -> str:
-    """The same of a name as the model holds it, without its quotes and the spaces beside a dot.
-    A quote that nothing closes is dropped."""
-    out = []
-    for at, piece in enumerate(_QUOTED.split(physical_name.strip())):
-        if at % 2:
-            out.append(_one_name([piece[1:-1].replace(piece[-1] * 2, piece[-1])]))
-        else:
-            out.append(re.sub(r"\s*\.\s*", ".", re.sub(r'["`]', "", piece)))
-    return "".join(out)
+    """The same of a name as the model holds it. Quotes around a whole part are not of the name;
+    any other quote, bracket or space is a character of it, as ``bind`` takes it."""
+
+    def part(quoted: re.Match[str]) -> str:
+        text, close = quoted[1][1:-1], quoted[1][-1]
+        return _one_name([text.replace(close * 2, close)])
+
+    return _QUOTED.sub(part, physical_name)
 
 
 def _said(node: exp.Table) -> _Table | None:
@@ -206,23 +205,16 @@ class _Names:
     held: dict[str, str]  # entity id -> its physical name, as the model holds it
     physical: dict[str, str]  # the same as ``_own_name`` writes it, but not ``in_full``
     own: dict[str, str]  # ``physical`` without the roles of a layer
+    before: dict[str, str]  # an entity id, or the last part in ``held`` of one entity -> entity
     in_full: bool = False  # what only the check of D-075 does with a name (``_entity``)
 
     @classmethod
     def of(cls, model: Model, in_full: bool = False) -> "_Names":
-        entities = {e.lower(): e for e in model.entities}
         held = {e: x.physical_name for e, x in model.entities.items()}
         names = held if in_full else {e: _own_name(name) for e, name in held.items()}
         # a reference may name a table by its physical name, as bind leaves it: read the last
         # part of the physical name as the entity when no entity id and no other entity has it
-        physical: dict[str, list[str]] = {}
-        for e, own in held.items():
-            if model.origin(e) != e:
-                continue  # a role: its tables are renamed before they are looked up
-            physical.setdefault(own.split(".")[-1].lower(), []).append(e)
-        for last, ids in physical.items():
-            if last not in entities and len(ids) == 1:
-                entities[last] = ids[0]
+        entities = cls._by_last_part(model, names)
         fields = {
             key: {f.name.lower(): f.name for f in model.entities[e].fields}
             for key, e in entities.items()
@@ -230,6 +222,7 @@ class _Names:
         schema: dict[str, object] = {
             key: {f.name.lower(): "TEXT" for f in model.entities[e].fields}
             for key, e in entities.items()
+            if "\0" not in key  # not the name of a table for sqlglot
         }
         return cls(
             entities,
@@ -238,8 +231,22 @@ class _Names:
             held,
             names,
             {e: name for e, name in names.items() if model.origin(e) == e},
+            cls._by_last_part(model, held),
             in_full,
         )
+
+    @staticmethod
+    def _by_last_part(model: Model, names: dict[str, str]) -> dict[str, str]:
+        entities = {e.lower(): e for e in model.entities}
+        ends: dict[str, list[str]] = {}
+        for e, own in names.items():
+            if model.origin(e) != e:
+                continue  # a role: its tables are renamed before they are looked up
+            ends.setdefault(own.split(".")[-1].lower(), []).append(e)
+        for last, ids in ends.items():
+            if last not in entities and len(ids) == 1:
+                entities[last] = ids[0]
+        return entities
 
     def table(self, node: exp.Table) -> _Table:
         """What the trace reads a table as."""
@@ -276,9 +283,7 @@ class _Names:
 
     def _last_part_of(self, name: str) -> str | None:
         """The entity with this id, or the one whose physical name alone ends in this part."""
-        last = _one_name([name])
-        ends = [e for e, own in self.own.items() if own.lower().split(".")[-1] == last]
-        return self.entities.get(name) or (ends[0] if len(ends) == 1 else None)
+        return self.entities.get(_one_name([name])) or self.before.get(name)
 
     def _no_other(self, written: str, entity: str, names: dict[str, str]) -> bool:
         """Whether a name that may be the table of ``entity`` can be no other table. It is the
@@ -303,10 +308,12 @@ class _Names:
         name = node.name.lower()
         by_last_part = self.entities.get(name)
         if not self.in_full:
-            if isinstance(node.this, exp.Func) or (not node.db and by_last_part is not None):
-                return by_last_part  # a table function, or an entity id
+            if isinstance(node.this, exp.Func):
+                return self.before.get(name)
+            if by_last_part is not None and by_last_part.lower() == name and not node.db:
+                return by_last_part  # an entity id
             fits = self._fits(node)
-            return fits[0] if len(fits) == 1 else by_last_part if fits else None
+            return fits[0] if len(fits) == 1 else self.before.get(name) if fits else None
         if by_last_part is not None and by_last_part.lower() == name and not node.db:
             return by_last_part  # an entity id
         written = ".".join(part.name.lower() for part in node.parts)

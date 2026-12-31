@@ -578,7 +578,16 @@ def test_a_metric_with_the_name_of_a_column(
 
 @pytest.mark.parametrize(
     "formula",
-    ["current_date", "MAX(current_user)", "interval + 1", "MAX(COLUMNS('b'))", "COUNT(*)", "b"],
+    [
+        "current_date",
+        "MAX(current_user)",
+        "interval + 1",
+        "MAX(COLUMNS('b'))",
+        "COUNT(*)",
+        "COUNT(1)",
+        "COUNT_STAR()",
+        "b",
+    ],
 )
 def test_a_formula_that_reads_the_rows(
     formula: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -608,39 +617,59 @@ def _runs(monkeypatch: pytest.MonkeyPatch, *results: engines.Result) -> list[str
 FAILS, FAILS_TOO = engines.Failed("ConversionException"), engines.Failed("BinderException")
 
 
+DATED = Element((("a", "INTEGER"), ("current_date", "INTEGER")), (("1", "2"),))
+
+
 def test_a_formula_over_its_metrics_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     """The metrics stand in the order of the formula, and one that it does not read is left out."""
     calls = {"x": "SUM(a)", "y": "MAX(a)", "z": "MIN(a)"}
-    found = exports._DbtText("", "z + x * z + DATE 'b'", calls, None, "a > 1")
-    ran = _runs(monkeypatch, FAILS, FAILS)
-    assert exports._run_dbt("duckdb", SUM, found) == FAILS
-    start = "SELECT sqlform_2 + sqlform_0 * sqlform_2 + DATE 'b' FROM (SELECT MIN(a) AS sqlform_2, "
+    found = exports._DbtText("", "z + x * z", calls, None, "a > 1")
+    ran = _runs(monkeypatch, [(1,)], [(1,)])
+    assert exports._run_dbt("duckdb", SUM, found) == [(1,)]
+    start = "SELECT sqlform_2 + sqlform_0 * sqlform_2 FROM (SELECT MIN(a) AS sqlform_2, "
     assert ran[1].startswith(f"{start}SUM(a) AS sqlform_0 FROM (")
     assert ran[1].endswith(") AS src WHERE a > 1) AS src")
-    ran = _runs(monkeypatch, FAILS, FAILS)
-    exports._run_dbt("duckdb", SUM, replace(found, formula="COUNT( *)"))
-    assert ran[1].startswith("SELECT COUNT( *) FROM (SELECT COUNT(*) AS sqlform_none FROM (")
+    ran = _runs(monkeypatch, [(1,)], [(1,)])
+    exports._run_dbt("duckdb", SUM, replace(found, formula="COUNT(*)"))
+    assert ran[1].startswith("SELECT COUNT(*) FROM (SELECT COUNT(*) AS sqlform_none FROM (")
 
 
-@pytest.mark.parametrize("alone", [FAILS_TOO, [(1,)]])
+@pytest.mark.parametrize(
+    ("over_rows", "alone"),
+    [([(1,)], [(2,)]), ([(1,)], FAILS), (FAILS, FAILS_TOO), (FAILS, [(1,)])],
+)
 def test_another_result_over_the_metrics_alone(
-    alone: engines.Result, monkeypatch: pytest.MonkeyPatch
+    over_rows: engines.Result, alone: engines.Result, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    found = exports._DbtText("", "x + ID::INTEGER", {"x": "SUM(a)"}, None, None)
-    monkeypatch.setattr(exports, "_over_calls", lambda formula, calls: formula)
-    _runs(monkeypatch, FAILS, alone)
+    found = exports._DbtText("", "x + current_date", {"x": "SUM(a)"}, None, None)
+    _runs(monkeypatch, over_rows, alone)
     with pytest.raises(exports._Fault):
-        exports._run_dbt("duckdb", SUM, found)
+        exports._run_dbt("duckdb", DATED, found)
 
 
-def test_a_formula_with_nothing_beside_its_metrics_runs_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Else one with two faults, one of them in a metric, could fail in two ways."""
+def test_an_error_of_a_formula_that_names_no_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Here ``a`` is a metric. Two faults, one of them in a metric, can fail in two ways."""
     ran = _runs(monkeypatch, FAILS)
-    found = exports._DbtText("", "f(x) * 2 + y", {"x": "SUM(a)", "y": "SUM(g(a))"}, None, None)
+    found = exports._DbtText("", "f(a) * 2 + y", {"a": "SUM(a)", "y": "SUM(g(a))"}, None, None)
     assert exports._run_dbt("duckdb", SUM, found) == FAILS
     assert len(ran) == 1
+
+
+@pytest.mark.parametrize(
+    ("formula", "names"),
+    [
+        ("x * 2 + y", False),
+        ("a.b(x) || 'b'", False),
+        ("b(x) + id(y)", False),
+        ("x + B", True),
+        ('x + "b"', True),
+        ("id::TEXT", True),
+        ("x / COUNT( *)", True),
+        ("MAX(COLUMNS('^c'))", True),
+    ],
+)
+def test_a_formula_that_names_a_column(formula: str, names: bool) -> None:
+    assert exports._names_a_column(SUM, formula) is names
 
 
 @pytest.mark.parametrize(

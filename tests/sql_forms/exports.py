@@ -320,19 +320,29 @@ def _equal(engine: str, one: engines.Result, other: engines.Result) -> bool:
     return engines.same(engine, engines.write(one), other)
 
 
-def _may_read_rows(element: Element, formula: str) -> bool:
-    """Whether the formula, beside its metrics, has a star as an argument, the word COLUMNS or the
-    name of a column of the rows. sqlglot does not call each a column, not ``current_date``."""
-    names = {KEY, TIME, "columns", *(name for name, _ in element.columns)}
-    words = set(re.findall(r"\w+", formula.lower()))
-    return re.search(r"\(\s*\*", formula) is not None or not names.isdisjoint(words)
+def _names_a_column(element: Element, formula: str) -> bool:
+    """Whether the formula, beside its metrics, has the name of a column of the rows, a star as an
+    argument or the word COLUMNS. sqlglot does not call each a column, not ``current_date``."""
+    names = {KEY, *(name for name, _ in element.columns)}
+    tokens = sqlglot.tokenize(f"SELECT {formula}")
+    for last, token, following in zip(tokens, tokens[1:], [*tokens[2:], None], strict=False):
+        word = token.text.lower()
+        other = following is not None and following.token_type in _NO_METRIC_BEFORE
+        if word in names and token.token_type != TokenType.STRING and not other:
+            return True
+        if word == "columns" or (word == "*" and last.token_type == TokenType.L_PAREN):
+            return True
+    return False
 
 
 def _run_dbt(engine: str, element: Element, found: _DbtText) -> engines.Result:
-    """The text over the rows of the case. A formula that may read them beside its metrics also
-    runs over one row that holds the metrics and nothing else, as dbt runs it: where that gives
-    another result, it did read them. That row holds the metrics in the order in which the formula
-    reads them, for where two of them fail, the first one mostly gives the error."""
+    """The text over the rows of the case. A formula also runs over one row that holds its metrics
+    and nothing else, as dbt runs it: where that gives another result, something in the formula
+    read the rows of the case.
+
+    An error is held to that only where the formula names a column: one with two faults can fail
+    in another way there. The row holds the metrics in the order in which the formula reads them,
+    for where two of them fail, the first one mostly gives the error."""
     rows = f"FROM ({_rows_for(engine, element)}) AS src"
     if found.condition is not None:
         rows += f" WHERE {found.condition}"
@@ -341,7 +351,7 @@ def _run_dbt(engine: str, element: Element, found: _DbtText) -> engines.Result:
         return result
     columns = {name: f"{OWN}{number}" for number, name in enumerate(found.calls)}
     formula = _over_calls(found.formula, columns)
-    if not _may_read_rows(element, formula):
+    if isinstance(result, engines.Failed) and not _names_a_column(element, formula):
         return result
     calls = {columns[name]: call for name, call in found.calls.items()}
     read = dict.fromkeys(re.findall(rf"{OWN}[0-9]+", formula))

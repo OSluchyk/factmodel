@@ -15,9 +15,9 @@ counts it.
 Which text of the probe that is, its file says (D-085). When the file is a generated one with the
 mark of the running generator, the record is compared with the probes ``fact probe generate`` would
 write for the model as it is now, made in memory, and has to stand for each of them; the file may be
-older than the fact. Every other record is compared with the probe file, since nothing says whether
-the fact or the generator changed. Either way a file that is not the probe the command would write
-now is named in a ``not checked`` line.
+older than the fact. Every other record is compared with the probe file: of a generated file with
+another mark or none, nothing says whether the fact or the generator changed. When the command would
+write another probe under the ID of a generated file, a ``not checked`` line names the file.
 
 It also fails a relationship whose ``evidence`` cites a record, not retracted, of its own
 generated ``join_match`` or ``fan_out`` probe, when ``fact probe generate`` skips its join as
@@ -27,8 +27,11 @@ list gives it (D-084). The model says so, not the generated probe files, whichev
 them last.
 """
 
+import logging
 import math
 from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
@@ -139,16 +142,36 @@ def _probes_now(ctx: GateContext) -> dict[str, list[Probe]]:
         return {}
     now: dict[str, list[Probe]] = {}
     try:
-        docs, _ = of_model(ctx.model, dialects(ctx.model.sources))
-        for doc in docs:
-            now.setdefault(doc["id"], []).append(Probe.model_validate(doc))
+        with _silent():
+            docs, _ = of_model(ctx.model, dialects(ctx.model.sources))
+            for doc in docs:
+                now.setdefault(doc["id"], []).append(Probe.model_validate(doc))
     except Exception as error:  # whatever ends the command, the gate judges by the files
-        reason = " ".join(str(error).split()) or type(error).__name__
+        reason = " ".join(_reason(error).split()) or type(error).__name__
         what = "whether its files are the probes fact probe generate writes for the model now"
         why = f"the command ends with: {reason}; the cited records were judged against the files"
-        ctx.skip(STAGE, "probes", what, why)
+        ctx.skip(STAGE, "probes/", what, why)
         return {}
     return now
+
+
+@contextmanager
+def _silent() -> Iterator[None]:
+    """Without the warnings sqlglot logs of the SQL it writes: they are the command's to print."""
+    log = logging.getLogger("sqlglot")
+    before = log.disabled
+    log.disabled = True
+    try:
+        yield
+    finally:
+        log.disabled = before
+
+
+def _reason(error: Exception) -> str:
+    """The text of an error; of a file, without the folder it has on this machine."""
+    if isinstance(error, OSError) and error.filename is not None and error.strerror:
+        return f"{error.strerror}: {Path(error.filename).name}"
+    return str(error)
 
 
 def _say_the_file_differs(ctx: GateContext, path: str, held: Probe, now: list[Probe]) -> None:

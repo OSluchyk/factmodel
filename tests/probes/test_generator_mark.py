@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -189,6 +190,13 @@ def test_the_mark_names_the_sqlglot_that_runs() -> None:
     assert run.stdout.split() == [str(RUNNING.revision), version]
 
 
+def test_the_examples_name_the_locked_sqlglot() -> None:
+    """After a new version in ``uv.lock``, generate the probes of the three examples again."""
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    (locked,) = [package["version"] for package in lock["package"] if package["name"] == "sqlglot"]
+    assert RUNNING.sqlglot == locked  # tests/conftest.py takes it from the examples
+
+
 @pytest.mark.parametrize("name", ["chinook", "qcew", "tpch"])
 def test_the_examples_hold_the_mark_and_differ_in_nothing(name: str) -> None:
     root = ROOT / "examples" / name
@@ -255,6 +263,22 @@ def test_any_other_error_of_the_command_stops_the_comparison_and_not_the_gate(
     monkeypatch.setattr(build, "row_count", fails)
     failed, (line,) = _stage(root)
     assert failed == [] and "the command ends with: no query;" in line
+
+
+def test_a_folder_that_ends_the_command_is_named_without_its_place(tmp_path: Path) -> None:
+    root = _chinook(tmp_path)
+    (root / "probes/x.yaml").mkdir()
+    failed, (line,) = _stage(root)
+    assert failed == [] and "x.yaml;" in line and str(tmp_path) not in line
+
+
+def test_the_gate_prints_no_warning_of_sqlglot(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = _chinook(tmp_path)
+    _edit(root, JOIN, "  join: track.GenreId = JSON_EXTRACT(genre.GenreId, '$.a[*]')\n", TRACK)
+    assert _stage(root)[0] == BOTH
+    assert not [r for r in caplog.records if r.name == "sqlglot"]
 
 
 def test_a_file_that_does_not_load_gets_no_line(tmp_path: Path) -> None:

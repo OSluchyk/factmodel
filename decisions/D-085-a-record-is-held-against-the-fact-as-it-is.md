@@ -31,11 +31,13 @@ This changes what the record of D-033, item 5, is compared with. Which records s
 - **A new version of sqlglot alone changes the mark**, also when it changes no query. sqlglot is not pinned for a user, so two people with two versions write each other's files again, and the one whose version is not in a file has its records judged against the file.
 - A generated file that a person edited under its header and mark is read as the probe of the fact as it was. A record of the edited query fails before the next generation too.
 - **The revision is raised by hand.** A release that changed a query and kept the number would fail models that did not change. A test holds the fingerprints of a fixed model beside the revision.
+- **Two facts whose probes differ and get one ID** fail for each citation of a record of it, before and after a generation: a record stands for one of the two at most. Before, the facts passed or failed by the order in which the command wrote them. The fix is another name for one of the facts, or the citation taken off.
+- `fact migrate --stamp-probe-fingerprints` writes the fingerprint of the probe file. Of a file that is older than its fact this is the one of the older query, and the citation then fails. Generate the probes first.
 - `fact status`, the join table of a layer and `fact probe intake` read the probe files, as before.
 - A release before this one refuses a probe file with the key `generator`, as it refuses any key it does not know.
 
 ## Evidence
 
-- `tests/probes/test_generator_mark.py`: eleven changes of the Chinook example with the running mark, four of them with another mark and with none, each after no generation, `--set volatile` and a full one; the edges of the rule; the fingerprints of the fixed model.
+- `tests/probes/test_generator_mark.py`: ten changes of the Chinook example and none with the running mark, four of the changes with another mark and without one, each after no generation, `--set volatile` and a full one; the edges of the rule; the fingerprints of the fixed model.
 - The Chinook example of 0.8.0 and of 0.9.0, as released and after `fact migrate --stamp-probe-fingerprints`: this change alters no verdict of the stage, before and after each generation.
 - sqlglot 30.24.0 and 30.41.0 give the 161 probes of the three examples the same fingerprints.

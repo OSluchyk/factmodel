@@ -1,4 +1,4 @@
-# The fixed model of tests/probes/test_generator_mark.py: each form of a generated query once.
+# The fixed model of tests/probes/test_generator_mark.py: forms of each generated query.
 sources:
   files: duckdb
   cloud: bigquery
@@ -98,6 +98,22 @@ entities:
     to: price
     join: sale.c = price.item AND sale.day >= price.since AND sale.day < price.until
     meaning: The price.
+    mechanism: inferred_join
+    cardinality: many_to_one
+    evidence:
+    - ev-doc
+  - key: to-open-price
+    to: price
+    join: sale.c = price.item AND sale.day >= price.since AND sale.state = 'open' AND sale.size > 1
+    meaning: The price.
+    mechanism: inferred_join
+    cardinality: many_to_one
+    evidence:
+    - ev-doc
+  - key: to-top-area
+    to: area
+    join: substr(sale.code, 1, 1) = area.code AND area.level = 1 AND area.year > 2000
+    meaning: The area.
     mechanism: inferred_join
     cardinality: many_to_one
     evidence:
@@ -224,6 +240,44 @@ entities:
     evidence:
     - ev-doc
     first_period: year
+- kind: entity
+  id: visit
+  physical_name: project.web.visit
+  source: cloud
+  grain: one row per visit
+  class: data
+  status: draft
+  keys:
+    primary:
+    - id
+    unique:
+    - - user.id
+    current_row_rule: id > 0
+  evidence:
+  - ev-doc
+  fields:
+  - name: id
+    type: INTEGER
+    nullable: true
+    meaning: The id.
+  - name: user
+    type: STRUCT<id INT64>
+    nullable: true
+    meaning: The user.
+  - name: id
+    type: INT64
+    nullable: true
+    meaning: The id.
+    path: user.id
+  relationships:
+  - key: to-event
+    to: event
+    join: visit.user.id = event.user.id
+    meaning: The event.
+    mechanism: inferred_join
+    cardinality: many_to_one
+    evidence:
+    - ev-doc
 - kind: entity
   id: event
   physical_name: main.event

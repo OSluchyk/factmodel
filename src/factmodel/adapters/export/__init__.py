@@ -41,7 +41,8 @@ The standard views name the target of a foreign key by schema and constraint nam
 names every primary key ``PRIMARY``. So the ``mysql`` query of ``REFERENTIAL_CONSTRAINTS`` asks
 for ``referenced_table_name`` too. A row that names its target table there is read by it, for every
 engine but BigQuery, whose flavour does not read that view: the target columns are those of the
-key on that table, by its exact name.
+constraint of that name on that table, compared by its exact name. A unique key and a foreign key
+of one name on one table are not told apart.
 
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not

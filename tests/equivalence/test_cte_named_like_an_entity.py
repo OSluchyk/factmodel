@@ -94,6 +94,82 @@ FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
         "WITH e AS (WITH e AS (SELECT * FROM e WHERE x > 1) SELECT x FROM e) SELECT SUM(x) FROM e",
         [(5,)],
     ),
+    "I1-intersect-right-part": (
+        "WITH RECURSIVE e AS (SELECT x FROM (SELECT 1 AS x UNION ALL SELECT 2 "
+        "UNION ALL SELECT 3 UNION ALL SELECT 9) AS f INTERSECT SELECT x FROM e) "
+        "SELECT SUM(x) FROM e",
+        [(6,)],
+    ),
+    "I2-except-right-part": (
+        "WITH RECURSIVE e AS (SELECT x FROM (SELECT 1 AS x UNION ALL SELECT 2 "
+        "UNION ALL SELECT 3 UNION ALL SELECT 9) AS f EXCEPT SELECT x FROM e) "
+        "SELECT SUM(x) FROM e",
+        [(9,)],
+    ),
+    "I3-except-left-part": (
+        "WITH RECURSIVE e AS (SELECT x FROM e EXCEPT SELECT 1) SELECT SUM(x) FROM e",
+        [(5,)],
+    ),
+    "I4-intersect-both-parts": (
+        "WITH RECURSIVE e AS (SELECT x FROM e WHERE x > 1 INTERSECT SELECT x "
+        "FROM e) SELECT SUM(x) FROM e",
+        [(5,)],
+    ),
+    "I5-except-in-brackets": (
+        "WITH RECURSIVE e AS ((SELECT x FROM (SELECT 1 AS x UNION ALL SELECT 2 "
+        "UNION ALL SELECT 3 UNION ALL SELECT 9) AS f EXCEPT SELECT x FROM e)) "
+        "SELECT SUM(x) FROM e",
+        [(9,)],
+    ),
+    "I6-intersect-same-parts": (
+        "WITH RECURSIVE e AS (SELECT x FROM e INTERSECT SELECT x FROM e) SELECT SUM(x) FROM e",
+        [(6,)],
+    ),
+    "M2-intersect-then-union": (
+        "WITH RECURSIVE e AS (SELECT 1 AS x INTERSECT SELECT 1 UNION ALL SELECT "
+        "x + 1 FROM e WHERE x < 5) SELECT SUM(x) FROM e",
+        [(15,)],
+    ),
+    "M3-union-then-except": (
+        "WITH RECURSIVE e AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE "
+        "x < 5 EXCEPT SELECT 3) SELECT SUM(x) FROM e",
+        [(7,)],
+    ),
+    "I7-two-intersects": (
+        "WITH RECURSIVE e AS (SELECT x FROM e WHERE x > 1 INTERSECT SELECT x "
+        "FROM e INTERSECT SELECT x FROM e) SELECT SUM(x) FROM e",
+        [(5,)],
+    ),
+    "B1-union-by-name": (
+        "WITH RECURSIVE e AS (SELECT 1 AS x UNION ALL BY NAME SELECT x + 1 AS x "
+        "FROM e WHERE x < 5) SELECT SUM(x) FROM e",
+        [(10,)],
+    ),
+    "W1-with-before-union": (
+        "WITH RECURSIVE e AS (WITH a AS (SELECT 1 AS x) SELECT x FROM a UNION "
+        "ALL SELECT x + 1 FROM e WHERE x < 5) SELECT SUM(x) FROM e",
+        [(15,)],
+    ),
+    "K1-union-then-brackets": (
+        "WITH RECURSIVE e AS (SELECT 1 AS x UNION ALL (SELECT x + 1 FROM e WHERE "
+        "x < 5 INTERSECT SELECT 3)) SELECT SUM(x) FROM e",
+        [(1,)],
+    ),
+    "K2-brackets-then-intersect": (
+        "WITH RECURSIVE e AS ((SELECT 5 AS x UNION ALL SELECT x + 1 FROM e WHERE "
+        "x < 8) INTERSECT SELECT 4) SELECT SUM(x) FROM e",
+        [(4,)],
+    ),
+    "S5-read-by-a-later-body": (
+        "WITH RECURSIVE e AS (SELECT x FROM e EXCEPT SELECT 1), b AS (SELECT x "
+        "FROM e) SELECT SUM(x) FROM b",
+        [(5,)],
+    ),
+    "S6-subquery-of-a-part": (
+        "WITH RECURSIVE e AS (SELECT x FROM e WHERE x > 1 INTERSECT SELECT x "
+        "FROM (SELECT x FROM e) AS s) SELECT SUM(x) FROM e",
+        [(5,)],
+    ),
     "C1-no-with": ("SELECT SUM(x) FROM e", [(6,)]),
     "C2-other-name": ("WITH a AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM a", [(5,)]),
     "C3-written-later": (
@@ -125,6 +201,28 @@ UNDECIDED = {
     "SELECT x - 1 FROM e WHERE x > 1) SELECT SUM(x) FROM e",
     "C14-first-part-only": "WITH RECURSIVE e AS (SELECT x FROM e WHERE x > 1 UNION ALL "
     "SELECT 10) SELECT SUM(x) FROM e",
+    "C15-except-inside-outer-cte": "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM (WITH "
+    "RECURSIVE e AS (SELECT x FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3 "
+    "UNION ALL SELECT 9) AS f EXCEPT SELECT x FROM e) SELECT x FROM e) AS z",
+    "C16-union-then-intersect": "WITH RECURSIVE e AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM e "
+    "WHERE x < 5 INTERSECT SELECT 3) SELECT SUM(x) FROM e",
+    "C17-chain-ends-intersect": "WITH RECURSIVE e AS (SELECT 1 AS x UNION ALL SELECT x FROM e "
+    "WHERE x > 5 INTERSECT SELECT x + 1 FROM e WHERE x < 5) SELECT SUM(x) FROM e",
+    "C18-name-in-with-of-body": "WITH RECURSIVE e AS (WITH a AS (SELECT x FROM e WHERE x > 1) "
+    "SELECT 5 AS x UNION ALL SELECT x + 1 FROM a WHERE x < 4) SELECT SUM(x) FROM e",
+    "S4-except-then-union": "WITH RECURSIVE e AS (SELECT x FROM e EXCEPT SELECT 1 UNION SELECT 10) "
+    "SELECT SUM(x) FROM e",
+    "S9-except-between": "WITH RECURSIVE e AS (SELECT 1 AS x UNION ALL SELECT x FROM e EXCEPT "
+    "SELECT 2 INTERSECT SELECT 3) SELECT SUM(x) FROM e",
+}
+# a form that is no syntax of an engine
+REFUSED = {
+    SQLITE: {
+        *("P1-body-in-brackets", "I5-except-in-brackets", "B1-union-by-name"),
+        *("K1-union-then-brackets", "K2-brackets-then-intersect"),
+    },
+    DUCKDB: set[str](),
+    POSTGRES: {"B1-union-by-name"},
 }
 FORMS |= {form: (sql, [(6,)]) for form, sql in UNDECIDED.items()}
 TEXTS = {
@@ -139,6 +237,10 @@ TEXTS = {
     'WHERE "x" > 1) SELECT "x" FROM "e") SELECT SUM("x") FROM "e"',
     "C9-outer-constant": 'WITH "e" AS (SELECT 7 AS "x") SELECT SUM("x") FROM (WITH "e" AS '
     '(SELECT * FROM "main"."e" AS "e") SELECT "x" FROM "main"."e" AS "e") AS "z"',
+    "I3-except-left-part": 'WITH RECURSIVE "e" AS (SELECT "x" FROM "main"."e" AS "e" EXCEPT '
+    'SELECT 1) SELECT SUM("x") FROM "e"',
+    "M2-intersect-then-union": 'WITH RECURSIVE "e" AS (SELECT 1 AS "x" INTERSECT SELECT 1 '
+    'UNION ALL SELECT "x" + 1 FROM "e" WHERE "x" < 5) SELECT SUM("x") FROM "e"',
 }
 # where the tables stand; those of a test on PostgreSQL are temporary
 SCHEMAS = {SQLITE: "main", DUCKDB: "main", POSTGRES: "pg_temp"}
@@ -174,8 +276,8 @@ def _rows(engine: str, sql: str, tables: dict[str, str]) -> list[tuple[Any, ...]
 def test_a_query_reads_its_cte_where_it_is_visible(form: str, engine: str) -> None:
     sql, rows = FORMS[form]
     schema = SCHEMAS[engine]
-    if form == "P1-body-in-brackets" and engine == SQLITE:
-        with pytest.raises(sqlite3.OperationalError, match="syntax error"):
+    if form in REFUSED[engine]:
+        with pytest.raises((sqlite3.Error, psycopg.Error), match="syntax error"):
             _rows(engine, sql, {"e": f"{schema}.e"})
         return
     assert _rows(engine, sql, {"e": f"{schema}.e", "f": f"{schema}.f"}) == rows

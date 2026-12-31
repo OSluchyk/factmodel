@@ -14,9 +14,9 @@ from factmodel.equivalence.by_role import cte_of
 
 def _names_a_cte(table: exp.Table) -> bool | None:
     """Whether the name of a table is a CTE of the query (``cte_of``). In the body of a CTE of that
-    name it is that CTE only where the body recurses, in the right part of a set operation. None
-    where engines differ: in another part of such a set operation, and in the body of a CTE where
-    a CTE of the same name is visible further out."""
+    name it is that CTE only in the right part of a ``UNION`` that recurses. None where engines
+    differ: elsewhere in a body that recurses; in a body that recurses on some engines only
+    (``_ends_a_union``); and where a CTE of the same name is visible further out."""
     found = cte_of(table)
     if found is None:
         return False
@@ -26,12 +26,33 @@ def _names_a_cte(table: exp.Table) -> bool | None:
     if own is None or _stands_in(found, own):
         return True
     body = own.this.unnest()
-    if found is own and isinstance(body, exp.SetOperation):
+    if found is own and _is_plain_union(body):
         return True if _stands_in(table, body.expression) else None
+    if found is own and _ends_a_union(body):
+        return None
     # the name where the query that defines this CTE stands: is it a CTE there?
     outside = exp.Table(this=exp.to_identifier(table.name))
     outside.parent = own.parent.parent.parent if own.parent and own.parent.parent else None
     return False if cte_of(outside) is None else None
+
+
+def _is_plain_union(body: exp.Expr) -> bool:
+    """A ``UNION``, with or without ``ALL``. DuckDB does not recurse through ``UNION BY NAME``."""
+    return isinstance(body, exp.Union) and not body.args.get("by_name")
+
+
+def _ends_a_union(body: exp.Expr) -> bool:
+    """Whether an ``INTERSECT`` ends a chain with a ``UNION``, as in ``a UNION b INTERSECT c``.
+    SQLite reads it from left to right, as the tree has it. PostgreSQL and DuckDB read the
+    ``INTERSECT`` first, so there the body is a ``UNION``."""
+    if not isinstance(body, exp.Intersect):
+        return False
+    left = body.this
+    while isinstance(left, exp.SetOperation):
+        if isinstance(left, exp.Union):
+            return True
+        left = left.this
+    return False
 
 
 def _stands_in(node: exp.Expr, part: exp.Expr) -> bool:

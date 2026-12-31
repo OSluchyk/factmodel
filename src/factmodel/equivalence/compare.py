@@ -117,7 +117,8 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
 
 
 COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
-COMPARED = (*COMPARISONS, exp.NullSafeEQ, exp.NullSafeNEQ)
+NULL_SAFE = (exp.NullSafeEQ, exp.NullSafeNEQ)
+COMPARED = (*COMPARISONS, *NULL_SAFE)
 # What sqlglot writes with a NOT in front when it is negated. ``x NOT LIKE p`` keeps its NOT inside.
 NEGATED_IN_FRONT = (exp.In, exp.Between, exp.Glob, exp.SimilarTo, exp.RegexpLike)
 # An operand that no operator beside it can split, and a quantifier, which takes no parentheses.
@@ -134,16 +135,23 @@ ONE_OPERAND = (
 )
 
 
+def _null_safe_paren(node: exp.Expr) -> bool:
+    """Whether a node is parentheses that sqlglot puts around ``<=>`` and each side of it."""
+    return isinstance(node, exp.Paren) and (
+        isinstance(node.this, NULL_SAFE) or isinstance(node.parent, NULL_SAFE)
+    )
+
+
 def _in_predicate(node: exp.Expr) -> bool:
-    """Whether a node is an operator or parentheses that hold a comparison together: not AND or OR,
-    which bind looser than NOT, and not a function such as ``REGEXP_LIKE``."""
-    if isinstance(node, exp.Not | exp.Paren | exp.Escape):
+    """Whether a node is an operator that holds a comparison together: not AND or OR, which bind
+    looser than NOT, not parentheses of the query, and not a function such as ``REGEXP_LIKE``."""
+    if isinstance(node, exp.Not | exp.Escape) or _null_safe_paren(node):
         return True
     return isinstance(node, exp.Predicate) and not isinstance(node, exp.Func)
 
 
 def _in_condition(node: exp.Expr) -> bool:
-    return isinstance(node, exp.And | exp.Or) or _in_predicate(node)
+    return isinstance(node, exp.And | exp.Or | exp.Paren) or _in_predicate(node)
 
 
 def _negated_part(node: exp.Expr) -> bool:
@@ -163,12 +171,25 @@ def _before_a_comparison(part: exp.Expr) -> bool:
 
 
 def _operators(top: exp.Expr, inside: Callable[[exp.Expr], bool]) -> Iterator[exp.Expr]:
-    """The operators and parentheses from ``top`` down to the operands."""
+    """The nodes from ``top`` down to the operands, as long as they are ``inside``."""
     rest = [top]
     while rest:
         node = rest.pop()
         yield node
         rest += [child for child in node.iter_expressions() if inside(child)]
+
+
+def _arguments(chain: exp.Expr) -> Iterator[exp.Expr]:
+    """The conditions that are an argument of a function in a chain of comparisons, in functions of
+    functions too, but not inside parentheses of the query."""
+
+    def left_out(node: exp.Expr) -> bool:
+        return isinstance(node, exp.Paren | exp.Query) and not _null_safe_paren(node)
+
+    for node in chain.walk(prune=left_out):
+        condition = isinstance(node, exp.Predicate | exp.Connector | exp.Not | exp.Escape)
+        if condition and node is not chain and node.parent and not _in_condition(node.parent):
+            yield node
 
 
 def _looped(condition: exp.Expr) -> bool:
@@ -200,9 +221,9 @@ def _parenthesise_negated_operands(tree: exp.Expr, chains: bool) -> None:
     alone would give a third reading: SQLite reads ``(NOT x IN (1)) = y LIKE z`` as
     ``((NOT x IN (1)) = y) LIKE z``, and in ``CONCAT('a', x NOT IN (1) = y)``, which is written with
     ``||``, it would join the text to the negated part. So the operands of the comparisons
-    around such a part get parentheses, and so do a comparison and a negated part that are an
-    argument of a function there, and the condition as a whole. What stands beside it with AND or
-    OR keeps its text.
+    around such a part get parentheses, and so do each condition that is an argument of a function
+    there, and the condition as a whole. What stands beside the comparisons with AND or OR, and
+    what the query has in parentheses, was not held by the NOT and keeps its text.
 
     With ``chains``, so does a comparison that is an operand of a comparison. DuckDB and PostgreSQL
     refuse ``a = b = c``, and ``a = NOT x IN (1) = c`` runs there only because the NOT takes the
@@ -215,10 +236,10 @@ def _parenthesise_negated_operands(tree: exp.Expr, chains: bool) -> None:
     for part in list(tree.find_all(exp.Not)):
         if part.parent is None or not _negated_part(part) or not _before_a_comparison(part):
             continue
-        top = part.parent
-        while top.parent is not None and _in_predicate(top.parent):
-            top = top.parent
-        whole = top
+        chain = part.parent
+        while chain.parent is not None and _in_predicate(chain.parent):
+            chain = chain.parent
+        whole = chain
         while whole.parent is not None and _in_condition(whole.parent):
             whole = whole.parent
         if id(whole) not in whole_conditions:
@@ -227,17 +248,12 @@ def _parenthesise_negated_operands(tree: exp.Expr, chains: bool) -> None:
             continue
         operands = [
             child
-            for node in _operators(top, _in_predicate)
+            for node in _operators(chain, _in_predicate)
             if isinstance(node, COMPARED)
             for child in node.iter_expressions()
             if chains or not isinstance(child, COMPARISONS)
         ]
-        arguments = [
-            node
-            for node in top.find_all(exp.Not, *COMPARISONS)
-            if node is not top and node.parent is not None and not _in_condition(node.parent)
-            if (isinstance(node, COMPARISONS) or _negated_part(node)) and not _looped(node)
-        ]
+        arguments = [node for node in _arguments(chain) if not _looped(node)]
         for node in operands + arguments:
             if not isinstance(node, ONE_OPERAND) and not isinstance(node.parent, exp.Paren):
                 _parenthesise(node)

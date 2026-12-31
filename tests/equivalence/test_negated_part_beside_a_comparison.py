@@ -220,6 +220,42 @@ CONTROLS: dict[str, tuple[str, Any, Any, Any]] = {
         REFUSED,
     ),
     "beside a text join": (_select(f"{NOT_IN} < CONCAT('a', item.j = 5)"), 1, REFUSED, REFUSED),
+    "beside a text join of a range part": (
+        _select(f"item.off = {NOT_IN} = CONCAT('a', item.j IN (5))"),
+        0,
+        REFUSED,
+        REFUSED,
+    ),
+    "beside a text join before is null": (
+        _select(f"(item.off = {NOT_IN} = CONCAT('a', item.s IS NULL)) IS NULL"),
+        0,
+        REFUSED,
+        REFUSED,
+    ),
+    "beside nvl2 of a null check": (
+        _select("item.i NOT IN (3) = NVL2(item.t IS NOT NULL, 1, 2)"),
+        1,
+        True,
+        REFUSED,
+    ),
+    "beside xor of an or": (
+        _select(f"{NOT_IN} > XOR(item.flag OR item.off, {NOT_IN})"),
+        REFUSED,
+        True,
+        True,
+    ),
+    "beside a text join in parentheses": (
+        _select(f"{NOT_IN} = (CONCAT('a', item.flag = item.off) = 'a0')"),
+        0,
+        REFUSED,
+        REFUSED,
+    ),
+    "across a null-safe comparison": (
+        _select("CONCAT('a', item.s IS NULL) <=> item.s NOT GLOB 'a*' < item.off"),
+        0,
+        REFUSED,
+        REFUSED,
+    ),
     "beside nvl2 of another not": (
         _select(f"{NOT_IN} = (NVL2(NOT item.off, 1, 2) = 1)"),
         0,

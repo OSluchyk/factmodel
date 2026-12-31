@@ -32,15 +32,16 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
+from sqlglot.tokens import Tokenizer
 
 from factmodel.core import derived, fan_out, roles
-from factmodel.equivalence import by_role, constants, in_full
+from factmodel.equivalence import by_role, in_full, plain_form
 from factmodel.equivalence.by_role import spelled
 from factmodel.equivalence.flat import CannotTell, Condition, Flat, tests
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model import joins as join_text
 from factmodel.model.loader import Model
-from factmodel.model.types import Concept, Entity, Layer, LayerEntity, Measure
+from factmodel.model.types import Concept, Entity, Layer, LayerEntity, Measure, Relationship
 
 EVALUATED_FORMS = ("field", "predicate")
 CONCEPT_FORMS = ("field", "predicate", "distinct", "values_table")
@@ -1005,34 +1006,6 @@ def _rule_fields(entity: Entity) -> set[str] | None:
     return read if read and read <= fields else None
 
 
-def _distinct(node: exp.Expr) -> tuple[exp.Expr, exp.Distinct] | None:
-    """The argument of an aggregate that reads DISTINCT values, and the DISTINCT in it: an
-    ORDER BY or a LIMIT in the aggregate stands around it."""
-    for argument in [node.this, *node.expressions]:
-        inner = argument
-        while isinstance(inner, exp.Order | exp.Limit):
-            inner = inner.this
-        if isinstance(inner, exp.Distinct):
-            return argument, inner
-    return None
-
-
-def _over_distinct(node: exp.Expr) -> bool:
-    """Whether the aggregate is a SUM, AVG or TOTAL over DISTINCT values, ordered or not."""
-    kind = _kind(node)
-    return kind is not None and kind[0] in (exp.Sum, exp.Avg) and _distinct(node) is not None
-
-
-def _without_distinct(node: exp.Expr) -> exp.Expr:
-    """A copy of the aggregate that adds each row, with no ORDER BY in it: the order adds no
-    value."""
-    node = node.copy()
-    found = _distinct(node)
-    if found is not None and found[1].expressions:
-        found[0].replace(found[1].expressions[0])
-    return node
-
-
 def _distinct_sums(layer: Layer, names: _Names) -> set[tuple[type[exp.Expr], frozenset[Column]]]:
     """The sums and averages over DISTINCT values that a formula of the layer holds itself."""
     out = set()
@@ -1043,11 +1016,15 @@ def _distinct_sums(layer: Layer, names: _Names) -> set[tuple[type[exp.Expr], fro
             tree = sqlglot.parse_one(measure.expression)
         except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
             continue
-        for held in [n for n in _aggregate_nodes(tree) if _over_distinct(n)]:
-            node = _without_distinct(held)
-            columns, kind = _model_columns(node, names), _kind(node)
-            if columns and kind is not None:
-                out.add((kind[0], frozenset(columns[id(c)] for c in _value_columns(node))))
+        for node in _aggregate_nodes(tree):
+            found, kind = plain_form.distinct_sum(node), _kind(node)
+            if found is None or kind is None:
+                continue
+            by = plain_form.order_of(node) if found.ordered else None
+            read = [_model_columns(n, names) for n in (found.argument, by) if n is not None]
+            columns = [frozenset(r.values()) if r else None for r in read]
+            if columns[0] and columns[0] == columns[-1]:
+                out.add((kind[0], columns[0]))
     return out
 
 
@@ -1221,106 +1198,6 @@ class _FlatRows:
                 raise CannotTell
         return columns
 
-    def _holds_key(
-        self, places: Iterable[Place], wanted: Callable[[str], list[frozenset[str]]]
-    ) -> bool:
-        """Whether these columns hold a whole key of a table: one of ``wanted`` of its entity."""
-        found = set(places)
-        return any(
-            key and all((alias, name) in found for name in key)
-            for alias, entity in self.entities.items()
-            if entity is not None
-            for key in wanted(entity)
-        )
-
-    def parted_by_grain(self, by: list[exp.Expr] | None, measure: Measure) -> bool:
-        """Whether each group holds one row of the grain: it is parted by its whole key."""
-        if by is None:
-            return False
-        places = []
-        for node in by:
-            inner = node.unnest()
-            parts = inner.expressions if isinstance(inner, exp.Tuple) else [inner]
-            for part in parts:
-                if (place := self._place(part)) is not None:
-                    places.append(place)
-        return self._holds_key(self.with_equals(places), self._grain(measure))
-
-    def _grain(self, measure: Measure) -> Callable[[str], list[frozenset[str]]]:
-        fields = frozenset(f.lower() for f in measure.grain.fields)
-        return lambda entity: [fields, *self.keys[entity]] if entity == measure.grain.entity else []
-
-    def one_value(self, measure: Measure) -> bool:
-        """Whether a term of a WHERE or of an ON holds a key to one value: ``=`` a constant, an
-        IN of one, a BETWEEN of twice the same, or, for the key of the grain, ``=`` a nested
-        query. Which rows an outer join keeps beside such a term is not asked."""
-        constant, nested = self.held()
-        places = self.with_equals([*constant, *nested])
-        return self._holds_key(places, self._grain(measure)) or self._holds_key(
-            self.with_equals(constant), lambda entity: self.keys[entity]
-        )
-
-    def held(self) -> tuple[list[Place], list[Place]]:
-        """The columns a term of a WHERE or of an ON holds to one constant, and to the result of
-        one query."""
-        constant: list[Place] = []
-        nested: list[Place] = []
-        for condition in self.flat.conditions:
-            node, sides = condition.node.unnest(), []
-            if isinstance(node, exp.EQ):
-                sides = [(node.this, [node.expression]), (node.expression, [node.this])]
-            elif isinstance(node, exp.In):
-                sides = [(node.this, _listed(node))]
-            elif isinstance(node, exp.Between):
-                sides = [(node.this, [node.args["low"], node.args["high"]])]
-            for side, values in sides:
-                place = self._place(side)
-                if place is None:
-                    continue
-                values = [self._settled(value) for value in values]
-                if isinstance(node, exp.In):  # no row is equal to a NULL in the list
-                    values = [value for value in values if not constants.is_null(value)]
-                if not values or not constants.may_be_one(values):
-                    continue
-                queries = [isinstance(_bare(v).unnest(), exp.Query | exp.Values) for v in values]
-                if not all(
-                    query or self._constant(value)
-                    for query, value in zip(queries, values, strict=True)
-                ):
-                    continue
-                (nested if any(queries) else constant).append(place)
-        return constant, nested
-
-    def _settled(self, node: exp.Expr) -> exp.Expr:
-        """The value with each column of a joined row of constants written as its constant, or as
-        a function of its name where the text does not show which it is."""
-
-        def constant(n: exp.Expr) -> exp.Expr:
-            row = self.flat.one_row.get(n.table) if isinstance(n, exp.Column) else None
-            if row is None:
-                return n
-            shown = row.get(n.name.lower())
-            if shown is None:
-                return exp.Anonymous(this="one of", expressions=[exp.Literal.string(n.sql())])
-            shown, origin = shown.copy(), id(shown)  # one ? however often it is read
-            for n_th, asked in enumerate(shown.find_all(exp.Placeholder)):
-                asked.set("this", asked.this or f"{origin} {n_th}")
-            return shown
-
-        return node.transform(constant)
-
-    def _constant(self, node: exp.Expr) -> bool:
-        """A value that is the same for each row: no column of a table of this query, but for one
-        that is one row of constants, and no function that gives another value at each call."""
-        if constants.is_volatile(node) or constants.is_null(node):
-            return False
-        if node.find(exp.Query, exp.Values, exp.Window, exp.Any, exp.All) is not None:
-            return False
-        for found in node.find_all(exp.AggFunc):  # MIN(1, 2) of SQLite is none
-            if not isinstance(found, exp.Min | exp.Max) or not found.expressions:
-                return False
-        return not any(c.table in self.flat.tables for c in node.find_all(exp.Column))
-
     def ask(
         self,
         query: exp.Select,
@@ -1335,18 +1212,6 @@ class _FlatRows:
         return set(found)
 
 
-def _listed(node: exp.In) -> list[exp.Expr]:
-    """The values of the list of an IN, those of ``IN (VALUES (1), (2))`` one by one. A row that
-    holds a query is left as it is, and is no constant."""
-    found: list[exp.Expr] = []
-    for value in node.expressions:
-        for row in value.expressions if isinstance(value, exp.Values) else [value]:
-            one = isinstance(row, exp.Tuple) and len(row.expressions) == 1 and value is not row
-            one = one and row.find(exp.Query, exp.Values) is None
-            found.append(row.expressions[0] if one else row)
-    return found
-
-
 def _reached(places: Iterable[Place], steps: Iterable[tuple[Place, Place]]) -> set[Place]:
     """The places, and those the steps lead to from them."""
     found, before, steps = set(places), -1, list(steps)
@@ -1354,32 +1219,6 @@ def _reached(places: Iterable[Place], steps: Iterable[tuple[Place, Place]]) -> s
         before = len(found)
         found |= {end for start, end in steps if start in found}
     return found
-
-
-def _parts(select: exp.Select, node: exp.Expr | None = None) -> list[exp.Expr] | None:
-    """What parts the rows an aggregate adds: the PARTITION BY of its window, or the GROUP BY.
-    None where some of its groups hold all rows (ROLLUP, CUBE, several GROUPING SETS)."""
-    outer = node.parent if node is not None else None
-    while isinstance(outer, exp.Filter | exp.IgnoreNulls | exp.RespectNulls):
-        outer = outer.parent
-    if isinstance(outer, exp.Window):
-        declared = {w.name.lower(): w for w in select.args.get("windows") or []}
-        while (named := outer.args.get("alias")) is not None:  # it takes the parts of that one
-            if (outer := declared.pop(named.name.lower(), None)) is None:
-                return None
-        return list(outer.args.get("partition_by") or [])
-    group = select.args.get("group")
-    if group is None:
-        return []
-    if group.args.get("all"):
-        return [s.unalias() for s in select.selects if s.find(exp.AggFunc) is None]
-    if any(group.args.get(k) for k in ("rollup", "cube", "grouping_sets", "totals")):
-        return None
-    if any(isinstance(e, exp.Rollup | exp.Cube | exp.GroupingSets) for e in group.expressions):
-        return None
-    if any(_is_ordinal(e) for e in group.expressions):
-        raise CannotTell
-    return list(group.expressions)
 
 
 # marks a name that stands in a GROUP BY or HAVING with no table: it may be that of an output too
@@ -1417,62 +1256,52 @@ def _is_ordinal(term: exp.Expr) -> bool:
     return isinstance(term, exp.Literal) and not term.is_string
 
 
-def _repeated_distinct(scopes: list[Scope], names: _Names, layer: Layer, model: Model) -> set[str]:
-    """Measures the query sums over DISTINCT values across a join that repeats the rows of their
-    grain (D-079). Equal values of two rows of the grain count once in such a sum, so it is held
-    against the measure as the plain sum would be with no condition but the equalities of its
-    joins. Not where the text leaves one row of the grain in each group, or holds a key to one
-    value, and not where a formula of the layer holds the same sum itself."""
+def _repeated_distinct(
+    tree: exp.Expr, sql: str, names: _Names, layer: Layer, model: Model
+) -> set[str]:
+    """Measures a statement of plain form (``plain_form``) sums over DISTINCT values across a join
+    that repeats the rows of their grain (D-079). Equal values of two rows of the grain count once
+    in such a sum, so it is held against the measure as the plain sum would be with no condition
+    but the equalities of its joins. Not where the groups are parted by the key of the grain or a
+    term holds a key, and not where a formula of the layer holds the same sum itself."""
+    wanted = [(m, _aggregates(m, names)) for m in layer.measures or [] if fan_out.row_sensitive(m)]
+
+    def read(found: plain_form.Sum) -> tuple[Any, frozenset[Column]]:
+        entity, name = found.column
+        column = names.column(entity, name)
+        return _kind(found.node), frozenset([column] if column is not None else [])
+
+    tables = plain_form.Tables(
+        entity=lambda table: names.entities.get(table.name.lower()),
+        origin=lambda table: names.named(table).entity,
+        fields=lambda entity: names.fields[entity.lower()],
+        is_table=lambda name: name in names.entities,
+    )
+    try:
+        plain = plain_form.read(
+            tree, sql, tables, lambda one: any(read(one) in held for _, held in wanted)
+        )
+    except plain_form.NotListed:
+        return set()
+    keys = []
+    for entity in plain.entities:
+        declared = model.entities[entity].keys
+        own = [*([declared.primary] if declared.expected is None else []), *(declared.unique or [])]
+        keys += [[(entity, name.lower()) for name in key] for key in own]
+    formulas = _distinct_sums(layer, names)
+
+    def right(measure: Measure, _: exp.Expr) -> bool:
+        grain = [(measure.grain.entity, name.lower()) for name in measure.grain.fields]
+        return plain.excused(grain, keys)
+
     found: set[str] = set()
-    declared = _distinct_sums(layer, names)
-    for scope in scopes:
-        select = scope.expression
-        if not isinstance(select, exp.Select):
+    for one in plain.sums:
+        kind, columns = read(one)
+        if (kind[0], columns) in formulas:
             continue
-        nodes = [n for n in _aggregate_nodes(scope) if _over_distinct(n)]
-        if not nodes:
-            continue
-        try:
-            rows = _FlatRows(scope, names, model)
-        except CannotTell:
-            continue
-        equal = [c.node for c in rows.flat.conditions if rows.pair(c.node) is not None]
-        for node in nodes:
-            try:
-                plain = _without_distinct(rows.flat.write(node))
-                by = _parts(select, node)
-                if by and node.find_ancestor(exp.Window, exp.Select) is select:
-                    by = [
-                        *by,
-                        *(o for o in _other_readings(select, "group") if not o.find(exp.AggFunc)),
-                    ]
-                by = [rows.flat.write(e) for e in by] if by is not None else None
-                rows.of_the_model(c for e in by or [] for c in _columns(e))
-                group = [rows.flat.write(e) for e in _parts(select) or []]
-            except CannotTell:
-                continue
-            columns = [
-                names.column(rows.entities.get(c.table) or "", c.name)
-                for c in _value_columns(plain)
-            ]
-            kind = _kind(plain)
-            if kind is None or (kind[0], frozenset(columns)) in declared:
-                continue
-            outputs = frozenset(
-                s.alias_or_name.lower() for s in select.selects if any(n is node for n in s.walk())
-            )
-
-            def right(
-                measure: Measure,
-                _: exp.Expr,
-                rows: _FlatRows = rows,
-                by: list[exp.Expr] | None = by,
-            ) -> bool:
-                return rows.parted_by_grain(by, measure) or rows.one_value(measure)
-
-            query = rows.flat.query([plain], equal, exp.Group(expressions=group) if group else None)
-            again = _summed_again(scope, scopes, outputs)
-            found |= rows.ask(query, layer, model, _Asked(again, right))
+        scopes = traverse_scope(plain.query(one))
+        asked = _Asked(added_again=False, right=right)
+        found |= {*_repeated(scopes, _Resolver(names, scopes), names, layer, model, asked)}
     return found
 
 
@@ -2225,9 +2054,72 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
+def _uncommented(text: str) -> str:
+    """The text without its ``--`` and ``/* */`` comments, a space where one stood between two
+    words. What stands in a string is none. A text that does not tokenize, or holds nothing else,
+    stays as it is."""
+    if "--" not in text and "/*" not in text:
+        return text
+    try:
+        tokens = Tokenizer().tokenize(text)
+    except sqlglot.errors.TokenError:
+        return text
+    out, at = [], 0
+    for token in tokens:
+        between, end = text[at : token.start], token.end + 1
+        out.append(" " if between.lstrip().startswith(("--", "/*")) else between)
+        out.append(text[token.start : end])
+        at = end
+    return "".join(out).strip() or text
+
+
+def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
+    """The layer and the model with no comment in what the trace reads of them as SQL: the rules,
+    predicates and expressions of the layer, and the joins to one target. They are taken out
+    before anything reads these texts: the parser keeps a comment on a node, where it would count
+    in a comparison, reads one after the last ``;`` as a second statement, and does not read one
+    inside ``GROUP BY``."""
+
+    def link(rel: Relationship) -> Relationship:
+        join = rel.join
+        # the equality form is no SQL: it takes a name as it stands, also one with ``--`` in it
+        if not isinstance(join, str) or join_text.EQUALITY.match(join):
+            return rel
+        bare = _uncommented(join)
+        if bare == join:
+            return rel
+        # SQL with the comment, so SQL without it: the space keeps the text out of the equality
+        # form, which would take a quoted name or a call such as ``pct(90)`` for a field. The
+        # ``;`` at its end goes: beside another one it would be a second statement
+        return rel.model_copy(update={"join": " " + re.sub(r"\s*;$", "", bare)})
+
+    entities = {
+        name: entity.model_copy(update={"relationships": [link(r) for r in entity.relationships]})
+        for name, entity in model.entities.items()
+    }
+    items = [
+        e.model_copy(update={"current_row_rule": _uncommented(e.current_row_rule)})
+        if e.current_row_rule
+        else e
+        for e in layer.entities
+    ]
+    concepts = [
+        c.model_copy(update={"predicate": _uncommented(c.predicate)}) if c.predicate else c
+        for c in layer.concepts or []
+    ]
+    measures = [
+        m.model_copy(update={"expression": _uncommented(m.expression)})
+        for m in layer.measures or []
+    ]
+    update = {"entities": items, "concepts": concepts, "measures": measures}
+    return layer.model_copy(update=update), replace(model, entities=entities)
+
+
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``, each entity by the name the layer reads it by. SQL that
-    does not parse gives ``parsed=False``."""
+    does not parse gives ``parsed=False``. A comment is no part of any text it reads."""
+    sql = _uncommented(sql)
+    layer, model = _without_comments(layer, model)
     found = _trace(sql, layer, model, ruled_roles(layer))
     if not (items := ruled_entities(layer)):
         return found
@@ -2256,11 +2148,12 @@ def _trace(
         tree = sqlglot.parse_one(sql)
     except Exception:  # SQL sqlglot cannot read; the error text may quote literals
         return unread()
-    constants.mark_uuids(tree, sql)
     # the model is read case-insensitively, so quoting and case carry no meaning here
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)
+    # a CTE under the name of a table; ``bind`` may give it another one
+    taken = any(cte.alias in said.entities for cte in tree.find_all(exp.CTE))
     unnamed: tuple[str, ...] = ()
     if by_id:
         in_full.shorten(tree, in_full.Tables(said.full_name, said.may_have))
@@ -2269,6 +2162,7 @@ def _trace(
     if written.reads_by_role:
         unnamed = by_role.bind(tree, written, said.entity_of, said.named)
         names = _Names.of(model)
+    written_as = tree.copy()  # as written, but for the names of the tables
     _mark_bare_names(tree)
     try:
         qualified = qualify(
@@ -2365,8 +2259,11 @@ def _trace(
             aggs.add((type(node), isinstance(node.this, exp.Distinct)))
     measures = [m.id for m in layer.measures or [] if _measure_used(m, used, aggs, names)]
     repeats = {*_repeated(scopes, resolver, names, layer, model)}
-    with contextlib.suppress(RecursionError):  # too deep to read written flat
-        repeats |= _repeated_distinct(scopes, names, layer, model)
+    # a text too deep to be read written flat keeps its result
+    with contextlib.suppress(RecursionError):
+        if not taken:
+            repeats |= _repeated_distinct(written_as, sql, names, layer, model)
+    with contextlib.suppress(RecursionError):
         if scopes:
             repeats |= _repeated_behind(scopes[-1], names, layer, model)
     dropped = _dropped(scopes, resolver, names, layer, model)

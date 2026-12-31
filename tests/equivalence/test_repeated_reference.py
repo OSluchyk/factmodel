@@ -10,6 +10,7 @@ before, ``fact migrate`` names the layer, and three places say what the joins of
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,7 +29,7 @@ from factmodel.equivalence import harness
 from factmodel.equivalence import trace as tracing
 from factmodel.export import dbt, ossie
 from factmodel.gate.runner import run_gate
-from factmodel.model.loader import load_model
+from factmodel.model.loader import Model, load_model
 
 ROOT = Path(__file__).resolve().parents[2]
 OLD_RUN = ROOT / "tests" / "fixtures" / "equivalence" / "accepted-by-0.5.3.json"
@@ -491,96 +492,8 @@ def copy(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 # the measure, and the text; a letter and a number only keep a name short
 OVER_DISTINCT = {
-    "R1": (SUM, f"{D} {J}"),
-    "R2": (AVG, f"SELECT AVG(DISTINCT i.Total) AS value {J}"),
-    "R3": (A_TOTAL, f"SELECT TOTAL(DISTINCT i.Total) AS value {J}"),
-    "R4": (A_RATIO, f"SELECT SUM(DISTINCT i.Total) / COUNT(DISTINCT i.CustomerId) AS value {J}"),
-    "R5: by country": (
-        SUM,
-        f"SELECT i.BillingCountry AS key, SUM(DISTINCT i.Total) AS value {J} GROUP BY "
-        "i.BillingCountry",
-    ),
-    "R6: one line of each invoice": (SUM, f"{D} {J} {FIRST}"),
-    "R7: behind a CTE": (SUM, _cte(J, "SUM(DISTINCT b)")),
-    "R8": (SUM, f"{D} {J} WHERE l.UnitPrice > 0"),
-    "R9: two invoices": (SUM, f"{D} {J} WHERE i.InvoiceId IN (1, 2)"),
-    "R10: one invoice or another condition": (SUM, f"{D} {J} WHERE i.InvoiceId = 1 OR i.Total > 0"),
-    "R11: the join in WHERE": (
-        SUM,
-        f"{D} FROM invoice AS i, invoice_line AS l WHERE l.InvoiceId = i.InvoiceId",
-    ),
     "two lines": (SUM, f"{D} {J} WHERE l.InvoiceLineId IN (1, 3)"),
     "not one invoice": (SUM, f"{D} {J} WHERE NOT i.InvoiceId = 1"),
-    "a total of all groups": (SUM, f"{D} {J} GROUP BY ROLLUP (i.InvoiceId)"),
-    "in a scalar subquery of each customer": (
-        SUM,
-        f"SELECT c.CustomerId, ({D} {J} WHERE i.CustomerId = c.CustomerId) FROM customer AS c",
-    ),
-    "averages of each line, summed": (
-        SUM,
-        f"SELECT SUM(v) FROM ({D.replace('value', 'v')} {J} GROUP BY l.InvoiceLineId) AS x",
-    ),
-    "a constant for the key of a joined table": (
-        SUM,
-        f"{D} {J} WHERE i.CustomerId = 1",
-    ),
-    "beside a SEMI JOIN": (SUM, f"{D} {J} SEMI JOIN track AS t ON t.TrackId = l.TrackId"),
-    "a window over all rows": (
-        SUM,
-        f"SELECT SUM(DISTINCT i.Total) OVER (PARTITION BY i.BillingCountry) {J}",
-    ),
-    "a key compared with NULL": (SUM, f"{D} {J} WHERE i.InvoiceId = NULL"),
-    "each invoice, by an expression of its key, known to stay stopped": (
-        SUM,
-        f"SELECT 'INV' || i.InvoiceId, SUM(DISTINCT i.Total) {J} GROUP BY 1",
-    ),
-    "under the name of its column": (
-        SUM,
-        f"SELECT UPPER(i.BillingCountry) AS BillingCountry, SUM(DISTINCT i.Total) {J} "
-        "GROUP BY i.BillingCountry",
-    ),
-    "under the name of its column, by that name": (
-        SUM,
-        f"SELECT UPPER(i.BillingCountry) AS BillingCountry, SUM(DISTINCT i.Total) {J} "
-        "GROUP BY BillingCountry",
-    ),
-    "under the name of its column, by an ordinal": (
-        SUM,
-        f"SELECT SUBSTR(i.InvoiceDate, 1, 7) AS InvoiceDate, SUM(DISTINCT i.Total) {J} GROUP BY 1",
-    ),
-    "by a cast with no name": (
-        SUM,
-        f"SELECT CAST(i.BillingCountry AS TEXT), SUM(DISTINCT i.Total) {J} "
-        "GROUP BY CAST(i.BillingCountry AS TEXT)",
-    ),
-    "beside a CTE of one constant": (
-        SUM,
-        f"WITH p AS (SELECT '2024-01-01' AS d) {D} {J} CROSS JOIN p WHERE i.InvoiceDate >= p.d",
-    ),
-    "beside a row of values": (SUM, f"{D} {J} CROSS JOIN (VALUES (1)) AS z(o)"),
-    "beside the key of each invoice with lines": (
-        SUM,
-        f"{D} {J} JOIN (SELECT InvoiceId, MAX(TrackId) AS t FROM invoice_line GROUP BY InvoiceId) "
-        "AS q ON q.InvoiceId = i.InvoiceId",
-    ),
-    "beside two rows of values that hold keys": (
-        SUM,
-        f"{D} {J} JOIN (VALUES (1), (2)) AS z(o) ON z.o = i.InvoiceId",
-    ),
-    "the last invoice, by a joined query, known to stay stopped": (
-        SUM,
-        f"{D} {J} JOIN (SELECT MAX(InvoiceId) AS n FROM invoice_line) AS m ON m.n = i.InvoiceId",
-    ),
-    "two invoices, by an array": (SUM, f"{D} {J} WHERE i.InvoiceId = ANY(ARRAY[1, 2])"),
-    "two invoices, by a CTE of an array": (
-        SUM,
-        f"WITH p AS (SELECT UNNEST(ARRAY[1, 2]) AS n) {D} {J} JOIN p ON p.n = i.InvoiceId",
-    ),
-    "each invoice, by a joined query that reads it": (
-        SUM,
-        f"{D} {J} CROSS JOIN (SELECT i.InvoiceId AS n) AS f WHERE l.InvoiceId = f.n",
-    ),
-    "the values in an order": (SUM, f"SELECT SUM(DISTINCT i.Total ORDER BY i.Total) AS value {J}"),
     "an average of the values in an order": (
         AVG,
         f"SELECT AVG(DISTINCT i.Total ORDER BY i.Total DESC) AS value {J}",
@@ -591,10 +504,6 @@ OVER_DISTINCT = {
         f"{J}",
     ),
     "the values in an order, behind a CTE": (SUM, _cte(J, "SUM(DISTINCT b ORDER BY b)")),
-    "the values in an order, with a FILTER": (
-        SUM,
-        f"SELECT SUM(DISTINCT i.Total ORDER BY i.Total) FILTER (WHERE l.UnitPrice > 0) {J}",
-    ),
     **{
         f"no one invoice: {held}": (SUM, f"{D} {J} WHERE i.InvoiceId {held}")
         for held in [
@@ -604,7 +513,6 @@ OVER_DISTINCT = {
             "BETWEEN '1' AND 2",
             "BETWEEN DATE '2024-01-01' AND DATE '2024-01-02'",
             "BETWEEN 'A' AND 'B'",
-            "BETWEEN (SELECT MIN(InvoiceId) FROM invoice) AND (SELECT MAX(InvoiceId) FROM invoice)",
             "IN (1, 2.0)",
             "IN (CAST(1 AS TEXT), CAST(2 AS TEXT))",
             "IN ('a'::uuid, 'b'::uuid)",
@@ -614,104 +522,24 @@ OVER_DISTINCT = {
             "BETWEEN CAST('2024-01-01' AS TIMESTAMP(3)) AND CAST('2024-01-02' AS TIMESTAMP(3))",
             "BETWEEN N'A' AND N'B'",
             "IN (abs(-1), abs(-2), 1, 2)",
-            "= uuid( /* new */ )",
-            "= uuid(random())",
             "IN (abs(-1), 1, 2)",
             "IN (1, 2, abs(-1))",
             "IN (:a, :b)",
-            "IN UNNEST(@ids)",
             "IN (SELECT InvoiceId FROM invoice_line)",
-            "IN (NULL)",
             "BETWEEN :a AND :b",
             "BETWEEN ? AND ?",
-            "BETWEEN (SELECT abs(random()) % 2) AND (SELECT abs(random()) % 2)",
-            "= pg_catalog.random()",
-            "= pg_catalog.gen_random_uuid()",
-            "= uuid()",
-            "= NULL",
-            "IN (1, NULL, 2)",
             "= (abs(random()) % 2 + 1)",
             "= CAST(random() AS INTEGER)",
             "IN (abs(random()) % 2 + 1)",
             "BETWEEN random() AND random()",
-            "= abs(randomblob(1))",
-            "= gen_random_uuid()",
-            "= nextval('s')",
         ]
     },
-    **{
-        f"no one invoice: {name}": (
-            SUM,
-            f"WITH {row} {D} {J} CROSS JOIN p WHERE i.InvoiceId BETWEEN p.lo AND p.hi",
-        )
-        for name, row in {
-            "a row of two constants": "p AS (SELECT 1 AS lo, 2 AS hi)",
-            "a row of two values": "p(lo, hi) AS (VALUES (1, 2))",
-            "a row read by another": "q AS (SELECT 1 AS lo, 2 AS hi), p AS (SELECT lo, hi FROM q)",
-        }.items()
-    },
-    "no one invoice: two columns of the outer row": (
-        SUM,
-        f"SELECT ({D} {J} WHERE i.InvoiceId BETWEEN z.InvoiceId AND z.CustomerId) "
-        "FROM invoice AS z",
-    ),
-    "no one invoice: a bound of the row itself": (
-        SUM,
-        f"{D} {J} WHERE i.InvoiceId BETWEEN (SELECT MIN(InvoiceId) FROM invoice) AND "
-        "i.InvoiceId * 1",
-    ),
-    "no one invoice: two values asked for in a joined row": (
-        SUM,
-        f"WITH p AS (SELECT ? AS lo, ? AS hi) {D} {J} CROSS JOIN p "
-        "WHERE i.InvoiceId BETWEEN p.lo AND p.hi",
-    ),
-    "no one invoice: a random number behind a CTE": (
-        SUM,
-        "WITH x AS (SELECT InvoiceId, Total, abs(random()) % 2 + 1 AS r FROM invoice) SELECT "
-        "SUM(DISTINCT x.Total) FROM x JOIN invoice_line AS l ON l.InvoiceId = x.InvoiceId "
-        "WHERE x.InvoiceId = x.r",
-    ),
-    "no one invoice: a random number of a joined row": (
-        SUM,
-        f"{D} {J} CROSS JOIN (SELECT abs(random()) % 2 + 1 AS n) AS p WHERE i.InvoiceId = p.n",
-    ),
-    **{
-        f"two invoices: {held}": (SUM, f"{D} {J} WHERE i.InvoiceId {held}")
-        for held in [
-            "IN (VALUES (1), (2))",
-            "IN (VALUES (1), (1), (2))",
-            "IN (1, (VALUES (2)))",
-            "BETWEEN 1 AND (VALUES (2))",
-            "BETWEEN (VALUES (1)) AND (VALUES (2))",
-            "= COALESCE((VALUES (1)), i.CustomerId)",
-        ]
-    },
-    "an invoice in a row of values that reads the outer row": (
-        SUM,
-        f"{D} {J} WHERE i.InvoiceId IN (VALUES ((SELECT i.CustomerId)))",
-    ),
     "a customer of one number, before an outer join": (
         SUM,
         f"{D} {J} AND i.CustomerId = 1 RIGHT JOIN track AS t ON t.TrackId = l.TrackId",
     ),
 }
 RIGHT_OVER_DISTINCT = {
-    "G1": (
-        SUM,
-        f"SELECT i.InvoiceId AS key, SUM(DISTINCT i.Total) AS value {J} GROUP BY i.InvoiceId",
-    ),
-    "G2": (
-        SUM,
-        f"SELECT l.InvoiceId AS key, SUM(DISTINCT i.Total) AS value {J} GROUP BY l.InvoiceId",
-    ),
-    "G4": (
-        SUM,
-        f"SELECT SUM(v) AS value FROM (SELECT SUM(DISTINCT i.Total) AS v {J} GROUP BY "
-        "i.InvoiceId) AS x",
-    ),
-    "K1": (SUM, f"{D} {J} WHERE i.InvoiceId = 1"),
-    "K2": (SUM, f"{D} {J} WHERE i.InvoiceId IN (1)"),
-    "K3": (SUM, f"{D} {J} WHERE i.InvoiceId BETWEEN 1 AND 1"),
     **{
         f"one invoice: {held}": (SUM, f"{D} {J} WHERE i.InvoiceId {held}")
         for held in [
@@ -722,35 +550,16 @@ RIGHT_OVER_DISTINCT = {
             "BETWEEN 1 AND +1",
             "BETWEEN -1 AND (-1.0)",
             "BETWEEN 1 AND 2 - 1",
-            "BETWEEN '1' AND 1",
-            "BETWEEN CAST(1 AS INTEGER) AND 1",
-            "BETWEEN DATE '2024-01-01' AND '2024-01-01'",
-            "BETWEEN '2024-01-01' AND '2024-01-01 00:00:00'",
             "BETWEEN 1 AND abs(-1)",
             "BETWEEN abs(1) AND (SELECT MIN(InvoiceId) FROM invoice)",
             "= MIN(1, 2)",
             "= uuid(uuid('a'))",
-            "BETWEEN CURRENT_DATE AND CURRENT_DATE + 0",
             "IN (1, 1.0)",
-            "BETWEEN :a AND CAST(:a AS INTEGER)",
-            "BETWEEN :a AND COALESCE(:a, 0)",
-            "BETWEEN '1' AND '1.0'",
-            "BETWEEN TIME '10:00' AND TIME '10:00:00'",
-            "BETWEEN TIMESTAMP '2024-01-01 9:00' AND TIMESTAMP '2024-01-01 09:00'",
-            "BETWEEN TRUE AND 'true'",
-            "BETWEEN '2024-01-01' AND '2024-01-01 23:59:59'",
-            "BETWEEN CAST(1.2 AS INTEGER) AND CAST(1.4 AS INTEGER)",
             "IN ((1))",
             "IN (1, NULL)",
             "IN (1, (NULL))",
             "IN (1, CAST(NULL AS INTEGER))",
             "BETWEEN 1 AND COALESCE(NULL, 1)",
-            "BETWEEN 1 AND 4 / 4",
-            "BETWEEN 1 AND CAST(1.5 AS INTEGER)",
-            "BETWEEN '2024-1-1' AND DATE '2024-01-01'",
-            "BETWEEN CURRENT_DATE - 1 AND CURRENT_DATE + (-1)",
-            "BETWEEN CURRENT_DATE - INTERVAL '1' DAY AND CURRENT_DATE - INTERVAL '24' HOUR",
-            "BETWEEN :a AND :a",
             "= uuid('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11')",
             "= CAST((SELECT MIN(InvoiceId) FROM invoice) AS INTEGER)",
             "= abs(-1)",
@@ -761,25 +570,8 @@ RIGHT_OVER_DISTINCT = {
     **{
         f"limit: {held}": (SUM, f"{D} {J} WHERE i.InvoiceId {held}")
         for held in [
-            "BETWEEN 1 AND 1 + 1",
-            "BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE",
-            "BETWEEN CURRENT_DATE AND CURRENT_DATE + INTERVAL '1' DAY",
-            "BETWEEN 1 AND 5 % 3",
-            "BETWEEN 1 AND 4 / 2",
-            "BETWEEN 'a' AND 'a' || 'z'",
-            "IN ('01', '1')",
-            "IN ('1.1', '1.10')",
-            "BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE - 1",
-            "BETWEEN CURRENT_DATE AND 7 + CURRENT_DATE",
-            "BETWEEN uuid('a') AND uuid('b')",
-            "BETWEEN date('now', '-7 day') AND date('now')",
-            "BETWEEN 1 AND CAST(1.9 AS REAL)",
             "IN (X'01', X'02')",
-            "BETWEEN 1 AND 1.5",
-            "BETWEEN '2024-01-01 08:00' AND '2024-01-01 17:00'",
-            "BETWEEN :a AND :a + 7",
             "IN (:ids)",
-            "IN ('2024-01-01', '20240101')",
         ]
     },
     "limit: the values of the last day": (
@@ -823,13 +615,6 @@ RIGHT_OVER_DISTINCT = {
         SUM,
         f"SELECT SUM(DISTINCT i.Total ORDER BY i.Total) AS value {J} WHERE i.InvoiceId = 1",
     ),
-    "a formula of values in an order": (
-        ("SUM(DISTINCT invoice.Total ORDER BY invoice.Total)", "none"),
-        f"{D} {J}",
-    ),
-    "K4": (SUM, f"{D} {J} WHERE l.InvoiceLineId = 1"),
-    "K5": (SUM, f"{D} {J} WHERE i.InvoiceId = (SELECT MIN(InvoiceId) FROM invoice)"),
-    "the joined column held to one invoice": (SUM, f"{D} {J} WHERE l.InvoiceId = 1"),
     "one invoice, by the outer row": (
         SUM,
         f"SELECT z.InvoiceId, ({D} {J} WHERE i.InvoiceId = z.InvoiceId) FROM invoice AS z",
@@ -839,10 +624,7 @@ RIGHT_OVER_DISTINCT = {
         "SELECT SUM(DISTINCT Total) FROM invoice JOIN invoice_line USING (InvoiceId) "
         "WHERE InvoiceId = 1",
     ),
-    "M1": (OF_DISTINCT, f"{D} {J}"),
-    "M2": (SUM, f"{D} {DISTINCT_LINES}"),
     "M3": (SUM, "SELECT SUM(DISTINCT Total) AS value FROM invoice"),
-    "M4": (A_RATIO, f"SELECT COUNT(DISTINCT i.CustomerId) AS value {J}"),
     "an average, for a sum": (SUM, f"SELECT AVG(DISTINCT i.Total) AS value {J}"),
     "the key in parentheses, through a CTE": (
         SUM,
@@ -876,7 +658,6 @@ RIGHT_OVER_DISTINCT = {
         f"SELECT SUM(DISTINCT i.Total) OVER w AS value {J} "
         "WINDOW v AS (PARTITION BY i.InvoiceId), w AS (v)",
     ),
-    "one invoice, by the column of the outer join": (SUM, f"{D} {LJ} WHERE l.InvoiceId = 1"),
     "each invoice, by an ordinal in parentheses": (
         SUM,
         f"SELECT i.InvoiceId, SUM(DISTINCT i.Total) {J} GROUP BY (1)",
@@ -1451,41 +1232,18 @@ OF_LEFT = f"SELECT i.Total AS b, i.InvoiceId AS id, l.InvoiceLineId AS line {LJ}
 # a term holds a key to one value. Beside an outer join the sum is not judged, right or wrong, and
 # the wrong ones are limits the record names. A few cases with an inner join stand beside them
 NOT_JUDGED = {
-    "E1": (SUM, f"{D} FROM invoice AS i LEFT JOIN {ONE_LINE} ON a.InvoiceId = i.InvoiceId"),
-    "E2": (SUM, f"{D} FROM invoice AS i FULL JOIN {ONE_LINE} ON a.InvoiceId = i.InvoiceId"),
-    "E3": (SUM, f"{D} {J} AND i.InvoiceId = 1 RIGHT JOIN {TRACKS}"),
-    "E4": (
-        SUM,
-        f"{D} FROM track AS t LEFT JOIN {ONE_LINE} ON a.TrackId = t.TrackId LEFT JOIN invoice AS "
-        "i ON i.InvoiceId = a.InvoiceId",
-    ),
-    "E5": (SUM, f"{OUTER} WHERE i.InvoiceId = 1"),
     "E5, OUTER written": (
         SUM,
         f"{OUTER} WHERE i.InvoiceId = 1".replace("LEFT JOIN", "LEFT OUTER JOIN"),
     ),
-    "E6": (SUM, f"{OUTER} WHERE l.InvoiceLineId = 1"),
-    "E7": (SUM, f"{OUTER} AND l.InvoiceLineId = 1"),
-    "E8": (SUM, f"{OUTER} LEFT JOIN {TRACKS} AND t.TrackId = 10"),
     "E9": (SUM, f"WITH x AS ({OF_LEFT}) SELECT SUM(DISTINCT b) AS value FROM x WHERE id = 1"),
-    "E10": (SUM, f"{OUTER} GROUP BY i.InvoiceId"),
-    "E11": (SUM, f"{OUTER} AND i.InvoiceId = {SMALLEST}"),
     "E11, in WHERE": (SUM, f"{OUTER} WHERE i.InvoiceId = {SMALLEST}"),
-    "E12": (SUM, f"{OUTER} LEFT JOIN {TRACKS} WHERE t.TrackId = 10"),
-    "E13": (SUM, f"{OUTER} WHERE i.InvoiceId = 1 AND (l.UnitPrice > 0 OR l.TrackId = 10)"),
-    "E14": (A_TOTAL, f"SELECT TOTAL(DISTINCT i.Total) AS value {LJ} WHERE i.InvoiceId = 1"),
     "two levels": (
         SUM,
         f"WITH x AS ({OF_LEFT}), y AS (SELECT b, line FROM x) SELECT SUM(DISTINCT b) AS value "
         "FROM y WHERE line = 1",
     ),
     "an average": (AVG, f"SELECT AVG(DISTINCT i.Total) AS value {LJ} AND i.InvoiceId = 1"),
-    "Q5, a column a join holds equal to the key": (SUM, f"{OUTER} WHERE l.InvoiceId = 1"),
-    "Q5, in the ON": (SUM, f"{OUTER} AND l.InvoiceId = 1"),
-    "Q6, the column of a USING": (
-        SUM,
-        f"{D} FROM invoice AS i LEFT JOIN invoice_line AS l USING (InvoiceId) WHERE InvoiceId = 1",
-    ),
     "limit: a group by a column that only an outer join holds equal to the key": (
         SUM,
         f"{OUTER} AND i.InvoiceId = i.CustomerId GROUP BY i.CustomerId",
@@ -1499,13 +1257,6 @@ NOT_JUDGED = {
         SUM,
         f"{D} {J} AND i.InvoiceId = i.CustomerId WHERE i.CustomerId = 1",
     ),
-    "C1, an inner join": (
-        SUM,
-        f"{D} FROM invoice AS i JOIN {ONE_LINE} ON a.InvoiceId = i.InvoiceId",
-    ),
-    "Q4, a function": (SUM, f"{D} {J} WHERE i.InvoiceId = ABS(-1)"),
-    "Q4, an unknown function": (SUM, f"{D} {J} WHERE i.InvoiceId = MY_FN(1)"),
-    "Q4, a parameter": (SUM, f"{D} {J} WHERE i.InvoiceId = :id"),
     "Q4, the day": (SUM, f"{D} {J} WHERE i.InvoiceId = CURRENT_DATE"),
     "one invoice in the ON of a LEFT JOIN": (SUM, f"{D} {LJ} AND i.InvoiceId = 1"),
     "one invoice in the ON before a RIGHT JOIN": (
@@ -1615,33 +1366,646 @@ NOT_JUDGED = {
         f"{D} {LJ} AND i.InvoiceId = 1 RIGHT JOIN track AS t ON t.TrackId = l.TrackId",
     ),
 }
+# bounds or items that are two, or of which the check does not see that they are one
+BOUNDS = [
+    "BETWEEN '1' AND 1",
+    "BETWEEN CAST(1 AS INTEGER) AND 1",
+    "BETWEEN DATE '2024-01-01' AND '2024-01-01'",
+    "BETWEEN '2024-01-01' AND '2024-01-01 00:00:00'",
+    "BETWEEN CURRENT_DATE AND CURRENT_DATE + 0",
+    "BETWEEN :a AND CAST(:a AS INTEGER)",
+    "BETWEEN :a AND COALESCE(:a, 0)",
+    "BETWEEN '1' AND '1.0'",
+    "BETWEEN TIME '10:00' AND TIME '10:00:00'",
+    "BETWEEN TIMESTAMP '2024-01-01 9:00' AND TIMESTAMP '2024-01-01 09:00'",
+    "BETWEEN TRUE AND 'true'",
+    "BETWEEN '2024-01-01' AND '2024-01-01 23:59:59'",
+    "BETWEEN CAST(1.2 AS INTEGER) AND CAST(1.4 AS INTEGER)",
+    "BETWEEN 1 AND 4 / 4",
+    "BETWEEN 1 AND CAST(1.5 AS INTEGER)",
+    "BETWEEN '2024-1-1' AND DATE '2024-01-01'",
+    "BETWEEN CURRENT_DATE - 1 AND CURRENT_DATE + (-1)",
+    "BETWEEN CURRENT_DATE - INTERVAL '1' DAY AND CURRENT_DATE - INTERVAL '24' HOUR",
+    "BETWEEN :a AND :a",
+    "BETWEEN 1 AND 1 + 1",
+    "BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE",
+    "BETWEEN CURRENT_DATE AND CURRENT_DATE + INTERVAL '1' DAY",
+    "BETWEEN 1 AND 5 % 3",
+    "BETWEEN 1 AND 4 / 2",
+    "BETWEEN 'a' AND 'a' || 'z'",
+    "IN ('01', '1')",
+    "IN ('1.1', '1.10')",
+    "BETWEEN CURRENT_DATE - 7 AND CURRENT_DATE - 1",
+    "BETWEEN CURRENT_DATE AND 7 + CURRENT_DATE",
+    "BETWEEN uuid('a') AND uuid('b')",
+    "BETWEEN date('now', '-7 day') AND date('now')",
+    "BETWEEN 1 AND CAST(1.9 AS REAL)",
+    "BETWEEN 1 AND 1.5",
+    "BETWEEN '2024-01-01 08:00' AND '2024-01-01 17:00'",
+    "BETWEEN :a AND :a + 7",
+    "IN ('2024-01-01', '20240101')",
+]
 OUTER_JOINED = {
-    "U1": (SUM, OUTER),
+    **{f"bounds: {held}": (SUM, f"{D} {J} WHERE i.InvoiceId {held}") for held in BOUNDS},
     "U1, a total": (A_TOTAL, f"SELECT TOTAL(DISTINCT i.Total) AS value {LJ}"),
-    "U2": (SUM, f"{D} FROM invoice AS i FULL JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId"),
-    "U3": (SUM, f"{OUTER} WHERE l.UnitPrice > 0"),
-    "U4": (SUM, f"{OUTER} WHERE i.InvoiceId = 1 OR i.Total > 0"),
-    "U5": (SUM, f"{OUTER} WHERE i.InvoiceId IN (1, 2)"),
-    "U6": (SUM, f"{OUTER} WHERE NOT (i.InvoiceId = 1)"),
     "U7": (SUM, f"WITH x AS ({OF_LEFT}) SELECT SUM(DISTINCT b) AS value FROM x"),
     "U7, two levels": (
         SUM,
         f"WITH x AS ({OF_LEFT}), y AS (SELECT b, line FROM x) SELECT SUM(DISTINCT b) AS value "
         "FROM y",
     ),
-    "U8": (SUM, f"{D} {J} LEFT JOIN {TRACKS}"),
-    "U9": (SUM, f"{D} FROM invoice_line AS l RIGHT JOIN invoice AS i ON l.InvoiceId = i.InvoiceId"),
-    "U9, NATURAL": (SUM, f"{D} FROM invoice AS i NATURAL LEFT JOIN invoice_line AS l"),
-    "U10": (
+}
+# a part of the statement is not on the list of D-079, so the sum has the result it had
+NOT_LISTED = {
+    "a total of all groups": (SUM, f"{D} {J} GROUP BY ROLLUP (i.InvoiceId)"),
+    "in a scalar subquery of each customer": (
         SUM,
-        f"{OUTER} WHERE i.InvoiceId IN (SELECT InvoiceId FROM invoice WHERE InvoiceId = 1)",
+        f"SELECT c.CustomerId, ({D} {J} WHERE i.CustomerId = c.CustomerId) FROM customer AS c",
+    ),
+    "averages of each line, summed": (
+        SUM,
+        f"SELECT SUM(v) FROM ({D.replace('value', 'v')} {J} GROUP BY l.InvoiceLineId) AS x",
+    ),
+    "a window over all rows": (
+        SUM,
+        f"SELECT SUM(DISTINCT i.Total) OVER (PARTITION BY i.BillingCountry) {J}",
+    ),
+    "each invoice, by an expression of its key, known to stay stopped": (
+        SUM,
+        f"SELECT 'INV' || i.InvoiceId, SUM(DISTINCT i.Total) {J} GROUP BY 1",
+    ),
+    "under the name of its column": (
+        SUM,
+        f"SELECT UPPER(i.BillingCountry) AS BillingCountry, SUM(DISTINCT i.Total) {J} "
+        "GROUP BY i.BillingCountry",
+    ),
+    "under the name of its column, by that name": (
+        SUM,
+        f"SELECT UPPER(i.BillingCountry) AS BillingCountry, SUM(DISTINCT i.Total) {J} "
+        "GROUP BY BillingCountry",
+    ),
+    "under the name of its column, by an ordinal": (
+        SUM,
+        f"SELECT SUBSTR(i.InvoiceDate, 1, 7) AS InvoiceDate, SUM(DISTINCT i.Total) {J} GROUP BY 1",
+    ),
+    "by a cast with no name": (
+        SUM,
+        f"SELECT CAST(i.BillingCountry AS TEXT), SUM(DISTINCT i.Total) {J} "
+        "GROUP BY CAST(i.BillingCountry AS TEXT)",
+    ),
+    "beside a CTE of one constant": (
+        SUM,
+        f"WITH p AS (SELECT '2024-01-01' AS d) {D} {J} CROSS JOIN p WHERE i.InvoiceDate >= p.d",
+    ),
+    "beside a row of values": (SUM, f"{D} {J} CROSS JOIN (VALUES (1)) AS z(o)"),
+    "beside two rows of values that hold keys": (
+        SUM,
+        f"{D} {J} JOIN (VALUES (1), (2)) AS z(o) ON z.o = i.InvoiceId",
+    ),
+    "the last invoice, by a joined query, known to stay stopped": (
+        SUM,
+        f"{D} {J} JOIN (SELECT MAX(InvoiceId) AS n FROM invoice_line) AS m ON m.n = i.InvoiceId",
+    ),
+    "two invoices, by an array": (SUM, f"{D} {J} WHERE i.InvoiceId = ANY(ARRAY[1, 2])"),
+    "two invoices, by a CTE of an array": (
+        SUM,
+        f"WITH p AS (SELECT UNNEST(ARRAY[1, 2]) AS n) {D} {J} JOIN p ON p.n = i.InvoiceId",
+    ),
+    "each invoice, by a joined query that reads it": (
+        SUM,
+        f"{D} {J} CROSS JOIN (SELECT i.InvoiceId AS n) AS f WHERE l.InvoiceId = f.n",
+    ),
+    "the values in an order, with a FILTER": (
+        SUM,
+        f"SELECT SUM(DISTINCT i.Total ORDER BY i.Total) FILTER (WHERE l.UnitPrice > 0) {J}",
+    ),
+    **{
+        f"no one invoice: {name}": (
+            SUM,
+            f"WITH {row} {D} {J} CROSS JOIN p WHERE i.InvoiceId BETWEEN p.lo AND p.hi",
+        )
+        for name, row in {
+            "a row of two constants": "p AS (SELECT 1 AS lo, 2 AS hi)",
+            "a row of two values": "p(lo, hi) AS (VALUES (1, 2))",
+            "a row read by another": "q AS (SELECT 1 AS lo, 2 AS hi), p AS (SELECT lo, hi FROM q)",
+        }.items()
+    },
+    "no one invoice: two columns of the outer row": (
+        SUM,
+        f"SELECT ({D} {J} WHERE i.InvoiceId BETWEEN z.InvoiceId AND z.CustomerId) "
+        "FROM invoice AS z",
+    ),
+    "no one invoice: a bound of the row itself": (
+        SUM,
+        f"{D} {J} WHERE i.InvoiceId BETWEEN (SELECT MIN(InvoiceId) FROM invoice) AND "
+        "i.InvoiceId * 1",
+    ),
+    "no one invoice: two values asked for in a joined row": (
+        SUM,
+        f"WITH p AS (SELECT ? AS lo, ? AS hi) {D} {J} CROSS JOIN p "
+        "WHERE i.InvoiceId BETWEEN p.lo AND p.hi",
+    ),
+    "no one invoice: a random number behind a CTE": (
+        SUM,
+        "WITH x AS (SELECT InvoiceId, Total, abs(random()) % 2 + 1 AS r FROM invoice) SELECT "
+        "SUM(DISTINCT x.Total) FROM x JOIN invoice_line AS l ON l.InvoiceId = x.InvoiceId "
+        "WHERE x.InvoiceId = x.r",
+    ),
+    "no one invoice: a random number of a joined row": (
+        SUM,
+        f"{D} {J} CROSS JOIN (SELECT abs(random()) % 2 + 1 AS n) AS p WHERE i.InvoiceId = p.n",
+    ),
+    "an invoice in a row of values that reads the outer row": (
+        SUM,
+        f"{D} {J} WHERE i.InvoiceId IN (VALUES ((SELECT i.CustomerId)))",
     ),
     "a term in a query that is not read as part": (
         SUM,
         f"{OUTER} LEFT JOIN (SELECT DISTINCT TrackId FROM track WHERE TrackId = 10) AS t ON "
         "t.TrackId = l.TrackId",
     ),
+    **{
+        f"a key held to {held}": (SUM, f"{D} {J} WHERE i.InvoiceId {held}")
+        for held in [
+            "BETWEEN (SELECT MIN(InvoiceId) FROM invoice) AND (SELECT MAX(InvoiceId) FROM invoice)",
+            "= uuid( /* new */ )",
+            "= uuid(random())",
+            "IN UNNEST(@ids)",
+            "IN (NULL)",
+            "BETWEEN (SELECT abs(random()) % 2) AND (SELECT abs(random()) % 2)",
+            "= pg_catalog.random()",
+            "= pg_catalog.gen_random_uuid()",
+            "= uuid()",
+            "= NULL",
+            "IN (1, NULL, 2)",
+            "= abs(randomblob(1))",
+            "= gen_random_uuid()",
+            "= nextval('s')",
+            "IN (VALUES (1), (2))",
+            "IN (VALUES (1), (1), (2))",
+            "IN (1, (VALUES (2)))",
+            "BETWEEN 1 AND (VALUES (2))",
+            "BETWEEN (VALUES (1)) AND (VALUES (2))",
+            "= COALESCE((VALUES (1)), i.CustomerId)",
+        ]
+    },
 }
+
+
+OF_ORDERED = ("SUM(DISTINCT invoice.Total ORDER BY invoice.Total)", "none")
+SHORT = {
+    "D": D,
+    "J": J,
+    "LJ": LJ,
+    "a": ONE_LINE,
+    "FIRST": FIRST,
+    "NE": NO_EARLIER,
+    "DQ": DISTINCT_LINES,
+}
+
+
+def _written(text: str) -> str:
+    """The text with each short form written out, ``a`` after JOIN alone."""
+    text = re.sub(r"\b(D|J|LJ|FIRST|NE|DQ)\b", lambda found: SHORT[found[1]], text)
+    return text.replace("JOIN a ON", f"JOIN {SHORT['a']} ON")
+
+
+# a sum over DISTINCT values in a statement of plain form (D-079), in the short forms above
+PLAIN_FORM = {
+    "R1": (SUM, "D J"),
+    "R2": (AVG, "SELECT AVG(DISTINCT i.Total) AS value J"),
+    "R3": (A_TOTAL, "SELECT TOTAL(DISTINCT i.Total) AS value J"),
+    "R4": (A_RATIO, "SELECT SUM(DISTINCT i.Total) / COUNT(DISTINCT i.CustomerId) AS value J"),
+    "R5": (
+        SUM,
+        "SELECT i.BillingCountry AS key, SUM(DISTINCT i.Total) AS value J GROUP BY "
+        "i.BillingCountry",
+    ),
+    "R6": (SUM, "D J FIRST"),
+    "R7": (SUM, "WITH x AS (SELECT i.Total AS b J) SELECT SUM(DISTINCT b) AS value FROM x"),
+    "R8": (SUM, "D J WHERE l.UnitPrice > 0"),
+    "R9": (SUM, "D J WHERE i.InvoiceId IN (1, 2)"),
+    "R10": (SUM, "D J WHERE i.InvoiceId = 1 OR i.Total > 0"),
+    "R11": (SUM, "D FROM invoice AS i, invoice_line AS l WHERE l.InvoiceId = i.InvoiceId"),
+    "U1": (SUM, "D LJ"),
+    "U2": (SUM, "D FROM invoice AS i FULL JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId"),
+    "U3": (SUM, "D LJ WHERE l.UnitPrice > 0"),
+    "U4": (SUM, "D LJ WHERE i.InvoiceId = 1 OR i.Total > 0"),
+    "U5": (SUM, "D LJ WHERE i.InvoiceId IN (1, 2)"),
+    "U6": (SUM, "D LJ WHERE NOT (i.InvoiceId = 1)"),
+    "U7": (SUM, "WITH x AS (SELECT i.Total AS b LJ) SELECT SUM(DISTINCT b) AS value FROM x"),
+    "U8": (SUM, "D J LEFT JOIN track AS t ON t.TrackId = l.TrackId"),
+    "U9": (SUM, "D FROM invoice_line AS l RIGHT JOIN invoice AS i ON l.InvoiceId = i.InvoiceId"),
+    "U9 natural": (SUM, "D FROM invoice AS i NATURAL LEFT JOIN invoice_line AS l"),
+    "U10": (SUM, "D LJ WHERE i.InvoiceId IN (SELECT InvoiceId FROM invoice WHERE InvoiceId = 1)"),
+    "Q1": (SUM, "SELECT SUM(DISTINCT i.Total ORDER BY i.Total) AS value J"),
+    "Q1 desc": (SUM, "SELECT SUM(DISTINCT i.Total ORDER BY i.Total DESC) AS value J"),
+    "Q3": (SUM, "D J WHERE i.InvoiceId = (abs(random()) % 2 + 1)"),
+    "V1": (SUM, "SELECT i.BillingCountry AS key, SUM(DISTINCT i.Total) AS value J GROUP BY 1"),
+    "V2": (SUM, "SELECT i.BillingCountry AS key, SUM(DISTINCT i.Total) AS value J GROUP BY key"),
+    "V3": (SUM, "SELECT ROUND(SUM(DISTINCT i.Total), 2) AS value J"),
+    "V4": (SUM, "SELECT COALESCE(SUM(DISTINCT i.Total), 0) AS value J"),
+    "V5": (SUM, "D J NE"),
+    "V6": (SUM, "D J WHERE i.BillingCountry LIKE 'A%'"),
+    "V7": (
+        SUM,
+        "SELECT i.BillingCountry AS key, SUM(DISTINCT i.Total) AS value J GROUP BY "
+        "i.BillingCountry ORDER BY i.BillingCountry",
+    ),
+    "V8": (SUM, "D J WHERE i.InvoiceDate >= '2024-01-01' AND i.InvoiceDate < '2025-01-01'"),
+    "V9": (SUM, "D FROM invoice AS i JOIN invoice_line AS l USING (InvoiceId)"),
+    "V10": (SUM, "D J WHERE NOT (NOT i.InvoiceId = 1)"),
+    "V11": (SUM, "D J WHERE i.InvoiceId >= 1 AND i.InvoiceId <= 1"),
+    "V12": (SUM, "D J WHERE i.CustomerId = 1"),
+    "W2": (SUM, "D J WHERE i.InvoiceId NOT IN (1)"),
+    "W3": (SUM, "D J WHERE i.InvoiceId IN (1, 2, :x)"),
+    "W3 between": (SUM, "D J WHERE i.InvoiceId BETWEEN :lo AND :hi"),
+    "W4": (SUM, "D J WHERE 1 = 1 AND l.UnitPrice > 0"),
+    "W5": (SUM, "SELECT SUM(DISTINCT i.Total) AS value, COUNT(1) AS n J"),
+    "W6": (SUM, "D J WHERE (l.UnitPrice) > 0"),
+    "W6 argument": (SUM, "SELECT SUM(DISTINCT (i.Total)) AS value J"),
+    "W7": (SUM, "D J;"),
+    "W7 comments": (SUM, "SELECT /* x */ SUM(DISTINCT i.Total) AS value J -- note"),
+    "W8": (
+        SUM,
+        "SELECT SUM(DISTINCT i.Total) AS value FROM main.invoice AS i JOIN InvoiceLine AS "
+        "l ON l.InvoiceId = i.InvoiceId",
+    ),
+    "W9": (SUM, "D J WHERE l.TrackId = 20"),
+    "W13": (
+        SUM,
+        "SELECT i.BillingCountry AS key, SUM(DISTINCT i.Total) AS value J GROUP BY "
+        "i.BillingCountry ORDER BY value",
+    ),
+    "W14": (
+        SUM,
+        "WITH x AS (SELECT i.Total AS b J), y AS (SELECT b FROM x) SELECT SUM(DISTINCT b) "
+        "AS value FROM y",
+    ),
+    "W20": (SUM, "SELECT SUM(DISTINCT i.Total) % 2 AS value J"),
+    "a CROSS JOIN with the equality in WHERE": (
+        SUM,
+        "D FROM invoice AS i CROSS JOIN invoice_line AS l WHERE l.InvoiceId = i.InvoiceId",
+    ),
+    "T1": (
+        A_TOTAL,
+        "SELECT TOTAL(DISTINCT i.Total ORDER BY i.Total) AS value J WHERE i.InvoiceId = 1",
+    ),
+    "another word in a nested query": (
+        SUM,
+        "D J WHERE EXISTS (SELECT 1 FROM track WHERE TrackId == 1 AND ALL)",
+    ),
+    "is null": (SUM, "D J WHERE l.UnitPrice IS NULL"),
+    "is not null": (SUM, "D J WHERE l.UnitPrice IS NOT NULL"),
+    "cast": (SUM, "SELECT CAST(SUM(DISTINCT i.Total) AS INT) AS value J"),
+    "value cast": (SUM, "SELECT SUM(DISTINCT i.Total) AS value, 1::INT AS one J"),
+    "value casts": (SUM, "D J WHERE l.UnitPrice > '1'::INT"),
+    "NULLS LAST in ORDER BY": (
+        SUM,
+        "SELECT i.BillingCountry AS key, SUM(DISTINCT i.Total) AS value J GROUP BY "
+        "i.BillingCountry ORDER BY 2 DESC NULLS LAST",
+    ),
+    "scalar max": (SUM, "SELECT MAX(SUM(DISTINCT i.Total), 0) AS value J"),
+    "nullif": (SUM, "SELECT NULLIF(SUM(DISTINCT i.Total), 0) AS value J"),
+    "neg": (SUM, "SELECT -SUM(DISTINCT i.Total) AS value J"),
+    "unknown function": (SUM, "SELECT MY_FN(SUM(DISTINCT i.Total), 1) AS value J"),
+    "two aggregates": (
+        SUM,
+        "SELECT SUM(DISTINCT i.Total) AS value, MAX(DISTINCT l.TrackId) AS n, COUNT(*) AS m J",
+    ),
+    "unaliased derived": (SUM, "SELECT SUM(DISTINCT b) AS value FROM (SELECT i.Total AS b J)"),
+    "bare names": (
+        SUM,
+        "SELECT BillingCountry, SUM(DISTINCT Total) AS value J GROUP BY BillingCountry",
+    ),
+    "quoted": (
+        SUM,
+        'SELECT SUM(DISTINCT "i"."TOTAL") AS value FROM "Invoice" AS "i" JOIN invoice_line '
+        'AS l ON "l".invoiceid = i.InvoiceId',
+    ),
+    "natural derived": (
+        SUM,
+        "SELECT SUM(DISTINCT b) AS value FROM (SELECT Total AS b, InvoiceId AS id FROM "
+        "invoice) AS i NATURAL JOIN (SELECT InvoiceId AS id, UnitPrice FROM invoice_line) "
+        "AS l",
+    ),
+    "using derived": (
+        SUM,
+        "SELECT SUM(DISTINCT b) AS value FROM (SELECT Total AS b, InvoiceId AS id FROM "
+        "invoice) AS i JOIN (SELECT InvoiceId AS id FROM invoice_line) AS l USING (id)",
+    ),
+    "star": (SUM, "WITH x AS (SELECT * J) SELECT SUM(DISTINCT Total) AS value FROM x"),
+    "star of one": (
+        SUM,
+        "WITH x AS (SELECT i.*, l.UnitPrice J) SELECT SUM(DISTINCT Total) AS value FROM x "
+        "WHERE InvoiceId > 0",
+    ),
+    "nested or": (SUM, "D J WHERE l.UnitPrice > 0 OR (NOT l.TrackId = 1 AND TRUE)"),
+    "not like": (SUM, "D J WHERE i.BillingCountry NOT LIKE 'a'"),
+    "row in": (
+        SUM,
+        "D J WHERE (l.InvoiceId, l.InvoiceLineId) IN (SELECT InvoiceId, MIN(InvoiceLineId) "
+        "FROM invoice_line GROUP BY InvoiceId)",
+    ),
+    "collate value": (SUM, "D J WHERE i.BillingCountry = 'a' COLLATE NOCASE"),
+    "or in parens": (SUM, "D J WHERE (i.InvoiceId = 1) OR (i.InvoiceId = 1)"),
+    "random in": (SUM, "D J WHERE i.InvoiceId IN (RANDOM())"),
+    "text number two": (SUM, "D J WHERE i.InvoiceId IN (1, '1')"),
+    "number e": (SUM, "D J WHERE l.UnitPrice > 1e2"),
+    "limit in nested": (SUM, "D J WHERE i.InvoiceId IN (SELECT InvoiceId FROM invoice LIMIT 1)"),
+    "cte schema column": (
+        SUM,
+        "SELECT SUM(DISTINCT invoice.Total) AS value FROM main.invoice JOIN invoice_line "
+        "ON invoice_line.InvoiceId = invoice.InvoiceId",
+    ),
+}
+# the groups are parted by the key of the grain, a term holds a key, or no join repeats the grain
+HOLDS_A_KEY = {
+    "Q1 formula": (OF_ORDERED, "D J"),
+    "G1": (SUM, "SELECT i.InvoiceId AS key, SUM(DISTINCT i.Total) AS value J GROUP BY i.InvoiceId"),
+    "G2": (SUM, "SELECT l.InvoiceId AS key, SUM(DISTINCT i.Total) AS value J GROUP BY l.InvoiceId"),
+    "E10": (SUM, "D LJ GROUP BY i.InvoiceId"),
+    "G5": (SUM, "SELECT i.InvoiceId AS k, SUM(DISTINCT i.Total) AS value J GROUP BY 1"),
+    "G5 alias": (SUM, "SELECT i.InvoiceId AS k, SUM(DISTINCT i.Total) AS value J GROUP BY k"),
+    "G6": (
+        SUM,
+        "SELECT i.InvoiceId, l.TrackId, SUM(DISTINCT i.Total) AS value J GROUP BY "
+        "i.InvoiceId, l.TrackId",
+    ),
+    "K1": (SUM, "D J WHERE i.InvoiceId = 1"),
+    "K2": (SUM, "D J WHERE i.InvoiceId IN (1)"),
+    "K3": (SUM, "D J WHERE i.InvoiceId BETWEEN 1 AND 1"),
+    "K4": (SUM, "D J WHERE l.InvoiceLineId = 1"),
+    "K5": (SUM, "D J WHERE i.InvoiceId = (SELECT MIN(InvoiceId) FROM invoice)"),
+    "C1": (SUM, "D FROM invoice AS i JOIN a ON a.InvoiceId = i.InvoiceId"),
+    "Q2": (SUM, "D J WHERE i.InvoiceId BETWEEN 1 AND (1)"),
+    "Q2 decimal": (SUM, "D J WHERE i.InvoiceId BETWEEN 1 AND 1.0"),
+    "Q4": (SUM, "D J WHERE i.InvoiceId = ABS(-1)"),
+    "Q5": (SUM, "D J WHERE l.InvoiceId = 1"),
+    "Q5 left": (SUM, "D LJ WHERE l.InvoiceId = 1"),
+    "K6": (SUM, "D J WHERE 1 = i.InvoiceId"),
+    "K7": (SUM, "D J WHERE (i.InvoiceId = 1 AND l.UnitPrice > 0)"),
+    "K8": (SUM, "D J WHERE i.InvoiceId IN (1, 1)"),
+    "K9": (SUM, "D J AND i.InvoiceId = 1"),
+    "K10": (
+        SUM,
+        "D FROM invoice AS i JOIN invoice_line AS l USING (InvoiceId) WHERE l.InvoiceId = 1",
+    ),
+    "K11": (SUM, "D J JOIN customer AS c ON c.CustomerId = i.CustomerId WHERE i.CustomerId = 1"),
+    "K12": (SUM, "D J JOIN track AS t ON t.TrackId = l.TrackId WHERE t.TrackId = 20"),
+    "K13": (SUM, "D J WHERE i.InvoiceId IN (1, 2 - 1)"),
+    "E1": (SUM, "D FROM invoice AS i LEFT JOIN a ON a.InvoiceId = i.InvoiceId"),
+    "E2": (SUM, "D FROM invoice AS i FULL JOIN a ON a.InvoiceId = i.InvoiceId"),
+    "E3": (
+        SUM,
+        "D FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId AND "
+        "i.InvoiceId = 1 RIGHT JOIN track AS t ON t.TrackId = l.TrackId",
+    ),
+    "E4": (
+        SUM,
+        "D FROM track AS t LEFT JOIN a ON a.TrackId = t.TrackId LEFT JOIN invoice AS i ON "
+        "i.InvoiceId = a.InvoiceId",
+    ),
+    "E5": (SUM, "D LJ WHERE i.InvoiceId = 1"),
+    "E6": (SUM, "D LJ WHERE l.InvoiceLineId = 1"),
+    "E7": (SUM, "D LJ AND l.InvoiceLineId = 1"),
+    "E8": (SUM, "D LJ LEFT JOIN track AS t ON t.TrackId = l.TrackId AND t.TrackId = 10"),
+    "E9": (
+        SUM,
+        "WITH x AS (SELECT i.Total AS b, i.InvoiceId AS id LJ) SELECT SUM(DISTINCT b) AS "
+        "value FROM x WHERE id = 1",
+    ),
+    "E11": (SUM, "D LJ AND i.InvoiceId = (SELECT MIN(InvoiceId) FROM invoice)"),
+    "E12": (SUM, "D LJ LEFT JOIN track AS t ON t.TrackId = l.TrackId WHERE t.TrackId = 10"),
+    "E13": (SUM, "D LJ WHERE i.InvoiceId = 1 AND (l.UnitPrice > 0 OR l.TrackId = 10)"),
+    "E14": (A_TOTAL, "SELECT TOTAL(DISTINCT i.Total) AS value LJ WHERE i.InvoiceId = 1"),
+    "Q5 on": (SUM, "D LJ AND l.InvoiceId = 1"),
+    "Q4: a function": (SUM, "D J WHERE i.InvoiceId = MY_FN(1)"),
+    "Q4: a parameter": (SUM, "D J WHERE i.InvoiceId = :id"),
+    "W17": (SUM, "D J WHERE i.InvoiceId = 1 / 2"),
+    "M1": (OF_DISTINCT, "D J"),
+    "M4": (A_RATIO, "SELECT COUNT(DISTINCT i.CustomerId) AS value J"),
+    "W1": (
+        SUM,
+        "D FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId OR "
+        "l.InvoiceLineId = 1",
+    ),
+    "W12": (SUM, "D FROM invoice AS i JOIN invoice_line AS l"),
+    "T1 plain": (A_TOTAL, "SELECT TOTAL(DISTINCT i.Total) AS value J WHERE i.InvoiceId = 1"),
+    "natural derived none": (
+        SUM,
+        "SELECT SUM(DISTINCT b) AS value FROM (SELECT Total AS b, InvoiceId AS id FROM "
+        "invoice) AS i NATURAL JOIN (SELECT InvoiceId, UnitPrice FROM invoice_line) AS l",
+    ),
+    "unknown in one": (SUM, "D J WHERE i.InvoiceId IN (:x)"),
+}
+# one part of the statement is not on the list
+A_PART_NOT_LISTED = {
+    "M2": (SUM, "D DQ"),
+    "B1": (
+        SUM,
+        "SELECT i.InvoiceId, l.TrackId, SUM(DISTINCT i.Total) AS value J GROUP BY "
+        "i.InvoiceId, ROLLUP(l.TrackId)",
+    ),
+    "B1 cube": (
+        SUM,
+        "SELECT i.InvoiceId, l.TrackId, SUM(DISTINCT i.Total) AS value J GROUP BY "
+        "i.InvoiceId, CUBE(l.TrackId)",
+    ),
+    "B2": (
+        SUM,
+        "D FROM invoice AS i LEFT JOIN (SELECT InvoiceId, (InvoiceLineId = 1 AND UnitPrice "
+        "> 0) AS keep FROM invoice_line) AS l ON l.InvoiceId = i.InvoiceId AND l.keep",
+    ),
+    "B2 inner": (
+        SUM,
+        "D FROM invoice AS i JOIN (SELECT InvoiceId, (InvoiceLineId = 1 AND UnitPrice > 0) "
+        "AS keep FROM invoice_line) AS l ON l.InvoiceId = i.InvoiceId AND l.keep",
+    ),
+    "B3": (SUM, "D LJ WHERE l.rowid = 1"),
+    "B4": (
+        SUM,
+        "SELECT i.InvoiceId, SUM(DISTINCT i.Total) OVER () AS value J GROUP BY "
+        "i.InvoiceId, i.Total, i.BillingCountry",
+    ),
+    "B5": (SUM, "SELECT SUM(DISTINCT i.Total ORDER BY i.InvoiceId) AS value J"),
+    "O1": (
+        SUM,
+        "SELECT i.InvoiceId, SUM(DISTINCT i.Total) AS value J GROUP BY GROUPING SETS "
+        "((i.InvoiceId))",
+    ),
+    "O2": (
+        SUM,
+        "SELECT i.BillingCountry AS key, SUM(DISTINCT i.Total) AS value J GROUP BY "
+        "i.BillingCountry HAVING COUNT(*) > 0",
+    ),
+    "O3": (SUM, "SELECT SUM(DISTINCT i.Total) FILTER (WHERE l.UnitPrice > 0) AS value J"),
+    "O4": (SUM, "SELECT SUM(DISTINCT i.Total * 1) AS value J"),
+    "O5": (SUM, "D J WHERE LOWER(i.BillingCountry) = 'a'"),
+    "O5 sum": (SUM, "D J WHERE l.UnitPrice + 0 > 0"),
+    "O6": (SUM, "D J SEMI JOIN track AS t ON t.TrackId = l.TrackId"),
+    "O7": (SUM, "D J LIMIT 10"),
+    "O7 distinct": (SUM, "SELECT DISTINCT SUM(DISTINCT i.Total) AS value J"),
+    "O7 union": (SUM, "D J UNION ALL D J"),
+    "O8": (SUM, "D J WHERE (l.InvoiceId, l.InvoiceLineId) = (1, 1)"),
+    "O9": (SUM, "D J WHERE i.InvoiceId = NULL"),
+    "O9 is": (SUM, "D J WHERE i.InvoiceId IS 1"),
+    "O9 true": (SUM, "D J WHERE l.UnitPrice > 0 IS TRUE"),
+    "O10": (SUM, "D J WHERE CASE WHEN l.UnitPrice > 0 THEN 1 ELSE 0 END = 1"),
+    "O11": (
+        SUM,
+        "D J JOIN (SELECT InvoiceId, MAX(TrackId) AS t FROM invoice_line GROUP BY "
+        "InvoiceId) AS q ON q.InvoiceId = i.InvoiceId",
+    ),
+    "O12": (SUM, "SELECT SUM(DISTINCT i.Total) AS value, ROW_NUMBER() OVER () AS n J"),
+    "O13": (SUM, "SELECT (SELECT SUM(DISTINCT i.Total) J) AS value"),
+    "O14": (
+        SUM,
+        "SELECT SUM(v) AS value FROM (SELECT SUM(DISTINCT i.Total) AS v J GROUP BY "
+        "i.InvoiceId) AS x",
+    ),
+    "O14 track": (
+        SUM,
+        "SELECT SUM(v) AS value FROM (SELECT SUM(DISTINCT i.Total) AS v J GROUP BY "
+        "i.InvoiceId, l.TrackId) AS x",
+    ),
+    "O15": (SUM, "D J JOIN invoice_line AS m ON m.InvoiceId = i.InvoiceId"),
+    "O16": (
+        SUM,
+        "SELECT i.BillingCountry AS key, SUM(DISTINCT i.Total) AS value J GROUP BY "
+        "i.BillingCountry ORDER BY SUM(DISTINCT i.Total)",
+    ),
+    "O17": (SUM, "WITH x AS (SELECT i.Total + 0 AS b J) SELECT SUM(DISTINCT b) AS value FROM x"),
+    "O17 order": (
+        SUM,
+        "WITH x AS (SELECT i.Total AS b J ORDER BY i.Total) SELECT SUM(DISTINCT b) AS value FROM x",
+    ),
+    "O18": (
+        SUM,
+        "SELECT UPPER(i.BillingCountry) AS key, SUM(DISTINCT i.Total) AS value J GROUP BY "
+        "UPPER(i.BillingCountry)",
+    ),
+    "O19": (SUM, "D J JOIN nowhere AS n ON n.x = l.TrackId"),
+    "O20": (SUM, "WITH u AS (SELECT 1 AS o) D J"),
+    "O20 unread": (SUM, "WITH u AS (SELECT InvoiceId FROM invoice) D J"),
+    "O20 columns": (SUM, "WITH x(b) AS (SELECT i.Total J) SELECT SUM(DISTINCT b) AS value FROM x"),
+    "O21": (
+        SUM,
+        "D FROM invoice AS i LEFT JOIN invoice_line AS l USING (InvoiceId) WHERE InvoiceId = 1",
+    ),
+    "O22": (
+        SUM,
+        "SELECT i.BillingCountry AS InvoiceId, SUM(DISTINCT i.Total) AS value J GROUP BY InvoiceId",
+    ),
+    "O23": (
+        SUM,
+        "D FROM invoice AS i JOIN (invoice_line AS l JOIN track AS t ON t.TrackId = "
+        "l.TrackId) ON l.InvoiceId = i.InvoiceId",
+    ),
+    "O24": (SUM, "SELECT i.InvoiceId AS k, SUM(DISTINCT i.Total) AS value J WHERE k = 1"),
+    "O25": (
+        SUM,
+        "WITH invoice_line AS (SELECT * FROM invoice_line WHERE InvoiceLineId = 1) D FROM "
+        "invoice AS i JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId",
+    ),
+    "O26": (SUM, "SELECT SUM(DISTINCT i.Total ORDER BY i.Total NULLS LAST) AS value J"),
+    "O26 in": (SUM, "D J WHERE i.InvoiceId IN ()"),
+    "another word for =": (SUM, "D J WHERE l.UnitPrice == 1"),
+    "SELECT ALL": (SUM, "SELECT ALL SUM(DISTINCT i.Total) AS value J"),
+    "COUNT(ALL ...)": (SUM, "SELECT SUM(DISTINCT i.Total) AS value, COUNT(ALL l.UnitPrice) AS n J"),
+    "notnull": (SUM, "D J WHERE l.UnitPrice NOTNULL"),
+    "isnull": (SUM, "D J WHERE l.UnitPrice ISNULL"),
+    "a cast by two colons": (SUM, "SELECT SUM(DISTINCT i.Total)::INT AS value J"),
+    "from first": (
+        SUM,
+        "FROM invoice AS i JOIN invoice_line AS l ON l.InvoiceId = i.InvoiceId SELECT "
+        "SUM(DISTINCT i.Total) AS value",
+    ),
+    "from first inner": (
+        SUM,
+        "SELECT SUM(DISTINCT b) AS value FROM (FROM invoice AS i JOIN invoice_line AS l ON "
+        "l.InvoiceId = i.InvoiceId SELECT i.Total AS b) AS x",
+    ),
+    "case": (SUM, "SELECT CASE WHEN SUM(DISTINCT i.Total) > 0 THEN 1 END AS value J"),
+    "case value": (SUM, "SELECT SUM(DISTINCT i.Total) + CASE WHEN TRUE THEN 1 END AS value J"),
+    "null value": (SUM, "SELECT COALESCE(SUM(DISTINCT i.Total), NULL) AS value J"),
+    "concat": (SUM, "SELECT SUM(DISTINCT i.Total) || 'x' AS value J"),
+    "other aggregate": (
+        SUM,
+        "SELECT SUM(DISTINCT i.Total) AS value, GROUP_CONCAT(l.TrackId) AS n J",
+    ),
+    "ordered other": (
+        SUM,
+        "SELECT SUM(DISTINCT i.Total) AS value, SUM(DISTINCT l.UnitPrice ORDER BY "
+        "l.UnitPrice) AS n J",
+    ),
+    "alias is field": (
+        SUM,
+        "SELECT i.BillingCountry AS BillingCountry, SUM(DISTINCT i.Total) AS value J GROUP "
+        "BY BillingCountry",
+    ),
+    "star key twice": (
+        SUM,
+        "WITH x AS (SELECT * J) SELECT SUM(DISTINCT Total) AS value FROM x WHERE InvoiceId > 0",
+    ),
+    "cte twice": (
+        SUM,
+        "WITH x AS (SELECT * FROM invoice_line) D FROM invoice AS i JOIN x AS l ON "
+        "l.InvoiceId = i.InvoiceId JOIN x AS m ON m.InvoiceId = i.InvoiceId",
+    ),
+    "false": (SUM, "D J WHERE FALSE OR l.UnitPrice > 0"),
+    "escape": (SUM, "D J WHERE i.BillingCountry LIKE 'a' ESCAPE 'b'"),
+    "in table": (SUM, "D J WHERE i.InvoiceId IN invoice"),
+    "two parentheses around a nested query": (SUM, "D J WHERE i.InvoiceId = ((SELECT 1))"),
+    "two semis": (SUM, "D J;;"),
+    "wrapped": (SUM, "(D J)"),
+}
+
+
+@pytest.fixture(scope="module")
+def models(tmp_path_factory: pytest.TempPathFactory) -> Callable[[tuple[str, str]], Model]:
+    root, _ = chinook(tmp_path_factory.mktemp("models"))
+    layer = root / "semantic" / LAYER / "layer.yaml"
+    body = layer.read_text(encoding="utf-8")
+    known: dict[tuple[str, str], Model] = {}
+
+    def model(measure: tuple[str, str]) -> Model:
+        if measure not in known:
+            own = f"expression: {measure[0]}\n  aggregation: {measure[1]}"
+            text = body.replace("expression: invoice.Total\n  aggregation: sum", own)
+            layer.write_text(text, encoding="utf-8")
+            known[measure] = load_model(root)
+        return known[measure]
+
+    return model
+
+
+def _repeats(model: Model, text: str) -> tuple[str, ...]:
+    return tracing.trace(_written(text), model.layers[LAYER], model).repeated
+
+
+@pytest.mark.parametrize("name", PLAIN_FORM)
+def test_a_statement_of_plain_form_is_judged(
+    models: Callable[[tuple[str, str]], Model], name: str
+) -> None:
+    measure, text = PLAIN_FORM[name]
+    assert _repeats(models(measure), text) == FLAG
+
+
+@pytest.mark.parametrize("name", HOLDS_A_KEY)
+def test_a_statement_that_holds_a_key_keeps_its_result(
+    models: Callable[[tuple[str, str]], Model], name: str
+) -> None:
+    measure, text = HOLDS_A_KEY[name]
+    assert _repeats(models(measure), text) == ()
+
+
+@pytest.mark.parametrize("name", A_PART_NOT_LISTED)
+def test_a_statement_with_a_part_not_on_the_list_keeps_its_result(
+    models: Callable[[tuple[str, str]], Model], name: str
+) -> None:
+    measure, text = A_PART_NOT_LISTED[name]
+    assert _repeats(models(measure), text) == ()
 
 
 @pytest.mark.parametrize("name", [*OVER_DISTINCT, *OUTER_JOINED, *PASSED_ON])
@@ -1650,10 +2014,17 @@ def test_a_text_that_can_only_repeat_rows_is_flagged(copy: Path, name: str) -> N
     assert _repeats_of(copy, measure, text) == FLAG
 
 
-@pytest.mark.parametrize("name", [*RIGHT_OVER_DISTINCT, *NOT_JUDGED, *NOT_ONLY_REPEATED])
+@pytest.mark.parametrize(
+    "name", [*RIGHT_OVER_DISTINCT, *NOT_JUDGED, *NOT_LISTED, *NOT_ONLY_REPEATED]
+)
 def test_every_other_text_keeps_its_result(copy: Path, name: str) -> None:
     """Right, or a limit the record names: neither rule flags it, as before."""
-    measure, text = {**RIGHT_OVER_DISTINCT, **NOT_JUDGED, **NOT_ONLY_REPEATED}[name]
+    measure, text = {
+        **RIGHT_OVER_DISTINCT,
+        **NOT_JUDGED,
+        **NOT_LISTED,
+        **NOT_ONLY_REPEATED,
+    }[name]
     assert _repeats_of(copy, measure, text) == ()
 
 
@@ -1666,10 +2037,12 @@ def test_a_plain_sum_written_flat_keeps_its_result(copy: Path, name: str) -> Non
 def test_a_long_list_or_sum_that_may_hold_a_key_is_read_in_bounded_work(copy: Path) -> None:
     model = load_model(copy)
     calls = ", ".join(f"TO_DATE('d{n}', 'Y')" for n in range(3000))
-    for held in (f"IN ({calls})", "BETWEEN 1 AND 1" + " + 1" * 3000):
+    for held in (f"IN ({calls})", "BETWEEN 1 AND 1" + " + 1" * 3000, "= 1" + " + 1" * 3000):
         text = f"{D} {J} WHERE i.InvoiceId {held}"
         started = time.monotonic()
-        assert tracing.trace(text, model.layers[LAYER], model).repeated == ()
+        assert tracing.trace(text, model.layers[LAYER], model).repeated == (
+            () if held[0] == "=" else FLAG
+        )
         assert time.monotonic() - started < 20
 
 
@@ -1814,6 +2187,33 @@ def test_a_current_row_rule_by_a_nested_field_or_in_other_words(
 def _nested(doc: dict[str, Any], name: str) -> None:
     for more in ({"name": "meta", "type": "RECORD"}, {"name": name, "path": f"meta.{name}"}):
         doc["fields"].append({"type": "INTEGER", "nullable": True, "meaning": "x", **more})
+
+
+def test_a_key_with_stated_duplicates_holds_no_row(tmp_path: Path) -> None:
+    root, _ = chinook(tmp_path)
+    text = f"{D} {J} WHERE l.InvoiceLineId = 1"
+    assert _repeats_of(root, SUM, text) == ()
+    known = {"duplicate_keys": 2, "reason": "Two lines were loaded twice."}
+    _change(root, "invoice_line", lambda doc: doc["keys"].update(expected=known))
+    assert _repeats_of(root, SUM, text) == FLAG
+    _change(root, "invoice_line", lambda doc: doc["keys"].update(unique=[["InvoiceLineId"]]))
+    assert _repeats_of(root, SUM, text) == ()
+
+
+def test_a_key_held_in_part_by_the_group_and_in_part_by_a_term(tmp_path: Path) -> None:
+    """Neither the group nor the terms hold the whole key of the grain."""
+    root, _ = chinook(tmp_path)
+    layer = root / "semantic" / LAYER / "layer.yaml"
+    grain = "grain: {entity: invoice, fields: [InvoiceId]}\n  time: {field: invoice.InvoiceDate"
+    body = layer.read_text(encoding="utf-8")
+    two = body[body.index(MEASURE[:20]) :].replace("[InvoiceId]", "[CustomerId, InvoiceDate]")
+    assert grain in body
+    layer.write_text(body[: body.index(MEASURE[:20])] + two, encoding="utf-8")
+    both = "i.CustomerId, i.InvoiceDate"
+    held = "i.CustomerId = 1"
+    assert _repeats_of(root, SUM, f"{D} {J} GROUP BY {both}") == ()
+    assert _repeats_of(root, SUM, f"{D} {J} GROUP BY i.CustomerId") == FLAG
+    assert _repeats_of(root, SUM, f"{D} {J} WHERE {held} GROUP BY i.InvoiceDate") == FLAG
 
 
 def test_a_query_too_deep_to_read_keeps_its_result(copy: Path) -> None:

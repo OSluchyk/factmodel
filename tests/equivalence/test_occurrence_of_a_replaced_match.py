@@ -115,7 +115,7 @@ KEPT: dict[str, tuple[str, str, str, str]] = {
         "xbab",
     ),
 }
-# a sign before 0 or 1: sqlglot reads the number, so the text and the value were right before too
+# a sign that leaves 0 or 1: sqlglot reads the number, so the value was right before too
 SIGNED = {"-0": "xbxb", "+0": "xbxb", "- -1": "xbab", "+1": "xbab"}
 
 

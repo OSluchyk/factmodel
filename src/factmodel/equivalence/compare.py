@@ -116,9 +116,9 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
 def _occurrence_as_asked(node: exp.Expr) -> exp.Expr:
     """For DuckDB, keep the occurrence of a ``REGEXP_REPLACE`` that its text there would drop.
 
-    sqlglot writes the occurrence 1 for DuckDB as a call without the flag ``g``, and 0 as one with
-    it. It leaves out any other, and the text then replaces another match than the one asked for.
-    DuckDB has no ``REGEXP_REPLACE`` of its own that takes an occurrence, so a call that keeps it
+    sqlglot reads the occurrences 0 and 1 only when they are plain numbers, a sign aside, and
+    writes them for DuckDB by adding the flag ``g`` or not. It leaves out any other, and the text
+    can then replace another match than the one asked for. DuckDB has no ``REGEXP_REPLACE`` of its own that takes an occurrence, so a call that keeps it
     fails there and gives no wrong value."""
     if not isinstance(node, exp.RegexpReplace):
         return node

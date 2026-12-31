@@ -6,8 +6,8 @@ ends of each equality join the layer lists (``_Ends``), categorical dimensions f
 its concepts use, a time dimension from a measure's ``time``, and the layer's measures. Every
 measure becomes a simple metric; a required predicate concept that the measure must apply
 becomes the metric's filter, and so does the concept the measure names under ``applies``
-(D-071). An entity with a current-row rule is read through a dbt model that
-keeps the rows of the rule (D-061), and one whose rows a join picks through a dbt model that makes
+(D-071), but for one that is not one condition, which a note names. An entity with a current-row
+rule is read through a dbt model that keeps the rows of the rule (D-061), and one whose rows a join picks through a dbt model that makes
 the join, where MetricFlow cannot make it (D-069), see ``_tables``. A formula measure
 (aggregation ``none``) becomes a derived metric when every aggregate in it is an exported measure
 of the same entity with the same filters. A chain of divisions that ends in a cast to a decimal type
@@ -1327,8 +1327,8 @@ AROUND = (exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
 
 
 def _default_filters(layer: Layer, measure: Measure) -> tuple[list[str], list[str]]:
-    """The default filters that the measure applies: those that the filter of a metric can hold,
-    and those that are not one condition, which are named in a note."""
+    """The default filters that the measure applies: those that are one condition or have none,
+    and those that are not one condition, which no filter of a metric holds."""
     if measure.suppressed == "include":
         return [], []
     predicates = {c.id: c.predicate for c in layer.concepts or []}
@@ -1336,7 +1336,7 @@ def _default_filters(layer: Layer, measure: Measure) -> tuple[list[str], list[st
     held: list[str] = []
     several: list[str] = []
     for cid in (cid for found in filters for cid in found):
-        predicate = predicates[cid]
+        predicate = predicates.get(cid)
         one = predicate is None or joins.predicate(predicate).one
         (held if one else several).append(cid)
     return held, several
@@ -1346,7 +1346,7 @@ def _applied(layer: Layer, measure: Measure) -> list[tuple[str, str]]:
     """The default filters that the measure applies, and the concept it names under ``applies``
     (D-071), each once with its condition. A concept that ``_not_applied`` gives a reason for is
     not among them, also when it is a default filter, nor is a default filter that is not one
-    condition: the note speaks for the metric."""
+    condition: a note speaks for each simple metric."""
     if measure.suppressed == "include":
         return []
     concepts = {c.id: c for c in layer.concepts or []}
@@ -1365,8 +1365,9 @@ def _predicates(layer: Layer, measure: Measure) -> list[str]:
 
 
 def _filters(layer: Layer, measure: Measure) -> tuple[list[str], list[str]]:
-    """What two measures have alike when their metrics keep the same rows: the conditions, and the
-    default filters that the metrics lose, for only a metric that should have one has its note."""
+    """What a formula and a measure must have alike for the formula to read its metric: the
+    conditions, and the default filters that are not one condition. No metric holds the latter, and
+    the note on that stands only at a metric that should."""
     return _predicates(layer, measure), _default_filters(layer, measure)[1]
 
 

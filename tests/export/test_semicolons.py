@@ -10,7 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from factmodel.cli import app
-from factmodel.export import Export, _without_semicolons, dbt, ossie
+from factmodel.export import Export, dbt, ossie
 from tests.export.test_dbt_joins import _copy
 from tests.export.test_export import LAYERS
 
@@ -149,8 +149,30 @@ def test_a_formula_reads_the_metrics_that_have_its_note(tmp_path: Path) -> None:
     assert "expr: revenue / (SIGN(1) * tracks_bought)" in result.files[f"{LAYER}.yml"]
 
 
-def test_an_expression_that_does_not_tokenize_stays_as_it_is() -> None:
-    assert _without_semicolons(f"invoice_line.Quan'tity = {P}") == f"invoice_line.Quan'tity = {P}"
+def test_an_expression_that_does_not_tokenize_stops_no_export_that_leaves_it_out(
+    tmp_path: Path,
+) -> None:
+    def rule(data: dict[str, Any]) -> None:
+        (line,) = [e for e in data["entities"] if e["entity"] == "invoice_line"]
+        line["current_row_rule"] = "Quantity > 0; -- c"
+
+    text = _measure(f"invoice_line.Quan'tity = {P}", "sum")
+    (note,) = _export(tmp_path, "dbt", text, rule).left_out
+    assert note.startswith("entity invoice_line: not exported")
+
+
+def test_a_default_filter_that_is_no_concept_stops_no_export_that_does_not_read_it(
+    tmp_path: Path,
+) -> None:
+    def only_a_formula(data: dict[str, Any]) -> None:
+        ratio = data["measures"][1] | {"id": "ratio", "expression": FORMULA, "aggregation": "none"}
+        others = [m for m in data["measures"] if m["grain"]["entity"] != "invoice_line"]
+        data["measures"] = [ratio | {"applies": "nope"}, *others]
+        (line,) = [e for e in data["entities"] if e["entity"] == "invoice_line"]
+        line["default_filters"] = ["nope"]
+
+    result = _export(tmp_path, "dbt", only_a_formula)
+    assert any(w.startswith("measure ratio: a formula, not exported") for w in result.warnings)
 
 
 def test_the_notes_file_names_each_metric_that_loses_the_filter(tmp_path: Path) -> None:

@@ -7,6 +7,7 @@ import pytest
 
 from factmodel.equivalence.trace import Trace
 from factmodel.gate.runner import SKIP, GateReport, NotChecked, StageResult, run_gate
+from tests import engines
 from tests.sql_forms import findings, models
 from tests.sql_forms.models import CONSUMER, MODELS, Built
 
@@ -94,13 +95,55 @@ def test_a_wrong_case_leaves_the_others(tmp_path: Path) -> None:
             "no-rule": "SELECT COUNT(*) FROM person",
         },
     )
-    with pytest.raises(AssertionError, match="no accepted run counts no-table as passed"):
+    with pytest.raises(AssertionError, match="no-table reads nowhere, which is no table of visits"):
         built.says(findings.CHECK, "no-table")
     with pytest.raises(AssertionError, match="no accepted run counts no-row as passed"):
         built.says(findings.CHECK, "no-row")
     finding = findings.Finding(findings.NO_RULE, NO_RULE)
     for place in findings.PLACES:
         assert built.says(place, "no-rule") == findings.asks(finding, place, "no-rule")
+
+
+@pytest.mark.parametrize(
+    ("model", "engine", "source"),
+    [
+        ("visits", "sqlite", "sqlite_master"),
+        ("visits", "duckdb", "sqlite_master"),
+        ("visits-two-schemas", "duckdb", "pg_class"),
+        ("visits-two-schemas", "duckdb", "'{file}'"),
+        ("visits-two-schemas", "duckdb", "read_csv('{file}')"),
+    ],
+)
+def test_a_reference_reads_the_tables_of_its_model_alone(
+    model: str, engine: str, source: str, tmp_path: Path
+) -> None:
+    """Each source answers on its engine, and the trace finds nothing: no check would fail."""
+    file = tmp_path / "rows.csv"
+    file.write_text("id\n1\n2\n3\n4\n", encoding="utf-8")
+    sql = f"SELECT COUNT(*) FROM {source.format(file=file)}"
+    built = Built(model, engine, tmp_path, {"outside": sql})
+    assert built.database and engines.run(engine, sql, tmp_path)[0][0] > 0
+    assert built.says(findings.TRACE, "outside") == built.says(findings.STATUS, "outside") == ()
+    asked = (built.rows, built.outcomes, lambda item: built.says(findings.CHECK, item))
+    for ask in asked:
+        with pytest.raises(AssertionError, match=f"outside reads .*, which is no table of {model}"):
+            ask("outside")
+
+
+@pytest.mark.parametrize(
+    ("model", "engine", "sql", "rows"),
+    [
+        ("visits", "sqlite", "SELECT COUNT(*) FROM VISIT", 4),
+        ("visits-main-schema", "sqlite", "SELECT COUNT(*) FROM main.person", 3),
+        ("visits-two-schemas", "duckdb", "SELECT COUNT(*) FROM raw.dim_person", 2),
+        ("visits-two-schemas", "duckdb", "SELECT COUNT(*) FROM person", 3),
+        ("invoices", "duckdb", "WITH X AS (SELECT * FROM invoice) SELECT COUNT(*) FROM x", 4),
+    ],
+)
+def test_a_table_of_the_model_is_read_by_each_of_its_names(
+    model: str, engine: str, sql: str, rows: int, tmp_path: Path
+) -> None:
+    assert Built(model, engine, tmp_path, {"one": sql}).rows("one") == [(rows,)]
 
 
 def test_only_a_layer_with_a_rule_stands_in_the_status(tmp_path: Path) -> None:

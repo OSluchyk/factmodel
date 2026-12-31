@@ -34,7 +34,7 @@ from tests import engines
 from tests.equivalence.test_repeated_reference import chinook
 from tests.gate.test_roles_of_an_entity import _with_roles
 from tests.gate.test_rows_picked_by_a_join import PERSON, _change
-from tests.sql_forms import findings
+from tests.sql_forms import findings, sources
 
 DAY = "2026-10-27"
 CLINIC = "physical/entities/clinic.yaml"
@@ -205,7 +205,7 @@ class Built:
     """A model of the set on one engine, in a folder, with one item for each reference."""
 
     def __init__(self, name: str, engine: str, folder: Path, references: Mapping[str, str]):
-        self.of, self.engine, self.folder = MODELS[name], engine, folder
+        self.name, self.of, self.engine, self.folder = name, MODELS[name], engine, folder
         self.root = self.of.files(folder)
         self.references = references
         _change(self.root, f"sources/{self.of.source}.yaml", lambda s: s.update(engine=engine))
@@ -229,10 +229,19 @@ class Built:
 
     def rows(self, item: str) -> engines.Result:
         """What the engine returns for the reference, rendered for the tables of the model."""
-        tables = harness.setup(self.root, self.model, self.of.layer).tables
-        sql = compare.render(compare.bind(self.references[item], tables), self.engine)
+        sql = self._rendered(item)
         assert self.database  # the file is there
         return engines.run(self.engine, sql, self.folder)
+
+    def _rendered(self, item: str) -> str:
+        """What the engine runs for the reference, which reads the tables of the model alone: a
+        system table, a file or a table that is not there is no form of this model."""
+        tables = harness.setup(self.root, self.model, self.of.layer).tables
+        sql = compare.render(compare.bind(self.references[item], tables), self.engine)
+        named = {entity.physical_name for entity in self.model.entities.values()}
+        found = sources.outside(sql, self.engine, named)
+        assert not found, f"{item} reads {', '.join(found)}, which is no table of {self.name}"
+        return sql
 
     @cached_property
     def _runs(self) -> tuple[harness.RunResult, harness.RunResult]:
@@ -254,6 +263,7 @@ class Built:
         """What the local run and the script say of the item. Where the trace names a fault, they
         say so before the engine is asked, so the comparison is asked first. A reference that does
         not pass it, such as one that the engine refuses or that reads no row there, is no case."""
+        self._rendered(item)
         said = _said(self._comparison, item)
         assert said == "pass", f"{item} is no case on {self.engine}, its comparison gives [{said}]"
         local, script = self._runs
@@ -278,6 +288,7 @@ class Built:
         """What the gate says of the reviewed layer when its accepted run counts the item as
         passed. A version of factmodel without the checks of references writes such a run. The
         corpus is this item alone, so no other entry can stop the run or fill a list."""
+        self._rendered(item)
         folder = self.folder / f"check-{item}"
         root = folder / "model"
         shutil.copytree(self.root, root)

@@ -32,6 +32,7 @@ from sqlglot.errors import SqlglotError
 from tests import engines
 from tests.sql_forms import findings, models
 from tests.sql_forms.findings import Finding
+from tests.sql_forms.sources import CTE_NAME, ctes_seen_from
 
 RENDER, SCRIPT, MODEL = "render", "script", "model"
 PATHS = (RENDER, SCRIPT)  # the paths that an entry of ``marks`` can name
@@ -225,42 +226,6 @@ def _result(engine: str, value: object, what: str) -> str:
 _WRITES = (exp.DDL, exp.DML, exp.Into, exp.Drop, exp.Alter, exp.Command)
 
 
-_PLAIN_UNION = {"this", "expression", "distinct"}
-
-
-def _ctes_seen_from(node: exp.Expr) -> set[str]:
-    """The names of the CTEs that a table at this place can mean."""
-    names: set[str] = set()
-    passed: list[exp.Expr] = []  # the nodes from the place up to ``node``
-    while (parent := node.parent) is not None:
-        if isinstance(parent, exp.With):
-            # inside a CTE: the ones before it. With RECURSIVE also itself, but only in the second
-            # part of a plain UNION. Elsewhere, as behind BY NAME, the name is not known to be
-            # the CTE: DuckDB can take it, and the name of a later CTE, for a table
-            names |= {cte.alias for cte in parent.expressions[: node.index or 0]}
-            union = node.this
-            if (
-                parent.recursive
-                and isinstance(union, exp.Union)
-                and {key for key, value in union.args.items() if value} <= _PLAIN_UNION
-                and any(inner is union.expression for inner in passed)
-            ):
-                names.add(node.alias)
-        elif isinstance(parent, exp.Query) and not isinstance(node, exp.With):
-            names |= {cte.alias for cte in parent.ctes}
-        passed.append(node)
-        node = parent
-    return names
-
-
-# The engines do not agree on where the name of a CTE holds. A second guard behind the rule above:
-# the name of a CTE is a plain word, so no path of a file, which DuckDB reads, and none of the
-# system tables that hold rows in an empty database. The list leaves out what only a shell adds.
-_CTE_NAME = re.compile(
-    r"(?!pg_|sqlite_|duckdb_|pragma_|json_(each|tree)$|dbstat$)[a-z_][a-z0-9_]*", re.IGNORECASE
-)
-
-
 def _check_writes(tree: exp.Expr, what: str) -> None:
     for node in tree.walk():
         if isinstance(node, _WRITES) or (
@@ -279,10 +244,10 @@ def _check_nodes(tree: exp.Expr, what: str) -> None:
         if isinstance(node, exp.Table) and (
             not isinstance(node.this, exp.Identifier)
             or node.args.get("db") is not None
-            or node.name not in _ctes_seen_from(node)
+            or node.name not in ctes_seen_from(node)
         ):
             raise Refused(f"{what} reads {node.sql()}, which is not known to be a CTE of it")
-        if isinstance(node, exp.CTE) and not _CTE_NAME.fullmatch(node.alias):
+        if isinstance(node, exp.CTE) and not CTE_NAME.fullmatch(node.alias):
             raise Refused(
                 f"{what} has a CTE whose name is no plain word or a system table: {node.alias}"
             )
@@ -326,8 +291,9 @@ def _statement(value: object, what: str) -> str:
 
 
 def _reference(value: object, what: str) -> str:
-    """One query, which is to read the tables of its model; the reader does not know them. It does
-    not see a function with a side effect, nor a table that is a file or a system table."""
+    """One query. The reader does not know the tables of its model: ``Built`` in ``models.py``
+    refuses to run a reference that reads anything else. Neither sees a function with a side
+    effect."""
     sql, _, tree = _one_statement(value, what)
     if not isinstance(tree, exp.Select | exp.SetOperation):
         raise Refused(f"{what} is no SELECT or set operation")

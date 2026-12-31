@@ -91,5 +91,5 @@ class ExportEmitter(TextEmitter):
             written = self.stream.getvalue()
         finally:
             self.stream = target
-        # the text has no space, so it stands whole at the end, after a space or a line break
+        # the text has no space, so it stands whole at the end of what was written
         target.write(f"{written.removesuffix(text)}'{text}'")

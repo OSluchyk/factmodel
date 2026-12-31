@@ -116,33 +116,35 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
-# How tight SQLite binds the operators of arithmetic, of bits and of text, the loosest first. A sign
-# binds tighter than a text join; ``-CONCAT(a, b)`` is left as it is, so here they have one rank.
+# How tight SQLite binds the operators of arithmetic, of bits and of text, the loosest first.
 # Comparisons and logical operators are looser than all of these and are not treated here.
-SQLITE_RANKS: tuple[tuple[type[exp.Expr], ...], ...] = (
-    (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift),
-    (exp.Add, exp.Sub),
-    (exp.Mul, exp.Div, exp.Mod),
-    (exp.DPipe, exp.Concat, exp.Neg, exp.BitwiseNot),
-)
+SQLITE_RANKS: dict[type[exp.Expr], int] = {
+    kind: rank
+    for rank, kinds in enumerate(
+        (
+            (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift),
+            (exp.Add, exp.Sub),
+            (exp.Mul, exp.Div, exp.Mod),
+            (exp.DPipe, exp.Concat),
+            (exp.Neg, exp.BitwiseNot),
+        )
+    )
+    for kind in kinds
+}
 
 
 def _operands(node: exp.Expr) -> list[exp.Expr]:
-    """The operands of an operator of SQLITE_RANKS, none for another expression. ``CONCAT`` of two
-    or more arguments is one, since sqlglot writes it for SQLite as ``||``; ``CONCAT_WS``, for
-    sqlglot a kind of ``CONCAT``, is not."""
+    """The operands of an operator of SQLITE_RANKS. ``CONCAT`` of two or more arguments is one,
+    since sqlglot writes it for SQLite as ``||``; of one argument it has none."""
     if isinstance(node, exp.Concat):
-        joined = len(node.expressions) > 1 and not isinstance(node, exp.ConcatWs)
-        return node.expressions if joined else []
-    if any(isinstance(node, rank) for rank in SQLITE_RANKS):
-        return [node.this] if isinstance(node, exp.Unary) else [node.this, node.expression]
-    return []
+        return node.expressions if len(node.expressions) > 1 else []
+    return [node.this] if isinstance(node, exp.Unary) else [node.this, node.expression]
 
 
 def _rank(node: exp.Expr) -> int | None:
-    if not _operands(node):
-        return None
-    return next(i for i, rank in enumerate(SQLITE_RANKS) if isinstance(node, rank))
+    # the exact type: CONCAT_WS is for sqlglot a kind of CONCAT, and is no operator
+    rank = SQLITE_RANKS.get(type(node))
+    return rank if rank is None or _operands(node) else None
 
 
 def _parenthesise(node: exp.Expr) -> None:
@@ -167,7 +169,8 @@ def _parenthesise_lost_arguments(tree: exp.Expr) -> None:
             continue
         argument = next(call.iter_expressions(), None)
         if argument is None or not (
-            isinstance(argument, exp.Binary | exp.Predicate | exp.Not) or _operands(argument)
+            isinstance(argument, exp.Binary | exp.Predicate | exp.Not)
+            or _rank(argument) is not None
         ):
             continue
         if text(call) == text(argument):
@@ -178,12 +181,15 @@ def _parenthesise_looser_operands(tree: exp.Expr) -> None:
     """For SQLite, put parentheses around an operand that SQLite binds looser than its operator.
 
     The tree says ``a || (b + 1)`` and sqlglot writes ``a || b + 1``, which SQLite reads as
-    ``(a || b) + 1``. In the same way ``-MOD(b, 2)`` is written ``-b % 2``."""
-    for node in list(tree.find_all(*(kind for rank in SQLITE_RANKS for kind in rank))):
+    ``(a || b) + 1``. In the same way ``-MOD(b, 2)`` is written ``-b % 2``, and ``-CONCAT(a, b)``
+    is written ``-a || b``."""
+    for node in list(tree.find_all(*SQLITE_RANKS)):
         own = _rank(node)
+        if own is None:
+            continue
         for operand in _operands(node):
             rank = _rank(operand)
-            if own is not None and rank is not None and rank < own:
+            if rank is not None and rank < own:
                 _parenthesise(operand)
 
 

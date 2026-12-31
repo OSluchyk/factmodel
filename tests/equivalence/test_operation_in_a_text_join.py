@@ -131,7 +131,6 @@ CONTROLS: dict[str, tuple[str, Any]] = {
     "concat_ws": (_select("CONCAT_WS('-', item.s, item.i + 1)"), "abc-3"),
     "concat_ws in a join": (_select("item.s || CONCAT_WS('-', item.i + 1, item.t)"), "abc3-7"),
     "concat of one": (_select("CONCAT(item.s)"), "abc"),
-    "minus before concat": (_select("-CONCAT(item.i, item.t)"), "-27"),
     "greatest of one, a column": (_select("item.s || GREATEST(item.i)"), "abc2"),
     "function without an argument": (_select("LENGTH(item.s || CURRENT_DATE)"), 13),
     "greatest of two": (_select("item.s || GREATEST(item.i + 1, item.i)"), "abc3"),
@@ -175,6 +174,10 @@ SQLITE_ONLY: dict[str, tuple[str, Any]] = {
         "abc2",
     ),
     "times a minus before a remainder": (_select("item.s || 3 * -MOD(item.j, 3)"), "abc-6"),
+    "minus before concat": (_select("-CONCAT(item.i, item.t)"), -27),
+    "minus before concat of an operation": (_select("-CONCAT(item.i - 2, item.t)"), -7),
+    "complement of concat in a join": (_select("item.s || ~CONCAT(item.i + 1, item.t)"), "abc-38"),
+    "or in greatest of one": (_select("GREATEST(item.i = 9 OR item.j = 5) + 10"), 11),
     "ignore nulls": (_select("item.s || GREATEST(item.i + 1 IGNORE NULLS) * 2"), "abc6"),
     "not in greatest of one": (_select("item.s || GREATEST(NOT item.i) + 10"), "abc10"),
     "minus before a join in greatest": (_select("-GREATEST(CONCAT(item.i, item.t))"), -27),
@@ -187,6 +190,23 @@ def test_a_form_of_sqlite_alone_is_read_as_the_layer_has_it(name: str) -> None:
     sql, value = SQLITE_ONLY[name]
     got = _value(sql)
     assert (type(got), got) == (type(value), value)
+
+
+@pytest.mark.parametrize(
+    ("outer", "inner", "text"),
+    [
+        (sqlglot.exp.Mul, sqlglot.exp.Add, "(a + b) * c"),
+        (sqlglot.exp.Add, sqlglot.exp.BitwiseAnd, "(a & b) + c"),
+        (sqlglot.exp.Add, sqlglot.exp.Mul, "a * b + c"),
+        (sqlglot.exp.BitwiseAnd, sqlglot.exp.Add, "a + b & c"),
+    ],
+)
+def test_an_operand_has_parentheses_only_where_its_operator_is_looser(
+    outer: type[sqlglot.exp.Binary], inner: type[sqlglot.exp.Binary], text: str
+) -> None:
+    a, b, c = (sqlglot.exp.column(name) for name in "abc")
+    tree = outer(this=inner(this=a, expression=b), expression=c)
+    assert compare.render(tree, "sqlite").replace('"', "") == text
 
 
 def test_only_the_text_for_sqlite_changes_and_not_the_tree() -> None:
@@ -210,6 +230,7 @@ WRONG_CONSUMERS = {
         f"{AREA} areas.area_code || {TITLE} + 1 = 'A14' AND GREATEST({TITLE} - 1) * 2 = 1"
     ),
     "a minus before a remainder": f"{AREA} areas.area_code || 3 * -MOD({TITLE}, 2) = 'A1-1'",
+    "a minus before concat": f"{AREA} areas.area_code || -CONCAT({TITLE} - 3, '7') = 'A107'",
     "a cte": (
         f"WITH c AS (SELECT areas.area_code, areas.area_code || {TITLE} + 1 AS a, {TITLE} AS n "
         "FROM areas) SELECT c.area_code FROM c WHERE c.a = 'A14' AND GREATEST(c.n - 1) * 2 = 1"
@@ -247,7 +268,7 @@ def test_a_consumer_with_the_right_filter_passes(tmp_path: Path) -> None:
 
 
 def test_a_union_is_ordered_by_the_item_it_selects() -> None:
-    """SQLite looks for the item with the same text, so both need the same parentheses."""
+    """SQLite looks for the item that is the same expression, so both need the same grouping."""
     sql = (
         f"SELECT 1 + GREATEST(item.i + 1) AS a, item.s || item.t AS b FROM {ROWS} "
         "UNION ALL SELECT 9, 'z' ORDER BY 1 + GREATEST(item.i + 1), item.s || item.t"

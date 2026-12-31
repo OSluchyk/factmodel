@@ -849,7 +849,7 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "counts cannot show that it shares a target row (D-080). The gate knows only one form "
         "of join that gives such a row no partner: conditions joined by `AND`, where each one "
         "between the two ends is a plain comparison (`=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`) of "
-        "a field with a field; every name with a point is `<entity>.<field>`, and in a "
+        "a field with a field; a condition of one end may have any form, but in a "
         "self-reference every condition is a comparison or a test such as `IS NULL`, not "
         "`TRUE`, `IN`, `BETWEEN` or a function alone. It reads the text alone, so the line "
         "stays for a join that cannot be written so, such as a range with an open end, also "

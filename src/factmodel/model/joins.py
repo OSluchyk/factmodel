@@ -267,6 +267,7 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
     return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
 
 
+_CLOSING = (TokenType.R_PAREN, TokenType.R_BRACKET)
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 
 
@@ -274,9 +275,8 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
     """Whether a join is known to give no partner to a source row without a value in a field it
     compares (D-080): each condition that reads both ends is one comparison, by ``=``, ``<>``,
     ``!=``, ``<``, ``<=``, ``>`` or ``>=``, of a field with a field. A condition of one end may
-    have any form. False for every other join, for one that compares nothing, for a text that
-    does not read and for an expression with a name with a point that is no
-    ``<entity>.<field>``. ``fields`` holds the fields of both ends, as (entity, field address)."""
+    have any form. False for every other join, for one that compares nothing and for a text that
+    does not read. ``fields`` holds the fields of both ends, as (entity, field address)."""
     try:
         parsed = parse(text)
         if not parsed.expression and set(parsed.columns) <= set(fields):
@@ -284,41 +284,59 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
         # a text of the equality form with a side that is no field (``LOWER(a.x)``) is read as SQL
         if not set(_expression(text, "join").columns) <= set(fields):
             return False
-        if _holds_another_name(text, (source, target)):
-            return False
-        split = parts(text, source, target)
+        tree = _tree(text)
+        paths = _paths_of(text, {source, target})
+        if not paths.keys() <= {_start(name) for name in tree.find_all(exp.Identifier)}:
+            return False  # the parser dropped the name of an end, as in the key of a map
+        compared = []
+        for part in _conjuncts(tree):
+            if source == target:
+                sides = _comparison(part)
+                both = all(_ends(side, paths) for side in (sides.this, sides.expression))
+            else:
+                both = {source, target} <= _ends(part, paths)
+            if both:
+                compared.append(part)
     # a text that holds no SQL, and one in very many parentheses
     except (JoinError, SqlglotError, IndexError, RecursionError):
         return False
-    other = [part for part in split.other if {source, target} <= _owner(part)]
-    if not (split.pairs or other) or not all(isinstance(part, _COMPARISONS) for part in other):
-        return False
-    operands = [*split.pairs, *((part.this, part.expression) for part in other)]
-    return all(_is_field(left) and _is_field(right) for left, right in operands)
-
-
-def _holds_another_name(text: str, ends: tuple[str, str]) -> bool:
-    """Whether an expression holds a name with a point that is no column to the parser, as
-    ``seat.pct(90)`` or the key of a map: which end it reads is unknown. The point of a number
-    (``.5``) is that of a name only behind the name of an end."""
-    tree, tokens = _tree(text), sqlglot.tokenize(text)
-    at = {token.start: i for i, token in enumerate(tokens)}
-    of_columns = {at[col.args["table"].meta["start"]] + 1 for col in tree.find_all(exp.Column)}
-    return tree.find(exp.Dot) is not None or any(
-        token.token_type == TokenType.DOT
-        and i not in of_columns
-        and (
-            tokens[i + 1].token_type != TokenType.NUMBER
-            or (i > 0 and tokens[i - 1].text.lower() in ends)
-        )
-        for i, token in enumerate(tokens)
+    return bool(compared) and all(
+        isinstance(part, _COMPARISONS) and _is_field(part.this) and _is_field(part.expression)
+        for part in compared
     )
+
+
+def _paths_of(text: str, ends: set[str]) -> dict[int, str]:
+    """Where a text names an end before a point, and which one: ``seat.until``, ``seat.pct(90)``,
+    ``(seat).until``. Read from the tokens, since the parser takes some of them for no column."""
+    tokens = sqlglot.tokenize(text)
+    found = {}
+    for i, token in enumerate(tokens):
+        if token.text.lower() not in ends or token.token_type == TokenType.STRING:
+            continue
+        after = i + 1
+        while after < len(tokens) and tokens[after].token_type in _CLOSING:
+            after += 1
+        if after < len(tokens) and tokens[after].token_type == TokenType.DOT:
+            found[token.start] = token.text.lower()
+    return found
+
+
+def _ends(node: exp.Expr, paths: dict[int, str]) -> set[str]:
+    """The ends a condition reads: by a column, or by a name with a point that is none to the
+    parser. A function or a type with its schema (``main.abs(seat.kind)``) names no end."""
+    named = {paths[at] for name in node.find_all(exp.Identifier) if (at := _start(name)) in paths}
+    return named | _owner(node)
+
+
+def _start(name: exp.Expr) -> int:
+    return int(name.meta.get("start", -1))
 
 
 def _is_field(node: exp.Expr) -> bool:
     """Whether an operand is one field, with nothing around it but parentheses."""
     node = node.unnest()
-    return isinstance(node, exp.Column) and isinstance(node.this, exp.Identifier)
+    return isinstance(node, exp.Column) and not isinstance(node.this, exp.Star)
 
 
 def not_one_field(text: str, source: str, target: str) -> str | None:

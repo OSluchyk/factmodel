@@ -9,6 +9,7 @@ hold that against the rows, in SQLite.
 import itertools
 import sqlite3
 
+import duckdb
 import pytest
 
 from factmodel.model import joins
@@ -18,7 +19,7 @@ from tests.equivalence.test_rows_that_meet_more_than_one import _entity, _link
 
 SEAT = ("id", "holder_id", "until", "kind")
 CARD = ("card_id", "holder_id", "issued", "fee")
-FIELDS = {("seat", "5")} | {("seat", f) for f in SEAT} | {("card", f) for f in CARD}
+FIELDS = {("seat", "5"), ("card", "5")} | {("seat", f) for f in SEAT} | {("card", f) for f in CARD}
 BY_HOLDER = "seat.holder_id = card.holder_id"
 TO_SEAT = "seat.holder_id = seat.id"
 
@@ -42,6 +43,14 @@ STRICT = [
     f"{BY_HOLDER} AND seat.kind > 7.5 AND seat.until > .5 AND card.fee <> 'a.b' /* c.d */",
     f"{BY_HOLDER} AND seat.kind BETWEEN 1 AND 9 AND COALESCE(card.fee, card.issued) > 1e3",
     f"{BY_HOLDER} AND seat.kind BETWEEN.5 AND.7 AND CASE WHEN seat.id = 1 THEN.5 END > 0",
+    # a function or a type with its schema, in a condition of one end or of none
+    f"{BY_HOLDER} AND main.abs(seat.kind) = 7",
+    f"{BY_HOLDER} AND main.abs(card.fee) > 0",
+    f"{BY_HOLDER} AND main.abs(-7) = 7",
+    f"{BY_HOLDER} AND (tools.f(seat.until) IS NULL OR db.tools.f(seat.kind, 'card.fee') > .5)",
+    f"{BY_HOLDER} AND CAST(seat.kind AS pg_catalog.int4) = 7",
+    f"{BY_HOLDER} AND seat.pct(90) > 1 AND card.pct(90) > 1",
+    f"{BY_HOLDER} AND seat.5 > card.5",
     f".5 < seat.kind AND {BY_HOLDER} AND seat.kind <> 'card'",
     f"{BY_HOLDER} AND seat.5 = 1 AND seat.kind>.5 AND card.fee IN (.5,.7)",
 ]
@@ -77,6 +86,11 @@ NOT_STRICT = [
     f"{BY_HOLDER} AND seat.gone > card.issued",
     "seat.gone = card.holder_id",
     f"{BY_HOLDER} AND seat.period.until > card.issued",
+    # a function with its schema that compares the ends
+    f"{BY_HOLDER} AND main.abs(seat.kind) = card.fee",
+    f"{BY_HOLDER} AND main.abs(seat.kind) = main.abs(card.fee)",
+    f"{BY_HOLDER} AND main.least(seat.until, card.issued) = 1",
+    f"{BY_HOLDER} AND CAST(seat.kind AS pg_catalog.int4) = card.fee",
     # a field with a number in its name is a call to the parser
     f"{BY_HOLDER} AND (seat.pct(90) IS NULL OR seat.pct(90) > card.issued)",
     f"{BY_HOLDER} AND (SEAT.pct(90) IS NULL OR SEAT.pct(90) > card.issued)",
@@ -84,9 +98,6 @@ NOT_STRICT = [
     f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > main.card.pct(90))",
     f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > (card).pct(90))",
     f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > [card].pct(90))",
-    f"{BY_HOLDER} AND seat.pct(90) > 1",
-    f"{BY_HOLDER} AND tools.f(seat.until) = 1",
-    f"{BY_HOLDER} AND CAST(seat.kind AS main.t) = 1",
     f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > card.5(1))",
     f"{BY_HOLDER} AND seat.5 = 1 AND (seat.until IS NULL OR seat.until > card.pct(90))",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{card.5: 1}}[seat.until] = 1)",
@@ -125,6 +136,10 @@ def test_every_other_join_is_not(text: str) -> None:
         (f"{TO_SEAT} AND seat.kind IN (7, 8)", False),
         (f"{TO_SEAT} AND NOT seat.until > seat.kind", False),
         ("COALESCE(seat.holder_id,0) = seat.id", False),
+        (f"{TO_SEAT} AND main.abs(seat.kind) = 7", True),
+        (f"{TO_SEAT} AND seat.pct(90) > 1", True),
+        (f"{TO_SEAT} AND main.abs(seat.kind) = seat.kind", False),
+        (f"{TO_SEAT} AND seat.pct(90) > seat.kind", False),
         ("seat.kind = 7 AND 8 = seat.kind", False),
     ],
 )
@@ -147,14 +162,14 @@ def test_the_equality_form_keeps_names_that_sql_reads_as_something_else() -> Non
 # --- the form against the rows ----------------------------------------------------------------
 
 
-def _probe(text: str, kind: str) -> str:
+def _probe(text: str, kind: str, dialect: str = "sqlite") -> str:
     """The SQL of the probe ``fact probe generate`` writes for the join."""
     link = _link("to-card", "card", text, "one_to_one")
     entities = {
         "seat": Entity.model_validate(_entity("seat", list(SEAT), link)),
         "card": Entity.model_validate(_entity("card", list(CARD))),
     }
-    docs, _ = generate(entities, {}, {"stats-db": "sqlite"})
+    docs, _ = generate(entities, {}, {"stats-db": dialect})
     (sql,) = [doc["sql"] for doc in docs if doc["probe_kind"] == kind]
     return str(sql)
 
@@ -194,6 +209,23 @@ def test_the_counts_of_a_strict_join_hold_every_row_with_a_partner(text: str) ->
 @pytest.mark.parametrize("text", [NOT_STRICT[0], NOT_STRICT[1], NOT_STRICT[6], NOT_STRICT[9]])
 def test_the_counts_of_another_join_can_leave_one_out(text: str) -> None:
     assert _hidden(text) > 0
+
+
+@pytest.mark.parametrize(
+    "condition",
+    ["main.abs(seat.kind) = 7", "main.abs(card.fee) > 0", "main.abs(-7) = 7", "abs(seat.kind) = 7"],
+)
+def test_a_function_with_its_schema_on_one_end_is_strict(condition: str) -> None:
+    """In DuckDB, whose functions stand in the schema ``main``: one seat of two has a holder."""
+    text = f"{BY_HOLDER} AND {condition}"
+    db = duckdb.connect()
+    db.execute("CREATE TABLE seat (id INT, holder_id INT, until INT, kind INT)")
+    db.execute("CREATE TABLE card (card_id INT, holder_id INT, issued INT, fee INT)")
+    db.execute("INSERT INTO seat VALUES (1, 1, 50, 7), (2, NULL, 60, 7)")
+    db.execute("INSERT INTO card VALUES (1, 1, 10, 7)")
+    assert db.execute(_probe(text, "join_match", "duckdb")).fetchone() == (1, 0, 0, 1)
+    assert joins.strict(text, "seat", "card", FIELDS)
+    db.close()
 
 
 @pytest.mark.parametrize(

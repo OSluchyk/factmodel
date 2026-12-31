@@ -360,6 +360,14 @@ FORMS: dict[str, tuple[dict[str, Any], bool]] = {
         False,
     ),
     "an unresolved link": ({"join": BY_HOLDER, "status": "unresolved", "missing": "All."}, False),
+    "a function with its schema on one end": (
+        {"join": f"{BY_HOLDER} AND main.abs(seat.kind) = 7"},
+        True,
+    ),
+    "a function with its schema between the ends": (
+        {"join": f"{BY_HOLDER} AND main.abs(seat.kind) = card.fee"},
+        False,
+    ),
     "a side that is no field": ({"join": "COALESCE(seat.holder_id,0) = card.holder_id"}, False),
     "a text that does not read": ({"join": f"{BY_HOLDER} AND ((("}, False),
     "very many parentheses": ({"join": "(" * 90 + BY_HOLDER + ")" * 90}, False),

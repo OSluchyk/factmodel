@@ -154,6 +154,35 @@ def test_a_relationship_with_the_same_probe_ids_does_not_count(
 
 
 @each_state
+def test_a_relationship_that_inherits_its_citations_is_named_where_it_stands(
+    tmp_path: Path, state: str
+) -> None:
+    """A YAML merge gives it the ``evidence`` of another relationship, and no line of its own."""
+    root = _chinook(tmp_path, GENRE)
+    _edit(root, "- key: to-genre\n", "- &link\n  key: to_genre\n", TRACK)
+    heir = f"- <<: *link\n  key: to-genre\n  join: {ONE_SIDED}\n"
+    _edit(root, CITED, CITED + heir, TRACK)
+    STATES[state](root)
+    assert _named(root) == BOTH
+    text = (root / TRACK).read_text(encoding="utf-8")
+    line = text[: text.index("- <<: *link")].count("\n") + 1
+    assert {(issue.line, issue.column) for issue in _issues(root)} == {(line, 3)}
+
+
+def test_the_gate_reads_no_probe_file_that_is_not_of_the_model(tmp_path: Path) -> None:
+    """``probes/`` may be a link into ``drafts/``, which the gate does not read."""
+    root = _chinook(tmp_path, ONE_SIDED)
+    _header_off(root, "join-match", "fan-out")
+    kept = root / "drafts" / "probes"
+    kept.parent.mkdir(exist_ok=True)
+    (root / "probes").rename(kept)
+    (root / "probes").symlink_to(kept, target_is_directory=True)
+    broken = kept / "broken.yaml"
+    broken.write_bytes(b"\xff\xfe")
+    assert _named(root) == BOTH
+
+
+@each_state
 def test_a_citation_on_another_relationship_is_not_judged(tmp_path: Path, state: str) -> None:
     root = _chinook(tmp_path, ONE_SIDED)
     _edit(root, CITED, "  - ev-track-to-genre\n" + COPY + CITED, TRACK)

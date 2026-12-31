@@ -31,7 +31,6 @@ from factmodel.probes import (
     is_generated,
     probe_id,
     results_of,
-    written_by_hand,
 )
 
 STAGE = "evidence"
@@ -107,15 +106,17 @@ def run(ctx: GateContext) -> list[LoadIssue]:
 def _join_probes_gone(ctx: GateContext) -> dict[tuple[str | int, ...], set[str]]:
     """The place (file, location) of the ``evidence`` list of each relationship whose join is
     not an equality between its two ends, with the IDs ``fact probe generate`` gives its join
-    probes, less those of a probe written by hand (D-076)."""
-    skipped = _without_equality(ctx)
-    if not skipped:
+    probes, less those of a probe written by hand (D-076). None while a file of the model does
+    not load or repeats an ID: the command does nothing then (D-073)."""
+    if ctx.result.left_out():
         return {}
-    by_hand = {
+    # from the files of the model alone: probes/ may be a link to a folder the gate does not read
+    by_hand = frozenset(
         file.obj.id
         for file in ctx.model.files
         if isinstance(file.obj, Probe) and not is_generated(ctx.model.root / file.path)
-    }
+    )
+    skipped = _without_equality(ctx.model, by_hand)
     gone: dict[tuple[str | int, ...], set[str]] = {}
     for file in ctx.model.files:
         if not isinstance(file.obj, Entity):
@@ -127,13 +128,10 @@ def _join_probes_gone(ctx: GateContext) -> dict[tuple[str | int, ...], set[str]]
     return gone
 
 
-def _without_equality(ctx: GateContext) -> set[str]:
+def _without_equality(model: Model, by_hand: frozenset[str]) -> set[str]:
     """The relationships ``fact probe generate`` skips because the join is not an equality
-    between the two ends. None where the command stops and says nothing: while a file of the
-    model does not load or repeats an ID (D-073), with a dialect nobody knows, or in an error."""
-    model = ctx.model
-    if ctx.result.left_out():
-        return set()
+    between the two ends. None where the command stops and says nothing: with a dialect nobody
+    knows, or in an error."""
     dialects = {}
     try:
         for source in model.sources.values():
@@ -143,7 +141,6 @@ def _without_equality(ctx: GateContext) -> set[str]:
                 return set()
             except AdapterError:
                 continue
-        by_hand = written_by_hand(model.root / "probes")
         _, skipped = generate(
             model.entities, model.sources, dialects, layers=model.layers, by_hand=by_hand
         )

@@ -121,6 +121,7 @@ def test_a_database_file_is_one_argument(tmp_path: Path, make: Make, engine: str
 @pytest.mark.skipif(
     importlib.util.find_spec("psycopg") is None, reason="the psycopg driver is not installed"
 )
+@pytest.mark.skipif(shutil.which("psql") is None, reason="psql not installed")
 @pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
 def test_an_address_of_postgresql_is_one_argument(tmp_path: Path, make: Make) -> None:
     assert PG_DSN is not None

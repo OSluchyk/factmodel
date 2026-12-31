@@ -13,14 +13,16 @@ import duckdb
 import psycopg
 import pytest
 import sqlglot
+from sqlglot import exp
 
 from factmodel.equivalence import compare, harness
 from factmodel.model.loader import load_model
 from tests.engines import DUCKDB, PG_DSN, POSTGRES, SQLITE
 from tests.equivalence.test_harness import DAY, TOTAL, _model, _outcomes, _run
 
-# Table e holds x = 1, 2, 3 and table f holds y = 10. They stand in a schema, so no CTE can stand
-# for a physical name. Each form: the query, and the rows it returns as written.
+# Table e holds x = 1, 2, 3 and table f holds y = 10. They stand in a schema in which no engine
+# looks for a name without one, so a name left as it is written can only be a CTE. Each form: the
+# query, and the rows its run returns.
 FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
     "F1-final-read": ("WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM e", [(7,)]),
     "F2-own-body": ("WITH e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM e", [(5,)]),
@@ -170,6 +172,21 @@ FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
         "FROM (SELECT x FROM e) AS s) SELECT SUM(x) FROM e",
         [(5,)],
     ),
+    "D1-recursion-inside-a-cte": (
+        "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM (WITH RECURSIVE e AS "
+        "(SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE x < 5) SELECT x FROM e) AS z",
+        [(15,)],
+    ),
+    "D2-nearest-of-three": (
+        "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM (WITH e AS "
+        "(WITH e AS (SELECT 1 AS x) SELECT x FROM e) SELECT x FROM e) AS z",
+        [(1,)],
+    ),
+    "D3-brackets-then-two-intersects": (
+        "WITH RECURSIVE e AS ((SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE x < 5) "
+        "INTERSECT SELECT 3 INTERSECT SELECT 3) SELECT SUM(x) FROM e",
+        [(3,)],
+    ),
     "C1-no-with": ("SELECT SUM(x) FROM e", [(6,)]),
     "C2-other-name": ("WITH a AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM a", [(5,)]),
     "C3-written-later": (
@@ -181,9 +198,9 @@ FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
         [(6,)],
     ),
     "C5-other-case": ("WITH E AS (SELECT 7 AS x) SELECT SUM(x) FROM e", [(6,)]),
-    "C6-schema-written": ("WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM main.e", [(6,)]),
+    "C6-schema-written": ("WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM {s}.e", [(6,)]),
 }
-# Engines differ on what a name of these means, so each e is the entity, as if it were no CTE.
+# What a name of these means is not decided, so each e is the entity, as if it were no CTE.
 UNDECIDED = {
     "C7-inner-all-rows": "WITH e AS (SELECT * FROM e) SELECT SUM(x) FROM "
     "(WITH e AS (SELECT * FROM e) SELECT x FROM e) AS z",
@@ -214,12 +231,19 @@ UNDECIDED = {
     "SELECT SUM(x) FROM e",
     "S9-except-between": "WITH RECURSIVE e AS (SELECT 1 AS x UNION ALL SELECT x FROM e EXCEPT "
     "SELECT 2 INTERSECT SELECT 3) SELECT SUM(x) FROM e",
+    "D4-union-inside-a-cte": "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM "
+    "(WITH e AS (SELECT 1 AS x UNION ALL SELECT x FROM e WHERE x > 5) SELECT x FROM e) AS z",
+    "D5-other-case-outside": "WITH E AS (SELECT x + 1 AS x FROM e) SELECT SUM(x) FROM "
+    "(WITH e AS (SELECT x - 1 AS x FROM e) SELECT x FROM e) AS z",
+    "D6-other-case-inside": "WITH e AS (WITH E AS (SELECT x - 1 AS x FROM e) "
+    "SELECT x + 1 AS x FROM e) SELECT SUM(x) FROM e",
 }
 # a form that is no syntax of an engine
 REFUSED = {
     SQLITE: {
         *("P1-body-in-brackets", "I5-except-in-brackets", "B1-union-by-name"),
         *("K1-union-then-brackets", "K2-brackets-then-intersect"),
+        "D3-brackets-then-two-intersects",
     },
     DUCKDB: set[str](),
     POSTGRES: {"B1-union-by-name"},
@@ -242,8 +266,7 @@ TEXTS = {
     "M2-intersect-then-union": 'WITH RECURSIVE "e" AS (SELECT 1 AS "x" INTERSECT SELECT 1 '
     'UNION ALL SELECT "x" + 1 FROM "e" WHERE "x" < 5) SELECT SUM("x") FROM "e"',
 }
-# where the tables stand; those of a test on PostgreSQL are temporary
-SCHEMAS = {SQLITE: "main", DUCKDB: "main", POSTGRES: "pg_temp"}
+SCHEMA = f"apart_{os.getpid()}"  # on PostgreSQL it is never committed
 ON_POSTGRES = pytest.param(
     POSTGRES, marks=pytest.mark.skipif(not PG_DSN, reason="FACT_PG_DSN is not set")
 )
@@ -251,8 +274,9 @@ ON_POSTGRES = pytest.param(
 CIRCULAR = {"F2-own-body", "F3-own-body-alias", "F8-set-operation"}
 
 
-def _rows(engine: str, sql: str, tables: dict[str, str]) -> list[tuple[Any, ...]]:
-    schema = SCHEMAS[engine]
+def _rows(
+    engine: str, sql: str, tables: dict[str, str], schema: str = SCHEMA
+) -> list[tuple[Any, ...]]:
     conn: Any
     if engine == SQLITE:
         conn = sqlite3.connect(":memory:")
@@ -261,11 +285,15 @@ def _rows(engine: str, sql: str, tables: dict[str, str]) -> list[tuple[Any, ...]
     else:
         conn = psycopg.connect(PG_DSN or "")
     try:
+        if schema == SCHEMA:
+            conn.execute(
+                f"ATTACH ':memory:' AS {schema}" if engine == SQLITE else f"CREATE SCHEMA {schema}"
+            )
         conn.execute(f"CREATE TABLE {schema}.e (x INTEGER)")
         conn.execute(f"INSERT INTO {schema}.e VALUES (1), (2), (3)")
         conn.execute(f"CREATE TABLE {schema}.f (y INTEGER)")
         conn.execute(f"INSERT INTO {schema}.f VALUES (10)")
-        text = compare.render(compare.bind(sql.replace("main.", f"{schema}."), tables), engine)
+        text = compare.render(compare.bind(sql.format(s=schema), tables), engine)
         return sorted(tuple(row) for row in conn.execute(text).fetchall())
     finally:
         conn.close()
@@ -275,12 +303,12 @@ def _rows(engine: str, sql: str, tables: dict[str, str]) -> list[tuple[Any, ...]
 @pytest.mark.parametrize("form", FORMS)
 def test_a_query_reads_its_cte_where_it_is_visible(form: str, engine: str) -> None:
     sql, rows = FORMS[form]
-    schema = SCHEMAS[engine]
+    tables = {"e": f"{SCHEMA}.e", "f": f"{SCHEMA}.f"}
     if form in REFUSED[engine]:
         with pytest.raises((sqlite3.Error, psycopg.Error), match="syntax error"):
-            _rows(engine, sql, {"e": f"{schema}.e"})
+            _rows(engine, sql, tables)
         return
-    assert _rows(engine, sql, {"e": f"{schema}.e", "f": f"{schema}.f"}) == rows
+    assert _rows(engine, sql, tables) == rows
 
 
 @pytest.mark.parametrize("form", TEXTS)
@@ -300,12 +328,43 @@ def test_every_name_is_the_entity_where_engines_differ(form: str) -> None:
 
 
 @pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
-@pytest.mark.parametrize(
-    "form", [form for form in FORMS if form.startswith("F") and form not in CIRCULAR]
-)
+@pytest.mark.parametrize("form", [form for form in FORMS if form.startswith("F")])
 def test_a_physical_name_that_equals_the_entity_id(form: str, engine: str) -> None:
     sql, rows = FORMS[form]
-    assert _rows(engine, sql, {"e": "e", "f": "f"}) == rows
+    default = "pg_temp" if engine == POSTGRES else "main"
+    if engine == SQLITE and form in CIRCULAR:
+        with pytest.raises(sqlite3.OperationalError, match="circular reference"):
+            _rows(engine, sql, {"e": "e", "f": "f"}, default)
+        return
+    assert _rows(engine, sql, {"e": "e", "f": "f"}, default) == rows
+
+
+def test_one_undecided_name_decides_for_every_entity() -> None:
+    sql = (
+        "WITH RECURSIVE f AS (SELECT 7 AS y), e AS (SELECT x FROM e WHERE x > 1 UNION ALL "
+        "SELECT 10) SELECT SUM(e.x) + MAX(f.y) FROM e CROSS JOIN f"
+    )
+    bound = compare.bind(sql, {"e": "s.e", "f": "s.f"})
+    assert [table.sql() for table in bound.find_all(exp.Table) if not table.db] == []
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH e AS (WITH p AS (SELECT x - 1 AS x FROM e) SELECT * FROM e) SELECT SUM(x) FROM e",
+        "WITH e AS (WITH P AS (SELECT 5 AS x) SELECT e.x FROM e CROSS JOIN P) SELECT x FROM e",
+        "WITH e AS (SELECT * FROM E) SELECT SUM(x) FROM e",
+    ],
+)
+def test_a_query_with_a_near_name_is_bound_whole(sql: str) -> None:
+    bound = compare.bind(sql, {"e": "p"})
+    assert "e" not in {table.name for table in bound.find_all(exp.Table)}
+
+
+def test_a_cte_named_like_the_table_of_an_entity_it_does_not_read() -> None:
+    sql = "WITH e AS (SELECT * FROM e WHERE x > 1), p AS (SELECT * FROM e) SELECT x FROM p"
+    bound = compare.bind(sql, {"e": "s.e", "other": "p"})
+    assert [table.sql() for table in bound.find_all(exp.Table)] == ["p", "s.e AS e", "e"]
 
 
 def _with_a_filter_in_the_cte(tmp_path: Path) -> tuple[Path, str]:

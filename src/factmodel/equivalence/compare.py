@@ -14,9 +14,10 @@ from factmodel.equivalence.by_role import cte_of
 
 def _names_a_cte(table: exp.Table) -> bool | None:
     """Whether the name of a table is a CTE of the query (``cte_of``). In the body of a CTE of that
-    name it is that CTE only in the right part of a ``UNION`` that recurses. None where engines
-    differ: elsewhere in a body that recurses; in a body that recurses on some engines only
-    (``_ends_a_union``); and where a CTE of the same name is visible further out."""
+    name it is that CTE only in the right part of a ``UNION`` that recurses. None where the name is
+    not decided: at another place of a body that recurses, in a chain that engines read in another
+    order (``_ends_a_union``), and where it does not mean the CTE whose body it stands in and a
+    CTE of the same name is visible further out."""
     found = cte_of(table)
     if found is None:
         return False
@@ -43,8 +44,8 @@ def _is_plain_union(body: exp.Expr) -> bool:
 
 def _ends_a_union(body: exp.Expr) -> bool:
     """Whether an ``INTERSECT`` ends a chain with a ``UNION``, as in ``a UNION b INTERSECT c``.
-    SQLite reads it from left to right, as the tree has it. PostgreSQL and DuckDB read the
-    ``INTERSECT`` first, so there the body is a ``UNION``."""
+    SQLite reads a chain from left to right, as the tree has it. PostgreSQL and DuckDB read the
+    ``INTERSECT`` first, so there the last operator of the body is another one."""
     if not isinstance(body, exp.Intersect):
         return False
     left = body.this
@@ -62,10 +63,23 @@ def _stands_in(node: exp.Expr, part: exp.Expr) -> bool:
     return above is part
 
 
+def _near_names(tree: exp.Expr, tables: Mapping[str, str], read: set[str]) -> bool:
+    """Whether the query has a name that an engine can take for an entity it reads, or for its
+    table, and ``cte_of`` does not: one that differs from the entity id only by case, or a CTE
+    named like a physical name of one part. ``read`` holds the entity ids that the query names."""
+    ctes = {cte.alias for cte in tree.find_all(exp.CTE)}
+    names = ctes | {t.name for t in tree.find_all(exp.Table) if t.args.get("db") is None}
+    return any(
+        any(name != entity and name.lower() == entity.lower() for name in names)
+        or any(name != entity and name.lower() == tables[entity].lower() for name in ctes)
+        for entity in read
+    )
+
+
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     """Parse neutral SQL and replace each table named by an entity id with its physical name. A
     name that the query gives to a CTE stays as it is written where it means that CTE. In a query
-    that holds such a name on which engines differ, each entity id is replaced."""
+    with a name that is not decided (``_names_a_cte``, ``_near_names``) each one is replaced."""
     tree = sqlglot.parse_one(sql)
     named = [
         table
@@ -73,7 +87,7 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
         if table.name in tables and table.args.get("db") is None
     ]
     of_ctes = [_names_a_cte(table) for table in named]
-    undecided = None in of_ctes
+    undecided = None in of_ctes or _near_names(tree, tables, {table.name for table in named})
     for table, of_a_cte in zip(named, of_ctes, strict=True):
         if of_a_cte and not undecided:
             continue

@@ -2265,11 +2265,12 @@ A_PART_NOT_LISTED = {
         "SELECT SUM(DISTINCT i.Total) AS value, DATE_TRUNC(MONTH, CURRENT_DATE) AS n J",
     ),
     **{
-        f"an item: {item}": (SUM, f"SELECT SUM(DISTINCT i.Total) AS value, {item} AS n J")
+        f"an item: {item}": (SUM, f"SELECT SUM(DISTINCT i.Total) AS value, {item} J")
         for item in [
             *("SUM(DISTINCT i.Total) || 'x'", "MAX(i.Total * 1)", "COUNT()", '"day"'),
             *("COUNT(*) FILTER (WHERE TRUE)", "(MAX(i.Total) || 'x')", "f(COUNT(*)) || 'x'"),
             *("SUM(DISTINCT i.Total)::VARCHAR(MAX)", "MAX(SUM(DISTINCT i.Total)::int)"),
+            *("SUM(DISTINCT i.Total)::LONG VARCHAR", "SUM(DISTINCT i.Total) / 1e2."),
             *("SUM(DISTINCT i.Total) + (SELECT (1))", "(SELECT ('a'))"),
         ]
     },

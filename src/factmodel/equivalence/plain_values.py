@@ -69,7 +69,8 @@ class _Reader:
         self.aggregates = 0  # read so far
 
     def next_is(self, *texts: str, after: int = 0) -> bool:
-        return self.words[self.at + after :].starts(*texts)
+        at = self.at + after
+        return at < len(self.words) and self.words[at].text in texts
 
     def take(self, *texts: str) -> str | None:
         """Goes past the next word where it is one of these."""
@@ -186,6 +187,8 @@ class _Reader:
             ("character", False, True),
         ):
             self.at += 1
+        elif self.next_is("CHAR", "CHARACTER", "VARCHAR", "VARYING"):
+            raise NotListed  # LONG VARCHAR, and no alias of that name
         numbers = 0
         if self.take("("):
             while numbers == 0 or (numbers == 1 and self.take(",")):

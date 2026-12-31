@@ -181,13 +181,13 @@ def _apart(token: sqlglot.Token) -> list[sqlglot.Token]:
     """The numbers and signs of ``1e2-1``, which is one token."""
     if token.token_type != _T.NUMBER or NUMBER.fullmatch(token.text):
         return [token]
-    out = []
-    for part in re.finditer(f"{NUMBER.pattern}|[^0-9.]", token.text, re.ASCII):
-        text = part[0]
-        kind = _T.NUMBER if text[0] in ".0123456789" else _T.UNKNOWN
-        first = token.start + part.start()
-        out.append(sqlglot.Token(kind, text, start=first, end=first + len(text) - 1))
-    return out
+    out, start = [], token.start
+    for part in re.finditer(f"{NUMBER.pattern}|[+-]", token.text, re.ASCII):
+        kind = _T.UNKNOWN if part[0] in "+-" else _T.NUMBER
+        end = start + len(part[0])
+        out.append(sqlglot.Token(kind, part[0], start=start, end=end - 1))
+        start = end
+    return out if "".join(part.text for part in out) == token.text else [token]
 
 
 def _is_after_name(words: list[Word]) -> bool:

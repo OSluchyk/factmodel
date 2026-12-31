@@ -58,6 +58,10 @@ def test_a_value_the_text_does_not_show(text: str) -> None:
     assert _value(text).shown is None
 
 
+def test_a_long_call_is_read_in_bounded_work() -> None:
+    _value(f"f({', '.join(['1'] * 30_000)})")
+
+
 def test_a_long_product_of_large_numbers_is_read_in_bounded_work() -> None:
     assert _value(" * ".join(["1e999"] * 5000)).shown is None
 
@@ -75,7 +79,7 @@ def test_only_two_functions_are_known_to_give_another_value() -> None:
         assert _value(text).may_change == another, text
 
 
-# main reads none of these, so the trace of a statement shows nothing of them
+# the parser refuses several of these, so the trace of a statement would show nothing of them
 @pytest.mark.parametrize(
     "text",
     [
@@ -91,6 +95,7 @@ def test_only_two_functions_are_known_to_give_another_value() -> None:
             "N'a'",
         ),
         *("'a'::DATE WITH TIME ZONE", "'a'::TIME WITH TIME", "1::NUMERIC(1,)", "f(1,)", "f(,1)"),
+        *("1e5.", "1e5.-1", "1e2-1.5.", "1e", "1e2-", "1::BIT VARYING", "1::NATIONAL CHARACTER"),
         *("", "1 +", "||", "(1", "1)", "f(1", "()", "- -", "INTERVAL", "INTERVAL -", "1::", "a.b."),
         *("SELECT(1)", "(SELECT (1))", "'a' 'b'", "1 2", "INTERVAL '1' 'DAY'", "INTERVAL - '1'"),
     ],

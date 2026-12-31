@@ -165,6 +165,31 @@
   result: {sqlite: "2", postgres: "2", duckdb: "2"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
 
+- name: range-in-a-label
+  kind: query
+  about: >-
+    A LIKE in GREATEST of one argument, joined to a text; a change to comparisons on SQLite gave it
+    another value, though no comparison stands in it.
+  sql: "SELECT 'match=' || GREATEST('abc' LIKE 'a%')"
+  result: {sqlite: "'match=1'", postgres: "'match=true'", duckdb: "'match=true'"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  marks:
+    - path: render
+      engine: sqlite
+      gives: "0"
+      reason: >-
+        sqlglot writes the argument alone for SQLite, which joins the texts first and then reads
+        LIKE.
+
+- name: comparison-in-a-label
+  kind: query
+  about: >-
+    A comparison with IN in GREATEST of one argument, joined to a text; with parentheses around IN
+    alone SQLite joined the text to the first operand.
+  sql: "SELECT 'match=' || GREATEST(q.f = q.j IN (5)) FROM (SELECT TRUE AS f, 5 AS j) AS q"
+  result: {sqlite: "'match=1'", postgres: "'match=true'", duckdb: "'match=true'"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
 - name: literal-that-looks-like-a-field
   kind: query
   about: "A quoted text that looks like a qualified field; it was rewritten as if it were one."

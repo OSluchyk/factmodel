@@ -81,13 +81,25 @@ CONTROLS: dict[str, tuple[str, Any]] = {
         1,
     ),
 }
-# The texts for DuckDB and PostgreSQL have no parentheses here, so only SQLite is asked: a NOT on
-# the left, and a comparison in a function that is written as its argument alone. The value of
-# "not glob > not like" was the same before, by luck: with parentheses on the right only it is 1.
-ON_SQLITE: dict[str, tuple[str, Any]] = {
+# What stands around such a comparison does not take a part of it. Only SQLite is asked: DuckDB gets
+# no parentheses beside NOT and in CONCAT, and writes a truth value as "true". Four had this value
+# before too, by luck: with parentheses around the range part alone they have another, or fail.
+AROUND: dict[str, tuple[str, Any]] = {
     "not glob > not like": (_select("5 NOT GLOB '7' > 0 NOT LIKE 1"), 0),
     "not in > like": (_select("item.j NOT IN (0, 5) > item.s LIKE '1'"), 0),
+    "not in in a chain": (_select("item.j NOT IN (5) < item.i = item.j IN (5)"), 1),
     "= comparison in concat": (_select("item.flag = CONCAT(item.i = item.j IN (0, 1))"), 0),
+    "sum with greatest": (_select("1 + GREATEST(item.i = item.j IN (0, 1))"), 1),
+    "label with greatest": (_select("'match=' || GREATEST(item.flag = item.j IN (5))"), "match=1"),
+    "label with not in concat": (
+        _select("'match=' || CONCAT(NOT item.flag = item.j IN (5))"),
+        "match=0",
+    ),
+    "concat of three": (_select("CONCAT('a', item.flag = item.j IN (5), 'b')"), "a1b"),
+    "pattern with an escape": (
+        _select("item.s LIKE GREATEST(item.i = item.t LIKE '7') ESCAPE '#'"),
+        0,
+    ),
 }
 # no comparison has a range part as an operand here, so the text for SQLite stays, right or not
 UNTOUCHED = {
@@ -121,10 +133,11 @@ def test_a_range_part_is_one_operand_of_a_comparison(name: str) -> None:
     assert _run("duckdb", sql) == value
 
 
-@pytest.mark.parametrize("name", ON_SQLITE)
-def test_the_other_operand_is_one_too(name: str) -> None:
-    sql, value = ON_SQLITE[name]
-    assert _run("sqlite", sql) == value
+@pytest.mark.parametrize("name", AROUND)
+def test_what_stands_around_takes_no_part_of_it(name: str) -> None:
+    sql, value = AROUND[name]
+    got = _run("sqlite", sql)
+    assert (got, type(got)) == (value, type(value))
 
 
 @pytest.mark.parametrize("name", CONTROLS)
@@ -135,9 +148,9 @@ def test_the_rest_keeps_its_value(name: str) -> None:
     assert _run("duckdb", sql) == value
 
 
-@pytest.mark.parametrize("name", [*RANGES, *ON_SQLITE, *CONTROLS])
+@pytest.mark.parametrize("name", [*RANGES, *AROUND, *CONTROLS])
 def test_only_the_text_for_sqlite_changes_and_not_the_tree(name: str) -> None:
-    sql, _ = (RANGES | ON_SQLITE | CONTROLS)[name]
+    sql, _ = (RANGES | AROUND | CONTROLS)[name]
     tree = compare.bind(sql, {})
     before = tree.copy()
     compare.render(tree, "sqlite")

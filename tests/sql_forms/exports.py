@@ -15,7 +15,7 @@ from typing import Any
 
 import sqlglot
 import yaml
-from sqlglot import TokenType, exp
+from sqlglot import exp
 
 from factmodel.equivalence import compare
 from factmodel.export import Export, dbt, ossie
@@ -173,8 +173,15 @@ def _export(root: Path, element: Element, target: Callable[..., Export]) -> Expo
 
 
 def _notes(export: Export) -> list[str]:
+    """The lines of the notes that speak of the element."""
     starts = (f"measure {VALUE}:", f"metric {VALUE}:")
-    return [note for note in export.warnings if note.startswith(starts)]
+    lines = [line for note in export.warnings for line in note.split("\n")]
+    return [line for line in lines if line.startswith(starts)]
+
+
+def _names_whole(line: str, name: str) -> bool:
+    """Whether the line holds the id itself, and not only a longer one with it inside."""
+    return re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", line) is not None
 
 
 def _document(export: Export, name: str) -> Any:
@@ -206,16 +213,19 @@ class _DbtText:
 
 
 def _over_calls(formula: str, calls: dict[str, str]) -> str:
-    """The formula with each metric it reads replaced by the aggregate of its measure. Only a name
-    is replaced, and the rest of the text stays as it is."""
-    names = {column.name for column in sqlglot.parse_one(formula).find_all(exp.Column)}
-    if names - set(calls):
-        raise _Fault(reader.UNKNOWN_METRIC)
+    """The formula with each metric it reads replaced by the aggregate of its measure. A metric is
+    what sqlglot reads as a column, whatever word its name is and with or without quotes. No such
+    name may stay: over the rows of the case it would read a column of theirs. The rest of the text
+    stays as it is."""
+    places = {}
+    for column in sqlglot.parse_one(formula).find_all(exp.Column):
+        if column.table or column.name not in calls:
+            raise _Fault(reader.UNKNOWN_METRIC)
+        places[column.this.meta["start"]] = (column.this.meta["end"] + 1, calls[column.name])
     parts, start = [], 0
-    for token in sqlglot.tokenize(formula):
-        if token.token_type == TokenType.VAR and token.text in calls:
-            parts += [formula[start : token.start], calls[token.text]]
-            start = token.end + 1
+    for at, (end, call) in sorted(places.items()):
+        parts += [formula[start:at], call]
+        start = end
     return "".join([*parts, formula[start:]])
 
 
@@ -230,6 +240,7 @@ def _dbt_text(document: Any) -> _DbtText | None:
     measures = {measure["name"]: measure for measure in semantic.get("measures", [])}
 
     def call(simple: Any) -> str:
+        assert simple["type"] == "simple", simple["type"]
         measure = measures.get(simple["type_params"]["measure"])
         if measure is None:
             raise _Fault(reader.UNKNOWN_MEASURE)
@@ -297,7 +308,9 @@ def by_dbt(element: Element, engine: str, folder: Path) -> Given:
         if found.condition is not None:
             sql += f" WHERE {found.condition}"
         lost = [
-            n for n in notes if n.startswith("metric ") and NAMED in n and "is not applied" in n
+            line
+            for line in notes
+            if line.startswith("metric ") and _names_whole(line, NAMED) and "is not applied" in line
         ]
         if not lost:
             if element.conditions and not _DIMENSION.search(found.filter or ""):

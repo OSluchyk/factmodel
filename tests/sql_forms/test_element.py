@@ -114,6 +114,19 @@ def test_a_named_default_filter_is_one_condition() -> None:
     assert named.without_named().conditions == named.filters
 
 
+@pytest.mark.parametrize(
+    "literal", [".5", "-.5", "1.", "+1.", "1.e2", "-.5E-1", "1.5e+2", "NULL", "null", "''"]
+)
+def test_a_value_of_a_row_that_is_taken(literal: str) -> None:
+    element = _element((ROW, f"""["1", "{literal}", "NULL"]"""))
+    assert element.rows[0][1] == literal
+
+
+@pytest.mark.parametrize("kind", ["DECIMAL", "DECIMAL(7)", "DECIMAL(7,3)", "DECIMAL( 7 , 3 )"])
+def test_a_type_that_is_taken(kind: str) -> None:
+    assert _element(("DECIMAL(18, 2)", kind)).columns[1] == ("b", kind)
+
+
 def _refused(*changes: tuple[str, str]) -> str:
     cases, problems = reader.read(_changed(*changes))
     assert not cases
@@ -148,6 +161,10 @@ ROW = """["1", "-2.50", "'it''s'"]"""
         ('["1", ', '["1 + 1", ', "row 1 has '1 + 1'"),
         ('["1", ', "[\"'a' || 'b'\", ", "row 1 has"),
         ('["1", ', '["--1", ', "row 1 has '--1'"),
+        ('["1", ', '[".", ', "row 1 has '.'"),
+        ('["1", ', '["-.e1", ', "row 1 has '-.e1'"),
+        ('["1", ', '["1.2.3", ', "row 1 has '1.2.3'"),
+        ('["1", ', '["1e", ', "row 1 has '1e'"),
         ('["1", ', "[\"'sqlform_value'\", ", "starts the ids of the test"),
         (MEASURE, f"{MEASURE}\n  formula: 'SUM(item.a)'", "a measure and a formula"),
         ("aggregation: sum", "aggregation: count_distinct", "the aggregation is 'count_distinct'"),
@@ -249,6 +266,7 @@ COLUMNS = (("a", "INTEGER"), ("b", "INTEGER"))
 ROWS = (("1", "2"), ("4", "NULL"), ("6", "3"))
 SUM = Element(COLUMNS, ROWS, "sum", "item.a")
 FORMULA = Element(COLUMNS, ROWS, "none", "SUM(item.a) + MAX(item.b) + LENGTH('sqlform_part_1')")
+NUMBER = Element((("number", "INTEGER"),), (("5",),), "none", "SUM(item.number)")
 FILTERED = Element(COLUMNS, ROWS, "sum", "item.a", ("item.b > 1",))
 NAMED = Element(COLUMNS, ROWS, "sum", "item.a", ("item.b > 1",), "item.a > 1")
 WITHOUT = "{{ Dimension('item__item_b') }} > 1"  # the filter of NAMED without its predicate
@@ -368,6 +386,37 @@ def _column_in_the_formula(document: Any, notes: list[str]) -> None:
     _metric(document)["type_params"]["expr"] += " + MAX(a)"
 
 
+def _inputs_named(*names: str, quote: str = "") -> Change:
+    """The metrics that the formula reads get these names, in the formula too. Only the first place
+    of each is changed there: a second one stands in a literal."""
+
+    def change(document: Any, notes: list[str]) -> None:
+        params = _metric(document)["type_params"]
+        for one, name in zip(params["metrics"], names, strict=True):
+            (metric,) = [m for m in document["metrics"] if m["name"] == one["name"]]
+            params["expr"] = params["expr"].replace(one["name"], f"{quote}{name}{quote}", 1)
+            one["name"] = metric["name"] = name
+
+    return change
+
+
+def _zero_under_the_name_of_a_column(quote: str) -> Change:
+    def change(document: Any, notes: list[str]) -> None:
+        _inputs_named("number", quote=quote)(document, notes)
+        _measure(document)["expr"] = "0"
+
+    return change
+
+
+def _metric_behind_a_table(document: Any, notes: list[str]) -> None:
+    params = _metric(document)["type_params"]
+    params["expr"] = "src." + params["expr"]
+
+
+def _cumulative_input(document: Any, notes: list[str]) -> None:
+    document["metrics"][0]["type"] = "cumulative"
+
+
 def _one_filter_of_two(document: Any, notes: list[str]) -> None:
     document["metrics"][0]["filter"] = WITHOUT
 
@@ -380,6 +429,15 @@ def _not_applied(document: Any, notes: list[str]) -> None:
     if _metric(document)["filter"] != WITHOUT:  # the export of the element with its predicate
         _metric(document)["filter"] = WITHOUT
         notes.append(NOTE)
+
+
+def _not_applied_with_the_note(note: str) -> Change:
+    def change(document: Any, notes: list[str]) -> None:
+        if _metric(document)["filter"] != WITHOUT:
+            _metric(document)["filter"] = WITHOUT
+            notes.append(note)
+
+    return change
 
 
 def _not_applied_with_another_filter(document: Any, notes: list[str]) -> None:
@@ -420,9 +478,21 @@ def _not_applied_with_another_measure(document: Any, notes: list[str]) -> None:
         (FILTERED, _template, reader.TEMPLATE_MARK),
         (FORMULA, _metric_that_is_not_there, reader.UNKNOWN_METRIC),
         (FORMULA, _column_in_the_formula, reader.UNKNOWN_METRIC),
+        (FORMULA, _inputs_named("number", "b"), "28"),
+        (FORMULA, _inputs_named("number", "b", quote='"'), "28"),
+        (NUMBER, _nothing, "5"),
+        (NUMBER, _inputs_named("number"), "5"),
+        (NUMBER, _zero_under_the_name_of_a_column(""), "0"),
+        (NUMBER, _zero_under_the_name_of_a_column('"'), "0"),
+        (NUMBER, _metric_behind_a_table, reader.UNKNOWN_METRIC),
         (FORMULA, _one_filter_of_two, reader.TWO_FILTERS),
         (NAMED, _dropped_with_no_note, "7"),
         (NAMED, _not_applied, "not applied"),
+        (NAMED, _not_applied_with_the_note(f"measure a: b\n{NOTE}"), "not applied"),
+        (NAMED, _not_applied_with_the_note(NOTE.replace("_named", "_named_2")), "7"),
+        (NAMED, _not_applied_with_the_note(NOTE.replace("sqlform_n", "x_sqlform_n")), "7"),
+        (NAMED, _not_applied_with_the_note(NOTE.replace(" is not", "\nis not")), "7"),
+        (NAMED, _not_applied_with_the_note(NOTE.replace("is not", "is\nnot")), "7"),
         (NAMED, _not_applied_with_another_filter, reader.ANOTHER_FILTER),
         (NAMED, _not_applied_with_another_measure, "not applied, gives 14"),
     ],
@@ -473,6 +543,13 @@ def test_what_the_check_of_ossie_sees(
     element: Element, change: Change, given: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert _given(element, "ossie", change, tmp_path, monkeypatch) == given
+
+
+def test_an_input_of_another_type_than_simple_is_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(AssertionError, match="cumulative"):
+        _given(FORMULA, "dbt", _cumulative_input, tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("target", ["dbt", "ossie"])

@@ -294,8 +294,8 @@ FORMULA = "none"  # the aggregation of a formula
 OWN = "sqlform_"  # starts each id that the test gives a measure or a concept
 
 _COLUMN = re.compile(r"[a-z][a-z0-9_]*")
-_TYPE = re.compile(r"INTEGER|TEXT|REAL|DOUBLE|DECIMAL(\([1-9][0-9]*(, ?[0-9]+)?\))?")
-_LITERAL = re.compile(r"NULL|'([^']|'')*'|[+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?")
+_TYPE = re.compile(r"INTEGER|TEXT|REAL|DOUBLE|DECIMAL(\( *[1-9][0-9]* *(, *[0-9]+ *)?\))?")
+_LITERAL = re.compile(r"(?i:NULL)|'([^']|'')*'|[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
 
 
 def rows_of(element: Element) -> str:

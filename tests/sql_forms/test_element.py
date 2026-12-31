@@ -3,6 +3,7 @@ silence, and ``exports.py`` sees the faults that ``reader.py`` names in the file
 entries here are the test's own; ``test_sql_forms.py`` alone reads the file of the set."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from ruamel.yaml import YAML
 
 from factmodel.export import Export, dbt, ossie
 from factmodel.model.loader import load_model
+from tests import engines
 from tests.sql_forms import exports, reader
 from tests.sql_forms.reader import Case, Check, Element, Exported, Mark, Outcomes
 
@@ -485,6 +487,7 @@ def _not_applied_with_another_measure(document: Any, notes: list[str]) -> None:
         (FORMULA, _column_in_the_formula, reader.UNKNOWN_METRIC),
         (FORMULA, _inputs_named("number", "b"), "28"),
         (FORMULA, _inputs_named("number", "b", quote='"'), "28"),
+        (replace(FORMULA, filters=("item.b > 2",)), _nothing, "23"),
         (FORMULA, _metric_behind_a_table, reader.UNKNOWN_METRIC),
         (FORMULA, _twice("metrics"), reader.ONE_NAME),
         (SUM, _twice("measures"), reader.ONE_NAME),
@@ -587,6 +590,14 @@ def test_a_formula_that_reads_the_rows(
     columns = tuple((name, "INTEGER") for name in names)
     element = Element(columns, (("1", "5", "5", "5", "5"),) * 2, "none", "MAX(item.a)")
     assert _given(element, "dbt", change, tmp_path, monkeypatch) == reader.UNKNOWN_METRIC
+
+
+def test_two_errors_of_a_formula_are_no_difference(monkeypatch: pytest.MonkeyPatch) -> None:
+    failed = [engines.Failed("22P02"), engines.Failed("22012")]
+    monkeypatch.setattr(engines, "run", lambda engine, sql: failed.pop(0))
+    found = exports._DbtText("SUM(a)", "x", {"x": "SUM(a)"}, None, None)
+    assert exports._run_dbt("duckdb", SUM, found) == engines.Failed("22P02")
+    assert not failed
 
 
 @pytest.mark.parametrize(

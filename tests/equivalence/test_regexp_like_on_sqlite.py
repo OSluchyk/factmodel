@@ -168,7 +168,7 @@ def test_an_escape_stays_with_its_call(sqlite: sqlite3.Connection) -> None:
     assert _same(_value(sqlite, query), 0)
 
 
-def test_a_long_chain_is_written_as_before() -> None:
+def test_a_long_chain_is_still_written() -> None:
     chain = "SELECT s" + " RLIKE a" * 900 + " AS v FROM t"
     assert compare.render(compare.bind(chain, {}), "sqlite").count("REGEXP") == 900
 

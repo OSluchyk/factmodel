@@ -113,10 +113,51 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
+# Operators that SQLite binds looser than ``||``. In the neutral dialect the first five bind
+# tighter, and the other four have the rank of ``||``.
+LOOSER_THAN_JOIN_ON_SQLITE = (
+    exp.Add,
+    exp.Sub,
+    exp.Mul,
+    exp.Div,
+    exp.Mod,
+    exp.BitwiseAnd,
+    exp.BitwiseOr,
+    exp.BitwiseLeftShift,
+    exp.BitwiseRightShift,
+)
+
+
+def _parenthesise_joined_operations(tree: exp.Expr) -> None:
+    """For SQLite, put parentheses around an operation that is an operand of a text join.
+
+    A text join is ``||`` or ``CONCAT``, which sqlglot writes as ``||`` for SQLite. The tree says
+    ``a || (b + 1)`` and sqlglot writes ``a || b + 1``, which SQLite reads as ``(a || b) + 1``.
+    ``CONCAT_WS``, for sqlglot a kind of ``CONCAT``, stays a function and needs none."""
+    for join in list(tree.find_all(exp.DPipe, exp.Concat)):
+        if isinstance(join, exp.ConcatWs):
+            continue
+        operands = (
+            join.expressions if isinstance(join, exp.Concat) else [join.this, join.expression]
+        )
+        if len(operands) < 2:  # CONCAT of one argument is written as the argument
+            continue
+        for operand in operands:
+            written = operand
+            while type(written) is exp.Concat and len(written.expressions) == 1:
+                written = written.expressions[0]
+            if isinstance(written, LOOSER_THAN_JOIN_ON_SQLITE):
+                # not exp.paren: it copies the operand, and a join inside it would be left out
+                paren = exp.Paren()
+                operand.replace(paren)
+                paren.set("this", operand)
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
     if dialect == "sqlite":
         tree = tree.copy()
         _cast_divided_to_real(tree)
+        _parenthesise_joined_operations(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

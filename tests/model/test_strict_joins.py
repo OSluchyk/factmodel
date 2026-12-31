@@ -18,7 +18,7 @@ from tests.equivalence.test_rows_that_meet_more_than_one import _entity, _link
 
 SEAT = ("id", "holder_id", "until", "kind")
 CARD = ("card_id", "holder_id", "issued", "fee")
-FIELDS = {("seat", f) for f in SEAT} | {("card", f) for f in CARD}
+FIELDS = {("seat", "5")} | {("seat", f) for f in SEAT} | {("card", f) for f in CARD}
 BY_HOLDER = "seat.holder_id = card.holder_id"
 TO_SEAT = "seat.holder_id = seat.id"
 
@@ -41,6 +41,7 @@ STRICT = [
     "seat.until > card.issued",
     f"{BY_HOLDER} AND seat.kind > 7.5 AND seat.until > .5 AND card.fee <> 'a.b' /* c.d */",
     f"{BY_HOLDER} AND seat.kind BETWEEN 1 AND 9 AND COALESCE(card.fee, card.issued) > 1e3",
+    f"{BY_HOLDER} AND seat.5 = 1 AND seat.kind>.5 AND card.fee IN (.5,.7)",
 ]
 NOT_STRICT = [
     f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > card.issued)",
@@ -84,6 +85,9 @@ NOT_STRICT = [
     f"{BY_HOLDER} AND seat.pct(90) > 1",
     f"{BY_HOLDER} AND tools.f(seat.until) = 1",
     f"{BY_HOLDER} AND CAST(seat.kind AS main.t) = 1",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > card.5(1))",
+    f"{BY_HOLDER} AND seat.5 = 1 AND (seat.until IS NULL OR seat.until > card.pct(90))",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{card.5: 1}}[seat.until] = 1)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{card.issued: 1}}[seat.until] = 1)",
     f"{BY_HOLDER} AND seat.until > card.issued (+)",
     # not read

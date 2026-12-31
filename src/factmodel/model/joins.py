@@ -7,7 +7,6 @@ For a self-reference the left operand of each top-level comparison is the source
 right operand the target row, as in the equality form.
 """
 
-import itertools
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -285,16 +284,7 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
         # a text of the equality form with a side that is no field (``LOWER(a.x)``) is read as SQL
         if not set(_expression(text, "join").columns) <= set(fields):
             return False
-        # each point is that of a column; in ``seat.pct(90)`` the parser sees none, and which end
-        # such a name reads is unknown
-        tokens = sqlglot.tokenize(text)
-        points = [
-            point
-            for point, after in itertools.pairwise(tokens)
-            if point.token_type == TokenType.DOT and after.token_type != TokenType.NUMBER  # ``.5``
-        ]
-        columns = _tree(text).find_all(exp.Column)  # the parser may give one column twice
-        if len(points) != len({col.args["table"].meta["start"] for col in columns}):
+        if _holds_another_name(text):
             return False
         split = parts(text, source, target)
     # a text that holds no SQL, and one in very many parentheses
@@ -305,6 +295,24 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
         return False
     operands = [*split.pairs, *((part.this, part.expression) for part in other)]
     return all(_is_field(left) and _is_field(right) for left, right in operands)
+
+
+def _holds_another_name(text: str) -> bool:
+    """Whether an expression holds a name with a point that is no column to the parser, as
+    ``seat.pct(90)`` or the key of a map: which end it reads is unknown. The point of a number
+    (``.5``) stands behind no name."""
+    tree, tokens = _tree(text), sqlglot.tokenize(text)
+    at = {token.start: i for i, token in enumerate(tokens)}
+    of_columns = {at[col.args["table"].meta["start"]] + 1 for col in tree.find_all(exp.Column)}
+    return tree.find(exp.Dot) is not None or any(
+        token.token_type == TokenType.DOT
+        and i not in of_columns
+        and not (
+            tokens[i + 1].token_type == TokenType.NUMBER
+            and re.search(r"[\s(\[,=<>+*/%|-]$", text[: token.start])
+        )
+        for i, token in enumerate(tokens)
+    )
 
 
 def _is_field(node: exp.Expr) -> bool:

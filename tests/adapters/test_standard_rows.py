@@ -182,3 +182,28 @@ def test_a_null_target_name_is_not_the_name_none(tmp_path: Path, table: str | No
     for schema in ("s", None):
         row.update({**null, "unique_constraint_schema": schema})
         assert read() == ([], ["o.fk"])
+
+
+def test_a_null_target_name_does_not_leave_the_key_to_another_row() -> None:
+    rows = {
+        "TABLE_CONSTRAINTS": [
+            _table("s1", "a", "fk", "FOREIGN KEY"),
+            _table("s2", "b", "fk", "FOREIGN KEY"),
+            _table("s2", "p", "p_pkey", "PRIMARY KEY"),
+        ],
+        "KEY_COLUMN_USAGE": [
+            _usage("s1", "a", "fk", "x", 1),
+            _usage("s2", "b", "fk", "p_id", 1),
+            _usage("s2", "p", "p_pkey", "id", None),
+        ],
+        "REFERENTIAL_CONSTRAINTS": [
+            {**_refers("s1", "fk", ""), "unique_constraint_name": None},
+            _refers("s2", "fk", "p_pkey"),
+        ],
+    }
+    # each schema has its own fk
+    assert _keys("a", rows) == []
+    assert _keys("b", rows) == [("fk", ["p_id"], "p", ["id"])]
+    # one name in one schema with a null and a target is a name with two targets
+    rows["REFERENTIAL_CONSTRAINTS"][0]["constraint_schema"] = "s2"
+    assert _keys("b", rows) == []

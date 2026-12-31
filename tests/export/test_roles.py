@@ -335,6 +335,7 @@ ID = "visit.person_id = person.person_id"
         (RULE, ID, True),
         (RULE, f"{ID} AND person.valid_to IS NULL", True),
         (RULE, f"person.valid_to IS NULL AND {ID}", True),
+        (RULE, f"{ID} AND person.valid_to IS NULL; -- now", True),
         ("person.valid_to IS NULL", f"{ID} AND person.valid_to IS NULL", True),
         (f"{RULE} /* open */", f"{ID} AND person.valid_to IS NULL /* now */", True),
         (f"{RULE} AND state <> 'XX'", f"{ID} AND person.valid_to IS NULL", True),

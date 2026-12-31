@@ -9,10 +9,13 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
+from factmodel.equivalence.comments import uncommented
+
 
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
-    """Parse neutral SQL and replace each table named by an entity id with its physical name."""
-    tree = sqlglot.parse_one(sql)
+    """Parse neutral SQL, without its comments, and replace each table named by an entity id with
+    its physical name."""
+    tree = sqlglot.parse_one(uncommented(sql))
     for table in tree.find_all(exp.Table):
         entity = table.name
         physical = tables.get(entity)
@@ -113,6 +116,39 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
+def _parenthesise(node: exp.Expr) -> None:
+    """Put parentheses around a node inside a tree, unless it has them. The node itself moves and
+    not a copy, so what a caller has found inside it is still in the tree."""
+    if node.parent is None or isinstance(node, exp.Paren) or isinstance(node.parent, exp.Paren):
+        return
+    paren = exp.Paren()
+    node.replace(paren)
+    paren.set("this", node)
+
+
+def _parenthesise_matches(tree: exp.Expr) -> None:
+    """For SQLite, keep a ``REGEXP_LIKE`` and each of its arguments one operand.
+
+    sqlglot writes the call as ``x REGEXP p``. SQLite gives REGEXP the rank of ``=``, read from the
+    left, and binds ``||``, arithmetic and ``<`` tighter. What sqlglot writes around the call or in
+    an argument is not looked at: some functions, such as ``CONCAT`` and ``GREATEST``, become an
+    operator or their one argument there. An ESCAPE belongs to its operator and stays with the call.
+    A NOT right before the call gets parentheses too: ``x NOT RLIKE p`` is one operand, and sqlglot
+    writes it as ``NOT x REGEXP p``. A call that is the first argument of another needs none: SQLite
+    reads such a chain as the tree is, and a long one with parentheses is too deep for sqlglot."""
+    for call in list(tree.find_all(exp.RegexpLike)):
+        for argument in (call.this, call.expression):
+            if not isinstance(argument, exp.Column | exp.Literal | exp.RegexpLike):
+                _parenthesise(argument)
+        if isinstance(call.parent, exp.RegexpLike) and call.arg_key == "this":
+            continue
+        operand = call.parent if isinstance(call.parent, exp.Escape) else call
+        _parenthesise(operand)
+        outer = operand.parent.parent if operand.parent else None
+        if isinstance(outer, exp.Not):
+            _parenthesise(outer)
+
+
 def _replace_every_match(tree: exp.Expr) -> None:
     """For PostgreSQL, write the occurrence 0 in a ``REGEXP_REPLACE`` that has only a position.
 
@@ -127,6 +163,7 @@ def render(tree: exp.Expr, dialect: str) -> str:
     if dialect == "sqlite":
         tree = tree.copy()
         _cast_divided_to_real(tree)
+        _parenthesise_matches(tree)
     elif dialect == "postgres":
         tree = tree.copy()
         _replace_every_match(tree)
@@ -142,8 +179,8 @@ def _sorted_conjuncts(node: exp.Expr) -> exp.Expr:
 
 def normalise(sql: str) -> str:
     """The predicate-level form of a query: lower-case identifiers, no quoting, conjunctions
-    sorted, literals kept. Two queries with the same form ask the same thing."""
-    tree = sqlglot.parse_one(sql)
+    sorted, literals kept, no comment. Two queries with the same form ask the same thing."""
+    tree = sqlglot.parse_one(uncommented(sql))
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)

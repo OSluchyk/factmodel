@@ -32,6 +32,27 @@ ACCEPTED = Path("equivalence") / "accepted.json"
 OUTCOMES = ("pass", "fail", "error", "empty")
 NOT_TOLD = "the run could not tell whether the reference read a row"
 EXPECTED_EMPTY = "the item expects an empty answer and the reference read a row"
+# the counts the script prints for an item: the rows of each side and, where it compares the rows
+# of ``same_rows``, the distinct rows of each side the other does not hold the same number of
+# times. A script written before those two counted distinct rows only, under OLD_COUNTS.
+ROW_COUNTS = ("consumer_rows", "reference_rows")
+UNMATCHED = ("consumer_unmatched", "reference_unmatched")
+# on an engine of ``compare.OTHER_TYPES``: the rows that hold a value the script does not compare
+UNTOLD = "untold_rows"
+OLD_COUNTS = ("only_consumer", "only_reference")
+OLD_SCRIPT = (
+    "an older script made this result and did not count repeated rows; "
+    "write the script again with fact equivalence script and run it"
+)
+NOT_COMPARED = (
+    "the script cannot tell whether the rows are the same: the SQL of the {} does not say how "
+    "many columns it returns (such as SELECT *, or UNNEST of a struct or of a column)"
+)
+OTHER_TYPE = (
+    "the script cannot tell whether the rows are the same: they hold a value that is no plain "
+    "number, text or date (a list, a struct, json, an interval, a UUID, a binary value); "
+    "run the item with fact equivalence run --source"
+)
 PROVING_MODES = ("same_rows", "same_predicate")  # D-021: equal counts do not prove answers
 DEFAULT_THRESHOLD = 0.9
 
@@ -801,7 +822,18 @@ def _measured_read(
     return None
 
 
-def _measured(fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | None) -> ItemResult:
+def _asks_values(item: CorpusItem, s: Setup, dialect: str) -> bool:
+    """Whether the script asks for the count of values of this reference: where it does not, it
+    says of no item with it whether the reference read a row."""
+    try:
+        return compare.value_query(compare.bind(item.reference, s.tables), dialect) is not None
+    except Exception:  # SQL sqlglot cannot parse
+        return False
+
+
+def _measured(
+    fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | None, dialect: str
+) -> ItemResult:
     if item.mode == "same_predicate":
         sql = _compile(fn, item, s.layer)
         try:
@@ -810,17 +842,52 @@ def _measured(fn: Compile, item: CorpusItem, s: Setup, row: dict[str, Any] | Non
             return ItemResult(item.id, item.mode, "error", "SQL does not parse")
         return ItemResult(item.id, item.mode, "pass" if same else "fail", "predicate")
     m = (row or {}).get("measurement")
-    keys = ["consumer_rows", "reference_rows"]
-    if item.mode == "same_rows":
-        keys += ["only_consumer", "only_reference"]
-    if not isinstance(m, dict) or not all(_count(m.get(k)) for k in keys):
+    if not isinstance(m, dict) or not all(_count(m.get(k)) for k in ROW_COUNTS):
         return ItemResult(item.id, item.mode, "error", _no_result(fn, item, s))
-    counts = Counter({k: int(m[k]) for k in keys})
-    same = counts["consumer_rows"] == counts["reference_rows"]
+    mine, theirs = (int(m[k]) for k in ROW_COUNTS)
+    same = mine == theirs
     if item.mode == "same_rows":
-        same = same and counts["only_consumer"] == 0 and counts["only_reference"] == 0
-    detail = f"{counts['consumer_rows']} vs {counts['reference_rows']} rows"
+        held = tuple(k for k in (*OLD_COUNTS, *UNMATCHED, UNTOLD) if k in m)
+        whole = all(_count(m[k]) for k in held)
+        if whole and held == OLD_COUNTS:
+            return ItemResult(item.id, item.mode, "error", OLD_SCRIPT)
+        widths = _widths(fn, item, s, dialect)
+        if widths is None:
+            return ItemResult(item.id, item.mode, "error", _no_result(fn, item, s))
+        compared = None not in widths and widths[0] == widths[1]
+        printed: tuple[str, ...] = UNMATCHED if compared else ()
+        if compared and compare.engine(dialect) in compare.OTHER_TYPES:
+            printed = (*UNMATCHED, UNTOLD)
+        if not whole or held != printed:  # not a line the script prints
+            return ItemResult(item.id, item.mode, "error", "no result")
+        if compared:
+            if same and int(m.get(UNTOLD, 0)) > 0:
+                return ItemResult(item.id, item.mode, "error", OTHER_TYPE)
+            same = same and all(int(m[k]) == 0 for k in UNMATCHED)
+        elif same and mine > 0:  # no rows are the same rows, whatever their columns
+            if None in widths:
+                sides = zip(("consumer", "reference"), widths, strict=True)
+                unknown = " and of the ".join(side for side, width in sides if width is None)
+                return ItemResult(item.id, item.mode, "error", NOT_COMPARED.format(unknown))
+            same = False
+    detail = f"{mine} vs {theirs} rows"
     return ItemResult(item.id, item.mode, "pass" if same else "fail", detail)
+
+
+def _widths(
+    fn: Compile, item: CorpusItem, s: Setup, dialect: str
+) -> tuple[int | None, int | None] | None:
+    """The number of columns of the consumer's SQL and of the reference, as the script read
+    them; None when there is no SQL that parses."""
+    try:
+        sql = _compile(fn, item, s.layer)
+        if sql is None:
+            return None
+        sides = (compare.bind(q, s.tables) for q in (sql, item.reference))
+        mine, theirs = (compare.width(side, dialect) for side in sides)
+        return mine, theirs
+    except Exception:  # SQL sqlglot cannot parse
+        return None
 
 
 def _no_result(fn: Compile, item: CorpusItem, s: Setup) -> str:
@@ -1158,7 +1225,8 @@ def script(
     root: Path, model: Model, layer_id: str, dialect: str, corpus: Path | None = None
 ) -> str:
     """A shell script that runs both sides of every executable item on a live engine and prints
-    counts only: rows on each side and rows only one side has (EXCEPT, so duplicates collapse)."""
+    counts only: the rows on each side and, for ``same_rows``, the distinct rows of each side that
+    the other does not hold the same number of times."""
     s = setup(root, model, layer_id, corpus)
     fn = load_compile(root, s.consumer)
     default = vocabulary.text_map("dialect_runner").get(dialect)
@@ -1168,7 +1236,8 @@ def script(
         if default
         else 'RUN_SQL="${RUN_SQL:?set RUN_SQL to a command that prints one JSON object per query}"'
     )
-    stamp = json.dumps({"fingerprint": prints.fingerprint(root, model, layer_id, s.corpus)})
+    held = {"fingerprint": prints.fingerprint(root, model, layer_id, s.corpus)}
+    stamp = json.dumps(held | {"dialect": dialect})
     lines = [
         "#!/usr/bin/env bash",
         "# generated by fact equivalence script - do not edit",
@@ -1196,7 +1265,6 @@ def script(
         "  fi",
         "}",
     ]
-    keys = ["consumer_rows", "reference_rows", "only_consumer", "only_reference"]
 
     def quote(query: str, names: list[str]) -> str:
         if strategy is not None:
@@ -1206,13 +1274,18 @@ def script(
     for item in s.items:
         parsed = True
         try:
-            values = compare.value_query(compare.bind(item.reference, s.tables))
+            values = compare.value_query(compare.bind(item.reference, s.tables), dialect)
         except Exception:  # SQL sqlglot cannot parse
             parsed = False
             lines.append(f"# {item.id}: the reference does not parse")
         else:
-            counted = quote(compare.render(values, dialect), ["reference_values"])
-            lines.append(f"run_reference {item.id} {counted}")
+            if values is None:
+                lines.append(
+                    f"# {item.id}: a COUNT beside * or the like does not say if a row was read"
+                )
+            else:
+                counted = quote(compare.render(values, dialect), ["reference_values"])
+                lines.append(f"run_reference {item.id} {counted}")
         if item.mode == "same_predicate":
             continue
         sql = _compile(fn, item, s.layer)
@@ -1222,16 +1295,17 @@ def script(
         if not parsed:
             continue  # said above; fact equivalence run --results reads the item as an error
         try:
-            query = compare.render(
-                compare.count_query(
-                    compare.bind(sql, s.tables), compare.bind(item.reference, s.tables)
-                ),
+            counts = compare.count_query(
+                compare.bind(sql, s.tables),
+                compare.bind(item.reference, s.tables),
+                item.mode,
                 dialect,
             )
+            query = quote(compare.render(counts, dialect), counts.named_selects)
         except Exception:  # SQL sqlglot cannot parse
             lines.append(f"# {item.id}: the consumer's SQL does not parse")
             continue
-        lines.append(f"run_item {item.id} {quote(query, keys)}")
+        lines.append(f"run_item {item.id} {query}")
     return "\n".join(lines) + "\n"
 
 
@@ -1296,15 +1370,28 @@ def from_results(
             f"{results.name} was made by a script written from other files ({', '.join(parts)}); "
             f"{again}"
         )
+    # the counts are those of the dialect the script was written for, whatever source is named
+    written_for = first.get("dialect")
+    written_for = written_for if isinstance(written_for, str) else dialect
     measured = {r["item"]: r for r in rows if isinstance(r, dict) and "item" in r}
     values = {r["reference"]: r for r in rows if isinstance(r, dict) and "reference" in r}
     result = _result(s, source, dialect, ran_on)
     traced = {i.id: tracing.trace(i.reference, s.layer, model) for i in s.items}
     for item in s.items:
-        found = _unsound(item, traced[item.id]) or _measured(fn, item, s, measured.get(item.id))
+        found = _unsound(item, traced[item.id]) or _measured(
+            fn, item, s, measured.get(item.id), written_for
+        )
         read = _measured_read(item, measured.get(item.id), values.get(item.id))
         found = replace(found, reference_read=read)
-        result.items.append(_explained(item, _judged(item, found)))
+        judged = _judged(item, found)
+        # The output does not say whether the reference of a fail read a row. An item marked as
+        # empty is an error if it did, and where the script asks for no count of values it says it
+        # of no item. The output of an older script, which names no dialect, is read as it was.
+        unsaid = item.mode in COMPARING_MODES and judged.outcome == "fail" and read is None
+        unsaid = unsaid and "dialect" in first
+        if unsaid and (item.expect == EMPTY or not _asks_values(item, s, written_for)):
+            judged = replace(judged, outcome="error", detail=NOT_TOLD)
+        result.items.append(_explained(item, judged))
     result.regressions = regressions(root, result)
     _cover(result, s, fn, model, traced)
     result.fingerprint = current

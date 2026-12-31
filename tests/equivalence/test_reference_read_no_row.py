@@ -135,9 +135,9 @@ VALUES = [
     # a COUNT the check does not see as one: its 0 over no row is taken as a value
     ("SELECT COUNT(*) + 0 AS n FROM t WHERE a > 100", 1),
     ("SELECT COUNT(*) FROM t WHERE a > 100 UNION ALL SELECT COUNT(*) FROM t WHERE a > 200", 1),
-    # a reference that selects * gives no number of columns: every row is counted
+    # a reference that selects * does not say how many columns it returns: NULL alone is no value
     ("SELECT * FROM t WHERE a > 100", 0),
-    ("SELECT * FROM (SELECT SUM(a) AS value FROM t WHERE a > 100) AS s", 1),
+    ("SELECT * FROM (SELECT SUM(a) AS value FROM t WHERE a > 100) AS s", 0),
 ]
 
 
@@ -165,7 +165,9 @@ def _values(url: str, dialect: str, sql: str) -> tuple[int, bool]:
     engine = create_engine(url)
     try:
         with engine.connect() as conn:
-            query = compare.render(compare.value_query(tree), dialect)
+            asked = compare.value_query(tree, dialect)
+            assert asked is not None
+            query = compare.render(asked, dialect)
             counted = int(conn.execute(text(query)).scalar_one())
             rows = [tuple(r) for r in conn.execute(text(compare.render(tree, dialect)))]
             return counted, compare.holds_a_value(rows, compare.count_columns(tree))
@@ -181,8 +183,7 @@ def test_the_count_of_rows_that_hold_a_value_on_sqlite(
     _table(url)
     counted, local = _values(url, "sqlite", sql)
     assert counted == expected
-    if "SELECT *" not in sql:
-        assert local is (counted > 0)
+    assert local is (counted > 0)
 
 
 @needs_duckdb

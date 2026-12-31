@@ -903,13 +903,20 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "`same_rows` takes two numbers of size 1 or more as the same to six decimal places, "
         "smaller ones to 7 significant digits, one below 1e-12 as 0, and NaN as NaN (D-030). A "
         "column one side returns as floats is compared as floats, so 9007199254740993 beside the "
-        "`DOUBLE` 9007199254740992 passes. The script the owner runs compares in the engine, with "
-        "`EXCEPT`.",
+        "`DOUBLE` 9007199254740992 passes. The script the owner runs compares in the engine: it "
+        "groups the rows with the number of times each occurs and compares the groups with "
+        "`EXCEPT`. Where the SQL of a side does not say how many columns it returns (`SELECT *`) "
+        "and the row counts do not decide, the item is an `error`. So is "
+        "an item with equal numbers of rows and of columns whose rows hold a value that is no "
+        "plain number, text or date (a list, JSON, an interval, a UUID, a binary value).",
         "Read the numbers of an item where a small difference matters.",
     ): [
         f"{HERE}::test_numbers_the_rule_calls_the_same_pass",
         f"{HERE}::test_a_float_that_cannot_hold_the_number_beside_it_passes",
         "equivalence/test_small_numbers.py::test_which_numbers_are_the_same",
+        "equivalence/test_script_counts_occurrences.py::"
+        "test_the_script_gives_the_outcomes_of_a_local_run",
+        "equivalence/test_script_counts_occurrences.py::test_a_value_of_another_type_is_not_told",
     ],
     (
         "That `fact status` reads every part of a layer.",

@@ -1556,6 +1556,8 @@ def test_a_dialect_with_settings_is_compared_as_its_engine(
         "half-whole": ("same_rows", half, "SELECT 1 AS x", "fail"),
         "bad-cast": ("same_count", REJECTED[dialect]["later"], ONE, "error"),
     }
+    if dialect != "sqlite":  # NULL inside JSON is no value
+        items["json-null"] = ("same_count", ONE, "SELECT CAST('null' AS JSON) AS x", "empty")
     if dialect == "postgres":  # the type is not one of PostgreSQL
         del items["half"], items["half-whole"]
     url = _engine(tmp_path, dialect)

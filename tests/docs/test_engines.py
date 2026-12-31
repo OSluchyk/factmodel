@@ -1124,6 +1124,8 @@ def test_only_one_statement_is_run(sql: str) -> None:
         "SET LOCAL a.b = 1",
         "SET CONSTRAINTS ALL DEFERRED",
         "PREPARE TRANSACTION 'a'",
+        "LOCK TABLE a",
+        "CREATE TEMP TABLE a (i INTEGER) ON COMMIT DELETE ROWS",
     ],
 )
 def test_no_page_leaves_the_transaction_of_postgresql(sql: str) -> None:
@@ -1147,6 +1149,14 @@ def test_a_semicolon_inside_a_statement_does_not_end_it() -> None:
     assert engines.statements(engines.SQLITE, text) == [*setup, last]
     assert engines.statements(engines.SQLITE, f"{text};\n") == [*setup, last]
     assert engines.write(_run(engines.SQLITE, last, setup)) == "9"
+    # a trigger of the other two has no END, so what follows is a statement of its own
+    trigger = "CREATE TRIGGER t AFTER INSERT ON visits FOR EACH ROW EXECUTE FUNCTION f()"
+    for engine in (engines.POSTGRES, engines.DUCKDB):
+        assert engines.statements(engine, f"{trigger};\nEND;\nSELECT 1") == [
+            trigger,
+            "END",
+            "SELECT 1",
+        ]
     body = "DO $$ BEGIN\n  NULL;\nEND $$"
     assert engines.statements(engines.POSTGRES, f"{body};\nSELECT 1") == [body, "SELECT 1"]
 
@@ -1370,6 +1380,8 @@ def test_the_words_of_a_row_can_hold_a_bar_or_a_number(words: str) -> None:
         ("CREATE TABLE t3 (a INTEGER PRIMARY KEY) WITHOUT ROWID", "no rows"),
         ("REPLACE INTO visits VALUES (7, 'x') RETURNING visits", "7"),
         ("CREATE TEMP VIEW t3 AS SELECT 1", "no rows"),
+        ("CREATE VIRTUAL TABLE t3 USING fts5 (a)", "no rows"),
+        ("WITH merge AS (SELECT 7 AS n), b (n) AS (SELECT 8) SELECT n FROM merge", "7"),
         ("UPDATE OR IGNORE visits SET visits = 1", "no rows"),
         ("WITH a (n) AS (VALUES (7)) VALUES (1), (2)", "1\n2"),
     ],
@@ -1413,6 +1425,9 @@ def test_a_constraint_that_waits_for_the_commit_is_checked(engine: str) -> None:
     assert engines.run(engine, DEFERRED[-1], [*before, *DEFERRED[:-1]]) == engines.Failed(code)
     with pytest.raises(engines.SetupFailed, match="INSERT"):
         engines.run(engine, "SELECT 1", [*before, *DEFERRED])
+    if engine == engines.POSTGRES:
+        later = "DO $$ BEGIN SET CONSTRAINTS ALL DEFERRED; END $$"
+        assert engines.run(engine, DEFERRED[-1], [*DEFERRED[:-1], later]) == engines.Failed(code)
 
 
 OPEN = {  # a transaction that the setup leaves open, and that cannot be committed

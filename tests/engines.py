@@ -26,6 +26,7 @@ import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +89,7 @@ BEFORE_TABLE |= {"RECURSIVE", "MATERIALIZED", "VIRTUAL", "FOREIGN"}
 # On PostgreSQL every statement of a page runs in one transaction, which is taken back, so none
 # may end it, and none may do what it does only inside a transaction.
 TRANSACTION = {"BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE"}
+TRANSACTION |= {"LOCK", "DECLARE"}
 IN_TRANSACTION = {("PREPARE", "TRANSACTION"), ("SET", "TRANSACTION"), ("SET", "CONSTRAINTS")}
 
 
@@ -100,7 +102,7 @@ def statements(engine: str, text: str) -> list[str]:
         return [text]
     found, first, start = [], 0, 0
     for at, token in enumerate(tokens):
-        if token.token_type != TokenType.SEMICOLON or _in_trigger(tokens[first:at]):
+        if token.token_type != TokenType.SEMICOLON or _in_trigger(engine, tokens[first:at]):
             continue
         if text[token.end + 1 :].split("\n")[0].strip():
             continue
@@ -109,9 +111,10 @@ def statements(engine: str, text: str) -> list[str]:
     return [*found, *filter(None, [text[start:].strip()])]
 
 
-def _in_trigger(tokens: Sequence[Token]) -> bool:
-    """Whether the tokens are a trigger of SQLite that has not come to its END."""
-    if _start(tokens)[:2] != ["CREATE", "TRIGGER"]:
+def _in_trigger(engine: str, tokens: Sequence[Token]) -> bool:
+    """Whether the tokens are a trigger of SQLite that has not come to its END. One of PostgreSQL
+    or DuckDB holds no ``;``."""
+    if engine != SQLITE or _start(tokens)[:2] != ["CREATE", "TRIGGER"]:
         return False
     ends = [token.token_type == TokenType.SEMICOLON for token in tokens[-2:]]
     return not (tokens[-1].text.upper() == "END" and ends[0])
@@ -128,13 +131,14 @@ def one_statement(engine: str, sql: str) -> None:
     if not tokens or any(token.comments for token in tokens):
         raise NotOneStatement(f"no statement, or a comment: {sql}")
     ends = [i for i, token in enumerate(tokens) if token.token_type == TokenType.SEMICOLON]
-    if any(not _in_trigger(tokens[:i]) for i in ends):
+    if any(not _in_trigger(engine, tokens[:i]) for i in ends):
         raise NotOneStatement(f"not one statement: {sql}")
     words = " ".join(token.text.upper() for token in tokens[:2]).split()[:2]
     if engine == POSTGRES and (
         words[0] in TRANSACTION
         or tuple(words) in IN_TRANSACTION
         or (words[0] == "SET" and words[-1] == "LOCAL")
+        or ("ON", "COMMIT") in pairwise(token.text.upper() for token in tokens)
     ):
         raise NotOneStatement(f"a page is one transaction on PostgreSQL: {sql}")
 
@@ -152,10 +156,11 @@ def is_known(engine: str, sql: str) -> bool:
     kinds = ("SELECT", "VALUES", "TABLE", "(", "INSERT", "UPDATE", "DELETE")
     if first == "WITH":  # the statement stands after the queries in parentheses
         depth = 0
-        for token in tokens:
+        for before, token in pairwise(tokens):
             depth += {"(": 1, ")": -1}.get(token.text, 0) if not _is_quoted(token) else 0
             word = token.text.upper()
-            if depth == 0 and not _is_quoted(token) and word in (*kinds, "REPLACE", "MERGE"):
+            is_name = _is_quoted(token) or before.text.upper() in ("WITH", "RECURSIVE", ",")
+            if depth == 0 and not is_name and word in (*kinds, "REPLACE", "MERGE"):
                 return word != "MERGE"
         return True  # a query in parentheses
     return first in kinds or tokens[0].text.upper() == "REPLACE"
@@ -205,13 +210,11 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
     else:
         assert engine == POSTGRES and PG_DSN, f"{engine}: no engine, or FACT_PG_DSN is not set"
         connection = psycopg.connect(PG_DSN)
-        # each statement is checked as if it were committed, as in a statement run alone
-        connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
     statement = ""
     try:
         for statement in setup:
             cursor = connection.execute(statement)
-            if engine == POSTGRES:
+            if engine == POSTGRES:  # a constraint does not wait for a commit that never comes
                 connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
             else:  # SQLite and DuckDB can fail on a later row, when it is read
                 cursor.fetchall()

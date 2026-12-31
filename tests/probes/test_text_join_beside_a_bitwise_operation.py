@@ -49,6 +49,8 @@ OPERAND = {
     "first of || in a concat": "CONCAT(item.a, item.n & 3 || item.a) = target.c",
     "concat of one argument": "item.a || CONCAT(item.n & 3) = target.c",
     "right of the equality": "target.c = CONCAT(item.a, item.n & 3)",
+    "number before a concat": "item.n || CONCAT(item.n & 3, item.a) = CONCAT('2', target.c)",
+    "in a regular expression": "REGEXP_LIKE(target.c, CONCAT('^', item.a, item.n & 3, '$'))",
     "beside a range": "CONCAT(item.a, item.n & 3) = target.c AND item.m >= target.id",
     "on the target side": "CONCAT(target.c, target.id & 3) = CONCAT(item.a, item.n)",
 }
@@ -83,6 +85,10 @@ AFTER = {
     "on the target side": (
         "target.c || target.id & 3 = CONCAT(item.a, item.n)",
         "(target.c || target.id) & 3 = (item.a || item.n)",
+    ),
+    "two numbers in a concat": (
+        "CONCAT(item.a, item.n & 3, item.m & item.a || item.n) = target.c",
+        "item.a || (item.n & 3) || ((item.m & item.a) || item.n) = target.c",
     ),
     # the argument of the CONCAT and the CONCAT itself both need them
     "a concat with a bitwise argument": (
@@ -234,8 +240,8 @@ def test_a_bitwise_operand_of_a_text_join_is_one_operand(
 ) -> None:
     probes = _probes(OPERAND[case], stored)
     assert _counted(engine, probes[MATCH]) == ONE
-    fan = {"beside a range": FROM_SOURCE, "on the target side": KEYS}.get(case, KEYS)
-    assert _counted(engine, probes[FAN]) == fan
+    from_source = case in ("beside a range", "in a regular expression")
+    assert _counted(engine, probes[FAN]) == (FROM_SOURCE if from_source else KEYS)
 
 
 @pytest.mark.parametrize("stored", STORED)
@@ -248,7 +254,8 @@ def test_a_bitwise_operator_after_a_text_join_is_refused(
     assert isinstance(refused, str)
     assert refused == _counted(engine, written[MATCH])
     fan = _counted(engine, probes[FAN])
-    assert isinstance(fan, str) if case in FAN_OUT_FAILS else fan == KEYS
+    assert fan == (_counted(engine, written[FAN]) if case in FAN_OUT_FAILS else KEYS)
+    assert isinstance(fan, str) == (case in FAN_OUT_FAILS)
 
 
 @pytest.mark.parametrize("stored", STORED)
@@ -259,6 +266,22 @@ def test_every_other_form_keeps_its_text(engine: tuple[str, Run], case: str, sto
     assert text in probe.sql
     got = _counted(engine, probe)
     assert isinstance(got, str) if counts is None else got == counts
+
+
+@pytest.mark.parametrize(
+    ("stored", "text"),
+    [
+        ("postgres", '"s"."a" || "s"."n" # 3 = "t"."c"'),
+        ("duckdb", 'XOR("s"."a" || "s"."n", 3) = "t"."c"'),
+    ],
+)
+def test_xor_after_a_text_join_keeps_its_text(
+    engine: tuple[str, Run], stored: str, text: str
+) -> None:
+    """Both engines refuse it already: DuckDB has no such operator and gets a function."""
+    probe = _probes("item.a || item.n ^ 3 = target.c", stored)[MATCH]
+    assert text in probe.sql
+    assert isinstance(_counted(engine, probe), str)
 
 
 @pytest.mark.parametrize(

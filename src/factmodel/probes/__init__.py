@@ -142,15 +142,13 @@ def _expression_queries(
     return match, build.fan_out_on(target.physical_name, target_keys, target_filters)
 
 
+# DuckDB binds these tighter than ``||``; it has no ``^`` and gets the function XOR
 _BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift)
 _BITS = (*_BITWISE, exp.BitwiseXor)
-_ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod, exp.Collate)
-# an operator that takes a text join apart when the join stands in it with no parentheses
-_TIGHT = (*_BITS, *_ARITHMETIC, exp.Neg, exp.BitwiseNot)
 
 
 def _is_concat(node: exp.Expr | None) -> bool:
-    return type(node) is exp.Concat  # CONCAT_WS is a subclass, and is written as a function
+    return type(node) is exp.Concat  # not CONCAT_WS, which is a subclass
 
 
 def _is_text_join(node: exp.Expr | None) -> bool:
@@ -168,17 +166,34 @@ def _outer(node: exp.Expr) -> exp.Expr:
     return node
 
 
+def _is_first(node: exp.Expr) -> bool:
+    """Whether the node is the first operand of the text join or the operator it stands in."""
+    parent = _outer(node).parent
+    if parent is None or isinstance(parent, exp.Neg | exp.BitwiseNot):
+        return False
+    first = parent.expressions[0] if _is_concat(parent) else parent.this
+    return _outer(node) is first
+
+
+def _in_an_operator(node: exp.Expr) -> bool:
+    """Whether the node stands in an operator that can bind tighter than ``||``: not in a
+    comparison, a logical operation, a parenthesis or the argument of a function. ``REGEXP_LIKE``
+    is a function that PostgreSQL writes as an operator."""
+    parent = _outer(node).parent
+    if isinstance(parent, exp.Paren | exp.Not | exp.Connector | exp.DPipe):
+        return False
+    if isinstance(parent, exp.Predicate) and not isinstance(parent, exp.Func):
+        return False
+    return isinstance(parent, exp.Binary | exp.Unary | exp.Bracket | exp.AtTimeZone)
+
+
 def _follows(node: exp.Expr) -> bool:
     """Whether an operand or a sign stands before the node with no parenthesis, comma or
     comparison between them."""
-    node = _outer(node)
-    parent = node.parent
-    if isinstance(parent, exp.Neg | exp.BitwiseNot):
-        return True
-    if parent is None or not (_is_text_join(parent) or isinstance(parent, _TIGHT)):
+    parent = _outer(node).parent
+    if not _is_text_join(parent) and (not _in_an_operator(node) or isinstance(parent, exp.Func)):
         return False
-    first = parent.expressions[0] if _is_concat(parent) else parent.this
-    return node is not first or _follows(parent)
+    return not _is_first(node) or (parent is not None and _follows(parent))
 
 
 @lru_cache
@@ -187,41 +202,49 @@ def _writes_concat_as_operator(dialect: str) -> bool:
 
 
 def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
-    """The query of a neutral text, with the parentheses that keep a text join (``||`` or
-    ``CONCAT``) and a bitwise operation beside it apart, for a dialect in which ``CONCAT`` is
-    written as ``||``.
+    """The query of a neutral text, with the parentheses of its neutral reading when it holds
+    one of two forms that lose it without them, for a dialect that writes ``CONCAT`` as ``||``:
 
-    The neutral dialect reads ``||`` and the bitwise operators from the left, and an argument of
-    ``CONCAT`` is one operand. An engine that reads the operators from the left too (PostgreSQL)
-    takes a bitwise argument apart; one that binds a bitwise operator tighter than ``||``
-    (DuckDB) takes the text join before one apart. A query with neither form is returned as it
-    is, so its text and its fingerprint stay. A text already in the dialect of the engine (a
-    current-row rule) must not come here: its order is the engine's.
+    - a bitwise operation that is an operand of a text join (``||`` or ``CONCAT``) and does not
+      begin it, ``CONCAT(a, b & c)``: PostgreSQL reads the operators from the left and takes it
+      apart;
+    - ``&``, ``|``, ``<<`` or ``>>`` whose left operand is a text join, ``a || b & c``: DuckDB
+      binds them tighter than ``||`` and takes the text join apart.
+
+    Any other query is returned as it is, so its text and its fingerprint stay, also where
+    ``CONCAT`` stands in another operator (``n + CONCAT(a, b)``) and its text has another reading.
+    A text already in the dialect of the engine (a current-row rule) must not come here: its
+    order is the engine's.
     """
     if not _writes_concat_as_operator(dialect):
         return query
-    query = query.copy()
-    # a bitwise operation in a text join, and a text join in an operator
-    operands = [
-        node
-        for node in query.find_all(exp.DPipe, exp.Concat, *_BITS)
-        if (_is_text_join(node) and isinstance(_outer(node).parent, _TIGHT))
-        or (isinstance(node, _BITS) and _is_text_join(_outer(node).parent))
-        # a CONCAT of one argument is written as the argument, with nothing around it
-        or (isinstance(node.parent, exp.Concat) and isinstance(_outer(node).parent, _TIGHT))
-    ]
 
-    def split(node: exp.Expr) -> bool:
+    def loses_its_reading(node: exp.Expr) -> bool:
         outer = _outer(node)
         if isinstance(node, _BITS):
             return _is_text_join(outer.parent) and _follows(node)
-        return isinstance(outer.parent, _BITWISE) and outer is outer.parent.this
+        return _is_text_join(node) and isinstance(outer.parent, _BITWISE) and _is_first(node)
 
-    if any(split(node) for node in operands):
-        for node in operands:
-            paren = exp.Paren()
-            node.replace(paren)
-            paren.set("this", node)
+    query = query.copy()
+    nodes = list(query.find_all(exp.DPipe, exp.Concat, *_BITS))
+    if not any(loses_its_reading(node) for node in nodes):
+        return query
+    operands = []
+    for node in nodes:
+        in_a_text_join = _is_text_join(_outer(node).parent)
+        if isinstance(node, _BITS):
+            # a CONCAT of one argument is written as the argument, with nothing around it
+            wanted = in_a_text_join or _outer(node) is not node
+        else:
+            wanted = _is_text_join(node) and (
+                not _is_first(node) if in_a_text_join else _in_an_operator(node)
+            )
+        if wanted:
+            operands.append(node)
+    for node in operands:
+        paren = exp.Paren()
+        node.replace(paren)
+        paren.set("this", node)
     return query
 
 

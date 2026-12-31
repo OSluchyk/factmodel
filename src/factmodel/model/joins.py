@@ -10,12 +10,10 @@ right operand the target row, as in the equality form.
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, ClassVar
 
 import sqlglot
-from sqlglot import Dialect, TokenType, exp
+from sqlglot import Dialect, Token, TokenType, exp
 from sqlglot.errors import ParseError, TokenError
-from sqlglot.parsers.base import BaseParser
 
 from factmodel.model.same_code import joins_a_code_to_itself
 
@@ -26,53 +24,21 @@ _MORE = re.compile(r"['\"();]|(?<!\S)[-+]?\d+\.\d+(e[-+]?\d+)?(?!\S)", re.IGNORE
 # a side that is one field with a number in its name, such as pct(90)
 _NUMBERED = re.compile(r"(?<!\S)\w+\.\w+\(\d+\)(?!\S)")
 
-# ->, ->>, #>, #>> and ?, each with what sqlglot makes of its two sides
-_ARROWS: dict[TokenType, Any] = {
-    token: BaseParser.COLUMN_OPERATORS[token]
-    for token in (
-        *(TokenType.ARROW, TokenType.DARROW, TokenType.HASH_ARROW, TokenType.DHASH_ARROW),
-        TokenType.PLACEHOLDER,
-    )
+_ARROWS = {  # -> ->> #> #>> ?
+    *(TokenType.ARROW, TokenType.DARROW, TokenType.HASH_ARROW, TokenType.DHASH_ARROW),
+    TokenType.PLACEHOLDER,
 }
+# what sqlglot makes of them
+_EXTRACTS = (
+    *(exp.JSONExtract, exp.JSONExtractScalar, exp.JSONBExtract, exp.JSONBExtractScalar),
+    exp.JSONBContainsTopKey,
+)
+_OPENS = {TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.L_BRACE}
+_CLOSES = {TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.R_BRACE}
 
 
 class JoinError(ValueError):
     """A join that cannot be read."""
-
-
-class _Reader(BaseParser):
-    """The parser of sqlglot, but for a JSON arrow with a call on its right.
-
-    sqlglot reads ``a.f -> ABS(0)`` as it reads the call ``a.f.ABS(0)``: it takes every column left
-    of the operator for the name of a schema, so no column is left there. Here such a call gets
-    parentheses, ``a.f -> (ABS(0))``, with which sqlglot keeps the columns. It counts more than a
-    call as one: also ``CASE``, an array and a second arrow, ``a.f -> (b.g -> 'k')``."""
-
-    COLUMN_OPERATORS: ClassVar[dict[TokenType, Any]] = {
-        token: build for token, build in BaseParser.COLUMN_OPERATORS.items() if token not in _ARROWS
-    }
-    # sqlglot looks here and in COLUMN_OPERATORS for what can follow a column or a literal
-    COLUMN_POSTFIX_TOKENS = BaseParser.COLUMN_POSTFIX_TOKENS | _ARROWS.keys()
-
-    def _parse_column_ops(self, this: exp.Expr | None) -> exp.Expr | None:
-        this = super()._parse_column_ops(this)  # up to the first arrow
-        while self._curr and self._curr.token_type in _ARROWS:
-            build = _ARROWS[self._curr.token_type]
-            self._advance()
-            right = self._parse_column_reference() or self._parse_bitwise()
-            if isinstance(right, exp.Column) and self._match(TokenType.DOT, advance=False):
-                right = self._parse_column_ops(right)
-            comments = right.pop_comments() if right else None
-            if isinstance(right, exp.Func | exp.Window):
-                right = exp.Paren(this=right)
-            this = build(self, this, right)
-            this.add_comments(comments)
-            this = super()._parse_column_ops(self._parse_bracket(this))
-        return this
-
-
-_READER = Dialect()
-_READER.parser_class = _Reader
 
 
 @dataclass(frozen=True)
@@ -200,7 +166,7 @@ def predicate(text: str) -> Predicate:
     several = any(token.token_type == TokenType.SEMICOLON for token in tokens)
     # a column is three tokens, its entity, the point and its field
     at = {token.start: i for i, token in enumerate(tokens)}
-    tree = tree_of(text, "predicate")
+    tree = _tree(text, "predicate")
     places = set()  # the parser may give one column twice
     for col in tree.find_all(exp.Column):
         start = col.args["table"].meta["start"]
@@ -209,7 +175,7 @@ def predicate(text: str) -> Predicate:
 
 
 def _expression(text: str, what: str) -> Join:
-    tree = tree_of(text, what)
+    tree = _tree(text, what)
     columns, values = [], []
     for col in tree.find_all(exp.Column):
         if not col.table or col.args.get("db") is not None:
@@ -233,14 +199,15 @@ def _argument(col: exp.Column) -> bool:
     return isinstance(parent, exp.Func) and not isinstance(parent, exp.Connector | exp.Case)
 
 
-def tree_of(text: str, what: str = "join") -> exp.Expr:
+def _tree(text: str, what: str = "join") -> exp.Expr:
     """The tree of a text, of a join without its ending; JoinError when it does not tokenize or
-    does not parse. A join and a predicate are read by ``_Reader``, a measure expression is not:
-    its export reads the text by itself."""
+    does not parse. A join and a predicate keep the columns left of an arrow (``with_columns``).
+    A measure expression does not yet: its export reads the text by itself, and would write such
+    a column with its entity id."""
     if what == "join":
         text = without_ending(text)
     try:
-        tree = sqlglot.parse_one(text, dialect=_READER if what in ("join", "predicate") else None)
+        tree = sqlglot.parse_one(text)
     except ParseError as error:
         raise JoinError(f"cannot parse {what}: {error.errors[0]['description']}") from error
     except TokenError as error:
@@ -248,7 +215,79 @@ def tree_of(text: str, what: str = "join") -> exp.Expr:
     if isinstance(tree, exp.Select | exp.Subquery) or tree.find(exp.Select):
         what_it_is = "a condition" if what in ("join", "predicate") else "an expression"
         raise JoinError(f"a {what} is {what_it_is}, not a query")
-    return tree
+    return with_columns(text, tree) if what in ("join", "predicate") else tree
+
+
+def with_columns(text: str, tree: exp.Expr) -> exp.Expr:
+    """The tree of a text with the columns that stand left of a JSON arrow before a call.
+
+    sqlglot reads ``a.f -> ABS(0)`` as it reads the call ``a.f.ABS(0)``: it takes every column left
+    of the operator for the name of a schema, so no column is left there. It counts more than a
+    call as one: also ``CASE``, an array and a second arrow. With the right operand in parentheses,
+    ``a.f -> (ABS(0))``, it keeps the columns, so the text is read with these. Where they end, the
+    tree says: with them it has to stay the same but for its columns. A text that loses no column
+    keeps its tree."""
+    if not _before_a_call(tree):
+        return tree
+    tokens, read, shape = sqlglot.tokenize(text), tree, _shape(tree)
+    # from the right, so that an operand which holds another arrow already has its parentheses
+    for at in reversed([i for i, token in enumerate(tokens) if token.token_type in _ARROWS]):
+        depth = 0
+        for end in range(at + 1, len(tokens)):
+            kind = tokens[end].token_type
+            depth += (kind in _OPENS) - (kind in _CLOSES)
+            if depth < 0 or (depth == 0 and kind in (TokenType.COMMA, TokenType.SEMICOLON)):
+                break
+            right = tokens[at + 1 : end + 1]
+            alone = _parsed([Token.number(0), tokens[at], *right], text) if not depth else None
+            if not isinstance(alone, _EXTRACTS) or not _is_before_a_call(alone):
+                continue
+            tried = [*tokens[: at + 1], *_in_parentheses(right), *tokens[end + 1 :]]
+            found = _parsed(tried, text)
+            if found is None or _before_a_call(found) >= _before_a_call(read):
+                continue
+            if _shape(found) == shape:
+                tokens, read = tried, found
+                break
+    lost = len(list(tree.find_all(exp.Column))) < len(list(read.find_all(exp.Column)))
+    return read if lost else tree
+
+
+def _in_parentheses(tokens: list[Token]) -> list[Token]:
+    """The tokens in parentheses, with a comment behind them behind the parentheses."""
+    last = tokens[-1]
+    bare = Token(last.token_type, last.text, last.line, last.col, last.start, last.end)
+    opening = Token(TokenType.L_PAREN, "(")
+    closing = Token(TokenType.R_PAREN, ")", comments=list(last.comments))
+    return [opening, *tokens[:-1], bare, closing]
+
+
+def _parsed(tokens: list[Token], text: str) -> exp.Expr | None:
+    """The tree of the tokens as ``sqlglot.parse_one`` gives it; None when they do not parse."""
+    try:
+        found = [tree for tree in Dialect().parser().parse(tokens, text) if tree is not None]
+    except ParseError:
+        return None
+    return exp.Block(expressions=found) if len(found) > 1 else found[0] if found else None
+
+
+def _before_a_call(tree: exp.Expr) -> int:
+    """How many arrows have what sqlglot takes for a call on their right."""
+    return sum(_is_before_a_call(node) for node in tree.find_all(*_EXTRACTS))
+
+
+def _is_before_a_call(node: exp.Expr) -> bool:
+    return isinstance(node.expression, exp.Func | exp.Window)
+
+
+def _shape(tree: exp.Expr) -> exp.Expr:
+    """The tree without its parentheses and with each column as the name of a schema."""
+    whole = exp.Paren(this=tree.copy())
+    for column in list(whole.find_all(exp.Column)):
+        column.replace(column.to_dot(include_dots=False))
+    for paren in list(whole.this.find_all(exp.Paren)):
+        paren.replace(paren.this)
+    return whole
 
 
 def _conjuncts(tree: exp.Expr) -> list[exp.Expr]:
@@ -306,7 +345,7 @@ def parts(text: str, source: str, target: str) -> Parts:
     sources: list[exp.Expr] = []
     targets: list[exp.Expr] = []
     other: list[exp.Expr] = []
-    for part in _conjuncts(tree_of(text)):
+    for part in _conjuncts(_tree(text)):
         if source == target:
             inner = _comparison(part)
             left, right = bool(_owner(inner.this)), bool(_owner(inner.expression))
@@ -360,7 +399,7 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
         write = "a field of the source row on the left and one of the target row on the right"
     else:
         if parsed.expression:
-            read = [_owner(part) for part in _conjuncts(tree_of(text))]
+            read = [_owner(part) for part in _conjuncts(_tree(text))]
         elif parsed.entities <= {source, target}:
             ends = [entity for entity, _ in parsed.columns]
             read = [set(pair) for pair in zip(ends[::2], ends[1::2], strict=True)]
@@ -386,7 +425,7 @@ def not_one_field(text: str, source: str, target: str) -> str | None:
     plain = not parsed.expression and parsed.entities <= {source, target}
     columns = parsed.columns
     if not plain:
-        columns = tuple((col.table, col.name) for col in tree_of(text).find_all(exp.Column))
+        columns = tuple((col.table, col.name) for col in _tree(text).find_all(exp.Column))
     for entity in (source, target):
         fields = sorted({field for owner, field in columns if owner == entity})
         if len(fields) > 1:
@@ -408,14 +447,14 @@ def condition(
 ) -> exp.Expr:
     """The whole expression with entity ids replaced by table aliases."""
     if source != target:
-        tree = tree_of(text).copy()
+        tree = _tree(text).copy()
         for col in tree.find_all(exp.Column):
             col.set(
                 "table", exp.to_identifier(source_alias if col.table == source else target_alias)
             )
         return tree
     out = []
-    for part in _conjuncts(tree_of(text)):
+    for part in _conjuncts(_tree(text)):
         node = part.copy()
         inner = _comparison(node)
         inner.set("this", _requalify(inner.this, source_alias))
@@ -442,7 +481,7 @@ def across(text: str, source: str, target: str, source_alias: str, target_alias:
     """The expression without the conjuncts that read the source alone, with entity ids
     replaced by table aliases: what a source row, already filtered, is held against (D-051)."""
     out = []
-    for part in _conjuncts(tree_of(text)):
+    for part in _conjuncts(_tree(text)):
         node = part.copy()
         if source == target:
             inner = _comparison(node)
@@ -465,7 +504,7 @@ def across(text: str, source: str, target: str, source_alias: str, target_alias:
 def source_fields(text: str, source: str, target: str) -> list[str]:
     """The source fields that the conjuncts ``across`` keeps read, sorted (D-051)."""
     found: set[str] = set()
-    for part in _conjuncts(tree_of(text)):
+    for part in _conjuncts(_tree(text)):
         if source == target:
             inner = _comparison(part)
             if _owner(inner.expression):

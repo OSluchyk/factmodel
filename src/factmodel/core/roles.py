@@ -14,6 +14,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import replace
 
+import sqlglot
 from sqlglot import exp
 
 from factmodel.model import joins as conditions
@@ -44,12 +45,20 @@ def _between(rel: Relationship, source: str, near: str, far: str) -> str | None:
         condition = conditions.condition(rel.join, source, rel.targets[0], near, far)
     except conditions.JoinError:
         return rel.join
-    if takes_a_comparison(condition) and (text := _renamed(rel.join, condition)) is not None:
+    keeps_its_text = takes_a_comparison(condition) or _adds_parentheses(rel.join)
+    if keeps_its_text and (text := _renamed(rel.join, condition)) is not None:
         return text
     text = sql_of(condition)
     if ending := conditions.comment_at_end(rel.join):
         text = f"{text} {ending}"
     return f" {text}" if rel.join.startswith(" ") else text
+
+
+def _adds_parentheses(join: str) -> bool:
+    """Whether a join is read with parentheses that its text does not have."""
+    body = conditions.without_ending(join)
+    tree = sqlglot.parse_one(body)
+    return conditions.with_columns(body, tree) is not tree
 
 
 def _renamed(join: str, condition: exp.Expr) -> str | None:
@@ -61,7 +70,8 @@ def _renamed(join: str, condition: exp.Expr) -> str | None:
     body = conditions.without_ending(join)
     text = join if conditions.comment_at_end(join) else body
     # both trees hold the same columns from left to right
-    before = conditions.tree_of(body).find_all(exp.Column, bfs=False)
+    tree = conditions.with_columns(body, sqlglot.parse_one(body))
+    before = tree.find_all(exp.Column, bfs=False)
     names = {}  # the parser may give one column twice
     for old, new in zip(before, condition.find_all(exp.Column, bfs=False), strict=True):
         entity = old.args.get("table")

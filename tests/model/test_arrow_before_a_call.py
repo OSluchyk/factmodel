@@ -26,10 +26,13 @@ from typer.testing import CliRunner
 from factmodel.adapters.sql import measure
 from factmodel.cli import app
 from factmodel.core import roles
+from factmodel.export import dbt
 from factmodel.model import joins
 from factmodel.model.types import Entity, Probe, Relationship
 from factmodel.probes import generate
 from tests.equivalence.test_rows_that_meet_more_than_one import _entity, _link
+from tests.export import test_roles
+from tests.gate.test_roles_of_an_entity import NOW, TO_NOW
 
 ROOT = Path(__file__).resolve().parents[2]
 CASE = ROOT / "tests" / "fixtures" / "hard-cases" / "layer-minimal"
@@ -40,6 +43,7 @@ ARROWS = ["->", "->>", "#>", "#>>", "?"]
 RIGHT = [  # what sqlglot reads as a call right of an arrow
     "ABS(0)",
     "MYFUNC(1)",
+    "TRUNCATE(1.5)",  # the first word of a statement
     "CAST('a' AS TEXT)",
     "COALESCE(seat.kind, 1)",
     "IF(seat.kind = 1, 'a', 'b')",
@@ -61,7 +65,6 @@ LEFT = [
     "COALESCE(card.issued, seat.kind)",
     "card.issued -> 'k'",
     "card.issued[1]",
-    "'{}'",
 ]
 runner = CliRunner()
 
@@ -75,7 +78,7 @@ def _columns(tree: exp.Expr) -> list[str]:
 def test_the_text_is_read_as_its_twin(right: str, what: str) -> None:
     for arrow in ARROWS:
         for left in LEFT:
-            read = joins.tree_of(f"seat.until = {left} {arrow} {right}", what)
+            read = joins._tree(f"seat.until = {left} {arrow} {right}", what)
             assert read == sqlglot.parse_one(f"seat.until = {left} {arrow} ({right})")
 
 
@@ -92,7 +95,7 @@ def test_the_text_is_read_as_its_twin(right: str, what: str) -> None:
 )
 def test_where_the_right_operand_ends(condition: str, twin: str) -> None:
     text, twin = (one.replace("{}", "card.issued") for one in (condition, twin))
-    assert joins.tree_of(text) == sqlglot.parse_one(twin)
+    assert joins._tree(text) == sqlglot.parse_one(twin)
 
 
 @pytest.mark.parametrize(
@@ -112,13 +115,17 @@ def test_where_the_right_operand_ends(condition: str, twin: str) -> None:
         "LIST_TRANSFORM([40], x -> x + card.issued) = seat.until",
         "COALESCE(seat.until, issued -> 'a') = 5",
         "COALESCE(seat.until, issued -> ABS(0)) = 5",
+        # no column stands left of the arrow
+        "seat.until = '{}' -> ABS(0)",
+        "seat.until = '[1]' -> seat.kind -> 'a'",
+        "seat.until = JSON_EXTRACT(card.issued, LOWER('a'))",
         # two statements
         "seat.until = card.issued; 1",
     ],
 )
 def test_any_other_text_is_read_as_sqlglot_reads_it(text: str) -> None:
     for what in ("join", "predicate"):
-        assert joins.tree_of(text, what) == sqlglot.parse_one(text)
+        assert joins._tree(text, what) == sqlglot.parse_one(text)
 
 
 def test_a_measure_expression_is_read_as_before() -> None:
@@ -148,6 +155,33 @@ def test_a_role_reads_the_columns_of_both_texts_the_same() -> None:
     assert roles._between(rel, "seat", "a", "b") == "a.until NOT IN (1) < b.issued -> ABS(0)"
 
 
+def test_a_role_keeps_the_text_of_a_join_with_such_an_arrow() -> None:
+    """The dbt export and the trace hold the text of a join against that of a rule or a query."""
+    join = "seat.id = card.card_id AND card.issued -> ABS(0) = 1"
+    rel = Relationship.model_construct(key="k", to="card", join=join)
+    assert roles._between(rel, "seat", "a", "b") == "a.id = b.card_id AND b.issued -> ABS(0) = 1"
+
+
+@pytest.mark.parametrize("right", ["LOWER('a')", "(LOWER('a'))"])
+@pytest.mark.parametrize("written", ["LOWER('a')", "(LOWER('a'))"])
+def test_dbt_leaves_out_a_condition_that_the_rule_applies(
+    right: str, written: str, tmp_path: Path
+) -> None:
+    rule = f"person.state -> {right} = 1"
+    join = f"visit.person_id = person.person_id AND person.state -> {written} = 1"
+
+    def person(entity: dict[str, Any]) -> None:
+        entity["keys"]["current_row_rule"] = rule
+
+    def visit(entity: dict[str, Any]) -> None:
+        test_roles._to_current(entity)["join"] = join
+
+    now = NOW | {"current_row_rule": rule}
+    model = test_roles.visits(tmp_path, now, joins=[TO_NOW], person=person, visit=visit)
+    ends = test_roles._ends(dbt.export(model, "visits"))["visit"]
+    assert ends["current_person_person_id"] == ("foreign", "person_id")
+
+
 # --- fact check and fact probe generate ---------------------------------------------------------
 
 
@@ -175,7 +209,7 @@ def _found(root: Path, join: str) -> tuple[list[str], list[str]]:
         _write(root, f"physical/entities/{entity['id']}.yaml", entity)
     check = runner.invoke(app, ["check", "--root", str(root)])
     made = runner.invoke(app, ["probe", "generate", "--root", str(root)])
-    assert made.exit_code in (0, 1) and not isinstance(made.exception, ValueError)
+    assert made.exception is None or isinstance(made.exception, SystemExit)
     codes = ("[bad_join]", "[missing_field]", "[nothing_compared]")
     said = [" ".join(line.split()) for line in check.output.splitlines() if "seat.yaml" in line]
     return [line for line in said if any(code in line for code in codes)], made.output.splitlines()
@@ -301,6 +335,26 @@ def test_what_the_probes_measure(
     rows = measure(url, [(probe.id, probe.sql) for probe in probes.values()])
     measured = [list(row["measurement"].values()) for row in rows]
     assert dict(zip(probes, measured, strict=True)) == {"join_match": match, "fan_out": fan_out}
+
+
+@pytest.mark.parametrize("right", ["LOWER('a')", "(LOWER('a'))"])
+def test_a_rollup_probe_names_the_alias_in_its_marker(right: str, tmp_path: Path) -> None:
+    root = tmp_path / "model"
+    shutil.copytree(ROOT / "examples" / "qcew", root)
+    path = root / "semantic" / "employment-wages" / "layer.yaml"
+    body = path.read_text(encoding="utf-8")
+    assert "predicate: qtrly.disclosure_code = 'N'" in body
+    marker = f"qtrly.disclosure_code ->> {right} = 'N'"
+    path.write_text(body.replace("qtrly.disclosure_code = 'N'", marker), encoding="utf-8")
+    made = runner.invoke(app, ["probe", "generate", "--root", str(root)])
+    assert made.exit_code == 0, made.output
+    files = list((root / "probes").glob("rollup-employment-month3-*.yaml"))
+    assert files
+    for file in files:
+        sql = yaml.safe_load(file.read_text(encoding="utf-8"))["sql"]
+        assert '"p"."disclosure_code" ->> (LOWER(' in sql
+        assert '"c"."disclosure_code" ->> (LOWER(' in sql
+        assert '"qtrly".' not in sql
 
 
 # --- a concept predicate and its exports --------------------------------------------------------

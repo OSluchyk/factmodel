@@ -39,6 +39,7 @@ from typing import Any
 
 import sqlglot
 from sqlglot import Token, TokenType, exp
+from sqlglot.errors import ParseError
 from sqlglot.parser import Parser
 
 from factmodel import probes, status, vocabulary
@@ -302,8 +303,9 @@ def _text_with_fractions(text: str) -> str | None:
 
     # a mark in place of each 1 shows which division of the tree it stands in
     try:
-        tree = joins.tree_of(written({i: f"{mark}{i}" for i in range(len(slashes))}), "predicate")
-    except joins.JoinError:
+        marked = written({i: f"{mark}{i}" for i in range(len(slashes))})
+        tree = joins.with_columns(marked, sqlglot.parse_one(marked))
+    except ParseError:
         return None
     ones, quoted = {}, set()
     for paren in list(tree.find_all(exp.Paren)):
@@ -320,7 +322,8 @@ def _text_with_fractions(text: str) -> str | None:
             else:
                 ones[at] = ONE
     # without the marks it is the tree of the text only where each divisor was found as it is read
-    return written(ones, quoted) if tree == joins.tree_of(text, "predicate") else None
+    same = tree == joins.with_columns(text, sqlglot.parse_one(text))
+    return written(ones, quoted) if same else None
 
 
 def _condition(predicate: str) -> str:
@@ -332,7 +335,7 @@ def _condition(predicate: str) -> str:
     read = joins.predicate(predicate)
     if not read.one or not joins.parse(predicate, "predicate").expression:
         return predicate
-    if why := _no_text(joins.tree_of(read.text, "predicate")):
+    if why := _no_text(sqlglot.parse_one(read.text)):
         raise _Refused(why)
     text = _text_with_fractions(read.text)
     if text is None:
@@ -422,7 +425,8 @@ def _equality(model: Model, ref: str, read: dict[str, _Table]) -> tuple[Column, 
     parsed = joins.parse(rel.join)
     if parsed.expression:
         held = {condition for table in read.values() for condition in table.conditions}
-        parts = conjuncts(sqlglot.parse_one(joins.without_ending(rel.join)))
+        body = joins.without_ending(rel.join)
+        parts = conjuncts(joins.with_columns(body, sqlglot.parse_one(body)))
         if rest := [part for part in parts if part.sql(comments=False) not in held]:
             if joins.comment_at_end(rel.join):
                 return joins.two_fields(rest)  # their text could look like the equality form
@@ -910,7 +914,7 @@ def _conditions(entity: Entity, name: str, rule: str) -> frozenset[str]:
     """The conditions of a current-row rule as a join writes them, over the name the layer reads
     the entity by. One that a join cannot repeat, such as a nested field, is left out."""
     try:
-        parts = list(conjuncts(sqlglot.parse_one(rule)))
+        parts = list(conjuncts(joins.with_columns(rule, sqlglot.parse_one(rule))))
     except sqlglot.errors.SqlglotError:
         return frozenset()
     own = {"", entity.id, entity.physical_name.rpartition(".")[2]}

@@ -25,6 +25,7 @@ from sqlglot import exp
 
 from factmodel import resources
 from factmodel.equivalence import compare
+from factmodel.model import joins
 from factmodel.model.loader import Model, load_model
 
 LAYER = "customer-purchases"
@@ -65,7 +66,8 @@ def _join(model: Model, ref: str) -> str:
 def _column(model: Model, ref: str) -> str:
     """The column of the source entity that a relationship's join reads."""
     source = model.relationships[ref][0]
-    tree = sqlglot.parse_one(_condition(model, ref))
+    join = _condition(model, ref)
+    tree = joins.with_columns(join, sqlglot.parse_one(join))
     (column,) = [c for c in tree.find_all(exp.Column) if c.table == source.id]
     return f"{column.table}.{column.name}"
 

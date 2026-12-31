@@ -1,9 +1,13 @@
 """Keys from rows of the standard views written by hand: a constraint name may repeat on two
 tables of one schema, and in two schemas, and a table keeps its own key columns."""
 
+import json
+from pathlib import Path
 from typing import Any
 
-from factmodel.adapters.export import KEYS_NOT_READ, build, standard_constraints
+import pytest
+
+from factmodel.adapters.export import KEYS_NOT_READ, ExportAdapter, build, standard_constraints
 from tests.adapters import helpers
 
 
@@ -136,3 +140,45 @@ def test_a_foreign_key_the_snapshot_does_not_hold_is_listed() -> None:
     assert (snap.extensions or {})[KEYS_NOT_READ] == ["a.fk_x", "b.fk_x", "c.fk_gone"]
     held = [k.name for o in snap.objects for k in o.constraints or []]
     assert sorted(held) == ["p_pkey", "q_pkey"]
+
+
+@pytest.mark.parametrize("table", [None, "n"])
+def test_a_null_target_name_is_not_the_name_none(tmp_path: Path, table: str | None) -> None:
+    # a foreign key to a plain unique index, beside a constraint that is named None
+    columns = {"column_name": "id", "data_type": "integer", "is_nullable": "NO"}
+    null = {"unique_constraint_schema": None, "unique_constraint_name": None}
+    rows = {
+        "TABLES": [
+            {"table_schema": "s", "table_name": n, "table_type": "BASE TABLE"} for n in ("n", "o")
+        ],
+        "COLUMNS": [
+            {"table_schema": "s", "table_name": n, "ordinal_position": 1, **columns}
+            for n in ("n", "o")
+        ],
+        "TABLE_CONSTRAINTS": [
+            _table("s", "n", "None", "UNIQUE"),
+            _table("s", "o", "fk", "FOREIGN KEY"),
+        ],
+        "KEY_COLUMN_USAGE": [
+            _usage("s", "n", "None", "id", None),
+            _usage("s", "o", "fk", "id", 1),
+        ],
+        "REFERENTIAL_CONSTRAINTS": [{**_refers("s", "fk", "None"), "referenced_table_name": table}],
+    }
+    source = helpers.source(adapter="export", engine="postgres", location="s")
+
+    def read() -> tuple[list[str], list[str]]:
+        for view, items in rows.items():
+            (tmp_path / f"{view}.json").write_text(json.dumps(items), encoding="utf-8")
+        snap = ExportAdapter().read(tmp_path, source, "2026-01-01")
+        found = [
+            k.references.object for o in snap.objects for k in o.constraints or [] if k.references
+        ]
+        return found, (snap.extensions or {}).get(KEYS_NOT_READ, [])
+
+    # the text None is a name
+    assert read() == (["n"], [])
+    row = rows["REFERENTIAL_CONSTRAINTS"][0]
+    for schema in ("s", None):
+        row.update({**null, "unique_constraint_schema": schema})
+        assert read() == ([], ["o.fk"])

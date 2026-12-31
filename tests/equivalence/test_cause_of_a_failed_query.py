@@ -514,7 +514,7 @@ def test_an_error_that_cannot_be_read_leaves_the_detail_without_a_cause(
     assert detail(error) == "consumer query failed"
 
 
-def test_an_attribute_is_read_once() -> None:
+def test_an_attribute_that_gives_a_value_is_read_once() -> None:
     assert causes.cause(Once(states=["22012"])) == "SQLSTATE 22012 (a division by zero)"
 
 

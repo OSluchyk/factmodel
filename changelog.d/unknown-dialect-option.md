@@ -1,0 +1,3 @@
+- **`fact probe render` and `fact equivalence script` refuse a `--dialect` that sqlglot does not know in one line.** A typing error such as `postgresql` for `postgres` ended both commands in a Python traceback as soon as they had SQL to write. Now they say `dialect 'postgresql' is not one sqlglot knows; give --dialect one it does` and exit 2, before they read the model or write a file.
+
+  What changes for a model that exists: a script is no longer written for a dialect that sqlglot does not know, also where no SQL had to be written in it (an empty corpus, no probe for the dialect) and where only the consumer's own code registers the dialect.

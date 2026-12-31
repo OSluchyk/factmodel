@@ -7,6 +7,7 @@ from typing import Annotated, Any, NoReturn, cast
 
 import typer
 from pydantic import ValidationError
+from sqlglot import Dialect
 
 from factmodel import __version__, bench, lookup, migrate, repo, vocabulary
 from factmodel import probes as probes_module
@@ -127,6 +128,15 @@ def project(root: RootOption = Path(".")) -> None:
 def _wrong_call(line: str) -> NoReturn:
     typer.echo(line, err=True)
     raise typer.Exit(2)
+
+
+def _stop_on_unknown_dialect(dialect: str) -> None:
+    """For the commands that write a script in ``--dialect``. The dialect of a source is checked
+    by ``dialect_for``."""
+    try:
+        Dialect.get_or_raise(dialect)
+    except ValueError:
+        _wrong_call(f"dialect {dialect!r} is not one sqlglot knows; give --dialect one it does")
 
 
 @app.command()
@@ -713,6 +723,7 @@ def probe_render(
     root: RootOption = Path("."),
 ) -> None:
     """Write probes/scripts/<source>.<dialect>.sh, plain shell the owner reads, then runs."""
+    _stop_on_unknown_dialect(dialect)
     model = whole_model(root).model
     for owner, probes in sorted(_probes_by_source(model, source_id).items()):
         text, skipped = probe_script.script(owner, dialect, probes)
@@ -1050,6 +1061,7 @@ def equivalence_script(
     root: RootOption = Path("."),
 ) -> None:
     """Write equivalence/scripts/<layer>.<dialect>.sh for an owner-run live comparison."""
+    _stop_on_unknown_dialect(dialect)
     model = whole_model(root).model
     try:
         text = harness.script(root.resolve(), model, layer_id, dialect, corpus)

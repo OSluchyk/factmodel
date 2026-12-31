@@ -61,8 +61,8 @@ def _stands_in(node: exp.Expr, part: exp.Expr) -> bool:
 
 
 def _two_ctes(tree: exp.Expr, tables: Mapping[str, str]) -> bool:
-    """Whether two CTEs of the query have the name of one entity. The engine decides which of them
-    a name means, and engines do not agree."""
+    """Whether two CTEs of the query have the name of one entity. Engines do not agree in
+    every such query which of them a name means."""
     named = [cte.alias for cte in tree.find_all(exp.CTE) if cte.alias in tables]
     return len(set(named)) < len(named)
 
@@ -125,8 +125,9 @@ _WRITES = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Into)
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     """Parse neutral SQL, without its comments, and replace each table named by an entity id with
     its physical name. A name that the query gives to a CTE stays as it is written where it means
-    that CTE. Each one is replaced in a statement that writes, and in a query with a name that is
-    not decided (``_means_a_cte``, ``_two_ctes``, ``_near_ctes``, ``_columns_depend``)."""
+    that CTE. Each one is replaced in a statement that holds one of ``_WRITES``, and in a query with
+    a name that is not decided (``_means_a_cte``, ``_two_ctes``, ``_near_ctes``,
+    ``_columns_depend``)."""
     tree = sqlglot.parse_one(uncommented(sql))
     named = [
         table

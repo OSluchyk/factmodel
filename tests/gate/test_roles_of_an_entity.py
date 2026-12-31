@@ -799,6 +799,42 @@ def test_the_accepted_run_may_not_count_such_a_reference_as_passed(
     assert [(c, m.split("'")[1]) for c, m in found if c != code] == rest
 
 
+def test_the_accepted_run_may_not_count_a_field_an_exists_gives_out(
+    tmp_path: Path, url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The four visits have a version in MA or CA, and one has a current one there (D-082)."""
+    root = _with_roles(tmp_path)
+    now = "current_person.person_id = visit.person_id AND current_person.state IN ('MA', 'CA')"
+    query = (
+        "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT current_person.valid_to "
+        f"FROM person AS current_person WHERE {now})"
+    )
+    right = f"{query[:-1]} AND current_person.valid_to IS NULL)"
+    assert (_rows(url, query), _rows(url, right)) == ([(4,)], [(1,)])
+
+    def ask(reference: str) -> None:
+        _item(root, "asked", reference)
+        text = f"def compile(request, layer):\n    return {ASKS | {'asked': reference}!r}"
+        path = root / "consumers" / "visits" / "compile.py"
+        path.write_text(f"{text}[request['asks']]\n", encoding="utf-8")
+
+    ask(query)
+    with monkeypatch.context() as patched:
+        patched.setattr(harness, "_unruled", lambda item, traced: None)
+        _accept(root)
+    assert _issues(root) == [
+        (
+            "missing_current_rule",
+            "the accepted run counts 'asked' as passed, and its reference misses the rule that "
+            "picks its rows: current_person: it is read, and no condition is on a field of its "
+            "current-row rule",
+        )
+    ]
+    ask(right)
+    _accept(root)
+    assert _issues(root) == []
+
+
 def test_a_rule_in_another_form_is_a_line_and_no_finding(tmp_path: Path, url: str) -> None:
     root = _with_roles(tmp_path)
     other = NO_RULE + " WHERE COALESCE(current_person.valid_to, 999) = 999"

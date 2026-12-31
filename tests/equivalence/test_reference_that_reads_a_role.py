@@ -485,6 +485,135 @@ def test_a_rule_that_keeps_the_rows_is_named(read: tuple[Layer, Model], name: st
     assert (found.no_rule, found.rule_unverified) == ((), (KEPT,))
 
 
+# --- a field that the query of an EXISTS only gives out (D-082) -----------------------------------
+
+CLOSED = "current_person.valid_to"
+SAME = f"FROM {CUR} WHERE current_person.person_id = visit.person_id"
+COUNTED = "SELECT COUNT(*) FROM visit WHERE"
+GIVES = f"SELECT {CLOSED} {SAME}"
+IN_A_STATE = f"{COUNTED} EXISTS (SELECT {{}} {SAME} AND current_person.state IN ('MA', 'CA'))"
+OUT_OF = (
+    f"{COUNTED} EXISTS (SELECT {{}} FROM (SELECT * FROM {CUR}) x "
+    "WHERE x.person_id = visit.person_id{})"
+)
+BY_ANOTHER = "current_person.person_id = visit.person_id"
+GIVEN_OUT = {
+    "nothing of the table": IN_A_STATE.format("1"),
+    "every field": IN_A_STATE.format("*"),
+    "every field of the table": IN_A_STATE.format("current_person.*"),
+    "the field": IN_A_STATE.format(CLOSED),
+    "the field, with no table": IN_A_STATE.format("valid_to"),
+    "the field under another name": IN_A_STATE.format(f"{CLOSED} AS closed"),
+    "the field beside another": IN_A_STATE.format(f"current_person.sk, {CLOSED}"),
+    "DISTINCT": IN_A_STATE.format(f"DISTINCT {CLOSED}"),
+    "a value or none": IN_A_STATE.format(f"COALESCE({CLOSED}, 0)"),
+    "a function": IN_A_STATE.format(f"ABS({CLOSED})"),
+    "a sign": IN_A_STATE.format(f"-{CLOSED}"),
+    "a difference": IN_A_STATE.format(f"{CLOSED} - visit.day"),
+    "an aggregate": IN_A_STATE.format(f"MAX({CLOSED})"),
+    "NOT EXISTS": IN_A_STATE.replace("EXISTS", "NOT EXISTS").format(CLOSED),
+    "in brackets": f"{COUNTED} EXISTS (({GIVES}))",
+    "a value of the answer": f"SELECT visit.id, EXISTS ({GIVES}) FROM visit",
+    "a value that is compared": f"SELECT visit.id, EXISTS ({GIVES}) = TRUE FROM visit",
+    "in CASE": f"SELECT CASE WHEN EXISTS ({GIVES}) THEN 1 ELSE 0 END FROM visit",
+    "in ON": "SELECT COUNT(*) FROM visit JOIN clinic c ON c.clinic_id = visit.clinic_id "
+    f"AND EXISTS ({GIVES})",
+    "in HAVING": "SELECT visit.person_id FROM visit GROUP BY visit.person_id "
+    f"HAVING EXISTS ({GIVES})",
+    "a second read": f"SELECT COUNT(*) FROM {CUR} WHERE {OPEN} AND EXISTS "
+    f"(SELECT {CLOSED} FROM {CUR})",
+    "EXISTS in EXISTS": f"{COUNTED} EXISTS (SELECT 1 FROM clinic c WHERE EXISTS ({GIVES}))",
+    "EXISTS given out by EXISTS": f"{COUNTED} EXISTS (SELECT EXISTS ({GIVES}))",
+    "a subquery given out by EXISTS": f"{COUNTED} EXISTS (SELECT ({GIVES}))",
+    "out of a derived table": OUT_OF.format("x.valid_to", ""),
+    "out of a CTE": f"WITH x AS (SELECT * FROM {CUR}) {COUNTED} EXISTS "
+    "(SELECT x.valid_to FROM x WHERE x.person_id = visit.person_id)",
+    "out of a CTE in the EXISTS": f"{COUNTED} EXISTS (WITH x AS ({GIVES}) SELECT * FROM x)",
+    "UNION ALL": f"{COUNTED} EXISTS ({GIVES} UNION ALL SELECT 1 WHERE 1 = 0)",
+    "UNION": f"{COUNTED} EXISTS (SELECT 1 WHERE 1 = 0 UNION {GIVES})",
+    "UNION with a side that has the rule": (
+        f"{COUNTED} EXISTS ({GIVES} UNION ALL {GIVES} AND {OPEN})"
+    ),
+    "grouped by": f"{COUNTED} EXISTS (SELECT 1 {SAME} GROUP BY {CLOSED})",
+    "given out and grouped by": f"{COUNTED} EXISTS ({GIVES} GROUP BY {CLOSED})",
+    "grouped by, with HAVING on the count": (
+        f"{COUNTED} EXISTS ({GIVES} GROUP BY {CLOSED} HAVING COUNT(*) > 1)"
+    ),
+    "LIMIT with no order": f"{COUNTED} EXISTS ({GIVES} LIMIT 1)",
+    "of the table outside": f"SELECT COUNT(*) FROM {CUR} WHERE EXISTS "
+    f"(SELECT {CLOSED} FROM visit WHERE {BY_ANOTHER})",
+    "a field of a table that is not known": (
+        f"{COUNTED} EXISTS (SELECT valid_to FROM other_t o JOIN {CUR} ON {BY_ANOTHER})"
+    ),
+    "beside USING on another field": (
+        f"{COUNTED} EXISTS (SELECT {CLOSED} FROM visit w JOIN {CUR} USING (person_id) "
+        "WHERE w.id = visit.id)"
+    ),
+}
+STILL_READ = {
+    "another form of the rule": f"{COUNTED} EXISTS ({GIVES} AND COALESCE({CLOSED}, 999) = 999)",
+    "a comparison": IN_A_STATE.format(OPEN),
+    "CASE": IN_A_STATE.format(f"CASE WHEN {OPEN} THEN 1 END"),
+    "NULLIF": IN_A_STATE.format(f"NULLIF({CLOSED}, 30)"),
+    "a window by its order": (
+        f"{COUNTED} EXISTS (SELECT ROW_NUMBER() OVER (ORDER BY {CLOSED}) {SAME})"
+    ),
+    "a window by its parts": (
+        f"{COUNTED} EXISTS (SELECT COUNT(*) OVER (PARTITION BY {CLOSED}) {SAME})"
+    ),
+    "in the WHERE of a subquery given out": (
+        f"{COUNTED} EXISTS (SELECT (SELECT 1 FROM visit w WHERE w.day = {CLOSED}) {SAME})"
+    ),
+    "IN": f"{COUNTED} visit.day IN ({GIVES})",
+    "a value that is compared": f"{COUNTED} ({GIVES.replace(CLOSED, f'MAX({CLOSED})')}) IS NULL",
+    "INTERSECT": f"{COUNTED} EXISTS ({GIVES} INTERSECT SELECT NULL)",
+    "EXCEPT": f"{COUNTED} EXISTS ({GIVES} EXCEPT SELECT 30)",
+    "HAVING": f"{COUNTED} EXISTS ({GIVES} GROUP BY {CLOSED} HAVING {OPEN})",
+    "an order": f"{COUNTED} EXISTS (SELECT current_person.sk {SAME} ORDER BY {CLOSED})",
+    "an order by the field given out": f"{COUNTED} EXISTS ({GIVES} ORDER BY {CLOSED})",
+    "the first rows of an order": f"{COUNTED} EXISTS ({GIVES} ORDER BY valid_to LIMIT 1)",
+    "the first rows of an order by place": f"{COUNTED} EXISTS ({GIVES} ORDER BY 1 LIMIT 1)",
+    "the first rows of a UNION": (
+        f"{COUNTED} EXISTS ({GIVES} UNION ALL SELECT 1 ORDER BY valid_to LIMIT 1)"
+    ),
+    "DISTINCT ON": f"{COUNTED} EXISTS (SELECT DISTINCT ON ({CLOSED}) 1 {SAME})",
+    "in a LATERAL": f"{COUNTED} EXISTS (SELECT 1 FROM {CUR}, LATERAL (SELECT {CLOSED}) z)",
+    "the rule outside a derived table": OUT_OF.format("x.valid_to", " AND x.valid_to IS NULL"),
+    "NATURAL JOIN": f"{COUNTED} EXISTS (SELECT {CLOSED} FROM clinic c NATURAL JOIN {CUR})",
+    "the function that tests a list": f"SELECT EXISTS((SELECT {CLOSED} FROM {CUR}), x -> x > 1)",
+}
+WITH_THE_RULE = {
+    **{
+        f"in the EXISTS, with {given}": f"{COUNTED} EXISTS (SELECT {given} {SAME} AND {OPEN})"
+        for given in ("1", "*", CLOSED)
+    },
+    "outside the EXISTS": f"SELECT COUNT(*) FROM {CUR} WHERE {OPEN} AND EXISTS "
+    f"(SELECT {CLOSED} FROM visit WHERE {BY_ANOTHER})",
+}
+
+
+@pytest.mark.parametrize("name", GIVEN_OUT)
+def test_a_field_an_exists_gives_out_is_no_condition(read: tuple[Layer, Model], name: str) -> None:
+    found = tracing.trace(GIVEN_OUT[name], *read)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())
+
+
+@pytest.mark.parametrize("name", STILL_READ)
+def test_what_else_the_query_of_an_exists_reads_is_not_judged(
+    read: tuple[Layer, Model], name: str
+) -> None:
+    found = tracing.trace(STILL_READ[name], *read)
+    assert (found.no_rule, found.rule_unverified) == ((), (OTHERWISE,))
+
+
+@pytest.mark.parametrize("name", WITH_THE_RULE)
+def test_the_rule_applies_whatever_an_exists_gives_out(
+    read: tuple[Layer, Model], name: str
+) -> None:
+    found = tracing.trace(WITH_THE_RULE[name], *read)
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+
+
 ROWS = """
 CREATE TABLE person (sk INTEGER, person_id INTEGER, valid_from INTEGER, valid_to INTEGER,
  state TEXT);
@@ -1060,6 +1189,22 @@ def test_the_run_calls_such_items_errors_and_names_the_others(tmp_path: Path, ur
     assert f"| nameless | no role | {NAMELESS} |" in section
     assert f"| ruleless | without the rule | {WITHOUT} |" in section
     assert f"| other-form | unverified | {OTHERWISE} |" in section
+
+
+def test_the_run_calls_a_field_an_exists_gives_out_an_error(tmp_path: Path, url: str) -> None:
+    root = _with_roles(tmp_path)
+    asks = {**ASKS, "by-name": GIVEN_OUT["the field"], "by-star": GIVEN_OUT["every field"]}
+    for name in ("by-name", "by-star"):
+        _item(root, name, asks[name])
+    compile_ = root / "consumers" / "visits" / "compile.py"
+    compile_.write_text(f"def compile(request, layer):\n    return {asks!r}[request['asks']]\n")
+    found = {i.id: (i.outcome, i.detail) for i in _run(root, url).items}
+    why = f"the reference misses the rule that picks its rows: {WITHOUT}"
+    assert found["by-name"] == found["by-star"] == ("error", why)
+    _cli("equivalence", "run", "--root", str(root), "--layer", "visits", code=1)
+    text = (root / "generated" / "equivalence-visits.md").read_text(encoding="utf-8")
+    for name in ("by-name", "by-star"):
+        assert f"| {name} | without the rule | {WITHOUT} |" in text
 
 
 def test_a_layer_without_roles_has_no_such_section(tmp_path: Path) -> None:

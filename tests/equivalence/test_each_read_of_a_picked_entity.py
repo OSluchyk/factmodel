@@ -634,6 +634,69 @@ def test_a_read_in_a_part_that_is_not_followed_is_named_beside_the_join(tmp_path
     assert _traced(_model(tmp_path), query) == ((), (said,))
 
 
+# --- a field that the query of an EXISTS only gives out (D-082) -----------------------------------
+
+IN_EXISTS = f"SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT {{}} FROM person WHERE {BY_ID}{{}})"
+GIVEN_OUT = {
+    "nothing of the table": IN_EXISTS.format("1", ""),
+    "every field": IN_EXISTS.format("*", ""),
+    "a date": IN_EXISTS.format("person.valid_from", ""),
+    "both dates": IN_EXISTS.format("person.valid_from, person.valid_to", ""),
+    "the key of a version": IN_EXISTS.format("person.sk", ""),
+    "NOT EXISTS": IN_EXISTS.replace("EXISTS", "NOT EXISTS").format("person.valid_from", ""),
+    "an aggregate": IN_EXISTS.format("MAX(person.valid_from)", ""),
+    "a value or none": IN_EXISTS.format("COALESCE(person.valid_to, 999)", ""),
+    "a column the entity does not declare": IN_EXISTS.format("person.is_current", ""),
+    "a date beside the day": IN_EXISTS.format("person.valid_from, visit.day", ""),
+    "grouped by": IN_EXISTS.format("1", " GROUP BY person.valid_from"),
+    "out of a derived table": "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT x.valid_from "
+    "FROM (SELECT * FROM person) x WHERE x.person_id = visit.person_id)",
+}
+
+
+@pytest.mark.parametrize("name", GIVEN_OUT)
+def test_a_date_an_exists_gives_out_picks_nothing(tmp_path: Path, name: str) -> None:
+    assert _traced(_model(tmp_path), GIVEN_OUT[name]) == ((NO_DATES,), ())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        IN_EXISTS.format("person.valid_from", " AND visit.day >= person.valid_from"),
+        IN_EXISTS.format("person.valid_from - visit.day", ""),
+        IN_EXISTS.format("SIGN(visit.day - person.valid_from)", ""),
+        IN_EXISTS.format("person.valid_from <= visit.day", ""),
+        IN_EXISTS.format("1", " GROUP BY visit.day - person.valid_from"),
+        IN_EXISTS.format("1", " ORDER BY person.valid_from LIMIT 1"),
+        "SELECT COUNT(*) FROM visit WHERE visit.day IN "
+        f"(SELECT person.valid_from FROM person WHERE {BY_ID})",
+        "SELECT COUNT(*) FROM visit WHERE visit.day = ANY "
+        f"(SELECT person.valid_from FROM person WHERE {BY_ID})",
+    ],
+)
+def test_what_may_pick_in_the_query_of_an_exists_is_no_error(tmp_path: Path, query: str) -> None:
+    assert _traced(_model(tmp_path), query) == ((), (OTHERWISE,))
+
+
+@pytest.mark.parametrize("given", ["1", "p.valid_from", "p.is_current", "*"])
+def test_a_second_read_in_an_exists_picks_nothing(tmp_path: Path, given: str) -> None:
+    query = (
+        f"SELECT COUNT(*) FROM {JOINED} WHERE EXISTS (SELECT {given} FROM person p "
+        "WHERE p.person_id = visit.person_id)"
+    )
+    assert _traced(_model(tmp_path), query) == ((AGAIN,), ())
+
+
+@pytest.mark.parametrize("given", ["1", "person_at_visit.valid_from"])
+def test_a_role_in_an_exists_picks_nothing(tmp_path: Path, given: str) -> None:
+    query = (
+        f"SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT {given} FROM person AS person_at_visit "
+        "WHERE person_at_visit.person_id = visit.person_id)"
+    )
+    why = NO_DATES.replace("person is", "person_at_visit is")
+    assert _traced(_with_roles(tmp_path), query) == ((why,), ())
+
+
 # --- a role ---------------------------------------------------------------------------------------
 
 AT_VISIT = f"visit JOIN person AS person_at_visit ON {ON_AT}"
@@ -676,6 +739,7 @@ def test_a_role_is_no_other_table_than_that_of_its_entity(tmp_path: Path) -> Non
 SAID = {
     "the identifier alone": (NO_CONDITION["the identifier alone"], NO_DATES),
     "a divisor": (A_SECOND_TIME["a scalar subquery"], AGAIN),
+    "a date given out by EXISTS": (GIVEN_OUT["a date"], NO_DATES),
 }
 
 

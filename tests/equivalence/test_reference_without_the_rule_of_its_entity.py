@@ -17,12 +17,15 @@ from factmodel.model.loader import Model, load_model
 from factmodel.model.types import Layer
 from tests.equivalence.test_reference_that_reads_a_role import (
     APPLIED,
+    GIVEN_OUT,
     KEEPS,
     KEPT,
     MISSING,
     OTHER,
     OTHERWISE,
     RULES,
+    STILL_READ,
+    WITH_THE_RULE,
     WITHOUT,
 )
 from tests.gate.test_roles_of_an_entity import AT, EVERY, NOW, TO_AT, _with_roles
@@ -97,6 +100,41 @@ def test_each_form_is_classed_as_for_a_role(
 )
 def test_a_read_with_the_rule_vouches_for_no_other(read: tuple[Layer, Model], query: str) -> None:
     assert _asked(query, *read) == ((_of(WITHOUT),), ())
+
+
+@pytest.mark.parametrize(
+    ("forms", "expected"),
+    [(GIVEN_OUT, ((WITHOUT,), ())), (STILL_READ, ((), (OTHERWISE,))), (WITH_THE_RULE, ((), ()))],
+    ids=["given-out", "still-read", "with-the-rule"],
+)
+def test_what_an_exists_gives_out_is_read_as_for_a_role(
+    read: tuple[Layer, Model],
+    by_physical_name: tuple[Layer, Model],
+    forms: dict[str, str],
+    expected: tuple[tuple[str, ...], tuple[str, ...]],
+) -> None:
+    """By the alias of the forms, by the id with no alias, and by the physical name (D-082)."""
+    missing, unverified = expected
+    said = (tuple(map(_of, missing)), tuple(map(_of, unverified)))
+    for name, query in forms.items():
+        no_alias = _of(query.replace("person AS current_person", "person"))
+        in_full = query.replace("person AS", "dwh.dim_person AS")
+        assert _asked(query, *read) == said, name
+        assert _asked(no_alias, *read) == said, name
+        assert _asked(in_full, *by_physical_name) == said, name
+
+
+@pytest.mark.parametrize("given", ["*", "b.valid_to", "1"])
+def test_a_second_read_in_an_exists_misses_the_rule(read: tuple[Layer, Model], given: str) -> None:
+    alone = (
+        f"SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT {given} FROM person b "
+        "WHERE b.person_id = visit.person_id)"
+    )
+    beside = (
+        "SELECT COUNT(*) FROM person a WHERE a.valid_to IS NULL AND EXISTS "
+        f"(SELECT {given} FROM person b WHERE b.person_id = a.person_id)"
+    )
+    assert _asked(alone, *read) == _asked(beside, *read) == ((_of(WITHOUT),), ())
 
 
 def test_a_cte_with_the_name_of_the_entity_is_not_its_table(read: tuple[Layer, Model]) -> None:

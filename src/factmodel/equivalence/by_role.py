@@ -518,9 +518,15 @@ def _applied(
 
 def _decides(column: exp.Column) -> bool:
     """Whether a column can decide which rows its query reads or what it makes of them. One that
-    a derived table or a CTE only gives out does not: the query that reads it there says."""
+    a derived table or a CTE only gives out does not: the query that reads it there says. Nor does
+    one that the query of an EXISTS only gives out or groups by: no value of it is read."""
     node: exp.Expr = column
+    given_out = None  # whether each SELECT up to here holds the column in its list or GROUP BY
     while (parent := node.parent) is not None:
+        if isinstance(parent, exp.Select):
+            given_out = given_out is not False and node.arg_key in ("expressions", "group")
+        if given_out and isinstance(parent, exp.Exists) and parent.expression is None:
+            return False  # with an expression it is the function that tests each value of a list
         if isinstance(parent, DECIDING):
             return True
         if isinstance(parent, exp.Order) and _takes_first_rows(parent.parent):

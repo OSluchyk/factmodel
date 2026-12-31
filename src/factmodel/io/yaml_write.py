@@ -3,6 +3,7 @@ and the reader and writer of a file that it changes in place."""
 
 import io
 import sys
+from collections import deque
 from typing import Any
 
 from ruamel.yaml import YAML
@@ -75,7 +76,8 @@ class TextEmitter(Emitter):
 
 TIMESTAMP = "tag:yaml.org,2002:timestamp"
 _BLOCK = ("|", ">")
-TRIES = 5  # texts to quote after a place that does not read, before it is left as it is
+TRIES = 5  # times to quote texts next to a place that does not read, before it is left
+ROUNDS = 20  # times to read a file again, before all its texts are quoted at once
 
 
 class _AsWritten(str):
@@ -138,8 +140,10 @@ class _InPlaceEmitter(RoundTripEmitter):
 
     def __init__(self, *arguments: Any, **options: Any) -> None:
         super().__init__(*arguments, **options)
-        self.beside: dict[int, str] = {}  # event of a quoted text: the comment beside its | or >
-        self.texts: dict[int, int] = {}  # event of a text: its place among the nodes
+        # of each scalar still to be written: its place among the nodes, whether it is a text, and,
+        # where it is to be quoted, the comment beside its | or >
+        self.waiting: deque[tuple[int, bool, str | None]] = deque()
+        self.beside: str | None = None  # the last of these, of the scalar that is written now
         self.dumper.nodes = []
         self.dumper.starts = {}
 
@@ -149,13 +153,12 @@ class _InPlaceEmitter(RoundTripEmitter):
             place = len(self.dumper.nodes)
             self.dumper.nodes.append(node)
             if isinstance(event, ScalarEvent):
-                if event.implicit[1] or not event.implicit[0]:  # a text, no number or null
-                    self.texts[id(event)] = place
-                if place in self.dumper.quoted:
-                    self._quote(event, node[1])
+                is_text = event.implicit[1] or not event.implicit[0]  # no number and no null
+                beside = self._quote(event, node[1]) if place in self.dumper.quoted else None
+                self.waiting.append((place, is_text, beside))
         super().emit(event)
 
-    def _quote(self, event: Any, text: str) -> None:
+    def _quote(self, event: Any, text: str) -> str:
         beside = ""
         if event.style in _BLOCK and event.comment:
             before = event.comment[1]
@@ -165,15 +168,16 @@ class _InPlaceEmitter(RoundTripEmitter):
             if event.comment[0]:
                 beside += "\n"  # the comment after the text keeps its own line
         event.value, event.style = text, '"'
-        self.beside[id(event)] = beside
+        return beside
 
     def process_scalar(self) -> None:
-        if id(self.event) in self.texts:
-            self.dumper.starts[self.texts[id(self.event)]] = self.stream.tell()
+        place, is_text, self.beside = self.waiting.popleft()  # written in the order they came in
+        if is_text:
+            self.dumper.starts[place] = self.stream.tell()
         super().process_scalar()
 
     def write_double_quoted(self, text: Any, split: Any = True) -> None:
-        beside = self.beside.get(id(self.event))
+        beside = self.beside
         super().write_double_quoted(text, split and beside is None)
         if beside:
             self.stream.write(beside.rstrip("\n"))
@@ -181,15 +185,22 @@ class _InPlaceEmitter(RoundTripEmitter):
             if beside.endswith("\n"):
                 self.write_line_break()
 
+    def write_indicator(self, indicator: Any, *arguments: Any, **options: Any) -> None:
+        super().write_indicator(indicator, *arguments, **options)
+        if self.dumper.repairs and indicator in ("}", "]"):
+            # after an empty {} ruamel.yaml can write the next item on the same line
+            self.no_newline = False
+
 
 class InPlaceYAML(YAML):
     """The reader and writer of a file that a command changes in place (issue #437).
 
     ruamel.yaml writes some texts in a form that YAML does not read as the text. So the written
     file is read again, node by node. Where every node reads back, the file is what ruamel.yaml
-    writes. Else each text that does not read back is written in double quotes on one line, with
-    escapes, and the file is read again. A place that does not read for another reason, such as a
-    raw U+0085 in a comment, stays as ruamel.yaml writes it."""
+    writes. Else the texts that read back changed, and those next to a place that does not read,
+    are written in double quotes on one line, with escapes, and the file is read again. A place
+    that quotes do not repair, such as a raw U+0085 in a comment, stays as ruamel.yaml writes it,
+    and so do the texts after it."""
 
     def __init__(self, preserve_quotes: bool) -> None:
         super().__init__(typ="rt", pure=True)
@@ -199,6 +210,7 @@ class InPlaceYAML(YAML):
         self.preserve_quotes = preserve_quotes or None
         self.width = 4096  # keep the author's line breaks; never re-wrap text
         self.quoted: set[int] = set()
+        self.repairs = False  # whether the first writing did not read back
         self.nodes: list[tuple[str, str]] = []
         self.starts: dict[int, int] = {}  # place of a text among the nodes: where it is written
 
@@ -208,17 +220,21 @@ class InPlaceYAML(YAML):
             super(InPlaceYAML, self).dump(data, buf, transform=transform)
             return buf.getvalue()
 
-        self.quoted = set()
+        self.quoted, self.repairs = set(), False
         written = write()
-        best, most, tries = self.quoted, -1, 0
+        if _nodes(written)[0] != self.nodes:
+            self.repairs = True
+            written = write()
+        best, most, tries, rounds = self.quoted, -1, 0, 0
         while (found := _nodes(written))[0] != self.nodes:
             read, end = found
             pairs = enumerate(zip(self.nodes, read, strict=False))
             right = next((at for at, (a, b) in pairs if a != b), min(len(self.nodes), len(read)))
             if right > most:
                 best, most, tries = self.quoted, right, 0
-            tries += 1
-            wrong = self._wrong(read, right, end) - self.quoted
+            tries, rounds = tries + 1, rounds + 1
+            wrong = self._wrong(read, right, end) if rounds < ROUNDS else set(self.starts)
+            wrong -= self.quoted
             if not wrong or tries > TRIES:  # no text is the cause: a comment, for example
                 self.quoted = best
                 written = write()

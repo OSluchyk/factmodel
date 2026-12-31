@@ -286,6 +286,7 @@ OTHER_FORMS = {
     "separator-at-the-end": ("a: 1\nk: |\n  b\u2028", True),
     "alias-of-a-date": ("k: &d 2026-10-23\nn: *d\n", True),
     "comment-of-the-next-item": ("k:\n- |\n  a\n- # note\n  b: 1\n- # more\n  b: 2\n", False),
+    "items-after-an-empty-map": ("k: # note\n- {}\n- a\n- b\n- 5\nn: 1\n", False),
     "tag": ("!!str k: a\nn: {o: b}\n", True),
     "set": ("k: !!set {a, b}\n", True),
     "comment-of-the-item-after-a-comment": ("k:\n- |\n  a\n# b\n- # note\n  b: 1\n", True),
@@ -295,6 +296,29 @@ OTHER_FORMS = {
     "literal": ("k: |  # note\n  a\n\n    b\n  c\n\n# more\nn: >-\n  d\n  e\n", True),
     "literal-that-keeps-its-end": ("k:\n- |+\n  a é\n\n\n- |2\n    b é\n", True),
 }
+
+
+@pytest.mark.parametrize("count", [1, 5, 17, 40, 300])
+def test_a_comment_beside_a_text_stays_there_alone(count: int) -> None:
+    source = "".join(
+        f'- a: > # note {n}\n    b:\n    \tc\n  d: "x{n}"\n  e: ["y", 5]\n' for n in range(count)
+    )
+    written = _written(in_place(True), source)
+    assert loads(written).data == loads(source).data
+    lines = written.splitlines()
+    assert [line for line in lines if "#" in line] == [
+        f'- a: "b:\\n\\tc\\n" # note {n}' for n in range(count)
+    ]
+    assert len(lines) == 3 * count
+
+
+@pytest.mark.parametrize("count", [2, 15, 200])
+def test_a_file_with_many_places_that_do_not_read_is_repaired(count: int) -> None:
+    source = "".join(f'- {{e: {n}, ":a": 2}}\n- [": b", \'5\', null]\n' for n in range(count))
+    yaml = in_place()
+    written = _written(yaml, source)
+    assert loads(written).data == loads(source).data
+    assert loads(_written(yaml, source)).data == loads(source).data
 
 
 def test_a_comment_that_yaml_reads_as_more_stays_as_it_was_written() -> None:

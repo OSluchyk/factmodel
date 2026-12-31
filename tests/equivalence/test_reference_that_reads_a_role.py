@@ -510,6 +510,14 @@ BESIDE_CLINIC = (
     f"{OF_VISITS} EXISTS (SELECT {{}} FROM {CUR} JOIN clinic c ON c.clinic_id = visit.clinic_id "
     "WHERE current_person.person_id = visit.person_id ORDER BY {} LIMIT 1)"
 )
+# twenty columns through eight UNIONs of a CTE with itself: each query is read once
+CHAIN = (
+    f"WITH u0 AS (SELECT {', '.join(f'{CLOSED} AS c{i}' for i in range(20))} FROM {CUR}), "
+    + ", ".join(
+        f"u{i} AS (SELECT * FROM u{i - 1} UNION ALL SELECT * FROM u{i - 1})" for i in range(1, 9)
+    )
+    + f" {OF_VISITS} EXISTS (SELECT * FROM u8)"
+)
 GIVEN_OUT = {
     "nothing of the table": IN_A_STATE.format("1"),
     "every field": IN_A_STATE.format("*"),
@@ -564,6 +572,22 @@ GIVEN_OUT = {
         f"{OF_VISITS} EXISTS (SELECT z.v FROM (SELECT {CLOSED} AS v, current_person.sk FROM {CUR} "
         "ORDER BY 2 LIMIT 1) z)"
     ),
+    "a derived table in the order of another table": (
+        f"{OF_VISITS} EXISTS (SELECT z.v FROM (SELECT COALESCE({CLOSED}, c.clinic_id) AS v, "
+        f"c.clinic_id FROM {CUR} JOIN clinic c ON 1 = 1 ORDER BY 2 LIMIT 1) z)"
+    ),
+    "a derived table in the order of a field that is not given out": (
+        f"{OF_VISITS} EXISTS (SELECT z.sk FROM (SELECT {CLOSED} AS v, current_person.sk "
+        f"FROM {CUR} ORDER BY (1) LIMIT 1) z)"
+    ),
+    "an ordered derived table in no EXISTS": (
+        f"SELECT z.v FROM (SELECT {CLOSED} AS v FROM {CUR} ORDER BY (1) LIMIT 1) z"
+    ),
+    "the first rows by a subquery with a *": (
+        f"{OF_VISITS} EXISTS (SELECT (SELECT * FROM (SELECT 1) q), {CLOSED} {OF_IT} "
+        "ORDER BY 1 LIMIT 1)"
+    ),
+    "a chain of UNIONs": CHAIN,
     "a recursive CTE": f"WITH RECURSIVE r AS (SELECT {CLOSED} AS n FROM {CUR} UNION ALL "
     f"SELECT r.n FROM r) {OF_VISITS} EXISTS (SELECT r.n FROM r)",
     "the first rows by a place in brackets, of another field": BESIDE_CLINIC.format(
@@ -672,6 +696,10 @@ STILL_READ = {
         f"WITH z AS (SELECT {CLOSED}, current_person.person_id FROM {CUR} "
         f"ORDER BY 1 COLLATE NOCASE LIMIT 1) {OF_VISITS} EXISTS "
         "(SELECT * FROM z WHERE z.person_id = visit.person_id)"
+    ),
+    "a column with no table, out of an ordered derived table": (
+        "SELECT COUNT(*) FROM (SELECT * FROM visit) v WHERE v.kind = 1 AND EXISTS "
+        f"(SELECT closed FROM (SELECT {CLOSED} AS closed FROM {CUR} ORDER BY 1 LIMIT 1) z)"
     ),
     "a column the entity does not declare, out of an ordered CTE": (
         f"WITH x AS (SELECT * FROM {CUR} ORDER BY 4 LIMIT 1) {OF_VISITS} EXISTS "

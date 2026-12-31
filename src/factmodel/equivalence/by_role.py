@@ -401,43 +401,15 @@ class Conditions:
             ordered = _ordered_by_name(at)
             self.tested += [columns.places(at, column) for column in ordered]
             self.first |= {id(column) for column in ordered}
-            self.tested += [
-                self.places[id(column)]
-                for column in at.columns
-                if _end(column) is False and self._ordered_below(at, column, columns)
-            ]
-
-    def _ordered_below(
-        self, scope: Scope, column: exp.Column, columns: Columns, seen: frozenset[int] = frozenset()
-    ) -> bool:
-        """Whether a derived table or a CTE may order its rows by what it gives out as a column.
-        That the query of an EXISTS only gives the column out in turn says nothing of the order."""
-        source = columns.source(scope, column.table) if column.table else None
-        if not isinstance(source, Scope) or id(column) in seen:
-            return False  # a recursive CTE reads itself
-        seen |= {id(column)}
-        places = columns.places(scope, column)
-        for select in _selects_of(source.expression):
-            for query in _levels(select):
-                terms = _order_terms(query)
-                if terms and places is None:
-                    return True
-                read = [c for term in terms for c in term.find_all(exp.Column) if c.table]
-                for projection in _ordered_projections(query, select):
-                    read += value_columns(projection)
-                for other in read:
-                    found = columns.places(columns.owner(source, other), other)
-                    if places is None or found is None or places & found:
-                        return True
-            for projection in select.expressions:
-                if isinstance(source.expression, exp.Select) and (
-                    projection.alias_or_name.lower() != column.name.lower()
-                ):
-                    continue
-                for inner in value_columns(projection):
-                    if self._ordered_below(columns.owner(source, inner), inner, columns, seen):
-                        return True
-        return False
+        # what the query of an EXISTS only gives out, and the orders of the queries it comes from
+        self.ordered: list[tuple[Places, set[Places]]] = []
+        orders = _Orders(columns)
+        for at in scopes:
+            for column in at.columns:
+                if _end(column) is False:
+                    source = columns.source(at, column.table) if column.table else at
+                    if isinstance(source, Scope) and (found := orders.below(source)):
+                        self.ordered.append((self.places[id(column)], found))
 
     def may_test(
         self, table: exp.Table, fields: set[str], declared: set[str] | None = None
@@ -447,14 +419,16 @@ class Conditions:
         entity, a column that is none of them counts too: nothing is known of it."""
         if self.natural or self.names & fields or table.alias_column_names:
             return True
-        return any(
-            places is None
-            or any(
+
+        def is_one(places: Places) -> bool:
+            return places is None or any(
                 field in fields or (declared is not None and field not in declared)
                 for place, field in places
                 if place == id(table)
             )
-            for places in self.tested
+
+        return any(map(is_one, self.tested)) or any(
+            is_one(given) and any(map(is_one, orders)) for given, orders in self.ordered
         )
 
     def may_pick(
@@ -606,12 +580,42 @@ def _orders_by(query: exp.Expr, select: exp.Select, projection: exp.Expr) -> boo
     return any(projection is other for other in _ordered_projections(query, select))
 
 
-def _selects_of(query: exp.Expr) -> list[exp.Select]:
-    """The SELECTs that give the rows of a query: itself, or the sides of a UNION."""
-    if isinstance(query, exp.Select):
-        return [query]
-    sides = [query.this, query.expression] if isinstance(query, exp.SetOperation) else [query.this]
-    return [found for side in sides if isinstance(side, exp.Expr) for found in _selects_of(side)]
+class _Orders:
+    """What the orders of the queries below a query read, each query worked out once."""
+
+    def __init__(self, columns: Columns) -> None:
+        self.columns = columns
+        self.own: dict[int, set[Places]] = {}
+
+    def below(self, scope: Scope) -> set[Places]:
+        """What a query and each derived table and CTE it reads order their rows by."""
+        found: set[Places] = set()
+        todo, seen = [scope], {id(scope)}
+        while todo:
+            at = todo.pop()
+            if id(at) not in self.own:
+                self.own[id(at)] = self._of(at)
+            found |= self.own[id(at)]
+            sources = [s for _, s in at.selected_sources.values() if isinstance(s, Scope)]
+            for other in (*sources, *at.set_operation_scopes):
+                if id(other) not in seen:
+                    seen.add(id(other))
+                    todo.append(other)
+        return found
+
+    def _of(self, scope: Scope) -> set[Places]:
+        select = scope.expression
+        if not isinstance(select, exp.Select):
+            return set()  # a UNION: its sides ask for its order
+        found: set[Places] = set()
+        for query in _levels(select):
+            read = [c for term in _order_terms(query) for c in term.find_all(exp.Column) if c.table]
+            for projection in _ordered_projections(query, select):
+                read += value_columns(projection)
+                if _is_star(projection):
+                    found.add(None)
+            found |= {self.columns.places(self.columns.owner(scope, c), c) for c in read}
+        return found
 
 
 def _order_terms(query: exp.Expr) -> list[exp.Expr]:
@@ -651,11 +655,16 @@ def mark_stars(tree: exp.Expr) -> None:
     """Keep on a SELECT the place of the first ``*`` in its list where an order names a place there
     or after it. It comes before the ``*`` and the place are written out as fields and names."""
     for select in tree.find_all(exp.Select):
-        star = next((at for at, given in enumerate(select.expressions) if given.is_star), None)
+        star = next((at for at, given in enumerate(select.expressions) if _is_star(given)), None)
         if star is not None and any(
             place >= star for query in _levels(select) for place in _places_of(query)
         ):
             select.meta[STAR] = star
+
+
+def _is_star(projection: exp.Expr) -> bool:
+    """Whether a projection is a ``*``, and not a subquery that has one."""
+    return projection.is_star and not isinstance(projection, exp.Query)
 
 
 def _levels(select: exp.Select) -> Iterator[exp.Expr]:

@@ -275,6 +275,90 @@ def _parenthesise_matches(tree: exp.Expr) -> None:
             _parenthesise(outer)
 
 
+# The operators that SQLite, DuckDB or PostgreSQL binds tighter than ``||``, or reads with it from
+# the left, and the arguments of each in which a ``CONCAT`` gets parentheses. The left operand of a
+# bitwise operator and what stands before ``AT TIME ZONE`` are not among them.
+_TIGHTER_THAN_A_TEXT_JOIN: dict[type[exp.Expr], tuple[str, ...]] = {
+    **dict.fromkeys(
+        (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod), ("this", "expression")
+    ),
+    **dict.fromkeys(
+        (
+            exp.BitwiseAnd,
+            exp.BitwiseOr,
+            exp.BitwiseXor,
+            exp.BitwiseLeftShift,
+            exp.BitwiseRightShift,
+        ),
+        ("expression",),
+    ),
+    **dict.fromkeys((exp.Neg, exp.BitwiseNot, exp.Bracket, exp.Collate), ("this",)),
+    exp.AtTimeZone: ("zone",),
+}
+_JSON_PATHS = (exp.JSONExtract, exp.JSONExtractScalar)
+
+
+def _is_infix(node: exp.Expr) -> bool:
+    """Whether a node is an operator that a query has after its first operand. In sqlglot
+    ``POWER(a, b)`` is a Binary too, and ``AND`` and ``->`` are functions too. For SQLite sqlglot
+    writes a few of these with a ``CAST`` or a ``LOWER`` around that operand, where parentheses
+    change nothing."""
+    if isinstance(
+        node,
+        exp.Connector
+        | exp.Collate
+        | exp.Between
+        | exp.In
+        | exp.JSONExtract
+        | exp.JSONExtractScalar,
+    ):
+        return True
+    return isinstance(node, exp.Binary) and not isinstance(node, exp.Func)
+
+
+def _follows_a_lambda_arrow(call: exp.Expr) -> bool:
+    """Whether the call stands right after the ``->`` of what sqlglot reads as a lambda, as in
+    ``MAX(js -> CONCAT(a, b))`` or ``MAX(js -> CONCAT(a, b) = c AND d)``: it is the body, or the
+    first operand in it. SQLite has no lambda. It reads the JSON operator there, and the path is
+    the operand right after it."""
+    while call.parent is not None and _is_infix(call.parent) and call.arg_key == "this":
+        call = call.parent
+    return isinstance(call.parent, exp.Lambda) and call.arg_key == "this"
+
+
+def _parenthesise_concats(tree: exp.Expr, dialect: str) -> None:
+    """Keep a ``CONCAT`` of two or more arguments one operand of the operator around it.
+
+    sqlglot writes the call as ``a || b`` with no parentheses, so ``CONCAT(a, b) * 2`` became
+    ``a || b * 2``. A call that is an operand of a text join or an argument of another ``CONCAT``
+    gets none, unless it follows the arrow of ``_follows_a_lambda_arrow``: PostgreSQL has no ``||``
+    for two whole numbers and would refuse ``s || (i || j)``. The path of a JSON extraction on
+    PostgreSQL gets none either: sqlglot writes an operator there that reads a key and not a path.
+
+    On SQLite a call with ``+``, ``-``, ``*`` or ``/`` right in an argument gets none. SQLite takes
+    that argument apart too, and with parentheses around the call alone the path ``'$[' || i + 1 ||
+    ']'`` would be a number that reads another element, where it is an error now. Only these four
+    are left out: ``%`` in the tree can be a written ``MOD``, which is one operand."""
+    for call in list(tree.find_all(exp.Concat)):
+        parent = call.parent
+        # CONCAT_WS is a subclass and is written as a CASE: it is one operand already. Two string
+        # literals side by side are a Concat too, and only a written call has the key ``safe``.
+        if type(call) is not exp.Concat or "safe" not in call.args or parent is None:
+            continue
+        if len(call.expressions) < 2:
+            continue
+        if dialect == "sqlite" and any(
+            isinstance(argument, exp.Add | exp.Sub | exp.Mul | exp.Div)
+            for argument in call.expressions
+        ):
+            continue
+        places = _TIGHTER_THAN_A_TEXT_JOIN.get(type(parent), ())
+        if isinstance(parent, _JSON_PATHS) and dialect != "postgres":
+            places = ("expression",)
+        if call.arg_key in places or (dialect == "sqlite" and _follows_a_lambda_arrow(call)):
+            _parenthesise(call)
+
+
 def _replace_every_match(tree: exp.Expr) -> None:
     """For PostgreSQL, write the occurrence 0 in a ``REGEXP_REPLACE`` that has only a position.
 
@@ -286,12 +370,13 @@ def _replace_every_match(tree: exp.Expr) -> None:
 
 
 def render(tree: exp.Expr, dialect: str) -> str:
-    if dialect == "sqlite":
+    if dialect in ("sqlite", "duckdb", "postgres"):
         tree = tree.copy()
+        _parenthesise_concats(tree, dialect)
+    if dialect == "sqlite":
         _cast_divided_to_real(tree)
         _parenthesise_matches(tree)
     elif dialect == "postgres":
-        tree = tree.copy()
         _replace_every_match(tree)
     return tree.sql(dialect=dialect, identify=True)
 

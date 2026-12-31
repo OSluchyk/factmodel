@@ -1,0 +1,339 @@
+"""A ``CONCAT`` stays one operand of a tighter operator, and one path of a JSON extraction.
+
+For SQLite, DuckDB and PostgreSQL sqlglot writes ``CONCAT(a, b)`` as ``a || b``, without
+parentheses. An engine then took the call apart where the operator around it binds tighter than
+``||``: ``CONCAT(a, b) * 2`` was read as ``a || (b * 2)``.
+"""
+
+import os
+import sqlite3
+from collections.abc import Callable, Iterator
+from datetime import datetime
+from typing import Any
+
+import duckdb
+import psycopg
+import pytest
+
+from factmodel.equivalence import compare
+
+PG_DSN = os.environ.get("FACT_PG_DSN")
+COLUMNS = "id INTEGER, i INTEGER, j INTEGER, s TEXT, t TEXT, k TEXT, js JSON, tz TEXT"
+ROWS = """INSERT INTO item VALUES
+    (1, 2, 5, 'a', 'b', 'a', '{"a": 4, "ab": 9}', '2024-01-01 00:00:00+00'),
+    (2, 4, 1, 'B', 'c', 'b', '{"b": 5}', '2024-06-01 12:00:00+00')"""
+Run = Callable[[str, str], list[Any]]
+S_I = '"item"."s" || "item"."i"'
+I_J = '"item"."i" || "item"."j"'
+I_S = '"item"."i" || "item"."s"'
+
+
+@pytest.fixture(scope="module")
+def run() -> Iterator[Run]:
+    """Run a text on an engine over the two rows: the values of its one column, with their types."""
+    opened: dict[str, Any] = {}
+
+    def connect(engine: str) -> Any:
+        if engine == "sqlite":
+            con: Any = sqlite3.connect(":memory:")
+        elif engine == "duckdb":
+            con = duckdb.connect()
+        else:
+            assert PG_DSN is not None
+            con = psycopg.connect(PG_DSN, autocommit=True)
+        kind = "TEMP TABLE" if engine == "postgres" else "TABLE"
+        con.execute(f"CREATE {kind} item ({COLUMNS})")
+        con.execute(ROWS)
+        return con
+
+    def values(engine: str, text: str) -> list[Any]:
+        if engine not in opened:
+            opened[engine] = connect(engine)
+        return [row[0] for row in opened[engine].execute(text).fetchall()]
+
+    yield values
+    for con in opened.values():
+        con.close()
+
+
+def _written(sql: str, engine: str) -> str:
+    if not sql.startswith("SELECT"):
+        sql = f"SELECT {sql} AS v FROM item ORDER BY item.id"
+    tree = compare.bind(sql, {})
+    before = tree.sql()
+    text = compare.render(tree, engine)
+    assert tree.sql() == before
+    return text
+
+
+def _on(engine: str, *rest: Any, id: str) -> Any:
+    marks = [pytest.mark.skipif(PG_DSN is None, reason="needs FACT_PG_DSN")]
+    return pytest.param(engine, *rest, id=f"{id}-{engine}", marks=marks * (engine == "postgres"))
+
+
+# the engine has no such operator for a text: what it is asked, and the text of the item
+REFUSED = [
+    _on("duckdb", "CONCAT(item.i, item.j) * 2", f"({I_J}) * 2", id="times"),
+    _on("duckdb", "item.i - CONCAT(item.i, item.j)", f'"item"."i" - ({I_J})', id="minus"),
+    _on("duckdb", "item.i & CONCAT(item.i, item.s)", f'"item"."i" & ({I_S})', id="bitwise-and"),
+    _on("duckdb", "-CONCAT(item.i, item.j)", f"-({I_J})", id="sign"),
+    _on("postgres", "CONCAT(item.s, item.i) * 2", f"({S_I}) * 2", id="times"),
+    _on("postgres", "item.i & CONCAT(item.i, item.s)", f'"item"."i" & ({I_S})', id="bitwise-and"),
+    _on("postgres", "item.i ^ CONCAT(item.i, item.s)", f'"item"."i" # ({I_S})', id="bitwise-xor"),
+]
+
+
+@pytest.mark.parametrize(("engine", "sql", "item"), REFUSED)
+def test_an_engine_refuses_an_operator_it_has_not_for_a_text(
+    run: Run, engine: str, sql: str, item: str
+) -> None:
+    text = _written(sql, engine)
+    assert text.startswith(f'SELECT {item} AS "v" FROM "item"')
+    with pytest.raises((duckdb.BinderException, psycopg.errors.UndefinedFunction)):
+        run(engine, text)
+
+
+ZONE = "CAST(item.tz AS TIMESTAMPTZ) AT TIME ZONE CONCAT('Etc/GMT+', item.i)"
+IN_ZONE = [datetime(2023, 12, 31, 22), datetime(2024, 6, 1, 8)]
+PATH = "JSON_EXTRACT_SCALAR(item.js, CONCAT('$.', item.k))"
+INNER = 'CONCAT(item.s, CONCAT(item.i, item.j)) COLLATE "C"'
+VALUES = [
+    _on("sqlite", "-CONCAT(item.i, item.j)", [-25, -41], id="sign"),
+    _on("sqlite", "~CONCAT(item.i, item.j)", [-26, -42], id="bitwise-not"),
+    _on("duckdb", "CONCAT(item.s, item.t)[1]", ["a", "B"], id="index"),
+    _on("duckdb", 'CONCAT(item.s, item.i) COLLATE "C"', ["a2", "B4"], id="collate"),
+    _on("postgres", 'CONCAT(item.s, item.i) COLLATE "C"', ["a2", "B4"], id="collate"),
+    _on("duckdb", INNER, ["a25", "B41"], id="collate-of-two-calls"),
+    _on("postgres", INNER, ["a25", "B41"], id="collate-of-two-calls"),
+    _on("duckdb", ZONE, IN_ZONE, id="time-zone"),
+    _on("postgres", ZONE, IN_ZONE, id="time-zone"),
+    _on("sqlite", PATH, [4, 5], id="json-scalar"),
+    _on("duckdb", PATH, ["4", "5"], id="json-scalar"),
+    _on("sqlite", "JSON_EXTRACT(item.js, CONCAT('$.', item.k))", ["4", "5"], id="json"),
+    _on(
+        "sqlite",
+        "JSON_EXTRACT_SCALAR(item.js, CONCAT('$', '.', item.k))",
+        [4, 5],
+        id="json-path-of-three",
+    ),
+    # a bare name before the arrow, inside a function: sqlglot reads a lambda, SQLite a JSON path
+    _on("sqlite", "SELECT SUM(js -> CONCAT('$.', k)) AS v FROM item", [9], id="arrow-in-a-sum"),
+    _on("sqlite", "COALESCE(js -> CONCAT('$', '.', k), 'z')", ["4", "5"], id="arrow-of-three"),
+    _on("sqlite", "UPPER(js -> CONCAT('$.', k) || 'x')", ["4X", "5X"], id="arrow-then-a-join"),
+    _on("sqlite", "IIF(js -> CONCAT('$.', k) = '4', 1, 0)", [1, 0], id="arrow-then-equal"),
+    _on("sqlite", "IIF(js -> CONCAT('$.', k) = '4' AND i > 0, 1, 0)", [1, 0], id="arrow-then-and"),
+    _on("sqlite", "IIF(js -> CONCAT('$.', k) = '4' OR i > 3, 1, 0)", [1, 1], id="arrow-then-or"),
+    _on("sqlite", "IIF(js -> CONCAT('$.', k) IN ('4'), 1, 0)", [1, 0], id="arrow-then-in"),
+    _on("sqlite", "UPPER(js -> CONCAT('$.', k) ->> '$')", ["4", "5"], id="arrow-then-arrow"),
+    _on(
+        "sqlite",
+        "IIF(js -> CONCAT('$.', k) BETWEEN '4' AND '4', 1, 0)",
+        [1, 0],
+        id="arrow-then-between",
+    ),
+    _on(
+        "duckdb",
+        "JSON_EXTRACT_SCALAR('[1,2,3,4,5,6]', CONCAT('$[', item.i + 1, ']'))",
+        ["4", "6"],
+        id="path-with-a-sum",
+    ),
+    _on(
+        "sqlite",
+        "item.s || -CONCAT(item.i, item.s)",
+        ["a-2", "B-4"],
+        id="sign-in-a-text-join",
+    ),
+    _on(
+        "sqlite",
+        "SELECT ROW_NUMBER() OVER (ORDER BY -CONCAT(item.i, item.j)) AS v"
+        " FROM item ORDER BY item.id",
+        [2, 1],
+        id="order-of-a-window",
+    ),
+]
+
+
+@pytest.mark.parametrize(("engine", "sql", "expected"), VALUES)
+def test_the_call_is_one_operand(run: Run, engine: str, sql: str, expected: list[Any]) -> None:
+    got = run(engine, _written(sql, engine))
+    assert got == expected
+    assert [type(value) for value in got] == [type(value) for value in expected]
+
+
+# each place of the call that gets parentheses
+PLACES = [
+    *(f"{{}} {sign} 2" for sign in ("+", "-", "*", "/", "%", "DIV")),
+    *(f"2 {sign} {{}}" for sign in ("+", "-", "*", "/", "%", "DIV", "&", "|", "<<", ">>", "^")),
+    "MOD({}, 2)",
+    "MOD(2, {})",
+    "-{}",
+    "~{}",
+    "{}[1]",
+    "{}[1:2]",
+    '{} COLLATE "C"',
+    "item.tz AT TIME ZONE {}",
+]
+PATHS = [
+    "JSON_EXTRACT(item.js, {})",
+    "JSON_EXTRACT_SCALAR(item.js, {})",
+    "JSON_EXTRACT_PATH_TEXT(item.js, {})",
+    "item.js -> {}",
+    "item.js ->> {}",
+]
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb", "postgres"])
+@pytest.mark.parametrize("place", PLACES + PATHS)
+def test_each_place_has_the_text_of_the_written_join(place: str, engine: str) -> None:
+    """The text is the one of ``(a || b)`` written by the author. PostgreSQL gets no parentheses
+    around a path: sqlglot writes an operator there that reads a key."""
+    if engine == "postgres" and place in PATHS:
+        assert f"({S_I})" not in _written(place.format("CONCAT(item.s, item.i)"), engine)
+        return
+    text = _written(place.format("CONCAT(item.s, item.i)"), engine)
+    assert text == _written(place.format("(item.s || item.i)"), engine)
+    assert f"({S_I})" in text
+
+
+# a call in another place, and || written by the author: the text of the item, the same on every
+# engine it runs on, and its values (None: the engine refuses it, as before)
+KEPT: dict[str, tuple[str, str, dict[str, list[Any] | None]]] = {
+    "comparison": (
+        "CONCAT(item.s, item.i) = 'a2'",
+        f"{S_I} = 'a2'",
+        {"sqlite": [1, 0], "duckdb": [True, False], "postgres": [True, False]},
+    ),
+    "function": (
+        "LENGTH(CONCAT(item.s, item.i))",
+        f"LENGTH({S_I})",
+        {"sqlite": [2, 2], "duckdb": [2, 2], "postgres": [2, 2]},
+    ),
+    "text-join": (
+        "item.s || CONCAT(item.i, item.j)",
+        f'{S_I} || "item"."j"',
+        {"sqlite": ["a25", "B41"], "duckdb": ["a25", "B41"], "postgres": ["a25", "B41"]},
+    ),
+    "call-in-a-call": (
+        "CONCAT(item.s, CONCAT(item.i, item.j))",
+        f'{S_I} || "item"."j"',
+        {"sqlite": ["a25", "B41"], "duckdb": ["a25", "B41"], "postgres": ["a25", "B41"]},
+    ),
+    "parentheses-of-the-author": (
+        "item.i + (CONCAT(item.s, item.i))",
+        f'"item"."i" + ({S_I})',
+        {"sqlite": [2, 4], "duckdb": None, "postgres": None},
+    ),
+    "null-in-a-comparison": (
+        "CONCAT(item.s, NULLIF(item.t, 'b')) = 'Bc'",
+        '"item"."s" || NULLIF("item"."t", \'b\') = \'Bc\'',
+        {"sqlite": [None, 1], "duckdb": [None, True], "postgres": [None, True]},
+    ),
+    # SQLite would read the element 1 of the array with parentheses around the call alone
+    "sum-in-the-call": (
+        "JSON_EXTRACT_SCALAR('[1,2,3,4,5,6]', CONCAT('$[', item.i + 1, ']'))",
+        "'[1,2,3,4,5,6]' ->> '$[' || \"item\".\"i\" + 1 || ']'",
+        {"sqlite": None},
+    ),
+    "difference-in-the-call": (
+        "-CONCAT(item.i - 1, item.j)",
+        '-"item"."i" - 1 || "item"."j"',
+        {"sqlite": [-17, -15]},
+    ),
+    "product-in-the-call": (
+        "-CONCAT(item.i * 2, item.j)",
+        '-"item"."i" * 2 || "item"."j"',
+        {"sqlite": [-50, -84]},
+    ),
+    "quotient-in-the-call": (
+        "-CONCAT(item.i / 2.0, item.j)",
+        '-CAST("item"."i" AS REAL) / 2.0 || "item"."j"',
+        {"sqlite": [-2 / 2.05, -4 / 2.01]},
+    ),
+    "second-in-the-body-of-an-arrow": (
+        "UPPER(js -> '$' || CONCAT(item.i, item.j))",
+        f"UPPER(\"js\" -> '$' || {I_J})",
+        {"sqlite": ['{"A":4,"AB":9}25', '{"B":5}41']},
+    ),
+    "function-after-an-arrow": (
+        "UPPER(js -> POWER(CONCAT('1', item.i), 2))",
+        'UPPER("js" -> POWER(\'1\' || "item"."i", 2))',
+        {"sqlite": [None, None]},
+    ),
+    "literals-side-by-side": (
+        "-'1' '2'",
+        "-'1' || '2'",
+        {"sqlite": ["-12", "-12"], "duckdb": None},
+    ),
+    "json-value": (
+        "JSON_EXTRACT_SCALAR(CONCAT('{\"a\": ', item.i, '}'), '$.a')",
+        "'{\"a\": ' || \"item\".\"i\" || '}' ->> '$.a'",
+        {"sqlite": [2, 4], "duckdb": ["2", "4"]},
+    ),
+    "tighter-operator-in-a-text-join": (
+        "item.s || item.i * 2",
+        f"{S_I} * 2",
+        {"duckdb": ["a4", "B8"], "postgres": ["a4", "B8"]},
+    ),
+}
+WS = (
+    "-CASE WHEN '' IS NULL OR '1' IS NULL OR \"item\".\"i\" IS NULL THEN NULL"
+    " ELSE CONCAT_WS('', '1', \"item\".\"i\") END"
+)
+KEPT["concat-ws"] = (
+    "-CONCAT_WS('', '1', item.i)",
+    WS,
+    {"sqlite": [-12, -14], "duckdb": None, "postgres": None},
+)
+
+
+@pytest.mark.parametrize(
+    ("engine", "name"), [_on(engine, name, id=name) for name in KEPT for engine in KEPT[name][2]]
+)
+def test_every_other_form_keeps_its_text(run: Run, engine: str, name: str) -> None:
+    sql, item, values = KEPT[name]
+    text = _written(sql, engine)
+    assert text.startswith(f'SELECT {item} AS "v" FROM "item"')
+    expected = values[engine]
+    if expected is None:
+        with pytest.raises((sqlite3.Error, duckdb.Error, psycopg.Error)):
+            run(engine, text)
+    else:
+        assert run(engine, text) == expected
+
+
+@pytest.mark.parametrize(
+    "engine", [_on(engine, id="null") for engine in ("sqlite", "duckdb", "postgres")]
+)
+def test_a_null_argument_still_makes_the_call_null(run: Run, engine: str) -> None:
+    text = _written("CONCAT(item.s, NULLIF(item.t, 'b')) COLLATE \"C\"", engine)
+    assert run(engine, text) == [None, "Bc"]
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb", "postgres"])
+def test_a_call_in_another_place_keeps_its_text_beside_a_covered_one(engine: str) -> None:
+    text = _written("CONCAT(item.s, CONCAT(item.i, item.j)) || -CONCAT(item.s, item.i)", engine)
+    assert text.startswith(f'SELECT {S_I} || "item"."j" || -({S_I}) AS "v"')
+
+
+@pytest.mark.parametrize(
+    ("sql", "dialect", "item"),
+    [
+        ("-CONCAT(item.s)", "sqlite", '-"item"."s"'),
+        (
+            "LIST_TRANSFORM(xs, x -> CONCAT(x, 'a'))",
+            "duckdb",
+            """LIST_TRANSFORM("xs", "x" -> "x" || 'a')""",
+        ),
+        ("CONCAT(item.s, item.i) * 2", "redshift", f"{S_I} * 2"),
+        ("CONCAT(item.i, item.j) & 7", "duckdb", f"{I_J} & 7"),
+    ],
+    ids=["one-argument", "lambda", "another-dialect", "left-of-a-bitwise-operator"],
+)
+def test_what_is_left_out_keeps_its_text(sql: str, dialect: str, item: str) -> None:
+    assert _written(sql, dialect).startswith(f'SELECT {item} AS "v"')
+
+
+def test_a_mod_in_the_call_is_no_arithmetic_that_leaves_it_as_it_was() -> None:
+    """``%`` in the tree can be a written ``MOD``, which is one operand of the text join."""
+    text = _written("-CONCAT(item.j, MOD(item.i, 3))", "sqlite")
+    assert text == _written("-(item.j || MOD(item.i, 3))", "sqlite")

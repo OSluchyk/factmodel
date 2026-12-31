@@ -191,6 +191,8 @@ def test_the_probe_of_a_join_counts_the_rows_of_the_condition(
         (f"{N} < SOME(ARRAY[item.off])", 2),
         (f"{N} < ANY(ARRAY[item.off])", 2),
         (f"{N} = ANY(ARRAY[TRUE]) >= item.off", 8),
+        (f"{N} = ANY(ARRAY[TRUE]) IN (TRUE)", 6),
+        (f"{N} = ANY(ARRAY[TRUE]) BETWEEN FALSE AND item.off", 6),
     ],
 )
 @pytest.mark.skipif(not PG_DSN, reason="needs FACT_PG_DSN")
@@ -202,11 +204,11 @@ def test_a_quantifier_beside_a_negated_part_runs(
 
 def test_a_condition_in_a_list_comprehension(urls: dict[str, str]) -> None:
     query = (
-        "SELECT SUM(LEN([1 FOR v IN [1, 5] IF v NOT IN (1) < TRUE]))::INT AS row_count FROM item"
+        "SELECT SUM(LEN([1 FOR v IN [1, 5] IF v NOT IN (1) < FALSE]))::INT AS row_count FROM item"
     )
-    assert _measured(urls, "duckdb", _by_hand("duckdb", query))["row_count"] == 10
-    query = "SELECT SUM([v NOT IN (1) < TRUE FOR v IN [1, 5]][1]::INT)::INT AS row_count FROM item"
-    assert _measured(urls, "duckdb", _by_hand("duckdb", query))["row_count"] == 10
+    assert _measured(urls, "duckdb", _by_hand("duckdb", query))["row_count"] == 0
+    query = "SELECT SUM([v NOT IN (1) < FALSE FOR v IN [1, 5]][1]::INT)::INT AS row_count FROM item"
+    assert _measured(urls, "duckdb", _by_hand("duckdb", query))["row_count"] == 0
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -349,8 +351,18 @@ def _of_a_role(join: str) -> str | None:
         ),
         pytest.param(
             f"item.id = target.id AND item.true IS NULL AND {N} < target.lim",
-            "near.id = far.id AND near.true IS NULL AND near.j NOT IN (0, 1) < far.lim",
+            "near.id = far.id AND near.true IS NULL AND (NOT near.j IN (0, 1)) < far.lim",
             id="F41-field-named-true",
+        ),
+        pytest.param(  # the loader names the field without an entity
+            "item.id = target.id AND k = 1",
+            "near.id = far.id AND far.k = 1",
+            id="C-field-without-an-entity",
+        ),
+        pytest.param(
+            "item.id = target.id AND k NOT IN (1) < target.lim",
+            "near.id = far.id AND (NOT far.k IN (1)) < far.lim",
+            id="F41-field-without-an-entity",
         ),
         pytest.param(
             f"item.id = target.id AND ({N}) < target.lim",

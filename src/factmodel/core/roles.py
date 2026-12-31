@@ -13,11 +13,12 @@ entity ids and relationship keys, and ``Model.origin`` leads from a name of the 
 from collections.abc import Iterator
 from dataclasses import replace
 
-from sqlglot import exp
+import sqlglot
+from sqlglot import TokenType, exp
 
 from factmodel.model import joins as conditions
 from factmodel.model.loader import Model
-from factmodel.model.sql_text import takes_a_comparison
+from factmodel.model.sql_text import sql_of, takes_a_comparison
 from factmodel.model.types import Entity, Layer, LayerJoin, Relationship
 
 
@@ -51,12 +52,17 @@ def _between(rel: Relationship, source: str, near: str, far: str) -> str | None:
 
 def _renamed(join: str, condition: exp.Expr) -> str:
     """The text of a join as it stands, with only its entities under the names ``condition`` has for
-    them: it is read as the join is, and compares with a rule or a reference as the join does."""
+    them: it is read as the join is, and compares with a rule or a reference as the join does. Where
+    the place of an entity in the text is not sure, the condition is written anew."""
     text = conditions.without_ending(join)
+    tokens = sqlglot.tokenize(text)
+    at = {token.start: i for i, token in enumerate(tokens)}
     names = {}  # the parser may give one column twice
     for column in condition.find_all(exp.Column):
-        table = column.args["table"]
-        names[table.meta["start"], table.meta["end"] + 1] = table.sql()
+        i = at.get(column.this.meta.get("start", -1), 0)  # none for a field named true
+        if i < 2 or tokens[i - 1].token_type != TokenType.DOT:  # a column is <entity> . <field>
+            return sql_of(condition)
+        names[tokens[i - 2].start, tokens[i - 2].end + 1] = column.args["table"].sql()
     for (start, end), name in sorted(names.items(), reverse=True):
         text = text[:start] + name + text[end:]
     return text.strip()

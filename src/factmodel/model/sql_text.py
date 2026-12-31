@@ -91,12 +91,16 @@ def _is_quantifier(node: exp.Expr) -> bool:
     return isinstance(node, exp.Anonymous) and node.name.upper() in _QUANTIFIERS
 
 
-def _needs_none(operand: exp.Expr) -> bool:
-    """Whether an operand takes no parentheses. sqlglot reads ``a = ANY (q) < b`` as
-    ``a = (ANY (q) < b)``, which no engine takes with the parentheses."""
-    if isinstance(operand, COMPARISONS):
-        return _is_quantifier(operand.this)
-    return isinstance(operand, _ONE_OPERAND) or _is_quantifier(operand)
+def _begins_with_a_quantifier(operand: exp.Expr) -> bool:
+    """Whether a quantifier stands first in the text of an operand. SQL has one only right after the
+    operator of a comparison, so no parenthesis may stand between the two, also where sqlglot reads
+    ``a = ANY (q) < b`` as ``a = (ANY (q) < b)``."""
+    node = operand
+    while not _is_quantifier(node):
+        if not isinstance(node, exp.Binary | exp.Predicate) or isinstance(node, exp.Func):
+            return False
+        node = node.this
+    return True
 
 
 def _lift_comprehension(whole: exp.Expr) -> None:
@@ -139,7 +143,7 @@ def _parenthesise(tree: exp.Expr) -> None:
         _lift_comprehension(whole)
         compared = [n for n in _operators(top, _in_predicate) if isinstance(n, _COMPARED)]
         for operand in [child for n in compared for child in n.iter_expressions()]:
-            if not _needs_none(operand):
+            if not (isinstance(operand, _ONE_OPERAND) or _begins_with_a_quantifier(operand)):
                 _wrap(operand)
         alone = whole.parent is None or isinstance(whole.parent, _AROUND)
         if not alone and not isinstance(whole, exp.Paren):

@@ -437,6 +437,22 @@ def test_a_text_join_with_a_time_zone_is_one_operand() -> None:
     assert text in _probes(join, "postgres")[MATCH].sql
 
 
+@pytest.mark.parametrize(
+    "text_join",
+    [
+        'item.a || CONCAT(item.n & 3, item.a) COLLATE "C" = target.c',
+        "item.a || CONCAT(item.n & 3, item.a)[2] = target.c",
+        "CAST('{}' AS JSONB) ? CONCAT(item.n & 3, item.a) AND item.a = target.c",
+        "JSON_EXTRACT_ARRAY(target.c, CONCAT(item.n & 3, item.a)) = item.a",
+        "NOW() AT TIME ZONE CONCAT(item.n & 3, item.a) = target.c",
+    ],
+    ids=["collate", "subscript", "jsonb", "json array", "time zone"],
+)
+def test_an_operator_around_the_concat_does_not_hide_what_stands_before(text_join: str) -> None:
+    sql = _probes(text_join, "postgres")[MATCH].sql
+    assert '(("s"."n" & 3) || "s"."a")' in sql
+
+
 @pytest.mark.parametrize("stored", STORED)
 def test_a_subscript_reads_the_whole_text_join(engine: tuple[str, Run], stored: str) -> None:
     """DuckDB takes a character of the text; PostgreSQL has no subscript for one."""

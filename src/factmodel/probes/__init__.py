@@ -145,8 +145,9 @@ def _expression_queries(
 # DuckDB binds these tighter than ``||``; it has no ``^`` and gets the function XOR
 _BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift)
 _BITS = (*_BITWISE, exp.BitwiseXor)
-# functions that PostgreSQL or DuckDB writes as an operator between its two arguments
-_WRITTEN_BETWEEN = (exp.RegexpLike, exp.RegexpILike, exp.JSONExtract, exp.JSONExtractScalar)
+# the operator right before a name, and those that compare
+_OPERATORS_BEFORE = re.compile(r"(\bAT TIME ZONE|[^\s\w()\[\],.'\"]+)\s*operand_here\b")
+_COMPARING = frozenset({"=", "<>", "!=", "<", ">", "<=", ">="})
 
 
 def _is_concat(node: exp.Expr | None) -> bool:
@@ -184,21 +185,42 @@ def _is_first(node: exp.Expr) -> bool:
     return outer is (parent.expressions[0] if _is_concat(parent) else parent.this)
 
 
+def _place(node: exp.Expr) -> str:
+    """Where the node stands in the text of its parent: ``first``, ``after`` an operator or a
+    sign, or ``apart`` from what is around it. A function such as ``REGEXP_LIKE`` or ``COLLATE``
+    is an operator in one dialect and has a comma in another, so the text is asked in each
+    dialect that writes ``CONCAT`` as ``||``: a probe is rendered for each."""
+    outer = _outer(node)
+    parent = outer.parent
+    if parent is None or _compares(parent):
+        return "apart"
+    if _is_text_join(parent) or (
+        isinstance(parent, exp.Binary) and not isinstance(parent, exp.Func)
+    ):
+        return "first" if _is_first(node) else "after"
+    if not isinstance(parent, exp.Func | exp.Unary | exp.Bracket | exp.AtTimeZone):
+        return "apart"
+    marker = exp.column("operand_here")
+    outer.replace(marker)
+    texts = [
+        parent.sql(dialect=dialect, unsupported_level=sqlglot.ErrorLevel.IGNORE)
+        for dialect in known_dialects()
+        if _writes_concat_as_operator(dialect)
+    ]
+    marker.replace(outer)
+    if any(set(_OPERATORS_BEFORE.findall(text)) - _COMPARING for text in texts):
+        return "after"
+    return "first" if any(text.startswith("operand_here") for text in texts) else "apart"
+
+
 def _follows(node: exp.Expr) -> bool:
-    """Whether the text join or the operator that the node stands in, or one around it, has an
-    operand or a sign before it, with no parenthesis, comma or comparison between them."""
-    while True:
+    """Whether an operand or a sign stands before the node in the text, with no parenthesis,
+    comma or comparison between them."""
+    while (place := _place(node)) == "first":
         parent = _outer(node).parent
-        if isinstance(parent, exp.Neg | exp.BitwiseNot):
-            return True
-        if parent is None or _compares(parent):
-            return False
-        between = isinstance(parent, exp.Binary) and not isinstance(parent, exp.Func)
-        if not (between or _is_text_join(parent) or isinstance(parent, _WRITTEN_BETWEEN)):
-            return False
-        if not _is_first(node):
-            return True
+        assert parent is not None
         node = parent
+    return place == "after"
 
 
 @lru_cache
@@ -244,7 +266,8 @@ def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
         return _is_text_join(node) and isinstance(parent, operator)
 
     query = query.copy()
-    if not any(loses_its_reading(node) for node in query.find_all(exp.DPipe, exp.Concat, *_BITS)):
+    nodes = list(query.find_all(exp.DPipe, exp.Concat, *_BITS))
+    if not any(loses_its_reading(node) for node in nodes):
         return query
     for node in [node for node in query.walk() if takes_parentheses(node)]:
         paren = exp.Paren()

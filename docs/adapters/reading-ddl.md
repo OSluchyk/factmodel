@@ -63,7 +63,7 @@ What each means, and what to do:
 - **`types_from_parser`: a spelling that is not the file's.** The file's own text was not found, so `type` is sqlglot's spelling. Compare it with the file before you copy a draft.
 - **`types_not_known`: a type nothing names.** No file of the source creates the column's type, and sqlglot does not know it: PostgreSQL `ltree`, T-SQL `[dbo].[Phone]` when the file that creates it is not read, or `sysname`. Its class is `other`, which says nothing of its values. Add the file that creates the type to `include`, or write the class in the draft.
 - **`schemas_read_as_one`: objects of several schemas.** A name stands without its schema. Use one source for each schema, with its own `include`.
-- **`keys_not_read`: a foreign key without its columns or a clear target.** Its target columns are not in the export, as for a key that SQL Server binds to a unique index; its own columns are not, as in an export without `KEY_COLUMN_USAGE`; or one schema uses its name twice with two targets. Write the relationship by hand, with evidence.
+- **`keys_not_read`: a foreign key without its columns or a clear target.** Its target columns are not in the export; SQL Server binds it to a unique index, whose columns the views do not hold; its own columns are not, as in an export without `KEY_COLUMN_USAGE`; or one schema uses its name twice with two targets. Write the relationship by hand, with evidence.
 - **`declared_keys_not_read`: a primary or unique key without its columns.** The views list the key, and `KEY_COLUMN_USAGE`, which gives its columns, is not there or has no row that matches it by schema, table and name. Export the key columns where the engine has that view, or write the key by hand, with evidence.
 
 ## 3. What stops a snapshot

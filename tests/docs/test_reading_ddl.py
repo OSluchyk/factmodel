@@ -283,7 +283,7 @@ STATEMENTS: dict[str, list[str]] = {
     "Its target columns are not in the export": [
         f"{ROWS}::test_a_foreign_key_the_snapshot_does_not_hold_is_listed"
     ],
-    "as for a key that SQL Server binds to a unique index": [
+    "SQL Server binds it to a unique index, whose columns the views do not hold": [
         f"{LISTED}::test_a_foreign_key_with_no_target_name_is_not_held"
     ],
     "its own columns are not, as in an export without `KEY_COLUMN_USAGE`": [

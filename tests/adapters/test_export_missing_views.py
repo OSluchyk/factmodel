@@ -81,7 +81,13 @@ def test_sql_server_names_a_target_only_where_it_is_a_constraint(location: str |
     names, _, expected = generic.rpartition(view)
     assert where == expected
     assert columns.startswith(names.removesuffix("unique_constraint_name") + "CASE WHEN EXISTS (")
-    assert "k.unique_index_id = f.key_index_id" in columns
+    # the key by its schema and name, and a constraint of its target table: two databases that
+    # differ only in one of these conditions need SQL Server to tell them apart
+    assert "FROM sys.foreign_keys f JOIN sys.key_constraints k ON " in columns
+    assert (
+        "ON k.parent_object_id = f.referenced_object_id AND k.unique_index_id = f.key_index_id "
+        "WHERE f.schema_id = SCHEMA_ID(constraint_schema) AND f.name = constraint_name) THEN"
+    ) in columns
     assert columns.endswith(" THEN unique_constraint_name ELSE '' END AS unique_constraint_name")
 
 
@@ -386,7 +392,8 @@ def test_the_keys_of_sql_server_are_read_without_the_position() -> None:
 def test_a_foreign_key_with_no_target_name_is_not_held(
     name: str | None, location: str | None
 ) -> None:
-    """As SQL Server gives a key to a unique index. Another schema has a key of the same name."""
+    """The printed query of SQL Server gives an empty name for a key to a unique index, and another
+    export may give a null. Another schema has a key of the same name."""
     views = _views()
     views["REFERENTIAL_CONSTRAINTS"][0]["unique_constraint_name"] = name
     other = {"constraint_schema": "z", "unique_constraint_schema": "s"}

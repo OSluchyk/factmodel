@@ -16,7 +16,8 @@ says which view is missing and what the snapshot lacks: ``snowflake`` has no
 ``KEY_COLUMN_USAGE``, and ``trino`` has ``TABLES`` and ``COLUMNS`` only. ``mssql`` gets all five;
 its ``KEY_COLUMN_USAGE`` has no ``position_in_unique_constraint``, so that query does not ask
 for it, and its ``REFERENTIAL_CONSTRAINTS`` query names no target for a foreign key to a unique
-index, which is then not held: the views do not hold the columns of an index.
+index, which is then not held: the views do not hold the columns of an index. ``bigquery`` has a
+set of queries of its own.
 
 The files may carry a catalog column (``table_catalog``, ``constraint_catalog``), and the
 printed queries of every flavour but BigQuery select it. A snapshot names an object without its
@@ -52,7 +53,8 @@ views do not say which target belongs to which table, so neither is held).
 A primary or unique key the views list that a table does not hold is listed under
 ``extensions.declared_keys_not_read`` in the same form: ``TABLE_CONSTRAINTS`` names it, and
 ``KEY_COLUMN_USAGE`` is not in the export or has no row that matches it by schema, table and
-name, so its columns are not known. A key of a view is in neither list.
+name, so its columns are not known. A key of a view is in neither list;
+a key of a materialized view is, as of a table.
 
 A column whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left
 out, with every key that uses it on either side, and listed under ``extensions.read_in_part`` as

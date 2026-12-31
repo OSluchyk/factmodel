@@ -606,12 +606,13 @@ def _takes_first_rows(ordered: exp.Expr | None) -> bool:
 
 def _ordered_by_name(scope: Scope) -> list[exp.Column]:
     """The columns behind the names by which a SELECT orders what it gives out, where it takes the
-    first rows of that order. ``Scope.columns`` leaves such a name out: it is no field."""
+    first rows of that order. ``Scope.columns`` leaves such a name out: it is no field. A column
+    that carries its table in the query as the trace reads it is that field, not an item."""
     select = scope.expression
     order = select.args.get("order")
     if not isinstance(select, exp.Select) or order is None or not _takes_first_rows(select):
         return []
-    names = {column.name for column in order.find_all(exp.Column)}
+    names = {column.name for column in order.find_all(exp.Column) if not column.table}
     return [
         column
         for projection in select.selects

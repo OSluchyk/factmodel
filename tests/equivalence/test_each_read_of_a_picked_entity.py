@@ -11,6 +11,7 @@ import yaml
 from factmodel.equivalence import harness
 from factmodel.equivalence import trace as tracing
 from factmodel.model.loader import load_model
+from tests.equivalence.test_reference_that_reads_a_role import _ordered
 from tests.equivalence.test_reference_without_its_picking_join import (
     BY_STATE,
     DECLARED,
@@ -669,6 +670,41 @@ def test_a_role_is_no_other_table_than_that_of_its_entity(tmp_path: Path) -> Non
     assert unverified == () and missing[0].startswith(OF_THE_ROLE)
     missing, unverified = _traced(root, query.format("old.hr.people"))
     assert (missing, unverified) == ((), (OTHERWISE.replace("person is", "person_at_visit is"),))
+
+
+# the list, the order, and whether the role misses its join
+ORDERED = {
+    "P1 a field of another table": ("{p}.valid_from", "ORDER BY c.valid_from LIMIT 1", True),
+    "P2 the same name as an alias": (
+        "{p}.valid_from AS valid_from",
+        "ORDER BY c.valid_from LIMIT 1 OFFSET 1",
+        True,
+    ),
+    "PC1 its own field": ("{p}.valid_from", "ORDER BY {p}.valid_from LIMIT 1", False),
+    "PC2 the name of the item": (
+        "{p}.valid_from AS valid_from",
+        "ORDER BY valid_from LIMIT 1",
+        False,
+    ),
+    "PC3 another alias": ("{p}.valid_from AS since", "ORDER BY c.valid_from LIMIT 1", True),
+}
+
+
+@pytest.mark.parametrize("derived", [False, True], ids=["top", "derived"])
+@pytest.mark.parametrize("name", ORDERED)
+def test_an_order_by_a_field_of_another_table_picks_no_version(
+    tmp_path: Path, name: str, derived: bool
+) -> None:
+    items, order, missed = ORDERED[name]
+    missing, unverified = _traced(
+        _with_roles(tmp_path), _ordered((items, order), "person_at_visit", derived)
+    )
+    otherwise = OTHERWISE.replace("person is", "person_at_visit is")
+    none = (
+        "visit.to-version: person_at_visit is read, and no condition there is on a field by which "
+        "the join picks its rows (valid_from, valid_to)"
+    )
+    assert (missing, unverified) == (((none,), ()) if missed else ((), (otherwise,)))
 
 
 # --- the run and the gate -------------------------------------------------------------------------

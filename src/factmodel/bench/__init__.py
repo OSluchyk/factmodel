@@ -188,20 +188,26 @@ def consumer_source(root: Path, s: harness.Setup, dialect: str) -> Source:
     return answer
 
 
+# str.splitlines ends a line at these and str.strip takes them off, but JSON allows them
+# inside a text or nowhere
+NOT_BLANK = frozenset("\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")
+
+
 def recorded_source(path: Path) -> Source:
     """Answers kept in a JSON Lines file, one object per answer with ``model``, ``arm``,
     ``item``, ``run`` and ``sql``, and ``input_tokens`` and ``output_tokens`` when the source
     reported them. A question with no recorded answer gets none."""
     kept: dict[tuple[str, str, str, int], Answer] = {}
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        # read_text turns CR LF and CR into a line feed; nothing else ends a line
+        lines = path.read_text(encoding="utf-8").split("\n")
     except UnicodeDecodeError as error:
         raise BenchError(f"{path}: not UTF-8 text, so not a file of kept answers") from error
     except OSError as error:
         why = f" ({error.strerror})" if error.strerror else ""
         raise BenchError(f"{path}: the file of kept answers cannot be opened{why}") from error
     for number, line in enumerate(lines, 1):
-        if not line.strip():
+        if not line.strip() and NOT_BLANK.isdisjoint(line):
             continue
         try:
             row = json.loads(line)

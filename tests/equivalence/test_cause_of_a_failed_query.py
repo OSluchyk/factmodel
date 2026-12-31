@@ -1,0 +1,398 @@
+"""The detail of an item whose query fails names a cause that holds no data: a code, and for the
+codes of the table in ``spec/VOCABULARY.md``, section 9, an explanation in fixed words. The text
+of the engine, a value of a table and a part of the address reach neither the detail nor the
+report. The queries run on SQLite, DuckDB and, where ``FACT_PG_DSN`` is set, on PostgreSQL; the
+forms no engine gives are errors made here."""
+
+import json
+import re
+import shutil
+import sqlite3
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import psycopg
+import pytest
+from typer.testing import CliRunner
+
+from factmodel.cli import app
+from factmodel.equivalence import causes, harness
+from factmodel.model.loader import load_model
+from tests.engines import DUCKDB, ENGINES, PG_DSN, POSTGRES, SQLITE, empty_database
+
+REPO = Path(__file__).resolve().parents[2]
+CASE = REPO / "tests" / "fixtures" / "hard-cases" / "layer-minimal"
+LAYER = "employment"
+ECHO = 'def compile(request, layer):\n    return request["sql"]\n'
+SECRETS = ("secret-7", "pwhidden", "userhidden", "host.invalid", "nosuchdir")
+
+OK = "SELECT cause_t.k FROM cause_t"
+NO_FUNCTION = "SELECT nosuchfn(cause_t.a) FROM cause_t"
+NO_TABLE = "SELECT x.k FROM nosuchtable AS x"
+NO_COLUMN = "SELECT cause_t.nosuchcol FROM cause_t"
+# item: the SQL the consumer gives, the reference
+ITEMS = {
+    "round-real": ("SELECT ROUND(cause_t.f, 1) FROM cause_t",) * 2,
+    "no-function": (NO_FUNCTION, OK),
+    "no-table": (NO_TABLE, OK),
+    "no-column": (NO_COLUMN, OK),
+    "ambiguous": ("SELECT k FROM cause_t AS x JOIN cause_t AS y ON x.k = y.k", OK),
+    "bad-value": ("SELECT CAST(cause_t.t AS INTEGER) FROM cause_t", OK),
+    "zero": ("SELECT 1 / cause_t.a FROM cause_t", OK),
+    "compare": ("SELECT cause_t.a FROM cause_t WHERE cause_t.t = 5", OK),
+    "not-grouped": ("SELECT cause_t.k, SUM(cause_t.a) FROM cause_t", OK),
+    "out-of-range": ("SELECT CAST(cause_t.a + 99999999999 AS SMALLINT) FROM cause_t", OK),
+    "two-rows": ("SELECT (SELECT i.t FROM cause_t AS i) FROM cause_t", OK),
+    "syntax": ("SELECT cause_t.k FROM cause_t LIMIT 1 BY k", OK),
+    "order": ("SELECT cause_t.k FROM cause_t ORDER BY 5", OK),
+    "reference": (OK, NO_FUNCTION),
+    "both": (NO_TABLE, NO_COLUMN),
+    "count": (NO_FUNCTION, OK),
+    "passes": (OK, OK),
+    "differs": ("SELECT cause_t.a FROM cause_t", OK),
+    "no-sql": ("", OK),
+    "no-parse": ("SELECT FROM WHERE (", OK),
+}
+NO_QUERY = {"no-sql": "the consumer gave no SQL", "no-parse": "SQL does not parse"}
+ANSWERED = {"passes": "2 vs 2 rows", "differs": "2 vs 2 rows"}
+
+F = "no function or operator of this name takes arguments of these types"
+T, C = "no table or view of this name", "no column of this name"
+A = "a column name that more than one table of the query has"
+S = "SQL that the engine does not accept as written"
+CATALOG = "CatalogException (no table, view, function, type or schema of this name)"
+BINDER = (
+    "BinderException (the engine read the SQL and cannot resolve a part of it: a name, a type, "
+    "a grouping or a position)"
+)
+CONVERSION = "ConversionException (a value that cannot be converted to the type asked for)"
+LITE_FUNCTION = "SQLITE_ERROR (no function of this name)"
+# an item that stands in neither of the two gives rows on that engine
+CAUSES = {
+    POSTGRES: {
+        "round-real": f"SQLSTATE 42883 ({F})",
+        "no-function": f"SQLSTATE 42883 ({F})",
+        "no-table": f"SQLSTATE 42P01 ({T})",
+        "no-column": f"SQLSTATE 42703 ({C})",
+        "ambiguous": f"SQLSTATE 42702 ({A})",
+        "bad-value": "SQLSTATE 22P02 (a value that cannot be read as the type asked for)",
+        "zero": "SQLSTATE 22012 (a division by zero)",
+        "compare": f"SQLSTATE 42883 ({F})",
+        "not-grouped": "SQLSTATE 42803 (a column that is neither grouped nor aggregated, or an "
+        "aggregate where none is allowed)",
+        "out-of-range": "SQLSTATE 22003 (a number out of the range of its type)",
+        "two-rows": "SQLSTATE 21000 (a subquery gave more than one row where one value is asked "
+        "for)",
+        "syntax": f"SQLSTATE 42601 ({S})",
+        "order": "SQLSTATE 42P10",
+        "reference": f"SQLSTATE 42883 ({F})",
+        "both": f"SQLSTATE 42P01 ({T})",
+        "count": f"SQLSTATE 42883 ({F})",
+    },
+    SQLITE: {
+        "no-function": LITE_FUNCTION,
+        "no-table": f"SQLITE_ERROR ({T})",
+        "no-column": f"SQLITE_ERROR ({C})",
+        "ambiguous": f"SQLITE_ERROR ({A})",
+        "syntax": f"SQLITE_ERROR ({S})",
+        "order": "SQLITE_ERROR",
+        "reference": LITE_FUNCTION,
+        "both": f"SQLITE_ERROR ({T})",
+        "count": LITE_FUNCTION,
+    },
+    DUCKDB: {
+        "no-function": CATALOG,
+        "no-table": CATALOG,
+        "no-column": BINDER,
+        "ambiguous": BINDER,
+        "bad-value": CONVERSION,
+        "compare": CONVERSION,
+        "not-grouped": BINDER,
+        "out-of-range": CONVERSION,
+        "two-rows": "InvalidInputException",
+        "syntax": f"ParserException ({S})",
+        "order": BINDER,
+        "reference": CATALOG,
+        "both": CATALOG,
+        "count": CATALOG,
+    },
+}
+AWAY = {
+    POSTGRES: (
+        "postgresql+psycopg://userhidden:pwhidden@host.invalid:1/db?connect_timeout=3",
+        "OperationalError",
+    ),
+    SQLITE: (
+        "sqlite:////nosuchdir/pwhidden/s.db",
+        "SQLITE_CANTOPEN (a database file that could not be opened)",
+    ),
+    DUCKDB: (
+        "duckdb:////nosuchdir/pwhidden/d.duckdb",
+        "IOException (a file that the engine could not open or read)",
+    ),
+    "no driver": (
+        "nosuchengine://userhidden:pwhidden@host.invalid/x",
+        "NoSuchModuleError (an engine that no installed driver serves)",
+    ),
+}
+
+
+def _model(tmp_path: Path, engine: str, items: dict[str, tuple[str, str]] = ITEMS) -> Path:
+    """The toy model with a consumer that gives the SQL of the request as it is."""
+    root = tmp_path / "model"
+    shutil.copytree(CASE, root, ignore=shutil.ignore_patterns("expected"))
+    source = root / "sources" / "stats-db.yaml"
+    text = source.read_text(encoding="utf-8").replace("engine: postgres", f"engine: {engine}")
+    source.write_text(text + "adapter: sql\ndsn_env: FACT_TEST_CAUSE_DSN\n", encoding="utf-8")
+    echo = root / "consumers" / "echo" / "compile.py"
+    echo.parent.mkdir(parents=True)
+    echo.write_text(ECHO, encoding="utf-8")
+    consumer = root / "semantic" / LAYER / "consumer.yaml"
+    drop = ("interface", "corpus", "  location", "threshold")
+    kept = [
+        line
+        for line in consumer.read_text(encoding="utf-8").splitlines()
+        if not line.startswith(drop)
+    ]
+    kept += ["interface: consumers/echo/compile.py:compile", "corpus:", "  location: corpus"]
+    consumer.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    corpus = root / "semantic" / LAYER / "corpus"
+    shutil.rmtree(corpus, ignore_errors=True)
+    corpus.mkdir()
+    for name, (sql, reference) in items.items():
+        mode = "same_count" if name == "count" else "same_rows"
+        doc = {"id": name, "request": {"sql": sql}, "reference": reference, "mode": mode}
+        (corpus / f"{name}.yaml").write_text(json.dumps(doc), encoding="utf-8")
+    return root
+
+
+def _run(root: Path, url: str, engine: str) -> harness.RunResult:
+    how = {"url": url, "source": "stats-db", "dialect": engine, "ran_on": "2026-12-31"}
+    return harness.run(root, load_model(root), LAYER, **how)
+
+
+def _fill(connection: Any) -> None:
+    connection.execute("DROP TABLE IF EXISTS cause_t")
+    connection.execute("CREATE TABLE cause_t (k INTEGER, a INTEGER, f REAL, t VARCHAR(20))")
+    connection.execute("INSERT INTO cause_t VALUES (1, 1, 2.25, 'secret-7'), (2, 0, 1.75, '12')")
+    connection.commit()
+    connection.close()
+
+
+@pytest.fixture
+def database(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Any:
+    """An engine and the address of a database on it with the table ``cause_t``."""
+    engine: str = request.param
+    if engine == POSTGRES and PG_DSN is None:
+        pytest.skip("FACT_PG_DSN is not set")
+    monkeypatch.chdir(tmp_path)
+    url, _ = empty_database(engine, tmp_path)
+    if engine == SQLITE:
+        _fill(sqlite3.connect(tmp_path / f"empty.{engine}"))
+    elif engine == DUCKDB:
+        _fill(duckdb.connect(str(tmp_path / f"empty.{engine}")))
+    else:
+        assert PG_DSN is not None
+        _fill(psycopg.connect(PG_DSN))
+    yield engine, url
+    if engine == POSTGRES:
+        assert PG_DSN is not None
+        with psycopg.connect(PG_DSN) as connection:
+            connection.execute("DROP TABLE cause_t")
+
+
+def _side(name: str) -> str:
+    return "reference" if name == "reference" else "consumer"
+
+
+def _holds_no_secret(result: harness.RunResult) -> None:
+    text = harness.report(result)
+    for item in result.items:
+        assert f"| {item.id} | {item.mode} | {item.outcome} | {item.detail} |" in text
+        assert not [s for s in SECRETS if s in item.detail]
+    assert not [s for s in SECRETS if s in text]
+
+
+@pytest.mark.xdist_group("cause_t")
+@pytest.mark.parametrize("database", ENGINES, indirect=True)
+def test_each_failed_query_names_its_cause(
+    database: tuple[str, str], tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    engine, url = database
+    result = _run(_model(tmp_path, engine), url, engine)
+    found = {i.id: i for i in result.items}
+    for name, why in CAUSES[engine].items():
+        assert found[name].detail == f"{_side(name)} query failed: {why}"
+        assert found[name].outcome == "error"
+    for name in ITEMS.keys() - CAUSES[engine].keys():
+        assert "query failed" not in found[name].detail
+    for name, detail in (NO_QUERY | ANSWERED).items():
+        assert found[name].detail == detail
+    assert (found["passes"].outcome, found["differs"].outcome) == ("pass", "fail")
+    _holds_no_secret(result)
+    assert capfd.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("engine", list(AWAY))
+def test_an_address_that_does_not_answer_is_named_by_its_code_alone(
+    engine: str, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    url, why = AWAY[engine]
+    dialect = SQLITE if engine == "no driver" else engine
+    result = _run(_model(tmp_path, dialect), url, dialect)
+    for item in result.items:
+        wanted = NO_QUERY.get(item.id, f"consumer query failed: {why}")
+        assert (item.outcome, item.detail) == ("error", wanted)
+    _holds_no_secret(result)
+    assert capfd.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_command_writes_the_cause_to_the_report(
+    engine: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url, why = AWAY[engine]
+    root = _model(tmp_path, engine)
+    monkeypatch.setenv("FACT_TEST_CAUSE_DSN", url)
+    done = CliRunner().invoke(app, ["equivalence", "run", "--layer", LAYER, "--root", str(root)])
+    written = (root / "generated" / f"equivalence-{LAYER}.md").read_text(encoding="utf-8")
+    assert f"| no-table | same_rows | error | consumer query failed: {why} |" in written
+    assert not [s for s in SECRETS if s in written + done.output]
+
+
+# --- errors made here -------------------------------------------------------------------------
+
+
+class Made(Exception):
+    """An error with the attributes that a test gives it."""
+
+    def __init__(self, text: str = "secret-7 is no number", **attributes: Any) -> None:
+        super().__init__(text)
+        for name, value in attributes.items():
+            setattr(self, name, value)
+
+
+class StateRaises(Made):
+    @property
+    def sqlstate(self) -> str:
+        raise RuntimeError("secret-7")
+
+
+class TextRaises(Made):
+    def __str__(self) -> str:
+        raise RuntimeError("secret-7")
+
+
+Odd = type("x|y secret-7", (Made,), {})
+Detail = Callable[[BaseException], str]
+
+
+@pytest.fixture
+def detail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Detail:
+    """The detail of an item whose queries end in the error given. The item after it is asked
+    too: the run goes on."""
+    root = _model(tmp_path, SQLITE, {"first": (OK, OK), "second": (OK, OK)})
+
+    def of(error: BaseException) -> str:
+        def engine_of(url: str) -> Any:
+            raise error
+
+        monkeypatch.setattr(harness, "engine_of", engine_of)
+        result = _run(root, "sqlite://", SQLITE)
+        first, second = result.items
+        assert (first.outcome, second.outcome) == ("error", "error")
+        assert first.detail == second.detail and "secret" not in harness.report(result)
+        return first.detail
+
+    return of
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        *(
+            (Made(sqlstate=state), "Made")
+            for state in ("secret-7", "ab123", "123456", 42883, None, "42883\n", "")
+        ),
+        (Made(sqlstate="\uff14\uff12\uff18\uff18\uff13"), "Made"),  # full-width digits
+        (Made(sqlstate="P0001"), "SQLSTATE P0001"),
+        (
+            Made("no such table: x", sqlstate="ab123", sqlite_errorname="SQLITE_ERROR"),
+            f"SQLITE_ERROR ({T})",
+        ),
+        (Made(sqlite_errorname="secret_7"), "Made"),
+        (Made(sqlite_errorname="SQLITE_ERROR\n"), "Made"),
+        (Made(sqlite_errorname="SQLITE_BUSY"), "SQLITE_BUSY"),
+        (Odd(), "error"),
+        (Made(orig=None), "Made"),
+        (Made(orig="secret-7"), "Made"),
+        (Made(orig=Made(sqlstate="22012")), "SQLSTATE 22012 (a division by zero)"),
+        # what the wrapped error is, not what wraps it
+        (Made("no such table: x", orig=Made(sqlite_errorname="SQLITE_ERROR")), "SQLITE_ERROR"),
+        (Made(sqlstate="22012", orig=Made()), "Made"),
+    ],
+    ids=repr,
+)
+def test_only_a_code_of_the_right_form_is_given(
+    error: BaseException, code: str, detail: Detail
+) -> None:
+    assert detail(error) == f"consumer query failed: {code}"
+
+
+@pytest.mark.parametrize("error", [StateRaises(), TextRaises(sqlite_errorname="SQLITE_ERROR")])
+def test_an_error_that_cannot_be_read_leaves_the_detail_without_a_cause(
+    error: BaseException, detail: Detail
+) -> None:
+    assert detail(error) == "consumer query failed"
+
+
+# --- the table of the specification -----------------------------------------------------------
+
+
+def _table() -> list[tuple[str, str]]:
+    text = (REPO / "spec" / "VOCABULARY.md").read_text(encoding="utf-8")
+    section = text.split("**The cause of a query that failed.**")[1].split("\n**")[0]
+    rows = re.findall(r"^\| (`.*?) \| (.*) \|$", section, re.MULTILINE)
+    return [(code, why) for code, why in rows]
+
+
+def _made(cell: str) -> tuple[str, BaseException]:
+    """The code of a row of the table, and an error that has it."""
+    code, *texts = re.findall(r"`([^`]*)`", cell)
+    if code.startswith("SQLSTATE "):
+        return code, Made(sqlstate=code.removeprefix("SQLSTATE "))
+    if code.startswith("SQLITE_"):
+        start, end = [*texts, "", ""][:2]
+        return code, Made(f"{start}secret-7{end}", sqlite_errorname=code)
+    return code, type(code, (Made,), {})()
+
+
+def test_the_table_of_the_specification_is_the_whole_table_of_the_harness() -> None:
+    rows = _table()
+    assert len(rows) == 23 and len({cell for cell, _ in rows}) == 23
+    codes = {_made(cell)[0] for cell, _ in rows}
+    assert codes == {*causes.EXPLANATIONS, causes.SQLITE_ERROR}
+    assert sum(cell.startswith("`SQLITE_ERROR`") for cell, _ in rows) == (
+        len(causes.SQLITE_TEXTS) + 1
+    )
+
+
+@pytest.mark.parametrize(("cell", "why"), _table())
+def test_each_row_of_the_specification_is_what_the_harness_prints(
+    cell: str, why: str, detail: Detail
+) -> None:
+    code, error = _made(cell)
+    wanted = code if why == "none" else f"{code} ({why})"
+    assert detail(error) == f"consumer query failed: {wanted}"
+
+
+@pytest.mark.parametrize("text", ["near secret-7", "secret-7: syntax error", "x no such table: y"])
+def test_a_text_of_sqlite_outside_the_patterns_has_no_explanation(
+    text: str, detail: Detail
+) -> None:
+    error = Made(text, sqlite_errorname="SQLITE_ERROR")
+    assert detail(error) == "consumer query failed: SQLITE_ERROR"

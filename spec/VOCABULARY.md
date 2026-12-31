@@ -725,6 +725,34 @@ The gate stage `layers` checks every rule in this section; a layer at `status: r
 
 **An item whose reference read no row (D-043).** A run gives each item one of four outcomes: `pass`, `fail`, `error`, `empty`. In `same_rows` and `same_count`, an item whose comparison holds and whose reference read no row (below) is `empty`: it compared no value. `empty` is not a pass: it does not count towards the share and stays among the items the share is taken over; without a `known_gap` or a `finding` it is unexplained; and an item that passed in the accepted run and is `empty` now is a regression. In these two modes an item passes only when the run knows that its reference read a row; when the run cannot tell, the item is an `error` with the detail `the run could not tell whether the reference read a row` (results of a script whose count of values is missing or failed, for a reference that returned a row). An item marked `expect: empty` says that no value is the right answer: it passes when its reference read no row and the comparison holds, and is an `error` when its reference read a row, whatever the consumer gave (`the item expects an empty answer and the reference read a row`). Such a pass counts towards the share and tests no element: coverage does not count it among the passing items of an element. `expect` is refused on a `same_predicate` item, which compares no result and whose outcome no row changes. A run records `expect` beside the outcome of an item that carries it, and `counts` holds `empty` only in a run that has such an item, so a run without one is written as before. The `corpus` part of the fingerprint covers `expect`; an item without it hashes as before (D-027). The gate computes the outcome again from the accepted run: a `pass` in these modes on `reference_read: false` without the mark, a `pass` by the mark without `reference_read: false`, an `empty` that is not an unmarked item of these modes with `reference_read: false`, or a recorded `expect` that differs from the corpus item, fails with `inconsistent_accepted`. A reviewed layer whose accepted run holds a passing item in these modes that does not say whether its reference read a row fails with `no_reference_read`: a run accepted before the record is run and accepted again, and `fact migrate` names the layer.
 
+**The cause of a query that failed.** On a local run (`fact equivalence run` without `--results`), an item of `same_rows` or `same_count` whose query the engine does not answer is an `error` with the detail `<side> query failed: <code>` or `<side> query failed: <code> (<explanation>)`. `<side>` is `consumer` or `reference`; when both fail, the consumer is named, with its cause. The text of the engine is never printed, since it can hold a value of a table or a part of the address. `<code>` is read from the error of the driver, or from the error raised when no driver gave one. It is the first of these that the error has in its proper form: `SQLSTATE` and five characters, each a digit or a capital letter; the error name of SQLite, such as `SQLITE_CANTOPEN`; the name of the class of the error, such as `OperationalError`, when it holds only letters, digits and underscores of ASCII; the word `error`. The explanation comes from this table, by the code alone, and a code that is not in it is printed alone. It names the common causes of its code, not every one. For `SQLITE_ERROR`, which SQLite gives for many causes, the text of the engine is compared with five patterns to choose the explanation, and is not printed either. An error that cannot be read leaves `<side> query failed`.
+
+| Code | Explanation |
+| --- | --- |
+| `SQLSTATE 42883` | no function or operator of this name takes arguments of these types |
+| `SQLSTATE 42P01` | no table or view of this name |
+| `SQLSTATE 42703` | no column of this name |
+| `SQLSTATE 42702` | a column name that more than one table of the query has |
+| `SQLSTATE 42601` | SQL that the engine does not accept as written |
+| `SQLSTATE 42803` | a column that is neither grouped nor aggregated, or an aggregate where none is allowed |
+| `SQLSTATE 22P02` | a value that cannot be read as the type asked for |
+| `SQLSTATE 22012` | a division by zero |
+| `SQLSTATE 22003` | a number out of the range of its type |
+| `SQLSTATE 21000` | a subquery gave more than one row where one value is asked for |
+| `SQLITE_ERROR`, text begins `no such function:` | no function of this name |
+| `SQLITE_ERROR`, text begins `no such table:` | no table or view of this name |
+| `SQLITE_ERROR`, text begins `no such column:` | no column of this name |
+| `SQLITE_ERROR`, text begins `ambiguous column name:` | a column name that more than one table of the query has |
+| `SQLITE_ERROR`, text begins `near ` and ends `: syntax error` | SQL that the engine does not accept as written |
+| `SQLITE_ERROR`, any other text | none |
+| `SQLITE_CANTOPEN` | a database file that could not be opened |
+| `CatalogException` | no table, view, function, type or schema of this name |
+| `BinderException` | the engine read the SQL and cannot resolve a part of it: a name, a type, a grouping or a position |
+| `ParserException` | SQL that the engine does not accept as written |
+| `ConversionException` | a value that cannot be converted to the type asked for |
+| `IOException` | a file that the engine could not open or read |
+| `NoSuchModuleError` | an engine that no installed driver serves |
+
 **Threshold (D-021).** A consumer proves its layer when the share of items that pass in `same_rows` or `same_predicate`, over items not marked `known_gap`, is at least its `threshold` (0.9 by default); no item regresses against `equivalence/accepted.json`; and every item that does not pass has a `known_gap` or a `finding`. A layer may be `status: reviewed` only when its accepted run proved it.
 
 `same_rows`: equal result sets as multisets (order ignored, duplicates kept). Two numbers are the same when a whole number is equal, when numbers of size 1 or more are equal to six decimal places, and when smaller numbers are equal to 7 significant digits; a number below 1e-12 is 0, and NaN is the same as NaN, as `EXCEPT` has it on DuckDB, SQLite and PostgreSQL (D-030). A column that one side returns as floats is compared as floats, as `EXCEPT` does on DuckDB and PostgreSQL, so an integer or a decimal number is the same there as the float it becomes. A number and a text are never the same; `1.0` and `true` are. `same_count`: equal row counts. `same_predicate`: equal normalised ASTs (lower-case identifiers, no quoting, sorted conjunctions, literals kept); no result is compared. On a local run the reference alone runs, to record whether it read a row (below), and a reference that does not run changes no outcome.

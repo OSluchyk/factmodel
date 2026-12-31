@@ -18,7 +18,7 @@ from typing import Any
 from factmodel import vocabulary
 from factmodel.adapters.sql import engine_of
 from factmodel.core import fan_out
-from factmodel.equivalence import compare
+from factmodel.equivalence import causes, compare
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import COMPARING_MODES, EMPTY, CorpusItem, read_corpus
@@ -455,20 +455,25 @@ def _compile(fn: Compile, item: CorpusItem, layer: Layer) -> str | None:
     return sql if isinstance(sql, str) and sql.strip() else None
 
 
-def _fetch(url: str, sql: str) -> list[tuple[Any, ...]] | None:
+def _ask(url: str, sql: str) -> tuple[list[tuple[Any, ...]] | None, str | None]:
+    """The rows of a query, or None and the cause of the failure (``causes.cause``)."""
     try:
         from sqlalchemy import text
 
         engine = engine_of(url)
-    except Exception:  # an address no driver loads; the error text may quote it
-        return None
+    except Exception as error:  # an address no driver loads; the error text may quote it
+        return None, causes.cause(error)
     try:
         with engine.connect() as conn:
-            return [tuple(row) for row in conn.execute(text(sql)).fetchall()]
-    except Exception:  # the error text may quote data; never keep it
-        return None
+            return [tuple(row) for row in conn.execute(text(sql)).fetchall()], None
+    except Exception as error:  # the error text may quote data; never keep it
+        return None, causes.cause(error)
     finally:
         engine.dispose()
+
+
+def _fetch(url: str, sql: str) -> list[tuple[Any, ...]] | None:
+    return _ask(url, sql)[0]
 
 
 def run(
@@ -757,11 +762,12 @@ def _one(fn: Compile, item: CorpusItem, s: Setup, url: str, dialect: str) -> Ite
         theirs = compare.render(tree, dialect)
     except Exception:  # SQL sqlglot cannot parse
         return ItemResult(item.id, item.mode, "error", "SQL does not parse")
-    left, right = _fetch(url, mine), _fetch(url, theirs)
+    (left, why_left), (right, why_right) = _ask(url, mine), _ask(url, theirs)
     read = None if right is None else compare.holds_a_value(right, compare.count_columns(tree))
     if left is None or right is None:
-        side = "consumer" if left is None else "reference"
-        return ItemResult(item.id, item.mode, "error", f"{side} query failed", reference_read=read)
+        side, why = ("consumer", why_left) if left is None else ("reference", why_right)
+        detail = f"{side} query failed" + (f": {why}" if why else "")
+        return ItemResult(item.id, item.mode, "error", detail, reference_read=read)
     rows = f"{len(left)} vs {len(right)} rows"
     same = len(left) == len(right) if item.mode == "same_count" else compare.same_rows(left, right)
     return ItemResult(item.id, item.mode, "pass" if same else "fail", rows, reference_read=read)

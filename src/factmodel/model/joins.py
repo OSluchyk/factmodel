@@ -10,6 +10,7 @@ right operand the target row, as in the equality form.
 import re
 from collections.abc import Collection
 from dataclasses import dataclass
+from itertools import pairwise
 
 import sqlglot
 from sqlglot import TokenType, exp
@@ -267,7 +268,6 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
     return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
 
 
-_CLOSING = (TokenType.R_PAREN, TokenType.R_BRACKET)
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 
 
@@ -275,9 +275,10 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
     """Whether a join is known to give no partner to a source row without a value in a field it
     compares (D-080): each condition that reads both ends is one comparison, by ``=``, ``<>``,
     ``!=``, ``<``, ``<=``, ``>`` or ``>=``, of a field with a field. A condition of one end may
-    have any form, but a function or a type whose schema has the name of an end counts as that
-    end. False for every other join, for one that compares nothing and for a text that does not
-    read. ``fields`` holds the fields of both ends, as (entity, field address)."""
+    have any form, as long as the parser keeps each name of an end before a point in it; a
+    function whose schema has the name of an end counts as that end. False for every other
+    join, for one that compares nothing and for a text that does not read. ``fields`` holds the
+    fields of both ends, as (entity, field address)."""
     try:
         parsed = parse(text)
         if not parsed.expression and set(parsed.columns) <= set(fields):
@@ -287,18 +288,17 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
             return False
         tree = _tree(text)
         ends = {source, target}
-        dropped = _dropped(text, tree, ends)
-        if dropped and not any(_is_lost_key(name) for name in tree.find_all(exp.Identifier)):
+        if _drops_a_name(text, tree, ends):
             return False
         compared = []
         for part in _conjuncts(tree):
             if source == target:
                 sides = _comparison(part)
-                if isinstance(sides, exp.Dot):  # ``main.f(a.x)`` alone: no operator, no sides
-                    return False
-                both = all(_ends(side, ends, dropped) for side in (sides.this, sides.expression))
+                if isinstance(sides, exp.Dot) and isinstance(sides.expression, exp.Func):
+                    return False  # ``main.f(a.x)`` alone: the schema is no side
+                both = all(_ends(side, ends) for side in (sides.this, sides.expression))
             else:
-                both = ends <= _ends(part, ends, dropped)
+                both = ends <= _ends(part, ends)
             if both:
                 compared.append(part)
     # a text that holds no SQL, and one in very many parentheses
@@ -310,68 +310,43 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
     )
 
 
-def _ends(node: exp.Expr, ends: set[str], dropped: set[str]) -> set[str]:
-    """The ends a condition reads. Under a method call (``card.pct(90)``, ``card['x'].abs()``)
-    sqlglot keeps the names of columns and rows as bare identifiers, so those count too.
-    ``dropped`` are the names of ends that the parser lost: each key of a map can hold them."""
-    found = {entity.lower() for entity in _owner(node)}
-    for name in node.find_all(exp.Identifier):
-        if _is_lost_key(name):
-            found |= dropped
-        elif _names_an_end(name, ends):
-            found.add(name.name.lower())
+def _ends(node: exp.Expr, ends: set[str]) -> set[str]:
+    """The ends a condition reads: those of its columns, and those that start a name with a
+    point that is no column to the parser, as ``card.pct(90)`` or ``main.card.pct(90)``. A
+    function with its schema (``main.abs(seat.kind)``) names no end."""
+    found = _owner(node)
+    for dot in node.find_all(exp.Dot):
+        first, then = dot.this.unnest(), dot.expression
+        if not isinstance(first, exp.Identifier) or _is_variable(first):
+            continue
+        if first.name.lower() in ends:
+            found.add(first.name.lower())
+        elif isinstance(then, exp.Identifier) and then.name.lower() in ends:
+            found.add(then.name.lower())
     return found
 
 
-def _names_an_end(name: exp.Identifier, ends: set[str]) -> bool:
-    """Whether a bare identifier is the row of an end, and no field, key or variable that has
-    the name of one: ``card`` is a field in ``(seat.card).level``."""
-    if name.name.lower() not in ends or not name.find_ancestor(exp.Dot):
-        return False
-    parent = name.parent
-    if isinstance(parent, exp.Dot) and name.arg_key == "expression":
-        # behind a schema or a database it can be the end; behind anything else it is a field
-        return all(
-            isinstance(step, exp.Dot)
-            or (isinstance(step, exp.Identifier) and step.name.lower() not in ends)
-            for step in parent.this.walk()
-        )
-    if isinstance(parent, exp.Column) or (
-        isinstance(parent, exp.PropertyEQ) and name.arg_key == "this"
-    ):
-        return False
-    above = name.find_ancestor(exp.Lambda)
-    while above:
-        if name.name in {variable.name for variable in above.expressions}:
-            return False
-        above = above.find_ancestor(exp.Lambda)
-    return True
+def _is_variable(name: exp.Expr) -> bool:
+    """Whether a name is a variable of a lambda around it (``x -> x.level > 1``)."""
+    around = name.find_ancestor(exp.Lambda)
+    while around:
+        if name.name in {variable.name for variable in around.expressions}:
+            return True
+        around = around.find_ancestor(exp.Lambda)
+    return False
 
 
-def _dropped(text: str, tree: exp.Expr, ends: set[str]) -> set[str]:
-    """The ends that a text names before a point and its tree does not, as in the key of a map:
-    of ``MAP{card.x: 1}`` the parser keeps ``x`` alone."""
+def _drops_a_name(text: str, tree: exp.Expr, ends: set[str]) -> bool:
+    """Whether the text names an end before a point and the tree does not, as in the key of a
+    map: of ``MAP{card.x: 1}`` the parser keeps ``x`` alone."""
     kept = {name.meta.get("start") for name in tree.find_all(exp.Identifier)}
     tokens = sqlglot.tokenize(text)
-    found = set()
-    for i, token in enumerate(tokens):
-        name = token.text.lower()
-        if name not in ends or token.token_type == TokenType.STRING or token.start in kept:
-            continue
-        behind = (after for after in tokens[i + 1 :] if after.token_type not in _CLOSING)
-        after = next(behind, None)
-        if after is not None and after.token_type == TokenType.DOT:
-            found.add(name)
-    return found
-
-
-def _is_lost_key(name: exp.Identifier) -> bool:
-    """Whether an identifier is a key of a map or a struct that the parser made anew, without
-    its position in the text."""
-    return (
-        isinstance(name.parent, exp.PropertyEQ)
-        and name.arg_key == "this"
-        and "start" not in name.meta
+    return any(
+        token.text.lower() in ends
+        and token.token_type != TokenType.STRING
+        and after.token_type == TokenType.DOT
+        and token.start not in kept
+        for token, after in pairwise(tokens)
     )
 
 

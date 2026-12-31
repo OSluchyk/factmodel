@@ -529,6 +529,17 @@ GIVEN_OUT = {
     "out of a CTE": f"WITH x AS (SELECT * FROM {CUR}) {COUNTED} EXISTS "
     "(SELECT x.valid_to FROM x WHERE x.person_id = visit.person_id)",
     "out of a CTE in the EXISTS": f"{COUNTED} EXISTS (WITH x AS ({GIVES}) SELECT * FROM x)",
+    "EXISTS read out of a CTE": f"WITH o AS (SELECT visit.id, EXISTS ({GIVES}) AS seen FROM visit) "
+    "SELECT COUNT(*) FROM o WHERE o.seen",
+    "EXISTS read out of a derived table": "SELECT SUM(CASE WHEN o.seen THEN 1 END) FROM "
+    f"(SELECT NOT EXISTS (SELECT * {SAME}) AS seen FROM visit) o",
+    "a value of EXISTS read out of a CTE": "WITH o AS (SELECT CASE WHEN EXISTS "
+    f"({GIVES}) THEN 1 ELSE 0 END AS seen FROM visit) SELECT COUNT(*) FROM o WHERE o.seen = 1",
+    "the first rows by an EXISTS": f"SELECT visit.id, EXISTS (SELECT {CLOSED} FROM {CUR}) AS seen "
+    "FROM visit ORDER BY seen LIMIT 1",
+    "DISTINCT ON another field": (
+        f"{COUNTED} EXISTS (SELECT DISTINCT ON (visit.id) {CLOSED} {SAME})"
+    ),
     "UNION ALL": f"{COUNTED} EXISTS ({GIVES} UNION ALL SELECT 1 WHERE 1 = 0)",
     "UNION": f"{COUNTED} EXISTS (SELECT 1 WHERE 1 = 0 UNION {GIVES})",
     "UNION with a side that has the rule": (
@@ -577,6 +588,16 @@ STILL_READ = {
         f"{COUNTED} EXISTS ({GIVES} UNION ALL SELECT 1 ORDER BY valid_to LIMIT 1)"
     ),
     "DISTINCT ON": f"{COUNTED} EXISTS (SELECT DISTINCT ON ({CLOSED}) 1 {SAME})",
+    "DISTINCT ON, by another name": (
+        f"{COUNTED} EXISTS (SELECT DISTINCT ON (closed) {CLOSED} AS closed {SAME})"
+    ),
+    "DISTINCT ON in a subquery given out": (
+        f"{COUNTED} EXISTS (SELECT (SELECT DISTINCT ON ({CLOSED}) 1 FROM visit w) {SAME})"
+    ),
+    "a comparison in EXISTS read out of a CTE": (
+        f"WITH o AS (SELECT EXISTS (SELECT {OPEN} {SAME}) AS seen FROM visit) "
+        "SELECT COUNT(*) FROM o WHERE o.seen"
+    ),
     "in a LATERAL": f"{COUNTED} EXISTS (SELECT 1 FROM {CUR}, LATERAL (SELECT {CLOSED}) z)",
     "the rule outside a derived table": OUT_OF.format("x.valid_to", " AND x.valid_to IS NULL"),
     "NATURAL JOIN": f"{COUNTED} EXISTS (SELECT {CLOSED} FROM clinic c NATURAL JOIN {CUR})",

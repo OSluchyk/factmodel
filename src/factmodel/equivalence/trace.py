@@ -367,7 +367,8 @@ class _Resolver:
 
     def places(self, scope: Scope, column: exp.Column) -> frozenset[tuple[int, str]] | None:
         """The tables, by the ``id`` of their node, and their fields a column takes its value from.
-        ``lineage`` names the entity, and one entity may stand in a query more than once."""
+        ``lineage`` names the entity, and one entity may stand in a query more than once. The value
+        of an EXISTS is none of the fields its query only gives out (D-082)."""
         source = self.source(scope, column.table) if column.table else None
         if isinstance(source, exp.Table):
             return frozenset({(id(source), column.name.lower())})
@@ -380,6 +381,8 @@ class _Resolver:
             return None
         out: set[tuple[int, str]] = set()
         for inner in projection.find_all(exp.Column):
+            if by_role.unread(inner):
+                continue
             found = self.places(self.owner(source, inner), inner)
             if found is None:
                 return None

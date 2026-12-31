@@ -649,6 +649,10 @@ GIVEN_OUT = {
     "a column the entity does not declare": IN_EXISTS.format("person.is_current", ""),
     "a date beside the day": IN_EXISTS.format("person.valid_from, visit.day", ""),
     "grouped by": IN_EXISTS.format("1", " GROUP BY person.valid_from"),
+    "EXISTS given out of a derived table": "SELECT o.seen FROM (SELECT EXISTS (SELECT "
+    f"person.valid_from FROM person WHERE {BY_ID}) AS seen FROM visit) o",
+    "EXISTS read out of a CTE": "WITH o AS (SELECT EXISTS (SELECT * FROM person WHERE "
+    f"{BY_ID}) AS seen FROM visit) SELECT COUNT(*) FROM o WHERE o.seen",
     "out of a derived table": "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT x.valid_from "
     "FROM (SELECT * FROM person) x WHERE x.person_id = visit.person_id)",
 }
@@ -664,6 +668,8 @@ def test_a_date_an_exists_gives_out_picks_nothing(tmp_path: Path, name: str) -> 
     [
         IN_EXISTS.format("person.valid_from", " AND visit.day >= person.valid_from"),
         IN_EXISTS.format("person.valid_from - visit.day", ""),
+        "SELECT o.seen FROM (SELECT EXISTS (SELECT person.valid_from - visit.day FROM person "
+        f"WHERE {BY_ID}) AS seen FROM visit) o",
         IN_EXISTS.format("SIGN(visit.day - person.valid_from)", ""),
         IN_EXISTS.format("person.valid_from <= visit.day", ""),
         IN_EXISTS.format("1", " GROUP BY visit.day - person.valid_from"),

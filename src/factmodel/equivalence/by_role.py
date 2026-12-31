@@ -519,12 +519,25 @@ def _applied(
 def _decides(column: exp.Column) -> bool:
     """Whether a column can decide which rows its query reads or what it makes of them. One that
     a derived table or a CTE only gives out does not: the query that reads it there says. Nor does
-    one that the query of an EXISTS only gives out or groups by: no value of it is read."""
+    one that an EXISTS leaves unread."""
+    return _end(column) is True
+
+
+def unread(column: exp.Column) -> bool:
+    """Whether a column is only given out or grouped by in the query of an EXISTS. The EXISTS is
+    true or false by the rows of that query, so its value is no value of the column."""
+    return _end(column) is False
+
+
+def _end(column: exp.Column) -> bool | None:
+    """What becomes of a column: True where it can decide, False where an EXISTS leaves it unread,
+    and None where a query, or the whole answer, gives it out."""
     node: exp.Expr = column
     given_out = None  # whether each SELECT up to here holds the column in its list or GROUP BY
     while (parent := node.parent) is not None:
         if isinstance(parent, exp.Select):
-            given_out = given_out is not False and node.arg_key in ("expressions", "group")
+            listed = node.arg_key == "expressions" and not _names_first_rows(parent, node)
+            given_out = given_out is not False and (listed or node.arg_key == "group")
         if given_out and isinstance(parent, exp.Exists) and parent.expression is None:
             return False  # with an expression it is the function that tests each value of a list
         if isinstance(parent, DECIDING):
@@ -532,11 +545,20 @@ def _decides(column: exp.Column) -> bool:
         if isinstance(parent, exp.Order) and _takes_first_rows(parent.parent):
             return True
         if isinstance(parent, exp.CTE):
-            return False
+            return None
         if isinstance(parent, exp.Subquery) and isinstance(parent.parent, exp.From | exp.Join):
-            return False
+            return None
         node = parent
-    return False
+    return None
+
+
+def _names_first_rows(select: exp.Select, projection: exp.Expr) -> bool:
+    """Whether the DISTINCT ON of a SELECT names what a projection gives out by its alias."""
+    on = getattr(select.args.get("distinct"), "args", {}).get("on")
+    return on is not None and any(
+        not column.table and column.name == projection.alias_or_name
+        for column in on.find_all(exp.Column)
+    )
 
 
 def _meets(
@@ -611,4 +633,5 @@ def _ordered_by_name(scope: Scope) -> list[exp.Column]:
         for projection in select.selects
         if projection.alias_or_name in names
         for column in projection.find_all(exp.Column)
+        if not unread(column)
     ]

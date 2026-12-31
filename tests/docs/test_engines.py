@@ -1122,6 +1122,7 @@ def test_only_one_statement_is_run(sql: str) -> None:
         "SAVEPOINT a",
         "START TRANSACTION",
         "PREPARE TRANSACTION 'a'",
+        "prepare transaction'a'",
     ],
 )
 def test_no_page_leaves_the_transaction_of_postgresql(sql: str) -> None:
@@ -1173,6 +1174,7 @@ def test_a_semicolon_inside_a_statement_does_not_end_it() -> None:
         ['CREATE TABLE "commit" (id INTEGER)', 'SELECT 1 FROM "commit" a JOIN "commit" ON true'],
         ["CREATE TEMP TABLE visits (a INTEGER) ON COMMIT PRESERVE ROWS", "LOCK TABLE visits"],
         ["SET LOCAL search_path = public", "SET CONSTRAINTS ALL DEFERRED"],
+        ["PREPARE transaction AS SELECT 1", "EXECUTE transaction"],
     ],
 )
 def test_a_setup_of_postgresql_can_be_of_any_other_kind(setup: list[str]) -> None:
@@ -1200,6 +1202,17 @@ def test_a_parenthesis_does_not_hide_the_end_of_a_statement(engine: str) -> None
         assert _run(engine, last, [VISITS, insert]) == [(value,)]
 
 
+def test_a_trigger_can_name_a_column_end() -> None:
+    setup = [
+        "CREATE TABLE spans (start INTEGER, end INTEGER)",
+        "CREATE TRIGGER t AFTER INSERT ON spans BEGIN\n  UPDATE spans SET end = start + 1;\nEND",
+        "INSERT INTO spans VALUES (1, 0)",
+    ]
+    last = "SELECT end FROM spans"
+    assert engines.statements(engines.SQLITE, ";\n".join([*setup, last])) == [*setup, last]
+    assert _run(engines.SQLITE, last, setup) == [(2,)]
+
+
 def test_a_body_that_is_not_closed_is_refused() -> None:
     text = "CREATE TRIGGER t AFTER INSERT ON visits BEGIN\n  SELECT 1;\nSELECT 2"
     assert engines.statements(engines.SQLITE, text) == [text]
@@ -1210,9 +1223,9 @@ def test_a_body_that_is_not_closed_is_refused() -> None:
 @needs_pg
 @pytest.mark.xdist_group("engines_on_postgresql")
 def test_a_setup_cannot_hide_a_commit() -> None:
-    body = "CREATE FUNCTION engines_f () RETURNS INTEGER LANGUAGE sql BEGIN ATOMIC"
-    hidden = f"{body} SELECT 1 AS case; END;\nCOMMIT"
-    engines.one_statement(engines.POSTGRES, hidden)  # it takes the CASE for one with an END
+    name = "CREATE FUNCTION engines_f (atomic INTEGER) RETURNS INTEGER"
+    hidden = f"{name} LANGUAGE sql AS 'SELECT 1';\nCOMMIT"
+    engines.one_statement(engines.POSTGRES, hidden)  # it takes the name for the start of a body
     with pytest.raises(engines.SetupFailed, match="multiple commands"):
         _run(engines.POSTGRES, "SELECT 1", [hidden])
 

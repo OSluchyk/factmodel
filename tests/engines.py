@@ -93,27 +93,26 @@ BEFORE_TABLE |= {"RECURSIVE", "MATERIALIZED", "VIRTUAL", "FOREIGN"}
 # On PostgreSQL every statement of a page runs in one transaction, which is taken back, so none
 # may open or end it. The first word of a statement says that it does.
 TRANSACTION = {"BEGIN", "START", "COMMIT", "END", "ROLLBACK", "ABORT", "SAVEPOINT", "RELEASE"}
-# What can hold a ``;`` of its own: the signs or words that open and close its body. None of them is
-# an example of a page, so one that is not closed is refused with all that follows it.
+# What can hold a ``;`` of its own, and the word or sign that opens its body. None of them is an
+# example of a page, so one that is not closed is refused with all that follows it.
 BODIES = {
-    (SQLITE, "TRIGGER"): ({"BEGIN", "CASE"}, "END"),
-    (POSTGRES, "FUNCTION"): ({"BEGIN", "CASE"}, "END"),
-    (POSTGRES, "PROCEDURE"): ({"BEGIN", "CASE"}, "END"),
-    (POSTGRES, "RULE"): ({"("}, ")"),
+    (SQLITE, "TRIGGER"): "BEGIN",
+    (POSTGRES, "FUNCTION"): "ATOMIC",
+    (POSTGRES, "PROCEDURE"): "ATOMIC",
+    (POSTGRES, "RULE"): "(",
 }
 
 
 def _ends(engine: str, words: Sequence[str]) -> list[int]:
-    """The places of the ``;`` that end a statement: each but those in the body of a statement."""
+    """The places of the ``;`` that end a statement: each but those in the body of a statement,
+    which goes on to an END right after a ``;``, or to the parenthesis that closes it."""
     found, first, depth = [], 0, 0
     for at, word in enumerate(words):
         create, what, *_ = _start(words[first:at])
-        opens, closes = set(), ""
-        if create == "CREATE":
-            opens, closes = BODIES.get((engine, what), (opens, closes))
-        if word in opens:
+        opens = BODIES.get((engine, what)) if create == "CREATE" else None
+        if opens and word == opens:
             depth += 1
-        elif depth and word == closes:
+        elif depth and (word == ")" if opens == "(" else words[at - 1 : at + 1] == [";", "END"]):
             depth -= 1
         elif word == ";" and not depth:
             found.append(at)
@@ -148,8 +147,8 @@ def one_statement(engine: str, sql: str) -> None:
         raise NotOneStatement(f"no statement, or a comment: {sql}")
     if _ends(engine, words):
         raise NotOneStatement(f"not one statement: {sql}")
-    first = sql.upper().split()[:2]
-    if engine == POSTGRES and (words[0] in TRANSACTION or first == ["PREPARE", "TRANSACTION"]):
+    prepares = re.match(r"(?i)\s*prepare\s+transaction\b(?!\s*(\(|as\b))", sql)
+    if engine == POSTGRES and (words[0] in TRANSACTION or prepares):
         raise NotOneStatement(f"a page is one transaction on PostgreSQL: {sql}")
 
 

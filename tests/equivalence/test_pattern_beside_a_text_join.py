@@ -11,6 +11,7 @@ from typing import Any
 import duckdb
 import psycopg
 import pytest
+import sqlglot
 
 from factmodel.equivalence import compare
 
@@ -41,11 +42,6 @@ JOINED: dict[str, tuple[str, Any]] = {
     "pattern, function first": (_select("REGEXP_LIKE(item.s, LOWER(item.a) || item.b)"), True),
     "pattern, concat of one join": (
         _select("REGEXP_LIKE(item.s, CONCAT(item.a || item.b))"),
-        True,
-    ),
-    "pattern, a comment": (_select("REGEXP_LIKE(item.s, item.a || item.b /* c */)"), True),
-    "pattern, concat of one join, a comment": (
-        _select("REGEXP_LIKE(item.s, CONCAT(item.a || item.b) /* c */)"),
         True,
     ),
     "pattern, concat of one, twice": (
@@ -102,6 +98,26 @@ JOINED: dict[str, tuple[str, Any]] = {
         _select("REGEXP_LIKE(item.s, item.a) || CONCAT(REGEXP_LIKE(item.s, 'z'), 'y')"),
         "truefalsey",
     ),
+    "a number and a join that starts with a call": (
+        _select("CONCAT(1, REGEXP_LIKE(item.s, item.a) || 'y')"),
+        "1truey",
+    ),
+    "a number and a concat of a join that starts with a call": (
+        _select("1 || CONCAT(REGEXP_LIKE(item.s, item.a) || 'y', 'z')"),
+        "1trueyz",
+    ),
+    "a call and a concat of a join that starts with one": (
+        _select("REGEXP_LIKE(item.s, item.a) || CONCAT(REGEXP_LIKE(item.s, 'z') || 'y')"),
+        "truefalsey",
+    ),
+    "a call and a concat that starts with a number": (
+        _select("REGEXP_LIKE(item.s, item.a) || CONCAT(1, 'y')"),
+        "true1y",
+    ),
+    "a count of a join that starts with a call": (
+        _select("COUNT(CONCAT(1, REGEXP_LIKE(item.s, item.a) || 'y'))"),
+        1,
+    ),
     # an operand of the joined pattern that sqlglot writes as an operator too
     "pattern, a match without case last": (
         _select("REGEXP_LIKE('xtrue', 'x' || REGEXP_I_LIKE(item.s, 'B'))"),
@@ -115,13 +131,6 @@ JOINED: dict[str, tuple[str, Any]] = {
         _select("REGEXP_LIKE('xytrue', 'x' || CONCAT('y', REGEXP_I_LIKE(item.s, 'B')))"),
         True,
     ),
-    "pattern, a match without case under a collation": (
-        _select(
-            "REGEXP_LIKE('xytrue', 'x' || CONCAT('y', CAST(REGEXP_I_LIKE(item.s, 'B') AS TEXT))"
-            ' COLLATE "C")'
-        ),
-        True,
-    ),
     "pattern of a match without case, a call": (
         _select("REGEXP_I_LIKE('xtrue', 'X' || REGEXP_LIKE(item.s, item.a))"),
         True,
@@ -133,6 +142,13 @@ JOINED: dict[str, tuple[str, Any]] = {
     "where, a match without case": (
         _count("REGEXP_LIKE('xtrue', 'x' || REGEXP_I_LIKE(item.s, 'B')) IS TRUE"),
         1,
+    ),
+    "pattern, a field of json in the middle": (
+        _select(
+            "REGEXP_LIKE('abcz', '^a' || JSON_EXTRACT_SCALAR(CAST('{\"b\": \"bc\"}' AS JSON),"
+            " item.a) || 'z')"
+        ),
+        True,
     ),
     "pattern, a field of json": (
         _select(
@@ -160,6 +176,14 @@ TEXTS = {
     "not": ("SELECT NOT REGEXP_LIKE('Abc', 'a') AS v", "SELECT NOT 'Abc' ~ 'a' AS \"v\""),
     "rlike": ("SELECT 'Abc' RLIKE 'A' AS v", "SELECT 'Abc' ~ 'A' AS \"v\""),
     "concat of one": ("SELECT REGEXP_LIKE('b', CONCAT('b')) AS v", "SELECT 'b' ~ 'b' AS \"v\""),
+    "a call in concat of one": (
+        "SELECT CONCAT(REGEXP_LIKE('b', 'b')) AS v",
+        "SELECT 'b' ~ 'b' AS \"v\"",
+    ),
+    "no call": (
+        'SELECT CONCAT(t.a, t.b) COLLATE "C" AS v',
+        'SELECT "t"."a" || "t"."b" COLLATE "C" AS "v"',
+    ),
     "concat_ws": (
         "SELECT REGEXP_LIKE('b', CONCAT_WS('', 'b', 'c')) AS v",
         "SELECT 'b' ~ CASE WHEN '' IS NULL OR 'b' IS NULL OR 'c' IS NULL THEN NULL"
@@ -215,6 +239,51 @@ def test_the_counts_of_a_consumer_with_a_joined_pattern(engine: str) -> None:
 def test_the_text_for_postgres(name: str) -> None:
     sql, text = TEXTS[name]
     assert compare.render(compare.bind(sql, {}), "postgres") == text
+
+
+# DuckDB refuses a collation here
+COLLATED: dict[str, tuple[str, Any]] = {
+    "concat that ends with a call": (
+        _select("CONCAT(item.a, 'x' || REGEXP_LIKE(item.s, item.a)) COLLATE \"C\""),
+        "bxtrue",
+    ),
+    "call in a concat with a collation of its own": (
+        _select("CONCAT('x', REGEXP_LIKE(item.s, item.a) COLLATE \"C\")"),
+        "xtrue",
+    ),
+    "concat in a joined pattern": (
+        _select(
+            "REGEXP_LIKE('xytrue', 'x' || CONCAT('y' || REGEXP_LIKE(item.s, item.a)) COLLATE \"C\")"
+        ),
+        True,
+    ),
+    "concat of a field of json in a joined pattern": (
+        _select(
+            "REGEXP_LIKE('xybc', 'x' || CONCAT('y', JSON_EXTRACT_SCALAR("
+            'CAST(\'{"b": "bc"}\' AS JSON), item.a)) COLLATE "C")'
+        ),
+        True,
+    ),
+}
+
+
+@needs_postgres
+@pytest.mark.parametrize("name", COLLATED)
+def test_a_collation_stands_on_the_whole_join(name: str) -> None:
+    sql, value = COLLATED[name]
+    ((got,),) = _run("postgres", compare.bind(sql, {}))
+    assert (type(got), got) == (type(value), value)
+
+
+def test_a_comment_in_a_tree_that_was_not_bound() -> None:
+    tree = sqlglot.parse_one("SELECT REGEXP_LIKE(s, CONCAT(a || b) /* c */)")
+    assert compare.render(tree, "postgres") == 'SELECT "s" ~ ("a" || "b" /* c */)'
+
+
+def test_a_pattern_of_many_parts() -> None:
+    parts = " || ".join(["'a'"] * 3000)
+    tree = compare.bind(f"SELECT REGEXP_LIKE('a', {parts})", {})
+    assert compare.render(tree, "postgres") == f"SELECT 'a' ~ ({parts})"
 
 
 @needs_postgres

@@ -155,13 +155,38 @@ def _is_join(node: exp.Expr) -> bool:
 
 
 def _operands(join: exp.Expr) -> list[exp.Expr]:
-    return join.expressions or [join.this, join.expression]
+    return list(join.expressions) or [join.this, join.expression]
 
 
 def _enclose(node: exp.Expr, outer: exp.Expr) -> None:
     # the node itself and not a copy: a call or a join inside it is still to come
     node.replace(outer)
     outer.set("this", node)
+
+
+def _under_collation(node: exp.Expr) -> tuple[exp.Expr, exp.Expr]:
+    """The expression that a ``COLLATE`` stands on, or the node, and what PostgreSQL gets for it."""
+    written = _written_as_its_argument(node, "postgres")
+    while isinstance(written, exp.Collate):
+        node = written.this
+        written = _written_as_its_argument(node, "postgres")
+    return node, written
+
+
+def _enclose_join(node: exp.Expr, join: exp.Expr) -> None:
+    """Put parentheses around a join, which is what PostgreSQL gets for ``node``.
+
+    They change what an operator inside takes: in ``x ~ ('a' || j ->> k)`` it would take the joined
+    text. So each operand that is not surely one for PostgreSQL gets its own. A match is left to
+    ``_keep_match_whole``."""
+    operands = _operands(join)
+    while operands:
+        operand, written = _under_collation(operands.pop())
+        if _is_join(written):
+            operands += _operands(written)
+        elif not isinstance(written, (*ONE_OPERAND, *MATCHES)):
+            _enclose(operand, exp.Paren())
+    _enclose(node, exp.Paren())
 
 
 def _keep_match_whole(match: exp.Expr, join: exp.Expr) -> None:
@@ -174,25 +199,13 @@ def _keep_match_whole(match: exp.Expr, join: exp.Expr) -> None:
         _enclose(match, exp.Paren())
 
 
-def _under_collation(node: exp.Expr) -> tuple[exp.Expr, exp.Expr]:
-    """The expression that a ``COLLATE`` stands on, or the node, and what PostgreSQL gets for it."""
-    written = _written_as_its_argument(node, "postgres")
-    while isinstance(written, exp.Collate):
-        node = written.this
-        written = _written_as_its_argument(node, "postgres")
-    return node, written
-
-
-def _separate_operands(join: exp.Expr) -> None:
-    """Put parentheses around each operand of a join that is not surely one for PostgreSQL."""
-    for operand in _operands(join):
-        node, written = _under_collation(operand)
-        if _is_join(written):
-            _separate_operands(written)
-        elif isinstance(written, MATCHES):
-            _keep_match_whole(node, join)
-        elif not isinstance(written, ONE_OPERAND):
-            _enclose(node, exp.Paren())
+def _starts_with_a_match(join: exp.Expr) -> bool:
+    """Whether the first operand of the innermost first ``||`` is a match, so a truth value."""
+    first = join
+    while _is_join(first):
+        join = first
+        first = _under_collation(_operands(join)[0])[1]
+    return isinstance(join, exp.DPipe) and isinstance(first, MATCHES)
 
 
 def _parenthesise_patterns_and_joins(tree: exp.Expr) -> None:
@@ -200,23 +213,35 @@ def _parenthesise_patterns_and_joins(tree: exp.Expr) -> None:
 
     sqlglot writes the call as ``x ~ p``. PostgreSQL gives ``~`` and ``||`` one rank and reads from
     the left. So a pattern that is a join, and a call that is an operand of a join, are kept whole.
-    ``COLLATE`` binds tighter than both, so a pattern under it gets its parentheses inside:
-    ``x ~ (a || b) COLLATE c``.
-
     ``REGEXP_I_LIKE``, which is ``x ~* p``, has the same rank and gets the same: one may stand in
-    the pattern of the other, and a change of one alone changes what the other takes. For the
-    same reason each operand of a joined pattern is kept apart, whatever sqlglot writes for it."""
-    for node in list(tree.find_all(*MATCHES, exp.DPipe, exp.Concat)):
-        if isinstance(node, MATCHES):
-            pattern, written = _under_collation(node.expression)
-            if _is_join(written):
-                _separate_operands(written)
-                _enclose(pattern, exp.Paren())
-        elif _is_join(node):
-            for operand in _operands(node):
-                call, written = _under_collation(operand)
-                if isinstance(written, MATCHES):
-                    _keep_match_whole(call, node)
+    the pattern of the other, and a change of one alone changes what the other takes.
+
+    A call that is a truth value beside a text also needs the grouping that sqlglot drops when it
+    writes ``CONCAT``: ``CONCAT(1, REGEXP_LIKE(x, p) || 'y')`` is ``1 || ((x ~ p) || 'y')``, and a
+    join under ``COLLATE``, which binds tighter than ``||``, is ``(a || b) COLLATE c``. A query with
+    no such call stays as it is."""
+    if tree.find(*MATCHES) is None:
+        return
+    for collation in list(tree.find_all(exp.Collate)):
+        written = _written_as_its_argument(collation.this, "postgres")
+        if _is_join(written):
+            _enclose_join(collation.this, written)
+    for match in list(tree.find_all(*MATCHES)):
+        written = _written_as_its_argument(match.expression, "postgres")
+        if _is_join(written):
+            _enclose_join(match.expression, written)
+    for join in list(tree.find_all(exp.DPipe, exp.Concat)):
+        if not _is_join(join):
+            continue
+        after_a_match = False
+        for position, operand in enumerate(_operands(join)):
+            node, written = _under_collation(operand)
+            if isinstance(written, MATCHES):
+                _keep_match_whole(node, join)
+                after_a_match = isinstance(join, exp.DPipe)
+            elif position and _is_join(written):
+                if after_a_match or _starts_with_a_match(written):
+                    _enclose_join(node, written)
 
 
 def render(tree: exp.Expr, dialect: str) -> str:

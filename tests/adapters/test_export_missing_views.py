@@ -66,8 +66,35 @@ def test_sql_server_is_not_asked_for_the_column_it_does_not_have(location: str |
     usage = generic["KEY_COLUMN_USAGE"]
     expected = usage.replace("ordinal_position, position_in_unique_constraint", "ordinal_position")
     assert expected != usage
-    assert mssql == {**generic, "KEY_COLUMN_USAGE": expected}
-    assert _notes("mssql", location) == ""
+    assert mssql["KEY_COLUMN_USAGE"] == expected
+    assert expected.count(" FROM ") == 1
+    for view in ("TABLES", "COLUMNS", "TABLE_CONSTRAINTS"):
+        assert mssql[view] == generic[view]
+
+
+@pytest.mark.parametrize("location", LOCATIONS)
+def test_sql_server_names_a_target_only_where_it_is_a_constraint(location: str | None) -> None:
+    generic = _queries(_text("generic", location))["REFERENTIAL_CONSTRAINTS"]
+    mssql = _queries(_text("mssql", location))["REFERENTIAL_CONSTRAINTS"]
+    view = " FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS"
+    columns, _, where = mssql.rpartition(view)
+    names, _, expected = generic.rpartition(view)
+    assert where == expected
+    assert columns.startswith(names.removesuffix("unique_constraint_name") + "CASE WHEN EXISTS (")
+    assert "k.unique_index_id = f.key_index_id" in columns
+    assert columns.endswith(" THEN unique_constraint_name ELSE '' END AS unique_constraint_name")
+
+
+@pytest.mark.parametrize("location", LOCATIONS)
+def test_sql_server_says_which_foreign_key_is_not_read(location: str | None) -> None:
+    own = _text("mssql", location).split("\n\n")[0].splitlines()
+    assert sum("unique index" in line for line in own) == 1
+    assert sum(KEYS_NOT_READ in line for line in own) == 1
+    notes = _notes("mssql", location)
+    assert "A foreign key that SQL Server binds to a unique index" in notes
+    assert "is not read: the standard views do not hold the columns of an index. " in notes
+    assert notes.endswith(f"The snapshot lists it under extensions.{KEYS_NOT_READ}.")
+    assert "catalog" not in notes
 
 
 @pytest.mark.parametrize("location", LOCATIONS)
@@ -110,6 +137,10 @@ def test_a_location_with_the_words_of_the_column_stays_whole() -> None:
     usage = mssql["KEY_COLUMN_USAGE"]
     assert usage.split(" FROM ")[1] == generic["KEY_COLUMN_USAGE"].split(" FROM ")[1]
     assert "position_in_unique_constraint" not in usage.split(" FROM ")[0]
+    location = "db, unique_constraint_name.s, unique_constraint_name"
+    generic, mssql = _queries(_text("generic", location)), _queries(_text("mssql", location))
+    where = generic["REFERENTIAL_CONSTRAINTS"].partition(" WHERE ")[2]
+    assert mssql["REFERENTIAL_CONSTRAINTS"].endswith(f"CONSTRAINTS WHERE {where}")
 
 
 @pytest.mark.parametrize("engine", ["postgres", "bigquery"])
@@ -161,13 +192,18 @@ RUNS: list[tuple[str, str | None, dict[str, list[str]], list[str], list[str]]] =
 
 def _export(folder: Path, ddl: str, engine: str, location: str | None) -> dict[str, list[Any]]:
     """Run the printed queries on DuckDB, which has every view, and save each result as the
-    owner does. Returns the rows by view."""
+    owner does. Returns the rows by view. The query of SQL Server that reads its ``sys`` views is
+    the one of generic here."""
     duckdb = pytest.importorskip("duckdb")
     folder.mkdir()
     saved = {}
     with duckdb.connect() as conn:
         conn.execute(ddl)
-        for view, query in _queries(_text(engine, location)).items():
+        queries = _queries(_text(engine, location))
+        if engine == "mssql":
+            generic = _queries(_text("generic", location))
+            queries["REFERENTIAL_CONSTRAINTS"] = generic["REFERENTIAL_CONSTRAINTS"]
+        for view, query in queries.items():
             result = conn.execute(query)
             names, rows = [c[0] for c in result.description], result.fetchall()
             with (folder / f"{view}.csv").open("w", newline="", encoding="utf-8") as handle:
@@ -222,7 +258,21 @@ def test_the_export_gives_the_objects_of_generic_and_no_key(
     assert extensions == {key: entries for key, entries in expected.items() if entries}
 
 
-@pytest.mark.parametrize("engine", ["snowflake", "trino"])
+@pytest.mark.parametrize(("ddl", "location"), [run[:2] for run in RUNS])
+def test_the_other_queries_of_sql_server_give_what_generic_gives(
+    tmp_path: Path, ddl: str, location: str | None
+) -> None:
+    snaps = []
+    for engine in ("mssql", "generic"):
+        assert len(_export(tmp_path / engine, ddl, engine, location)) == 5
+        snaps.append(_read_folder(tmp_path / engine, engine, location))
+    own, generic = snaps
+    assert _columns(own) == _columns(generic)
+    assert _keys(own) == _keys(generic)
+    assert own.extensions is None and generic.extensions is None
+
+
+@pytest.mark.parametrize("engine", ["mssql", "snowflake", "trino"])
 @pytest.mark.parametrize("location", ["s", ".s", None])
 def test_two_catalogs_stop_the_read_as_for_generic(
     tmp_path: Path, engine: str, location: str | None
@@ -329,6 +379,23 @@ def test_the_keys_of_sql_server_are_read_without_the_position() -> None:
         "oo.fk_oo": (["y", "x"], ("pp", ["b", "a"])),
     }
     assert snap.extensions is None
+
+
+@pytest.mark.parametrize("name", ["", None])
+@pytest.mark.parametrize("location", ["s", None])
+def test_a_foreign_key_with_no_target_name_is_not_held(
+    name: str | None, location: str | None
+) -> None:
+    """As SQL Server gives a key to a unique index. Another schema has a key of the same name."""
+    views = _views()
+    views["REFERENTIAL_CONSTRAINTS"][0]["unique_constraint_name"] = name
+    other = {"constraint_schema": "z", "unique_constraint_schema": "s"}
+    views["REFERENTIAL_CONSTRAINTS"].append(
+        {**other, "constraint_name": "fk_o", "unique_constraint_name": "pk_p"}
+    )
+    snap = _read(views, location=location)
+    assert set(_keys(snap)) == {"oo.fk_oo", *DECLARED}
+    assert snap.extensions == {KEYS_NOT_READ: ["o.fk_o"]}
 
 
 @pytest.mark.parametrize(

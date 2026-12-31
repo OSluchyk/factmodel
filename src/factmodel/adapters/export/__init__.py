@@ -15,7 +15,8 @@ Two engines get fewer queries, as they do not have every view, and a comment abo
 says which view is missing and what the snapshot lacks: ``snowflake`` has no
 ``KEY_COLUMN_USAGE``, and ``trino`` has ``TABLES`` and ``COLUMNS`` only. ``mssql`` gets all five;
 its ``KEY_COLUMN_USAGE`` has no ``position_in_unique_constraint``, so that query does not ask
-for it.
+for it, and its ``REFERENTIAL_CONSTRAINTS`` query names no target for a foreign key to a unique
+index, which is then not held: the views do not hold the columns of an index.
 
 The files may carry a catalog column (``table_catalog``, ``constraint_catalog``), and the
 printed queries of every flavour but BigQuery select it. A snapshot names an object without its

@@ -54,7 +54,8 @@ def test_without_maps_the_behaviour_is_neutral() -> None:
 def test_a_dialect_added_to_the_maps_changes_rendering() -> None:
     assert json_wrapped(PROBE, "trino") == f"SELECT row_to_json(q) FROM ({PROBE.sql}) AS q"
     text, _ = script("shop", "trino", [PROBE])
-    assert 'RUN_SQL="${RUN_SQL:-trino "${TRINO_URL:?set TRINO_URL}" --output-format JSON}"' in text
+    # the default command is code of the script, not text that a second shell reads
+    assert '\n    trino "${TRINO_URL:?set TRINO_URL}" --output-format JSON\n' in text
     assert "join-match-web-events-by-user" in _nested_ids()
 
 

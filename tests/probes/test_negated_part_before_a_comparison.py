@@ -349,6 +349,11 @@ def _of_a_role(join: str) -> str | None:
             "near.id = far.id AND near.t = 'item.t' AND near.j NOT IN (0) < far.lim ; --x",
             id="F41-quotes-and-an-ending",
         ),
+        pytest.param(  # the quotes alone part the entity from the word before it
+            """item.id = target.id AND"item".j NOT IN (0) = CASE WHEN"target".lim THEN 1 END""",
+            "near.id = far.id AND near.j NOT IN (0) = CASE WHEN far.lim THEN 1 END",
+            id="F41-no-space-before-the-quotes",
+        ),
         pytest.param(
             f"item.id = target.id AND item.true IS NULL AND {N} < target.lim",
             "near.id = far.id AND near.true IS NULL AND near.j NOT IN (0, 1) < far.lim",

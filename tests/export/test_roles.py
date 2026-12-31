@@ -383,6 +383,19 @@ def test_a_join_may_repeat_the_conditions_of_the_rule(
         assert _ends(result)["visit"] == {"visit": ("primary", "id")}
 
 
+@pytest.mark.parametrize("before", ["AND", "AND person.state = 'TX' OR", "AND CASE WHEN"])
+def test_a_quoted_entity_right_after_a_word_exports(before: str, tmp_path: Path) -> None:
+    """The name of a role has no quotes, and the join of a negated part keeps its own text."""
+    end = " THEN TRUE END" if before.endswith("WHEN") else ""
+
+    def visit(data: dict[str, Any]) -> None:
+        _to_current(data)["join"] = f"{ID} {before}\"person\".state NOT IN ('XX') = (1 = 1){end}"
+
+    model = visits(tmp_path, NOW, joins=[TO_NOW], visit=visit)
+    assert dbt.export(model, "visits").files
+    assert ossie.export(model, "visits").files
+
+
 @pytest.mark.parametrize(
     ("rule", "condition", "held"),
     [

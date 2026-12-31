@@ -15,9 +15,10 @@ import duckdb
 import pytest
 import yaml
 
-from factmodel.export import dbt, ossie
+from factmodel.export import Export, dbt, ossie
 from factmodel.model.loader import load_model
-from tests.export.test_dbt_formulas import Row, _export, _metric
+from tests.export.test_dbt_formulas import Row, _metric
+from tests.export.test_dbt_formulas import _export as _export_chinook
 from tests.export.test_dbt_joins import SEVERAL_ROWS, _copy, _field, _link
 from tests.export.test_export import LAYERS
 
@@ -56,6 +57,15 @@ def _formula(name: str, expression: str) -> Row:
     return (name, "invoice_line", "none", expression, "not_applicable")
 
 
+def _fields(entity: dict[str, Any]) -> None:
+    for name, kind in {"j": "INTEGER", "k": "INTEGER", "flag": "BOOLEAN", "off": "BOOLEAN"}.items():
+        entity["fields"].append(_field(name) | {"type": kind})
+
+
+def _export(tmp_path: Path, *rows: Row) -> Export:
+    return _export_chinook(tmp_path, *rows, invoice_line=_fields)
+
+
 def _value(engine: str, expression: str) -> Any:
     """What an engine computes for an expression over the ten rows, by its own driver."""
     rows = f"WITH invoice_line (id, j, flag, off) AS (VALUES {ROWS})"
@@ -87,7 +97,9 @@ def test_a_dbt_measure(condition: str, rows: int, engine: str, tmp_path: Path) -
 
 
 @pytest.mark.parametrize("engine", ENGINES)
-def test_a_dbt_formula_with_the_form_outside_its_aggregates(engine: str, tmp_path: Path) -> None:
+def test_f31_a_dbt_formula_with_the_form_outside_its_aggregates(
+    engine: str, tmp_path: Path
+) -> None:
     text = "SUM(invoice_line.k) NOT IN (0, 1) <= (SUM(invoice_line.j) > 3)"
     rows = [_sum("ksum", "invoice_line.k"), _sum("jsum", "invoice_line.j")]
     metric = _metric(_export(tmp_path, *rows, _formula("ratio", _one(text))))
@@ -110,7 +122,7 @@ def test_a_formula_names_the_measure_with_its_reading(
     assert _metric(result) == (of, [of])
 
 
-def test_the_join_of_a_dbt_model_that_picks_rows(tmp_path: Path) -> None:
+def test_f35_the_join_of_a_dbt_model_that_picks_rows(tmp_path: Path) -> None:
     def genre(doc: dict[str, Any]) -> None:
         doc["fields"].append(_field("valid_to"))
         doc["keys"] = SEVERAL_ROWS

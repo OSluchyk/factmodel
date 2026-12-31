@@ -10,6 +10,7 @@ The view answers for one layer only. The probes, the evidence and the hazards of
 entity ids and relationship keys, and ``Model.origin`` leads from a name of the view to them.
 """
 
+import re
 from collections.abc import Iterator
 from dataclasses import replace
 
@@ -64,7 +65,9 @@ def _renamed(join: str, condition: exp.Expr) -> str:
             return sql_of(condition)
         names[entity.meta["start"], entity.meta["end"] + 1] = new.args["table"].sql()
     for (start, end), name in sorted(names.items(), reverse=True):
-        text = text[:start] + name + text[end:]
+        # quotes may be all that parts the entity from the word before it, as in AND"person".state
+        space = " " if re.search(r"\w$", text[:start]) else ""
+        text = text[:start] + space + name + text[end:]
     return text.strip()
 
 

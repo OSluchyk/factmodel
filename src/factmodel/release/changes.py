@@ -151,12 +151,9 @@ def _shown(value: Any) -> str:
 def _same_sql(one: str, other: str, key: str) -> bool:
     if key == "join":
         heads = joins.without_ending(one), joins.without_ending(other)
-        if heads != (one, other):
-            if _columns(one, key) != _columns(other, key):
-                return False  # with an ending, SQL reads a field named ``x-1`` as ``x`` less 1
-            if heads[0] == heads[1]:
-                return True
-            one, other = heads
+        if heads != (one, other) and _columns(one) != _columns(other):
+            return False  # with an ending, SQL reads a field named ``x-1`` as ``x`` less 1
+        one, other = heads
     try:
         return bool(sqlglot.parse_one(one) == sqlglot.parse_one(other))
     except (SqlglotError, RecursionError):
@@ -272,16 +269,10 @@ def _keys(
     return out
 
 
-def _columns(text: str, key: str) -> set[tuple[str, str]]:
+def _columns(text: str) -> set[tuple[str, str]]:
     """Every (entity, field address) a text names. The equality form is read as the gate reads
     it: a side may hold the path of a nested field, which SQL takes for a table and its schema,
-    or a word SQL does not take for a column. A join with an ending
-    (``joins.without_ending``) is read by the same rule as in the gate."""
-    if key == "join" and joins.without_ending(text) != text:
-        try:
-            return set(joins.parse(text).columns)
-        except (joins.JoinError, RecursionError):
-            pass  # read below, as any other text
+    or a word SQL does not take for a column."""
     if joins.EQUALITY.match(text):
         return set(joins.parse(text, "predicate").columns)
     try:
@@ -297,7 +288,7 @@ def _refs(element: dict[str, Any]) -> set[tuple[str, str]]:
     out: set[tuple[str, str]] = set()
     for key in SQL:
         if isinstance(element.get(key), str):
-            out |= _columns(element[key], key)
+            out |= _columns(element[key])
     texts = [
         element.get("field"),
         (element.get("time") or {}).get("field"),
@@ -320,7 +311,7 @@ def _join_refs(join: str, relationship: dict[str, Any]) -> set[tuple[str, str]]:
     out = _refs(relationship)
     conditions = relationship.get("join")
     if isinstance(conditions, dict):
-        out = out.union(*(_columns(str(text), "join") for text in conditions.values()))
+        out = out.union(*(_columns(str(text)) for text in conditions.values()))
     source = join.partition(".")[0]
     return out | {(source, str(relationship[k])) for k in SOURCE_FIELDS if relationship.get(k)}
 

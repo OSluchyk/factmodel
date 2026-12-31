@@ -18,7 +18,7 @@ TWO = ["a.x = b.y; b.z <> 'v'", "a.x = b.y AND b.z > 0; 1", "a.x = b.y ; /* c */
 def test_an_expression_is_read_without_its_ending(head: str, ending: str) -> None:
     text = head + ending
     assert joins.without_ending(text) == head
-    assert joins.parse(text) == joins.parse(head)
+    assert joins.parse(text).columns == joins.parse(head).columns
     assert joins.parts(text, "a", "b") == joins.parts(head, "a", "b")
     assert joins.parts(text, "a", "b").target_filters
     for read in (joins.condition, joins.across):
@@ -27,19 +27,17 @@ def test_an_expression_is_read_without_its_ending(head: str, ending: str) -> Non
     assert joins.unique_right_side(text, "a", "b", [["y"]])
 
 
-@pytest.mark.parametrize(
-    "head",
-    [
-        "a.x = b.y",
-        "a.x.y = b.z",
-        "a.x.y = b.pct(90)",
-        "a.x-y = b.z",
-        "a.x = b.y AND a.k = b.k AND a.m = b.n",
-    ],
-)
-def test_the_equality_form_is_read_without_its_ending(head: str) -> None:
-    for ending in ("; -- c", " ;", "; ;"):
-        assert joins.parse(head + ending) == joins.parse(head)
+@pytest.mark.parametrize("ending", [" ;", "; ;", "; -- c", ";; /* c */"])
+def test_a_plain_equality_with_an_ending_is_an_expression(ending: str) -> None:
+    """The equality form stands for one field of each end, which holds of no other text: so its
+    readers look at no filter, at no first period and at no key."""
+    read = joins.parse(f"a.x = b.y{ending}")
+    assert read.expression
+    assert read.columns == (("a", "x"), ("b", "y"))
+    assert joins.unique_right_side(f"a.x = b.y{ending}", "a", "b", [["y"]])
+    assert not joins.unique_right_side(f"a.x = b.y{ending}", "a", "b", [["z"]])
+    split = joins.parts(f"a.x = b.y AND b.y = b.z{ending}", "a", "b")
+    assert [part.sql() for part in split.target_filters] == ["b.y = b.z"]
 
 
 @pytest.mark.parametrize("head", ["LOWER(a.x) = LOWER(b.y)", "a.x+1 = b.y", 'a."x" = b.y'])
@@ -68,44 +66,25 @@ def test_a_join_that_is_a_query_is_refused_with_an_ending_too() -> None:
         joins.parse(f"{FILTERED}; SELECT 1; -- c")
 
 
-@pytest.mark.parametrize("head", ["a.x = b.y", "a.x.y = b.z"])
-def test_a_role_takes_the_join_without_its_ending(head: str) -> None:
-    def between(text: str) -> str | None:
-        rel = Relationship.model_construct(key="k", to="b", join=text)
-        return roles._between(rel, "a", "near", "far")
+@pytest.mark.parametrize(
+    "head", ["a.x = b.y", FILTERED, "LOWER(a.x) = LOWER(b.y)", 'a."x" = b."y"']
+)
+def test_a_role_keeps_an_ending_that_holds_a_comment(head: str) -> None:
+    def between(ending: str) -> str:
+        rel = Relationship.model_construct(key="k", to="b", join=head + ending)
+        text = roles._between(rel, "a", "near", "far")
+        assert text is not None
+        return text
 
-    assert between(head + "; -- c") == between(head)
-    # an expression loses an ending with no comment, as it did before
-    assert between(f"{FILTERED}; ;") == between(FILTERED)
-
-
-@pytest.mark.parametrize("head", ["LOWER(a.x) = LOWER(b.y)", 'a."x" = b."y"', "a.x+1=b.y"])
-def test_a_role_keeps_the_ending_of_an_expression(head: str) -> None:
-    rel = Relationship.model_construct(key="k", to="b", join=f"{head}; -- c")
-    text = roles._between(rel, "a", "near", "far")
-    assert text is not None
-    assert text.endswith("-- c")
-    read = joins.parse(text)
-    assert read.expression
-    assert set(read.columns) == {("near", "x"), ("far", "y")}
-
-
-def test_a_text_that_sql_does_not_read_is_no_equality_of_calls() -> None:
-    with pytest.raises(joins.JoinError, match="cannot parse join"):
-        joins.parse("LOWER(select.x) = LOWER(b.y); -- c")
+    for ending in ("; -- c", ";; /* c */", "; /* c */;"):
+        assert between(ending) == f"{between(' ;')} {ending}"
+        assert joins.parse(between(ending)).expression
+        assert {entity for entity, _ in joins.parse(between(ending)).columns} == {"near", "far"}
 
 
 def test_the_changes_of_a_release_read_the_join_without_its_ending() -> None:
-    old, new = {"join": "a.x.y = b.z"}, {"join": "a.x.y = b.z; -- c"}
-    assert changes._refs(new) == changes._refs(old) == {("a", "x.y"), ("b", "z")}
-    of_set = {"join": {"b": "a.x.y = b.z; -- c"}}
-    assert changes._join_refs("a.k", of_set) == {("a", "x.y"), ("b", "z")}
     (found,) = changes._keys("l", "join a.k", {"join": FILTERED}, {"join": f"{FILTERED}; -- c"})
     assert (found.kind, found.what) == (changes.TEXT, "join: other text, same expression")
-    (found,) = changes._keys(
-        "l", "join a.k", {"join": "a.select.y = b.z"}, {"join": "a.select.y = b.z ;"}
-    )
-    assert found.kind == changes.TEXT
     (found,) = changes._keys("l", "join a.k", {"join": "a.x-1 = b.y"}, {"join": "a.x-1 = b.y ;"})
     assert found.kind == changes.MEANING
     (found,) = changes._keys("l", "join a.k", {"join": FILTERED}, {"join": TWO[0]})

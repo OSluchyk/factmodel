@@ -14,7 +14,10 @@ from typer.testing import CliRunner
 from factmodel.cli import app
 from factmodel.export import dbt, ossie
 from factmodel.io.yaml_strict import load, loads
+from factmodel.model import joins
 from factmodel.model.loader import load_model
+from factmodel.model.types import Entity
+from factmodel.probes import _expression_queries
 
 ROOT = Path(__file__).resolve().parents[2]
 LAYER = "customer-purchases"
@@ -128,13 +131,15 @@ def test_the_exports_read_the_join_without_its_ending(tmp_path: Path, head: str)
     plain = load_model(_model(tmp_path / "head", GENRE, head))
     ended = load_model(_model(tmp_path / "ended", GENRE, text))
     assert dbt.export(ended, LAYER) == dbt.export(plain, LAYER)
-    # Ossie quotes the text of a join that is not one equality, with its ending
+    if head == GENRE[1]:
+        return  # with an ending it is not in the equality form, the one Ossie takes
+    # Ossie quotes the text of the join, with its ending
     one, other = (
         json.dumps(loads(ossie.export(model, LAYER).files[f"{LAYER}.ossie.yaml"], "x").data)
         for model in (plain, ended)
     )
     assert other.replace(text, head) == one
-    assert (text in other) == (head != GENRE[1])
+    assert text in other
 
 
 @pytest.mark.parametrize(
@@ -158,3 +163,57 @@ def test_the_dbt_export_does_not_name_a_function_as_an_entity(tmp_path: Path) ->
     text = "LOWER(track.GenreId) = LOWER(genre.GenreId); -- c"
     result = dbt.export(load_model(_model(tmp_path / "model", GENRE, text)), LAYER)
     assert "join track.to-genre: not a single-field equality; not exported" in result.warnings
+
+
+ENDED = [" ;", "; ;", "; -- c"]
+
+
+@pytest.mark.parametrize("ending", ENDED)
+def test_a_filter_that_compares_two_fields_of_one_end_stays(tmp_path: Path, ending: str) -> None:
+    text = f"{INVOICE[1]} AND invoice.BillingCity = invoice.BillingState{ending}"
+    root = _model(tmp_path / "target", INVOICE, text)
+    _run("project", "--root", str(root))
+    ((*_, target, _pin),) = _rows(root / "semantic" / LAYER / "generated" / "joins.tsv", INVOICE[2])
+    assert target == "not measured"
+    _run("probe", "generate", "--root", str(root))
+    for kind in ("join-match", "fan-out"):
+        sql = load(root / "probes" / f"{kind}-invoice-line-to-invoice.yaml").data["sql"]
+        assert '"BillingCity" = ' in sql
+    text = f"{GENRE[1]} AND track.GenreId = track.MediaTypeId{ending}"
+    root = _model(tmp_path / "source", GENRE, text)
+    _run("probe", "generate", "--root", str(root))
+    sql = load(root / "probes" / "join-match-track-to-genre.yaml").data["sql"]
+    assert '"MediaTypeId"' in sql
+
+
+@pytest.mark.parametrize("ending", ENDED)
+def test_a_target_field_that_is_no_key_admits_no_scope(tmp_path: Path, ending: str) -> None:
+    text = f"invoice_line.InvoiceId = invoice.CustomerId{ending}"
+    root = _model(tmp_path / "model", INVOICE, text)
+    out = runner.invoke(app, ["check", "--root", str(root)])
+    assert out.exit_code == 1
+    assert "non_unique_target" in out.output
+    runner.invoke(app, ["project", "--root", str(root)])
+    assert _rows(root / "generated" / "scope.tsv", INVOICE[2]) == []
+
+
+@pytest.mark.parametrize("ending", ENDED)
+def test_the_first_period_is_no_orphan(ending: str) -> None:
+    """The row of the first year has no earlier row to meet (D-026)."""
+    target = Entity.model_construct(id="period", physical_name="Period")
+    match, _ = _expression_queries(
+        f"period.prior = period.id{ending}", "period", target, "Period", "year"
+    )
+    with sqlite3.connect(":memory:") as db:
+        db.executescript(
+            """
+            CREATE TABLE Period (id INTEGER, prior INTEGER, year INTEGER);
+            INSERT INTO Period VALUES (10, 9, 2024), (11, 10, 2025);
+            """
+        )
+        cursor = db.execute(match.sql("sqlite", identify=True))
+        names = [column[0] for column in cursor.description]
+        found = dict(zip(names, cursor.fetchone(), strict=True))
+    assert joins.parse(f"period.prior = period.id{ending}").expression  # so generate asks here
+    want = {"source_rows": 1, "orphans_left": 0, "orphans_right": 1, "target_rows": 2}
+    assert found == want

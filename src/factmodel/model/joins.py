@@ -30,7 +30,6 @@ class JoinError(ValueError):
 
 @dataclass(frozen=True)
 class Join:
-    # as given; of a join, without its ending (``without_ending``)
     text: str
     expression: bool
     # (entity, field address) of every column, in order of appearance
@@ -47,7 +46,10 @@ def without_ending(text: str) -> str:
     """A join without its ending: the first semicolon after which no token but semicolons follows,
     and the rest of the text (white space and comments). A text of several statements stays as it
     is, and so does one with nothing before the semicolon, and one in the equality form, where a
-    semicolon with no space before it is a part of a field."""
+    semicolon with no space before it is a part of a field.
+
+    What is left may look like the equality form. A join with an ending is none: its tree is that
+    of an expression, whose filters, first period and keys are read as such."""
     if ";" not in text or EQUALITY.match(text):
         return text
     try:
@@ -61,15 +63,10 @@ def without_ending(text: str) -> str:
     return text[: ends[0]].rstrip()
 
 
-def renamed(text: str, source: str, target: str, near: str, far: str) -> str:
-    """A join with its two ends under other names. An expression keeps an ending that holds a
-    comment: without it, a text such as ``LOWER(a.x) = LOWER(b.y)`` would be read as the equality
-    form."""
-    read = parse(text)
-    if not read.expression:
-        return equality(read.text, source, target, near, far)
-    out, ending = condition(text, source, target, near, far).sql(), text[len(read.text) :]
-    return f"{out} {ending}" if ending.replace(";", "").strip() else out
+def comment_at_end(text: str) -> str:
+    """The ending of a join where it holds a comment, else an empty text."""
+    ending = text[len(without_ending(text)) :].strip()
+    return ending if ending.replace(";", "").strip() else ""
 
 
 def two_fields(conditions: list[exp.Expr]) -> tuple[tuple[str, str], ...] | None:
@@ -91,37 +88,13 @@ def parse(text: str, what: str = "join") -> Join:
     message: a join, a predicate or an expression, all read the same way, but for one thing: a side
     of a predicate or an expression may be a value or a call, as in ``<entity>.<field> = 'a.b'``."""
     if EQUALITY.match(text) and (what == "join" or not _has_more(text, what)):
-        return _equality(text)
-    if what == "join" and (head := without_ending(text)) != text:
-        return _of_head(head)
+        columns = []
+        for condition in text.split(" AND "):
+            for side in condition.split(" = "):
+                entity, _, address = side.partition(".")
+                columns.append((entity, address))
+        return Join(text, False, tuple(columns), tuple(columns))
     return _expression(text, what)
-
-
-def _equality(text: str) -> Join:
-    columns = []
-    for condition in text.split(" AND "):
-        for side in condition.split(" = "):
-            entity, _, address = side.partition(".")
-            columns.append((entity, address))
-    return Join(text, False, tuple(columns), tuple(columns))
-
-
-def _of_head(head: str) -> Join:
-    """The join that had an ending. A text that looks like the equality form is in it when SQL
-    reads the same fields, or does not read it, as with most nested fields; a text with a call
-    or a quote in it must read, but for a name such as ``pct(90)``. Otherwise it is the
-    expression that SQL reads (``LOWER(a.x) = LOWER(b.y)``, ``a.x+1 = b.y``), also where a field
-    has such a name (``a.x-1``, ``a.pct(90)``): the text alone does not tell them apart."""
-    plain = _equality(head) if EQUALITY.match(head) else None
-    try:
-        read = _expression(head, "join")
-    except JoinError:
-        if plain is None or _MORE.search(_NUMBERED.sub("", head)):
-            raise
-        return plain
-    if plain is not None and sorted(plain.columns) == sorted(read.columns):
-        return plain
-    return read
 
 
 def _has_more(text: str, what: str) -> bool:

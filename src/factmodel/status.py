@@ -706,9 +706,8 @@ def _target_key(model: Model, ref: str) -> tuple[str, tuple[str, ...]] | None:
     if not isinstance(text, str):
         return None
     try:
-        parsed = joins.parse(text)
-        if not parsed.expression:
-            found = probes_module.pairs(parsed.text, source.id, target)
+        if not joins.parse(text).expression:
+            found = probes_module.pairs(text, source.id, target)
             return (target, tuple(b for _, b in found)) if found else None
         split = joins.parts(text, source.id, target)
     except (joins.JoinError, sqlglot.errors.SqlglotError):

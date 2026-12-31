@@ -16,6 +16,8 @@ from factmodel.adapters.types import type_class
 from factmodel.model.types import Source
 
 EXTRA_VIEWS = ("COLUMN_FIELD_PATHS", "TABLE_OPTIONS", "CONSTRAINT_COLUMN_USAGE")
+# the queries name the project and the dataset, and a project may hold a dot
+READS_CATALOG = False
 
 
 def enforced(engine: str) -> bool:

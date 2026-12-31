@@ -28,13 +28,20 @@ def _ends(join: str | LayerJoin, source: Entity, rel: Relationship) -> tuple[str
 
 def _between(rel: Relationship, source: str, near: str, far: str) -> str | None:
     """The condition of a relationship with its two ends under the names ``near`` and ``far``.
-    A text that does not read stays as it is: the loader has named it."""
+    A text that does not read stays as it is: the loader has named it. A space in front, by which
+    the trace keeps a text SQL that had a comment, stays too, and so does an ending that holds a
+    comment: with neither, ``LOWER(a.x) = LOWER(b.y)`` would be read as the equality form."""
     if not isinstance(rel.join, str):
         return None
+    if conditions.EQUALITY.match(rel.join):
+        return conditions.equality(rel.join, source, rel.targets[0], near, far)
     try:
-        return conditions.renamed(rel.join, source, rel.targets[0], near, far)
+        text = conditions.condition(rel.join, source, rel.targets[0], near, far).sql()
     except conditions.JoinError:
         return rel.join
+    if ending := conditions.comment_at_end(rel.join):
+        text = f"{text} {ending}"
+    return f" {text}" if rel.join.startswith(" ") else text
 
 
 def view(model: Model, layer: Layer) -> tuple[Model, Layer]:

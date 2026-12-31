@@ -315,6 +315,8 @@ def test_the_page_states_the_numbers_of_a_real_by_a_uhugeint(tmp_path: Path) -> 
 
     (safe,) = re.findall(r"and the quotient too: `(.+?)`\. ", section)
     assert safe == TO_CENTS
+    (decimals,) = re.findall(r"here (\d+) for cents", section)
+    assert f"CAST(price AS DECIMAL(18, {decimals}))" in safe
     (cents,) = re.findall(r"a price such as ([\d.]+) or ([\d.]+) has as a `REAL`", section)
     for price, quantity in (("29", "100"), *((price, "1") for price in cents)):
         (layer, _), (export, _) = numbers[price, quantity, f"FLOOR({safe} * 100)"]

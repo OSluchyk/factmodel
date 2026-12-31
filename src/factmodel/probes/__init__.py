@@ -639,8 +639,7 @@ def _group_text_joins(tree: exp.Expr, order: str) -> None:
     ``&``, ``|``, ``<<`` or ``>>`` stands after ``||``, as in ``a || b & c``: PostgreSQL and SQLite
     take the text join first there, DuckDB the bitwise operation. The operators beside these two
     are grouped too, but not arithmetic in arithmetic. An operation with no such form is written
-    as sqlglot writes it, and so is one that sqlglot groups in another way than the engine
-    (``_is_misread``)."""
+    as sqlglot writes it, and so is one whose tree is not to be trusted (``_is_misread``)."""
     after = [
         node
         for node in tree.find_all(*_BITWISE)
@@ -668,8 +667,8 @@ def _parts(operation: exp.Expr) -> list[exp.Expr]:
 
 
 def _is_misread(operation: exp.Expr) -> bool:
-    """Whether the tree holds an operator whose reach sqlglot has wrong: a prefix ``~`` that is an
-    operand of arithmetic (``~a + b``, ``a - ~b``), or ``<->``."""
+    """Whether the operation holds a prefix ``~`` as an operand of arithmetic (``~a + b``,
+    ``a - ~b``) or ``<->``: for DuckDB sqlglot has the reach of both wrong."""
     return any(
         isinstance(part, exp.Distance)
         or (isinstance(part, exp.BitwiseNot) and isinstance(part.parent, _ARITHMETIC))

@@ -149,11 +149,24 @@ def _parenthesise_matches(tree: exp.Expr) -> None:
             _parenthesise(outer)
 
 
+def _replace_every_match(tree: exp.Expr) -> None:
+    """For PostgreSQL, write the occurrence 0 in a ``REGEXP_REPLACE`` that has only a position.
+
+    In a layer such a call replaces every match from the position on. sqlglot writes that as the
+    flag ``g`` right after the position, where PostgreSQL reads the number of the match."""
+    for call in tree.find_all(exp.RegexpReplace):
+        if call.args.get("position") and not call.args.get("occurrence"):
+            call.set("occurrence", exp.Literal.number(0))
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
     if dialect == "sqlite":
         tree = tree.copy()
         _cast_divided_to_real(tree)
         _parenthesise_matches(tree)
+    elif dialect == "postgres":
+        tree = tree.copy()
+        _replace_every_match(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

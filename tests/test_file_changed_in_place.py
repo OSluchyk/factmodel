@@ -356,7 +356,7 @@ OTHER_FORMS = {
     "set-of-a-text-to-repair": (f"k: !!set\n  ? a\n  ? {'a' * 4090}  b c\n", False),
     "comment-of-the-item-after-a-comment": ("k:\n- |\n  a\n# b\n- # note\n  b: 1\n", True),
     "time-with-one-digit": ("k: 2026-10-23 1:00:00\nn: 2026-10-23 1:00:00.5 +2\n", False),
-    "time-at-the-break": (f"k: [{'a' * 4070}, 2026-10-23  1:00:00, b]\nn: a\n", False),
+    "time-at-the-break": (f"k: [{'a' * 4074}, 2026-10-23  1:00:00, b]\nn: a\n", False),
     "times-at-many-breaks": (f"k: [{', '.join(['2026-10-23  10:00:00'] * 600)}]\n", False),
     "no-date": ("k: 2026-13-45\n", False),
     "time": ("k: 2026-10-23 10:00:00\nn: 2026-10-23\n", True),
@@ -415,10 +415,9 @@ def test_only_the_text_that_does_not_read_gets_quotes(before: int, quotes: bool)
 
 
 def test_a_text_after_a_time_at_the_break_comes_back_too() -> None:
-    source = f'k: [{"a" * 4070}, 2026-10-23  10:00:00, b]\nn: "Rows\\Nread here."\nm: 2026-10-23\n'
-    written = _written(in_place(), source)
-    assert loads(written).data == loads(source).data
-    assert written.splitlines()[-2:] == ['n: "Rows\\Nread here."', "m: 2026-10-23"]
+    first, last = f"k: [{'a' * 4074}, ", 'n: "Rows\\Nread here."\nm: 2026-10-23\n'
+    written = _written(in_place(), f"{first}2026-10-23  10:00:00, b]\n{last}")
+    assert written == f'{first}"2026-10-23  10:00:00",\n  b]\n{last}'
 
 
 @pytest.mark.parametrize("count", [2, 15, 200])

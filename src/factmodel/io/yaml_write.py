@@ -224,12 +224,8 @@ class _InPlaceEmitter(RoundTripEmitter):
         event.value = text
         if event.style != "?":  # ruamel.yaml marks an item of a set so, and writes its ? by that
             event.style = '"'
-        if event.tag == TIMESTAMP:
-            event.implicit = (
-                False,
-                True,
-                True,
-            )  # else ruamel.yaml writes its tag beside the quotes
+        if event.tag == TIMESTAMP:  # else ruamel.yaml writes the tag beside the quotes
+            event.implicit = (False, True, True)
         return beside
 
     def process_scalar(self) -> None:
@@ -269,7 +265,7 @@ class InPlaceYAML(YAML):
     it. Else the texts that do not read back are written in double quotes on one line, with
     escapes. The file with all its texts in quotes shows what quotes can repair, and ``_repair``
     looks for the texts that need them. A place that quotes do not repair, such as a raw U+0085 in
-    a comment, stays as ruamel.yaml writes it, and so can the texts after it."""
+    a comment, stays wrong, and so can the texts after it."""
 
     def __init__(self, preserve_quotes: bool) -> None:
         super().__init__(typ="rt", pure=True)

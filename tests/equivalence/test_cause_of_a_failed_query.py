@@ -1,7 +1,7 @@
 """The detail of an item whose query fails names its cause: a code, and for the
 codes of the table in ``spec/VOCABULARY.md``, section 9, an explanation in fixed words. The text
-of the engine, a value of a table and a part of the address reach neither the detail nor the
-report. The queries run on SQLite, DuckDB and, where ``FACT_PG_DSN`` is set, on PostgreSQL; the
+of the engine, and with it a value of a table or a part of the address, reaches neither the detail
+nor the report. The queries run on SQLite, DuckDB and, where ``FACT_PG_DSN`` is set, on PostgreSQL; the
 forms no engine gives are errors made here."""
 
 import json
@@ -340,6 +340,8 @@ def detail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Detail:
         (Made354(sqlite_errorname="SQLITE_BUSY"), "SQLITE_BUSY"),
         (Made354(sqlite_errorname="SQLITE_secret_7"), "Made354"),
         (Made354(sqlite_errorname="SQLITE_\u00c9"), "Made354"),
+        # the text is read for SQLITE_ERROR only
+        (TextRaises(sqlstate="22012"), "SQLSTATE 22012 (a division by zero)"),
         (_named("x|y secret-7"), "error"),
         (_named("S\u00fcd"), "error"),
         (_named("7x"), "error"),
@@ -354,7 +356,7 @@ def detail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Detail:
         ),
         (Made354(sqlstate="22012", orig=Made354()), "Made354"),
     ],
-    ids=repr,
+    ids=lambda value: value if isinstance(value, str) else type(value).__name__,
 )
 def test_only_a_code_of_the_right_form_is_given(
     error: BaseException, code: str, detail: Detail
@@ -409,7 +411,9 @@ def test_each_row_of_the_specification_is_what_the_harness_prints(
     assert detail(error) == f"consumer query failed: {wanted}"
 
 
-@pytest.mark.parametrize("text", ["near secret-7", "secret-7: syntax error", "x no such table: y"])
+@pytest.mark.parametrize(
+    "text", ["near secret-7", "secret-7: syntax error", "x no such table: y", "No such table: x"]
+)
 def test_a_text_of_sqlite_outside_the_patterns_has_no_explanation(
     text: str, detail: Detail
 ) -> None:

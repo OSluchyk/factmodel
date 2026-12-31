@@ -99,6 +99,6 @@ The records were curated once, for the first public release; the development his
 | [D-075](D-075-a-reference-applies-the-rule-of-an-entity-with-no-role.md) | A reference applies the current-row rule of an entity with no role too | accepted | 2026-12-28 |
 | [D-076](D-076-a-join-without-an-equality-keeps-no-measurement.md) | A join skipped as not an equality between its two ends keeps no measurement of its probes | accepted | 2026-12-30 |
 | [D-083](D-083-an-export-refuses-a-field-that-is-not-declared.md) | An export refuses a layer that names a field its entity does not declare | accepted | 2026-12-31 |
-| [D-084](D-084-a-field-without-a-list-of-values-keeps-no-measurement.md) | A field without a list of values keeps no measurement of its `value_set` probe | accepted | 2026-12-31 |
+| [D-084](D-084-a-field-without-a-list-of-values-keeps-no-measurement.md) | A field without a list of values keeps no measurement of its generated `value_set` probe | accepted | 2026-12-31 |
 
 D-003 and D-008 were withdrawn before the first release.

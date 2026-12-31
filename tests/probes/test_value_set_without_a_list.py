@@ -102,7 +102,7 @@ def test_a_field_without_its_list_does_not_keep_the_measurement(
 
 @each_state
 def test_a_list_that_changed_before_has_no_other_issue(tmp_path: Path, state: str) -> None:
-    """The file on disk is then the one of the list between the two."""
+    """With no generation the file on disk is the one of the list between the two."""
     root = _qcew(tmp_path)
     _stamp(root)
     _edit(root, "  - '9'\n", "", ANNUAL)

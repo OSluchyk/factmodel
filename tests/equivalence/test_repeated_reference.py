@@ -931,6 +931,7 @@ X = (  # a CTE that passes columns on
 TRACK = f"{J} JOIN track AS t ON t.TrackId = l.TrackId"
 TWICE = f"WITH x AS (SELECT l.*, l.TrackId, i.Total AS b {J}), y AS (SELECT * FROM x)"
 UNREAD = "z AS (SELECT DISTINCT CustomerId FROM invoice)"
+S = "SELECT SUM(b) AS value FROM x"
 PASSED_ON |= {
     "S4: right, and known to stay stopped": (SUM, f"{X} SELECT SUM(b * 0) AS value FROM x"),
     "H2: the ON of an outer join holds nothing": (
@@ -943,6 +944,27 @@ PASSED_ON |= {
         f"WITH x AS (SELECT i.Total AS b, :p AS q {J}) SELECT SUM(b) AS value FROM x",
     ),
     "U1: IS DISTINCT FROM": (SUM, _cte(f"{J} WHERE i.BillingCountry IS DISTINCT FROM 'B'")),
+    **{
+        f"beside {part}": (SUM, f"WITH x AS (SELECT i.Total AS b, {part} AS q {J}), {UNREAD} {S}")
+        for part in [
+            "UPPER(HEX(:p))",
+            "DATE_TRUNC('month', @p)",
+            "COALESCE(?, 1)",
+        ]
+    },
+    "an output named by the word": (
+        SUM,
+        f"WITH x AS (SELECT i.Total AS b {J}) SELECT SUM(b) AS distinct FROM x",
+    ),
+    "the word in a set operation nobody reads": (
+        SUM,
+        f"WITH x AS (SELECT i.Total AS b {J}), z AS (SELECT 1 AS q UNION DISTINCT SELECT 2) {S}",
+    ),
+    "a join the parser reads in one way only, where nobody reads it": (
+        SUM,
+        f"WITH x AS (SELECT i.Total AS b {J}), "
+        f"z AS (SELECT 1 AS q FROM (SELECT 1 AS a) STRAIGHT_JOIN track ON 1 = 1) {S}",
+    ),
     "IS NOT DISTINCT FROM": (SUM, _cte(f"{J} WHERE i.BillingCountry IS NOT DISTINCT FROM 'B'")),
     "U2: DISTINCT in a CTE nobody reads": (
         SUM,
@@ -963,10 +985,13 @@ NOT_ONLY_REPEATED |= {
         f"limit C1: the parameter {name}": (SUM, _cte(f"{J} WHERE l.UnitPrice > {name}"))
         for name in [":p", "?", "@p", "$1"]
     },
-    "a parameter in an argument the parser leaves out": (
-        SUM,
-        _cte(f"{J} WHERE i.BillingCountry = uuid(:p)"),
-    ),
+    **{
+        f"a part of a call the parser leaves out: {call}": (
+            SUM,
+            _cte(f"{J} WHERE i.BillingCountry = {call}"),
+        )
+        for call in ["uuid(:p)", "uuid(?)", "uuid(@p)", "uuid((SELECT 1))", "uuid(MAX(1) OVER ())"]
+    },
     "limit: another operator": (SUM, f"{X} SELECT SUM(b) % 7 AS value FROM x"),
     "limit: a join in parentheses": (
         SUM,
@@ -1075,7 +1100,13 @@ WITH_DISTINCT = {
             SUM,
             f"{X} SELECT SUM(b) AS value, {call} AS o FROM x",
         )
-        for call in ["UUID(DISTINCT p)", "HEX(p, DISTINCT p)", "MOD(1, 2, DISTINCT p)"]
+        for call in [
+            "UUID(DISTINCT p)",
+            "HEX(p, DISTINCT p)",
+            "MOD(1, 2, DISTINCT p)",
+            "CEIL(1, 2, DISTINCT p)",
+            "MAX_BY(p, p, p, DISTINCT p)",
+        ]
     },
     "GROUP BY DISTINCT is no such word": (
         FLAG,

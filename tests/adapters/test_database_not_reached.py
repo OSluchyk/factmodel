@@ -111,18 +111,58 @@ def test_no_part_of_the_value_is_kept_in_the_error(tmp_path: Path, password: str
         assert "127.0.0.1" not in text and "shop" not in text
 
 
+# the part of the URL, and the parameter of the query that the driver takes before it
+IN_THE_QUERY = {"username": "user", "database": "dbname"}
+
+
+def _refused(dsn: str, part: str) -> str:
+    """The address ``dsn`` with a role, or a database, the server does not have: it answers and
+    refuses. The other parameters of the query stay."""
+    from sqlalchemy.engine import make_url
+
+    given = make_url(dsn).difference_update_query([IN_THE_QUERY[part]])
+    refused = given.set(password=SECRET, **{part: "nobody_of_this_name"})
+    return refused.render_as_string(hide_password=False)
+
+
+def _ask(url: str, sql: str) -> Any:
+    engine = engine_of(url)
+    with engine.connect() as conn:
+        answer = conn.exec_driver_sql(sql).scalar()
+    engine.dispose()
+    return answer
+
+
 @pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
 @pytest.mark.parametrize("part", ["username", "database"])
 def test_a_refused_login_is_said_in_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, part: str
 ) -> None:
+    url = _refused(str(PG_DSN), part)
+    output = _stops_in_one_line(_model(tmp_path, "postgres"), monkeypatch, url)
+    assert "nobody_of_this_name" not in output
+
+
+@pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
+@pytest.mark.parametrize(
+    ("part", "current"),
+    [("username", "current_user"), ("database", "current_database()")],
+    ids=["user", "dbname"],
+)
+def test_a_login_named_in_the_query_is_refused_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, part: str, current: str
+) -> None:
+    """The driver takes ``user`` and ``dbname`` of the query before the user and the database of
+    the URL, so an address that keeps them opens the real database."""
     from sqlalchemy.engine import make_url
 
-    # a role, or a database, the server does not have: it answers and refuses
-    refused = make_url(str(PG_DSN)).set(password=SECRET, **{part: "nobody_of_this_name"})
-    output = _stops_in_one_line(
-        _model(tmp_path, "postgres"), monkeypatch, refused.render_as_string(hide_password=False)
-    )
+    real = _ask(str(PG_DSN), f"SELECT {current}")
+    query = {IN_THE_QUERY[part]: real, "application_name": "CI"}
+    given = make_url(str(PG_DSN)).update_query_dict(query).render_as_string(hide_password=False)
+    assert _ask(given, f"SELECT {current}") == real
+    url = _refused(given, part)
+    assert make_url(url).query["application_name"] == "CI"
+    output = _stops_in_one_line(_model(tmp_path, "postgres"), monkeypatch, url)
     assert "nobody_of_this_name" not in output
 
 
@@ -214,21 +254,14 @@ def test_a_database_named_in_the_query_is_not_the_one_a_test_makes(path: str) ->
     parameters of the query stay."""
     from sqlalchemy.engine import make_url
 
-    def ask(url: str, sql: str) -> Any:
-        engine = engine_of(url)
-        with engine.connect() as conn:
-            answer = conn.exec_driver_sql(sql).scalar()
-        engine.dispose()
-        return answer
-
-    shared = ask(str(PG_DSN), "SELECT current_database()")
+    shared = _ask(str(PG_DSN), "SELECT current_database()")
     query = {"dbname": shared, "application_name": "CI"}
     dsn = make_url(str(PG_DSN)).set(database=path).update_query_dict(query)
     given = dsn.render_as_string(hide_password=False)
-    assert ask(given, "SELECT current_database()") == shared
+    assert _ask(given, "SELECT current_database()") == shared
     with _database_of_its_own(given) as url:
-        assert ask(url, "SELECT current_database()") != shared
-        assert ask(url, "SHOW application_name") == "CI"
+        assert _ask(url, "SELECT current_database()") != shared
+        assert _ask(url, "SHOW application_name") == "CI"
 
 
 # -- a warning of the driver about the value -----------------------------------------------

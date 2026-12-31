@@ -307,7 +307,10 @@ def _holds_another_name(text: str, ends: tuple[str, str]) -> bool:
     return tree.find(exp.Dot) is not None or any(
         token.token_type == TokenType.DOT
         and i not in of_columns
-        and (tokens[i + 1].token_type != TokenType.NUMBER or tokens[i - 1].text.lower() in ends)
+        and (
+            tokens[i + 1].token_type != TokenType.NUMBER
+            or (i > 0 and tokens[i - 1].text.lower() in ends)
+        )
         for i, token in enumerate(tokens)
     )
 

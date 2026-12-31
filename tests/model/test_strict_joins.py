@@ -42,6 +42,7 @@ STRICT = [
     f"{BY_HOLDER} AND seat.kind > 7.5 AND seat.until > .5 AND card.fee <> 'a.b' /* c.d */",
     f"{BY_HOLDER} AND seat.kind BETWEEN 1 AND 9 AND COALESCE(card.fee, card.issued) > 1e3",
     f"{BY_HOLDER} AND seat.kind BETWEEN.5 AND.7 AND CASE WHEN seat.id = 1 THEN.5 END > 0",
+    f".5 < seat.kind AND {BY_HOLDER} AND seat.kind <> 'card'",
     f"{BY_HOLDER} AND seat.5 = 1 AND seat.kind>.5 AND card.fee IN (.5,.7)",
 ]
 NOT_STRICT = [

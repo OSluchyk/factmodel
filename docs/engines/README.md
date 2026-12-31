@@ -8,7 +8,7 @@ One SQL text can give another number, another order or an error on another engin
 - **Versions.** Measured on 2026-12-30 on PostgreSQL 16 (the image of `compose.yaml`), DuckDB 2.0.0 (the version in `uv.lock` that day) and SQLite 3.55.0 (the `sqlite3` module of Python 3.13).
 - **Settings.** The results are those of a new connection with default settings, and a setting can change one. On SQLite, `PRAGMA foreign_keys=ON` makes row 19 an error and `PRAGMA case_sensitive_like=ON` makes row 16 return 0. On DuckDB, `SET integer_division=true` makes row 1 return 0.
 - **How a result is written.** One line for each row, which is a `<br>` in the table below, and a comma and a space between two columns.
-    - `NULL`, and `no rows` when the statement returns none.
+    - `NULL`, and `no rows` when the statement returns none. A statement that changes rows returns none unless it has a RETURNING part. The DuckDB driver returns the number of changed rows, which is not shown.
     - A whole number has no point. A decimal has every digit the engine returns, and no exponent. A double is the shortest text that reads back to it: `0.5`, `3.0`, `inf`.
     - A boolean is `true` or `false`, and `1` or `0` on SQLite, which has no boolean.
     - A text stands in single quotes, and a quote inside it is doubled.

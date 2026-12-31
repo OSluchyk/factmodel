@@ -31,6 +31,11 @@ from typing import Any
 
 import duckdb
 import psycopg
+import sqlglot
+from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
+from sqlglot.errors import SqlglotError
+from sqlglot.tokens import TokenType
 
 from factmodel.equivalence import compare
 
@@ -67,25 +72,51 @@ Result = list[Row] | Failed
 # --- the engines -------------------------------------------------------------------------------
 
 
-def _without_quotes(sql: str) -> str:
-    return re.sub(r"'(?:[^']|'')*'|\"[^\"]*\"", "''", sql)
-
-
-def one_statement(sql: str) -> None:
+def one_statement(engine: str, sql: str) -> None:
     """Fails unless the text is one statement that commits nothing, for a page to ask before it
     runs a text. The drivers do not agree on the result of two, and a comment could hide where
     one ends."""
-    bare = _without_quotes(sql).strip()
-    if not bare or re.search(r";|--|/\*", bare) or re.match(r"(?i)(commit|end)\b", bare):
+    try:
+        tokens = Dialect.get_or_raise(engine).tokenize(sql)
+    except SqlglotError as error:
+        raise NotOneStatement(f"{engine} cannot read: {sql}") from error
+    ends = [token for token in tokens if token.token_type == TokenType.SEMICOLON or token.comments]
+    if not tokens or ends or tokens[0].text.upper() in ("COMMIT", "END"):
         raise NotOneStatement(f"not one statement, or a comment, or a commit: {sql}")
+
+
+def returns_rows(engine: str, sql: str) -> bool | None:
+    """Whether the last statement of a text has rows of its own to return, by the grammar of the
+    engine: a query has, and a statement that changes rows has with a ``RETURNING`` part. One that
+    creates, alters or drops a table or a view has none. ``None`` for any other statement, and for
+    a text that sqlglot cannot read."""
+    try:
+        parsed = [each for each in sqlglot.parse(sql, read=engine) if each is not None]
+    except SqlglotError:
+        return None
+    statements = [each for each in parsed if not isinstance(each, exp.Semicolon)]
+    if not statements:
+        return None
+    last = statements[-1]
+    if isinstance(last, exp.Query | exp.Values):
+        return True
+    if isinstance(last, exp.Insert | exp.Update | exp.Delete):
+        return last.args.get("returning") is not None
+    if isinstance(last, exp.Create | exp.Alter | exp.Drop) and last.args.get("kind") in (
+        "TABLE",
+        "VIEW",
+    ):
+        return False
+    return None
 
 
 def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) -> Result:
     """What the engine returns for one query, on a new connection with default settings. Nothing
     is committed on PostgreSQL, and SQLite and DuckDB are in memory. The statements of ``setup``
     run first on that connection; one that fails is an error of the test and not a result. A
-    statement that returns no result, such as an ``INSERT``, gives no rows; DuckDB counts the rows
-    it changed. ``real`` says whether a ``REAL`` of 4 bytes has a written form."""
+    statement that has no rows to return, such as an ``INSERT``, gives none, also on DuckDB, whose
+    driver returns the number of rows it changed. ``real`` says whether a ``REAL`` of 4 bytes has
+    a written form."""
     connection: Any
     if engine == SQLITE:
         connection = sqlite3.connect(":memory:", isolation_level=None)
@@ -109,7 +140,7 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
         if cursor.description is None:
             return []
         rows = [tuple(row) for row in cursor.fetchall()]
-        if engine == DUCKDB and _counts_changes(sql, cursor):
+        if engine == DUCKDB and returns_rows(engine, sql) is False:
             return []
         types = [column[1] for column in cursor.description]
     except psycopg.Error as error:
@@ -139,15 +170,6 @@ PG_JSON = {114, 3802}  # its null is not the NULL of SQL, and the driver gives N
 DUCKDB_TYPES = re.compile(
     r"BOOLEAN|U?(TINYINT|SMALLINT|INTEGER|BIGINT|HUGEINT)|FLOAT|DOUBLE|DECIMAL\(.*\)|VARCHAR"
 )
-
-
-def _counts_changes(sql: str, cursor: Any) -> bool:
-    """Whether DuckDB returns the number of rows a statement changed, and not rows of its own."""
-    *_, statement = duckdb.extract_statements(sql)
-    changes = duckdb.ExpectedResultType.CHANGED_ROWS in statement.expected_result_type
-    if re.search(r"\breturning\b", _without_quotes(sql), re.IGNORECASE):
-        return False
-    return changes and [column[0] for column in cursor.description] == ["Count"]
 
 
 def _check_type(engine: str, value: object, column_type: object) -> None:

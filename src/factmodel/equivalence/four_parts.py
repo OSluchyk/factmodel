@@ -26,16 +26,21 @@ def shorten(tree: exp.Expr, is_clear: Callable[[list[str]], bool]) -> None:
     columns = _columns(tree)
     # a CTE is a source under the name of the table that reads it
     aliases = {a.name for a in tree.find_all(exp.TableAlias) if not isinstance(a.parent, exp.CTE)}
+    applied = _applied(tree)
     for node, name in fields:
         if name not in names:
             continue
         own = tables[names.index(name)]
         others = [table for table in tables if table is not own]
-        sources = aliases | {t.name for t in others if not t.alias and _is_source(t)}
+        sources = (
+            aliases
+            | {n for n, alias in applied if not alias}
+            | {t.name for t in others if not t.alias and _is_source(t)}
+        )
         if (
             not own.alias
             and _is_source(own)
-            and all(table.name != name[-1] for table in others)
+            and name[-1] not in {table.name for table in others} | {n for n, _ in applied}
             and not (columns | sources) & set(name)
             and is_clear(name)
         ):
@@ -86,9 +91,17 @@ def _is_source(table: exp.Table) -> bool:
     return isinstance(node, exp.From | exp.Join)
 
 
+def _applied(tree: exp.Expr) -> list[tuple[str, str]]:
+    """The name and the alias of each table after APPLY or LATERAL, which the parser makes no
+    table. A function there is none."""
+    found = [(node.this, node.alias) for node in tree.find_all(exp.Lateral)]
+    parts = [(t.expression if isinstance(t, exp.Dot) else t, alias) for t, alias in found]
+    return [(part.name, alias) for part, alias in parts if isinstance(part, exp.Identifier)]
+
+
 def _columns(tree: exp.Expr) -> set[str]:
     """The aliases of the SELECT lists of a query, and the names of the columns of its CTEs. A
-    literal gives a column no name, though the parser takes its text for one."""
+    column with no alias has a name here only where it is a field as it stands."""
     names: set[str] = set()
     for select in tree.find_all(exp.Select):
         for item in select.expressions:
@@ -100,5 +113,5 @@ def _columns(tree: exp.Expr) -> set[str]:
         names |= set(cte.alias_column_names)
         if isinstance(cte.this, exp.Query):
             items = cte.this.selects
-            names |= {i.output_name for i in items if not isinstance(i, exp.Literal)}
+            names |= {item.name for item in items if isinstance(item, exp.Column | exp.Dot)}
     return names

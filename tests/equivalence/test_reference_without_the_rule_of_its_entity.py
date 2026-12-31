@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import sqlglot
 
-from factmodel.equivalence import harness
+from factmodel.equivalence import four_parts, harness
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import CorpusItem
 from factmodel.model.loader import Model, load_model
@@ -272,6 +273,12 @@ IN_FOUR_PARTS = {
     "srv AS q WHERE {t}.valid_to IS NULL",
     "beside a literal": "WITH c AS (SELECT 'srv') SELECT COUNT(*) FROM {t}, c "
     "WHERE {t}.valid_to IS NULL",
+    "beside a literal in a cast": "WITH c AS (SELECT CAST('srv' AS VARCHAR), ('srv')) "
+    "SELECT COUNT(*) FROM {t}, c WHERE {t}.valid_to IS NULL",
+    "beside a CTE that deletes": "WITH c AS (DELETE FROM x RETURNING y) SELECT COUNT(*) "
+    "FROM {t}, c WHERE {t}.valid_to IS NULL",
+    "beside a table after APPLY": "SELECT COUNT(*) FROM {t} CROSS APPLY dwh AS a "
+    "WHERE {t}.valid_to IS NULL",
     "into a table": "INSERT INTO srv SELECT {t}.sk FROM {t} WHERE {t}.valid_to IS NULL",
     "beside a UNION of VALUES": "WITH e AS ((VALUES (1)) UNION SELECT 1) SELECT COUNT(*) "
     "FROM {t}, e WHERE {t}.valid_to IS NULL",
@@ -347,6 +354,10 @@ MAY_BE_ANOTHER = {
     "a table under a part of the name": "{t} JOIN visit AS dwh ON dwh.person_id = {t}.person_id "
     "WHERE {t}.valid_to IS NULL",
     "a table with a part as its name": "{t} JOIN dwh ON dwh.k = {t}.sk WHERE {t}.valid_to IS NULL",
+    "a table after APPLY with a part as its name": "{t} CROSS APPLY x.dwh "
+    "WHERE {t}.valid_to IS NULL",
+    "a table after APPLY with the same last part": "{t} CROSS APPLY x.dim_person AS a "
+    "WHERE {t}.valid_to IS NULL",
     "a column under a part of the name": "{t} JOIN (SELECT visit.person_id AS srv FROM visit) v "
     "ON v.srv = {t}.person_id WHERE {t}.valid_to IS NULL",
     "a table with the same last part": "{t} JOIN oth.lake.dwh.dim_person AS o "
@@ -362,6 +373,14 @@ GIVEN = {
     "a column under a part of the name": (("visit.person_id",), ((_of(WITHOUT),), ()), 0),
     "a table with the same last part": (("person.person_id",), UNREAD, 2),
 }
+
+
+def test_a_table_that_a_query_only_writes_into_owns_no_field(tmp_path: Path) -> None:
+    layer, model = _four_parts(tmp_path / "m", BY_RULE)
+    query = f"INSERT INTO {FOUR} SELECT person.sk FROM person WHERE {FOUR}.valid_to IS NULL"
+    found = tracing.trace(query, layer, model)
+    assert (found.fields, found.unresolved) == (("person.sk",), 1)
+    assert _of(OTHERWISE) in found.entity_rule_unverified
 
 
 @pytest.mark.parametrize("label", MAY_BE_ANOTHER)
@@ -396,6 +415,7 @@ def test_a_model_that_gives_a_part_another_meaning_leaves_the_field_unread(tmp_p
     for entity in ("clinic", "visit"):
         two = (entity, "raw.dim_person")
         layer, model = _four_parts(tmp_path / entity, BY_RULE, other=two)
+        assert _asked(query.format(t=FOUR), layer, model)[1]
         assert tracing.trace(query.format(t=FOUR), layer, model).unresolved == 1
     layer, model = _four_parts(tmp_path / "raw", BY_RULE, name="raw.dim_person")
     assert _asked(query.format(t=FOUR), layer, model) == ((), (_of(OTHERWISE),))
@@ -445,6 +465,11 @@ def test_a_rule_with_another_name_beside_the_four_parts_stays_unverified(
     where = rule.replace(f"{FOUR}.", "").replace("oth.lake.dwh.dim_person.", "")
     query = f"SELECT COUNT(*) FROM person WHERE {where.replace(f'{THREE}.', '')}"
     assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
+
+
+def test_every_field_of_the_table_is_no_field_of_a_rule() -> None:
+    rule = sqlglot.parse_one(f"{FOUR}.* IS NULL")
+    assert four_parts.bare(rule.copy(), FOUR.split(".")) == rule
 
 
 def test_the_rule_of_a_role_with_four_parts_stays_unverified(tmp_path: Path) -> None:

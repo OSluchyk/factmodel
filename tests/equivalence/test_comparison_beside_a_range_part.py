@@ -60,12 +60,8 @@ RANGES: dict[str, tuple[str, Any]] = {
     "in a subquery": (f"SELECT q.v FROM ({_select("item.t LIKE '7' >= item.flag")}) AS q", 1),
     # a comparison inside a range part inside a comparison
     "in a range part": (_select("item.k = item.k IN (item.flag = item.j IN (0))"), 0),
-    # sqlglot writes the argument alone for SQLite
-    "argument written alone": (_select("item.flag = GREATEST(item.j IN (5))"), 1),
-    "argument written alone in a range part": (
-        _select("item.k = GREATEST(NOT item.j IN (5)) IN (5)"),
-        0,
-    ),
+    "in with null": (_select("2 = 5 IN (0, NULL)"), None),
+    "function written as its argument <": (_select("GREATEST(item.i < 0) < item.j IN (5)"), 1),
 }
 # these were right before, and stay so
 CONTROLS: dict[str, tuple[str, Any]] = {
@@ -85,15 +81,29 @@ CONTROLS: dict[str, tuple[str, Any]] = {
         1,
     ),
 }
-# NOT IN, NOT BETWEEN and NOT GLOB on the left: the texts for PostgreSQL and DuckDB have no
-# parentheses here, so only SQLite is asked. "not glob > not like" had this value before too, by
-# luck: with parentheses on the right side only it has another.
-NEGATED: dict[str, tuple[str, Any]] = {
-    "not in <": (_select("item.j NOT IN (0, 1) < FALSE"), 0),
-    "not between <": (_select("item.j NOT BETWEEN 0 AND 1 < FALSE"), 0),
-    "not glob >=": (_select("item.t NOT GLOB '7' >= item.flag"), 0),
+# The texts for DuckDB and PostgreSQL have no parentheses here, so only SQLite is asked: a NOT on
+# the left, and a comparison in a function that is written as its argument alone. The value of
+# "not glob > not like" was the same before, by luck: with parentheses on the right only it is 1.
+ON_SQLITE: dict[str, tuple[str, Any]] = {
     "not glob > not like": (_select("5 NOT GLOB '7' > 0 NOT LIKE 1"), 0),
     "not in > like": (_select("item.j NOT IN (0, 5) > item.s LIKE '1'"), 0),
+    "= comparison in concat": (_select("item.flag = CONCAT(item.i = item.j IN (0, 1))"), 0),
+}
+# no comparison has a range part as an operand here, so the text for SQLite stays, right or not
+UNTOUCHED = {
+    "range part in a label": "'match=' || CONCAT('abc' LIKE 'a%')",
+    "range part in greatest": "'match=' || GREATEST('abc' LIKE 'a%')",
+    "and in a sum": "1 + CONCAT(TRUE AND FALSE)",
+    "and in a comparison": "FALSE = CONCAT(TRUE AND FALSE)",
+    "range part in a compared function": "item.flag = GREATEST(item.j IN (5))",
+    "range part in an aggregate": "SUM(item.j IN (5))",
+    "not in on the left": "item.j NOT IN (0, 1) < FALSE",
+    "not glob on the left": "item.t NOT GLOB '7' >= item.flag",
+    "not in on the right": "item.flag = item.j NOT IN (0, 1)",
+    "regexp": "item.flag = REGEXP_LIKE(item.s, 'a')",
+    "is null": "item.i = item.j IS NULL",
+    "chain": "item.i = item.j < item.k",
+    "range part beside a comparison": "item.i = 2 AND item.j IN (5)",
 }
 
 
@@ -111,9 +121,9 @@ def test_a_range_part_is_one_operand_of_a_comparison(name: str) -> None:
     assert _run("duckdb", sql) == value
 
 
-@pytest.mark.parametrize("name", NEGATED)
-def test_a_negated_part_on_the_left_is_one_operand(name: str) -> None:
-    sql, value = NEGATED[name]
+@pytest.mark.parametrize("name", ON_SQLITE)
+def test_the_other_operand_is_one_too(name: str) -> None:
+    sql, value = ON_SQLITE[name]
     assert _run("sqlite", sql) == value
 
 
@@ -125,9 +135,9 @@ def test_the_rest_keeps_its_value(name: str) -> None:
     assert _run("duckdb", sql) == value
 
 
-@pytest.mark.parametrize("name", [*RANGES, *NEGATED, *CONTROLS])
+@pytest.mark.parametrize("name", [*RANGES, *ON_SQLITE, *CONTROLS])
 def test_only_the_text_for_sqlite_changes_and_not_the_tree(name: str) -> None:
-    sql, _ = (RANGES | NEGATED | CONTROLS)[name]
+    sql, _ = (RANGES | ON_SQLITE | CONTROLS)[name]
     tree = compare.bind(sql, {})
     before = tree.copy()
     compare.render(tree, "sqlite")
@@ -140,3 +150,9 @@ def test_a_long_chain_of_comparisons_keeps_its_text() -> None:
     sql = "SELECT 1" + " = 1" * 200 + " AS v"
     assert compare.render(compare.bind(sql, {}), "sqlite") == sql.replace("v", '"v"')
     assert _run("sqlite", sql) == 1
+
+
+@pytest.mark.parametrize("name", UNTOUCHED)
+def test_a_text_with_no_compared_range_part_stays(name: str) -> None:
+    tree = compare.bind(_select(UNTOUCHED[name]), {})
+    assert compare.render(tree, "sqlite") == tree.sql(dialect="sqlite", identify=True)

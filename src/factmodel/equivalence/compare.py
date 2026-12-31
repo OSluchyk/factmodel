@@ -91,32 +91,47 @@ def value_query(theirs: exp.Expr) -> exp.Select:
 
 
 COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
-# What gives a truth value and is written with an operator or a keyword, such as ``b IN (1)``.
+RANGE_PARTS = (exp.In, exp.Between, exp.Like, exp.ILike, exp.Glob, exp.Escape)
+# What gives a truth value and is written with an operator or a keyword.
 TRUTH_VALUES = (exp.Predicate, exp.Escape, exp.Not, exp.Connector)
 
 
-def _parenthesise_compared_truth_values(tree: exp.Expr) -> None:
-    """For SQLite, put parentheses around a truth value that is an operand of a comparison.
+def _parenthesise_compared_ranges(tree: exp.Expr) -> None:
+    """For SQLite, put parentheses around a range part that is an operand of a comparison.
 
-    The tree says ``a = (b IN (1))`` and sqlglot writes ``a = b IN (1)``. In the neutral dialect IN,
-    BETWEEN, LIKE, GLOB and ILIKE bind tighter than a comparison. SQLite gives them the rank of
-    ``=``, read from the left, and binds ``<`` tighter, so it reads ``(a = b) IN (1)``.
+    A range part has IN, BETWEEN, LIKE, GLOB or ILIKE. The tree says ``a = (b IN (1))`` and sqlglot
+    writes ``a = b IN (1)``. In the neutral dialect a range part binds tighter than a comparison.
+    SQLite gives it the rank of ``=``, read from the left, and binds ``<`` tighter, so it reads
+    ``(a = b) IN (1)``.
 
-    Every truth value counts, not only those five: sqlglot writes ``(a NOT IN (1)) < (b LIKE c)`` as
+    A comparison with no range part keeps its text. Beside a range part the other truth values that
+    are compared get parentheses too: sqlglot writes ``(a NOT IN (1)) < (b LIKE c)`` as
     ``NOT a IN (1) < b LIKE c``, and with parentheses on one side only it has a third reading. The
-    one argument of a function counts too, because sqlglot writes some functions, such as
-    ``GREATEST``, as that argument alone; where it writes the function, they change nothing. A
-    comparison that is an operand of another needs none: SQLite reads such a chain as the tree is,
-    and a long one with parentheses is too deep for sqlglot and for some versions of SQLite."""
-    for node in list(tree.find_all(*COMPARISONS, exp.Func)):
-        operands = list(node.iter_expressions())
-        compared = isinstance(node, COMPARISONS)
-        if not compared and len(operands) != 1:
+    one argument of a function is such a truth value, because sqlglot writes some functions, such as
+    ``GREATEST``, as that argument alone. A comparison that is an operand of another needs none:
+    SQLite reads such a chain as the tree is."""
+    seen: set[int] = set()
+    for comparison in list(tree.find_all(*COMPARISONS)):  # the outer one of a chain comes first
+        if id(comparison) in seen:
             continue
-        for operand in operands:
-            if compared and isinstance(operand, COMPARISONS):
-                continue
-            if isinstance(operand, TRUTH_VALUES):
+        chain, compared = [comparison], []
+        for link in chain:  # it grows while it is read
+            seen.add(id(link))
+            for operand in (link.this, link.expression):
+                part = operand
+                while isinstance(part, exp.Func) and not isinstance(part, TRUTH_VALUES):
+                    arguments = list(part.iter_expressions())
+                    if len(arguments) != 1:
+                        break
+                    part = arguments[0]
+                if isinstance(part, COMPARISONS):
+                    chain.append(part)
+                    if part is operand:
+                        continue
+                if isinstance(part, TRUTH_VALUES):
+                    compared.append(operand)
+        if any(isinstance(operand, RANGE_PARTS) for operand in compared):
+            for operand in compared:
                 # the operand itself and not a copy: a comparison inside it is still to come
                 paren = exp.Paren()
                 operand.replace(paren)
@@ -149,7 +164,7 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
 def render(tree: exp.Expr, dialect: str) -> str:
     if dialect == "sqlite":
         tree = tree.copy()
-        _parenthesise_compared_truth_values(tree)
+        _parenthesise_compared_ranges(tree)
         _cast_divided_to_real(tree)
     return tree.sql(dialect=dialect, identify=True)
 

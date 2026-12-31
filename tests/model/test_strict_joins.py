@@ -39,6 +39,8 @@ STRICT = [
     f"{BY_HOLDER} AND seat.until != card.issued AND seat.kind < card.fee /* the fee */",
     '"seat"."holder_id" = card.holder_id',
     "seat.until > card.issued",
+    f"{BY_HOLDER} AND seat.kind > 7.5 AND seat.until > .5 AND card.fee <> 'a.b' /* c.d */",
+    f"{BY_HOLDER} AND seat.kind BETWEEN 1 AND 9 AND COALESCE(card.fee, card.issued) > 1e3",
 ]
 NOT_STRICT = [
     f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > card.issued)",
@@ -81,6 +83,8 @@ NOT_STRICT = [
     f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > [card].pct(90))",
     f"{BY_HOLDER} AND seat.pct(90) > 1",
     f"{BY_HOLDER} AND tools.f(seat.until) = 1",
+    f"{BY_HOLDER} AND CAST(seat.kind AS main.t) = 1",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{card.issued: 1}}[seat.until] = 1)",
     f"{BY_HOLDER} AND seat.until > card.issued (+)",
     # not read
     "",

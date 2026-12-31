@@ -20,9 +20,12 @@ from tests.equivalence.test_reference_that_reads_a_role import (
     APPLIED,
     BY_ANOTHER_TABLE,
     BY_ITS_OWN_DATE,
+    DEEPER,
+    DIRECTLY,
     IN_AN_EXISTS,
     KEEPS,
     KEPT,
+    LAST_DAY,
     LEFT_TO_IT,
     MISSING,
     NESTED_BESIDE,
@@ -557,3 +560,21 @@ def test_an_order_by_the_date_of_the_entity_may_be_its_rule(
 def test_such_an_order_directly_in_an_exists_is_not_told_apart(tmp_path: Path) -> None:
     layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
     assert _asked(IN_AN_EXISTS.format(p="p"), layer, model) == ((), (_of(OTHERWISE),))
+
+
+@pytest.mark.parametrize("where", DIRECTLY)
+def test_a_value_ordered_by_another_field_directly_in_an_exists_is_as_before(
+    tmp_path: Path, where: str
+) -> None:
+    layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
+    query = DIRECTLY[where].format(LAST_DAY).format(p="p")
+    assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
+
+
+@pytest.mark.parametrize("where", DEEPER)
+def test_a_value_ordered_by_another_field_deeper_in_an_exists_is_no_condition(
+    tmp_path: Path, where: str
+) -> None:
+    layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
+    query = DEEPER[where].format(LAST_DAY).format(p="p")
+    assert _asked(query, layer, model) == ((_of(WITHOUT),), ())

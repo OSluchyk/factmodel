@@ -1971,6 +1971,26 @@ BY_ITS_OWN_DATE = {
     ),
     "a table that is not there": ("{p}.valid_to", "ORDER BY zz.valid_to LIMIT 1"),
 }
+# what a query gives out under the name of the field of another table by which it is ordered
+BOTH_STATES = (
+    "SELECT COALESCE({p}.state, c.name) AS name FROM person AS {p} JOIN clinic c ON "
+    "c.clinic_id = visit.clinic_id WHERE {p}.person_id = visit.person_id ORDER BY c.name LIMIT 1"
+)
+LAST_DAY = (
+    "SELECT (SELECT MAX(v.day) FROM visit v WHERE v.person_id = {p}.person_id) AS day FROM visit "
+    "JOIN person AS {p} ON {p}.person_id = visit.person_id ORDER BY visit.day LIMIT 1"
+)
+# directly under an EXISTS such a query is read as before, deeper in it as anywhere else
+DIRECTLY = {
+    "EXISTS": "SELECT COUNT(*) FROM visit WHERE EXISTS ({})",
+    "NOT EXISTS": "SELECT COUNT(*) FROM visit WHERE NOT EXISTS ({})",
+    "EXISTS with more brackets": "SELECT COUNT(*) FROM visit WHERE EXISTS (({}))",
+    "EXISTS in the list": "SELECT EXISTS ({}) FROM visit",
+}
+DEEPER = {
+    "EXISTS": "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT 1 FROM ({}) AS d)",
+    "NOT EXISTS": "SELECT COUNT(*) FROM visit WHERE NOT EXISTS (SELECT 1 FROM ({}) AS d)",
+}
 # the SELECT stands directly under an EXISTS: not told apart, a known limit
 IN_AN_EXISTS = (
     "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT {p}.valid_to FROM person AS {p} "
@@ -2017,3 +2037,19 @@ def test_such_an_order_directly_in_an_exists_is_not_told_apart(
 ) -> None:
     found = tracing.trace(IN_AN_EXISTS.format(p="current_person"), *read)
     assert (found.no_rule, found.rule_unverified) == ((), (OTHERWISE,))
+
+
+@pytest.mark.parametrize("where", DIRECTLY)
+def test_a_value_ordered_by_another_field_directly_in_an_exists_is_as_before(
+    read: tuple[Layer, Model], where: str
+) -> None:
+    found = tracing.trace(DIRECTLY[where].format(LAST_DAY).format(p="current_person"), *read)
+    assert (found.no_rule, found.rule_unverified) == ((), (OTHERWISE,))
+
+
+@pytest.mark.parametrize("where", DEEPER)
+def test_a_value_ordered_by_another_field_deeper_in_an_exists_is_no_condition(
+    read: tuple[Layer, Model], where: str
+) -> None:
+    found = tracing.trace(DEEPER[where].format(LAST_DAY).format(p="current_person"), *read)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())

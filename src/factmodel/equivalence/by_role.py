@@ -604,15 +604,25 @@ def _takes_first_rows(ordered: exp.Expr | None) -> bool:
     return any(map(ordered.args.get, FIRST_ROWS))
 
 
+def _under_exists(select: exp.Expr) -> bool:
+    """Whether a SELECT is itself the query of an ``EXISTS``, in brackets or not."""
+    parent = select.parent
+    while isinstance(parent, exp.Subquery | exp.Paren):
+        parent = parent.parent
+    return isinstance(parent, exp.Exists)
+
+
 def _ordered_by_name(scope: Scope) -> list[exp.Column]:
     """The columns behind the names by which a SELECT orders what it gives out, where it takes the
     first rows of that order. ``Scope.columns`` leaves such a name out: it is no field. A column
-    that carries its table in the query as the trace reads it is that field, not an item."""
+    that carries its table in the query as the trace reads it is that field, not an item. Directly
+    under an ``EXISTS`` it still counts for both."""
     select = scope.expression
     order = select.args.get("order")
     if not isinstance(select, exp.Select) or order is None or not _takes_first_rows(select):
         return []
-    names = {column.name for column in order.find_all(exp.Column) if not column.table}
+    in_exists = _under_exists(select)
+    names = {column.name for column in order.find_all(exp.Column) if in_exists or not column.table}
     return [
         column
         for projection in select.selects

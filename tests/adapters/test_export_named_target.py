@@ -171,9 +171,26 @@ def test_a_row_without_the_table_is_no_second_target(
     assert _read(_write(tmp_path, rows)) == TO_P
     rows["REFERENTIAL_CONSTRAINTS"].reverse()
     assert _read(_write(tmp_path, rows)) == TO_P
-    # two tables with a foreign key of that name
+
+
+def test_a_row_without_the_table_beside_the_key_of_another_table(tmp_path: Path) -> None:
+    references: list[Reference] = [("fk", "shop", "PRIMARY", "p"), ("fk", "shop", "PRIMARY", "")]
+    # by the order of the rows, the row without a table reads as p, then as q
     held = ["a.fk ['p_id'] -> p ['id']", "b.fk ['q_id'] -> p ['id']"]
     assert _read(_write(tmp_path, _rows(TWO, references))) == (held, [])
+    q_first = {name: TWO[name] for name in ("q", "p", "a", "b")}
+    assert _read(_write(tmp_path, _rows(q_first, references))) == ([], ["a.fk", "b.fk"])
+
+
+@pytest.mark.parametrize("schema", ["no column", None, ""])
+def test_a_named_row_without_its_schema_counts(tmp_path: Path, schema: str | None) -> None:
+    references: list[Reference] = [("fk", "shop", "PRIMARY", "p"), ("fk", "shop", "PRIMARY", "")]
+    rows = _rows(OPQ, references)
+    row = rows["REFERENTIAL_CONSTRAINTS"][0]
+    row["CONSTRAINT_SCHEMA"] = schema
+    if schema == "no column":
+        del row["CONSTRAINT_SCHEMA"]
+    assert _read(_write(tmp_path, rows)) == TO_P
 
 
 def test_a_row_without_the_table_and_another_target_key_is_a_second_target(

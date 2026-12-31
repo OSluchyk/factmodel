@@ -7,6 +7,9 @@ fact: track.to-media-type
 expected:
   orphans_left:
     max: 0
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: sqlite
 sql: SELECT (SELECT COUNT(*) FROM "Track" AS "s" WHERE NOT "s"."MediaTypeId" IS 
   NULL) AS "source_rows", (SELECT COUNT(*) FROM "Track" AS "s" WHERE NOT 

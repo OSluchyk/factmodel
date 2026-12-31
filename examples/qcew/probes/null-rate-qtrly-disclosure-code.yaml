@@ -4,6 +4,9 @@ id: null-rate-qtrly-disclosure-code
 probe_kind: null_rate
 entity: qtrly
 fact: qtrly.disclosure_code
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
 sql: SELECT COUNT(*) AS "row_count", COUNT("t"."disclosure_code") AS "non_null" 
   FROM "qtrly" AS "t"

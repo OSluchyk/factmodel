@@ -7,7 +7,11 @@ fact: orders.to-customer
 expected:
   max_fan_out:
     max: 1
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
-sql: SELECT COALESCE(MAX("f"."n"), 0) AS "max_fan_out" FROM (SELECT COUNT(*) AS 
-  "n" FROM "customer" AS "t" WHERE NOT "t"."c_custkey" IS NULL GROUP BY 
-  "t"."c_custkey") AS "f"
+sql: SELECT COALESCE(MAX("f"."n"), 0) AS "max_fan_out", (SELECT COUNT(*) FROM 
+  "customer" AS "t" WHERE NOT "t"."c_custkey" IS NULL) AS "rows_read" FROM 
+  (SELECT COUNT(*) AS "n" FROM "customer" AS "t" WHERE NOT "t"."c_custkey" IS 
+  NULL GROUP BY "t"."c_custkey") AS "f"

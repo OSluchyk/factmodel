@@ -8,6 +8,9 @@ expected:
   duplicate_keys:
     max: 0
 volatile: true
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: sqlite
 sql: SELECT COUNT(*) AS "duplicate_keys", (SELECT COUNT(*) FROM "Invoice" AS "t"
   WHERE NOT "t"."InvoiceId" IS NULL) AS "rows_read" FROM (SELECT "t"."InvoiceId"

@@ -4,6 +4,9 @@ id: null-rate-track-genre-id
 probe_kind: null_rate
 entity: track
 fact: track.GenreId
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: sqlite
 sql: SELECT COUNT(*) AS "row_count", COUNT("t"."GenreId") AS "non_null" FROM 
   "Track" AS "t"

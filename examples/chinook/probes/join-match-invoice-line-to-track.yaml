@@ -7,6 +7,9 @@ fact: invoice_line.to-track
 expected:
   orphans_left:
     max: 0
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: sqlite
 sql: SELECT (SELECT COUNT(*) FROM "InvoiceLine" AS "s" WHERE NOT "s"."TrackId" 
   IS NULL) AS "source_rows", (SELECT COUNT(*) FROM "InvoiceLine" AS "s" WHERE 

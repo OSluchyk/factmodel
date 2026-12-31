@@ -7,10 +7,14 @@ fact: lineitem.to-orders
 expected:
   orphans_left:
     max: 0
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
 sql: SELECT (SELECT COUNT(*) FROM "lineitem" AS "s" WHERE NOT "s"."l_orderkey" 
   IS NULL) AS "source_rows", (SELECT COUNT(*) FROM "lineitem" AS "s" WHERE NOT 
   "s"."l_orderkey" IS NULL AND NOT EXISTS(SELECT 1 FROM "orders" AS "t" WHERE 
   "s"."l_orderkey" = "t"."o_orderkey")) AS "orphans_left", (SELECT COUNT(*) FROM
   "orders" AS "t" WHERE NOT EXISTS(SELECT 1 FROM "lineitem" AS "s" WHERE 
-  "s"."l_orderkey" = "t"."o_orderkey")) AS "orphans_right"
+  "s"."l_orderkey" = "t"."o_orderkey")) AS "orphans_right", (SELECT COUNT(*) 
+  FROM "orders" AS "t") AS "target_rows"

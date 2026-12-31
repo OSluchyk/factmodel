@@ -4,6 +4,9 @@ id: null-rate-industry-titles-industry-code
 probe_kind: null_rate
 entity: industry_titles
 fact: industry_titles.industry_code
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
 sql: SELECT COUNT(*) AS "row_count", COUNT("t"."industry_code") AS "non_null" 
   FROM "industry_titles" AS "t"

@@ -12,6 +12,13 @@ fingerprint of a probe that has a result that names one. This comparison does no
 judge a record without a fingerprint of a probe that has no fingerprinted result; ``fact status``
 counts it.
 
+Which text of the probe that is, its file says (D-085). When the file is a generated one with the
+mark of the running generator, the record is compared with the probes ``fact probe generate`` would
+write for the model as it is now, made in memory, and has to stand for each of them; the file may be
+older than the fact. Every other record is compared with the probe file, since nothing says whether
+the fact or the generator changed. Either way a file that is not the probe the command would write
+now is named in a ``not checked`` line.
+
 It also fails a relationship whose ``evidence`` cites a record, not retracted, of its own
 generated ``join_match`` or ``fan_out`` probe, when ``fact probe generate`` skips its join as
 not an equality between its two ends (D-076). And it fails a field that declares no ``values``
@@ -21,7 +28,7 @@ them last.
 """
 
 import math
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
@@ -31,8 +38,12 @@ from factmodel.model.loader import LoadIssue, Model
 from factmodel.model.types import Entity, Probe
 from factmodel.probes import (
     NO_EQUALITY,
+    dialects,
+    fingerprint,
     is_generated,
     no_equality,
+    of_model,
+    of_this_generator,
     probe_id,
     results_of,
 )
@@ -74,6 +85,10 @@ def _evidence_lists(
 def run(ctx: GateContext) -> list[LoadIssue]:
     evidence = ctx.model.evidence
     no_probe = _probes_gone(ctx)
+    now = _probes_now(ctx)
+    paths = {file.obj.id: file.path for file in ctx.model.files if isinstance(file.obj, Probe)}
+    named: set[str] = set()  # the generated files under whose ID there is a probe now
+    against: dict[str, list[Probe]] = {}
     issues: list[LoadIssue] = []
     for name, doc in ctx.documents():
         for location, refs in _evidence_lists(doc.data, []):
@@ -82,6 +97,16 @@ def run(ctx: GateContext) -> list[LoadIssue]:
                 message = f"every evidence record cited here is retracted: {', '.join(known)}"
                 hint = HINTS["retracted_only"]
                 issues.append(ctx.issue(STAGE, "retracted_only", name, location, message, hint))
+            for ref in known:
+                pid = evidence[ref].probe
+                if evidence[ref].status == "retracted" or pid not in now or pid in named:
+                    continue
+                if pid not in paths or not is_generated(ctx.model.root / paths[pid]):
+                    continue
+                named.add(pid)
+                if of_this_generator(ctx.model.probes[pid]):
+                    against[pid] = now[pid]
+                _say_the_file_differs(ctx, paths[pid], ctx.model.probes[pid], now[pid])
             ids, why = no_probe.get((name, *location), (frozenset(), ""))
             gone = [
                 ref
@@ -92,10 +117,11 @@ def run(ctx: GateContext) -> list[LoadIssue]:
                 message = f"evidence {ref} was measured by probe {evidence[ref].probe}, and {why}"
                 hint = HINTS["probe_gone"]
                 issues.append(ctx.issue(STAGE, "probe_gone", name, location, message, hint))
-            for ref, pid, named in _made_before(ctx.model, [r for r in known if r not in gone]):
+            rest = [ref for ref in known if ref not in gone]
+            for ref, pid, stamped in _made_before(ctx.model, rest, against):
                 message = (
                     f"evidence {ref} was measured by probe {pid} before the probe changed"
-                    if named
+                    if stamped
                     else f"evidence {ref} names no fingerprint and probe {pid} has results "
                     "that name one, so nothing says the probe as it is now made it"
                 ) + ", and no record cited here was made by the probe as it is now"
@@ -103,6 +129,55 @@ def run(ctx: GateContext) -> list[LoadIssue]:
                 issues.append(ctx.issue(STAGE, "probe_changed", name, location, message, hint))
         issues += list(_non_finite(ctx, name, doc.data))
     return issues
+
+
+def _probes_now(ctx: GateContext) -> dict[str, list[Probe]]:
+    """The probes ``fact probe generate`` would write for the model as it is now, by ID; two facts
+    can give two under one ID. None while a file of the model does not load or repeats an ID
+    (D-073), and none when the command would end with an error: a ``not checked`` line says so."""
+    if ctx.result.left_out():
+        return {}
+    now: dict[str, list[Probe]] = {}
+    try:
+        docs, _ = of_model(ctx.model, dialects(ctx.model.sources))
+        for doc in docs:
+            now.setdefault(doc["id"], []).append(Probe.model_validate(doc))
+    except Exception as error:  # whatever ends the command, the gate judges by the files
+        reason = " ".join(str(error).split()) or type(error).__name__
+        what = "whether its files are the probes fact probe generate writes for the model now"
+        why = f"the command ends with: {reason}; the cited records were judged against the files"
+        ctx.skip(STAGE, "probes", what, why)
+        return {}
+    return now
+
+
+def _say_the_file_differs(ctx: GateContext, path: str, held: Probe, now: list[Probe]) -> None:
+    """A ``not checked`` line for a generated file that is not each probe made under its ID."""
+    if {fingerprint(probe) for probe in now} == {fingerprint(held)}:
+        return
+    command = "fact probe generate"
+    if not of_this_generator(held):
+        what = (
+            f"it names another generator or none, and is not the probe {command} writes for the "
+            "model now"
+        )
+        why = (
+            "nothing says whether the fact or the generator changed, so the records of this probe "
+            "were judged against the file"
+        )
+    elif len(now) == 1:
+        what = f"it is not the probe {command} writes for the model now"
+        why = (
+            "the records of this probe were judged against the probe the command writes now; run "
+            "the command before the probe is run again"
+        )
+    else:
+        what = f"it is not each of the {len(now)} probes {command} writes under its ID now"
+        why = (
+            "the records of this probe were judged against each probe the command writes now; run "
+            "the command before the probe is run again"
+        )
+    ctx.skip(STAGE, path, what, why)
 
 
 def _probes_gone(ctx: GateContext) -> dict[tuple[str | int, ...], tuple[frozenset[str], str]]:
@@ -162,10 +237,13 @@ def _without_equality(model: Model) -> set[str]:
     }
 
 
-def _made_before(model: Model, refs: list[str]) -> list[tuple[str, str, bool]]:
+def _made_before(
+    model: Model, refs: list[str], against: Mapping[str, list[Probe]]
+) -> list[tuple[str, str, bool]]:
     """(record, probe, whether it names a fingerprint) of each cited record, not retracted,
     that does not stand as a result of its probe as it is now (``probes.results_of``), when no
-    cited record of that probe does."""
+    cited record of that probe does. ``against`` holds the probes made in memory for the IDs that
+    are judged by them; the record has to stand for each. Any other is judged by the file."""
     treat = bool(model.config and model.config.treat_synthetic_as_representative)
     standing: dict[str, set[str]] = {}
     current: set[str] = set()
@@ -176,8 +254,13 @@ def _made_before(model: Model, refs: list[str]) -> list[tuple[str, str, bool]]:
         if probe is None or record.status == "retracted":
             continue
         if probe.id not in standing:
-            mine = (r for r in model.evidence.values() if r.probe == probe.id)
-            standing[probe.id] = {r.id for r in results_of(probe, mine, treat)}
+            mine = [r for r in model.evidence.values() if r.probe == probe.id]
+            standing[probe.id] = set.intersection(
+                *(
+                    {r.id for r in results_of(each, mine, treat)}
+                    for each in against.get(probe.id, [probe])
+                )
+            )
         if ref in standing[probe.id]:
             current.add(probe.id)
         else:

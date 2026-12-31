@@ -8,7 +8,11 @@ expected:
   duplicate_keys:
     max: 0
 volatile: true
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
-sql: SELECT COUNT(*) AS "duplicate_keys" FROM (SELECT "t"."c_custkey" FROM 
-  "customer" AS "t" WHERE NOT "t"."c_custkey" IS NULL GROUP BY "t"."c_custkey" 
-  HAVING COUNT(*) > 1) AS "d"
+sql: SELECT COUNT(*) AS "duplicate_keys", (SELECT COUNT(*) FROM "customer" AS 
+  "t" WHERE NOT "t"."c_custkey" IS NULL) AS "rows_read" FROM (SELECT 
+  "t"."c_custkey" FROM "customer" AS "t" WHERE NOT "t"."c_custkey" IS NULL GROUP
+  BY "t"."c_custkey" HAVING COUNT(*) > 1) AS "d"

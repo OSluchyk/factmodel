@@ -1140,6 +1140,8 @@ def test_another_order_of_the_unique_keys_is_text_only_and_changes_no_export(
         def genre(data: dict[str, Any], keys: list[list[str]] = keys) -> None:
             data["keys"] |= {"primary": ["GenreId", "Name"], "unique": keys}
             data["keys"] |= {"versions": "per_change"} | ({"version_of": thing} if thing else {})
+            # the measurement of the key it had (D-085)
+            data["evidence"].remove("ev-key-duplicates-genre-2026-10-23")
 
         # a draft layer needs no accepted run, so the model passes its gate
         model = _copy(tmp_path / f"of-{name}", "chinook", genre=genre, layer=_status)

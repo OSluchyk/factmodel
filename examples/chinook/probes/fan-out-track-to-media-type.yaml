@@ -7,6 +7,9 @@ fact: track.to-media-type
 expected:
   max_fan_out:
     max: 1
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: sqlite
 sql: SELECT COALESCE(MAX("f"."n"), 0) AS "max_fan_out", (SELECT COUNT(*) FROM 
   "MediaType" AS "t" WHERE NOT "t"."MediaTypeId" IS NULL) AS "rows_read" FROM 

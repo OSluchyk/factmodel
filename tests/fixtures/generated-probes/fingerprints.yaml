@@ -1,0 +1,37 @@
+# What the generator makes of model.yaml, and its revision: tests/probes/test_generator_mark.py
+revision: 1
+fingerprints:
+  current-row-ties-price: sha256:669989e2114bdd30da6cb9cc698da053991c1b0977856d9f7fe9d105bad1a426
+  fan-out-area-in-state: sha256:60f8460f1f74070fee08eb79da21822661117c1202beec7e3849d39bafc230f6
+  fan-out-area-last-year: sha256:75957f0464b15114b44e67b4f09ef91356321f71625b158921c25bb4d7311cf0
+  fan-out-sale-to-area: sha256:c7045ec3e30c3b7661e9fa4fb64862522886ee5c9f5527e9d7e65bd45854ea0a
+  fan-out-sale-to-card: sha256:0671d16f62038544da2cbe0274c015ce25105392739b7508d08e833cb8141243
+  fan-out-sale-to-customer: sha256:f4359c010a1c367da84b0c1953cc646c62bc0b1663de0b4744cb5ca453350181
+  fan-out-sale-to-price: sha256:9a310ab0245b5face667b13f40e60ca222427f8a0005007177e5018878fde7e1
+  join-match-area-in-state: sha256:7958870e2a4a3516f479590f75dc6a14b9b2bdc23c8ca1cf5362dae34714f1cb
+  join-match-area-last-year: sha256:74523f57a0a8fefc7fa397e04dbfb7c2025b854208e8984906f2c36409685f84
+  join-match-sale-to-area: sha256:23f65e6a6245f5f8f2f5385c962d88dd0ba4d8e1ee10acff70930b7248dc120c
+  join-match-sale-to-card: sha256:29f246cd12ed297176a33ad6670f84feeca58c3eb584a021f054483eb2d30005
+  join-match-sale-to-customer: sha256:ecc5dced88cc5a30a9ca23d03184afc3d1f95f2b070b79fb15f1d485ba74fea1
+  join-match-sale-to-customers: sha256:6ac62bc00c85d9e202aa8a1c5dbcffaf878671f7a3f23e491f7cdc8f7cb01cfe
+  join-match-sale-to-price: sha256:bb21abef17df6b26cfa11ae8111309716441444291a7c553a6ffd87fc588dedf
+  key-duplicates-area: sha256:840da25af12062e0c09bc37e832a866803bb023fd292b59c804b23a6237c0161
+  key-duplicates-customer: sha256:0a907cb76abee54891632cd79ae93294a2bd9d859f827240a96f9bebd9c02891
+  key-duplicates-event: sha256:818da2f866a86596bc10580da1bef44903edda488953cd77e5e53eac0c5d6210
+  key-duplicates-price: sha256:20e495a24eb244eaa4f4ec529b92d58ae1b6f6a270cc3d090cca5c9f8a21702a
+  key-duplicates-sale: sha256:989e6515b8c8a6cae82e65f28784526ecdc75004196bd00058cbc945b8b4c977
+  null-rate-area-code: sha256:0420adec01615d55033f7a6af5e40c5ebd2b99fd32f9239153697ffa2c9755c2
+  null-rate-area-hidden: sha256:57eac23cb5bc8642312eab242e70f2413cbe0a771fc51cad25d67aa6cc8abaf7
+  null-rate-area-people: sha256:1e442364b86b97d830601e8c381bf29b8519aedb841a208947af96e4931de8ff
+  null-rate-area-year: sha256:76638d721037442296d3a391fb9f937fe04cb53fa4e9fc63ecbddf807eb327a8
+  null-rate-event-user-id: sha256:d559833664a56dd7c5e2e24c7337db3dd8e04ea6866e9a5e5042d8e1dbf50a52
+  null-rate-sale-customer-id: sha256:837e83ec98a3b67b5a73d91fa6dcd12b8372f8aab8fd5598e628d32607524852
+  rollup-people-area-in-state: sha256:b041acbf3e957f6ed63dbe1fb4e356d138e4ce913b0eb31027bcb0a9394783ee
+  rollup-people-shown-area-in-state: sha256:6d98109ec49d3f37900599b737116a814f571fdcda3cd81cc6154e37645fbb1c
+  row-count-area: sha256:fa26917e06c77436c46cd6f08bba3362986cb53af348172054c57436d3b668a4
+  row-count-customer: sha256:f8de9c7994857e6e3396f1c97971ddbc87d0af68da14118bf3f706719d3fe86c
+  row-count-event: sha256:163d55c6c83bcc21242ebbf074b41ac95220688ef5a93ecb526dc420e87e3a3f
+  row-count-price: sha256:ee054c1eea20f38a819de99ff7ae92d828dbd2999914fa122d255d61eb1a765b
+  row-count-sale: sha256:4d6187dac413c17106aad4ff96936615b76cde085a450187cfa711b6dd5b1610
+  value-set-sale-size: sha256:57a3b114a144fde354b79701ca09742299284c34a1f64d6f67b46aed1eeff856
+  value-set-sale-state: sha256:3aa0508818a5bae8a02bb188b2867a816778fa2679117dc1f1db14ec28b11e09

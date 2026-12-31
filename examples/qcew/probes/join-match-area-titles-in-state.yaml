@@ -7,6 +7,9 @@ fact: area_titles.in-state
 expected:
   orphans_left:
     max: 0
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
 sql: SELECT (SELECT COUNT(*) FROM "area_titles" AS "s" WHERE NOT "s"."area_fips"
   IS NULL AND SUBSTRING("s"."area_fips", 3, 3) <> '000' AND 

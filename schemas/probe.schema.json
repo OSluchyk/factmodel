@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:factmodel:schema:probe:2.7.0",
+  "$id": "urn:factmodel:schema:probe:2.8.0",
   "title": "Probe",
   "description": "One generated data check. Returns counts and rates only.",
   "type": "object",
@@ -59,6 +59,26 @@
           "max": {
             "type": "number"
           }
+        }
+      }
+    },
+    "generator": {
+      "description": "Which generator wrote the file, as fact probe generate says it. Not part of the probe fingerprint; absent for a file written by hand or by an older release.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "revision",
+        "sqlglot"
+      ],
+      "properties": {
+        "revision": {
+          "description": "Raised by a release that changes the words of a generated query.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "sqlglot": {
+          "description": "The version of sqlglot that wrote the query.",
+          "$ref": "#/$defs/text"
         }
       }
     },

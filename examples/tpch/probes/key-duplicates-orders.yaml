@@ -8,7 +8,11 @@ expected:
   duplicate_keys:
     max: 0
 volatile: true
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
-sql: SELECT COUNT(*) AS "duplicate_keys" FROM (SELECT "t"."o_orderkey" FROM 
-  "orders" AS "t" WHERE NOT "t"."o_orderkey" IS NULL GROUP BY "t"."o_orderkey" 
-  HAVING COUNT(*) > 1) AS "d"
+sql: SELECT COUNT(*) AS "duplicate_keys", (SELECT COUNT(*) FROM "orders" AS "t" 
+  WHERE NOT "t"."o_orderkey" IS NULL) AS "rows_read" FROM (SELECT 
+  "t"."o_orderkey" FROM "orders" AS "t" WHERE NOT "t"."o_orderkey" IS NULL GROUP
+  BY "t"."o_orderkey" HAVING COUNT(*) > 1) AS "d"

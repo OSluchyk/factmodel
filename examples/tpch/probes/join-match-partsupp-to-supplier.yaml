@@ -7,10 +7,14 @@ fact: partsupp.to-supplier
 expected:
   orphans_left:
     max: 0
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
 sql: SELECT (SELECT COUNT(*) FROM "partsupp" AS "s" WHERE NOT "s"."ps_suppkey" 
   IS NULL) AS "source_rows", (SELECT COUNT(*) FROM "partsupp" AS "s" WHERE NOT 
   "s"."ps_suppkey" IS NULL AND NOT EXISTS(SELECT 1 FROM "supplier" AS "t" WHERE 
   "s"."ps_suppkey" = "t"."s_suppkey")) AS "orphans_left", (SELECT COUNT(*) FROM 
   "supplier" AS "t" WHERE NOT EXISTS(SELECT 1 FROM "partsupp" AS "s" WHERE 
-  "s"."ps_suppkey" = "t"."s_suppkey")) AS "orphans_right"
+  "s"."ps_suppkey" = "t"."s_suppkey")) AS "orphans_right", (SELECT COUNT(*) FROM
+  "supplier" AS "t") AS "target_rows"

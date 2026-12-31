@@ -26,6 +26,19 @@ properties:
       properties:
         min: {type: number}
         max: {type: number}
+  generator:
+    description: Which generator wrote the file, as fact probe generate says it. Not part of the probe fingerprint; absent for a file written by hand or by an older release.
+    type: object
+    additionalProperties: false
+    required: [revision, sqlglot]
+    properties:
+      revision:
+        description: Raised by a release that changes the words of a generated query.
+        type: integer
+        minimum: 1
+      sqlglot:
+        description: The version of sqlglot that wrote the query.
+        $ref: "#/$defs/text"
   dialect: {$ref: "#/$defs/slug"}
   sql: {$ref: "#/$defs/text"}
   volatile: {type: boolean}

@@ -8,7 +8,11 @@ expected:
   duplicate_keys:
     max: 0
 volatile: true
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
-sql: SELECT COUNT(*) AS "duplicate_keys" FROM (SELECT "t"."r_regionkey" FROM 
-  "region" AS "t" WHERE NOT "t"."r_regionkey" IS NULL GROUP BY "t"."r_regionkey"
-  HAVING COUNT(*) > 1) AS "d"
+sql: SELECT COUNT(*) AS "duplicate_keys", (SELECT COUNT(*) FROM "region" AS "t" 
+  WHERE NOT "t"."r_regionkey" IS NULL) AS "rows_read" FROM (SELECT 
+  "t"."r_regionkey" FROM "region" AS "t" WHERE NOT "t"."r_regionkey" IS NULL 
+  GROUP BY "t"."r_regionkey" HAVING COUNT(*) > 1) AS "d"

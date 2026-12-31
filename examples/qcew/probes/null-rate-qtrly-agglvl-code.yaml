@@ -4,6 +4,9 @@ id: null-rate-qtrly-agglvl-code
 probe_kind: null_rate
 entity: qtrly
 fact: qtrly.agglvl_code
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
 sql: SELECT COUNT(*) AS "row_count", COUNT("t"."agglvl_code") AS "non_null" FROM
   "qtrly" AS "t"

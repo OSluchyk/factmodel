@@ -4,6 +4,9 @@ id: null-rate-invoice-line-invoice-line-id
 probe_kind: null_rate
 entity: invoice_line
 fact: invoice_line.InvoiceLineId
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: sqlite
 sql: SELECT COUNT(*) AS "row_count", COUNT("t"."InvoiceLineId") AS "non_null" 
   FROM "InvoiceLine" AS "t"

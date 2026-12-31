@@ -4,6 +4,9 @@ id: null-rate-invoice-invoice-date
 probe_kind: null_rate
 entity: invoice
 fact: invoice.InvoiceDate
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: sqlite
 sql: SELECT COUNT(*) AS "row_count", COUNT("t"."InvoiceDate") AS "non_null" FROM
   "Invoice" AS "t"

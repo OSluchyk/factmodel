@@ -4,6 +4,9 @@ id: null-rate-area-titles-area-title
 probe_kind: null_rate
 entity: area_titles
 fact: area_titles.area_title
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
 sql: SELECT COUNT(*) AS "row_count", COUNT("t"."area_title") AS "non_null" FROM 
   "area_titles" AS "t"

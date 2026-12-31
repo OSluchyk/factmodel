@@ -10,6 +10,9 @@ expected:
   outside_rows:
     max: 0
 volatile: true
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
 sql: SELECT COUNT(DISTINCT "t"."disclosure_code") AS "distinct_values", 
   COUNT(DISTINCT CASE WHEN NOT "t"."disclosure_code" IN ('N') THEN 

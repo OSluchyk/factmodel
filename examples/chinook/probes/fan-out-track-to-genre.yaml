@@ -7,6 +7,9 @@ fact: track.to-genre
 expected:
   max_fan_out:
     max: 1
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: sqlite
 sql: SELECT COALESCE(MAX("f"."n"), 0) AS "max_fan_out", (SELECT COUNT(*) FROM 
   "Genre" AS "t" WHERE NOT "t"."GenreId" IS NULL) AS "rows_read" FROM (SELECT 

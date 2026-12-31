@@ -585,16 +585,11 @@ app.add_typer(probe_app, name="probe")
 
 
 def _dialects(model: Any) -> dict[str, str]:
-    out = {}
-    for source in model.sources.values():
-        try:
-            out[source.id] = dialect_for(source.engine, source.dialect)
-        except UnknownDialect as error:
-            typer.echo(str(error), err=True)
-            raise typer.Exit(1) from error
-        except AdapterError:
-            continue
-    return out
+    try:
+        return probes_module.dialects(model.sources)
+    except UnknownDialect as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
 
 
 @probe_app.command("generate")
@@ -612,27 +607,14 @@ def probe_generate(
         typer.echo(f"unknown set {probe_set!r}; the only set is volatile", err=True)
         raise typer.Exit(2)
     model = whole_model(root).model
-    entities = {
-        k: e for k, e in model.entities.items() if source_id is None or e.source == source_id
-    }
-    if source_id is not None and source_id not in model.sources and not entities:
+    if (
+        source_id is not None
+        and source_id not in model.sources
+        and not any(entity.source == source_id for entity in model.entities.values())
+    ):
         _source(root, source_id)  # ends the command with the line of an unknown source
-    layers = {
-        k: layer
-        for k, layer in model.layers.items()
-        if source_id is None or any(entities.get(e.entity) for e in layer.entities)
-    }
     kept: list[probes_module.Kept] = []
-    docs, skipped = probes_module.generate(
-        entities,
-        model.sources,
-        _dialects(model),
-        layers=layers,
-        known=model.entities,
-        by_hand=probes_module.written_by_hand(root / "probes"),
-        existing=model.probes,
-        kept=kept,
-    )
+    docs, skipped = probes_module.of_model(model, _dialects(model), source_id, kept)
     if probe_set == "volatile":
         docs = [d for d in docs if d.get("volatile")]
     changed = 0

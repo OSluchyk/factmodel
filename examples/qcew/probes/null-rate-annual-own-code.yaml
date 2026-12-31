@@ -4,6 +4,9 @@ id: null-rate-annual-own-code
 probe_kind: null_rate
 entity: annual
 fact: annual.own_code
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
 sql: SELECT COUNT(*) AS "row_count", COUNT("t"."own_code") AS "non_null" FROM 
   "annual" AS "t"

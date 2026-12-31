@@ -4,6 +4,9 @@ id: null-rate-annual-year
 probe_kind: null_rate
 entity: annual
 fact: annual.year
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
 sql: SELECT COUNT(*) AS "row_count", COUNT("t"."year") AS "non_null" FROM 
   "annual" AS "t"

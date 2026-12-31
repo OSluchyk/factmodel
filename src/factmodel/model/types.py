@@ -775,6 +775,13 @@ class Range(Strict):
         return self
 
 
+class GeneratorMark(Strict):
+    """Which generator wrote a probe file: the revision of its queries, and its sqlglot."""
+
+    revision: Annotated[int, Field(ge=1)]
+    sqlglot: Text
+
+
 class Probe(Strict):
     kind: Literal["probe"]
     id: Slug
@@ -782,6 +789,7 @@ class Probe(Strict):
     entity: Slug | None = None
     fact: Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}(\.[^\s]+)?$")]
     expected: Annotated[dict[Slug, Range], Field(min_length=1)] | None = None
+    generator: GeneratorMark | None = None
     dialect: Slug
     sql: Text
     volatile: bool | None = None

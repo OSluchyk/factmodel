@@ -1,0 +1,303 @@
+# The fixed model of tests/probes/test_generator_mark.py: each form of a generated query once.
+sources:
+  files: duckdb
+  cloud: bigquery
+entities:
+- kind: entity
+  id: sale
+  physical_name: main.sale
+  source: files
+  grain: one row per sale
+  class: data
+  status: draft
+  keys:
+    primary:
+    - store
+    - number
+    expected:
+      duplicate_keys: 2
+      reason: Known.
+  evidence:
+  - ev-doc
+  fields:
+  - name: store
+    type: INTEGER
+    nullable: true
+    meaning: The store.
+  - name: number
+    type: INTEGER
+    nullable: true
+    meaning: The number.
+  - name: customer_id
+    type: INTEGER
+    nullable: true
+    meaning: The customer_id.
+  - name: card
+    type: INTEGER
+    nullable: true
+    meaning: The card.
+  - name: c
+    type: INTEGER
+    nullable: true
+    meaning: The c.
+  - name: day
+    type: DATE
+    nullable: true
+    meaning: The day.
+  - name: code
+    type: VARCHAR
+    nullable: true
+    meaning: The code.
+  - name: state
+    type: VARCHAR
+    nullable: true
+    meaning: The state.
+    values:
+    - open
+    - paid
+    evidence:
+    - ev-doc
+  - name: size
+    type: DOUBLE
+    nullable: true
+    meaning: The size.
+    values:
+    - 1
+    - 2.5
+    evidence:
+    - ev-doc
+  relationships:
+  - key: to-customer
+    to: customer
+    join: sale.customer_id = customer.id
+    meaning: The customer.
+    mechanism: inferred_join
+    cardinality: many_to_one
+    evidence:
+    - ev-doc
+  - key: to-customers
+    to: customer
+    join: sale.customer_id = customer.id AND sale.store = customer.store
+    meaning: The customer.
+    mechanism: inferred_join
+    cardinality: many_to_many
+    evidence:
+    - ev-doc
+    expected:
+      orphans_left: 3
+      reason: Known.
+  - key: to-area
+    to: area
+    join: substr(sale.code, 1, 2) = area.code AND area.level = 1 AND sale.store > 0
+    meaning: The area.
+    mechanism: inferred_join
+    cardinality: many_to_one
+    evidence:
+    - ev-doc
+  - key: to-price
+    to: price
+    join: sale.c = price.item AND sale.day >= price.since AND sale.day < price.until
+    meaning: The price.
+    mechanism: inferred_join
+    cardinality: many_to_one
+    evidence:
+    - ev-doc
+  - key: to-card
+    to: customer
+    join: sale.card = customer.card
+    meaning: The customer.
+    mechanism: inferred_join
+    cardinality: many_to_one
+    evidence:
+    - ev-doc
+    expected:
+      repeated_rows: 4
+      reason: Known.
+  anchor_reference:
+    field: customer_id
+    evidence:
+    - ev-doc
+- kind: entity
+  id: customer
+  physical_name: main.customer
+  source: files
+  grain: one row per customer
+  class: data
+  status: draft
+  keys:
+    primary:
+    - id
+  evidence:
+  - ev-doc
+  fields:
+  - name: id
+    type: INTEGER
+    nullable: true
+    meaning: The id.
+  - name: store
+    type: INTEGER
+    nullable: true
+    meaning: The store.
+  - name: card
+    type: INTEGER
+    nullable: true
+    meaning: The card.
+- kind: entity
+  id: price
+  physical_name: main.price
+  source: files
+  grain: one row per price
+  class: data
+  status: draft
+  keys:
+    primary:
+    - item
+    - since
+    version_of:
+    - item
+    versions: per_change
+    current_row_rule: price.until IS NULL
+  evidence:
+  - ev-doc
+  fields:
+  - name: item
+    type: INTEGER
+    nullable: true
+    meaning: The item.
+  - name: since
+    type: DATE
+    nullable: true
+    meaning: The since.
+  - name: until
+    type: DATE
+    nullable: true
+    meaning: The until.
+- kind: entity
+  id: area
+  physical_name: main.area
+  source: files
+  grain: one row per area
+  class: data
+  status: draft
+  keys:
+    primary:
+    - code
+    - year
+  evidence:
+  - ev-doc
+  fields:
+  - name: code
+    type: VARCHAR
+    nullable: true
+    meaning: The code.
+  - name: level
+    type: INTEGER
+    nullable: true
+    meaning: The level.
+  - name: year
+    type: INTEGER
+    nullable: true
+    meaning: The year.
+  - name: people
+    type: INTEGER
+    nullable: true
+    meaning: The people.
+  - name: hidden
+    type: VARCHAR
+    nullable: true
+    meaning: The hidden.
+  relationships:
+  - key: in-state
+    to: area
+    join: substr(area.code, 1, 2) = area.code AND length(area.code) > 2
+    meaning: The area.
+    mechanism: inferred_join
+    cardinality: many_to_one
+    evidence:
+    - ev-doc
+  - key: last-year
+    to: area
+    join: area.code = area.code AND area.year - 1 = area.year
+    meaning: The area.
+    mechanism: inferred_join
+    cardinality: one_to_one
+    evidence:
+    - ev-doc
+    first_period: year
+- kind: entity
+  id: event
+  physical_name: main.event
+  source: cloud
+  grain: one row per event
+  class: data
+  status: draft
+  keys:
+    primary:
+    - id
+  evidence:
+  - ev-doc
+  fields:
+  - name: id
+    type: INTEGER
+    nullable: true
+    meaning: The id.
+  - name: user
+    type: STRUCT<id INT64>
+    nullable: true
+    meaning: The user.
+  - name: id
+    type: INT64
+    nullable: true
+    meaning: The id.
+    path: user.id
+  anchor_reference:
+    field: user.id
+    evidence:
+    - ev-doc
+layer:
+  kind: layer
+  id: people
+  purpose: People by area.
+  consumer: people-sql
+  status: draft
+  entities:
+  - entity: area
+    current_row_rule: null
+  concepts:
+  - id: withheld
+    meaning: A withheld cell.
+    predicate: area.hidden = 'N'
+  measures:
+  - id: people
+    meaning: People.
+    expression: area.people
+    aggregation: sum
+    grain:
+      entity: area
+      fields:
+      - code
+      - year
+    time:
+      field: area.year
+      granularity: year
+    suppressed: not_applicable
+    rollups:
+    - hierarchy: area.in-state
+      field: code
+  - id: people-shown
+    meaning: People.
+    expression: area.people
+    aggregation: sum
+    grain:
+      entity: area
+      fields:
+      - code
+      - year
+    time:
+      field: area.year
+      granularity: year
+    suppressed: not_applicable
+    rollups:
+    - hierarchy: area.in-state
+      field: code
+      suppressed: withheld

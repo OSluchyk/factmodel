@@ -8,5 +8,8 @@ expected:
   row_count:
     min: 1
 volatile: true
+generator:
+  revision: 1
+  sqlglot: 30.24.0
 dialect: duckdb
 sql: SELECT COUNT(*) AS "row_count" FROM "qtrly" AS "t"

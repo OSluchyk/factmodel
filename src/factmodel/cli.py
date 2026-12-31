@@ -615,6 +615,8 @@ def probe_generate(
     entities = {
         k: e for k, e in model.entities.items() if source_id is None or e.source == source_id
     }
+    if source_id is not None and not entities:
+        _source(root, source_id)  # a registered source may have no entity; any other ID is an error
     layers = {
         k: layer
         for k, layer in model.layers.items()

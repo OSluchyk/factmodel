@@ -148,7 +148,7 @@ def _concept_fields(layer: Any) -> set[tuple[str, str]]:
         refs += list(concept.distinct or [])
         found |= {(ref.split(".", 1)[0], ref.split(".", 1)[1]) for ref in refs}
         if concept.predicate:
-            found |= set(joins.parse(concept.predicate).columns)
+            found |= set(joins.parse(concept.predicate, "predicate").columns)
     return found
 
 
@@ -218,6 +218,14 @@ def _instructions(
                 else f"fix {concept.field}"
             )
             lines.append(f"- {concept.id}: {form}. {concept.meaning.strip()}")
+    predicates = {c.id: c.predicate for c in layer.concepts or [] if c.predicate}
+    applied = [m for m in layer.measures or [] if m.applies]
+    if applied:
+        lines.append("Apply with the metric, on top of the default filters of its dataset (D-071):")
+        lines += [
+            f"- {m.id}: {m.applies}: {predicates.get(m.applies or '', 'no predicate')}"
+            for m in applied
+        ]
     if in_role:
         lines.append("Datasets that read one entity in a role, and the rows each stands for:")
         for item in layer.entities:
@@ -335,6 +343,8 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
         extra["grain"] = {"entity": measure.grain.entity, "fields": list(measure.grain.fields)}
         if measure.suppressed:
             extra["suppressed"] = measure.suppressed
+        if measure.applies:
+            extra["applies"] = measure.applies
         if measure.hazards:
             extra["hazards"] = list(measure.hazards)
         metrics.append(
@@ -411,6 +421,13 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
             "Ossie metrics have no filter; suppressed-cell handling is in custom_extensions for "
             + ", ".join(filtered)
         )
+    out.warnings += [
+        f"metric {m.id}: the predicate of {m.applies} is not applied, because an Ossie metric has "
+        "no filter; it is text in ai_context, and a tool that does not read it counts the rows it "
+        "leaves out"
+        for m in layer.measures or []
+        if m.applies
+    ]
     out.warnings += [
         f"measure {m.id}: aggregation none, an expression read at its grain, not an aggregate"
         for m in layer.measures or []

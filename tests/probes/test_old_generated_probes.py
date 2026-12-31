@@ -69,10 +69,11 @@ def test_a_join_that_gets_no_probe_any_more_is_not_measured_by_its_old_files(
     after = {(e.kind, e.id): e.measure for e in chinook._layer(root).elements}
     assert after == before | {("join", chinook.REF): "no probe applies"}
 
-    # its records and the citations of them stay, and the gate reads them as before
+    # its records and the citations of them stay, and the gate names both citations (D-076)
     assert {p: p.read_bytes() for p in model} == model
     issues = {s.name: s.issues for s in run_gate(root).stages}
-    assert issues["references"] == issues["evidence"] == ()
+    assert issues["references"] == ()
+    assert [issue.code for issue in issues["evidence"]] == ["probe_gone", "probe_gone"]
 
 
 def test_a_join_that_gets_its_probe_again_gets_the_same_files(tmp_path: Path) -> None:
@@ -337,6 +338,7 @@ def _two_sources(tmp_path: Path) -> Path:
     )
     industries = "physical/entities/industries.yaml"
     _edit(root, "source: stats-db\n", "source: codes-db\n", industries)
+    measured.computed_parent(root)
     line = "  suppressed: not_applicable\n"
     rollups = "  rollups:\n  - {hierarchy: industries.parent, field: industry_code}\n"
     _edit(root, line, line + rollups, measured.LAYER)

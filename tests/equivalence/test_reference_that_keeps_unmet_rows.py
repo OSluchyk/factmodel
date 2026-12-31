@@ -31,6 +31,7 @@ from tests.gate.test_rows_picked_by_a_join import (
     PERSON,
     RANGE,
     ROWS,
+    VISIT,
     _change,
     _model,
     _run,
@@ -490,3 +491,19 @@ def test_one_of_two_places_is_enough(tmp_path: Path) -> None:
     root = _model(tmp_path)
     assert _traced(root, query) == ((), (KEPT,))
     assert _traced(root, query.replace("LEFT JOIN", "JOIN")) == ((), ())
+
+
+def test_a_nested_subquery_hides_no_row_that_stands_in_an_empty_place(tmp_path: Path) -> None:
+    """The join may hold for the empty row too. A version that no visit meets takes that row away,
+    also where the condition beside it holds a subquery in a subquery."""
+    same = "visit.person_id IS NOT DISTINCT FROM person.person_id"
+    root = _model(tmp_path)
+    _change(
+        root,
+        VISIT,
+        lambda d: [r.update(join=same) for r in d["relationships"] if r["key"] == "to-version"],
+    )
+    query = f"SELECT COUNT(visit.id) FROM visit LEFT JOIN person ON visit.day > 0 WHERE {same}"
+    nested = "EXISTS (SELECT 1 FROM clinic c WHERE EXISTS (SELECT 1 FROM visit w WHERE w.id = 1))"
+    for asked in (query, f"{query} AND {nested}"):
+        assert _traced(root, asked) == ((), (KEPT,))

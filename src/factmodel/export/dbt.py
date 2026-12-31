@@ -5,12 +5,14 @@ installed). One semantic model per layer entity: a primary entity on its key, an
 ends of each equality join the layer lists (``_Ends``), categorical dimensions for the fields
 its concepts use, a time dimension from a measure's ``time``, and the layer's measures. Every
 measure becomes a simple metric; a required predicate concept that the measure must apply
-becomes the metric's filter. An entity with a current-row rule is read through a dbt model that
+becomes the metric's filter, and so does the concept the measure names under ``applies``
+(D-071). An entity with a current-row rule is read through a dbt model that
 keeps the rows of the rule (D-061), and one whose rows a join picks through a dbt model that makes
 the join, where MetricFlow cannot make it (D-069), see ``_tables``. A formula measure
 (aggregation ``none``) becomes a derived metric when every aggregate in it is an exported measure
-of the same entity with the same filters. Evidence status, hazards and the layer status travel in
-``config.meta``.
+of the same entity with the same filters. A chain of divisions that ends in a cast to a decimal type
+is not exported, nor is a division rounded to a number of digits (``_no_text``). Evidence status,
+hazards and the layer status travel in ``config.meta``.
 
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
 a layer). Round-trip notes (what MetricFlow cannot hold, reported as warnings): a time field
@@ -31,11 +33,14 @@ the join that would repeat the rows of a measure's grain (D-029).
 """
 
 import re
+from collections.abc import Set
 from dataclasses import dataclass, replace
 from typing import Any
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import Token, TokenType, exp
+from sqlglot.errors import ParseError
+from sqlglot.parser import Parser
 
 from factmodel import probes, status, vocabulary
 from factmodel.adapters.types import type_class
@@ -73,6 +78,29 @@ ALLOWED = re.compile(r"[a-z]((?!__)[a-z0-9_])*[a-z0-9]")
 GRANULARITIES = "nanosecond microsecond millisecond second minute hour day week month quarter year"
 RESERVED = {*GRANULARITIES.split(), "metric_time", "mf_internal_uuid"}
 NO_ALIAS = "a table in its subquery has no alias, and here dbt needs one"
+# 1 in double precision on PostgreSQL, and a whole number of the smallest type on DuckDB (see
+# _with_fractions)
+ONE = "SIGN(1)"
+DECIMALS = exp.DataType.REAL_TYPES - exp.DataType.FLOAT_TYPES - {exp.DType.UDOUBLE}
+# What stands after the divisor of a division: each operator that binds no closer than a division,
+# and what closes the place it stands in
+AFTER_A_DIVISOR = {
+    *(Parser.FACTOR.keys() | Parser.TERM.keys() | Parser.BITWISE.keys() | Parser.COMPARISON.keys()),
+    *(Parser.EQUALITY.keys() | Parser.CONJUNCTION.keys() | Parser.DISJUNCTION.keys()),
+    *Parser.RANGE_PARSERS.keys(),
+    *(TokenType.DPIPE, TokenType.DQMARK, TokenType.NOT, TokenType.ISNULL, TokenType.NOTNULL),
+    *(TokenType.COMMA, TokenType.WHEN, TokenType.THEN, TokenType.ELSE, TokenType.ESCAPE),
+    *(TokenType.ALIAS, TokenType.FROM, TokenType.USING, TokenType.FORMAT, TokenType.COLON),
+    *(TokenType.ORDER_BY, TokenType.LIMIT, TokenType.ASC, TokenType.DESC),
+    *(TokenType.ROWS, TokenType.RANGE),
+}
+OPENS = {TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.L_BRACE, TokenType.CASE}
+CLOSES = {TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.R_BRACE, TokenType.END}
+NO_END = (
+    "the export does not find where a divisor in it ends, and PostgreSQL would drop the fraction; "
+    "write parentheses around each division and around its divisor"
+)
+JINJA = re.compile(r"\{[{%#]")
 REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
 
@@ -112,15 +140,215 @@ def _settle(
         out.warnings.append(f"{name}, {what}: written as {new}, because {why}")
 
 
+def _quoted(side: exp.Expr) -> bool:
+    side = side.unnest()
+    return isinstance(side, exp.Literal) and side.is_string
+
+
+def _keeps_its_text(left: exp.Expr, right: exp.Expr) -> bool:
+    """Whether a division needs no 1: a side is cast to a type with a fraction, and the layer then
+    divides in that type. Nor has it one between two numbers in quotes, which DuckDB refuses."""
+    if _quoted(left) and _quoted(right):
+        return True
+    return any(side.is_type(*exp.DataType.REAL_TYPES) for side in (left, right))
+
+
+def _no_text(tree: exp.Expr) -> str | None:
+    """Why no text keeps the expression on PostgreSQL and on DuckDB, or None."""
+    return _of_two_numbers(tree) or _rounded(tree) or _loose(tree)
+
+
+def _of_two_numbers(tree: exp.Expr) -> str | None:
+    """A chain of divisions, ``a / b / CAST(c AS DECIMAL)``, for which the layer can have another
+    number on PostgreSQL than on DuckDB. The note does not advise parentheses around ``a / b``:
+    they can change the number on PostgreSQL."""
+    for node in tree.find_all(exp.Div):
+        if isinstance(node.this, exp.Div) and node.expression.is_type(*DECIMALS):
+            return (
+                f"{node.sql(comments=False)} divides the result of a division by a value cast to "
+                "a decimal type, and for that form PostgreSQL and DuckDB can give the layer "
+                "different numbers, so no text keeps its meaning on both"
+            )
+    return None
+
+
+def _rounded_to_digits(node: exp.Expr) -> exp.Expr | None:
+    """The x of ``ROUND(x, n)``, which sqlglot reads as a function it does not know where the name
+    has a schema, as in ``pg_catalog.round(x, n)``."""
+    x: exp.Expr | None = None
+    if isinstance(node, exp.Round) and node.args.get("decimals") is not None:
+        x = node.this
+    elif isinstance(node, exp.Anonymous) and node.name.lower() == "round" and node.expressions[1:]:
+        x = node.expressions[0]
+    return x
+
+
+def _without_a_cast(tree: exp.Expr) -> list[exp.Expr]:
+    """The x of each ``ROUND(x, n)`` that holds a division and is no cast to a decimal type."""
+    found = []
+    for node in tree.find_all(exp.Round, exp.Anonymous):
+        if (rounded := _rounded_to_digits(node)) is None:
+            continue
+        x = rounded.unnest()
+        cast = type(x) is exp.Cast and x.is_type(*DECIMALS)  # PostgreSQL has no TRY_CAST
+        if not cast and x.find(exp.Div, exp.SafeDivide):
+            found.append(rounded)
+    return found
+
+
+def _rounded(tree: exp.Expr) -> str | None:
+    """``ROUND(x, n)`` with a division in x. The export divides in double precision, for which
+    PostgreSQL has no such ROUND; a quotient in NUMERIC can round to another number than that of the
+    layer, and a cast that the export adds can do so on DuckDB. With a cast to a decimal type around
+    all of x in the layer, the export has the number of the layer on each engine."""
+    lost = _without_a_cast(tree)
+    if not lost:
+        return None
+    node = lost[0].parent
+    while node is not None and isinstance(node.parent, exp.Dot):  # the schema of the name
+        node = node.parent
+    assert node is not None
+    kept = node.copy()
+    for rounded in reversed(_without_a_cast(kept)):  # the inner ones first, before a copy
+        x = rounded.unnest()
+        x = x.this if isinstance(x, exp.TryCast) and x.is_type(*DECIMALS) else x
+        rounded.replace(exp.Cast(this=x.copy(), to=exp.DataType.build("DECIMAL(38, 15)")))
+    return (
+        f"{node.sql(comments=False)} rounds a division to a number of digits, and PostgreSQL "
+        "has no such ROUND for double precision, in which the export divides. To keep it, "
+        f"write the cast in the layer: {kept.sql(comments=False)}. The cast can change how the "
+        "value is rounded, in the layer as well as in the export"
+    )
+
+
+def _loose(tree: exp.Expr) -> str | None:
+    """A ``~`` or ``@`` in a division with no parentheses around it. sqlglot reads ``a / ~b + 1`` as
+    ``(a / ~b) + 1``, and PostgreSQL as ``a / ~(b + 1)``, as DuckDB does for ``~``, so a 1 beside b
+    would regroup it. A function such as POWER(~b, 2) has parentheses of its own."""
+    for sign in tree.find_all(exp.BitwiseNot, exp.Parameter):
+        node = sign.parent
+        while isinstance(node, exp.Binary | exp.Neg) and not isinstance(node, exp.Div | exp.Func):
+            node = node.parent
+        if isinstance(node, exp.Div):
+            text = sign.sql(comments=False)
+            return (
+                f"{node.sql(comments=False)} has {text} in a division, and an engine can "
+                f"read more than that after its sign; write ({text})"
+            )
+    return None
+
+
+def _with_fractions(tree: exp.Expr) -> exp.Expr:
+    """The expression with ``a / b`` as ``a / (SIGN(1) * b)``. In a layer a division keeps its
+    fraction, and PostgreSQL drops it between two whole numbers. SIGN(1) is 1 in double precision
+    there, so it divides in that, as the layer does; in NUMERIC, FLOOR(1 / 1.0 / 3 * 3) is 0 where
+    the layer has 1. On DuckDB SIGN(1) is the smallest whole number and leaves a number its type
+    (but UHUGEINT), so the division runs in the precision that it has in the layer. The 1 stands
+    beside the divisor: beside the dividend of ``a / SIGN(1) / b`` it would make a double of a whole
+    number that DuckDB divides by a REAL in single precision. Only a number in quotes has it before
+    the slash, ``a * SIGN(1) / '2.5'``: it has no type of its own, and DuckDB would read it as the
+    whole number that SIGN(1) is. ``DIV`` is another node, which this leaves alone."""
+    tree = tree.copy()
+    found = list(tree.find_all(exp.Div, exp.SafeDivide))
+    for node in [n for n in found if not _keeps_its_text(n.this, n.expression)]:
+        one, a, b = sqlglot.parse_one(ONE), node.this, node.expression
+        # nothing has closed an argument of SAFE_DIVIDE
+        if _quoted(b):
+            safe = isinstance(node, exp.SafeDivide) and isinstance(a, exp.Binary)
+            node.set("this", exp.Mul(this=exp.Paren(this=a) if safe else a, expression=one))
+        else:
+            by = exp.Paren(this=b) if isinstance(b, exp.Binary) else b
+            node.set("expression", exp.Paren(this=exp.Mul(this=one, expression=by)))
+    return tree
+
+
+def _divisor(tokens: list[Token], slash: int) -> tuple[int, int]:
+    """Where the text of the divisor after a slash starts and ends."""
+    first = last = slash + 1
+    while tokens[last].token_type in (TokenType.DASH, TokenType.PLUS):
+        last += 1  # a sign
+    depth = 0
+    for at in range(last, len(tokens)):
+        kind = tokens[at].token_type
+        if tokens[at - 1].token_type != TokenType.DOT:  # a field may have the name of a keyword
+            if depth == 0 and kind in AFTER_A_DIVISOR | CLOSES:
+                break
+            depth += (kind in OPENS) - (kind in CLOSES)
+        last = at
+    return tokens[first].start, tokens[last].end + 1
+
+
+def _text_with_fractions(text: str) -> str | None:
+    """``_with_fractions`` in the text as it is written, or None where the end of a divisor is not
+    found. A filter goes into the file unparsed, and what sqlglot makes of its other parts is not
+    sure to run where the filter did."""
+    tokens = sqlglot.tokenize(text)
+    slashes = [i for i, token in enumerate(tokens) if token.token_type == TokenType.SLASH]
+    ends = [_divisor(tokens, i) for i in slashes]
+    mark = "one"
+    while mark in text.lower():  # no name in the text may be a mark
+        mark += "_"
+
+    def written(ones: dict[int, str], quoted: Set[int] = frozenset()) -> str:
+        added = [(ends[i][0], 1, f"({one} * ") for i, one in ones.items()]
+        added += [(ends[i][1], 0, ")") for i in ones]
+        added += [(tokens[slashes[i]].start, 0, f"* {ONE} ") for i in quoted]
+        parts, start = [], 0
+        for at, _, what in sorted(added):
+            parts += [text[start:at], what]
+            start = at
+        return "".join([*parts, text[start:]])
+
+    # a mark in place of each 1 shows which division of the tree it stands in
+    try:
+        tree = sqlglot.parse_one(written({i: f"{mark}{i}" for i in range(len(slashes))}))
+    except ParseError:
+        return None
+    ones, quoted = {}, set()
+    for paren in list(tree.find_all(exp.Paren)):
+        product, division = paren.this, paren.parent
+        if not isinstance(product, exp.Mul) or not isinstance(division, exp.Div):
+            continue
+        if isinstance(product.this, exp.Column) and product.this.name.startswith(mark):
+            at = int(product.this.name.removeprefix(mark))
+            division.set("expression", product.expression)
+            if _keeps_its_text(division.this, division.expression):
+                continue
+            if _quoted(division.expression):
+                quoted.add(at)
+            else:
+                ones[at] = ONE
+    # without the marks it is the tree of the text only where each divisor was found as it is read
+    return written(ones, quoted) if tree == sqlglot.parse_one(text) else None
+
+
+def _condition(predicate: str) -> str:
+    """The predicate with its divisions as the export writes them, or as it is where that changes
+    nothing, so that it is read in one form: without its semicolon ``e.a+1 = e.b;`` would be an
+    equality of two fields. ``_Refused`` when no text is sure to keep it. An equality of two
+    fields stays as it is, for its names need not be SQL, and so does a predicate that is not one
+    condition, which does not run in a filter."""
+    read = joins.predicate(predicate)
+    if not read.one or not joins.parse(predicate, "predicate").expression:
+        return predicate
+    if why := _no_text(sqlglot.parse_one(read.text)):
+        raise _Refused(why)
+    text = _text_with_fractions(read.text)
+    if text is None:
+        raise _Refused(NO_END)
+    return predicate if text == read.text else text
+
+
 def _filter(predicate: str, entity: str, name: str, fields: dict[Column, str]) -> str:
     """The predicate over the dimensions of the entity, whose semantic model has the name."""
-    tree_sql = predicate
-    columns = {c for c in joins.parse(predicate).columns if c[0] == entity}
-    for _, field in sorted(columns, key=lambda c: -len(c[1])):
+    read = joins.predicate(_condition(predicate))
+    text = read.text
+    for start, end, owner, field in reversed(read.places):
+        if owner != entity:
+            continue
         dimension = f"{name}__{fields[name, field]}"
-        ref = "{{ Dimension('" + dimension + "') }}"
-        tree_sql = re.sub(rf"\b{re.escape(entity)}\.{re.escape(field)}\b", ref, tree_sql)
-    return tree_sql
+        text = text[:start] + "{{ Dimension('" + dimension + "') }}" + text[end:]
+    return text
 
 
 def _all_of(conditions: list[str]) -> str:
@@ -184,8 +412,10 @@ def _equality(model: Model, ref: str, read: dict[str, _Table]) -> tuple[Column, 
     parsed = joins.parse(rel.join)
     if parsed.expression:
         held = {condition for table in read.values() for condition in table.conditions}
-        parts = conjuncts(sqlglot.parse_one(rel.join))
+        parts = conjuncts(sqlglot.parse_one(joins.without_ending(rel.join)))
         if rest := [part for part in parts if part.sql(comments=False) not in held]:
+            if joins.comment_at_end(rel.join):
+                return joins.two_fields(rest)  # their text could look like the equality form
             parsed = joins.parse(exp.and_(*rest).sql())
     return parsed.columns if not parsed.expression and len(parsed.columns) == 2 else None
 
@@ -607,7 +837,7 @@ def _where(model: Model, entity: Entity, rule: str) -> tuple[str, str]:
     of the row the rule speaks of."""
     dialect = source_dialect(model, entity.id)
     text = rule.strip().rstrip(";").rstrip()
-    if re.search(r"\{[{%#]", text):
+    if JINJA.search(text):
         raise _Refused("dbt would read its braces as Jinja")
     try:
         tree = sqlglot.condition(text, dialect=dialect)
@@ -831,7 +1061,7 @@ def _made(
         equal = zip(sides[::2], sides[1::2], strict=True)
         condition = exp.and_(*(exp.EQ(this=a, expression=b) for a, b in equal))
     on = condition.sql(dialect, identify=True)
-    if re.search(r"\{[{%#]", value + on):
+    if JINJA.search(value + on):
         raise _Refused(f"{ref} picks its rows, and dbt would read its braces as Jinja")
     key, fields = f"key_of_{_name(source.id)}", {f.name.lower() for f in entity.fields}
     while key in fields:
@@ -854,7 +1084,7 @@ def _reads(concept: Concept) -> set[str]:
     fields = [*([concept.field] if concept.field else []), *(concept.distinct or [])]
     found = {field.partition(".")[0] for field in fields}
     if concept.predicate:
-        found |= {entity for entity, _ in joins.parse(concept.predicate).columns}
+        found |= {entity for entity, _ in joins.parse(concept.predicate, "predicate").columns}
     return found
 
 
@@ -904,6 +1134,7 @@ def export(model: Model, layer_id: str) -> Export:
     metrics: list[dict[str, Any]] = []
     filters: dict[str, tuple[str, list[str]]] = {}  # measure ID -> its entity and predicates
     written: dict[str, dict[str, Any]] = {}  # measure ID -> the measure in the file
+    stated = layer.measures or []
     model, layer, tables = _tables(whole, model, layer, asked, out)
     ids = _entity_names(layer, out)
     ends = _Ends(whole, model, layer, tables, ids, out).found
@@ -939,7 +1170,9 @@ def export(model: Model, layer_id: str) -> Export:
                         f"concept {concept.id}: value vocabulary kept only in the meaning"
                     )
             if concept.predicate:
-                used |= {f for e, f in joins.parse(concept.predicate).columns if e == entity.id}
+                used |= {
+                    f for _, _, e, f in joins.predicate(concept.predicate).places if e == entity.id
+                }
             if concept.values_table is not None and item is layer.entities[0]:
                 out.warnings.append(f"concept {concept.id}: a values table has no MetricFlow form")
             if concept.distinct and any(d.startswith(f"{entity.id}.") for d in concept.distinct):
@@ -985,6 +1218,13 @@ def export(model: Model, layer_id: str) -> Export:
             if entities_in(measure.expression) - {entity.id}:
                 out.warnings.append(f"measure {measure.id}: reads several entities; not exported")
                 continue
+            tree = sqlglot.parse_one(measure.expression)
+            if why := _no_text(tree):
+                out.warnings.append(f"measure {measure.id}: not exported: {why}")
+                continue
+            if why := _lost_filter(layer, measure, out):
+                out.warnings.append(f"metric {measure.id}: not exported: {why}")
+                continue
             meta: dict[str, Any] = {"factmodel_suppressed": measure.suppressed or "not_stated"}
             if measure.hazards:
                 meta["factmodel_hazards"] = list(measure.hazards)
@@ -992,7 +1232,7 @@ def export(model: Model, layer_id: str) -> Export:
                 "name": _name(measure.id),
                 "description": measure.meaning.strip(),
                 "agg": AGG[measure.aggregation],
-                "expr": unqualified(measure.expression),
+                "expr": unqualified(_with_fractions(tree)),
                 "config": {"meta": meta},
             }
             metric: dict[str, Any] = {
@@ -1042,6 +1282,9 @@ def export(model: Model, layer_id: str) -> Export:
         models.append(sm)
     metrics = [m for m in metrics if m["label"] in written]
     fields = _names(models, out)
+    for measure in layer.measures or []:
+        if measure.id in written:
+            _note_not_applied(layer, measure, out)
     for metric in metrics:
         metric["type_params"]["measure"] = written[metric["label"]]["name"]
         entity_id, predicates = filters[metric["label"]]
@@ -1053,6 +1296,13 @@ def export(model: Model, layer_id: str) -> Export:
     derived = _derived(model, layer, {m["label"]: m["name"] for m in metrics}, out)
     _settle(derived, "metric", "a metric", taken, out)
     metrics += derived
+    exported = {m["label"] for m in metrics}
+    for measure in stated:
+        if measure.applies is not None and measure.id not in exported:
+            out.warnings.append(
+                f"metric {measure.id}: the predicate of {measure.applies} is not applied, because "
+                "the metric is not exported"
+            )
     for hazard in layer.hazards or []:
         found = model.hazards.get(hazard)
         if found is not None:
@@ -1074,12 +1324,72 @@ INSIDE = (exp.Distinct, exp.Order, exp.Limit, exp.HavingMax)
 AROUND = (exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
 
 
-def _predicates(layer: Layer, measure: Measure) -> list[str]:
-    """The conditions of the default filters that the measure applies."""
+def _applied(layer: Layer, measure: Measure) -> list[tuple[str, str]]:
+    """The default filters that the measure applies, and the concept it names under ``applies``
+    (D-071), each once with its condition. A concept that ``_not_applied`` gives a reason for is
+    not among them, also when it is a default filter: the note speaks for the metric."""
+    if measure.suppressed == "include":
+        return []
     concepts = {c.id: c for c in layer.concepts or []}
     filters = [e.default_filters or [] for e in layer.entities if e.entity == measure.grain.entity]
-    found = [concepts[cid].predicate for ids in filters for cid in ids]
-    return [p for p in found if p and measure.suppressed != "include"]
+    ids = [cid for found in filters for cid in found]
+    if measure.applies is not None:
+        if _not_applied(layer, measure) is None:
+            ids.append(measure.applies)
+        else:
+            ids = [cid for cid in ids if cid != measure.applies]
+    return [(cid, p) for cid in dict.fromkeys(ids) if (p := concepts[cid].predicate)]
+
+
+def _predicates(layer: Layer, measure: Measure) -> list[str]:
+    """The conditions of ``_applied``."""
+    return [predicate for _, predicate in _applied(layer, measure)]
+
+
+def _lost_filter(layer: Layer, measure: Measure, out: Export) -> str | None:
+    """Why the measure has no metric: a filter it applies has no sure form. Without the filter the
+    metric would count other rows. The filter gets a note of its own."""
+    lost = []
+    for cid, predicate in _applied(layer, measure):
+        try:
+            _condition(predicate)
+        except _Refused as why:
+            out.warnings.append(f"concept {cid}: not exported as a filter: {why}")
+            lost.append(cid)
+    if not lost:
+        return None
+    be = "is" if len(lost) == 1 else "are"
+    return f"it applies {' and '.join(lost)}, which {be} not exported as a filter"
+
+
+def _not_applied(layer: Layer, measure: Measure) -> str | None:
+    """Why the filter of a metric cannot hold the concept its measure names under ``applies``, or
+    None when it holds it or the measure names none. The gate refuses each of these layers, and
+    an export does not ask the gate."""
+    if measure.applies is None:
+        return None
+    concept = next((c for c in layer.concepts or [] if c.id == measure.applies), None)
+    if concept is None:
+        return "it is no concept of the layer"
+    if concept.predicate is None:
+        return "it has no predicate"
+    if others := sorted(_reads(concept) - {measure.grain.entity}):
+        return f"it reads {', '.join(others)}, and the metric reads {measure.grain.entity} alone"
+    if measure.suppressed == "include":
+        return "suppressed: include keeps every row"
+    if JINJA.search(concept.predicate):
+        return "dbt would read its braces as Jinja"
+    if not joins.predicate(concept.predicate).one:
+        return "it is not one condition"
+    return None
+
+
+def _note_not_applied(layer: Layer, measure: Measure, out: Export) -> None:
+    if (why := _not_applied(layer, measure)) is not None:
+        out.warnings.append(
+            f"metric {measure.id}: the predicate of {measure.applies} is not applied, because "
+            f"{why}; the metric counts the rows it should leave out"
+        )
 
 
 def _call(node: exp.Expr) -> str:
@@ -1150,12 +1460,15 @@ def _over_metrics(
         same = known.get(_call(node), [])
         if not same:
             raise _Refused(_no_measure(node, entity))
-        same = [other for other in same if _predicates(layer, other) == filters]
-        if not same:
+        by_filter = [other for other in same if _predicates(layer, other) == filters]
+        if not by_filter:
+            included = (same[-1].suppressed == "include", measure.suppressed == "include")
+            key = "applies" if included[0] == included[1] else "suppressed"
             raise _Refused(
-                f"the measure of {aggregate} keeps other rows, because its suppressed is another; "
-                "add one with the suppressed of the formula"
+                f"the measure of {aggregate} keeps other rows, because its {key} is another; "
+                f"add one with the {key} of the formula"
             )
+        same = by_filter
         if same[-1].id not in written:
             raise _Refused(
                 f"measure {same[-1].id}, which gives {aggregate}, is not exported; the note on its "
@@ -1191,7 +1504,7 @@ def _over_metrics(
                 "metric gives one number for many rows; write it inside an aggregate, as in "
                 f"MAX({column.sql()}), and add a measure for that aggregate"
             )
-    return formula.sql(), list(dict.fromkeys(m.name for m in used))
+    return _with_fractions(formula).sql(), list(dict.fromkeys(m.name for m in used))
 
 
 def _derived(
@@ -1209,11 +1522,14 @@ def _derived(
             continue
         out.warnings = [w for w in out.warnings if not w.startswith(f"measure {measure.id}:")]
         try:
+            if why := _no_text(tree) or _lost_filter(layer, measure, out):
+                raise _Refused(why)
             entity = model.entities[measure.grain.entity]
             formula, metrics = _over_metrics(entity, layer, measure, tree, written)
-        except _Refused as why:
-            out.warnings.append(f"measure {measure.id}: a formula, not exported: {why}")
+        except _Refused as refused:
+            out.warnings.append(f"measure {measure.id}: a formula, not exported: {refused}")
             continue
+        _note_not_applied(layer, measure, out)
         derived.append(
             {
                 "name": _name(measure.id),

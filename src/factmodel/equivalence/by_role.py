@@ -1,4 +1,5 @@
-"""How a query reads an entity that the layer reads in roles (D-063, items 9 and 10).
+"""How a query reads an entity that the layer reads in roles (D-063, items 9 and 10), or by its
+current-row rule with no role (D-075).
 
 ``bind`` writes each table of such an entity under the name of its role, so the trace reads a role
 as an entity of its own. A role is the alias of its table. Where the layer reads an entity in one
@@ -9,6 +10,9 @@ several roles does not say which rows it means, and is left as it is.
 applies the rule to it. A rule written as the model has it is followed through the query like the
 join of a picked entity (``unmet``): it counts only where a row it leaves out can not reach the
 answer. A query that tests no field of the rule does not apply it. Any other form is not judged.
+
+An entity with no role that is read by its rule is asked the same: ``named_by_id`` gives it the
+role of its own id, under which every table of it is read.
 
 ``Conditions`` holds what the conditions of a query read. It says for a table in a role whether one
 may be on a field of its rule, and for one whose rows a join picks whether the query may pick them
@@ -61,6 +65,10 @@ UNFOLLOWED = (
     "it is read, and the trace cannot tell whether the query keeps rows its rule leaves out"
 )
 HIDDEN = "it is named in a part of the reference the trace does not follow"
+IN_DOUBT = (
+    "a table that may be another one is read, and no condition is on a field of the current-row "
+    "rule"
+)
 UNREAD_RULE = "it is read, and the trace cannot read its current-row rule"
 
 EntityOf = Callable[[exp.Table], str | None]
@@ -81,6 +89,18 @@ class Columns(Protocol):
         """Where a column takes its value from."""
 
 
+def named_by_id(layer: Layer, items: Iterable[LayerEntity]) -> Layer:
+    """The layer with the id of its entity as the role of each of ``items``, which have none: any
+    table of the entity is then in that role, whatever its alias. Its entities alone are kept."""
+    names = {item.entity for item in items}
+    entities = [
+        item.model_copy(update={"role": item.entity}) if item.entity in names else item
+        for item in layer.entities
+    ]
+    left_out = {"joins": None, "concepts": None, "measures": None}
+    return layer.model_copy(update={"entities": entities, **left_out})
+
+
 def bind(
     tree: exp.Expr,
     layer: Layer,
@@ -97,12 +117,12 @@ def bind(
         items.setdefault(item.entity, []).append(item)
     in_roles = {item.entity for item in layer.entities if item.role}
     taken = {item.name for item in layer.entities}
-    fresh = _fresh({ident.name for ident in tree.find_all(exp.Identifier)} | taken)
+    fresh = fresh_names({ident.name for ident in tree.find_all(exp.Identifier)} | taken)
     renamed: dict[int, str] = {}  # a CTE -> its name
     unnamed = set()
     for table in list(tree.find_all(exp.Table)):
         alias = table.alias_or_name
-        cte = _cte_of(table)
+        cte = cte_of(table)
         if cte is not None:
             if cte.alias in taken and id(cte) not in renamed:
                 renamed[id(cte)] = fresh(cte.alias)
@@ -135,7 +155,7 @@ def bind(
     return tuple(sorted(unnamed))
 
 
-def _fresh(used: set[str]) -> Callable[[str], str]:
+def fresh_names(used: set[str]) -> Callable[[str], str]:
     """A name no other table or CTE of the query has, for each call."""
 
     def name(base: str) -> str:
@@ -160,7 +180,7 @@ def _with(node: exp.Expr) -> exp.With | None:
     return found if isinstance(found, exp.With) else None
 
 
-def _cte_of(table: exp.Table) -> exp.CTE | None:
+def cte_of(table: exp.Table) -> exp.CTE | None:
     """The CTE a table names, or None: the nearest of that name in a query around it, and in a
     WITH only one written before it, or the one it stands in where the WITH is recursive."""
     if table.args.get("db") is not None:
@@ -180,15 +200,31 @@ def _cte_of(table: exp.Table) -> exp.CTE | None:
     return None
 
 
-def mark_rules(tree: exp.Expr, layer: Layer, entity_of: EntityOf, is_table_of: IsTableOf) -> None:
+def _names_a_cte(part: exp.Expr) -> bool:
+    """Whether a table in a condition is a CTE of the query around it, and not of the condition
+    itself. No table of a rule is, so such a condition is not known to be the rule, though its
+    text is the same. ``bind`` renames no table that ``cte_of`` finds a CTE for, and one it
+    renamed may have lost its schema."""
+    inside = {id(cte) for cte in part.find_all(exp.CTE)}
+    named = (cte_of(table) for table in part.find_all(exp.Table) if SAID not in table.meta)
+    return any(cte is not None and id(cte) not in inside for cte in named)
+
+
+def mark_rules(
+    tree: exp.Expr,
+    layer: Layer,
+    entity_of: EntityOf,
+    is_table_of: IsTableOf,
+    read_as: EntityOf,
+) -> None:
     """Mark each table that stands in a subquery that a current-row rule of the layer holds, as in
     ``day = (SELECT MAX(day) FROM person)``, where the layer reads its entity in a role or by a
     join that picks the rows. It is part of the rule, and is not read as the layer reads the
-    entity. The same subquery at another place, as a value or beside another field, is a question
-    of its own."""
+    entity. ``read_as`` names a table in the text of a rule. The same subquery at another place,
+    as a value or beside another field, is a question of its own."""
     entities = {item.entity for item in layer.entities if item.role or item.picked_by_join}
     rules = [
-        (_tested_by(inner), _text(inner, lambda _: True, entity_of))
+        (_tested_by(inner), _text(inner, lambda _: True, read_as))
         for item in layer.entities
         if (rule := _rule(item, is_table_of)) is not None
         for inner in rule.find_all(exp.Select)
@@ -207,7 +243,7 @@ def mark_rules(tree: exp.Expr, layer: Layer, entity_of: EntityOf, is_table_of: I
     written = {id(select): other for select, other in pairs}
     for table, select in asked:
         other = written[id(select)]
-        fields, text = _tested_by(other), _text(other, lambda _: True, entity_of)
+        fields, text = _tested_by(other), _text(other, lambda _: True, read_as)
         if any(fields & tested and text == held for tested, held in rules):
             table.meta[IN_A_RULE] = True
 
@@ -242,7 +278,7 @@ def _by_column(tree: exp.Expr, outer: Callable[[exp.Table], bool]) -> exp.Expr:
     that is no table of a query around the column, and not one ``outer`` knows, is a column."""
     for column in list(tree.find_all(exp.Column)):
         parts = [part.name for part in column.parts]
-        around = {n for select in _selects_around(column) for n in _tables(select)}
+        around = {n for select in selects_around(column) for n in _tables(select)}
         table, path = "", parts
         for size in range(1, len(parts)):
             named = exp.table_(parts[size - 1], db=".".join(parts[: size - 1]) or None)
@@ -268,7 +304,7 @@ def _path(column: exp.Column) -> Iterator[str]:
         yield node.expression.name.lower()
 
 
-def _selects_around(node: exp.Expr) -> Iterator[exp.Select]:
+def selects_around(node: exp.Expr) -> Iterator[exp.Select]:
     select = node.find_ancestor(exp.Select)
     while select is not None:
         yield select
@@ -417,19 +453,27 @@ def rules(
     columns: Columns,
     entity_of: EntityOf,
     is_table_of: IsTableOf,
+    in_doubt: Callable[[exp.Table], bool],
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """'<role>: <why>' for each role of ``items`` that has a current-row rule and that the query
     reads without it, and for each of which that cannot be told. Every table of the role in the
     query is judged on its own: one that reads the rows of the rule vouches for no other.
-    ``scopes`` holds the SELECTs the query reads."""
+    ``scopes`` holds the SELECTs the query reads. A table ``in_doubt`` may be that of no item, so
+    it is not known to miss the rule."""
     missing, unverified = [], []
     for item in items:
-        found = {
-            _applied(item, scope, alias, table, scopes, conditions, columns, entity_of, is_table_of)
-            for scope in scopes
-            for alias, table in joined(scope).items()
-            if isinstance(table, exp.Table) and table.name == item.name and _in_role(table)
-        }
+        found = set()
+        for scope in scopes:
+            for alias, table in joined(scope).items():
+                if not (
+                    isinstance(table, exp.Table) and table.name == item.name and _in_role(table)
+                ):
+                    continue
+                why = _applied(
+                    *(item, scope, alias, table, scopes, conditions, columns),
+                    *(entity_of, is_table_of),
+                )
+                found.add(IN_DOUBT if why == NO_RULE and in_doubt(table) else why)
         if NO_RULE in found:
             missing.append(f"{item.name}: {NO_RULE}")
         else:
@@ -468,6 +512,8 @@ def _applied(
         written = [j.args.get("on") for j in at.find_all(exp.Join)]
         for condition in [*written, where.this if where is not None else None]:
             for part in conjuncts(condition) if condition is not None else ():
+                if _names_a_cte(part):
+                    continue
                 text = _text(part, own(at), entity_of)
                 if text is not None:
                     texts[id(part)] = text

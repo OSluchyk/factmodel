@@ -1,0 +1,575 @@
+# SQL forms on which a change to factmodel failed before. tests/sql_forms/test_sql_forms.py takes
+# each case through the paths that can take it; tests/sql_forms/reader.py says what an entry is.
+#
+# Write each statement, result and sentence in quotes or as a block: YAML reads a bare NULL or 1.0 as
+# another value and cuts a bare text at a space with a hash sign. tests/engines.py says how a result is
+# written. In "by-name-case-outside-ascii" the two names are the capital and the small E with an
+# acute accent.
+#
+# A mark names a check that fails today, what factmodel gives there, and why. The change that
+# repairs the form takes the mark off.
+
+# --- query: one statement whose rows stand in it, on the paths render and script
+
+- name: whole-division
+  kind: query
+  about: >-
+    A division of two whole numbers keeps its fraction in a layer; SQLite and PostgreSQL drop it
+    when the text runs as it is.
+  sql: "SELECT 1 / 2"
+  result: {sqlite: "0.5", postgres: "0.5", duckdb: "0.5"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: whole-division-negative
+  kind: query
+  about: >-
+    A division of a negative whole number keeps its fraction too; an engine that drops it rounds
+    towards 0.
+  sql: "SELECT -7 / 2"
+  result: {sqlite: "-3.5", postgres: "-3.5", duckdb: "-3.5"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: decimal-division
+  kind: query
+  about: >-
+    A division of two decimals; SQLite has no decimal and drops the fraction of two whole
+    values.
+  sql: "SELECT CAST(1 AS DECIMAL(18, 2)) / CAST(3 AS DECIMAL(18, 2))"
+  result:
+    sqlite: "0.3333333333333333"
+    postgres: "0.33333333333333333333"
+    duckdb: "0.3333333333333333"
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: round-after-decimal-division
+  kind: query
+  about: >-
+    A half that is rounded after a division; a decimal holds it exactly, a double lies just
+    below it.
+  sql: "SELECT ROUND(CAST(14.50 AS DECIMAL(18, 2)) / 100, 2)"
+  result: {sqlite: "0.14", postgres: "0.15", duckdb: "0.14"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: round-of-a-double
+  kind: query
+  about: >-
+    A double rounded to two places; the double lies just below a half, and the engines do not
+    agree on which way it goes.
+  sql: "SELECT ROUND(CAST(2.675 AS DOUBLE PRECISION), 2)"
+  result: {sqlite: "2.67", postgres: "2.68", duckdb: "2.68"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: chain-then-remainder
+  kind: query
+  about: >-
+    A remainder of a chain of divisions; the first number cast to a double left PostgreSQL with
+    no operator for %.
+  sql: "SELECT (12 / 2 / CAST(2 AS DECIMAL(10, 2))) % 2"
+  result: {sqlite: "1.0", postgres: "1.0000000000000000", duckdb: "1.0"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: real-chain-decimal-end
+  kind: query
+  about: >-
+    A chain of REAL values that ends in a decimal; with the first value cast to a double
+    PostgreSQL gave other digits than DuckDB.
+  sql: >-
+    SELECT r / x / CAST(1 AS DECIMAL(10, 2))
+    FROM (SELECT CAST(1000 AS REAL) AS r, CAST(3 AS REAL) AS x) AS t
+  result: {sqlite: "333.3333333333333", postgres: "333.3333435058594", duckdb: "333.3333435058594"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: real-chain-in-a-condition
+  kind: query
+  about: >-
+    A chain of REAL values that ends in a decimal, in a condition; the other digits lost the
+    row.
+  sql: >-
+    SELECT COUNT(*)
+    FROM (SELECT CAST(1000 AS REAL) AS r, CAST(3 AS REAL) AS x) AS t
+    WHERE r / x / CAST(1 AS DECIMAL(10, 2)) > CAST(333.33334 AS DOUBLE)
+  result: {sqlite: "0", postgres: "1", duckdb: "1"}
+  outcome: {sqlite: empty, postgres: pass, duckdb: pass}
+
+- name: nullif-beside-a-chain
+  kind: query
+  about: >-
+    A chain of divisions as the second argument of NULLIF; a cast for the chain changed how the
+    first argument is rounded.
+  sql: "SELECT CAST(NULLIF(2.5, 4 / 2 / CAST(1 AS DECIMAL(10, 2))) AS INTEGER)"
+  result: {sqlite: "2", postgres: "3", duckdb: "3"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: floor-of-divide-multiply
+  kind: query
+  about: >-
+    A division multiplied back under FLOOR; a quotient held as a decimal falls just below the
+    whole number.
+  sql: "SELECT SUM(FLOOR(a / b * b)) FROM (SELECT 1 AS a, 3 AS b) AS t"
+  result: {sqlite: "1.0", postgres: "1.0", duckdb: "1.0"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: field-chain-then-remainder
+  kind: query
+  about: >-
+    A remainder of a chain of fields that ends in a decimal; a chain made a double left
+    PostgreSQL with no operator for %.
+  sql: "SELECT SUM(a / b / CAST(2 AS DECIMAL) % 2) FROM (SELECT 4 AS a, 2 AS b) AS t"
+  result: {sqlite: "1.0", postgres: "1.00000000000000000000", duckdb: "1.0"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: greatest-of-a-real
+  kind: query
+  about: >-
+    A REAL inside GREATEST, divided and multiplied back under FLOOR; made a double it gave 28 on
+    DuckDB in place of 29.
+  sql: >-
+    SELECT SUM(FLOOR(GREATEST(p, 0) / 100 * 100))
+    FROM (SELECT CAST(29 AS REAL) AS p) AS t
+  result: {sqlite: "28.0", postgres: "28.0", duckdb: "29.0"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: greatest-of-a-real-in-a-condition
+  kind: query
+  about: >-
+    A REAL inside GREATEST, divided and multiplied back in a condition; made a double it lost
+    the row on DuckDB.
+  sql: >-
+    SELECT COUNT(*)
+    FROM (SELECT CAST(29 AS REAL) AS p) AS t
+    WHERE FLOOR(GREATEST(p, 0) / 100 * 100) > 28.5
+  result: {sqlite: "0", postgres: "0", duckdb: "1"}
+  outcome: {sqlite: empty, postgres: empty, duckdb: pass}
+
+- name: round-called-with-its-schema
+  kind: query
+  about: >-
+    A function called with its schema, which a rule for the plain name did not see; PostgreSQL
+    runs it as it stands, and no engine runs the rendered text.
+  sql: >-
+    SELECT SUM(pg_catalog.round(a / b, 2))
+    FROM (SELECT 1 AS a, CAST(2 AS DECIMAL(18, 2)) AS b) AS t
+  result:
+    sqlite: "error OperationalError"
+    postgres: "error 42883"
+    duckdb: "error BinderException"
+  outcome: {sqlite: error, postgres: error, duckdb: error}
+
+- name: instr-beside-or
+  kind: query
+  about: "INSTR beside OR; it was written as STR_POSITION, which SQLite does not have."
+  sql: >-
+    SELECT COUNT(*)
+    FROM (SELECT 'N' AS c UNION ALL SELECT NULL UNION ALL SELECT '-') AS q
+    WHERE instr(q.c, 'N') = 1 OR q.c IS NULL
+  result: {sqlite: "2", postgres: "2", duckdb: "2"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: literal-that-looks-like-a-field
+  kind: query
+  about: "A quoted text that looks like a qualified field; it was rewritten as if it were one."
+  sql: >-
+    SELECT COUNT(*)
+    FROM (SELECT 'q.a' AS a UNION ALL SELECT 'x') AS q
+    WHERE q.a <> 'q.a'
+  result: {sqlite: "1", postgres: "1", duckdb: "1"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: template-mark-in-a-literal
+  kind: query
+  about: "A quoted text that holds a template mark; it is text and no template."
+  sql: >-
+    SELECT COUNT(*)
+    FROM (SELECT '{{ area }}' AS a UNION ALL SELECT 'x') AS q
+    WHERE q.a <> '{{ area }}'
+  result: {sqlite: "1", postgres: "1", duckdb: "1"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+# --- pair: a consumer and a reference, on the path script
+
+- name: nocase-in-union
+  kind: pair
+  about: >-
+    A collation that ignores case, in a set operation; two texts that differ by case are then
+    one for EXCEPT and GROUP BY.
+  consumer: >-
+    SELECT 'a' COLLATE NOCASE AS x UNION ALL SELECT 'A' AS x UNION ALL SELECT 'A' AS x
+  reference: >-
+    SELECT 'a' COLLATE NOCASE AS x UNION ALL SELECT 'a' AS x UNION ALL SELECT 'A' AS x
+  mode: same_rows
+  outcomes:
+    sqlite: {local: fail, script: fail}
+  marks:
+    - path: script
+      engine: sqlite
+      gives: {script: pass}
+      reason: >-
+        The script compares with EXCEPT, which uses the collation of the column; the local run
+        compares the texts.
+
+- name: unnest-of-a-struct
+  kind: pair
+  about: >-
+    One item of the select list that returns two columns; counting the items gave the wrong
+    width and a false fail.
+  consumer: "SELECT UNNEST(STRUCT_PACK(a := 1, b := 2))"
+  reference: "SELECT 1 AS a, 2 AS b"
+  mode: same_rows
+  outcomes:
+    duckdb: {local: pass, script: pass}
+
+- name: null-only-unnest
+  kind: pair
+  about: >-
+    A reference that returns NULL only, from an UNNEST; the row was counted as one that holds a
+    value.
+  consumer: "SELECT 1 AS x"
+  reference: "SELECT UNNEST(xs) AS x FROM (SELECT [CAST(NULL AS INTEGER)] AS xs) AS s"
+  mode: same_count
+  outcomes:
+    duckdb: {local: empty, script: empty}
+
+- name: null-only-unnest-expected-empty
+  kind: pair
+  about: >-
+    A reference that returns NULL only, from an UNNEST, where the item expects one that reads no
+    row.
+  consumer: "SELECT 1 AS x"
+  reference: "SELECT UNNEST(xs) AS x FROM (SELECT [CAST(NULL AS INTEGER)] AS xs) AS s"
+  mode: same_count
+  expect: empty
+  outcomes:
+    duckdb: {local: pass, script: pass}
+
+- name: null-only-by-name
+  kind: pair
+  about: >-
+    A reference that returns NULL only, behind UNION ALL BY NAME; its rows were counted as rows
+    that hold a value.
+  consumer: "SELECT 1 AS x UNION ALL SELECT 2 AS x"
+  reference: "SELECT NULL AS a UNION ALL BY NAME SELECT NULL AS a"
+  mode: same_count
+  outcomes:
+    duckdb: {local: empty, script: empty}
+
+- name: by-name-two-widths
+  kind: pair
+  about: >-
+    UNION ALL BY NAME with two columns beside a reference with one; the script cannot compare
+    them and has to say so.
+  consumer: "SELECT 1 AS a, 2 AS b UNION ALL BY NAME SELECT 3 AS a, 4 AS b"
+  reference: "SELECT 1 AS a UNION ALL SELECT 3 AS a"
+  mode: same_rows
+  outcomes:
+    duckdb: {local: fail, script: error}
+
+- name: by-name-frequencies
+  kind: pair
+  about: "UNION ALL BY NAME where the same rows stand a different number of times on each side."
+  consumer: "SELECT 1 AS a UNION ALL BY NAME SELECT 1 AS a UNION ALL BY NAME SELECT 2 AS a"
+  reference: "SELECT 1 AS a UNION ALL SELECT 2 AS a UNION ALL SELECT 2 AS a"
+  mode: same_rows
+  outcomes:
+    duckdb: {local: fail, script: fail}
+  marks:
+    - path: script
+      engine: duckdb
+      gives: {script: pass}
+      reason: >-
+        The script counts the rows of each side and the distinct rows that only one side has,
+        not how often a row stands there.
+
+- name: by-name-case-outside-ascii
+  kind: pair
+  about: >-
+    UNION ALL BY NAME with two names that differ by the case of a letter outside ASCII, which
+    DuckDB holds for two columns.
+  consumer: "SELECT 1 AS \"\u00C9\" UNION ALL BY NAME SELECT 2 AS \"\u00E9\""
+  reference: "SELECT 1 AS x UNION ALL SELECT 2 AS x"
+  mode: same_rows
+  outcomes:
+    duckdb: {local: fail, script: error}
+
+- name: null-only-values
+  kind: pair
+  about: >-
+    A reference of NULL only, written as VALUES with more columns than the consumer; it passed
+    as one that read a row.
+  consumer: "SELECT 1 AS x"
+  reference: "VALUES (NULL, NULL)"
+  mode: same_count
+  outcomes:
+    sqlite: {local: empty, script: error}
+    postgres: {local: empty, script: error}
+    duckdb: {local: empty, script: error}
+
+- name: null-only-values-expected-empty
+  kind: pair
+  about: >-
+    A reference of NULL only, written as VALUES with more columns than the consumer, where the
+    item expects no row.
+  consumer: "SELECT 1 AS x"
+  reference: "VALUES (NULL, NULL)"
+  mode: same_count
+  expect: empty
+  outcomes:
+    sqlite: {local: pass, script: error}
+    postgres: {local: pass, script: error}
+    duckdb: {local: pass, script: error}
+
+- name: null-only-star
+  kind: pair
+  about: >-
+    A reference of NULL only behind a star, whose text does not say how many columns it has; it
+    passed as one that read a row.
+  consumer: "SELECT 1 AS x"
+  reference: "SELECT * FROM (SELECT NULL AS a, NULL AS b) AS s"
+  mode: same_count
+  outcomes:
+    sqlite: {local: empty, script: error}
+    postgres: {local: empty, script: error}
+    duckdb: {local: empty, script: error}
+
+- name: null-only-qualified-star
+  kind: pair
+  about: >-
+    A reference of NULL only behind a star with the name of its table; it passed as one that
+    read a row.
+  consumer: "SELECT 1 AS x"
+  reference: "SELECT s.* FROM (SELECT NULL AS a, NULL AS b) AS s"
+  mode: same_count
+  outcomes:
+    sqlite: {local: empty, script: error}
+    postgres: {local: empty, script: error}
+    duckdb: {local: empty, script: error}
+
+- name: list-of-text-beside-numbers
+  kind: pair
+  about: >-
+    A list of a text beside a list of a number; DuckDB casts one to the other and holds them for
+    the same.
+  consumer: "SELECT ['1'] AS v"
+  reference: "SELECT [1] AS v"
+  mode: same_rows
+  outcomes:
+    duckdb: {local: fail, script: fail}
+  marks:
+    - path: script
+      engine: duckdb
+      gives: {script: pass}
+      reason: >-
+        The script compares with EXCEPT, which casts the two lists to one type; the local run
+        compares the values.
+
+- name: interval-year-beside-days
+  kind: pair
+  about: >-
+    One year beside 360 days; PostgreSQL compares intervals by months of 30 days and holds them
+    for the same.
+  consumer: "SELECT INTERVAL '1 year' AS v"
+  reference: "SELECT INTERVAL '360 days' AS v"
+  mode: same_rows
+  outcomes:
+    postgres: {local: fail, script: fail}
+  marks:
+    - path: script
+      engine: postgres
+      gives: {script: pass}
+      reason: >-
+        The script compares with EXCEPT, for which one year is 360 days; the local run compares
+        the values the driver returns.
+
+- name: interval-day-beside-hours
+  kind: pair
+  about: "One day beside 24 hours; PostgreSQL and its driver both hold them for the same."
+  consumer: "SELECT INTERVAL '1 day' AS v"
+  reference: "SELECT INTERVAL '24 hours' AS v"
+  mode: same_rows
+  outcomes:
+    postgres: {local: pass, script: pass}
+
+# --- condition: a join or a current-row rule in its place in a model, through fact probe generate;
+# also through the check of the evidence in fact check where it cites its own measurement, and through
+# both exports where it is a join of a layer
+
+- name: join-plain-equality
+  kind: condition
+  about: >-
+    The join as it was measured: its two probes stay, the records it cites hold, and both targets
+    take it.
+  model: chinook
+  place: track.to-genre
+  condition: "track.GenreId = genre.GenreId"
+  generate:
+    probes: [fan-out-track-to-genre, join-match-track-to-genre]
+    skips: []
+  citations: {before: pass, after: pass}
+  export: {dbt: exported, ossie: exported}
+
+- name: join-and-zero
+  kind: condition
+  about: >-
+    A join that matches no row any more still cites the records of the join before the change.
+  model: chinook
+  place: track.to-genre
+  condition: "track.GenreId = genre.GenreId AND 0"
+  generate:
+    probes: [fan-out-track-to-genre, join-match-track-to-genre]
+    skips: []
+  citations:
+    before:
+      - {record: ev-fan-out-track-to-genre-2026-10-23, code: probe_changed}
+      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_changed}
+    after:
+      - {record: ev-fan-out-track-to-genre-2026-10-23, code: probe_changed}
+      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_changed}
+  export:
+    dbt: "not a single-field equality; not exported"
+    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
+  marks:
+    - step: citations-before
+      gives: pass
+      reason: >-
+        The gate compares a record with the probe file, which still holds the old join until the
+        probes are generated again.
+
+- name: join-second-equality-in-one-table
+  kind: condition
+  about: >-
+    A second equality inside one table: the join gets no probe any more, and what it cites was
+    measured on another join.
+  model: chinook
+  place: track.to-genre
+  condition: "track.GenreId = genre.GenreId AND track.GenreId = track.MediaTypeId"
+  generate:
+    probes: []
+    skips:
+      - reason: "the join is not an equality between the two ends"
+  citations:
+    before:
+      - {record: ev-fan-out-track-to-genre-2026-10-23, code: probe_gone}
+      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_gone}
+    after:
+      - {record: ev-fan-out-track-to-genre-2026-10-23, code: probe_gone}
+      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_gone}
+  export:
+    dbt: "not a single-field equality; not exported"
+    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
+
+- name: rule-plain
+  kind: condition
+  about: "The current-row rule as it was measured: its probe stays and its record holds."
+  model: measured-shop
+  place: customer_version
+  condition: '"IsCurrent" = 1'
+  generate:
+    probes: [current-row-ties-customer-version]
+    skips: []
+  citations: {before: pass, after: pass}
+
+- name: rule-and-zero
+  kind: condition
+  about: >-
+    A current-row rule that keeps no row any more still cites the record of the rule before the
+    change.
+  model: measured-shop
+  place: customer_version
+  condition: '"IsCurrent" = 1 AND 0'
+  generate:
+    probes: [current-row-ties-customer-version]
+    skips: []
+  citations:
+    before:
+      - {record: ev-current-row-ties-customer-version-2026-10-23, code: probe_changed}
+    after:
+      - {record: ev-current-row-ties-customer-version-2026-10-23, code: probe_changed}
+  marks:
+    - step: citations-before
+      gives: pass
+      reason: >-
+        The gate compares a record with the probe file, which still holds the old rule until the
+        probes are generated again.
+
+- name: hierarchy-parent-computed-from-the-code
+  kind: condition
+  about: >-
+    A hierarchy inside one table whose parent is computed from the code of the child: the
+    parent need not be the row itself, so the rollup gets its probe.
+  model: hierarchy
+  place: areas.in-state
+  condition: "substr(areas.area_code, 1, 2) = areas.area_code"
+  generate:
+    probes: [fan-out-areas-in-state, join-match-areas-in-state, rollup-employment-areas-in-state]
+    skips: []
+
+- name: hierarchy-or-false
+  kind: condition
+  about: >-
+    A hierarchy of two equal codes beside a condition that never holds: a rollup would compare
+    each row with itself.
+  model: hierarchy
+  place: employment.in-area
+  condition: "employment.area_code = areas.area_code OR 1 = 0"
+  generate:
+    probes: [fan-out-employment-in-area, join-match-employment-in-area]
+    skips:
+      - reason: >-
+          the hierarchy holds a code against itself once the one grain field of a rollup stands for
+          both the parent and the child, so each parent would be compared with itself
+  export:
+    dbt: "not a single-field equality; not exported"
+    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
+
+- name: hierarchy-or-the-same
+  kind: condition
+  about: >-
+    A hierarchy of two equal codes with the same equality on both sides of OR: a rollup would
+    compare each row with itself.
+  model: hierarchy
+  place: employment.in-area
+  condition: >-
+    employment.area_code = areas.area_code OR employment.area_code = areas.area_code
+  generate:
+    probes: [fan-out-employment-in-area, join-match-employment-in-area]
+    skips:
+      - reason: >-
+          the hierarchy holds a code against itself once the one grain field of a rollup stands for
+          both the parent and the child, so each parent would be compared with itself
+  export:
+    dbt: "not a single-field equality; not exported"
+    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
+
+- name: hierarchy-not-unequal
+  kind: condition
+  about: >-
+    A hierarchy inside one table that says in other words that the two codes are equal: a rollup
+    would compare each row with itself.
+  model: hierarchy
+  place: areas.in-state
+  condition: "NOT (areas.area_code <> areas.area_code)"
+  generate:
+    probes: [fan-out-areas-in-state, join-match-areas-in-state]
+    skips:
+      - reason: >-
+          the hierarchy holds a code against itself once the one grain field of a rollup stands for
+          both the parent and the child, so each parent would be compared with itself
+
+- name: hierarchy-or-computed-parent
+  kind: condition
+  about: >-
+    A hierarchy that holds for the computed parent or for the code itself: a rollup would count
+    each parent among its own children.
+  model: hierarchy
+  place: employment.in-area
+  condition: >-
+    employment.area_code = areas.area_code
+    OR substr(employment.area_code, 1, 2) = areas.area_code
+  generate:
+    probes: [fan-out-employment-in-area, join-match-employment-in-area]
+    skips:
+      - reason: >-
+          the hierarchy holds a code against itself once the one grain field of a rollup stands for
+          both the parent and the child, so each parent would be compared with itself
+  export:
+    dbt: "not a single-field equality; not exported"
+    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"

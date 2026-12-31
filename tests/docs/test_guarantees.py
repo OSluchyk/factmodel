@@ -91,6 +91,7 @@ PICKED = "gate/test_rows_picked_by_a_join.py"
 EVERY = "gate/test_rows_all_versions.py"
 ROLES = "gate/test_roles_of_an_entity.py"
 BY_ROLE = "equivalence/test_reference_that_reads_a_role.py"
+BY_RULE = "gate/test_rule_of_an_entity_without_a_role.py"
 UNPICKED = "equivalence/test_reference_without_its_picking_join.py"
 EACH_READ = "equivalence/test_each_read_of_a_picked_entity.py"
 KEPT = "equivalence/test_reference_that_keeps_unmet_rows.py"
@@ -268,17 +269,20 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
     ),
     (
         "No fact that rests on retracted evidence alone, or on a fingerprinted result of a probe "
-        "the model holds, made before that probe changed, and no measurement that is not a finite "
-        "number.",
+        "the model holds, made before that probe changed, no relationship whose `evidence` cites a "
+        "result of its own generated join probes that is not retracted while `fact probe "
+        "generate` skips its join as not an equality between its two ends, and no measurement "
+        "that is not a finite number.",
         "evidence",
     ): (
-        "retracted_only non_finite_measurement probe_changed",
+        "retracted_only non_finite_measurement probe_changed probe_gone",
         [
             f"{STAGE}[evidence]",
             f"{HARD}[evidence-not-finite]",
             f"{HARD}[probe-changed-join]",
             f"{HARD}[probe-changed-current-row-rule]",
             f"{HARD}[probe-changed-values]",
+            "probes/test_join_without_an_equality.py::test_such_a_join_does_not_keep_its_measurements",
         ],
     ),
     (
@@ -369,6 +373,21 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             f"{HARD}[layer-missing-hazard]",
             f"{LAYERS}::test_a_measure_hazard_must_be_listed_by_the_layer",
             RULE,
+        ],
+    ),
+    (
+        "For a measure that names the predicate it applies (`applies`): a predicate concept of the "
+        "layer that reads only the entity of its grain, `suppressed: exclude`, and a companion at "
+        "the same entity, in a `draft` layer too.",
+        "layers",
+    ): (
+        "bad_applies",
+        [
+            f"{HARD}[layer-applies-unknown]",
+            f"{HARD}[layer-applies-no-predicate]",
+            f"{HARD}[layer-applies-another-entity]",
+            "gate/test_applies.py::test_a_measure_that_applies_a_concept_excludes_suppressed_cells",
+            "gate/test_applies.py::test_the_companion_is_at_the_same_entity",
         ],
     ),
     (
@@ -514,7 +533,8 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
     (
         "For each `reviewed` layer an accepted run that counts as passed no item whose "
         "reference reads an entity listed more than once under a name that is none of its roles, "
-        "or a role with a current-row rule and no condition on a field of that rule.",
+        "or a role, or an entity with no role, by a current-row rule and with no condition on a "
+        "field of that rule, unless an `EXISTS` gives that field out.",
         "layers",
     ): (
         "unknown_role missing_current_rule",
@@ -522,6 +542,7 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             f"{HARD}[layer-role-not-named]",
             f"{HARD}[layer-role-without-its-rule]",
             f"{ROLES}::test_the_accepted_run_may_not_count_such_a_reference_as_passed",
+            f"{BY_RULE}::test_the_gate_stops_an_accepted_run_until_the_reference_is_corrected",
         ],
     ),
     (
@@ -957,20 +978,25 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
     ],
     (
         "That every query reads an entity by its current-row rule.",
-        "The gate reads the references of a corpus in the repository, and only for an entity "
-        "with a `role`: it stops one with no condition on a field of the rule (D-063). It does "
-        "not stop one that has the rule in another form, or that keeps rows the rule leaves out: "
-        "the item is unverified and a `not checked` line names it. Of an entity with no role it "
-        "asks nothing: a reference that reads every version of it passes. No stage reads the "
+        "The gate reads the references of a corpus in the repository, and stops one that reads "
+        "an entity or a role, in any place, with no condition on a field of the rule the layer "
+        "lists for it (D-063, D-075). It does not stop one that has the rule in another form, or "
+        "that keeps rows the rule leaves out: the item is unverified and a `not checked` line "
+        "names it. So a condition that cancels the rule or reverses it passes with that line, "
+        "and a wrong number with it. The same holds with no condition on the rule at all where the "
+        "`SELECT` of an `EXISTS` gives out a field of the rule, as `*` or by its name: that counts "
+        "as a condition on it. A condition with the text of the rule can pass with no "
+        "line where its subquery names a CTE written later in the same `WITH`. No stage reads the "
         "consumer's own SQL.",
         "Write the rule in each reference as the layer writes it. Read `fact status`, which "
-        "lists the unverified references of a layer with roles. In the corpus, ask a question "
-        "whose answer changes when a closed version is read.",
+        "lists the unverified references of each layer. In the corpus, ask a question whose "
+        "answer changes when a closed version is read.",
     ): [
         f"{ROLES}::test_a_rule_in_another_form_is_a_line_and_no_finding",
-        f"{ROLES}::test_a_reference_without_the_rule_of_an_entity_with_no_role_passes",
+        f"{BY_RULE}::test_another_form_passes_and_is_named_in_each_output",
         f"{ROLES}::test_status_names_the_roles_and_the_references_that_do_not_say_which_rows",
         f"{BY_ROLE}::test_a_rule_that_keeps_the_rows_is_named",
+        f"{BY_ROLE}::test_the_known_limit_a_cte_written_after_the_query_that_names_it",
     ],
     (
         "That a layer means it when it says that every version is read.",

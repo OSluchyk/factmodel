@@ -215,6 +215,28 @@ class RolesRead:
         )
 
 
+@dataclass(frozen=True)
+class RulesRead:
+    """How the references of a layer read the entities it lists with no role and reads by their
+    current-row rule (D-075). Read from the files; nothing is run. The gate fails a ``reviewed``
+    layer whose accepted run counts as passed a reference that reads one without its rule; one
+    that is unverified fails nothing."""
+
+    layer: str
+    status: str
+    reads: harness.RuleReads | None  # None when the corpus was not read
+    why: str | None  # why it was not
+
+    def line(self) -> str:
+        head = f"{self.layer} ({self.status}): "
+        if self.reads is None:
+            return head + f"references not checked: {self.why}"
+        return head + (
+            f"references without the rule {len(self.reads.missing)}; "
+            f"unverified {len(self.reads.unverified)}"
+        )
+
+
 @dataclass
 class Status:
     issues: int = 0
@@ -234,6 +256,7 @@ class Status:
     one_to_one: list[OneToOne] = field(default_factory=list)
     picked: list[PickedRows] = field(default_factory=list)
     roles: list[RolesRead] = field(default_factory=list)
+    ruled: list[RulesRead] = field(default_factory=list)
     alignments: list[str] = field(default_factory=list)
 
     @property
@@ -328,6 +351,21 @@ class Status:
                     f"keep no row it leaves out, in the {len(read_as.reads.unverified)} unverified "
                     "references, or check by hand that each reads the right rows"
                 )
+        for by_rule in self.ruled:
+            if by_rule.reads is not None and by_rule.reads.missing:
+                actions.append(
+                    f"correct the {len(by_rule.reads.missing)} references of layer "
+                    f"{by_rule.layer} that read an entity without its current-row rule: apply the "
+                    "rule as the layer writes it, in each place that reads the entity; for a "
+                    "question about all its rows, make a layer or a role of its own that says "
+                    "rows: all_versions"
+                )
+            if by_rule.reads is not None and by_rule.reads.unverified:
+                actions.append(
+                    f"write the current-row rule of an entity as layer {by_rule.layer} writes it, "
+                    f"and keep no row it leaves out, in the {len(by_rule.reads.unverified)} "
+                    "unverified references, or check by hand that each reads the right rows"
+                )
         if self.no_row_count:
             actions.append(
                 f"run the probes of {len(self.no_row_count)} confirmed records again, with "
@@ -415,6 +453,16 @@ class Status:
                     ("unverified", read_as.reads.unverified),
                 ):
                     out += [f"    {kind}: {k}: {'; '.join(why)}" for k, why in found.items()]
+        if self.ruled:  # only a model with a layer that lists such an entity has the block
+            out.append(f"layers that read an entity by its current-row rule: {len(self.ruled)}")
+        for by_rule in self.ruled:
+            out.append(f"  {by_rule.line()}")
+            if by_rule.reads is not None:
+                for kind, found in (
+                    ("without the rule", by_rule.reads.missing),
+                    ("unverified", by_rule.reads.unverified),
+                ):
+                    out += [f"    {kind}: {k}: {'; '.join(why)}" for k, why in found.items()]
         if self.alignments:  # only a model that compared two sources has the block
             out.append(f"sources compared (fact sync --against): {len(self.alignments)}")
             out += [f"  {line}" for line in self.alignments]
@@ -467,6 +515,19 @@ def roles_read(root: Path, model: Model) -> list[RolesRead]:
         reads = harness.role_reads(layer, traced) if why is None else None
         named = tuple(_named(item) for item in layer.entities if item.role)
         out.append(RolesRead(layer_id, layer.status, named, reads, why))
+    return out
+
+
+def rules_read(root: Path, model: Model) -> list[RulesRead]:
+    """Each layer that lists an entity with no role and reads it by its current-row rule, with the
+    references of its corpus that read one without the rule, or that cannot be told to (D-075)."""
+    out = []
+    for layer_id, layer in sorted(model.layers.items()):
+        if not tracing.ruled_entities(layer):
+            continue
+        traced, why = _traced(root, model, layer)
+        reads = harness.rule_reads(layer, traced) if why is None else None
+        out.append(RulesRead(layer_id, layer.status, reads, why))
     return out
 
 
@@ -527,6 +588,7 @@ def status(root: Path) -> Status:
     out.one_to_one = declared_one_to_one(model)
     out.picked = picked(root, model)
     out.roles = roles_read(root, model)
+    out.ruled = rules_read(root, model)
     out.alignments = alignment.summaries(root.resolve())
     return out
 

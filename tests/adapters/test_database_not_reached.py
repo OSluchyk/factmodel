@@ -12,6 +12,8 @@ import os
 import shutil
 import uuid
 import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -159,6 +161,30 @@ def test_a_catalog_neither_way_reads_is_said_in_one_line(
     assert all("shop.db" not in text for text in _chain(raised.value))
 
 
+@contextmanager
+def _database_of_its_own(dsn: str) -> Iterator[str]:
+    """The address of a new database on the server of ``dsn``. It is dropped at the end."""
+    from sqlalchemy.engine import make_url
+
+    name = f"fact_not_reached_{uuid.uuid4().hex}"
+    # a dbname in the query wins over the database of the URL, so it is taken out
+    given = make_url(dsn).difference_update_query(["dbname"])
+    url = given.set(database=name).render_as_string(hide_password=False)
+    server = engine_of(dsn).execution_options(isolation_level="AUTOCOMMIT")
+    with server.connect() as conn:
+        conn.exec_driver_sql(f"CREATE DATABASE {name}")
+    try:
+        own = engine_of(url)
+        with own.connect() as conn:  # before anything is written: it is not the one of dsn
+            assert conn.exec_driver_sql("SELECT current_database()").scalar() == name
+        own.dispose()
+        yield url
+    finally:
+        with server.connect() as conn:  # FORCE: also when a connection to it was left open
+            conn.exec_driver_sql(f"DROP DATABASE {name} WITH (FORCE)")
+        server.dispose()
+
+
 @pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
 def test_a_dialect_that_cannot_reflect_still_reads_the_standard_views(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -166,31 +192,43 @@ def test_a_dialect_that_cannot_reflect_still_reads_the_standard_views(
     """In a database of its own: the read takes every schema and stops when two of them hold a
     table of one name, as the schemas of other tests do."""
     import sqlalchemy
-    from sqlalchemy.engine import make_url
 
     def cannot_reflect(engine: Any) -> Any:
         raise NotImplementedError
 
-    name = f"fact_not_reached_{uuid.uuid4().hex}"
-    url = make_url(str(PG_DSN)).set(database=name).render_as_string(hide_password=False)
-    server = engine_of(str(PG_DSN)).execution_options(isolation_level="AUTOCOMMIT")
-    with server.connect() as conn:
-        conn.exec_driver_sql(f"CREATE DATABASE {name}")
-    try:
+    with _database_of_its_own(str(PG_DSN)) as url:
         own = engine_of(url)
         with own.begin() as conn:
-            # a dbname in the query of the DSN would win over the name set above
-            assert conn.exec_driver_sql("SELECT current_database()").scalar() == name
             conn.exec_driver_sql("CREATE TABLE public.only_here (id INT PRIMARY KEY)")
         own.dispose()
         monkeypatch.setattr(sqlalchemy, "inspect", cannot_reflect)
         source = repo.source_of(_model(tmp_path, "postgres"), "chinook-sqlite")
         snap = SqlAdapter().reflect(source, url)
         assert "only_here" in [o.name for o in snap.objects]
-    finally:
-        with server.connect() as conn:  # FORCE: also when a connection to it was left open
-            conn.exec_driver_sql(f"DROP DATABASE {name} WITH (FORCE)")
-        server.dispose()
+
+
+@pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
+@pytest.mark.parametrize("path", ["", "nobody_of_this_name"])
+def test_a_database_named_in_the_query_is_not_the_one_a_test_makes(path: str) -> None:
+    """The driver takes ``dbname`` of the query before the database of the URL. The other
+    parameters of the query stay."""
+    from sqlalchemy.engine import make_url
+
+    def ask(url: str, sql: str) -> Any:
+        engine = engine_of(url)
+        with engine.connect() as conn:
+            answer = conn.exec_driver_sql(sql).scalar()
+        engine.dispose()
+        return answer
+
+    shared = ask(str(PG_DSN), "SELECT current_database()")
+    query = {"dbname": shared, "application_name": "CI"}
+    dsn = make_url(str(PG_DSN)).set(database=path).update_query_dict(query)
+    given = dsn.render_as_string(hide_password=False)
+    assert ask(given, "SELECT current_database()") == shared
+    with _database_of_its_own(given) as url:
+        assert ask(url, "SELECT current_database()") != shared
+        assert ask(url, "SHOW application_name") == "CI"
 
 
 # -- a warning of the driver about the value -----------------------------------------------

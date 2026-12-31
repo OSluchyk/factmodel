@@ -53,13 +53,21 @@ def _whole(form: re.Pattern[str], value: object) -> str | None:
     return found[0] if found else None
 
 
+_ABSENT = object()
+
+
 def _attribute(error: BaseException, name: str) -> object:
-    """The attribute, or None when the error has none of this name. Raises when the error has it
-    and it cannot be read, also when reading it ends in an ``AttributeError``."""
+    """The attribute, or None when the error has none of this name. Raises when it cannot be read:
+    an attribute that the error or its class declares and that gives no value, or one that is
+    looked up by a method of the class which fails on something else."""
+    declared = inspect.getattr_static(error, name, _ABSENT) is not _ABSENT
+    if declared:
+        object.__getattribute__(error, name)  # ``__getattr__`` would hide that this fails
     try:
         return getattr(error, name)
-    except AttributeError:
-        if inspect.getattr_static(error, name, None) is None:
+    except AttributeError as failed:
+        # Python names the object and the attribute that was not there
+        if not declared and failed.obj is error and failed.name == name:
             return None
         raise
 
@@ -92,6 +100,8 @@ def cause(raised: BaseException) -> str | None:
         error = wrapped if isinstance(wrapped, BaseException) else raised
         code = _code(error)
         why = _explanation(code, error)
-    except Exception:  # an attribute or a text that raises when it is read
+    except KeyboardInterrupt:  # of the person at the terminal
+        raise
+    except BaseException:  # an attribute or a text that raises when it is read, whatever it raises
         return None
     return f"{code} ({why})" if why else code

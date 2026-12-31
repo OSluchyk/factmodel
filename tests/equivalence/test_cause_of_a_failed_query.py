@@ -16,6 +16,7 @@ from uuid import uuid4
 import duckdb
 import psycopg
 import pytest
+from sqlalchemy import make_url
 from typer.testing import CliRunner
 
 from factmodel.cli import app
@@ -202,7 +203,10 @@ def database(
         connection.execute(f"CREATE SCHEMA {schema}")
         connection.execute(f"SET search_path TO {schema}")
         _fill(connection)
-        url += ("&" if "?" in url else "?") + f"options=-csearch_path%3D{schema}"
+        address = make_url(url)
+        options = f"{address.query.get('options', '')} -csearch_path={schema}".strip()
+        address = address.update_query_dict({"options": options})
+        url = address.render_as_string(hide_password=False)
     yield engine, url
     if engine == POSTGRES:
         assert PG_DSN is not None
@@ -303,6 +307,43 @@ class Fallback(Made354):
         raise AttributeError(name)
 
 
+class Computes(Made354):
+    """An error that works an attribute out when it is asked for, and fails at it."""
+
+    def __getattr__(self, name: str) -> Any:
+        if name == "sqlstate":
+            return object.__getattribute__(self, "diag").sqlstate
+        raise AttributeError(name)
+
+
+class Hides(Made354):
+    """An error that has None for each attribute that it cannot give."""
+
+    def __getattr__(self, name: str) -> Any:
+        return None
+
+
+class Refuses(Made354):
+    """An error that has the attribute and does not give it."""
+
+    sqlstate = None
+
+    def __getattribute__(self, name: str) -> Any:
+        if name == "sqlstate":
+            raise AttributeError(name)
+        return super().__getattribute__(name)
+
+
+class Slot(Made354):
+    __slots__ = ("sqlstate",)
+
+
+class Exits(Made354):
+    @property
+    def sqlstate(self) -> str:
+        raise SystemExit(3)
+
+
 class TextRaises(Made354):
     def __str__(self) -> str:
         raise UnicodeError("secret-7")
@@ -370,6 +411,9 @@ def detail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Detail:
         # an attribute that is not there is no failure, nor is one that a class declares as None
         (Fallback(), "Fallback"),
         (Fallback(sqlite_errorname="SQLITE_BUSY"), "SQLITE_BUSY"),
+        (Computes(sqlstate="22012"), "SQLSTATE 22012 (a division by zero)"),
+        (Hides(sqlite_errorname="SQLITE_BUSY"), "SQLITE_BUSY"),
+        (Slot(sqlstate="22012"), "SQLSTATE 22012 (a division by zero)"),
         (type("Declared", (Made354,), {"sqlstate": None, "orig": None})(), "Declared"),
         # an attribute after the one that gives the code is not read
         (_unreadable("sqlite_errorname", sqlstate="22012"), "SQLSTATE 22012 (a division by zero)"),
@@ -403,6 +447,11 @@ def test_only_a_code_of_the_right_form_is_given(
         _unreadable("orig", sqlstate="22012"),
         Made354(orig=_unreadable("sqlstate"), sqlstate="22012"),
         _unreadable("sqlstate", Fallback),
+        _unreadable("sqlstate", Hides, sqlite_errorname="SQLITE_CANTOPEN"),
+        Computes(sqlite_errorname="SQLITE_CANTOPEN"),
+        Refuses(sqlite_errorname="SQLITE_CANTOPEN"),
+        Slot(sqlite_errorname="SQLITE_CANTOPEN"),
+        Exits(),
     ],
     ids=[
         "state raises",
@@ -414,6 +463,11 @@ def test_only_a_code_of_the_right_form_is_given(
         "orig beside a state",
         "state of orig",
         "state of a class with a fallback",
+        "state that a fallback hides",
+        "state that is worked out",
+        "state that is refused",
+        "state with no value",
+        "state that exits",
     ],
 )
 def test_an_error_that_cannot_be_read_leaves_the_detail_without_a_cause(

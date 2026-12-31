@@ -11,6 +11,7 @@ import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import duckdb
 import psycopg
@@ -174,7 +175,6 @@ def _run(root: Path, url: str, engine: str) -> harness.RunResult:
 
 
 def _fill(connection: Any) -> None:
-    connection.execute("DROP TABLE IF EXISTS cause_t")
     connection.execute("CREATE TABLE cause_t (k INTEGER, a INTEGER, f REAL, t VARCHAR(20))")
     connection.execute("INSERT INTO cause_t VALUES (1, 1, 2.25, 'secret-7'), (2, 0, 1.75, '12')")
     connection.commit()
@@ -191,18 +191,23 @@ def database(
         pytest.skip("FACT_PG_DSN is not set")
     monkeypatch.chdir(tmp_path)
     url, _ = empty_database(engine, tmp_path)
+    schema = f"cause_{uuid4().hex}"  # so no table of the database is replaced
     if engine == SQLITE:
         _fill(sqlite3.connect(tmp_path / f"empty.{engine}"))
     elif engine == DUCKDB:
         _fill(duckdb.connect(str(tmp_path / f"empty.{engine}")))
     else:
         assert PG_DSN is not None
-        _fill(psycopg.connect(PG_DSN))
+        connection = psycopg.connect(PG_DSN)
+        connection.execute(f"CREATE SCHEMA {schema}")
+        connection.execute(f"SET search_path TO {schema}")
+        _fill(connection)
+        url += ("&" if "?" in url else "?") + f"options=-csearch_path%3D{schema}"
     yield engine, url
     if engine == POSTGRES:
         assert PG_DSN is not None
         with psycopg.connect(PG_DSN) as connection:
-            connection.execute("DROP TABLE cause_t")
+            connection.execute(f"DROP SCHEMA {schema} CASCADE")
 
 
 def _side(name: str) -> str:
@@ -217,7 +222,6 @@ def _holds_no_secret(result: harness.RunResult) -> None:
     assert not [s for s in SECRETS if s in text]
 
 
-@pytest.mark.xdist_group("cause_t")
 @pytest.mark.parametrize("database", ENGINES, indirect=True)
 def test_each_failed_query_names_its_cause(
     database: tuple[str, str], tmp_path: Path, capfd: pytest.CaptureFixture[str]
@@ -280,6 +284,23 @@ class StateRaises(Made354):
     @property
     def sqlstate(self) -> str:
         raise RuntimeError("secret-7")
+
+
+def _unreadable(name: str, base: type = Made354, **others: Any) -> BaseException:
+    """An error with an attribute that is declared and reads one that is not there."""
+
+    def read(self: Any) -> Any:
+        return self.diag.value
+
+    error: BaseException = type(base.__name__, (base,), {name: property(read)})(**others)
+    return error
+
+
+class Fallback(Made354):
+    """An error that is asked for each attribute it does not hold, and has none."""
+
+    def __getattr__(self, name: str) -> Any:
+        raise AttributeError(name)
 
 
 class TextRaises(Made354):
@@ -346,6 +367,12 @@ def detail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Detail:
         (_named("S\u00fcd"), "error"),
         (_named("7x"), "error"),
         (Outer.Inner(), "Inner"),
+        # an attribute that is not there is no failure, nor is one that a class declares as None
+        (Fallback(), "Fallback"),
+        (Fallback(sqlite_errorname="SQLITE_BUSY"), "SQLITE_BUSY"),
+        (type("Declared", (Made354,), {"sqlstate": None, "orig": None})(), "Declared"),
+        # an attribute after the one that gives the code is not read
+        (_unreadable("sqlite_errorname", sqlstate="22012"), "SQLSTATE 22012 (a division by zero)"),
         (Made354(orig=None), "Made354"),
         (Made354(orig="secret-7"), "Made354"),
         (Made354(orig=Made354(sqlstate="22012")), "SQLSTATE 22012 (a division by zero)"),
@@ -364,7 +391,31 @@ def test_only_a_code_of_the_right_form_is_given(
     assert detail(error) == f"consumer query failed: {code}"
 
 
-@pytest.mark.parametrize("error", [StateRaises(), TextRaises(sqlite_errorname="SQLITE_ERROR")])
+@pytest.mark.parametrize(
+    "error",
+    [
+        StateRaises(),
+        TextRaises(sqlite_errorname="SQLITE_ERROR"),
+        _unreadable("sqlstate"),
+        _unreadable("sqlstate", sqlite_errorname="SQLITE_CANTOPEN"),
+        _unreadable("sqlite_errorname", type("BinderException", (Made354,), {})),
+        _unreadable("sqlite_errorname", sqlstate="ab123"),
+        _unreadable("orig", sqlstate="22012"),
+        Made354(orig=_unreadable("sqlstate"), sqlstate="22012"),
+        _unreadable("sqlstate", Fallback),
+    ],
+    ids=[
+        "state raises",
+        "text raises",
+        "state",
+        "state beside a name of sqlite",
+        "name of sqlite beside a class of the table",
+        "name of sqlite after a state of another form",
+        "orig beside a state",
+        "state of orig",
+        "state of a class with a fallback",
+    ],
+)
 def test_an_error_that_cannot_be_read_leaves_the_detail_without_a_cause(
     error: BaseException, detail: Detail
 ) -> None:

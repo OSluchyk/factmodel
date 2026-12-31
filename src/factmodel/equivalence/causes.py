@@ -3,6 +3,7 @@ explanation of our own (spec/VOCABULARY.md, section 9). The text of an engine ca
 a table, and that of a driver an address, so no part of either is ever given. A SQLSTATE
 is given as it is, also one that a function of the database chose."""
 
+import inspect
 import re
 
 SQLSTATE = re.compile(r"[0-9A-Z]{5}")
@@ -52,11 +53,22 @@ def _whole(form: re.Pattern[str], value: object) -> str | None:
     return found[0] if found else None
 
 
+def _attribute(error: BaseException, name: str) -> object:
+    """The attribute, or None when the error has none of this name. Raises when the error has it
+    and it cannot be read, also when reading it ends in an ``AttributeError``."""
+    try:
+        return getattr(error, name)
+    except AttributeError:
+        if inspect.getattr_static(error, name, None) is None:
+            return None
+        raise
+
+
 def _code(error: BaseException) -> str:
-    if state := _whole(SQLSTATE, getattr(error, "sqlstate", None)):
+    if state := _whole(SQLSTATE, _attribute(error, "sqlstate")):
         return f"SQLSTATE {state}"
     return (
-        _whole(SQLITE_NAME, getattr(error, "sqlite_errorname", None))
+        _whole(SQLITE_NAME, _attribute(error, "sqlite_errorname"))
         or _whole(CLASS_NAME, type(error).__name__)
         or "error"
     )
@@ -76,7 +88,7 @@ def cause(raised: BaseException) -> str | None:
     """``<code>`` or ``<code> (<explanation>)`` of the error that SQLAlchemy keeps in ``orig``,
     or of the raised error when it wraps none. None when the error cannot be read."""
     try:
-        wrapped = getattr(raised, "orig", None)
+        wrapped = _attribute(raised, "orig")
         error = wrapped if isinstance(wrapped, BaseException) else raised
         code = _code(error)
         why = _explanation(code, error)

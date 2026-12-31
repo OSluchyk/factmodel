@@ -145,6 +145,8 @@ def _expression_queries(
 # DuckDB binds these tighter than ``||``; it has no ``^`` and gets the function XOR
 _BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift)
 _BITS = (*_BITWISE, exp.BitwiseXor)
+# functions that PostgreSQL or DuckDB writes as an operator between its two arguments
+_WRITTEN_BETWEEN = (exp.RegexpLike, exp.RegexpILike, exp.JSONExtract, exp.JSONExtractScalar)
 
 
 def _is_concat(node: exp.Expr | None) -> bool:
@@ -167,8 +169,8 @@ def _outer(node: exp.Expr) -> exp.Expr:
 
 
 def _compares(node: exp.Expr | None) -> bool:
-    """A comparison or a logical operation: each binds looser than ``||`` in every engine.
-    ``REGEXP_LIKE`` is none: PostgreSQL writes it as ``~``, which does not."""
+    """A comparison or a logical operation: PostgreSQL and DuckDB bind each looser than ``||``.
+    ``REGEXP_LIKE`` is none: PostgreSQL writes it as ``~``, which it does not."""
     if isinstance(node, exp.Predicate):
         return not isinstance(node, exp.Func)
     return isinstance(node, exp.Connector | exp.Not)
@@ -183,16 +185,20 @@ def _is_first(node: exp.Expr) -> bool:
 
 
 def _follows(node: exp.Expr) -> bool:
-    """Whether an operand or a sign stands before the node in the text, with no parenthesis,
-    comma or comparison between them."""
-    parent = _outer(node).parent
-    if isinstance(parent, exp.Neg | exp.BitwiseNot):
-        return True
-    if parent is None or _compares(parent):
-        return False
-    if not (_is_text_join(parent) or isinstance(parent, exp.Binary)):
-        return False
-    return not _is_first(node) or _follows(parent)
+    """Whether the text join or the operator that the node stands in, or one around it, has an
+    operand or a sign before it, with no parenthesis, comma or comparison between them."""
+    while True:
+        parent = _outer(node).parent
+        if isinstance(parent, exp.Neg | exp.BitwiseNot):
+            return True
+        if parent is None or _compares(parent):
+            return False
+        between = isinstance(parent, exp.Binary) and not isinstance(parent, exp.Func)
+        if not (between or _is_text_join(parent) or isinstance(parent, _WRITTEN_BETWEEN)):
+            return False
+        if not _is_first(node):
+            return True
+        node = parent
 
 
 @lru_cache
@@ -211,10 +217,10 @@ def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
       binds them tighter than ``||`` and takes the text join apart.
 
     What an engine writes as an operator is not known here, so in such a query a text join has
-    parentheses in every operator and function, needed or not. Any other query is returned as it
-    is, so its text and its fingerprint stay, also where its text has another reading
-    (``n + CONCAT(a, b)``). A text already in the dialect of the engine (a current-row rule)
-    must not come here: its order is the engine's.
+    parentheses in every operator and function, and an operation in every text join, needed or
+    not. Any other query is returned as it is, so its text and its fingerprint stay, also where
+    its text has another reading (``n + CONCAT(a, b)``). A text already in the dialect of the
+    engine (a current-row rule) must not come here: its order is the engine's.
     """
     if not _writes_concat_as_operator(dialect):
         return query
@@ -226,14 +232,13 @@ def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
         return _is_text_join(node) and isinstance(parent, _BITWISE) and _is_first(node)
 
     def takes_parentheses(node: exp.Expr) -> bool:
-        parent = _outer(node).parent
-        if isinstance(node, exp.Paren) or parent is None or _compares(node):
-            return False
-        if _outer(node) is not node:  # CONCAT(n + 1) is written as n + 1
-            return _is_text_join(node) or isinstance(node, exp.Binary | exp.Unary)
-        if _is_text_join(parent):
-            return isinstance(node, _BITS) or (_is_text_join(node) and not _is_first(node))
-        if _compares(parent) or isinstance(parent, exp.Paren):
+        outer = _outer(node)
+        parent = outer.parent
+        if outer is not node or _is_text_join(parent):  # CONCAT(n + 1) is written as n + 1
+            if _is_text_join(node):
+                return outer is not node or not _is_first(node)
+            return isinstance(node, exp.Binary | exp.Predicate | exp.Not)
+        if parent is None or _compares(parent) or isinstance(parent, exp.Paren):
             return False
         operator = exp.Func | exp.Binary | exp.Unary | exp.Bracket | exp.AtTimeZone
         return _is_text_join(node) and isinstance(parent, operator)

@@ -49,6 +49,9 @@ OPERAND = {
     "first of || in a concat": "CONCAT(item.a, item.n & 3 || item.a) = target.c",
     "concat of one argument": "item.a || CONCAT(item.n & 3) = target.c",
     "right of the equality": "target.c = CONCAT(item.a, item.n & 3)",
+    "concats of one argument in each other": "item.a || CONCAT(CONCAT(item.n & 3)) = target.c",
+    "beside a function written as an operator": "CONCAT(item.a, item.n & 3,"
+    " REGEXP_LIKE(item.a, 'A')) = CONCAT(target.c, REGEXP_LIKE(item.a, 'A'))",
     "number before a concat": "item.n || CONCAT(item.n & 3, item.a) = CONCAT('2', target.c)",
     "in a regular expression": "REGEXP_LIKE(target.c, CONCAT('^', item.a, item.n & 3, '$'))",
     "first in a regular expression": "REGEXP_LIKE(target.c, CONCAT(item.n & 3, item.a, '$'))",
@@ -56,6 +59,11 @@ OPERAND = {
     " = target.c",
     "beside a range": "CONCAT(item.a, item.n & 3) = target.c AND item.m >= target.id",
     "on the target side": "CONCAT(target.c, target.id & 3) = CONCAT(item.a, item.n)",
+}
+FROM_THE_SOURCE = {
+    "beside a range",
+    "in a regular expression",
+    "beside a function written as an operator",
 }
 # a bitwise operator stands after a text join: a text has no bitwise value, so the engine
 # refuses the join, as it does the one with the parentheses written
@@ -93,6 +101,10 @@ AFTER = {
         "CONCAT(item.a, item.n & 3, item.m & item.a || item.n) = target.c",
         "item.a || (item.n & 3) || ((item.m & item.a) || item.n) = target.c",
     ),
+    "under a bitwise not": (
+        "~CONCAT(item.n & 3, item.n) = target.id",
+        "~((item.n & 3) || item.n) = target.id",
+    ),
     "in a date function": (
         "DATE_ADD(CONCAT(item.a, item.n & 3), INTERVAL 1 DAY) = target.c",
         "DATE_ADD((item.a || (item.n & 3)), INTERVAL 1 DAY) = target.c",
@@ -123,6 +135,11 @@ KEPT: dict[str, tuple[str, str, dict[str, int] | None]] = {
     "first argument": (
         "CONCAT(item.n & 3, item.a) = target.c",
         '"s"."n" & 3 || "s"."a" = "t"."c"',
+        ONE,
+    ),
+    "first argument on the right of the equality": (
+        "target.c = CONCAT(item.n & 3, item.a)",
+        '"t"."c" = "s"."n" & 3 || "s"."a"',
         ONE,
     ),
     "operand in parentheses": (
@@ -255,7 +272,7 @@ def test_a_bitwise_operand_of_a_text_join_is_one_operand(
     engine: tuple[str, Run], case: str, stored: str
 ) -> None:
     match, fan = ONE, KEYS
-    if case in ("beside a range", "in a regular expression"):
+    if case in FROM_THE_SOURCE:
         fan = FROM_SOURCE
     elif case == "first in a regular expression":  # 2A$ is in 2A and in A2A
         match = {**ONE, "orphans_right": 10}
@@ -402,6 +419,22 @@ def test_a_rollup_reads_its_measure_the_same_way(engine: tuple[str, Run], stored
     got = _counted(engine, Probe.model_validate(doc))
     assert isinstance(got, dict)
     assert (got["parents_compared"], got["exact"], got["beyond"]) == (1, 1, 0)
+
+
+def test_a_first_argument_behind_a_comma_keeps_its_text() -> None:
+    join = "REGEXP_FULL_MATCH(target.c, CONCAT(item.n & 3, item.a))"
+    assert '("t"."c", "s"."n" & 3 || "s"."a")' in _probes(join, "duckdb")[MATCH].sql
+
+
+def test_a_long_chain_is_read() -> None:
+    join = "item.n & 3 || " + " || ".join(["item.a"] * 1500) + " = target.c"
+    assert '"s"."n" & 3 || "s"."a" || "s"."a"' in _probes(join, "postgres")[MATCH].sql
+
+
+def test_a_text_join_with_a_time_zone_is_one_operand() -> None:
+    join = "CONCAT(item.a, item.n & 3) AT TIME ZONE 'UTC' = target.c"
+    text = """("s"."a" || ("s"."n" & 3)) AT TIME ZONE 'UTC'"""
+    assert text in _probes(join, "postgres")[MATCH].sql
 
 
 @pytest.mark.parametrize("stored", STORED)

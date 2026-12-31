@@ -10,6 +10,7 @@ import copy
 import os
 import re
 from collections.abc import Callable, Sequence
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -256,49 +257,63 @@ def test_single_precision_stays_as_the_layer_has_it(tmp_path: Path, text: str, e
     assert compare.same_rows(rows, of_the_layer(f"SELECT {P} FROM {lines} WHERE {predicate}"))
 
 
-# The texts of the page for a REAL divided by a UHUGEINT on DuckDB (#349), so that none gets lost.
 PAGE = Path(__file__).parents[2] / "docs/exporters/round-trip-notes.md"
-WIDE = [
-    "FLOOR(price / quantity * 100)",
-    "FLOOR(CAST(price AS DOUBLE) / quantity * 100)",
-    "FLOOR(CAST(price AS DECIMAL(18, 4)) / quantity * 100)",
-    "FLOOR(CAST(price AS DECIMAL(18, 4)) / CAST(quantity AS DECIMAL(18, 4)) * 100)",
-    "FLOOR(CAST(CAST(price AS DOUBLE) / quantity AS DECIMAL(38, 10)) * 100)",
-    "FLOOR(CAST(price AS DOUBLE) / quantity * 100 + 1e-9)",
-]
+
+
+def _wide(root: Path, text: str, price: str, quantity: str, limit: str = "28.5") -> list[Any]:
+    """The number of a text of the page in the layer and in the export, each with whether a
+    filter over the limit keeps the row, for a REAL and a UHUGEINT on DuckDB."""
+    text = re.sub(r"\bprice\b", P, re.sub(r"\bquantity\b", Q, text))
+    doc = _file(_model(root, f"{text} > {limit}", [("wide", "sum", text)]))
+    kept = re.sub(r"{{ Dimension\('\w+__(\w+)'\) }}", r"\1", _metrics(doc)["wide"]["filter"])
+    columns = f"CAST({price} AS REAL) AS UnitPrice, CAST({quantity} AS UHUGEINT) AS Quantity"
+    rows = f"FROM (SELECT {columns}) AS invoice_line"
+    layer = f"SELECT SUM({text}), COUNT(CASE WHEN {text} > {limit} THEN 1 END) {rows}"
+    export = f"SELECT {_measures(doc)['wide']}, COUNT(CASE WHEN {kept} THEN 1 END) {rows}"
+    layer = compare.render(compare.bind(layer, {}), "duckdb")
+    return [*_run("duckdb", layer), *_run("duckdb", export)]
 
 
 def test_the_page_states_the_numbers_of_a_real_by_a_uhugeint(tmp_path: Path) -> None:
+    # every number and every form of the section is read from the page (#349)
     page = PAGE.read_text(encoding="utf-8")
     section = page.split("### A REAL divided by a UHUGEINT on DuckDB\n")[1].split("\n## ")[0]
-    stated = re.findall(r"^\| `(.+)` \| (\d+) \| (\d+) \|$", section, re.MULTILINE)
-    assert [text for text, _, _ in stated] == WIDE
+    row = r"^\| ([\d.]+) \| (\d+) \| `(.+)` \| (\d+) \| (\d+) \| (\d+) \|$"
+    stated = re.findall(row, section, re.MULTILINE)
+    assert len(stated) == section.count("\n| ") - 2  # all but the head and its line
+    numbers = {}
+    for at, (price, quantity, text, exact, layer, export) in enumerate(stated):
+        assert int(exact) == Decimal(price) * 100 // int(quantity), text
+        found = _wide(tmp_path / str(at), text, price, quantity)
+        assert [value for value, _ in found] == [int(layer), int(export)], (price, quantity, text)
+        numbers[price, quantity, text] = found
 
-    def lines(price: int, quantity: int) -> str:
-        columns = f"CAST({price} AS REAL) AS UnitPrice, CAST({quantity} AS UHUGEINT) AS Quantity"
-        return f"(SELECT {columns}) AS invoice_line"
-
-    def both(name: str, text: str, rows: str) -> tuple[float, float, bool, bool]:
-        """The number in the layer and in the export, and whether the filter keeps the row."""
-        text = text.replace("price", P).replace("quantity", Q)
-        doc = _file(_model(tmp_path / name, f"{text} > 28.5", [("wide", "sum", text)]))
-        kept = re.sub(r"{{ Dimension\('\w+__(\w+)'\) }}", r"\1", _metrics(doc)["wide"]["filter"])
-        layer = f"SELECT SUM({text}), COUNT(*) FILTER (WHERE {text} > 28.5) FROM {rows}"
-        export = f"SELECT {_measures(doc)['wide']}, COUNT(*) FILTER (WHERE {kept}) FROM {rows}"
-        ((value, keeps),) = _run("duckdb", compare.render(compare.bind(layer, {}), "duckdb"))
-        ((exported, exports),) = _run("duckdb", export)
-        return float(value), float(exported), keeps == 1, exports == 1
-
-    for at, (text, layer, export) in enumerate(stated):
-        found = both(str(at), text, lines(29, 100))
-        assert found == (int(layer), int(export), int(layer) > 28.5, int(export) > 28.5), text
-
-    ((price, quantity, text, value, exact),) = re.findall(
-        r"for (\d+) and (\d+), `(.+)` is (\d+), not (\d+)", section
+    ((text, limit, price, quantity),) = re.findall(
+        r"filter `(.+) > ([\d.]+)` keeps the row of (\d+) and (\d+) in the layer and drops it in "
+        r"the export",
+        section,
     )
-    assert int(exact) == int(price) * 100 // int(quantity)
-    found = both("elsewhere", text, lines(int(price), int(quantity)))
-    assert found[:2] == (int(value), int(value))
+    found = _wide(tmp_path / "filter", text, price, quantity, limit)
+    assert [kept for _, kept in found] == [1, 0]
+    assert (price, quantity, text) in numbers
+
+    (same,) = re.findall(r"one number on both sides\*\*, write `(.+?)` in the layer", section)
+    ((price, quantity, value),) = re.findall(r"For (\d+) and (\d+) both then give (\d+)", section)
+    found = _wide(tmp_path / "same", text.replace("price / quantity", same), price, quantity, limit)
+    assert found == [(int(value), 0), (int(value), 0)]
+
+    (safe,) = re.findall(r"and the quotient too: `(.+?)`\. ", section)
+    (at_cents,) = re.findall(r"a price such as ([\d.]+) has as a `REAL`", section)
+    for price, quantity in (("29", "100"), (at_cents, "1")):
+        assert numbers[price, quantity, f"FLOOR({safe} * 100)"] == [(29, 1), (29, 1)]
+    as_double = safe.replace("DECIMAL(18, 4)", "DOUBLE")
+    assert numbers[at_cents, "1", f"FLOOR({as_double} * 100)"] == [(28, 0), (28, 0)]
+    (zero,) = re.findall(r"A quantity of (\d+) stops this form with an error", section)
+    with pytest.raises(duckdb.ConversionException):
+        _wide(tmp_path / "zero", safe, "29", zero)
+    (divisor,) = re.findall(r"with `(.+?)` the result is NULL", section)
+    guarded = safe.replace("quantity", divisor)
+    assert _wide(tmp_path / "null", guarded, "29", zero) == [(None, 0), (None, 0)]
 
 
 ONE_AND = "(SIGN(1) * {})".format

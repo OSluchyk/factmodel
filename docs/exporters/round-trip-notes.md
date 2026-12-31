@@ -32,25 +32,27 @@ Pinned to dbt-core 1.12.6 with dbt-duckdb 1.11.1 (dev dependencies). The tests r
 
 ### A REAL divided by a UHUGEINT on DuckDB
 
-**A filter can lose a row here, or keep one too many, with no error and no note in `EXPORT_NOTES.md`.** On DuckDB, for a `REAL` (`FLOAT`) divided by a `UHUGEINT`, the export divides in double precision and the layer in single precision. A result that is rounded or compared at a boundary can then differ. There is no note because a layer declares no type of a field, and the export looks for none when it writes a division.
+**A filter can lose a row here, or keep one too many, with no error and no note in `EXPORT_NOTES.md`.** On DuckDB, for a `REAL` (`FLOAT`) divided by a `UHUGEINT`, the export divides in double precision and the layer in single precision, unless the layer casts a side of the division to a type with a fraction. A result that is rounded or compared at a boundary can then differ. There is no note because a layer declares no type of a field, and the export looks for none when it writes a division.
 
-With a `price` of 29 as `REAL` and a `quantity` of 100 as `UHUGEINT`:
+What DuckDB gives for a `price` that is a `REAL` and a `quantity` that is a `UHUGEINT`:
 
-| Text in the layer | Layer | Export |
-| --- | --- | --- |
-| `FLOOR(price / quantity * 100)` | 29 | 28 |
-| `FLOOR(CAST(price AS DOUBLE) / quantity * 100)` | 28 | 28 |
-| `FLOOR(CAST(price AS DECIMAL(18, 4)) / quantity * 100)` | 28 | 28 |
-| `FLOOR(CAST(price AS DECIMAL(18, 4)) / CAST(quantity AS DECIMAL(18, 4)) * 100)` | 28 | 28 |
-| `FLOOR(CAST(CAST(price AS DOUBLE) / quantity AS DECIMAL(38, 10)) * 100)` | 29 | 29 |
-| `FLOOR(CAST(price AS DOUBLE) / quantity * 100 + 1e-9)` | 29 | 29 |
+| Price | Quantity | Text in the layer | Exact | Layer | Export |
+| --- | --- | --- | --- | --- | --- |
+| 29 | 100 | `FLOOR(price / quantity * 100)` | 29 | 29 | 28 |
+| 29 | 100 | `FLOOR(CAST(price AS DOUBLE) / quantity * 100)` | 29 | 28 | 28 |
+| 29 | 100 | `FLOOR(CAST(price AS DECIMAL(18, 4)) / quantity * 100)` | 29 | 28 | 28 |
+| 29 | 100 | `FLOOR(CAST(price AS DECIMAL(18, 4)) / CAST(quantity AS DECIMAL(18, 4)) * 100)` | 29 | 28 | 28 |
+| 21 | 5 | `FLOOR(price / CAST(quantity AS DECIMAL(18, 4)) * 100)` | 420 | 419 | 419 |
+| 29 | 100 | `FLOOR(CAST(CAST(price AS DECIMAL(18, 4)) / quantity AS DECIMAL(38, 10)) * 100)` | 29 | 29 | 29 |
+| 0.29 | 1 | `FLOOR(CAST(CAST(price AS DECIMAL(18, 4)) / quantity AS DECIMAL(38, 10)) * 100)` | 29 | 29 | 29 |
+| 0.29 | 1 | `FLOOR(CAST(CAST(price AS DOUBLE) / quantity AS DECIMAL(38, 10)) * 100)` | 29 | 28 | 28 |
 
-So the filter `FLOOR(price / quantity * 100) > 28.5` keeps this row in the layer and drops it in the export.
+So the filter `FLOOR(price / quantity * 100) > 28.5` keeps the row of 29 and 100 in the layer and drops it in the export.
 
 - **To get one number on both sides**, write `CAST(price AS DOUBLE) / quantity` in the layer. The export keeps that text.
-- **The cast makes both sides the same, not more exact.** Both now give 28, so the filter drops the row in the layer too.
-- **A cast of a side of the division to a decimal type is not enough.** With `price` or both sides cast, DuckDB still divides in double precision. With `quantity` alone cast, it divides in single precision, which gives 29 here and is wrong elsewhere: for 21 and 5, `FLOOR(price / CAST(quantity AS DECIMAL(18, 4)) * 100)` is 419, not 420.
-- **For a comparison at a boundary**, cast the quotient to a decimal type, `CAST(CAST(price AS DOUBLE) / quantity AS DECIMAL(38, 10))`, or add a tolerance, as in the last two rows. Keep the inner cast to `DOUBLE`. Both forms take a number just under the boundary for one on it, so choose the digits or the tolerance to fit the size of your numbers.
+- **That cast makes layer and export the same, and no safer at a boundary.** For 29 and 100 both then give 28, so the filter drops the row in the layer too.
+- **A cast of the price, the quantity or both to a decimal type is not enough either.** DuckDB still divides in double precision, or in single precision where only the quantity is cast.
+- **For a comparison at a boundary**, cast the price to a decimal type and the quotient too: `CAST(CAST(price AS DECIMAL(18, 4)) / quantity AS DECIMAL(38, 10))`. Choose digits that hold your prices and quotients. A `DOUBLE` in place of the inner decimal type keeps the error that a price such as 0.29 has as a `REAL`. A quantity of 0 stops this form with an error; with `NULLIF(quantity, 0)` the result is NULL.
 
 ## Apache Ossie (formerly Open Semantic Interchange)
 

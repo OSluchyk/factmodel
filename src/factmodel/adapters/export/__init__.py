@@ -42,7 +42,8 @@ names every primary key ``PRIMARY``. So the ``mysql`` query of ``REFERENTIAL_CON
 for ``referenced_table_name`` too. A row that names its target table there is read by it, for every
 engine but BigQuery, whose flavour does not read that view: the target columns are those of the
 constraint of that name on that table, compared by its exact name. A unique key and a foreign key
-of one name on one table are not told apart.
+of one name on one table are not told apart. Beside such a row, one of the same foreign key name
+and target key that names no table is not a second target.
 
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
@@ -241,7 +242,7 @@ def standard_fields(columns: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _schema(row: dict[str, Any], *keys: str) -> str | None:
-    """The schema, the catalog or the target table a row names under the first of ``keys`` it
+    """The schema, the catalog or the table a row names under the first of ``keys`` it
     holds; None when an export has no such column."""
     return next((str(row[k]) for k in keys if row.get(k) not in (None, "")), None)
 
@@ -281,10 +282,6 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
             found = named[0] if len(named) == 1 else None
         return found or []
 
-    def only_table(schema: str | None, name: str | None) -> str | None:
-        found = {str(u["table_name"]) for u in columns(schema, name)}
-        return found.pop() if len(found) == 1 else None
-
     # A foreign key name may repeat on two tables of a schema; the read does not tell which
     # table each row belongs to, so a name with two targets resolves to neither.
     targets: dict[tuple[str | None, str], set[Target]] = {}
@@ -297,9 +294,9 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
         targets.setdefault((where, str(r["constraint_name"])), set()).add(unique)
         targets.setdefault((None, str(r["constraint_name"])), set()).add(unique)
     for k, v in targets.items():
-        if len(v) > 1 and any(table is not None for _, _, table in v):
-            # a row that names no table means the one table with a key of that name, if it is one
-            targets[k] = {(s, n, t if t is not None else only_table(s, n)) for s, n, t in v}
+        # a row that names no table says nothing against one with the same target key that does
+        named = {(s, n) for s, n, t in v if t is not None}
+        targets[k] = {(s, n, t) for s, n, t in v if t is not None or (s, n) not in named}
     referential = {k: next(iter(v)) for k, v in targets.items() if len(v) == 1}
     two = {k for k, v in targets.items() if len(v) > 1}
     out = []
@@ -325,7 +322,7 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
             key = referential.get((schema, name)) or referential.get((None, name))
             target = columns(key[0], key[1]) if key else []
             if key and key[2] is not None:
-                target = [u for u in target if str(u["table_name"]) == key[2]]
+                target = [u for u in target if _schema(u, "table_name") == key[2]]
             if not target:
                 continue
             positions = [_int(u.get("position_in_unique_constraint")) for u in cols]

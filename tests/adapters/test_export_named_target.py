@@ -157,16 +157,48 @@ def test_one_name_with_two_named_tables_is_held_by_neither(tmp_path: Path) -> No
     assert _read(_write(tmp_path, _rows(TWO, references))) == ([], ["a.fk", "b.fk"])
 
 
-def test_a_row_without_the_table_beside_one_that_names_it(tmp_path: Path) -> None:
+@pytest.mark.parametrize("empty", ["", None])
+@pytest.mark.parametrize("first", ["p", "q"])
+def test_a_row_without_the_table_is_no_second_target(
+    tmp_path: Path, empty: str | None, first: str
+) -> None:
     references: list[Reference] = [
         ("fk", "shop", "PRIMARY", "p"),
-        ("fk", "shop", "PRIMARY", ""),
+        ("fk", "shop", "PRIMARY", empty),
     ]
-    # two tables have a key of that name: the second row can mean either
-    assert _read(_write(tmp_path, _rows(TWO, references))) == ([], ["a.fk", "b.fk"])
-    one = {name: keys for name, keys in TWO.items() if name != "q"}
+    # one foreign key with a row of an old export and one of a new export
+    rows = _rows({k: OPQ[k] for k in (first, *(OPQ.keys() - {first}))}, references)
+    assert _read(_write(tmp_path, rows)) == TO_P
+    rows["REFERENTIAL_CONSTRAINTS"].reverse()
+    assert _read(_write(tmp_path, rows)) == TO_P
+    # two tables with a foreign key of that name
     held = ["a.fk ['p_id'] -> p ['id']", "b.fk ['q_id'] -> p ['id']"]
-    assert _read(_write(tmp_path, _rows(one, references))) == (held, [])
+    assert _read(_write(tmp_path, _rows(TWO, references))) == (held, [])
+
+
+def test_a_row_without_the_table_and_another_target_key_is_a_second_target(
+    tmp_path: Path,
+) -> None:
+    references: list[Reference] = [("fk", "shop", "PRIMARY", "p"), ("fk", "shop", "uq", "")]
+    tables: Tables = {**OPQ, "q": [("uq", UQ, ["z"])]}
+    assert _read(_write(tmp_path, _rows(tables, references))) == LOST
+
+
+@pytest.mark.parametrize("table", ["p", "None"])
+@pytest.mark.parametrize("extra", [False, True])
+@pytest.mark.parametrize("cut", ["no column", None, ""])
+def test_a_key_row_without_its_table_does_not_stop_the_read(
+    tmp_path: Path, table: str, extra: bool, cut: str | None
+) -> None:
+    tables: Tables = {table: [("PRIMARY", PK, ["id"])], "o": [("fk", FK, ["p_id"])]}
+    references: list[Reference] = [("fk", "shop", "PRIMARY", table)]
+    rows = _rows(tables, references + [("fk", "shop", "PRIMARY", "")] * extra)
+    rows["TABLE_CONSTRAINTS"] = [r for r in rows["TABLE_CONSTRAINTS"] if r["CONSTRAINT_TYPE"] == FK]
+    row = {**rows["KEY_COLUMN_USAGE"][0], "COLUMN_NAME": "z", "TABLE_NAME": cut}
+    if cut == "no column":
+        del row["TABLE_NAME"]
+    rows["KEY_COLUMN_USAGE"].insert(0, row)
+    assert _read(_write(tmp_path, rows)) == ([f"o.fk ['p_id'] -> {table} ['id']"], [])
 
 
 @pytest.mark.parametrize("table", [None, "n"])
@@ -197,6 +229,7 @@ def test_the_mysql_query_asks_for_the_target_table(location: str | None) -> None
 
     mysql, generic = queries("mysql"), queries("generic")
     view = "-- REFERENTIAL_CONSTRAINTS"
+    assert "unique_constraint_name, referenced_table_name FROM" in mysql[view]
     asked = "unique_constraint_schema, unique_constraint_name"
     assert mysql.pop(view) == generic.pop(view).replace(asked, f"{asked}, referenced_table_name", 1)
     assert mysql == generic

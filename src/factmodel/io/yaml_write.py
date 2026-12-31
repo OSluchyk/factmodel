@@ -1,11 +1,17 @@
-"""The YAML emitter of the files that FactModel writes in lines of 80 columns."""
+"""How FactModel writes YAML: the emitter of the files it writes whole, in lines of 80 columns,
+and the reader and writer of a file that it changes in place."""
 
 import io
 import re
 import sys
 from typing import Any
 
+from ruamel.yaml import YAML
+from ruamel.yaml.constructor import RoundTripConstructor
 from ruamel.yaml.emitter import Emitter
+from ruamel.yaml.nodes import ScalarNode
+from ruamel.yaml.representer import RoundTripRepresenter
+from ruamel.yaml.scalarstring import PlainScalarString
 
 from factmodel.io.yaml_strict import YamlLoadError, loads
 
@@ -93,3 +99,46 @@ class ExportEmitter(TextEmitter):
             self.stream = target
         # the text has no space, so it stands whole at the end of what was written
         target.write(f"{written.removesuffix(text)}'{text}'")
+
+
+TIMESTAMP = "tag:yaml.org,2002:timestamp"
+
+
+class _AsWritten(PlainScalarString):
+    """A text without quotes that YAML takes for a date or a time, as the author wrote it."""
+
+
+class _KeepingConstructor(RoundTripConstructor):
+    def construct_as_written(self, node: ScalarNode) -> _AsWritten:
+        text: _AsWritten = _AsWritten(self.construct_scalar(node), anchor=node.anchor)
+        return text
+
+
+_KeepingConstructor.add_constructor(TIMESTAMP, _KeepingConstructor.construct_as_written)
+
+
+class _KeepingRepresenter(RoundTripRepresenter):
+    def represent_as_written(self, data: _AsWritten) -> ScalarNode:
+        """With the tag it was read with, so that it gets no quotes."""
+        node: ScalarNode = self.represent_scalar(
+            TIMESTAMP, str(data), anchor=data.yaml_anchor(any=True)
+        )
+        return node
+
+
+_KeepingRepresenter.add_representer(_AsWritten, _KeepingRepresenter.represent_as_written)
+
+
+def in_place(preserve_quotes: bool = False) -> YAML:
+    """The reader and writer of a file that a command changes in place; with ``preserve_quotes``
+    a text keeps its quotes.
+
+    A date is text here, as for the strict loader (issue #438). ruamel.yaml makes a date object of
+    it, which fails for a text such as 2001-99-99 and writes some times in other characters."""
+    yaml = YAML(typ="rt")
+    yaml.Constructor = _KeepingConstructor
+    yaml.Representer = _KeepingRepresenter
+    if preserve_quotes:
+        yaml.preserve_quotes = True
+    yaml.width = 4096  # keep the author's line breaks; never re-wrap text
+    return yaml

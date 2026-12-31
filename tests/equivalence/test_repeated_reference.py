@@ -1734,6 +1734,10 @@ PLAIN_FORM = {
             ">= SUBSTRING(UPPER('abc') FROM 1 FOR 1)",
             ">= CASE WHEN :p IS TRUE THEN 1 ELSE 0 END",
             "> SYSDATE",
+            ">= CONVERT(date, GETDATE())",
+            ">= TRUNC(CURRENT_DATE(), MONTH)",
+            ">= DATE_DIFF(day, '2024-01-01', CURRENT_DATE)",
+            "> pg_catalog.now()",
         ]
     },
     "a parameter in a nested query": (
@@ -1745,6 +1749,22 @@ PLAIN_FORM = {
         "WITH materialized AS (SELECT i.Total AS isnull, i.CustomerId AS nulls J) SELECT "
         "SUM(DISTINCT isnull) AS all FROM materialized",
     ),
+    "an alias that ends a CASE": (
+        SUM,
+        "SELECT MIN(i.InvoiceDate) AS start, MAX(i.InvoiceDate) AS end, SUM(DISTINCT i.Total) AS "
+        "value J ORDER BY end",
+    ),
+    "an alias that is a text": (
+        SUM,
+        "SELECT i.BillingCountry AS 'key', SUM(DISTINCT i.Total) AS value J GROUP BY key",
+    ),
+    "a star of a table by its schema": (
+        SUM,
+        "WITH x AS (SELECT main.invoice.* FROM main.invoice JOIN invoice_line ON "
+        "invoice_line.InvoiceId = main.invoice.InvoiceId) SELECT SUM(DISTINCT Total) AS value "
+        "FROM x",
+    ),
+    "a sum beside a value": (SUM, "SELECT SUM(DISTINCT i.Total) - (100 + 1) / 2 AS value J"),
     "an object with a parameter": (
         SUM,
         "SELECT JSON_OBJECT('a', :p, 'b', SUM(DISTINCT i.Total)) AS value J",
@@ -2039,6 +2059,20 @@ A_PART_NOT_LISTED = {
             "value FROM x WHERE '2024-01-01' <= DATE_TRUNC('week', day)",
             "WITH x (SELECT i.Total AS b J) SELECT SUM(DISTINCT b) AS value FROM x",
             "D J WHERE +TRUE",
+            "SELECT SUM(DISTINCT i.Total) - 100 = 0 AS value J",
+            "SELECT IF(SUM(DISTINCT i.Total) - 100 > 0, 'over', 'under') AS value J",
+            "SELECT NOT 1 * SUM(DISTINCT i.Total) AS value J",
+            "SELECT SUM(DISTINCT i.Total) + 1 BETWEEN 1 AND 2 AS value J",
+            "SELECT SUM(DISTINCT i.Total) * 1.0 || ' EUR' AS value J",
+            "SELECT SUM(DISTINCT i.Total) ISNULL J",
+            "D FROM invoice AS i, invoice_line AS l, track AS t WHERE l.InvoiceId = i.InvoiceId "
+            "AND l.TrackId = t.TrackId(+)",
+            "D J WHERE i.BillingCountry.upper() = 'A'",
+            "D J WHERE BillingCountry.upper() = 'A'",
+            "SELECT SUM(DISTINCT Total) AS value FROM invoice SEMI JOIN invoice_line USING "
+            "(InvoiceId)",
+            "SELECT SUM(DISTINCT Total) AS value FROM (SELECT * FROM invoice) ANTI JOIN "
+            "invoice_line USING (InvoiceId)",
             "D J WHERE i.InvoiceId IN (1,, 2)",
             "SELECT i.BillingCountry,, SUM(DISTINCT i.Total) AS value J",
             "D J GROUP BY i.BillingCountry, ORDER BY 1",
@@ -2099,7 +2133,7 @@ def test_a_statement_of_plain_form_is_judged(
 
 
 @pytest.mark.parametrize("name", HOLDS_A_KEY)
-def test_a_statement_that_holds_a_key_keeps_its_result(
+def test_a_statement_that_a_later_step_leaves_keeps_its_result(
     models: Callable[[tuple[str, str]], Model], name: str
 ) -> None:
     measure, text = HOLDS_A_KEY[name]
@@ -2320,6 +2354,12 @@ def test_a_key_held_in_part_by_the_group_and_in_part_by_a_term(tmp_path: Path) -
     assert _repeats_of(root, SUM, f"{D} {J} GROUP BY {both}") == ()
     assert _repeats_of(root, SUM, f"{D} {J} GROUP BY i.CustomerId") == FLAG
     assert _repeats_of(root, SUM, f"{D} {J} WHERE {held} GROUP BY i.InvoiceDate") == FLAG
+
+
+def test_a_table_with_no_name_is_read(copy: Path) -> None:
+    model = load_model(copy)
+    text = "SELECT * FROM ROWS FROM (generate_series(1, 3))"
+    assert tracing.trace(text, model.layers[LAYER], model).repeated == ()
 
 
 def test_a_query_too_deep_to_read_keeps_its_result(copy: Path) -> None:

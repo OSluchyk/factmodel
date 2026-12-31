@@ -1016,6 +1016,8 @@ def _distinct_sums(layer: Layer, names: _Names) -> set[tuple[type[exp.Expr], fro
         except sqlglot.errors.TokenError:
             continue
         for one in sums:
+            if max(len(one.column), len(one.order or [])) > 4:  # no column has so many parts
+                continue
             kind = _kind(sqlglot.parse_one(f"{one.function}(a)"))
             read = [
                 _model_columns(exp.column(*reversed(name)), names)
@@ -2154,7 +2156,12 @@ def _trace(
         ident.set("quoted", False)
     # a CTE under the name of a table; ``bind`` may give it another one
     outer = tree.args.get("with_")
-    taken = any(cte.alias in said.entities for cte in (outer.expressions if outer else []))
+    tables_named = {
+        name.lower()
+        for e in files.entities.values()
+        for name in (e.id, e.physical_name.split(".")[-1])
+    }
+    taken = any(cte.alias in tables_named for cte in (outer.expressions if outer else []))
     unnamed: tuple[str, ...] = ()
     if by_id:
         in_full.shorten(tree, in_full.Tables(said.full_name, said.may_have))

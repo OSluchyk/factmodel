@@ -24,7 +24,7 @@ _COMPARISONS = {"=", "<>", "!=", "<", "<=", ">", ">="}
 _AGGREGATES = {"COUNT", "SUM", "AVG", "TOTAL", "MIN", "MAX"}
 _ADDS_UP = {"SUM", "AVG", "TOTAL"}
 _CLAUSES = ("SELECT", "FROM", "WHERE", "GROUP BY", "ORDER BY")
-# what may stand before JOIN, and what else starts one, which is then not on the list
+# what may stand before JOIN
 _JOINS = {
     *("", "INNER", "CROSS", "NATURAL", "NATURAL INNER", "NATURAL CROSS"),
     *(
@@ -35,6 +35,11 @@ _JOINS = {
     ),
 }
 _Later = tuple[Words | None, Words | None, Words | None]  # WHERE, GROUP BY, ORDER BY
+# of a join of another kind, where they stand after a source with no alias
+_OTHER_JOINS = {
+    *("SEMI", "ANTI", "ASOF", "POSITIONAL", "ANY", "GLOBAL", "ARRAY", "HASH", "LOOP", "MERGE"),
+    *("REMOTE", "PASTE", "STRAIGHT_JOIN", "LATERAL"),
+}
 _JOIN_WORDS = {"INNER", "CROSS", "NATURAL", "LEFT", "RIGHT", "FULL", "OUTER"}
 
 
@@ -121,7 +126,8 @@ def read(tree: exp.Expr, sql: str, tables: Tables, measured: Callable[[Sum], boo
 def mark_places(tree: exp.Expr) -> None:
     """Keeps the place of each table in the text, whatever name the caller gives it later."""
     for table in tree.find_all(exp.Table):
-        table.meta["at"] = table.this.meta.get("start")
+        if isinstance(table.this, exp.Identifier):  # ROWS FROM (...) has no name
+            table.meta["at"] = table.this.meta.get("start")
 
 
 def _name(words: Words) -> list[str]:
@@ -263,6 +269,7 @@ class _Reader:
         if alias.starts("AS"):
             alias = alias[1:]
             _need(len(alias) == 1)
+        _need(not alias.starts(*_OTHER_JOINS))
         _need(len(alias) <= 1)
         name = _only_name(alias) if alias else None
         if nested:
@@ -296,7 +303,7 @@ class _Reader:
                 body, alias = item.alias()
                 add(alias or _name(body)[-1], self.column(body, sources))
                 continue
-            table = _only_name(item[:-2]) if len(item) == 3 and item[1].text == "." else None
+            table = _name(item[:-2])[-1] if len(item) > 2 and item[-2].text == "." else None
             _need(len(item) == 1 or table in sources)
             for name in [table] if table else sources:
                 for passed, column in sources[name].items():
@@ -388,7 +395,7 @@ class _Reader:
             _need(len(bounds) == 2)
         else:
             bounds = right.inside().split(",") if word == "IN" else [right]
-        values = [plain_values.value(bound) for bound in bounds]
+        values = [self.value(bound, sources) for bound in bounds]
         if held and word != "LIKE":
             self.hold(column, values)
 
@@ -418,7 +425,17 @@ class _Reader:
         try:
             return self.column(words, sources)
         except NotListed:
-            return plain_values.value(words)
+            return self.value(words, sources)
+
+    def value(
+        self, words: Words, sources: dict[str, Columns], alone: bool = True, operand: bool = False
+    ) -> exp.Expr:
+        """A value (``plain_values``), with no column that is called or asked for a part: the
+        parser reads ``l.TrackId(+)`` and ``i.BillingCountry.upper()`` as calls."""
+        known = {*sources, *(name for columns in sources.values() for name in columns)}
+        _need(not any(w.name in known and after.text == "." for w, after in pairwise(words)))
+        _need("(+)" not in "".join(w.text for w in words))
+        return plain_values.value(words, alone, operand)
 
     def hold(self, column: Field, values: list[exp.Expr]) -> None:
         """What a term says of its column: it has one of the values, or lies between them."""
@@ -441,23 +458,24 @@ class _Reader:
             self.output(body, sources)
             return alias, None
 
-    def output(self, words: Words, sources: dict[str, Columns]) -> None:
-        """An expression of aggregates, values and calls. What has no aggregate is one value."""
+    def output(self, words: Words, sources: dict[str, Columns], operand: bool = False) -> None:
+        """An expression of aggregates, values and calls. What has no aggregate is one value.
+        ``operand``: it stands beside ``+ - * / %``."""
         if not any(
             w.text in _AGGREGATES and not w.quoted and after.text == "("
             for w, after in pairwise(words)
         ):
-            plain_values.value(words, alone=False)
+            self.value(words, sources, alone=False, operand=operand)
             return
-        for operand in words.operands():
-            while operand.starts("+", "-"):
-                operand = operand[1:]
-            if operand.starts("(") and operand.close(0) == len(operand) - 1:
-                self.output(operand[1:-1], sources)
-            elif len(operand) != len(words):
-                self.output(operand, sources)
+        for part in words.operands():
+            while part.starts("+", "-"):
+                part = part[1:]
+            if part.starts("(") and part.close(0) == len(part) - 1:
+                self.output(part[1:-1], sources)
+            elif len(part) != len(words):
+                self.output(part, sources, operand=True)
             else:
-                self.call(operand, sources)
+                self.call(part, sources)
 
     def call(self, words: Words, sources: dict[str, Columns]) -> None:
         called = words.call()
@@ -472,7 +490,7 @@ class _Reader:
             _need(type_ is not None and len(type_) > 0 and all(not w.quoted for w in type_))
             self.output(value, sources)
         else:
-            _need(function not in ("TRY_CAST", "EXISTS") and words[0].name not in sources)
+            _need(function != "TRY_CAST" and words[0].name not in sources)
             unit = plain_values.unit(function, parts)
             for n, part in enumerate(parts):
                 if n != unit:
@@ -496,7 +514,7 @@ class _Reader:
         try:
             self.column(argument, sources)
         except NotListed:
-            plain_values.value(argument, alone=False)
+            self.value(argument, sources, alone=False)
 
     def group(
         self,

@@ -14,6 +14,7 @@ _NO_FUNCTION = {
     *("DISTINCT", "ALL", "ANY", "SOME", "NOT", "AND", "OR", "IN", "IS", "LIKE", "BETWEEN", "AS"),
     *("CASE", "WHEN", "THEN", "ELSE", "END", "EXISTS", "INTERVAL"),
 }
+_TESTS = ("ISNULL", "NOTNULL")  # after a value they are a test and no alias
 _ARITHMETIC = ("+", "-", "*", "/", "%")
 
 
@@ -44,8 +45,8 @@ class Words:
                 not quoted and text[:1] != "$" and text.replace("$", "_").isidentifier()
             )
             before = out[-1].text if out else ""
-            if not quoted and is_name and before in (".", "@", ":"):
-                text = "'"  # a field and a parameter may have the name of any word
+            if not quoted and is_name and before in (".", "@", ":", "AS"):
+                text = "'"  # a field, a parameter and an alias may have the name of any word
             if token.token_type == _T.HINT:
                 text = "/*+"
             name = token.text.lower() if is_name else None
@@ -89,13 +90,14 @@ class Words:
 
     def places(self) -> Iterator[int]:
         """The places of the words outside brackets and CASE."""
-        depth = 0
+        opened: list[str] = []
         for n, word in enumerate(self.words):
-            if word.text in _CLOSE or word.text == "END":
-                depth -= 1
-            elif depth == 0 and word.text not in _OPEN and word.text != "CASE":
+            if word.text in _OPEN or word.text == "CASE":
+                opened.append(word.text)
+            elif opened and (word.text in _CLOSE or (word.text == "END" and opened[-1] == "CASE")):
+                opened.pop()
+            elif not opened:
                 yield n
-            depth += word.text in _OPEN or word.text == "CASE"
 
     def split(self, text: str, between: bool = False) -> list["Words"]:
         """The parts between the words of this text; ``between``: not at the AND of a BETWEEN."""
@@ -145,10 +147,10 @@ class Words:
     def alias(self) -> tuple["Words", str | None]:
         """What is named, and its name."""
         if len(self) > 2 and self.words[-2].text == "AS":
-            word = self.words[-1]
-            is_text = word.kind == _T.STRING
-            return self[:-2], word.name or (word.text if is_text else None)
-        if len(self) > 1 and self.words[-1].name and self._ends_operand(len(self) - 2):
+            last = self[-1:]
+            return self[:-2], last[0].name or last.written.strip("'").lower()
+        bare = len(self) > 1 and self.words[-1].name and self.words[-1].text not in _TESTS
+        if bare and self._ends_operand(len(self) - 2):
             return self[:-1], self.words[-1].name
         return self, None
 

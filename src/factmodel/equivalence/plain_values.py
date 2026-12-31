@@ -15,7 +15,14 @@ _UNIT_FIRST = {  # with this many arguments the first is always one
 }
 _UNIT_LAST = {
     *("DATE_TRUNC", "DATETIME_TRUNC", "TIMESTAMP_TRUNC", "TIME_TRUNC", "LAST_DAY", "DATE_DIFF"),
-    *("DATETIME_DIFF", "TIMESTAMP_DIFF", "TIME_DIFF"),
+    *("DATETIME_DIFF", "TIMESTAMP_DIFF", "TIME_DIFF", "TRUNC"),
+}
+_UNIT_EITHER = {"DATE_TRUNC", "DATE_DIFF", "DATE_ADD", "DATE_SUB"}
+# the types that CONVERT(date, GETDATE()) names, or CONVERT('2024-01-01', DATE)
+_TYPES = {
+    *("date", "datetime", "datetime2", "smalldatetime", "datetimeoffset", "time", "timestamp"),
+    *("int", "integer", "bigint", "smallint", "tinyint", "decimal", "numeric", "float", "real"),
+    *("money", "bit", "char", "varchar", "nchar", "nvarchar", "text", "signed", "unsigned"),
 }
 _PARTS = {
     *("year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond"),
@@ -29,7 +36,7 @@ _UNITS = {
     *("dw", "w", "hh", "mi", "n", "ss", "s", "ms", "mcs", "ns"),
 }
 # a call without parentheses that the parser reads as a column
-_NO_PARENTHESES = {"SYSDATE", "SYSTIMESTAMP"}
+_NO_PARENTHESES = {"SYSDATE", "SYSTIMESTAMP", "CURRENT_DATETIME"}
 _UUID = {"UUID", "GENERATE_UUID", "UUID_STRING"}
 # what is no value, or none of the text: a value reads no column, and holds no nested query, no NULL
 # and no window
@@ -44,9 +51,10 @@ class NotListed(Exception):
     """A part of the statement is not on the list."""
 
 
-def value(words: Words, alone: bool = True) -> exp.Expr:
+def value(words: Words, alone: bool = True, operand: bool = False) -> exp.Expr:
     """The value that the words are, or ``NotListed``. ``alone``: it is a side of a term, where a
-    test has parentheses around it: the engines read ``a = 1 IS TRUE`` as a test of ``a = 1``."""
+    test has parentheses around it: the engines read ``a = 1 IS TRUE`` as a test of ``a = 1``.
+    ``operand``: it stands beside ``+ - * / %``, so an operator in it may bind looser than these."""
     if words.is_number() and words.written.isdecimal():  # the parser is slow on a long list
         return exp.Literal(this=words.written, is_string=False)
     if not words:
@@ -63,8 +71,11 @@ def value(words: Words, alone: bool = True) -> exp.Expr:
     several = [c for c in node.find_all(exp.Anonymous) if c.name.upper() in ("ALL", "ANY", "SOME")]
     if aggregates or several:
         raise NotListed
-    if alone and isinstance(node, _TESTS) and words.call() is None:
-        raise NotListed
+    if words.call() is None:
+        if (alone or operand) and isinstance(node, _TESTS):
+            raise NotListed
+        if operand and isinstance(node, exp.Binary) and not isinstance(node, exp.Dot):
+            raise NotListed
     return node
 
 
@@ -78,6 +89,12 @@ def unit(function: str, parts: list[Words]) -> int | None:
             for p in parts[:-1]
         )  # DATE_TRUNC('week', day): the unit is there, so day is a column
         return None if named else len(parts) - 1
+    if function in _UNIT_EITHER and len(parts) > 1 and _is_unit(parts[0]):
+        is_text = len(parts[1]) == 1 and parts[1].starts("'")
+        return None if function == "DATE_TRUNC" and is_text else 0
+    if function == "CONVERT" and len(parts) > 1:
+        types = [n for n in (0, 1) if parts[n][:1] and parts[n][0].name in _TYPES]
+        return types[0] if len(types) == 1 else None
     return None
 
 
@@ -106,6 +123,8 @@ def _readable(words: Words) -> str:
                 out[n] = "UUID_OF"
             parts = called[1].split(",")
             if (at := unit(called[0], parts)) is not None:
+                if called[0] == "CONVERT":
+                    out[n] = "CONVERT_TO"
                 first = words.words.index(parts[at][0], n)
                 out[first] = "'unit'"
                 out |= dict.fromkeys(range(first + 1, first + len(parts[at])), "")

@@ -76,6 +76,7 @@ STRICT = [
     f"{BY_HOLDER} AND {{x: seat.kind}}.x = 7 AND {{card: seat.kind}}.card = 7",
     f"{BY_HOLDER} AND seat.map = 7 AND 'MAP' <> '{{'",
     f"{BY_HOLDER} AND MAP([seat.kind], [1])[7] = 1",
+    f"{BY_HOLDER} AND MAP{{',': seat.kind, '{{': [seat.id, 1], 'n': ','}}[','] = 7",
     f"{BY_HOLDER} AND MAP{{'k': seat.kind, 7: f(seat.id, 1)}}['k'] = 7 AND MAP{{}} IS NOT NULL",
     f"{BY_HOLDER} AND MAP{{'k': {{x: seat.kind, y: 1}}}}['k'].x = 7 AND {{x: seat.kind}}.x = 7",
     f".5 < seat.kind AND {BY_HOLDER} AND seat.kind <> 'card'",
@@ -143,6 +144,9 @@ NOT_STRICT = [
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{'a': 1, card['id']: 1}} = MAP{{10: 1}})",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{'a': MAP{{card['id']: 1}}}} IS NULL)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{'a' || card['id']: 1}} IS NULL)",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{'a': [1, 2], card['id']: 1}} IS NULL)",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{1: ')', card['id']: ']'}} IS NULL)",
+    f"{BY_HOLDER} AND (seat.until IS NULL OR MAP{{1: '}}', card['id']: '('}} IS NULL)",
     f"{BY_HOLDER} AND (seat.until IS NULL OR seat.until > main.CARD.pct(90))",
     # a schema with the name of an end
     f"{BY_HOLDER} AND card.f(seat.until) = 7",

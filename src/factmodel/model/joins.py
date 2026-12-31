@@ -268,7 +268,8 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
     return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
 
 
-_OPENING, _CLOSING = ("(", "[", "{"), (")", "]", "}")
+_OPENING = (TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.L_BRACE)
+_CLOSING = (TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.R_BRACE)
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 
 
@@ -276,10 +277,10 @@ def strict(text: str, source: str, target: str, fields: Collection[tuple[str, st
     """Whether a join is known to give no partner to a source row without a value in a field it
     compares (D-080), as far as the parser shows its ends: each condition that reads both ends
     is one comparison, by ``=``, ``<>``, ``!=``, ``<``, ``<=``, ``>`` or ``>=``, of a field
-    with a field. A condition of one end may
-    have any form in which the parser loses no name (``_drops_a_name``). False for every other
-    join, for one that compares nothing and for a text that does not read. ``fields`` holds the
-    fields of both ends, as (entity, field address)."""
+    with a field. A condition of one end may have any form in which the parser loses no name
+    (``_drops_a_name``). False for every other join, for one that compares nothing and for a
+    text that does not read. ``fields`` holds the fields of both ends, as (entity, field
+    address)."""
     try:
         parsed = parse(text)
         if not parsed.expression and set(parsed.columns) <= set(fields):
@@ -353,19 +354,25 @@ def _drops_a_name(text: str, tree: exp.Expr, ends: set[str]) -> bool:
         word = token.text.lower()
         if word in ends and after.token_type == TokenType.DOT and token.start not in kept:
             return True
-        if word == "map" and after.text == "{" and _reads_a_key(tokens[i + 1 :]):
+        if (
+            word == "map"
+            and after.token_type == TokenType.L_BRACE
+            and _reads_a_key(tokens[i + 1 :])
+        ):
             return True
     return False
 
 
 def _reads_a_key(tokens: list[Token]) -> bool:
-    """Whether a map, from its brace on, has a key that is not one plain text or number."""
+    """Whether a map, from its brace on, has a key that is not one text or one unsigned number."""
     depth = 0
     for before, key, after in zip(tokens, tokens[1:], tokens[2:], strict=False):
-        depth += (before.text in _OPENING) - (before.text in _CLOSING)
+        kind = before.token_type
+        depth += (kind in _OPENING) - (kind in _CLOSING)
         if depth == 0:
             break
-        if depth == 1 and before.text in ("{", ",") and key.text != "}":
+        starts = kind in (TokenType.L_BRACE, TokenType.COMMA)
+        if depth == 1 and starts and key.token_type != TokenType.R_BRACE:
             plain = key.token_type in (TokenType.STRING, TokenType.NUMBER)
             if not plain or after.token_type != TokenType.COLON:
                 return True

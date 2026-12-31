@@ -157,85 +157,8 @@ def _expression_queries(
     return match, build.fan_out_on(target.physical_name, target_keys, target_filters)
 
 
-# DuckDB binds these tighter than ``||``; its ``^`` is a power, so it gets the function XOR
+# DuckDB binds these tighter than ``||``
 _BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift)
-_BITS = (*_BITWISE, exp.BitwiseXor)
-_ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod, exp.Neg, exp.BitwiseNot)
-_OF_NUMBERS = (*_BITS, *_ARITHMETIC)  # arithmetic and bitwise, no operator of texts
-
-
-def _is_concat(node: exp.Expr | None) -> bool:
-    return type(node) is exp.Concat  # not CONCAT_WS, which is a subclass
-
-
-def _is_text_join(node: exp.Expr | None) -> bool:
-    return isinstance(node, exp.DPipe) or (
-        node is not None and _is_concat(node) and len(node.expressions) > 1
-    )
-
-
-def _outer(node: exp.Expr) -> exp.Expr:
-    """The node, or the outermost ``CONCAT`` that holds it as its only argument: that one is
-    written as the argument alone."""
-    parent = node.parent
-    while parent is not None and _is_concat(parent) and len(parent.expressions) == 1:
-        node, parent = parent, parent.parent
-    return node
-
-
-def _compares(node: exp.Expr | None) -> bool:
-    """A comparison or a logical operation: PostgreSQL and DuckDB bind each looser than ``||``,
-    but for ``&<``, ``&>`` and ``-|-`` of PostgreSQL, which take ranges and no text.
-    ``REGEXP_LIKE`` is none: PostgreSQL writes it as ``~``, which binds as ``||`` does."""
-    if isinstance(node, exp.Predicate):
-        return not isinstance(node, exp.Func)
-    return isinstance(node, exp.Connector | exp.Not)
-
-
-def _is_operator(node: exp.Expr | None) -> bool:
-    """Whether the text of a join writes the node with no comma, parenthesis or comparison around
-    its first operand."""
-    if isinstance(node, exp.Collate | exp.IntDiv | exp.AtTimeZone | exp.Bracket):
-        return True
-    named = isinstance(node, exp.Kwarg | exp.PropertyEQ | exp.Escape)  # name => value, ESCAPE
-    other = named or _compares(node) or isinstance(node, exp.Func)
-    return isinstance(node, exp.Binary) and not other
-
-
-def _is_first(node: exp.Expr) -> bool:
-    """Whether the node is the first operand of the text join or the operator it stands in."""
-    outer = _outer(node)
-    parent = outer.parent
-    assert parent is not None
-    return outer is (parent.expressions[0] if _is_concat(parent) else parent.this)
-
-
-def _follows(node: exp.Expr) -> bool:
-    """Whether an operand or a sign stands before the node in the text of the join, with no
-    parenthesis, comma or comparison between them. A function is taken to have them around its
-    arguments, also one that an engine writes as an operator (``REGEXP_LIKE``); ``MOD`` is read
-    as ``%``."""
-    while True:
-        parent = _outer(node).parent
-        if isinstance(parent, exp.Neg | exp.BitwiseNot):
-            return True
-        if not (_is_text_join(parent) or _is_operator(parent)):
-            return False
-        if not _is_first(node):
-            return not isinstance(parent, exp.Bracket)
-        assert parent is not None
-        node = parent
-
-
-def _written(node: exp.Expr) -> exp.Expr:
-    """The node, a ``CONCAT`` as the ``||`` it is written as."""
-    if not (_is_concat(node) and _is_text_join(node)):
-        return node
-    first, *others = node.expressions
-    written: exp.Expr = first
-    for other in others:
-        written = exp.DPipe(this=written, expression=other, safe=True)
-    return written
 
 
 @lru_cache
@@ -243,114 +166,25 @@ def _writes_concat_as_operator(dialect: str) -> bool:
     return "||" in sqlglot.parse_one("CONCAT(a, b)").sql(dialect=dialect)
 
 
-def _writes_parentheses(operation: type[exp.Expr], dialect: str) -> bool:
-    """Whether the dialect writes the operation in parentheses after ``||``, as DuckDB does a
-    shift."""
-    a, b, c = (exp.column(name) for name in "abc")
-    text_join = exp.DPipe(this=a, expression=operation(this=b, expression=c))
-    return "|| (" in text_join.sql(dialect=dialect)
-
-
-def _reads_on(node: exp.Expr | None) -> bool:
-    """Whether the text of the node runs into that of its operands: a text join, an operator, a
-    sign or a ``CONCAT`` of one argument, but not a comparison, a function or parentheses."""
-    signs = exp.Neg | exp.BitwiseNot
-    return _is_text_join(node) or _is_concat(node) or _is_operator(node) or isinstance(node, signs)
-
-
-def _is_index(node: exp.Expr) -> bool:
-    return isinstance(node.parent, exp.Bracket) and node is not node.parent.this
-
-
-def _in_operator(node: exp.Expr) -> exp.Expr | None:
-    """The outermost text join around the operand when an operator or a sign takes it. One that
-    can take a text (``COLLATE``) counts only with nothing before the text join: ``a || n || m``
-    has a value in PostgreSQL for two numbers and ``a || (n || m) COLLATE "C"`` has none."""
-    text_join, parent = node, node.parent
-    while _is_text_join(parent) or _is_concat(parent):
-        assert parent is not None
-        text_join = parent if _is_text_join(parent) else text_join
-        node, parent = parent, parent.parent
-    if not _reads_on(parent) or _is_index(node):
-        return None
-    return text_join if isinstance(parent, _OF_NUMBERS) or not _follows(text_join) else None
-
-
-def _run(node: exp.Expr) -> list[exp.Expr]:
-    """The nodes of the text around the node that has no comparison, comma or parenthesis in it,
-    the outermost first."""
-    while _reads_on(node.parent) and not _is_index(node):
-        assert node.parent is not None
-        node = node.parent
-    nodes = [node]
-    for node in nodes:  # grows
-        if _reads_on(node):
-            nodes += [child for child in node.iter_expressions() if not _is_index(child)]
-    return nodes
-
-
 def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
-    """The query of a neutral text, with parentheses where one of two forms loses its neutral
-    reading without them, for a dialect that writes ``CONCAT`` as ``||``:
+    """The query of a neutral text, with parentheses around each text join (``||``, or a
+    ``CONCAT`` of two or more arguments) that is the left operand of ``&``, ``|``, ``<<`` or
+    ``>>``, for a dialect that writes ``CONCAT`` as ``||``.
 
-    - a bitwise operation that is an operand of a text join (``||`` or a ``CONCAT`` of two or
-      more arguments) and has an operand or a sign before it (``_follows``),
-      ``CONCAT(a, b & c)``: PostgreSQL reads the operators from the left and takes it apart.
-      DuckDB writes the parentheses of a shift itself, so for a shift alone only the outermost
-      text join gets them there, where an operator or a sign takes it (``_in_operator``),
-      ``n & CONCAT(a, b << c)``;
-    - ``&``, ``|``, ``<<`` or ``>>`` whose left operand is a text join, ``a || b & c``: DuckDB
-      binds them tighter than ``||`` and takes the text join apart.
-
-    Only the text between the comparisons, commas and parentheses around such a form changes: there
-    each text join has parentheses in an operator, a function or another text join that it does not
-    begin, and each operation in a text join, needed or not (but for a shift alone, above). The
-    rest of the query keeps its text, also where that has another reading (``n + CONCAT(a, b)``),
-    because more parentheses can take a value away: PostgreSQL joins ``a || n || m`` and refuses
-    ``a || (n || m)`` for two numbers. A text already in the dialect of the engine (a current-row
-    rule) must not come here: its order is the engine's.
+    ``a || b & c`` is ``(a || b) & c`` in the neutral dialect. DuckDB binds the bitwise operator
+    tighter and would take the text join apart. All else keeps its text, also where an engine
+    reads that in another order (``CONCAT(a, b & c)``). A text already in the dialect of the
+    engine (a current-row rule) must not come here: its order is the engine's.
     """
     if not _writes_concat_as_operator(dialect):
         return query
-
-    def loses_its_reading(node: exp.Expr) -> bool:
-        parent = node.parent
-        if isinstance(node, _BITS):
-            return _is_text_join(parent) and _follows(node)
-        return _is_text_join(node) and isinstance(parent, _BITWISE) and node is parent.this
-
-    def takes_parentheses(node: exp.Expr) -> bool:
-        outer = _outer(node)
-        parent = outer.parent
-        if outer is not node or _is_text_join(parent):  # CONCAT(n + 1) is written as n + 1
-            if _is_text_join(node):
-                return outer is not node or not _is_first(node)
-            return isinstance(node, exp.Binary | exp.Predicate | exp.Not)
-        if parent is None or _compares(parent) or isinstance(parent, exp.Paren):
-            return False
-        operator = exp.Func | exp.Binary | exp.Unary | exp.Bracket | exp.AtTimeZone
-        # sqlglot keeps some last arguments as one node and reads a CONCAT there as their list
-        listed = outer.arg_key == "expressions" and outer.index is None
-        return _is_text_join(node) and isinstance(parent, operator) and not listed
-
     query = query.copy()
-    taking: dict[int, exp.Expr] = {}
-    seen: set[int] = set()
-    for form in list(query.find_all(exp.DPipe, exp.Concat, *_BITS)):
-        if id(form) not in seen and loses_its_reading(form):
-            if isinstance(form, _BITS) and _writes_parentheses(type(form), dialect):
-                text_join = _in_operator(form)
-                if text_join is not None:
-                    taking[id(text_join)] = text_join
-                continue
-            run = _run(form)
-            seen.update(map(id, run))
-            taking.update((id(node), node) for node in run if takes_parentheses(node))
-    for node in taking.values():
-        paren = exp.Paren()
-        node.replace(paren)
-        # sqlglot takes the parentheses around a CONCAT away in a date function
-        paren.set("this", _written(node))
+    for operation in list(query.find_all(*_BITWISE)):
+        left = operation.this
+        # by type: CONCAT_WS is a subclass, and a CONCAT of one argument joins nothing
+        concat = type(left) is exp.Concat and len(left.expressions) > 1
+        if concat or isinstance(left, exp.DPipe):
+            operation.set("this", exp.Paren(this=left))
     return query
 
 

@@ -1181,9 +1181,35 @@ def test_a_setup_of_postgresql_can_be_of_any_other_kind(setup: list[str]) -> Non
     assert _run(engines.POSTGRES, "SELECT 1", setup) == [(1,)]
 
 
+@pytest.mark.parametrize("engine", [_on(engine, engine, name="parentheses") for engine in NAMES])
+def test_a_parenthesis_does_not_hide_the_end_of_a_statement(engine: str) -> None:
+    last = "SELECT name FROM visits"
+    for wrong in ("INSERT INTO visits VALUES (7, 'x'", "CREATE TABLE t3 (a INTEGER"):
+        text = ";\n".join([VISITS, wrong, last])
+        assert engines.statements(engine, text) == [VISITS, wrong, last]
+        with pytest.raises(engines.SetupFailed):
+            _run(engine, last, [VISITS, wrong])
+    quoted = {"'('": "(", "'BEGIN'": "BEGIN"}
+    if engine != engines.SQLITE:
+        quoted |= {"$$($$": "(", "$$;$$": ";"}
+    if engine == engines.POSTGRES:
+        quoted |= {"E'('": "(", "U&'('": "("}
+    for text, value in quoted.items():
+        insert = f"INSERT INTO visits VALUES (7, {text})"
+        assert engines.statements(engine, f"{insert};\n{last}") == [insert, last]
+        assert _run(engine, last, [VISITS, insert]) == [(value,)]
+
+
+def test_a_body_that_is_not_closed_is_refused() -> None:
+    text = "CREATE TRIGGER t AFTER INSERT ON visits BEGIN\n  SELECT 1;\nSELECT 2"
+    assert engines.statements(engines.SQLITE, text) == [text]
+    with pytest.raises(engines.NotOneStatement, match="is not known"):
+        _run(engines.SQLITE, text, [VISITS])
+
+
 @needs_pg
 @pytest.mark.xdist_group("engines_on_postgresql")
-def test_postgresql_takes_one_statement_at_a_time() -> None:
+def test_a_setup_cannot_hide_a_commit() -> None:
     body = "CREATE FUNCTION engines_f () RETURNS INTEGER LANGUAGE sql BEGIN ATOMIC"
     hidden = f"{body} SELECT 1 AS case; END;\nCOMMIT"
     engines.one_statement(engines.POSTGRES, hidden)  # it takes the CASE for one with an END

@@ -592,27 +592,55 @@ def test_a_formula_that_reads_the_rows(
     assert _given(element, "dbt", change, tmp_path, monkeypatch) == reader.UNKNOWN_METRIC
 
 
-def test_a_formula_over_its_metrics_alone(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The metrics stand in the order of the formula, and one that it does not read is left out."""
+def _runs(monkeypatch: pytest.MonkeyPatch, *results: engines.Result) -> list[str]:
+    """The statements that the engine gets; it gives these results in turn."""
     ran: list[str] = []
-    fails = engines.Failed("ConversionException")
+    turn = iter(results)
 
     def run(engine: str, sql: str) -> engines.Result:
         ran.append(sql)
-        return fails if results is None else results.pop()
+        return next(turn)
 
-    results: list[engines.Result] | None = None
     monkeypatch.setattr(engines, "run", run)
+    return ran
+
+
+FAILS, FAILS_TOO = engines.Failed("ConversionException"), engines.Failed("BinderException")
+
+
+def test_a_formula_over_its_metrics_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The metrics stand in the order of the formula, and one that it does not read is left out."""
     calls = {"x": "SUM(a)", "y": "MAX(a)", "z": "MIN(a)"}
-    found = exports._DbtText("MIN(a) + SUM(a) * MIN(a)", "z + x * z", calls, None, "a > 1")
-    assert exports._run_dbt("duckdb", SUM, found) == fails
-    start = "SELECT sqlform_2 + sqlform_0 * sqlform_2 FROM (SELECT MIN(a) AS sqlform_2, "
+    found = exports._DbtText("", "z + x * z + DATE 'b'", calls, None, "a > 1")
+    ran = _runs(monkeypatch, FAILS, FAILS)
+    assert exports._run_dbt("duckdb", SUM, found) == FAILS
+    start = "SELECT sqlform_2 + sqlform_0 * sqlform_2 + DATE 'b' FROM (SELECT MIN(a) AS sqlform_2, "
     assert ran[1].startswith(f"{start}SUM(a) AS sqlform_0 FROM (")
     assert ran[1].endswith(") AS src WHERE a > 1) AS src")
-    for one, other in ((fails, engines.Failed("BinderException")), (fails, [(1,)])):
-        results = [other, one]
-        with pytest.raises(exports._Fault):
-            exports._run_dbt("duckdb", SUM, found)
+    ran = _runs(monkeypatch, FAILS, FAILS)
+    exports._run_dbt("duckdb", SUM, replace(found, formula="COUNT( *)"))
+    assert ran[1].startswith("SELECT COUNT( *) FROM (SELECT COUNT(*) AS sqlform_none FROM (")
+
+
+@pytest.mark.parametrize("alone", [FAILS_TOO, [(1,)]])
+def test_another_result_over_the_metrics_alone(
+    alone: engines.Result, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    found = exports._DbtText("", "x + ID::INTEGER", {"x": "SUM(a)"}, None, None)
+    monkeypatch.setattr(exports, "_over_calls", lambda formula, calls: formula)
+    _runs(monkeypatch, FAILS, alone)
+    with pytest.raises(exports._Fault):
+        exports._run_dbt("duckdb", SUM, found)
+
+
+def test_a_formula_with_nothing_beside_its_metrics_runs_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Else one with two faults, one of them in a metric, could fail in two ways."""
+    ran = _runs(monkeypatch, FAILS)
+    found = exports._DbtText("", "f(x) * 2 + y", {"x": "SUM(a)", "y": "SUM(g(a))"}, None, None)
+    assert exports._run_dbt("duckdb", SUM, found) == FAILS
+    assert len(ran) == 1
 
 
 @pytest.mark.parametrize(
@@ -637,11 +665,32 @@ def test_a_formula_that_reads_no_metric_of_the_file(formula: str) -> None:
         exports._over_calls(formula, {"day": "SUM(x)"})
 
 
-def test_an_input_of_another_type_than_simple_is_not_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def _alias(document: Any, notes: list[str]) -> None:
+    _metric(document)["type_params"]["metrics"][0]["alias"] = "x"
+
+
+def _offset(document: Any, notes: list[str]) -> None:
+    _metric(document)["type_params"]["metrics"][0]["offset_window"] = "1 day"
+
+
+def _non_additive(document: Any, notes: list[str]) -> None:
+    _measure(document)["non_additive_dimension"] = {"name": "x"}
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        (_cumulative_input, "cumulative"),
+        (_alias, "alias"),
+        (_offset, "offset_window"),
+        (_non_additive, "non_additive_dimension"),
+    ],
+)
+def test_what_the_text_would_not_show_is_no_result(
+    change: Change, said: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    with pytest.raises(AssertionError, match="cumulative"):
-        _given(FORMULA, "dbt", _cumulative_input, tmp_path, monkeypatch)
+    with pytest.raises(AssertionError, match=said):
+        _given(FORMULA, "dbt", change, tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("target", ["dbt", "ossie"])

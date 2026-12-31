@@ -265,6 +265,7 @@ def _dbt_text(document: Any) -> _DbtText | None:
         measure = measures.get(simple["type_params"]["measure"])
         if measure is None:
             raise _Fault(reader.UNKNOWN_MEASURE)
+        assert "non_additive_dimension" not in measure, measure
         return f"{_AGG[measure['agg']]}({_text(measure['expr'])})"
 
     formula, calls = None, {}
@@ -273,6 +274,8 @@ def _dbt_text(document: Any) -> _DbtText | None:
     else:
         assert metric["type"] == "derived", metric["type"]
         inputs = metric["type_params"]["metrics"]
+        # an alias or an offset, say, which the text here would not show
+        assert all(set(one) <= {"name", "filter"} for one in inputs), inputs
         read = [one["name"] for one in inputs]
         if not set(read) <= set(metrics):
             raise _Fault(reader.UNKNOWN_METRIC)
@@ -317,30 +320,43 @@ def _equal(engine: str, one: engines.Result, other: engines.Result) -> bool:
     return engines.same(engine, engines.write(one), other)
 
 
+def _may_read_rows(element: Element, formula: str) -> bool:
+    """Whether the formula, beside its metrics, has a star as an argument, the word COLUMNS or the
+    name of a column of the rows. sqlglot does not call each a column, not ``current_date``."""
+    names = {KEY, TIME, "columns", *(name for name, _ in element.columns)}
+    words = set(re.findall(r"\w+", formula.lower()))
+    return re.search(r"\(\s*\*", formula) is not None or not names.isdisjoint(words)
+
+
 def _run_dbt(engine: str, element: Element, found: _DbtText) -> engines.Result:
-    """The text over the rows of the case. A formula also runs over one row that holds its metrics
-    and nothing else, as dbt runs it: where that gives another result, something in the formula
-    read the rows of the case. The row holds the metrics in the order in which the formula reads
-    them, for where two of them fail, the first one gives the error."""
+    """The text over the rows of the case. A formula that may read them beside its metrics also
+    runs over one row that holds the metrics and nothing else, as dbt runs it: where that gives
+    another result, it did read them. That row holds the metrics in the order in which the formula
+    reads them, for where two of them fail, the first one mostly gives the error."""
     rows = f"FROM ({_rows_for(engine, element)}) AS src"
     if found.condition is not None:
         rows += f" WHERE {found.condition}"
     result = engines.run(engine, f"SELECT {found.text} {rows}")
-    if found.formula is not None:
-        columns = {name: f"{OWN}{number}" for number, name in enumerate(found.calls)}
-        calls = {columns[name]: call for name, call in found.calls.items()}
-        formula = _over_calls(found.formula, columns)
-        read = dict.fromkeys(re.findall(rf"{OWN}[0-9]+", formula))
-        metrics = [f"{calls[column]} AS {column}" for column in read]
-        # a formula that reads no metric needs one row too
-        metrics = metrics or [f"COUNT(*) AS {OWN}none"]
-        alone = f"SELECT {formula} FROM (SELECT {', '.join(metrics)} {rows}) AS src"
-        try:
-            same = _equal(engine, engines.run(engine, alone), result)
-        except engines.NotWritten:  # a date, say, which no case holds
-            same = False
-        if not same:
-            raise _Fault(reader.UNKNOWN_METRIC)
+    if found.formula is None:
+        return result
+    columns = {name: f"{OWN}{number}" for number, name in enumerate(found.calls)}
+    formula = _over_calls(found.formula, columns)
+    if not _may_read_rows(element, formula):
+        return result
+    calls = {columns[name]: call for name, call in found.calls.items()}
+    read = dict.fromkeys(re.findall(rf"{OWN}[0-9]+", formula))
+    metrics = [f"{calls[column]} AS {column}" for column in read]
+    # a formula that reads no metric needs one row too
+    metrics = metrics or [f"COUNT(*) AS {OWN}none"]
+    try:
+        alone = engines.run(
+            engine, f"SELECT {formula} FROM (SELECT {', '.join(metrics)} {rows}) AS src"
+        )
+        same = _equal(engine, alone, result)
+    except engines.NotWritten:  # a date, say, which no case holds
+        same = False
+    if not same:
+        raise _Fault(reader.UNKNOWN_METRIC)
     return result
 
 

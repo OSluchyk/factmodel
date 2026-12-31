@@ -50,6 +50,7 @@ from factmodel.export import (
     Export,
     entities_in,
     layer_of,
+    refuse_undeclared,
     source_dialect,
     status_of,
     unqualified,
@@ -1136,6 +1137,7 @@ def export(model: Model, layer_id: str) -> Export:
     model, layer, tables = _tables(whole, model, layer, asked, out)
     ids = _entity_names(layer, out)
     ends = _Ends(whole, model, layer, tables, ids, out).found
+    refuse_undeclared(whole, asked)
     for item in layer.entities:
         entity = model.entities[item.entity]
         name = ids[entity.id]

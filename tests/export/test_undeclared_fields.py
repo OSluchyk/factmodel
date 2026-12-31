@@ -2,7 +2,7 @@
 
 Each case is a copy of the Chinook example with one part of its layer changed. The command returns
 1, prints one line with the layer, the part and the field, and writes nothing. What it does not
-refuse is exported as before.
+refuse still exports.
 """
 
 import shutil
@@ -128,9 +128,9 @@ REFUSED: dict[str, tuple[Edit, str, str]] = {  # the edit, the part and the fiel
         "Nope",
     ),
     "filter-line-end": (
-        _filter("invoice_line.Quantity = invoice_line.Nope\n"),
+        _filter("invoice_line.Quantity = invoice_line.UnitPrice\n"),
         "concept odd",
-        "Nope",
+        r"UnitPrice\n",
     ),
     "concept-unused": (
         _concept(predicate="invoice_line.Nope = invoice_line.UnitPrice"),
@@ -293,6 +293,26 @@ def test_what_was_refused_before_comes_first(
     assert done.exit_code == 1
     assert said in done.stderr
     assert "Nope" not in done.stderr
+
+
+@both
+@pytest.mark.parametrize("by_rule", [False, True])
+def test_a_dialect_that_is_not_known_comes_first_where_the_export_reads_it(
+    by_rule: bool, target: str, tmp_path: Path
+) -> None:
+    """dbt reads the dialect of a source only for some forms, such as a current-row rule."""
+    rule: Edit = lambda files: _item(files, "genre").update(  # noqa: E731
+        current_row_rule="genre.Name IS NULL"
+    )
+    edit = _all(_field("genre.Nope"), rule) if by_rule else _field("genre.Nope")
+    root = _root(tmp_path, edit)
+    for path in (root / "sources").glob("*.yaml"):
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) | {"dialect": "nosuch"}
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    done = _run(root, target, tmp_path / "out")
+    (line,) = done.stderr.splitlines()
+    assert done.exit_code == 1
+    assert ("dialect 'nosuch'" if by_rule or target == "ossie" else "'Nope'") in line
 
 
 @both

@@ -35,7 +35,14 @@ from sqlglot import exp
 from sqlglot.errors import ParseError
 
 from factmodel.core import fan_out, roles
-from factmodel.export import Export, ExportError, layer_of, source_dialect, status_of
+from factmodel.export import (
+    Export,
+    ExportError,
+    layer_of,
+    refuse_undeclared,
+    source_dialect,
+    status_of,
+)
 from factmodel.model import joins
 from factmodel.model.loader import Model
 from factmodel.model.types import Layer, LayerEntity
@@ -261,12 +268,13 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
     spec = SPECS.get(spec_version)
     if spec is None:
         raise ExportError(f"unknown Ossie version {spec_version!r}; one of {', '.join(SPECS)}")
-    asked = layer_of(model, layer_id)
-    model, layer = roles.view(model, asked)  # below, a role is an entity of its own (D-063)
+    whole, asked = model, layer_of(model, layer_id)
+    model, layer = roles.view(whole, asked)  # below, a role is an entity of its own (D-063)
     in_role = {e.role: e.entity for e in asked.entities if e.role}
     out = Export()
     members = [e.entity for e in layer.entities]
     dialects = _dialects(model, members)
+    refuse_undeclared(whole, asked)
     time_fields: dict[str, set[str]] = {}
     for measure in layer.measures or []:
         if measure.time:

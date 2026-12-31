@@ -5,7 +5,7 @@ Platform that forced it: none (copies of the Chinook example with one part of th
 
 ## Context
 
-A part of a layer can name a field that its entity does not declare: a misspelled name, or a predicate such as `invoice_line.Quantity/2 = invoice_line.UnitPrice`, which reads as an equality of two fields, one of them named `Quantity/2`. `fact check` fails such a layer. `fact export` returned 0, and in most cases wrote the name into the files with no note. In dbt `expr: Nope` fails, because the table has no such column. `expr: Quantity/2` runs, and divides.
+A part of a layer can name a field that its entity does not declare: a misspelled name, or a predicate such as `invoice_line.Quantity/2 = invoice_line.UnitPrice`, which reads as an equality of two fields, one of them named `Quantity/2`. `fact check` fails such a layer. `fact export` returned 0, and in many cases wrote the name into the files with no note. In dbt `expr: Nope` fails, because the table has no such column. `expr: Quantity/2` runs, and divides.
 
 D-073, decision 3, says that a finding of the gate which leaves out no file stops nothing. Its reason is that the model is whole then. It was written for the load of the model, and it reads as a promise for every command.
 
@@ -18,12 +18,14 @@ Three other ways were open. To leave out the part with a note needs a rule for e
 1. `fact export` refuses the layer it is asked for when a part of it names a field that an entity which the layer lists, by its id or by a role of it, does not declare. It prints one line on standard error with the layer, the part and the field, returns 1 and writes nothing. This holds for every target.
 2. The parts are the field, the distinct rule, the predicate and the values table of a concept, whether something uses the concept or not; the expression, the grain, the rollups and the time field of a measure; and the condition of a join of the layer. A field is declared when its path, or its name when it has no path, is the same letter for letter.
 3. This is an exception to D-073, decision 3, for the export of one layer. That decision stays for the model as a whole.
-4. A finding of the gate outside the requested layer stops no export. The export does not run the gate.
-5. Not refused for this: a field in a current-row rule, which the export carries as text and the gate does not read; `<entity>.*`, which names no field; and a field of an entity that the layer lists neither by its id nor by a role of it.
+4. A finding of the gate outside the requested layer stops no export. A file that does not load stops it as every command (D-073, decision 1). The export does not run the gate.
+5. Not refused for this: a field in a current-row rule, which the export carries as text and the gate does not read; `<entity>.*`, which names no field; and a field of an entity that the layer lists neither by its id nor by a role of it. The names are those that the gate reads: in `-e.a = e.b` it takes `-e` for the entity, so the layer fails the gate and is exported as before.
 
 ## Consequences
 
-- The exit status changes also for a layer whose files were the right ones, because the export did not write the name, such as a field in a rollup, a grain in dbt, a distinct rule or a values table. A script that exported such a layer now stops. Run `fact check` and mend the field that the line names.
+- The exit status changes also for a layer whose files were the right ones, such as a rollup, a grain in dbt, a distinct rule or a values table whose field the export did not write. A script that exported such a layer now stops. Run `fact check` and mend the field that the line names.
+- What the export refused before keeps its line and comes first, such as an entity that is not in the model, a text that does not read or a dialect that is not known.
+- A name is held as the text gives it. An equality in a YAML block (`predicate: |`) ends in a line end, so its last field is `b\n`: the gate fails it and the export refuses it.
 - With several such fields the line names one of them, and `fact check` may name another first.
 - A declared field whose name reads as an expression, such as `Quantity/2`, is exported as before.
 - No schema change, no key and no value.

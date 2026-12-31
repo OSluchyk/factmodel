@@ -2,12 +2,10 @@
 
 import re
 from collections.abc import Iterable, Set
-from functools import cache
-from itertools import pairwise
 
-import duckdb
 import sqlglot
-from sqlglot import TokenType, exp
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
 
 from tests import engines
 
@@ -56,26 +54,23 @@ def _parts(names: Iterable[str]) -> tuple[str, ...]:
     return lower[1:] if len(lower) == 2 and lower[0] == "main" else lower
 
 
-@cache
-def _macros_that_read() -> frozenset[str]:
-    """The functions of DuckDB that are a query on its catalogue, such as ``format_type``."""
-    with duckdb.connect() as connection:
-        rows = connection.execute(
-            "SELECT function_name FROM duckdb_functions() "
-            "WHERE function_type = 'macro' AND macro_definition ILIKE '%from %'"
-        ).fetchall()
-    return frozenset(name.lower() for (name,) in rows)
+# The functions of DuckDB that hold a query on its catalogue. The other ones read no row.
+CATALOGUE = {"format_type", "get_block_size", "pg_get_constraintdef", "pg_get_viewdef"}
 
 
 def outside(sql: str, engine: str, tables: Set[str]) -> list[str]:
     """What the statement, as SQLite or DuckDB runs it, reads that is neither a CTE of it nor one
-    of the tables: another table, a system table, a file, a function in the place of a table, or a
-    function that DuckDB answers from its catalogue. A name whose CTE is not known to be seen from
-    there is outside too. A function that gives a setting, the version or the clock of the engine
-    is not seen."""
+    of the tables: another table, a system table, a file, a function in the place of a table, or
+    one of ``CATALOGUE``. A name whose CTE is not known to be seen from there is outside too. Not
+    seen is a function that says something of the engine or the session, such as its version, its
+    clock, a setting or ``current_database``."""
     known = {_parts(table.split(".")) for table in tables}
+    try:
+        tree = sqlglot.parse_one(sql, dialect=engine)
+    except SqlglotError:
+        return [f"what does not parse when it is written for {engine}"]
     found = []
-    for node in sqlglot.parse_one(sql, dialect=engine).walk():
+    for node in tree.walk():
         source: exp.Expr | None = None
         if isinstance(node, exp.Table):
             source = node
@@ -83,6 +78,8 @@ def outside(sql: str, engine: str, tables: Set[str]) -> list[str]:
             source = node.args.get("field")  # in DuckDB it is a value, such as a list
         elif isinstance(node, exp.Lateral) and not isinstance(node.this, exp.Subquery | exp.Unnest):
             found.append(node.sql(dialect=engine))
+        elif isinstance(node, exp.Anonymous) and node.name.lower() in CATALOGUE:
+            found.append(f"{node.name}()")
         if source is None:
             continue
         parts = source.parts if isinstance(source, exp.Table | exp.Column) else [source]
@@ -93,11 +90,4 @@ def outside(sql: str, engine: str, tables: Set[str]) -> list[str]:
         is_cte = len(parts) == 1 and name[0] in {cte.lower() for cte in ctes_seen_from(node)}
         if name not in known and not is_cte:
             found.append(".".join(part.name for part in parts))
-    if engine == engines.DUCKDB:
-        words = sqlglot.tokenize(sql, dialect=engine)
-        found += [
-            f"{word.text}()"
-            for word, behind in pairwise(words)
-            if behind.token_type == TokenType.L_PAREN and word.text.lower() in _macros_that_read()
-        ]
     return found

@@ -2,8 +2,8 @@
 
 import pytest
 
-from tests.engines import DUCKDB, SQLITE
-from tests.sql_forms.sources import outside
+from tests.engines import DUCKDB, SQLITE, run
+from tests.sql_forms.sources import CATALOGUE, outside
 
 TABLES = {"person", "main.visit", "dwh.dim_person"}
 BOTH = (SQLITE, DUCKDB)
@@ -77,6 +77,28 @@ def test_another_source_is_outside(sql: str, names: list[str], engine: str) -> N
 def test_a_function_or_a_name_behind_in_is_a_source(sql: str, engine: str, name: str) -> None:
     (found,) = outside(sql, engine, TABLES)
     assert name in (found, found.upper())
+
+
+def test_the_functions_that_read_the_catalogue_are_those_of_duckdb() -> None:
+    sql = (
+        "SELECT function_name FROM duckdb_functions() "
+        "WHERE function_type = 'macro' AND macro_definition ILIKE '%from %'"
+    )
+    assert {name for (name,) in run(DUCKDB, sql)} == CATALOGUE
+    for name in CATALOGUE:
+        for call in (f'"{name}"(1)', f"main.{name}(1)", f"(1).{name}()"):
+            assert outside(f"SELECT {call} FROM person", DUCKDB, TABLES) == [f"{name}()"], call
+    other = "SELECT NULLIF(1, 2), split_part('a,b', ',', 1), list_sum([1, 2])"
+    assert outside(other, DUCKDB, TABLES) == []
+    named = (
+        "WITH format_type(x) AS (SELECT 1) SELECT x FROM format_type, person AS get_block_size(b)"
+    )
+    assert outside(named, DUCKDB, TABLES) == []
+
+
+def test_a_statement_that_does_not_parse_again_is_named() -> None:
+    (found,) = outside("SELECT * FROM (DESCRIBE AS", DUCKDB, TABLES)
+    assert found == "what does not parse when it is written for duckdb"
 
 
 def test_what_stands_behind_in_is_a_table_on_sqlite_alone() -> None:

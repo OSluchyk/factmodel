@@ -6,6 +6,11 @@ array of objects; column names as the standard names them, in any case). A file 
 or without a byte order mark. The default folder is ``sources/exports/<source-id>/``;
 ``fact snapshot --from-export`` names another.
 
+A view file that cannot be opened, is not UTF-8, or is no CSV text or no JSON array of objects
+stops the read with one line that names the file. So does a row without a column, where the read
+needs that column of that row: a row of another schema, or of a view the flavour does not use,
+may lack it.
+
 Standard views read by every flavour: ``TABLES``, ``COLUMNS`` (required), ``TABLE_CONSTRAINTS``,
 ``KEY_COLUMN_USAGE``, ``REFERENTIAL_CONSTRAINTS``. A flavour (``flavours/<engine>.py``) reads
 extra files its engine has; engines without a flavour use ``generic``. Whether a key is enforced
@@ -51,7 +56,7 @@ snapshot does not hold are found first, so a key lost with such a column is list
 import csv
 import io
 import json
-from codecs import BOM_UTF8
+from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE
 from collections.abc import Mapping
 from importlib import import_module
 from pathlib import Path
@@ -114,11 +119,59 @@ def flavour(engine: str | None) -> ModuleType:
     return import_module("factmodel.adapters.export.flavours.generic")
 
 
+class _Row(dict[str, Any]):
+    """A row of a view file. ``row[column]`` of a column it lacks stops the read with one line
+    that names the file; ``row.get(column)`` does not, so only a column the read needs stops it."""
+
+    __slots__ = ("path",)
+
+    def __init__(self, path: Path, row: Mapping[Any, Any]) -> None:
+        super().__init__({str(k).lower(): v for k, v in row.items()})
+        self.path = path
+
+    def __missing__(self, column: str) -> Any:
+        raise AdapterError(f"{self.path}: a row has no column {column!r}")
+
+
 def _text(path: Path) -> str:
     """The text of a view file: UTF-8, with or without a byte order mark. Left in place, the mark
     would be part of the name of the first CSV column. Opened with the codec ``utf-8-sig``, a file
     that holds only a part of the mark would read as an empty one."""
-    return path.read_bytes().removeprefix(BOM_UTF8).decode("utf-8")
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        raise AdapterError(f"{path}: cannot be opened: {error.strerror or error}") from error
+    try:
+        return data.removeprefix(BOM_UTF8).decode("utf-8")
+    except UnicodeDecodeError as error:
+        if data.startswith((BOM_UTF16_LE, BOM_UTF16_BE)):
+            said = "starts with a UTF-16 byte order mark; save it as UTF-8"
+        else:
+            said = f"is not UTF-8: byte 0x{error.object[error.start]:02x}; save it as UTF-8"
+        raise AdapterError(f"{path}: {said}") from error
+
+
+def _json_rows(path: Path) -> list[dict[str, Any]]:
+    text = _text(path)
+    wanted = f"{path}: expected a JSON array of rows"
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError) as error:
+        raise AdapterError(f"{wanted}, and the file is not JSON: {error}") from error
+    if not isinstance(data, list):
+        raise AdapterError(wanted)
+    for at, row in enumerate(data, 1):
+        if not isinstance(row, dict):
+            raise AdapterError(f"{wanted}, and entry {at} is no object")
+    return data
+
+
+def _csv_rows(path: Path) -> list[dict[str, Any]]:
+    text = _text(path)
+    try:
+        return list(csv.DictReader(io.StringIO(text, newline="")))
+    except csv.Error as error:
+        raise AdapterError(f"{path}: cannot be read as CSV: {error}") from error
 
 
 def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
@@ -132,13 +185,8 @@ def read_rows(folder: Path, views: tuple[str, ...]) -> Rows:
         path = files.get(view)
         if path is None:
             continue
-        if path.suffix.lower() == ".json":
-            data = json.loads(_text(path))
-            if not isinstance(data, list):
-                raise AdapterError(f"{path}: expected a JSON array of rows")
-        else:
-            data = list(csv.DictReader(io.StringIO(_text(path), newline="")))
-        rows[view] = [{str(k).lower(): v for k, v in row.items()} for row in data]
+        data = _json_rows(path) if path.suffix.lower() == ".json" else _csv_rows(path)
+        rows[view] = [_Row(path, row) for row in data]
     missing = [view for view in REQUIRED_VIEWS if view not in rows]
     if missing:
         raise AdapterError(f"{folder}: missing views {missing}")

@@ -34,6 +34,7 @@ The ways were: leave the limit; name no query of an `EXISTS` as a condition at a
 - A comparison in the list of an `EXISTS` tests no row either, and is unverified, as in the list of the whole answer.
 - An `ORDER BY` in the query of an `EXISTS` cannot change whether it has a row. It is still read as one that may take the first rows, so the reference is unverified.
 - The `EXISTS` may stand in the list of a CTE or a derived table whose value is read outside, and may itself read the entity out of a derived table or a CTE inside it that gives the field out. That is unverified, as with `SELECT 1`: the trace takes each field below such a value for a part of it. For a picked entity it is enough that the query outside gives the value out.
+- A value that the `EXISTS` gives out of a derived table or a CTE stays unverified where rows there are ordered and the trace cannot tell from which fields both the value and the order come, as through a `UNION`. So may a column that the entity does not declare and that comes out of a derived table.
 - **A right reference may be an error where the values given out say how many rows there are**: `SELECT DISTINCT person.valid_to ... OFFSET 1`, or a function such as `UNNEST` in the list. The same list in the whole answer is an error too. Answer the item with a finding. A field written in `VALUES`, as in `EXISTS (VALUES (person.valid_to))`, is still unverified.
 - No schema key, vocabulary value, message or code changes.
 

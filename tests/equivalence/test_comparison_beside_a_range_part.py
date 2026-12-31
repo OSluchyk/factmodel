@@ -81,9 +81,10 @@ CONTROLS: dict[str, tuple[str, Any]] = {
         1,
     ),
 }
-# What stands around such a comparison does not take a part of it. Only SQLite is asked: DuckDB gets
-# no parentheses beside NOT and in CONCAT, and writes a truth value as "true". Four had this value
-# before too, by luck: with parentheses around the range part alone they have another, or fail.
+# The rest of an expression that compares a range part is read as the layer has it too. Only SQLite
+# is asked: DuckDB gets no parentheses beside NOT and in CONCAT, and writes a truth value as "true".
+# Seven had this value before too, by luck: with parentheses around the range part alone they have
+# another, or fail.
 AROUND: dict[str, tuple[str, Any]] = {
     "not glob > not like": (_select("5 NOT GLOB '7' > 0 NOT LIKE 1"), 0),
     "not in > like": (_select("item.j NOT IN (0, 5) > item.s LIKE '1'"), 0),
@@ -96,12 +97,25 @@ AROUND: dict[str, tuple[str, Any]] = {
         "match=0",
     ),
     "concat of three": (_select("CONCAT('a', item.flag = item.j IN (5), 'b')"), "a1b"),
+    "not in < function": (_select("item.j NOT IN (0) < ABS(item.i = item.j IN (0, 1))"), 0),
+    "not in = and": (_select("item.j NOT IN (0) = item.i AND item.flag = item.j IN (5)"), 0),
+    "or in concat": (_select("'x' || CONCAT(item.i = 9 OR item.flag = item.j IN (5))"), "x1"),
+    "parentheses in concat": (
+        _select("'x' || CONCAT((item.flag = item.j IN (5)) AND item.flag)"),
+        "x1",
+    ),
+    "two in concat": (_select("CONCAT('a', item.flag = item.j IN (5), item.i = 2)"), "a11"),
+    "comparison in greatest <=": (_select("GREATEST(item.i = 2) <= item.j IN (5)"), 1),
+    "product with concat": (
+        _select("CONCAT(item.i IS NOT NULL) * item.j = item.s NOT LIKE item.t"),
+        0,
+    ),
     "pattern with an escape": (
         _select("item.s LIKE GREATEST(item.i = item.t LIKE '7') ESCAPE '#'"),
         0,
     ),
 }
-# no comparison has a range part as an operand here, so the text for SQLite stays, right or not
+# no range part is an operand of a comparison here, so the text for SQLite stays, right or not
 UNTOUCHED = {
     "range part in a label": "'match=' || CONCAT('abc' LIKE 'a%')",
     "range part in greatest": "'match=' || GREATEST('abc' LIKE 'a%')",
@@ -134,7 +148,7 @@ def test_a_range_part_is_one_operand_of_a_comparison(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", AROUND)
-def test_what_stands_around_takes_no_part_of_it(name: str) -> None:
+def test_the_whole_expression_is_read_as_in_the_layer(name: str) -> None:
     sql, value = AROUND[name]
     got = _run("sqlite", sql)
     assert (got, type(got)) == (value, type(value))
@@ -169,3 +183,13 @@ def test_a_long_chain_of_comparisons_keeps_its_text() -> None:
 def test_a_text_with_no_compared_range_part_stays(name: str) -> None:
     tree = compare.bind(_select(UNTOUCHED[name]), {})
     assert compare.render(tree, "sqlite") == tree.sql(dialect="sqlite", identify=True)
+
+
+def test_another_expression_of_the_query_keeps_its_text() -> None:
+    label = "'x' || CONCAT(item.s LIKE 'a%') AS w"
+    sql = f"SELECT item.flag = item.j IN (5) AS v, {label} FROM {ROW} WHERE item.j NOT IN (1) < 9"
+    tree = compare.bind(sql, {})
+    before = tree.sql(dialect="sqlite", identify=True)
+    one = '"item"."j" IN (5)'
+    assert before.count(one) == 1
+    assert compare.render(tree, "sqlite") == before.replace(one, f"({one})")

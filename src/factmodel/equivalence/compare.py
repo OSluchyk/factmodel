@@ -99,54 +99,50 @@ RANGE_PARTS = (exp.In, exp.Between, exp.Like, exp.ILike, exp.Glob, exp.Escape)
 TRUTH_VALUES = (exp.Predicate, exp.Escape, exp.Not, exp.Connector)
 
 
-def _parenthesise(node: exp.Expr) -> None:
-    """Put parentheses around the node itself, not a copy, so its parts stay those of the tree."""
-    paren = exp.Paren()
-    node.replace(paren)
-    paren.set("this", node)
+# Where an expression ends: what stands outside of it has a text of its own.
+CLAUSES = (exp.Query, exp.Alias, exp.Join, exp.Where, exp.Having, exp.Group, exp.Order)
 
 
 def _parenthesise_compared_ranges(tree: exp.Expr) -> None:
-    """For SQLite, put parentheses around a range part that is an operand of a comparison.
+    """For SQLite, put parentheses in an expression that compares a range part.
 
     A range part has IN, BETWEEN, LIKE, GLOB or ILIKE. The tree says ``a = (b IN (1))`` and sqlglot
     writes ``a = b IN (1)``. In the neutral dialect a range part binds tighter than a comparison.
     SQLite gives it the rank of ``=``, read from the left, and binds ``<`` tighter, so it reads
     ``(a = b) IN (1)``.
 
-    Only a comparison, or a chain of them, that has a range part as an operand changes, and what
-    stands around it is not to take a part of it:
-
-    - Its other truth values get parentheses too. sqlglot writes ``(a NOT IN (1)) < (b LIKE c)`` as
-      ``NOT a IN (1) < b LIKE c``, and with parentheses on one side only it has a third reading.
-    - So does the argument of a function that holds it. sqlglot writes some functions, such as
-      ``CONCAT``, as their argument alone or with an operator."""
-    for comparison in list(tree.find_all(*COMPARISONS)):
-        if isinstance(comparison.parent, COMPARISONS):
-            continue  # read with the outer comparison of its chain
-        chain, compared = [comparison], []
-        for link in chain:  # it grows while it is read
-            for operand in (link.this, link.expression):
-                if isinstance(operand, COMPARISONS):
-                    chain.append(operand)
-                    continue
-                part = operand
-                while isinstance(part, exp.Func) and not isinstance(part, TRUTH_VALUES):
-                    arguments = list(part.iter_expressions())
-                    if len(arguments) != 1:
-                        break
-                    part = arguments[0]
-                if isinstance(part, TRUTH_VALUES):
-                    compared.append(operand)
-        if not any(isinstance(operand, RANGE_PARTS) for operand in compared):
-            continue
-        for operand in compared:
-            _parenthesise(operand)
-        condition: exp.Expr = comparison
-        while isinstance(condition.parent, TRUTH_VALUES):
-            condition = condition.parent
-        if isinstance(condition.parent, exp.Func) and not isinstance(condition.parent, exp.If):
-            _parenthesise(condition)
+    An expression in which no range part is an operand of a comparison keeps its text. In one that
+    has such an operand every truth value that is compared or given to a function gets parentheses,
+    not the range part alone: beside it sqlglot also writes ``(a NOT IN (1)) < b`` as
+    ``NOT a IN (1) < b``, and ``CONCAT(a = b)`` as ``a = b``, and with parentheses in one place only
+    SQLite can read the whole in a third way."""
+    expressions: dict[int, exp.Expr] = {}
+    for comparison in tree.find_all(*COMPARISONS):
+        if isinstance(comparison.this, RANGE_PARTS) or isinstance(
+            comparison.expression, RANGE_PARTS
+        ):
+            whole: exp.Expr = comparison
+            while whole.parent is not None and not isinstance(whole.parent, CLAUSES):
+                whole = whole.parent
+            expressions[id(whole)] = whole
+    for whole in expressions.values():
+        for node in list(whole.walk(prune=lambda n: isinstance(n, exp.Query))):
+            outer = node.parent
+            if not isinstance(node, TRUTH_VALUES):
+                continue
+            if isinstance(outer, COMPARISONS):
+                # SQLite reads a chain of comparisons as the tree is
+                needed = not isinstance(node, COMPARISONS)
+            else:
+                # the parts of CASE and IF stand between words or commas
+                needed = isinstance(outer, exp.Func) and not isinstance(
+                    outer, (*TRUTH_VALUES, exp.If)
+                )
+            if needed:
+                # the node itself and not a copy: its parts are still to come
+                paren = exp.Paren()
+                node.replace(paren)
+                paren.set("this", node)
 
 
 # Types that sqlglot reads as types with a fraction and writes for SQLite by a name SQLite does not

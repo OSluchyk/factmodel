@@ -342,6 +342,7 @@ def test_a_physical_name_with_a_dot_in_quotes_reads_as_its_id(
         ("`dwh.people`", "dwh.people", 0),
         ("dwh.people[old]", "dwh.peopleold", 0),
         ('dwh.peo"ple', "dwh.people", 0),
+        ("dwh.person", "stage..person", 1),
         ('"dwh.people"', "people", 0),
         ("dwh.people", '"dwh.people"', 0),
         ('"db.dwh".people', "db.dwh.people", 1),
@@ -364,6 +365,17 @@ def test_a_dot_in_quotes_makes_another_table(
             assert any(NOT_KNOWN in line for line in found.rule_unverified) == (
                 counted == 1 and "role" in mode
             )
+
+
+def test_a_name_with_an_empty_schema(tmp_path: Path) -> None:
+    for mode in MODES:
+        read = _read(tmp_path / mode, mode, "db..people")
+        for query in (COUNT, GROUP):
+            found = _trace(query.format(t="db..people"), read)
+            by_id = _trace(query.format(t="person"), read)
+            assert found.entities == by_id.entities and found.concepts == by_id.concepts
+            assert (found.no_rule, found.unpicked) == (by_id.no_rule, by_id.unpicked)
+        assert _trace(COUNT.format(t="db.dbo.people"), read).entities == ()
 
 
 def test_a_table_with_a_dot_in_its_name_is_not_a_cte(tmp_path: Path) -> None:
@@ -424,6 +436,23 @@ def test_such_a_name_is_compared_with_the_text_the_model_holds(tmp_path: Path) -
     model = load_model(root)
     found = _trace(COUNT.format(t="raw.v"), (model.layers["visits"], model))
     assert (found.entities, found.unpicked, found.unverified) == ((), (), ())
+
+
+def test_the_words_about_the_other_end_follow_that_text(tmp_path: Path) -> None:
+    root = _model(tmp_path, PICKED)
+    names = {PERSON: "dwh.person", CLINICS: "raw.v", "physical/entities/visit.yaml": '"raw".v'}
+    for path, name in names.items():
+        _change(root, path, lambda d, name=name: d.update(physical_name=name))
+    model = load_model(root)
+    query = "SELECT COUNT(*) FROM person AS p JOIN raw.v AS v ON p.sk = v.sk"
+    found = _trace(query, (model.layers["visits"], model))
+    assert any("also names a table the trace cannot attribute" in x for x in found.unverified)
+
+
+def test_a_field_in_full_of_a_bare_name_of_two_entities_reads_as_before(tmp_path: Path) -> None:
+    read = _read(tmp_path, "role", "dwh.people", 'raw."people"')
+    found = _trace("SELECT COUNT(*) FROM people WHERE dwh.people.valid_to IS NULL", read)
+    assert (found.entities, found.no_rule, len(found.rule_unverified)) == (("p",), (), 1)
 
 
 def test_a_quoted_last_part_does_not_hide_the_fields_of_an_entity(tmp_path: Path) -> None:

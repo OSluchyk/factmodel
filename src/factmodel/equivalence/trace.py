@@ -178,6 +178,16 @@ def _one_name(parts: Iterable[str]) -> str:
     return ".".join(part.replace(".", "\0") for part in parts)
 
 
+def _parts(node: exp.Table) -> list[str]:
+    """The parts of the name of a table, with the empty one of ``db..person``."""
+    parts = [part.name for part in node.parts]
+    return [parts[0], "", *parts[1:]] if node.catalog and not node.db else parts
+
+
+def _is_bare(node: exp.Table) -> bool:
+    return not node.db and not node.catalog
+
+
 def _own_name(physical_name: str) -> str:
     """The same of a name as the model holds it. Quotes around a whole part are not of the name;
     any other quote, bracket or space is a character of it, as ``bind`` takes it."""
@@ -265,7 +275,8 @@ class _Names:
             return said
         name = node.name.lower()
         entity = self._entity(node)
-        if entity is not None and entity.lower() == name and not node.db:
+        bare = not node.db if self.in_full else _is_bare(node)
+        if entity is not None and entity.lower() == name and bare:
             return _Table(self.held[entity].lower(), entity, by_id=True, known=True, sure=True)
         written, names = self._compared(node)
         known = entity is not None and _same_table(written, names[entity])
@@ -276,10 +287,9 @@ class _Names:
     def _compared(self, node: exp.Table) -> tuple[str, dict[str, str]]:
         """The name the query gives a table, and the physical names to compare it with. A name
         that may be that of several entities is compared as before D-081, quotes and all."""
-        parts = [part.name.lower() for part in node.parts]
         if self.in_full or len(self._fits(node)) > 1:
-            return ".".join(parts), self.held
-        return _one_name(parts), self.physical
+            return ".".join(part.name.lower() for part in node.parts), self.held
+        return _one_name(_parts(node)).lower(), self.physical
 
     def _last_part_of(self, name: str) -> str | None:
         """The entity with this id, or the one whose physical name alone ends in this part."""
@@ -310,7 +320,7 @@ class _Names:
         if not self.in_full:
             if isinstance(node.this, exp.Func):
                 return self.before.get(name)
-            if by_last_part is not None and by_last_part.lower() == name and not node.db:
+            if by_last_part is not None and by_last_part.lower() == name and _is_bare(node):
                 return by_last_part  # an entity id
             fits = self._fits(node)
             return fits[0] if len(fits) == 1 else self.before.get(name) if fits else None
@@ -327,12 +337,12 @@ class _Names:
 
     def _fits(self, node: exp.Table) -> list[str]:
         """The entities whose table the query may name here. A dot in quotes parts nothing."""
-        written = _one_name(part.name for part in node.parts)
+        written = _one_name(_parts(node))
         return [e for e, own in self.own.items() if _same_table(written, own)]
 
     def of_several(self, node: exp.Table) -> bool:
-        """Whether a table with a schema may be that of more than one entity."""
-        return bool(node.db) and len(self._fits(node)) > 1
+        """Whether a table that no entity id names may be that of more than one entity."""
+        return not self.named(node).by_id and len(self._fits(node)) > 1
 
     def full_name(self, node: exp.Table) -> list[str]:
         """The parts of the name of a table with its schema: those of the physical name of the

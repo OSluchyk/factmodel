@@ -7,17 +7,21 @@ says what a reader of the SQL can tell: which role a table is, and whether the r
 ``current_person`` leaves the closed versions out.
 """
 
+import re
 import sqlite3
+from collections.abc import Iterator
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlglot.tokens import Tokenizer
 
 from factmodel import bench
-from factmodel.equivalence import harness
+from factmodel.equivalence import by_role, harness
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import CorpusItem
-from factmodel.model.loader import Model, load_model
+from factmodel.model.loader import Model, inspect_model, load_model
 from factmodel.model.types import Layer
 from tests.equivalence.test_reference_without_its_picking_join import _cli
 from tests.equivalence.test_rows_that_meet_more_than_one import _link, _measure
@@ -57,6 +61,7 @@ OTHERWISE = (
 )
 KEPT = "current_person: it is read, and the query keeps rows that its current-row rule leaves out"
 CUR = "person AS current_person"
+EVERY_AS = "person AS person_version"
 OPEN = "current_person.valid_to IS NULL"
 ONLY = f"SELECT COUNT(current_person.sk) FROM {CUR}"
 SAME_PERSON = "visit.person_id = current_person.person_id"
@@ -324,6 +329,9 @@ MISSING = {
 }
 OTHER = {
     "another text of the rule": f"{ONLY} WHERE COALESCE(current_person.valid_to, 999) = 999",
+    "the rule in a longer text": (
+        f"{ONLY} WHERE COALESCE(current_person.valid_to, 1) = 1 AND {OPEN} IS TRUE"
+    ),
     "NOT": f"{ONLY} WHERE NOT current_person.valid_to IS NOT NULL",
     "in a subquery of a comparison": (
         "SELECT COUNT(visit.id) FROM visit WHERE visit.day < (SELECT MAX(current_person.valid_to) "
@@ -488,12 +496,14 @@ def test_a_rule_that_keeps_the_rows_is_named(read: tuple[Layer, Model], name: st
 # --- a field that the query of an EXISTS only gives out (D-082) -----------------------------------
 
 CLOSED = "current_person.valid_to"
-SAME = f"FROM {CUR} WHERE current_person.person_id = visit.person_id"
-COUNTED = "SELECT COUNT(*) FROM visit WHERE"
-GIVES = f"SELECT {CLOSED} {SAME}"
-IN_A_STATE = f"{COUNTED} EXISTS (SELECT {{}} {SAME} AND current_person.state IN ('MA', 'CA'))"
+THE_PERSON = f"FROM {CUR} WHERE current_person.person_id = visit.person_id"
+OF_VISITS = "SELECT COUNT(*) FROM visit WHERE"
+GIVES = f"SELECT {CLOSED} {THE_PERSON}"
+IN_A_STATE = (
+    f"{OF_VISITS} EXISTS (SELECT {{}} {THE_PERSON} AND current_person.state IN ('MA', 'CA'))"
+)
 OUT_OF = (
-    f"{COUNTED} EXISTS (SELECT {{}} FROM (SELECT * FROM {CUR}) x "
+    f"{OF_VISITS} EXISTS (SELECT {{}} FROM (SELECT * FROM {CUR}) x "
     "WHERE x.person_id = visit.person_id{})"
 )
 BY_ANOTHER = "current_person.person_id = visit.person_id"
@@ -512,7 +522,7 @@ GIVEN_OUT = {
     "a difference": IN_A_STATE.format(f"{CLOSED} - visit.day"),
     "an aggregate": IN_A_STATE.format(f"MAX({CLOSED})"),
     "NOT EXISTS": IN_A_STATE.replace("EXISTS", "NOT EXISTS").format(CLOSED),
-    "in brackets": f"{COUNTED} EXISTS (({GIVES}))",
+    "in brackets": f"{OF_VISITS} EXISTS (({GIVES}))",
     "a value of the answer": f"SELECT visit.id, EXISTS ({GIVES}) FROM visit",
     "a value that is compared": f"SELECT visit.id, EXISTS ({GIVES}) = TRUE FROM visit",
     "in CASE": f"SELECT CASE WHEN EXISTS ({GIVES}) THEN 1 ELSE 0 END FROM visit",
@@ -522,103 +532,103 @@ GIVEN_OUT = {
     f"HAVING EXISTS ({GIVES})",
     "a second read": f"SELECT COUNT(*) FROM {CUR} WHERE {OPEN} AND EXISTS "
     f"(SELECT {CLOSED} FROM {CUR})",
-    "EXISTS in EXISTS": f"{COUNTED} EXISTS (SELECT 1 FROM clinic c WHERE EXISTS ({GIVES}))",
-    "EXISTS given out by EXISTS": f"{COUNTED} EXISTS (SELECT EXISTS ({GIVES}))",
-    "a subquery given out by EXISTS": f"{COUNTED} EXISTS (SELECT ({GIVES}))",
+    "EXISTS in EXISTS": f"{OF_VISITS} EXISTS (SELECT 1 FROM clinic c WHERE EXISTS ({GIVES}))",
+    "EXISTS given out by EXISTS": f"{OF_VISITS} EXISTS (SELECT EXISTS ({GIVES}))",
+    "a subquery given out by EXISTS": f"{OF_VISITS} EXISTS (SELECT ({GIVES}))",
     "out of a derived table": OUT_OF.format("x.valid_to", ""),
-    "out of a CTE": f"WITH x AS (SELECT * FROM {CUR}) {COUNTED} EXISTS "
+    "out of a CTE": f"WITH x AS (SELECT * FROM {CUR}) {OF_VISITS} EXISTS "
     "(SELECT x.valid_to FROM x WHERE x.person_id = visit.person_id)",
-    "out of a CTE in the EXISTS": f"{COUNTED} EXISTS (WITH x AS ({GIVES}) SELECT * FROM x)",
+    "out of a CTE in the EXISTS": f"{OF_VISITS} EXISTS (WITH x AS ({GIVES}) SELECT * FROM x)",
     "EXISTS read out of a CTE": f"WITH o AS (SELECT visit.id, EXISTS ({GIVES}) AS seen FROM visit) "
     "SELECT COUNT(*) FROM o WHERE o.seen",
     "EXISTS read out of a derived table": "SELECT SUM(CASE WHEN o.seen THEN 1 END) FROM "
-    f"(SELECT NOT EXISTS (SELECT * {SAME}) AS seen FROM visit) o",
+    f"(SELECT NOT EXISTS (SELECT * {THE_PERSON}) AS seen FROM visit) o",
     "a value of EXISTS read out of a CTE": "WITH o AS (SELECT CASE WHEN EXISTS "
     f"({GIVES}) THEN 1 ELSE 0 END AS seen FROM visit) SELECT COUNT(*) FROM o WHERE o.seen = 1",
     "the first rows by an EXISTS": f"SELECT visit.id, EXISTS (SELECT {CLOSED} FROM {CUR}) AS seen "
     "FROM visit ORDER BY seen LIMIT 1",
     "DISTINCT ON another field": (
-        f"{COUNTED} EXISTS (SELECT DISTINCT ON (visit.id) {CLOSED} {SAME})"
+        f"{OF_VISITS} EXISTS (SELECT DISTINCT ON (visit.id) {CLOSED} {THE_PERSON})"
     ),
     "DISTINCT ON a field with the name given": (
-        f"{COUNTED} EXISTS (SELECT DISTINCT ON (visit.day) {CLOSED} AS day {SAME})"
+        f"{OF_VISITS} EXISTS (SELECT DISTINCT ON (visit.day) {CLOSED} AS day {THE_PERSON})"
     ),
-    "UNION ALL": f"{COUNTED} EXISTS ({GIVES} UNION ALL SELECT 1 WHERE 1 = 0)",
-    "UNION": f"{COUNTED} EXISTS (SELECT 1 WHERE 1 = 0 UNION {GIVES})",
+    "UNION ALL": f"{OF_VISITS} EXISTS ({GIVES} UNION ALL SELECT 1 WHERE 1 = 0)",
+    "UNION": f"{OF_VISITS} EXISTS (SELECT 1 WHERE 1 = 0 UNION {GIVES})",
     "UNION with a side that has the rule": (
-        f"{COUNTED} EXISTS ({GIVES} UNION ALL {GIVES} AND {OPEN})"
+        f"{OF_VISITS} EXISTS ({GIVES} UNION ALL {GIVES} AND {OPEN})"
     ),
-    "grouped by": f"{COUNTED} EXISTS (SELECT 1 {SAME} GROUP BY {CLOSED})",
-    "given out and grouped by": f"{COUNTED} EXISTS ({GIVES} GROUP BY {CLOSED})",
+    "grouped by": f"{OF_VISITS} EXISTS (SELECT 1 {THE_PERSON} GROUP BY {CLOSED})",
+    "given out and grouped by": f"{OF_VISITS} EXISTS ({GIVES} GROUP BY {CLOSED})",
     "grouped by, with HAVING on the count": (
-        f"{COUNTED} EXISTS ({GIVES} GROUP BY {CLOSED} HAVING COUNT(*) > 1)"
+        f"{OF_VISITS} EXISTS ({GIVES} GROUP BY {CLOSED} HAVING COUNT(*) > 1)"
     ),
-    "LIMIT with no order": f"{COUNTED} EXISTS ({GIVES} LIMIT 1)",
+    "LIMIT with no order": f"{OF_VISITS} EXISTS ({GIVES} LIMIT 1)",
     "of the table outside": f"SELECT COUNT(*) FROM {CUR} WHERE EXISTS "
     f"(SELECT {CLOSED} FROM visit WHERE {BY_ANOTHER})",
     "a field of a table that is not known": (
-        f"{COUNTED} EXISTS (SELECT valid_to FROM other_t o JOIN {CUR} ON {BY_ANOTHER})"
+        f"{OF_VISITS} EXISTS (SELECT valid_to FROM other_t o JOIN {CUR} ON {BY_ANOTHER})"
     ),
     "beside USING on another field": (
-        f"{COUNTED} EXISTS (SELECT {CLOSED} FROM visit w JOIN {CUR} USING (person_id) "
+        f"{OF_VISITS} EXISTS (SELECT {CLOSED} FROM visit w JOIN {CUR} USING (person_id) "
         "WHERE w.id = visit.id)"
     ),
 }
 STILL_READ = {
-    "another form of the rule": f"{COUNTED} EXISTS ({GIVES} AND COALESCE({CLOSED}, 999) = 999)",
+    "another form of the rule": f"{OF_VISITS} EXISTS ({GIVES} AND COALESCE({CLOSED}, 999) = 999)",
     "a comparison": IN_A_STATE.format(OPEN),
     "CASE": IN_A_STATE.format(f"CASE WHEN {OPEN} THEN 1 END"),
     "NULLIF": IN_A_STATE.format(f"NULLIF({CLOSED}, 30)"),
     "a window by its order": (
-        f"{COUNTED} EXISTS (SELECT ROW_NUMBER() OVER (ORDER BY {CLOSED}) {SAME})"
+        f"{OF_VISITS} EXISTS (SELECT ROW_NUMBER() OVER (ORDER BY {CLOSED}) {THE_PERSON})"
     ),
     "a window by its parts": (
-        f"{COUNTED} EXISTS (SELECT COUNT(*) OVER (PARTITION BY {CLOSED}) {SAME})"
+        f"{OF_VISITS} EXISTS (SELECT COUNT(*) OVER (PARTITION BY {CLOSED}) {THE_PERSON})"
     ),
     "in the WHERE of a subquery given out": (
-        f"{COUNTED} EXISTS (SELECT (SELECT 1 FROM visit w WHERE w.day = {CLOSED}) {SAME})"
+        f"{OF_VISITS} EXISTS (SELECT (SELECT 1 FROM visit w WHERE w.day = {CLOSED}) {THE_PERSON})"
     ),
-    "IN": f"{COUNTED} visit.day IN ({GIVES})",
-    "a value that is compared": f"{COUNTED} ({GIVES.replace(CLOSED, f'MAX({CLOSED})')}) IS NULL",
-    "INTERSECT": f"{COUNTED} EXISTS ({GIVES} INTERSECT SELECT NULL)",
-    "EXCEPT": f"{COUNTED} EXISTS ({GIVES} EXCEPT SELECT 30)",
-    "HAVING": f"{COUNTED} EXISTS ({GIVES} GROUP BY {CLOSED} HAVING {OPEN})",
-    "an order": f"{COUNTED} EXISTS (SELECT current_person.sk {SAME} ORDER BY {CLOSED})",
-    "an order by the field given out": f"{COUNTED} EXISTS ({GIVES} ORDER BY {CLOSED})",
-    "the first rows of an order": f"{COUNTED} EXISTS ({GIVES} ORDER BY valid_to LIMIT 1)",
-    "the first rows of an order by place": f"{COUNTED} EXISTS ({GIVES} ORDER BY 1 LIMIT 1)",
-    "an order by another name": f"{COUNTED} EXISTS (SELECT {CLOSED} AS c {SAME} ORDER BY c)",
+    "IN": f"{OF_VISITS} visit.day IN ({GIVES})",
+    "a value that is compared": f"{OF_VISITS} ({GIVES.replace(CLOSED, f'MAX({CLOSED})')}) IS NULL",
+    "INTERSECT": f"{OF_VISITS} EXISTS ({GIVES} INTERSECT SELECT NULL)",
+    "EXCEPT": f"{OF_VISITS} EXISTS ({GIVES} EXCEPT SELECT 30)",
+    "HAVING": f"{OF_VISITS} EXISTS ({GIVES} GROUP BY {CLOSED} HAVING {OPEN})",
+    "an order": f"{OF_VISITS} EXISTS (SELECT current_person.sk {THE_PERSON} ORDER BY {CLOSED})",
+    "an order by the field given out": f"{OF_VISITS} EXISTS ({GIVES} ORDER BY {CLOSED})",
+    "the first rows of an order": f"{OF_VISITS} EXISTS ({GIVES} ORDER BY valid_to LIMIT 1)",
+    "the first rows of an order by place": f"{OF_VISITS} EXISTS ({GIVES} ORDER BY 1 LIMIT 1)",
+    "an order by another name": f"{OF_VISITS} EXISTS (SELECT {CLOSED} AS c {THE_PERSON} ORDER BY c)",
     "the first rows by another name": (
-        f"{COUNTED} EXISTS (SELECT COALESCE({CLOSED}, 1) AS c {SAME} ORDER BY c + 1 LIMIT 1)"
+        f"{OF_VISITS} EXISTS (SELECT COALESCE({CLOSED}, 1) AS c {THE_PERSON} ORDER BY c + 1 LIMIT 1)"
     ),
     "the first rows by the place of a name": (
-        f"{COUNTED} EXISTS (SELECT {CLOSED} AS c {SAME} ORDER BY 1 LIMIT 1)"
+        f"{OF_VISITS} EXISTS (SELECT {CLOSED} AS c {THE_PERSON} ORDER BY 1 LIMIT 1)"
     ),
     "the first rows of a subquery given out": (
-        f"{COUNTED} EXISTS (SELECT (SELECT {CLOSED} AS c FROM clinic ORDER BY c LIMIT 1) {SAME})"
+        f"{OF_VISITS} EXISTS (SELECT (SELECT {CLOSED} AS c FROM clinic ORDER BY c LIMIT 1) {THE_PERSON})"
     ),
     "the first rows of a UNION": (
-        f"{COUNTED} EXISTS ({GIVES} UNION ALL SELECT 1 ORDER BY valid_to LIMIT 1)"
+        f"{OF_VISITS} EXISTS ({GIVES} UNION ALL SELECT 1 ORDER BY valid_to LIMIT 1)"
     ),
-    "DISTINCT ON": f"{COUNTED} EXISTS (SELECT DISTINCT ON ({CLOSED}) 1 {SAME})",
+    "DISTINCT ON": f"{OF_VISITS} EXISTS (SELECT DISTINCT ON ({CLOSED}) 1 {THE_PERSON})",
     "DISTINCT ON, by another name": (
-        f"{COUNTED} EXISTS (SELECT DISTINCT ON (closed) {CLOSED} AS closed {SAME})"
+        f"{OF_VISITS} EXISTS (SELECT DISTINCT ON (closed) {CLOSED} AS closed {THE_PERSON})"
     ),
     "DISTINCT ON in a subquery given out": (
-        f"{COUNTED} EXISTS (SELECT (SELECT DISTINCT ON ({CLOSED}) 1 FROM visit w) {SAME})"
+        f"{OF_VISITS} EXISTS (SELECT (SELECT DISTINCT ON ({CLOSED}) 1 FROM visit w) {THE_PERSON})"
     ),
     "a comparison in EXISTS read out of a CTE": (
-        f"WITH o AS (SELECT EXISTS (SELECT {OPEN} {SAME}) AS seen FROM visit) "
+        f"WITH o AS (SELECT EXISTS (SELECT {OPEN} {THE_PERSON}) AS seen FROM visit) "
         "SELECT COUNT(*) FROM o WHERE o.seen"
     ),
-    "in a LATERAL": f"{COUNTED} EXISTS (SELECT 1 FROM {CUR}, LATERAL (SELECT {CLOSED}) z)",
+    "in a LATERAL": f"{OF_VISITS} EXISTS (SELECT 1 FROM {CUR}, LATERAL (SELECT {CLOSED}) z)",
     "the rule outside a derived table": OUT_OF.format("x.valid_to", " AND x.valid_to IS NULL"),
-    "NATURAL JOIN": f"{COUNTED} EXISTS (SELECT {CLOSED} FROM clinic c NATURAL JOIN {CUR})",
+    "NATURAL JOIN": f"{OF_VISITS} EXISTS (SELECT {CLOSED} FROM clinic c NATURAL JOIN {CUR})",
     "the function that tests a list": f"SELECT EXISTS((SELECT {CLOSED} FROM {CUR}), x -> x > 1)",
 }
 WITH_THE_RULE = {
     **{
-        f"in the EXISTS, with {given}": f"{COUNTED} EXISTS (SELECT {given} {SAME} AND {OPEN})"
+        f"in the EXISTS, with {given}": f"{OF_VISITS} EXISTS (SELECT {given} {THE_PERSON} AND {OPEN})"
         for given in ("1", "*", CLOSED)
     },
     "outside the EXISTS": f"SELECT COUNT(*) FROM {CUR} WHERE {OPEN} AND EXISTS "
@@ -1201,6 +1211,596 @@ def test_a_rollup_is_a_reference_to_each_role_of_its_hierarchy(tmp_path: Path) -
     assert named["join", "current_person.to-clinic"] == ("rollup of measure persons",)
 
 
+# --- a comment is no part of a condition ----------------------------------------------------------
+
+
+def _bare(query: str) -> str:
+    """A query without its comments, none of which stands in a string here."""
+    return re.sub(r"/\*.*?\*/ ?|--.*", "", query)
+
+
+def _gaps(text: str) -> Iterator[str]:
+    """A text with a comment of each form after each of its words and signs. ``GROUP BY`` is one
+    token of the parser and two words."""
+    ends = [token.end + 1 for token in Tokenizer().tokenize(text)]
+    ends += [at.start() for at in re.finditer(r" (?=BY\b)", text)]
+    for end in ends:
+        for comment in (" /* why */ ", " -- why\n"):
+            yield text[:end] + comment + text[end:]
+
+
+COUNTED = f"SELECT COUNT(*) FROM {CUR}"
+COMMENTED = {
+    "after the rule": f"{COUNTED} WHERE {OPEN} -- the open version",
+    "after the rule, in a block": f"{COUNTED} WHERE {OPEN} /* the open version */",
+    "in the rule": f"{COUNTED} WHERE current_person.valid_to /* open */ IS NULL",
+    "before AND": f"{COUNTED} WHERE {OPEN} /* open */ AND current_person.sk > 0",
+    "in brackets": f"{COUNTED} WHERE ({OPEN} /* open */)",
+    "in ON": f"SELECT COUNT(*) FROM visit JOIN {CUR} ON {SAME_PERSON} AND {OPEN} -- open",
+}
+BY_STATE = (
+    f"SELECT current_person.state, SUM(visit.amount) FROM visit LEFT JOIN {CUR} "
+    f"ON {SAME_PERSON} AND {OPEN} /* open */ GROUP BY current_person.state"
+)
+LOSES = f"SELECT COUNT(visit.id) FROM visit JOIN {CUR} ON {SAME_PERSON} AND {OPEN} /* open */"
+MAY_DROP = "visit.to-current: rows of visit without a row of current_person are not measured"
+FROM_THE_DAY = "visit.day >= /* c */ person_at_visit.valid_from"
+OF_THE_DAY = ASKS["by-state-of-the-day"].replace(_bare(FROM_THE_DAY), FROM_THE_DAY)
+AT_THE_END = ASKS["by-state-of-the-day"].replace(" GROUP BY", " /* c */ GROUP BY")
+
+
+def _with_rule(tmp_path: Path, rule: str) -> tuple[Layer, Model]:
+    root = _with_roles(tmp_path)
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    _change(root, LAYER, lambda d: d["entities"][2].update(current_row_rule=rule))
+    model = load_model(root)
+    return model.layers["visits"], model
+
+
+@pytest.mark.parametrize("name", COMMENTED)
+def test_a_rule_with_a_comment_is_applied(read: tuple[Layer, Model], name: str) -> None:
+    found = tracing.trace(COMMENTED[name], *read)
+    assert found.entities[0] == "current_person"
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+
+
+@pytest.mark.parametrize("comment", ["/* the open version */", "-- the open version"])
+def test_a_comment_in_the_rule_of_the_model_changes_nothing(tmp_path: Path, comment: str) -> None:
+    read = _with_rule(tmp_path, f"{RULE} {comment}")
+    found = tracing.trace(f"{ONLY} WHERE {OPEN}", *read)
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+    assert tracing.trace(ONLY, *read).no_rule == (WITHOUT,)
+
+
+def test_a_join_with_a_comment_in_the_reference_is_as_declared(read: tuple[Layer, Model]) -> None:
+    found = tracing.trace(BY_STATE, *read)
+    assert (found.joins_as_declared, found.joins_otherwise) == (("visit.to-current",), ())
+    assert found.rule_unverified == ()
+
+
+def test_a_comment_hides_no_join_that_may_drop_rows(read: tuple[Layer, Model]) -> None:
+    for query in (LOSES, _bare(LOSES), f"{_bare(LOSES)}; -- open"):
+        found = tracing.trace(query, *read)
+        assert found.dropped == (MAY_DROP,)
+        assert (found.joins_as_declared, found.rule_unverified) == (("visit.to-current",), ())
+
+
+def test_a_picking_join_with_a_comment_is_as_declared(read: tuple[Layer, Model]) -> None:
+    for query in (OF_THE_DAY, _bare(OF_THE_DAY)):
+        found = tracing.trace(query, *read)
+        assert (found.unverified, found.dropped) == ((), ())
+        assert found.joins_as_declared == ("visit.to-version",)
+
+
+def test_a_join_with_a_comment_in_the_model_is_as_declared(tmp_path: Path) -> None:
+    root = _with_roles(tmp_path)
+
+    def comment(entity: dict[str, Any]) -> None:
+        (link,) = (r for r in entity["relationships"] if r["key"] == "to-current")
+        link["join"] += " /* the open version */"
+
+    _change(root, VISIT, comment)
+    model = load_model(root)
+    found = tracing.trace(_bare(BY_STATE), model.layers["visits"], model)
+    assert (found.joins_as_declared, found.joins_otherwise) == (("visit.to-current",), ())
+    assert found.rule_unverified == ()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        *COMMENTED.values(),
+        *(BY_STATE, LOSES, OF_THE_DAY, AT_THE_END, ASKS["of-persons-who-moved"]),
+        *(f"{LOSES};", f"{COUNTED};", f"{ONLY} WHERE current_person.state = '-- a /* b */';"),
+    ],
+)
+def test_no_place_of_a_comment_changes_the_trace(read: tuple[Layer, Model], query: str) -> None:
+    bare = query if "'" in query else _bare(query)
+    expected = asdict(tracing.trace(bare, *read))
+    assert asdict(tracing.trace(query, *read)) == expected
+    for written in _gaps(bare):
+        assert asdict(tracing.trace(written, *read)) == expected, written
+
+
+def test_no_place_of_a_comment_in_the_rule_of_the_model_changes_the_trace(
+    read: tuple[Layer, Model],
+) -> None:
+    layer, model = read
+    queries = [ONLY, *(_bare(q) for q in (*COMMENTED.values(), BY_STATE, LOSES))]
+    expected = [asdict(tracing.trace(q, layer, model)) for q in queries]
+    for written in (*_gaps(RULE), *_gaps(f"{RULE};")):
+        items = [
+            i.model_copy(update={"current_row_rule": written}) if i.role == "current_person" else i
+            for i in layer.entities
+        ]
+        ruled = layer.model_copy(update={"entities": items})
+        assert [asdict(tracing.trace(q, ruled, model)) for q in queries] == expected, written
+
+
+def test_a_comment_in_a_subquery_of_the_rule_changes_nothing(tmp_path: Path) -> None:
+    """Of a rule with two conditions, a query and words that the parser reads as one."""
+    rule = (
+        "state <> 'x' AND valid_from = (SELECT MAX(p.valid_from) FROM person p "
+        "WHERE p.person_id = person.person_id GROUP BY p.person_id);"
+    )
+    layer, model = _with_rule(tmp_path, rule)
+    written = rule.rstrip(";").replace("person.person_id", "current_person.person_id")
+    query = f"{ONLY} WHERE current_person.{written.replace('AND ', 'AND current_person.')}"
+    expected = asdict(tracing.trace(query, layer, model))
+    assert not expected["no_role"] and not expected["rule_unverified"]
+    for commented in _gaps(rule):
+        items = [
+            i.model_copy(update={"current_row_rule": commented})
+            if i.role == "current_person"
+            else i
+            for i in layer.entities
+        ]
+        ruled = layer.model_copy(update={"entities": items})
+        assert asdict(tracing.trace(query, ruled, model)) == expected, commented
+
+
+@pytest.mark.parametrize("key", ["to-version", "to-current"])
+def test_no_place_of_a_comment_in_a_join_of_the_model_changes_the_trace(
+    read: tuple[Layer, Model], key: str
+) -> None:
+    layer, model = read
+    queries = [_bare(q) for q in (LOSES, BY_STATE, OF_THE_DAY)]
+    expected = [asdict(tracing.trace(q, layer, model)) for q in queries]
+    visit = model.entities["visit"]
+    join = next(r.join for r in visit.relationships if r.key == key)
+    assert isinstance(join, str)
+    for written in (*_gaps(join), *_gaps(f"{join};")):
+        links = [
+            r.model_copy(update={"join": written}) if r.key == key else r
+            for r in visit.relationships
+        ]
+        other = visit.model_copy(update={"relationships": links})
+        changed = replace(model, entities={**model.entities, "visit": other})
+        assert [asdict(tracing.trace(q, layer, changed)) for q in queries] == expected, written
+
+
+def test_a_comment_changes_nothing_for_an_entity_with_no_role(tmp_path: Path) -> None:
+    """Its rule is asked too (D-075), in the reference and in the layer."""
+    root = _with_roles(tmp_path, {k: v for k, v in NOW.items() if k != "role"}, joins=[])
+    model = load_model(root)
+    layer = model.layers["visits"]
+    applied, missed = f"SELECT COUNT(*) FROM person WHERE {RULE}", "SELECT COUNT(*) FROM person"
+    for query in (applied, missed):
+        expected = asdict(tracing.trace(query, layer, model))
+        assert bool(expected["entity_no_rule"]) is (query == missed)
+        assert expected["entity_rule_unverified"] == ()
+        for written in (*_gaps(query), *_gaps(f"{query};")):
+            assert asdict(tracing.trace(written, layer, model)) == expected, written
+        for rule in _gaps(f"{RULE};"):
+            items = [
+                i.model_copy(update={"current_row_rule": rule}) if i.entity == "person" else i
+                for i in layer.entities
+            ]
+            ruled = layer.model_copy(update={"entities": items})
+            assert asdict(tracing.trace(query, ruled, model)) == expected, rule
+
+
+def test_a_concept_and_a_measure_with_a_comment_are_used(tmp_path: Path) -> None:
+    root = _with_roles(tmp_path)
+    big = {"id": "big", "meaning": "A big visit.", "predicate": "visit.amount > 5"}
+    _change(root, LAYER, lambda d: d["concepts"].append(big))
+    model = load_model(root)
+    layer = model.layers["visits"]
+    query = "SELECT SUM(visit.amount) FROM visit WHERE visit.amount > 5"
+    expected = asdict(tracing.trace(query, layer, model))
+    assert "big" in expected["concepts"] and "amount" in expected["measures_weak"]
+    for comment in (" -- why", "; -- why", " /* why */"):
+        assert asdict(tracing.trace(query + comment, layer, model)) == expected
+        concepts = [
+            c.model_copy(update={"predicate": c.predicate + comment}) if c.predicate else c
+            for c in layer.concepts or []
+        ]
+        measures = [
+            m.model_copy(update={"expression": m.expression + comment})
+            for m in layer.measures or []
+        ]
+        commented = layer.model_copy(update={"concepts": concepts, "measures": measures})
+        assert asdict(tracing.trace(query, commented, model)) == expected
+
+
+def test_a_comment_in_a_reference_that_does_not_read_is_no_error(
+    read: tuple[Layer, Model],
+) -> None:
+    assert not tracing.trace("SELECT 'a -- b", *read).parsed
+
+
+def test_a_measure_with_a_comment_in_its_window_is_used(tmp_path: Path) -> None:
+    query = "SELECT SUM(visit.amount) OVER (PARTITION BY visit.day) FROM visit"
+    model = load_model(_with_roles(tmp_path))
+    layer = model.layers["visits"]
+    for comment in ("", "/* why */", "-- why\n"):
+        text = f"SUM(visit.amount) OVER (PARTITION {comment} BY visit.day)"
+        measures = [m.model_copy(update={"expression": text}) for m in layer.measures or []]
+        found = tracing.trace(query, layer.model_copy(update={"measures": measures}), model)
+        assert "amount" in found.measures_weak, comment
+
+
+@pytest.mark.parametrize("rule", ["-- valid_to IS NULL", "/* valid_to IS NULL */"])
+def test_a_rule_that_is_a_comment_alone_is_not_read(tmp_path: Path, rule: str) -> None:
+    found = tracing.trace(ONLY, *_with_rule(tmp_path, rule))
+    assert found.rule_unverified == (f"current_person: {by_role.UNREAD_RULE}",)
+
+
+@pytest.mark.parametrize(
+    ("ours", "far"),
+    [
+        ("person_version.sk", "person.sk"),
+        ("person_version.sk", '"person".sk'),
+        ("person_version.sk", '"person"."sk"'),
+        ("ABS(person_version.sk)", "ABS(person.sk)"),
+        ("(person_version.sk)", "(person.sk)"),
+        ("CAST(person_version.sk AS INT)", "CAST(person.sk AS INT)"),
+    ],
+)
+@pytest.mark.parametrize(
+    "join",
+    [
+        "visit.person_sk =  {}",
+        "visit.person_sk = /* key */ {}",
+        "visit.person_sk =/* key */ {}",
+        "visit.person_sk = /* key */{}",
+        "visit.person_sk /* key */ = {}",
+        "/* key */ visit.person_sk = {}",
+        "visit.person_sk = {} /* key */",
+        "visit.person_sk = {} -- key",
+        "visit.person_sk = {}; -- key",
+    ],
+)
+def test_a_join_that_is_sql_stays_sql_without_its_comment(
+    tmp_path: Path, join: str, ours: str, far: str
+) -> None:
+    """The equality form takes a name as it stands, quotes and all. A join with a quoted name or a
+    call is no such form, and does not become one when its comment is gone."""
+    to_stored = {"join": "visit.to-stored-version", "to": "person_version"}
+    root = _with_roles(tmp_path, EVERY, joins=[to_stored])
+
+    def edit(visit: dict[str, Any]) -> None:
+        (link,) = (r for r in visit["relationships"] if r["key"] == "to-stored-version")
+        link.update(join=join.format(far))
+
+    _change(root, VISIT, edit)
+    result = inspect_model(root)
+    assert not [i for i in result.issues if i.file.endswith("visit.yaml")]
+    model = result.model
+    query = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON visit.person_sk = {ours}"
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert (found.joins_as_declared, found.joins_otherwise) == (("visit.to-stored-version",), ())
+    why = "rows of visit without a row of person_version are not measured"
+    assert found.dropped == (f"visit.to-stored-version: {why}",)
+
+
+def _stored_version(root: Path, join: str, *shared: str) -> tuple[Layer, Model]:
+    """The model with ``join`` to the stored version and the fields ``shared`` at both its ends."""
+    to_stored = {"join": "visit.to-stored-version", "to": "person_version"}
+    root = _with_roles(root, EVERY, joins=[to_stored])
+
+    def share(entity: dict[str, Any]) -> None:
+        first = {**entity["fields"][0], "nullable": True}
+        for name in shared:
+            path = {"path": name} if "." in name else {}
+            entity["fields"].append({**first, "name": name.rpartition(".")[2], **path})
+        entity["fields"].append({**first, "name": "state", "path": "sk||person.state"})
+
+    def edit(visit: dict[str, Any]) -> None:
+        share(visit)
+        (link,) = (r for r in visit["relationships"] if r["key"] == "to-stored-version")
+        link.update(join=join)
+
+    _change(root, PERSON, share)
+    _change(root, VISIT, edit)
+    result = inspect_model(root)
+    assert not [i for i in result.issues if i.file.endswith("visit.yaml")]
+    return result.model.layers["visits"], result.model
+
+
+@pytest.mark.parametrize(
+    "name", ["pct(90)", "and(90)", "pct(-1)", "stay.pct(90)", "stay(1).pct(90)", "stay[1].pct(90)"]
+)
+@pytest.mark.parametrize(
+    "join",
+    [
+        "visit.{0} = person.{0} AND visit.person_sk = person.sk",
+        "visit.{0} = /* key */ person.{0} AND visit.person_sk = person.sk",
+        "visit.{0} = person.{0} /* key */ AND visit.person_sk = person.sk",
+        "visit.{0} = person.{0} AND visit.person_sk = person.sk -- key",
+        "/* key */ visit.{0} = person.{0} AND visit.person_sk = person.sk",
+        "/* key */ visit.{0} = person.{0} AND visit.person_sk = person.sk;",
+        "visit.{0} = person.{0} AND visit.person_sk = person.sk; -- key",
+        "visit.{0} = person.{0} AND visit.person_sk = person.sk/* key */; -- key",
+        "visit.{0} = person.{0} AND visit /* key */ . /* key */ person_sk = person.sk",
+        "visit.{0}/* key */=/* key */person.{0}/* key */AND/* key */visit.person_sk = person.sk",
+        "visit. /* key */ {0} = person.{0} AND visit.person_sk = person.sk",
+        "visit.{0} = person /* key */ .{1} /* key */ ({2}) AND visit.person_sk = person.sk",
+        "visit.{1}(/* key */{3}/* key */) = person.{0} AND visit.person_sk = person.sk",
+    ],
+)
+def test_a_field_that_reads_like_a_call_stays_a_field(tmp_path: Path, join: str, name: str) -> None:
+    """``pct(90)`` is a field of the model, and the equality form takes it as one. A join with a
+    comment is SQL, where the name is a call. That limit is held here: the comment changes what
+    such a join means."""
+    call, _, number = name[:-1].rpartition("(")
+    layer, model = _stored_version(
+        tmp_path, join.format(name, call, number, number.replace("-", "- /* b */ ")), name
+    )
+    said = name if "." in name else f'"{name}"'
+    on = f"visit.person_sk = person_version.sk AND visit.{said} = person_version.{said}"
+    query = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON {on}"
+    found = tracing.trace(query, layer, model)
+    field, call_ = (("visit.to-stored-version",), (), 1), ((), ("visit.to-stored-version",), 0)
+    read_as = (found.joins_as_declared, found.joins_otherwise, len(found.dropped))
+    assert read_as == (call_ if "/*" in join or "--" in join else field)
+
+
+SAME = "visit.pct(90) = person.pct(90)"
+OWN = "visit.pct(90) = visit.id"
+PCT = f"visit.person_sk = person.sk AND {SAME}"
+TWO = "visit.person_sk = person.sk || person.state"
+TURNED = "person.sk||person.state = visit.person_sk"
+
+
+def test_an_operator_in_the_name_of_a_field_beside_such_a_name(tmp_path: Path) -> None:
+    """``sk::int`` is a field here, which only the equality form can say next to ``pct(90)``."""
+    found = []
+    for name, comment in (("plain", ""), ("commented", " /* key */ ")):
+        join = f"visit.pct(90) = person.pct(90) AND visit.sk{comment}::int = person.sk::int"
+        layer, model = _stored_version(tmp_path / name, join, "sk", "pct(90)", "sk::int")
+        on = " AND ".join(f'visit."{f}" = person_version."{f}"' for f in ("pct(90)", "sk::int"))
+        query = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON {on}"
+        found.append(asdict(tracing.trace(query, layer, model)))
+    assert found[0] == found[1]
+
+
+@pytest.mark.parametrize(
+    ("plain", "commented"),
+    [
+        # with a space before its semicolon the text is no equality form
+        (f"{PCT} ;", f"{PCT} ; -- key"),
+        (f"{PCT} ;", f"/* key */ {PCT} ;"),
+        (f"{PCT} ;", f"{PCT} /* key */;"),
+        # two fields, though without its spaces the side is the path of a nested one
+        (f"{TWO}", f"{TWO}".replace("||", "/* a */ || /* b */")),
+        (f"{TWO} AND {OWN}", f"{TWO} AND {OWN}".replace("||", "/* a */ || /* b */")),
+        (f"{TWO}".replace("|| ", "||"), f"{TWO}".replace(" || ", "/* a */ /* b */||")),
+        (f"{TWO}".replace("|| ", "||"), f"{TWO}".replace("|| person.", "||person. /* a */ ")),
+        (TURNED.replace("||", " || "), f"/* a */ {TURNED}"),
+        (f"{TWO}", f"{TWO}".replace(" || ", "/* a */||")),
+    ],
+)
+def test_a_comment_does_not_make_the_equality_form(
+    tmp_path: Path, plain: str, commented: str
+) -> None:
+    same = 'AND visit."pct(90)" = person_version."pct(90)"'
+    two = "sk || person_version.state"
+    far = (f"sk {same}", two, f'{two} AND visit."pct(90)" = visit.id')
+    found = []
+    for name, join in (("plain", plain), ("commented", commented)):
+        layer, model = _stored_version(tmp_path / name, join, "pct(90)")
+        select = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON visit.person_sk ="
+        queries = [f"{select} person_version.{field}" for field in far]
+        found.append([asdict(tracing.trace(query, layer, model)) for query in queries])
+    assert found[0] == found[1]
+
+
+TO_STORED = "visit.person_sk = person.sk"
+ON_KEY = "visit.person_sk = person_version.sk"
+ON_CALL = f"{ON_KEY} AND visit.amount = person.pct(90)"
+ON_FIELD = f'{ON_KEY} AND visit.amount = person_version."pct(90)"'
+AS_DECLARED = (
+    ("visit.to-stored-version",),
+    (),
+    ("visit.to-stored-version: rows of visit without a row of person_version are not measured",),
+)
+JOINED_OTHERWISE = ((), ("visit.to-stored-version",), ())
+READ_AS_CALL = {ON_CALL: AS_DECLARED, ON_FIELD: JOINED_OTHERWISE}
+READ_AS_FIELD = {ON_CALL: JOINED_OTHERWISE, ON_FIELD: AS_DECLARED}
+MODEL_JOINS = {
+    "no comment": (TO_STORED, {ON_KEY: AS_DECLARED}),
+    "block at the end": (f"{TO_STORED} /* key */", {ON_KEY: AS_DECLARED}),
+    "line at the end": (f"{TO_STORED} -- key", {ON_KEY: AS_DECLARED}),
+    "after =": ("visit.person_sk = /* key */ person.sk", {ON_KEY: AS_DECLARED}),
+    "before =": ("visit.person_sk /* key */ = person.sk", {ON_KEY: AS_DECLARED}),
+    "at the start": (f"/* key */ {TO_STORED}", {ON_KEY: AS_DECLARED}),
+    "block after ;": (f"{TO_STORED}; /* key */", {ON_KEY: AS_DECLARED}),
+    "line after ;": (f"{TO_STORED}; -- key", {ON_KEY: AS_DECLARED}),
+    "quoted, two spaces": ('visit.person_sk =  "person".sk', {ON_KEY: AS_DECLARED}),
+    "quoted, comment": ('visit.person_sk = /* key */ "person".sk', {ON_KEY: AS_DECLARED}),
+    "function, comment": (
+        "visit.person_sk = /* key */ ABS(person.sk)",
+        {"visit.person_sk = ABS(person_version.sk)": AS_DECLARED},
+    ),
+    "call, no space": (f"{TO_STORED} AND visit.amount =person.pct(90)", READ_AS_CALL),
+    "call, tight comment": (
+        f"{TO_STORED} AND visit.amount =/*threshold*/person.pct(90)",
+        READ_AS_CALL,
+    ),
+    "call, two spaces": (f"{TO_STORED} AND visit.amount =  person.pct(90)", READ_AS_CALL),
+    "call, comment": (
+        f"{TO_STORED} AND visit.amount = /* threshold */ person.pct(90)",
+        READ_AS_CALL,
+    ),
+    "call, comment at the end": (
+        f"{TO_STORED} AND visit.amount = person.pct(90) /* c */",
+        READ_AS_CALL,
+    ),
+    "field": (f"{TO_STORED} AND visit.amount = person.pct(90)", READ_AS_FIELD),
+    "field in quotes, comment": (
+        f'{TO_STORED} AND visit.amount = person."pct(90)" /* c */',
+        READ_AS_FIELD,
+    ),
+    "name with two hyphens": (
+        f"{TO_STORED} AND visit.amount = person.per--son",
+        {ON_KEY: ((), (), ())},
+    ),
+}
+REFUSED_JOINS = {
+    "semicolon": (f"{TO_STORED};", "missing_field"),
+    "function": ("visit.person_sk = ABS(person.sk)", "bad_join"),
+    "field in quotes": (f'{TO_STORED} AND visit.amount = person."pct(90)"', "missing_field"),
+    "two hyphens, comment": (
+        f"{TO_STORED} AND visit.amount = person.per--son /* c */",
+        "missing_field",
+    ),
+}
+
+
+def _joined_by(root: Path, join: str) -> Path:
+    to_stored = {"join": "visit.to-stored-version", "to": "person_version"}
+    root = _with_roles(root, EVERY, joins=[to_stored])
+
+    def add(person: dict[str, Any]) -> None:
+        first = {**person["fields"][0], "nullable": True}
+        person["fields"] += [{**first, "name": name} for name in ("pct(90)", "per--son")]
+
+    def edit(visit: dict[str, Any]) -> None:
+        (link,) = (r for r in visit["relationships"] if r["key"] == "to-stored-version")
+        link.update(join=join)
+
+    _change(root, PERSON, add)
+    _change(root, VISIT, edit)
+    return root
+
+
+@pytest.mark.parametrize("name", MODEL_JOINS)
+def test_a_join_of_the_model_is_read_with_its_comment_as_sql(tmp_path: Path, name: str) -> None:
+    """``person.pct(90)`` is the field in the equality form and a call in SQL. A join with a comment
+    is SQL, so there it is the call, with the comment in any place."""
+    join, expected = MODEL_JOINS[name]
+    model = load_model(_joined_by(tmp_path, join))
+    for on, result in expected.items():
+        query = f"SELECT COUNT(visit.id) FROM visit JOIN {EVERY_AS} ON {on}"
+        found = tracing.trace(query, model.layers["visits"], model)
+        assert (found.joins_as_declared, found.joins_otherwise, found.dropped) == result, on
+
+
+NO_CLINIC = "visit.cl: rows of visit without a row of clinic are not measured"
+BOTH_DECLARED = (("visit.cl", "visit.to-stored-version"), (), ())
+CLINIC_DECLARED = (("visit.cl",), ("visit.to-stored-version",), (NO_CLINIC,))
+BESIDE = {
+    "call, block after ;": ("= person.pct(90); /* c */", BOTH_DECLARED),
+    "call, block at the end": ("= person.pct(90) /* c */", BOTH_DECLARED),
+    "call, two spaces": ("= person.pct(90)", BOTH_DECLARED),
+    "field": ("= person.pct(90)", CLINIC_DECLARED),
+    "usual name, block after ;": ("= person.valid_to; /* c */", BOTH_DECLARED),
+    "usual name, block at the end": ("= person.valid_to /* c */", BOTH_DECLARED),
+    "usual name": ("= person.valid_to", BOTH_DECLARED),
+}
+
+
+@pytest.mark.parametrize("name", BESIDE)
+def test_a_join_with_a_comment_beside_another_join(tmp_path: Path, name: str) -> None:
+    """A SELECT that writes one condition of a declared join in ``WHERE`` is not judged. So what
+    the other join of it says depends on how this one is read."""
+    text, expected = BESIDE[name]
+    join = f"{TO_STORED} AND visit.amount {text}"
+    if name == "call, two spaces":
+        join = join.replace("= ", "=  ", 1)
+    root = _joined_by(tmp_path, join)
+
+    def beside(visit: dict[str, Any]) -> None:
+        (link,) = (r for r in visit["relationships"] if r["key"] == "to-clinic")
+        on = "visit.clinic_id = clinic.clinic_id"
+        visit["relationships"].append({**link, "key": "cl", "join": on})
+
+    def read_it(layer: dict[str, Any]) -> None:
+        layer["entities"].append({"entity": "clinic", "current_row_rule": None})
+        layer["joins"].append({"join": "visit.cl"})
+
+    _change(root, VISIT, beside)
+    _change(root, LAYER, read_it)
+    model = load_model(root)
+    far = "person_version.valid_to" if "valid_to" in text else "person.pct(90)"
+    query = (
+        "SELECT COUNT(visit.id) FROM visit JOIN clinic ON visit.clinic_id = clinic.clinic_id "
+        f"LEFT JOIN {EVERY_AS} ON {ON_KEY} WHERE visit.amount = {far}"
+    )
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert (found.joins_as_declared, found.joins_otherwise, found.dropped) == expected
+
+
+@pytest.mark.parametrize("name", REFUSED_JOINS)
+def test_the_loader_refuses_such_a_join(tmp_path: Path, name: str) -> None:
+    join, code = REFUSED_JOINS[name]
+    issues = inspect_model(_joined_by(tmp_path, join)).issues
+    assert code in {i.code for i in issues if i.file.endswith("visit.yaml")}
+
+
+@pytest.mark.parametrize("name", ["per-son", "per--son"])
+def test_a_hyphen_in_an_id_starts_no_comment(tmp_path: Path, name: str) -> None:
+    """The equality form of a join takes an id as it stands: it is no SQL."""
+    root = _with_roles(tmp_path, NOW | {"entity": name}, joins=[TO_NOW])
+
+    def edit(visit: dict[str, Any]) -> None:
+        (link,) = (r for r in visit["relationships"] if r["key"] == "to-current")
+        link.update(to=name, join=f"visit.person_id = {name}.person_id")
+        visit["relationships"] = [r for r in visit["relationships"] if r["to"] != "person"]
+
+    _change(root, VISIT, edit)
+    _change(root, PERSON, lambda d: d.update(id=name))
+    (root / PERSON).rename((root / PERSON).with_name(f"{name}.yaml"))
+    model = load_model(root)
+    query = f"SELECT SUM(visit.amount) FROM visit JOIN {CUR} ON {SAME_PERSON}"
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert found.joins_as_declared == ("visit.to-current",)
+    assert found.dropped == (MAY_DROP,)
+
+
+def test_a_join_in_a_comment_does_not_count(read: tuple[Layer, Model]) -> None:
+    query = f"SELECT SUM(visit.amount) FROM visit /* LEFT JOIN {CUR} ON {SAME_PERSON} */"
+    found = tracing.trace(query, *read)
+    assert (found.entities, found.joins) == (("visit",), ())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"{COUNTED} WHERE current_person.sk > 0 /* {OPEN} */",
+        f"{COUNTED} -- WHERE {OPEN}",
+    ],
+)
+def test_a_rule_in_a_comment_is_not_applied(read: tuple[Layer, Model], query: str) -> None:
+    found = tracing.trace(query, *read)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())
+
+
+@pytest.mark.parametrize(
+    ("value", "others"), [("/* a */", ("/* b */", "")), ("-- a", ("-- b", ""))]
+)
+def test_a_string_that_looks_like_a_comment_is_compared(
+    tmp_path: Path, value: str, others: tuple[str, ...]
+) -> None:
+    read = _with_rule(tmp_path, f"state = '{value}'")
+    query = f"{ONLY} WHERE current_person.state = "
+    for same in (f"'{value}'", f"'{value}' /* a */"):
+        assert tracing.trace(query + same, *read).rule_unverified == ()
+    for other in others:
+        assert tracing.trace(f"{query}'{other}'", *read).rule_unverified == (OTHERWISE,)
+
+
 # --- the run and what it says ---------------------------------------------------------------------
 
 
@@ -1256,6 +1856,30 @@ def test_the_run_calls_a_field_an_exists_gives_out_an_error(tmp_path: Path, url:
     text = (root / "generated" / "equivalence-visits.md").read_text(encoding="utf-8")
     for name in ("by-name", "by-star"):
         assert f"| {name} | without the rule | {WITHOUT} |" in text
+
+
+def test_the_run_says_the_same_with_and_without_a_comment(tmp_path: Path, url: str) -> None:
+    root = _with_roles(tmp_path)
+    more = {"commented": COMMENTED["after the rule"], "ruleless": COUNTED}
+    more |= {"loses": LOSES, "loses-bare": _bare(LOSES), "loses-end": f"{_bare(LOSES)}; -- open"}
+    for name, query in more.items():
+        _item(root, name, query)
+    asks = {**ASKS, **more}
+    compile_ = root / "consumers" / "visits" / "compile.py"
+    compile_.write_text(f"def compile(request, layer):\n    return {asks!r}[request['asks']]\n")
+    found = {i.id: (i.outcome, i.detail) for i in _run(root, url).items}
+    assert {name: found[name][0] for name in (*ASKS, "commented")} == dict.fromkeys(
+        (*ASKS, "commented"), "pass"
+    )
+    assert found["ruleless"][0] == "error"
+    lost = ("error", f"the reference may drop rows: {MAY_DROP}")
+    assert [found[name] for name in ("loses", "loses-bare", "loses-end")] == [lost] * 3
+    _cli("equivalence", "run", "--root", str(root), "--layer", "visits", code=1)
+    text = (root / "generated" / "equivalence-visits.md").read_text(encoding="utf-8")
+    section = text.split("## Roles the layer reads an entity in (D-063)\n")[1].split("\n## ")[0]
+    assert "References that name no role: 0; without the rule: 1; unverified: 0" in section
+    assert f"| ruleless | without the rule | {WITHOUT} |" in section
+    assert "commented" not in section
 
 
 def test_a_layer_without_roles_has_no_such_section(tmp_path: Path) -> None:

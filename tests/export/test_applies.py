@@ -285,6 +285,36 @@ def test_a_formula_reads_metrics_that_lost_the_same_default_filter(
     _parse(result, "qcew", tmp_path)
 
 
+def test_braces_beside_a_division_with_no_sure_form_leave_the_metrics_out(tmp_path: Path) -> None:
+    predicate = "ROUND(qtrly.own_code / qtrly.qtr, 2) > 1 AND qtrly.area_fips <> '{{ area }}'"
+
+    def layer(data: dict[str, Any]) -> None:
+        _find(data, "concepts", "disclosed")["predicate"] = predicate
+        for name in ("total_wages", "employment_avg", "avg_weekly_wage"):
+            _find(data, "measures", name)["applies"] = "disclosed"
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    metrics = _metrics(result)
+    assert not {"employment_month3", OTY} & set(metrics)
+    # named under `applies`, the predicate is not applied, and the note says so
+    named = ("total_wages", "employment_avg", "avg_weekly_wage")
+    assert not any("filter" in metrics[name] for name in named)
+    assert set(_braces("disclosed", *named)) <= set(result.warnings)
+
+
+def test_a_formula_that_names_no_concept_of_the_layer_is_left_out_with_a_note(
+    tmp_path: Path,
+) -> None:
+    def layer(data: dict[str, Any]) -> None:
+        formula = _find(data, "measures", "avg_weekly_wage") | {"applies": "nothing"}
+        data["measures"] = [formula]
+        entity = next(e for e in data["entities"] if e["entity"] == "qtrly")
+        entity["default_filters"] = ["nothing"]
+
+    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
+    assert any("avg_weekly_wage: a formula, not exported" in w for w in result.warnings)
+
+
 def test_a_measure_that_keeps_suppressed_rows_has_no_note_and_gives_no_formula_of_others(
     tmp_path: Path,
 ) -> None:

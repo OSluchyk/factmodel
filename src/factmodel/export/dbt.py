@@ -354,7 +354,7 @@ def _filter(predicate: str, entity: str, name: str, fields: dict[Column, str]) -
 
 def _is_template(predicate: str) -> bool:
     """Whether dbt would read a part of the condition as Jinja: the text for a filter before a
-    dimension takes the place of a column. A predicate that no filter can hold has no such text."""
+    dimension takes the place of a column. A division with no sure form leaves no such text."""
     try:
         return JINJA.search(joins.predicate(_condition(predicate)).text) is not None
     except _Refused:
@@ -1365,17 +1365,16 @@ def _predicates(layer: Layer, measure: Measure) -> list[str]:
     return [predicate for _, predicate in _applied(layer, measure) if not _is_template(predicate)]
 
 
-def _rows(layer: Layer, measure: Measure) -> tuple[list[str], set[str]]:
-    """What two measures share when their metrics may stand in one formula: the conditions of the
-    filter, and the default filters it lost to Jinja. A measure that keeps suppressed rows lost
-    none, so it does not give a formula that should leave them out."""
-    concepts = {c.id: c for c in layer.concepts or []}
-    lost = {
-        cid
-        for cid in _default_filters(layer, measure)
-        if (p := concepts[cid].predicate) and _is_template(p)
-    }
-    return _predicates(layer, measure), lost
+def _rows(layer: Layer, measure: Measure) -> list[str]:
+    """The conditions by which a formula finds its measures: those of ``_applied``, also one that
+    dbt reads as Jinja, so a measure that keeps suppressed rows never gives a formula that should
+    leave them out. ``applies`` on such a default filter says nothing new: every metric with that
+    default filter lost it."""
+    if measure.applies in _default_filters(layer, measure):
+        concept = next((c for c in layer.concepts or [] if c.id == measure.applies), None)
+        if concept is not None and concept.predicate and _is_template(concept.predicate):
+            measure = measure.model_copy(update={"applies": None})
+    return [predicate for _, predicate in _applied(layer, measure)]
 
 
 def _lost_filter(layer: Layer, measure: Measure, out: Export) -> str | None:

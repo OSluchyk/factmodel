@@ -340,18 +340,29 @@ def test_a_dialect_that_is_not_known_comes_first_where_the_export_reads_it(
 
 
 @pytest.mark.parametrize("field", ["Nope", "Quantity"])
-def test_the_warnings_of_the_sql_writer_stay_out_of_a_refusal(
-    field: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("target", "path", "warned"),
+    [("ossie", "$.a[*]", 1), ("ossie", "$.a[", 2), ("dbt", "$.a[", 6)],
+    ids=["written", "read-ossie", "read-dbt"],
+)
+def test_the_warnings_of_sqlglot_stay_out_of_a_refusal(
+    target: str,
+    path: str,
+    warned: int,
+    field: str,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The export writes them for a layer that it exports, as before."""
-    text = f"JSON_EXTRACT(invoice_line.{field}, '$.a[*]')"
-    root = _root(tmp_path, _tracks(expression=text, aggregation="none"))
+    """It warns when it reads a text and when it writes one. A layer that is exported gets each
+    warning as often as before."""
+    text = f"JSON_EXTRACT(invoice_line.{field}, '{path}')"
+    root = _root(tmp_path, _tracks(expression=text, aggregation="max"))
     _dialect(root / "sources", "snowflake")
-    done = _run(root, "ossie", tmp_path / "out")
+    done = _run(root, target, tmp_path / "out")
     refused = field == "Nope"
     assert done.exit_code == refused
-    assert [r.name for r in caplog.records] == ([] if refused else ["sqlglot"])
-    assert not logging.getLogger("sqlglot").disabled
+    assert [r.name for r in caplog.records] == ["sqlglot"] * (0 if refused else warned)
+    assert logging.getLogger("sqlglot").filters == []
 
 
 def _picked(files: Files) -> None:

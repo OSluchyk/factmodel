@@ -48,9 +48,8 @@ from factmodel.core import fan_out, roles
 from factmodel.equivalence.unmet import conjuncts
 from factmodel.export import (
     Export,
-    declared_only,
     entities_in,
-    layer_of,
+    export_of,
     source_dialect,
     status_of,
     unqualified,
@@ -1124,8 +1123,7 @@ def _names(models: list[dict[str, Any]], out: Export) -> dict[Column, str]:
 
 
 def export(model: Model, layer_id: str) -> Export:
-    asked = layer_of(model, layer_id)
-    return declared_only(model, asked, lambda: _export(model, asked))
+    return export_of(model, layer_id, lambda asked: _export(model, asked))
 
 
 def _export(whole: Model, asked: Layer) -> Export:

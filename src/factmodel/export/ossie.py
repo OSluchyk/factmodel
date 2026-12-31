@@ -38,8 +38,7 @@ from factmodel.core import fan_out, roles
 from factmodel.export import (
     Export,
     ExportError,
-    declared_only,
-    layer_of,
+    export_of,
     source_dialect,
     status_of,
 )
@@ -268,8 +267,7 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
     spec = SPECS.get(spec_version)
     if spec is None:
         raise ExportError(f"unknown Ossie version {spec_version!r}; one of {', '.join(SPECS)}")
-    asked = layer_of(model, layer_id)
-    return declared_only(model, asked, lambda: _export(model, asked, spec))
+    return export_of(model, layer_id, lambda asked: _export(model, asked, spec))
 
 
 def _export(whole: Model, asked: Layer, spec: Spec) -> Export:

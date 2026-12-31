@@ -11,7 +11,7 @@ import pytest
 from factmodel import vocabulary
 from factmodel.model.loader import load_model
 from factmodel.model.types import Probe
-from factmodel.probes import build, generate, json_wrapped
+from factmodel.probes import build, generate, json_wrapped, render
 from factmodel.probes.script import script
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -64,6 +64,14 @@ def test_an_unknown_wrap_strategy_fails(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(vocabulary, "load_maps", lambda: maps)
     with pytest.raises(ValueError, match="unknown strategy"):
         json_wrapped(PROBE, "trino")
+
+
+def test_an_unknown_order_of_a_text_join_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    maps: dict[str, Any] = copy.deepcopy(vocabulary.load_maps())
+    maps["dialect_text_join_order"]["trino"] = "bitwise-first"
+    monkeypatch.setattr(vocabulary, "load_maps", lambda: maps)
+    with pytest.raises(ValueError, match="unknown order"):
+        render(PROBE, "trino")
 
 
 def test_dialect_knowledge_is_not_in_the_code() -> None:

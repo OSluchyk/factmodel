@@ -616,7 +616,118 @@ def render(probe: Probe, dialect: str) -> str | None:
     if dialect in (probe.unsupported_on_dialect or []):
         return None
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)
+    order = vocabulary.text_map("dialect_text_join_order").get(probe.dialect)
+    if order is not None and order not in TEXT_JOIN_ORDERS:
+        raise ValueError(f"dialect_text_join_order: unknown order {order!r} for {probe.dialect}")
+    # sqlglot has the other two orders, and writes a text for the own engine as that one reads it
+    if order == BITWISE_FIRST or (order is not None and dialect != probe.dialect):
+        _group_text_joins(tree, order)
     return tree.sql(dialect=dialect, identify=True)
+
+
+# The orders the code implements; which dialect has which is vocabulary.
+BITWISE_FIRST, LEFT_TO_RIGHT, JOIN_FIRST = "bitwise_first", "left_to_right", "join_first"
+TEXT_JOIN_ORDERS = (BITWISE_FIRST, LEFT_TO_RIGHT, JOIN_FIRST)
+_BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift)
+_CHAIN = (exp.DPipe, *_BITWISE)
+_ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod)
+_OPERATION = (*_CHAIN, exp.BitwiseXor, *_ARITHMETIC)
+
+
+def _group_text_joins(tree: exp.Expr, order: str) -> None:
+    """Write the parentheses of the probe's own engine into each operation of ``tree`` in which
+    ``&``, ``|``, ``<<`` or ``>>`` stands after ``||``, as in ``a || b & c``: PostgreSQL and SQLite
+    take the text join first there, DuckDB the bitwise operation. The operators beside these two
+    are grouped too, but not arithmetic in arithmetic. An operation with no such form is written
+    as sqlglot writes it, and so is one whose tree is not to be trusted (``_is_misread``)."""
+    after = [
+        node
+        for node in tree.find_all(*_BITWISE)
+        if _follows_text_join(node, order) and not _is_misread(_operation_of(node))
+    ]
+    if order == BITWISE_FIRST:
+        for node in after:
+            _bitwise_first(node)
+    for node in after:
+        for part in _parts(_operation_of(node)):
+            if isinstance(part, _OPERATION):
+                _parenthesise_operands(part)
+
+
+def _operation_of(node: exp.Expr) -> exp.Expr:
+    """The outermost operation that holds the node with no parentheses between them."""
+    while isinstance(node.parent, _OPERATION):
+        node = node.parent
+    return node
+
+
+def _parts(operation: exp.Expr) -> list[exp.Expr]:
+    """The operators of an operation and their operands, not what stands inside an operand."""
+    return list(operation.walk(prune=lambda n: not isinstance(n, _OPERATION)))
+
+
+def _is_misread(operation: exp.Expr) -> bool:
+    """Whether the operation holds a prefix ``~`` as an operand of arithmetic (``~a + b``,
+    ``a - ~b``) or ``<->``: for DuckDB sqlglot has the reach of both wrong."""
+    return any(
+        isinstance(part, exp.Distance)
+        or (isinstance(part, exp.BitwiseNot) and isinstance(part.parent, _ARITHMETIC))
+        for part in _parts(operation)
+    )
+
+
+def _follows_text_join(node: exp.Expr, order: str) -> bool:
+    """Whether ``||`` stands before a bitwise operator. Where ``||`` binds tightest it can be a
+    part of what stands there (``n << a || b & c``), and sqlglot puts it in parentheses beside
+    most operators."""
+    if order == JOIN_FIRST:
+        return any(isinstance(part.unnest(), exp.DPipe) for part in _parts(node.this))
+    return isinstance(node.this, exp.DPipe)
+
+
+def _bitwise_first(node: exp.Expr) -> None:
+    """Group the operators around ``node`` as DuckDB does. sqlglot reads ``||`` and the bitwise
+    operators from the left, and DuckDB binds the bitwise ones tighter."""
+    top = node
+    while isinstance(top.parent, _CHAIN):
+        top = top.parent
+    operators = []
+    first: exp.Expr = top
+    while isinstance(first, _CHAIN):
+        operators.append(first)
+        first = first.this
+    place = exp.Placeholder()
+    top.replace(place)
+    join: exp.Expr | None = None  # the last ``||``, which still waits for its right operand
+    operand = first
+    for operator in reversed(operators):
+        if isinstance(operator, exp.DPipe):
+            operator.set("this", _joined(join, operand))
+            join, operand = operator, operator.expression
+        else:
+            operator.set("this", operand)
+            operand = operator
+    place.replace(_joined(join, operand))
+
+
+def _joined(join: exp.Expr | None, operand: exp.Expr) -> exp.Expr:
+    if join is None:
+        return operand
+    join.set("expression", operand)
+    return join
+
+
+def _parenthesise_operands(operation: exp.Expr) -> None:
+    """Put parentheses around each operand that is an operation, but for the first one of a chain
+    of one operator (``a || b || c``) and for arithmetic in arithmetic."""
+    for key in ("this", "expression"):
+        operand = operation.args[key]
+        in_chain = key == "this" and type(operand) is type(operation)
+        in_sum = isinstance(operation, _ARITHMETIC) and isinstance(operand, _ARITHMETIC)
+        if isinstance(operand, _OPERATION) and not in_chain and not in_sum:
+            paren = exp.Paren()
+            operand.replace(paren)
+            paren.set("this", operand)
 
 
 FINGERPRINT_PREFIX = "sha256:"

@@ -35,10 +35,11 @@ from sqlglot.optimizer.scope import Scope, traverse_scope
 from factmodel.core import derived, fan_out, roles
 from factmodel.equivalence import by_role, in_full
 from factmodel.equivalence.by_role import spelled
+from factmodel.equivalence.comments import uncommented
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model import joins as join_text
 from factmodel.model.loader import Model
-from factmodel.model.types import Concept, Layer, LayerEntity, Measure
+from factmodel.model.types import Concept, Layer, LayerEntity, Measure, Relationship
 
 EVALUATED_FORMS = ("field", "predicate")
 CONCEPT_FORMS = ("field", "predicate", "distinct", "values_table")
@@ -1447,9 +1448,52 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
+def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
+    """The layer and the model with no comment in what the trace reads of them as SQL: the rules,
+    predicates and expressions of the layer, and the joins to one target. They are taken out
+    before anything reads these texts: the parser keeps a comment on a node, where it would count
+    in a comparison, reads one after the last ``;`` as a second statement, and does not read one
+    inside ``GROUP BY``."""
+
+    def link(rel: Relationship) -> Relationship:
+        join = rel.join
+        # the equality form is no SQL: it takes a name as it stands, also one with ``--`` in it
+        if not isinstance(join, str) or join_text.EQUALITY.match(join):
+            return rel
+        bare = uncommented(join)
+        if bare == join:
+            return rel
+        # SQL with the comment, so SQL without it: the space keeps the text out of the equality
+        # form, which would take a quoted name or a call such as ``pct(90)`` for a field. The
+        # ``;`` at its end goes: beside another one it would be a second statement
+        return rel.model_copy(update={"join": " " + re.sub(r"\s*;$", "", bare)})
+
+    entities = {
+        name: entity.model_copy(update={"relationships": [link(r) for r in entity.relationships]})
+        for name, entity in model.entities.items()
+    }
+    items = [
+        e.model_copy(update={"current_row_rule": uncommented(e.current_row_rule)})
+        if e.current_row_rule
+        else e
+        for e in layer.entities
+    ]
+    concepts = [
+        c.model_copy(update={"predicate": uncommented(c.predicate)}) if c.predicate else c
+        for c in layer.concepts or []
+    ]
+    measures = [
+        m.model_copy(update={"expression": uncommented(m.expression)}) for m in layer.measures or []
+    ]
+    update = {"entities": items, "concepts": concepts, "measures": measures}
+    return layer.model_copy(update=update), replace(model, entities=entities)
+
+
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``, each entity by the name the layer reads it by. SQL that
-    does not parse gives ``parsed=False``."""
+    does not parse gives ``parsed=False``. A comment is no part of any text it reads."""
+    sql = uncommented(sql)
+    layer, model = _without_comments(layer, model)
     found = _trace(sql, layer, model, ruled_roles(layer))
     if not (items := ruled_entities(layer)):
         return found

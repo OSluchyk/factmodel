@@ -200,6 +200,16 @@ def cte_of(table: exp.Table) -> exp.CTE | None:
     return None
 
 
+def _names_a_cte(part: exp.Expr) -> bool:
+    """Whether a table in a condition is a CTE of the query around it, and not of the condition
+    itself. No table of a rule is, so such a condition is not known to be the rule, though its
+    text is the same. ``bind`` renames no table that ``cte_of`` finds a CTE for, and one it
+    renamed may have lost its schema."""
+    inside = {id(cte) for cte in part.find_all(exp.CTE)}
+    named = (cte_of(table) for table in part.find_all(exp.Table) if SAID not in table.meta)
+    return any(cte is not None and id(cte) not in inside for cte in named)
+
+
 def mark_rules(
     tree: exp.Expr,
     layer: Layer,
@@ -502,6 +512,8 @@ def _applied(
         written = [j.args.get("on") for j in at.find_all(exp.Join)]
         for condition in [*written, where.this if where is not None else None]:
             for part in conjuncts(condition) if condition is not None else ():
+                if _names_a_cte(part):
+                    continue
                 text = _text(part, own(at), entity_of)
                 if text is not None:
                     texts[id(part)] = text

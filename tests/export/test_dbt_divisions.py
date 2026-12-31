@@ -600,12 +600,14 @@ def test_a_semicolon_does_not_change_how_a_predicate_is_read(
     assert metrics["tracks_bought"]["filter"] == filtered.format(q=q, p=p)
 
 
-def test_a_filter_of_two_statements_stays_as_it_is(tmp_path: Path) -> None:
-    metrics = _metrics(
-        _file(_copy(tmp_path, "chinook", layer=_dear(f"{Q} / {P} > 1; {Q} > 2", False)))
-    )
-    text = metrics["tracks_bought"]["filter"]
-    assert "SIGN" not in text and "; " in text
+def test_a_division_in_a_filter_of_two_statements_is_not_rewritten(tmp_path: Path) -> None:
+    """The filter is left out as it is not one condition, not for its division."""
+    model = _copy(tmp_path, "chinook", layer=_dear(f"{Q} / {P} > 1; {Q} > 2", False))
+    assert all("filter" not in metric for metric in _metrics(_file(model)).values())
+    result = dbt.export(model, LAYERS["chinook"])
+    assert "SIGN" not in result.files[f"{LAYERS['chinook']}.yml"]
+    assert [w for w in result.warnings if "not exported as a filter" in w] == []
+    assert len([w for w in result.warnings if "it is not one condition" in w]) == 2
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,7 @@ a place for it.
 from dataclasses import dataclass, field
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
 
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.core import roles
@@ -32,7 +32,9 @@ class ExportError(ValueError):
 def layer_of(model: Model, layer_id: str) -> Layer:
     """The layer, when the model holds each entity it lists, each name it gives one says which
     rows it means, and every join, predicate and expression of it reads. A current-row rule
-    is carried as text and not read here, as the gate does not read it either."""
+    is carried as text and not read here, as the gate does not read it either. The expression of
+    a measure comes without the semicolons at its end and the comments after them: a metric is a
+    part of a statement, and a semicolon in it would end that statement."""
     layer = model.layers.get(layer_id)
     if layer is None:
         raise ExportError(f"layer {layer_id!r} not found")
@@ -44,7 +46,21 @@ def layer_of(model: Model, layer_id: str) -> Layer:
     for unread in uses.read(layer, model.entities).unread:
         if not unread.part.startswith("current row rule"):
             raise ExportError(f"layer {layer_id!r}: {unread.part} does not read: {unread.reason}")
-    return layer
+    if layer.measures is None:
+        return layer
+    measures = [
+        m.model_copy(update={"expression": _without_semicolons(m.expression)})
+        for m in layer.measures
+    ]
+    return layer.model_copy(update={"measures": measures})
+
+
+def _without_semicolons(text: str) -> str:
+    """The text before the semicolons that only semicolons and comments follow."""
+    tokens = sqlglot.tokenize(text)
+    while tokens and tokens[-1].token_type == TokenType.SEMICOLON:
+        text = text[: tokens.pop().start].rstrip()
+    return text
 
 
 def entities_in(expression: str) -> set[str]:

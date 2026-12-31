@@ -96,6 +96,7 @@ AFTER_A_DIVISOR = {
 }
 OPENS = {TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.L_BRACE, TokenType.CASE}
 CLOSES = {TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.R_BRACE, TokenType.END}
+NOT_ONE = "it is not one condition"
 NO_END = (
     "the export does not find where a divisor in it ends, and PostgreSQL would drop the fraction; "
     "write parentheses around each division and around its divisor"
@@ -1134,6 +1135,7 @@ def export(model: Model, layer_id: str) -> Export:
     written: dict[str, dict[str, Any]] = {}  # measure ID -> the measure in the file
     stated = layer.measures or []
     model, layer, tables = _tables(whole, model, layer, asked, out)
+    layer, dropped = _without_statements(layer)
     ids = _entity_names(layer, out)
     ends = _Ends(whole, model, layer, tables, ids, out).found
     for item in layer.entities:
@@ -1283,6 +1285,10 @@ def export(model: Model, layer_id: str) -> Export:
     for measure in layer.measures or []:
         if measure.id in written:
             _note_not_applied(layer, measure, out)
+            if measure.suppressed != "include":
+                for cid in dropped.get(measure.grain.entity, []):
+                    if cid != measure.applies:  # the note above speaks of it
+                        out.warnings.append(_without(measure, cid, NOT_ONE))
     for metric in metrics:
         metric["type_params"]["measure"] = written[metric["label"]]["name"]
         entity_id, predicates = filters[metric["label"]]
@@ -1320,6 +1326,23 @@ def export(model: Model, layer_id: str) -> Export:
 # what may stand in or around an aggregate call and changes what it reads
 INSIDE = (exp.Distinct, exp.Order, exp.Limit, exp.HavingMax)
 AROUND = (exp.WithinGroup, exp.IgnoreNulls, exp.RespectNulls)
+
+
+def _without_statements(layer: Layer) -> tuple[Layer, dict[str, list[str]]]:
+    """The layer without the default filters that are not one condition, several statements or a
+    named value, which no filter can hold; and those of each entity."""
+    several = {
+        c.id
+        for c in layer.concepts or []
+        if c.predicate is not None and not joins.predicate(c.predicate).one
+    }
+    entities, dropped = [], {}
+    for item in layer.entities:
+        ids = item.default_filters or []
+        dropped[item.entity] = [cid for cid in ids if cid in several]
+        kept = [cid for cid in ids if cid not in several]
+        entities.append(item.model_copy(update={"default_filters": kept}))
+    return layer.model_copy(update={"entities": entities}), dropped
 
 
 def _applied(layer: Layer, measure: Measure) -> list[tuple[str, str]]:
@@ -1378,16 +1401,21 @@ def _not_applied(layer: Layer, measure: Measure) -> str | None:
     if JINJA.search(concept.predicate):
         return "dbt would read its braces as Jinja"
     if not joins.predicate(concept.predicate).one:
-        return "it is not one condition"
+        return NOT_ONE
     return None
 
 
 def _note_not_applied(layer: Layer, measure: Measure, out: Export) -> None:
     if (why := _not_applied(layer, measure)) is not None:
-        out.warnings.append(
-            f"metric {measure.id}: the predicate of {measure.applies} is not applied, because "
-            f"{why}; the metric counts the rows it should leave out"
-        )
+        out.warnings.append(_without(measure, str(measure.applies), why))
+
+
+def _without(measure: Measure, concept: str, why: str) -> str:
+    """The note on a metric whose filter does not hold the predicate of the concept."""
+    return (
+        f"metric {measure.id}: the predicate of {concept} is not applied, because {why}; "
+        "the metric counts the rows it should leave out"
+    )
 
 
 def _call(node: exp.Expr) -> str:

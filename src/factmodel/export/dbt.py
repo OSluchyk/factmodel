@@ -1471,7 +1471,8 @@ def _over_metrics(
 ) -> tuple[str, list[str]]:
     """A formula with each aggregate replaced by the metric that computes it, and those metrics.
     A metric computes an aggregate when its measure has the entity of the formula's grain, the
-    same call and the same filters. ``_Refused`` when no derived metric is sure to keep the
+    same call and the same filters, or else the same but for a repeated default filter that dbt
+    reads as Jinja (``_without_a_repeat``). ``_Refused`` when no derived metric is sure to keep the
     formula: one that reads two entities is computed over their joined rows, and a metric over
     the rows of its own table."""
     grain = entity.id

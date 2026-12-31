@@ -273,19 +273,19 @@ def _older_ties(entity: Entity, rule: str, dialect: str) -> frozenset[str]:
         try:
             # as those releases wrote it: ``sql_of`` came later
             sql = query.sql(dialect=dialect, identify=True)
-        except (sqlglot.errors.SqlglotError, ValueError):
-            continue  # they ended on it too
-        probe = Probe(
-            kind="probe",
-            id=probe_id("current_row_ties", entity.id),
-            probe_kind="current_row_ties",
-            entity=entity.id,
-            fact=entity.id,
-            expected={"tied_keys": Range(max=0)},
-            dialect=dialect,
-            sql=sql,
-        )
-        prints.add(fingerprint(probe))
+            probe = Probe(
+                kind="probe",
+                id=probe_id("current_row_ties", entity.id),
+                probe_kind="current_row_ties",
+                entity=entity.id,
+                fact=entity.id,
+                expected={"tied_keys": Range(max=0)},
+                dialect=dialect,
+                sql=sql,
+            )
+            prints.add(fingerprint(probe))
+        except (sqlglot.errors.SqlglotError, ValueError, RecursionError):
+            continue  # those releases ended on such a query too, and wrote no probe
     return frozenset(prints)
 
 

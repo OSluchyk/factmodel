@@ -358,6 +358,13 @@ def test_a_rule_on_which_the_command_ends_is_not_judged(tmp_path: Path) -> None:
     assert _issues(root) == ()
 
 
+def test_a_rule_whose_older_query_nests_too_deep_is_judged(tmp_path: Path) -> None:
+    """The command reads such a rule and refuses it; 0.9.0 ended on it and wrote no probe."""
+    root = _shop(tmp_path, _rule("orders.id" + "::int" * 60 + " = 1"))
+    assert "current_row_rule: " + REFUSED in _cli("probe", "generate", "--root", str(root))
+    assert _named(root) == GONE
+
+
 def test_the_reason_stays_on_one_line(tmp_path: Path) -> None:
     root = _shop(tmp_path, _rule("a = 'x\ny"))
     (issue,) = _issues(root)
@@ -432,6 +439,8 @@ def _entity(keys: dict[str, Any], rule: str, eid: str = "items") -> Entity:
 
 ORDERS = _entity({"primary": ["id"]}, "id > 0", "orders")
 IN_A_SUBQUERY = 'id = (SELECT MAX(Items.id) FROM shop.orders Items WHERE Items.id = "Items".a)'
+# the command gives G the spelling of g before it reads orders
+REWRITTEN = "id = (SELECT MAX(G.id) FROM shop.items g) AND a = 1 + ABS(ABS(ABS(ABS(orders.id))))"
 NEGATED = "orders.id NOT IN (1) < a AND 1 = 2 NOT BETWEEN 1 AND 3"
 UNIQUE_080 = "sha256:c73791121c8d73c04c0b1a6d1c0a75051aa0da2ffac8e69964545a20929c4e82"
 UNIQUE_090 = "sha256:594a458ca130bda9c77a5cd3c28144ce77bde3462a20c288629a353adc9c0203"
@@ -465,8 +474,17 @@ UNIQUE_090 = "sha256:594a458ca130bda9c77a5cd3c28144ce77bde3462a20c288629a353adc9
                 "sha256:1528ef510451bf5c09c0a40082484451c5b4258c3f1fec3e2231c39330e1a659",
             },
         ),
+        (
+            "postgres",
+            {"primary": ["id"]},
+            REWRITTEN,
+            {
+                "sha256:03d14246882a5e507d07cdb050f50bcb89dc99d3eae5d61cb0512e614541c0db",
+                "sha256:fada89885a24d279b30ab95ac076847e69d6f2ca6ffe610c08599fba6ed37a0e",
+            },
+        ),
     ],
-    ids=["unique", "version_of", "a subquery", "a negated part"],
+    ids=["unique", "version_of", "a subquery", "a negated part", "a name the refusal rewrites"],
 )
 def test_the_fingerprints_are_the_ones_of_the_releases(
     dialect: str, keys: dict[str, Any], rule: str, older: set[str]
@@ -476,6 +494,15 @@ def test_the_fingerprints_are_the_ones_of_the_releases(
     assert none is not None
     assert none.reason.startswith(REFUSED)
     assert none.older == older
+
+
+def test_a_query_no_release_could_write_has_no_fingerprint() -> None:
+    """sqlglot reads this path and cannot write it."""
+    entity = _entity({"primary": ["id"]}, "orders.id ->> '$[?(@.a>1)]' = 1")
+    none = no_ties(entity, "duckdb", {"items": entity, "orders": ORDERS})
+    assert none is not None
+    assert none.reason.startswith(REFUSED)
+    assert none.older == frozenset()
 
 
 def test_a_nested_key_was_measured_only_where_the_dialect_reads_it() -> None:

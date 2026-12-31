@@ -273,11 +273,13 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         "result of its own generated join probes that is not retracted while `fact probe "
         "generate` skips its join as not an equality between its two ends, no field without a "
         "list of `values` whose `evidence` cites a result of its own generated `value_set` probe "
-        "that is not retracted, no entity whose `evidence` cites a result of its own generated "
-        "`current_row_ties` probe that is not retracted while `fact probe generate` writes no such "
-        "probe for it (for a rule that releases up to 0.9.0 measured and the command refuses now: "
-        "only a result with the fingerprint of another query), and no measurement that is not a "
-        "finite number.",
+        "that is not retracted, no entity of a source with a known SQL dialect that states no "
+        "current-row rule, has no fields to group by or has a rule that does not parse or holds "
+        "several statements, and whose `evidence` cites a result of its own generated "
+        "`current_row_ties` probe that is not retracted, no such entity whose rule `fact probe "
+        "generate` refuses because it cannot be applied to the table of the entity, and whose "
+        "`evidence` cites such a result with the fingerprint of another query and none with the "
+        "one a release up to 0.9.0 gave the rule, and no measurement that is not a finite number.",
         "evidence",
     ): (
         "retracted_only non_finite_measurement probe_changed probe_gone",

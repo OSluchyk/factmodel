@@ -21,7 +21,7 @@ This adds one case to the code `probe_gone` of D-076. D-076 and D-084 stay as th
       - a. it states no `current_row_rule`, or `null`;
       - b. it has no fields to group by: no `version_of`, no `unique` and an empty `primary`;
       - c. the rule does not parse: `cannot parse current-row rule: ...`;
-      - d. a field to group by is nested on a dialect without nested paths. This counts before e;
+      - d. a field to group by is nested on a dialect without nested paths. This counts before e, also where the command prints the reason of e: no release wrote a probe there;
       - e. the rule is refused: `the current-row rule has no probe: ...`;
       - f. `the current-row rule holds several statements; write it as one condition`.
    5. For reason e only: the record names a `probe_fingerprint`, that fingerprint is not one of the older ones of item 2, and the same list cites no record, not `retracted`, of the same probe that names one of those.
@@ -40,7 +40,8 @@ This adds one case to the code `probe_gone` of D-076. D-076 and D-084 stay as th
 
 ## Consequences
 
-- This changes what the stage accepts. A model in which an entity cites the measurement of a rule it lost, or changed to one without a probe, turns red at its next check. The fix is to take the citation off, or to state the rule so that it gets a probe, run the probe and take the result in. The record stays.
+- This changes what the stage accepts. A model in which an entity cites the measurement of a rule it lost, or changed to one without a probe, turns red at its next check. The fix is to take the citation off, or to state the rule so that it gets a probe, run the probe and take the result in. The record stays. An entity has to cite something, so one that cited this record alone needs other evidence.
+- Taking the rule off does not remove the old probe file. While it is there, `fact probe intake` of an in-range result can put a citation back on the entity, and the gate names it. Generate the probes after the rule is taken off or changed.
 - Under reason e no model that passed and did not change turns red for the upgrade alone, when its record names no fingerprint or one of item 2.
 - **Reason f is the exception.** 0.8.0 and 0.9.0 wrote a file for a rule of several statements, with the `;` inside the brackets of a subquery, which SQLite, DuckDB and PostgreSQL refuse. A model whose rule held several statements from the start can cite a record without a fingerprint, or one that `fact migrate --stamp-probe-fingerprints` gave the fingerprint of that file. It passed, and turns red without a change of its own. The generated query never ran, so the record measured another rule or a query a person changed. The fix is above, with the rule written as one condition.
 - **A later release that refuses more rules** has to add the query of this version to item 2, or a model with such a rule fails for the upgrade.

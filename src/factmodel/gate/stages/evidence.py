@@ -16,13 +16,13 @@ It also fails a relationship whose ``evidence`` cites a record, not retracted, o
 generated ``join_match`` or ``fan_out`` probe, when ``fact probe generate`` skips its join as
 not an equality between its two ends (D-076). And it fails a field that declares no ``values``
 when its ``evidence`` cites a record, not retracted, of the generated ``value_set`` probe such a
-list gives it (D-084). And it fails an entity whose own ``evidence`` cites a record, not
-retracted, of its generated ``current_row_ties`` probe, when the command writes no such probe for it
-(D-086): it states no rule, has no fields to group by, or its rule gets none. For a rule that
-releases up to 0.9.0 measured and the command refuses now, only a record that names the fingerprint
-of another query fails, and only while no record cited beside it names the one of the rule as it is.
-The model says so, not the generated probe files, whichever command wrote
-them last.
+list gives it (D-084). And it fails an entity whose source has a known SQL dialect and whose own
+``evidence`` cites a record, not retracted, of its generated ``current_row_ties`` probe, when the
+command writes no such probe for it (D-086): it states no rule, has no fields to group by, or its
+rule gets none. For a rule that releases up to 0.9.0 measured and the command refuses now, only a
+record that names the fingerprint of another query fails, and only while no record cited beside it
+names the one of the rule as it is. The model says so, not the generated probe files, whichever
+command wrote them last.
 """
 
 import math
@@ -127,9 +127,9 @@ def _probes_gone(ctx: GateContext) -> dict[tuple[str | int, ...], Gone]:
     """The place (file, location) of the ``evidence`` list of each fact that gets no probe of a
     kind now, with the IDs ``fact probe generate`` gives its probes of that kind, less those of a
     probe written by hand, and the reason: a relationship whose join is not an equality between
-    its two ends (D-076), a field that declares no ``values`` (D-084), and an entity that gets no
-    ``current_row_ties`` probe (D-086). None while a file of the model does not load or repeats
-    an ID: the command does nothing then (D-073)."""
+    its two ends (D-076), a field that declares no ``values`` (D-084), and an entity of a
+    source with a known SQL dialect that gets no ``current_row_ties`` probe (D-086). None while a
+    file of the model does not load or repeats an ID: the command does nothing then (D-073)."""
     if ctx.result.left_out():
         return {}
     skipped = _without_equality(ctx.model)

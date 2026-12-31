@@ -1045,7 +1045,7 @@ CHANGES = {  # what a statement returns, as a page writes it
     "VALUES (7)": "7",
     "INSERT INTO visits VALUES (7, 'x') RETURNING CAST(1 AS BIGINT) AS \"Count\"": "1",
 }
-QUOTED = {  # SQLite has no text between dollar signs
+QUOTED = {  # for DuckDB and PostgreSQL; SQLite has no text between dollar signs
     "INSERT INTO visits VALUES (7, $tag$ returning $tag$)": "no rows",
     "INSERT INTO visits (visits) SELECT 7 AS returning": "no rows",
 }
@@ -1098,7 +1098,7 @@ def test_a_statement_of_another_kind_is_no_example(engine: str, sql: str) -> Non
     setup = [VISITS]
     if engine == engines.DUCKDB:
         setup.append("PREPARE p AS INSERT INTO visits VALUES (9, 'p')")
-    with pytest.raises(engines.NotOneStatement, match=r"is not known|cannot read"):
+    with pytest.raises(engines.NotOneStatement, match="is not known"):
         _run(engine, sql, setup)
 
 
@@ -1222,6 +1222,15 @@ def test_a_body_that_is_not_closed_is_refused() -> None:
     assert engines.statements(engines.SQLITE, text) == [text]
     with pytest.raises(engines.NotOneStatement, match="is not known"):
         _run(engines.SQLITE, text, [VISITS])
+
+
+@needs_pg
+@pytest.mark.xdist_group("engines_on_postgresql")
+def test_a_query_can_stand_in_the_setup_too() -> None:
+    view = "CREATE OR REPLACE VIEW engines_v AS SELECT 1 AS a"
+    query = "SELECT * FROM engines_v"
+    assert _run(engines.POSTGRES, query, [view, query, f"{view}, 2 AS b"]) == [(1, 2)]
+    assert _run(engines.POSTGRES, "SELECT $1") == engines.Failed("42P02")
 
 
 @needs_pg

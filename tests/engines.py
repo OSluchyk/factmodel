@@ -209,13 +209,21 @@ def _returns_rows(sql: str) -> bool | None:
     return None
 
 
+def _parse(connection: Any, sql: str) -> None:
+    """Fails unless PostgreSQL reads the text as one statement, so none can hide a commit. It only
+    parses the text, as a prepared statement; the text then runs as it does without this."""
+    parsed = connection.pgconn.prepare(b"", sql.encode())
+    if parsed.error_message:
+        raise psycopg.errors.error_from_result(parsed)
+
+
 def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) -> Result:
     """What the engine returns for one query, on a new connection with default settings. Nothing
     is committed on PostgreSQL, and SQLite and DuckDB are in memory. The statements of ``setup``
     run first on that connection; one that fails is an error of the test and not a result. A
     statement that has no rows to return, such as an ``INSERT``, gives none, also on DuckDB, whose
-    driver returns the number of rows it changed. ``real`` is false for a page: a ``REAL`` of 4
-    bytes has no written form there, and PostgreSQL is asked to refuse a text of two statements."""
+    driver returns the number of rows it changed. ``real`` says whether a ``REAL`` of 4 bytes
+    has a written form."""
     connection: Any
     if engine == SQLITE:
         connection = sqlite3.connect(":memory:", isolation_level=None)
@@ -224,13 +232,12 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
     else:
         assert engine == POSTGRES and PG_DSN, f"{engine}: no engine, or FACT_PG_DSN is not set"
         connection = psycopg.connect(PG_DSN)
-    # PostgreSQL prepares no two statements, so a text of a page cannot hide a commit
-    prepare = None if real else True
     statement = ""
     try:
         for statement in setup:
             if engine == POSTGRES:
-                connection.execute(statement, prepare=prepare)
+                _parse(connection, statement)
+                connection.execute(statement)
                 # a constraint does not wait for a commit that never comes
                 connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
             else:  # SQLite and DuckDB can fail on a later row, when it is read
@@ -241,9 +248,8 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
         raise SetupFailed(f"{engine}: {statement}: {error}") from error
     try:
         if engine == POSTGRES:
-            cursor = connection.execute(sql, prepare=prepare)
-        else:
-            cursor = connection.execute(sql)
+            _parse(connection, sql)
+        cursor = connection.execute(sql)
         if cursor.description is None:
             return []
         rows = [tuple(row) for row in cursor.fetchall()]

@@ -180,7 +180,7 @@ def _doc(
     if kind in vocabulary.load()["volatile_probe_kind"]:
         doc["volatile"] = True  # re-run by a maintenance pack (fact probe generate --set volatile)
     doc["dialect"] = dialect
-    if _matches_with_tilde(dialect) and kind != "current_row_ties":
+    if _is_postgres(dialect) and kind != "current_row_ties":
         # a current-row rule is read in the source's dialect, so its tree does not say whether the
         # author wrote ``~`` or the function; every other expression is read in the neutral one
         query = _group_pattern_matches(query)
@@ -636,22 +636,21 @@ def render(probe: Probe, dialect: str) -> str | None:
     if dialect in (probe.unsupported_on_dialect or []):
         return None
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)
-    # sqlglot reads ``x ~ a || b`` of PostgreSQL as the function with a joined pattern, which
-    # PostgreSQL does not: the tree of such a text has no reading to keep
-    if _matches_with_tilde(dialect) and not _matches_with_tilde(probe.dialect):
+    # sqlglot reads ``x ~ a || b`` of PostgreSQL, and of a dialect it makes from it (Redshift), as
+    # the function with a joined pattern, which PostgreSQL does not: that tree has no reading to keep
+    if _is_postgres(dialect) and not isinstance(Dialect.get_or_raise(probe.dialect), Postgres):
         tree = _group_pattern_matches(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 
-def _matches_with_tilde(dialect: str) -> bool:
-    """Whether the dialect is PostgreSQL or one that sqlglot makes from it, such as Redshift:
-    each gets ``REGEXP_LIKE(x, p)`` as ``x ~ p``."""
-    return isinstance(Dialect.get_or_raise(dialect), Postgres)
+def _is_postgres(dialect: str) -> bool:
+    """Whether the dialect is PostgreSQL itself, not one that sqlglot makes from it."""
+    return type(Dialect.get_or_raise(dialect)) is Postgres
 
 
 def _group_pattern_matches(query: exp.Expr) -> exp.Expr:
-    """A copy of the query with parentheses where a two-argument ``REGEXP_LIKE`` stands beside a
-    text join. sqlglot writes the call as ``x ~ p`` with none, and PostgreSQL gives ``~`` and
+    """A copy of the query with parentheses around a text join that is the pattern of a two-argument
+    ``REGEXP_LIKE``, and around such a call behind ``||`` (``_behind_a_join``). sqlglot writes the call as ``x ~ p`` with none, and PostgreSQL gives ``~`` and
     ``||`` one rank and reads them from the left: ``x ~ a || b`` is ``(x ~ a) || b``, and
     ``a || x ~ p`` is ``(a || x) ~ p``. A call that begins the outermost join is read right as it
     is, and gets none, so the fingerprint of its probe stays."""

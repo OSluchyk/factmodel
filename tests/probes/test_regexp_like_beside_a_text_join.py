@@ -194,7 +194,8 @@ def test_a_second_call_that_begins_a_text_join_of_its_own(
     on_postgres: Count, on_duckdb: Count
 ) -> None:
     """PostgreSQL joins no two truth values, so the inner join needs parentheses too. The text
-    stored for DuckDB, which needs none, does not hold them."""
+    stored for DuckDB, which needs none and stays as it was, has lost the inner join: PostgreSQL
+    refuses it, and does not count other rows than DuckDB."""
     join = f"{ID}{CALL} || CONCAT(REGEXP_LIKE(item.s, target.q), 'y') = 'truetruey'"
     right = _named((7, 3, 3, 7))
     assert on_postgres(_probe(join, "postgres")) == right

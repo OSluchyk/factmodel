@@ -186,6 +186,15 @@
   result: {sqlite: "1", postgres: "1", duckdb: "1"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
 
+- name: text-joined-to-a-minus-before-mod
+  kind: query
+  about: >-
+    A text joined to a minus before MOD, which is written as the minus of the first argument and a
+    remainder; SQLite joins the text to the minus first.
+  sql: "SELECT q.s || -MOD(q.j, 3) FROM (SELECT 'abc' AS s, 5 AS j) AS q"
+  result: {sqlite: "'abc-2'", postgres: "'abc-2'", duckdb: "'abc-2'"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
 - name: literal-that-looks-like-a-field
   kind: query
   about: "A quoted text that looks like a qualified field; it was rewritten as if it were one."

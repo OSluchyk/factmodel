@@ -133,6 +133,7 @@ CONTROLS: dict[str, tuple[str, Any]] = {
     "concat of one": (_select("CONCAT(item.s)"), "abc"),
     "greatest of one, a column": (_select("item.s || GREATEST(item.i)"), "abc2"),
     "function without an argument": (_select("LENGTH(item.s || CURRENT_DATE)"), 13),
+    "minus before concat of one": (_select("-CONCAT(item.i)"), -2),
     "greatest of two": (_select("item.s || GREATEST(item.i + 1, item.i)"), "abc3"),
 }
 
@@ -160,7 +161,7 @@ def test_the_rest_keeps_its_value_and_its_text(name: str) -> None:
     assert compare.render(tree, "sqlite") == tree.sql(dialect="sqlite", identify=True)
 
 
-# DuckDB refuses these forms or reads them in another way
+# DuckDB refuses most of these forms or reads them in another way, so only SQLite runs them
 SQLITE_ONLY: dict[str, tuple[str, Any]] = {
     "concat of one, remainder": (_select("CONCAT(item.s, CONCAT(item.i + 1) % 2)"), "abc1"),
     "a second argument": (_select("item.s || TIME_STR_TO_TIME(item.i + 1, 'UTC') * 2"), "abc6"),

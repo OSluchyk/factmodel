@@ -15,7 +15,7 @@ from typing import Any
 
 import sqlglot
 import yaml
-from sqlglot import exp
+from sqlglot import TokenType, exp
 
 from factmodel.equivalence import compare
 from factmodel.export import Export, dbt, ossie
@@ -181,7 +181,7 @@ def _notes(export: Export) -> list[str]:
 
 def _names_whole(line: str, name: str) -> bool:
     """Whether the line holds the id itself, and not only a longer one with it inside."""
-    return re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", line) is not None
+    return re.search(rf"(?<![\w$.-]){re.escape(name)}(?![\w$-]|\.\w)", line) is not None
 
 
 def _document(export: Export, name: str) -> Any:
@@ -212,32 +212,51 @@ class _DbtText:
     condition: str | None
 
 
+# a word behind one of these is a type or a part of another name, not a metric
+_NO_METRIC_BEHIND = (TokenType.ALIAS, TokenType.DCOLON, TokenType.DOT)
+_NO_METRIC_BEFORE = (TokenType.L_PAREN, TokenType.DOT)  # a function, or the name of a table
+
+
 def _over_calls(formula: str, calls: dict[str, str]) -> str:
-    """The formula with each metric it reads replaced by the aggregate of its measure. A metric is
-    what sqlglot reads as a column, whatever word its name is and with or without quotes. No such
-    name may stay: over the rows of the case it would read a column of theirs. The rest of the text
-    stays as it is."""
-    places = {}
-    for column in sqlglot.parse_one(formula).find_all(exp.Column):
-        if column.table or column.name not in calls:
-            raise _Fault(reader.UNKNOWN_METRIC)
-        places[column.this.meta["start"]] = (column.this.meta["end"] + 1, calls[column.name])
-    parts, start = [], 0
-    for at, (end, call) in sorted(places.items()):
-        parts += [formula[start:at], call]
-        start = end
-    return "".join([*parts, formula[start:]])
+    """The formula with each metric it reads replaced by the aggregate of its measure. The rest of
+    the text stays as it is.
+
+    A word is judged by its letters and its neighbors, not by what sqlglot takes it for: a metric
+    can have the name of a type, a statement or a function without parentheses, and one that
+    stayed could read a column of the rows with the same name."""
+    start = "SELECT "  # else some words at the start of a text are read as a statement
+    text = start + formula
+    tokens = sqlglot.tokenize(text)
+    kinds = [token.token_type for token in tokens]
+    parts, rest, at = [], [], len(start)
+    for token, last, following in zip(tokens[1:], kinds, [*kinds[2:], None], strict=True):
+        written = text[token.start : token.end + 1]
+        name = written[1:-1] if written.startswith('"') else written.lower()
+        if name in calls and last not in _NO_METRIC_BEHIND and following not in _NO_METRIC_BEFORE:
+            parts += [text[at : token.start], calls[name]]
+            rest += [text[at : token.start], "1"]
+            at = token.end + 1
+    if sqlglot.parse_one("".join([start, *rest, text[at:]])).find(exp.Column):
+        raise _Fault(reader.UNKNOWN_METRIC)
+    return "".join([*parts, text[at:]])
+
+
+def _by_name(parts: list[Any]) -> dict[str, Any]:
+    named = {part["name"]: part for part in parts}
+    if len(named) != len(parts):
+        raise _Fault(reader.ONE_NAME)
+    return named
 
 
 def _dbt_text(document: Any) -> _DbtText | None:
     """None where the file has no metric for the element."""
-    metrics = {metric["name"]: metric for metric in document["metrics"]}
+    metrics = _by_name(document["metrics"])
     found = [metric for metric in document["metrics"] if metric["label"] == VALUE]
     if not found:
         return None
     (metric,) = found
     (semantic,) = document["semantic_models"]
-    measures = {measure["name"]: measure for measure in semantic.get("measures", [])}
+    measures = _by_name(semantic.get("measures", []))
 
     def call(simple: Any) -> str:
         assert simple["type"] == "simple", simple["type"]
@@ -267,8 +286,8 @@ def _dbt_text(document: Any) -> _DbtText | None:
         return _DbtText(text, None, None)
     written = _text(written)
     dimensions = {
-        f"{semantic['name']}__{dimension['name']}": _text(dimension["expr"])
-        for dimension in semantic.get("dimensions", [])
+        f"{semantic['name']}__{name}": _text(dimension["expr"])
+        for name, dimension in _by_name(semantic.get("dimensions", [])).items()
     }
     if not set(_DIMENSION.findall(written)) <= set(dimensions):
         raise _Fault(reader.UNKNOWN_DIMENSION)

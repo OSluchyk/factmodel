@@ -46,6 +46,7 @@ FAULTS = (
     UNKNOWN_DIMENSION := "the filter names a dimension that the file does not have",
     UNKNOWN_METRIC := "the formula reads a metric that the file does not have",
     UNKNOWN_MEASURE := "a metric reads a measure that the file does not have",
+    ONE_NAME := "a metric or a measure or a dimension stands twice in the file",
     NOT_TEXT := "an expression of the file is read as another value than a text",
     TWO_FILTERS := "the filters of the formula and of the metrics it reads are not one",
     TEMPLATE_MARK := "a template mark is left in the filter",
@@ -294,8 +295,10 @@ FORMULA = "none"  # the aggregation of a formula
 OWN = "sqlform_"  # starts each id that the test gives a measure or a concept
 
 _COLUMN = re.compile(r"[a-z][a-z0-9_]*")
-_TYPE = re.compile(r"INTEGER|TEXT|REAL|DOUBLE|DECIMAL(\( *[1-9][0-9]* *(, *[0-9]+ *)?\))?")
-_LITERAL = re.compile(r"(?i:NULL)|'([^']|'')*'|[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?")
+_TYPE = re.compile(r"INTEGER|TEXT|REAL|DOUBLE|DECIMAL( *\( *[1-9][0-9]* *(, *[0-9]+ *)?\))?")
+_LITERAL = re.compile(
+    r"(?i:NULL)|'([^']|'')*'|([+-] *)?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?"
+)
 
 
 def rows_of(element: Element) -> str:

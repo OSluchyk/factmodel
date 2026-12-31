@@ -115,14 +115,16 @@ def test_a_named_default_filter_is_one_condition() -> None:
 
 
 @pytest.mark.parametrize(
-    "literal", [".5", "-.5", "1.", "+1.", "1.e2", "-.5E-1", "1.5e+2", "NULL", "null", "''"]
+    "literal", [".5", "-.5", "1.", "+1.", "1.e2", "-.5E-1", "1.5e+2", "- 5", "NULL", "null", "''"]
 )
 def test_a_value_of_a_row_that_is_taken(literal: str) -> None:
     element = _element((ROW, f"""["1", "{literal}", "NULL"]"""))
     assert element.rows[0][1] == literal
 
 
-@pytest.mark.parametrize("kind", ["DECIMAL", "DECIMAL(7)", "DECIMAL(7,3)", "DECIMAL( 7 , 3 )"])
+@pytest.mark.parametrize(
+    "kind", ["DECIMAL", "DECIMAL(7)", "DECIMAL(7,3)", "DECIMAL( 7 , 3 )", "DECIMAL (7, 3)"]
+)
 def test_a_type_that_is_taken(kind: str) -> None:
     assert _element(("DECIMAL(18, 2)", kind)).columns[1] == ("b", kind)
 
@@ -266,7 +268,6 @@ COLUMNS = (("a", "INTEGER"), ("b", "INTEGER"))
 ROWS = (("1", "2"), ("4", "NULL"), ("6", "3"))
 SUM = Element(COLUMNS, ROWS, "sum", "item.a")
 FORMULA = Element(COLUMNS, ROWS, "none", "SUM(item.a) + MAX(item.b) + LENGTH('sqlform_part_1')")
-NUMBER = Element((("number", "INTEGER"),), (("5",),), "none", "SUM(item.number)")
 FILTERED = Element(COLUMNS, ROWS, "sum", "item.a", ("item.b > 1",))
 NAMED = Element(COLUMNS, ROWS, "sum", "item.a", ("item.b > 1",), "item.a > 1")
 WITHOUT = "{{ Dimension('item__item_b') }} > 1"  # the filter of NAMED without its predicate
@@ -400,10 +401,14 @@ def _inputs_named(*names: str, quote: str = "") -> Change:
     return change
 
 
-def _zero_under_the_name_of_a_column(quote: str) -> Change:
+def _twice(part: str) -> Change:
+    """The file has another part of the same name before the first one."""
+
     def change(document: Any, notes: list[str]) -> None:
-        _inputs_named("number", quote=quote)(document, notes)
-        _measure(document)["expr"] = "0"
+        (semantic,) = document["semantic_models"]
+        parts = document["metrics"] if part == "metrics" else semantic[part]
+        other = {"label": "x"} if part == "metrics" else {"expr": "0"}
+        parts.insert(0, {**parts[0], **other})
 
     return change
 
@@ -480,17 +485,18 @@ def _not_applied_with_another_measure(document: Any, notes: list[str]) -> None:
         (FORMULA, _column_in_the_formula, reader.UNKNOWN_METRIC),
         (FORMULA, _inputs_named("number", "b"), "28"),
         (FORMULA, _inputs_named("number", "b", quote='"'), "28"),
-        (NUMBER, _nothing, "5"),
-        (NUMBER, _inputs_named("number"), "5"),
-        (NUMBER, _zero_under_the_name_of_a_column(""), "0"),
-        (NUMBER, _zero_under_the_name_of_a_column('"'), "0"),
-        (NUMBER, _metric_behind_a_table, reader.UNKNOWN_METRIC),
+        (FORMULA, _metric_behind_a_table, reader.UNKNOWN_METRIC),
+        (FORMULA, _twice("metrics"), reader.ONE_NAME),
+        (SUM, _twice("measures"), reader.ONE_NAME),
+        (FILTERED, _twice("dimensions"), reader.ONE_NAME),
         (FORMULA, _one_filter_of_two, reader.TWO_FILTERS),
         (NAMED, _dropped_with_no_note, "7"),
         (NAMED, _not_applied, "not applied"),
         (NAMED, _not_applied_with_the_note(f"measure a: b\n{NOTE}"), "not applied"),
         (NAMED, _not_applied_with_the_note(NOTE.replace("_named", "_named_2")), "7"),
         (NAMED, _not_applied_with_the_note(NOTE.replace("sqlform_n", "x_sqlform_n")), "7"),
+        (NAMED, _not_applied_with_the_note(NOTE.replace("_named", "_named.x")), "7"),
+        (NAMED, _not_applied_with_the_note(NOTE.replace("_named", "_named-2")), "7"),
         (NAMED, _not_applied_with_the_note(NOTE.replace(" is not", "\nis not")), "7"),
         (NAMED, _not_applied_with_the_note(NOTE.replace("is not", "is\nnot")), "7"),
         (NAMED, _not_applied_with_another_filter, reader.ANOTHER_FILTER),
@@ -543,6 +549,49 @@ def test_what_the_check_of_ossie_sees(
     element: Element, change: Change, given: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert _given(element, "ossie", change, tmp_path, monkeypatch) == given
+
+
+@pytest.mark.parametrize("quote", ["", '"'])
+@pytest.mark.parametrize("formula", ["{}", "{} + 1", "1 + {}", "({} * 2)"])
+@pytest.mark.parametrize(
+    "name",
+    ["number", "comment", "if", "show", "interval", "current_date", "current_user", "null"],
+)
+def test_a_metric_with_the_name_of_a_column(
+    name: str, formula: str, quote: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The measure is wrong, 0 in place of the column, and the column must not stand in for it."""
+
+    def change(document: Any, notes: list[str]) -> None:
+        _inputs_named(name)(document, notes)
+        _metric(document)["type_params"]["expr"] = formula.format(f"{quote}{name}{quote}")
+        _measure(document)["expr"] = "0"
+
+    element = Element((("a", "INTEGER"), (name, "INTEGER")), (("1", "5"),), "none", "SUM(item.a)")
+    given = _given(element, "dbt", change, tmp_path, monkeypatch)
+    assert given == str({"{}": 0, "({} * 2)": 0}.get(formula, 1))
+
+
+@pytest.mark.parametrize(
+    ("formula", "text"),
+    [
+        ("day + \"day\" + 'day' + DAY", "SUM(x) + SUM(x) + 'day' + SUM(x)"),
+        ("CAST(day AS day) + day::day", "CAST(SUM(x) AS day) + SUM(x)::day"),
+        ("day(day) /* day */ + 1 -- day", "day(SUM(x)) /* day */ + 1 -- day"),
+        ('"select" + 1', "MAX(z) + 1"),
+        ("DATEDIFF(day, year, day)", "DATEDIFF(SUM(x), MIN(y), SUM(x))"),
+        ("'\u00e9\U0001f600'\r\n|| day", "'\u00e9\U0001f600'\r\n|| SUM(x)"),
+    ],
+)
+def test_only_a_metric_is_replaced(formula: str, text: str) -> None:
+    calls = {"day": "SUM(x)", "year": "MIN(y)", "select": "MAX(z)"}
+    assert exports._over_calls(formula, calls) == text
+
+
+@pytest.mark.parametrize("formula", ["month + day", '"Day"', "day.x", "x.day", "comment"])
+def test_a_formula_that_reads_no_metric_of_the_file(formula: str) -> None:
+    with pytest.raises(exports._Fault, match="reads a metric that the file does not have"):
+        exports._over_calls(formula, {"day": "SUM(x)"})
 
 
 def test_an_input_of_another_type_than_simple_is_not_run(

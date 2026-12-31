@@ -13,6 +13,7 @@ from typing import Any
 
 import duckdb
 import pytest
+import sqlglot
 
 from factmodel.equivalence import compare
 from tests.equivalence.test_harness import _model, _outcomes, _run
@@ -81,6 +82,12 @@ JOINED: dict[str, tuple[str, Any]] = {
         0,
     ),
     "minus before a remainder": (_select("item.s || -MOD(item.j, 3)"), "abc-2"),
+    "complement of a remainder": (_select("item.s || ~MOD(item.j, 3)"), "abc-3"),
+    "greatest of a minus before a remainder": (
+        _select("item.s || 3 * GREATEST(-MOD(item.j, 3))"),
+        "abc-6",
+    ),
+    "two signs before a remainder": (_select("item.s || - -MOD(item.j, 3)"), "abc2"),
     "greatest of one, in a subquery": (
         _select("item.s || (SELECT GREATEST(item.i + 1) * 2) + 1"),
         "abc7",
@@ -163,6 +170,11 @@ SQLITE_ONLY: dict[str, tuple[str, Any]] = {
         _select("item.s || LENGTH(GREATEST(item.i IN (2, 3)) + 10)"),
         "abc2",
     ),
+    "greatest of one over between": (
+        _select("item.s || GREATEST(item.i BETWEEN 1 AND 3) + 1"),
+        "abc2",
+    ),
+    "times a minus before a remainder": (_select("item.s || 3 * -MOD(item.j, 3)"), "abc-6"),
     "ignore nulls": (_select("item.s || GREATEST(item.i + 1 IGNORE NULLS) * 2"), "abc6"),
     "not in greatest of one": (_select("item.s || GREATEST(NOT item.i) + 10"), "abc10"),
     "minus before a join in greatest": (_select("-GREATEST(CONCAT(item.i, item.t))"), -27),
@@ -197,6 +209,7 @@ WRONG_CONSUMERS = {
     "two conditions": (
         f"{AREA} areas.area_code || {TITLE} + 1 = 'A14' AND GREATEST({TITLE} - 1) * 2 = 1"
     ),
+    "a minus before a remainder": f"{AREA} areas.area_code || 3 * -MOD({TITLE}, 2) = 'A1-1'",
     "a cte": (
         f"WITH c AS (SELECT areas.area_code, areas.area_code || {TITLE} + 1 AS a, {TITLE} AS n "
         "FROM areas) SELECT c.area_code FROM c WHERE c.a = 'A14' AND GREATEST(c.n - 1) * 2 = 1"
@@ -249,3 +262,9 @@ def test_a_long_condition_is_written_once() -> None:
     start = time.monotonic()
     compare.render(compare.bind(f"SELECT t.i FROM t WHERE {condition}", {}), "sqlite")
     assert time.monotonic() - start < 10
+
+
+def test_a_comment_in_the_tree_does_not_hide_a_lost_argument() -> None:
+    tree = sqlglot.parse_one("SELECT GREATEST(i + 1) /* c */ * 2 AS x")
+    text = compare.render(tree, "sqlite")
+    assert sqlglot.parse_one(text, dialect="sqlite").find(sqlglot.exp.Paren) is not None

@@ -116,30 +116,33 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
-# The arithmetic and bitwise operators of two operands, which SQLite binds looser than ``||``. In
-# the neutral dialect the first five bind tighter, and the other four have the rank of ``||``.
-# Comparisons and logical operators are looser on SQLite too and are not treated here.
-LOOSER_THAN_JOIN_ON_SQLITE = (
-    exp.Add,
-    exp.Sub,
-    exp.Mul,
-    exp.Div,
-    exp.Mod,
-    exp.BitwiseAnd,
-    exp.BitwiseOr,
-    exp.BitwiseLeftShift,
-    exp.BitwiseRightShift,
+# How tight SQLite binds the operators of arithmetic, of bits and of text, the loosest first. A sign
+# binds tighter than a text join; ``-CONCAT(a, b)`` is left as it is, so here they have one rank.
+# Comparisons and logical operators are looser than all of these and are not treated here.
+SQLITE_RANKS: tuple[tuple[type[exp.Expr], ...], ...] = (
+    (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift),
+    (exp.Add, exp.Sub),
+    (exp.Mul, exp.Div, exp.Mod),
+    (exp.DPipe, exp.Concat, exp.Neg, exp.BitwiseNot),
 )
 
 
-def _joined(node: exp.Expr) -> list[exp.Expr]:
-    """The operands of a text join: ``||``, or ``CONCAT`` of two or more arguments, which sqlglot
-    writes as ``||`` for SQLite. ``CONCAT_WS``, for sqlglot a kind of ``CONCAT``, has no ``||``."""
-    if isinstance(node, exp.DPipe):
-        return [node.this, node.expression]
-    if isinstance(node, exp.Concat) and not isinstance(node, exp.ConcatWs):
-        return node.expressions if len(node.expressions) > 1 else []
+def _operands(node: exp.Expr) -> list[exp.Expr]:
+    """The operands of an operator of SQLITE_RANKS, none for another expression. ``CONCAT`` of two
+    or more arguments is one, since sqlglot writes it for SQLite as ``||``; ``CONCAT_WS``, for
+    sqlglot a kind of ``CONCAT``, is not."""
+    if isinstance(node, exp.Concat):
+        joined = len(node.expressions) > 1 and not isinstance(node, exp.ConcatWs)
+        return node.expressions if joined else []
+    if any(isinstance(node, rank) for rank in SQLITE_RANKS):
+        return [node.this] if isinstance(node, exp.Unary) else [node.this, node.expression]
     return []
+
+
+def _rank(node: exp.Expr) -> int | None:
+    if not _operands(node):
+        return None
+    return next(i for i, rank in enumerate(SQLITE_RANKS) if isinstance(node, rank))
 
 
 def _parenthesise(node: exp.Expr) -> None:
@@ -164,24 +167,24 @@ def _parenthesise_lost_arguments(tree: exp.Expr) -> None:
             continue
         argument = next(call.iter_expressions(), None)
         if argument is None or not (
-            isinstance(argument, exp.Binary | exp.Predicate | exp.Not) or _joined(argument)
+            isinstance(argument, exp.Binary | exp.Predicate | exp.Not) or _operands(argument)
         ):
             continue
         if text(call) == text(argument):
             _parenthesise(argument)
 
 
-def _parenthesise_joined_operations(tree: exp.Expr) -> None:
-    """For SQLite, put parentheses around an operation that is an operand of a text join.
+def _parenthesise_looser_operands(tree: exp.Expr) -> None:
+    """For SQLite, put parentheses around an operand that SQLite binds looser than its operator.
 
     The tree says ``a || (b + 1)`` and sqlglot writes ``a || b + 1``, which SQLite reads as
-    ``(a || b) + 1``. ``-MOD(b, 2)`` is written ``-b % 2``, so there the remainder gets them."""
-    for join in list(tree.find_all(exp.DPipe, exp.Concat)):
-        for operand in _joined(join):
-            signed = isinstance(operand, exp.Neg | exp.BitwiseNot)
-            operation = operand.this if signed else operand
-            if isinstance(operation, LOOSER_THAN_JOIN_ON_SQLITE):
-                _parenthesise(operation)
+    ``(a || b) + 1``. In the same way ``-MOD(b, 2)`` is written ``-b % 2``."""
+    for node in list(tree.find_all(*(kind for rank in SQLITE_RANKS for kind in rank))):
+        own = _rank(node)
+        for operand in _operands(node):
+            rank = _rank(operand)
+            if own is not None and rank is not None and rank < own:
+                _parenthesise(operand)
 
 
 def render(tree: exp.Expr, dialect: str) -> str:
@@ -189,7 +192,7 @@ def render(tree: exp.Expr, dialect: str) -> str:
         tree = tree.copy()
         _cast_divided_to_real(tree)
         _parenthesise_lost_arguments(tree)
-        _parenthesise_joined_operations(tree)
+        _parenthesise_looser_operands(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

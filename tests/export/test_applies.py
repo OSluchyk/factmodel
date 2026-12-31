@@ -270,19 +270,35 @@ def test_each_of_two_default_filters_that_dbt_reads_as_jinja_has_its_notes(tmp_p
     _parse(result, "qcew", tmp_path)
 
 
-@pytest.mark.parametrize("named", ["total_wages", "avg_weekly_wage"])
-def test_a_formula_reads_metrics_that_lost_the_same_default_filter(
-    tmp_path: Path, named: str
+@pytest.mark.parametrize("mark", ["{{ area }}", "{% area %}", "{# area #}"])
+@pytest.mark.parametrize(
+    ("named", "formula"),
+    [
+        ((), True),
+        (("avg_weekly_wage",), False),
+        (("total_wages",), False),
+        ((*DEFAULT, OTY), False),
+        (("total_wages", "employment_avg", "avg_weekly_wage"), True),
+    ],
+)
+def test_a_formula_is_exported_where_it_was_before_the_default_filter_was_left_out(
+    tmp_path: Path, named: tuple[str, ...], formula: bool, mark: str
 ) -> None:
     def layer(data: dict[str, Any]) -> None:
-        _find(data, "concepts", "disclosed")["predicate"] = "qtrly.area_fips <> '{{ area }}'"
-        _find(data, "measures", named)["applies"] = "disclosed"
+        _find(data, "concepts", "disclosed")["predicate"] = f"qtrly.area_fips <> '{mark}'"
+        for name in named:
+            _find(data, "measures", name)["applies"] = "disclosed"
 
     result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
-    # the key repeats a default filter, so it changes no row of a metric
-    assert _metrics(result)["avg_weekly_wage"]["type"] == "derived"
-    assert _not_applied(result) == _braces("disclosed", *{*DEFAULT, OTY, named})
-    _parse(result, "qcew", tmp_path)
+    names = set(_metrics(dbt.export(load_model(ROOT / "examples" / "qcew"), LAYER)))
+    assert set(_metrics(result)) == names - (set() if formula else {"avg_weekly_wage"})
+    lines = [w for w in result.warnings if "its braces" in w]
+    exported = {name for name in named if formula or name != "avg_weekly_wage"}
+    assert lines == _braces("disclosed", *{*DEFAULT, OTY, *exported})
+    # no filter holds the condition, so the measures do not differ in their rows
+    refused = [w for w in result.warnings if "a formula, not exported" in w]
+    assert len(refused) == (not formula)
+    assert all("does not match the formula, because its applies is another" in w for w in refused)
 
 
 def test_braces_beside_a_division_with_no_sure_form_are_named_only_under_applies(
@@ -302,19 +318,6 @@ def test_braces_beside_a_division_with_no_sure_form_are_named_only_under_applies
     named = ("total_wages", "employment_avg", "avg_weekly_wage")
     assert not any("filter" in metrics[name] for name in named)
     assert set(_braces("disclosed", *named)) <= set(result.warnings)
-
-
-def test_a_formula_that_names_no_concept_of_the_layer_ends_in_no_error(
-    tmp_path: Path,
-) -> None:
-    def layer(data: dict[str, Any]) -> None:
-        formula = _find(data, "measures", "avg_weekly_wage") | {"applies": "nothing"}
-        data["measures"] = [formula]
-        entity = next(e for e in data["entities"] if e["entity"] == "qtrly")
-        entity["default_filters"] = ["nothing"]
-
-    result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
-    assert any("avg_weekly_wage: a formula, not exported" in w for w in result.warnings)
 
 
 def test_a_formula_with_a_note_still_reads_measures_that_keep_every_row(tmp_path: Path) -> None:
@@ -338,7 +341,7 @@ def test_a_measure_that_keeps_suppressed_rows_has_no_note_and_gives_no_formula_o
 
     result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
     assert _not_applied(result) == _braces("disclosed", "employment_avg", "employment_month3", OTY)
-    # the formula leaves out rows that the metric of its sum keeps
+    # the layer gives the formula and its sum other rows, so the formula is left out as before
     assert "avg_weekly_wage" not in _metrics(result)
     assert any("avg_weekly_wage" in w and "suppressed is another" in w for w in result.warnings)
 

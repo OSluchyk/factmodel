@@ -304,7 +304,7 @@ def _text_with_fractions(text: str) -> str | None:
     # a mark in place of each 1 shows which division of the tree it stands in
     try:
         marked = written({i: f"{mark}{i}" for i in range(len(slashes))})
-        tree = joins.with_columns(marked, sqlglot.parse_one(marked))
+        tree = joins.with_columns(marked, sqlglot.parse_one(marked), always=True)
     except ParseError:
         return None
     ones, quoted = {}, set()
@@ -322,7 +322,7 @@ def _text_with_fractions(text: str) -> str | None:
             else:
                 ones[at] = ONE
     # without the marks it is the tree of the text only where each divisor was found as it is read
-    same = tree == joins.with_columns(text, sqlglot.parse_one(text))
+    same = tree == joins.with_columns(text, sqlglot.parse_one(text), always=True)
     return written(ones, quoted) if same else None
 
 

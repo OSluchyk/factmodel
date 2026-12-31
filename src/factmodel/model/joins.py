@@ -33,8 +33,6 @@ _EXTRACTS = (
     *(exp.JSONExtract, exp.JSONExtractScalar, exp.JSONBExtract, exp.JSONBExtractScalar),
     exp.JSONBContainsTopKey,
 )
-_OPENS = {TokenType.L_PAREN, TokenType.L_BRACKET, TokenType.L_BRACE}
-_CLOSES = {TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.R_BRACE}
 
 
 class JoinError(ValueError):
@@ -218,76 +216,110 @@ def _tree(text: str, what: str = "join") -> exp.Expr:
     return with_columns(text, tree) if what in ("join", "predicate") else tree
 
 
-def with_columns(text: str, tree: exp.Expr) -> exp.Expr:
+def with_columns(text: str, tree: exp.Expr, always: bool = False) -> exp.Expr:
     """The tree of a text with the columns that stand left of a JSON arrow before a call.
 
     sqlglot reads ``a.f -> ABS(0)`` as it reads the call ``a.f.ABS(0)``: it takes every column left
     of the operator for the name of a schema, so no column is left there. It counts more than a
-    call as one: also ``CASE``, an array and a second arrow. With the right operand in parentheses,
-    ``a.f -> (ABS(0))``, it keeps the columns, so the text is read with these. Where they end, the
-    tree says: with them it has to stay the same but for its columns. A text that loses no column
-    keeps its tree."""
-    if not _before_a_call(tree):
+    call as one: also ``CASE``, an array and a second arrow. Here these columns are put back, and
+    the right operand gets parentheses, ``a.f -> (ABS(0))``, with which sqlglot keeps them when it
+    reads the tree again as text. A text that loses no column keeps its tree, or gets these
+    parentheses too where they are wanted ``always``."""
+    if not any(_is_before_a_call(node) for node in tree.find_all(*_EXTRACTS)):
         return tree
-    tokens, read, shape = sqlglot.tokenize(text), tree, _shape(tree)
-    # from the right, so that an operand which holds another arrow already has its parentheses
-    for at in reversed([i for i, token in enumerate(tokens) if token.token_type in _ARROWS]):
-        depth = 0
-        for end in range(at + 1, len(tokens)):
-            kind = tokens[end].token_type
-            depth += (kind in _OPENS) - (kind in _CLOSES)
-            if depth < 0 or (depth == 0 and kind in (TokenType.COMMA, TokenType.SEMICOLON)):
-                break
-            right = tokens[at + 1 : end + 1]
-            alone = _parsed([Token.number(0), tokens[at], *right], text) if not depth else None
-            if not isinstance(alone, _EXTRACTS) or not _is_before_a_call(alone):
-                continue
-            tried = [*tokens[: at + 1], *_in_parentheses(right), *tokens[end + 1 :]]
-            found = _parsed(tried, text)
-            if found is None or _before_a_call(found) >= _before_a_call(read):
-                continue
-            if _shape(found) == shape:
-                tokens, read = tried, found
-                break
-    lost = len(list(tree.find_all(exp.Column))) < len(list(read.find_all(exp.Column)))
-    return read if lost else tree
+    columns = {_start(column.parts[0]): column for column in _columns_of(text, tree)}
+    whole, lost = exp.Paren(this=tree.copy()), False
+    for name in list(whole.find_all(exp.Identifier)):
+        if isinstance(name.parent, exp.Column) or _before_a_point(name):
+            continue
+        column = columns.get(_start(name))
+        if column is None and _is_a_word_beside_an_arrow(name):
+            column = exp.Column(this=name.copy())
+        if column is None:
+            continue
+        node: exp.Expr = name
+        for _ in column.parts[1:]:  # the name of a schema is a.b.c, read from the left
+            assert isinstance(node.parent, exp.Dot)
+            node = node.parent
+        node.replace(column.copy())
+        lost = True
+    if not lost and not always:
+        return tree
+    for node in list(whole.find_all(*_EXTRACTS)):
+        if _is_before_a_call(node):
+            node.set("expression", exp.Paren(this=node.expression))
+    read: exp.Expr = whole.this
+    return read
 
 
-def _in_parentheses(tokens: list[Token]) -> list[Token]:
-    """The tokens in parentheses, with a comment behind them behind the parentheses."""
-    last = tokens[-1]
-    bare = Token(last.token_type, last.text, last.line, last.col, last.start, last.end)
-    opening = Token(TokenType.L_PAREN, "(")
-    closing = Token(TokenType.R_PAREN, ")", comments=list(last.comments))
-    return [opening, *tokens[:-1], bare, closing]
+def _before_a_point(name: exp.Expr) -> bool:
+    """Whether a call after a point takes what holds the name for its schema: ``a.f.foo()``."""
+    node = name
+    while (parent := node.parent) is not None:
+        is_schema = isinstance(parent, exp.Dot) and node is parent.this
+        if is_schema and isinstance(parent.expression, exp.Func | exp.Window):
+            return True
+        node = parent
+    return False
 
 
-def _parsed(tokens: list[Token], text: str) -> exp.Expr | None:
-    """The tree of the tokens as ``sqlglot.parse_one`` gives it; None when they do not parse."""
-    try:
-        found = [tree for tree in Dialect().parser().parse(tokens, text) if tree is not None]
-    except ParseError:
-        return None
-    return exp.Block(expressions=found) if len(found) > 1 else found[0] if found else None
-
-
-def _before_a_call(tree: exp.Expr) -> int:
-    """How many arrows have what sqlglot takes for a call on their right."""
-    return sum(_is_before_a_call(node) for node in tree.find_all(*_EXTRACTS))
+def _is_a_word_beside_an_arrow(name: exp.Expr) -> bool:
+    """Whether an operand of an arrow is a name that sqlglot reads as a column only there, as
+    ``ARRAY`` in ``a.f -> ARRAY[1]``. The name of a lambda is none."""
+    parent = name.parent
+    if not isinstance(parent, _EXTRACTS):
+        return False
+    while (parent := parent.parent) is not None:
+        if isinstance(parent, exp.Lambda) and name.name in {e.name for e in parent.expressions}:
+            return False
+    return True
 
 
 def _is_before_a_call(node: exp.Expr) -> bool:
     return isinstance(node.expression, exp.Func | exp.Window)
 
 
-def _shape(tree: exp.Expr) -> exp.Expr:
-    """The tree without its parentheses and with each column as the name of a schema."""
-    whole = exp.Paren(this=tree.copy())
-    for column in list(whole.find_all(exp.Column)):
-        column.replace(column.to_dot(include_dots=False))
-    for paren in list(whole.this.find_all(exp.Paren)):
-        paren.replace(paren.this)
-    return whole
+def _start(name: exp.Expr) -> int | None:
+    """Where a name starts in the text."""
+    return name.meta.get("start")
+
+
+def _columns_of(text: str, tree: exp.Expr) -> list[exp.Column]:
+    """The columns of a text, also those left of an arrow. What is a column does not depend on the
+    operator beside it, so they are those of the text with a plus in the place of each arrow. The
+    arrow of a lambda stays: it says which names are no columns."""
+    tokens = sqlglot.tokenize(text)
+    ends = {node.expressions[-1].meta.get("end") for node in tree.find_all(exp.Lambda)}
+    arrows = []
+    for i, token in enumerate(tokens):
+        if token.token_type not in _ARROWS:
+            continue
+        before = i - 1
+        while before > 0 and tokens[before].token_type == TokenType.R_PAREN:
+            before -= 1  # (x, y) -> ...
+        if tokens[before].end not in ends:
+            arrows.append(i)
+    read = _with_a_plus(tokens, arrows, text)
+    if read is None:  # a question mark can be a value too
+        done: list[int] = []
+        for i in arrows:
+            if (one := _with_a_plus(tokens, [*done, i], text)) is not None:
+                done, read = [*done, i], one
+    return list((read or tree).find_all(exp.Column))
+
+
+def _with_a_plus(tokens: list[Token], at: list[int], text: str) -> exp.Expr | None:
+    """The tree of the tokens with a plus at these places; None when they do not parse."""
+    tokens = list(tokens)
+    for i in at:
+        old = tokens[i]
+        place = (old.line, old.col, old.start, old.end)
+        tokens[i] = Token(TokenType.PLUS, "+", *place, comments=list(old.comments))
+    try:
+        found = [tree for tree in Dialect().parser().parse(tokens, text) if tree is not None]
+    except ParseError:
+        return None
+    return exp.Block(expressions=found)
 
 
 def _conjuncts(tree: exp.Expr) -> list[exp.Expr]:

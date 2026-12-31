@@ -21,6 +21,7 @@ import sqlglot
 import yaml
 from sqlalchemy import create_engine, text
 from sqlglot import exp
+from sqlglot.parser import Parser
 from typer.testing import CliRunner
 
 from factmodel.adapters.sql import measure
@@ -55,6 +56,8 @@ RIGHT = [  # what sqlglot reads as a call right of an arrow
     "LOCALTIME",
     "seat.kind -> 'a'",
     "seat.kind::TEXT",
+    "seat.kind::MAP<TEXT, INT>",
+    "CASE WHEN seat.kind::STRUCT<a INT, b INT> IS NULL THEN 1 END",
 ]
 LEFT = [
     "card.issued",
@@ -91,6 +94,11 @@ def test_the_text_is_read_as_its_twin(right: str, what: str) -> None:
         ("({} -> ABS(0))[1] = 1", "({} -> (ABS(0)))[1] = 1"),
         ("F(x -> {} -> ABS(x)) = 1", "F(x -> {} -> (ABS(x))) = 1"),
         ("F(seat.until, issued ->> ABS(0)) = 1", "F(seat.until, issued ->> (ABS(0))) = 1"),
+        ("F((x, y) -> {} -> ABS(x), 1) = 1", "F((x, y) -> {} -> (ABS(x)), 1) = 1"),
+        ("seat.until = ? AND {} ? ABS(0)", "seat.until = ? AND {} ? (ABS(0))"),
+        ("{} -> ARRAY[1] -> ABS(0) = 1", "{} -> ARRAY[1] -> (ABS(0)) = 1"),
+        ("F(x -> {} -> x -> ABS(0)) = 1", "F(x -> {} -> x -> (ABS(0))) = 1"),
+        ("{} -> 'a' = {} -> ABS(0)", "{} -> 'a' = {} -> (ABS(0))"),
     ],
 )
 def test_where_the_right_operand_ends(condition: str, twin: str) -> None:
@@ -115,6 +123,8 @@ def test_where_the_right_operand_ends(condition: str, twin: str) -> None:
         "LIST_TRANSFORM([40], x -> x + card.issued) = seat.until",
         "COALESCE(seat.until, issued -> 'a') = 5",
         "COALESCE(seat.until, issued -> ABS(0)) = 5",
+        # the call after the point takes the columns for a schema, with and without the parentheses
+        "seat.until = (card.issued -> ABS(0)).foo()",
         # no column stands left of the arrow
         "seat.until = '{}' -> ABS(0)",
         "seat.until = '[1]' -> seat.kind -> 'a'",
@@ -133,6 +143,16 @@ def test_a_measure_expression_is_read_as_before() -> None:
     text = "seat.until * CAST(card.issued ->> LOWER('a') AS INT)"
     assert joins.parse(text, "expression").columns == (("seat", "until"),)
     assert joins.parse(text, "predicate").columns == (("seat", "until"), ("card", "issued"))
+
+
+def test_a_long_text_takes_as_many_steps_as_a_short_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Literal arrows beside one call: the text is parsed twice, not once for each of its parts."""
+    text = " AND ".join([*[f"card.f{i} ->> 'k' = 1" for i in range(40)], "card.f -> ABS(0) = 1"])
+    parsed = []
+    parse = Parser.parse
+    monkeypatch.setattr(Parser, "parse", lambda *given: parsed.append(1) or parse(*given))
+    assert len(_columns(joins._tree(text))) == 41
+    assert len(parsed) == 2
 
 
 def test_the_places_of_the_columns_are_those_in_the_text() -> None:
@@ -390,6 +410,7 @@ def _layer(root: Path, predicate: str) -> tuple[list[str], dict[str, tuple[int, 
         ("CAST(invoice_line.UnitPrice ->> <LOWER('a')> AS INT) = 1", None),
         ("invoice_line.Quantity / (invoice_line.UnitPrice -> <ABS(0)>) = 1", None),
         ("(invoice_line.Quantity / invoice_line.UnitPrice) -> <ABS(0)> = 1", None),
+        ("(2 / 3) -> <ABS(0)> = invoice_line.Quantity / invoice_line.UnitPrice", None),
         ("invoice_line.Quantity = UnitPrice -> <ABS(0)>", "column 'UnitPrice' must be"),
         ("invoice_line.Quantity = invoice_line.nofield -> <ABS(0)>", "nofield is not a field"),
     ],

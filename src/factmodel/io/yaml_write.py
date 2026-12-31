@@ -134,11 +134,8 @@ class _KeepingRepresenter(RoundTripRepresenter):
     def represent_folded(self, data: FoldedScalarString) -> ScalarNode:
         """A command can put a value with a U+0007 of its own in place of a text in >, and there
         ruamel.yaml takes each U+0007 for a fold."""
-        node: ScalarNode = (
-            self.represent_literal_scalarstring(data)
-            if "\a" in data
-            else self.represent_folded_scalarstring(data)
-        )
+        kept: Any = self.represent_literal_scalarstring
+        node: ScalarNode = (kept if "\a" in data else self.represent_folded_scalarstring)(data)
         return node
 
     def ignore_aliases(self, data: Any) -> bool:
@@ -197,7 +194,8 @@ class _InPlaceEmitter(RoundTripEmitter):
             place = len(self.dumper.nodes)
             self.dumper.nodes.append(node)
             if isinstance(event, ScalarEvent):
-                is_text = event.implicit[1] or not event.implicit[0]  # no number and no null
+                # no number and no null; FactModel reads a date or time as text
+                is_text = event.implicit[1] or not event.implicit[0] or event.tag == TIMESTAMP
                 # a new value takes the | or > of the text that it replaces
                 lost = event.style in _BLOCK and _ESCAPED.search(node[1])
                 quote = lost or place in self.dumper.quoted
@@ -215,6 +213,8 @@ class _InPlaceEmitter(RoundTripEmitter):
             if event.comment[0]:
                 beside += "\n"  # the comment after the text keeps its own line
         event.value, event.style = text, '"'
+        if event.tag == TIMESTAMP:
+            event.implicit = (False, True)  # else ruamel.yaml writes its tag beside the quotes
         return beside
 
     def process_scalar(self) -> None:
@@ -273,15 +273,17 @@ class InPlaceYAML(YAML):
         if _nodes(written)[0] != self.nodes:
             self.repairs = True
             written = write()
-        best, most, tries, rounds = self.quoted, -1, 0, 0
+        best, most, tries, rounds = self.quoted, (False, -1), 0, 0
         while (found := _nodes(written))[0] != self.nodes:
             read, end = found
-            pairs = enumerate(zip(self.nodes, read, strict=False))
-            right = next((at for at, (a, b) in pairs if a != b), min(len(self.nodes), len(read)))
-            if right > most:
-                best, most, tries = self.quoted, right, 0
+            pairs = list(zip(self.nodes, read, strict=False))
+            right = next((at for at, (a, b) in enumerate(pairs) if a != b), len(pairs))
+            whole = [kind for kind, _ in self.nodes] == [kind for kind, _ in read]
+            reached = whole, sum(a == b for a, b in pairs) if whole else right
+            if reached > most:
+                best, most, tries = self.quoted, reached, 0
             tries, rounds = tries + 1, rounds + 1
-            wrong = self._wrong(read, right, end) if rounds < ROUNDS else set(self.starts)
+            wrong = self._wrong(pairs, right, end, whole) if rounds < ROUNDS else set(self.starts)
             wrong -= self.quoted
             if not wrong or tries > TRIES:  # no text is the cause: a comment, for example
                 self.quoted = best
@@ -291,13 +293,13 @@ class InPlaceYAML(YAML):
             written = write()
         stream.write(written)
 
-    def _wrong(self, read: list[tuple[str, str]], right: int, end: int) -> set[int]:
+    def _wrong(self, pairs: list[Any], right: int, end: int, whole: bool) -> set[int]:
         """The places of the texts to write in quotes: each that reads back changed, or, where the
-        file has other nodes after the first ``right``, the nearest text on each side of that
-        place and the last one before the character ``end``, where the file stopped to read."""
-        if [kind for kind, _ in self.nodes] == [kind for kind, _ in read]:
-            pairs = enumerate(zip(self.nodes, read, strict=True))
-            return {at for at, (a, b) in pairs if a != b and at in self.starts}
+        file did not come back ``whole``, with other nodes after the first ``right``, the nearest
+        text on each side of that place and the last one before the character ``end``, where the
+        file stopped to read."""
+        if whole:
+            return {at for at, (a, b) in enumerate(pairs) if a != b and at in self.starts}
         before = [at for at in self.starts if at < right]
         after = [at for at in self.starts if at >= right and at not in self.quoted]
         reached = [at for at, start in self.starts.items() if start < end]

@@ -352,6 +352,8 @@ OTHER_FORMS = {
     "set": ("k: !!set {a, b}\n", True),
     "comment-of-the-item-after-a-comment": ("k:\n- |\n  a\n# b\n- # note\n  b: 1\n", True),
     "time-with-one-digit": ("k: 2026-10-23 1:00:00\nn: 2026-10-23 1:00:00.5 +2\n", False),
+    "time-at-the-break": (f"k: [{'a' * 4070}, 2026-10-23  1:00:00, b]\nn: a\n", False),
+    "times-at-many-breaks": (f"k: [{', '.join(['2026-10-23  10:00:00'] * 600)}]\n", False),
     "no-date": ("k: 2026-13-45\n", False),
     "time": ("k: 2026-10-23 10:00:00\nn: 2026-10-23\n", True),
     "literal": ("k: |  # note\n  a\n\n    b\n  c\n\n# more\nn: >-\n  d\n  e\n", True),
@@ -371,6 +373,23 @@ def test_a_comment_beside_a_text_stays_there_alone(count: int) -> None:
         f'- a: "b:\\n\\tc\\n" # note {n}' for n in range(count)
     ]
     assert len(lines) == 3 * count
+
+
+def test_a_comment_after_a_text_keeps_its_own_line() -> None:
+    source = "k: > # why\n  a:\n  \tb\n# next\nn: 1\n"
+    assert _written(in_place(), source) == 'k: "a:\\n\\tb\\n" # why\n# next\nn: 1\n'
+
+
+def test_a_number_and_a_null_beside_a_text_with_quotes_stay_as_they_are() -> None:
+    source = '- [5, ": b", 6]\n- [null, ": b", true]\n'
+    assert _written(in_place(), source) == source
+
+
+def test_a_text_after_a_time_at_the_break_comes_back_too() -> None:
+    source = f'k: [{"a" * 4070}, 2026-10-23  10:00:00, b]\nn: "Rows\\Nread here."\nm: 2026-10-23\n'
+    written = _written(in_place(), source)
+    assert loads(written).data == loads(source).data
+    assert written.splitlines()[-2:] == ['n: "Rows\\Nread here."', "m: 2026-10-23"]
 
 
 @pytest.mark.parametrize("count", [2, 15, 200])

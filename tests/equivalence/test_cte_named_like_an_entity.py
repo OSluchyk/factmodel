@@ -12,6 +12,7 @@ from typing import Any
 import duckdb
 import psycopg
 import pytest
+import sqlglot
 
 from factmodel.equivalence import compare, harness
 from factmodel.model.loader import load_model
@@ -60,6 +61,39 @@ FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
         "WITH f AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM f",
         [(5,)],
     ),
+    "R1-recursive-plain-body": (
+        "WITH RECURSIVE e AS (SELECT * FROM e) SELECT SUM(x) FROM e",
+        [(6,)],
+    ),
+    "R2-recursive-filter": (
+        "WITH RECURSIVE e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM e",
+        [(5,)],
+    ),
+    "R3-after-a-recursive-cte": (
+        "WITH RECURSIVE n AS (SELECT 1 AS i UNION ALL SELECT i + 1 FROM n WHERE i < 3), "
+        "e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM e",
+        [(5,)],
+    ),
+    "R4-before-a-recursive-cte": (
+        "WITH RECURSIVE e AS (SELECT * FROM e WHERE x > 1), "
+        "n AS (SELECT 1 AS i UNION ALL SELECT i + 1 FROM n WHERE i < 3) "
+        "SELECT SUM(x) + (SELECT MAX(i) FROM n) FROM e",
+        [(8,)],
+    ),
+    "R5-subquery-in-body": (
+        "WITH RECURSIVE e AS (SELECT * FROM (SELECT x FROM e WHERE x > 1) AS s) "
+        "SELECT SUM(x) FROM e",
+        [(5,)],
+    ),
+    "P1-body-in-brackets": (
+        "WITH RECURSIVE e AS ((SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE x < 5)) "
+        "SELECT SUM(x) FROM e",
+        [(15,)],
+    ),
+    "N1-with-in-own-body": (
+        "WITH e AS (WITH e AS (SELECT * FROM e WHERE x > 1) SELECT x FROM e) SELECT SUM(x) FROM e",
+        [(5,)],
+    ),
     "C1-no-with": ("SELECT SUM(x) FROM e", [(6,)]),
     "C2-other-name": ("WITH a AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM a", [(5,)]),
     "C3-written-later": (
@@ -73,12 +107,38 @@ FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
     "C5-other-case": ("WITH E AS (SELECT 7 AS x) SELECT SUM(x) FROM e", [(6,)]),
     "C6-schema-written": ("WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM main.e", [(6,)]),
 }
+# Engines differ on what a name of these means, so each e is the entity, as if it were no CTE.
+UNDECIDED = {
+    "C7-inner-all-rows": "WITH e AS (SELECT * FROM e) SELECT SUM(x) FROM "
+    "(WITH e AS (SELECT * FROM e) SELECT x FROM e) AS z",
+    "C8-outer-filter": "WITH e AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM "
+    "(WITH e AS (SELECT * FROM e) SELECT x FROM e) AS z",
+    "C9-outer-constant": "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM "
+    "(WITH e AS (SELECT * FROM e) SELECT x FROM e) AS z",
+    "C10-in-a-cte-body": "WITH e AS (SELECT 7 AS x), a AS (WITH e AS (SELECT * FROM e) "
+    "SELECT x FROM e) SELECT SUM(x) FROM a",
+    "C11-inner-recursive": "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM "
+    "(WITH RECURSIVE e AS (SELECT * FROM e) SELECT x FROM e) AS z",
+    "C12-inner-filter": "WITH e AS (SELECT * FROM e) SELECT SUM(x) FROM "
+    "(WITH e AS (SELECT * FROM e WHERE x < 3) SELECT x FROM e) AS z",
+    "C13-first-part-names-it": "WITH RECURSIVE e AS (SELECT x FROM e UNION "
+    "SELECT x - 1 FROM e WHERE x > 1) SELECT SUM(x) FROM e",
+    "C14-first-part-only": "WITH RECURSIVE e AS (SELECT x FROM e WHERE x > 1 UNION ALL "
+    "SELECT 10) SELECT SUM(x) FROM e",
+}
+FORMS |= {form: (sql, [(6,)]) for form, sql in UNDECIDED.items()}
 TEXTS = {
     "F1-final-read": 'WITH "e" AS (SELECT 7 AS "x") SELECT SUM("x") FROM "e"',
     "F2-own-body": 'WITH "e" AS (SELECT * FROM "main"."e" AS "e" WHERE "x" > 1) '
     'SELECT SUM("x") FROM "e"',
     "F4-recursive": 'WITH RECURSIVE "e" AS (SELECT 1 AS "x" UNION ALL SELECT "x" + 1 FROM "e" '
     'WHERE "x" < 5) SELECT SUM("x") FROM "e"',
+    "R2-recursive-filter": 'WITH RECURSIVE "e" AS (SELECT * FROM "main"."e" AS "e" WHERE "x" > 1) '
+    'SELECT SUM("x") FROM "e"',
+    "N1-with-in-own-body": 'WITH "e" AS (WITH "e" AS (SELECT * FROM "main"."e" AS "e" '
+    'WHERE "x" > 1) SELECT "x" FROM "e") SELECT SUM("x") FROM "e"',
+    "C9-outer-constant": 'WITH "e" AS (SELECT 7 AS "x") SELECT SUM("x") FROM (WITH "e" AS '
+    '(SELECT * FROM "main"."e" AS "e") SELECT "x" FROM "main"."e" AS "e") AS "z"',
 }
 # where the tables stand; those of a test on PostgreSQL are temporary
 SCHEMAS = {SQLITE: "main", DUCKDB: "main", POSTGRES: "pg_temp"}
@@ -114,6 +174,10 @@ def _rows(engine: str, sql: str, tables: dict[str, str]) -> list[tuple[Any, ...]
 def test_a_query_reads_its_cte_where_it_is_visible(form: str, engine: str) -> None:
     sql, rows = FORMS[form]
     schema = SCHEMAS[engine]
+    if form == "P1-body-in-brackets" and engine == SQLITE:
+        with pytest.raises(sqlite3.OperationalError, match="syntax error"):
+            _rows(engine, sql, {"e": f"{schema}.e"})
+        return
     assert _rows(engine, sql, {"e": f"{schema}.e", "f": f"{schema}.f"}) == rows
 
 
@@ -121,6 +185,16 @@ def test_a_query_reads_its_cte_where_it_is_visible(form: str, engine: str) -> No
 def test_the_name_of_a_cte_stays_as_it_is_written(form: str) -> None:
     tree = compare.bind(FORMS[form][0], {"e": "main.e", "f": "main.f"})
     assert compare.render(tree, "sqlite") == TEXTS[form]
+
+
+@pytest.mark.parametrize("form", UNDECIDED)
+def test_every_name_is_the_entity_where_engines_differ(form: str) -> None:
+    sql = UNDECIDED[form]
+    tree = compare.bind(sql, {"e": "main.e"})
+    # every place that reads e, FROM e, and no place that defines it, e AS (
+    assert compare.render(tree, "duckdb") == compare.render(
+        sqlglot.parse_one(sql.replace("FROM e", "FROM main.e AS e")), "duckdb"
+    )
 
 
 @pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])

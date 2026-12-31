@@ -12,18 +12,52 @@ from sqlglot import exp
 from factmodel.equivalence.by_role import cte_of
 
 
+def _names_a_cte(table: exp.Table) -> bool | None:
+    """Whether the name of a table is a CTE of the query (``cte_of``). In the body of a CTE of that
+    name it is that CTE only where the body recurses, in the right part of a set operation. None
+    where engines differ: in another part of such a set operation, and in the body of a CTE where
+    a CTE of the same name is visible further out."""
+    found = cte_of(table)
+    if found is None:
+        return False
+    own = table.find_ancestor(exp.CTE)
+    while own is not None and own.alias != table.name:
+        own = own.find_ancestor(exp.CTE)
+    if own is None or _stands_in(found, own):
+        return True
+    body = own.this.unnest()
+    if found is own and isinstance(body, exp.SetOperation):
+        return True if _stands_in(table, body.expression) else None
+    # the name where the query that defines this CTE stands: is it a CTE there?
+    outside = exp.Table(this=exp.to_identifier(table.name))
+    outside.parent = own.parent.parent.parent if own.parent and own.parent.parent else None
+    return False if cte_of(outside) is None else None
+
+
+def _stands_in(node: exp.Expr, part: exp.Expr) -> bool:
+    above = node.parent
+    while above is not None and above is not part:
+        above = above.parent
+    return above is part
+
+
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     """Parse neutral SQL and replace each table named by an entity id with its physical name. A
-    name that the query gives to a CTE is no table where that CTE is visible (``cte_of``), and
-    stays as it is written."""
+    name that the query gives to a CTE stays as it is written where it means that CTE. In a query
+    that holds such a name on which engines differ, each entity id is replaced."""
     tree = sqlglot.parse_one(sql)
-    for table in tree.find_all(exp.Table):
+    named = [
+        table
+        for table in tree.find_all(exp.Table)
+        if table.name in tables and table.args.get("db") is None
+    ]
+    of_ctes = [_names_a_cte(table) for table in named]
+    undecided = None in of_ctes
+    for table, of_a_cte in zip(named, of_ctes, strict=True):
+        if of_a_cte and not undecided:
+            continue
         entity = table.name
-        physical = tables.get(entity)
-        if physical is None or table.args.get("db") is not None:
-            continue
-        if cte_of(table) is not None:
-            continue
+        physical = tables[entity]
         parts = physical.split(".")
         table.set("this", exp.to_identifier(parts[-1]))
         if len(parts) > 1:

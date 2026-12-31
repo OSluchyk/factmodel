@@ -296,6 +296,17 @@ def render(tree: exp.Expr, dialect: str) -> str:
     return tree.sql(dialect=dialect, identify=True)
 
 
+def _parenthesise_negated(tree: exp.Expr) -> None:
+    """Put parentheses around each NOT in front of a condition, unless it stands under AND, OR or
+    another NOT, or has them.
+
+    sqlglot writes ``x NOT IN (1, 2) < y`` with the NOT in front, as ``NOT x IN (1, 2) < y``, which
+    is another query: there the NOT negates the comparison."""
+    for negated in list(tree.find_all(exp.Not)):
+        if not isinstance(negated.parent, exp.And | exp.Or | exp.Not):
+            _parenthesise(negated)
+
+
 def _sorted_conjuncts(node: exp.Expr) -> exp.Expr:
     if isinstance(node, exp.And):
         parts = list(node.flatten())
@@ -305,13 +316,19 @@ def _sorted_conjuncts(node: exp.Expr) -> exp.Expr:
 
 def normalise(sql: str) -> str:
     """The predicate-level form of a query: lower-case identifiers, no quoting, conjunctions
-    sorted, literals kept, no comment. Two queries with the same form ask the same thing."""
+    sorted, literals kept, no comment, a NOT in parentheses with what it negates
+    (``_parenthesise_negated``). Two queries with the same form ask the same thing, but for a query
+    so deep that sqlglot can write it only without these parentheses: its form has none."""
     tree = sqlglot.parse_one(uncommented(sql))
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)
-    tree = tree.transform(_sorted_conjuncts)
-    return tree.sql(pretty=False)
+    grouped = tree.copy()
+    _parenthesise_negated(grouped)  # before the sort, which goes by the text of each condition
+    try:
+        return grouped.transform(_sorted_conjuncts).sql(pretty=False)
+    except RecursionError:
+        return tree.transform(_sorted_conjuncts).sql(pretty=False)
 
 
 # How two numbers are the same (D-030). A whole number is compared exactly. Another number of

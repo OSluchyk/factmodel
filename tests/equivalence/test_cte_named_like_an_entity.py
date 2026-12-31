@@ -381,6 +381,43 @@ def test_a_query_with_a_cte_named_like_a_table_is_bound_whole(sql: str) -> None:
     assert "e" not in {table.name for table in bound.find_all(exp.Table)}
 
 
+BESIDE = "WITH ext AS (SELECT 7 AS x), e AS (SELECT x FROM e WHERE x > 1) SELECT SUM(x) FROM e"
+
+
+@pytest.mark.parametrize(
+    ("sql", "table", "bound"),
+    [
+        (
+            "WITH ext AS (SELECT 7 AS x) SELECT SUM(x) FROM e",
+            "ext",
+            "WITH ext AS (SELECT 7 AS x) SELECT SUM(x) FROM ext AS e",
+        ),
+        (
+            "WITH EXT AS (SELECT 7 AS x) SELECT SUM(x) FROM e",
+            "ext",
+            "WITH EXT AS (SELECT 7 AS x) SELECT SUM(x) FROM ext AS e",
+        ),
+        (
+            BESIDE,
+            "ext",
+            "WITH ext AS (SELECT 7 AS x), e AS (SELECT x FROM ext AS e WHERE x > 1) "
+            "SELECT SUM(x) FROM ext AS e",
+        ),
+        # a table with a schema is never taken for the CTE
+        (
+            BESIDE,
+            "s.ext",
+            "WITH ext AS (SELECT 7 AS x), e AS (SELECT x FROM s.ext AS e WHERE x > 1) "
+            "SELECT SUM(x) FROM e",
+        ),
+    ],
+)
+def test_the_text_of_a_query_with_a_cte_named_like_the_table(
+    sql: str, table: str, bound: str
+) -> None:
+    assert compare.bind(sql, {"e": table}).sql() == bound
+
+
 FILTERED = "WITH e AS (SELECT * FROM e WHERE x > 1)"
 
 
@@ -568,6 +605,35 @@ def test_a_query_whose_columns_depend_on_the_engine_reads_the_table(form: str, e
 def test_a_query_beside_those_forms_reads_its_cte(form: str, engine: str) -> None:
     sql, value = SETTLED[form]
     assert _rows(engine, sql, APART)[0][0] == value
+
+
+# "{c}" is the name of the CTE. What an engine does with it does not depend on that name.
+ANY_NAME = {
+    "A-no-name-in-an-earlier-cte": "WITH a AS (SELECT CAST(x AS BIGINT) FROM e), "
+    "{c} AS (SELECT * FROM a) SELECT SUM(x) FROM {c}",
+    "B-no-name-in-a-subquery": "WITH {c} AS (SELECT * FROM (SELECT CAST(x AS BIGINT) FROM e) AS q) "
+    "SELECT COUNT(*) FROM {c} WHERE x > 1",
+    "C-computed-column": "WITH {c} AS (SELECT COALESCE(x, 0) AS x FROM e) "
+    "SELECT COUNT(*) FROM {c} WHERE x = '2'",
+    "F-computed-column-filter": "WITH {c} AS (SELECT COALESCE(x, 0) AS x FROM e WHERE x > 2) "
+    "SELECT COUNT(*) FROM {c} WHERE x = '2'",
+    "G-word-after-the-name": "WITH {c} AS (SELECT * FROM e) "
+    "SELECT COUNT(*) FROM {c} ANTI JOIN h USING (x)",
+    "H-division": "WITH {c} AS (SELECT x FROM e WHERE x / 4 = 0) SELECT COUNT(*) FROM {c}",
+    "V-values": "WITH {c} AS (VALUES (1), (2), (3)) SELECT SUM(x) FROM {c}",
+}
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
+@pytest.mark.parametrize("form", ANY_NAME)
+def test_a_cte_is_read_as_one_of_any_other_name(form: str, engine: str) -> None:
+    def outcome(name: str) -> list[tuple[Any, ...]] | str:
+        try:
+            return _rows(engine, ANY_NAME[form].format(c=name), APART)
+        except (sqlite3.Error, duckdb.Error, psycopg.Error) as error:
+            return type(error).__name__
+
+    assert outcome("e") == outcome("z")
 
 
 @pytest.mark.parametrize(

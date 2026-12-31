@@ -380,9 +380,7 @@ class _Resolver:
         if projection is None:
             return None
         out: set[tuple[int, str]] = set()
-        for inner in projection.find_all(exp.Column):
-            if by_role.unread(inner):
-                continue
+        for inner in by_role.value_columns(projection):
             found = self.places(self.owner(source, inner), inner)
             if found is None:
                 return None

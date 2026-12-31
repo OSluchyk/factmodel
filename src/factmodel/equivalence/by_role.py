@@ -523,18 +523,21 @@ def _decides(column: exp.Column) -> bool:
     return _end(column) is True
 
 
-def unread(column: exp.Column) -> bool:
-    """Whether a column is only given out or grouped by in the query of an EXISTS. The EXISTS is
-    true or false by the rows of that query, so its value is no value of the column."""
-    return _end(column) is False
+def value_columns(projection: exp.Expr) -> Iterator[exp.Column]:
+    """The columns a projection takes its value from. An EXISTS inside it is true or false by the
+    rows of its query, so what that query only gives out or groups by is none of them. An EXISTS
+    around the projection says nothing of its value."""
+    for column in projection.find_all(exp.Column):
+        if _end(column, projection) is not False:
+            yield column
 
 
-def _end(column: exp.Column) -> bool | None:
-    """What becomes of a column: True where it can decide, False where an EXISTS leaves it unread,
-    and None where a query, or the whole answer, gives it out."""
+def _end(column: exp.Column, top: exp.Expr | None = None) -> bool | None:
+    """What becomes of a column inside ``top``, or in the whole query: True where it can decide,
+    False where an EXISTS leaves it unread, and None where it is given out."""
     node: exp.Expr = column
     given_out = None  # whether each SELECT up to here holds the column in its list or GROUP BY
-    while (parent := node.parent) is not None:
+    while node is not top and (parent := node.parent) is not None:
         if isinstance(parent, exp.Select):
             listed = node.arg_key == "expressions" and not _names_first_rows(parent, node)
             given_out = given_out is not False and (listed or node.arg_key == "group")
@@ -632,6 +635,5 @@ def _ordered_by_name(scope: Scope) -> list[exp.Column]:
         column
         for projection in select.selects
         if projection.alias_or_name in names
-        for column in projection.find_all(exp.Column)
-        if not unread(column)
+        for column in value_columns(projection)
     ]

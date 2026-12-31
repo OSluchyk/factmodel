@@ -540,6 +540,9 @@ GIVEN_OUT = {
     "DISTINCT ON another field": (
         f"{COUNTED} EXISTS (SELECT DISTINCT ON (visit.id) {CLOSED} {SAME})"
     ),
+    "DISTINCT ON a field with the name given": (
+        f"{COUNTED} EXISTS (SELECT DISTINCT ON (visit.day) {CLOSED} AS day {SAME})"
+    ),
     "UNION ALL": f"{COUNTED} EXISTS ({GIVES} UNION ALL SELECT 1 WHERE 1 = 0)",
     "UNION": f"{COUNTED} EXISTS (SELECT 1 WHERE 1 = 0 UNION {GIVES})",
     "UNION with a side that has the rule": (
@@ -584,6 +587,16 @@ STILL_READ = {
     "an order by the field given out": f"{COUNTED} EXISTS ({GIVES} ORDER BY {CLOSED})",
     "the first rows of an order": f"{COUNTED} EXISTS ({GIVES} ORDER BY valid_to LIMIT 1)",
     "the first rows of an order by place": f"{COUNTED} EXISTS ({GIVES} ORDER BY 1 LIMIT 1)",
+    "an order by another name": f"{COUNTED} EXISTS (SELECT {CLOSED} AS c {SAME} ORDER BY c)",
+    "the first rows by another name": (
+        f"{COUNTED} EXISTS (SELECT COALESCE({CLOSED}, 1) AS c {SAME} ORDER BY c + 1 LIMIT 1)"
+    ),
+    "the first rows by the place of a name": (
+        f"{COUNTED} EXISTS (SELECT {CLOSED} AS c {SAME} ORDER BY 1 LIMIT 1)"
+    ),
+    "the first rows of a subquery given out": (
+        f"{COUNTED} EXISTS (SELECT (SELECT {CLOSED} AS c FROM clinic ORDER BY c LIMIT 1) {SAME})"
+    ),
     "the first rows of a UNION": (
         f"{COUNTED} EXISTS ({GIVES} UNION ALL SELECT 1 ORDER BY valid_to LIMIT 1)"
     ),

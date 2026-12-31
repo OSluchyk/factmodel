@@ -982,8 +982,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "lists for it (D-063, D-075, D-082). It does not stop one that has the rule in another "
         "form, or that keeps rows the rule leaves out: the item is unverified and a `not checked` "
         "line names it. So a condition that cancels the rule or reverses it passes with that line, "
-        "and a wrong number with it. Two rare forms pass with no line (D-075, consequences). No "
-        "stage reads the consumer's own SQL.",
+        "and a wrong number with it. A field can also count as tested where it is not, inside an "
+        "`EXISTS` whose value a CTE or a derived table gives out (D-082, consequences). Two rare "
+        "forms pass with no line (D-075, consequences). No stage reads the consumer's own SQL.",
         "Write the rule in each reference as the layer writes it. Read `fact status`, which "
         "lists the unverified references of each layer. In the corpus, ask a question whose "
         "answer changes when a closed version is read.",

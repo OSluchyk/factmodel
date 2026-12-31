@@ -320,21 +320,23 @@ def _equal(engine: str, one: engines.Result, other: engines.Result) -> bool:
 def _run_dbt(engine: str, element: Element, found: _DbtText) -> engines.Result:
     """The text over the rows of the case. A formula also runs over one row that holds its metrics
     and nothing else, as dbt runs it: where that gives another result, something in the formula
-    read the rows of the case. Two errors are no difference: which of two metrics fails first
-    hangs on their order."""
+    read the rows of the case. The row holds the metrics in the order in which the formula reads
+    them, for where two of them fail, the first one gives the error."""
     rows = f"FROM ({_rows_for(engine, element)}) AS src"
     if found.condition is not None:
         rows += f" WHERE {found.condition}"
     result = engines.run(engine, f"SELECT {found.text} {rows}")
     if found.formula is not None:
         columns = {name: f"{OWN}{number}" for number, name in enumerate(found.calls)}
-        metrics = [f"{call} AS {columns[name]}" for name, call in found.calls.items()]
+        calls = {columns[name]: call for name, call in found.calls.items()}
         formula = _over_calls(found.formula, columns)
+        read = dict.fromkeys(re.findall(rf"{OWN}[0-9]+", formula))
+        metrics = [f"{calls[column]} AS {column}" for column in read]
+        # a formula that reads no metric needs one row too
+        metrics = metrics or [f"COUNT(*) AS {OWN}none"]
         alone = f"SELECT {formula} FROM (SELECT {', '.join(metrics)} {rows}) AS src"
         try:
-            other = engines.run(engine, alone)
-            errors = isinstance(result, engines.Failed) and isinstance(other, engines.Failed)
-            same = errors or _equal(engine, other, result)
+            same = _equal(engine, engines.run(engine, alone), result)
         except engines.NotWritten:  # a date, say, which no case holds
             same = False
         if not same:

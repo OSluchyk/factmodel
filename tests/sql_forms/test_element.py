@@ -592,12 +592,27 @@ def test_a_formula_that_reads_the_rows(
     assert _given(element, "dbt", change, tmp_path, monkeypatch) == reader.UNKNOWN_METRIC
 
 
-def test_two_errors_of_a_formula_are_no_difference(monkeypatch: pytest.MonkeyPatch) -> None:
-    failed = [engines.Failed("22P02"), engines.Failed("22012")]
-    monkeypatch.setattr(engines, "run", lambda engine, sql: failed.pop(0))
-    found = exports._DbtText("SUM(a)", "x", {"x": "SUM(a)"}, None, None)
-    assert exports._run_dbt("duckdb", SUM, found) == engines.Failed("22P02")
-    assert not failed
+def test_a_formula_over_its_metrics_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The metrics stand in the order of the formula, and one that it does not read is left out."""
+    ran: list[str] = []
+    fails = engines.Failed("ConversionException")
+
+    def run(engine: str, sql: str) -> engines.Result:
+        ran.append(sql)
+        return fails if results is None else results.pop()
+
+    results: list[engines.Result] | None = None
+    monkeypatch.setattr(engines, "run", run)
+    calls = {"x": "SUM(a)", "y": "MAX(a)", "z": "MIN(a)"}
+    found = exports._DbtText("MIN(a) + SUM(a) * MIN(a)", "z + x * z", calls, None, "a > 1")
+    assert exports._run_dbt("duckdb", SUM, found) == fails
+    start = "SELECT sqlform_2 + sqlform_0 * sqlform_2 FROM (SELECT MIN(a) AS sqlform_2, "
+    assert ran[1].startswith(f"{start}SUM(a) AS sqlform_0 FROM (")
+    assert ran[1].endswith(") AS src WHERE a > 1) AS src")
+    for one, other in ((fails, engines.Failed("BinderException")), (fails, [(1,)])):
+        results = [other, one]
+        with pytest.raises(exports._Fault):
+            exports._run_dbt("duckdb", SUM, found)
 
 
 @pytest.mark.parametrize(

@@ -31,16 +31,22 @@ from dataclasses import dataclass
 from typing import Any
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
 from sqlglot.errors import ParseError
 
 from factmodel.core import fan_out, roles
-from factmodel.export import Export, ExportError, layer_of, source_dialect, status_of
+from factmodel.export import (
+    Export,
+    ExportError,
+    export_of,
+    source_dialect,
+    status_of,
+)
 from factmodel.model import joins
 from factmodel.model.loader import Model
 from factmodel.model.sql_text import sql_of
 from factmodel.model.types import Layer, LayerEntity
-from factmodel.repo import dump_yaml
+from factmodel.repo import dump_export_yaml
 
 
 @dataclass(frozen=True)
@@ -110,6 +116,20 @@ SWAP = {"many_to_one": False, "one_to_one": False, "one_to_many": True}
 def _extension(spec: Spec, data: dict[str, Any]) -> list[dict[str, str]]:
     payload = data if spec.vendor == VENDOR else {VENDOR: data}
     return [{"vendor_name": spec.vendor, "data": json.dumps(payload, sort_keys=True)}]
+
+
+def _aggregate(aggregation: str, expression: str) -> str:
+    """The expression inside its aggregate. The semicolons at its end are left out, and the
+    closing parenthesis stands on a line of its own, so that a line comment does not take it.
+    With the aggregation ``none`` nothing stands around the text, and it stays as it is."""
+    text = expression.strip()
+    if aggregation != "none":
+        tokens = sqlglot.tokenize(text)
+        while tokens[-1].token_type == TokenType.SEMICOLON:
+            at = tokens.pop().start
+            text = f"{text[:at]} {text[at + 1 :]}"  # a comment after it stays
+        text += "\n"
+    return AGGREGATE[aggregation].format(text)
 
 
 def _render(tree: exp.Expr, dialects: list[str], spec: Spec) -> list[dict[str, str]]:
@@ -262,8 +282,11 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
     spec = SPECS.get(spec_version)
     if spec is None:
         raise ExportError(f"unknown Ossie version {spec_version!r}; one of {', '.join(SPECS)}")
-    asked = layer_of(model, layer_id)
-    model, layer = roles.view(model, asked)  # below, a role is an entity of its own (D-063)
+    return export_of(model, layer_id, lambda asked: _export(model, asked, spec))
+
+
+def _export(whole: Model, asked: Layer, spec: Spec) -> Export:
+    model, layer = roles.view(whole, asked)  # below, a role is an entity of its own (D-063)
     in_role = {e.role: e.entity for e in asked.entities if e.role}
     out = Export()
     members = [e.entity for e in layer.entities]
@@ -337,8 +360,7 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
     }
     metrics = []
     for measure in layer.measures or []:
-        expression = AGGREGATE[measure.aggregation].format(measure.expression.strip())
-        tree = sqlglot.parse_one(expression)
+        tree = sqlglot.parse_one(_aggregate(measure.aggregation, measure.expression))
         rendered = _render(tree, dialects, spec)
         extra: dict[str, Any] = {"aggregation": measure.aggregation}
         extra["grain"] = {"entity": measure.grain.entity, "fields": list(measure.grain.fields)}
@@ -378,7 +400,7 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
     )
     if not spec.flat:
         document = {"semantic_model": [document]}
-    out.files[f"{layer.id}.ossie.yaml"] = dump_yaml(document)
+    out.files[f"{layer.id}.ossie.yaml"] = dump_export_yaml(document)
     where = f"vendor {spec.vendor}" + ("" if spec.vendor == VENDOR else f", key {VENDOR}")
     out.warnings += [
         f"pinned to the Ossie core specification {spec.version} ({spec.note}), read "

@@ -16,7 +16,7 @@ prunings, adequate for tens of tables (``spec/ALGORITHMS.md``, section 4).
 """
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from itertools import combinations
@@ -445,6 +445,10 @@ def name_note(a: str, b: str) -> str:
     return "names differ (reported, not a criterion)"
 
 
+class KeysDraftError(ValueError):
+    """A keys draft that was found and cannot be used; the message says why."""
+
+
 def unique_pairs(
     snap: Snapshot, keys: Mapping[str, Sequence[Sequence[str]]]
 ) -> dict[str, list[tuple[str, ...]]]:
@@ -711,6 +715,9 @@ def propose_joins(
 
     An inclusion of one column that uses only the low end of its target key (D-055,
     ``low_in_target``) goes to ``session.low``, not to the candidates.
+
+    Raises KeysDraftError when a pair of ``keys`` that is to be tried holds a list, or
+    another value whose type has no hash, in place of a column name.
     """
     if not 0 < threshold <= 1:
         raise ValueError("--threshold is a share between 0 and 1")
@@ -808,6 +815,10 @@ def propose_joins(
                         else:
                             session.low.append(low)
             for b_pair in pairs.get(tgt.name, []):
+                if not all(isinstance(f, Hashable) for f in b_pair):
+                    raise KeysDraftError(
+                        f"a pair of {tgt.name!r} holds an entry that is not a column name"
+                    )
                 b1, b2 = (stats[tgt.name].get(f) for f in b_pair)
                 if b1 is None or b2 is None:
                     continue
@@ -1300,9 +1311,50 @@ def repeat_lines(session: Session) -> list[str]:
     return lines
 
 
-def keys_from_document(doc: Mapping[str, Any] | None) -> dict[str, list[list[str]]]:
-    """The candidate key fields per object of a ``keys`` proposal document."""
-    out: dict[str, list[list[str]]] = {}
-    for item in (doc or {}).get("objects", []):
-        out[str(item["object"])] = [list(c["fields"]) for c in item.get("candidates", [])]
+def _items(value: Any, where: str) -> list[Any]:
+    """The items of a list; ``where`` names it in the error."""
+    try:
+        return list(value)
+    except TypeError as error:  # a number, or a key with no value
+        raise KeysDraftError(f"{where} is not a list") from error
+
+
+def _entries(value: Any, where: str) -> list[Mapping[str, Any]]:
+    """The items of a list of mappings."""
+    if isinstance(value, str) and value:
+        raise KeysDraftError(f"{where} is not a list")
+    entries = _items(value, where)
+    for number, entry in enumerate(entries, 1):
+        if not isinstance(entry, Mapping):
+            raise KeysDraftError(f"entry {number} of {where} is not a mapping")
+    return entries
+
+
+def _key_fields(candidate: Mapping[str, Any], where: str) -> list[Any]:
+    if "fields" not in candidate:
+        raise KeysDraftError(f"{where} has no `fields`")
+    return _items(candidate["fields"], f"`fields` of {where}")
+
+
+def keys_from_document(doc: Any) -> dict[str, list[list[Any]]]:
+    """The candidate key fields per object of a ``keys`` proposal document; an empty document
+    holds none. Raises KeysDraftError when the fields cannot be taken from it: a run that took
+    such a document for empty would leave its pairs out without a word. Whether a
+    table or a column of that name exists is not looked at here."""
+    if doc and not isinstance(doc, Mapping):
+        raise KeysDraftError("the top level is not a mapping")
+    out: dict[str, list[list[Any]]] = {}
+    for number, item in enumerate(_entries((doc or {}).get("objects", []), "`objects`"), 1):
+        where = f"entry {number} of `objects`"
+        if "object" not in item:
+            raise KeysDraftError(f"{where} has no `object`")
+        try:
+            name = str(item["object"])
+        except ValueError as error:  # a whole number too long for Python to write as text
+            raise KeysDraftError(f"`object` of {where} is not a table name") from error
+        candidates = _entries(item.get("candidates", []), f"`candidates` of {where}")
+        out[name] = [
+            _key_fields(c, f"entry {n} of `candidates` of {where}")
+            for n, c in enumerate(candidates, 1)
+        ]
     return out

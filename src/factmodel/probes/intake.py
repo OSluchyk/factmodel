@@ -42,18 +42,18 @@ import io
 import json
 import math
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ruamel.yaml import YAML
-from ruamel.yaml.nodes import ScalarNode
-from ruamel.yaml.representer import SafeRepresenter
 from sqlglot.errors import SqlglotError
 
 from factmodel import vocabulary
 from factmodel.io.yaml_strict import loads
+from factmodel.io.yaml_write import TextEmitter
 from factmodel.model.loader import Model, inspect_model, whole_model
 from factmodel.model.types import EvidenceRecord, Probe
 from factmodel.probes import fingerprint, metrics, on_counted_data, results_of
@@ -343,29 +343,15 @@ def yaml_rt() -> YAML:
     return yaml
 
 
-class _Representer(SafeRepresenter):
-    """Writes a text that holds U+0085 (next line) in double quotes, as ``\\N``. In
-    single quotes ruamel.yaml writes it raw, and YAML reads that as a line break and folds it to
-    a space (issue #300)."""
-
-
-def _text(representer: SafeRepresenter, value: str) -> ScalarNode:
-    style = '"' if "\x85" in value else None
-    node: ScalarNode = representer.represent_scalar("tag:yaml.org,2002:str", value, style=style)
-    return node
-
-
-_Representer.add_representer(str, _text)
-
-
 def _dump(doc: Any, yaml: YAML | None = None, wide: bool = False) -> str:
-    """``wide`` keeps a long value on its line: a probe fingerprint is one word."""
+    """``wide`` keeps each text on one line, at any length: a probe fingerprint is one word, and
+    a long pin stands on one line in its record (issue #319)."""
     if yaml is None:
         yaml = YAML(typ="safe", pure=True)
-        yaml.Representer = _Representer
+        yaml.Emitter = TextEmitter
         yaml.default_flow_style = False
         if wide:
-            yaml.width = 4096
+            yaml.width = sys.maxsize
         yaml.sort_base_mapping_type_on_output = False  # type: ignore[assignment]
     buf = io.StringIO()
     yaml.dump(doc, buf)

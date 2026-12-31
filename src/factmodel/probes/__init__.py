@@ -90,8 +90,9 @@ def pairs(join: str, source: str, target: str) -> list[tuple[str, str]] | None:
 
 def no_equality(join: str, source: str, target: str) -> bool:
     """Whether ``generate`` skips a join for ``NO_EQUALITY``: it has the equality form, one of
-    its equalities is not between the two ends, and ``joins.nothing_compared`` has no reason of
-    its own against it. The text alone decides it; no SQL is parsed or written."""
+    its equalities is not a field of one end against a field of the other (``pairs``), and
+    ``joins.nothing_compared`` has no reason of its own against it. The text alone decides it;
+    no SQL is parsed or written."""
     return (
         joins.EQUALITY.match(join) is not None
         and joins.nothing_compared(join, source, target) is None

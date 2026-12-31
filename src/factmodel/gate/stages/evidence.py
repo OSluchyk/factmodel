@@ -11,9 +11,10 @@ names another fingerprint than the probe's, the result of another query, or a re
 fingerprint of a probe that has a result that names one. A record without a fingerprint of a
 probe that has no fingerprinted result is not judged here; ``fact status`` counts it.
 
-It also fails a relationship whose ``evidence`` cites a ``join_match`` or ``fan_out`` record of
-its own when ``fact probe generate`` skips its join as not an equality between its two ends
-(D-076). The model says so, not the generated probe files, whichever command wrote them last.
+It also fails a relationship whose ``evidence`` cites a record, not retracted, of its own
+generated ``join_match`` or ``fan_out`` probe, when ``fact probe generate`` skips its join as
+not an equality between its two ends (D-076). The model says so, not the
+generated probe files, whichever command wrote them last.
 """
 
 import math

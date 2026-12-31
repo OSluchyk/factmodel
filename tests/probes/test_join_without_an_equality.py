@@ -14,7 +14,7 @@ import pytest
 from factmodel.cli import app
 from factmodel.gate.runner import run_gate
 from factmodel.io.yaml_strict import load
-from factmodel.model.loader import LoadIssue, load_model
+from factmodel.model.loader import LoadIssue, inspect_model, load_model
 from factmodel.model.types import Relationship
 from factmodel.probes import GENERATED_HEADER, NO_EQUALITY, generate, no_equality, probe_id
 from tests.gate.test_layers import _edit
@@ -240,18 +240,31 @@ def test_the_id_is_the_one_the_command_gives(tmp_path: Path, key: str) -> None:
     "change",
     [
         {"status": "unresolved"},
+        {"status": "unresolved", "join": ONE_SIDED},
+        {"to": ["genre", "media_type"], "join": {"genre": ONE_SIDED, "media_type": ONE_SIDED}},
+        {"to": "nosuch", "join": "track.GenreId = nosuch.Id AND track.GenreId = track.MediaTypeId"},
         {"join": "track.GenreId ="},
         {"join": "track.GenreId = track.MediaTypeId"},
         {"join": "1 = 1"},
         {"join": "track.GenreId > 0 AND genre.GenreId > 0"},
     ],
-    ids=["unresolved", "does not parse", "one end", "no column", "compares nothing"],
+    ids=[
+        "unresolved",
+        "unresolved too",
+        "target set",
+        "missing target",
+        "does not parse",
+        "one end",
+        "no column",
+        "compares nothing",
+    ],
 )
 def test_another_reason_for_no_probe_is_not_judged(
     tmp_path: Path, state: str, change: dict[str, str]
 ) -> None:
     root = _chinook(tmp_path, GENRE)
     _relationship(root, "to-genre", lambda rel: rel.update(change))
+    assert inspect_model(root).left_out() == []
     STATES[state](root)
     assert _issues(root) == ()
 
@@ -273,6 +286,17 @@ def test_an_entity_without_a_dialect_is_not_judged(tmp_path: Path, state: str) -
     root = _chinook(tmp_path, ONE_SIDED)
     _edit(root, "source: chinook-sqlite\n", "", TRACK)
     STATES[state](root)
+    assert _issues(root) == ()
+
+
+def test_a_dialect_nobody_knows_stops_the_command_for_every_source(tmp_path: Path) -> None:
+    root = _chinook(tmp_path, ONE_SIDED)
+    text = (root / "sources/chinook-sqlite.yaml").read_text(encoding="utf-8")
+    text = text.replace("id: chinook-sqlite\n", "id: other\n")
+    text = text.replace("engine: sqlite\n", "engine: sqlite\ndialect: nosuch\n")
+    (root / "sources/other.yaml").write_text(text, encoding="utf-8")
+    assert inspect_model(root).left_out() == []
+    assert runner.invoke(app, ["probe", "generate", "--root", str(root)]).exit_code == 1
     assert _issues(root) == ()
 
 

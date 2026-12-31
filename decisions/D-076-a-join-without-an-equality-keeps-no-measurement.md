@@ -5,7 +5,7 @@ Platform that forced it: SQLite (`examples/chinook`)
 
 ## Context
 
-`fact probe generate` writes no probe for a join such as `track.GenreId = genre.GenreId AND track.GenreId = track.MediaTypeId`: it has the form `<entity>.<field> = <entity>.<field>`, joined with `AND`, and one of its equalities is not between the two ends. The gate compared a cited record with the probe file its `probe` names (D-033), and asked nothing where there was no file. So when the join of a relationship was changed to this form, the relationship kept the `join_match` and `fan_out` records of the join as it was. With the old files on disk the records agreed with them. After `fact probe generate` the files were gone and nothing was compared. Once a join had failed with `probe_changed`, a second change to this form ended the failure.
+`fact probe generate` writes no probe for a join such as `track.GenreId = genre.GenreId AND track.GenreId = track.MediaTypeId`: it reads as equalities joined with `AND`, and one of them is not written as a field of one end against a field of the other. The gate compared a cited record with the probe file its `probe` names (D-033), and asked nothing where there was no file. So when the join of a relationship was changed to this form, the relationship kept the `join_match` and `fan_out` records of the join as it was. With the old files on disk the records agreed with them. After `fact probe generate` the files were gone and nothing was compared. Once a join had failed with `probe_changed`, a second change to this form and a full `fact probe generate` ended the failure.
 
 ## Decision
 
@@ -26,7 +26,7 @@ D-033 stays as it is.
 
 - This changes what the stage accepts. A model with such a join that still cites its join records turns red at its next check. The fix is to take the citation off; the record stays.
 - The rule reads the model and no older release. A release that no longer writes a probe for a form of a join, with this reason, would fail a model that did not change.
-- The rule follows the command and not the meaning of a join. The same conditions written with a lower-case `and` are read as an expression and get a probe, so a citation is judged there by D-033, once the probes are generated again.
+- The rule follows the command and not the meaning of a join. The conditions of the example above written with a lower-case `and` are read as an expression and get a probe, so a citation is judged there by D-033, once the probes are generated again.
 - `fact status` still reads the probe files: it calls the join `measured` until the probes are generated again, and `no probe applies` after.
 
 ## Evidence

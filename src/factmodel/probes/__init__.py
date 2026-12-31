@@ -142,7 +142,7 @@ def _expression_queries(
     return match, build.fan_out_on(target.physical_name, target_keys, target_filters)
 
 
-# DuckDB binds these tighter than ``||``; it has no ``^`` and gets the function XOR
+# DuckDB binds these tighter than ``||``; its ``^`` is a power, so it gets the function XOR
 _BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift)
 _BITS = (*_BITWISE, exp.BitwiseXor)
 
@@ -195,8 +195,9 @@ def _is_first(node: exp.Expr) -> bool:
 
 def _follows(node: exp.Expr) -> bool:
     """Whether an operand or a sign stands before the node in the text of the join, with no
-    parenthesis, comma or comparison between them. A function has them around its arguments,
-    also one that an engine writes as an operator (``REGEXP_LIKE``); ``MOD`` is read as ``%``."""
+    parenthesis, comma or comparison between them. A function is taken to have them around its
+    arguments, also one that an engine writes as an operator (``REGEXP_LIKE``); ``MOD`` is read
+    as ``%``."""
     while True:
         parent = _outer(node).parent
         if isinstance(parent, exp.Neg | exp.BitwiseNot):
@@ -244,6 +245,15 @@ def _is_index(node: exp.Expr) -> bool:
     return isinstance(node.parent, exp.Bracket) and node is not node.parent.this
 
 
+def _in_operator(node: exp.Expr) -> bool:
+    """Whether an operator or a sign takes the outermost text join around the operand."""
+    parent = node.parent
+    while _is_text_join(parent) or _is_concat(parent):
+        assert parent is not None
+        node, parent = parent, parent.parent
+    return _reads_on(parent) and not _is_index(node)
+
+
 def _run(node: exp.Expr) -> list[exp.Expr]:
     """The nodes of the text around the node that has no comparison, comma or parenthesis in it,
     the outermost first."""
@@ -264,16 +274,18 @@ def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
     - a bitwise operation that is an operand of a text join (``||`` or a ``CONCAT`` of two or
       more arguments) and begins neither the text nor an index or the argument of a function,
       ``CONCAT(a, b & c)``: PostgreSQL reads the operators from the left and takes it apart.
-      DuckDB writes the parentheses of a shift itself, so a shift alone needs none there;
+      DuckDB writes the parentheses of a shift itself, so there a shift is no such form unless
+      an operator or a sign takes the text join, ``n & CONCAT(a, b << c)``;
     - ``&``, ``|``, ``<<`` or ``>>`` whose left operand is a text join, ``a || b & c``: DuckDB
       binds them tighter than ``||`` and takes the text join apart.
 
-    Only the text between the comparisons, commas and parentheses around such a form changes:
-    there each text join has parentheses in an operator or a function, and each operation in a
-    text join, needed or not. The rest of the query keeps its text, also where that has another
-    reading (``n + CONCAT(a, b)``), because more parentheses can take a value away: PostgreSQL
-    joins ``a || n || m`` and refuses ``a || (n || m)`` for two numbers. A text already in the
-    dialect of the engine (a current-row rule) must not come here: its order is the engine's.
+    Only the text between the comparisons, commas and parentheses around such a form changes: there
+    each text join has parentheses in an operator, a function or another text join that it does not
+    begin, and each operation in a text join, needed or not. The rest of the query keeps its text,
+    also where that has another reading (``n + CONCAT(a, b)``), because more parentheses can take a
+    value away: PostgreSQL joins ``a || n || m`` and refuses ``a || (n || m)`` for two numbers. A
+    text already in the dialect of the engine (a current-row rule) must not come here: its order is
+    the engine's.
     """
     if not _writes_concat_as_operator(dialect):
         return query
@@ -282,7 +294,7 @@ def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
         parent = node.parent
         if isinstance(node, _BITS):
             lost = _is_text_join(parent) and _follows(node)
-            return lost and not _writes_parentheses(type(node), dialect)
+            return lost and (_in_operator(node) or not _writes_parentheses(type(node), dialect))
         return _is_text_join(node) and isinstance(parent, _BITWISE) and node is parent.this
 
     def takes_parentheses(node: exp.Expr) -> bool:
@@ -295,7 +307,9 @@ def _with_parentheses(query: exp.Expr, dialect: str) -> exp.Expr:
         if parent is None or _compares(parent) or isinstance(parent, exp.Paren):
             return False
         operator = exp.Func | exp.Binary | exp.Unary | exp.Bracket | exp.AtTimeZone
-        return _is_text_join(node) and isinstance(parent, operator)
+        # sqlglot keeps some last arguments as one node and reads a CONCAT there as their list
+        listed = outer.arg_key == "expressions" and outer.index is None
+        return _is_text_join(node) and isinstance(parent, operator) and not listed
 
     query = query.copy()
     taking: dict[int, exp.Expr] = {}

@@ -48,6 +48,7 @@ OPERAND = {
     "first of a concat after ||": "item.a || CONCAT(item.n & 3, item.a) = target.c",
     "first of || in a concat": "CONCAT(item.a, item.n & 3 || item.a) = target.c",
     "right of the equality": "target.c = CONCAT(item.a, item.n & 3)",
+    "beside a comparison": "CONCAT(item.a, item.n & 3, item.n = 2) = CONCAT(target.c, 'true')",
     "beside a concat of one argument": "CONCAT(item.a, item.n & 3, CONCAT(item.m & 0))"
     " = CONCAT(target.c, '0')",
     "beside a function written as an operator": "CONCAT(item.a, item.n & 3,"
@@ -120,6 +121,14 @@ AFTER = {
     "after arithmetic with a concat": (
         "item.n + CONCAT(item.n & 3, item.a) = target.c",
         "item.n + ((item.n & 3) || item.a) = target.c",
+    ),
+    "a shift under an operator": (
+        "item.m & CONCAT(item.n, item.n << 3) = target.c",
+        "item.m & (item.n || (item.n << 3)) = target.c",
+    ),
+    "a shift under a sign": (
+        "-CONCAT(item.n, item.a || CONCAT(item.m >> 1, item.a)) = target.c",
+        "-(item.n || (item.a || ((item.m >> 1) || item.a))) = target.c",
     ),
     # the argument of the CONCAT and the CONCAT itself both need them
     "a concat with a bitwise argument": (
@@ -521,6 +530,11 @@ def test_a_rollup_reads_its_measure_the_same_way(engine: tuple[str, Run], stored
 )
 def test_a_first_argument_in_a_function_keeps_its_text(stored: str, join: str, text: str) -> None:
     assert text in _probes(join, stored)[MATCH].sql
+
+
+def test_a_concat_read_as_a_list_of_arguments_is_written() -> None:
+    join = "MATCH_AGAINST(target.c, CONCAT(item.a, item.n & 3)) AND item.a = target.c"
+    assert '"s"."n"' in _probes(join, "postgres")[MATCH].sql
 
 
 def test_a_long_chain_is_read() -> None:

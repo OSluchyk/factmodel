@@ -116,6 +116,12 @@ NEGATED: dict[str, tuple[str, Any, Any, Any]] = {
         "afalseb",
         "afalseb",
     ),
+    "beside another list comprehension": (
+        _select(f"LEN([x = 1 FOR x IN [1, 5]]) = 2 AND {NOT_IN} < item.off"),
+        REFUSED,
+        False,
+        REFUSED,
+    ),
     "in a condition in nvl2": (
         _select(f"NVL2(({NOT_IN} = item.flag) NOT IN (TRUE), 1, 2)"),
         1,

@@ -2,7 +2,7 @@
 
 import math
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal
 from typing import Any
 
@@ -129,7 +129,7 @@ ONE_OPERAND = (
 )
 
 
-def _in_predicate(node: exp.Expr | None) -> bool:
+def _in_predicate(node: exp.Expr) -> bool:
     """Whether a node is an operator or parentheses that hold a comparison together: not AND or OR,
     which bind looser than NOT, and not a function such as ``REGEXP_LIKE``."""
     if isinstance(node, exp.Not | exp.Paren | exp.Escape):
@@ -137,8 +137,17 @@ def _in_predicate(node: exp.Expr | None) -> bool:
     return isinstance(node, exp.Predicate) and not isinstance(node, exp.Func)
 
 
-def _in_condition(node: exp.Expr | None) -> bool:
+def _in_condition(node: exp.Expr) -> bool:
     return isinstance(node, exp.And | exp.Or) or _in_predicate(node)
+
+
+def _operators(top: exp.Expr, inside: Callable[[exp.Expr], bool]) -> Iterator[exp.Expr]:
+    """The operators and parentheses from ``top`` down to the operands."""
+    rest = [top]
+    while rest:
+        node = rest.pop()
+        yield node
+        rest += [child for child in node.iter_expressions() if inside(child)]
 
 
 def _parenthesise(node: exp.Expr) -> None:
@@ -178,17 +187,11 @@ def _parenthesise_negated_operands(tree: exp.Expr, chains: bool) -> None:
         whole = top
         while whole.parent is not None and _in_condition(whole.parent):
             whole = whole.parent
-        if any(_in_condition(loop.parent) for loop in whole.find_all(exp.Comprehension)):
+        parts = [child for n in _operators(whole, _in_condition) for child in n.iter_expressions()]
+        if any(isinstance(child, exp.Comprehension) for child in parts):
             continue
-        rest: list[exp.Expr] = [top]
-        operands: list[exp.Expr] = []
-        while rest:
-            node = rest.pop()
-            children = list(node.iter_expressions())
-            rest += [child for child in children if _in_predicate(child)]
-            if isinstance(node, COMPARED):
-                operands += children
-        for operand in operands:
+        compared = [n for n in _operators(top, _in_predicate) if isinstance(n, COMPARED)]
+        for operand in [child for n in compared for child in n.iter_expressions()]:
             if isinstance(operand, ONE_OPERAND):
                 continue
             if chains or not isinstance(operand, COMPARISONS):

@@ -148,7 +148,10 @@ def _shown(value: Any) -> str:
     return value if isinstance(value, str) else _canon(value)
 
 
-def _same_sql(one: str, other: str) -> bool:
+def _same_sql(one: str, other: str, key: str) -> bool:
+    # beside a text in the equality form, which is read by other rules, the ending counts as before
+    if key == "join" and not (joins.EQUALITY.match(one) or joins.EQUALITY.match(other)):
+        one, other = joins.without_ending(one), joins.without_ending(other)
     try:
         return bool(sqlglot.parse_one(one) == sqlglot.parse_one(other))
     except (SqlglotError, RecursionError):
@@ -231,7 +234,12 @@ def _keys(
             none = "(not set)"
             before = _shown(old) if key in a else none
             out.append(Change(kind, layer, element, key, before, _shown(new) if key in b else none))
-        elif key in SQL and isinstance(old, str) and isinstance(new, str) and _same_sql(old, new):
+        elif (
+            key in SQL
+            and isinstance(old, str)
+            and isinstance(new, str)
+            and _same_sql(old, new, key)
+        ):
             out.append(
                 Change(TEXT, layer, element, f"{key}: other text, same expression", old, new)
             )

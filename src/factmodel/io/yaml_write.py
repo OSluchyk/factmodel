@@ -2,19 +2,16 @@
 and the reader and writer of a file that it changes in place."""
 
 import io
-import re
 import sys
-from collections.abc import Callable
 from typing import Any
 
 from ruamel.yaml import YAML
 from ruamel.yaml.constructor import RoundTripConstructor
 from ruamel.yaml.emitter import Emitter, RoundTripEmitter
-from ruamel.yaml.error import CommentMark, YAMLError
-from ruamel.yaml.events import ScalarEvent
+from ruamel.yaml.error import MarkedYAMLError, YAMLError
+from ruamel.yaml.events import CollectionEndEvent, Event, NodeEvent, ScalarEvent
 from ruamel.yaml.nodes import ScalarNode
 from ruamel.yaml.representer import RoundTripRepresenter
-from ruamel.yaml.tokens import CommentToken
 
 from factmodel.io.yaml_strict import YamlLoadError, loads
 
@@ -77,6 +74,8 @@ class TextEmitter(Emitter):
 
 
 TIMESTAMP = "tag:yaml.org,2002:timestamp"
+_BLOCK = ("|", ">")
+TRIES = 5  # texts to quote after a place that does not read, before it is left as it is
 
 
 class _AsWritten(str):
@@ -85,15 +84,9 @@ class _AsWritten(str):
 
 class _KeepingConstructor(RoundTripConstructor):
     def construct_yaml_timestamp(self, node: Any, values: Any = None) -> Any:
-        """The value of ruamel.yaml, or the text of the file where ruamel.yaml would write that
-        value in other characters or takes it for no date: FactModel reads a date as text."""
-        text = str(node.value)
-        try:
-            value = super().construct_yaml_timestamp(node, values)
-        except ValueError:
-            return _AsWritten(text)
-        written = RoundTripRepresenter().represent_data(value)
-        return value if written.value == text else _AsWritten(text)
+        """FactModel reads a date as text, and ruamel.yaml would write some dates in other
+        characters."""
+        return _AsWritten(node.value)
 
 
 _KeepingConstructor.add_constructor(TIMESTAMP, _KeepingConstructor.construct_yaml_timestamp)
@@ -104,162 +97,150 @@ class _KeepingRepresenter(RoundTripRepresenter):
         node: ScalarNode = self.represent_scalar(TIMESTAMP, str(data))
         return node
 
+    def ignore_aliases(self, data: Any) -> bool:
+        return not isinstance(data, _AsWritten) and bool(super().ignore_aliases(data))
+
 
 _KeepingRepresenter.add_representer(_AsWritten, _KeepingRepresenter.represent_as_written)
 
 
-def _values(source: str) -> list[str] | None:
-    """The scalars of a YAML text, None when it does not read."""
+def _node(event: Event) -> tuple[str, str] | None:
+    """What a reader takes from an event: its kind and its text."""
+    if isinstance(event, ScalarEvent):
+        # ruamel.yaml marks the folds of a text after ">" with U+0007, which no file holds raw
+        text = event.value.replace("\a", "") if event.style == ">" else event.value
+        # a null is written as nothing or as a word, and only a plain scalar can be one
+        empty = not text and event.implicit[0] and not event.implicit[1]
+        return "scalar", "null" if empty else text
+    if isinstance(event, NodeEvent | CollectionEndEvent):
+        return type(event).__name__, ""
+    return None
+
+
+def _nodes(text: str) -> tuple[list[tuple[str, str]], int]:
+    """The nodes of a YAML text, up to the character where it does not read, and that place."""
+    nodes = []
     try:
-        events = YAML(typ="rt", pure=True).parse(io.StringIO(source))
-        return [event.value for event in events if isinstance(event, ScalarEvent)]
+        for event in YAML(typ="rt", pure=True).parse(io.StringIO(text)):
+            if (node := _node(event)) is not None:
+                nodes.append(node)
+    except MarkedYAMLError as error:
+        mark = error.problem_mark or error.context_mark
+        return nodes, mark.index if mark else 0
     except YAMLError:
-        return None
+        return nodes, 0
+    return nodes, len(text)
 
 
-def _no_folds(text: str) -> str:
-    """The text without U+0007, with which ruamel.yaml marks the folds of a text after ``>``. No
-    YAML file holds that character raw, so it is never one of the text itself."""
-    return text.replace("\a", "")
+class _InPlaceEmitter(RoundTripEmitter):
+    """The emitter of ruamel.yaml, which notes the nodes it gets and writes the texts named in
+    ``quoted`` of its ``InPlaceYAML`` in double quotes on one line."""
 
+    def __init__(self, *arguments: Any, **options: Any) -> None:
+        super().__init__(*arguments, **options)
+        self.beside: dict[int, str] = {}  # event of a quoted text: the comment beside its | or >
+        self.texts: dict[int, int] = {}  # event of a text: its place among the nodes
+        self.dumper.nodes = []
+        self.dumper.starts = {}
 
-# a text on one line that reads as it is also between brackets
-_PLAIN_IN_BRACKETS = re.compile(r"\s*(?:[\"'].*|[A-Za-z0-9_](?:[A-Za-z0-9_ ./@-]*[A-Za-z0-9_])?)")
-_BLOCK = ("|", ">")
-_BREAKS = ("\u2028", "\u2029")
+    def emit(self, event: Any) -> None:
+        node = _node(event)
+        if node is not None:
+            place = len(self.dumper.nodes)
+            self.dumper.nodes.append(node)
+            if isinstance(event, ScalarEvent):
+                if event.implicit[1] or not event.implicit[0]:  # a text, no number or null
+                    self.texts[id(event)] = place
+                if place in self.dumper.quoted:
+                    self._quote(event, node[1])
+        super().emit(event)
 
+    def _quote(self, event: Any, text: str) -> None:
+        beside = ""
+        if event.style in _BLOCK and event.comment:
+            before = event.comment[1]
+            if before and isinstance(before[0], str):
+                beside = before[0]
+                event.comment = [event.comment[0], None]
+            if event.comment[0]:
+                beside += "\n"  # the comment after the text keeps its own line
+        event.value, event.style = text, '"'
+        self.beside[id(event)] = beside
 
-class KeepingEmitter(RoundTripEmitter):
-    """The emitter of ruamel.yaml for a file that is changed in place (issue #437): a text that
-    would not read back as it is gets another form, and each other text the form of ruamel.yaml.
-
-    The other form is the same style with no line break of the writer, and where that does not
-    read back either, double quotes on one line. A comment after a text in the style ``|`` or
-    ``>`` is moved to the left where YAML would read it as a line of the text."""
-
-    after_block: int | None = None  # the column of the block text that was written last
-
-    def _keep(self, write: Callable[..., None], text: str, *rest: Any) -> None:
-        # a folded text brings the marks of its folds also where it is written in another style
-        plain = _no_folds(text) if self.event.style == ">" else text
-        text = text if self.style == ">" else plain
-        target, width = self.stream, self.best_width
-        names = ("line", "column", "whitespace", "indention", "open_ended", "no_newline")
-        before = {name: getattr(self, name) for name in names}
-
-        def attempt(write: Callable[..., None], *arguments: Any) -> str:
-            for name, value in before.items():
-                setattr(self, name, value)
-            self.stream = io.StringIO()
-            try:
-                write(*arguments)
-                return str(self.stream.getvalue())
-            finally:
-                self.stream = target
-
-        written = attempt(write, text, *rest)
-        if not self._reads_back(written, plain):
-            self.best_width = sys.maxsize
-            try:
-                written = attempt(write, text, *rest)
-                if not self._reads_back(written, plain):
-                    written = attempt(super().write_double_quoted, plain, False)
-                    if self.style in _BLOCK:
-                        written += rest[0] or ""  # the comment beside the | or >
-                        self.column += len(rest[0] or "")
-                        if self._comment_follows():
-                            written += "\n"
-                            self.line, self.column = self.line + 1, 0
-            finally:
-                self.best_width = width
-        target.write(written)
-        self.after_block = (self.indent or 0) if self.style in _BLOCK else None
-
-    def _reads_back(self, written: str, text: str) -> bool:
-        if self.simple_key_context and "\n" in written.strip(" \n" if self.flow_level else " "):
-            return False  # YAML reads no such key of two lines
-        if not written.strip(" "):  # an empty value
-            return True
-        one_line = "\n" not in written and written.isascii()
-        if one_line and (not self.flow_level or _PLAIN_IN_BRACKETS.fullmatch(written)):
-            return True
-        if self.style in _BLOCK:
-            comment = self.event.comment[0] if self.event.comment else None
-            if comment:
-                after = str(comment.value)
-                keeps_its_end = text.endswith("\n\n") and after.startswith("\n")
-                if keeps_its_end or any(char in written[-1:] + after for char in _BREAKS):
-                    # YAML reads the line ends of such a comment as lines of the text
-                    column = min(comment.start_mark.column, max((self.indent or 0) - 1, 0))
-                    written += after if after.startswith("\n") else " " * column + after
-            elif written.endswith(_BREAKS):
-                return False  # ruamel.yaml writes the next key beside it
-        start = " " * max((self.indent or 0) - 2, 0) + "k: "
-        if not self.flow_level:
-            values, wanted = _values(start + written), ["k", text]
-        elif self.simple_key_context:
-            values, wanted = _values(f"{start}{{a: b, {written}: c}}"), ["k", "a", "b", text, "c"]
-        elif self.mapping_context:
-            values, wanted = _values(f"{start}{{a: {written}}}"), ["k", "a", text]
-        else:
-            values, wanted = _values(f"{start}[{written}]"), ["k", text]
-        if values and self.style == ">":
-            values = [_no_folds(value) for value in values]
-        return values == wanted
-
-    def _comment_follows(self) -> bool:
-        return bool(self.event.comment and self.event.comment[0])
-
-    def write_comment(self, comment: Any, pre: bool = False) -> None:
-        """A comment on the line after a block text stands left of the text. It ends the text, so
-        the comments after it stay where they are."""
-        text_column = self.after_block
-        if text_column:
-            first, *lines = str(comment.value).split("\n")
-            if self.column and first:
-                self.write_line_break()
-            left = max(text_column - 2, 0)
-            ended = "#" in first
-            for at, line in enumerate(lines):
-                if not ended and len(line) - len(line.lstrip(" ")) >= text_column:
-                    words = line.strip()
-                    lines[at] = " " * left + words if words else ""
-                ended = ended or "#" in line
-            column = comment.start_mark.column
-            mark = CommentMark(column if column < text_column else left)
-            comment = CommentToken("\n".join([first, *lines]), mark, None)
-            if ended:
-                self.after_block = None
-        super().write_comment(comment, pre)
-
-    def write_indicator(self, *arguments: Any, **options: Any) -> None:
-        self.after_block = None
-        super().write_indicator(*arguments, **options)
-
-    def write_plain(self, text: Any, split: Any = True) -> None:
-        self._keep(super().write_plain, text, split)
-
-    def write_single_quoted(self, text: Any, split: Any = True) -> None:
-        self._keep(super().write_single_quoted, text, split)
+    def process_scalar(self) -> None:
+        if id(self.event) in self.texts:
+            self.dumper.starts[self.texts[id(self.event)]] = self.stream.tell()
+        super().process_scalar()
 
     def write_double_quoted(self, text: Any, split: Any = True) -> None:
-        self._keep(super().write_double_quoted, text, split)
+        beside = self.beside.get(id(self.event))
+        super().write_double_quoted(text, split and beside is None)
+        if beside:
+            self.stream.write(beside.rstrip("\n"))
+            self.column += len(beside)
+            if beside.endswith("\n"):
+                self.write_line_break()
 
-    def write_folded(self, text: Any, comment: Any) -> None:
-        self._keep(super().write_folded, text, comment)
 
-    def write_literal(self, text: Any, comment: Any = None) -> None:
-        self._keep(super().write_literal, text, comment)
+class InPlaceYAML(YAML):
+    """The reader and writer of a file that a command changes in place (issue #437).
+
+    ruamel.yaml writes some texts in a form that YAML does not read as the text. So the written
+    file is read again, node by node. Where every node reads back, the file is what ruamel.yaml
+    writes. Else each text that does not read back is written in double quotes on one line, with
+    escapes, and the file is read again. A place that does not read for another reason, such as a
+    raw U+0085 in a comment, stays as ruamel.yaml writes it."""
+
+    def __init__(self, preserve_quotes: bool) -> None:
+        super().__init__(typ="rt", pure=True)
+        self.Constructor = _KeepingConstructor
+        self.Representer = _KeepingRepresenter
+        self.Emitter = _InPlaceEmitter
+        self.preserve_quotes = preserve_quotes or None
+        self.width = 4096  # keep the author's line breaks; never re-wrap text
+        self.quoted: set[int] = set()
+        self.nodes: list[tuple[str, str]] = []
+        self.starts: dict[int, int] = {}  # place of a text among the nodes: where it is written
+
+    def dump(self, data: Any, stream: Any = None, *, transform: Any = None) -> None:
+        def write() -> str:
+            buf = io.StringIO()
+            super(InPlaceYAML, self).dump(data, buf, transform=transform)
+            return buf.getvalue()
+
+        self.quoted = set()
+        written = write()
+        best, most, tries = self.quoted, -1, 0
+        while (found := _nodes(written))[0] != self.nodes:
+            read, end = found
+            pairs = enumerate(zip(self.nodes, read, strict=False))
+            right = next((at for at, (a, b) in pairs if a != b), min(len(self.nodes), len(read)))
+            if right > most:
+                best, most, tries = self.quoted, right, 0
+            tries += 1
+            wrong = self._wrong(read, right, end) - self.quoted
+            if not wrong or tries > TRIES:  # no text is the cause: a comment, for example
+                self.quoted = best
+                written = write()
+                break
+            self.quoted = self.quoted | wrong
+            written = write()
+        stream.write(written)
+
+    def _wrong(self, read: list[tuple[str, str]], right: int, end: int) -> set[int]:
+        """The places of the texts to write in quotes: each that reads back changed, or, where the
+        file has other nodes after the first ``right``, the nearest text on each side of that
+        place and the last one before the character ``end``, where the file stopped to read."""
+        if [kind for kind, _ in self.nodes] == [kind for kind, _ in read]:
+            pairs = enumerate(zip(self.nodes, read, strict=True))
+            return {at for at, (a, b) in pairs if a != b and at in self.starts}
+        before = [at for at in self.starts if at < right]
+        after = [at for at in self.starts if at >= right and at not in self.quoted]
+        reached = [at for at, start in self.starts.items() if start < end]
+        return {*before[-1:], *after[:1], *reached[-1:]}
 
 
-def in_place(preserve_quotes: bool = False) -> YAML:
-    """The reader and writer of a file that a command changes in place. The texts read back as they
-    were; the layout and the comments are kept as far as ruamel.yaml keeps them, and with
-    ``preserve_quotes`` also the quotes of a text that keeps its form."""
-    yaml = YAML(typ="rt", pure=True)
-    yaml.Constructor = _KeepingConstructor
-    yaml.Representer = _KeepingRepresenter
-    yaml.Emitter = KeepingEmitter
-    yaml.preserve_quotes = preserve_quotes or None
-    yaml.width = 4096  # keep the author's line breaks; never re-wrap text
-    return yaml
+def in_place(preserve_quotes: bool = False) -> InPlaceYAML:
+    """The reader and writer of a file that a command changes in place; with ``preserve_quotes``
+    it keeps the quotes of a text that keeps its form."""
+    return InPlaceYAML(preserve_quotes)

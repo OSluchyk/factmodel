@@ -278,6 +278,13 @@ OTHER_FORMS = {
     "colon-first-in-a-key": ('k: {e: 1, ":a": 2, b: ":c"}\n', False),
     "folded-key": ("k:\n  ? >-\n    a\n    b\n  : 1\n", False),
     "folded-with-a-comment-beside": ("k: > # why\n  a:\n  \tb\n\n# next\nn: 1\n", False),
+    "folded-after-a-comment": ("k:\n- # why\n  >\n  a:\n  \tb\n- - c\n", False),
+    "folded-after-an-empty-line": ("k:\n- [a]\n\n- >\n  a\n  \tb\n", False),
+    "empty-line-of-the-next-item": ("k:\n- |+\n  a\n\n-\n\n  b: 1\n", False),
+    "empty-text-before-a-comment": ("k: |-\n  \n # c\nn: 1\n", False),
+    "long-key-in-braces": (f'k: {{? ":{"x" * 130}": 1}}\n', False),
+    "separator-at-the-end": ("a: 1\nk: |\n  b\u2028", True),
+    "alias-of-a-date": ("k: &d 2026-10-23\nn: *d\n", True),
     "comment-of-the-next-item": ("k:\n- |\n  a\n- # note\n  b: 1\n- # more\n  b: 2\n", False),
     "tag": ("!!str k: a\nn: {o: b}\n", True),
     "set": ("k: !!set {a, b}\n", True),
@@ -288,6 +295,12 @@ OTHER_FORMS = {
     "literal": ("k: |  # note\n  a\n\n    b\n  c\n\n# more\nn: >-\n  d\n  e\n", True),
     "literal-that-keeps-its-end": ("k:\n- |+\n  a é\n\n\n- |2\n    b é\n", True),
 }
+
+
+def test_a_comment_that_yaml_reads_as_more_stays_as_it_was_written() -> None:
+    """No quotes help there: the other texts keep their form, and the writer ends."""
+    source = "k:\n- a\n- #\x85z\n" + "".join(f"- 'text {n}'\n" for n in range(50))
+    assert _written(in_place(True), source) == _as_before(source, True, 4096)
 
 
 @pytest.mark.parametrize("name", OTHER_FORMS)

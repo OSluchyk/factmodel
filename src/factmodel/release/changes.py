@@ -149,7 +149,7 @@ def _shown(value: Any) -> str:
 
 
 def _same_sql(one: str, other: str, key: str) -> bool:
-    # a join with an ending is an expression, and the equality form is read by other rules
+    # beside a text in the equality form, which is read by other rules, the ending counts as before
     if key == "join" and not (joins.EQUALITY.match(one) or joins.EQUALITY.match(other)):
         one, other = joins.without_ending(one), joins.without_ending(other)
     try:

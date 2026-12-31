@@ -16,12 +16,13 @@ from pathlib import Path
 from typing import Any
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
 
 from factmodel import vocabulary
 from factmodel.core.drafts import slug
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
+from factmodel.model.sql_text import sql_of
 from factmodel.model.types import Entity, EvidenceRecord, Layer, Probe, Source
 from factmodel.probes import build
 from factmodel.probes.rule import RuleError, name_of_the_table
@@ -64,6 +65,8 @@ def known_dialects() -> list[str]:
 # why a stated number of source rows that meet more than one target row is not the bound
 NOT_ONE = "the bound is for a relationship that promises one target row"
 NESTED_BOUND = "the join reads a nested field, so the source rows are not counted"
+# why a join that reads gets no probe; the gate reads it too (D-076)
+NO_EQUALITY = "the join is not an equality between the two ends"
 
 
 def probe_id(kind: str, *parts: str) -> str:
@@ -84,6 +87,18 @@ def pairs(join: str, source: str, target: str) -> list[tuple[str, str]] | None:
         else:
             return None
     return pairs
+
+
+def no_equality(join: str, source: str, target: str) -> bool:
+    """Whether ``generate`` skips a join for ``NO_EQUALITY``: it has the equality form, one of
+    its equalities is not a field of one end against a field of the other (``pairs``), and
+    ``joins.nothing_compared`` has no reason of its own against it. The text alone decides it;
+    no SQL is parsed or written."""
+    return (
+        joins.EQUALITY.match(join) is not None
+        and joins.nothing_compared(join, source, target) is None
+        and pairs(join, source, target) is None
+    )
 
 
 def _expression_queries(
@@ -361,7 +376,7 @@ def _doc(
     if kind in vocabulary.load()["volatile_probe_kind"]:
         doc["volatile"] = True  # re-run by a maintenance pack (fact probe generate --set volatile)
     doc["dialect"] = dialect
-    doc["sql"] = query.sql(dialect=dialect, identify=True)
+    doc["sql"] = sql_of(query, dialect, identify=True)
     if nested:
         others = [d for d in known_dialects() if d not in nested_dialects()]
         doc["unsupported_on_dialect"] = others
@@ -369,16 +384,27 @@ def _doc(
     return doc
 
 
+def _several_statements(text: str, dialect: str) -> bool:
+    """Whether a semicolon is left without those at the end. A parsed ``exp.Block`` does not say
+    so: ``a = 1;;`` is one too."""
+    kinds = [token.token_type for token in sqlglot.tokenize(text, read=dialect)]
+    while kinds and kinds[-1] == TokenType.SEMICOLON:
+        kinds.pop()
+    return TokenType.SEMICOLON in kinds
+
+
 def _rule(
     entity: Entity, rule: str, dialect: str, known: Mapping[str, Entity]
 ) -> tuple[exp.Expr, str] | str:
     """A current-row rule as a condition with the alias it needs for the table, or why there is
-    none: it does not tokenize or does not parse in the source's dialect, or it reads the row
-    of another table."""
+    none: it does not tokenize or does not parse in the source's dialect, it holds several
+    statements, or it reads the row of another table."""
     ids = {e.id for e in known.values()}
     tables = {e.physical_name.rpartition(".")[2].lower() for e in known.values()}
     try:
         condition = sqlglot.condition(rule, dialect=dialect)
+        if _several_statements(rule, dialect):
+            return "the current-row rule holds several statements; write it as one condition"
         return condition, name_of_the_table(condition, entity, dialect, ids | tables)
     except RuleError as error:
         return f"the current-row rule has no probe: {error}"
@@ -563,7 +589,7 @@ def generate(
                     continue
             else:
                 if ends is None:
-                    skipped.append(Skipped(ref, "the join is not an equality between the two ends"))
+                    skipped.append(Skipped(ref, NO_EQUALITY))
                     continue
                 nested = any("." in a or "." in b for a, b in ends)
                 if nested and dialect not in nested_dialects():
@@ -814,7 +840,7 @@ def render(probe: Probe, dialect: str) -> str | None:
     if dialect in (probe.unsupported_on_dialect or []):
         return None
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)
-    return tree.sql(dialect=dialect, identify=True)
+    return sql_of(tree, dialect, identify=True)
 
 
 FINGERPRINT_PREFIX = "sha256:"
@@ -842,7 +868,7 @@ def fingerprint(probe: Probe) -> str:
 @lru_cache(maxsize=4096)
 def _neutral(sql: str, dialect: str) -> str:
     try:
-        return sqlglot.parse_one(sql, read=dialect).sql(identify=True)
+        return sql_of(sqlglot.parse_one(sql, read=dialect), identify=True)
     except (sqlglot.errors.SqlglotError, ValueError):
         return " ".join(sql.split())
 

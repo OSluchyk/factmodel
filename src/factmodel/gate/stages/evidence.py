@@ -8,18 +8,34 @@ schema says a measurement value is a number, and neither is a JSON number.
 It also fails a fact that cites a probe record that does not stand as a result of its probe as
 the probe is now (D-033), when the fact cites no record of that probe that does: a record that
 names another fingerprint than the probe's, the result of another query, or a record without a
-fingerprint of a probe that has a result that names one. A record without a fingerprint of a
-probe that has no fingerprinted result is not judged here; ``fact status`` counts it.
+fingerprint of a probe that has a result that names one. This comparison does not
+judge a record without a fingerprint of a probe that has no fingerprinted result; ``fact status``
+counts it.
+
+It also fails a relationship whose ``evidence`` cites a record, not retracted, of its own
+generated ``join_match`` or ``fan_out`` probe, when ``fact probe generate`` skips its join as
+not an equality between its two ends (D-076). And it fails a field that declares no ``values``
+when its ``evidence`` cites a record, not retracted, of the generated ``value_set`` probe such a
+list gives it (D-084). The model says so, not the generated probe files, whichever command wrote
+them last.
 """
 
 import math
 from collections.abc import Iterator
 from typing import Any
 
+from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.core.status import effective_status
 from factmodel.gate.runner import GateContext
 from factmodel.model.loader import LoadIssue, Model
-from factmodel.probes import results_of
+from factmodel.model.types import Entity, Probe
+from factmodel.probes import (
+    NO_EQUALITY,
+    is_generated,
+    no_equality,
+    probe_id,
+    results_of,
+)
 
 STAGE = "evidence"
 HINT = "cite the evidence that superseded the retracted record, or mark the fact unresolved"
@@ -29,11 +45,13 @@ HINTS = {
         "run the probe again and take its result in with fact probe intake, or remove the "
         "citation; the record itself stays"
     ),
+    "probe_gone": "remove the citation; the record itself stays",
     "non_finite_measurement": (
         "run the probe again and take its result in with fact probe intake; a count is never "
         "NaN or infinite"
     ),
 }
+NO_VALUES = "it declares no list of `values`"
 FACT_KEYS = ("evidence", "retirement_evidence")
 
 
@@ -55,6 +73,7 @@ def _evidence_lists(
 
 def run(ctx: GateContext) -> list[LoadIssue]:
     evidence = ctx.model.evidence
+    no_probe = _probes_gone(ctx)
     issues: list[LoadIssue] = []
     for name, doc in ctx.documents():
         for location, refs in _evidence_lists(doc.data, []):
@@ -63,17 +82,84 @@ def run(ctx: GateContext) -> list[LoadIssue]:
                 message = f"every evidence record cited here is retracted: {', '.join(known)}"
                 hint = HINTS["retracted_only"]
                 issues.append(ctx.issue(STAGE, "retracted_only", name, location, message, hint))
-            for ref, probe_id, named in _made_before(ctx.model, known):
+            ids, why = no_probe.get((name, *location), (frozenset(), ""))
+            gone = [
+                ref
+                for ref in known
+                if evidence[ref].status != "retracted" and evidence[ref].probe in ids
+            ]
+            for ref in gone:
+                message = f"evidence {ref} was measured by probe {evidence[ref].probe}, and {why}"
+                hint = HINTS["probe_gone"]
+                issues.append(ctx.issue(STAGE, "probe_gone", name, location, message, hint))
+            for ref, pid, named in _made_before(ctx.model, [r for r in known if r not in gone]):
                 message = (
-                    f"evidence {ref} was measured by probe {probe_id} before the probe changed"
+                    f"evidence {ref} was measured by probe {pid} before the probe changed"
                     if named
-                    else f"evidence {ref} names no fingerprint and probe {probe_id} has results "
+                    else f"evidence {ref} names no fingerprint and probe {pid} has results "
                     "that name one, so nothing says the probe as it is now made it"
                 ) + ", and no record cited here was made by the probe as it is now"
                 hint = HINTS["probe_changed"]
                 issues.append(ctx.issue(STAGE, "probe_changed", name, location, message, hint))
         issues += list(_non_finite(ctx, name, doc.data))
     return issues
+
+
+def _probes_gone(ctx: GateContext) -> dict[tuple[str | int, ...], tuple[frozenset[str], str]]:
+    """The place (file, location) of the ``evidence`` list of each fact that gets no probe of a
+    kind now, with the IDs ``fact probe generate`` gives its probes of that kind, less those of a
+    probe written by hand, and the reason: a relationship whose join is not an equality between
+    its two ends (D-076), and a field that declares no ``values`` (D-084). None while a file of
+    the model does not load or repeats an ID: the command does nothing then (D-073)."""
+    if ctx.result.left_out():
+        return {}
+    skipped = _without_equality(ctx.model)
+    # from the files of the model alone: probes/ may be a link to a folder the gate does not read
+    by_hand = {
+        file.obj.id
+        for file in ctx.model.files
+        if isinstance(file.obj, Probe) and not is_generated(ctx.model.root / file.path)
+    }
+    gone: dict[tuple[str | int, ...], tuple[frozenset[str], str]] = {}
+    for file in ctx.model.files:
+        entity = file.obj
+        if not isinstance(entity, Entity):
+            continue
+        for i, rel in enumerate(entity.relationships):
+            if f"{entity.id}.{rel.key}" in skipped:
+                ids = {probe_id(kind, entity.id, rel.key) for kind in ("join_match", "fan_out")}
+                why = f"the relationship gets no such probe now: {NO_EQUALITY}"
+                gone[file.path, "relationships", i, "evidence"] = frozenset(ids - by_hand), why
+        for i, fld in enumerate(entity.fields):
+            if fld.values is None:
+                ids = {probe_id("value_set", entity.id, fld.address)}
+                why = f"the field {entity.id}.{fld.address} gets no such probe now: {NO_VALUES}"
+                gone[file.path, "fields", i, "evidence"] = frozenset(ids - by_hand), why
+    return gone
+
+
+def _without_equality(model: Model) -> set[str]:
+    """The relationships ``fact probe generate`` skips because the join is not an equality
+    between the two ends. It says so of no entity without a SQL dialect, and of nothing while
+    a source names a dialect nobody knows."""
+    dialects = set()
+    for source in model.sources.values():
+        try:
+            dialect_for(source.engine, source.dialect)
+        except UnknownDialect:
+            return set()
+        except AdapterError:
+            continue
+        dialects.add(source.id)
+    return {
+        f"{entity.id}.{rel.key}"
+        for entity in model.entities.values()
+        if entity.source in dialects
+        for rel in entity.relationships
+        if rel.status is None and not rel.is_target_set and isinstance(rel.join, str)
+        if rel.targets[0] in model.entities
+        if no_equality(rel.join, entity.id, rel.targets[0])
+    }
 
 
 def _made_before(model: Model, refs: list[str]) -> list[tuple[str, str, bool]]:

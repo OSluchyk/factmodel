@@ -1,0 +1,3 @@
+- **A line comment or a semicolon at the end of an aggregated expression no longer ends the Ossie export in a traceback.** `invoice_line.Quantity -- units` and `invoice_line.Quantity;` passed `fact check`, and the dbt export wrote them, but `fact export --target ossie` ended in a traceback that did not name the measure: the text stood inside `SUM(...)` as it was, so the comment took the closing parenthesis with it, and the semicolon ended the statement before it. Now both are written: `SUM(invoice_line.Quantity /* units */)`, the comment as a block comment as the dbt export writes it, and `SUM(invoice_line.Quantity)`.
+
+  What changes for a model that exists: only a layer that ended in this traceback gets a document. Every other document is written as before.

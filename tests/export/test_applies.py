@@ -320,18 +320,25 @@ def test_braces_beside_a_division_with_no_sure_form_are_named_only_under_applies
     assert [w for w in result.warnings if "its braces" in w] == _braces("disclosed", *named)
 
 
+@pytest.mark.parametrize(
+    ("change", "key"),
+    [({"applies": "disclosed"}, "applies"), ({"suppressed": "include"}, "suppressed")],
+)
 def test_the_reason_of_a_formula_speaks_of_the_measure_that_keeps_the_same_rows(
-    tmp_path: Path,
+    tmp_path: Path, change: dict[str, str], key: str
 ) -> None:
     def layer(data: dict[str, Any]) -> None:
         _find(data, "concepts", "disclosed")["predicate"] = "qtrly.area_fips <> '{{ area }}'"
         wages = _find(data, "measures", "total_wages")
         data["measures"].append(wages | {"id": "first_wages", "applies": "disclosed_oty"})
-        wages["applies"] = "disclosed"
+        wages.update(change)
 
     result = dbt.export(_copy(tmp_path, "qcew", layer=layer), LAYER)
     (why,) = [w for w in result.warnings if "a formula, not exported" in w]
-    assert "does not match the formula, because its applies is another" in why
+    assert why.endswith(
+        f"does not match the formula, because its {key} is another; add one with the applies and "
+        "the suppressed of the formula"
+    )
 
 
 def test_a_measure_under_a_division_with_no_sure_form_keeps_other_rows(tmp_path: Path) -> None:

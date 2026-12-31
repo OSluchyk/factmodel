@@ -1498,9 +1498,10 @@ def _over_metrics(
             differs = "does not match the formula" if alike else "keeps other rows"
             included = (near.suppressed == "include", measure.suppressed == "include")
             key = "applies" if included[0] == included[1] else "suppressed"
+            wanted = "applies and the suppressed" if alike else key
             raise _Refused(
                 f"the measure of {aggregate} {differs}, because its {key} is another; "
-                f"add one with the {key} of the formula"
+                f"add one with the {wanted} of the formula"
             )
         same = by_filter
         if same[-1].id not in written:

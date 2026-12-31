@@ -5,6 +5,7 @@ Each case is a copy of the Chinook example with one part of its layer changed. T
 refuse still exports.
 """
 
+import logging
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -314,9 +315,9 @@ def _versions(files: Files) -> None:
     }
 
 
-def _nosuch(folder: Path) -> None:
+def _dialect(folder: Path, name: str) -> None:
     for path in folder.glob("*.yaml"):
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) | {"dialect": "nosuch"}
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) | {"dialect": name}
         path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
 
@@ -331,11 +332,26 @@ def test_a_dialect_that_is_not_known_comes_first_where_the_export_reads_it(
 ) -> None:
     """dbt reads the dialect of a source only for some forms of a model."""
     root = _root(tmp_path, _all(_field("genre.Nope"), more))
-    _nosuch(root / "sources")
+    _dialect(root / "sources", "nosuch")
     done = _run(root, target, tmp_path / "out")
     (line,) = done.stderr.splitlines()
     assert done.exit_code == 1
     assert ("dialect 'nosuch'" if read_by_dbt or target == "ossie" else "'Nope'") in line
+
+
+@pytest.mark.parametrize("field", ["Nope", "Quantity"])
+def test_the_warnings_of_the_sql_writer_stay_out_of_a_refusal(
+    field: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The export writes them for a layer that it exports, as before."""
+    text = f"JSON_EXTRACT(invoice_line.{field}, '$.a[*]')"
+    root = _root(tmp_path, _tracks(expression=text, aggregation="none"))
+    _dialect(root / "sources", "snowflake")
+    done = _run(root, "ossie", tmp_path / "out")
+    refused = field == "Nope"
+    assert done.exit_code == refused
+    assert [r.name for r in caplog.records] == ([] if refused else ["sqlglot"])
+    assert not logging.getLogger("sqlglot").disabled
 
 
 def _picked(files: Files) -> None:
@@ -358,7 +374,7 @@ def test_a_layer_on_which_the_export_fails_gets_the_line_too(
 ) -> None:
     root = _root(tmp_path, _all(edit, _tracks(expression="invoice_line.Nope")))
     if probes:
-        _nosuch(root / "probes")
+        _dialect(root / "probes", "nosuch")
     done = _run(root, target, tmp_path / "out")
     assert (done.exit_code, done.stdout) == (1, "")
     (line,) = done.stderr.splitlines()

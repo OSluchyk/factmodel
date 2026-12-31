@@ -5,7 +5,9 @@ express; nothing is dropped silently. Evidence status travels as metadata where 
 a place for it.
 """
 
-from collections.abc import Callable
+import logging
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import sqlglot
@@ -66,6 +68,17 @@ def _undeclared(model: Model, layer: Layer) -> str | None:
     return None
 
 
+@contextmanager
+def _quiet() -> Iterator[None]:
+    """No warning of sqlglot about SQL that is written for no one."""
+    logger = logging.getLogger("sqlglot")
+    disabled, logger.disabled = logger.disabled, True
+    try:
+        yield
+    finally:
+        logger.disabled = disabled
+
+
 def declared_only(model: Model, layer: Layer, write: Callable[[], Export]) -> Export:
     """What ``write`` gives for the layer, or an ExportError when the layer names a field that an
     entity it lists does not declare (D-083). Any other ExportError of ``write``, such as a
@@ -75,7 +88,8 @@ def declared_only(model: Model, layer: Layer, write: Callable[[], Export]) -> Ex
     if why is None:
         return write()
     try:
-        write()
+        with _quiet():
+            write()
     except ExportError:
         raise
     except Exception as error:

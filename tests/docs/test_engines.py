@@ -4,9 +4,9 @@ An engine page holds one statement under each ``##`` heading: what the engine do
 ``sql`` block (setup statements first, each ended by ``;`` at the end of a line), its result in a
 ``text`` block after ``Result:``, one line ``- Mark:`` and one line ``- In factmodel:``. The index
 compares the statements in one table, and lists the engines of ``engine_dialect`` in its last
-section. The words of a page are for a reader to check, but for three things that are read in all
-of its text: a second mark (``MARK_LINE``), the name of an engine that no test runs, and what the
-index writes as code (``_faults_of_engines``).
+section. The words of a page are for a reader to check. In them the test reads a second mark on an
+engine page (``MARK_LINE``) and, in the index, the name of an engine that no test runs and what is
+written as code (``_faults_of_engines``).
 ``faults`` reads the pages and names what is not written so, and each statement marked ``run`` is
 run through ``tests/engines.py``."""
 
@@ -38,9 +38,10 @@ ROWS = [*map(str, range(1, 12)), "12a", "12b", "13a", "13b", *map(str, range(14,
 
 RUN, DOCUMENTED, NOT_VERIFIED = "run", "documented", "not verified"
 TARGET = r"(?:[^()\s]|\([^()\s]*\))+"
+LINKED = r"\[[^\[\]\\]+\]"  # the text of a link; a bracket after a backslash makes none
 MARKS = re.compile(
     rf"- Mark: `(?:({RUN}|{NOT_VERIFIED})`"
-    rf"|({DOCUMENTED})`, \[[^\]]+\]\(https://{TARGET}\), read for [^`]*[0-9][^`]*)"
+    rf"|({DOCUMENTED})`, {LINKED}\(https://{TARGET}\), read for [^`]*[0-9][^`]*)"
 )
 # a line with the word before a colon says what the mark is, in whatever form it is written
 MARK_LINE = re.compile(r"(?<![a-z])mark(?![a-z])[^a-z0-9]*:", re.IGNORECASE | re.ASCII)
@@ -239,8 +240,8 @@ def _run(engine: str, sql: str, setup: Sequence[str] = ()) -> engines.Result:
     is of a kind whose result is known."""
     for statement in (*setup, sql):
         engines.one_statement(engine, statement)
-    if engines.returns_rows(engine, sql) is None:
-        raise engines.NotOneStatement(f"{engine}: whether it returns rows is not known: {sql}")
+    if not engines.is_known(engine, sql):
+        raise engines.NotOneStatement(f"{engine}: the kind of the statement is not known: {sql}")
     return engines.run(engine, sql, setup, real=False)
 
 
@@ -321,7 +322,7 @@ def _faults_of_statement(statement: Statement) -> list[str]:
         out.append("a result that no test runs")
     if result and not sql:
         out.append("a result without SQL")
-    for part in sql:
+    for part in sql if mark == RUN else []:
         try:
             engines.one_statement(statement.engine, part)
         except engines.NotOneStatement as error:
@@ -367,7 +368,7 @@ def _link_shown(cell: str) -> str | None:
     if any(re.search(r"<|\s\s", row) for row in rows):
         return None
     rows = [re.sub(r"[ \t\r\n]+", " ", html.unescape(row)) for row in rows]
-    return "\n".join(row.replace("\xa0", " ") for row in rows)
+    return "\n".join(re.sub(r"(?<=[ \xa0])\xa0|\xa0(?=[ \xa0])", " ", row) for row in rows)
 
 
 def _faults_of_table(index: str, statements: list[Statement]) -> list[str]:
@@ -434,15 +435,16 @@ def _is_right(entry: str, name: str) -> bool:
     """An entry has one form, so that it cannot hold a result."""
     text = entry.removeprefix(f"- `{name}`: ")
     if name in NAMES:
-        return re.fullmatch(rf"\[[^\[\]]+\]\({name}\.md\)", text) is not None
+        return re.fullmatch(rf"{LINKED}\({name}\.md\)", text) is not None
     if name != "bigquery":
         return text == f"`{NOT_VERIFIED}`"
-    start = f"`{NOT_VERIFIED}`. "
-    words = text.removeprefix(start)
+    mark, _, says = text.partition(". ")
+    words = r"[^.!?\[\]\\]*"
+    link = rf"{LINKED}\(\.\./adopters/bigquery\.md\)"
     return (
-        text.startswith(start)
-        and LINK.findall(words) == ["../adopters/bigquery.md"]
-        and re.fullmatch(r"[^`\d.!?]+[.!?]", LINK.sub("]", words)) is not None
+        mark == f"`{NOT_VERIFIED}`"
+        and re.search(r"[`\d]", says) is None
+        and re.fullmatch(rf"{words}{link}{words}[.!?]", says) is not None
     )
 
 
@@ -518,8 +520,6 @@ def faults(pages: Mapping[str, str], site: str, known: Mapping[str, str]) -> lis
             continue
         if sections[0].blocks:
             out.append(f"{page}: a block outside a statement")
-        if any(line.startswith("#") for section in sections for line in section.marks):
-            out.append(f"{page}: a heading that says a mark")
         if sections[0].marks:
             out.append(f"{page}: a mark outside a statement: {sections[0].marks}")
         if f"]({INDEX})" not in text:
@@ -863,6 +863,7 @@ WRONG: dict[str, tuple[str, str, str, str]] = {
         "",
         "no mark",
     ),
+    "documented with a link that is none": (PG, "Collation Support]", "Collation\\]", "no mark"),
     "documented without a version": (PG, ", read for PostgreSQL 16", "", "no mark"),
     "documented with a result": (
         PG,
@@ -1082,6 +1083,8 @@ def test_a_statement_that_changes_rows_returns_those_it_names(
         (engines.DUCKDB, "CREATE INDEX i ON visits (visits)"),
         (engines.DUCKDB, "SELEC 1"),
         (engines.SQLITE, "PRAGMA user_version"),
+        (engines.SQLITE, "CREATE INDEX i ON visits (visits)"),
+        (engines.SQLITE, 'CREATE INDEX "view" ON visits (visits)'),
     ],
 )
 def test_a_statement_of_another_kind_is_no_example(engine: str, sql: str) -> None:
@@ -1236,6 +1239,10 @@ IN_THE_LIST = [
     ("How to set it up is in", "It is fast. See", "of bigquery says"),
     (". How to set it up is in [BigQuery adopters](../adopters/bigquery.md).", "", "of bigquery"),
     ("(../adopters/bigquery.md).", "(README.md).", "of bigquery says"),
+    ("[BigQuery adopters]", "BigQuery adopters]", "of bigquery says"),
+    ("[BigQuery adopters]", "\\[BigQuery adopters]", "of bigquery says"),
+    ("[BigQuery adopters]", "[BigQuery adopters 2]", "of bigquery says"),
+    ("[How SQLite computes]", "[How SQLite computes\\]", "of sqlite says"),
     ("\n## The engines\n", "\n## Engines\n", "not one section"),
     ("\n- `mysql`:", "\n## More\n\n- `mysql`:", "0 entries of mysql"),
 ]
@@ -1281,7 +1288,7 @@ def test_a_mark_before_the_first_statement_is_seen(line: str) -> None:
 def test_a_heading_that_says_a_mark_is_seen() -> None:
     pages = _example()
     pages[PG] = pages[PG].replace("\n## Rounding\n", "\n## Mark: `run`\n", 1)
-    assert any("a heading that says a mark" in fault for fault in _faults_of_example(pages))
+    assert any("not one mark: ['## Mark" in fault for fault in _faults_of_example(pages))
 
 
 @pytest.mark.parametrize(
@@ -1310,6 +1317,30 @@ def test_the_words_of_a_row_can_hold_a_bar_or_a_number(words: str) -> None:
     assert _faults_of_example(pages) == []
 
 
+@pytest.mark.parametrize(
+    ("sql", "text"),
+    [
+        ("CREATE TABLE t3 (a INTEGER PRIMARY KEY) WITHOUT ROWID", "no rows"),
+        ("REPLACE INTO visits VALUES (7, 'x') RETURNING visits", "7"),
+        ("CREATE TEMP VIEW t3 AS SELECT 1", "no rows"),
+        ("UPDATE OR IGNORE visits SET visits = 1", "no rows"),
+        ("WITH a (n) AS (VALUES (7)) VALUES (1), (2)", "1\n2"),
+    ],
+)
+def test_a_statement_that_only_sqlite_has_is_run(sql: str, text: str) -> None:
+    assert engines.write(_run(engines.SQLITE, sql, [VISITS])) == text
+
+
+def test_the_sql_of_an_example_that_is_not_run_is_not_read() -> None:
+    pages = _example()
+    pages[PG] = pages[PG].replace("SELECT 21", "SELECT $$O'Neil$$ -- a")
+    pages[LITE] = pages[LITE].replace("SELECT 21", "SELECT $$O'Neil$$ -- a")
+    pages[DUCK] = pages[DUCK].replace("SELECT 21", "SELECT $$O'Neil$$ -- a")
+    found = _faults_of_example(pages)
+    assert found
+    assert not [fault for fault in found if fault.startswith(PG)]
+
+
 def test_the_helper_runs_a_query_with_a_comment() -> None:
     assert engines.run(engines.SQLITE, "SELECT 1 /* a; b */ -- c") == [(1,)]
     assert engines.run(engines.DUCKDB, "SELECT $$a;b$$ -- c") == [("a;b",)]
@@ -1333,8 +1364,13 @@ def test_a_constraint_that_waits_for_the_commit_is_checked(engine: str) -> None:
     before = ["PRAGMA foreign_keys=ON"] if engine == engines.SQLITE else []
     code = "IntegrityError" if engine == engines.SQLITE else "23503"
     assert engines.run(engine, DEFERRED[-1], [*before, *DEFERRED[:-1]]) == engines.Failed(code)
-    with pytest.raises(engines.SetupFailed, match="INSERT"):
-        engines.run(engine, "SELECT 1", [*before, *DEFERRED])
+    later = "BEGIN" if engine == engines.SQLITE else "SET CONSTRAINTS ALL DEFERRED"
+    for setup in (DEFERRED, [*DEFERRED[:-1], later, DEFERRED[-1]]):
+        with pytest.raises(engines.SetupFailed, match="INSERT"):
+            engines.run(engine, "SELECT 1", [*before, *setup])
+    # and a row that comes in time is right
+    setup = [*DEFERRED[:-1], later, DEFERRED[-1], "INSERT INTO engines_p VALUES (1)"]
+    assert engines.run(engine, "SELECT 1", [*before, *setup]) == [(1,)]
 
 
 def test_a_missing_table_is_not_a_variable_of_python() -> None:

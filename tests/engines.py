@@ -85,13 +85,30 @@ def one_statement(engine: str, sql: str) -> None:
         raise NotOneStatement(f"not one statement, or a comment, or a commit: {sql}")
 
 
-def returns_rows(engine: str, sql: str) -> bool | None:
-    """Whether the last statement of a text has rows of its own to return, by the grammar of the
-    engine: a query has, and a statement that changes rows has with a ``RETURNING`` part. One that
-    creates, alters or drops a table or a view has none. ``None`` for any other statement, and for
-    a text that sqlglot cannot read."""
+BEFORE_TABLE = {"OR", "REPLACE", "TEMP", "TEMPORARY", "UNLOGGED", "RECURSIVE", "MATERIALIZED"}
+
+
+def is_known(engine: str, sql: str) -> bool:
+    """Whether a statement is a query, one that changes rows, or one that creates, alters or drops
+    a table or a view, for a page to ask before it runs one as an example. On DuckDB it also has to
+    be known whether it returns rows of its own; the drivers of the other two engines say it."""
+    if engine == DUCKDB:
+        return _returns_rows(sql) is not None
+    first, *more = [token.text.upper() for token in Dialect.get_or_raise(engine).tokenize(sql)]
+    if first in ("CREATE", "ALTER", "DROP"):
+        words = " ".join(more).split()
+        return next((word for word in words if word not in BEFORE_TABLE), "") in ("TABLE", "VIEW")
+    changes = ("INSERT", "REPLACE", "UPDATE", "DELETE")
+    return first in ("SELECT", "VALUES", "TABLE", "WITH", "(", *changes)
+
+
+def _returns_rows(sql: str) -> bool | None:
+    """Whether the last statement of a text for DuckDB has rows of its own to return, by its
+    grammar: a query has, and a statement that changes rows has with a ``RETURNING`` part. One
+    that creates, alters or drops a table or a view has none. ``None`` for any other statement,
+    and for a text that sqlglot cannot read."""
     try:
-        parsed = [each for each in sqlglot.parse(sql, read=engine) if each is not None]
+        parsed = [each for each in sqlglot.parse(sql, read=DUCKDB) if each is not None]
     except SqlglotError:
         return None
     statements = [each for each in parsed if not isinstance(each, exp.Semicolon)]
@@ -132,15 +149,20 @@ def run(engine: str, sql: str, setup: Sequence[str] = (), *, real: bool = True) 
             cursor = connection.execute(statement)
             if engine != POSTGRES:  # SQLite and DuckDB can fail on a later row, when it is read
                 cursor.fetchall()
+        # what a setup has left for the end of its transaction
+        if engine == POSTGRES:
+            connection.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        elif engine == SQLITE and connection.in_transaction:
+            connection.execute("COMMIT")
     except (sqlite3.Error, duckdb.Error, psycopg.Error) as error:
         connection.close()
-        raise SetupFailed(f"{engine}: {statement}: {error}") from error
+        raise SetupFailed(f"{engine}: {'; '.join(setup)}: {error}") from error
     try:
         cursor = connection.execute(sql)
         if cursor.description is None:
             return []
         rows = [tuple(row) for row in cursor.fetchall()]
-        if engine == DUCKDB and returns_rows(engine, sql) is False:
+        if engine == DUCKDB and _returns_rows(sql) is False:
             return []
         types = [column[1] for column in cursor.description]
     except psycopg.Error as error:

@@ -10,6 +10,7 @@ import copy
 import os
 import re
 from collections.abc import Callable, Sequence
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -254,6 +255,78 @@ def test_single_precision_stays_as_the_layer_has_it(tmp_path: Path, text: str, e
     kept = re.sub(r"{{ Dimension\('\w+__(\w+)'\) }}", r"\1", _metrics(doc)["revenue"]["filter"])
     rows = _run(engine, f"SELECT {P} FROM {lines} WHERE {kept}")
     assert compare.same_rows(rows, of_the_layer(f"SELECT {P} FROM {lines} WHERE {predicate}"))
+
+
+PAGE = Path(__file__).parents[2] / "docs/exporters/round-trip-notes.md"
+TO_CENTS = "CAST(CAST(price AS DECIMAL(18, 2)) / quantity AS DECIMAL(38, 10))"
+WIDE = [
+    "price / quantity",
+    "CAST(price AS DOUBLE) / quantity",
+    "CAST(price AS DECIMAL(18, 4)) / quantity",
+    "CAST(price AS DECIMAL(18, 4)) / CAST(quantity AS DECIMAL(18, 4))",
+    "price / CAST(quantity AS DECIMAL(18, 4))",
+    *[TO_CENTS] * 3,
+    TO_CENTS.replace("(18, 2)", "(18, 4)"),
+    TO_CENTS.replace("DECIMAL(18, 2)", "DOUBLE"),
+]
+
+
+def _wide(root: Path, text: str, price: str, quantity: str, limit: str = "28.5") -> list[Any]:
+    """The number of a text of the page in the layer and in the export, each with whether a
+    filter over the limit keeps the row, for a REAL and a UHUGEINT on DuckDB."""
+    text = re.sub(r"\bprice\b", P, re.sub(r"\bquantity\b", Q, text))
+    doc = _file(_model(root, f"{text} > {limit}", [("wide", "sum", text)]))
+    kept = re.sub(r"{{ Dimension\('\w+__(\w+)'\) }}", r"\1", _metrics(doc)["wide"]["filter"])
+    columns = f"CAST({price} AS REAL) AS UnitPrice, CAST({quantity} AS UHUGEINT) AS Quantity"
+    rows = f"FROM (SELECT {columns}) AS invoice_line"
+    layer = f"SELECT SUM({text}), COUNT(CASE WHEN {text} > {limit} THEN 1 END) {rows}"
+    export = f"SELECT {_measures(doc)['wide']}, COUNT(CASE WHEN {kept} THEN 1 END) {rows}"
+    layer = compare.render(compare.bind(layer, {}), "duckdb")
+    return [*_run("duckdb", layer), *_run("duckdb", export)]
+
+
+def test_the_page_states_the_numbers_of_a_real_by_a_uhugeint(tmp_path: Path) -> None:
+    # the numbers and the forms of the section are read from the page (#349)
+    page = PAGE.read_text(encoding="utf-8")
+    section = page.split("### A REAL divided by a UHUGEINT on DuckDB\n")[1].split("\n## ")[0]
+    row = r"^\| ([\d.]+) \| (\d+) \| `(.+)` \| (\d+) \| (\d+) \| (\d+) \|$"
+    stated = re.findall(row, section, re.MULTILINE)
+    assert [text for _, _, text, *_ in stated] == [f"FLOOR({text} * 100)" for text in WIDE]
+    numbers = {}
+    for at, (price, quantity, text, exact, layer, export) in enumerate(stated):
+        assert int(exact) == Decimal(price) * 100 // int(quantity), text
+        found = _wide(tmp_path / str(at), text, price, quantity)
+        assert [value for value, _ in found] == [int(layer), int(export)], (price, quantity, text)
+        numbers[price, quantity, text] = found
+
+    ((text, limit, price, quantity),) = re.findall(
+        r"filter `(.+) > ([\d.]+)` keeps the row of (\d+) and (\d+) in the layer and drops it in "
+        r"the export",
+        section,
+    )
+    found = _wide(tmp_path / "filter", text, price, quantity, limit)
+    assert [kept for _, kept in found] == [1, 0]
+    assert (price, quantity, text) in numbers
+
+    (same,) = re.findall(r"one number on both sides\*\*, write `(.+?)` in the layer", section)
+    ((price, quantity, value),) = re.findall(r"For (\d+) and (\d+) both then give (\d+)", section)
+    found = _wide(tmp_path / "same", text.replace("price / quantity", same), price, quantity, limit)
+    assert found == [(int(value), 0), (int(value), 0)]
+
+    (safe,) = re.findall(r"and the quotient too: `(.+?)`\. ", section)
+    assert safe == TO_CENTS
+    (decimals,) = re.findall(r"here (\d+) for cents", section)
+    assert f"CAST(price AS DECIMAL(18, {decimals}))" in safe
+    (cents,) = re.findall(r"a price such as ([\d.]+) or ([\d.]+) has as a `REAL`", section)
+    for price, quantity in (("29", "100"), *((price, "1") for price in cents)):
+        (layer, _), (export, _) = numbers[price, quantity, f"FLOOR({safe} * 100)"]
+        assert layer == export == Decimal(price) * 100 // int(quantity)
+    (zero,) = re.findall(r"A quantity of (\d+) stops this form with an error", section)
+    with pytest.raises(duckdb.ConversionException):
+        _wide(tmp_path / "zero", safe, "29", zero)
+    (divisor,) = re.findall(r"with `(.+?)` the result is NULL", section)
+    guarded = safe.replace("quantity", divisor)
+    assert _wide(tmp_path / "null", guarded, "29", zero) == [(None, 0), (None, 0)]
 
 
 ONE_AND = "(SIGN(1) * {})".format

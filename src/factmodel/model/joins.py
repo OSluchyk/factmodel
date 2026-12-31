@@ -7,6 +7,7 @@ For a self-reference the left operand of each top-level comparison is the source
 right operand the target row, as in the equality form.
 """
 
+import logging
 import re
 from dataclasses import dataclass
 
@@ -95,6 +96,22 @@ def parse(text: str, what: str = "join") -> Join:
                 columns.append((entity, address))
         return Join(text, False, tuple(columns), tuple(columns))
     return _expression(text, what)
+
+
+def as_expression(text: str, what: str = "join") -> Join:
+    """Read a text as an expression, also one that ``parse`` reads in the equality form;
+    JoinError when it is none. The names in the equality form need not be SQL, and on some of them
+    sqlglot fails in another way (``describe.x = a.y``) or logs a warning (``comment.x = a.y``)."""
+    log = logging.getLogger("sqlglot")
+    was, log.disabled = log.disabled, True
+    try:
+        return _expression(text, what)
+    except JoinError:
+        raise
+    except Exception as error:
+        raise JoinError(f"cannot parse {what}") from error
+    finally:
+        log.disabled = was
 
 
 def _has_more(text: str, what: str) -> bool:

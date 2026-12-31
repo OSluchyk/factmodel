@@ -803,7 +803,7 @@ Probe kinds:
 
 Every kind is built in. Each probe is a sqlglot AST rendered per dialect with quoted identifiers; a probe that needs a construct a dialect lacks (a nested path outside BigQuery) lists it under `unsupported_on_dialect` and is never rendered for it.
 
-**Dialect knowledge for probes.** Which dialects can read a nested path, in which a subquery in FROM sees the tables that stand before it without the word LATERAL, how a query is wrapped to print one JSON object, and which shell command runs a statement: all of it lives here, not in code (D-011). A dialect missing from a block gets the neutral behaviour: nested-path probes are not rendered for it, a subquery in FROM sees no table beside it, the SQL is not wrapped, and the owner must set `RUN_SQL`. The code implements two wrap strategies: `json_object_pairs` (`SELECT json_object('k', "k", ...) FROM (<sql>) AS q`) and `row_to_json` (`SELECT row_to_json(q) FROM (<sql>) AS q`).
+**Dialect knowledge for probes.** Which dialects can read a nested path, in which a subquery in FROM sees the tables that stand before it without the word LATERAL, in which order an engine takes `||` and the bitwise operators, how a query is wrapped to print one JSON object, and which shell command runs a statement: all of it lives here, not in code (D-011). A dialect missing from a block gets the neutral behaviour: nested-path probes are not rendered for it, a subquery in FROM sees no table beside it, a probe with `||` before a bitwise operator gets no parentheses, the SQL is not wrapped, and the owner must set `RUN_SQL`. The code implements two wrap strategies: `json_object_pairs` (`SELECT json_object('k', "k", ...) FROM (<sql>) AS q`) and `row_to_json` (`SELECT row_to_json(q) FROM (<sql>) AS q`).
 
 ```yaml vocabulary-map:dialect_nested_paths
 bigquery: true
@@ -811,6 +811,14 @@ bigquery: true
 
 ```yaml vocabulary-map:dialect_implicit_lateral
 duckdb: true
+```
+
+How the engine of a dialect reads `a || b & c` with no parentheses (`&`, `|`, `<<` or `>>`): `bitwise_first` is `a || (b & c)`, `left_to_right` is `(a || b) & c`, and `join_first` is `(a || b) & c` with `||` before arithmetic too. A probe written in a dialect of this block is rendered for another one with the parentheses of its own engine.
+
+```yaml vocabulary-map:dialect_text_join_order
+duckdb: bitwise_first
+postgres: left_to_right
+sqlite: join_first
 ```
 
 ```yaml vocabulary-map:dialect_json_wrap

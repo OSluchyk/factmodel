@@ -240,9 +240,13 @@ def test_sqlite_computes_the_reading_of_the_dialect(
     assert _counted(run, engine, probe) == (postgres if stored == "postgres" else sqlite)
 
 
-@pytest.mark.parametrize("stored", ["duckdb", "postgres"])
 @pytest.mark.parametrize("engine", ["duckdb", "postgres"])
-@pytest.mark.parametrize("case", CONTROLS)
+@pytest.mark.parametrize(
+    ("case", "stored"),
+    [(case, stored) for case in CONTROLS for stored in ("duckdb", "postgres")]
+    # SQLite reads the other two in another order or has another CONCAT
+    + [(case, "sqlite") for case in CONTROLS if "parentheses" in case],
+)
 def test_every_other_form_keeps_its_outcome(run: Run, engine: str, case: str, stored: str) -> None:
     text, count = CONTROLS[case]
     got = _counted(run, engine, _probe(stored, WHERE, text))
@@ -250,24 +254,54 @@ def test_every_other_form_keeps_its_outcome(run: Run, engine: str, case: str, st
 
 
 @pytest.mark.parametrize(
-    ("stored", "written", "text"),
+    ("stored", "written", "source", "text"),
     [
-        ("duckdb", "duckdb", '"a" || ("n" & 3)'),
-        ("duckdb", "postgres", '"a" || ("n" & 3)'),
-        ("duckdb", "sqlite", '"a" || ("n" & 3)'),
-        ("postgres", "duckdb", '("a" || "n") & 3'),
-        ("sqlite", "duckdb", '("a" || "n") & 3'),
-        ("redshift", "redshift", '"a" || "n" & 3'),  # its order was not held against the engine
+        ("duckdb", "duckdb", "a || n & 3", '"a" || ("n" & 3)'),
+        ("duckdb", "postgres", "a || n & 3", '"a" || ("n" & 3)'),
+        ("duckdb", "sqlite", "a || n & 3", '"a" || ("n" & 3)'),
+        ("postgres", "duckdb", "a || n & 3", '("a" || "n") & 3'),
+        ("sqlite", "duckdb", "a || n & 3", '("a" || "n") & 3'),
+        # the own engine reads its own text; the order of redshift is not in the vocabulary
+        ("postgres", "postgres", "a || n & 3", '"a" || "n" & 3'),
+        ("sqlite", "sqlite", "a || n << 3", '"a" || "n" << 3'),
+        ("redshift", "duckdb", "a || n & 3", '"a" || "n" & 3'),
+        # a chain of one operator and arithmetic in arithmetic need none
+        ("duckdb", "sqlite", "a || a || n & 3 & 1", '"a" || "a" || ("n" & 3 & 1)'),
+        ("duckdb", "sqlite", "n * 2 - 1 || n & 3", '("n" * 2 - 1) || ("n" & 3)'),
+        ("duckdb", "sqlite", "n % 2 || n & 3", '("n" % 2) || ("n" & 3)'),
+        ("duckdb", "sqlite", "a || n & 3 || a & 1", '"a" || ("n" & 3) || ("a" & 1)'),
+        # DuckDB reads ~(m + 1 - k); parentheses inside the sum would take it apart (#399)
+        ("duckdb", "duckdb", "a || ~m + 1 - k & 7", '"a" || ((~"m" + 1 - "k") & 7)'),
+        # a function that PostgreSQL gets as an operator
+        ("duckdb", "postgres", "xor(n, a || m & 3)", '"n" # ("a" || ("m" & 3))'),
+        # SQLite: || is a part of the operand of a shift
+        ("sqlite", "duckdb", "n << 1 || m << 1", '"n" << (1 || "m") << 1'),
+        ("sqlite", "postgres", "n >> 1 || m & 1", '("n" >> (1 || "m")) & 1'),
+        ("sqlite", "postgres", "a || n & 1 << a || n", '(("a" || "n") & 1) << ("a" || "n")'),
     ],
 )
-def test_the_text_holds_the_parentheses(stored: str, written: str, text: str) -> None:
-    probe = _probe(stored, "SELECT {} AS row_count FROM item", "a || n & 3")
+def test_the_text_holds_the_parentheses(stored: str, written: str, source: str, text: str) -> None:
+    probe = _probe(stored, "SELECT {} AS row_count FROM item", source)
     assert render(probe, written) == f'SELECT {text} AS "row_count" FROM "item"'
 
 
-def test_the_fingerprint_is_the_one_of_the_text_without_parentheses() -> None:
+def test_duckdb_counts_a_shift_before_another_bitwise_operator(duckdb_run: Run) -> None:
+    probe = _probe("duckdb", WHERE, "s.a || s.n << 0 | 1 = t.c")
+    assert _counted(duckdb_run, "duckdb", probe) == 1
+
+
+def test_a_shift_before_the_text_join_of_a_sqlite_probe_is_refused_on_duckdb(
+    duckdb_run: Run,
+) -> None:
+    """SQLite reads ``(n << (1 || m)) << 1``; DuckDB counted ``(n << 1) || (m << 1)``."""
+    probe = _probe("sqlite", WHERE, "s.n << 1 || s.m << 1 = '410'")
+    assert str(_counted(duckdb_run, "duckdb", probe)).startswith(FAILED)
+
+
+@pytest.mark.parametrize("stored", ["duckdb", "postgres"])
+def test_the_fingerprint_does_not_change(stored: str) -> None:
     """D-033: a record of such a probe stays a record of it."""
-    stored = {d: _probe(d, WHERE, CASES["P1 and"][1]) for d in ("duckdb", "postgres")}
-    before = fingerprint(stored["duckdb"])
-    render(stored["duckdb"], "postgres")
-    assert fingerprint(stored["duckdb"]) == before == fingerprint(stored["postgres"])
+    probe = _probe(stored, WHERE, CASES["P1 and"][1])
+    assert fingerprint(probe) == (
+        "sha256:dd7b086e0c4261c9d9d0889f83a5b7a4cab42701bfcaa7f4dfbb6561339346a9"
+    )

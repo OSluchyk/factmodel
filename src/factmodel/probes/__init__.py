@@ -616,35 +616,30 @@ def render(probe: Probe, dialect: str) -> str | None:
     if dialect in (probe.unsupported_on_dialect or []):
         return None
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)
-    if probe.dialect in _ORDER_KNOWN:
-        _group_text_joins(tree, probe.dialect)
+    order = vocabulary.text_map("dialect_text_join_order").get(probe.dialect)
+    # sqlglot reads the text as every engine but DuckDB does, so it is right there as it stands
+    if order == BITWISE_FIRST or (order is not None and dialect != probe.dialect):
+        _group_text_joins(tree, order)
     return tree.sql(dialect=dialect, identify=True)
 
 
-# the dialects whose order of ``||`` and the bitwise operators was held against the engine; a
-# probe of another dialect is written as sqlglot reads it
-_ORDER_KNOWN = frozenset({"duckdb", "postgres", "sqlite"})
+# the values of ``dialect_text_join_order`` for which the code does more than sqlglot
+BITWISE_FIRST = "bitwise_first"
+JOIN_FIRST = "join_first"
 _BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseLeftShift, exp.BitwiseRightShift)
 _CHAIN = (exp.DPipe, *_BITWISE)
-_OPERATION = (
-    *_CHAIN,
-    exp.BitwiseXor,
-    exp.Add,
-    exp.Sub,
-    exp.Mul,
-    exp.Div,
-    exp.IntDiv,
-    exp.Mod,
-)
+_ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod)
+_OPERATION = (*_CHAIN, exp.BitwiseXor, *_ARITHMETIC)
 
 
-def _group_text_joins(tree: exp.Expr, dialect: str) -> None:
-    """Write the parentheses of the engine of ``dialect`` into each operation of ``tree`` in which
+def _group_text_joins(tree: exp.Expr, order: str) -> None:
+    """Write the parentheses of the probe's own engine into each operation of ``tree`` in which
     ``&``, ``|``, ``<<`` or ``>>`` stands after ``||`` with none, as in ``a || b & c``: PostgreSQL
-    and SQLite take the text join first there, DuckDB the bitwise operation. Any other operation
-    stays as it is."""
-    after = [node for node in tree.find_all(*_BITWISE) if isinstance(node.this, exp.DPipe)]
-    if dialect == "duckdb":
+    and SQLite take the text join first there, DuckDB the bitwise operation. The operators beside
+    these two are grouped too, but not arithmetic in arithmetic, which each engine reads alike.
+    An operation without this form stays as it is."""
+    after = [node for node in tree.find_all(*_BITWISE) if _follows_text_join(node, order)]
+    if order == BITWISE_FIRST:
         for node in after:
             _bitwise_first(node)
     for node in after:
@@ -656,13 +651,23 @@ def _group_text_joins(tree: exp.Expr, dialect: str) -> None:
                 _parenthesise_operands(part)
 
 
+def _follows_text_join(node: exp.Expr, order: str) -> bool:
+    """Whether the text before a bitwise operator ends in ``||`` and its right operand. Where
+    ``||`` binds tightest it can be the last part of what stands there (``n << a || b & c``), and
+    sqlglot puts it in parentheses beside most operators."""
+    left = node.this
+    if order == JOIN_FIRST:
+        while isinstance(left, _OPERATION) and not isinstance(left, exp.DPipe):
+            left = left.expression
+        left = left.unnest()
+    return isinstance(left, exp.DPipe)
+
+
 def _bitwise_first(node: exp.Expr) -> None:
     """Group the operators around ``node`` as DuckDB does. sqlglot reads ``||`` and the bitwise
     operators from the left, and DuckDB binds the bitwise ones tighter."""
-    if not isinstance(node.this, exp.DPipe):  # grouped with an operator before it
-        return
     top = node
-    while isinstance(top.parent, _CHAIN) and top.arg_key == "this":
+    while isinstance(top.parent, _CHAIN):
         top = top.parent
     operators = []
     first: exp.Expr = top
@@ -692,11 +697,12 @@ def _joined(join: exp.Expr | None, operand: exp.Expr) -> exp.Expr:
 
 def _parenthesise_operands(operation: exp.Expr) -> None:
     """Put parentheses around each operand that is an operation, but for the first one of a chain
-    of one operator (``a || b || c``)."""
+    of one operator (``a || b || c``) and for arithmetic in arithmetic."""
     for key in ("this", "expression"):
         operand = operation.args[key]
         in_chain = key == "this" and type(operand) is type(operation)
-        if isinstance(operand, _OPERATION) and not in_chain:
+        in_sum = isinstance(operation, _ARITHMETIC) and isinstance(operand, _ARITHMETIC)
+        if isinstance(operand, _OPERATION) and not in_chain and not in_sum:
             paren = exp.Paren()
             operand.replace(paren)
             paren.set("this", operand)

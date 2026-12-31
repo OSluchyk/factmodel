@@ -6,6 +6,7 @@ Such an entity is asked what a role is asked (D-063, item 10). The forms of a qu
 have, with no alias, and by the physical name of the table.
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -19,9 +20,13 @@ from tests.equivalence.test_reference_that_reads_a_role import (
     APPLIED,
     KEEPS,
     KEPT,
+    LEFT_TO_IT,
     MISSING,
+    NESTED_BESIDE,
     OTHER,
     OTHERWISE,
+    OVER_A_CTE,
+    OVER_THE_TABLE,
     RULES,
     WITHOUT,
 )
@@ -117,6 +122,30 @@ def test_a_subquery_of_the_rule_is_part_of_it(tmp_path: Path, name: str) -> None
     assert _asked(f"{query} WHERE {_of(written)}", layer, model) == ((), ())
     assert _asked(f"{query} WHERE {_of(other)}", layer, model) == ((), (_of(OTHERWISE),))
     assert _asked(query, layer, model) == ((_of(WITHOUT),), ())
+
+
+@pytest.mark.parametrize("name", NESTED_BESIDE)
+def test_a_nested_subquery_beside_the_rule_hides_no_row_it_keeps(
+    read: tuple[Layer, Model], name: str
+) -> None:
+    query = _of(f"{LEFT_TO_IT} AND {NESTED_BESIDE[name]}".replace("person AS ", ""))
+    assert _asked(query, *read) == ((), (_of(KEPT),))
+
+
+OVER: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    **{name: (*case, (_of(OTHERWISE),)) for name, case in OVER_A_CTE.items()},
+    **{f"right, {name}": (*case, ()) for name, case in OVER_THE_TABLE.items()},
+}
+# another question: the CTE has the name the entity is read by, or a schema the rule does not name
+OVER = {n: case for n, case in OVER.items() if not re.search("WITH person|raw[.]", case[1])}
+
+
+@pytest.mark.parametrize("name", OVER)
+def test_a_rule_over_a_cte_named_as_its_table_is_not_the_rule(tmp_path: Path, name: str) -> None:
+    rule, query, expected = OVER[name]
+    root = _with_roles(tmp_path, BY_RULE | {"current_row_rule": rule}, joins=[])
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    assert _asked(_of(query.replace("person AS ", "")), *_load(root)) == ((), expected)
 
 
 def test_a_table_that_may_be_another_one_is_not_known_to_miss_the_rule(

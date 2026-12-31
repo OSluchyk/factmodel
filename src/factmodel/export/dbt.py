@@ -48,9 +48,9 @@ from factmodel.core import fan_out, roles
 from factmodel.equivalence.unmet import conjuncts
 from factmodel.export import (
     Export,
+    declared_only,
     entities_in,
     layer_of,
-    refuse_undeclared,
     source_dialect,
     status_of,
     unqualified,
@@ -1124,7 +1124,11 @@ def _names(models: list[dict[str, Any]], out: Export) -> dict[Column, str]:
 
 
 def export(model: Model, layer_id: str) -> Export:
-    whole, asked = model, layer_of(model, layer_id)
+    asked = layer_of(model, layer_id)
+    return declared_only(model, asked, lambda: _export(model, asked))
+
+
+def _export(whole: Model, asked: Layer) -> Export:
     model, layer = roles.view(whole, asked)  # below, a role is an entity of its own (D-063)
     out = Export()
     vocabulary.load()
@@ -1137,7 +1141,6 @@ def export(model: Model, layer_id: str) -> Export:
     model, layer, tables = _tables(whole, model, layer, asked, out)
     ids = _entity_names(layer, out)
     ends = _Ends(whole, model, layer, tables, ids, out).found
-    refuse_undeclared(whole, asked)
     for item in layer.entities:
         entity = model.entities[item.entity]
         name = ids[entity.id]

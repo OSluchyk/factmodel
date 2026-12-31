@@ -295,24 +295,75 @@ def test_what_was_refused_before_comes_first(
     assert "Nope" not in done.stderr
 
 
-@both
-@pytest.mark.parametrize("by_rule", [False, True])
-def test_a_dialect_that_is_not_known_comes_first_where_the_export_reads_it(
-    by_rule: bool, target: str, tmp_path: Path
-) -> None:
-    """dbt reads the dialect of a source only for some forms, such as a current-row rule."""
-    rule: Edit = lambda files: _item(files, "genre").update(  # noqa: E731
-        current_row_rule="genre.Name IS NULL"
-    )
-    edit = _all(_field("genre.Nope"), rule) if by_rule else _field("genre.Nope")
-    root = _root(tmp_path, edit)
-    for path in (root / "sources").glob("*.yaml"):
+def _rule(rule: str) -> Edit:
+    """The current-row rule of ``genre``, in the entity and in the layer."""
+
+    def edit(files: Files) -> None:
+        files["genre"]["keys"]["current_row_rule"] = rule
+        _item(files, "genre")["current_row_rule"] = rule
+
+    return edit
+
+
+def _versions(files: Files) -> None:
+    files["genre"]["keys"] |= {
+        "primary": ["Name"],
+        "unique": [["Name"], ["GenreId"]],
+        "version_of": ["Name"],
+        "versions": "per_change",
+    }
+
+
+def _nosuch(folder: Path) -> None:
+    for path in folder.glob("*.yaml"):
         data = yaml.safe_load(path.read_text(encoding="utf-8")) | {"dialect": "nosuch"}
         path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+@both
+@pytest.mark.parametrize(
+    ("more", "read_by_dbt"),
+    [(_all(), False), (_rule("genre.Name IS NULL"), True), (_versions, True)],
+    ids=["plain", "rule", "versions"],
+)
+def test_a_dialect_that_is_not_known_comes_first_where_the_export_reads_it(
+    more: Edit, read_by_dbt: bool, target: str, tmp_path: Path
+) -> None:
+    """dbt reads the dialect of a source only for some forms of a model."""
+    root = _root(tmp_path, _all(_field("genre.Nope"), more))
+    _nosuch(root / "sources")
     done = _run(root, target, tmp_path / "out")
     (line,) = done.stderr.splitlines()
     assert done.exit_code == 1
-    assert ("dialect 'nosuch'" if by_rule or target == "ossie" else "'Nope'") in line
+    assert ("dialect 'nosuch'" if read_by_dbt or target == "ossie" else "'Nope'") in line
+
+
+def _picked(files: Files) -> None:
+    _item(files, "invoice")["rows"] = "picked_by_join"
+    text = "invoice_line.InvoiceId = invoice.InvoiceId AND invoice.InvoiceId >= 0"
+    _join(text, "invoice_line", "to-invoice")(files)
+
+
+@both
+@pytest.mark.parametrize(
+    ("edit", "probes"),
+    [
+        (_all(_role, _rule("Name IS NULL"), _join("genre.Name IS NULL AND 1 = 1")), False),
+        (_picked, True),
+    ],
+    ids=["join-of-constants", "probe-of-an-unknown-dialect"],
+)
+def test_a_layer_on_which_the_export_fails_gets_the_line_too(
+    edit: Edit, probes: bool, target: str, tmp_path: Path
+) -> None:
+    root = _root(tmp_path, _all(edit, _tracks(expression="invoice_line.Nope")))
+    if probes:
+        _nosuch(root / "probes")
+    done = _run(root, target, tmp_path / "out")
+    assert (done.exit_code, done.stdout) == (1, "")
+    (line,) = done.stderr.splitlines()
+    assert "measure tracks_bought names 'Nope'" in line
+    assert not (tmp_path / "out").exists()
 
 
 @both

@@ -38,8 +38,8 @@ from factmodel.core import fan_out, roles
 from factmodel.export import (
     Export,
     ExportError,
+    declared_only,
     layer_of,
-    refuse_undeclared,
     source_dialect,
     status_of,
 )
@@ -268,13 +268,16 @@ def export(model: Model, layer_id: str, spec_version: str = DEFAULT_VERSION) -> 
     spec = SPECS.get(spec_version)
     if spec is None:
         raise ExportError(f"unknown Ossie version {spec_version!r}; one of {', '.join(SPECS)}")
-    whole, asked = model, layer_of(model, layer_id)
+    asked = layer_of(model, layer_id)
+    return declared_only(model, asked, lambda: _export(model, asked, spec))
+
+
+def _export(whole: Model, asked: Layer, spec: Spec) -> Export:
     model, layer = roles.view(whole, asked)  # below, a role is an entity of its own (D-063)
     in_role = {e.role: e.entity for e in asked.entities if e.role}
     out = Export()
     members = [e.entity for e in layer.entities]
     dialects = _dialects(model, members)
-    refuse_undeclared(whole, asked)
     time_fields: dict[str, set[str]] = {}
     for measure in layer.measures or []:
         if measure.time:

@@ -1,7 +1,7 @@
 """An operation joined to a text keeps its reading on SQLite.
 
 The neutral dialect reads ``a || b + 1`` as ``a || (b + 1)``, and an argument of ``CONCAT`` is one
-operand. SQLite binds ``||`` tighter than every arithmetic and bitwise operator, so
+operand. SQLite binds ``||`` tighter than the arithmetic and bitwise operators of two operands, so
 ``compare.render`` has to write parentheses there.
 """
 
@@ -54,9 +54,12 @@ JOINED: dict[str, tuple[str, Any]] = {
         f"SELECT q.v FROM (SELECT CONCAT(item.s, item.i + 1) AS v FROM {ROWS}) AS q",
         "abc3",
     ),
-    # sqlglot writes CONCAT of one argument for SQLite as the argument
+    # sqlglot writes these functions of one argument for SQLite as the argument
     "concat of one in a join": (_select("item.s || CONCAT(item.i + 1)"), "abc3"),
     "concat of one in concat": (_select("CONCAT(CONCAT(item.i + 1), item.s)"), "3abc"),
+    "concat of one, twice": (_select("item.s || CONCAT(CONCAT(item.i + 1))"), "abc3"),
+    "greatest of one": (_select("item.s || GREATEST(item.i + 1)"), "abc3"),
+    "least of one in concat": (_select("CONCAT(LEAST(item.i * 2), item.s)"), "4abc"),
     "a join in an operand": (_select("item.s || LENGTH(item.s || item.i + 1) * 2"), "abc8"),
 }
 # these were right before, and their text stays as it is
@@ -74,7 +77,10 @@ CONTROLS: dict[str, tuple[str, Any]] = {
     "and after the join": (_select("item.s || item.i & 3"), 0),
     "shift after the join": (_select("item.s || item.i >> 1"), 0),
     "concat_ws": (_select("CONCAT_WS('-', item.s, item.i + 1)"), "abc-3"),
+    "concat_ws in a join": (_select("item.s || CONCAT_WS('-', item.i + 1, item.t)"), "abc3-7"),
     "concat of one": (_select("CONCAT(item.s)"), "abc"),
+    "concat of one operation": (_select("CONCAT(item.i + 1)"), 3),
+    "greatest of two": (_select("item.s || GREATEST(item.i + 1, item.i)"), "abc3"),
 }
 
 

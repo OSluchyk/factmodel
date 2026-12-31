@@ -7,7 +7,7 @@ from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, ROUND_HALF_EVEN, Context, Deci
 from typing import Any
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import ErrorLevel, exp
 
 
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
@@ -113,8 +113,9 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
-# Operators that SQLite binds looser than ``||``. In the neutral dialect the first five bind
-# tighter, and the other four have the rank of ``||``.
+# The arithmetic and bitwise operators of two operands, which SQLite binds looser than ``||``. In
+# the neutral dialect the first five bind tighter, and the other four have the rank of ``||``.
+# Comparisons and logical operators are looser on SQLite too and are not treated here.
 LOOSER_THAN_JOIN_ON_SQLITE = (
     exp.Add,
     exp.Sub,
@@ -128,26 +129,38 @@ LOOSER_THAN_JOIN_ON_SQLITE = (
 )
 
 
+def _as_written_for_sqlite(node: exp.Expr) -> exp.Expr:
+    """The argument of a function that sqlglot writes for SQLite as that argument alone, such as
+    ``CONCAT``, ``GREATEST`` or ``LEAST`` of one argument; any other expression as it is."""
+
+    def text(part: exp.Expr) -> str:
+        return part.sql(dialect="sqlite", comments=False, unsupported_level=ErrorLevel.IGNORE)
+
+    while isinstance(node, exp.Func):
+        arguments = list(node.iter_expressions())
+        if len(arguments) != 1 or text(node) != text(arguments[0]):
+            break
+        node = arguments[0]
+    return node
+
+
 def _parenthesise_joined_operations(tree: exp.Expr) -> None:
     """For SQLite, put parentheses around an operation that is an operand of a text join.
 
-    A text join is ``||`` or ``CONCAT``, which sqlglot writes as ``||`` for SQLite. The tree says
-    ``a || (b + 1)`` and sqlglot writes ``a || b + 1``, which SQLite reads as ``(a || b) + 1``.
-    ``CONCAT_WS``, for sqlglot a kind of ``CONCAT``, stays a function and needs none."""
+    A text join is ``||``, or ``CONCAT`` of two or more arguments, which sqlglot writes as ``||``
+    for SQLite. The tree says ``a || (b + 1)`` and sqlglot writes ``a || b + 1``, which SQLite reads
+    as ``(a || b) + 1``. ``CONCAT_WS``, for sqlglot a kind of ``CONCAT``, has no ``||`` there."""
     for join in list(tree.find_all(exp.DPipe, exp.Concat)):
         if isinstance(join, exp.ConcatWs):
             continue
         operands = (
             join.expressions if isinstance(join, exp.Concat) else [join.this, join.expression]
         )
-        if len(operands) < 2:  # CONCAT of one argument is written as the argument
+        if len(operands) < 2:
             continue
         for operand in operands:
-            written = operand
-            while type(written) is exp.Concat and len(written.expressions) == 1:
-                written = written.expressions[0]
-            if isinstance(written, LOOSER_THAN_JOIN_ON_SQLITE):
-                # not exp.paren: it copies the operand, and a join inside it would be left out
+            if isinstance(_as_written_for_sqlite(operand), LOOSER_THAN_JOIN_ON_SQLITE):
+                # the operand itself and not a copy: a join inside it is still to come
                 paren = exp.Paren()
                 operand.replace(paren)
                 paren.set("this", operand)

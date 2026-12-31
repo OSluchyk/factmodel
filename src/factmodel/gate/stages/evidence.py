@@ -17,7 +17,8 @@ mark of the running generator, the record is compared with the probes ``fact pro
 write for the model as it is now, made in memory, and has to stand for each of them; the file may be
 older than the fact. Every other record is compared with the probe file: of a generated file with
 another mark or none, nothing says whether the fact or the generator changed. When the command would
-write another probe under the ID of a generated file, a ``not checked`` line names the file.
+write another probe under the ID of a generated file that a record cited here, not retracted, names,
+a ``not checked`` line names the file.
 
 It also fails a relationship whose ``evidence`` cites a record, not retracted, of its own
 generated ``join_match`` or ``fan_out`` probe, when ``fact probe generate`` skips its join as
@@ -36,7 +37,7 @@ from typing import Any
 
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.core.status import effective_status
-from factmodel.gate.runner import GateContext
+from factmodel.gate.runner import GateContext, on_one_line
 from factmodel.model.loader import LoadIssue, Model
 from factmodel.model.types import Entity, Probe
 from factmodel.probes import (
@@ -170,7 +171,7 @@ def _silent() -> Iterator[None]:
 def _reason(error: Exception) -> str:
     """The text of an error; of a file, without the folder it has on this machine."""
     if isinstance(error, OSError) and error.filename is not None and error.strerror:
-        return f"{error.strerror}: {Path(error.filename).name}"
+        return f"{error.strerror}: {on_one_line(Path(error.filename).name)}"
     return str(error)
 
 

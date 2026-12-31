@@ -192,7 +192,11 @@ def test_the_mark_names_the_sqlglot_that_runs() -> None:
 
 def test_the_examples_name_the_locked_sqlglot() -> None:
     """After a new version in ``uv.lock``, generate the probes of the three examples again."""
-    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    if shutil.which("git") is None or not (ROOT / ".git").exists():
+        pytest.skip("needs git")
+    # the committed lock: the job ``fresh`` writes the newest versions into the file
+    show = ["git", "-C", str(ROOT), "show", "HEAD:uv.lock"]
+    lock = tomllib.loads(subprocess.run(show, capture_output=True, check=True).stdout.decode())
     (locked,) = [package["version"] for package in lock["package"] if package["name"] == "sqlglot"]
     assert RUNNING.sqlglot == locked  # tests/conftest.py takes it from the examples
 

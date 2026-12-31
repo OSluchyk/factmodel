@@ -689,7 +689,7 @@ def written_by_hand(folder: Path) -> frozenset[str]:
 
 def of_this_generator(probe: Probe) -> bool:
     """Whether the probe has the mark of the running generator (D-085). One that has it and
-    another fingerprint than ``generate`` gives it now was not made of the model as it is."""
+    another fingerprint than ``generate`` gives it now is not, or not alone, what the model as it is gives under its ID."""
     return probe.generator == RUNNING
 
 

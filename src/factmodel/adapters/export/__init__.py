@@ -50,8 +50,8 @@ if the row that names no table reads as the same table.
 A foreign key the views list that a table does not hold is listed under
 ``extensions.keys_not_read`` as ``<table>.<constraint>``: a key whose target columns are not
 found, or not found on the table that its row names or with a null for a name there, a key whose
-row has a null for the name of its target, and every key of a name whose rows in one schema have two targets
-(the read does not tell which target belongs to which table, so none is held).
+row has a null for the name of its target, and every key of a name whose rows in one schema have
+two targets (the read does not tell which target belongs to which table, so none is held).
 
 A column whose name holds a space or a dot does not fit the schemas' ``field_name``: it is left
 out, with every key that uses it on either side, and listed under ``extensions.read_in_part`` as

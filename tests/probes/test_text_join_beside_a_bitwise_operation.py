@@ -47,11 +47,11 @@ OPERAND = {
     "concat in concat": "CONCAT(item.a, CONCAT(item.a, item.n & 3)) = target.c",
     "first of a concat after ||": "item.a || CONCAT(item.n & 3, item.a) = target.c",
     "first of || in a concat": "CONCAT(item.a, item.n & 3 || item.a) = target.c",
-    "concat of one argument": "item.a || CONCAT(item.n & 3) = target.c",
     "right of the equality": "target.c = CONCAT(item.a, item.n & 3)",
-    "concats of one argument in each other": "item.a || CONCAT(CONCAT(item.n & 3)) = target.c",
+    "beside a concat of one argument": "CONCAT(item.a, item.n & 3, CONCAT(item.m & 0))"
+    " = CONCAT(target.c, '0')",
     "beside a function written as an operator": "CONCAT(item.a, item.n & 3,"
-    " REGEXP_LIKE(item.a, 'A')) = CONCAT(target.c, REGEXP_LIKE(item.a, 'A'))",
+    " REGEXP_LIKE(item.a, 'A')) = CONCAT(target.c, 'true')",
     "number before a concat": "item.n || CONCAT(item.n & 3, item.a) = CONCAT('2', target.c)",
     "in a regular expression": "REGEXP_LIKE(target.c, CONCAT('^', item.a, item.n & 3, '$'))",
     "arithmetic in a concat of one argument": "CONCAT(item.a, item.m - CONCAT(item.n + 1) & 7)"
@@ -62,7 +62,6 @@ OPERAND = {
 FROM_THE_SOURCE = {
     "beside a range",
     "in a regular expression",
-    "beside a function written as an operator",
 }
 # a bitwise operator stands after a text join: a text has no bitwise value, so the engine
 # refuses the join, as it does the one with the parentheses written
@@ -72,10 +71,6 @@ AFTER = {
     "shift left": ("item.a || item.n << 3 = target.c", "(item.a || item.n) << 3 = target.c"),
     "shift right": ("item.a || item.m >> 1 = target.c", "(item.a || item.m) >> 1 = target.c"),
     "after concat": ("CONCAT(item.a, item.n) & 3 = target.c", "(item.a || item.n) & 3 = target.c"),
-    "concat of one argument": (
-        "CONCAT(item.a || item.n) & 3 = target.c",
-        "(item.a || item.n) & 3 = target.c",
-    ),
     "in a chain": (
         "item.a || item.n & 3 || item.a = target.c",
         "((item.a || item.n) & 3) || item.a = target.c",
@@ -312,6 +307,81 @@ def test_every_other_form_keeps_its_text(engine: tuple[str, Run], case: str, sto
     assert text in probe.sql
     got = _counted(engine, probe)
     assert isinstance(got, str) if counts is None else got == counts
+
+
+TWO_NUMBERS = {
+    "another predicate": (
+        " = target.c AND CONCAT(item.a, CONCAT(item.n, item.m)) <> target.c",
+        '"s"."a" || "s"."n" || "s"."m" <> "t"."c"',
+    ),
+    "another predicate, after ||": (
+        " = target.c AND item.a || CONCAT(item.n, item.m) <> target.c",
+        '"s"."a" || "s"."n" || "s"."m" <> "t"."c"',
+    ),
+    "the other side": (
+        " = SUBSTR(CONCAT(target.c, CONCAT(item.n, item.m)), 1, LENGTH(target.c))",
+        '("t"."c" || "s"."n" || "s"."m"',
+    ),
+    "a function in the same text": (
+        " || SUBSTR(CONCAT(item.a, CONCAT(item.n, item.m)), 1, 0) = target.c",
+        '("s"."a" || "s"."n" || "s"."m"',
+    ),
+}
+
+
+@pytest.mark.parametrize("stored", STORED)
+@pytest.mark.parametrize("operand", ["item.n & 3", "item.n << 3", "item.m >> 1", "item.n ^ 3"])
+@pytest.mark.parametrize("case", TWO_NUMBERS)
+def test_a_text_join_of_its_own_beside_the_form_keeps_its_text(
+    engine: tuple[str, Run], case: str, operand: str, stored: str
+) -> None:
+    """PostgreSQL joins ``a || n || m`` and refuses ``a || (n || m)`` for two numbers."""
+    rest, text = TWO_NUMBERS[case]
+    probes = _probes(f"CONCAT(item.a, {operand}){rest}", stored)
+    assert text in probes[MATCH].sql
+    assert _counted(engine, probes[MATCH]) == ONE
+    fan = _counted(engine, probes[FAN])
+    assert isinstance(fan, dict) and fan["max_fan_out"] == 1
+
+
+@pytest.mark.parametrize("operand", ["item.n << 3", "item.m >> 1"])
+@pytest.mark.parametrize(
+    "join",
+    [
+        "CONCAT(item.a, {}, CONCAT(item.n, item.m)) = CONCAT(target.c, item.n, item.m)",
+        "item.a || CONCAT({}, item.n) = CONCAT(target.c, item.n)",
+    ],
+    ids=["two numbers after it", "first of two numbers"],
+)
+def test_a_shift_that_duckdb_writes_in_parentheses_keeps_the_text(
+    engine: tuple[str, Run], join: str, operand: str
+) -> None:
+    probe = _probes(join.format(operand), "duckdb")[MATCH]
+    assert '"s"."a" || ("s".' in probe.sql and "((" not in probe.sql
+    assert _counted(engine, probe) == ONE
+
+
+@pytest.mark.parametrize("stored", STORED)
+@pytest.mark.parametrize(
+    ("join", "text"),
+    [
+        ("item.a || CONCAT(item.n & 3) = target.c", '"s"."a" || "s"."n" & 3 = "t"."c"'),
+        ("item.a || CONCAT(CONCAT(item.n & 3)) = target.c", '"s"."a" || "s"."n" & 3 = "t"."c"'),
+        ("CONCAT(item.a || item.n) & 3 = target.c", '"s"."a" || "s"."n" & 3 = "t"."c"'),
+    ],
+    ids=["operand", "twice", "before the operator"],
+)
+def test_a_concat_of_one_argument_is_a_function_and_keeps_its_text(
+    stored: str, join: str, text: str
+) -> None:
+    assert text in _probes(join, stored)[MATCH].sql
+
+
+@pytest.mark.parametrize("stored", STORED)
+@pytest.mark.parametrize("operator", ["RLIKE", "~*"])
+def test_an_operator_read_as_a_function_keeps_a_first_argument(stored: str, operator: str) -> None:
+    probe = _probes(f"target.c {operator} CONCAT(item.n & 3, item.a)", stored)[MATCH]
+    assert '"s"."n" & 3 || "s"."a"' in probe.sql
 
 
 @pytest.mark.parametrize(

@@ -17,8 +17,8 @@ mark of the running generator, the record is compared with the probes ``fact pro
 write for the model as it is now, made in memory, and has to stand for each of them; the file may be
 older than the fact. Every other record is compared with the probe file: of a generated file with
 another mark or none, nothing says whether the fact or the generator changed. When the command would
-write another probe under the ID of a generated file that a record cited here, not retracted, names,
-a ``not checked`` line names the file.
+write a probe with another fingerprint under the ID of a generated file that a record cited here,
+not retracted, names, a ``not checked`` line names the file.
 
 It also fails a relationship whose ``evidence`` cites a record, not retracted, of its own
 generated ``join_match`` or ``fan_out`` probe, when ``fact probe generate`` skips its join as

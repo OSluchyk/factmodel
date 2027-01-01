@@ -249,8 +249,8 @@ def generate(
     is among ``entities``; ``known`` holds every entity of the model, to read the joins of a
     layer (``entities`` by default).
 
-    A probe a person wrote is kept, whatever its kind (``by_hand``, the IDs of files that do
-    not begin with the generated header): no document is returned for its ID. A probe of the
+    A probe a person wrote is kept, whatever its kind (``by_hand``, the IDs of files whose
+    first line is not the generated header): no document is returned for its ID. A probe of the
     model (``existing``) that names the same kind and fact under another ID tests that fact,
     and no second probe is returned for it; a rollup probe names its hierarchy and not its
     measure, so it is matched by ID only. What is not returned for these reasons is added to
@@ -547,9 +547,9 @@ def written_before(
     existing: Mapping[str, Probe],
     generated: Container[str],
 ) -> list[Old]:
-    """The generated probes of the model (``generated``, the IDs of the files that begin with
-    the generated header) that test nothing ``generate`` tests now, sorted by ID: the query of
-    each is the one of a fact as it was (#237).
+    """The generated probes of the model (``generated``, the IDs of the files whose first
+    line is the generated header) that test nothing ``generate`` tests now, sorted by ID: the
+    query of each is the one of a fact as it was (#237).
 
     A probe is matched as in ``generate``: by kind and fact, a rollup by its ID. ``entities``
     and ``layers`` are those of the whole model, because a part of them does not show every fact

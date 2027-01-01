@@ -66,11 +66,6 @@ RANGES: dict[str, tuple[str, Any]] = {
         f"{_select('item.i IN (2) = item.j IN (5)')} GROUP BY item.i IN (2) = (item.j IN (5))",
         1,
     ),
-    "beside one of another table in order by": (
-        f"SELECT item.flag = item.j IN (5) AS v FROM {ROW} CROSS JOIN (SELECT 1 AS flag, 2 AS j)"
-        " AS q ORDER BY q.flag = q.j IN (5)",
-        1,
-    ),
     "a query inside has it in another form": (
         f"{_select('item.flag = item.j IN (5)')}"
         " WHERE EXISTS (SELECT 1 WHERE item.flag = item.j IN (5) OR TRUE)",
@@ -114,6 +109,7 @@ CONTROLS: dict[str, tuple[str, Any]] = {
     "like =": (_select("item.t LIKE '7' = item.flag"), 1),
     "sum in": (_select("item.i + item.k IN (3)"), 1),
     "text join like": (_select("item.s || item.t LIKE 'abc7'"), 1),
+    "text and number join like": (_select("item.s || item.i LIKE 'abc%'"), 1),
     "range part alone": (_select("item.j BETWEEN 0 AND 9"), 1),
     "range parts beside and": (
         f"SELECT COUNT(*) FROM {ROW} WHERE item.i = 2 AND item.t LIKE '7' AND item.j IN (5)",
@@ -310,6 +306,16 @@ TWO = f"({B}) AS r"
         ),
         (f"SELECT COUNT(*) FILTER (WHERE {A}) FROM {TWO} WHERE {A}", [(1,)]),
         (f"SELECT COUNT(*) FROM (SELECT 1 AS o) AS o JOIN {TWO} ON {A} WHERE {A}", [(1,)]),
+        (
+            f"SELECT {A} AS v FROM {TWO} JOIN ({B}) AS q ON r.a = q.a AND r.b = q.b"
+            " ORDER BY q.a = q.b IN (1) LIMIT 1",
+            [(0,)],
+        ),
+        (
+            f"SELECT COUNT(*) FROM {TWO} JOIN ({B}) AS q"
+            f" ON r.a = q.a AND r.b = q.b AND q.a = q.b IN (1) WHERE {A}",
+            [(1,)],
+        ),
         (f"SELECT {A} AS v FROM {TWO} WHERE {A} OR FALSE", [(1,)]),
         (f"SELECT {A} OR FALSE AS v FROM {TWO} WHERE {A}", [(1,)]),
         (f"SELECT SUM(CASE WHEN {A} THEN r.b * 0 + 3 ELSE 0 END) FROM {TWO} WHERE {A}", [(3,)]),

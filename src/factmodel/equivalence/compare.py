@@ -331,7 +331,7 @@ def _compared_ranges(node: exp.Expr) -> list[exp.Expr]:
 def _comparison_in(whole: exp.Expr) -> exp.Expr:
     """The comparison in a select item or a condition that is NOT, AND with a comparison of leaves,
     a CASE with one WHEN and leaves as its two results, a SUM of such a CASE, or a COALESCE with one
-    leaf after it. Anything else is given back as it is."""
+    leaf after it. Anything else is given back whole."""
     whole = whole.unnest()
     inner: exp.Expr = whole
     if isinstance(whole, exp.Not):
@@ -355,24 +355,19 @@ def _comparison_in(whole: exp.Expr) -> exp.Expr:
     return inner.unnest()
 
 
-def _is_same(one: exp.Expr, other: exp.Expr) -> bool:
-    """Whether two comparisons are equal apart from parentheses and the case of column names. A
-    column with no table is the same as one of its name with a table."""
-    texts, tables = [], []
-    for comparison in (one.copy(), other.copy()):
-        for paren in list(comparison.find_all(exp.Paren)):
-            paren.replace(paren.this)
-        columns = list(comparison.find_all(exp.Column))
-        tables.append([column.table.lower() for column in columns])
-        for column in columns:
-            column.replace(exp.column(column.name.lower()))
-        texts.append(comparison.sql())
-    return texts[0] == texts[1] and all(
-        not a or not b or a == b for a, b in zip(*tables, strict=True)
-    )
+def _without_tables(comparison: exp.Expr) -> str:
+    """The comparison as text, with no parentheses and no table names, to find it a second time.
+    One column can stand with its table and without, and joined tables can share its values, so
+    columns of one name count as one here."""
+    comparison = comparison.copy()
+    for paren in list(comparison.find_all(exp.Paren)):
+        paren.replace(paren.this)
+    for column in list(comparison.find_all(exp.Column)):
+        column.replace(exp.column(column.name.lower()))
+    return comparison.sql()
 
 
-def _kept_elsewhere(select: exp.Select, changed: list[exp.Expr]) -> list[exp.Expr]:
+def _kept_elsewhere(select: exp.Select, changed: list[exp.Expr]) -> set[str]:
     """The comparisons that SQLite reads in another order and that stand in a place of the query
     that does not change, or in the ORDER BY of the UNION, INTERSECT or EXCEPT it is a side of."""
     found = [
@@ -385,12 +380,12 @@ def _kept_elsewhere(select: exp.Select, changed: list[exp.Expr]) -> list[exp.Exp
         order = outer.args.get("order")
         found.extend(order.find_all(*COMPARISONS) if order else [])
         outer = outer.parent
-    return [
-        comparison
+    return {
+        _without_tables(comparison)
         for comparison in found
         if not any(comparison is one for one in changed)
         and any(not isinstance(side, exp.Paren) for side in _compared_ranges(comparison))
-    ]
+    }
 
 
 def _parenthesise_compared_ranges(tree: exp.Expr) -> None:
@@ -410,9 +405,9 @@ def _parenthesise_compared_ranges(tree: exp.Expr) -> None:
         if where:
             wholes.append(where.this)
         changed = [one for one in map(_comparison_in, wholes) if _compared_ranges(one)]
-        kept = _kept_elsewhere(select, changed) if changed else []
+        kept = _kept_elsewhere(select, changed) if changed else set()
         for comparison in changed:
-            if not any(_is_same(comparison, one) for one in kept):
+            if _without_tables(comparison) not in kept:
                 for operand in _compared_ranges(comparison):
                     _parenthesise(operand)
 

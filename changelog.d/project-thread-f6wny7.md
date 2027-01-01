@@ -9,6 +9,6 @@
   - It is a `CASE` with the comparison as its one `WHEN` and a plain operand as each of its two results, or a `SUM` of such a `CASE`.
   - It is a `COALESCE` of the comparison and one plain operand after it.
 
-  Other forms and other clauses keep their text. A comparison also keeps its text when the same `SELECT`, or the `ORDER BY` of its `UNION`, has it with the same column names in such a place, so that SQLite reads both in one way.
+  Other forms, and clauses such as `GROUP BY`, `HAVING`, `ORDER BY` and `JOIN ... ON`, keep their text. When one of these in the same `SELECT`, or the `ORDER BY` of its `UNION`, has the same comparison, with the same column names, the comparison keeps its text in the whole `SELECT`, so that SQLite reads both in one way.
 
-  What changes for a model that exists: on SQLite a layer or reference expression of these forms can have another value than before, so an accepted run that held such an item on SQLite can change its outcome. An item that passed can also fail, when only one of its two queries, or only one of the queries inside them, has the comparison in one of these forms.
+  What changes for a model that exists: on SQLite a layer or reference expression of these forms can have another value than before, so an accepted run that held such an item on SQLite can change its outcome. An item that passed can also fail when one comparison, or its opposite, stands in two places and the text changes in only one of them: in one of the two queries of the item, in one query inside another, or in another spelling.

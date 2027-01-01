@@ -65,11 +65,12 @@ Every question ends with the output columns of the reference, in order ("Return 
 
 ## How an answer is judged
 
-The SQL of an answer runs on the source, and its rows are compared with the rows of the reference by the comparison `fact equivalence run` uses for `same_rows`: the same rows, in any order, duplicates counted.
+The bench compares the rows returned by that run of the answer with the reference using the same `same_rows` comparison as `fact equivalence run`. Equal rows in any order, counting duplicates, give a `pass`. Different rows give a `fail`. This applies even to values such as a query ID that may change between runs.
 
-- For a single read-only statement on SQLite or DuckDB, the bench replaces each ordinary line or block comment that sqlglot finds in the source dialect with one space, even inside `GROUP BY` or after the final `;` (except in answers with a `/*!` block or a `/*+` hint before the end of the query).
-- An answer that is not one statement that only reads (anything but one `SELECT`, with or without `WITH`) is never run.
-- An answer that is not run, or that the engine refuses, is an `error`, not a wrong answer.
+- The text must parse as one query (`SELECT`, with or without `WITH`) with no statement that writes.
+- On SQLite and DuckDB, the text check treats each ordinary line or block comment that sqlglot reads in the source dialect as one space, even inside `GROUP BY` or after the last `;`. A `/*!` block after that `;` is refused. A `/*!` block or `/*+` hint within the query keeps the original parsing rules.
+- A query that becomes executable only after removing comments runs with write protection on the source. This includes a comment that SQLAlchemy would read as a request for a parameter.
+- An answer that fails the text check, lacks the required protection or is refused by the engine gets an `error`.
 - A corpus item is not scored, and the report says why, when its reference repeats rows, may drop rows or misses the join that picks the rows of an entity (D-029, D-034, D-062), when its reference read no row (any query that also reads none would pass), and when its mode is `same_count`. A `same_predicate` item is scored by its rows.
 
 Each item gets a verdict per model and arm from its runs:
@@ -113,5 +114,5 @@ Exit code: 0 when every answer was judged; 1 when some answer could not be judge
 - **That the references are right.** A pass says the answer returns the rows of the reference on this data. Probes and the review of the corpus speak for the references.
 - **That a model is better in general.** A result holds for the models, the questions, the corpus and the rows of this run. With a few dozen items, a difference of one or two items is not a finding.
 - **That a passing item tests a reading.** On seeded rows a wrong reading can return the right rows (a row count equals a sum of quantities when every quantity is 1). The report lists the items every cell answered alike; look at them before you trust a high score.
-- **That an answer is safe to run anywhere.** The bench checks the text for a single query. When it removes ordinary comments from a DuckDB answer, it also runs that query in a read-only transaction, since a view can advance a sequence. DuckDB can refuse even a sequence call in a branch that never runs. The command sets no time limit and no row limit for a query, and it does not open the file read-only: on DuckDB a query can read other files of the machine (`read_csv`, `read_text`). Run it on a local copy, with a model you trust with that.
-- **A colon before a name.** After the bench removes ordinary comments, SQLAlchemy can still read `:name` as a parameter, even inside a string (`SELECT ':x'`), so the answer is an `error`.
+- **That an answer is safe to run anywhere.** A text check cannot tell what a function or view does. Only queries that need comment removal get the extra protection of a read-only transaction on DuckDB or query-only mode on SQLite. DuckDB can refuse even a sequence call in a branch that never runs. Answers that already ran keep their execution context, where a DuckDB view can advance a sequence. The bench sets no time or row limit, and DuckDB can read other files on the machine (`read_csv`, `read_text`). Run it on a local copy with a model you trust.
+- **A colon before a name.** SQLAlchemy can still read `:name` as a parameter inside a string (`SELECT ':x'`), so the answer is an `error`.

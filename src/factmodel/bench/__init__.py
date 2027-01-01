@@ -166,18 +166,37 @@ def reads_only(sql: str, dialect: str) -> bool:
     return _read_query(sql, dialect) is not None
 
 
-def _read_query(sql: str, dialect: str) -> str | None:
-    """Check the text we run. SQLAlchemy can read a parameter name even in a comment."""
+def _one_query(sql: str, dialect: str) -> exp.Query | None:
     try:
-        if dialect in ("sqlite", "duckdb"):
-            sql = uncommented(sql, dialect=dialect)
         trees = sqlglot.parse(sql, dialect=dialect)
     except Exception:  # text sqlglot cannot parse
         return None
     if len(trees) != 1 or not isinstance(trees[0], exp.Query):
         return None
     changes = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Drop, exp.Command)
-    return None if any(trees[0].find_all(*changes)) else sql
+    return None if any(trees[0].find_all(*changes)) else trees[0]
+
+
+def _read_query(sql: str, dialect: str) -> str | None:
+    """Read ordinary comments as spaces, using the source's rules for where they end."""
+    try:
+        query = uncommented(sql, dialect=dialect) if dialect in ("sqlite", "duckdb") else sql
+    except Exception:  # no reliable token boundaries
+        return None
+    tree = _one_query(query, dialect)
+    if tree is None:
+        return None
+    # A SELECT can name a write target, even inside another query. A CTE body
+    # can also be a statement. Do not admit either by removing a comment.
+    writes = (
+        exp.Into, exp.Copy, exp.Alter, exp.TruncateTable, exp.LoadData, exp.Refresh,
+        exp.Attach, exp.Detach, exp.Pragma, exp.Analyze, exp.Comment, exp.Grant, exp.Revoke,
+        exp.Install, exp.Cache, exp.Uncache, exp.Kill, exp.Set, exp.Use, exp.Execute,
+        exp.Transaction, exp.Commit, exp.Rollback,
+    )  # fmt: skip
+    if query != sql and tree.find(*writes):
+        return None
+    return query
 
 
 def consumer_source(root: Path, s: harness.Setup, dialect: str) -> Source:
@@ -325,9 +344,11 @@ def judge(sql: str | None, reference: list[tuple[Any, ...]], url: str, dialect: 
     engine refuses)."""
     if sql is None or (query := _read_query(sql, dialect)) is None:
         return "error"
-    # A DuckDB SELECT can advance a sequence through a view. The text alone cannot
-    # tell us that. Let the engine prevent writes when we remove comments.
-    rows = harness._fetch(url, query, duckdb_read_only=dialect == "duckdb" and query != sql)
+    if query == sql:
+        rows = harness._fetch(url, sql)
+    else:
+        original = sql if _one_query(sql, dialect) is not None else None
+        rows = harness._fetch_answer(url, query, original)
     if rows is None:
         return "error"
     return "pass" if compare.same_rows(rows, reference) else "fail"

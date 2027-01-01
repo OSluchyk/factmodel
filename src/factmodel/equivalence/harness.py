@@ -456,9 +456,7 @@ def _compile(fn: Compile, item: CorpusItem, layer: Layer) -> str | None:
     return sql if isinstance(sql, str) and sql.strip() else None
 
 
-def _ask(
-    url: str, sql: str, *, duckdb_read_only: bool = False
-) -> tuple[list[tuple[Any, ...]] | None, str | None]:
+def _ask(url: str, sql: str) -> tuple[list[tuple[Any, ...]] | None, str | None]:
     """The rows of a query, or None and the cause of the failure (``causes.cause``)."""
     try:
         from sqlalchemy import text
@@ -468,11 +466,6 @@ def _ask(
         return None, causes.cause(error)
     try:
         with engine.connect() as conn:
-            if duckdb_read_only:
-                # The DuckDB driver starts a transaction on the first call. Replace
-                # that empty transaction before sending the answer to the engine.
-                conn.exec_driver_sql("ROLLBACK")
-                conn.exec_driver_sql("BEGIN TRANSACTION READ ONLY")
             return [tuple(row) for row in conn.execute(text(sql)).fetchall()], None
     except Exception as error:  # the error text may quote data; never keep it
         return None, causes.cause(error)
@@ -480,8 +473,56 @@ def _ask(
         engine.dispose()
 
 
-def _fetch(url: str, sql: str, *, duckdb_read_only: bool = False) -> list[tuple[Any, ...]] | None:
-    return _ask(url, sql, duckdb_read_only=duckdb_read_only)[0]
+def _fetch(url: str, sql: str) -> list[tuple[Any, ...]] | None:
+    return _ask(url, sql)[0]
+
+
+def _duckdb_select(conn: Any, sql: str) -> bool:
+    """Ask the driver to parse, without running anything or opening another connection."""
+    try:
+        statements = conn.connection.driver_connection.extract_statements(sql)
+        return len(statements) == 1 and statements[0].type.name == "SELECT"
+    except Exception:
+        return False
+
+
+def _fetch_answer(url: str, sql: str, original: str | None) -> list[tuple[Any, ...]] | None:
+    """Fetch a bench answer with comments removed. If the original passed the text check
+    and can still run, preserve its execution context. Otherwise require read-only access."""
+    try:
+        from sqlalchemy import text
+
+        engine = engine_of(url)
+    except Exception:
+        return None
+    try:
+        with engine.connect() as conn:
+            duckdb = conn.dialect.name == "duckdb"
+            if not duckdb and conn.dialect.name != "sqlite":
+                return None
+            if original is not None:
+                # SQLAlchemy reads a parameter even inside a comment. DuckDB itself
+                # can reject a comment touching an operator such as a cast.
+                compiled = text(original).compile(dialect=conn.dialect)
+                if not compiled.params and (not duckdb or _duckdb_select(conn, str(compiled))):
+                    return [tuple(row) for row in conn.execute(text(original)).fetchall()]
+            if duckdb:
+                # Replace the driver's empty transaction. A view can advance a sequence,
+                # and rolling back after a write would not undo that change.
+                conn.exec_driver_sql("ROLLBACK")
+                conn.exec_driver_sql("BEGIN TRANSACTION READ ONLY")
+                compiled = text(sql).compile(dialect=conn.dialect)
+                if compiled.params or not _duckdb_select(conn, str(compiled)):
+                    return None
+            else:
+                conn.exec_driver_sql("PRAGMA query_only = ON")
+                if conn.exec_driver_sql("PRAGMA query_only").scalar() != 1:
+                    return None
+            return [tuple(row) for row in conn.execute(text(sql)).fetchall()]
+    except Exception:  # protection unavailable or the engine refused the answer
+        return None
+    finally:
+        engine.dispose()
 
 
 def run(

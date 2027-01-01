@@ -11,6 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import duckdb
+import duckdb_engine
 import pytest
 from click.testing import Result
 from typer.testing import CliRunner
@@ -171,6 +172,9 @@ def test_an_answer_with_a_comment_gets_the_same_score(answers: tuple[str, str]) 
         query.replace("GROUP BY", "GROUP /* c */ BY"),
     ):
         assert bench.judge(sql, rows, url, dialect) == "pass"
+    assert bench.reads_only("SELECT 1 -- :note:", dialect)
+    assert bench.judge("SELECT 1 -- :note:", [(1,)], url, dialect) == "pass"
+    assert bench.judge("SELECT ':x'; -- note", [(":x",)], url, dialect) == "error"
     tail = "-- c\rSELECT 2" if dialect == "sqlite" else "/* /* */ SELECT 2; -- */"
     for sql in ("SELECT 1 -- :note", "SELECT 1 /* note :ex */", "SELECT 1; " + tail):
         assert bench.judge(sql, [(1,)], url, dialect) == "pass"
@@ -186,7 +190,13 @@ def test_a_comment_allows_no_second_statement_or_write(
     assert rows
     calls = []
     monkeypatch.setattr(harness, "_fetch", lambda url, sql, **kwargs: calls.append(sql))
+    engine_of = harness.engine_of
+    monkeypatch.setattr(harness, "engine_of", lambda url: calls.append(url))
     for sql in (
+        "SELECT 1 INTO newtable; -- note",
+        "WITH x AS (PRAGMA user_version=2) SELECT 1; -- note",
+        "WITH x AS (CACHE TABLE Invoice) SELECT 1; -- note",
+        "WITH q AS (SELECT 1 INTO newtable) SELECT * FROM q; -- note",
         "SELECT 1; -- c\nDELETE FROM Invoice",
         "SELECT 1; /* c */ DELETE FROM Invoice",
         "SELECT 1; /* c */ SELECT 2",
@@ -202,7 +212,10 @@ def test_a_comment_allows_no_second_statement_or_write(
         assert not bench.reads_only(sql, dialect)
         assert bench.judge(sql, [(1,)], url, dialect) == "error"
         assert not calls
+    monkeypatch.setattr(harness, "engine_of", engine_of)
     assert fetch(url, "SELECT * FROM Invoice") == rows
+    assert fetch(url, "SELECT * FROM newtable") is None
+    assert bench.reads_only("SELECT 1 INTO newtable", dialect)
 
 
 def test_a_comment_changes_no_literal_or_statement_count(answers: tuple[str, str]) -> None:
@@ -257,43 +270,121 @@ def test_a_comment_after_fetch_with_an_alias_named_begin(tmp_path: Path) -> None
         assert bench.judge(sql + tail, [(1,)], url, "duckdb") == "pass"
 
 
-def test_duckdb_checks_writes_behind_a_name_when_a_comment_is_removed(tmp_path: Path) -> None:
-    path = tmp_path / "sequence.duckdb"
-    conditional = "SELECT CASE WHEN FALSE THEN nextval('seq') ELSE 1 END"
+STATE = "SELECT last_value FROM duckdb_sequences() WHERE sequence_name='seq'"
+
+
+def _sequence(path: Path, *, macro: bool = False) -> str:
     with duckdb.connect(str(path)) as conn:
         conn.execute("CREATE SEQUENCE seq")
-        conn.execute("CREATE VIEW line_numbers AS SELECT nextval('seq') AS n")
-        conn.execute("CREATE SCHEMA util")
-        conn.execute("CREATE MACRO util.nextval(i) AS i + 1")
-        # DuckDB requires write permission even for an unreachable sequence call.
-        conn.execute("BEGIN TRANSACTION READ ONLY")
-        with pytest.raises(duckdb.TransactionException, match="read-only"):
-            conn.execute(conditional)
-        conn.execute("ROLLBACK")
-    url = f"duckdb:///{path}"
-    state = "SELECT last_value FROM duckdb_sequences() WHERE sequence_name='seq'"
-    # Keep the file open so a change to the sequence stays visible between queries.
+        if macro:
+            conn.execute("CREATE MACRO nextval(s) AS 1")
+        conn.execute("CREATE VIEW v AS SELECT nextval('seq') AS n")
+        conn.commit()
+    return f"duckdb:///{path}"
+
+
+def test_a_sequence_change_is_visible_while_the_file_stays_open(tmp_path: Path) -> None:
+    url = _sequence(tmp_path / "control.duckdb")
+    engine = harness.engine_of(url)
+    try:
+        with engine.connect() as observer:
+            assert harness._fetch(url, STATE) == [(None,)]
+            driver = observer.connection.driver_connection
+            assert driver.execute("SELECT nextval('seq')").fetchall() == [(1,)]
+            assert harness._fetch(url, STATE) == [(1,)]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("macro", [False, True])
+def test_duckdb_checks_writes_behind_a_name_when_a_comment_is_removed(
+    tmp_path: Path, macro: bool
+) -> None:
+    url = _sequence(tmp_path / "sequence.duckdb", macro=macro)
+    conditional = "SELECT CASE WHEN FALSE THEN nextval('seq') ELSE 1 END"
+
+    def check(sql: str, value: int, expected: str) -> None:
+        assert bench.reads_only(sql, "duckdb")
+        assert harness._fetch(url, STATE) == [(None,)]
+        assert bench.judge(sql, [(value,)], url, "duckdb") == expected
+        assert harness._fetch(url, STATE) == [(None,)]
+
     engine = harness.engine_of(url)
     try:
         with engine.connect():
             for sql in (
-                conditional + "; -- note",
                 "SELECT nextval('seq'); -- note",
-                """SELECT main."NeXtVaL"('seq'); /* note */""",
-                "WITH q AS (SELECT setval('seq', 9)) SELECT * FROM q; -- note",
-                "SELECT * FROM line_numbers; -- note",
-                "SELECT * FROM query('SELECT nextval(''seq'')'); -- note",
+                "SELECT * FROM v; -- note",
+                "SELECT nextval('seq') -- :note",
+                "SELECT nextval('seq') /* :param */",
+                "SELECT nextval('seq') ORDER /* note */ BY 1",
+                "SELECT nextval('seq')::/* cast */INTEGER",
             ):
-                assert bench.judge(sql, [(1,)], url, "duckdb") == "error"
-                assert harness._fetch(url, state) == [(None,)]
-            for sql in (
-                "SELECT util.nextval(0) -- note",
-                "SELECT CASE WHEN FALSE THEN util.nextval(2) ELSE 1 END; -- note",
-            ):
-                assert bench.reads_only(sql, "duckdb")
-                assert bench.judge(sql, [(1,)], url, "duckdb") == "pass"
+                check(sql, 1, "pass" if macro else "error")
+                check(sql, 2, "fail" if macro else "error")
+            check(conditional + "; -- note", 1, "pass" if macro else "error")
+            check(conditional + " -- note", 1, "pass")
+            check(conditional + " -- :note:", 1, "pass")
+            if not macro:
+                check("SELECT setval('seq', 9); -- note", 1, "error")
+                check("WITH q AS (SELECT setval('seq',9)) SELECT * FROM q; -- note", 1, "error")
+                check("""SELECT main."NeXtVaL"('seq'); /* note */""", 1, "error")
+                check("SELECT * FROM query('SELECT nextval(''seq'')'); -- note", 1, "error")
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("query", ["SELECT current_query_id()", "SELECT current_transaction_id()"])
+def test_duckdb_scores_the_row_of_this_execution(
+    tmp_path: Path, query: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = f"duckdb:///{tmp_path / 'ids.duckdb'}"
+    reference = harness._fetch(url, query)
+    assert reference
+    for tail in (" -- note", "  ", " -- :note:"):
+        assert bench.judge(query + tail, reference, url, "duckdb") == "pass"
+
+    fetched = []
+
+    def fetchall(cursor):
+        # The wrapper delegates fetchall to its native DuckDB connection.
+        rows = cursor.__getattr__("fetchall")()
+        fetched.append(rows)
+        return rows
+
+    monkeypatch.setattr(duckdb_engine.CursorWrapper, "fetchall", fetchall, raising=False)
+    sql = query + "; -- note"
+    assert bench.reads_only(sql, "duckdb")
+    verdict = bench.judge(sql, reference, url, "duckdb")
+    assert len(fetched) == 1 and len(fetched[0]) == 1
+    assert verdict == ("pass" if compare.same_rows(fetched[0], reference) else "fail")
+
+
+def test_a_read_only_transaction_is_required_for_a_new_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = f"duckdb:///{tmp_path / 'refused.duckdb'}"
+    execute = duckdb_engine.CursorWrapper.execute
+    attempts = []
+
+    def refuse(cursor, statement, *args, **kwargs):
+        if statement == "BEGIN TRANSACTION READ ONLY":
+            attempts.append(statement)
+            raise RuntimeError("read-only transaction unavailable")
+        if "12345" in statement:
+            attempts.append(statement)
+        return execute(cursor, statement, *args, **kwargs)
+
+    monkeypatch.setattr(duckdb_engine.CursorWrapper, "execute", refuse)
+    assert bench.judge("SELECT 12345; -- note", [(12345,)], url, "duckdb") == "error"
+    assert attempts == ["BEGIN TRANSACTION READ ONLY"]
+
+
+def test_duckdb_allows_a_log_or_session_change(tmp_path: Path) -> None:
+    url = f"duckdb:///{tmp_path / 'session.duckdb'}"
+    for sql in ("SELECT write_log('test_note'); -- note", "SELECT setseed(0.25); -- note"):
+        assert bench.reads_only(sql, "duckdb")
+        assert bench.judge(sql, [(None,)], url, "duckdb") == "pass"
 
 
 def test_the_bench_keeps_the_original_reading_on_other_engines() -> None:

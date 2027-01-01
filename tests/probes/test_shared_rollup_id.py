@@ -401,3 +401,70 @@ def test_rollups_that_get_no_probe_are_compared_by_their_texts(
     _generate(root)
     assert path.is_file()
     assert _counts(root) == dict.fromkeys(layers, counts)
+
+
+def _item(root: Path, layer: str, grain: list[str] | None = None, **rollup: str) -> None:
+    """Change the one measure of a layer: its grain fields, or keys of its rollup."""
+    path = root / "semantic" / layer / "layer.yaml"
+    measures = yaml.safe_load(path.read_text())["measures"]
+    measures[0]["grain"]["fields"] = grain or measures[0]["grain"]["fields"]
+    measures[0]["rollups"][0] |= rollup
+    _edit(path, measures=measures)
+
+
+def _suppressed(root: Path, layer: str, predicate: str) -> None:
+    path = root / "semantic" / layer / "layer.yaml"
+    concept = {"id": "hidden", "meaning": "A hidden row.", "predicate": predicate}
+    concepts = yaml.safe_load(path.read_text())["concepts"]
+    _edit(path, concepts=[*concepts, concept])
+
+
+@pytest.mark.parametrize("join", [GOOD, TWO_FIELDS], ids=["a probe", "no probe"])
+@pytest.mark.parametrize("part", ["field", "suppressed", "grain"])
+def test_each_part_of_a_rollup_makes_it_another_one(tmp_path: Path, join: str, part: str) -> None:
+    layers: dict[str, Measures] = {
+        "employment": [("jobs", PLAIN, S)],
+        "employment2": [("jobs", PLAIN, S)],
+    }
+    root = _model(tmp_path, {"in-state": join}, layers)
+    _suppressed(root, "employment2", "employment.employment = 0")
+    assert not [x for x in _generate(root) if f"ID {JOBS}" in x]
+    if part == "grain":
+        _item(root, "employment2", ["year", "area_code"])
+    else:
+        _item(root, "employment2", **{part: "year" if part == "field" else "hidden"})
+    out = _generate(root)
+    assert len([x for x in out if x.startswith("  skipped ") and f"ID {JOBS}" in x]) == 2
+    assert _rollups(root) == set()
+
+
+def test_with_source_the_entities_of_another_source_are_read_too(tmp_path: Path) -> None:
+    """Both rollups are written alike, and the concept they name is another one in each layer."""
+    layers: dict[str, Measures] = {
+        "employment": [("jobs", PLAIN, S)],
+        "employment2": [("jobs", PLAIN, S)],
+        "other": [("jobs_other", PLAIN, S)],
+    }
+    root = _model(tmp_path, ONE, layers)
+    _second_source(root)
+    for layer, predicate in (("employment", "= 0"), ("employment2", "= 1")):
+        _suppressed(root, layer, f"employment.employment {predicate}")
+        _item(root, layer, suppressed="hidden")
+        path = root / "semantic" / layer / "layer.yaml"
+        entities = yaml.safe_load(path.read_text())["entities"]
+        _edit(path, entities=[*entities, {"entity": "staff", "current_row_rule": None}])
+    out = _cli("probe", "generate", "--root", str(root), "--source", "other-db").splitlines()
+    assert [x for x in out if f"ID {JOBS}" in x] == [
+        _skipped(S, JOBS, _named("jobs"), f"{SECOND} over {S}"),
+        _skipped(S, JOBS, SECOND, f"{_named('jobs')} over {S}"),
+    ]
+
+
+def test_a_reason_that_names_no_shared_id_is_said_as_before(tmp_path: Path) -> None:
+    """Two measures over a hierarchy that is not there: one line for each, as on any model."""
+    gone = "areas.gone"
+    root = _model(tmp_path, ONE, {"employment": [("jobs", PLAIN, S)]})
+    _measures(root, "employment", [("jobs", PLAIN, gone), ("people", PLAIN, gone)])
+    out = _cli("probe", "generate", "--root", str(root)).splitlines()
+    line = f"  skipped {gone}: the rollup's entity, hierarchy or dialect is unknown"
+    assert [x for x in out if x.startswith("  skipped ")] == [line, line]

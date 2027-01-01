@@ -163,14 +163,21 @@ def prompt(context: str, question: str, reference: str, dialect: str) -> str:
 
 def reads_only(sql: str, dialect: str) -> bool:
     """Whether the text is one query that changes nothing: the only SQL the bench runs."""
+    return _read_query(sql, dialect) is not None
+
+
+def _read_query(sql: str, dialect: str) -> str | None:
+    """Check the very text we run: even a parameter name in a comment can reach the driver."""
     try:
+        if dialect in ("sqlite", "duckdb"):
+            sql = uncommented(sql, dialect=dialect)
         trees = sqlglot.parse(sql, dialect=dialect)
     except Exception:  # text sqlglot cannot parse
-        return False
+        return None
     if len(trees) != 1 or not isinstance(trees[0], exp.Query):
-        return False
+        return None
     changes = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Drop, exp.Command)
-    return not any(trees[0].find_all(*changes))
+    return None if any(trees[0].find_all(*changes)) else sql
 
 
 def consumer_source(root: Path, s: harness.Setup, dialect: str) -> Source:
@@ -316,9 +323,9 @@ def judge(sql: str | None, reference: list[tuple[Any, ...]], url: str, dialect: 
     """One answer against the rows of its reference: ``pass``, ``fail``, or ``error`` when
     there is no answer to compare (no SQL, SQL that is not one read-only query, a query the
     engine refuses)."""
-    if sql is None or not reads_only(sql, dialect):
+    if sql is None or (query := _read_query(sql, dialect)) is None:
         return "error"
-    rows = harness._fetch(url, sql)
+    rows = harness._fetch(url, query)
     if rows is None:
         return "error"
     return "pass" if compare.same_rows(rows, reference) else "fail"

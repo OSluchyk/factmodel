@@ -10,6 +10,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
+import duckdb
 import pytest
 from click.testing import Result
 from typer.testing import CliRunner
@@ -125,6 +126,133 @@ def test_text_that_is_not_one_query_is_never_run(db: Path) -> None:
     assert bench.reads_only("WITH x AS (SELECT 1 AS n) SELECT n FROM x", "sqlite")
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM Invoice").fetchone()[0] > 0
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "duckdb"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1; -- c",
+        "SELECT 1; /* c */",
+        "SELECT 1;\n-- c\n/* d */\n",
+        "SELECT 1; --",
+        "SELECT 1; /**/",
+        "SELECT 1; /* it's; DROP TABLE a */",
+        "SELECT 1; /*+ hint */",
+        "SELECT x FROM a GROUP /* c */ BY x",
+        "SELECT x FROM a GROUP -- c\nBY x",
+        "SELECT x FROM a ORDER /* c */ BY x",
+        "SELECT x, COUNT(*) OVER (PARTITION /* c */ BY x) FROM a",
+        "WITH q AS (SELECT 1 AS n) SELECT n FROM q ORDER /* c */ BY n; -- c",
+    ],
+)
+def test_a_comment_in_one_query_is_allowed(sql: str, dialect: str) -> None:
+    assert bench.reads_only(sql, dialect)
+
+
+@pytest.fixture(params=["sqlite", "duckdb"])
+def answers(request: pytest.FixtureRequest, db: Path, tmp_path: Path) -> tuple[str, str]:
+    if request.param == "sqlite":
+        return "sqlite", f"sqlite:///{shutil.copy(db, tmp_path)}"
+    path = tmp_path / "answers.duckdb"
+    with duckdb.connect(str(path)) as conn:
+        conn.execute("CREATE TABLE Invoice AS SELECT 1 AS CustomerId")
+    return "duckdb", f"duckdb:///{path}"
+
+
+def test_an_answer_with_a_comment_gets_the_same_score(answers: tuple[str, str]) -> None:
+    dialect, url = answers
+    query = "SELECT CustomerId FROM Invoice GROUP BY CustomerId"
+    rows = harness._fetch(url, query)
+    assert rows
+    for sql in (
+        query + "; -- c",
+        query + "; /* c */",
+        query.replace("GROUP BY", "GROUP /* c */ BY"),
+    ):
+        assert bench.judge(sql, rows, url, dialect) == "pass"
+    tail = "-- c\rSELECT 2" if dialect == "sqlite" else "/* /* */ SELECT 2; -- */"
+    for sql in ("SELECT 1 -- :note", "SELECT 1 /* note :ex */", "SELECT 1; " + tail):
+        assert bench.judge(sql, [(1,)], url, dialect) == "pass"
+        assert bench.judge(sql, [(2,)], url, dialect) == "fail"
+
+
+def test_a_comment_allows_no_second_statement_or_write(
+    answers: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dialect, url = answers
+    fetch = harness._fetch
+    rows = fetch(url, "SELECT * FROM Invoice")
+    assert rows
+    calls = []
+    monkeypatch.setattr(harness, "_fetch", lambda url, sql: calls.append(sql))
+    for sql in (
+        "SELECT 1; -- c\nDELETE FROM Invoice",
+        "SELECT 1; /* c */ DELETE FROM Invoice",
+        "SELECT 1; /* c */ SELECT 2",
+        "SELECT 1 /* c */; DROP TABLE Invoice -- c",
+        "DELETE FROM Invoice -- c",
+        "DELETE FROM Invoice; -- c",
+        "SELECT 1; -- c\n;",
+        "SELECT 1; /*! DELETE FROM Invoice */",
+        "SELECT 1; -- c\rDELETE FROM Invoice"
+        if dialect == "duckdb"
+        else "SELECT 1; /* /* */ DELETE FROM Invoice; -- */",
+    ):
+        assert not bench.reads_only(sql, dialect)
+        assert bench.judge(sql, [(1,)], url, dialect) == "error"
+        assert not calls
+    assert fetch(url, "SELECT * FROM Invoice") == rows
+
+
+def test_a_comment_changes_no_literal_or_statement_count(answers: tuple[str, str]) -> None:
+    dialect, url = answers
+    for sql in (
+        "SELECT 1",
+        "SELECT 1;",
+        "SELECT 1 -- c",
+        "/* c */ SELECT 1;",
+        "SELECT '; -- c' AS s",
+        'SELECT 1 AS "a; -- c"',
+    ):
+        assert bench.reads_only(sql, dialect)
+    assert bench.judge("SELECT '; -- c' AS s", [("; -- c",)], url, dialect) == "pass"
+    for sql in (
+        "SELECT 1; SELECT 2",
+        "SELECT 1;;",
+        ";SELECT 1",
+        "-- c",
+        "/* c */",
+        ";",
+        "",
+        "SELECT 1; /* c",
+        "SELECT 1 /* c",
+    ):
+        assert not bench.reads_only(sql, dialect)
+
+
+def test_a_special_block_is_distinct_from_its_text_in_a_comment(answers: tuple[str, str]) -> None:
+    dialect, url = answers
+    for sql in (
+        "SELECT/**/1; --! a line",
+        "SELECT 1; -- /*! x */",
+        "SELECT 1; /*+ :note */",
+        "SELECT 1 /* x */; -- first\n/* second */",
+        """SELECT 1 AS "a; -- c" /* :ex */""",
+    ):
+        assert bench.judge(sql, [(1,)], url, dialect) == "pass"
+    for sql in (
+        "SELECT 1; -- first\n/*! x */",
+        "SELECT /*+ hint */ 1; -- c",
+        "SELECT /*! special */ 1; -- c",
+    ):
+        assert not bench.reads_only(sql, dialect)
+
+
+def test_the_bench_keeps_the_original_reading_on_other_engines() -> None:
+    assert bench.reads_only("SELECT 1 -- c", "postgres")
+    assert not bench.reads_only("SELECT 1; -- c", "postgres")
+    assert not bench.reads_only("SELECT 1; /*! x */", "mysql")
 
 
 def test_a_reference_that_read_no_row_is_not_scored(db: Path, tmp_path: Path) -> None:

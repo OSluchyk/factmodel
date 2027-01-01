@@ -228,14 +228,15 @@ def discover(root: Path) -> list[Path]:
     """Return every YAML model file under ``root``, sorted, skipping non-model folders."""
     found = []
     for path in root.rglob("*"):
-        if path.suffix not in (".yaml", ".yml") or not path.is_file():
+        if path.suffix not in (".yaml", ".yml"):
             continue
         parts = path.relative_to(root).parts[:-1]
         if any(part.startswith(".") or part in SKIPPED_DIRS for part in parts):
             continue
         if parts[:2] == ("release", "out"):  # a built release, not the model (fact release)
             continue
-        found.append(path)
+        if path.is_file():
+            found.append(path)
     return sorted(found, key=lambda p: p.relative_to(root).as_posix())
 
 

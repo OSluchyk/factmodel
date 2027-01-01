@@ -367,6 +367,7 @@ class SqlAdapter:
                     f"{_named(source)} holds a connection string the database cannot be "
                     "opened with: it could not be reached, or it refused the login or a parameter"
                 )
+            use_views = False
             try:
                 insp = inspect(engine)
                 _keep_uuid_names(engine)
@@ -376,6 +377,10 @@ class SqlAdapter:
                 ]
                 lost: list[tuple[str, list[str]]] = []
             except (SQLAlchemyError, NotImplementedError):
+                use_views = True
+            # Leave the handler first. Otherwise an error in the views keeps the dialect's
+            # error as its context and a traceback can print the connection string.
+            if use_views:
                 try:
                     objects, lost = _standard_objects(engine, enforced)
                 except SQLAlchemyError:  # the error text may quote the address; never keep it

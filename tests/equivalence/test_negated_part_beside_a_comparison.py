@@ -22,6 +22,7 @@ ROW = (
     "(SELECT 'abc' AS s, '7' AS t, 2 AS i, 5 AS j, 1 AS k, TRUE AS flag, FALSE AS off, "
     "CAST(NULL AS INTEGER) AS n) AS item"
 )
+TWO = "(SELECT 5 AS j, FALSE AS off, 1 AS k UNION ALL SELECT 0 AS j, TRUE AS off, 2 AS k) AS item"
 NOT_IN = "item.j NOT IN (0, 1)"
 REFUSED = "refused"
 
@@ -115,19 +116,22 @@ NEGATED: dict[str, tuple[str, Any, Any, Any]] = {
         "result=false",
         "result=false",
     ),
-    "in a where that is grouped": (
-        f"SELECT COUNT(*) FROM {ROW} WHERE {NOT_IN} < item.off OR item.k = 2 "
-        "GROUP BY item.k = 2 UNION ALL SELECT 7",
-        7,
-        7,
-        7,
+    "in a where and beside the part alone": (
+        f"SELECT {NOT_IN} AS v, item.flag = ({NOT_IN}) FROM {ROW} "
+        f"WHERE item.off = ({NOT_IN} < item.off) GROUP BY item.j, item.flag",
+        1,
+        True,
+        True,
     ),
-    "beside the same in another item": (
-        f"SELECT {NOT_IN} < item.off AS v, ({NOT_IN} < item.off) FROM {ROW} ORDER BY v",
+    "beside another column": (
+        f"SELECT {NOT_IN} < item.off AS v, CONCAT('a', item.i NOT IN (0) = item.flag) "
+        f"FROM {ROW} ORDER BY item.i IN (2) = item.flag",
         0,
-        False,
+        REFUSED,
         False,
     ),
+    "in a group by with parentheses": (_again(f"GROUP BY ({NOT_IN}) < item.off"), 0, False, False),
+    "in the name in an order": (_again("GROUP BY v ORDER BY v"), 0, False, False),
     "beside another group": (
         _again("GROUP BY item.j, item.off"),
         0,
@@ -154,8 +158,8 @@ CONTROLS: dict[str, tuple[str, Any, Any, Any]] = {
     "C15 not before =": (_select("NOT item.flag = item.off"), 1, True, True),
     "null": (_select("item.n NOT IN (0, 1) < item.off"), None, None, None),
 }
-# These are not in the list, or the query says them again at a place that is not. They keep the
-# value of before, which is not always right.
+# These are not in the list, or the query also has the part at a place that is not in it. They keep
+# the value of before, which is not always right.
 UNLISTED: dict[str, tuple[str, Any, Any, Any]] = {
     "label of a not": (_select("CONCAT('ok=', item.flag = NOT item.off)"), 0, REFUSED, REFUSED),
     "label of not exists": (
@@ -253,11 +257,37 @@ UNLISTED: dict[str, tuple[str, Any, Any, Any]] = {
         REFUSED,
     ),
     "in the order before a limit": (
-        "SELECT item.j NOT IN (0, 1) < item.off AS v FROM (SELECT 5 AS j, FALSE AS off UNION ALL "
-        "SELECT 0, TRUE) AS item ORDER BY item.j NOT IN (0, 1) < item.off DESC LIMIT 1",
+        f"SELECT {NOT_IN} < item.off AS v FROM {TWO} ORDER BY {NOT_IN} < item.off DESC, item.k "
+        "LIMIT 1",
         1,
         True,
         True,
+    ),
+    "in the window of a first row": (
+        f"SELECT q.v FROM (SELECT {NOT_IN} < item.off AS v, ROW_NUMBER() OVER "
+        f"(ORDER BY {NOT_IN} < item.off DESC, item.k) AS n FROM {TWO}) AS q WHERE q.n = 1",
+        1,
+        True,
+        True,
+    ),
+    "in the order of a query around it": (
+        f"SELECT q.v FROM (SELECT {NOT_IN} < item.off AS v, item.* FROM {TWO}) AS q "
+        "ORDER BY q.j NOT IN (0, 1) < q.off DESC, q.k LIMIT 1",
+        1,
+        True,
+        True,
+    ),
+    "in a distinct on": (
+        f"SELECT DISTINCT ON ({NOT_IN} < item.off) {NOT_IN} < item.off AS v FROM {ROW} GROUP BY 1",
+        1,
+        True,
+        True,
+    ),
+    "in a where beside a group by": (
+        f"SELECT COUNT(*) FROM {ROW} WHERE {NOT_IN} < item.off GROUP BY {NOT_IN} < item.off",
+        1,
+        1,
+        1,
     ),
 }
 ALL = NEGATED | CONTROLS | UNLISTED

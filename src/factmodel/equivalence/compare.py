@@ -357,37 +357,18 @@ def _has_shape(node: Any, shape: Any) -> bool:
     )
 
 
-def _negated(node: exp.Expr) -> set[str]:
-    """Each ``x IN (1)``, ``x BETWEEN a AND b`` and so on in an expression, negated or not, as a
-    text that is the same for two spellings of one: without quotes and case of names, table names
-    and parentheses."""
-    found = set()
-    for part in node.find_all(exp.In, exp.Between, exp.Glob, exp.SimilarTo, exp.RegexpLike):
-        part = part.copy()
-        for name in part.find_all(exp.Identifier):
-            name.replace(exp.to_identifier(name.name.lower(), quoted=False))
-        for column in part.find_all(exp.Column):
-            column.set("table", None)
-            column.set("db", None)
-            column.set("catalog", None)
-        found.add(part.sql().translate(str.maketrans("", "", "()")))
-    return found
+def _subject(part: exp.Expr) -> str:
+    """The name of the column, or the constant, that a part such as ``x IN (1)`` looks at."""
+    return str(part.this.unnest().name).lower()
 
 
-def _said_again(select: exp.Select, listed: list[exp.Expr]) -> set[str]:
-    """What ``_negated`` finds where an engine can hold an item of the select list against another
-    text of the query: in the ORDER BY, also of a UNION around it, and with a GROUP BY in every
-    clause after it and in each item that is not ``listed``."""
-    places = [select.args.get("order")]
-    above = select.parent
-    while isinstance(above, exp.SetOperation | exp.Subquery | exp.Paren):
-        places.append(above.args.get("order"))
-        above = above.parent
-    if group := select.args.get("group"):
-        places += [group, select.args.get("having"), select.args.get("qualify")]
-        places += select.args.get("windows") or []
-        places += [item for item in select.expressions if item.unalias() not in listed]
-    return {text for place in places if place for text in _negated(place)}
+def _is_compared(part: exp.Expr) -> bool:
+    """Whether a part such as ``x IN (1)`` is an operand of a comparison, with a NOT or not. One
+    that the query has as ``(x NOT IN (1))`` does not count: every engine reads it as it is."""
+    while isinstance(part.parent, exp.Paren | exp.Escape):
+        part = part.parent
+    above = part.parent
+    return isinstance(above.parent if isinstance(above, exp.Not) else above, _COMPARISONS)
 
 
 def _parenthesise_negated_operands(tree: exp.Expr) -> None:
@@ -402,28 +383,34 @@ def _parenthesise_negated_operands(tree: exp.Expr) -> None:
     is why only a whole item of a select list and a whole WHERE condition count, and only one of
     ``_NEGATED_OPERANDS``.
 
-    An item stays as it was when the query says its negated part again (``_said_again``): the other
-    place keeps its text, and an engine refuses an item that no longer agrees with its GROUP BY.
-    With a GROUP BY, where one item can hold another, one such item keeps them all."""
-
-    def listed(node: exp.Expr) -> bool:
-        return any(_has_shape(node, shape) for shape in _NEGATED_OPERANDS)
-
-    for select in list(tree.find_all(exp.Select)):
-        items = [item.unalias() for item in select.expressions if listed(item.unalias())]
-        if items:
-            again = _said_again(select, items)
-            stay = [item for item in items if again & _negated(item)]
-            items = [] if stay and select.args.get("group") else [i for i in items if i not in stay]
+    A query is corrected at each such place or at none. When it also compares a part on the same
+    column at a place that does not count, it stays as it was: an engine refuses an item that no
+    longer agrees with its GROUP BY, and a window or an ORDER BY with the other reading can keep
+    the wrong row."""
+    wholes = []
+    for select in tree.find_all(exp.Select):
         where = select.args.get("where")
-        if where and listed(where.this):
-            items.append(where.this)
-        for whole in items:
-            nodes = whole.walk(prune=lambda node: isinstance(node, exp.Query))
-            for comparison in [node for node in nodes if isinstance(node, _COMPARISONS)]:
-                for operand in (comparison.this, comparison.expression):
-                    if isinstance(operand, (exp.Not, *_COMPARISONS)):
-                        _parenthesise(operand)
+        for whole in [item.unalias() for item in select.expressions] + [where and where.this]:
+            if any(_has_shape(whole, shape) for shape in _NEGATED_OPERANDS):
+                wholes.append(whole)
+    if not wholes:
+        return
+    nodes = [
+        node
+        for whole in wholes
+        for node in whole.walk(prune=lambda node: isinstance(node, exp.Query))
+    ]
+    inside = {id(node) for node in nodes}
+    ranges = (exp.In, exp.Between, exp.Glob, exp.SimilarTo, exp.RegexpLike)
+    corrected = {_subject(node) for node in nodes if isinstance(node, ranges)}
+    for part in tree.find_all(*ranges):
+        if id(part) not in inside and _is_compared(part) and _subject(part) in corrected:
+            return
+    for comparison in nodes:
+        if isinstance(comparison, _COMPARISONS):
+            for operand in (comparison.this, comparison.expression):
+                if isinstance(operand, (exp.Not, *_COMPARISONS)):
+                    _parenthesise(operand)
 
 
 def render(tree: exp.Expr, dialect: str) -> str:

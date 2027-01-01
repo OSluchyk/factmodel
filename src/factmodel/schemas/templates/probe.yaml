@@ -27,7 +27,7 @@ properties:
         min: {type: number}
         max: {type: number}
   generator:
-    description: Which generator wrote the file. fact probe generate writes it into each file it writes; an older release wrote none. Not part of the probe fingerprint. Read only in a file whose first line is the generated header; in a file written by hand it is ignored.
+    description: Which generator wrote the file. fact probe generate writes it into each file it writes; an older release wrote none. Not part of the probe fingerprint. The gate reads it only in a file whose first line is the generated header; a file written by hand may hold it, and it then says nothing.
     type: object
     additionalProperties: false
     required: [revision, sqlglot]

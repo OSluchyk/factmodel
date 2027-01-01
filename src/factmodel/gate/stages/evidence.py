@@ -30,9 +30,10 @@ them last.
 
 import logging
 import math
+import os
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from pathlib import PurePosixPath
+from pathlib import PurePath
 from typing import Any
 
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
@@ -138,17 +139,21 @@ def run(ctx: GateContext) -> list[LoadIssue]:
 def _probes_now(ctx: GateContext) -> dict[str, list[Probe]]:
     """The probes ``fact probe generate`` would write for the model as it is now, by ID; two facts
     can give two under one ID. None while a file of the model does not load or repeats an ID
-    (D-073), and none when the command would end with an error: a ``not checked`` line says so."""
+    (D-073), and none when they cannot be made, as when a source names a dialect nobody knows: a
+    ``not checked`` line says so. What else is in ``probes/`` and is no file of the model is not
+    looked at, though the command may end on it."""
     if ctx.result.left_out():
         return {}
     # the IDs the command keeps, which it takes from the file names in probes/; from the files of
-    # the model alone, as in ``_probes_gone``
+    # the model alone, as in ``_probes_gone``, whichever of its folders probes/ is a link to
+    root = ctx.model.root
+    folder = os.path.realpath(root / "probes")
     by_hand = frozenset(
-        path.stem
+        PurePath(file.path).stem
         for file in ctx.model.files
-        if (path := PurePosixPath(file.path)).parent == PurePosixPath("probes")
-        and path.suffix == ".yaml"
-        and not is_generated(ctx.model.root / file.path)
+        if file.path.endswith(".yaml")
+        and os.path.realpath((root / file.path).parent) == folder
+        and not is_generated(root / file.path)
     )
     now: dict[str, list[Probe]] = {}
     try:
@@ -156,10 +161,10 @@ def _probes_now(ctx: GateContext) -> dict[str, list[Probe]]:
             docs, _ = of_model(ctx.model, dialects(ctx.model.sources), by_hand)
             for doc in docs:
                 now.setdefault(doc["id"], []).append(Probe.model_validate(doc))
-    except Exception as error:  # whatever ends the command, the gate judges by the files
+    except Exception as error:  # whatever it is, the gate judges by the files
         reason = " ".join(str(error).split()) or type(error).__name__
         what = "whether its files are the probes fact probe generate writes for the model now"
-        why = f"the command ends with: {reason}; the cited records were judged against the files"
+        why = f"they cannot be made: {reason}; the cited records were judged against the files"
         ctx.skip(STAGE, "probes/", what, why)
         return {}
     return now

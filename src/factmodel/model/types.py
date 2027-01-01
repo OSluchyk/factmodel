@@ -776,7 +776,8 @@ class Range(Strict):
 
 
 class GeneratorMark(Strict):
-    """Which generator wrote a probe file: the revision of its queries, and its sqlglot."""
+    """The generator ``fact probe generate`` names in a file it writes: the revision of its
+    queries, and its sqlglot."""
 
     revision: Annotated[int, Field(ge=1)]
     sqlglot: Text

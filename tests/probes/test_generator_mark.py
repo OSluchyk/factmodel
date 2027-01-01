@@ -266,7 +266,7 @@ def test_any_other_error_of_the_command_stops_the_comparison_and_not_the_gate(
     _edit(root, JOIN, MEDIA, TRACK)
     monkeypatch.setattr(build, "row_count", fails)
     failed, (line,) = _stage(root)
-    assert failed == [] and "the command ends with: no query;" in line
+    assert failed == [] and "they cannot be made: no query;" in line
 
 
 def test_the_gate_judges_beside_a_folder_named_like_a_probe(tmp_path: Path) -> None:
@@ -308,6 +308,34 @@ def test_only_the_whole_first_line_makes_a_file_a_generated_one(
     out = _cli("probe", "generate", "--root", str(root))
     assert f"kept {MATCH_FILE}: written by hand" in out
     assert (root / MATCH_FILE).read_bytes() == before
+    assert _stage(root) == ([], [])
+
+
+def test_a_link_to_a_folder_of_the_model_keeps_what_the_command_keeps(tmp_path: Path) -> None:
+    """The command finds the file written by hand through the link, and the gate finds it too."""
+    root = _chinook(tmp_path)
+    _edit(root, JOIN, MEDIA, TRACK)
+    (root / "probes").rename(root / "checks")
+    (root / "probes").symlink_to("checks", target_is_directory=True)
+    (root / "other").mkdir()
+    live = root / "checks/join-match-track-to-genre.yaml"
+    live.rename(root / "other/genre.yaml")
+    assert _stage(root)[0] == [MATCH]
+    text = (root / "other/genre.yaml").read_text(encoding="utf-8")
+    text = text.removeprefix(f"{GENERATED_HEADER}\n")
+    text = text.replace("id: join-match-track-to-genre\n", "id: mine\n")
+    live.write_text(text.replace("fact: track.to-genre\n", "fact: track.to-album\n"), "utf-8")
+    assert _stage(root) == ([], [])
+
+
+def test_other_words_beside_the_header_end_probe_gone_too(tmp_path: Path) -> None:
+    """D-076, item 1.3: a record of a probe written by hand gets no ``probe_gone``."""
+    root = _chinook(tmp_path)
+    _edit(root, JOIN, f"{JOIN[:-1]} AND track.TrackId = track.AlbumId\n", TRACK)
+    (stage,) = run_gate(root, only="evidence").stages
+    assert [issue.code for issue in stage.issues] == ["probe_gone"] * 2
+    for name in (MATCH_FILE, FAN_FILE):
+        _edit(root, f"{GENERATED_HEADER}\n", f"{GENERATED_HEADER} - edited locally\n", name)
     assert _stage(root) == ([], [])
 
 

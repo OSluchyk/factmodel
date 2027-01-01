@@ -262,15 +262,12 @@ def _older_ties(entity: Entity, rule: str, dialect: str) -> frozenset[str]:
     """The fingerprints of the queries that releases up to 0.9.0 wrote for a rule that ``_rule``
     refuses (D-086). They read the table as ``t`` whatever name the rule gives it. 0.9.0 counted
     the rows it read; the releases before it did not, and knew no ``version_of``."""
-    condition = sqlglot.condition(rule, dialect=dialect)  # anew: ``_rule`` may change its names
-    queries = [build.current_row_ties(entity.physical_name, _ties_keys(entity), condition)]
-    if not entity.keys.version_of:
-        first = queries[0].copy()
-        first.set("expressions", first.expressions[:1])
-        queries.append(first)
     prints = set()
-    for query in queries:
+    for counts in [2] if entity.keys.version_of else [2, 1]:
         try:
+            condition = sqlglot.condition(rule, dialect=dialect)  # anew: ``_rule`` changes names
+            query = build.current_row_ties(entity.physical_name, _ties_keys(entity), condition)
+            query.set("expressions", query.expressions[:counts])
             # as those releases wrote it: ``sql_of`` came later
             sql = query.sql(dialect=dialect, identify=True)
             probe = Probe(
@@ -284,8 +281,10 @@ def _older_ties(entity: Entity, rule: str, dialect: str) -> frozenset[str]:
                 sql=sql,
             )
             prints.add(fingerprint(probe))
-        except (sqlglot.errors.SqlglotError, ValueError, RecursionError):
-            continue  # the fingerprint of such a query was none a release could give
+        except Exception:
+            # such as `orders.id = YEAR()`, which sqlglot reads and cannot write again: no release
+            # could give this query a fingerprint. The rule stays refused, and the other is tried
+            continue
     return frozenset(prints)
 
 

@@ -274,7 +274,8 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         "generate` skips its join as not an equality between its two ends, no field without a "
         "list of `values` whose `evidence` cites a result of its own generated `value_set` probe "
         "that is not retracted, no entity of a source with a known SQL dialect that states no "
-        "current-row rule, has no fields to group by or has a rule that does not parse or holds "
+        "current-row rule, has no fields to group by, groups by a nested field that its dialect "
+        "cannot read, whatever its rule says, or has a rule that does not parse or holds "
         "several statements, and whose `evidence` cites a result of its own generated "
         "`current_row_ties` probe that is not retracted, no entity of such a source whose rule "
         "`fact probe generate` refuses because it cannot be applied to the table of the entity, "
@@ -293,6 +294,7 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             "probes/test_join_without_an_equality.py::test_such_a_join_does_not_keep_its_measurements",
             "probes/test_value_set_without_a_list.py::test_a_field_without_its_list_does_not_keep_the_measurement",
             "probes/test_current_row_rule_without_a_probe.py::test_such_an_entity_does_not_keep_the_measurement",
+            "probes/test_current_row_rule_without_a_probe.py::test_a_nested_key_the_dialect_cannot_read",
         ],
     ),
     (

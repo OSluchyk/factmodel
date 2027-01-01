@@ -29,12 +29,14 @@ This adds one case to the code `probe_gone` of D-076. D-076 and D-084 stay as th
    - 0.1.0 to 0.8.0, for an entity without `version_of`, a key they did not have: `SELECT COUNT(*) AS tied_keys FROM (SELECT t.<keys> FROM <table> AS t WHERE <rule> GROUP BY t.<keys> HAVING COUNT(*) > 1) AS d`, grouped by the first `unique`, else by `primary`;
    - 0.9.0: the same with the second column `(SELECT COUNT(*) FROM <table> AS t WHERE <rule>) AS rows_read`, grouped by `version_of`, else as above.
 
+   A rule can be refused and have no such fingerprint, because sqlglot reads it and cannot write its query (`orders.id LIKE ANY ()` on DuckDB) or read the query again (`orders.id = YEAR()` on MySQL). No release could give one either, so the rule stays refused and every record that names a fingerprint fails.
+
    The gate holds them because nothing else keeps both sides: passing every citation under reason e would leave the defect, and failing every one would turn a model red that did not change.
 3. **A record without a fingerprint** under reason e is not failed, on any data: nothing says which query made it, and releases before 0.9.0 wrote none. That is the limit of D-033, item 6. For the reasons a to d and f this record narrows that item: no release wrote a query there that an engine is known to run, so a record without a fingerprint has no probe to stand for, and fails.
 4. **Only a cited record counts.** A record that the list does not cite, or a `retracted` one, changes no verdict.
 5. Nothing else decides it: not whether a generated file is there or what it holds, not the data or the environment of a record. A cited record of the ID that reason e does not fail gets no `probe_changed` either: the file it would be compared with is one the command removes.
 6. A citation that fails with `probe_gone` is not named with `probe_changed` too. A citation is judged by the entity it is written on, also where two entities have one probe ID.
-7. While a file of the model does not load, or repeats an ID as D-073 means it, the rule is not applied. A source of another entity with a dialect nobody knows ends the command and does not stop this rule, which asks for the source of the entity alone. A rule nested too deep for the gate to read is not judged.
+7. While a file of the model does not load, or repeats an ID as D-073 means it, the rule is not applied. A source of another entity with a dialect nobody knows ends the command and does not stop this rule, which asks for the source of the entity alone. A rule that the gate cannot read for another reason than its text is not judged: one nested too deep, or one on which sqlglot ends with an error of its own, where the command ends too.
 8. **Origin.** As in D-076, a record whose `probe` is the generated ID counts as made by the generated probe, unless item 1.3 says otherwise.
 9. Every other citation is judged as before: a rule that gets a probe, an entity without a known SQL dialect, records of other kinds, and the same record cited anywhere but in the `evidence` of its own entity.
 

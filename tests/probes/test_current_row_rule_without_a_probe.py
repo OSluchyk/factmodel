@@ -365,6 +365,56 @@ def test_a_rule_whose_older_query_nests_too_deep_is_judged(tmp_path: Path) -> No
     assert _named(root) == GONE
 
 
+UNFINISHED = [
+    ("mysql", "orders.id = YEAR()"),
+    ("mysql", "order_items.id = t.id AND YEAR()"),
+    ("duckdb", "orders.id LIKE ANY ()"),
+    ("duckdb", "orders.id NOT LIKE ANY ()"),
+]
+
+
+@each_state
+@pytest.mark.parametrize(("dialect", "rule"), UNFINISHED)
+@pytest.mark.parametrize("changed", [False, True], ids=["the measured rule", "another file"])
+def test_a_refused_rule_without_an_older_fingerprint(
+    tmp_path: Path, state: str, dialect: str, rule: str, changed: bool
+) -> None:
+    """sqlglot reads the rule, and cannot write its query or read it again: it stays refused."""
+
+    def source(root: Path) -> None:
+        _change(root, "sources/shop-db.yaml", lambda doc: doc.update(dialect=dialect))
+
+    between = [_rule(CHANGED), STATES["full"]] if changed else []
+    root = _shop(tmp_path, source, *between, _beside(OTHER_090), _rule(rule))
+    STATES[state](root)
+    assert _named(root) == [("probe_gone", ITEMS, RECORD), ("probe_gone", ITEMS, PRIOR)]
+    assert all(REFUSED in issue.message for issue in _issues(root))
+    _change(root, ITEMS, lambda doc: doc["evidence"].remove(PRIOR))
+    _names(None)(root)
+    assert _issues(root) == ()
+
+
+@each_state
+@pytest.mark.parametrize("rule", [MEASURED, OTHER])
+@pytest.mark.parametrize("fingerprint", [OTHER_090, None], ids=["a fingerprint", "none"])
+def test_a_nested_key_the_dialect_cannot_read(
+    tmp_path: Path, state: str, rule: str, fingerprint: str | None
+) -> None:
+    """It gets no probe whatever its rule says, and no release wrote one."""
+
+    def nested(doc: dict[str, Any]) -> None:
+        doc["keys"]["unique"] = [["meta.code"]]
+        doc["fields"].append(doc["fields"][0] | {"name": "code", "path": "meta.code"})
+
+    root = _shop(
+        tmp_path, _names(fingerprint), lambda root: _change(root, ITEMS, nested), _rule(rule)
+    )
+    STATES[state](root)
+    assert _named(root) == GONE
+    (issue,) = _issues(root)
+    assert (NESTED if rule == MEASURED else REFUSED) in issue.message
+
+
 def test_a_deep_rule_that_an_older_release_measured_stands(tmp_path: Path) -> None:
     """Its query is read on a stack of its own: 0.9.0 read it, with fewer calls around it."""
     measured = "sha256:ae286eb8b8178a729878fb1b9e6fb923ea0954bf69ac101336b5e33ca1c34543"

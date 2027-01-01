@@ -2213,6 +2213,7 @@ NOT_PLAIN = {
     "K22 a LIMIT that is worked out": f"{H}{THERE} LIMIT 1 + 0)".format(TO),
     "K22 a LIMIT in brackets": f"{H}{THERE} LIMIT (1))".format(TO),
     "K22 a LIMIT with a fraction": f"{H}{THERE} LIMIT 1.5)".format(TO),
+    "K22 a LIMIT in quotes": f"{H}{THERE} LIMIT '1')".format(TO),
     "K22 LIMIT -1": f"{H}{THERE} LIMIT -1)".format(TO),
     "K22 LIMIT ALL": f"{H}{THERE} LIMIT ALL)".format(TO),
     "K22 PERCENT": f"{H}{THERE} LIMIT 1 PERCENT)".format(TO),

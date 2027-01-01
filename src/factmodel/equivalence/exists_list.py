@@ -20,8 +20,9 @@ BOUNDS = ("limit", "offset")
 
 def without_lists(tree: exp.Expr, layer: Layer) -> exp.Expr | None:
     """A copy of ``tree`` with ``1`` as the list of each plain query directly under an ``EXISTS``.
-    None when it has none, and when a current-row rule of the layer holds a query: the trace
-    compares the queries of such a rule with those of a reference, their lists included."""
+    None when it has none, and when a current-row rule of the layer holds a query or cannot be
+    read: the trace compares the queries of such a rule with those of a reference, their lists
+    included."""
     if not any(_asks_plain(found) for found in tree.find_all(exp.Exists)):
         return None
     if any(_may_hold_a_query(item.current_row_rule) for item in layer.entities):

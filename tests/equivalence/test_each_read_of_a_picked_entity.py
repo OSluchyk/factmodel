@@ -728,6 +728,9 @@ def test_a_value_ordered_by_another_field_in_an_exists(
 
 THERE = f"SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT {{}} FROM person WHERE {BY_ID}"
 DATE = "person.valid_from"
+COMPARED = (
+    f"{THERE} AND visit.day >= {DATE} AND (visit.day < person.valid_to OR person.valid_to IS NULL))"
+)
 GIVEN_OUT = {
     "P1 a star": (f"{THERE})", "*", NO_DATES),
     "P2 a date": (f"{THERE})", DATE, NO_DATES),
@@ -756,14 +759,21 @@ def test_a_plain_list_in_an_exists_picks_no_version(tmp_path: Path, name: str) -
 @pytest.mark.parametrize(
     "query",
     [
-        f"{THERE} AND visit.day >= {DATE} AND (visit.day < person.valid_to "
-        "OR person.valid_to IS NULL))".replace("{}", "person.sk"),
+        COMPARED.format("person.sk"),
+        COMPARED.format("1"),
         f"{THERE} ORDER BY 1 LIMIT 1)".format(DATE),
         f"{THERE} ORDER BY localtime LIMIT 1)".format(f"{DATE} AS localtime"),
         f"{THERE})".format(f"{DATE} AS d"),
         f"{THERE})".format(f"DISTINCT {DATE}"),
     ],
-    ids=["PC1 the dates compared", "PK1 a place", "PK2 localtime", "PK3 an alias", "PK3 DISTINCT"],
+    ids=[
+        "PC1 the dates compared",
+        "PC1 with 1",
+        "PK1 a place",
+        "PK2 localtime",
+        "PK3 an alias",
+        "PK3 DISTINCT",
+    ],
 )
 def test_a_list_beside_a_choice_or_not_plain_stays_unverified(tmp_path: Path, query: str) -> None:
     assert _traced(_model(tmp_path), query) == ((), (OTHERWISE,))

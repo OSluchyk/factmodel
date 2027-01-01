@@ -624,3 +624,28 @@ def test_a_query_with_no_field_in_a_list_of_an_exists_is_as_before(
     read: tuple[Layer, Model], name: str
 ) -> None:
     assert of_rules(_with_no_role(NO_LIST[name]), *read) == {"entity_no_rule": (_of(WITHOUT),)}
+
+
+NEWER = (
+    "NOT EXISTS (SELECT {} FROM person p WHERE p.person_id = person.person_id "
+    "AND p.valid_from > person.valid_from)"
+)
+VISITED = "EXISTS (SELECT {} FROM visit WHERE visit.person_id = person.person_id)"
+
+
+@pytest.mark.parametrize(
+    ("rule", "condition", "told"),
+    [
+        (NEWER.format("p.sk"), NEWER.format("p.sk"), True),
+        (NEWER.format("1"), NEWER.format("*"), False),
+        (f"{RULE} AND sk IN (SELECT 1)", VISITED.format("person.valid_to"), False),
+    ],
+)
+def test_a_layer_whose_rule_holds_a_query_is_read_as_before(
+    tmp_path: Path, rule: str, condition: str, told: bool
+) -> None:
+    """With 1 as the list of the reference each of these would get another answer."""
+    root = _with_roles(tmp_path, BY_RULE | {"current_row_rule": rule}, joins=[])
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    expected = {} if told else {"entity_rule_unverified": (_of(OTHERWISE),)}
+    assert of_rules(f"SELECT COUNT(*) FROM person WHERE {condition}", *_load(root)) == expected

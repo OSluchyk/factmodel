@@ -56,6 +56,7 @@ PLAIN = [
         "seat.kind <> 7.0",
         "seat.kind = 7.0",  # the gate refuses it before this rule: a side of the equality form
         "seat.kind = card.order AND seat.size$1 = card._size",
+        "seat.kind = card.顧客・番号",
         "seat.kind = card.größe AND seat.kind = card.gro\u0308ße AND seat.नाम = 7",
         "seat.KIND = 7",  # whether a field is declared is not asked
         # the parser drops a plus sign, a space and a comment
@@ -216,7 +217,6 @@ def test_a_self_reference_is_read_by_the_same_list(text: str) -> None:
         "seat.holder_id = card.`",
         "seat.holder_id = card.$",
         "seat.holder_id = card.$a",
-        "seat.holder_id = card.²",
     ],
 )
 def test_a_field_the_equality_form_reads_and_sql_does_not(text: str) -> None:
@@ -226,7 +226,7 @@ def test_a_field_the_equality_form_reads_and_sql_does_not(text: str) -> None:
     assert not joins.plain_comparisons(text, "seat", "card")
 
 
-@pytest.mark.parametrize("target", ["2026--cards", "card-set", "7", "7e5"])
+@pytest.mark.parametrize("target", ["2026--cards", "card--old", "card-set", "7", "7e5"])
 def test_a_target_whose_id_sql_reads_as_something_else(target: str) -> None:
     for text in (
         f"seat.holder_id = {target}.holder_id",
@@ -411,7 +411,7 @@ def test_equal_counts_can_mislead_where_the_engine_reads_the_text_differently() 
 @pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
 def test_equal_counts_can_mislead_for_a_composite_value() -> None:
     """PostgreSQL calls a composite value null when each part is, and still finds two of them
-    equal: two seats without a part meet one card, and the counts hold neither."""
+    equal: one of two cards meets two seats, and the counts are equal."""
     docs = {
         "seat": _entity(
             "seat", ["span"], _link("to", "card", "seat.span = card.span", "one_to_one")
@@ -425,12 +425,13 @@ def test_equal_counts_can_mislead_for_a_composite_value() -> None:
         db.execute("CREATE TYPE pg_temp.span AS (a INTEGER, b INTEGER)")
         for name in ("seat", "card"):
             db.execute(f"CREATE TEMP TABLE {name} (span pg_temp.span)")
-        db.execute("INSERT INTO seat VALUES (ROW(NULL, NULL)), (ROW(NULL, NULL))")
-        db.execute("INSERT INTO card VALUES (ROW(NULL, NULL))")
+        db.execute("INSERT INTO seat VALUES (ROW(1, 1)), (ROW(1, 1)), (ROW(NULL, NULL))")
+        db.execute("INSERT INTO card VALUES (ROW(1, 1)), (ROW(NULL, NULL))")
         found = dict(zip(build.JOIN_COUNTS, db.execute(probe).fetchone() or (), strict=True))
-        assert found["source_rows"] - found["orphans_left"] == 0
+        assert found["source_rows"] - found["orphans_left"] == 2
+        assert found["target_rows"] - found["orphans_right"] == 2
         met = db.execute("SELECT COUNT(*) FROM seat JOIN card ON seat.span = card.span")
-        assert met.fetchone() == (2,)
+        assert met.fetchone() == (3,)
         db.rollback()
 
 

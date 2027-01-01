@@ -33,7 +33,7 @@ To tell a safe condition from an unsafe one in SQL of any form, the gate would h
 2. **Strict is a closed list.** The tree that FactModel parses from the text of the join decides. A join is strict when it is a text that reads without an error and the whole tree has this shape:
    - It is one comparison, or an `AND` whose two operands are each a comparison or an `AND` again. Parentheses around any of them change nothing.
    - A comparison is one of `=`, `<>`, `!=`, `<`, `<=`, `>` and `>=` (`==` is read as `=`). Each of its two operands, parentheses aside, is exactly a field, a number or a text. A comparison or an `AND` is no operand of a comparison.
-   - A field is `<entity>.<field>`: exactly two names, neither in quotes of any kind, the first one the ID of the source or of the target as the model declares it, letter for letter, and the second a plain word: letters, digits, `_` and `$`, with a letter or `_` first, but for the few words, such as `select`, that the parser takes for no name.
+   - A field is `<entity>.<field>`: exactly two names, neither in quotes of any kind, the first one the ID of the source or of the target as the model declares it, letter for letter, and the second a plain word: of the ASCII characters it holds only letters, digits, `_` and `$`, and it begins with neither a digit nor `$`. This leaves out the few words, such as `select`, that the parser takes for no name.
    - A number is a number such as `7`, `7.5`, `.5` or `1e5`, or one minus sign directly before such a number. `1_000`, `0x1F`, `-(7)` and `- -7` are none.
    - A text is written in single quotes. `N'a'` and `'a' 'b'` are none.
 

@@ -9,6 +9,8 @@ right operand the target row, as in the equality form.
 
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import sqlglot
@@ -102,14 +104,22 @@ def as_expression(text: str, what: str = "join") -> Join:
     """Read a text as an expression, also one that ``parse`` reads in the equality form;
     JoinError when it is none. The names in the equality form need not be SQL, and on some of them
     sqlglot fails in another way (``describe.x = a.y``) or logs a warning (``comment.x = a.y``)."""
-    log = logging.getLogger("sqlglot")
-    was, log.disabled = log.disabled, True
     try:
-        return _expression(text, what)
+        with _without_warnings():
+            return _expression(text, what)
     except JoinError:
         raise
     except Exception as error:
         raise JoinError(f"cannot parse {what}") from error
+
+
+@contextmanager
+def _without_warnings() -> Iterator[None]:
+    """sqlglot logs nothing inside, such as the warning on a text it takes for a command."""
+    log = logging.getLogger("sqlglot")
+    was, log.disabled = log.disabled, True
+    try:
+        yield
     finally:
         log.disabled = was
 
@@ -325,6 +335,58 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
     if compared:
         return None
     return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
+
+
+_COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
+
+
+def plain_comparisons(text: str, source: str, target: str) -> bool:
+    """Whether the whole tree of a join is built from a closed list: ``AND``, parentheses, and
+    comparisons by ``=``, ``<>``, ``<``, ``<=``, ``>`` or ``>=`` whose two operands are each one
+    field ``<entity>.<field>`` of the source or the target, a number or a quoted text (D-089).
+
+    In SQL such a comparison is never true for a missing value, so a row without a value in a
+    field the join compares finds no partner. Nothing outside the list is looked at: one other
+    node anywhere ends the reading, also in a filter of one end. The tree decides for a text in
+    the equality form too. False for a text that does not read, whatever error the parser ends
+    in."""
+    try:
+        with _without_warnings():
+            parse(text)
+            return _is_plain(_tree(text), {source, target})
+    except Exception:  # sqlglot fails in other ways than its own errors, such as a RecursionError
+        return False
+
+
+def _is_plain(node: exp.Expr | None, ends: set[str]) -> bool:
+    """One comparison of the closed list, or an ``AND`` of two such trees."""
+    node = _unwrapped(node)
+    if isinstance(node, exp.And):
+        return _is_plain(node.this, ends) and _is_plain(node.expression, ends)
+    return isinstance(node, _COMPARISONS) and all(
+        _is_field_or_value(_unwrapped(side), ends) for side in (node.this, node.expression)
+    )
+
+
+def _is_field_or_value(node: exp.Expr | None, ends: set[str]) -> bool:
+    if isinstance(node, exp.Neg):
+        return isinstance(node.this, exp.Literal) and not node.this.is_string
+    if isinstance(node, exp.Column):
+        names = [part for part in node.args.values() if part]
+        return (
+            len(names) == 2
+            and node.table in ends
+            and all(
+                isinstance(name, exp.Identifier) and not name.args.get("quoted") for name in names
+            )
+        )
+    return isinstance(node, exp.Literal)
+
+
+def _unwrapped(node: exp.Expr | None) -> exp.Expr | None:
+    while isinstance(node, exp.Paren):
+        node = node.this
+    return node
 
 
 def not_one_field(text: str, source: str, target: str) -> str | None:

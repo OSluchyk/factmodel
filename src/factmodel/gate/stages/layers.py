@@ -49,7 +49,8 @@ model files alone are read here too.
 D-074: a join of a reviewed layer declared ``one_to_one`` is not contradicted by the counts of
 its ``join_match`` record: more matched source rows than matched target rows force a target row
 that meets two source rows (``contradicted_one_to_one``). Counts that cannot be compared are a
-``not checked`` line and fail nothing.
+``not checked`` line and fail nothing. So are counts that do not contradict it, of a join that is
+not built only from plain comparisons (D-089).
 
 D-053: an entity of a layer copies its current-row rule, or says ``rows: picked_by_join``. Then
 no rule applies to it, so its ``current_row_rule`` is null, the entity has a rule that is left

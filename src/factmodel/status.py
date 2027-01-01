@@ -158,8 +158,9 @@ class OtherGrain:
 @dataclass(frozen=True)
 class OneToOne:
     """A relationship declared ``one_to_one`` whose ``join_match`` counts contradict it, or, for
-    one a layer reads, cannot be compared (``one_to_one.source_side``). Read from the files;
-    nothing is run. The gate fails a ``reviewed`` layer that reads a contradicted one (D-074)."""
+    one a layer reads, cannot be compared (``one_to_one.source_side``, D-089). Read from the
+    files; nothing is run. The gate fails a ``reviewed`` layer that reads a contradicted one
+    (D-074)."""
 
     side: one_to_one.SourceSide
     layers: tuple[str, ...]  # the layers that read it, as '<layer> (<status>)'
@@ -641,7 +642,7 @@ def other_grain(model: Model) -> list[OtherGrain]:
 
 def declared_one_to_one(model: Model) -> list[OneToOne]:
     """Each relationship declared ``one_to_one`` that its counts contradict, read by a layer or
-    not, and each one a layer reads whose counts cannot be compared (D-074)."""
+    not, and each one a layer reads whose counts cannot be compared (D-074, D-089)."""
     out = []
     for ref in sorted(model.relationships):
         side = one_to_one.source_side(model, ref)

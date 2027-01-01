@@ -186,7 +186,7 @@ def _place_in_the_library(error: Exception) -> list[Any] | None:
     """Where the code of the YAML library ended in ``error``: its class and the calls that led
     there. None for an error that ``loads`` does not take as a failure of that code: one with a
     class of its own, one that ``loads`` names otherwise, a lack of memory, of a file or of a
-    module, and one that other code raised, such as a signal handler."""
+    module, and one with a call of other code in its traceback, such as a signal handler."""
     if type(error).__module__ != "builtins" or isinstance(
         error, (ValueError, RecursionError, MemoryError, OSError, ImportError)
     ):
@@ -228,9 +228,10 @@ def loads(text: str, file: str = "<string>") -> Document:
     also when the YAML library fails on it with an error that is not its own.
 
     The library has no list of the errors its code can end in on a text. So a text that its code
-    fails on is loaded again. An error that comes twice at the same place is about the text. One
-    that does not, such as a stop that another thread sends, passes through, unless a later load
-    names a fault of the text. Taken as said of the text are also a ValueError, a RecursionError
+    fails on is loaded again. An error that comes twice at the same place is taken as said of the
+    text, which can be wrong when the library is damaged or changed. One that does not, such as
+    a stop that another thread sends, passes through, unless a later load names a fault of the
+    text. Taken as said of the text are also a ValueError, a RecursionError
     and a YAMLError, whoever raises them, and what is raised while the library builds a node whose
     tag it keeps, when it puts an error of its own in its place."""
     failures: list[tuple[Exception, list[Any]]] = []

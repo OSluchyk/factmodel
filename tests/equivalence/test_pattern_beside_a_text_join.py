@@ -140,6 +140,9 @@ MATCHED = {
         f"SELECT {ITEM} AS v FROM {ROWS} GROUP BY 1 HAVING {ITEM} IS NOT NULL"
     ),
     "distinct, order by": f"SELECT DISTINCT {ITEM} AS v FROM {ROWS} ORDER BY {ITEM}",
+    "distinct in parentheses, order by": (
+        f"(SELECT DISTINCT {ITEM} AS v FROM {ROWS}) ORDER BY {ITEM}"
+    ),
     "distinct, order by, columns without the table": (
         f"SELECT DISTINCT {JOINED_ITEM} AS v FROM {ROWS} ORDER BY REGEXP_LIKE(s, a || b)"
     ),
@@ -274,7 +277,12 @@ def test_an_item_of_a_side_is_also_right_in_the_queries_about_it(engine: str) ->
         mine = compare.bind(f"SELECT {item} AS v FROM {ROWS} WHERE item.i = 2", {})
         theirs = compare.bind(f"SELECT {value} AS v", {})
         assert _run(engine, compare.count_query(mine, theirs)) == [(1, 1, 0, 0)]
-        assert _run(engine, compare.value_query(mine)) == [(1,)]
+        in_parentheses = compare.bind(f"(({mine.sql()}))", {})
+        assert _run(engine, compare.count_query(mine, in_parentheses)) == [(1, 1, 0, 0)]
+        assert _run(engine, in_parentheses) == _run(engine, mine)
+    # false for both rows; the text without parentheses gives two values
+    theirs = compare.bind(f"SELECT REGEXP_LIKE(item.s, item.a || item.a) AS v FROM {ROWS}", {})
+    assert _run(engine, compare.value_query(theirs)) == [(1,)]
 
 
 @needs_postgres

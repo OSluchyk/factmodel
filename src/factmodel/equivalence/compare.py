@@ -219,7 +219,7 @@ def value_query(theirs: exp.Expr) -> exp.Select:
             exp.Literal.number(0) if i in counts else exp.Null() for i in range(len(selects))
         ]
         rows = exp.except_(rows, exp.select(*nothing), distinct=True)
-    inner = exp.select(exp.Count(this=exp.Star())).from_(_wrapped(rows, "w"))
+    inner = exp.select(exp.Count(this=exp.Star())).from_(rows.subquery("w"))
     return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
 
 
@@ -359,7 +359,8 @@ def _is_match_before_a_literal(operands: list[exp.Expr]) -> bool:
 
 
 def _is_result(node: exp.Expr) -> bool:
-    """Whether it is a whole item of the select list of the query itself.
+    """Whether it is a whole item of the select list of the query itself, also of one that is
+    written in parentheses.
 
     An item of a query inside another one is none: the query around it can compare it or join it
     in a UNION with one that keeps its text. With GROUP BY, or with both DISTINCT and ORDER BY,
@@ -368,9 +369,14 @@ def _is_result(node: exp.Expr) -> bool:
     select = node.parent.parent if isinstance(node.parent, exp.Alias) else node.parent
     if not isinstance(select, exp.Select) or select.args.get("group"):
         return False
-    if select.args.get("distinct") and select.args.get("order"):
+    query: exp.Expr = select
+    ordered = bool(query.args.get("order"))
+    while RESULT not in query.meta and isinstance(query.parent, exp.Subquery):
+        query = query.parent
+        ordered = ordered or bool(query.args.get("order"))
+    if select.args.get("distinct") and ordered:
         return False
-    return select.parent is None or RESULT in select.meta
+    return query.parent is None or RESULT in query.meta
 
 
 def _is_condition(node: exp.Expr) -> bool:

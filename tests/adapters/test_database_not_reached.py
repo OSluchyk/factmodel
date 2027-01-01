@@ -10,6 +10,7 @@ line that names the environment variable. The error of the driver is dropped.
 import importlib.util
 import os
 import shutil
+import traceback
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -24,6 +25,7 @@ from factmodel import repo
 from factmodel.adapters.base import AdapterError
 from factmodel.adapters.sql import SqlAdapter, connection, engine_of
 from factmodel.cli import app
+from tests.adapters.test_unheld_columns import _column, _Engine
 
 runner = CliRunner()
 CHINOOK = Path(__file__).resolve().parents[2] / "examples" / "chinook"
@@ -180,6 +182,72 @@ def test_a_source_without_a_variable_is_named_by_its_id(tmp_path: Path) -> None:
     with pytest.raises(AdapterError) as raised:
         SqlAdapter().reflect(source, f"sqlite:///{tmp_path}/no-folder/shop.db")
     assert str(raised.value).startswith("the connection string of source 'chinook-sqlite' ")
+
+
+@pytest.mark.parametrize("unsupported", [False, True], ids=["driver", "not-implemented"])
+@pytest.mark.parametrize("case", ["schemas", "catalogs", "missing-type", "one-table"])
+def test_standard_views_do_not_keep_the_dialect_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, unsupported: bool
+) -> None:
+    import sqlalchemy
+
+    url = f"postgresql://test_role:{SECRET}@host.invalid/shop"
+    monkeypatch.setenv(VARIABLE, url)
+    kind = NotImplementedError if unsupported else sqlalchemy.exc.SQLAlchemyError
+
+    def cannot_reflect(engine: Any) -> None:
+        raise kind(f"cannot inspect {url}")
+
+    table = dict(table_catalog="a", table_schema="s", table_name="t", table_type="BASE TABLE")
+    tables = [table]
+    if case == "schemas":
+        tables.append(dict(table, table_schema="other"))
+        message = (
+            "'t' is in two schemas (s, other); a snapshot names an object without its schema, "
+            "so a source reads one schema: connect as a user that sees one of them"
+        )
+    elif case == "catalogs":
+        tables.append(dict(table, table_catalog="b"))
+        message = (
+            "the standard views list 2 catalogs ('a', 'b'); a snapshot names an object without "
+            "its catalog, so a source reads one catalog: connect with a session that lists "
+            "one of them"
+        )
+    elif case == "missing-type":
+        del table["table_type"]
+        message = "'table_type'"
+
+    rows = {
+        "TABLES": tables,
+        "COLUMNS": [_column("t", "id", 1)],
+        "TABLE_CONSTRAINTS": [],
+        "KEY_COLUMN_USAGE": [],
+        "REFERENTIAL_CONSTRAINTS": [],
+    }
+    monkeypatch.setattr(sqlalchemy, "create_engine", lambda url: _Engine(rows))
+    monkeypatch.setattr(sqlalchemy, "inspect", cannot_reflect)
+    root = _model(tmp_path, "postgres")
+    source = repo.source_of(root, "chinook-sqlite")
+    if case == "one-table":
+        snap = SqlAdapter().snapshot(source, root)
+        assert [(obj.name, obj.object_type) for obj in snap.objects] == [("t", "table")]
+        return
+
+    with pytest.raises(KeyError if case == "missing-type" else AdapterError) as raised:
+        SqlAdapter().snapshot(source, root)
+    assert _chain(raised.value) == [message]
+    shown = "".join(traceback.format_exception(raised.value))
+    result = runner.invoke(app, [*SNAPSHOT, "--root", str(root)])
+    assert result.exit_code == 1
+    if case == "missing-type":
+        assert isinstance(result.exception, KeyError)
+        assert _chain(result.exception) == [message]
+        shown += "".join(traceback.format_exception(result.exception))
+    else:
+        assert isinstance(result.exception, SystemExit)
+        assert result.output.splitlines() == [message]
+    for part in ("test_role", SECRET, "host.invalid"):
+        assert part not in shown and part not in result.output
 
 
 def test_a_catalog_neither_way_reads_is_said_in_one_line(

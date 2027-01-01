@@ -1,6 +1,6 @@
 [project]
 name = "factmodel"
-version = "0.9.0"
+version = "0.10.0"
 description = "An evidence-backed semantic layer for text-to-SQL and AI agents: every join and measure is measured on your data, tested against known answers, and checked in CI."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -135,5 +135,5 @@ strict = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # With -n (pytest-xdist), tests marked with the same xdist_group run on one worker: they write
-# the same files of the tree (docs/_site/pages), or their tables meet in the test database.
+# the same files of the tree (docs/_site/pages).
 addopts = "--dist=loadgroup"

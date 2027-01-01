@@ -13,9 +13,11 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from factmodel import migrate
@@ -26,6 +28,7 @@ from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import read_corpus
 from factmodel.gate.runner import run_gate
 from factmodel.model.loader import load_model
+from factmodel.model.types import LayerJoin
 from tests.equivalence import test_harness as toy
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -338,3 +341,132 @@ def test_a_corpus_named_by_a_pin_is_not_read(
     assert _codes(root) == []
     consumer.write_text(text.replace("  location: corpus", pinned.split("\n")[0]), "utf-8")
     assert ("layers", "stale_accepted") in _codes(root)  # the consumer file changed
+
+
+@pytest.mark.parametrize("comment", ["", " -- music", ";", "; -- music", "; /* music */"])
+def test_a_comment_on_a_join_with_a_filter_leaves_it_not_measured(comment: str) -> None:
+    """The counts of a join do not hold for the target of one that keeps some of its rows alone."""
+    model = load_model(ROOT / "examples" / "chinook")
+    track = model.entities["track"]
+    (link,) = (r for r in track.relationships if r.key == "to-genre")
+    links = [r for r in track.relationships if r.key != "to-genre"]
+    join = "track.GenreId = genre.GenreId AND genre.Name <> 'Opera'"
+    links.append(link.model_copy(update={"join": join + comment}))
+    changed = track.model_copy(update={"relationships": links})
+    model = replace(model, entities={**model.entities, "track": changed})
+    query = f"SELECT COUNT(DISTINCT genre.GenreId) FROM genre JOIN track ON {join}"
+    found = tracing.trace(query, model.layers[LAYER], model)
+    why = "rows of genre without a row of track are not measured"
+    assert found.dropped == (f"track.to-genre: {why}",)
+
+
+def _with_genre_join(tmp_path: Path, join: str) -> Path:
+    root = tmp_path / "chinook"
+    shutil.copytree(ROOT / "examples" / "chinook", root)
+    path = root / "physical" / "entities" / "track.yaml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    (link,) = (r for r in doc["relationships"] if r["key"] == "to-genre")
+    link["join"] = join
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return root
+
+
+def _for_a_role(tmp_path: Path, join: str, name: str) -> tracing.Trace:
+    """The trace of a reference that joins on the key and ``name``, where the layer reads
+    ``genre`` in a role."""
+    model = load_model(_with_genre_join(tmp_path, join))
+    layer = model.layers[LAYER]
+    entities = [
+        e.model_copy(update={"role": "style"}) if e.entity == "genre" else e for e in layer.entities
+    ]
+    joins = [
+        LayerJoin.model_validate({"join": j, "to": "style"}) if j == "track.to-genre" else j
+        for j in layer.joins or []
+    ]
+    layer = layer.model_copy(update={"entities": entities, "joins": joins, "concepts": []})
+    on = f"track.GenreId = style.GenreId AND {name.replace('genre.', 'style.')}"
+    query = f"SELECT COUNT(DISTINCT style.GenreId) FROM genre AS style JOIN track ON {on}"
+    return tracing.trace(query, layer, model)
+
+
+@pytest.mark.parametrize("name", ["genre.GenreId = 1.0", "genre.Name = 'Sci.Fi'"])
+def test_a_join_with_a_comment_and_a_filter_is_not_measured_for_a_role(
+    tmp_path: Path, name: str
+) -> None:
+    """Under the name of a role the join is written anew, and with no comment its text has the
+    look of the equality form, whose sides would be fields."""
+    found = _for_a_role(tmp_path, f"track.GenreId = /* key */ genre.GenreId AND {name}", name)
+    why = "rows of style without a row of track are not measured"
+    assert found.dropped == (f"track.to-genre: {why}",)
+
+
+GENRE = "track.GenreId = genre.GenreId AND genre.Name = genre.Name"
+ALONE = "genre.Name = genre.Name"
+VALUE = "genre.GenreId = 1.0"
+NO_TRACK = "track.to-genre: rows of style without a row of track are not measured"
+# each join, its condition on the target alone, and whether the reference is flagged
+IN_A_ROLE = {
+    "equality form": (GENRE, ALONE, False),
+    "two spaces": (GENRE.replace("= ", "=  ", 1), ALONE, False),
+    "block at the end": (f"{GENRE} /* c */", ALONE, True),
+    "block after ;": (f"{GENRE}; /* c */", ALONE, True),
+    "block before the key": (GENRE.replace("= ", "= /* key */ ", 1), ALONE, True),
+    "two spaces, block at the end": (GENRE.replace("= ", "=  ", 1) + " /* c */", ALONE, True),
+    "value, two spaces": (f"track.GenreId =  genre.GenreId AND {VALUE}", VALUE, False),
+    "value, block at the end": (f"track.GenreId = genre.GenreId AND {VALUE} /* c */", VALUE, True),
+    "value, block after ;": (f"track.GenreId = genre.GenreId AND {VALUE}; /* c */", VALUE, True),
+    "value, block before the key": (
+        f"track.GenreId = /* key */ genre.GenreId AND {VALUE}",
+        VALUE,
+        True,
+    ),
+    "value, two spaces, block at the end": (
+        f"track.GenreId =  genre.GenreId AND {VALUE} /* c */",
+        VALUE,
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", IN_A_ROLE)
+def test_a_condition_on_the_target_alone_for_a_role(tmp_path: Path, name: str) -> None:
+    """A join with a comment is SQL also after it is written anew for a role. One with no comment
+    is left as it was: there the second space goes, and the join is in the equality form."""
+    join, condition, flagged = IN_A_ROLE[name]
+    found = _for_a_role(tmp_path, join, condition)
+    assert (found.joins_as_declared, found.joins_otherwise) == (("track.to-genre",), ())
+    assert found.dropped == ((NO_TRACK,) if flagged else ())
+
+
+@pytest.mark.parametrize(
+    ("join", "measured"),
+    [
+        (GENRE, True),
+        (f"{GENRE} /* c */", False),
+        (GENRE.replace("= ", "=  ", 1), False),
+        (f"{GENRE}; /* c */", False),
+        (GENRE.replace("= ", "= /* key */ ", 1), False),
+        (f"{GENRE}; /* c */;", False),
+        (f"{GENRE};\t; -- c", False),
+    ],
+    ids=[
+        "equality form",
+        "block at the end",
+        "two spaces",
+        "block after ;",
+        "block before the key",
+        "block between two ;",
+        "line comment after two ;",
+    ],
+)
+def test_a_condition_on_the_target_alone_is_seen_in_sql(
+    tmp_path: Path, join: str, measured: bool
+) -> None:
+    """The equality form holds a field against a field and does not say that a condition reads the
+    target alone. SQL does, and a join with a comment is SQL."""
+    model = load_model(_with_genre_join(tmp_path, join))
+    query = f"SELECT COUNT(DISTINCT genre.GenreId) FROM genre JOIN track ON {GENRE}"
+    found = tracing.trace(query, model.layers[LAYER], model)
+    assert (found.joins_as_declared, found.joins_otherwise) == (("track.to-genre",), ())
+    why = "track.to-genre: rows of genre without a row of track are not measured"
+    assert found.dropped == (() if measured else (why,))

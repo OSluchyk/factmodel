@@ -55,6 +55,8 @@ PASSING = (
 ENDING = (exp.Select, exp.CTE, exp.From, exp.Join, exp.Lateral, exp.Group, exp.Exists)
 # with one of these a SELECT gives the first rows of its order
 FIRST_ROWS = ("limit", "offset", "distinct")
+# what may stand around a whole query and leaves it the same query
+BRACKETS = (exp.Subquery, exp.Paren, exp.Order, exp.Limit, exp.Offset, exp.Fetch)
 
 # what a query does with the current-row rule of a role
 APPLIED = ""
@@ -198,6 +200,16 @@ def cte_of(table: exp.Table) -> exp.CTE | None:
                 return cte
         node = parent
     return None
+
+
+def _names_a_cte(part: exp.Expr) -> bool:
+    """Whether a table in a condition is a CTE of the query around it, and not of the condition
+    itself. No table of a rule is, so such a condition is not known to be the rule, though its
+    text is the same. ``bind`` renames no table that ``cte_of`` finds a CTE for, and one it
+    renamed may have lost its schema."""
+    inside = {id(cte) for cte in part.find_all(exp.CTE)}
+    named = (cte_of(table) for table in part.find_all(exp.Table) if SAID not in table.meta)
+    return any(cte is not None and id(cte) not in inside for cte in named)
 
 
 def mark_rules(
@@ -502,6 +514,8 @@ def _applied(
         written = [j.args.get("on") for j in at.find_all(exp.Join)]
         for condition in [*written, where.this if where is not None else None]:
             for part in conjuncts(condition) if condition is not None else ():
+                if _names_a_cte(part):
+                    continue
                 text = _text(part, own(at), entity_of)
                 if text is not None:
                     texts[id(part)] = text
@@ -592,14 +606,27 @@ def _takes_first_rows(ordered: exp.Expr | None) -> bool:
     return any(map(ordered.args.get, FIRST_ROWS))
 
 
+def _under_exists(select: exp.Expr) -> bool:
+    """Whether a SELECT is itself the query of an ``EXISTS``, in brackets or not. The brackets may
+    have an order or a limit of their own. ``EXISTS(array, x -> ...)`` asks no query."""
+    node = select
+    while node.arg_key == "this" and isinstance(node.parent, BRACKETS):
+        node = node.parent
+    asks = node.parent
+    return isinstance(asks, exp.Exists) and node.arg_key == "this" and not asks.expression
+
+
 def _ordered_by_name(scope: Scope) -> list[exp.Column]:
     """The columns behind the names by which a SELECT orders what it gives out, where it takes the
-    first rows of that order. ``Scope.columns`` leaves such a name out: it is no field."""
+    first rows of that order. ``Scope.columns`` leaves such a name out: it is no field. A column
+    that carries its table in the query as the trace reads it is that field, not an item. Directly
+    under an ``EXISTS`` it still counts for both."""
     select = scope.expression
     order = select.args.get("order")
     if not isinstance(select, exp.Select) or order is None or not _takes_first_rows(select):
         return []
-    names = {column.name for column in order.find_all(exp.Column)}
+    in_exists = _under_exists(select)
+    names = {column.name for column in order.find_all(exp.Column) if in_exists or not column.table}
     return [
         column
         for projection in select.selects

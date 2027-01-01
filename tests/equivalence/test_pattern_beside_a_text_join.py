@@ -2,8 +2,8 @@
 
 In the neutral dialect each argument of ``REGEXP_LIKE`` is one operand, and so is the call. sqlglot
 writes it for PostgreSQL as ``x ~ p``, and PostgreSQL reads ``~`` and ``||`` from the left with one
-rank, so ``compare.render`` has to write parentheses. It does so only where each operand is known to
-be a text or a match; every other form keeps its text.
+rank, so ``compare.render`` has to write parentheses. Beside an array or a number they can take away
+a value, so only the forms named here get them; every other form keeps its text.
 """
 
 import os
@@ -122,6 +122,35 @@ ON_POSTGRES: dict[str, tuple[str, Any]] = {
         "truex",
     ),
 }
+ITEM = "'x' || REGEXP_LIKE(item.s, item.a)"
+JOINED_ITEM = "REGEXP_LIKE(item.s, item.a || item.b)"
+# queries of two rows that PostgreSQL also ran before: an item has to match another part of them
+MATCHED = {
+    "group by": f"SELECT {ITEM} AS v FROM {ROWS} GROUP BY {ITEM}",
+    "group by, joined pattern": f"SELECT {JOINED_ITEM} AS v FROM {ROWS} GROUP BY {JOINED_ITEM}",
+    "group by, columns without the table": (
+        f"SELECT {ITEM} AS v FROM {ROWS} GROUP BY 'x' || REGEXP_LIKE(s, a)"
+    ),
+    "group by, joined pattern, columns without the table": (
+        f"SELECT {JOINED_ITEM} AS v FROM {ROWS} GROUP BY REGEXP_LIKE(s, a || b)"
+    ),
+    "group by, a longer item": f"SELECT {ITEM} || 'y' AS v FROM {ROWS} GROUP BY {ITEM}, item.i",
+    "group by a position, having": (
+        f"SELECT {ITEM} AS v FROM {ROWS} GROUP BY 1 HAVING {ITEM} IS NOT NULL"
+    ),
+    "distinct, order by": f"SELECT DISTINCT {ITEM} AS v FROM {ROWS} ORDER BY {ITEM}",
+    "distinct, order by, columns without the table": (
+        f"SELECT DISTINCT {JOINED_ITEM} AS v FROM {ROWS} ORDER BY REGEXP_LIKE(s, a || b)"
+    ),
+    "union": (
+        f"SELECT {ITEM} AS v FROM {ROWS} WHERE i = 2"
+        f" UNION ALL SELECT 'x' || REGEXP_I_LIKE(item.s, item.a) FROM {ROWS} WHERE i = 2"
+    ),
+    "union, parentheses": (
+        f"(SELECT {ITEM} AS v FROM {ROWS} WHERE i = 2)"
+        f" UNION ALL (SELECT 'x' || REGEXP_I_LIKE(item.s, item.a) FROM {ROWS} WHERE i = 2)"
+    ),
+}
 # an expression over `t` that is none of the forms: its text stays as sqlglot writes it
 STAYS = {
     "plain": "REGEXP_LIKE(s, a)",
@@ -144,6 +173,17 @@ STAYS = {
     "a joined pattern beside false": "REGEXP_LIKE(s, a || b) = FALSE",
     "a joined pattern in a simple case": "CASE s WHEN REGEXP_LIKE(s, a || b) THEN 1 END",
     "a joined pattern as a result": "CASE WHEN a = b THEN REGEXP_LIKE(s, a || b) END",
+    "a joined pattern in if": "IF(REGEXP_LIKE(s, a || b), 1, 0)",
+    "a pattern in concat with lower": "REGEXP_LIKE(s, CONCAT(LOWER(a), b))",
+    "a pattern in concat_ws of one": "REGEXP_LIKE(s, CONCAT_WS('-', a))",
+    "a pattern with a call and two literals": "REGEXP_LIKE(s, REGEXP_LIKE(s, a) || 'x' || 'y')",
+    "a pattern with a call in not": "NOT REGEXP_LIKE(s, REGEXP_LIKE(s, a) || 'x')",
+    "a call in the subject in not": "NOT REGEXP_LIKE('x' || REGEXP_LIKE(s, a), 'x')",
+    "a call in the subject and a joined pattern": (
+        "REGEXP_LIKE('x' || REGEXP_LIKE(s, a), '^' || 'x')"
+    ),
+    "a call with a third argument after a literal": "'x' || REGEXP_LIKE(s, a, 'i')",
+    "a call of a function after a literal": "'x' || REGEXP_LIKE(LOWER(s), a)",
     "a call after a column": "a || REGEXP_LIKE(s, a)",
     "a call after a number": "1 || REGEXP_LIKE(s, a)",
     "a call before a column": "'x' || REGEXP_LIKE(s, a) || b",
@@ -203,19 +243,23 @@ def test_another_form_keeps_its_text(name: str) -> None:
 
 
 @needs_postgres
-@pytest.mark.parametrize(
-    "sql",
-    [
-        "SELECT {} AS v FROM {} GROUP BY {}",
-        "SELECT DISTINCT {} AS v FROM {} ORDER BY {}",
-    ],
-)
-@pytest.mark.parametrize(
-    "item", ["REGEXP_LIKE(item.s, item.a || item.b)", "'x' || REGEXP_LIKE(item.s, item.a)"]
-)
-def test_an_item_that_is_written_twice_still_runs(item: str, sql: str) -> None:
-    """PostgreSQL compares the two texts, so one alone must not change."""
-    assert len(_run("postgres", compare.bind(sql.format(item, ROWS, item), {}))) == 2
+@pytest.mark.parametrize("name", MATCHED)
+def test_a_query_that_has_to_match_an_item_still_runs(name: str) -> None:
+    assert len(_run("postgres", compare.bind(MATCHED[name], {}))) == 2
+
+
+@pytest.mark.parametrize("name", MATCHED)
+def test_a_query_that_has_to_match_an_item_keeps_its_text(name: str) -> None:
+    tree = compare.bind(MATCHED[name], {})
+    assert compare.render(tree, "postgres") == tree.sql(dialect="postgres", identify=True)
+
+
+@needs_postgres
+@pytest.mark.parametrize("clause", ["DISTINCT", "ORDER BY"])
+def test_distinct_or_order_by_alone_takes_the_item(clause: str) -> None:
+    distinct, order = ("DISTINCT ", "") if clause == "DISTINCT" else ("", f" ORDER BY {ITEM}")
+    tree = compare.bind(f"SELECT {distinct}{ITEM} AS v FROM {ROWS}{order}", {})
+    assert set(_run("postgres", tree)) == {("xtrue",), ("xfalse",)}
 
 
 def test_the_text_for_postgres() -> None:

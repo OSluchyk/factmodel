@@ -322,16 +322,16 @@ def _is_plain_match(node: exp.Expr, kind: type[exp.Expr] = exp.RegexpLike) -> bo
 def _joined(node: exp.Expr) -> list[exp.Expr]:
     """The two or three operands of a chain of ``||``; for anything else none."""
     operands: list[exp.Expr] = []
-    while isinstance(node, exp.DPipe) and len(operands) < 3:
+    while isinstance(node, exp.DPipe):
         operands.append(node.expression)
         node = node.this
     return [node, *reversed(operands)] if 0 < len(operands) < 3 else []
 
 
 def _is_text_join(node: exp.Expr) -> bool:
+    if type(node) is exp.Concat:
+        return len(node.expressions) == 2 and all(map(_is_plain_text, node.expressions))
     operands = _joined(node)
-    if type(node) is exp.Concat and len(node.expressions) == 2:
-        operands = node.expressions
     return bool(operands) and all(
         _is_plain_text(operand.this if isinstance(operand, exp.Lower) else operand)
         for operand in operands
@@ -355,14 +355,21 @@ def _is_match_before_a_literal(operands: list[exp.Expr]) -> bool:
 
 
 def _is_selected(node: exp.Expr) -> bool:
-    """Whether it is a whole item of a select list. An item that GROUP BY, ORDER BY or DISTINCT ON
-    writes again is none: PostgreSQL compares the two texts."""
+    """Whether it is a whole item of a select list that no other part of the query has to match.
+
+    With GROUP BY, or with both DISTINCT and ORDER BY, PostgreSQL looks for an item in the other
+    clause, in any spelling of its columns, and the operands of a UNION need one type. An item that
+    alone gets parentheses could stop such a query."""
     item = node.parent if isinstance(node.parent, exp.Alias) else node
     select = item.parent
     if not isinstance(select, exp.Select) or item.arg_key != "expressions":
         return False
-    again = [select.args.get(key) for key in ("group", "order", "distinct")]
-    return not any(node == other for part in again if part for other in part.find_all(type(node)))
+    if select.args.get("group") or (select.args.get("distinct") and select.args.get("order")):
+        return False
+    around = select.parent
+    if isinstance(around, exp.Subquery):
+        around = around.parent
+    return not isinstance(around, exp.SetOperation)
 
 
 def _is_condition(node: exp.Expr) -> bool:
@@ -371,8 +378,7 @@ def _is_condition(node: exp.Expr) -> bool:
     if isinstance(parent, exp.If) and isinstance(parent.parent, exp.Case):
         return node.arg_key == "this" and parent.parent.this is None
     if isinstance(parent, exp.EQ):
-        other = parent.expression
-        return node.arg_key == "this" and isinstance(other, exp.Boolean) and bool(other.this)
+        return isinstance(parent.expression, exp.Boolean) and bool(parent.expression.this)
     return isinstance(parent, exp.Where | exp.Not | exp.And)
 
 
@@ -381,26 +387,35 @@ def _parenthesise_joined_matches(tree: exp.Expr) -> None:
 
     sqlglot writes ``REGEXP_LIKE(x, p)`` as ``x ~ p`` and ``REGEXP_I_LIKE(x, p)`` as ``x ~* p``.
     PostgreSQL gives both the rank of ``||`` and reads from the left, so ``x ~ a || b`` is ``(x ~ a)
-    || b``. Parentheses are right only where each operand is known to be a text or a match: beside
-    an array or a number they can take away a value that the text has without them. So only these
-    forms get them, each as an item of a select list or as a condition, and the rest stays:
+    || b``. Beside an array or a number parentheses can take away a value that the text has without
+    them, and the type of a column is not known here. So only these forms get them, and the rest
+    stays:
 
-    - a pattern of two or three columns, literals or ``LOWER`` of one;
-    - a pattern of a match and a literal, or of a ``REGEXP_I_LIKE`` between two literals;
+    - a pattern of two or three columns, literals or ``LOWER`` of one, or ``CONCAT`` of two columns
+      or literals, where the call is an item of a select list or a condition;
+    - as an item of a select list, a pattern of a match and a literal, or of a ``REGEXP_I_LIKE``
+      between two literals;
     - a match after a literal, also with a literal after it, as an item of a select list or as the
-      subject of a match."""
+      subject of such an item."""
     for call in list(tree.find_all(exp.RegexpLike)):
-        if call.args.get("flag") or not (_is_selected(call) or _is_condition(call)):
+        selected = _is_selected(call)
+        if call.args.get("flag") or not (selected or _is_condition(call)):
             continue
         subject, pattern = _joined(call.this), _joined(call.expression)
-        if _is_plain_text(call.expression) and _is_match_after_a_literal(subject):
-            _parenthesise(subject[1])
-        if not _is_plain_text(call.this):
-            continue
-        if len(pattern) == 3 and _is_match_after_a_literal(pattern, exp.RegexpILike):
-            _parenthesise(pattern[1])
+        if _is_plain_text(call.this) and _is_text_join(call.expression):
             _parenthesise(call.expression)
-        elif _is_text_join(call.expression) or _is_match_before_a_literal(pattern):
+        elif not selected:
+            continue
+        elif _is_plain_text(call.expression) and _is_match_after_a_literal(subject):
+            _parenthesise(subject[1])
+        elif _is_plain_text(call.this) and _is_match_before_a_literal(pattern):
+            _parenthesise(call.expression)
+        elif (
+            _is_plain_text(call.this)
+            and len(pattern) == 3
+            and _is_match_after_a_literal(pattern, exp.RegexpILike)
+        ):
+            _parenthesise(pattern[1])
             _parenthesise(call.expression)
     for join in list(tree.find_all(exp.DPipe)):
         operands = _joined(join)

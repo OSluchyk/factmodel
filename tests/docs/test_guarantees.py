@@ -879,7 +879,10 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "plain comparisons of fields, numbers and quoted texts when that says the same. Otherwise"
         " the line stays and stops nothing. It always stays for a self-reference that states "
         "`first_period`, for a target set, for a nested field, and for an entity or a field whose"
-        " name is no plain word to SQL, such as `seat-x` or `unit-1`.",
+        " name is no plain word to SQL, such as `seat-x` or `unit-1`. Two kinds of field names "
+        "are left out of that, because the join is read without a part of them: one that ends in "
+        "a semicolon, and one with a comment mark, such as `issued--old`, in a join that is more "
+        "than `<entity>.<field> = <entity>.<field>` joined by `AND`.",
     ): [
         f"{ONE_TO_ONE}::test_counts_that_cannot_be_compared_are_named_and_stop_nothing",
         f"{ONE_TO_ONE}::test_equal_counts_where_both_ends_repeat_pass",
@@ -890,6 +893,8 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{LEFT_OUT}::test_a_join_of_another_form_is_not_checked",
         f"{LEFT_OUT}::test_a_join_of_plain_comparisons_is_compared_and_gets_no_line",
         f"{LEFT_OUT}::test_a_source_that_begins_no_plain_comparison_keeps_its_line",
+        f"{LEFT_OUT}::test_a_target_whose_id_is_no_plain_word_keeps_its_line",
+        f"{LEFT_OUT}::test_a_field_that_sql_reads_in_part_keeps_its_line",
         f"{LEFT_OUT}::test_the_relationship_decides_with_counts_that_stand",
         f"{PLAIN_JOINS}::test_a_join_of_plain_comparisons",
         f"{PLAIN_JOINS}::test_a_name_that_is_no_plain_word_has_no_such_join",

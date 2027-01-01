@@ -337,6 +337,8 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
     return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
 
 
+# a name that SQL reads without quotes; the parser takes some others for one too (``card.::``)
+_WORD = re.compile(r"[^\W\d][\w$]*")
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 
 
@@ -352,10 +354,28 @@ def plain_comparisons(text: str, source: str, target: str) -> bool:
     parser ends in."""
     try:
         with _without_warnings():
-            parse(text)
-            return _is_plain(_tree(text), {source, target})
+            if not parse(text).expression and not _is_read_whole(text):
+                return False
+            ends = {source, target}
+            return all(_is_word(end) for end in ends) and _is_plain(_tree(text), ends)
     except Exception:  # sqlglot fails in other ways than its own errors, such as a RecursionError
         return False
+
+
+def _is_word(entity: str) -> bool:
+    """Whether the parser reads the id of an entity as one name before a field. Of ``seat-x.a`` it
+    makes a subtraction, and of ``2026--cards.a`` the number 2026 and a comment."""
+    side = _tree(f"1 = {entity}.a").args.get("expression")
+    return isinstance(side, exp.Column) and side.table == entity
+
+
+def _is_read_whole(text: str) -> bool:
+    """Whether each character of a text but white space is in a token. In the equality form
+    ``card.holder_id--old`` names one field, and the parser takes its end for a comment."""
+    left = list(text)
+    for token in sqlglot.tokenize(text):
+        left[token.start : token.end + 1] = " " * (token.end + 1 - token.start)
+    return not "".join(left).strip()
 
 
 def _is_plain(tree: exp.Expr, ends: set[str]) -> bool:
@@ -380,6 +400,7 @@ def _is_field_or_value(node: exp.Expr | None, ends: set[str]) -> bool:
         return (
             len(names) == 2
             and node.table in ends
+            and _WORD.fullmatch(node.name) is not None
             and all(
                 isinstance(name, exp.Identifier) and not name.args.get("quoted") for name in names
             )

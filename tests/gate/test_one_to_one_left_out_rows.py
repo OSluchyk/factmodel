@@ -421,6 +421,60 @@ def test_a_text_that_is_no_condition_ends_in_no_traceback(root: Path, join: str)
     assert done.exit_code == 1 and isinstance(done.exception, SystemExit)  # no traceback
 
 
+def _by_the_probe_as_it_is(root: Path) -> None:
+    """Tie the record to the probe file, whose text was changed with the names of the model."""
+    (path,) = (root / "evidence" / "probes").glob("join-match-*.yaml")
+    probe = load_model(root).probes["join-match-seat-to-card"]
+    _edit(
+        root,
+        path.relative_to(root).as_posix(),
+        lambda d: d["records"][0].update(probe_fingerprint=fingerprint(probe)),
+    )
+
+
+def _keeps_its_line(root: Path, ref: str) -> None:
+    said = f"  source side not compared: {ref} (read by seats (reviewed)): {WHY}"
+    assert _block(root)[1:] == [said]
+    assert [i for i in _not_checked(root) if ref in i] == [LINE.replace(JOIN, ref)]
+
+
+@pytest.mark.parametrize("target", ["2026--cards", "card-set"])
+def test_a_target_whose_id_is_no_plain_word_keeps_its_line(root: Path, target: str) -> None:
+    card = "physical/entities/card.yaml"
+    _edit(root, card, lambda d: d.update(id=target))
+    (root / card).rename(root / f"physical/entities/{target}.yaml")
+    _edit(
+        root,
+        SEAT,
+        lambda d: d["relationships"][0].update(
+            to=target, join=f"seat.holder_id = {target}.holder_id"
+        ),
+    )
+
+    def layer(doc: dict[str, Any]) -> None:
+        doc["entities"][1].update(entity=target, role="pay_card")
+        doc["joins"] = [{"join": JOIN, "to": "pay_card"}]
+        doc["measures"][0]["expression"] = "pay_card.fee"
+        doc["measures"][0]["grain"]["entity"] = "pay_card"
+
+    _edit(root, LAYER, layer)
+    _keeps_its_line(root, JOIN)
+    # a join that is not finished: the gate refuses it before this rule
+    _edit(root, SEAT, lambda d: d["relationships"][0].update(join="seat.kind = 7"))
+    assert _block(root)[1:] == [
+        f"  source side not compared: {JOIN} (read by seats (reviewed)): {WHY}"
+    ]
+
+
+def test_a_field_that_sql_reads_in_part_keeps_its_line(root: Path) -> None:
+    def rename(doc: dict[str, Any]) -> None:
+        next(f for f in doc["fields"] if f["name"] == "holder_id").update(name="holder_id--old")
+
+    _edit(root, "physical/entities/card.yaml", rename)
+    _edit(root, SEAT, lambda d: d["relationships"][0].update(join=f"{BY_HOLDER}--old"))
+    _keeps_its_line(root, JOIN)
+
+
 @pytest.mark.parametrize("source", ["describe", "comment", "seat-x"])
 def test_a_source_that_begins_no_plain_comparison_keeps_its_line(root: Path, source: str) -> None:
     """Its join is one plain equality, and the line stays all the same."""
@@ -429,13 +483,7 @@ def test_a_source_that_begins_no_plain_comparison_keeps_its_line(root: Path, sou
         text = path.read_text(encoding="utf-8")
         path.write_text(re.sub(r"\bseat\b(?!-to)", source, text), encoding="utf-8")
     (root / SEAT).rename(root / SEAT.replace("seat", source))
-    (path,) = (root / "evidence" / "probes").glob("join-match-*.yaml")
-    probe = load_model(root).probes["join-match-seat-to-card"]
-    _edit(
-        root,
-        path.relative_to(root).as_posix(),
-        lambda d: d["records"][0].update(probe_fingerprint=fingerprint(probe)),
-    )
+    _by_the_probe_as_it_is(root)
     ref = f"{source}.to-card"
     side = source_side(load_model(root), ref)
     assert side is not None and side.unknown == WHY

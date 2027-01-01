@@ -12,9 +12,12 @@ import random
 import sqlite3
 
 import pytest
+import sqlglot
+from pydantic import TypeAdapter, ValidationError
+from sqlglot import exp
 
 from factmodel.model import joins
-from factmodel.model.types import Entity
+from factmodel.model.types import Entity, FieldAddress, Slug
 from factmodel.probes import build, generate
 from tests.equivalence.test_rows_that_meet_more_than_one import _entity, _link
 
@@ -193,6 +196,63 @@ def test_one_node_outside_the_list_makes_it_another_join(text: str) -> None:
 @pytest.mark.parametrize("text", [*PLAIN_TO_ITSELF, *OTHER_TO_ITSELF])
 def test_a_self_reference_is_read_by_the_same_list(text: str) -> None:
     assert joins.plain_comparisons(text, "seat", "seat") is (text in PLAIN_TO_ITSELF)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "seat.holder_id = card.holder_id--legacy",
+        "card.holder_id--legacy = seat.holder_id",
+        "seat.holder_id = card.holder_id/*old*/",
+        "seat.holder_id = card.holder_id{#old#}",
+        f"{BY_HOLDER} AND seat.kind = card.fee--old",
+        f"{BY_HOLDER}--old AND seat.kind = card.fee",
+        "seat.holder_id = card.::",
+        "seat.holder_id = card.`",
+        "seat.holder_id = card.$",
+    ],
+)
+def test_a_field_the_equality_form_reads_and_sql_does_not(text: str) -> None:
+    """The equality form takes ``holder_id--legacy`` for the name of the field, and so does the
+    probe; to the SQL parser its end is a comment."""
+    assert not joins.parse(text).expression
+    assert not joins.plain_comparisons(text, "seat", "card")
+
+
+@pytest.mark.parametrize("target", ["2026--cards", "card-set", "7", "7e5"])
+def test_a_target_whose_id_sql_reads_as_something_else(target: str) -> None:
+    for text in (
+        f"seat.holder_id = {target}.holder_id",
+        f"{target}.holder_id = seat.holder_id",
+        f"seat.holder_id = {target}.0",
+        f"seat.holder_id = {target}.holder_id AND seat.kind = {target}.fee",
+        "seat.kind = 7",  # a draft that does not read the target yet
+    ):
+        assert not joins.plain_comparisons(text, "seat", target), text
+    assert not joins.plain_comparisons(f"{target}.a = {target}.b", target, target)
+
+
+def test_a_plain_equality_names_the_fields_that_its_probe_reads() -> None:
+    """Random names that a model allows: where the join is plain, the tree holds each field as
+    the equality form reads it, but for a semicolon at its end."""
+    slug, address = TypeAdapter(Slug), TypeAdapter(FieldAddress)
+    rnd = random.Random(508)
+    marks = [*"ab7-+;()'\"`[]{}@$:%|#_", "--", "/*", "*/", "{#", "#}", "::", "e5", "select"]
+    plain = 0
+    for _ in range(4000):
+        entity = "".join(rnd.choices(["a", "7", "-", "--", "e5", "card", "select"], k=2))
+        field = "".join(rnd.choices(marks, k=rnd.randint(1, 3)))
+        try:
+            slug.validate_python(entity)
+            address.validate_python(field)
+        except ValidationError:
+            continue
+        text = f"seat.holder_id = {entity}.{field}"
+        if joins.plain_comparisons(text, "seat", entity):
+            read = {(c.table, c.name) for c in sqlglot.parse_one(text).find_all(exp.Column)}
+            assert read == {("seat", "holder_id"), (entity, field.removesuffix(";"))}, text
+            plain += 1
+    assert plain > 20
 
 
 @pytest.mark.parametrize("name", ["seat-x", "5seat", "select"])

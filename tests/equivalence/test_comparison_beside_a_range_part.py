@@ -1,7 +1,9 @@
-"""A comparison beside IN, BETWEEN, LIKE, GLOB or ILIKE has the reading of the layer on SQLite.
+"""A comparison beside IN, BETWEEN, LIKE, GLOB or ILIKE, in the forms of RANGES, is read on SQLite
+as the layer has it.
 
 In the neutral dialect ``a = b IN (1)`` is ``a = (b IN (1))``. SQLite gives ``=`` and ``IN`` one
 rank, read from the left, and binds ``<`` tighter, so ``compare.render`` writes the parentheses.
+The expressions of KEPT stay as they are.
 """
 
 import sqlite3
@@ -47,6 +49,19 @@ RANGES: dict[str, tuple[str, Any]] = {
     "between <=": (_select("item.j BETWEEN 0 AND 1 <= item.flag"), 1),
     "between <": (_select("item.j BETWEEN 0 AND 9 < item.i"), 1),
     "on both sides": (_select("item.i IN (2) = item.j IN (5)"), 1),
+    "on both sides, like first": (_select("item.t LIKE '7' >= item.i IN (2)"), 1),
+    "sum of a case in parentheses": (
+        _select("SUM((CASE WHEN item.flag = item.j IN (5) THEN 1 ELSE 0 END))"),
+        1,
+    ),
+    "beside another comparison in group by": (
+        f"{_select('item.flag = item.j IN (5)')} GROUP BY item.flag, item.j, item.i = 5 IN (2)",
+        1,
+    ),
+    "group by has the parentheses": (
+        f"{_select('item.flag = item.j IN (5)')} GROUP BY item.flag = (item.j IN (5))",
+        1,
+    ),
     "under not": (_select("NOT item.flag = item.j IN (5)"), 0),
     "beside and": (_select("item.flag = item.j IN (5) AND item.k = 1"), 1),
     "in a case": (_select("CASE WHEN item.flag = item.j IN (5) THEN 'y' ELSE 'n' END"), "y"),
@@ -134,6 +149,30 @@ KEPT: dict[str, tuple[str, Any]] = {
         _select("COALESCE(COALESCE(item.flag = item.j IN (5), FALSE), FALSE)"),
         0,
     ),
+    "sum in a list": (_select("item.i = item.j IN (0 + 0, 1)"), 1),
+    "negative column in a list": (_select("item.i = item.j IN (0, -item.i)"), 1),
+    "empty list": (_select("item.i = item.j IN ()"), 0),
+    "sum beside like escape": (_select("item.flag = item.i + 0 LIKE '2' ESCAPE '#'"), 0),
+    "between symmetric": (_select("item.i = item.j BETWEEN SYMMETRIC 1 AND 0"), 0),
+    "sum as a bound": (_select("item.i = item.j BETWEEN 0 AND 0 + 1"), 1),
+    "text join as a pattern": (_select("item.flag = item.t LIKE '7' || ''"), 0),
+    "sum beside like": (_select("item.t LIKE '7' >= item.k + 0"), 0),
+    "typed literal": (_select("item.flag = '2020-01-02' IN (DATE '2020-01-02')"), 0),
+    "case with a value": (
+        _select("CASE item.flag WHEN item.flag = item.j IN (5) THEN 1 ELSE 0 END"),
+        0,
+    ),
+    "case with a sum": (
+        _select("CASE WHEN item.flag = item.j IN (5) THEN item.i * 2 ELSE 0 END"),
+        0,
+    ),
+    "case with a sum in else": (
+        _select("CASE WHEN item.flag = item.j IN (5) THEN 1 ELSE item.i * 2 END"),
+        4,
+    ),
+    "coalesce with three": (_select("COALESCE(item.flag = item.j IN (5), FALSE, TRUE)"), 0),
+    "coalesce with a sum": (_select("COALESCE(item.flag = item.j IN (5), item.i * 2)"), 0),
+    "beside and a truth value": (_select("item.flag = item.j IN (5) AND item.flag"), 0),
     "in group by too": (
         f"{_select('item.flag = item.j IN (5)')} GROUP BY item.flag = item.j IN (5)",
         0,
@@ -192,7 +231,7 @@ RIGHT = [
 def test_every_operator_has_the_value_of_the_text_with_parentheses(
     operator: str, part: str
 ) -> None:
-    """On the right each operator, on the left one that binds tighter on SQLite, and both sides."""
+    """The part on the right, on the left, and on the right with IN on the left."""
     one, other = part.format("r.b"), "r.a IN (0, 2)"
     values = "SELECT 0 AS a, 0 AS b UNION ALL SELECT 1, 5 UNION ALL SELECT 2, 7"
     rows = f"({values} UNION ALL SELECT 5, NULL)"
@@ -212,11 +251,13 @@ def test_every_operator_has_the_value_of_the_text_with_parentheses(
 
 
 @pytest.mark.parametrize("name", CONTROLS)
-def test_the_rest_keeps_its_value(name: str) -> None:
+def test_the_rest_keeps_its_value_and_its_text(name: str) -> None:
     sql, value = CONTROLS[name]
     got = _run("sqlite", sql)
     assert (got, type(got)) == (value, type(value))
     assert _run("duckdb", sql) == value
+    tree = compare.bind(sql, {})
+    assert compare.render(tree, "sqlite") == tree.sql(dialect="sqlite", identify=True)
 
 
 @pytest.mark.parametrize("name", [*RANGES, *KEPT, *CONTROLS])
@@ -235,3 +276,49 @@ def test_a_group_by_of_an_alias_groups_by_the_value_of_the_layer() -> None:
     sql = f"SELECT r.a = r.b IN (5) AS v, COUNT(*) FROM {rows} AS r GROUP BY v"
     text = compare.render(compare.bind(sql, {}), "sqlite")
     assert sorted(sqlite3.connect(":memory:").execute(text)) == [(0, 2), (1, 1)]
+
+
+A, B = "r.a = r.b IN (1)", "SELECT 2 AS a, 2 AS b UNION ALL SELECT 0, 5"
+TWO = f"({B}) AS r"
+
+
+@pytest.mark.parametrize(
+    ("sql", "rows"),
+    [
+        (f"SELECT {A} AS v FROM {TWO} ORDER BY {A} LIMIT 1", [(0,)]),
+        (f"SELECT {A} AS v FROM {TWO} ORDER BY b > 9, (a) = b IN (1) LIMIT 1", [(0,)]),
+        (f"SELECT {A} AS v, COUNT(*) FROM {TWO} GROUP BY v HAVING {A}", [(1, 1)]),
+        (f"SELECT {A} AS v, COUNT(*) FROM {TWO} WHERE {A} GROUP BY {A}", [(1, 1)]),
+        (
+            f"SELECT {A} AS v, ROW_NUMBER() OVER (ORDER BY {A}) AS n FROM {TWO} ORDER BY n",
+            [(0, 1), (1, 2)],
+        ),
+        (f"SELECT COUNT(*) FILTER (WHERE {A}) FROM {TWO} WHERE {A}", [(1,)]),
+        (f"SELECT COUNT(*) FROM (SELECT 1 AS o) AS o JOIN {TWO} ON {A} WHERE {A}", [(1,)]),
+        (f"SELECT {A} AS v FROM {TWO} WHERE {A} OR FALSE", [(1,)]),
+        (f"SELECT {A} OR FALSE AS v FROM {TWO} WHERE {A}", [(1,)]),
+        (f"SELECT SUM(CASE WHEN {A} THEN r.b * 0 + 3 ELSE 0 END) FROM {TWO} WHERE {A}", [(3,)]),
+    ],
+)
+def test_a_comparison_keeps_its_text_when_the_query_has_it_in_another_place(
+    sql: str, rows: list[Any]
+) -> None:
+    """Each had this right result before, since SQLite read both places in one way."""
+    tree = compare.bind(sql, {})
+    text = compare.render(tree, "sqlite")
+    assert text == tree.sql(dialect="sqlite", identify=True)
+    assert sqlite3.connect(":memory:").execute(text).fetchall() == rows
+    assert duckdb.connect().execute(compare.render(tree, "duckdb")).fetchall() == rows
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        f"SELECT {A} AS v, r.a FROM {TWO} WHERE {A}",
+        f"SELECT q.v, q.a FROM (SELECT {A} AS v, r.a FROM {TWO}) AS q WHERE q.v OR FALSE",
+    ],
+)
+def test_an_item_and_a_condition_with_one_comparison_change_together(sql: str) -> None:
+    """Before, both gave the other row, where a and b are 2."""
+    text = compare.render(compare.bind(sql, {}), "sqlite")
+    assert sqlite3.connect(":memory:").execute(text).fetchall() == [(1, 0)]

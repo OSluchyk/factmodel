@@ -279,7 +279,8 @@ COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 
 
 def _is_leaf(node: exp.Expr | None) -> bool:
-    """A column or a literal, a negative number, TRUE, FALSE and NULL included."""
+    """A column, a number or a text, TRUE, FALSE or NULL. A typed literal such as DATE '...' is a
+    cast in the tree and is none of them."""
     node = node.unnest() if node else None
     if isinstance(node, exp.Neg):
         node = node.this
@@ -294,7 +295,7 @@ def _is_range(node: exp.Expr) -> bool:
     if isinstance(node, exp.Escape):
         like = node.this
         plain = isinstance(like, exp.Like) and not like.args.get("negate")
-        return plain and _is_range(like) and _is_leaf(node.expression)
+        return plain and _is_range(like)
     if isinstance(node, exp.In):
         values = node.expressions
         listed = bool(values) and all(_is_leaf(value) for value in values)
@@ -310,8 +311,8 @@ def _is_range(node: exp.Expr) -> bool:
 
 
 def _compared_ranges(node: exp.Expr) -> list[exp.Expr]:
-    """The operands with IN, BETWEEN, LIKE, GLOB or ILIKE that SQLite takes apart, when the node is
-    a comparison of leaves and such operands and nothing else."""
+    """The operands with IN, BETWEEN, LIKE, GLOB or ILIKE to keep together, when the node is a
+    comparison of leaves and such operands that SQLite reads in another order."""
     node = node.unnest()
     if not isinstance(node, COMPARISONS):
         return []
@@ -327,8 +328,8 @@ def _compared_ranges(node: exp.Expr) -> list[exp.Expr]:
 
 def _comparison_in(whole: exp.Expr) -> exp.Expr:
     """The comparison in a select item or a condition that is NOT, AND with a comparison of leaves,
-    a CASE with one WHEN and an ELSE, a SUM of such a CASE, or a COALESCE with one leaf, around it.
-    Anything else is given back as it is."""
+    a CASE with one WHEN and leaves as its two results, a SUM of such a CASE, or a COALESCE with one
+    leaf after it. Anything else is given back as it is."""
     whole = whole.unnest()
     inner: exp.Expr = whole
     if isinstance(whole, exp.Not):
@@ -344,31 +345,37 @@ def _comparison_in(whole: exp.Expr) -> exp.Expr:
         if len(whole.expressions) == 1 and _is_leaf(whole.expressions[0]):
             inner = whole.this
     else:
-        case = whole.this if isinstance(whole, exp.Sum) else whole
+        case = whole.this.unnest() if isinstance(whole, exp.Sum) else whole
         if isinstance(case, exp.Case) and case.this is None and len(case.args["ifs"]) == 1:
             when = case.args["ifs"][0]
             if _is_leaf(when.args.get("true")) and _is_leaf(case.args.get("default")):
                 inner = when.this
-    return inner
+    return inner.unnest()
 
 
-def _is_repeated(select: exp.Select) -> bool:
-    """Whether a comparison with IN, BETWEEN, LIKE, GLOB or ILIKE stands in the GROUP BY of a query
-    or in the ORDER BY of the UNION, INTERSECT or EXCEPT it is a side of. SQLite takes such a clause
-    for a select item only when both are the same expression."""
-    clauses = [select.args.get("group")]
-    outer = select.parent
-    while isinstance(outer, exp.SetOperation):
-        clauses.append(outer.args.get("order"))
-        outer = outer.parent
-    ranges = (exp.In, exp.Between, exp.Like, exp.ILike, exp.Glob, exp.Escape)
-    return any(
-        isinstance(side.unnest(), ranges)
-        for clause in clauses
-        if clause
-        for comparison in clause.find_all(*COMPARISONS)
-        for side in (comparison.this, comparison.expression)
-    )
+def _without_tables(comparison: exp.Expr) -> str:
+    """The comparison as text, with no parentheses and no table names, to find it a second time."""
+    comparison = comparison.copy()
+    for paren in list(comparison.find_all(exp.Paren)):
+        paren.replace(paren.this)
+    for column in list(comparison.find_all(exp.Column)):
+        column.replace(exp.column(column.name.lower()))
+    return comparison.sql()
+
+
+def _kept_elsewhere(select: exp.Select, changed: list[exp.Expr]) -> set[str]:
+    """The comparisons that SQLite reads in another order and that stand in a place of the query
+    that does not change, or in the ORDER BY of the UNION, INTERSECT or EXCEPT it is a side of."""
+    queries: list[exp.Expr] = [select]
+    while isinstance(queries[-1].parent, exp.SetOperation):
+        queries.append(queries[-1].parent)
+    return {
+        _without_tables(comparison)
+        for comparison in queries[-1].find_all(*COMPARISONS)
+        if any(comparison.find_ancestor(exp.Select, exp.SetOperation) is q for q in queries)
+        and not any(comparison is one for one in changed)
+        and any(not isinstance(side, exp.Paren) for side in _compared_ranges(comparison))
+    }
 
 
 def _parenthesise_compared_ranges(tree: exp.Expr) -> None:
@@ -379,16 +386,20 @@ def _parenthesise_compared_ranges(tree: exp.Expr) -> None:
 
     Only a whole select item or WHERE condition of a known form changes. With parentheses in one
     place of a longer expression, SQLite can read another place of it in a new way, and a value
-    that was right becomes wrong. GROUP BY and ORDER BY do not change, and the select items stay as
-    they are where such a clause repeats one of them."""
+    that was right can become wrong. For the same reason a comparison keeps its text when the query
+    has it a second time in a place that does not change, such as its GROUP BY or ORDER BY: there
+    SQLite must read both in one way."""
     for select in tree.find_all(exp.Select):
-        wholes = [] if _is_repeated(select) else [item.unalias() for item in select.expressions]
+        wholes = [item.unalias() for item in select.expressions]
         where = select.args.get("where")
         if where:
             wholes.append(where.this)
-        for whole in wholes:
-            for operand in _compared_ranges(_comparison_in(whole)):
-                _parenthesise(operand)
+        changed = [one for one in map(_comparison_in, wholes) if _compared_ranges(one)]
+        kept = _kept_elsewhere(select, changed) if changed else set()
+        for comparison in changed:
+            if _without_tables(comparison) not in kept:
+                for operand in _compared_ranges(comparison):
+                    _parenthesise(operand)
 
 
 def _replace_every_match(tree: exp.Expr) -> None:

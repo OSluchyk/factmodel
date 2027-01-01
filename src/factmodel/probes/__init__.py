@@ -483,11 +483,13 @@ def dialects(sources: Mapping[str, Source]) -> dict[str, str]:
 def of_model(
     model: Model,
     dialect_of: Mapping[str, str],
+    by_hand: frozenset[str],
     source_id: str | None = None,
     kept: list[Kept] | None = None,
 ) -> tuple[list[dict[str, Any]], list[Skipped]]:
     """What ``fact probe generate`` writes for the model, for all of it or for one source. The
-    command and the gate both read the model through this."""
+    command and the gate both read the model through this; ``by_hand`` is for each to say, since
+    the command looks into ``probes/`` and the gate at the files of the model alone."""
     entities = {
         k: e for k, e in model.entities.items() if source_id is None or e.source == source_id
     }
@@ -502,7 +504,7 @@ def of_model(
         dialect_of,
         layers=layers,
         known=model.entities,
-        by_hand=written_by_hand(model.root / "probes"),
+        by_hand=by_hand,
         existing=model.probes,
         kept=kept,
     )
@@ -681,7 +683,7 @@ def _rollups(
 
 
 def written_by_hand(folder: Path) -> frozenset[str]:
-    """IDs of the probe files in ``folder`` that do not start with the generated header."""
+    """IDs of the probe files in ``folder`` whose first line is not the generated header."""
     if not folder.is_dir():
         return frozenset()
     return frozenset(path.stem for path in folder.glob("*.yaml") if not is_generated(path))
@@ -695,8 +697,9 @@ def of_this_generator(probe: Probe) -> bool:
 
 
 def is_generated(path: Path) -> bool:
-    """Whether the file starts with the generated header."""
-    return path.read_text(encoding="utf-8").startswith(GENERATED_HEADER)
+    """Whether the first line of the file is the generated header, and nothing else. Words
+    after it, such as who edited the file, make it a file written by hand."""
+    return path.read_text(encoding="utf-8").partition("\n")[0] == GENERATED_HEADER
 
 
 def render(probe: Probe, dialect: str) -> str | None:

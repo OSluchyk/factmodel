@@ -32,12 +32,12 @@ import logging
 import math
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Any
 
 from factmodel.adapters.base import AdapterError, UnknownDialect, dialect_for
 from factmodel.core.status import effective_status
-from factmodel.gate.runner import GateContext, on_one_line
+from factmodel.gate.runner import GateContext
 from factmodel.model.loader import LoadIssue, Model
 from factmodel.model.types import Entity, Probe
 from factmodel.probes import (
@@ -141,14 +141,23 @@ def _probes_now(ctx: GateContext) -> dict[str, list[Probe]]:
     (D-073), and none when the command would end with an error: a ``not checked`` line says so."""
     if ctx.result.left_out():
         return {}
+    # the IDs the command keeps, which it takes from the file names in probes/; from the files of
+    # the model alone, as in ``_probes_gone``
+    by_hand = frozenset(
+        path.stem
+        for file in ctx.model.files
+        if (path := PurePosixPath(file.path)).parent == PurePosixPath("probes")
+        and path.suffix == ".yaml"
+        and not is_generated(ctx.model.root / file.path)
+    )
     now: dict[str, list[Probe]] = {}
     try:
         with _silent():
-            docs, _ = of_model(ctx.model, dialects(ctx.model.sources))
+            docs, _ = of_model(ctx.model, dialects(ctx.model.sources), by_hand)
             for doc in docs:
                 now.setdefault(doc["id"], []).append(Probe.model_validate(doc))
     except Exception as error:  # whatever ends the command, the gate judges by the files
-        reason = " ".join(_reason(error).split()) or type(error).__name__
+        reason = " ".join(str(error).split()) or type(error).__name__
         what = "whether its files are the probes fact probe generate writes for the model now"
         why = f"the command ends with: {reason}; the cited records were judged against the files"
         ctx.skip(STAGE, "probes/", what, why)
@@ -166,13 +175,6 @@ def _silent() -> Iterator[None]:
         yield
     finally:
         log.disabled = before
-
-
-def _reason(error: Exception) -> str:
-    """The text of an error; of a file, without the folder it has on this machine."""
-    if isinstance(error, OSError) and error.filename is not None and error.strerror:
-        return f"{error.strerror}: {on_one_line(Path(error.filename).name)}"
-    return str(error)
 
 
 def _say_the_file_differs(ctx: GateContext, path: str, held: Probe, now: list[Probe]) -> None:

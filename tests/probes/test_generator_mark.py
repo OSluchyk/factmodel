@@ -269,11 +269,64 @@ def test_any_other_error_of_the_command_stops_the_comparison_and_not_the_gate(
     assert failed == [] and "the command ends with: no query;" in line
 
 
-def test_a_folder_that_ends_the_command_is_named_without_its_place(tmp_path: Path) -> None:
+def test_the_gate_judges_beside_a_folder_named_like_a_probe(tmp_path: Path) -> None:
     root = _chinook(tmp_path)
+    _edit(root, JOIN, MEDIA, TRACK)
     (root / "probes/x.yaml").mkdir()
     failed, (line,) = _stage(root)
-    assert failed == [] and "x.yaml;" in line and str(tmp_path) not in line
+    assert failed == [MATCH] and BY_NOW in line
+
+
+@pytest.mark.parametrize("draft", [None, b"# manual draft\n", b"\xff\xfe"])
+def test_a_draft_decides_nothing(tmp_path: Path, draft: bytes | None) -> None:
+    """``probes/`` may be a link into ``drafts/``, which the gate does not read."""
+    root = _chinook(tmp_path)
+    _edit(root, JOIN, MEDIA, TRACK)
+    (root / "probes").rename(root / "checks")
+    (root / "drafts/probes").mkdir(parents=True)
+    (root / "probes").symlink_to("drafts/probes", target_is_directory=True)
+    if draft is not None:
+        (root / MATCH_FILE).write_bytes(draft)
+    failed, (line,) = _stage(root)
+    assert failed == [MATCH]
+    assert line.startswith("not checked: checks/join-match-track-to-genre.yaml: ")
+    assert BY_NOW in line
+
+
+@pytest.mark.parametrize("more", [" - edited locally", " by hand", "  ", "s", None])
+def test_only_the_whole_first_line_makes_a_file_a_generated_one(
+    tmp_path: Path, more: str | None
+) -> None:
+    """A file written by hand keeps its text and its key, and the gate does not read the key."""
+    root = _chinook(tmp_path)
+    new = "" if more is None else f"{GENERATED_HEADER}{more}\n"
+    _edit(root, f"{GENERATED_HEADER}\n", new, MATCH_FILE)
+    _edit(root, JOIN, MEDIA, TRACK)
+    before = (root / MATCH_FILE).read_bytes()
+    assert b"generator:" in before
+    assert _stage(root) == ([], [])
+    out = _cli("probe", "generate", "--root", str(root))
+    assert f"kept {MATCH_FILE}: written by hand" in out
+    assert (root / MATCH_FILE).read_bytes() == before
+    assert _stage(root) == ([], [])
+
+
+def test_a_header_with_windows_line_ends_is_the_header(tmp_path: Path) -> None:
+    root = _chinook(tmp_path)
+    _edit(root, JOIN, MEDIA, TRACK)
+    path = root / MATCH_FILE
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    assert _stage(root)[0] == [MATCH]
+
+
+def test_another_sqlglot_alone_is_another_generator(tmp_path: Path) -> None:
+    root = _chinook(tmp_path)
+    _edit(root, f"  sqlglot: {RUNNING.sqlglot}\n", "  sqlglot: 0.0.1\n", MATCH_FILE)
+    assert _stage(root) == ([], [])
+    _edit(root, JOIN, AND_0, TRACK)
+    failed, lines = _stage(root)
+    assert failed == [FAN]
+    assert [BY_NOW in line for line in lines] == [True, False] and BY_FILE in lines[1]
 
 
 def test_the_gate_prints_no_warning_of_sqlglot(

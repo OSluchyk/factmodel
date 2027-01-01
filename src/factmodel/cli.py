@@ -614,7 +614,13 @@ def probe_generate(
     ):
         _source(root, source_id)  # ends the command with the line of an unknown source
     kept: list[probes_module.Kept] = []
-    docs, skipped = probes_module.of_model(model, _dialects(model), source_id, kept)
+    docs, skipped = probes_module.of_model(
+        model,
+        _dialects(model),
+        probes_module.written_by_hand(root / "probes"),
+        source_id,
+        kept,
+    )
     if probe_set == "volatile":
         docs = [d for d in docs if d.get("volatile")]
     changed = 0

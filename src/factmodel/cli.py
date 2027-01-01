@@ -25,7 +25,7 @@ from factmodel.adapters.base import (
     warehouse_pin,
     with_date,
 )
-from factmodel.adapters.export import KEYS_NOT_READ, ExportAdapter
+from factmodel.adapters.export import DECLARED_KEYS_NOT_READ, KEYS_NOT_READ, ExportAdapter
 from factmodel.adapters.git import NOT_KNOWN, NOT_READ, PARSER_TYPES, SCHEMAS, GitAdapter
 from factmodel.bench.agents import command_source
 from factmodel.core import derived
@@ -428,6 +428,13 @@ def snapshot_command(
         typer.echo(
             f"{len(lost)} foreign {'key' if len(lost) == 1 else 'keys'} the snapshot does not "
             f"hold (extensions.{KEYS_NOT_READ})"
+        )
+    declared = extensions.get(DECLARED_KEYS_NOT_READ) or []
+    if declared:
+        # a key the views list without its columns
+        typer.echo(
+            f"{len(declared)} primary or unique {'key' if len(declared) == 1 else 'keys'} the "
+            f"snapshot does not hold (extensions.{DECLARED_KEYS_NOT_READ})"
         )
     partly = extensions.get(IN_PART) or []
     if partly:

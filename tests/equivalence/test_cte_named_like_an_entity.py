@@ -496,6 +496,32 @@ SOURCES = {
         "WITH e AS (SELECT 7 AS x) SELECT SUM(a.x) + SUM(b.x) FROM e AS a CROSS JOIN jobs AS b",
         [(27,)],
     ),
+    "earlier-join": (
+        QUALIFIED,
+        "WITH E AS (SELECT 7 AS x) SELECT a.x FROM e AS a LEFT JOIN f AS b ON a.x < b.y "
+        "LEFT JOIN (SELECT 7 AS z) AS c ON a.x=c.z",
+        [(7,)],
+    ),
+    "joined-cte": (
+        QUALIFIED,
+        "WITH E AS (SELECT 7 AS x) SELECT t.x FROM (e AS a JOIN f AS b ON a.x < b.y) AS t",
+        [(7,)],
+    ),
+    "joined-table": (
+        OTHER_IDS,
+        "WITH e AS (SELECT 7 AS x) SELECT t.x FROM (jobs JOIN pay ON jobs.x < pay.y) AS t",
+        [(1,), (2,), (3,)],
+    ),
+    "joined-without-alias": (
+        QUALIFIED,
+        "WITH E AS (SELECT 7 AS x) SELECT e.x FROM (e JOIN f ON e.x < f.y)",
+        [(7,)],
+    ),
+    "table-with-schema": (
+        OTHER_IDS,
+        "WITH e AS (SELECT 7 AS x) SELECT {s}.f.y FROM jobs CROSS JOIN {s}.f",
+        [(10,), (10,), (10,)],
+    ),
     "earlier-sibling": (
         QUALIFIED,
         'WITH E AS (SELECT 7 AS x), a AS (SELECT "e".* FROM "e") SELECT x FROM a',
@@ -1051,6 +1077,13 @@ def test_what_does_not_hold_a_query_back_on_duckdb(sql: str, value: int) -> None
         "WITH e AS (SELECT * FROM E WHERE x > 1) SELECT SUM(x) FROM e",
         "WITH E AS (SELECT 7 AS x) SELECT E.x FROM e",
         "WITH E AS (SELECT 7 AS x) SELECT e.x FROM e AS a",
+        "WITH E AS (SELECT 7 AS x) SELECT x FROM e AS a JOIN f AS a ON TRUE",
+        "WITH E AS (SELECT 7 AS x) SELECT a.x FROM e AS a LEFT JOIN f AS b ON c.z>0 "
+        "LEFT JOIN (SELECT 7 AS z) AS c ON a.x=c.z",
+        "WITH E AS (SELECT 7 AS x) SELECT a.x FROM e AS a JOIN (SELECT b.x) AS b ON TRUE",
+        "WITH E AS (SELECT 7 AS x) SELECT missing.f.y FROM e CROSS JOIN f",
+        "WITH E AS (SELECT 7 AS x) SELECT z.x FROM (s.f AS b JOIN e AS a ON q.x < b.y) AS z",
+        "WITH E AS (SELECT 7 AS x) SELECT e.x FROM e AS b UNION ALL SELECT 1 ORDER BY e.x",
         "WITH E AS (SELECT 7 AS x) SELECT a.x FROM e AS a JOIN f AS a ON TRUE",
         "WITH E AS (SELECT 7 AS e) SELECT e FROM e",
         "WITH E AS (SELECT 7 AS x) SELECT x FROM e JOIN f AS e ON TRUE",
@@ -1065,6 +1098,48 @@ def test_what_does_not_hold_a_query_back_on_duckdb(sql: str, value: int) -> None
 def test_a_case_change_does_not_lift_another_guard(sql: str) -> None:
     tables = {"e": "s.e", "f": "s.f"}
     assert compare.render(compare.bind(sql, tables), "duckdb") == _every_name_bound(sql, tables)
+
+
+@pytest.mark.parametrize(
+    ("sql", "tables"),
+    [
+        ('WITH Sel AS (SELECT 7 AS x) SELECT "".x FROM sel AS ""', {}),
+        (
+            'WITH e AS (SELECT 7 AS x) SELECT "".x FROM e AS "" WHERE EXISTS (SELECT 1 FROM jobs)',
+            OTHER_IDS,
+        ),
+    ],
+)
+def test_sqlite_keeps_an_explicit_empty_alias(sql: str, tables: dict[str, str]) -> None:
+    assert _rows(SQLITE, sql, tables, "main", ("e", "f")) == [(7,)]
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB])
+@pytest.mark.parametrize(("right", "rows"), [("1", [(1,), (7,)]), ("e.x FROM e", [(7,), (7,)])])
+def test_a_set_operation_can_order_by_a_qualified_column(
+    engine: str, right: str, rows: list[tuple[int]]
+) -> None:
+    sql = f"WITH E AS (SELECT 7 AS x) SELECT e.x FROM e UNION ALL SELECT {right} ORDER BY e.x"
+    assert _rows(engine, sql, APART) == rows
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB])
+def test_repeated_reads_without_a_qualifier(engine: str) -> None:
+    sql = "WITH E AS (SELECT 7 AS x) SELECT COUNT(*) FROM e CROSS JOIN e"
+    assert _rows(engine, sql, APART) == [(1,)]
+
+
+@pytest.mark.parametrize(
+    ("body", "total"),
+    [
+        ("SELECT e.x", 7),
+        ("SELECT e.x UNION ALL SELECT 1", 14),
+        ("WITH t AS (SELECT e.x) SELECT * FROM t", 7),
+    ],
+)
+def test_an_implicit_lateral_join_on_duckdb(body: str, total: int) -> None:
+    sql = f"WITH E AS (SELECT 7 AS x) SELECT SUM(e.x) FROM e CROSS JOIN ({body}) AS b"
+    assert _rows(DUCKDB, sql, APART) == [(total,)]
 
 
 def test_two_entity_ids_in_different_cases_leave_the_binding_alone() -> None:

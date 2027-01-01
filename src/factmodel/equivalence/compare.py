@@ -9,7 +9,7 @@ from typing import Any
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.optimizer.scope import traverse_scope
+from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from factmodel.equivalence.by_role import cte_of, fresh_names
 from factmodel.equivalence.comments import uncommented
@@ -143,22 +143,73 @@ def _only_table_uses(tree: exp.Expr, changed: set[str]) -> bool:
     return True
 
 
+def _sources(scope: Scope) -> list[tuple[str, exp.Selectable]]:
+    """An aliased join has a scope of its own. Its first table is the root."""
+    sources = list(scope.references)
+    if isinstance(scope.expression, exp.Table):
+        sources.append((scope.expression.alias_or_name, scope.expression))
+    return sources
+
+
+def _matches(column: exp.Column, scope: Scope, name: str, source: exp.Selectable) -> bool:
+    """An ON sees its own and earlier sources. A derived table cannot use its own alias."""
+    if column.table != name:
+        return False
+    if source is not scope.expression:
+        if not isinstance(source, exp.Table) and _stands_in(column, source):
+            return False
+        parts = [scope.expression.args.get("from_"), *scope.expression.args.get("joins", [])]
+        for part in parts:
+            if part is None:
+                continue
+            if _stands_in(source, part):
+                break
+            if _stands_in(column, part):
+                return False
+    if not column.db:
+        return True
+    return (
+        isinstance(source, exp.Table)
+        and source.args.get("alias") is None
+        and column.db == source.db
+        and (not column.catalog or column.catalog == source.catalog)
+    )
+
+
+def _qualifier_found(column: exp.Column, scope: Scope) -> bool:
+    """Look outward for a correlated read, also in an implicit lateral join.
+    A WITH body cannot use the FROM of the SELECT that owns the WITH."""
+    while True:
+        matches = sum(_matches(column, scope, name, node) for name, node in _sources(scope))
+        if matches:
+            return matches == 1
+        # ORDER BY on a set operation can name an output from either arm.
+        if scope.set_operation_scopes:
+            return any(_qualifier_found(column, arm) for arm in scope.set_operation_scopes)
+        while (scope.is_cte or scope.is_set_operation) and scope.parent:
+            scope = scope.parent
+        if not scope.parent:
+            return False
+        scope = scope.parent
+
+
 def _clear_qualifiers(tree: exp.Expr) -> bool:
-    """Check table qualifiers in their own SELECT, including correlated reads. No
-    knowledge of columns is needed. Keep the old binding if a scope is unclear."""
+    """Only match written qualifiers to sources, never infer column names.
+    Keep the old binding if a scope is unclear."""
     try:
         for scope in traverse_scope(tree):
+            sources = _sources(scope)
+            names = Counter(name for name, _ in sources)
+            for name, node in sources:
+                if (
+                    name
+                    and names[name] > 1
+                    and (not isinstance(node, exp.Table) or node.args.get("alias") is not None)
+                ):
+                    return False
             for column in scope.find_all(exp.Column):
-                if not column.table or column.db:
-                    continue
-                here = scope
-                while True:
-                    matches = sum(name == column.table for name, _ in here.references)
-                    if matches == 1:
-                        break
-                    if matches or not here.can_be_correlated or not here.parent:
-                        return False
-                    here = here.parent
+                if column.table and not _qualifier_found(column, scope):
+                    return False
     except Exception:
         return False
     return True
@@ -226,7 +277,7 @@ def _separate_ctes(tree: exp.Expr, tables: Mapping[str, str]) -> exp.Expr:
             cte.args["alias"].set("this", exp.to_identifier(renamed[cte.alias]))
     for table in visible:
         if table.name in renamed:
-            if not table.alias:
+            if table.args.get("alias") is None:
                 table.set("alias", exp.TableAlias(this=table.this.copy()))
             table.set("this", exp.to_identifier(renamed[table.name]))
     return trial

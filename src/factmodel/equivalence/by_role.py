@@ -33,7 +33,7 @@ from factmodel.model.types import Layer, LayerEntity
 SAID = "factmodel_said"  # on a table that ``bind`` renamed: what the query names it
 IN_A_RULE = "factmodel_rule"  # on a table that stands in the current-row rule of an entity
 UNREAD = "factmodel unread"  # the name of a CTE that nothing reads; an id has no space
-CALLED = "factmodel_called"  # on a CTE with another name: its place in the query, its own name
+PLACE = "factmodel_place"  # on a CTE: its place among those of the query
 ROW = "row_of_the_role"  # stands for the table a rule is about, in the text of a condition
 # a column under one of these can decide which rows a query reads or what it makes of them
 DECIDING = (
@@ -121,16 +121,31 @@ def unread(tree: exp.Expr, layer: Layer) -> dict[int, str]:
     }
 
 
-def renamed(tree: exp.Expr, names: dict[int, str], called: bool = False) -> exp.Expr:
-    """A copy of ``tree`` with the CTEs at these places under these names. With ``called`` each
-    keeps the name it had as ``CALLED``."""
+def renamed(tree: exp.Expr, names: dict[int, str]) -> exp.Expr:
+    """A copy of ``tree`` with the CTEs at these places under these names."""
     copy = tree.copy()
     for at, cte in enumerate(list(copy.find_all(exp.CTE))):
+        cte.meta[PLACE] = at
         if at in names:
-            if called:
-                cte.meta[CALLED] = (at, cte.alias)
             cte.args["alias"].set("this", exp.to_identifier(names[at]))
     return copy
+
+
+def in_conditions(tree: exp.Expr, places: Iterable[int]) -> list[set[int]]:
+    """Those of ``places`` whose CTE stands in a WHERE or an ON: first all of them, then those in
+    the conditions of each SELECT. Only such a CTE can be one of a rule. One in a condition of a
+    query around the SELECT may hide the table that the rule is about."""
+    of: dict[int, set[int]] = {}
+    ctes = list(tree.find_all(exp.CTE))
+    for at in places:
+        node: exp.Expr = ctes[at]
+        while (parent := node.parent) is not None:
+            on = isinstance(parent, exp.Join) and node.arg_key == "on"
+            if on or isinstance(parent, exp.Where):
+                of.setdefault(id(parent.find_ancestor(exp.Select)), set()).add(at)
+            node = parent
+    every = set[int]().union(*of.values())
+    return [every, *(some for some in of.values() if some != every)] if every else []
 
 
 def in_marked(tree: exp.Expr) -> set[int]:
@@ -148,9 +163,9 @@ def bind(
 ) -> tuple[str, ...]:
     """Name each table of ``tree`` by the role it is read in, in place, and give the entities of
     the tables whose role the query does not say. ``said`` is what the query names a table; it is
-    kept on each table that gets another name. A CTE or another table whose own name is that of a
-    role gets another one, so that the name stands for the role alone. ``mark_rules`` comes first:
-    a table in a current-row rule reads no role."""
+    kept on each table that gets another name. A CTE that a table reads, or another table, whose own
+    name is that of a role gets another one, so that the name stands for the role alone.
+    ``mark_rules`` comes first: a table in a current-row rule reads no role."""
     items: dict[str, list[LayerEntity]] = {}
     for item in layer.entities:
         items.setdefault(item.entity, []).append(item)
@@ -376,12 +391,8 @@ def _inner(column: exp.Column, top: exp.Expr) -> bool:
 def _text(part: exp.Expr, own: Callable[[exp.Column], bool], entity_of: EntityOf) -> str | None:
     """A condition in one spelling, or None when it reads a table that is not the one it is about.
     The columns ``own`` says yes to are those of that table. A query inside keeps its columns with
-    no table, its tables under their entity ids and its results with no name. A CTE that has its
-    own name as ``CALLED`` is written under that one."""
+    no table, its tables under their entity ids and its results with no name."""
     copy = part.copy()
-    for cte in copy.find_all(exp.CTE):
-        if CALLED in cte.meta:
-            cte.args["alias"].set("this", exp.to_identifier(cte.meta[CALLED][1]))
     pairs = zip(part.find_all(exp.Column), list(copy.find_all(exp.Column)), strict=True)
     for column, written in pairs:
         if _inner(column, part):
@@ -589,8 +600,8 @@ def in_rules(
     entity_of: EntityOf,
     is_table_of: IsTableOf,
 ) -> set[int]:
-    """The places of the CTEs with another name (``CALLED``) that stand in a condition that is the
-    current-row rule of a table as the model has it, by the text it has with their own names."""
+    """The places (``PLACE``) of the CTEs that stand in a condition that is the current-row rule
+    of a table as the model has it."""
     found: set[int] = set()
     for item in items:
         rule = _rule(item, is_table_of)
@@ -607,7 +618,7 @@ def in_rules(
                 if not asked <= {text for _, text in parts}:
                     continue
                 ctes = [c for part, text in parts if text in asked for c in part.find_all(exp.CTE)]
-                found |= {cte.meta[CALLED][0] for cte in ctes if CALLED in cte.meta}
+                found |= {cte.meta[PLACE] for cte in ctes if PLACE in cte.meta}
     return found
 
 

@@ -843,7 +843,7 @@ def test_the_accepted_run_that_took_the_table_of_a_role_for_an_unread_cte(
     asks = {**ASKS, "asked": query}
     consumer.write_text(f"def compile(request, layer):\n    return {asks!r}[request['asks']]\n")
     with monkeypatch.context() as patched:
-        patched.setattr(tracing, "_hiding_nothing", lambda tree, *_: tree)
+        patched.setattr(tracing, "_hiding_nothing", lambda tree, *_: tree, raising=False)
         _accept(root)
         assert _issues(root) == []
     assert {code for code, _ in _issues(root)} == codes

@@ -2186,6 +2186,71 @@ def test_a_cte_in_part_of_a_rule_is_no_rule(tmp_path: Path) -> None:
     assert both.entities == ("current_person",) and both.rule_unverified == ()
 
 
+# rules with a CTE ``visit`` that hides the table ``visit_rows`` in them
+NO_SHARED_FIELD = (
+    "valid_from = (WITH visit AS (SELECT 1 AS day) SELECT MAX(visit_rows.day) - 30 "
+    "FROM visit_rows JOIN clinic USING (clinic_id))"
+)
+FIELD_OF_BOTH = (
+    "valid_from = (WITH visit AS (SELECT 30 AS day) SELECT MAX(day) - 30 FROM visit_rows "
+    "WHERE person_id > 0)"
+)
+
+
+@BEFORE
+@pytest.mark.parametrize(
+    ("rule", "called", "entities", "said"),
+    [
+        # with no table to share ``clinic_id`` with, the USING stays as the rule has it
+        (NO_SHARED_FIELD, "visit", ("current_person",), ()),
+        (NO_SHARED_FIELD, "x", ("current_person", "visit"), (OTHERWISE,)),
+        # ``person_id`` may be one of the query around it, so this is not known to be the rule
+        (FIELD_OF_BOTH, "visit", ("current_person", "visit"), (OTHERWISE,)),
+        (FIELD_OF_BOTH, "x", ("current_person", "visit"), (OTHERWISE,)),
+    ],
+)
+def test_what_is_the_rule_is_asked_of_the_query_as_it_is_written(
+    tmp_path: Path, rule: str, called: str, entities: tuple[str, ...], said: Any, before: str
+) -> None:
+    root = _with_roles(tmp_path, NOW | {"current_row_rule": rule}, joins=[])
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    _change(root, VISIT, lambda d: d.update(physical_name="visit_rows"))
+    model = load_model(root)
+    query = f"{before}{ONLY} WHERE current_person.{rule.replace('WITH visit', f'WITH {called}')}"
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert (found.entities, found.rule_unverified) == (entities, said)
+
+
+def test_a_cte_in_the_rule_of_an_entity_with_no_role_hides_no_role(tmp_path: Path) -> None:
+    """Such a rule is not known by its text when it holds a CTE that nothing reads, whatever the
+    name. So the CTE gets another one, and the rule that the role misses is named."""
+    ruled = (
+        "valid_from <= (WITH current_person AS (SELECT 1 AS valid_from), z AS (SELECT "
+        f"current_person.valid_from FROM {CUR}) SELECT MAX(z.valid_from) FROM z)"
+    )
+    item = {"entity": "clinic", "current_row_rule": ruled}
+    model = load_model(_with_roles(tmp_path, NOW, EVERY, item, joins=[]))
+    query = f"SELECT COUNT(c.clinic_id) FROM clinic AS c WHERE c.{ruled}"
+    for text in (query, query.replace("WITH current_person", "WITH x")):
+        found = tracing.trace(text, model.layers["visits"], model)
+        assert found.entities == ("clinic", "current_person") and found.no_rule == (WITHOUT,)
+        assert found.entity_rule_unverified == (OTHERWISE.replace("current_person", "clinic"),)
+
+
+@BEFORE
+def test_the_rule_in_a_condition_beside_a_cte_that_hides_the_role(
+    tmp_path: Path, before: str
+) -> None:
+    """The CTE in front of the query of the EXISTS is no part of the rule, and stands in a
+    condition as the one of the rule does."""
+    root, query = _with_a_cte(tmp_path, "visit")
+    model = load_model(root)
+    asked = f"SELECT COUNT(v.id) FROM visit AS v WHERE EXISTS ({OUTER}{query})"
+    found = tracing.trace(before + asked, model.layers["visits"], model)
+    assert found.entities == ("current_person", "visit") and "visit.day" in found.fields
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+
+
 def test_a_name_of_an_entity_outside_the_layer_stays_with_its_cte(tmp_path: Path) -> None:
     root = _with_roles(tmp_path)
     _copy_of_clinic(root, "archive", "current_person")

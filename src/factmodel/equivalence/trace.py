@@ -1515,34 +1515,29 @@ def trace(sql: str, layer: Layer, model: Model) -> Trace:
     if not (items := ruled_entities(layer)):
         return found
     # read apart, so that what the trace says of the use of the layer stays as it is
-    named, ruled = _ruled_by_id(layer, items)
+    named = by_role.named_by_id(layer, items)
+    ruled = [e for e in named.entities if e.entity in {item.entity for item in items}]
     seen = _trace(without or tree, named, model, ruled, by_id=True)
     return replace(found, entity_no_rule=seen.no_rule, entity_rule_unverified=seen.rule_unverified)
 
 
-def _ruled_by_id(layer: Layer, items: list[LayerEntity]) -> tuple[Layer, list[LayerEntity]]:
-    """The layer with the id of its entity as the role of each of ``items``, and these items."""
-    named = by_role.named_by_id(layer, items)
-    return named, [e for e in named.entities if e.entity in {item.entity for item in items}]
-
-
 def _hiding_nothing(tree: exp.Expr, layer: Layer, model: Model) -> exp.Expr:
     """The query with another name for each CTE that no table reads and that has a name the layer
-    reads an entity by, so that it hides no table of that entity. One that stands in a current-row
-    rule as the model has it, or in a subquery that is known as one of a rule, keeps its name: with
-    another one the query would not hold the rule. Which these are is asked of the query with
-    every such CTE renamed, and of the text it has with their own names."""
+    reads an entity by, so that it hides no table of that entity. One that stands in the
+    current-row rule of a role as the model has it, or in a subquery that ``mark_rules`` knows as
+    one of a rule, keeps its name: with another one the query would not hold the rule. A condition
+    is asked as it is written, with every such CTE around it renamed. The rule of an entity with
+    no role is not asked: ``in_full.shorten`` names such a CTE again in any case."""
     lower = tree.copy()
     _in_lower_case(lower)
     names = by_role.unread(lower, layer)
     if not names:
         return tree
     kept: set[int] = set()
-    every = by_role.renamed(lower, names, called=True)
-    _trace(every, layer, model, ruled_roles(layer), in_rules=kept)
-    if items := ruled_entities(layer):
-        named, ruled = _ruled_by_id(layer, items)
-        _trace(every, named, model, ruled, by_id=True, in_rules=kept)
+    for asked in by_role.in_conditions(lower, names):
+        others = {at: name for at, name in names.items() if at not in asked}
+        query = by_role.renamed(lower, others)
+        _trace(query, layer, model, ruled_roles(layer), in_rules=kept)
     said = _Names.of(model)
     by_role.mark_rules(lower, layer, said.entity_of, said.is_table_of, said.entity_of)
     kept |= by_role.in_marked(lower)

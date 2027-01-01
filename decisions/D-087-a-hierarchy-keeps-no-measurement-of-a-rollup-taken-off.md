@@ -23,7 +23,7 @@ This adds one case to the code `probe_gone` of D-076. D-020, D-033, D-076 and D-
 4. A citation that fails with `probe_gone` is not named with `probe_changed` too. The message names the relationship and each candidate.
 5. While a file of the model does not load, or repeats an ID or a relationship key as D-073 means it, the rule is not applied: a candidate may be in the part that is missing.
 6. **Origin.** As in D-076, a record whose `probe` is the ID of a candidate counts as made by the generated probe, unless item 1.3 says otherwise. One made by a probe written by hand under that ID whose file was deleted since fails too. So does a record made over another relationship with the same probe ID, as measure `a` over `b-c.d` and measure `a-b` over `c.d` have: it is cited at the wrong place.
-7. Every other citation is judged as before: the records of a measure that was renamed or taken out of the model, or whose layer was, when no other measure of the model gives the probe that ID; a declared rollup that changed or that gets no probe; and the same record cited anywhere but in the `evidence` of the relationship that is its hierarchy, such as by a relationship whose rollups have other probe IDs, a hazard, a finding or a layer.
+7. Every other citation is judged as before: the records of a measure that was renamed or taken out of the model, or whose layer was, when no measure of the model gives the probe that ID any more; a declared rollup that changed or that gets no probe; and the same record cited anywhere but in the `evidence` of the relationship that is its hierarchy, such as by a relationship whose rollups have other probe IDs, a hazard, a finding or a layer.
 
 ## Consequences
 

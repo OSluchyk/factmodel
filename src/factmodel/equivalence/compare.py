@@ -2,7 +2,7 @@
 
 import math
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal
 from string import ascii_lowercase, ascii_uppercase
 from typing import Any
@@ -161,7 +161,11 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
 
 def count_query(mine: exp.Expr, theirs: exp.Expr) -> exp.Select:
     """Counts only: rows on each side, and rows only one side has (EXCEPT, so duplicates
-    collapse). Built as an AST so every dialect gets its own set-operation syntax."""
+    collapse). Built as an AST so every dialect gets its own set-operation syntax. Each side is
+    corrected before they are one query, so that it is read as in a run of its own."""
+    mine, theirs = mine.copy(), theirs.copy()
+    _parenthesise_negated_operands(mine)
+    _parenthesise_negated_operands(theirs)
 
     def wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
         return exp.Subquery(this=source.copy(), alias=exp.TableAlias(this=exp.to_identifier(alias)))
@@ -332,6 +336,7 @@ _NEGATED_OPERANDS = tuple(
     )
 )
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
+_RANGES = (exp.In, exp.Between, exp.Glob, exp.SimilarTo, exp.RegexpLike)
 
 
 def _has_shape(node: Any, shape: Any) -> bool:
@@ -357,18 +362,26 @@ def _has_shape(node: Any, shape: Any) -> bool:
     )
 
 
-def _subject(part: exp.Expr) -> str:
-    """The name of the column, or the constant, that a part such as ``x IN (1)`` looks at."""
-    return str(part.this.unnest().name).lower()
+def _looks_at(node: exp.Expr) -> set[str]:
+    """The columns in an expression, by name alone, and its constants."""
+    return {
+        f"column {one.name.lower()}" if isinstance(one, exp.Column) else one.sql()
+        for one in node.find_all(exp.Column, exp.Literal, exp.Boolean, exp.Null)
+    }
 
 
-def _is_compared(part: exp.Expr) -> bool:
-    """Whether a part such as ``x IN (1)`` is an operand of a comparison, with a NOT or not. One
-    that the query has as ``(x NOT IN (1))`` does not count: every engine reads it as it is."""
-    while isinstance(part.parent, exp.Paren | exp.Escape):
-        part = part.parent
-    above = part.parent
-    return isinstance(above.parent if isinstance(above, exp.Not) else above, _COMPARISONS)
+def _compared_conditions(comparison: exp.Expr) -> Iterator[exp.Expr]:
+    """The operands of a comparison that are a condition, as ``x IN (1)`` or ``NOT (x = 1)``, or a
+    function that sqlglot does not know, which can be one. An ``(x NOT IN (1))`` with its own
+    parentheses is left out: every engine reads it as it is."""
+    for operand in (comparison.this, comparison.expression):
+        inner = operand.unnest()
+        if inner is not operand and isinstance(inner, exp.Not) and isinstance(inner.this, _RANGES):
+            continue
+        while isinstance(inner, exp.Not | exp.Paren | exp.Escape):
+            inner = inner.this
+        if isinstance(inner, exp.Predicate | exp.Connector | exp.Anonymous | exp.RegexpFullMatch):
+            yield inner
 
 
 def _parenthesise_negated_operands(tree: exp.Expr) -> None:
@@ -383,10 +396,10 @@ def _parenthesise_negated_operands(tree: exp.Expr) -> None:
     is why only a whole item of a select list and a whole WHERE condition count, and only one of
     ``_NEGATED_OPERANDS``.
 
-    A query is corrected at each such place or at none. When it also compares a part on the same
-    column at a place that does not count, it stays as it was: an engine refuses an item that no
-    longer agrees with its GROUP BY, and a window or an ORDER BY with the other reading can keep
-    the wrong row."""
+    A query is corrected at each such place or at none. When it also compares a condition on the
+    same column at a place that does not count, it stays as it was: an engine refuses an item that
+    no longer agrees with its GROUP BY, and the places where an engine holds two texts of a query
+    against each other cannot be listed."""
     wholes = []
     for select in tree.find_all(exp.Select):
         where = select.args.get("where")
@@ -401,11 +414,14 @@ def _parenthesise_negated_operands(tree: exp.Expr) -> None:
         for node in whole.walk(prune=lambda node: isinstance(node, exp.Query))
     ]
     inside = {id(node) for node in nodes}
-    ranges = (exp.In, exp.Between, exp.Glob, exp.SimilarTo, exp.RegexpLike)
-    corrected = {_subject(node) for node in nodes if isinstance(node, ranges)}
-    for part in tree.find_all(*ranges):
-        if id(part) not in inside and _is_compared(part) and _subject(part) in corrected:
-            return
+    corrected = {
+        text for node in nodes if isinstance(node, _RANGES) for text in _looks_at(node.this)
+    }
+    for comparison in tree.find_all(*_COMPARISONS):
+        if id(comparison) not in inside:
+            for condition in _compared_conditions(comparison):
+                if corrected & _looks_at(condition):
+                    return
     for comparison in nodes:
         if isinstance(comparison, _COMPARISONS):
             for operand in (comparison.this, comparison.expression):

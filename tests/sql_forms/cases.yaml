@@ -241,6 +241,36 @@
         The script compares with EXCEPT, which uses the collation of the column; the local run
         compares the texts.
 
+- name: negated-part-beside-another-in-the-reference
+  kind: pair
+  about: >-
+    NOT IN to the left of a comparison, and a reference that compares another IN on the same
+    column; the script holds both in one query, and one side must not change how the other is read.
+  consumer: "SELECT q.j NOT IN (0, 1) < q.off AS v FROM (SELECT 5 AS j, FALSE AS off) AS q"
+  reference: >-
+    SELECT (q.j NOT IN (0, 1)) < q.off AS v FROM (SELECT 5 AS j, FALSE AS off) AS q
+    WHERE q.j IN (5) = TRUE
+  mode: same_rows
+  outcomes:
+    sqlite: {local: pass, script: pass}
+    postgres: {local: pass, script: pass}
+    duckdb: {local: pass, script: pass}
+
+- name: negated-part-in-a-group-by-of-the-reference
+  kind: pair
+  about: >-
+    NOT IN to the left of a comparison, and a reference that groups by it and so keeps the other
+    reading; the run and the script have to say the same.
+  consumer: "SELECT q.j NOT IN (0, 1) < q.off AS v FROM (SELECT 5 AS j, FALSE AS off) AS q"
+  reference: >-
+    SELECT q.j NOT IN (0, 1) < q.off AS v FROM (SELECT 5 AS j, FALSE AS off) AS q
+    GROUP BY q.j NOT IN (0, 1) < q.off
+  mode: same_rows
+  outcomes:
+    sqlite: {local: fail, script: fail}
+    postgres: {local: fail, script: fail}
+    duckdb: {local: fail, script: fail}
+
 - name: unnest-of-a-struct
   kind: pair
   about: >-

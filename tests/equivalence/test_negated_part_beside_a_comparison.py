@@ -283,6 +283,13 @@ UNLISTED: dict[str, tuple[str, Any, Any, Any]] = {
         True,
         True,
     ),
+    "in a group by in other words": (
+        f"SELECT item.j NOT BETWEEN 0 AND 1 < item.off AS v FROM {ROW} "
+        "GROUP BY NOT ((item.j >= 0 AND item.j <= 1) < item.off)",
+        1,
+        REFUSED,
+        True,
+    ),
     "in a where beside a group by": (
         f"SELECT COUNT(*) FROM {ROW} WHERE {NOT_IN} < item.off GROUP BY {NOT_IN} < item.off",
         1,

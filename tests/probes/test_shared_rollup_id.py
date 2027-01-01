@@ -603,7 +603,7 @@ def test_two_spellings_lose_their_measurement_and_get_it_back(
     (root.parent / "log").write_text("the log works")
     lines = dict.fromkeys(("employment", "employment2"), NONE_OF.format(none=1))
     assert _status_lines(root) == lines
-    out = _generate(root)
+    out = _cli("probe", "generate", "--root", str(root)).splitlines()
     assert "log" in written
     assert path.name not in written
     assert _status_lines(root) == lines
@@ -632,7 +632,7 @@ def test_written_alike_in_the_other_way_the_rollup_is_run_again(
     tmp_path: Path, expression: str, grain: list[str]
 ) -> None:
     root = _upgraded(tmp_path, expression, grain)
-    _generate(root)
+    _cli("probe", "generate", "--root", str(root))
     _jobs(root, "employment2", PLAIN, FIELDS)
     _cli("project", "--root", str(root))
     _cli("probe", "generate", "--root", str(root))
@@ -651,7 +651,7 @@ def test_with_an_id_of_its_own_only_the_new_probe_is_run(
     tmp_path: Path, expression: str, grain: list[str]
 ) -> None:
     root = _upgraded(tmp_path, expression, grain)
-    _generate(root)
+    _cli("probe", "generate", "--root", str(root))
     _jobs(root, "employment", PLAIN, FIELDS, "people")
     _cli("project", "--root", str(root))
     _generate(root)
@@ -670,3 +670,52 @@ def test_what_generation_drops_makes_no_other_rollup(tmp_path: Path) -> None:
     _cli("project", "--root", str(root))
     assert _generate(root) == ["23 probes, 22 written, 0 facts skipped"]
     assert _rollups(root) == {f"{JOBS}.yaml"}
+
+
+def test_one_measure_with_two_rollups_of_one_id_gets_no_probe(tmp_path: Path) -> None:
+    """F5 as one measure: its two items name two relationships."""
+    root = _model(tmp_path, BOTH, {"employment": [("jobs", PLAIN, S)]})
+    path = root / "semantic/employment/layer.yaml"
+    measures = yaml.safe_load(path.read_text())["measures"]
+    measures[0]["rollups"].append({"hierarchy": U, "field": "area_code"})
+    _edit(path, measures=measures)
+    _cli("project", "--root", str(root))
+    out = _generate(root)
+    assert out[0] == "23 probes, 23 written, 2 facts skipped"
+    assert [x for x in out if x.startswith("  skipped ")] == OF_KEYS
+    assert _rollups(root) == set()
+    assert _status_lines(root) == {"employment": NONE_OF.format(none=2)}
+
+
+def test_settling_the_id_takes_away_no_other_reason(tmp_path: Path) -> None:
+    """A join in which no condition reads both ends gets no probe, also with one rollup alone. A
+    file written by hand is no probe of it, before and after the ID is settled."""
+    layers: dict[str, Measures] = {
+        "employment": [("jobs", PLAIN, S)],
+        "employment2": [("jobs", PLAIN, S)],
+    }
+    root = _model(tmp_path, ONE, layers)
+    _generate(root)
+    _take_in(root)
+    path = root / "probes" / f"{JOBS}.yaml"
+    path.write_text(path.read_text().removeprefix(GENERATED_HEADER + "\n"))
+    written = path.read_bytes()
+    assert _counts(root) == _by_layer(MEASURED, MEASURED)
+    evidence = yaml.safe_load((root / ENTITY).read_text())["relationships"]
+
+    nothing = [evidence[0] | {"join": "areas.area_code <> '10'"}]
+    _edit(root / ENTITY, relationships=nothing)
+    _measures(root, "employment2", [("jobs", PLUS, S)])
+    generate = ("probe", "generate", "--root", str(root))
+    assert _cli(*generate).count(f"ID {JOBS}") == 2
+    assert _counts(root) == _by_layer(NO_PROBE, NO_PROBE)
+
+    _measures(root, "employment2", [("jobs", PLAIN, S)])
+    assert f"ID {JOBS}" not in _cli(*generate)
+    assert path.read_bytes() == written
+    assert _counts(root) == _by_layer(NO_PROBE, NO_PROBE)
+
+    _edit(root / ENTITY, relationships=evidence)
+    _cli(*generate)
+    assert path.read_bytes() == written
+    assert _counts(root) == _by_layer(MEASURED, MEASURED)

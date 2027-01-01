@@ -15,17 +15,18 @@ from tests.propose.test_propose import _model, _propose
 
 ENTRY = b"objects:\n- object: item\n"
 
+LIBRARY_FAILS = "line 1, column 1: the file, a value or a key of it cannot be read as YAML ("
 NOT_YAML = {
     "not-utf-8": (b"\xff", "the file is not UTF-8 text"),
     "tab": (b"objects:\n\t- object: item\n", "line 2, column 1: "),
     "repeated-key": (b"objects: []\nobjects: []\n", "line 2, column 1: "),
     "long-number": (b"n: " + b"9" * 5000 + b"\n", "line 1, column 4: "),
     "anchor-twice-then-tab": (b"a: &a 1\nb: &a 2\n\t- c\n", "line 3, column 1: "),
-    # the YAML library ends these two in a KeyError and a TypeError of its own
-    "tag": (b"n: !!bool x\n", "the YAML reader fails on it (KeyError: 'x')"),
-    "key-that-is-a-list": (b"? - {a: b}\n: c\n", "the YAML reader fails on it (TypeError: "),
+    # the YAML library ends these two in a KeyError and a TypeError of Python, without a place
+    "tag": (b"n: !!bool x\n", LIBRARY_FAILS + "KeyError"),
+    "key-that-is-a-list": (b"? - {a: b}\n: c\n", LIBRARY_FAILS + "TypeError"),
 }
-# An anchor name used twice reads, and the YAML library warns of it in several lines.
+# An anchor name used twice reads. The YAML library warns of it, and no command prints that.
 TWICE = b"objects:\n- &table\n  object: item\n- &table\n  object: nation\n"
 NOT_A_PROPOSAL = {
     "anchor-twice-candidates-null": (
@@ -78,6 +79,7 @@ def _stopped(done: Any, why: str) -> None:
     assert done.stdout == ""
     (line,) = done.stderr.splitlines()
     assert line.startswith(f"the keys draft drafts/shop/keys.yaml does not read: {why}")
+    assert not why.startswith(LIBRARY_FAILS) or "(fix: " in line
     assert line.endswith("; mend the file, or remove it and run `fact propose keys` again")
 
 
@@ -103,8 +105,8 @@ def test_joins_stop_on_a_keys_draft_that_cannot_be_used(
 
 def test_joins_print_one_line_beside_an_anchor_used_twice(tmp_path: Path, monkeypatch: Any) -> None:
     """A process of its own: pytest takes the warnings of the test process, and typer's runner
-    does not see them. A draft that is used keeps its warning, and so does another file of the
-    model when the command stops for another reason."""
+    does not see them. No warning of the YAML library is printed: not for a draft that is used,
+    and not for another file of the model, also when the command stops for another reason."""
     root = _model(tmp_path, monkeypatch)
     keys = root / "drafts" / "shop" / "keys.yaml"
     keys.parent.mkdir(parents=True, exist_ok=True)
@@ -131,7 +133,7 @@ def test_joins_print_one_line_beside_an_anchor_used_twice(tmp_path: Path, monkey
     stops(b"a: &a 1\nb: &a 2\n\t- c\n")
     keys.write_bytes(TWICE)
     done = run()
-    assert done.returncode == 0 and done.stderr.count("ReusedAnchorWarning") == 1, done.stderr
+    assert (done.returncode, done.stderr) == (0, "")
     source = root / "sources" / "shop.yaml"
     text = source.read_text(encoding="utf-8")
     twice = text.replace("title: Shop", "title: &a Shop").replace("id: shop", "id: &a shop")
@@ -142,10 +144,11 @@ def test_joins_print_one_line_beside_an_anchor_used_twice(tmp_path: Path, monkey
     stops(ENTRY + b"  candidates:\n  - fields: [[i_nationkey], [i_seq]]\n")
     keys.write_bytes(b"")
     done = run()
-    assert done.returncode == 0 and "ReusedAnchorWarning" in done.stderr, done.stderr
+    assert (done.returncode, done.stderr) == (0, "")
     done = run("--snapshot", str(root / "gone.yaml"))
-    assert done.returncode == 1 and "there is no such file" in done.stderr
-    assert "ReusedAnchorWarning" in done.stderr
+    assert done.returncode == 1
+    (line,) = done.stderr.splitlines()
+    assert "there is no such file" in line
 
 
 def test_joins_stop_on_a_keys_draft_that_cannot_be_opened(tmp_path: Path, monkeypatch: Any) -> None:

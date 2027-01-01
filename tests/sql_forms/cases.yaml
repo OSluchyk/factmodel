@@ -259,17 +259,36 @@
 - name: negated-part-in-a-group-by-of-the-reference
   kind: pair
   about: >-
-    NOT IN to the left of a comparison, and a reference that groups by it and so keeps the other
-    reading; the run and the script have to say the same.
+    NOT IN to the left of a comparison, and a reference that also groups by it; both give one row
+    with the same value.
   consumer: "SELECT q.j NOT IN (0, 1) < q.off AS v FROM (SELECT 5 AS j, FALSE AS off) AS q"
   reference: >-
     SELECT q.j NOT IN (0, 1) < q.off AS v FROM (SELECT 5 AS j, FALSE AS off) AS q
     GROUP BY q.j NOT IN (0, 1) < q.off
   mode: same_rows
   outcomes:
-    sqlite: {local: fail, script: fail}
-    postgres: {local: fail, script: fail}
-    duckdb: {local: fail, script: fail}
+    sqlite: {local: pass, script: pass}
+    postgres: {local: pass, script: pass}
+    duckdb: {local: pass, script: pass}
+  marks:
+    - path: script
+      engine: sqlite
+      gives: {local: fail, script: fail}
+      reason: >-
+        The item of the consumer has the parentheses; a query that groups by the expression keeps
+        the text with the NOT in front, which the engine reads as the negation of the comparison.
+    - path: script
+      engine: postgres
+      gives: {local: fail, script: fail}
+      reason: >-
+        The item of the consumer has the parentheses; a query that groups by the expression keeps
+        the text with the NOT in front, which the engine reads as the negation of the comparison.
+    - path: script
+      engine: duckdb
+      gives: {local: fail, script: fail}
+      reason: >-
+        The item of the consumer has the parentheses; a query that groups by the expression keeps
+        the text with the NOT in front, which the engine reads as the negation of the comparison.
 
 - name: unnest-of-a-struct
   kind: pair

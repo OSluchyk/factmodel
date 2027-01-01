@@ -1525,28 +1525,30 @@ def _hiding_nothing(tree: exp.Expr, layer: Layer, model: Model) -> exp.Expr:
     """The query with another name for each CTE that no table reads and that has a name the layer
     reads an entity by, so that it hides no table of that entity. One that stands in the
     current-row rule of a role as the model has it, or in a subquery that ``mark_rules`` knows as
-    one of a rule, keeps its name: with another one the query would not hold the rule. So the
-    conditions with the text of a rule are found first. Whether they are the rule of a table is
-    asked with the CTEs in them as they are written and all others renamed. The rule of an entity
-    with no role is not asked: ``in_full.shorten`` names such a CTE again in any case."""
+    one of a rule, keeps its name: with another one the query would not hold the rule. The rule of
+    an entity with no role is not asked: ``in_full.shorten`` names such a CTE again in any case.
+
+    A CTE changes how the query around it is read, and so the text of a rule there. So a condition
+    is asked as it is written, with each such CTE outside it renamed: first whether it is a part
+    of a rule, then, with all these parts as they are written, whether the rule is whole."""
     lower = tree.copy()
     _in_lower_case(lower)
     names = by_role.unread(lower, layer)
     if not names:
         return tree
-    said = _Names.of(model)
-    kept: set[int] = set()
-    if ruled := by_role.with_a_cte(ruled_roles(layer), said.is_table_of):
-        text = by_role.RuleCtes(of_any=True)
-        _trace(by_role.renamed(lower, {}), layer, model, ruled, asked=text)
-        rule = by_role.RuleCtes(of_any=False)
-        others = {at: name for at, name in names.items() if at not in text.places}
-        if text.places:
-            _trace(by_role.renamed(lower, others), layer, model, ruled, asked=rule)
-        kept = rule.places
+    said, ruled = _Names.of(model), ruled_roles(layer)
+
+    def but(kept: set[int]) -> dict[int, str]:
+        return {at: name for at, name in names.items() if at not in kept}
+
+    parts = by_role.RuleCtes(whole=False)
+    for places in by_role.may_be_rules(lower, ruled, said.is_table_of):
+        _trace(by_role.renamed(lower, but(places)), layer, model, ruled, asked=parts)
+    rules = by_role.RuleCtes(whole=True)
+    if parts.places:
+        _trace(by_role.renamed(lower, but(parts.places)), layer, model, ruled, asked=rules)
     by_role.mark_rules(lower, layer, said.entity_of, said.is_table_of, said.entity_of)
-    kept |= by_role.in_marked(lower)
-    return by_role.renamed(tree, {at: name for at, name in names.items() if at not in kept})
+    return by_role.renamed(tree, but(rules.places | by_role.in_marked(lower)))
 
 
 def _in_lower_case(tree: exp.Expr) -> None:
@@ -1568,8 +1570,8 @@ def _trace(
     """``trace`` of a parsed query, which is None when it does not parse, with the items of the
     layer whose current-row rule is asked about. ``by_id`` says that these have the id of their
     entity as a role, which the query does not know: a table that may be another one is then not
-    taken for theirs. With ``asked`` it only finds the
-    CTEs in a rule, and says nothing of the query."""
+    taken for theirs. With ``asked`` it only finds the CTEs in a rule, and says nothing of the
+    query."""
     written, files = layer, model
     model, layer = roles.view(files, written)
     said = names = _Names.of(files, in_full=by_id)

@@ -2292,6 +2292,50 @@ def test_a_cte_in_the_rule_in_an_on_keeps_its_name(tmp_path: Path, before: str) 
     assert tracing.trace(f"{before}{query}{other}", layer, model).rule_unverified == (OTHERWISE,)
 
 
+@pytest.mark.parametrize(
+    ("rule", "before"),
+    [
+        # the CTE has the fields that the rule names with no table
+        (
+            "valid_from = (WITH visit AS (SELECT 1 AS day) SELECT MAX(visit_rows.day) "
+            "FROM visit_rows WHERE amount > 0)",
+            "WITH current_person AS (SELECT 1 AS sk, 2 AS amount, 3 AS valid_from) ",
+        ),
+        # it hides the other table of the rule, and both tables have ``person_id``
+        (
+            "valid_from = (WITH current_person AS (SELECT 1 AS z) SELECT MAX(day) "
+            "FROM visit_rows WHERE person_id > 0)",
+            "WITH visit AS (SELECT 1 AS day) ",
+        ),
+        (
+            "meta.ended = (WITH visit AS (SELECT 1 AS day) SELECT MAX(visit_rows.day) "
+            "FROM visit_rows)",
+            OUTER,
+        ),
+    ],
+)
+def test_a_cte_outside_the_rule_does_not_change_how_the_rule_is_read(
+    tmp_path: Path, rule: str, before: str
+) -> None:
+    root = _with_roles(tmp_path, NOW | {"current_row_rule": rule}, joins=[])
+
+    def nest(entity: dict[str, Any]) -> None:
+        plain = entity["fields"][-1]
+        entity["fields"] += [{**plain, "name": "meta", "type": "STRUCT"}]
+        entity["fields"] += [{**plain, "name": "ended", "path": "meta.ended"}]
+        entity["keys"]["current_row_rule"] = rule
+
+    _change(root, PERSON, nest)
+    _change(root, VISIT, lambda d: d.update(physical_name="visit_rows"))
+    model = load_model(root)
+    query = f"{ONLY} WHERE current_person.{rule}"
+    found = tracing.trace(before + query, model.layers["visits"], model)
+    twin = re.sub(r"^WITH \w+", 'WITH "unused cte 1"', before)
+    assert found == tracing.trace(twin + query, model.layers["visits"], model)
+    assert "current_person" in found.entities
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+
+
 def test_a_name_of_an_entity_outside_the_layer_stays_with_its_cte(tmp_path: Path) -> None:
     root = _with_roles(tmp_path)
     _copy_of_clinic(root, "archive", "current_person")

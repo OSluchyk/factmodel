@@ -540,7 +540,8 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         "For each `reviewed` layer an accepted run that counts as passed no item whose "
         "reference reads an entity listed more than once under a name that is none of its roles, "
         "or a role, or an entity with no role, by a current-row rule and with no condition on a "
-        "field of that rule, unless an `EXISTS` gives that field out.",
+        "field of that rule, unless an `EXISTS` gives that field out in another form than a plain "
+        "list, or a current-row rule of the layer holds a query or cannot be read (D-088).",
         "layers",
     ): (
         "unknown_role missing_current_rule",
@@ -549,6 +550,8 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             f"{HARD}[layer-role-without-its-rule]",
             f"{ROLES}::test_the_accepted_run_may_not_count_such_a_reference_as_passed",
             f"{BY_RULE}::test_the_gate_stops_an_accepted_run_until_the_reference_is_corrected",
+            f"{ROLES}::test_a_field_an_exists_gives_out_is_no_rule_in_the_run_and_the_gate",
+            f"{BY_RULE}::test_a_field_an_exists_gives_out_is_no_rule_for_the_gate",
         ],
     ),
     (
@@ -989,11 +992,13 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "lists for it (D-063, D-075). It does not stop one that has the rule in another form, or "
         "that keeps rows the rule leaves out: the item is unverified and a `not checked` line "
         "names it. So a condition that cancels the rule or reverses it passes with that line, "
-        "and a wrong number with it. The same holds with no condition on the rule at all where the "
-        "`SELECT` of an `EXISTS` gives out a field of the rule, as `*` or by its name: that counts "
-        "as a condition on it. A condition with the text of the rule can pass with no "
-        "line where its subquery names a CTE written later in the same `WITH`. No stage reads the "
-        "consumer's own SQL.",
+        "and a wrong number with it. The same holds with no condition on the rule at all where an "
+        "`EXISTS` gives out a field of the rule in another form than a plain list, a star or "
+        "columns alone (D-088), such as with an alias, an expression or `DISTINCT`, or beside a "
+        "`GROUP BY`, an `ORDER BY` or a set operation, and in any form where a current-row rule "
+        "of the layer holds a query or cannot be read. That counts as a condition on it. A "
+        "condition with the text of the rule can pass with no line where its subquery names a CTE "
+        "written later in the same `WITH`. No stage reads the consumer's own SQL.",
         "Write the rule in each reference as the layer writes it. Read `fact status`, which "
         "lists the unverified references of each layer. In the corpus, ask a question whose "
         "answer changes when a closed version is read.",
@@ -1003,6 +1008,8 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{ROLES}::test_status_names_the_roles_and_the_references_that_do_not_say_which_rows",
         f"{BY_ROLE}::test_a_rule_that_keeps_the_rows_is_named",
         f"{BY_ROLE}::test_the_known_limit_a_cte_written_after_the_query_that_names_it",
+        f"{BY_ROLE}::test_a_list_that_is_not_plain_stays_unverified",
+        f"{BY_ROLE}::test_a_rule_that_holds_a_query_is_compared_with_its_list",
     ],
     (
         "That a layer means it when it says that every version is read.",

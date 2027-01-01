@@ -724,10 +724,56 @@ def test_a_value_ordered_by_another_field_in_an_exists(
     assert said == (((), (OTHER_JOIN,)) if where in DIRECTLY else ((NO_PICK,), ()))
 
 
+# --- the list of the query of an EXISTS (D-088) ---------------------------------------------------
+
+THERE = f"SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT {{}} FROM person WHERE {BY_ID}"
+DATE = "person.valid_from"
+GIVEN_OUT = {
+    "P1 a star": (f"{THERE})", "*", NO_DATES),
+    "P2 a date": (f"{THERE})", DATE, NO_DATES),
+    "P3 both dates": (f"{THERE})", f"{DATE}, person.valid_to", NO_DATES),
+    "P4 the key": (f"{THERE})", "person.sk", NO_DATES),
+    "P5 NOT EXISTS": (f"{THERE})".replace("EXISTS", "NOT EXISTS"), DATE, NO_DATES),
+    "P6 LIMIT": (f"{THERE} LIMIT 1)", DATE, NO_DATES),
+    "OFFSET alone": (f"{THERE} OFFSET 1)", DATE, NO_DATES),
+    "P7 a second read": (
+        f"SELECT COUNT(*) FROM {JOINED} WHERE EXISTS "
+        "(SELECT {} FROM person p WHERE p.person_id = visit.person_id)",
+        "p.valid_from",
+        AGAIN,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", GIVEN_OUT)
+def test_a_plain_list_in_an_exists_picks_no_version(tmp_path: Path, name: str) -> None:
+    form, items, why = GIVEN_OUT[name]
+    root = _model(tmp_path)
+    assert _traced(root, form.format(items)) == ((why,), ())
+    assert _traced(root, form.format("1")) == ((why,), ())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"{THERE} AND visit.day >= {DATE} AND (visit.day < person.valid_to "
+        "OR person.valid_to IS NULL))".replace("{}", "person.sk"),
+        f"{THERE} ORDER BY 1 LIMIT 1)".format(DATE),
+        f"{THERE} ORDER BY localtime LIMIT 1)".format(f"{DATE} AS localtime"),
+        f"{THERE})".format(f"{DATE} AS d"),
+        f"{THERE})".format(f"DISTINCT {DATE}"),
+    ],
+    ids=["PC1 the dates compared", "PK1 a place", "PK2 localtime", "PK3 an alias", "PK3 DISTINCT"],
+)
+def test_a_list_beside_a_choice_or_not_plain_stays_unverified(tmp_path: Path, query: str) -> None:
+    assert _traced(_model(tmp_path), query) == ((), (OTHERWISE,))
+
+
 # --- the run and the gate -------------------------------------------------------------------------
 
 SAID = {
     "the identifier alone": (NO_CONDITION["the identifier alone"], NO_DATES),
+    "a date given out in an EXISTS": (GIVEN_OUT["P2 a date"][0].format(DATE), NO_DATES),
     "a divisor": (A_SECOND_TIME["a scalar subquery"], AGAIN),
 }
 

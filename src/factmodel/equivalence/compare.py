@@ -357,20 +357,37 @@ def _has_shape(node: Any, shape: Any) -> bool:
     )
 
 
-def _bare(node: exp.Expr) -> str:
-    """The text of an expression with no parentheses and no table names."""
-    node = node.copy()
-    for column in node.find_all(exp.Column):
-        column.set("table", None)
-    return node.sql().translate(str.maketrans("", "", "()")).lower()
+def _negated(node: exp.Expr) -> set[str]:
+    """Each ``x IN (1)``, ``x BETWEEN a AND b`` and so on in an expression, negated or not, as a
+    text that is the same for two spellings of one: without quotes and case of names, table names
+    and parentheses."""
+    found = set()
+    for part in node.find_all(exp.In, exp.Between, exp.Glob, exp.SimilarTo, exp.RegexpLike):
+        part = part.copy()
+        for name in part.find_all(exp.Identifier):
+            name.replace(exp.to_identifier(name.name.lower(), quoted=False))
+        for column in part.find_all(exp.Column):
+            column.set("table", None)
+            column.set("db", None)
+            column.set("catalog", None)
+        found.add(part.sql().translate(str.maketrans("", "", "()")))
+    return found
 
 
-def _repeated(select: exp.Select, comparisons: Sequence[exp.Expr]) -> bool:
-    """Whether a comparison of a query also stands where an engine looks for the same expression: in
-    its GROUP BY, or in the ORDER BY of a ``SELECT DISTINCT``."""
-    places = [select.args.get("group"), select.args.get("distinct") and select.args.get("order")]
-    texts = [_bare(place) for place in places if place]
-    return bool(texts) and any(_bare(one) in text for one in comparisons for text in texts)
+def _said_again(select: exp.Select, listed: list[exp.Expr]) -> set[str]:
+    """What ``_negated`` finds where an engine can hold an item of the select list against another
+    text of the query: in the ORDER BY, also of a UNION around it, and with a GROUP BY in every
+    clause after it and in each item that is not ``listed``."""
+    places = [select.args.get("order")]
+    above = select.parent
+    while isinstance(above, exp.SetOperation | exp.Subquery | exp.Paren):
+        places.append(above.args.get("order"))
+        above = above.parent
+    if group := select.args.get("group"):
+        places += [group, select.args.get("having"), select.args.get("qualify")]
+        places += select.args.get("windows") or []
+        places += [item for item in select.expressions if item.unalias() not in listed]
+    return {text for place in places if place for text in _negated(place)}
 
 
 def _parenthesise_negated_operands(tree: exp.Expr) -> None:
@@ -383,19 +400,27 @@ def _parenthesise_negated_operands(tree: exp.Expr) -> None:
     That NOT also holds together what follows it, such as a function that is written with an
     operator, so parentheses at this one place can take a right value from another expression. That
     is why only a whole item of a select list and a whole WHERE condition count, and only one of
-    ``_NEGATED_OPERANDS``. One that ``_repeated`` finds stays as it was: a GROUP BY is not changed,
-    and an engine refuses an item that no longer agrees with it."""
+    ``_NEGATED_OPERANDS``.
+
+    An item stays as it was when the query says its negated part again (``_said_again``): the other
+    place keeps its text, and an engine refuses an item that no longer agrees with its GROUP BY.
+    With a GROUP BY, where one item can hold another, one such item keeps them all."""
+
+    def listed(node: exp.Expr) -> bool:
+        return any(_has_shape(node, shape) for shape in _NEGATED_OPERANDS)
+
     for select in list(tree.find_all(exp.Select)):
+        items = [item.unalias() for item in select.expressions if listed(item.unalias())]
+        if items:
+            again = _said_again(select, items)
+            stay = [item for item in items if again & _negated(item)]
+            items = [] if stay and select.args.get("group") else [i for i in items if i not in stay]
         where = select.args.get("where")
-        wholes = [item.this if isinstance(item, exp.Alias) else item for item in select.expressions]
-        for whole in [*wholes, where.this] if where else wholes:
-            if not any(_has_shape(whole, shape) for shape in _NEGATED_OPERANDS):
-                continue
+        if where and listed(where.this):
+            items.append(where.this)
+        for whole in items:
             nodes = whole.walk(prune=lambda node: isinstance(node, exp.Query))
-            comparisons = [node for node in nodes if isinstance(node, _COMPARISONS)]
-            if _repeated(select, comparisons):
-                continue
-            for comparison in comparisons:
+            for comparison in [node for node in nodes if isinstance(node, _COMPARISONS)]:
                 for operand in (comparison.this, comparison.expression):
                     if isinstance(operand, (exp.Not, *_COMPARISONS)):
                         _parenthesise(operand)

@@ -30,6 +30,11 @@ def _select(expression: str) -> str:
     return f"SELECT {expression} AS v FROM {ROW}"
 
 
+def _again(rest: str) -> str:
+    """A query whose item is in the list, and ``rest``, which says the item a second time."""
+    return f"{_select(f'{NOT_IN} < item.off')} {rest}"
+
+
 # the query, and its value on SQLite, DuckDB and PostgreSQL; on at least one of them it was another
 NEGATED: dict[str, tuple[str, Any, Any, Any]] = {
     "F1 not in <": (_select(f"{NOT_IN} < item.off"), 0, False, False),
@@ -110,8 +115,21 @@ NEGATED: dict[str, tuple[str, Any, Any, Any]] = {
         "result=false",
         "result=false",
     ),
+    "in a where that is grouped": (
+        f"SELECT COUNT(*) FROM {ROW} WHERE {NOT_IN} < item.off OR item.k = 2 "
+        "GROUP BY item.k = 2 UNION ALL SELECT 7",
+        7,
+        7,
+        7,
+    ),
+    "beside the same in another item": (
+        f"SELECT {NOT_IN} < item.off AS v, ({NOT_IN} < item.off) FROM {ROW} ORDER BY v",
+        0,
+        False,
+        False,
+    ),
     "beside another group": (
-        f"{_select(f'{NOT_IN} < item.off')} GROUP BY item.j, item.off",
+        _again("GROUP BY item.j, item.off"),
         0,
         False,
         False,
@@ -136,7 +154,8 @@ CONTROLS: dict[str, tuple[str, Any, Any, Any]] = {
     "C15 not before =": (_select("NOT item.flag = item.off"), 1, True, True),
     "null": (_select("item.n NOT IN (0, 1) < item.off"), None, None, None),
 }
-# These are no whole expression of the list and keep the value of before, which is not always right.
+# These are not in the list, or the query says them again at a place that is not. They keep the
+# value of before, which is not always right.
 UNLISTED: dict[str, tuple[str, Any, Any, Any]] = {
     "label of a not": (_select("CONCAT('ok=', item.flag = NOT item.off)"), 0, REFUSED, REFUSED),
     "label of not exists": (
@@ -197,20 +216,45 @@ UNLISTED: dict[str, tuple[str, Any, Any, Any]] = {
     ),
     "after a quantifier": (_select("5 = ANY(SELECT 5) < 5 NOT IN (1)"), REFUSED, False, False),
     "170 in a chain": (_select(" = ".join(["5 NOT IN (1)"] * 170)), 1, True, True),
-    "in a group by": (
-        f"{_select(f'{NOT_IN} < item.off')} GROUP BY {NOT_IN} < item.off",
+    "in a group by": (_again("GROUP BY item.j NOT IN (0, 1) < item.off"), 1, True, True),
+    "in a group by with a quote": (_again('GROUP BY item."j" NOT IN (0, 1) < off'), 1, True, True),
+    "in a group by with the not first": (
+        _again("GROUP BY NOT (item.j IN (0, 1) < item.off)"),
         1,
         True,
         True,
     ),
-    "in a group by, written another way": (
-        f"{_select(f'{NOT_IN} < item.off')} GROUP BY NOT (j IN (0, 1) < off)",
+    "in a group by with no not": (_again("GROUP BY item.j IN (0, 1) < item.off"), 1, True, True),
+    "in the order of a group": (_again(f"GROUP BY 1 ORDER BY {NOT_IN} < item.off"), 1, True, True),
+    "in the having of a group": (_again(f"GROUP BY v HAVING {NOT_IN} < item.off"), 1, True, True),
+    "in another item of a group": (
+        f"SELECT {NOT_IN} < item.off AS v, {NOT_IN} < item.off AND TRUE FROM {ROW} GROUP BY 1",
+        1,
+        True,
+        True,
+    ),
+    "in the window of a group": (
+        f"SELECT {NOT_IN} < item.off AS v, ROW_NUMBER() OVER (ORDER BY {NOT_IN} < item.off) "
+        f"FROM {ROW} GROUP BY 1",
         1,
         True,
         True,
     ),
     "in the order of a distinct": (
         f"SELECT DISTINCT {NOT_IN} < item.off FROM {ROW} ORDER BY {NOT_IN} < item.off",
+        1,
+        True,
+        True,
+    ),
+    "in the order of a union": (
+        f"{_again('UNION ALL SELECT TRUE')} ORDER BY {NOT_IN} < item.off",
+        1,
+        True,
+        REFUSED,
+    ),
+    "in the order before a limit": (
+        "SELECT item.j NOT IN (0, 1) < item.off AS v FROM (SELECT 5 AS j, FALSE AS off UNION ALL "
+        "SELECT 0, TRUE) AS item ORDER BY item.j NOT IN (0, 1) < item.off DESC LIMIT 1",
         1,
         True,
         True,
@@ -302,7 +346,7 @@ def test_another_expression_keeps_its_text(
 ) -> None:
     tree = compare.bind(f"{_select(expression)} WHERE {expression}", {})
     text = compare.render(tree, engine)
-    monkeypatch.setattr(compare, "_NEGATED_OPERANDS", ())
+    monkeypatch.setattr(compare, "_NEGATED_OPERANDS", (), raising=False)
     assert compare.render(tree, engine) == text
 
 

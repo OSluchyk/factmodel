@@ -207,7 +207,7 @@
 
 - name: not-like-before-not-exists
   kind: query
-  about: "NOT LIKE to the left of a comparison, which SQLite reads from the left with it."
+  about: "NOT LIKE to the left of a comparison, which SQLite takes as a part of the pattern."
   sql: "SELECT CASE WHEN '7' NOT LIKE '8' < NOT EXISTS (SELECT 1) THEN 'y' ELSE 'n' END"
   result: {sqlite: "'n'", postgres: "'n'", duckdb: "'n'"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}

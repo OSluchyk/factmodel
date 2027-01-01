@@ -924,7 +924,8 @@ def _fact(model: Model, kind: str, element: str) -> str | None:
 
 
 def measured(model: Model, probe_kind: str) -> set[str]:
-    """The facts whose probes of one kind have a result ``measurement`` calls ``measured``."""
+    """The facts whose probes of one kind have a result ``measurement`` calls ``measured``. Not for
+    the kind ``rollup``: its fact is a hierarchy, and several measures can have one over it."""
     try:
         probes, _ = _probes(model)
     except (joins.JoinError, sqlglot.errors.SqlglotError, ValueError):

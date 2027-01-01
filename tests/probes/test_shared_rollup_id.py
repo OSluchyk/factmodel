@@ -140,6 +140,43 @@ def _take_in(root: Path) -> None:
     _cli("probe", "intake", str(path), "--root", str(root))
 
 
+NONE_OF = (
+    "measured 0, inferred only 0, read no row 0, out of range 0, not run 7, no probe applies {none}"
+)
+
+
+def _status_lines(root: Path) -> dict[str, str]:
+    """The counts ``fact status`` prints for each layer."""
+    lines = [x for x in _cli("status", "--root", str(root)).splitlines() if " elements; " in x]
+    return {x.split()[0]: x.split("; ")[1] for x in lines}
+
+
+def _log_writes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The names of the files the package writes from now on, also of one removed later."""
+    written: list[str] = []
+    write = Path.write_bytes
+    text = Path.write_text
+    opened = Path.open
+
+    def write_bytes(path: Path, *args: Any, **more: Any) -> int:
+        written.append(path.name)
+        return write(path, *args, **more)
+
+    def write_text(path: Path, *args: Any, **more: Any) -> int:
+        written.append(path.name)
+        return text(path, *args, **more)
+
+    def open_(path: Path, mode: str = "r", *args: Any, **more: Any) -> Any:
+        if set(mode) & set("wax+"):
+            written.append(path.name)
+        return opened(path, mode, *args, **more)
+
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    monkeypatch.setattr(Path, "write_text", write_text)
+    monkeypatch.setattr(Path, "open", open_)
+    return written
+
+
 def _named(measure: str, layer: str = "employment") -> str:
     return f"measure {measure} of layer {layer}"
 
@@ -211,6 +248,7 @@ CASES = [
 @pytest.mark.parametrize(("joins", "layers", "probes", "lines", "none"), CASES)
 def test_different_rollups_with_one_id_get_no_probe(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
     joins: dict[str, str],
     layers: dict[str, Measures],
     probes: int,
@@ -221,14 +259,20 @@ def test_different_rollups_with_one_id_get_no_probe(
     counts = dict.fromkeys(layers, (0, 0, 7, none))
     assert _counts(root) == counts
 
+    written = _log_writes(monkeypatch)
     out = _generate(root)
+    assert written
+    assert not [name for name in written if name.startswith("rollup-")]
     facts = "1 fact" if len(lines) == 1 else f"{len(lines)} facts"
     assert out[0].startswith(f"{probes} probes, ")
     assert out[0].endswith(f" {facts} skipped")
     assert sorted(x for x in out if x.startswith("  skipped ")) == sorted(lines)
+    if probes == 21:
+        assert out[0] == f"21 probes, 21 written, {facts} skipped"
     assert _rollups(root) == set()
     assert len(_probe_files(root)) == 21
     assert _counts(root) == counts
+    assert _status_lines(root) == dict.fromkeys(layers, NONE_OF.format(none=none))
 
 
 @pytest.mark.parametrize("options", [("--source", "stats-db"), ("--set", "volatile")])
@@ -278,6 +322,27 @@ def test_with_source_the_id_is_judged_on_the_whole_model(tmp_path: Path) -> None
         out = _cli("probe", "generate", "--root", str(root), "--source", source).splitlines()
         assert [x for x in out if f"ID {JOBS}" in x] == [line]
         assert _rollups(root) == set()
+
+
+def test_a_call_for_one_source_leaves_the_old_file_of_another(tmp_path: Path) -> None:
+    layers: dict[str, Measures] = {"employment": [("jobs", PLAIN, S)], "other": [("own", PLAIN, S)]}
+    root = _model(tmp_path, ONE, layers)
+    _second_source(root)
+    _cli("probe", "generate", "--root", str(root))
+    path = root / "probes" / f"{JOBS}.yaml"
+    assert path.is_file()
+
+    layer = root / "semantic/other/layer.yaml"
+    layer.write_text(layer.read_text().replace("id: own\n", "id: jobs\n"))
+    _cli("probe", "generate", "--root", str(root), "--source", "other-db")
+    assert path.is_file()
+    assert [line[-1] for line in _status_lines(root).values()] == ["1", "1"]
+    why = _why(JOBS, _named("jobs"), f"{_named('jobs', 'other')} over {S}")
+    out = _cli("probe", "generate", "--root", str(root), "--source", "stats-db").splitlines()
+    assert [x for x in out if x.startswith("  removed ")] == [
+        f"  removed probes/{JOBS}.yaml: {why}"
+    ]
+    assert not path.exists()
 
 
 def test_a_file_written_before_is_removed_and_its_result_counts_for_none(tmp_path: Path) -> None:
@@ -534,17 +599,14 @@ def test_two_spellings_lose_their_measurement_and_get_it_back(
     assert _counts(root) == _by_layer(NO_PROBE, NO_PROBE)
     assert _probe_files(root) == files
 
-    written: list[Path] = []
-    write = cli.repo.write_text_if_changed
-
-    def logged(target: Path, text: str) -> bool:
-        written.append(target)
-        return write(target, text)
-
-    monkeypatch.setattr(cli.repo, "write_text_if_changed", logged)
+    written = _log_writes(monkeypatch)
+    (root.parent / "log").write_text("the log works")
+    lines = dict.fromkeys(("employment", "employment2"), NONE_OF.format(none=1))
+    assert _status_lines(root) == lines
     out = _generate(root)
-    assert written
-    assert path not in written
+    assert "log" in written
+    assert path.name not in written
+    assert _status_lines(root) == lines
     reason = TWO_LAYERS[0].removeprefix(f"  skipped {S}: ")
     assert out == [
         "21 probes, 0 written, 2 facts skipped",
@@ -595,3 +657,16 @@ def test_with_an_id_of_its_own_only_the_new_probe_is_run(
     _generate(root)
     assert _rollups(root) == {f"{JOBS}.yaml", "rollup-people-areas-in-state.yaml"}
     assert _counts(root) == _by_layer(NOT_RUN, MEASURED)
+
+
+def test_what_generation_drops_makes_no_other_rollup(tmp_path: Path) -> None:
+    """Spaces, and the place of the field of the rollup in the grain."""
+    layers: dict[str, Measures] = {
+        "employment": [("jobs", PLAIN, S)],
+        "employment2": [("jobs", "employment . employment", S)],
+    }
+    root = _model(tmp_path, ONE, layers)
+    _item(root, "employment2", ["industry_code", "area_code", "year"])
+    _cli("project", "--root", str(root))
+    assert _generate(root) == ["23 probes, 22 written, 0 facts skipped"]
+    assert _rollups(root) == {f"{JOBS}.yaml"}

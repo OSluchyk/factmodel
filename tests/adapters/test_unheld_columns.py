@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from factmodel.adapters.base import IN_PART, unheld
-from factmodel.adapters.export import KEYS_NOT_READ, build
+from factmodel.adapters.export import DECLARED_KEYS_NOT_READ, KEYS_NOT_READ, build
 from factmodel.adapters.git import read_ddl
 from factmodel.adapters.sql import SqlAdapter
 from tests.adapters import helpers
@@ -178,6 +178,27 @@ def test_the_sql_adapter_reading_the_standard_views_writes_both_lists(
     objects = [o.model_dump(mode="json", exclude_none=True) for o in snap.objects]
     assert _shown(objects) == EXPECTED
     assert (snap.extensions or {}) == {KEYS_NOT_READ: ["w.w_p_fkey"], IN_PART: LISTED}
+
+
+def test_the_sql_adapter_reading_the_standard_views_lists_a_key_without_its_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("sqlalchemy")
+    import sqlalchemy
+
+    rows = _rows()
+    rows["KEY_COLUMN_USAGE"] = [
+        row for row in rows["KEY_COLUMN_USAGE"] if row["constraint_name"] != "t_id_key"
+    ]
+    monkeypatch.setattr(sqlalchemy, "create_engine", lambda url: _Engine(rows))
+    source = helpers.source(adapter="sql", engine="postgres", dsn_env="X")
+    snap = SqlAdapter().reflect(source, "stand-in://", taken_on="2026-01-01")
+    # v's key pointed at t_id_key, so its target columns are not found either
+    assert (snap.extensions or {}) == {
+        KEYS_NOT_READ: ["v.v_t_fkey", "w.w_p_fkey"],
+        DECLARED_KEYS_NOT_READ: ["t.t_id_key"],
+        IN_PART: ["t", "t.Note Id", "u", "v", "v.t.id"],
+    }
 
 
 def test_the_sql_adapter_reading_by_inspection_leaves_the_column_out(tmp_path: Path) -> None:

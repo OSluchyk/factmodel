@@ -33,6 +33,7 @@ from factmodel.model.types import Layer, LayerEntity
 SAID = "factmodel_said"  # on a table that ``bind`` renamed: what the query names it
 IN_A_RULE = "factmodel_rule"  # on a table that stands in the current-row rule of an entity
 UNREAD = "factmodel unread"  # the name of a CTE that nothing reads; an id has no space
+CALLED = "factmodel_called"  # on a CTE with another name: its place in the query, its own name
 ROW = "row_of_the_role"  # stands for the table a rule is about, in the text of a condition
 # a column under one of these can decide which rows a query reads or what it makes of them
 DECIDING = (
@@ -56,6 +57,8 @@ PASSING = (
 ENDING = (exp.Select, exp.CTE, exp.From, exp.Join, exp.Lateral, exp.Group, exp.Exists)
 # with one of these a SELECT gives the first rows of its order
 FIRST_ROWS = ("limit", "offset", "distinct")
+# what may stand around a whole query and leaves it the same query
+BRACKETS = (exp.Subquery, exp.Paren, exp.Order, exp.Limit, exp.Offset, exp.Fetch)
 
 # what a query does with the current-row rule of a role
 APPLIED = ""
@@ -102,18 +105,39 @@ def named_by_id(layer: Layer, items: Iterable[LayerEntity]) -> Layer:
     return layer.model_copy(update={"entities": entities, **left_out})
 
 
-def rename_unread(tree: exp.Expr, layer: Layer) -> None:
-    """Give each CTE that no table reads another name, in place, where it has one that the layer
-    reads an entity by. ``bind`` writes the table of the entity under that name, and the table
-    would then be read as the CTE. The new name is one that no entity id can be, and it is not
-    counted on from the old one, so no table that gets a name later meets it or gets another one
-    for it. It comes before all that reads or gives names in ``tree``."""
+def unread(tree: exp.Expr, layer: Layer) -> dict[int, str]:
+    """The CTEs that no table reads and that have a name the layer reads an entity by, as their
+    places among the CTEs of ``tree``, each with a name to give it. ``bind`` writes the table of
+    the entity under the name of the layer, and the table would then be read as the CTE. The new
+    name is one that no entity id can be, and it is not counted on from the old one, so no table
+    that gets a name later meets it or gets another one for it. Names are in lower case."""
     names = {item.name for item in layer.entities}
     read = {id(cte_of(table)) for table in tree.find_all(exp.Table)}
-    unread = [cte for cte in tree.find_all(exp.CTE) if cte.alias in names and id(cte) not in read]
     fresh = fresh_names({ident.name for ident in tree.find_all(exp.Identifier)})
-    for cte in unread:
-        cte.args["alias"].set("this", exp.to_identifier(fresh(UNREAD)))
+    return {
+        at: fresh(UNREAD)
+        for at, cte in enumerate(tree.find_all(exp.CTE))
+        if cte.alias in names and id(cte) not in read
+    }
+
+
+def renamed(tree: exp.Expr, names: dict[int, str], called: bool = False) -> exp.Expr:
+    """A copy of ``tree`` with the CTEs at these places under these names. With ``called`` each
+    keeps the name it had as ``CALLED``."""
+    copy = tree.copy()
+    for at, cte in enumerate(list(copy.find_all(exp.CTE))):
+        if at in names:
+            if called:
+                cte.meta[CALLED] = (at, cte.alias)
+            cte.args["alias"].set("this", exp.to_identifier(names[at]))
+    return copy
+
+
+def in_marked(tree: exp.Expr) -> set[int]:
+    """The places of the CTEs in the subqueries that ``mark_rules`` took for those of a rule."""
+    places = {id(cte): at for at, cte in enumerate(tree.find_all(exp.CTE))}
+    selects = [t.find_ancestor(exp.Select) for t in tree.find_all(exp.Table) if IN_A_RULE in t.meta]
+    return {places[id(c)] for s in selects if s is not None for c in s.find_all(exp.CTE)}
 
 
 def bind(
@@ -125,10 +149,8 @@ def bind(
     """Name each table of ``tree`` by the role it is read in, in place, and give the entities of
     the tables whose role the query does not say. ``said`` is what the query names a table; it is
     kept on each table that gets another name. A CTE or another table whose own name is that of a
-    role gets another one, so that the name stands for the role alone. In a layer
-    that has a role ``rename_unread`` comes first, for a CTE that no table reads, and in each
-    ``mark_rules`` before this: a table in a current-row rule
-    reads no role."""
+    role gets another one, so that the name stands for the role alone. ``mark_rules`` comes first:
+    a table in a current-row rule reads no role."""
     items: dict[str, list[LayerEntity]] = {}
     for item in layer.entities:
         items.setdefault(item.entity, []).append(item)
@@ -354,8 +376,12 @@ def _inner(column: exp.Column, top: exp.Expr) -> bool:
 def _text(part: exp.Expr, own: Callable[[exp.Column], bool], entity_of: EntityOf) -> str | None:
     """A condition in one spelling, or None when it reads a table that is not the one it is about.
     The columns ``own`` says yes to are those of that table. A query inside keeps its columns with
-    no table, its tables under their entity ids and its results with no name."""
+    no table, its tables under their entity ids and its results with no name. A CTE that has its
+    own name as ``CALLED`` is written under that one."""
     copy = part.copy()
+    for cte in copy.find_all(exp.CTE):
+        if CALLED in cte.meta:
+            cte.args["alias"].set("this", exp.to_identifier(cte.meta[CALLED][1]))
     pairs = zip(part.find_all(exp.Column), list(copy.find_all(exp.Column)), strict=True)
     for column, written in pairs:
         if _inner(column, part):
@@ -518,22 +544,8 @@ def _applied(
     if tree is None:
         return UNREAD_RULE
     fields = {f for c in tree.find_all(exp.Column) if not _inner(c, tree) for f in _path(c)}
-    asked = frozenset(_text(part, lambda _: True, entity_of) or "" for part in conjuncts(tree))
-
-    def own(at: Scope) -> Callable[[exp.Column], bool]:
-        return lambda column: columns.source(at, column.table) is table
-
-    texts: dict[int, str] = {}
-    for at in scopes:
-        where = at.expression.args.get("where")
-        written = [j.args.get("on") for j in at.find_all(exp.Join)]
-        for condition in [*written, where.this if where is not None else None]:
-            for part in conjuncts(condition) if condition is not None else ():
-                if _names_a_cte(part):
-                    continue
-                text = _text(part, own(at), entity_of)
-                if text is not None:
-                    texts[id(part)] = text
+    asked = _asked(tree, entity_of)
+    texts = {id(part): text for part, text in _texts(table, scopes, columns, entity_of)}
     if asked <= set(texts.values()):
         try:
             kept = Walk(scopes, texts, [asked], {alias}).keeps(scope, alias)
@@ -543,6 +555,60 @@ def _applied(
     if not fields or conditions.may_test(table, fields):
         return OTHERWISE
     return NO_RULE
+
+
+def _asked(rule: exp.Expr, entity_of: EntityOf) -> frozenset[str]:
+    """The texts of the parts of a rule that hold together."""
+    return frozenset(_text(part, lambda _: True, entity_of) or "" for part in conjuncts(rule))
+
+
+def _texts(
+    table: exp.Table, scopes: list[Scope], columns: Columns, entity_of: EntityOf
+) -> Iterator[tuple[exp.Expr, str]]:
+    """The parts of the conditions of a query that are about a table alone, with their texts."""
+
+    def own(at: Scope) -> Callable[[exp.Column], bool]:
+        return lambda column: columns.source(at, column.table) is table
+
+    for at in scopes:
+        where = at.expression.args.get("where")
+        written = [j.args.get("on") for j in at.find_all(exp.Join)]
+        for condition in [*written, where.this if where is not None else None]:
+            for part in conjuncts(condition) if condition is not None else ():
+                if _names_a_cte(part):
+                    continue
+                text = _text(part, own(at), entity_of)
+                if text is not None:
+                    yield part, text
+
+
+def in_rules(
+    items: Iterable[LayerEntity],
+    scopes: list[Scope],
+    columns: Columns,
+    entity_of: EntityOf,
+    is_table_of: IsTableOf,
+) -> set[int]:
+    """The places of the CTEs with another name (``CALLED``) that stand in a condition that is the
+    current-row rule of a table as the model has it, by the text it has with their own names."""
+    found: set[int] = set()
+    for item in items:
+        rule = _rule(item, is_table_of)
+        if rule is None or rule.find(exp.CTE) is None:
+            continue
+        asked = _asked(rule, entity_of)
+        for scope in scopes:
+            for table in joined(scope).values():
+                if not (
+                    isinstance(table, exp.Table) and table.name == item.name and _in_role(table)
+                ):
+                    continue
+                parts = list(_texts(table, scopes, columns, entity_of))
+                if not asked <= {text for _, text in parts}:
+                    continue
+                ctes = [c for part, text in parts if text in asked for c in part.find_all(exp.CTE)]
+                found |= {cte.meta[CALLED][0] for cte in ctes if CALLED in cte.meta}
+    return found
 
 
 def _decides(column: exp.Column) -> bool:
@@ -621,14 +687,27 @@ def _takes_first_rows(ordered: exp.Expr | None) -> bool:
     return any(map(ordered.args.get, FIRST_ROWS))
 
 
+def _under_exists(select: exp.Expr) -> bool:
+    """Whether a SELECT is itself the query of an ``EXISTS``, in brackets or not. The brackets may
+    have an order or a limit of their own. ``EXISTS(array, x -> ...)`` asks no query."""
+    node = select
+    while node.arg_key == "this" and isinstance(node.parent, BRACKETS):
+        node = node.parent
+    asks = node.parent
+    return isinstance(asks, exp.Exists) and node.arg_key == "this" and not asks.expression
+
+
 def _ordered_by_name(scope: Scope) -> list[exp.Column]:
     """The columns behind the names by which a SELECT orders what it gives out, where it takes the
-    first rows of that order. ``Scope.columns`` leaves such a name out: it is no field."""
+    first rows of that order. ``Scope.columns`` leaves such a name out: it is no field. A column
+    that carries its table in the query as the trace reads it is that field, not an item. Directly
+    under an ``EXISTS`` it still counts for both."""
     select = scope.expression
     order = select.args.get("order")
     if not isinstance(select, exp.Select) or order is None or not _takes_first_rows(select):
         return []
-    names = {column.name for column in order.find_all(exp.Column)}
+    in_exists = _under_exists(select)
+    names = {column.name for column in order.find_all(exp.Column) if in_exists or not column.table}
     return [
         column
         for projection in select.selects

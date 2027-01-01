@@ -11,6 +11,13 @@ import yaml
 from factmodel.equivalence import harness
 from factmodel.equivalence import trace as tracing
 from factmodel.model.loader import load_model
+from tests.equivalence.test_reference_that_reads_a_role import (
+    BOTH_STATES,
+    DEEPER,
+    DIRECTLY,
+    LAST_DAY,
+    _ordered,
+)
 from tests.equivalence.test_reference_without_its_picking_join import (
     BY_STATE,
     DECLARED,
@@ -671,10 +678,140 @@ def test_a_role_is_no_other_table_than_that_of_its_entity(tmp_path: Path) -> Non
     assert (missing, unverified) == ((), (OTHERWISE.replace("person is", "person_at_visit is"),))
 
 
+NO_PICK = (
+    "visit.to-version: person_at_visit is read, and no condition there is on a field by which the "
+    "join picks its rows (valid_from, valid_to)"
+)
+OTHER_JOIN = OTHERWISE.replace("person is", "person_at_visit is")
+# the list, the order, and whether the role misses its join
+ORDERED = {
+    "P1 a field of another table": ("{p}.valid_from", "ORDER BY c.valid_from LIMIT 1", True),
+    "P2 the same name as an alias": (
+        "{p}.valid_from AS valid_from",
+        "ORDER BY c.valid_from LIMIT 1 OFFSET 1",
+        True,
+    ),
+    "PC1 its own field": ("{p}.valid_from", "ORDER BY {p}.valid_from LIMIT 1", False),
+    "PC2 the name of the item": (
+        "{p}.valid_from AS valid_from",
+        "ORDER BY valid_from LIMIT 1",
+        False,
+    ),
+    "PC3 another alias": ("{p}.valid_from AS since", "ORDER BY c.valid_from LIMIT 1", True),
+}
+
+
+@pytest.mark.parametrize("derived", [False, True], ids=["top", "derived"])
+@pytest.mark.parametrize("name", ORDERED)
+def test_an_order_by_a_field_of_another_table_picks_no_version(
+    tmp_path: Path, name: str, derived: bool
+) -> None:
+    items, order, missed = ORDERED[name]
+    missing, unverified = _traced(
+        _with_roles(tmp_path), _ordered((items, order), "person_at_visit", derived)
+    )
+    assert (missing, unverified) == (((NO_PICK,), ()) if missed else ((), (OTHER_JOIN,)))
+
+
+@pytest.mark.parametrize("query", [BOTH_STATES, LAST_DAY], ids=["both states", "the last day"])
+@pytest.mark.parametrize("where", [*DIRECTLY, *(f"deeper in {name}" for name in DEEPER)])
+def test_a_value_ordered_by_another_field_in_an_exists(
+    tmp_path: Path, where: str, query: str
+) -> None:
+    """Directly under an ``EXISTS`` it is read as before; a derived table in it is as any other."""
+    form = DIRECTLY.get(where) or DEEPER[where.removeprefix("deeper in ")]
+    said = _traced(_with_roles(tmp_path), form.format(query).format(p="person_at_visit"))
+    assert said == (((), (OTHER_JOIN,)) if where in DIRECTLY else ((NO_PICK,), ()))
+
+
+# --- the list of the query of an EXISTS (D-088) ---------------------------------------------------
+
+THERE = f"SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT {{}} FROM person WHERE {BY_ID}"
+DATE = "person.valid_from"
+COMPARED = (
+    f"{THERE} AND visit.day >= {DATE} AND (visit.day < person.valid_to OR person.valid_to IS NULL))"
+)
+GIVEN_OUT = {
+    "P1 a star": (f"{THERE})", "*", NO_DATES),
+    "P2 a date": (f"{THERE})", DATE, NO_DATES),
+    "P3 both dates": (f"{THERE})", f"{DATE}, person.valid_to", NO_DATES),
+    "P4 the key": (f"{THERE})", "person.sk", NO_DATES),
+    "P5 NOT EXISTS": (f"{THERE})".replace("EXISTS", "NOT EXISTS"), DATE, NO_DATES),
+    "P6 LIMIT": (f"{THERE} LIMIT 1)", DATE, NO_DATES),
+    "OFFSET alone": (f"{THERE} OFFSET 1)", DATE, NO_DATES),
+    "P7 a second read": (
+        f"SELECT COUNT(*) FROM {JOINED} WHERE EXISTS "
+        "(SELECT {} FROM person p WHERE p.person_id = visit.person_id)",
+        "p.valid_from",
+        AGAIN,
+    ),
+    "P7 with the dates of the join in another order": (
+        "SELECT COUNT(*) FROM visit JOIN person ON visit.person_id = person.person_id "
+        "AND visit.day >= person.valid_from "
+        "AND (visit.day < person.valid_to OR person.valid_to IS NULL) WHERE EXISTS "
+        "(SELECT {} FROM person p WHERE p.person_id = visit.person_id)",
+        "p.valid_from",
+        AGAIN,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", GIVEN_OUT)
+def test_a_plain_list_in_an_exists_picks_no_version(tmp_path: Path, name: str) -> None:
+    form, items, why = GIVEN_OUT[name]
+    root = _model(tmp_path)
+    assert _traced(root, form.format(items)) == ((why,), ())
+    assert _traced(root, form.format("1")) == ((why,), ())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        COMPARED.format("person.sk"),
+        COMPARED.format("1"),
+        f"{THERE} ORDER BY 1 LIMIT 1)".format(DATE),
+        f"{THERE} ORDER BY localtime LIMIT 1)".format(f"{DATE} AS localtime"),
+        f"{THERE})".format("* EXCLUDE ()"),
+        f"{THERE} LIMIT 1 BY)".format(DATE),
+        f"{THERE})".format(f"{DATE} AS d"),
+        f"{THERE})".format(f"DISTINCT {DATE}"),
+    ],
+    ids=[
+        "PC1 the dates compared",
+        "PC1 with 1",
+        "PK1 a place",
+        "PK2 localtime",
+        "an empty EXCLUDE",
+        "an empty BY",
+        "PK3 an alias",
+        "PK3 DISTINCT",
+    ],
+)
+def test_a_list_beside_a_choice_or_not_plain_stays_unverified(tmp_path: Path, query: str) -> None:
+    assert _traced(_model(tmp_path), query) == ((), (OTHERWISE,))
+
+
+def test_a_plain_list_beside_a_rule_that_holds_a_query_is_read_as_before(tmp_path: Path) -> None:
+    """The rule of another entity of the layer is enough: the layer is read as before."""
+    model = load_model(_model(tmp_path))
+    layer = model.layers["visits"]
+    rule = "valid_from = (SELECT MAX(valid_from) FROM clinic)"
+    entities = [
+        e.model_copy(update={"current_row_rule": rule}) if e.entity == "clinic" else e
+        for e in layer.entities
+    ]
+    assert rule in {e.current_row_rule for e in entities}
+    found = tracing.trace(
+        f"{THERE})".format(DATE), layer.model_copy(update={"entities": entities}), model
+    )
+    assert (found.unpicked, found.unverified) == ((), (OTHERWISE,))
+
+
 # --- the run and the gate -------------------------------------------------------------------------
 
 SAID = {
     "the identifier alone": (NO_CONDITION["the identifier alone"], NO_DATES),
+    "a date given out in an EXISTS": (GIVEN_OUT["P2 a date"][0].format(DATE), NO_DATES),
     "a divisor": (A_SECOND_TIME["a scalar subquery"], AGAIN),
 }
 

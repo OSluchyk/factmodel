@@ -282,8 +282,9 @@ def _older_ties(entity: Entity, rule: str, dialect: str) -> frozenset[str]:
             )
             prints.add(fingerprint(probe))
         except Exception:
-            # such as `orders.id = YEAR()`, which sqlglot reads and cannot write again: no release
-            # could give this query a fingerprint. The rule stays refused, and the other is tried
+            # sqlglot reads the rule and cannot write the query, or read it again, as with
+            # `orders.id = YEAR()` on MySQL: no release could give this query a fingerprint. The
+            # rule stays refused, and the other query is tried
             continue
     return frozenset(prints)
 

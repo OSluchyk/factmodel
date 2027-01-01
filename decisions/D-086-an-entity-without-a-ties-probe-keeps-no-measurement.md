@@ -21,7 +21,7 @@ This adds one case to the code `probe_gone` of D-076. D-076 and D-084 stay as th
       - a. it states no `current_row_rule`, or `null`;
       - b. it has no fields to group by: no `version_of`, no `unique` and an empty `primary`;
       - c. the rule does not parse: `cannot parse current-row rule: ...`;
-      - d. a field to group by is nested on a dialect without nested paths. This counts before e, also where the command prints the reason of e: no release wrote a probe there;
+      - d. a field to group by is nested on a dialect without nested paths. This counts before e, whenever the rule can be read (item 7), also where the command prints the reason of e: no release wrote a probe there;
       - e. the rule is refused: `the current-row rule has no probe: ...`;
       - f. `the current-row rule holds several statements; write it as one condition`.
    5. For reason e only: the record names a `probe_fingerprint`, that fingerprint is not one of the older ones of item 2, and the same list cites no record, not `retracted`, of the same probe that names one of those.
@@ -29,7 +29,7 @@ This adds one case to the code `probe_gone` of D-076. D-076 and D-084 stay as th
    - 0.1.0 to 0.8.0, for an entity without `version_of`, a key they did not have: `SELECT COUNT(*) AS tied_keys FROM (SELECT t.<keys> FROM <table> AS t WHERE <rule> GROUP BY t.<keys> HAVING COUNT(*) > 1) AS d`, grouped by the first `unique`, else by `primary`;
    - 0.9.0: the same with the second column `(SELECT COUNT(*) FROM <table> AS t WHERE <rule>) AS rows_read`, grouped by `version_of`, else as above.
 
-   A rule can be refused and have no such fingerprint, because sqlglot reads it and cannot write its query (`orders.id LIKE ANY ()` on DuckDB) or read the query again (`orders.id = YEAR()` on MySQL). No release could give one either, so the rule stays refused and every record that names a fingerprint fails.
+   A rule can be refused and have no such fingerprint, because sqlglot reads it and cannot write its query (`orders.id LIKE ANY ()` on DuckDB) or read the query again (`orders.id = YEAR()` on MySQL), or because the query nests too deep. No release could give one either, so the rule stays refused and every record that names a fingerprint fails.
 
    The gate holds them because nothing else keeps both sides: passing every citation under reason e would leave the defect, and failing every one would turn a model red that did not change.
 3. **A record without a fingerprint** under reason e is not failed, on any data: nothing says which query made it, and releases before 0.9.0 wrote none. That is the limit of D-033, item 6. For the reasons a to d and f this record narrows that item: no release wrote a query there that an engine is known to run, so a record without a fingerprint has no probe to stand for, and fails.

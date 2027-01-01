@@ -13,10 +13,20 @@ from typing import Any
 
 import pytest
 
+from factmodel import probes
 from factmodel.io.yaml_strict import load
-from factmodel.model.loader import inspect_model
-from factmodel.model.types import Entity
-from factmodel.probes import GENERATED_HEADER, NESTED, NO_KEYS, NO_RULE, REFUSED, no_ties, probe_id
+from factmodel.model.loader import inspect_model, load_model
+from factmodel.model.types import Entity, Probe
+from factmodel.probes import (
+    GENERATED_HEADER,
+    NESTED,
+    NO_KEYS,
+    NO_RULE,
+    REFUSED,
+    fingerprint,
+    no_ties,
+    probe_id,
+)
 from tests.gate.test_layers import _edit
 from tests.model.helpers import dump
 from tests.probes.test_join_that_compares_nothing import _cli
@@ -563,6 +573,36 @@ def test_a_query_no_release_could_write_has_no_fingerprint() -> None:
     assert none is not None
     assert none.reason.startswith(REFUSED)
     assert none.older == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("failing", "left"), [("rows_read", OTHER_080), ("", None)], ids=["of 0.9.0", "both"]
+)
+def test_each_older_query_is_tried_for_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str, left: str | None
+) -> None:
+    def fails(probe: Probe) -> str:
+        if failing in probe.sql:
+            raise IndexError
+        return fingerprint(probe)
+
+    root = _shop(tmp_path, _rule(OTHER))
+    entity = load_model(root).entities["order_items"]
+    monkeypatch.setattr(probes, "fingerprint", fails)
+    none = no_ties(entity, "postgres", load_model(root).entities)
+    assert none is not None
+    assert none.reason.startswith(REFUSED)
+    assert none.older == ({left} if left else set())
+
+
+def test_a_rule_that_ends_the_command_is_not_judged(tmp_path: Path) -> None:
+    """sqlglot fails on it in another way than that it does not parse."""
+    root = _shop(
+        tmp_path,
+        lambda root: _change(root, "sources/shop-db.yaml", lambda doc: doc.update(dialect="mysql")),
+        _rule("deleted_at > DATE_ADD("),
+    )
+    assert "probe_gone" not in {issue.code for issue in _issues(root)}
 
 
 def test_a_nested_key_was_measured_only_where_the_dialect_reads_it() -> None:

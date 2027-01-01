@@ -67,7 +67,7 @@ Every question ends with the output columns of the reference, in order ("Return 
 
 The SQL of an answer runs on the source, and its rows are compared with the rows of the reference by the comparison `fact equivalence run` uses for `same_rows`: the same rows, in any order, duplicates counted.
 
-- On SQLite and DuckDB, ordinary line and block comments count as spaces, even inside `GROUP BY` or after the final `;`, and the answer must still be one read-only statement.
+- For a single read-only statement on SQLite or DuckDB, the bench replaces each ordinary line or block comment that sqlglot finds in the source dialect with one space, even inside `GROUP BY` or after the final `;` (except in answers with a `/*!` block or a `/*+` hint before the end of the query).
 - An answer that is not one statement that only reads (anything but one `SELECT`, with or without `WITH`) is never run.
 - An answer that is not run, or that the engine refuses, is an `error`, not a wrong answer.
 - A corpus item is not scored, and the report says why, when its reference repeats rows, may drop rows or misses the join that picks the rows of an entity (D-029, D-034, D-062), when its reference read no row (any query that also reads none would pass), and when its mode is `same_count`. A `same_predicate` item is scored by its rows.
@@ -114,4 +114,4 @@ Exit code: 0 when every answer was judged; 1 when some answer could not be judge
 - **That a model is better in general.** A result holds for the models, the questions, the corpus and the rows of this run. With a few dozen items, a difference of one or two items is not a finding.
 - **That a passing item tests a reading.** On seeded rows a wrong reading can return the right rows (a row count equals a sum of quantities when every quantity is 1). The report lists the items every cell answered alike; look at them before you trust a high score.
 - **That an answer is safe to run anywhere.** The check that an answer only reads is made on its text. The command sets no time limit and no row limit for a query, and it does not open the file read-only: on DuckDB a query can read other files of the machine (`read_csv`, `read_text`). Run it on a local copy, with a model you trust with that.
-- **A colon before a name.** An answer that holds `:name` after a character that is no letter (`SELECT ':x'`) is read as a query with a parameter and is an `error`.
+- **A colon before a name.** After the bench removes ordinary comments, SQLAlchemy can still read `:name` as a parameter, even inside a string (`SELECT ':x'`), so the answer is an `error`.

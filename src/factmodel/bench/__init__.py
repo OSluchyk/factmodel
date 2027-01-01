@@ -167,7 +167,8 @@ def reads_only(sql: str, dialect: str) -> bool:
 
 
 def _read_query(sql: str, dialect: str) -> str | None:
-    """Check the very text we run: even a parameter name in a comment can reach the driver."""
+    """Check the text we run. SQLAlchemy can read a parameter name even in a comment."""
+    original = sql
     try:
         if dialect in ("sqlite", "duckdb"):
             sql = uncommented(sql, dialect=dialect)
@@ -177,7 +178,15 @@ def _read_query(sql: str, dialect: str) -> str | None:
     if len(trees) != 1 or not isinstance(trees[0], exp.Query):
         return None
     changes = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Drop, exp.Command)
-    return None if any(trees[0].find_all(*changes)) else sql
+    if any(trees[0].find_all(*changes)):
+        return None
+    if dialect == "duckdb" and sql != original:
+        # Removing a comment must not admit a SELECT that advances a sequence, sets
+        # the random seed or writes to the log. A column or a string is no call.
+        writes = {"nextval", "setval", "setseed", "write_log"}
+        if any(call.name.lower() in writes for call in trees[0].find_all(exp.Anonymous)):
+            return None
+    return sql
 
 
 def consumer_source(root: Path, s: harness.Setup, dialect: str) -> Source:

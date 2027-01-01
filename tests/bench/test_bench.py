@@ -249,6 +249,40 @@ def test_a_special_block_is_distinct_from_its_text_in_a_comment(answers: tuple[s
         assert not bench.reads_only(sql, dialect)
 
 
+def test_a_comment_after_fetch_with_an_alias_named_begin(tmp_path: Path) -> None:
+    url = f"duckdb:///{tmp_path / 'fetch.duckdb'}"
+    sql = "SELECT 1 AS begin FETCH FIRST 1 ROW ONLY"
+    for tail in (";", "; -- note", "; /**/", " -- :note"):
+        assert bench.reads_only(sql + tail, "duckdb")
+        assert bench.judge(sql + tail, [(1,)], url, "duckdb") == "pass"
+
+
+def test_a_comment_does_not_let_a_duckdb_call_change_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "sequence.duckdb"
+    with duckdb.connect(str(path)) as conn:
+        conn.execute("CREATE SEQUENCE seq")
+    url = f"duckdb:///{path}"
+    fetch = harness._fetch
+    calls = []
+    monkeypatch.setattr(harness, "_fetch", lambda url, sql: calls.append(sql))
+    for sql in (
+        "SELECT nextval('seq'); -- note",
+        """SELECT main."NeXtVaL"('seq'); /* note */""",
+        "WITH q AS (SELECT setval('seq', 9)) SELECT * FROM q; -- note",
+        "SELECT setseed(0.5); -- note",
+        "SELECT write_log('message'); -- note",
+    ):
+        assert not bench.reads_only(sql, "duckdb")
+        assert bench.judge(sql, [(1,)], url, "duckdb") == "error"
+    assert not calls
+    state = "SELECT last_value FROM duckdb_sequences() WHERE sequence_name='seq'"
+    assert fetch(url, state) == [(None,)]
+    assert bench.reads_only("SELECT 1 AS nextval, 'setval()'; -- note", "duckdb")
+    assert bench.reads_only("SELECT currval('seq'); -- note", "duckdb")
+
+
 def test_the_bench_keeps_the_original_reading_on_other_engines() -> None:
     assert bench.reads_only("SELECT 1 -- c", "postgres")
     assert not bench.reads_only("SELECT 1; -- c", "postgres")

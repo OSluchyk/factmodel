@@ -1,3 +1,3 @@
-- **The bench accepts ordinary comments in a single read-only answer on SQLite and DuckDB.** A comment after the last `;` or inside `GROUP BY` could stop the parser, and the driver could take `:name` in a comment for a parameter. The bench now checks and runs the same query with those comments replaced by spaces.
+- **The bench accepts ordinary comments in a single read-only answer on SQLite and DuckDB.** A comment after the last `;` or inside `GROUP BY` could stop the parser, and SQLAlchemy could take `:name` in a comment for a parameter. For answers without special blocks or hints, the bench now checks and runs the same query with ordinary comments replaced by spaces as sqlglot reads them.
 
-  For an existing model, scoring kept answers again can change an `error` to a `pass` or `fail`, so the counts of a bench run can change.
+  For an existing model, scoring kept answers again can change an `error` to a `pass` or `fail`, so the counts of a bench run can change. Give expressions explicit aliases if another query refers to them by name, since removing a comment can change the name the engine gives an expression.

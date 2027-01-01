@@ -6,7 +6,9 @@ one inside ``GROUP BY``. So it is taken out of the text before the parser sees i
 from collections.abc import Iterator
 from typing import Any, ClassVar
 
-from sqlglot import TokenType, tokenize
+from sqlglot import TokenType
+from sqlglot.dialects.duckdb import DuckDB
+from sqlglot.dialects.sqlite import SQLite
 from sqlglot.errors import TokenError
 from sqlglot.tokens import Tokenizer
 
@@ -16,6 +18,15 @@ class _Words(Tokenizer):
     ``FETCH`` token by token, where it would give it as one string whose start is not the true
     one. So nothing but space and comments stands between two tokens."""
 
+    COMMANDS: ClassVar[set[Any]] = set()
+
+
+# The same rule for bench answers. Even a SELECT can have FETCH after an alias named BEGIN.
+class _DuckDBWords(DuckDB.Tokenizer):
+    COMMANDS: ClassVar[set[Any]] = set()
+
+
+class _SQLiteWords(SQLite.Tokenizer):
     COMMANDS: ClassVar[set[Any]] = set()
 
 
@@ -50,7 +61,14 @@ def uncommented(text: str, *, dialect: str | None = None) -> str:
     if "--" not in text and "/*" not in text:
         return text
     try:
-        tokens = _Words().tokenize(text) if dialect is None else tokenize(text, dialect=dialect)
+        reader: Tokenizer
+        if dialect == "duckdb":
+            reader = _DuckDBWords(dialect=dialect)
+        elif dialect == "sqlite":
+            reader = _SQLiteWords(dialect=dialect)
+        else:
+            reader = _Words()
+        tokens = reader.tokenize(text)
     except TokenError:
         return text
     if not tokens:

@@ -290,7 +290,7 @@ def _is_leaf(node: exp.Expr | None) -> bool:
 
 def _is_range(node: exp.Expr) -> bool:
     """``x IN (list or query)``, ``x BETWEEN a AND b``, ``x [NOT] LIKE p``, ``x LIKE p ESCAPE c``,
-    ``x GLOB p`` or ``x ILIKE p``, of leaves."""
+    ``x GLOB p`` or ``x ILIKE p``, of leaves. NOT with ESCAPE or ILIKE is left out."""
     node = node.unnest()
     if isinstance(node, exp.Escape):
         like = node.this
@@ -317,11 +317,13 @@ def _compared_ranges(node: exp.Expr) -> list[exp.Expr]:
     if not isinstance(node, COMPARISONS):
         return []
     left, right = node.this, node.expression
-    if _is_range(right) and (_is_leaf(left) or _is_range(left)):
+    if not all(_is_leaf(side) or _is_range(side) for side in (left, right)):
+        return []
+    if _is_range(right) and not isinstance(right, exp.Paren):
         return [side for side in (left, right) if _is_range(side)]
     # to the left of = and <> SQLite reads each of them as the layer does, and IN everywhere
     tight = isinstance(node, exp.LT | exp.LTE | exp.GT | exp.GTE)
-    if tight and _is_range(left) and not isinstance(left.unnest(), exp.In) and _is_leaf(right):
+    if tight and _is_range(left) and not isinstance(left.unnest(), exp.In):
         return [left]
     return []
 
@@ -354,7 +356,8 @@ def _comparison_in(whole: exp.Expr) -> exp.Expr:
 
 
 def _without_tables(comparison: exp.Expr) -> str:
-    """The comparison as text, with no parentheses and no table names, to find it a second time."""
+    """The comparison as text, with no parentheses and no table names, to find it a second time. A
+    query can name one column with its table and without, so two tables count as one here."""
     comparison = comparison.copy()
     for paren in list(comparison.find_all(exp.Paren)):
         paren.replace(paren.this)
@@ -366,14 +369,20 @@ def _without_tables(comparison: exp.Expr) -> str:
 def _kept_elsewhere(select: exp.Select, changed: list[exp.Expr]) -> set[str]:
     """The comparisons that SQLite reads in another order and that stand in a place of the query
     that does not change, or in the ORDER BY of the UNION, INTERSECT or EXCEPT it is a side of."""
-    queries: list[exp.Expr] = [select]
-    while isinstance(queries[-1].parent, exp.SetOperation):
-        queries.append(queries[-1].parent)
+    found = [
+        comparison
+        for comparison in select.find_all(*COMPARISONS)
+        if comparison.find_ancestor(exp.Select) is select
+    ]
+    outer = select.parent
+    while isinstance(outer, exp.SetOperation):
+        order = outer.args.get("order")
+        found.extend(order.find_all(*COMPARISONS) if order else [])
+        outer = outer.parent
     return {
         _without_tables(comparison)
-        for comparison in queries[-1].find_all(*COMPARISONS)
-        if any(comparison.find_ancestor(exp.Select, exp.SetOperation) is q for q in queries)
-        and not any(comparison is one for one in changed)
+        for comparison in found
+        if not any(comparison is one for one in changed)
         and any(not isinstance(side, exp.Paren) for side in _compared_ranges(comparison))
     }
 

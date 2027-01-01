@@ -1,5 +1,14 @@
 - **On SQLite some comparisons with `IN`, `BETWEEN`, `LIKE`, `GLOB` or `ILIKE` as an operand were read in another order than the layer has.** In a layer `a = b IN (0, 1)` compares `a` with the result of `b IN (0, 1)`, and `a LIKE p >= c` compares the result of `a LIKE p` with `c`. SQLite reads them as `(a = b) IN (0, 1)` and `a LIKE (p >= c)`, and the text `fact equivalence` runs there had no parentheses. So such an expression could have another value, with no error: with `a = 2` and `b = 5` the first one gave 1 in place of 0. Now the text for SQLite has the parentheses in the forms below. `fact demo` and `fact bench` write their queries the same way.
 
-  The operands are columns, numbers, texts, `TRUE`, `FALSE` and `NULL`, and `IN` can also have a query. To the right of `=`, `<>`, `<`, `<=`, `>` or `>=`, or on both sides, stands `IN`, `BETWEEN`, `LIKE`, `NOT LIKE`, `LIKE` with `ESCAPE`, `GLOB` or `ILIKE`; to the left alone, of `<`, `<=`, `>` or `>=`, each of them but `IN`. The comparison is a whole select item or a whole `WHERE` condition, or the only part of one in `NOT`, beside `AND` with one comparison of such plain operands, as the condition of a `CASE` with one `WHEN` and a plain operand as each of its two results, in a `SUM` of such a `CASE`, or as the first of two values of `COALESCE`. This holds in each query inside another one too. In other forms and in other clauses the text does not change. A comparison also keeps its text when the same `SELECT` has it in such a place too, for example in its `GROUP BY` or `ORDER BY`, so that SQLite reads both in one way.
+  The operands are columns, numbers, texts, `TRUE`, `FALSE` and `NULL`, and `IN` can also have a query. To the right of `=`, `<>`, `<`, `<=`, `>` or `>=`, or on both sides, stands `IN`, `BETWEEN`, `LIKE`, `NOT LIKE`, `LIKE` with `ESCAPE`, `GLOB` or `ILIKE`; to the left alone, of `<`, `<=`, `>` or `>=`, each of them but `IN`.
 
-  What changes for a model that exists: on SQLite a layer or reference expression of these forms can have another value than before, so an accepted run that held such an item on SQLite can change its outcome. An item that passed can also fail, when only one of its two queries has the comparison in one of these forms.
+  The text changes in these places, in each query inside another one too:
+
+  - The comparison is a whole select item or a whole `WHERE` condition.
+  - Such an item or condition is the comparison in `NOT`, or the comparison and one more comparison of two plain operands, joined with `AND`.
+  - It is a `CASE` with the comparison as its one `WHEN` and a plain operand as each of its two results, or a `SUM` of such a `CASE`.
+  - It is a `COALESCE` of the comparison and one plain operand after it.
+
+  Other forms and other clauses keep their text. A comparison also keeps its text when the same `SELECT`, or the `ORDER BY` of its `UNION`, has one with the same column names in such a place, so that SQLite reads both in one way.
+
+  What changes for a model that exists: on SQLite a layer or reference expression of these forms can have another value than before, so an accepted run that held such an item on SQLite can change its outcome. An item that passed can also fail, when only one of its two queries, or only one of the queries inside them, has the comparison in one of these forms.

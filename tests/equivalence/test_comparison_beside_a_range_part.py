@@ -62,6 +62,10 @@ RANGES: dict[str, tuple[str, Any]] = {
         f"{_select('item.flag = item.j IN (5)')} GROUP BY item.flag = (item.j IN (5))",
         1,
     ),
+    "both sides, group by has the parentheses": (
+        f"{_select('item.i IN (2) = item.j IN (5)')} GROUP BY item.i IN (2) = (item.j IN (5))",
+        1,
+    ),
     "under not": (_select("NOT item.flag = item.j IN (5)"), 0),
     "beside and": (_select("item.flag = item.j IN (5) AND item.k = 1"), 1),
     "in a case": (_select("CASE WHEN item.flag = item.j IN (5) THEN 'y' ELSE 'n' END"), "y"),
@@ -94,6 +98,7 @@ CONTROLS: dict[str, tuple[str, Any]] = {
     "is null": (_select("item.i = item.j IS NULL"), 0),
     "= not in": (_select("item.flag = item.j NOT IN (0, 1)"), 1),
     "= not between": (_select("item.flag = item.j NOT BETWEEN 0 AND 1"), 1),
+    "in = in, right in parentheses": (_select("item.i IN (2) = (item.j IN (5))"), 1),
     "in =": (_select("item.j IN (5) = item.flag"), 1),
     "in >=": (_select("item.j IN (5) >= item.flag"), 1),
     "like =": (_select("item.t LIKE '7' = item.flag"), 1),
@@ -106,7 +111,7 @@ CONTROLS: dict[str, tuple[str, Any]] = {
     ),
 }
 # each keeps its text and value on SQLite, right or not: SQLite reads another part of it in its own
-# way too, or it is no form that is known to become right
+# way too, or it is not in the list of forms that change
 KEPT: dict[str, tuple[str, Any]] = {
     "not in beside and": (
         _select("item.flag = item.j IN (5) AND item.j NOT IN (0) = item.i"),

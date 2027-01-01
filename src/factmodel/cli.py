@@ -641,6 +641,7 @@ def probe_generate(
         by_hand=probes_module.written_by_hand(root / "probes"),
         existing=model.probes,
         kept=kept,
+        known_layers=model.layers,
     )
     if probe_set == "volatile":
         docs = [d for d in docs if d.get("volatile")]

@@ -846,12 +846,13 @@ def _measure(probes: list[Probe], newest: Mapping[str, EvidenceRecord], treat: b
     return "measured"
 
 
-def _probes(model: Model) -> dict[str, Probe]:
+def _probes(model: Model) -> tuple[dict[str, Probe], dict[tuple[str, str, str], str]]:
     """The probes that test the model's facts, by ID: those ``fact probe generate`` writes for
     the model now, each as the model holds it when it does, and every other probe of the model
-    (one written by hand under another ID tests its fact too)."""
+    (one written by hand under another ID tests its fact too). With them, the rollups no probe
+    tests because a different rollup has their ID, by layer, measure and hierarchy, and why."""
     docs: list[dict[str, Any]]
-    docs, _ = probes_module.generate(
+    docs, skipped = probes_module.generate(
         model.entities, model.sources, _dialects(model), layers=model.layers, existing=model.probes
     )
     found: dict[str, Probe] = {}
@@ -860,7 +861,7 @@ def _probes(model: Model) -> dict[str, Probe]:
         found[doc["id"]] = probe
     for probe in model.probes.values():
         found.setdefault(probe.id, probe)
-    return found
+    return found, {item.rollup: item.reason for item in skipped if item.rollup is not None}
 
 
 def _tests(probes: Mapping[str, Probe], kind: str, fact: str | None) -> list[Probe]:
@@ -923,9 +924,10 @@ def _fact(model: Model, kind: str, element: str) -> str | None:
 
 
 def measured(model: Model, probe_kind: str) -> set[str]:
-    """The facts whose probes of one kind have a result ``measurement`` calls ``measured``."""
+    """The facts whose probes of one kind have a result ``measurement`` calls ``measured``. Not for
+    the kind ``rollup``: its fact is a hierarchy, and several measures can have one over it."""
     try:
-        probes = _probes(model)
+        probes, _ = _probes(model)
     except (joins.JoinError, sqlglot.errors.SqlglotError, ValueError):
         return set()
     newest = _newest(model, probes)
@@ -940,7 +942,7 @@ def measured(model: Model, probe_kind: str) -> set[str]:
 def measurement(model: Model) -> list[LayerMeasure]:
     """Each layer, ``draft`` and ``reviewed``, with what it uses of the data in one class each."""
     try:
-        probes = _probes(model)
+        probes, shared = _probes(model)
     except (joins.JoinError, sqlglot.errors.SqlglotError, ValueError) as error:
         stop = layer_uses.Unread("fact probe generate", f"stops: {error}")
         return [
@@ -958,6 +960,9 @@ def measurement(model: Model) -> list[LayerMeasure]:
         elements = []
         for kind, element in found:
             lacks = _nothing_compared(model, kind, element)
+            if kind == "rollup" and lacks is None:
+                measure_id, _, hierarchy = element.partition(" over ")
+                lacks = shared.get((layer_id, measure_id, hierarchy))
             tests = [] if lacks else _tests(probes, kind, _fact(model, kind, element))
             measure = _measure(tests, newest, treat)
             why = lacks or ""

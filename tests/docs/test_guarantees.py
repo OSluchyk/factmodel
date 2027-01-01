@@ -851,8 +851,8 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "That a join declared `one_to_one` meets at most one source row for each target row.",
         "The gate compares this promise only with the counts of the `join_match` record that "
         "speaks for the relationship (D-074). A relationship without usable counts is not "
-        "checked: a `not checked` line names it for a `reviewed` layer. `source_rows` does not "
-        "count a source row without a value in a field the join compares, and a join such as "
+        "checked: a `not checked` line names it for a `reviewed` layer. `source_rows` can leave "
+        "out a source row without a value in a field the join compares, and a join such as "
         "`seat.holder_id = card.holder_id AND (seat.until IS NULL OR seat.until > card.issued)` "
         "may give such a row a partner. Only one form is known to give it none: comparisons (`=`,"
         " `<>`, `!=`, `<`, `<=`, `>`, `>=`) joined by `AND`, where each side is one field "
@@ -868,8 +868,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "for each source row (`max_fan_out <= 1` or `repeated_rows = 0`). A result that meets its"
         " bound only by a positive `expected.repeated_rows` proves nothing here. Where the two "
         "ends compare values in different ways, such as a text without regard to case on one end "
-        "only, equal counts can mislead in every form. A layer that is not `reviewed` passes with"
-        " counts that contradict it.",
+        "only, where the engine reads the text of the join in another way than FactModel, or for "
+        "a field that holds a composite value, equal counts can mislead in every form. A layer "
+        "that is not `reviewed` passes with counts that contradict it.",
         "Run the `join_match` and `fan_out` probes of the relationship on the same data and take "
         "both results in, and read `max_fan_out` or `repeated_rows` where the relationship states"
         " `expected.repeated_rows`. `fact status` names each `one_to_one` relationship that its "
@@ -877,8 +878,8 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "For a join in another form, state the cardinality the rows have, or write the join as "
         "plain comparisons of fields, numbers and quoted texts when that says the same. Otherwise"
         " the line stays and stops nothing. It always stays for a self-reference that states "
-        "`first_period`, for a nested field, and for an entity or a field whose name is no plain "
-        "word to SQL, such as `seat-x` or `unit-1`.",
+        "`first_period`, for a target set, for a nested field, and for an entity or a field whose"
+        " name is no plain word to SQL, such as `seat-x` or `unit-1`.",
     ): [
         f"{ONE_TO_ONE}::test_counts_that_cannot_be_compared_are_named_and_stop_nothing",
         f"{ONE_TO_ONE}::test_equal_counts_where_both_ends_repeat_pass",
@@ -888,9 +889,10 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{ONE_TO_ONE}::test_a_draft_is_not_stopped_and_fact_status_names_the_join",
         f"{LEFT_OUT}::test_a_join_of_another_form_is_not_checked",
         f"{LEFT_OUT}::test_a_join_of_plain_comparisons_is_compared_and_gets_no_line",
-        f"{LEFT_OUT}::test_a_source_whose_id_is_no_plain_word_keeps_its_line",
+        f"{LEFT_OUT}::test_a_source_that_begins_no_plain_comparison_keeps_its_line",
         f"{LEFT_OUT}::test_the_relationship_decides_with_counts_that_stand",
         f"{PLAIN_JOINS}::test_a_join_of_plain_comparisons",
+        f"{PLAIN_JOINS}::test_a_name_that_is_no_plain_word_has_no_such_join",
         f"{PLAIN_JOINS}::test_one_node_outside_the_list_makes_it_another_join",
         f"{PLAIN_JOINS}::test_the_counts_of_such_a_join_hold_every_row_with_a_partner",
         f"{PLAIN_JOINS}::test_the_counts_of_another_join_can_miss_a_row_with_a_partner",

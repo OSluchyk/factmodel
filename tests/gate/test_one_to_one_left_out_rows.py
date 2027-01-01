@@ -32,9 +32,9 @@ LAYER = "semantic/seats/layer.yaml"
 BLOCK = "relationships declared one_to_one that their counts contradict or do not tell"
 RECORD = "ev-join-match-seat-to-card-2026-12-30"
 WHY = (
-    "the join is not built only from plain comparisons joined by AND, so its form was not read; "
-    "such a join may give a partner to a source row without a value in a field it compares, and "
-    f"the counts of {RECORD} leave such a row out, D-089"
+    "the join is not one text built only from plain comparisons joined by AND, so its form was "
+    "not read; such a join may give a partner to a source row without a value in a field it compares, and "
+    f"the counts of {RECORD} can leave such a row out, D-089"
 )
 LINE = (
     f"not checked: {LAYER}: that no target row of the join '{JOIN}', declared one_to_one, meets "
@@ -417,10 +417,12 @@ def test_a_text_that_is_no_condition_ends_in_no_traceback(root: Path, join: str)
     assert _block(root)[1:] == [
         f"  source side not compared: {JOIN} (read by seats (reviewed)): {WHY}"
     ]
+    done = runner.invoke(app, ["check", "--root", str(root)])
+    assert done.exit_code == 1 and isinstance(done.exception, SystemExit)  # no traceback
 
 
 @pytest.mark.parametrize("source", ["describe", "comment", "seat-x"])
-def test_a_source_whose_id_is_no_plain_word_keeps_its_line(root: Path, source: str) -> None:
+def test_a_source_that_begins_no_plain_comparison_keeps_its_line(root: Path, source: str) -> None:
     """Its join is one plain equality, and the line stays all the same."""
     _edit(root, SEAT, lambda d: d["relationships"][0].update(join=BY_HOLDER))
     for path in [p for p in root.rglob("*") if p.suffix in (".yaml", ".py", ".json", ".tsv")]:

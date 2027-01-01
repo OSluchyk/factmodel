@@ -345,11 +345,11 @@ def plain_comparisons(text: str, source: str, target: str) -> bool:
     comparisons by ``=``, ``<>``, ``<``, ``<=``, ``>`` or ``>=`` whose two operands are each one
     field ``<entity>.<field>`` of the source or the target, a number or a quoted text (D-089).
 
-    In SQL such a comparison is never true for a missing value, so a row without a value in a
-    field the join compares finds no partner. Nothing outside the list is looked at: one other
-    node anywhere ends the reading, also in a filter of one end. The tree decides for a text in
-    the equality form too. False for a text that does not read, whatever error the parser ends
-    in."""
+    In SQL such a comparison of plain values is never true for a missing one, so a row without a
+    value in a field the join compares finds no partner. Nothing outside the list is looked at: one
+    other node anywhere ends the reading, also in a filter of one end. The tree decides for a
+    text in the equality form too. False for a text that does not read, whatever error the
+    parser ends in."""
     try:
         with _without_warnings():
             parse(text)
@@ -358,14 +358,18 @@ def plain_comparisons(text: str, source: str, target: str) -> bool:
         return False
 
 
-def _is_plain(node: exp.Expr | None, ends: set[str]) -> bool:
+def _is_plain(tree: exp.Expr, ends: set[str]) -> bool:
     """One comparison of the closed list, or an ``AND`` of two such trees."""
-    node = _unwrapped(node)
-    if isinstance(node, exp.And):
-        return _is_plain(node.this, ends) and _is_plain(node.expression, ends)
-    return isinstance(node, _COMPARISONS) and all(
-        _is_field_or_value(_unwrapped(side), ends) for side in (node.this, node.expression)
-    )
+    nodes: list[exp.Expr | None] = [tree]  # not by recursion, which a long join would exhaust
+    while nodes:
+        node = _unwrapped(nodes.pop())
+        if isinstance(node, exp.And):
+            nodes += [node.this, node.expression]
+        elif not isinstance(node, _COMPARISONS) or not all(
+            _is_field_or_value(_unwrapped(side), ends) for side in (node.this, node.expression)
+        ):
+            return False
+    return True
 
 
 def _is_field_or_value(node: exp.Expr | None, ends: set[str]) -> bool:

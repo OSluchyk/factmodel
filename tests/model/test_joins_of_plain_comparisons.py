@@ -1,9 +1,9 @@
 """Which joins are built from plain comparisons alone (D-089).
 
-``source_rows`` of a ``join_match`` probe leaves out a source row without a value in a field the
-join compares. A join built from the closed list gives such a row no partner. One node outside the
-list makes the join another one, whatever it does to such a row. The last tests hold the list
-against the rows, in SQLite.
+``source_rows`` of a ``join_match`` probe can leave out a source row without a value in a field
+the join compares. A join built from the closed list gives such a row no partner. One node
+outside the list makes the join another one, whatever it does to such a row. The last tests hold
+the list against the rows, in SQLite.
 """
 
 import itertools
@@ -62,6 +62,7 @@ PLAIN = [
         "seat.kind = 7;;",
     ),
     f"{BY_HOLDER};",
+    " AND ".join([BY_HOLDER] * 1500),
 ]
 OTHER = [
     f"{BY_HOLDER} OR seat.until = card.issued",
@@ -135,6 +136,8 @@ OTHER = [
     ),
     "SEAT.holder_id = card.holder_id",
     "seat.a.b = card.holder_id",
+    "seat.card.b = card.holder_id",
+    "a.seat.holder_id = card.holder_id",
     '"seat"."holder_id" = card.holder_id',
     'seat."holder_id" = card.holder_id',
     '"seat".holder_id = card.holder_id',
@@ -192,14 +195,24 @@ def test_a_self_reference_is_read_by_the_same_list(text: str) -> None:
     assert joins.plain_comparisons(text, "seat", "seat") is (text in PLAIN_TO_ITSELF)
 
 
-@pytest.mark.parametrize("source", ["seat-x", "5seat", "describe", "comment", "select"])
-def test_an_entity_whose_id_is_no_plain_word_has_no_such_join(
+@pytest.mark.parametrize("name", ["seat-x", "5seat", "select"])
+def test_a_name_that_is_no_plain_word_has_no_such_join(name: str) -> None:
+    """As the ID of an entity and as a field, on either side."""
+    for field, source in ((f"{name}.holder_id", name), (f"seat.{name}", "seat")):
+        for text in (f"{field} = card.holder_id", f"card.holder_id = {field}"):
+            assert not joins.plain_comparisons(text, source, "card"), text
+            assert not joins.plain_comparisons(f"({text}) AND 1 = 1", source, "card"), text
+
+
+@pytest.mark.parametrize("source", ["describe", "comment"])
+def test_a_join_that_begins_with_the_word_of_a_statement(
     source: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Nothing is raised where sqlglot fails in another way than its own errors (``describe``),
     and nothing is logged where it takes the text for a command (``comment``)."""
     with caplog.at_level(logging.DEBUG, logger="sqlglot"):
         assert not joins.plain_comparisons(f"{source}.holder_id = card.holder_id", source, "card")
+        assert joins.plain_comparisons(f"card.holder_id = {source}.holder_id", source, "card")
     assert caplog.records == []
     assert not logging.getLogger("sqlglot").disabled
 

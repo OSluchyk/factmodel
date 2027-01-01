@@ -7,10 +7,10 @@ meets a target row with a partner. So more matched source rows than matched targ
 target row that meets two source rows. The gate, ``fact status`` and ``fact migrate`` read this
 one rule; files only.
 
-``source_rows`` leaves out a source row without a value in a field the join compares. Only a join
-built from plain comparisons (``joins.plain_comparisons``) is known to give such a row no partner.
-For any other join, counts that do not contradict the declaration are not taken as compared
-(D-089).
+``source_rows`` can leave out a source row without a value in a field the join compares. Only a
+join built from plain comparisons (``joins.plain_comparisons``) is known to give such a row no
+partner. For any other join, and for a self-reference that states ``first_period``, counts that do
+not contradict the declaration are not taken as compared (D-089).
 """
 
 from dataclasses import dataclass
@@ -75,9 +75,9 @@ def _not_read(source: Entity, rel: Relationship, record: str) -> str | None:
     target = rel.targets[0]
     if not isinstance(rel.join, str) or not joins.plain_comparisons(rel.join, source.id, target):
         return (
-            "the join is not built only from plain comparisons joined by AND, so its form was not "
-            "read; such a join may give a partner to a source row without a value in a field it "
-            f"compares, and the counts of {record} leave such a row out, D-089"
+            "the join is not one text built only from plain comparisons joined by AND, so its form "
+            "was not read; such a join may give a partner to a source row without a value in a field "
+            f"it compares, and the counts of {record} can leave such a row out, D-089"
         )
     if rel.first_period is not None and target == source.id:
         return (

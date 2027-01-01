@@ -178,3 +178,56 @@ def test_sqlite_bigdecimal_can_still_hold_a_whole_number() -> None:
     written = _metrics("sqlite", {"by_price": ("sum", f"CAST({Q} AS BIGDECIMAL) / 2 / {D}")})
     rows = engines.run("sqlite", f"SELECT {written['by_price']} FROM {LINES}")
     assert isinstance(rows, list) and compare.same_rows(rows, [(1.2833333333333332,)])
+
+
+@pytest.mark.parametrize("extra", ["", " / 1" * 8])
+def test_postgres_divides_two_money_fields_in_their_own_type(extra: str) -> None:
+    if not engines.PG_DSN:
+        pytest.skip("needs FACT_PG_DSN")
+    written = _metrics("postgres", {"ratio": ("sum", f"{Q} / {T}{extra} / {D}")})
+    rows = engines.run(
+        "postgres",
+        f"SELECT {written['ratio']} FROM (SELECT CAST(5 AS MONEY) AS Quantity, "
+        "CAST(2 AS MONEY) AS TrackId, 1 AS UnitPrice) AS invoice_line",
+    )
+    assert rows == [(2.5,)]
+
+
+@pytest.mark.parametrize(
+    ("quantity", "divisors", "cut"),
+    [
+        (7, [5, 5, 123, 9, 33, 111, 135, 63, 135, 65, 63, 133], "1.1042308042323720e-19"),
+        (1, [447] * 76, "3.772491257264507e-202"),
+    ],
+)
+def test_a_double_divisor_before_the_end_of_the_chain(
+    engine: str, quantity: int, divisors: list[int], cut: str
+) -> None:
+    terms = list(map(str, divisors))
+    terms[2] = f"CAST({terms[2]} AS DOUBLE)"
+    chain = Q + " / " + " / ".join(terms)
+    threshold = f"CAST('{cut}' AS DOUBLE)"
+    written = _metrics(
+        engine,
+        {
+            "ratio": ("sum", chain),
+            "above": ("sum", f"CASE WHEN {chain} > {threshold} THEN 1 ELSE 0 END"),
+        },
+    )
+    rows = engines.run(
+        engine,
+        f"SELECT {written['ratio']}, {written['above']} "
+        f"FROM (SELECT {quantity} AS Quantity) AS invoice_line",
+    )
+    assert isinstance(rows, list)
+    ((value, above),) = rows
+    assert above == 0
+    assert abs(Fraction(value) / Fraction(quantity, prod(divisors)) - 1) <= Fraction(1, 10**15)
+
+
+def test_grouped_chains_do_not_repeat_the_inner_divisions() -> None:
+    text = Q
+    for _ in range(5):
+        text = f"({text} / 2 / {D})"
+    sql = _metrics("postgres", {"nested": ("sum", text)})["nested"]
+    assert sql.count(Q) <= 3

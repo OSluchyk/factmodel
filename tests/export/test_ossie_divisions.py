@@ -231,3 +231,69 @@ def test_grouped_chains_do_not_repeat_the_inner_divisions() -> None:
         text = f"({text} / 2 / {D})"
     sql = _metrics("postgres", {"nested": ("sum", text)})["nested"]
     assert sql.count(Q) <= 3
+
+
+def test_a_product_carries_the_first_fraction() -> None:
+    text = Q + f" / 2 / {D} * 4" * 5
+    sql = _metrics("postgres", {"product": ("sum", text)})["product"]
+    assert sql.count(Q) <= 3
+
+
+def test_postgres_reaches_the_last_cast_without_a_range_error() -> None:
+    if not engines.PG_DSN:
+        pytest.skip("needs FACT_PG_DSN")
+    written = _metrics(
+        "postgres",
+        {
+            "tiny": ("sum", f"{Q} / 2" + " / 9999" * 81 + " / CAST(1 AS DOUBLE)"),
+            "large": ("sum", f"{Q} / 2 / 1e-310 / 1e300 / CAST(1 AS DOUBLE)"),
+            "exponent": ("sum", f"{Q} / 2 / 1e170 / 1e170 / CAST(1 AS DOUBLE)"),
+            "subnormal": ("sum", f"{Q} / 2 / 1e310 / CAST(1 AS DOUBLE)"),
+            "middle": ("sum", f"{Q} / 2 / CAST('1e308' AS DOUBLE) / 100000000000000000"),
+        },
+    )
+    for name, quantity, expected in [
+        ("tiny", 2, 0.0),
+        ("large", 2, 1e10),
+        ("exponent", 1, 0.0),
+        ("subnormal", 2, 1e-310),
+        ("middle", 1, 0.0),
+    ]:
+        rows = engines.run(
+            "postgres",
+            f"SELECT {written[name]} FROM (SELECT {quantity} AS Quantity) AS invoice_line",
+        )
+        assert rows == [(expected,)]
+
+
+def test_postgres_keeps_a_set_returning_operand_out_of_case() -> None:
+    if not engines.PG_DSN:
+        pytest.skip("needs FACT_PG_DSN")
+    written = _metrics(
+        "postgres",
+        {
+            "left_side": ("none", f"UNNEST(ARRAY[{Q}]) / 2 / {D}"),
+            "right_side": ("none", f"{Q} / UNNEST(ARRAY[{T}]) / {D}"),
+            "cast_side": ("none", f"{Q} / 2 / CAST(UNNEST(ARRAY[{P}]) AS DECIMAL(10, 2))"),
+        },
+    )
+    for name in ("left_side", "right_side", "cast_side"):
+        rows = engines.run(
+            "postgres",
+            f"SELECT {written[name]} FROM (SELECT 3 AS Quantity, "
+            "2 AS UnitPrice, 2 AS TrackId) AS invoice_line",
+        )
+        assert rows == [(0.75,)]
+
+
+def test_postgres_keeps_a_non_numeric_result_type() -> None:
+    if not engines.PG_DSN:
+        pytest.skip("needs FACT_PG_DSN")
+    written = _metrics("postgres", {"part": ("none", f"{Q} / 2 / CAST(1 AS DOUBLE)")})
+    for amount in ["CAST(10 AS MONEY)", "INTERVAL '3 days'"]:
+        rows = engines.run(
+            "postgres",
+            f"SELECT {written['part']} = Quantity / 2 "
+            f"FROM (SELECT {amount} AS Quantity) AS invoice_line",
+        )
+        assert rows == [(True,)]

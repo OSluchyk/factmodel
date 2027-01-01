@@ -132,37 +132,69 @@ def _aggregate(aggregation: str, expression: str) -> str:
     return AGGREGATE[aggregation].format(text)
 
 
-def _postgres_chain(end: exp.Div, first: exp.Div, length: int, double: bool) -> exp.Expr:
-    """Change integer division only. The operator can already divide two REALs in single
-    precision, or two MONEYs in double precision. PostgreSQL selects the operator even
-    in a branch it never evaluates. Leave the original chain intact for those types."""
+def _postgres_chain(end: exp.Div, first: exp.Div) -> exp.Expr:
+    """Compute the integer case in decimal, in input order, up to the final conversion.
+    Starting in DOUBLE can overflow or underflow even if the result fits. Keep the
+    original calculation for operands such as two REALs or two MONEYs."""
+    # A set-returning function cannot appear inside CASE. Lift only a scalar
+    # operand instead. GREATEST ignores the typed null. The quotient type
+    # of x / x keeps the factor a REAL for a REAL and a decimal for an integer.
+    if end.find(exp.Unnest, exp.GenerateSeries, exp.Anonymous):
+        side = "this" if first.expression.unnest().is_string else "expression"
+        value = first.args[side]
+        if isinstance(value, exp.Binary):
+            value = exp.Paren(this=value)
+        hint = exp.Div(this=exp.Null(), expression=value.copy(), typed=True)
+        unit = exp.Greatest(this=exp.Literal.number("1e0"), expressions=[hint])
+        first.set(side, exp.Paren(this=exp.Mul(this=unit, expression=value)))
+        return end
+
     original = first.copy()
-    original.set("typed", True)  # ask about the operator before sqlglot adds a cast
+    original.set("typed", True)
+    # PostgreSQL resolves the operator even in a branch it never evaluates.
     kind = exp.Anonymous(this="PG_TYPEOF", expressions=[exp.Case().when(exp.false(), original)])
     integer = kind.isin("smallint", "integer", "bigint")
 
-    # Start in DOUBLE when the chain runs in DOUBLE. Switching precision halfway can
-    # change a comparison. Otherwise keep NUMERIC for ROUND(x, n) and the % operator.
-    # Give long decimal chains extra places: even 5e-17 per division can use half a
-    # 1e-15 error budget in ten steps. 400 places reach past the range of a DOUBLE.
-    one: exp.Expr
-    if double:
-        one = exp.cast(exp.Literal.number(1), exp.DType.DOUBLE)
-    elif length >= 10:
-        one = sqlglot.parse_one("(1 + 0e-400)")
-    else:
-        one = exp.Literal.number("1.0")
-    promoted = end.copy()
-    start = promoted
-    while isinstance(start.this, exp.Div):
-        start = start.this
-    # A literal in quotes gets its type from the other operand.
-    key = "this" if start.expression.unnest().is_string else "expression"
-    value = start.args[key]
+    decimal = end.copy()
+    step = decimal
+    double = not end.expression.is_type(*exp.DataType.REAL_TYPES)
+    while isinstance(step, exp.Div):
+        step.set("typed", True)  # do not let the generator add an intermediate DOUBLE
+        if step.expression.is_type(exp.DType.DOUBLE):
+            # Read back the value of the cast. A direct float to decimal cast can lose
+            # significant digits. PostgreSQL writes a round-trippable float as text.
+            text = exp.cast(step.expression, exp.DType.TEXT)
+            step.set("expression", exp.cast(text, exp.DType.DECIMAL))
+            double = True
+        if not isinstance(step.this, exp.Div):
+            break
+        step = step.this
+
+    # A scale of 400 leaves guard digits even for a subnormal DOUBLE.
+    one = sqlglot.parse_one("(1 + 0e-400)")
+    key = "this" if step.expression.unnest().is_string else "expression"
+    value = step.args[key]
     if isinstance(value, exp.Binary):
         value = exp.Paren(this=value)
-    start.set(key, exp.Paren(this=exp.Mul(this=one, expression=value)))
-    return exp.Case().when(integer, promoted).else_(end.copy())
+    step.set(key, exp.Paren(this=exp.Mul(this=one, expression=value)))
+    result: exp.Expr = decimal
+    if double:
+        # PostgreSQL raises instead of rounding to zero below half the smallest DOUBLE.
+        # Read through text so this branch also type-checks for an INTERVAL or MONEY
+        # dividend. In that case only the original expression will be evaluated.
+        small = exp.LT(
+            this=exp.Abs(this=exp.cast(exp.cast(decimal, exp.DType.TEXT), exp.DType.DECIMAL)),
+            expression=exp.Literal.number("2.4703282292062327e-324"),
+        )
+        result = exp.Case().when(small, exp.Literal.string("0")).else_(decimal)
+    return exp.Case().when(integer, result).else_(end.copy())
+
+
+def _starts_with_division(node: exp.Expr) -> bool:
+    """Only the first division in a product can still be on two whole numbers."""
+    while isinstance(node, exp.Mul | exp.Paren):
+        node = node.this
+    return isinstance(node, exp.Div)
 
 
 def _fractions(tree: exp.Expr, dialect: str) -> exp.Expr:
@@ -171,47 +203,37 @@ def _fractions(tree: exp.Expr, dialect: str) -> exp.Expr:
     if dialect not in ("postgres", "sqlite") or not tree.find(exp.Div):
         return tree
     tree = tree.copy()
-    # A parenthesised chain already gives a fraction. Do not duplicate its
-    # type check at every depth of a nested expression.
-    fractional: set[int] = set()
-    # A new cast can copy its operand. Finish the divisions inside it first.
-    for end in reversed(list(tree.find_all(exp.Div))):
-        # Visit each run once. Parentheses and products start another run.
-        if isinstance(end.parent, exp.Div) and end.arg_key == "this":
+    # Find the first division of each product before replacing any of its operands.
+    chains = []
+    for first in tree.find_all(exp.Div):
+        if _starts_with_division(first.this):
             continue
-        first = end
-        length = 1
+        if any(
+            side.is_type(exp.DType.DECIMAL, exp.DType.DOUBLE, exp.DType.FLOAT)
+            for side in (first.this, first.expression)
+        ):
+            continue
+        end = first
         covered = False
-        double = not end.expression.is_type(*exp.DataType.REAL_TYPES)
-        while isinstance(first.this, exp.Div):
-            by = first.expression
+        while isinstance(end.parent, exp.Div) and end.arg_key == "this":
+            end = end.parent
+            by = end.expression
             if isinstance(by, exp.Cast) and (
                 by.is_type(exp.DType.DOUBLE)
                 or (by.is_type(exp.DType.DECIMAL) and len(by.to.expressions) == 2)
             ):
                 covered = True
-                double |= by.is_type(exp.DType.DOUBLE)
-            first = first.this
-            length += 1
-        if not covered:
-            continue
-        # These casts already give a fraction on both engines. SQLite can still
-        # store a whole number under other type names such as BIGDECIMAL.
-        if any(
-            id(side.unnest()) in fractional
-            or side.is_type(exp.DType.DECIMAL, exp.DType.DOUBLE, exp.DType.FLOAT)
-            for side in (first.this, first.expression)
-        ):
-            fractional.add(id(end))
-            continue
+        if covered:
+            chains.append((first, end))
+    for first, end in reversed(chains):
         if dialect == "sqlite":
             first.set("this", exp.cast(first.this, exp.DType.DOUBLE))
         else:
-            chain = _postgres_chain(end, first, length, double)
+            chain = _postgres_chain(end, first)
             if end is tree:
                 return chain
-            end.replace(chain)
-            fractional.add(id(chain))
+            if chain is not end:
+                end.replace(chain)
     return tree
 
 

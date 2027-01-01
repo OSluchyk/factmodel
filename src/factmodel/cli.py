@@ -1,6 +1,8 @@
 """The `fact` command line."""
 
+import errno
 import json
+import stat
 import time
 import warnings
 from pathlib import Path
@@ -1327,12 +1329,22 @@ def _propose_setup(
     return snap, session, pin, day
 
 
+def _has_keys_draft(path: Path) -> bool:
+    """Path.is_file() can hide a lookup error even when the draft is there."""
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            return False
+        raise
+
+
 def _keys_draft(path: Path) -> dict[str, list[list[Any]]]:
     """The candidate keys of a keys draft, none when no file is found there. A file that is
     found and cannot be used raises KeysDraftError: a run that took it for absent would write a
     joins draft without its pairs."""
     try:
-        doc = load(path).data if path.is_file() else None
+        doc = load(path).data if _has_keys_draft(path) else None
     except YamlLoadError as error:
         # of a file that is not UTF-8 text the reader does not know the place
         text = not isinstance(error.__cause__, UnicodeDecodeError)

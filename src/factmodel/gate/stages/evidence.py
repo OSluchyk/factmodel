@@ -17,8 +17,8 @@ generated ``join_match`` or ``fan_out`` probe, when ``fact probe generate`` skip
 not an equality between its two ends (D-076). And it fails a field that declares no ``values``
 when its ``evidence`` cites a record, not retracted, of the generated ``value_set`` probe such a
 list gives it (D-084). And it fails a relationship whose ``evidence`` cites a record, not
-retracted, of the ``rollup`` probe of a measure over it, when no measure of the model that gives
-the probe its ID declares a rollup over it (D-087). The model says so, not the generated probe
+retracted, of the ``rollup`` probe of a measure that the model still holds, when no measure that
+gives the probe its ID declares a rollup over it (D-087). The model says so, not the generated probe
 files, whichever command wrote them last.
 """
 
@@ -112,8 +112,9 @@ def _probes_gone(ctx: GateContext) -> dict[tuple[str | int, ...], dict[str, str]
     """The place (file, location) of the ``evidence`` list of each fact that gets no probe of a
     kind now, with the reason by the ID ``fact probe generate`` gives its probe of that kind, less
     the IDs of probes written by hand: a relationship whose join is not an equality between its
-    two ends (D-076), a field that declares no ``values`` (D-084), and a relationship over which
-    a measure declares no rollup (D-087). None while a file of the model does not load or repeats
+    two ends (D-076), a field that declares no ``values`` (D-084), and a relationship that
+    cites the rollup of a measure of the model, when no measure that gives the probe this ID
+    declares one over it (D-087). None while a file of the model does not load or repeats
     an ID: the command does nothing then (D-073)."""
     if ctx.result.left_out():
         return {}

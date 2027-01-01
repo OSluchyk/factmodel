@@ -268,6 +268,58 @@ def test_two_layers_with_a_measure_of_one_id(tmp_path: Path, state: str) -> None
         assert "the measure annual_employment declares no rollup" in issue.message
 
 
+@pytest.mark.parametrize("first", [True, False], ids=["the first", "the second"])
+def test_one_layer_with_a_measure_id_twice(tmp_path: Path, first: bool) -> None:
+    """Whichever of the two declares the rollup keeps the citation."""
+    root = _qcew(tmp_path)
+    if first:
+        _add_measure(root)
+    else:
+        _edit(root, OFF, "", LAYER)
+        _add_measure(root, ROLLUP)
+    assert _issues(root) == ()
+
+    def off(doc: dict[str, Any]) -> None:
+        for measure in doc["measures"]:
+            if measure["id"] == "annual_employment":
+                measure.pop("rollups", None)
+
+    _change(root, LAYER, off)
+    assert _named(root) == _gone(PROBE)
+
+
+@pytest.mark.parametrize("change", ["unresolved", "a target set"])
+def test_the_form_of_the_relationship_does_not_count(tmp_path: Path, change: str) -> None:
+    """``status: unresolved`` does not end the failure while the citation stands."""
+    root = _qcew(tmp_path)
+    _edit(root, OFF, "", LAYER)
+    more: dict[str, Any] = {"status": "unresolved"}
+    if change == "a target set":
+        more = {"to": ["area_titles", "industry_titles"]}
+
+    def edit(doc: dict[str, Any]) -> None:
+        rel = _relationship(doc, "in-state")
+        rel.update(more)
+        if change == "a target set":
+            rel["join"] = {"area_titles": rel["join"], "industry_titles": rel["join"]}
+
+    _change(root, TITLES, edit)
+    assert _named(root) == _gone(PROBE)
+
+
+def test_a_rename_that_keeps_the_probe_id_changes_nothing(tmp_path: Path) -> None:
+    root = _qcew(tmp_path)
+
+    def edit(doc: dict[str, Any]) -> None:
+        (measure,) = (m for m in doc["measures"] if m["id"] == "annual_employment")
+        measure["id"] = "annual-employment"
+
+    _change(root, LAYER, edit)
+    assert _issues(root) == ()
+    _change(root, LAYER, lambda doc: [m.pop("rollups", None) for m in doc["measures"]])
+    assert set(_gone(PROBE)) <= set(_named(root))
+
+
 @each_state
 def test_a_retracted_record_is_not_named(tmp_path: Path, state: str) -> None:
     root = _qcew(tmp_path)

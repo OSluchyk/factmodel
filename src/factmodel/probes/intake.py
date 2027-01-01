@@ -144,9 +144,13 @@ def refused(key: str, value: Any) -> str | None:
 
 
 def read_results(path: Path) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise IntakeError(f"{path}: not UTF-8 text, so not a results file") from error
     # read_text turns CR LF and CR into a line feed. str.splitlines would also end a line at
     # U+0085, U+2028 and others, which JSON takes inside a text or nowhere
-    lines = [line for line in path.read_text(encoding="utf-8").split("\n") if line.strip()]
+    lines = [line for line in text.split("\n") if line.strip()]
     try:
         rows = [json.loads(line, parse_int=_whole_number) for line in lines]
     except json.JSONDecodeError as error:

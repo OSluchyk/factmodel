@@ -6,13 +6,14 @@ ends of each equality join the layer lists (``_Ends``), categorical dimensions f
 its concepts use, a time dimension from a measure's ``time``, and the layer's measures. Every
 measure becomes a simple metric; a required predicate concept that the measure must apply
 becomes the metric's filter, and so does the concept the measure names under ``applies``
-(D-071), but for one that the filter cannot hold, which a note names. An entity with a current-row
-rule is read through a dbt model that keeps the rows of the rule (D-061), and one whose rows a join
-picks through a dbt model that makes the join, where MetricFlow cannot make it (D-069), see
-``_tables``. A formula measure (aggregation ``none``) becomes a derived metric when every aggregate
-in it is an exported measure of the same entity with the same filters. A chain of divisions that
-ends in a cast to a decimal type is not exported, nor is a division rounded to a number of digits
-(``_no_text``). Evidence status, hazards and the layer status travel in ``config.meta``.
+(D-071), but for one with Jinja braces or of several statements, which a note names. An entity with
+a current-row rule is read through a dbt model that keeps the rows of the rule (D-061), and one
+whose rows a join picks through a dbt model that makes the join, where MetricFlow cannot make it
+(D-069), see ``_tables``. A formula measure (aggregation ``none``) becomes a derived metric when
+every aggregate in it is an exported measure of the same entity with the same filters. A chain of
+divisions that ends in a cast to a decimal type is not exported, nor is a division rounded to a
+number of digits (``_no_text``). Evidence status, hazards and the layer status travel in
+``config.meta``.
 
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
 a layer). Round-trip notes (what MetricFlow cannot hold, reported as warnings): a time field
@@ -1141,8 +1142,8 @@ def export(model: Model, layer_id: str) -> Export:
 
 
 def _without_semicolons(layer: Layer) -> Layer:
-    """The layer with each measure expression as the text before the semicolons at its end: the
-    expression is a part of a statement, which a semicolon would end."""
+    """The layer with each measure expression as the text before the semicolons at its end, which
+    would end the statement that it becomes a part of. One of several statements stays as it is."""
     measures = [
         m.model_copy(update={"expression": joins.before_semicolons(m.expression)})
         for m in layer.measures or []
@@ -1548,7 +1549,7 @@ def _over_metrics(
         by_filter = [other for other in same if _predicates(layer, other) == filters]
         if not by_filter:
             # a condition that dbt reads as Jinja is in no filter, so it parts no rows here; one
-            # that is not one condition is in none either, but the layer says which rows it parts
+            # that is not one condition counts, as the metrics that should have it count other rows
             held = _no_template(layer, measure)
             alike = [other for other in same if _no_template(layer, other) == held]
             near = (alike or same)[-1]

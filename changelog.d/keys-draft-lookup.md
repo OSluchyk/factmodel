@@ -1,0 +1,1 @@
+- **`fact propose joins` stops if it cannot check for a keys draft because a folder is inaccessible.** A link into that folder could cause a traceback or make the command replace `joins.yaml` without the pairs from the draft. It now names the file and the cause in one line and keeps the previous proposal.

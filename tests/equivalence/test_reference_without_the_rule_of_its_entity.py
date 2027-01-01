@@ -27,16 +27,21 @@ from tests.equivalence.test_reference_that_reads_a_role import (
     KEPT,
     LAST_DAY,
     LEFT_TO_IT,
+    LIST_BESIDE,
     MISSING,
     NESTED_BESIDE,
     NO_LIMIT,
+    NO_LIST,
+    NOT_PLAIN,
     OTHER,
     OTHERWISE,
     OVER_A_CTE,
     OVER_THE_TABLE,
     RULES,
+    WITH_ONE,
     WITHOUT,
     _ordered,
+    of_rules,
 )
 from tests.gate.test_roles_of_an_entity import AT, EVERY, NOW, TO_AT, _with_roles
 from tests.gate.test_rows_picked_by_a_join import LAYER, PERSON, RULE, _change
@@ -578,3 +583,69 @@ def test_a_value_ordered_by_another_field_deeper_in_an_exists_is_no_condition(
     layer, model = _load(_with_roles(tmp_path, BY_RULE, joins=[]))
     query = DEEPER[where].format(LAST_DAY).format(p="p")
     assert _asked(query, layer, model) == ((_of(WITHOUT),), ())
+
+
+# --- the list of the query of an EXISTS (D-088) ---------------------------------------------------
+
+
+def _with_no_role(query: str) -> str:
+    return _of(query.replace("person AS current_person", "person"))
+
+
+@pytest.mark.parametrize("name", WITH_ONE)
+def test_a_plain_list_in_an_exists_is_no_condition(read: tuple[Layer, Model], name: str) -> None:
+    query, with_one = map(_with_no_role, WITH_ONE[name])
+    assert of_rules(query, *read) == {"entity_no_rule": (_of(WITHOUT),)}
+    assert of_rules(with_one, *read) == {"entity_no_rule": (_of(WITHOUT),)}
+
+
+@pytest.mark.parametrize("name", LIST_BESIDE)
+def test_a_plain_list_changes_nothing_beside_a_condition(
+    read: tuple[Layer, Model], name: str
+) -> None:
+    form, items, said = LIST_BESIDE[name]
+    expected = {
+        "applied": {},
+        "missing": {"entity_no_rule": (_of(WITHOUT),)},
+        "other": {"entity_rule_unverified": (_of(OTHERWISE),)},
+    }[said]
+    assert of_rules(_with_no_role(form.format(items)), *read) == expected
+    assert of_rules(_with_no_role(form.format("1")), *read) == expected
+
+
+@pytest.mark.parametrize("name", NOT_PLAIN)
+def test_a_list_that_is_not_plain_stays_unverified(read: tuple[Layer, Model], name: str) -> None:
+    query = _with_no_role(NOT_PLAIN[name])
+    assert of_rules(query, *read) == {"entity_rule_unverified": (_of(OTHERWISE),)}
+
+
+@pytest.mark.parametrize("name", NO_LIST)
+def test_a_query_with_no_field_in_a_list_of_an_exists_is_as_before(
+    read: tuple[Layer, Model], name: str
+) -> None:
+    assert of_rules(_with_no_role(NO_LIST[name]), *read) == {"entity_no_rule": (_of(WITHOUT),)}
+
+
+NEWER = (
+    "NOT EXISTS (SELECT {} FROM person p WHERE p.person_id = person.person_id "
+    "AND p.valid_from > person.valid_from)"
+)
+VISITED = "EXISTS (SELECT {} FROM visit WHERE visit.person_id = person.person_id)"
+
+
+@pytest.mark.parametrize(
+    ("rule", "condition", "told"),
+    [
+        (NEWER.format("p.sk"), NEWER.format("p.sk"), True),
+        (NEWER.format("1"), NEWER.format("*"), False),
+        (f"{RULE} AND sk IN (SELECT 1)", VISITED.format("person.valid_to"), False),
+    ],
+)
+def test_a_layer_whose_rule_holds_a_query_is_read_as_before(
+    tmp_path: Path, rule: str, condition: str, told: bool
+) -> None:
+    """With 1 as the list of the reference each of these would get another answer."""
+    root = _with_roles(tmp_path, BY_RULE | {"current_row_rule": rule}, joins=[])
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    expected = {} if told else {"entity_rule_unverified": (_of(OTHERWISE),)}
+    assert of_rules(f"SELECT COUNT(*) FROM person WHERE {condition}", *_load(root)) == expected

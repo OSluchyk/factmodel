@@ -66,6 +66,16 @@ RANGES: dict[str, tuple[str, Any]] = {
         f"{_select('item.i IN (2) = item.j IN (5)')} GROUP BY item.i IN (2) = (item.j IN (5))",
         1,
     ),
+    "beside one of another table in order by": (
+        f"SELECT item.flag = item.j IN (5) AS v FROM {ROW} CROSS JOIN (SELECT 1 AS flag, 2 AS j)"
+        " AS q ORDER BY q.flag = q.j IN (5)",
+        1,
+    ),
+    "a query inside has it in another form": (
+        f"{_select('item.flag = item.j IN (5)')}"
+        " WHERE EXISTS (SELECT 1 WHERE item.flag = item.j IN (5) OR TRUE)",
+        1,
+    ),
     "under not": (_select("NOT item.flag = item.j IN (5)"), 0),
     "beside and": (_select("item.flag = item.j IN (5) AND item.k = 1"), 1),
     "in a case": (_select("CASE WHEN item.flag = item.j IN (5) THEN 'y' ELSE 'n' END"), "y"),
@@ -291,7 +301,7 @@ TWO = f"({B}) AS r"
     ("sql", "rows"),
     [
         (f"SELECT {A} AS v FROM {TWO} ORDER BY {A} LIMIT 1", [(0,)]),
-        (f"SELECT {A} AS v FROM {TWO} ORDER BY b > 9, (a) = b IN (1) LIMIT 1", [(0,)]),
+        (f"SELECT {A} AS v FROM {TWO} ORDER BY b > 9, (A) = b IN (1) LIMIT 1", [(0,)]),
         (f"SELECT {A} AS v, COUNT(*) FROM {TWO} GROUP BY v HAVING {A}", [(1, 1)]),
         (f"SELECT {A} AS v, COUNT(*) FROM {TWO} WHERE {A} GROUP BY {A}", [(1, 1)]),
         (

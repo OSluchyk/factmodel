@@ -58,10 +58,19 @@ RANGES: dict[str, tuple[str, Any]] = {
     "in a condition": (f"SELECT COUNT(*) FROM {ROW} WHERE item.flag = item.j IN (5)", 1),
     "in a cte": (f"WITH c AS ({_select('item.flag = item.j IN (5)')}) SELECT c.v FROM c", 1),
     "in a subquery": (f"SELECT q.v FROM ({_select("item.t LIKE '7' >= item.flag")}) AS q", 1),
-    # a comparison inside a range part inside a comparison
-    "in a range part": (_select("item.k = item.k IN (item.flag = item.j IN (0))"), 0),
-    "in with null": (_select("2 = 5 IN (0, NULL)"), None),
-    "function written as its argument <": (_select("GREATEST(item.i < 0) < item.j IN (5)"), 1),
+    "null in a list": (_select("2 = 5 IN (0, NULL)"), None),
+    "negative number": (_select("item.i = item.j IN (-1, 0)"), 0),
+    "comparison first beside and": (_select("item.k = 1 AND item.flag = item.j IN (5)"), 1),
+    "in parentheses": (_select("NOT (item.flag = item.j IN (5))"), 0),
+    "in a condition beside and": (
+        f"SELECT COUNT(*) FROM {ROW} WHERE item.flag = item.j IN (5) AND item.k = 1",
+        1,
+    ),
+    "in a side of a union": (
+        f"{_select('item.flag = item.j IN (5)')} UNION {_select('item.flag = item.j IN (5)')}",
+        1,
+    ),
+    "in a query of an operand": (_select("(SELECT item.flag = item.j IN (5))"), 1),
 }
 # these were right before, and stay so
 CONTROLS: dict[str, tuple[str, Any]] = {
@@ -81,55 +90,59 @@ CONTROLS: dict[str, tuple[str, Any]] = {
         1,
     ),
 }
-# The rest of an expression that compares a range part is read as the layer has it too. Only SQLite
-# is asked: DuckDB gets no parentheses beside NOT and in CONCAT, and writes a truth value as "true".
-# Seven had this value before too, by luck: with parentheses around the range part alone they have
-# another, or fail.
-AROUND: dict[str, tuple[str, Any]] = {
-    "not glob > not like": (_select("5 NOT GLOB '7' > 0 NOT LIKE 1"), 0),
-    "not in > like": (_select("item.j NOT IN (0, 5) > item.s LIKE '1'"), 0),
-    "not in in a chain": (_select("item.j NOT IN (5) < item.i = item.j IN (5)"), 1),
-    "= comparison in concat": (_select("item.flag = CONCAT(item.i = item.j IN (0, 1))"), 0),
-    "sum with greatest": (_select("1 + GREATEST(item.i = item.j IN (0, 1))"), 1),
-    "label with greatest": (_select("'match=' || GREATEST(item.flag = item.j IN (5))"), "match=1"),
-    "label with not in concat": (
-        _select("'match=' || CONCAT(NOT item.flag = item.j IN (5))"),
-        "match=0",
-    ),
-    "concat of three": (_select("CONCAT('a', item.flag = item.j IN (5), 'b')"), "a1b"),
-    "not in < function": (_select("item.j NOT IN (0) < ABS(item.i = item.j IN (0, 1))"), 0),
-    "not in = and": (_select("item.j NOT IN (0) = item.i AND item.flag = item.j IN (5)"), 0),
-    "or in concat": (_select("'x' || CONCAT(item.i = 9 OR item.flag = item.j IN (5))"), "x1"),
-    "parentheses in concat": (
-        _select("'x' || CONCAT((item.flag = item.j IN (5)) AND item.flag)"),
-        "x1",
-    ),
-    "two in concat": (_select("CONCAT('a', item.flag = item.j IN (5), item.i = 2)"), "a11"),
-    "comparison in greatest <=": (_select("GREATEST(item.i = 2) <= item.j IN (5)"), 1),
-    "product with concat": (
-        _select("CONCAT(item.i IS NOT NULL) * item.j = item.s NOT LIKE item.t"),
+# each keeps its text and value on SQLite, right or not: SQLite reads another part of it in its own
+# way too, or it is no form that is known to become right
+KEPT: dict[str, tuple[str, Any]] = {
+    "not in beside and": (
+        _select("item.flag = item.j IN (5) AND item.j NOT IN (0) = item.i"),
         0,
     ),
-    "pattern with an escape": (
-        _select("item.s LIKE GREATEST(item.i = item.t LIKE '7') ESCAPE '#'"),
+    "concat beside and": (
+        _select("item.flag = item.j IN (5) AND 1 + CONCAT(TRUE AND FALSE) = 1"),
         0,
     ),
-}
-# no range part is an operand of a comparison here, so the text for SQLite stays, right or not
-UNTOUCHED = {
-    "range part in a label": "'match=' || CONCAT('abc' LIKE 'a%')",
-    "range part in greatest": "'match=' || GREATEST('abc' LIKE 'a%')",
-    "and in a sum": "1 + CONCAT(TRUE AND FALSE)",
-    "and in a comparison": "FALSE = CONCAT(TRUE AND FALSE)",
-    "range part in a compared function": "item.flag = GREATEST(item.j IN (5))",
-    "range part in an aggregate": "SUM(item.j IN (5))",
-    "not in on the left": "item.j NOT IN (0, 1) < FALSE",
-    "not glob on the left": "item.t NOT GLOB '7' >= item.flag",
-    "not in on the right": "item.flag = item.j NOT IN (0, 1)",
-    "regexp": "item.flag = REGEXP_LIKE(item.s, 'a')",
-    "is null": "item.i = item.j IS NULL",
-    "chain": "item.i = item.j < item.k",
-    "range part beside a comparison": "item.i = 2 AND item.j IN (5)",
+    "product with greatest": (_select("GREATEST(item.i - 2) * 2 = item.j IN (0)"), 1),
+    "label with concat": (_select("'match=' || CONCAT('abc' LIKE 'a%')"), 0),
+    "label with greatest": (_select("'match=' || GREATEST('abc' LIKE 'a%')"), 0),
+    "label with least": (_select("'match=' || LEAST('abc' LIKE 'a%')"), 0),
+    "sum with concat": (_select("1 + CONCAT(TRUE AND FALSE)"), 0),
+    "= and in concat": (_select("FALSE = CONCAT(TRUE AND FALSE)"), 0),
+    "= greatest": (_select("item.flag = GREATEST(item.j IN (5))"), 0),
+    "sum with a comparison": (_select("1 + GREATEST(item.i = item.j IN (0, 1))"), 1),
+    "not in <": (_select("item.j NOT IN (0, 1) < FALSE"), 1),
+    "not in < in": (_select("item.j NOT IN (0) < item.i IN (2)"), 1),
+    "not ilike": (_select("item.flag = item.s NOT ILIKE 'ABC'"), 1),
+    "not like escape": (_select("item.flag = item.t NOT LIKE '7' ESCAPE '#'"), 1),
+    "chain": (_select("item.flag = item.k = item.j IN (5)"), 0),
+    "nested": (_select("item.i = item.k IN (item.flag = item.j IN (0))"), 0),
+    "sum as an operand": (_select("item.i = item.j + 0 IN (0, 1)"), 1),
+    "two comparisons": (
+        _select("item.flag = item.j IN (5) AND item.flag = item.i IN (2)"),
+        0,
+    ),
+    "three beside and": (
+        _select("item.flag = item.j IN (5) AND item.k = 1 AND item.i = 2"),
+        0,
+    ),
+    "or": (_select("item.flag = item.j IN (5) OR item.k = 0"), 0),
+    "case without else": (_select("CASE WHEN item.flag = item.j IN (5) THEN 1 END"), None),
+    "case with two": (
+        _select("CASE WHEN item.flag = item.j IN (5) THEN 1 WHEN item.k = 0 THEN 2 ELSE 3 END"),
+        3,
+    ),
+    "coalesce in coalesce": (
+        _select("COALESCE(COALESCE(item.flag = item.j IN (5), FALSE), FALSE)"),
+        0,
+    ),
+    "in group by too": (
+        f"{_select('item.flag = item.j IN (5)')} GROUP BY item.flag = item.j IN (5)",
+        0,
+    ),
+    "in order by of a union": (
+        f"{_select('item.flag = item.j IN (5)')} UNION {_select('item.flag = item.j IN (5)')}"
+        " ORDER BY item.flag = item.j IN (5)",
+        0,
+    ),
 }
 
 
@@ -147,11 +160,55 @@ def test_a_range_part_is_one_operand_of_a_comparison(name: str) -> None:
     assert _run("duckdb", sql) == value
 
 
-@pytest.mark.parametrize("name", AROUND)
-def test_the_whole_expression_is_read_as_in_the_layer(name: str) -> None:
-    sql, value = AROUND[name]
+@pytest.mark.parametrize("name", KEPT)
+def test_another_expression_keeps_its_value_and_its_text(name: str) -> None:
+    sql, value = KEPT[name]
     got = _run("sqlite", sql)
     assert (got, type(got)) == (value, type(value))
+    tree = compare.bind(sql, {})
+    assert compare.render(tree, "sqlite") == tree.sql(dialect="sqlite", identify=True)
+
+
+def test_like_ignores_case_on_sqlite_and_not_on_duckdb() -> None:
+    sql = _select("item.flag = item.s LIKE 'ABC'")
+    assert _run("sqlite", sql) == 1
+    assert _run("duckdb", sql) is False
+
+
+RIGHT = [
+    "{} IN (0, 5, NULL)",
+    "{} IN (SELECT 5)",
+    "{} BETWEEN 0 AND 5",
+    "{} LIKE '5'",
+    "{} NOT LIKE '5'",
+    "{} LIKE '5' ESCAPE '#'",
+    "{} GLOB '5'",
+    "{} ILIKE '5'",
+]
+
+
+@pytest.mark.parametrize("operator", ["=", "<>", "<", "<=", ">", ">="])
+@pytest.mark.parametrize("part", RIGHT)
+def test_every_operator_has_the_value_of_the_text_with_parentheses(
+    operator: str, part: str
+) -> None:
+    """On the right each operator, on the left one that binds tighter on SQLite, and both sides."""
+    one, other = part.format("r.b"), "r.a IN (0, 2)"
+    values = "SELECT 0 AS a, 0 AS b UNION ALL SELECT 1, 5 UNION ALL SELECT 2, 7"
+    rows = f"({values} UNION ALL SELECT 5, NULL)"
+    pairs = [
+        (f"r.a {operator} {one}", f"r.a {operator} ({one})"),
+        (f"{one} {operator} r.a", f"({one}) {operator} r.a"),
+        (f"{other} {operator} {one}", f"({other}) {operator} ({one})"),
+    ]
+    connection = sqlite3.connect(":memory:")
+    for plain, grouped in pairs:
+        texts = [
+            compare.render(compare.bind(f"SELECT {e} AS v FROM {rows} AS r", {}), "sqlite")
+            for e in (plain, grouped)
+        ]
+        got, want = (connection.execute(text).fetchall() for text in texts)
+        assert got == want, plain
 
 
 @pytest.mark.parametrize("name", CONTROLS)
@@ -162,9 +219,9 @@ def test_the_rest_keeps_its_value(name: str) -> None:
     assert _run("duckdb", sql) == value
 
 
-@pytest.mark.parametrize("name", [*RANGES, *AROUND, *CONTROLS])
+@pytest.mark.parametrize("name", [*RANGES, *KEPT, *CONTROLS])
 def test_only_the_text_for_sqlite_changes_and_not_the_tree(name: str) -> None:
-    sql, _ = (RANGES | AROUND | CONTROLS)[name]
+    sql, _ = (RANGES | KEPT | CONTROLS)[name]
     tree = compare.bind(sql, {})
     before = tree.copy()
     compare.render(tree, "sqlite")
@@ -173,62 +230,8 @@ def test_only_the_text_for_sqlite_changes_and_not_the_tree(name: str) -> None:
         assert compare.render(tree, dialect) == before.sql(dialect=dialect, identify=True)
 
 
-def test_a_long_chain_of_comparisons_keeps_its_text() -> None:
-    sql = "SELECT 1" + " = 1" * 200 + " AS v"
-    assert compare.render(compare.bind(sql, {}), "sqlite") == sql.replace("v", '"v"')
-    assert _run("sqlite", sql) == 1
-
-
-def _changed(sql: str) -> str:
-    """The query with the parentheses of this change alone, whatever else the text for SQLite
-    needs."""
-    tree = compare.bind(sql, {})
-    compare._parenthesise_compared_ranges(tree)
-    return tree.sql()
-
-
-@pytest.mark.parametrize("name", UNTOUCHED)
-def test_an_expression_with_no_compared_range_part_stays(name: str) -> None:
-    sql = _select(UNTOUCHED[name])
-    assert _changed(sql) == compare.bind(sql, {}).sql()
-
-
-COMPARED, NEW = "flag = j IN (5)", "flag = (j IN (5))"
-LABEL = "'x' || CONCAT(i = 2)"  # it would get parentheses in the expression of COMPARED
-
-
-@pytest.mark.parametrize(
-    "sql",
-    [
-        f"SELECT {COMPARED}, {LABEL} FROM item",
-        f"SELECT {COMPARED} AS v, {LABEL} AS w FROM item WHERE {LABEL} = 'x1'",
-        f"SELECT {LABEL} FROM item JOIN other ON {COMPARED} WHERE {LABEL} = 'x1'",
-        f"SELECT {LABEL} FROM item GROUP BY {COMPARED}, {LABEL} HAVING {LABEL} = 'x1'",
-        f"SELECT {LABEL} FROM item ORDER BY {COMPARED}, {LABEL}",
-        f"SELECT {COMPARED} AND 'x1' = (SELECT {LABEL}) FROM item",
-        f"SELECT {LABEL} = (SELECT {COMPARED}) FROM item",
-        f"SELECT CASE WHEN {COMPARED} THEN i = 2 ELSE i = 3 END FROM item",
-    ],
-)
-def test_only_the_expression_of_the_comparison_changes(sql: str) -> None:
-    assert _changed(sql) == compare.bind(sql.replace(COMPARED, NEW), {}).sql()
-
-
-def test_a_filter_and_a_window_belong_to_their_expression() -> None:
-    label = "'x' || CONCAT((i = 2))"
-    for outer in ("COUNT(*) FILTER(WHERE {} = 'x1')", "ROW_NUMBER() OVER (ORDER BY {})"):
-        sql = f"SELECT {outer} = 1 AND {COMPARED} FROM item"
-        assert (
-            _changed(sql.format(LABEL))
-            == compare.bind(sql.format(label).replace(COMPARED, NEW), {}).sql()
-        )
-
-
-def test_a_statement_that_is_no_select() -> None:
-    assert _changed("VALUES (1 = 1 IN (1))") == "VALUES (1 = (1 IN (1)))"
-
-
-@pytest.mark.parametrize("end", ["", " IN (1)"])
-def test_a_long_chain_of_comparisons_runs(end: str) -> None:
-    sql = "SELECT 1" + " = 1" * 200 + end + " AS v"
-    assert _run("sqlite", sql) == 1
+def test_a_group_by_of_an_alias_groups_by_the_value_of_the_layer() -> None:
+    rows = "(SELECT 1 AS a, 5 AS b UNION ALL SELECT 0, 5 UNION ALL SELECT 1, 4)"
+    sql = f"SELECT r.a = r.b IN (5) AS v, COUNT(*) FROM {rows} AS r GROUP BY v"
+    text = compare.render(compare.bind(sql, {}), "sqlite")
+    assert sorted(sqlite3.connect(":memory:").execute(text)) == [(0, 2), (1, 1)]

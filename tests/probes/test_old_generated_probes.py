@@ -351,8 +351,15 @@ def test_a_call_for_one_source_removes_the_files_of_that_source_alone(tmp_path: 
     rollup = "rollup-employment-industries-parent.yaml"
     assert rollup in _probe_files(root)
     # alone, a source lacks facts that the other one gives; none of them is gone
-    for source in ("stats-db", "codes-db", "no-such-db"):
+    for source in ("stats-db", "codes-db"):
         assert _generate(root, "--source", source) == (set(), {})
+    before = _probe_files(root)
+    result = runner.invoke(
+        app, ["probe", "generate", "--root", str(root), "--source", "no-such-db"]
+    )
+    assert (result.exit_code, result.stdout) == (1, "")
+    assert result.stderr == "source 'no-such-db' is not registered (or its file is invalid)\n"
+    assert _probe_files(root) == before
 
     _edit(root, "many_to_one", "many_to_many", "physical/entities/industries.yaml")
     _edit(root, "many_to_one", "many_to_many", measured.ENTITY)

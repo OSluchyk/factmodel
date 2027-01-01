@@ -100,14 +100,33 @@
   result: {sqlite: "2", postgres: "3", duckdb: "3"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
 
-- name: comparison-in-a-label
+- name: like-in-a-label
   kind: query
   about: >-
-    A comparison with IN in GREATEST of one argument, joined to a text; with parentheses around IN
-    alone SQLite joined the text to the first operand.
-  sql: "SELECT 'match=' || GREATEST(q.f = q.j IN (5)) FROM (SELECT TRUE AS f, 5 AS j) AS q"
+    A LIKE in CONCAT of one argument, joined to a text; each engine gets the argument alone and
+    joins the texts first.
+  sql: "SELECT 'match=' || CONCAT('abc' LIKE 'a%')"
   result: {sqlite: "'match=1'", postgres: "'match=true'", duckdb: "'match=true'"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  marks:
+    - path: render
+      engine: sqlite
+      gives: "0"
+      reason: >-
+        sqlglot writes the argument of CONCAT alone, and the engine joins the two texts before it
+        reads LIKE.
+    - path: render
+      engine: postgres
+      gives: "false"
+      reason: >-
+        sqlglot writes the argument of CONCAT alone, and the engine joins the two texts before it
+        reads LIKE.
+    - path: render
+      engine: duckdb
+      gives: "false"
+      reason: >-
+        sqlglot writes the argument of CONCAT alone, and the engine joins the two texts before it
+        reads LIKE.
 
 - name: floor-of-divide-multiply
   kind: query

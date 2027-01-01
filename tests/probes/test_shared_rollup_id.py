@@ -1,0 +1,403 @@
+"""Rollups that get one probe ID and are not the same rollup get no probe and no result.
+
+An underscore of a measure ID or of a relationship key becomes a hyphen in the ID, and the layer
+is not in it. The last of such rollups wrote the one file, and its result stood for all of them.
+"""
+
+import json
+import shutil
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from factmodel import status as status_module
+from factmodel.model.loader import inspect_model
+from factmodel.probes import GENERATED_HEADER, fingerprint
+from tests.probes.test_join_that_compares_nothing import _cli, _probe_files
+
+FIXTURE = Path(__file__).parents[1] / "fixtures" / "hard-cases" / "layer-minimal"
+GOOD = "substr(areas.area_code, 1, 2) = areas.area_code AND length(areas.area_code) > 2"
+TWO_FIELDS = "areas.area_title = areas.area_code"
+PLAIN, PLUS = "employment.employment", "employment.employment + 3"
+S, U = "areas.in-state", "areas.in_state"
+ONE, BOTH = {"in-state": GOOD}, {"in-state": GOOD, "in_state": GOOD}
+ROWS = [("10", 10), ("101", 4), ("102", 6)]
+ID = "rollup-jobs-total-areas-in-state"
+JOBS = "rollup-jobs-areas-in-state"
+ENTITY = "physical/entities/areas.yaml"
+READS_TWO = (
+    "  skipped areas.in_state: the hierarchy reads more than one field of areas (area_code, "
+    "area_title), so the one grain field of a rollup cannot stand for both the parent and the child"
+)
+Measures = list[tuple[str, str, str]]  # measure, expression, hierarchy
+DIFFERENT: Measures = [("jobs_total", PLUS, S), ("jobs-total", PLAIN, S)]
+
+
+def _edit(path: Path, **values: Any) -> None:
+    doc = yaml.safe_load(path.read_text())
+    path.write_text(yaml.safe_dump(doc | values, sort_keys=False))
+
+
+def _relationships(root: Path, joins: dict[str, str]) -> None:
+    more = {
+        "to": "areas",
+        "meaning": "The state of an area.",
+        "mechanism": "inferred_join",
+        "cardinality": "many_to_one",
+        "evidence": ["ev-confirmed"],
+    }
+    _edit(root / ENTITY, relationships=[{"key": k, "join": j, **more} for k, j in joins.items()])
+
+
+def _measures(root: Path, layer: str, measures: Measures, **rollup: str) -> None:
+    path = root / "semantic" / layer / "layer.yaml"
+    first = yaml.safe_load(path.read_text())["measures"][0]
+    first.pop("rollups", None)
+    made = [
+        {
+            **first,
+            "id": i,
+            "expression": e,
+            "rollups": [{"hierarchy": h, "field": "area_code", **rollup}],
+        }
+        for i, e, h in measures
+    ]
+    _edit(path, id=layer, consumer=f"{layer}-sql", measures=made)
+
+
+def _model(
+    tmp_path: Path, joins: dict[str, str], layers: dict[str, Measures], name: str = "m"
+) -> Path:
+    root = tmp_path / name
+    shutil.copytree(FIXTURE, root)
+    _edit(root / "sources/stats-db.yaml", engine="sqlite")
+    _relationships(root, joins)
+    for layer in layers:
+        folder = root / "semantic" / layer
+        if layer != "employment":
+            shutil.copytree(root / "semantic/employment", folder)
+            _edit(folder / "consumer.yaml", id=f"{layer}-sql", layers=[layer])
+    for layer, measures in layers.items():
+        _measures(root, layer, measures)
+    _cli("project", "--root", str(root))
+    _cli("check", "--root", str(root))
+    return root
+
+
+def _generate(root: Path, *options: str) -> list[str]:
+    out = _cli("probe", "generate", "--root", str(root), *options).splitlines()
+    _cli("check", "--root", str(root))
+    return out
+
+
+def _rollups(root: Path) -> set[str]:
+    return {name for name in _probe_files(root) if name.startswith("rollup-")}
+
+
+def _counts(root: Path) -> dict[str, tuple[int, int, int, int]]:
+    """Of each layer: measured, out of range, not run, no probe applies."""
+    return {
+        layer.id: (
+            layer.count("measured"),
+            layer.count("out of range"),
+            layer.count("not run"),
+            layer.count("no probe applies"),
+        )
+        for layer in status_module.measurement(inspect_model(root).model)
+    }
+
+
+def _take_in(root: Path) -> None:
+    """One result for each rollup probe of the model, from the rows of ``ROWS``."""
+    lines: list[dict[str, Any]] = [
+        {
+            "source": "stats-db",
+            "pin": "sqlite:stats@2026-12-30",
+            "environment": "prod",
+            "data_quality": "representative",
+            "ran_on": "2026-12-30",
+        }
+    ]
+    db = sqlite3.connect(":memory:")
+    db.execute("ATTACH ':memory:' AS stats")
+    db.execute("CREATE TABLE stats.employment(area_code, industry_code, year, employment)")
+    db.executemany("INSERT INTO stats.employment VALUES (?, 'i', 2026, ?)", ROWS)
+    for pid, probe in sorted(inspect_model(root).model.probes.items()):
+        if probe.probe_kind == "rollup":
+            cursor = db.execute(probe.sql)
+            names = [d[0] for d in cursor.description]
+            result = dict(zip(names, cursor.fetchone(), strict=True))
+            lines.append(
+                {"probe": pid, "measurement": result, "probe_fingerprint": fingerprint(probe)}
+            )
+    db.close()
+    path = root.parent / f"{root.name}.jsonl"
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    _cli("probe", "intake", str(path), "--root", str(root))
+
+
+def _named(measure: str, layer: str = "employment") -> str:
+    return f"measure {measure} of layer {layer}"
+
+
+def _why(pid: str, own: str, *others: str) -> str:
+    return (
+        f"{own}: the rollup probe ID {pid} is also that of {', '.join(others)}, and they are not "
+        "all the same rollup, so no probe is written under it; give one of them another measure "
+        "ID or relationship key"
+    )
+
+
+def _skipped(hierarchy: str, pid: str, own: str, *others: str) -> str:
+    return f"  skipped {hierarchy}: {_why(pid, own, *others)}"
+
+
+HYPHEN, UNDERSCORE = _named("jobs-total"), _named("jobs_total")
+OF_TWO = [
+    _skipped(S, ID, HYPHEN, f"{UNDERSCORE} over {S}"),
+    _skipped(S, ID, UNDERSCORE, f"{HYPHEN} over {S}"),
+]
+OF_KEYS = [
+    _skipped(S, JOBS, _named("jobs"), f"{_named('jobs')} over {U}"),
+    _skipped(U, JOBS, _named("jobs"), f"{_named('jobs')} over {S}"),
+]
+SECOND = _named("jobs", "employment2")
+NONE = (0, 0, 7, 2)
+CASES = [
+    pytest.param(ONE, {"employment": DIFFERENT}, 21, OF_TWO, 2, id="F1"),
+    pytest.param(ONE, {"employment": DIFFERENT[::-1]}, 21, OF_TWO, 2, id="F2: the other order"),
+    pytest.param(
+        BOTH,
+        {"employment": [("jobs", PLAIN, S), ("jobs", PLAIN, U)]},
+        23,
+        OF_KEYS,
+        2,
+        id="F5: two keys",
+    ),
+    pytest.param(
+        {"in-state": GOOD, "in_state": TWO_FIELDS},
+        {"employment": [("jobs", PLAIN, S), ("jobs", PLUS, U)]},
+        23,
+        [READS_TWO, *OF_KEYS],
+        2,
+        id="F6: one of them gets no probe",
+    ),
+    pytest.param(
+        ONE,
+        {"employment": [("jobs", PLUS, S), ("jobs", PLAIN, S)]},
+        21,
+        [_skipped(S, JOBS, _named("jobs"), f"a second {_named('jobs')} over {S}")],
+        1,
+        id="F7: one measure ID twice in a layer",
+    ),
+    pytest.param(
+        ONE,
+        {"employment": [("jobs", PLUS, S)], "employment2": [("jobs", PLAIN, S)]},
+        21,
+        [
+            _skipped(S, JOBS, _named("jobs"), f"{SECOND} over {S}"),
+            _skipped(S, JOBS, SECOND, f"{_named('jobs')} over {S}"),
+        ],
+        1,
+        id="F8: two layers",
+    ),
+]
+
+
+@pytest.mark.parametrize(("joins", "layers", "probes", "lines", "none"), CASES)
+def test_different_rollups_with_one_id_get_no_probe(
+    tmp_path: Path,
+    joins: dict[str, str],
+    layers: dict[str, Measures],
+    probes: int,
+    lines: list[str],
+    none: int,
+) -> None:
+    root = _model(tmp_path, joins, layers)
+    counts = dict.fromkeys(layers, (0, 0, 7, none))
+    assert _counts(root) == counts
+
+    out = _generate(root)
+    facts = "1 fact" if len(lines) == 1 else f"{len(lines)} facts"
+    assert out[0].startswith(f"{probes} probes, ")
+    assert out[0].endswith(f" {facts} skipped")
+    assert sorted(x for x in out if x.startswith("  skipped ")) == sorted(lines)
+    assert _rollups(root) == set()
+    assert len(_probe_files(root)) == 21
+    assert _counts(root) == counts
+
+
+@pytest.mark.parametrize("options", [("--source", "stats-db"), ("--set", "volatile")])
+def test_an_option_of_the_command_changes_nothing_of_it(
+    tmp_path: Path, options: tuple[str, ...]
+) -> None:
+    root = _model(tmp_path, ONE, {"employment": DIFFERENT})
+    out = _generate(root, *options)
+    assert [x for x in out if x.startswith("  skipped ")] == OF_TWO
+    assert _rollups(root) == set()
+
+
+def _second_source(root: Path) -> None:
+    """Put the layer ``other`` on an entity of a source of its own."""
+    source = yaml.safe_load((root / "sources/stats-db.yaml").read_text())
+    (root / "sources/other-db.yaml").write_text(yaml.safe_dump(source | {"id": "other-db"}))
+    entity = yaml.safe_load((root / "physical/entities/employment.yaml").read_text())
+    text = yaml.safe_dump(entity | {"id": "staff", "source": "other-db"}, sort_keys=False)
+    text = text.replace("employment.", "staff.").replace("stats.employment", "other.staff")
+    text = text.replace("stats.staff", "other.staff")
+    (root / "physical/entities/staff.yaml").write_text(text)
+    layer = root / "semantic/other/layer.yaml"
+    doc = yaml.safe_load(layer.read_text())
+    doc["measures"][0]["grain"]["entity"] = "staff"
+    doc["measures"][0]["expression"] = "staff.employment"
+    doc["entities"] = [{"entity": "staff", "current_row_rule": None}]
+    for part in ("joins", "concepts", "hazards"):
+        doc.pop(part)
+    layer.write_text(yaml.safe_dump(doc, sort_keys=False))
+
+
+def test_with_source_the_id_is_judged_on_the_whole_model(tmp_path: Path) -> None:
+    """The two rollups stand on entities of two sources. A file of one source alone would be
+    written again by each run of the command with the other source."""
+    layers: dict[str, Measures] = {
+        "employment": [("jobs", PLAIN, S)],
+        "other": [("jobs", PLAIN, S)],
+    }
+    root = _model(tmp_path, ONE, layers)
+    _second_source(root)
+    other = _named("jobs", "other")
+    lines = {
+        "stats-db": _skipped(S, JOBS, _named("jobs"), f"{other} over {S}"),
+        "other-db": _skipped(S, JOBS, other, f"{_named('jobs')} over {S}"),
+    }
+    for source, line in lines.items():
+        out = _cli("probe", "generate", "--root", str(root), "--source", source).splitlines()
+        assert [x for x in out if f"ID {JOBS}" in x] == [line]
+        assert _rollups(root) == set()
+
+
+def test_a_file_written_before_is_removed_and_its_result_counts_for_none(tmp_path: Path) -> None:
+    root = _model(tmp_path, ONE, {"employment": [("jobs-total", PLAIN, S)]})
+    _generate(root)
+    _take_in(root)
+    assert _counts(root) == {"employment": (1, 0, 7, 0)}
+
+    _measures(root, "employment", DIFFERENT)
+    assert _counts(root) == {"employment": NONE}
+    out = _generate(root)
+    reason = OF_TWO[0].removeprefix(f"  skipped {S}: ")
+    assert [x for x in out if "removed" in x] == [f"  removed probes/{ID}.yaml: {reason}"]
+    assert len(_probe_files(root)) == 21
+    assert _counts(root) == {"employment": NONE}
+
+
+@pytest.mark.parametrize("join", [GOOD, TWO_FIELDS], ids=["F4", "F9: a hierarchy of two fields"])
+def test_a_file_written_by_hand_is_kept_and_counts_for_none(tmp_path: Path, join: str) -> None:
+    root = _model(tmp_path, ONE, {"employment": [("jobs-total", PLAIN, S)]})
+    _generate(root)
+    _take_in(root)
+    path = root / "probes" / f"{ID}.yaml"
+    path.write_text(path.read_text().removeprefix(GENERATED_HEADER + "\n"))
+    written = path.read_bytes()
+
+    _measures(root, "employment", DIFFERENT)
+    _relationships(root, {"in-state": join})
+    assert _counts(root) == {"employment": NONE}
+    out = _generate(root)
+    assert [x for x in out if x.startswith("  skipped ")] == OF_TWO
+    assert not [x for x in out if "removed" in x]
+    assert path.read_bytes() == written
+    assert _counts(root) == {"employment": NONE}
+
+
+def test_the_reason_of_a_shared_id_stays_off_another_file_of_the_hierarchy(tmp_path: Path) -> None:
+    """Three layers, two of them with the same rollup: the ID tests none of the three."""
+    layers: dict[str, Measures] = {
+        "employment": [("before", PLAIN, S)],
+        "employment3": [("jobs", PLAIN, S)],
+        "employment2": [("jobs", PLAIN, S)],
+    }
+    root = _model(tmp_path, ONE, layers)
+    _generate(root)
+    assert _rollups(root) == {"rollup-before-areas-in-state.yaml", f"{JOBS}.yaml"}
+
+    _measures(root, "employment", [("jobs", PLUS, S)])
+    out = _generate(root)
+    first, second, third = (_named("jobs", x) for x in sorted(layers))
+    assert [x for x in out if x.startswith("  skipped ")] == [
+        _skipped(S, JOBS, first, f"{second} over {S}", f"{third} over {S}"),
+        _skipped(S, JOBS, second, f"{first} over {S}", f"{third} over {S}"),
+        _skipped(S, JOBS, third, f"{first} over {S}", f"{second} over {S}"),
+    ]
+    assert [x for x in out if x.startswith("  removed ")] == [
+        "  removed probes/rollup-before-areas-in-state.yaml: "
+        "no fact of the model gets this probe now",
+        f"  removed probes/{JOBS}.yaml: "
+        + _why(JOBS, first, f"{second} over {S}", f"{third} over {S}"),
+    ]
+    assert _counts(root) == dict.fromkeys(layers, (0, 0, 7, 1))
+
+
+SAME = [
+    pytest.param(
+        {"employment": [("jobs_total", PLAIN, S), ("jobs-total", PLAIN, S)]},
+        "23 probes, 22 written, 0 facts skipped",
+        {f"{ID}.yaml"},
+        (2, 0, 7, 0),
+        id="C2: two measures, one expression",
+    ),
+    pytest.param(
+        {"employment": [("jobs", PLAIN, S)], "employment2": [("jobs", PLAIN, S)]},
+        "23 probes, 22 written, 0 facts skipped",
+        {f"{JOBS}.yaml"},
+        (1, 0, 7, 0),
+        id="C3: two layers, one expression",
+    ),
+    pytest.param(
+        {"employment": [("jobs", PLUS, S), ("jobs_all", PLAIN, S)]},
+        "23 probes, 23 written, 0 facts skipped",
+        {f"{JOBS}.yaml", "rollup-jobs-all-areas-in-state.yaml"},
+        (1, 1, 7, 0),
+        id="C1: two IDs",
+    ),
+]
+
+
+@pytest.mark.parametrize(("layers", "first", "files", "counts"), SAME)
+def test_the_same_rollup_keeps_its_one_probe(
+    tmp_path: Path,
+    layers: dict[str, Measures],
+    first: str,
+    files: set[str],
+    counts: tuple[int, int, int, int],
+) -> None:
+    root = _model(tmp_path, ONE, layers)
+    assert _generate(root) == [first]
+    assert _rollups(root) == files
+    _take_in(root)
+    assert _counts(root) == dict.fromkeys(layers, counts)
+
+
+@pytest.mark.parametrize(
+    ("expression", "counts"), [(PLAIN, (1, 0, 7, 0)), (PLUS, (0, 0, 7, 1))], ids=["C5", "differs"]
+)
+def test_rollups_that_get_no_probe_are_compared_by_their_texts(
+    tmp_path: Path, expression: str, counts: tuple[int, int, int, int]
+) -> None:
+    layers: dict[str, Measures] = {
+        "employment": [("jobs", PLAIN, S)],
+        "employment2": [("jobs", PLAIN, S)],
+    }
+    root = _model(tmp_path, ONE, layers)
+    _generate(root)
+    _take_in(root)
+    path = root / "probes" / f"{JOBS}.yaml"
+    path.write_text(path.read_text().removeprefix(GENERATED_HEADER + "\n"))
+    _relationships(root, {"in-state": TWO_FIELDS})
+    _measures(root, "employment2", [("jobs", expression, S)])
+    _generate(root)
+    assert path.is_file()
+    assert _counts(root) == dict.fromkeys(layers, counts)

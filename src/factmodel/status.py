@@ -941,6 +941,7 @@ def measurement(model: Model) -> list[LayerMeasure]:
     """Each layer, ``draft`` and ``reviewed``, with what it uses of the data in one class each."""
     try:
         probes = _probes(model)
+        shared = probes_module.shared_rollups(model.entities, _dialects(model), model.layers)
     except (joins.JoinError, sqlglot.errors.SqlglotError, ValueError) as error:
         stop = layer_uses.Unread("fact probe generate", f"stops: {error}")
         return [
@@ -958,6 +959,10 @@ def measurement(model: Model) -> list[LayerMeasure]:
         elements = []
         for kind, element in found:
             lacks = _nothing_compared(model, kind, element)
+            if kind == "rollup" and lacks is None:
+                measure_id, _, hierarchy = element.partition(" over ")
+                same_id = shared.get((layer_id, measure_id, hierarchy))
+                lacks = same_id.reason if same_id is not None else None
             tests = [] if lacks else _tests(probes, kind, _fact(model, kind, element))
             measure = _measure(tests, newest, treat)
             why = lacks or ""

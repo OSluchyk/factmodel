@@ -350,6 +350,10 @@ def _is_match_after_a_literal(
     )
 
 
+def _is_match_before_a_literal(operands: list[exp.Expr]) -> bool:
+    return len(operands) == 2 and _is_plain_match(operands[0]) and _is_literal(operands[1])
+
+
 def _is_selected(node: exp.Expr) -> bool:
     """Whether it is a whole item of a select list. An item that GROUP BY, ORDER BY or DISTINCT ON
     writes again is none: PostgreSQL compares the two texts."""
@@ -393,12 +397,10 @@ def _parenthesise_joined_matches(tree: exp.Expr) -> None:
             _parenthesise(subject[1])
         if not _is_plain_text(call.this):
             continue
-        if _is_text_join(call.expression):
-            _parenthesise(call.expression)
-        elif len(pattern) == 2 and _is_plain_match(pattern[0]) and _is_literal(pattern[1]):
-            _parenthesise(call.expression)
-        elif len(pattern) == 3 and _is_match_after_a_literal(pattern, exp.RegexpILike):
+        if len(pattern) == 3 and _is_match_after_a_literal(pattern, exp.RegexpILike):
             _parenthesise(pattern[1])
+            _parenthesise(call.expression)
+        elif _is_text_join(call.expression) or _is_match_before_a_literal(pattern):
             _parenthesise(call.expression)
     for join in list(tree.find_all(exp.DPipe)):
         operands = _joined(join)

@@ -132,12 +132,75 @@ def _aggregate(aggregation: str, expression: str) -> str:
     return AGGREGATE[aggregation].format(text)
 
 
+def _postgres_operand(first: exp.Div, operand: exp.Expr, length: int) -> exp.Expr:
+    """Give a whole operand type NUMERIC. PostgreSQL chooses the common type in COALESCE,
+    so REAL / REAL stays single precision, and ROUND(x, n) and % still take a decimal."""
+    # Reserve extra precision from ten divisions on. Even a rounding error of
+    # 5e-17 per step can use half a 1e-15 error budget in that many divisions.
+    if length < 10:
+        return exp.Coalesce(this=operand, expressions=[exp.cast(exp.Null(), exp.DType.DECIMAL)])
+
+    # In a long chain the rounding at each NUMERIC division can add up. Give the first
+    # division extra decimal places, enough even for a quotient near the end of the DOUBLE
+    # range. Only do this for integer division: a decimal may already have its own scale.
+    # The false branch gives pg_typeof the original type without doing the division.
+    original = first.copy()
+    original.set("typed", True)
+    kind = exp.Anonymous(this="PG_TYPEOF", expressions=[exp.Case().when(exp.false(), original)])
+    integer = kind.isin("smallint", "integer", "bigint")
+    one = exp.Case().when(integer, sqlglot.parse_one("1 + 0e-400")).else_(exp.Literal.number(1))
+    factor = exp.Coalesce(this=one, expressions=[operand.copy()])
+    value = exp.Paren(this=operand) if isinstance(operand, exp.Binary) else operand
+    return exp.Paren(this=exp.Mul(this=factor, expression=value))
+
+
+def _fractions(tree: exp.Expr, dialect: str) -> exp.Expr:
+    """sqlglot writes successive slashes together. When a cast on a divisor keeps it
+    from casting the dividend, the earlier divisions can run on whole numbers."""
+    if dialect not in ("postgres", "sqlite") or not tree.find(exp.Div):
+        return tree
+    tree = tree.copy()
+    # A new cast can copy its operand. Finish the divisions inside it first.
+    for end in reversed(list(tree.find_all(exp.Div))):
+        # Visit each run once. Parentheses and products start another run.
+        if isinstance(end.parent, exp.Div) and end.arg_key == "this":
+            continue
+        first = end
+        length = 1
+        covered = False
+        while isinstance(first.this, exp.Div):
+            by = first.expression
+            if isinstance(by, exp.Cast) and (
+                by.is_type(exp.DType.DOUBLE)
+                or (by.is_type(exp.DType.DECIMAL) and len(by.to.expressions) == 2)
+            ):
+                covered = True
+            first = first.this
+            length += 1
+        if not covered:
+            continue
+        # These casts already give a fraction on both engines. SQLite can still
+        # store a whole number under other type names such as BIGDECIMAL.
+        if any(
+            side.is_type(exp.DType.DECIMAL, exp.DType.DOUBLE, exp.DType.FLOAT)
+            for side in (first.this, first.expression)
+        ):
+            continue
+        if dialect == "sqlite":
+            first.set("this", exp.cast(first.this, exp.DType.DOUBLE))
+        else:
+            # A literal in quotes gets its type from the other operand.
+            key = "this" if first.expression.unnest().is_string else "expression"
+            first.set(key, _postgres_operand(first, first.args[key], length))
+    return tree
+
+
 def _render(tree: exp.Expr, dialects: list[str], spec: Spec) -> list[dict[str, str]]:
     """One entry per dialect; under an enumeration, other engines share neutral ANSI_SQL."""
     out: dict[str, str] = {}
     for dialect in dialects:
         if spec.dialects is None:
-            out.setdefault(dialect, sql_of(tree, dialect))
+            out.setdefault(dialect, sql_of(_fractions(tree, dialect), dialect))
         elif dialect in spec.dialects:
             out.setdefault(spec.dialects[dialect], sql_of(tree, dialect))
         else:

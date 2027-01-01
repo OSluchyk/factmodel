@@ -1,0 +1,1 @@
+- **The SQL adapter drops the dialect's error before it reads the standard views.** If the dialect could not read the catalog and the views then raised an error, a traceback could print the connection string from the first error. The message from the views stays the same.

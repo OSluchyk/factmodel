@@ -519,6 +519,85 @@ def test_the_rows_agree_with_what_the_trace_says(name: str) -> None:
     assert (whole == ruled) is (name in APPLIED or name in same)
 
 
+# a condition with a subquery in a subquery, beside the rule: it does not take the empty row out
+NESTED_BESIDE = {
+    "one level": "EXISTS (SELECT 1 FROM clinic c WHERE c.id = visit.clinic_id)",  # the control
+    "to the outer query": (
+        "EXISTS (SELECT 1 FROM clinic c WHERE EXISTS (SELECT 1 FROM visit w WHERE w.id = visit.id))"
+    ),
+    "to the query between": (
+        "EXISTS (SELECT 1 FROM clinic c WHERE EXISTS (SELECT 1 FROM visit w WHERE w.clinic_id = "
+        "c.id))"
+    ),
+    "in a list": (
+        "visit.clinic_id IN (SELECT c.id FROM clinic c WHERE EXISTS (SELECT 1 FROM visit w "
+        "WHERE w.id = visit.id))"
+    ),
+    "in a count": (
+        "1 = (SELECT COUNT(*) FROM clinic c WHERE EXISTS (SELECT 1 FROM visit w WHERE w.id = "
+        "visit.id))"
+    ),
+    "three deep": (
+        "EXISTS (SELECT 1 FROM clinic c WHERE EXISTS (SELECT 1 FROM visit w WHERE EXISTS "
+        "(SELECT 1 FROM clinic d WHERE d.id = visit.clinic_id)))"
+    ),
+    # the query between is a derived table, which starts from no row of its own
+    "in a derived table, with the rule again": (
+        "EXISTS (SELECT 1 FROM (SELECT c.id FROM clinic c WHERE current_person.valid_to IS NULL) x)"
+    ),
+}
+LEFT_TO_IT = KEEPS["in WHERE after the LEFT JOIN to it"]
+IN_BRACKETS = KEEPS["in WHERE after the LEFT JOIN to it, in brackets beside another"]
+RIGHT_BESIDE = {
+    "an inner join": (
+        f"SELECT COUNT(visit.id) FROM visit JOIN {CUR} ON {SAME_PERSON} WHERE {OPEN} AND "
+        + NESTED_BESIDE["to the outer query"]
+    ),
+    "the role alone": (
+        f"{ONLY} WHERE {OPEN} AND EXISTS (SELECT 1 FROM clinic c WHERE EXISTS "
+        "(SELECT 1 FROM clinic d WHERE d.id = c.id))"
+    ),
+}
+
+
+def _whole_and_ruled(query: str) -> tuple[list[str], list[str]]:
+    """The answer on the table, and on the rows of it that the rule leaves."""
+    with sqlite3.connect(":memory:") as conn:
+        conn.executescript(ROWS + "CREATE TABLE clinic (id INTEGER); INSERT INTO clinic VALUES (1)")
+        conn.execute(f"CREATE TABLE only_open AS SELECT * FROM person WHERE {RULE}")
+        only_open = query.replace(CUR, "only_open AS current_person")
+        whole, ruled = (sorted(map(repr, conn.execute(q))) for q in (query, only_open))
+    return whole, ruled
+
+
+@pytest.mark.parametrize("name", NESTED_BESIDE)
+@pytest.mark.parametrize("query", [LEFT_TO_IT, IN_BRACKETS], ids=["left", "in brackets"])
+def test_a_nested_subquery_beside_the_rule_hides_no_row_it_keeps(
+    read: tuple[Layer, Model], query: str, name: str
+) -> None:
+    asked = f"{query} AND {NESTED_BESIDE[name]}"
+    whole, ruled = _whole_and_ruled(asked)
+    assert whole != ruled
+    found = tracing.trace(asked, *read)
+    assert (found.no_rule, found.rule_unverified) == ((), (KEPT,))
+
+
+@pytest.mark.parametrize("name", RIGHT_BESIDE)
+def test_a_nested_subquery_beside_the_rule_that_keeps_no_row_is_silent(
+    read: tuple[Layer, Model], name: str
+) -> None:
+    whole, ruled = _whole_and_ruled(RIGHT_BESIDE[name])
+    assert whole == ruled
+    found = tracing.trace(RIGHT_BESIDE[name], *read)
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+
+
+def test_a_nested_subquery_is_no_condition_on_the_rule(read: tuple[Layer, Model]) -> None:
+    query = LEFT_TO_IT.replace(OPEN, NESTED_BESIDE["to the outer query"])
+    found = tracing.trace(query, *read)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())
+
+
 def test_an_item_without_a_role_is_named_apart(tmp_path: Path) -> None:
     """It is asked the same, and is no role (D-075)."""
     root = _with_roles(tmp_path, {k: v for k, v in NOW.items() if k != "role"}, joins=[])
@@ -622,6 +701,96 @@ def test_a_rule_of_any_form_is_compared_as_text(tmp_path: Path, name: str) -> No
     assert (found.no_role, found.rule_unverified) == ((), (OTHERWISE,))
     missed = tracing.trace(ONLY, layer, model)
     assert missed.no_rule == (WITHOUT,)
+
+
+OF_LOAD = "valid_from = (SELECT MAX(day) FROM load)"
+IN_LOAD = "valid_from IN (SELECT day FROM load)"
+OF_PERSON = "valid_from = (SELECT MAX(valid_from) FROM person)"
+OF_VISIT = "valid_from = (SELECT MAX(day) FROM visit)"
+LOAD = "WITH load AS (SELECT 0 AS day) "
+# the rule, and a query with its text over a CTE that has the name of the table of the rule
+OVER_A_CTE = {
+    "a table no entity describes": (OF_LOAD, f"{LOAD}{ONLY} WHERE {OF_LOAD}"),
+    "a CTE around a derived table": (
+        OF_LOAD,
+        f"{LOAD}SELECT x.n FROM (SELECT COUNT(*) AS n FROM {CUR} WHERE {OF_LOAD}) x",
+    ),
+    "a CTE inside the subquery": (
+        OF_LOAD,
+        f"{ONLY} WHERE valid_from = ({LOAD}SELECT MAX(day) FROM load)",
+    ),
+    "in a list": (IN_LOAD, f"{LOAD}{ONLY} WHERE {IN_LOAD}"),
+    "the table of the entity": (
+        OF_PERSON,
+        "WITH person AS (SELECT 1 AS valid_from) SELECT COUNT(current_person.sk) FROM raw.person "
+        f"AS current_person WHERE {OF_PERSON}",
+    ),
+    "the table of another entity": (
+        OF_VISIT,
+        f"WITH visit AS (SELECT 1 AS day) {ONLY} WHERE {OF_VISIT}",
+    ),
+}
+OVER_THE_TABLE = {
+    "as written": (OF_LOAD, f"{ONLY} WHERE {OF_LOAD}"),
+    "beside a CTE of another name": (
+        OF_LOAD,
+        f"WITH other AS (SELECT 1 AS day) {ONLY} WHERE {OF_LOAD}",
+    ),
+    "in a list": (IN_LOAD, f"{ONLY} WHERE {IN_LOAD}"),
+    "of the entity": (OF_PERSON, f"{ONLY} WHERE {OF_PERSON}"),
+    "with its schema, beside a CTE of its name": (
+        OF_LOAD,
+        f"{LOAD}{ONLY} WHERE {OF_LOAD.replace('load', 'raw.load')}",
+    ),
+    "of the entity with its schema, beside a CTE of its name": (
+        OF_PERSON,
+        "WITH person AS (SELECT 1 AS valid_from) SELECT COUNT(current_person.sk) FROM raw.person "
+        f"AS current_person WHERE {OF_PERSON.replace('FROM person', 'FROM raw.person')}",
+    ),
+    "a CTE that the rule holds": (
+        "valid_from = (WITH load AS (SELECT 0 AS day) SELECT MAX(day) FROM load)",
+        f"{ONLY} WHERE valid_from = ({LOAD}SELECT MAX(day) FROM load)",
+    ),
+}
+
+
+def _ruled_by(tmp_path: Path, rule: str) -> Path:
+    root = _with_roles(tmp_path, NOW | {"current_row_rule": rule})
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    return root
+
+
+@pytest.mark.parametrize("name", OVER_A_CTE)
+def test_the_rule_over_a_cte_named_as_its_table_is_not_the_rule(tmp_path: Path, name: str) -> None:
+    rule, query = OVER_A_CTE[name]
+    model = load_model(_ruled_by(tmp_path, rule))
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert (found.no_rule, found.rule_unverified) == ((), (OTHERWISE,))
+
+
+@pytest.mark.parametrize("name", OVER_THE_TABLE)
+def test_the_rule_over_its_table_stays_the_rule(tmp_path: Path, name: str) -> None:
+    rule, query = OVER_THE_TABLE[name]
+    model = load_model(_ruled_by(tmp_path, rule))
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+
+
+def test_the_known_limit_a_cte_written_after_the_query_that_names_it(tmp_path: Path) -> None:
+    """Engines differ on which table that is, and the trace reads the table."""
+    query = (
+        f"WITH x AS (SELECT current_person.sk FROM {CUR} WHERE {OF_LOAD}), load AS (SELECT 0 AS "
+        "day) SELECT COUNT(x.sk) FROM x"
+    )
+    model = load_model(_ruled_by(tmp_path, OF_LOAD))
+    found = tracing.trace(query, model.layers["visits"], model)
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+
+
+def test_a_cte_named_as_the_table_of_the_rule_does_not_apply_it(tmp_path: Path) -> None:
+    model = load_model(_ruled_by(tmp_path, OF_LOAD))
+    found = tracing.trace(f"{LOAD}{ONLY}", model.layers["visits"], model)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())
 
 
 @pytest.mark.parametrize("name", IN_RULE)
@@ -1660,6 +1829,33 @@ def test_the_run_calls_such_items_errors_and_names_the_others(tmp_path: Path, ur
     assert f"| other-form | unverified | {OTHERWISE} |" in section
 
 
+@pytest.mark.parametrize("form", ["nested", "cte"])
+def test_the_run_passes_such_a_reference_and_names_it(tmp_path: Path, url: str, form: str) -> None:
+    """A row that the rule leaves out, or a table that is not the one of the rule: the answers
+    agree, and the item is named wherever an unverified one is."""
+    if form == "nested":
+        root, why = _with_roles(tmp_path), KEPT
+        query = f"{LEFT_TO_IT} AND {NESTED_BESIDE['to the outer query']}"
+    else:
+        root, why = _ruled_by(tmp_path, OF_LOAD), OTHERWISE
+        query = OVER_A_CTE["a table no entity describes"][1]
+        with sqlite3.connect(url.removeprefix("sqlite:///")) as conn:
+            conn.executescript("CREATE TABLE load (day INTEGER); INSERT INTO load VALUES (30);")
+    for old in (root / "semantic/visits/corpus").iterdir():
+        old.unlink()
+    _item(root, "asked", query)
+    compile_ = root / "consumers" / "visits" / "compile.py"
+    compile_.write_text(f"def compile(request, layer):\n    return {query!r}\n")
+    result = _run(root, url)
+    assert [(i.id, i.outcome, i.detail) for i in result.items] == [("asked", "pass", "1 vs 1 rows")]
+    assert result.roles is not None
+    assert (result.roles.missing, result.roles.unverified) == ({}, {"asked": (why,)})
+    said = _cli("equivalence", "run", "--root", str(root), "--layer", "visits")
+    assert "unverified (D-063): asked; the trace cannot tell" in said
+    text = (root / "generated" / "equivalence-visits.md").read_text(encoding="utf-8")
+    assert f"| asked | unverified | {why} |" in text
+
+
 def test_the_run_says_the_same_with_and_without_a_comment(tmp_path: Path, url: str) -> None:
     root = _with_roles(tmp_path)
     more = {"commented": COMMENTED["after the rule"], "ruleless": COUNTED}
@@ -1730,3 +1926,138 @@ def test_two_roles_of_two_entities_are_told_apart(tmp_path: Path) -> None:
     assert [w.split(":")[0] for w in wrong.no_rule] == ["clinic_now"]
     neither = tracing.trace("SELECT COUNT(*) FROM clinic, person", layer, model)
     assert [w.split(":")[0] for w in neither.no_role] == ["clinic", "person"]
+
+
+# --- the order by a field of another table --------------------------------------------------------
+
+BESIDE_A_CLINIC = (
+    "visit JOIN person AS {p} ON {p}.person_id = visit.person_id "
+    "JOIN clinic c ON c.clinic_id = visit.clinic_id"
+)
+# the list and the order of a query that takes its first rows by a field of another table
+BY_ANOTHER_TABLE = {
+    "F1 the same name": ("{p}.valid_to", "ORDER BY c.valid_to LIMIT 1"),
+    "F2 the same name as an alias": ("{p}.valid_to AS valid_to", "ORDER BY c.valid_to LIMIT 1"),
+    "F3 both dates given out": ("c.valid_to, {p}.valid_to", "ORDER BY c.valid_to LIMIT 1"),
+    "F4 then by another field": ("{p}.valid_to", "ORDER BY c.valid_to, {p}.sk LIMIT 1"),
+    "F5 in an expression": ("{p}.valid_to", "ORDER BY c.valid_to + 0 LIMIT 1"),
+    "F6 with an OFFSET": ("{p}.valid_to", "ORDER BY c.valid_to LIMIT 1 OFFSET 1"),
+    "F7 in quotes and capitals": ("{p}.valid_to", 'ORDER BY "C"."VALID_TO" LIMIT 1'),
+    "C5 another alias": ("{p}.valid_to AS closing", "ORDER BY c.valid_to LIMIT 1"),
+    "C6 another field": ("{p}.sk", "ORDER BY c.valid_to LIMIT 1"),
+    "DISTINCT": ("DISTINCT {p}.valid_to", "ORDER BY c.valid_to"),
+    "FETCH": ("{p}.valid_to", "ORDER BY c.valid_to FETCH FIRST 1 ROWS ONLY"),
+    "a star": ("{p}.*", "ORDER BY c.valid_to LIMIT 1"),
+    "a CAST": ("CAST({p}.valid_to AS TEXT)", "ORDER BY c.valid_to LIMIT 1"),
+    "the table by its schema": ("{p}.valid_to", "ORDER BY main.c.valid_to LIMIT 1"),
+    # inside an aggregate the name is the field of visit, not the item
+    "a field with no table in an aggregate": (
+        "{p}.valid_to AS day",
+        "GROUP BY {p}.valid_to ORDER BY MAX(day) LIMIT 1",
+    ),
+}
+# without LIMIT the order takes rows only inside a larger statement: F8 there, C8 alone
+NO_LIMIT = ("{p}.valid_to", "ORDER BY c.valid_to")
+BY_ITS_OWN_DATE = {
+    "C1 its own date": ("{p}.valid_to", "ORDER BY {p}.valid_to LIMIT 1"),
+    "C2 the name of the item": ("{p}.valid_to AS valid_to", "ORDER BY valid_to LIMIT 1"),
+    "C3 then by the item": ("{p}.valid_to AS closing", "ORDER BY c.valid_to, closing LIMIT 1"),
+    "C4 then by its own date": ("{p}.valid_to", "ORDER BY c.valid_to, {p}.valid_to LIMIT 1"),
+    "C7 the place of the item": ("{p}.valid_to", "ORDER BY 1 LIMIT 1"),
+    "C9 under the name of another": ("{p}.sk AS valid_to", "ORDER BY {p}.valid_to LIMIT 1"),
+    "then by the name of the item": (
+        "{p}.valid_to AS valid_to",
+        "ORDER BY c.valid_to, valid_to LIMIT 1",
+    ),
+    "a table that is not there": ("{p}.valid_to", "ORDER BY zz.valid_to LIMIT 1"),
+}
+# what a query gives out under the name of the field of another table by which it is ordered
+BOTH_STATES = (
+    "SELECT COALESCE({p}.state, c.name) AS name FROM person AS {p} JOIN clinic c ON "
+    "c.clinic_id = visit.clinic_id WHERE {p}.person_id = visit.person_id ORDER BY c.name LIMIT 1"
+)
+LAST_DAY = (
+    "SELECT (SELECT MAX(v.day) FROM visit v WHERE v.person_id = {p}.person_id) AS day FROM visit "
+    "JOIN person AS {p} ON {p}.person_id = visit.person_id ORDER BY visit.day LIMIT 1"
+)
+# directly under an EXISTS such a query is read as before, deeper in it as anywhere else
+DIRECTLY = {
+    "EXISTS": "SELECT COUNT(*) FROM visit WHERE EXISTS ({})",
+    "NOT EXISTS": "SELECT COUNT(*) FROM visit WHERE NOT EXISTS ({})",
+    "EXISTS with more brackets": "SELECT COUNT(*) FROM visit WHERE EXISTS (({}))",
+    "EXISTS with a limit outside the brackets": (
+        "SELECT COUNT(*) FROM visit WHERE EXISTS (({}) LIMIT 1)"
+    ),
+    "EXISTS with an order outside the brackets": (
+        "SELECT COUNT(*) FROM visit WHERE EXISTS (({}) ORDER BY 1)"
+    ),
+    "EXISTS in the list": "SELECT EXISTS ({}) FROM visit",
+}
+DEEPER = {
+    "EXISTS": "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT 1 FROM ({}) AS d)",
+    "NOT EXISTS": "SELECT COUNT(*) FROM visit WHERE NOT EXISTS (SELECT 1 FROM ({}) AS d)",
+    "a side of a UNION": "SELECT COUNT(*) FROM visit WHERE EXISTS (({}) UNION ALL SELECT NULL)",
+    "an array": "SELECT EXISTS(({}), x -> x > 1) FROM visit",
+}
+# the SELECT stands directly under an EXISTS: not told apart, a known limit
+IN_AN_EXISTS = (
+    "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT {p}.valid_to FROM person AS {p} "
+    "JOIN clinic c ON c.clinic_id = visit.clinic_id WHERE {p}.person_id = visit.person_id "
+    "ORDER BY c.valid_to LIMIT 1)"
+)
+
+
+def _ordered(case: tuple[str, str], name: str, derived: bool) -> str:
+    items, order = case
+    query = f"SELECT {items} FROM {BESIDE_A_CLINIC} {order}".format(p=name)
+    return f"SELECT COUNT(*) FROM ({query}) AS d" if derived else query
+
+
+@pytest.mark.parametrize("derived", [False, True], ids=["top", "derived"])
+@pytest.mark.parametrize("name", BY_ANOTHER_TABLE)
+def test_an_order_by_a_field_of_another_table_is_no_condition(
+    read: tuple[Layer, Model], name: str, derived: bool
+) -> None:
+    """The date of the role is only given out: the order reads a field of another table."""
+    found = tracing.trace(_ordered(BY_ANOTHER_TABLE[name], "current_person", derived), *read)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())
+
+
+@pytest.mark.parametrize("derived", [False, True], ids=["C8 top", "F8 derived"])
+def test_an_order_with_no_limit_by_a_field_of_another_table(
+    read: tuple[Layer, Model], derived: bool
+) -> None:
+    found = tracing.trace(_ordered(NO_LIMIT, "current_person", derived), *read)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())
+
+
+@pytest.mark.parametrize("derived", [False, True], ids=["top", "derived"])
+@pytest.mark.parametrize("name", BY_ITS_OWN_DATE)
+def test_an_order_by_the_date_of_the_role_may_be_its_rule(
+    read: tuple[Layer, Model], name: str, derived: bool
+) -> None:
+    found = tracing.trace(_ordered(BY_ITS_OWN_DATE[name], "current_person", derived), *read)
+    assert (found.no_rule, found.rule_unverified) == ((), (OTHERWISE,))
+
+
+def test_such_an_order_directly_in_an_exists_is_not_told_apart(
+    read: tuple[Layer, Model],
+) -> None:
+    found = tracing.trace(IN_AN_EXISTS.format(p="current_person"), *read)
+    assert (found.no_rule, found.rule_unverified) == ((), (OTHERWISE,))
+
+
+@pytest.mark.parametrize("where", DIRECTLY)
+def test_a_value_ordered_by_another_field_directly_in_an_exists_is_as_before(
+    read: tuple[Layer, Model], where: str
+) -> None:
+    found = tracing.trace(DIRECTLY[where].format(LAST_DAY).format(p="current_person"), *read)
+    assert (found.no_rule, found.rule_unverified) == ((), (OTHERWISE,))
+
+
+@pytest.mark.parametrize("where", DEEPER)
+def test_a_value_ordered_by_another_field_deeper_in_an_exists_is_no_condition(
+    read: tuple[Layer, Model], where: str
+) -> None:
+    found = tracing.trace(DEEPER[where].format(LAST_DAY).format(p="current_person"), *read)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())

@@ -69,10 +69,11 @@ def test_a_join_that_gets_no_probe_any_more_is_not_measured_by_its_old_files(
     after = {(e.kind, e.id): e.measure for e in chinook._layer(root).elements}
     assert after == before | {("join", chinook.REF): "no probe applies"}
 
-    # its records and the citations of them stay, and the gate reads them as before
+    # its records and the citations of them stay, and the gate names both citations (D-076)
     assert {p: p.read_bytes() for p in model} == model
     issues = {s.name: s.issues for s in run_gate(root).stages}
-    assert issues["references"] == issues["evidence"] == ()
+    assert issues["references"] == ()
+    assert [issue.code for issue in issues["evidence"]] == ["probe_gone", "probe_gone"]
 
 
 def test_a_join_that_gets_its_probe_again_gets_the_same_files(tmp_path: Path) -> None:
@@ -350,8 +351,15 @@ def test_a_call_for_one_source_removes_the_files_of_that_source_alone(tmp_path: 
     rollup = "rollup-employment-industries-parent.yaml"
     assert rollup in _probe_files(root)
     # alone, a source lacks facts that the other one gives; none of them is gone
-    for source in ("stats-db", "codes-db", "no-such-db"):
+    for source in ("stats-db", "codes-db"):
         assert _generate(root, "--source", source) == (set(), {})
+    before = _probe_files(root)
+    result = runner.invoke(
+        app, ["probe", "generate", "--root", str(root), "--source", "no-such-db"]
+    )
+    assert (result.exit_code, result.stdout) == (1, "")
+    assert result.stderr == "source 'no-such-db' is not registered (or its file is invalid)\n"
+    assert _probe_files(root) == before
 
     _edit(root, "many_to_one", "many_to_many", "physical/entities/industries.yaml")
     _edit(root, "many_to_one", "many_to_many", measured.ENTITY)

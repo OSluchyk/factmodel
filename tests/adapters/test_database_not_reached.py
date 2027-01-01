@@ -10,7 +10,10 @@ line that names the environment variable. The error of the driver is dropped.
 import importlib.util
 import os
 import shutil
+import uuid
 import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -108,18 +111,59 @@ def test_no_part_of_the_value_is_kept_in_the_error(tmp_path: Path, password: str
         assert "127.0.0.1" not in text and "shop" not in text
 
 
+# the part of the URL, and the parameter of the query that the driver takes before it
+IN_THE_QUERY = {"username": "user", "database": "dbname"}
+
+
+def _refused(dsn: str, part: str) -> str:
+    """The address ``dsn`` with a role, or a database, the server does not have: it answers and
+    refuses. The other parameters of the query stay."""
+    from sqlalchemy.engine import make_url
+
+    given = make_url(dsn).difference_update_query([IN_THE_QUERY[part]])
+    refused = given.set(password=SECRET, **{part: "nobody_of_this_name"})
+    return refused.render_as_string(hide_password=False)
+
+
+def _ask(url: str, sql: str) -> Any:
+    engine = engine_of(url)
+    with engine.connect() as conn:
+        answer = conn.exec_driver_sql(sql).scalar()
+    engine.dispose()
+    return answer
+
+
 @pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
 @pytest.mark.parametrize("part", ["username", "database"])
 def test_a_refused_login_is_said_in_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, part: str
 ) -> None:
+    url = _refused(str(PG_DSN), part)
+    output = _stops_in_one_line(_model(tmp_path, "postgres"), monkeypatch, url)
+    assert "nobody_of_this_name" not in output
+
+
+@pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
+@pytest.mark.parametrize(
+    ("part", "current"),
+    [("username", "session_user"), ("database", "current_database()")],
+    ids=["user", "dbname"],
+)
+def test_a_login_named_in_the_query_is_refused_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, part: str, current: str
+) -> None:
+    """The driver takes ``user`` and ``dbname`` of the query before the user and the database of
+    the URL. So an address that keeps them opens the real database, on a server that asks for no
+    password, as in CI."""
     from sqlalchemy.engine import make_url
 
-    # a role, or a database, the server does not have: it answers and refuses
-    refused = make_url(str(PG_DSN)).set(password=SECRET, **{part: "nobody_of_this_name"})
-    output = _stops_in_one_line(
-        _model(tmp_path, "postgres"), monkeypatch, refused.render_as_string(hide_password=False)
-    )
+    real = _ask(str(PG_DSN), f"SELECT {current}")
+    query = {IN_THE_QUERY[part]: real, "application_name": "CI"}
+    given = make_url(str(PG_DSN)).update_query_dict(query).render_as_string(hide_password=False)
+    assert _ask(given, f"SELECT {current}") == real
+    url = _refused(given, part)
+    assert make_url(url).query["application_name"] == "CI"
+    output = _stops_in_one_line(_model(tmp_path, "postgres"), monkeypatch, url)
     assert "nobody_of_this_name" not in output
 
 
@@ -158,31 +202,67 @@ def test_a_catalog_neither_way_reads_is_said_in_one_line(
     assert all("shop.db" not in text for text in _chain(raised.value))
 
 
-@pytest.mark.xdist_group("tables_of_the_database")
+@contextmanager
+def _database_of_its_own(dsn: str) -> Iterator[str]:
+    """The address of a new database on the server of ``dsn``. It is dropped at the end."""
+    from sqlalchemy.engine import make_url
+
+    name = f"fact_not_reached_{uuid.uuid4().hex}"
+    # a dbname in the query wins over the database of the URL, so it is taken out
+    given = make_url(dsn).difference_update_query(["dbname"])
+    url = given.set(database=name).render_as_string(hide_password=False)
+    server = engine_of(dsn).execution_options(isolation_level="AUTOCOMMIT")
+    with server.connect() as conn:
+        conn.exec_driver_sql(f"CREATE DATABASE {name}")
+    try:
+        own = engine_of(url)
+        with own.connect() as conn:  # before anything is written: it is not the one of dsn
+            assert conn.exec_driver_sql("SELECT current_database()").scalar() == name
+        own.dispose()
+        yield url
+    finally:
+        with server.connect() as conn:  # FORCE: also when a connection to it was left open
+            conn.exec_driver_sql(f"DROP DATABASE {name} WITH (FORCE)")
+        server.dispose()
+
+
 @pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
 def test_a_dialect_that_cannot_reflect_still_reads_the_standard_views(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """In a database of its own: the read takes every schema and stops when two of them hold a
+    table of one name, as the schemas of other tests do."""
     import sqlalchemy
 
     def cannot_reflect(engine: Any) -> Any:
         raise NotImplementedError
 
-    schema = "not_reached_fallback"
-    engine = engine_of(str(PG_DSN))
-    with engine.begin() as conn:
-        conn.execute(sqlalchemy.text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
-        conn.execute(sqlalchemy.text(f"CREATE SCHEMA {schema}"))
-        conn.execute(sqlalchemy.text(f"CREATE TABLE {schema}.only_here (id INT PRIMARY KEY)"))
-    try:
+    with _database_of_its_own(str(PG_DSN)) as url:
+        own = engine_of(url)
+        with own.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE public.only_here (id INT PRIMARY KEY)")
+        own.dispose()
         monkeypatch.setattr(sqlalchemy, "inspect", cannot_reflect)
         source = repo.source_of(_model(tmp_path, "postgres"), "chinook-sqlite")
-        snap = SqlAdapter().reflect(source, f"{PG_DSN}?options=-csearch_path%3D{schema}")
+        snap = SqlAdapter().reflect(source, url)
         assert "only_here" in [o.name for o in snap.objects]
-    finally:
-        with engine.begin() as conn:
-            conn.execute(sqlalchemy.text(f"DROP SCHEMA {schema} CASCADE"))
-        engine.dispose()
+
+
+@pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
+@pytest.mark.parametrize("path", ["", "nobody_of_this_name"])
+def test_a_database_named_in_the_query_is_not_the_one_a_test_makes(path: str) -> None:
+    """The driver takes ``dbname`` of the query before the database of the URL. The other
+    parameters of the query stay."""
+    from sqlalchemy.engine import make_url
+
+    shared = _ask(str(PG_DSN), "SELECT current_database()")
+    query = {"dbname": shared, "application_name": "CI"}
+    dsn = make_url(str(PG_DSN)).set(database=path).update_query_dict(query)
+    given = dsn.render_as_string(hide_password=False)
+    assert _ask(given, "SELECT current_database()") == shared
+    with _database_of_its_own(given) as url:
+        assert _ask(url, "SELECT current_database()") != shared
+        assert _ask(url, "SHOW application_name") == "CI"
 
 
 # -- a warning of the driver about the value -----------------------------------------------

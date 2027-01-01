@@ -18,8 +18,8 @@ not an equality between its two ends (D-076). And it fails a field that declares
 when its ``evidence`` cites a record, not retracted, of the generated ``value_set`` probe such a
 list gives it (D-084). And it fails a relationship whose ``evidence`` cites a record, not
 retracted, of the ``rollup`` probe over that relationship of a measure that the model still
-holds, when no measure that gives the probe its ID declares a rollup over it (D-087). The model says so, not the generated probe
-files, whichever command wrote them last.
+holds, when no measure that gives the probe its ID declares a rollup over it (D-087). The
+model says so, not the generated probe files, whichever command wrote them last.
 """
 
 import math

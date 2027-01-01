@@ -688,8 +688,8 @@ def test_one_measure_with_two_rollups_of_one_id_gets_no_probe(tmp_path: Path) ->
 
 
 def test_settling_the_id_takes_away_no_other_reason(tmp_path: Path) -> None:
-    """A join in which no condition reads both ends gets no probe, also with one rollup alone. A
-    file written by hand is no probe of it, before and after the ID is settled."""
+    """A join in which no condition reads both ends gets no probe, also when all
+    rollups with the ID are the same. A file written by hand is no probe of it either way."""
     layers: dict[str, Measures] = {
         "employment": [("jobs", PLAIN, S)],
         "employment2": [("jobs", PLAIN, S)],

@@ -70,8 +70,8 @@ def source_side(model: Model, ref: str) -> SourceSide | None:
 
 def _not_read(source: Entity, rel: Relationship, record: str) -> str | None:
     """Why the counts of the record may leave out a source row that has a partner; None for a
-    join known to give such a row none. Read from the text of the join and ``first_period``
-    alone: not from what a field declares, and not from the query of the probe."""
+    join known to give such a row none. Read from the text of the join, the ids of its ends and
+    ``first_period`` alone: not from what a field declares, and not from the query of the probe."""
     target = rel.targets[0]
     if not isinstance(rel.join, str) or not joins.plain_comparisons(rel.join, source.id, target):
         return (

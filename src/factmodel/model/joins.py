@@ -337,8 +337,6 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
     return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
 
 
-# a name that SQL reads without quotes; the parser takes some others for one too (``card.::``)
-_WORD = re.compile(r"[^\W\d][\w$]*")
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
 
 
@@ -350,8 +348,9 @@ def plain_comparisons(text: str, source: str, target: str) -> bool:
     In SQL such a comparison of plain values is never true for a missing one, so a row without a
     value in a field the join compares finds no partner. Nothing outside the list is looked at: one
     other node anywhere ends the reading, also in a filter of one end. The tree decides for a
-    text in the equality form too. False for a text that does not read, whatever error the
-    parser ends in."""
+    text in the equality form too. The id of each end and the name of each field must be plain
+    words, as the equality form, and the probe with it, takes names that the parser reads in part.
+    False for a text that does not read, whatever error the parser ends in."""
     try:
         with _without_warnings():
             if not parse(text).expression and not _is_read_whole(text):
@@ -367,6 +366,12 @@ def _is_word(entity: str) -> bool:
     makes a subtraction, and of ``2026--cards.a`` the number 2026 and a comment."""
     side = _tree(f"1 = {entity}.a").args.get("expression")
     return isinstance(side, exp.Column) and side.table == entity
+
+
+def _is_plain_name(field: str) -> bool:
+    """Whether a field name holds letters, digits, ``_`` and ``$`` alone and begins with a letter
+    or ``_``. The parser takes some other names for one too, such as ``card.::``."""
+    return not field.startswith("$") and field.replace("$", "_").isidentifier()
 
 
 def _is_read_whole(text: str) -> bool:
@@ -400,7 +405,7 @@ def _is_field_or_value(node: exp.Expr | None, ends: set[str]) -> bool:
         return (
             len(names) == 2
             and node.table in ends
-            and _WORD.fullmatch(node.name) is not None
+            and _is_plain_name(node.name)
             and all(
                 isinstance(name, exp.Identifier) and not name.args.get("quoted") for name in names
             )

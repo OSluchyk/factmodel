@@ -857,20 +857,21 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "may give such a row a partner. Only one form is known to give it none: comparisons (`=`,"
         " `<>`, `!=`, `<`, `<=`, `>`, `>=`) joined by `AND`, where each side is one field "
         "`<entity>.<field>` of the two entities, a number or a text in single quotes, and nothing"
-        " else stands anywhere in the join (D-089). For a join in any other form whose counts do "
-        "not contradict the promise, the gate prints a `not checked` line for a `reviewed` layer."
-        " That line says that the form was not read, not that the join is wrong: a filter such as"
-        " `abs(seat.kind) = 7` gets it too. A self-reference that states `first_period` gets one "
-        "as well, because its probe can leave out rows that have a partner. Equal counts pass and"
-        " are no proof by themselves: two source rows and two target rows of one key count the "
-        "same, and each meets two. They prove the promise only for a join of plain comparisons as"
-        " above, and only when a `fan_out` result on the same data shows at most one target row "
-        "for each source row (`max_fan_out <= 1` or `repeated_rows = 0`). A result that meets its"
-        " bound only by a positive `expected.repeated_rows` proves nothing here. Where the two "
-        "ends compare values in different ways, such as a text without regard to case on one end "
-        "only, where the engine reads the text of the join in another way than FactModel, or for "
-        "a field that holds a composite value, equal counts can mislead in every form. A layer "
-        "that is not `reviewed` passes with counts that contradict it.",
+        " else but parentheses and comments stands anywhere in the join (D-089). For a join in "
+        "any other form whose counts do not contradict the promise, the gate prints a `not "
+        "checked` line for a `reviewed` layer. That line says that the form was not read, not "
+        "that the join is wrong: a filter such as `abs(seat.kind) = 7` gets it too. A self-"
+        "reference that states `first_period` gets one as well, because its probe can leave out "
+        "rows that have a partner. Equal counts pass and are no proof by themselves: two source "
+        "rows and two target rows of one key count the same, and each meets two. They prove the "
+        "promise only for a join of plain comparisons as above, and only when a `fan_out` result "
+        "on the same data shows at most one target row for each source row (`max_fan_out <= 1` or"
+        " `repeated_rows = 0`). A result that meets its bound only by a positive "
+        "`expected.repeated_rows` proves nothing here. Where the two ends compare values in "
+        "different ways, such as a text without regard to case on one end only, where the engine "
+        "reads the text of the join in another way than FactModel, or for a field that holds a "
+        "composite value, equal counts can mislead in every form. A layer that is not `reviewed` "
+        "passes with counts that contradict it.",
         "Run the `join_match` and `fan_out` probes of the relationship on the same data and take "
         "both results in, and read `max_fan_out` or `repeated_rows` where the relationship states"
         " `expected.repeated_rows`. `fact status` names each `one_to_one` relationship that its "
@@ -879,10 +880,12 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "plain comparisons of fields, numbers and quoted texts when that says the same. Otherwise"
         " the line stays and stops nothing. It always stays for a self-reference that states "
         "`first_period`, for a target set, for a nested field, and for an entity or a field whose"
-        " name is no plain word to SQL, such as `seat-x` or `unit-1`. Two kinds of field names "
-        "are left out of that, because the join is read without a part of them: one that ends in "
-        "a semicolon, and one with a comment mark, such as `issued--old`, in a join that is more "
-        "than `<entity>.<field> = <entity>.<field>` joined by `AND`.",
+        " name is no plain word, such as `seat-x`, `unit-1` or `5cards`: it holds more than "
+        "letters, digits, `_` and `$`, begins with a digit, or is a word that the SQL parser "
+        "takes for no name, such as `select`. Two kinds of field names are left out of that, "
+        "because the join is read without a part of them: one that ends in a semicolon, and one "
+        "with a comment mark, such as `issued--old`, in a join that is more than "
+        "`<entity>.<field> = <entity>.<field>` joined by `AND`.",
     ): [
         f"{ONE_TO_ONE}::test_counts_that_cannot_be_compared_are_named_and_stop_nothing",
         f"{ONE_TO_ONE}::test_equal_counts_where_both_ends_repeat_pass",
@@ -902,6 +905,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{PLAIN_JOINS}::test_the_counts_of_such_a_join_hold_every_row_with_a_partner",
         f"{PLAIN_JOINS}::test_the_counts_of_another_join_can_miss_a_row_with_a_partner",
         f"{PLAIN_JOINS}::test_equal_counts_can_mislead_where_the_ends_compare_values_differently",
+        f"{PLAIN_JOINS}::test_equal_counts_can_mislead_where_the_engine_reads_the_text_differently",
+        f"{PLAIN_JOINS}::test_an_expression_reads_a_field_without_its_comment_mark",
+        f"{PLAIN_JOINS}::test_equal_counts_can_mislead_for_a_composite_value",
     ],
     (
         "That the consumer's own SQL repeats no rows.",

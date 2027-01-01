@@ -381,7 +381,7 @@ FORMS: dict[str, tuple[dict[str, Any], str | None]] = {
     "a side that is no field": ({"join": "COALESCE(seat.holder_id,0) = card.holder_id"}, WHY),
     "nothing compared": ({"join": "seat.kind = 7 AND card.fee = 10"}, None),
 }
-# texts that main reads as no condition, or does not read
+# texts that are read as no condition, or are not read
 ODD = [
     f"{BY_HOLDER};;",
     f"{BY_HOLDER}, seat.kind = 7",

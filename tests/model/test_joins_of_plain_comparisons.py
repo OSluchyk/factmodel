@@ -8,9 +8,11 @@ the list against the rows, in SQLite.
 
 import itertools
 import logging
+import os
 import random
 import sqlite3
 
+import psycopg
 import pytest
 import sqlglot
 from pydantic import TypeAdapter, ValidationError
@@ -21,6 +23,7 @@ from factmodel.model.types import Entity, FieldAddress, Slug
 from factmodel.probes import build, generate
 from tests.equivalence.test_rows_that_meet_more_than_one import _entity, _link
 
+PG_DSN = os.environ.get("FACT_PG_DSN")
 SEAT = ("id", "holder_id", "until", "kind")
 CARD = ("card_id", "holder_id", "issued", "fee")
 BY_HOLDER = "seat.holder_id = card.holder_id"
@@ -52,6 +55,8 @@ PLAIN = [
         "seat.kind = seat.until",
         "seat.kind <> 7.0",
         "seat.kind = 7.0",  # the gate refuses it before this rule: a side of the equality form
+        "seat.kind = card.order AND seat.size$1 = card._size",
+        "seat.kind = card.größe AND seat.kind = card.gro\u0308ße AND seat.नाम = 7",
         "seat.KIND = 7",  # whether a field is declared is not asked
         # the parser drops a plus sign, a space and a comment
         "seat.kind = (-7)",
@@ -210,6 +215,8 @@ def test_a_self_reference_is_read_by_the_same_list(text: str) -> None:
         "seat.holder_id = card.::",
         "seat.holder_id = card.`",
         "seat.holder_id = card.$",
+        "seat.holder_id = card.$a",
+        "seat.holder_id = card.²",
     ],
 )
 def test_a_field_the_equality_form_reads_and_sql_does_not(text: str) -> None:
@@ -229,14 +236,23 @@ def test_a_target_whose_id_sql_reads_as_something_else(target: str) -> None:
         "seat.kind = 7",  # a draft that does not read the target yet
     ):
         assert not joins.plain_comparisons(text, "seat", target), text
+        # the same entity as the source
+        assert not joins.plain_comparisons(text.replace("seat.", "card."), target, "card"), text
     assert not joins.plain_comparisons(f"{target}.a = {target}.b", target, target)
+
+
+def test_an_expression_reads_a_field_without_its_comment_mark() -> None:
+    """``issued--old`` is no name there, so the join is one of the field ``issued``."""
+    text = f"{BY_HOLDER} AND seat.until > card.issued--old"
+    assert ("card", "issued") in joins.parse(text).columns
+    assert joins.plain_comparisons(text, "seat", "card")
 
 
 def test_a_plain_equality_names_the_fields_that_its_probe_reads() -> None:
     """Random names that a model allows: where the join is plain, the tree holds each field as
     the equality form reads it, but for a semicolon at its end."""
     slug, address = TypeAdapter(Slug), TypeAdapter(FieldAddress)
-    rnd = random.Random(508)
+    rnd = random.Random(90)
     marks = [*"ab7-+;()'\"`[]{}@$:%|#_", "--", "/*", "*/", "{#", "#}", "::", "e5", "select"]
     plain = 0
     for _ in range(4000):
@@ -378,6 +394,44 @@ def test_the_counts_of_another_join_can_miss_a_row_with_a_partner(join: str) -> 
             _fill(db, [seat], [card])
             missed += _counted(db, probe)[0] < _partners(db, join, "card")[0]
     assert missed > 0
+
+
+def test_equal_counts_can_mislead_where_the_engine_reads_the_text_differently() -> None:
+    """SQLite ends a comment at its first mark, and FactModel reads one inside another. The text
+    that runs has an ``OR`` that the tree does not hold."""
+    text = f"{BY_HOLDER} AND seat.until > card.issued /* /* */ OR seat.until IS NULL -- */"
+    assert joins.plain_comparisons(text, "seat", "card")
+    db, probe = _tables(), _probe(text, "card")
+    assert probe is not None
+    _fill(db, [(1, 1, 50, 7), (2, 1, None, 7)], [(1, 1, 10, 10)])
+    assert _counted(db, probe) == (1, 1)
+    assert db.execute(f"SELECT COUNT(*) FROM seat JOIN card ON {text}").fetchone() == (2,)
+
+
+@pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
+def test_equal_counts_can_mislead_for_a_composite_value() -> None:
+    """PostgreSQL calls a composite value null when each part is, and still finds two of them
+    equal: two seats without a part meet one card, and the counts hold neither."""
+    docs = {
+        "seat": _entity(
+            "seat", ["span"], _link("to", "card", "seat.span = card.span", "one_to_one")
+        ),
+        "card": _entity("card", ["span"]),
+    }
+    entities = {name: Entity.model_validate(doc) for name, doc in docs.items()}
+    made, _ = generate(entities, {}, {"stats-db": "postgres"})
+    (probe,) = [d["sql"] for d in made if d["probe_kind"] == "join_match"]
+    with psycopg.connect(PG_DSN or "") as db:
+        db.execute("CREATE TYPE pg_temp.span AS (a INTEGER, b INTEGER)")
+        for name in ("seat", "card"):
+            db.execute(f"CREATE TEMP TABLE {name} (span pg_temp.span)")
+        db.execute("INSERT INTO seat VALUES (ROW(NULL, NULL)), (ROW(NULL, NULL))")
+        db.execute("INSERT INTO card VALUES (ROW(NULL, NULL))")
+        found = dict(zip(build.JOIN_COUNTS, db.execute(probe).fetchone() or (), strict=True))
+        assert found["source_rows"] - found["orphans_left"] == 0
+        met = db.execute("SELECT COUNT(*) FROM seat JOIN card ON seat.span = card.span")
+        assert met.fetchone() == (2,)
+        db.rollback()
 
 
 def test_equal_counts_can_mislead_where_the_ends_compare_values_differently() -> None:

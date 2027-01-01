@@ -159,20 +159,27 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     return tree
 
 
+# set on the query of a side inside a query about it, so that render knows its items are a result
+RESULT = "result"
+
+
+def _wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
+    source = source.copy()
+    source.meta[RESULT] = True
+    return exp.Subquery(this=source, alias=exp.TableAlias(this=exp.to_identifier(alias)))
+
+
 def count_query(mine: exp.Expr, theirs: exp.Expr) -> exp.Select:
     """Counts only: rows on each side, and rows only one side has (EXCEPT, so duplicates
     collapse). Built as an AST so every dialect gets its own set-operation syntax."""
 
-    def wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
-        return exp.Subquery(this=source.copy(), alias=exp.TableAlias(this=exp.to_identifier(alias)))
-
     def count(source: exp.Expr, alias: str) -> exp.Expr:
-        inner = exp.select(exp.Count(this=exp.Star())).from_(wrapped(source, alias))
+        inner = exp.select(exp.Count(this=exp.Star())).from_(_wrapped(source, alias))
         return exp.Subquery(this=inner)
 
     def side(source: exp.Expr, alias: str) -> exp.Select:
         # an operand of EXCEPT is a plain SELECT: a side that starts with WITH stays valid
-        return exp.select(exp.Star()).from_(wrapped(source, alias))
+        return exp.select(exp.Star()).from_(_wrapped(source, alias))
 
     only_mine = exp.except_(side(mine, "m"), side(theirs, "t"), distinct=True)
     only_theirs = exp.except_(side(theirs, "t"), side(mine, "m"), distinct=True)
@@ -204,10 +211,7 @@ def value_query(theirs: exp.Expr) -> exp.Select:
     needs the number of columns; a reference that selects ``*`` has no number to read here,
     and then every row is counted."""
 
-    def wrapped(source: exp.Expr, alias: str) -> exp.Subquery:
-        return exp.Subquery(this=source.copy(), alias=exp.TableAlias(this=exp.to_identifier(alias)))
-
-    rows: exp.Query = exp.select(exp.Star()).from_(wrapped(theirs, "v"))
+    rows: exp.Query = exp.select(exp.Star()).from_(_wrapped(theirs, "v"))
     selects = theirs.selects if isinstance(theirs, exp.Query) else []
     if selects and not theirs.is_star:
         counts = count_columns(theirs)
@@ -215,7 +219,7 @@ def value_query(theirs: exp.Expr) -> exp.Select:
             exp.Literal.number(0) if i in counts else exp.Null() for i in range(len(selects))
         ]
         rows = exp.except_(rows, exp.select(*nothing), distinct=True)
-    inner = exp.select(exp.Count(this=exp.Star())).from_(wrapped(rows, "w"))
+    inner = exp.select(exp.Count(this=exp.Star())).from_(_wrapped(rows, "w"))
     return exp.select(exp.alias_(exp.Subquery(this=inner), "reference_values"))
 
 
@@ -322,7 +326,7 @@ def _is_plain_match(node: exp.Expr, kind: type[exp.Expr] = exp.RegexpLike) -> bo
 def _joined(node: exp.Expr) -> list[exp.Expr]:
     """The two or three operands of a chain of ``||``; for anything else none."""
     operands: list[exp.Expr] = []
-    while isinstance(node, exp.DPipe):
+    while isinstance(node, exp.DPipe) and len(operands) < 3:  # a long chain is not walked
         operands.append(node.expression)
         node = node.this
     return [node, *reversed(operands)] if 0 < len(operands) < 3 else []
@@ -354,22 +358,19 @@ def _is_match_before_a_literal(operands: list[exp.Expr]) -> bool:
     return len(operands) == 2 and _is_plain_match(operands[0]) and _is_literal(operands[1])
 
 
-def _is_selected(node: exp.Expr) -> bool:
-    """Whether it is a whole item of a select list that no other part of the query has to match.
+def _is_result(node: exp.Expr) -> bool:
+    """Whether it is a whole item of the select list of the query itself.
 
-    With GROUP BY, or with both DISTINCT and ORDER BY, PostgreSQL looks for an item in the other
-    clause, in any spelling of its columns, and the operands of a UNION need one type. An item that
-    alone gets parentheses could stop such a query."""
-    item = node.parent if isinstance(node.parent, exp.Alias) else node
-    select = item.parent
-    if not isinstance(select, exp.Select) or item.arg_key != "expressions":
+    An item of a query inside another one is none: the query around it can compare it or join it
+    in a UNION with one that keeps its text. With GROUP BY, or with both DISTINCT and ORDER BY,
+    PostgreSQL can look for the item in the other clause, in any spelling of its columns, so there
+    it is none either."""
+    select = node.parent.parent if isinstance(node.parent, exp.Alias) else node.parent
+    if not isinstance(select, exp.Select) or select.args.get("group"):
         return False
-    if select.args.get("group") or (select.args.get("distinct") and select.args.get("order")):
+    if select.args.get("distinct") and select.args.get("order"):
         return False
-    around = select.parent
-    if isinstance(around, exp.Subquery):
-        around = around.parent
-    return not isinstance(around, exp.SetOperation)
+    return select.parent is None or RESULT in select.meta
 
 
 def _is_condition(node: exp.Expr) -> bool:
@@ -392,19 +393,19 @@ def _parenthesise_joined_matches(tree: exp.Expr) -> None:
     stays:
 
     - a pattern of two or three columns, literals or ``LOWER`` of one, or ``CONCAT`` of two columns
-      or literals, where the call is an item of a select list or a condition;
-    - as an item of a select list, a pattern of a match and a literal, or of a ``REGEXP_I_LIKE``
+      or literals, where the call is an item of the result or a condition;
+    - as an item of the result, a pattern of a match and a literal, or of a ``REGEXP_I_LIKE``
       between two literals;
-    - a match after a literal, also with a literal after it, as an item of a select list or as the
+    - a match after a literal, also with a literal after it, as an item of the result or as the
       subject of such an item."""
     for call in list(tree.find_all(exp.RegexpLike)):
-        selected = _is_selected(call)
-        if call.args.get("flag") or not (selected or _is_condition(call)):
+        result = _is_result(call)
+        if call.args.get("flag") or not (result or _is_condition(call)):
             continue
         subject, pattern = _joined(call.this), _joined(call.expression)
         if _is_plain_text(call.this) and _is_text_join(call.expression):
             _parenthesise(call.expression)
-        elif not selected:
+        elif not result:
             continue
         elif _is_plain_text(call.expression) and _is_match_after_a_literal(subject):
             _parenthesise(subject[1])
@@ -419,7 +420,7 @@ def _parenthesise_joined_matches(tree: exp.Expr) -> None:
             _parenthesise(call.expression)
     for join in list(tree.find_all(exp.DPipe)):
         operands = _joined(join)
-        if _is_match_after_a_literal(operands) and _is_selected(join):
+        if _is_match_after_a_literal(operands) and _is_result(join):
             _parenthesise(operands[1])
 
 

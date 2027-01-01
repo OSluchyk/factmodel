@@ -124,6 +124,7 @@ ON_POSTGRES: dict[str, tuple[str, Any]] = {
 }
 ITEM = "'x' || REGEXP_LIKE(item.s, item.a)"
 JOINED_ITEM = "REGEXP_LIKE(item.s, item.a || item.b)"
+FOLDED = "'x' || REGEXP_I_LIKE(item.s, item.a)"
 # queries of two rows that PostgreSQL also ran before: an item has to match another part of them
 MATCHED = {
     "group by": f"SELECT {ITEM} AS v FROM {ROWS} GROUP BY {ITEM}",
@@ -144,11 +145,25 @@ MATCHED = {
     ),
     "union": (
         f"SELECT {ITEM} AS v FROM {ROWS} WHERE i = 2"
-        f" UNION ALL SELECT 'x' || REGEXP_I_LIKE(item.s, item.a) FROM {ROWS} WHERE i = 2"
+        f" UNION ALL SELECT {FOLDED} FROM {ROWS} WHERE i = 2"
     ),
+    "union of a subquery": (
+        f"SELECT q.v FROM (SELECT {ITEM} AS v FROM {ROWS} WHERE i = 2) AS q"
+        f" UNION ALL SELECT {FOLDED} FROM {ROWS} WHERE i = 2"
+    ),
+    "union of a cte": (
+        f"WITH q AS (SELECT {JOINED_ITEM} AS v FROM {ROWS} WHERE i = 2)"
+        f" SELECT q.v FROM q UNION ALL SELECT (REGEXP_LIKE(s, a) || b) FROM {ROWS} WHERE i = 2"
+    ),
+    "a join": (
+        f"SELECT q.v FROM (SELECT {ITEM} AS v FROM {ROWS}) AS q"
+        f" JOIN (SELECT {ITEM} AS v FROM {ROWS} GROUP BY 1) AS r ON q.v = r.v"
+    ),
+    "in": f"SELECT item.i FROM {ROWS} WHERE {ITEM} IN (SELECT {ITEM} FROM {ROWS})",
+    "a scalar subquery": (f"SELECT COALESCE((SELECT {ITEM}), {FOLDED}) AS v FROM {ROWS}"),
     "union, parentheses": (
         f"(SELECT {ITEM} AS v FROM {ROWS} WHERE i = 2)"
-        f" UNION ALL (SELECT 'x' || REGEXP_I_LIKE(item.s, item.a) FROM {ROWS} WHERE i = 2)"
+        f" UNION ALL (SELECT {FOLDED} FROM {ROWS} WHERE i = 2)"
     ),
 }
 # an expression over `t` that is none of the forms: its text stays as sqlglot writes it
@@ -173,7 +188,13 @@ STAYS = {
     "a joined pattern beside false": "REGEXP_LIKE(s, a || b) = FALSE",
     "a joined pattern in a simple case": "CASE s WHEN REGEXP_LIKE(s, a || b) THEN 1 END",
     "a joined pattern as a result": "CASE WHEN a = b THEN REGEXP_LIKE(s, a || b) END",
-    "a joined pattern in if": "IF(REGEXP_LIKE(s, a || b), 1, 0)",
+    "a joined pattern beside a column": "REGEXP_LIKE(s, a || b) = a",
+    "a pattern with a call, a subject that is a function": (
+        "REGEXP_LIKE(LOWER(s), REGEXP_LIKE(s, a) || 'x')"
+    ),
+    "a pattern with a match without case, a subject that is a function": (
+        "REGEXP_LIKE(LOWER(s), 'x' || REGEXP_I_LIKE(s, a) || 'y')"
+    ),
     "a pattern in concat with lower": "REGEXP_LIKE(s, CONCAT(LOWER(a), b))",
     "a pattern in concat_ws of one": "REGEXP_LIKE(s, CONCAT_WS('-', a))",
     "a pattern with a call and two literals": "REGEXP_LIKE(s, REGEXP_LIKE(s, a) || 'x' || 'y')",
@@ -240,6 +261,20 @@ def test_the_counts_of_a_consumer_with_a_joined_pattern(engine: str) -> None:
 def test_another_form_keeps_its_text(name: str) -> None:
     tree = compare.bind(f"SELECT {STAYS[name]} AS v FROM t", {})
     assert compare.render(tree, "postgres") == tree.sql(dialect="postgres", identify=True)
+
+
+def test_a_joined_pattern_in_if_keeps_its_text() -> None:
+    tree = compare.bind("SELECT IF(REGEXP_LIKE(s, a || b), 1, 0) FROM t", {})
+    assert compare.render(tree, "postgres") == tree.sql(dialect="postgres", identify=True)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_an_item_of_a_side_is_also_right_in_the_queries_about_it(engine: str) -> None:
+    for item, value in ((ITEM, "'xtrue'"), (JOINED_ITEM, "TRUE")):
+        mine = compare.bind(f"SELECT {item} AS v FROM {ROWS} WHERE item.i = 2", {})
+        theirs = compare.bind(f"SELECT {value} AS v", {})
+        assert _run(engine, compare.count_query(mine, theirs)) == [(1, 1, 0, 0)]
+        assert _run(engine, compare.value_query(mine)) == [(1,)]
 
 
 @needs_postgres

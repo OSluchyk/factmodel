@@ -696,7 +696,7 @@ def _rollups(
 def _shared(declared: Iterable[_Declared]) -> list[Skipped]:
     """The rollups whose ID a different rollup has too, sorted by ID, layer, measure and hierarchy.
     A probe under that ID says nothing of the others, so none is written and none counts for any
-    rollup with the ID, also not for two of them that are the same."""
+    rollup with the ID, also not for two of them that are the same (D-090)."""
     groups: dict[str, list[_Declared]] = {}
     for item in declared:
         groups.setdefault(item.id, []).append(item)

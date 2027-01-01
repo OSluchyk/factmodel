@@ -13,10 +13,11 @@ from typing import Any
 import pytest
 import yaml
 
+from factmodel import cli
 from factmodel import status as status_module
 from factmodel.model.loader import inspect_model
 from factmodel.probes import GENERATED_HEADER, fingerprint
-from tests.probes.test_join_that_compares_nothing import _cli, _probe_files
+from tests.probes.test_join_that_compares_nothing import _cli, _probe_files, runner
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "hard-cases" / "layer-minimal"
 GOOD = "substr(areas.area_code, 1, 2) = areas.area_code AND length(areas.area_code) > 2"
@@ -468,3 +469,129 @@ def test_a_reason_that_names_no_shared_id_is_said_as_before(tmp_path: Path) -> N
     out = _cli("probe", "generate", "--root", str(root)).splitlines()
     line = f"  skipped {gone}: the rollup's entity, hierarchy or dialect is unknown"
     assert [x for x in out if x.startswith("  skipped ")] == [line, line]
+
+
+BRACKETS = f"({PLAIN})"
+FIELDS = ["area_code", "industry_code", "year"]
+# the second layer as measured, which writes the rollup in another way than the first
+SPELLINGS = [
+    pytest.param(BRACKETS, FIELDS, id="U1: brackets"),
+    pytest.param(PLAIN, FIELDS[::-1], id="U2: grain fields in another order"),
+]
+TWO_LAYERS = [
+    _skipped(S, JOBS, _named("jobs"), f"{SECOND} over {S}"),
+    _skipped(S, JOBS, SECOND, f"{_named('jobs')} over {S}"),
+]
+
+
+def _jobs(root: Path, layer: str, expression: str, grain: list[str], name: str = "jobs") -> None:
+    _measures(root, layer, [(name, expression, S)])
+    _item(root, layer, grain)
+
+
+def _upgraded(tmp_path: Path, expression: str, grain: list[str]) -> Path:
+    """A model as a version before D-090 left it: two spellings, one measured probe. That version
+    wrote the query of the second layer, which is the probe of two layers written like it."""
+    both = [("jobs", expression, S)]
+    root = _model(tmp_path, ONE, {"employment": both, "employment2": both})
+    for layer in ("employment", "employment2"):
+        _jobs(root, layer, expression, grain)
+    _generate(root)
+    _take_in(root)
+    assert _counts(root) == dict.fromkeys(("employment", "employment2"), (1, 0, 7, 0))
+    _jobs(root, "employment", PLAIN, FIELDS)
+    _cli("project", "--root", str(root))
+    return root
+
+
+def _facts(root: Path) -> dict[Path, bytes]:
+    """The evidence and the entities, which cite it."""
+    return {
+        p: p.read_bytes()
+        for folder in ("evidence", "physical")
+        for p in (root / folder).rglob("*.yaml")
+    }
+
+
+def _by_layer(
+    first: tuple[int, int, int, int], second: tuple[int, int, int, int]
+) -> dict[str, tuple[int, int, int, int]]:
+    return {"employment": first, "employment2": second}
+
+
+MEASURED, NOT_RUN, NO_PROBE = (1, 0, 7, 0), (0, 0, 8, 0), (0, 0, 7, 1)
+
+
+@pytest.mark.parametrize(("expression", "grain"), SPELLINGS)
+def test_two_spellings_lose_their_measurement_and_get_it_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expression: str, grain: list[str]
+) -> None:
+    root = _upgraded(tmp_path, expression, grain)
+    path = root / "probes" / f"{JOBS}.yaml"
+    probe, files, facts = path.read_bytes(), _probe_files(root), _facts(root)
+    print_ = fingerprint(inspect_model(root).model.probes[JOBS])
+    assert any(JOBS.encode() in text for text in facts.values())
+    assert _counts(root) == _by_layer(NO_PROBE, NO_PROBE)
+    assert _probe_files(root) == files
+
+    written: list[Path] = []
+    write = cli.repo.write_text_if_changed
+
+    def logged(target: Path, text: str) -> bool:
+        written.append(target)
+        return write(target, text)
+
+    monkeypatch.setattr(cli.repo, "write_text_if_changed", logged)
+    out = _generate(root)
+    assert written
+    assert path not in written
+    reason = TWO_LAYERS[0].removeprefix(f"  skipped {S}: ")
+    assert out == [
+        "21 probes, 0 written, 2 facts skipped",
+        *TWO_LAYERS,
+        f"  removed probes/{JOBS}.yaml: {reason}",
+    ]
+    assert _probe_files(root) == {k: v for k, v in files.items() if k != path.name}
+    assert _facts(root) == facts
+    assert _counts(root) == _by_layer(NO_PROBE, NO_PROBE)
+
+    # both as the measured one was written
+    _jobs(root, "employment", expression, grain)
+    _cli("project", "--root", str(root))
+    _generate(root)
+    assert path.read_bytes() == probe
+    assert fingerprint(inspect_model(root).model.probes[JOBS]) == print_
+    assert _facts(root) == facts
+    assert _counts(root) == _by_layer(MEASURED, MEASURED)
+
+
+@pytest.mark.parametrize(("expression", "grain"), SPELLINGS)
+def test_written_alike_in_the_other_way_the_rollup_is_run_again(
+    tmp_path: Path, expression: str, grain: list[str]
+) -> None:
+    root = _upgraded(tmp_path, expression, grain)
+    _generate(root)
+    _jobs(root, "employment2", PLAIN, FIELDS)
+    _cli("project", "--root", str(root))
+    _cli("probe", "generate", "--root", str(root))
+    assert _counts(root) == _by_layer(NOT_RUN, NOT_RUN)
+    check = runner.invoke(cli.app, ["check", "--root", str(root)])
+    assert check.exit_code == 1
+    assert "probe_changed" in check.output
+
+    _take_in(root)
+    _cli("check", "--root", str(root))
+    assert _counts(root) == _by_layer(MEASURED, MEASURED)
+
+
+@pytest.mark.parametrize(("expression", "grain"), SPELLINGS)
+def test_with_an_id_of_its_own_only_the_new_probe_is_run(
+    tmp_path: Path, expression: str, grain: list[str]
+) -> None:
+    root = _upgraded(tmp_path, expression, grain)
+    _generate(root)
+    _jobs(root, "employment", PLAIN, FIELDS, "people")
+    _cli("project", "--root", str(root))
+    _generate(root)
+    assert _rollups(root) == {f"{JOBS}.yaml", "rollup-people-areas-in-state.yaml"}
+    assert _counts(root) == _by_layer(NOT_RUN, MEASURED)

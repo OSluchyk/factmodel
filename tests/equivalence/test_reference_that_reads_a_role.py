@@ -1926,3 +1926,138 @@ def test_two_roles_of_two_entities_are_told_apart(tmp_path: Path) -> None:
     assert [w.split(":")[0] for w in wrong.no_rule] == ["clinic_now"]
     neither = tracing.trace("SELECT COUNT(*) FROM clinic, person", layer, model)
     assert [w.split(":")[0] for w in neither.no_role] == ["clinic", "person"]
+
+
+# --- the order by a field of another table --------------------------------------------------------
+
+BESIDE_A_CLINIC = (
+    "visit JOIN person AS {p} ON {p}.person_id = visit.person_id "
+    "JOIN clinic c ON c.clinic_id = visit.clinic_id"
+)
+# the list and the order of a query that takes its first rows by a field of another table
+BY_ANOTHER_TABLE = {
+    "F1 the same name": ("{p}.valid_to", "ORDER BY c.valid_to LIMIT 1"),
+    "F2 the same name as an alias": ("{p}.valid_to AS valid_to", "ORDER BY c.valid_to LIMIT 1"),
+    "F3 both dates given out": ("c.valid_to, {p}.valid_to", "ORDER BY c.valid_to LIMIT 1"),
+    "F4 then by another field": ("{p}.valid_to", "ORDER BY c.valid_to, {p}.sk LIMIT 1"),
+    "F5 in an expression": ("{p}.valid_to", "ORDER BY c.valid_to + 0 LIMIT 1"),
+    "F6 with an OFFSET": ("{p}.valid_to", "ORDER BY c.valid_to LIMIT 1 OFFSET 1"),
+    "F7 in quotes and capitals": ("{p}.valid_to", 'ORDER BY "C"."VALID_TO" LIMIT 1'),
+    "C5 another alias": ("{p}.valid_to AS closing", "ORDER BY c.valid_to LIMIT 1"),
+    "C6 another field": ("{p}.sk", "ORDER BY c.valid_to LIMIT 1"),
+    "DISTINCT": ("DISTINCT {p}.valid_to", "ORDER BY c.valid_to"),
+    "FETCH": ("{p}.valid_to", "ORDER BY c.valid_to FETCH FIRST 1 ROWS ONLY"),
+    "a star": ("{p}.*", "ORDER BY c.valid_to LIMIT 1"),
+    "a CAST": ("CAST({p}.valid_to AS TEXT)", "ORDER BY c.valid_to LIMIT 1"),
+    "the table by its schema": ("{p}.valid_to", "ORDER BY main.c.valid_to LIMIT 1"),
+    # inside an aggregate the name is the field of visit, not the item
+    "a field with no table in an aggregate": (
+        "{p}.valid_to AS day",
+        "GROUP BY {p}.valid_to ORDER BY MAX(day) LIMIT 1",
+    ),
+}
+# without LIMIT the order takes rows only inside a larger statement: F8 there, C8 alone
+NO_LIMIT = ("{p}.valid_to", "ORDER BY c.valid_to")
+BY_ITS_OWN_DATE = {
+    "C1 its own date": ("{p}.valid_to", "ORDER BY {p}.valid_to LIMIT 1"),
+    "C2 the name of the item": ("{p}.valid_to AS valid_to", "ORDER BY valid_to LIMIT 1"),
+    "C3 then by the item": ("{p}.valid_to AS closing", "ORDER BY c.valid_to, closing LIMIT 1"),
+    "C4 then by its own date": ("{p}.valid_to", "ORDER BY c.valid_to, {p}.valid_to LIMIT 1"),
+    "C7 the place of the item": ("{p}.valid_to", "ORDER BY 1 LIMIT 1"),
+    "C9 under the name of another": ("{p}.sk AS valid_to", "ORDER BY {p}.valid_to LIMIT 1"),
+    "then by the name of the item": (
+        "{p}.valid_to AS valid_to",
+        "ORDER BY c.valid_to, valid_to LIMIT 1",
+    ),
+    "a table that is not there": ("{p}.valid_to", "ORDER BY zz.valid_to LIMIT 1"),
+}
+# what a query gives out under the name of the field of another table by which it is ordered
+BOTH_STATES = (
+    "SELECT COALESCE({p}.state, c.name) AS name FROM person AS {p} JOIN clinic c ON "
+    "c.clinic_id = visit.clinic_id WHERE {p}.person_id = visit.person_id ORDER BY c.name LIMIT 1"
+)
+LAST_DAY = (
+    "SELECT (SELECT MAX(v.day) FROM visit v WHERE v.person_id = {p}.person_id) AS day FROM visit "
+    "JOIN person AS {p} ON {p}.person_id = visit.person_id ORDER BY visit.day LIMIT 1"
+)
+# directly under an EXISTS such a query is read as before, deeper in it as anywhere else
+DIRECTLY = {
+    "EXISTS": "SELECT COUNT(*) FROM visit WHERE EXISTS ({})",
+    "NOT EXISTS": "SELECT COUNT(*) FROM visit WHERE NOT EXISTS ({})",
+    "EXISTS with more brackets": "SELECT COUNT(*) FROM visit WHERE EXISTS (({}))",
+    "EXISTS with a limit outside the brackets": (
+        "SELECT COUNT(*) FROM visit WHERE EXISTS (({}) LIMIT 1)"
+    ),
+    "EXISTS with an order outside the brackets": (
+        "SELECT COUNT(*) FROM visit WHERE EXISTS (({}) ORDER BY 1)"
+    ),
+    "EXISTS in the list": "SELECT EXISTS ({}) FROM visit",
+}
+DEEPER = {
+    "EXISTS": "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT 1 FROM ({}) AS d)",
+    "NOT EXISTS": "SELECT COUNT(*) FROM visit WHERE NOT EXISTS (SELECT 1 FROM ({}) AS d)",
+    "a side of a UNION": "SELECT COUNT(*) FROM visit WHERE EXISTS (({}) UNION ALL SELECT NULL)",
+    "an array": "SELECT EXISTS(({}), x -> x > 1) FROM visit",
+}
+# the SELECT stands directly under an EXISTS: not told apart, a known limit
+IN_AN_EXISTS = (
+    "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT {p}.valid_to FROM person AS {p} "
+    "JOIN clinic c ON c.clinic_id = visit.clinic_id WHERE {p}.person_id = visit.person_id "
+    "ORDER BY c.valid_to LIMIT 1)"
+)
+
+
+def _ordered(case: tuple[str, str], name: str, derived: bool) -> str:
+    items, order = case
+    query = f"SELECT {items} FROM {BESIDE_A_CLINIC} {order}".format(p=name)
+    return f"SELECT COUNT(*) FROM ({query}) AS d" if derived else query
+
+
+@pytest.mark.parametrize("derived", [False, True], ids=["top", "derived"])
+@pytest.mark.parametrize("name", BY_ANOTHER_TABLE)
+def test_an_order_by_a_field_of_another_table_is_no_condition(
+    read: tuple[Layer, Model], name: str, derived: bool
+) -> None:
+    """The date of the role is only given out: the order reads a field of another table."""
+    found = tracing.trace(_ordered(BY_ANOTHER_TABLE[name], "current_person", derived), *read)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())
+
+
+@pytest.mark.parametrize("derived", [False, True], ids=["C8 top", "F8 derived"])
+def test_an_order_with_no_limit_by_a_field_of_another_table(
+    read: tuple[Layer, Model], derived: bool
+) -> None:
+    found = tracing.trace(_ordered(NO_LIMIT, "current_person", derived), *read)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())
+
+
+@pytest.mark.parametrize("derived", [False, True], ids=["top", "derived"])
+@pytest.mark.parametrize("name", BY_ITS_OWN_DATE)
+def test_an_order_by_the_date_of_the_role_may_be_its_rule(
+    read: tuple[Layer, Model], name: str, derived: bool
+) -> None:
+    found = tracing.trace(_ordered(BY_ITS_OWN_DATE[name], "current_person", derived), *read)
+    assert (found.no_rule, found.rule_unverified) == ((), (OTHERWISE,))
+
+
+def test_such_an_order_directly_in_an_exists_is_not_told_apart(
+    read: tuple[Layer, Model],
+) -> None:
+    found = tracing.trace(IN_AN_EXISTS.format(p="current_person"), *read)
+    assert (found.no_rule, found.rule_unverified) == ((), (OTHERWISE,))
+
+
+@pytest.mark.parametrize("where", DIRECTLY)
+def test_a_value_ordered_by_another_field_directly_in_an_exists_is_as_before(
+    read: tuple[Layer, Model], where: str
+) -> None:
+    found = tracing.trace(DIRECTLY[where].format(LAST_DAY).format(p="current_person"), *read)
+    assert (found.no_rule, found.rule_unverified) == ((), (OTHERWISE,))
+
+
+@pytest.mark.parametrize("where", DEEPER)
+def test_a_value_ordered_by_another_field_deeper_in_an_exists_is_no_condition(
+    read: tuple[Layer, Model], where: str
+) -> None:
+    found = tracing.trace(DEEPER[where].format(LAST_DAY).format(p="current_person"), *read)
+    assert (found.no_rule, found.rule_unverified) == ((WITHOUT,), ())

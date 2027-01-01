@@ -549,7 +549,8 @@ def read(text: str) -> tuple[list[Case | Condition], list[str]]:
     """The cases of the file, and what is wrong with each entry that is none."""
     try:
         root = YAML(typ="safe", pure=True).compose(text)
-    except (YAMLError, RecursionError) as error:
+    except (YAMLError, RecursionError, ValueError, OverflowError) as error:
+        # the last two: Python refuses a value, such as an escape that names no character
         return [], [f"the file does not read: {error}"]
     if not isinstance(root, SequenceNode) or not root.value:
         return [], ["the file is no list of cases"]

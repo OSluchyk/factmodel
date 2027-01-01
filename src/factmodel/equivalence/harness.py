@@ -18,13 +18,14 @@ from typing import Any
 from factmodel import vocabulary
 from factmodel.adapters.sql import engine_of
 from factmodel.core import fan_out
-from factmodel.equivalence import compare
+from factmodel.equivalence import causes, compare
 from factmodel.equivalence import fingerprint as prints
 from factmodel.equivalence import trace as tracing
 from factmodel.equivalence.corpus import COMPARING_MODES, EMPTY, CorpusItem, read_corpus
 from factmodel.model.loader import Model, whole_model
 from factmodel.model.types import Consumer, Layer
 from factmodel.probes import WRAPS
+from factmodel.probes.script import runner_lines
 
 LAST_RUN = Path("equivalence") / "last-run.json"
 ACCEPTED = Path("equivalence") / "accepted.json"
@@ -455,20 +456,25 @@ def _compile(fn: Compile, item: CorpusItem, layer: Layer) -> str | None:
     return sql if isinstance(sql, str) and sql.strip() else None
 
 
-def _fetch(url: str, sql: str) -> list[tuple[Any, ...]] | None:
+def _ask(url: str, sql: str) -> tuple[list[tuple[Any, ...]] | None, str | None]:
+    """The rows of a query, or None and the cause of the failure (``causes.cause``)."""
     try:
         from sqlalchemy import text
 
         engine = engine_of(url)
-    except Exception:  # an address no driver loads; the error text may quote it
-        return None
+    except Exception as error:  # an address no driver loads; the error text may quote it
+        return None, causes.cause(error)
     try:
         with engine.connect() as conn:
-            return [tuple(row) for row in conn.execute(text(sql)).fetchall()]
-    except Exception:  # the error text may quote data; never keep it
-        return None
+            return [tuple(row) for row in conn.execute(text(sql)).fetchall()], None
+    except Exception as error:  # the error text may quote data; never keep it
+        return None, causes.cause(error)
     finally:
         engine.dispose()
+
+
+def _fetch(url: str, sql: str) -> list[tuple[Any, ...]] | None:
+    return _ask(url, sql)[0]
 
 
 def run(
@@ -757,11 +763,12 @@ def _one(fn: Compile, item: CorpusItem, s: Setup, url: str, dialect: str) -> Ite
         theirs = compare.render(tree, dialect)
     except Exception:  # SQL sqlglot cannot parse
         return ItemResult(item.id, item.mode, "error", "SQL does not parse")
-    left, right = _fetch(url, mine), _fetch(url, theirs)
+    (left, why_left), (right, why_right) = _ask(url, mine), _ask(url, theirs)
     read = None if right is None else compare.holds_a_value(right, compare.count_columns(tree))
     if left is None or right is None:
-        side = "consumer" if left is None else "reference"
-        return ItemResult(item.id, item.mode, "error", f"{side} query failed", reference_read=read)
+        side, why = ("consumer", why_left) if left is None else ("reference", why_right)
+        detail = f"{side} query failed" + (f": {why}" if why else "")
+        return ItemResult(item.id, item.mode, "error", detail, reference_read=read)
     rows = f"{len(left)} vs {len(right)} rows"
     same = len(left) == len(right) if item.mode == "same_count" else compare.same_rows(left, right)
     return ItemResult(item.id, item.mode, "pass" if same else "fail", rows, reference_read=read)
@@ -1161,13 +1168,7 @@ def script(
     counts only: rows on each side and rows only one side has (EXCEPT, so duplicates collapse)."""
     s = setup(root, model, layer_id, corpus)
     fn = load_compile(root, s.consumer)
-    default = vocabulary.text_map("dialect_runner").get(dialect)
     strategy = vocabulary.text_map("dialect_json_wrap").get(dialect)
-    run_sql = (
-        f'RUN_SQL="${{RUN_SQL:-{default}}}"'
-        if default
-        else 'RUN_SQL="${RUN_SQL:?set RUN_SQL to a command that prints one JSON object per query}"'
-    )
     stamp = json.dumps({"fingerprint": prints.fingerprint(root, model, layer_id, s.corpus)})
     lines = [
         "#!/usr/bin/env bash",
@@ -1177,10 +1178,10 @@ def script(
         "# The first output line is the fingerprint of the files this script was written from.",
         "set -uo pipefail",
         f"printf '%s\\n' '{stamp}'",
-        run_sql,
+        *runner_lines(dialect),
         "run_item() {",
         '  local id="$1" out',
-        '  if out=$(printf "%s" "$2" | bash -c "$RUN_SQL" 2>/dev/null) && [ -n "$out" ]; then',
+        '  if out=$(printf "%s" "$2" | run_statement 2>/dev/null) && [ -n "$out" ]; then',
         '    printf \'{"item": "%s", "measurement": %s}\\n\' "$id" "$out"',
         "  else",
         '    printf \'{"item": "%s", "error": "QUERY FAILED"}\\n\' "$id"',
@@ -1189,7 +1190,7 @@ def script(
         "# whether a reference read a row: the count of its rows that hold a value",
         "run_reference() {",
         '  local id="$1" out',
-        '  if out=$(printf "%s" "$2" | bash -c "$RUN_SQL" 2>/dev/null) && [ -n "$out" ]; then',
+        '  if out=$(printf "%s" "$2" | run_statement 2>/dev/null) && [ -n "$out" ]; then',
         '    printf \'{"reference": "%s", "measurement": %s}\\n\' "$id" "$out"',
         "  else",
         '    printf \'{"reference": "%s", "error": "QUERY FAILED"}\\n\' "$id"',

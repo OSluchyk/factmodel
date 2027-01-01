@@ -65,8 +65,9 @@ class YamlLoadError(ValueError):
 
 class NotReadError(YamlLoadError):
     """A file that never reached the YAML reader's rules: it is not UTF-8 text, or it holds a
-    value Python refuses (a whole number too long). The gate reports it as any YAML error; a
-    command that loads the model without the gate stops on it."""
+    value Python refuses (such as a whole number too long, or an escape that names no character).
+    The gate reports it as any YAML error; a command that loads the model without the gate stops
+    on it."""
 
 
 @dataclass(frozen=True)

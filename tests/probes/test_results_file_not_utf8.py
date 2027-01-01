@@ -39,6 +39,7 @@ NOT_UTF8 = {
     "UTF-16": GOOD.decode().encode("utf-16"),
     "cut inside a character": GOOD + E_ACUTE.encode()[:1],
     "encoded surrogate": _lines(HEADER) + b'{"probe": "\xed\xa0\x80"}\n',
+    "after a line that is not JSON": b"not json\n\xff\n",
     "one byte": b"\xff",
 }
 
@@ -78,16 +79,58 @@ def test_a_results_file_that_is_not_utf8_is_named_and_nothing_is_written(
     assert not changed
 
 
-def test_the_file_is_named_by_the_path_as_given(
-    model: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "r.jsonl",
+        "./r.jsonl",
+        "./folder//r.jsonl",
+        "folder/../r.jsonl",
+        "a name \u0444\u0430\u0439\u043b.jsonl",
+        "a: b.jsonl",
+        "Traceback.jsonl",
+        "UnicodeDecodeError.jsonl",
+        "line\nfeed.jsonl",
+        "carriage\rreturn.jsonl",
+    ],
+    ids=ascii,
+)
+def test_the_file_is_named_as_the_message_on_json_names_it(
+    model: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argument: str
 ) -> None:
     root = tmp_path / "model"
     shutil.copytree(model, root)
-    (tmp_path / "r.jsonl").write_bytes(NOT_UTF8["header"])
+    before = _files(root)
+    (tmp_path / "folder").mkdir()
     monkeypatch.chdir(tmp_path)
-    done = CliRunner().invoke(app, ["probe", "intake", "--root", str(root), "r.jsonl"])
+
+    def message(content: bytes) -> str:
+        Path(argument).write_bytes(content)
+        done = CliRunner().invoke(app, ["probe", "intake", "--root", str(root), argument])
+        assert done.exit_code == 1
+        assert done.stdout == ""
+        return done.stderr
+
+    not_json = ": line 1 is not JSON\n"
+    control = message(b"not json\n")
+    assert control.endswith(not_json)
+    named = control.removesuffix(not_json)
+    assert message(b"\xff") == f"{named}: not UTF-8 text, so not a results file\n"
+    assert _files(root) == before
+
+
+def test_a_model_that_does_not_load_is_reported_before_the_results_file(
+    model: Path, tmp_path: Path
+) -> None:
+    root = tmp_path / "model"
+    shutil.copytree(model, root)
+    next((root / "physical" / "entities").glob("*.yaml")).write_bytes(b"")
+    results = tmp_path / "r.jsonl"
+    results.write_bytes(b"\xff")
+    done = CliRunner().invoke(app, ["probe", "intake", "--root", str(root), str(results)])
     assert done.exit_code == 1
-    assert done.stderr == "r.jsonl: not UTF-8 text, so not a results file\n"
+    assert "UTF-8" not in done.stderr
+    assert "physical/entities/" in done.stderr
 
 
 def test_a_character_outside_ascii_is_read_as_utf8(model: Path, tmp_path: Path) -> None:

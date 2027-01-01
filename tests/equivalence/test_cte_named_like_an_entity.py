@@ -301,7 +301,7 @@ def _rows(
         conn.execute(f"INSERT INTO {schema}.t_g VALUES (1), (2), (3)")
         conn.execute(f"CREATE TABLE {schema}.t_h (x INTEGER)")
         conn.execute(f"INSERT INTO {schema}.t_h VALUES (1), (2), (4)")
-        text = compare.render(compare.bind(sql.format(s=schema), tables), engine)
+        text = compare.render(compare.bind(sql.replace("{s}", schema), tables), engine)
         return sorted(tuple(row) for row in conn.execute(text).fetchall())
     finally:
         conn.close()
@@ -518,6 +518,26 @@ SOURCES = {
         QUALIFIED,
         "WITH E AS (SELECT 7 AS x) SELECT t.x FROM "
         "((SELECT x FROM e) AS c JOIN f AS b ON c.x < b.y) AS t",
+        [(7,)],
+    ),
+    "outer-read": (
+        OTHER_IDS,
+        "WITH e AS (SELECT 7 AS x) SELECT (SELECT a.x) FROM jobs AS a",
+        [(1,), (2,), (3,)],
+    ),
+    "nearer-read": (
+        OTHER_IDS,
+        "WITH e AS (SELECT 7 AS x) SELECT (SELECT a.y FROM pay AS a) FROM jobs AS a",
+        [(10,), (10,), (10,)],
+    ),
+    "group-with-derived-operand": (
+        QUALIFIED,
+        "WITH E AS (SELECT 7 AS x) SELECT c.x FROM ((SELECT x FROM e) AS c JOIN f AS a ON c.x<a.y)",
+        [(7,)],
+    ),
+    "comma-then-join": (
+        QUALIFIED,
+        "WITH E AS (SELECT 7 AS x) SELECT a.x FROM e AS a, f AS b JOIN f AS c ON c.y=b.y",
         [(7,)],
     ),
     "earlier-join": (
@@ -1106,6 +1126,7 @@ def test_what_does_not_hold_a_query_back_on_duckdb(sql: str, value: int) -> None
         "LEFT JOIN (SELECT 7 AS z) AS c ON a.x=c.z",
         "WITH E AS (SELECT 7 AS x) SELECT a.x FROM e AS a JOIN (SELECT b.x) AS b ON TRUE",
         "WITH E AS (SELECT 7 AS x) SELECT a.x FROM (SELECT x FROM e AS a)",
+        "WITH E AS (SELECT 7 AS x) SELECT a.x FROM e AS a, s.f AS b JOIN f AS c ON c.y>a.x",
         "WITH E AS (SELECT 7 AS x) SELECT missing.f.y FROM e CROSS JOIN f",
         "WITH E AS (SELECT 7 AS x) SELECT z.x FROM (s.f AS b JOIN e AS a ON q.x < b.y) AS z",
         "WITH E AS (SELECT 7 AS x) SELECT e.x FROM e AS b UNION ALL SELECT 1 ORDER BY e.x",
@@ -1140,8 +1161,11 @@ def test_sqlite_keeps_an_explicit_empty_alias(sql: str, tables: dict[str, str]) 
 
 
 @pytest.mark.parametrize("engine", [SQLITE, DUCKDB])
-@pytest.mark.parametrize(("right", "rows"), [("1", [(1,), (7,)]), ("e.x FROM e", [(7,), (7,)])])
-def test_a_set_operation_can_order_by_a_qualified_column(
+@pytest.mark.parametrize(
+    ("right", "rows"),
+    [("1", [(1,), (1,), (2,), (3,)]), ("e.x FROM e", [(1,), (1,), (2,), (2,), (3,), (3,)])],
+)
+def test_a_set_result_hides_the_sources_of_its_arms(
     engine: str, right: str, rows: list[tuple[int]]
 ) -> None:
     sql = f"WITH E AS (SELECT 7 AS x) SELECT e.x FROM e UNION ALL SELECT {right} ORDER BY e.x"
@@ -1157,9 +1181,9 @@ def test_repeated_reads_without_a_qualifier(engine: str) -> None:
 @pytest.mark.parametrize(
     ("body", "total"),
     [
-        ("SELECT e.x", 7),
-        ("SELECT e.x UNION ALL SELECT 1", 14),
-        ("WITH t AS (SELECT e.x) SELECT * FROM t", 7),
+        ("SELECT e.x", 6),
+        ("SELECT e.x UNION ALL SELECT 1", 12),
+        ("WITH t AS (SELECT e.x) SELECT * FROM t", 6),
     ],
 )
 def test_an_implicit_lateral_join_on_duckdb(body: str, total: int) -> None:
@@ -1409,3 +1433,169 @@ def test_other_case_filter_in_chinook_and_its_script(tmp_path: Path) -> None:
     results.write_text(done.stdout, encoding="utf-8")
     owner = harness.from_results(root, model, layer, results, **run)
     assert [_outcomes(result)[item] for result in (local, owner)] == ["fail", "fail"]
+
+
+UPPER = "WITH E AS (SELECT 7 AS x) "
+PHYSICAL = "WITH e AS (SELECT 7 AS x) "
+
+
+def _read(engine: str, sql: str, tables: dict[str, str]) -> list[tuple[Any, ...]]:
+    schema = "pg_temp" if engine == POSTGRES else "main"
+    names = {k: v.format(s=schema) for k, v in tables.items()}
+    return _rows(engine, sql, names, schema, ("e", "f"))
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
+@pytest.mark.parametrize("alias", ["", " AS j"])
+@pytest.mark.parametrize(
+    ("prefix", "tables", "source", "total"),
+    [(UPPER, QUALIFIED, "e", 7), (PHYSICAL, OTHER_IDS, "jobs", 6)],
+)
+def test_a_table_function_supplies_its_name_unless_aliased(
+    engine: str, alias: str, prefix: str, tables: dict[str, str], source: str, total: int
+) -> None:
+    name = "j" if alias else "json_each"
+    sql = prefix + (
+        f"SELECT SUM({source}.x) FROM {source} CROSS JOIN "
+        f"""json_each('{{"a":1}}'){alias} WHERE {name}.key = 'a'"""
+    )
+    assert _read(engine, sql, tables) == [(total,)]
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
+@pytest.mark.parametrize("depth", [1, 2])
+@pytest.mark.parametrize(
+    ("prefix", "tables", "body", "order", "rows"),
+    [
+        (UPPER, QUALIFIED, "SELECT e.x FROM e", "e.x", [(7,)]),
+        (PHYSICAL, OTHER_IDS, "SELECT a.x FROM jobs AS a", "a.x", [(1,), (2,), (3,)]),
+    ],
+)
+def test_a_parenthesized_select_keeps_its_own_ordering(
+    engine: str,
+    depth: int,
+    prefix: str,
+    tables: dict[str, str],
+    body: str,
+    order: str,
+    rows: list[tuple[int]],
+) -> None:
+    sql = prefix + "(" * depth + body + ")" * depth + " ORDER BY " + order
+    if engine == SQLITE:
+        with pytest.raises(sqlite3.OperationalError, match="syntax error"):
+            _read(engine, sql, tables)
+    else:
+        assert _read(engine, sql, tables) == rows
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
+@pytest.mark.parametrize(
+    ("sql", "tables", "rows"),
+    [
+        (UPPER + 'SELECT "".x FROM e AS ""', QUALIFIED, [(7,)]),
+        (PHYSICAL + 'SELECT (SELECT SUM("".x) FROM e AS "") FROM jobs AS a', OTHER_IDS, [(7,)] * 3),
+        (PHYSICAL + 'SELECT "".x FROM jobs AS ""', OTHER_IDS, [(1,), (2,), (3,)]),
+    ],
+)
+def test_empty_alias_hides_a_table_or_cte(
+    engine: str, sql: str, tables: dict[str, str], rows: list[tuple[int]]
+) -> None:
+    if engine == SQLITE:
+        assert _read(engine, sql, tables) == rows
+    else:
+        with pytest.raises((duckdb.Error, psycopg.Error), match="zero-length"):
+            _read(engine, sql, tables)
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
+def test_lateral_can_read_its_left_operand(engine: str) -> None:
+    sql = PHYSICAL + "SELECT s.x FROM jobs AS a CROSS JOIN LATERAL (SELECT a.x) AS s"
+    if engine == SQLITE:
+        with pytest.raises(sqlite3.OperationalError, match="syntax error"):
+            _read(engine, sql, OTHER_IDS)
+    else:
+        assert _read(engine, sql, OTHER_IDS) == [(1,), (2,), (3,)]
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
+@pytest.mark.parametrize(
+    ("sql", "tables", "old"),
+    [
+        (UPPER + 'SELECT e.x FROM e AS ""', QUALIFIED, UPPER + "SELECT e.x FROM {s}.e AS e"),
+        (
+            PHYSICAL + 'SELECT jobs.x FROM jobs AS ""',
+            OTHER_IDS,
+            PHYSICAL + "SELECT jobs.x FROM e AS jobs",
+        ),
+        (
+            PHYSICAL + "SELECT s.x FROM jobs AS a CROSS JOIN (SELECT a.x) AS s",
+            OTHER_IDS,
+            PHYSICAL + "SELECT s.x FROM e AS a CROSS JOIN (SELECT a.x) AS s",
+        ),
+    ],
+)
+def test_a_hidden_qualifier_keeps_the_previous_text(
+    engine: str, sql: str, tables: dict[str, str], old: str
+) -> None:
+    schema = "pg_temp" if engine == POSTGRES else "main"
+    names = {k: v.format(s=schema) for k, v in tables.items()}
+    assert compare.render(compare.bind(sql, names), engine) == compare.render(
+        sqlglot.parse_one(old.format(s=schema)), engine
+    )
+
+
+HIDDEN_FUNCTION = """SELECT json_each.key FROM json_each('{"a":1}') AS j"""
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "SELECT a.x FROM e AS a JOIN f AS b ON a.x < c.y",
+        "SELECT a.x FROM e AS a JOIN f AS b ON a.x < c.y JOIN f AS c ON b.y = c.y",
+        "SELECT a.x FROM (e AS a JOIN f AS b ON a.x < b.y) AS z",
+        "SELECT a.x FROM e AS a CROSS JOIN e AS a",
+        "SELECT e.x FROM (SELECT x FROM e) AS s",
+        "(SELECT e.x FROM e UNION ALL SELECT e.x FROM e) ORDER BY e.x",
+        HIDDEN_FUNCTION,
+    ],
+)
+def test_qualifiers_inside_unused_ctes_also_count(engine: str, body: str) -> None:
+    schema = "pg_temp" if engine == POSTGRES else "main"
+    tables = {k: v.format(s=schema) for k, v in QUALIFIED.items()}
+    sql = UPPER.rstrip() + f", u AS ({body}) SELECT SUM(x) FROM e"
+    old = sql.replace("e AS a", f"{schema}.e AS a").replace("f AS b", f"{schema}.f AS b")
+    old = old.replace("f AS c", f"{schema}.f AS c").replace("FROM e", f"FROM {schema}.e AS e")
+    assert compare.render(compare.bind(sql, tables), engine) == compare.render(
+        sqlglot.parse_one(old), engine
+    )
+    if body == HIDDEN_FUNCTION:
+        sql = PHYSICAL.rstrip() + f", u AS ({body}) SELECT SUM(x) FROM jobs"
+        old = sql.replace("FROM jobs", "FROM e AS jobs")
+        assert compare.render(compare.bind(sql, OTHER_IDS), engine) == compare.render(
+            sqlglot.parse_one(old), engine
+        )
+
+
+@pytest.mark.parametrize("count", [100, 1100])
+@pytest.mark.parametrize("engine", [ON_POSTGRES])
+def test_long_unions_keep_every_row(engine: str, count: int) -> None:
+    upper = UPPER + " UNION ALL ".join(["SELECT e.x FROM e"] * count)
+    physical = PHYSICAL + " UNION ALL ".join(["SELECT jobs.x FROM jobs"] * count)
+    assert _read(engine, upper, QUALIFIED) == [(7,)] * count
+    assert _read(engine, physical, OTHER_IDS) == [(1,)] * count + [(2,)] * count + [(3,)] * count
+
+
+@pytest.mark.parametrize("engine", [DUCKDB, ON_POSTGRES])
+def test_a_named_function_can_read_a_source_to_its_left(engine: str) -> None:
+    sql = UPPER + (
+        "SELECT SUM(e.x) FROM e CROSS JOIN generate_series(1, e.x) "
+        "WHERE generate_series.generate_series = 1"
+    )
+    assert _read(engine, sql, QUALIFIED) == [(7,)]
+
+
+@pytest.mark.parametrize("engine", [DUCKDB, ON_POSTGRES])
+def test_an_inner_ordering_precedes_the_derived_table_alias(engine: str) -> None:
+    sql = UPPER + "SELECT SUM(a.x) FROM ((SELECT e.x FROM e) ORDER BY e.x LIMIT 1) AS a"
+    assert _read(engine, sql, QUALIFIED) == [(7,)]

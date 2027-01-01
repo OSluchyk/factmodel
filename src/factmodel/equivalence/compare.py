@@ -164,39 +164,93 @@ def _has_source(column: exp.Column, sources: _Sources) -> bool:
     return len(choices) == 1
 
 
-def _clear_expression(node: exp.Expr, sources: _Sources) -> bool:
-    """Walk even a long chain of scalar expressions without recursing into each one."""
-    for part in node.walk(prune=lambda item: isinstance(item, exp.Query)):
+def _clear_expression(node: exp.Expr, sources: _Sources, sql: str) -> bool:
+    """Walk scalar expressions and set operations iteratively. Each SELECT opens
+    its own scope. Nothing from an arm is visible in the set's ORDER BY."""
+
+    def opens_scope(item: exp.Expr) -> bool:
+        return isinstance(item, exp.Select | exp.Subquery)
+
+    for part in node.walk(prune=opens_scope):
         if isinstance(part, exp.Column) and not _has_source(part, sources):
             return False
-        if isinstance(part, exp.Query) and _sources(part, sources) is None:
+        if opens_scope(part) and _sources(part, sources, sql) is None:
             return False
     return True
 
 
-def _sources(node: exp.Expr, outer: _Sources) -> _Sources | None:
-    """Read sources in order. None means a conflicting alias or unclear qualifier.
-    Parentheses group joins. An alias on the group hides all the names inside it."""
-    local: _Sources = {}
-    if isinstance(node, exp.Subquery | exp.SetOperation):
-        # A set operation can order by the qualified output of either arm.
-        arms = [node.this] if isinstance(node, exp.Subquery) else [node.this, node.expression]
-        for arm in arms:
-            found = _sources(arm, outer)
-            if found is None:
-                return None
-            # A derived SELECT hides its inputs even when it has no alias.
-            if not isinstance(node, exp.Subquery) or not isinstance(
-                arm, exp.Select | exp.SetOperation
-            ):
-                local.update(found)
-    if isinstance(node, exp.Table) or isinstance(node.args.get("alias"), exp.TableAlias):
-        local = {node.alias_or_name: [node]}
+def _function_name(call: exp.Expr, sql: str) -> str | None:
+    """A named table function exposes the spelling of the call, even when
+    parsing it turned the function name into a built-in expression."""
+    if isinstance(call, exp.Anonymous):
+        return call.name
+    if isinstance(call, exp.Unnest):
+        return "unnest"
+    if isinstance(call, exp.Func) and "start" in call.meta and "end" in call.meta:
+        return sql[call.meta["start"] : call.meta["end"] + 1]
+    return None
 
+
+def _sources(
+    node: exp.Expr, outer: _Sources, sql: str, left: _Sources | None = None
+) -> _Sources | None:
+    """Read FROM and JOIN in order. A derived SELECT cannot see siblings.
+    Only lateral reads and table function arguments see the sources to the left."""
+    local: _Sources = {}
+    child: exp.Expr
+    if isinstance(node, exp.SetOperation):
+        return {} if _clear_expression(node, outer, sql) else None
+    grouped_query = False
+    if isinstance(node, exp.Subquery):
+        inner = node.this
+        while (
+            isinstance(inner, exp.Subquery)
+            and not inner.args.get("joins")
+            and not inner.args.get("alias")
+        ):
+            inner = inner.this
+        grouped_query = isinstance(inner, exp.Select | exp.SetOperation)
+        inside = _sources(node.this, outer, sql, None if grouped_query else left)
+        if inside is None:
+            return None
+        # Grouping does not hide the SELECT from its own ORDER BY.
+        for child in node.iter_expressions():
+            if child.arg_key not in ("this", "alias", "joins"):
+                visible = outer if child.arg_key == "with_" else outer | inside
+                if not _clear_expression(child, visible, sql):
+                    return None
+        local = inside
+    elif not isinstance(node, exp.Select):
+        visible = outer
+        call = node.this if isinstance(node, exp.Table | exp.Lateral) else node
+        if isinstance(node, exp.Lateral | exp.Unnest) or isinstance(call, exp.Func):
+            visible = outer | (left or {})
+        for child in node.iter_expressions():
+            if child.arg_key != "joins" and not _clear_expression(child, visible, sql):
+                return None
+        name = (
+            node.name
+            if isinstance(node, exp.Table) and isinstance(call, exp.Identifier)
+            else _function_name(call, sql)
+        )
+        if name is not None:
+            local = {name: [node]}
+
+    if isinstance(node.args.get("alias"), exp.TableAlias):
+        local = {node.alias: [node]}
+    elif grouped_query and left is not None:
+        # An unaliased derived query has no name to introduce into its parent.
+        local = {}
+
+    # A comma starts a new join. Its ON cannot name an earlier comma item.
+    preceding: set[str] = set()
     for part in node.iter_expressions():
         if not isinstance(part, exp.From | exp.Join):
             continue
-        added = _sources(part.this, outer | local)
+        if isinstance(part, exp.Join) and part.args.keys() == {"this"}:
+            preceding = set(local)
+        earlier = local if isinstance(node, exp.Select) else (left or {}) | local
+        added = _sources(part.this, outer, sql, earlier)
         if added is None:
             return None
         for name, entries in added.items():
@@ -205,26 +259,21 @@ def _sources(node: exp.Expr, outer: _Sources) -> _Sources | None:
                 return None
             same.extend(entries)
         condition = part.args.get("on")
-        if condition is not None and not _clear_expression(condition, outer | local):
-            return None
+        if condition is not None:
+            operands = {name: entries for name, entries in local.items() if name not in preceding}
+            if not _clear_expression(condition, outer | operands, sql):
+                return None
 
-    for child in node.iter_expressions():
-        if isinstance(child, exp.From | exp.Join):
-            continue
-        if isinstance(node, exp.Subquery | exp.SetOperation) and child.arg_key in (
-            "this",
-            "expression",
-        ):
-            continue
-        # WITH bodies cannot see the FROM of their own SELECT. A table function
-        # or lateral subquery can see earlier sources but not its own alias.
-        before = child.arg_key == "with_" or not isinstance(node, exp.Query)
-        if not _clear_expression(child, outer if before else outer | local):
-            return None
+    if isinstance(node, exp.Select):
+        for child in node.iter_expressions():
+            if not isinstance(child, exp.From | exp.Join):
+                visible = outer if child.arg_key == "with_" else outer | local
+                if not _clear_expression(child, visible, sql):
+                    return None
     return local
 
 
-def _separate_ctes(tree: exp.Expr, tables: Mapping[str, str]) -> exp.Expr:
+def _separate_ctes(tree: exp.Expr, tables: Mapping[str, str], sql: str) -> exp.Expr:
     """Give a CTE a private name if a physical table could hide it or its reads
     differ in case. Decide visibility before substituting any physical names.
     Try the spelling of the reads on a copy so any ambiguity keeps the whole
@@ -239,7 +288,11 @@ def _separate_ctes(tree: exp.Expr, tables: Mapping[str, str]) -> exp.Expr:
     if len(ctes) != len(definitions) or len(entities) != len(tables):
         return tree
 
-    reads = [table for table in trial.find_all(exp.Table) if table.args.get("db") is None]
+    reads = [
+        table
+        for table in trial.find_all(exp.Table)
+        if table.args.get("db") is None and isinstance(table.this, exp.Identifier)
+    ]
     physical = {tables[t.name] for t in reads if t.name in tables and "." not in tables[t.name]}
     collisions = ctes.keys() & {name.translate(_LOWER) for name in physical}
     spellings = {t.name.translate(_LOWER): t.name for t in reads}
@@ -260,7 +313,7 @@ def _separate_ctes(tree: exp.Expr, tables: Mapping[str, str]) -> exp.Expr:
     for key in changed:
         ctes[key].args["alias"].set("this", exp.to_identifier(spellings[key]))
     # A second spelling among reads or their qualifiers still trips _two_cases.
-    if _columns_depend(trial, tables) or _sources(trial, {}) is None:
+    if _columns_depend(trial, tables) or _sources(trial, {}, sql) is None:
         return tree
 
     visible: list[exp.Table] = []
@@ -298,7 +351,9 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     occurrences in a statement with one of ``_WRITES``, and in a query with an undecided name
     (``_means_a_cte``, ``_two_ctes``, ``_near_ctes``,
     ``_columns_depend``)."""
-    tree = _separate_ctes(sqlglot.parse_one(uncommented(sql)), tables)
+    sql = uncommented(sql)
+    original = sqlglot.parse_one(sql)
+    tree = _separate_ctes(original, tables, sql)
     named = [
         table
         for table in tree.find_all(exp.Table)
@@ -323,7 +378,7 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
             table.set("db", exp.to_identifier(parts[-2]))
         if len(parts) > 2:
             table.set("catalog", exp.to_identifier(parts[-3]))
-        if not table.alias:
+        if table.args.get("alias") is None or (tree is original and not table.alias):
             # columns stay qualified by the entity id the consumer wrote
             table.set("alias", exp.TableAlias(this=exp.to_identifier(entity)))
     return tree

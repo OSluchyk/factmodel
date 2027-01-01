@@ -791,6 +791,22 @@ def test_a_list_beside_a_choice_or_not_plain_stays_unverified(tmp_path: Path, qu
     assert _traced(_model(tmp_path), query) == ((), (OTHERWISE,))
 
 
+def test_a_plain_list_beside_a_rule_that_holds_a_query_is_read_as_before(tmp_path: Path) -> None:
+    """The rule of another entity of the layer is enough: the layer is read as before."""
+    model = load_model(_model(tmp_path))
+    layer = model.layers["visits"]
+    rule = "valid_from = (SELECT MAX(valid_from) FROM clinic)"
+    entities = [
+        e.model_copy(update={"current_row_rule": rule}) if e.entity == "clinic" else e
+        for e in layer.entities
+    ]
+    assert rule in {e.current_row_rule for e in entities}
+    found = tracing.trace(
+        f"{THERE})".format(DATE), layer.model_copy(update={"entities": entities}), model
+    )
+    assert (found.unpicked, found.unverified) == ((), (OTHERWISE,))
+
+
 # --- the run and the gate -------------------------------------------------------------------------
 
 SAID = {

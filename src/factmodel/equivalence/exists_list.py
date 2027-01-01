@@ -20,7 +20,7 @@ BOUNDS = ("limit", "offset")
 
 def without_lists(tree: exp.Expr, layer: Layer) -> exp.Expr | None:
     """A copy of ``tree`` with ``1`` as the list of each plain query directly under an ``EXISTS``.
-    None when it has none, and when a current-row rule of the layer holds a query or cannot be
+    None when it has none, and when a current-row rule of the layer holds a SELECT or cannot be
     read: the trace compares the queries of such a rule with those of a reference, their lists
     included."""
     if not any(_asks_plain(found) for found in tree.find_all(exp.Exists)):
@@ -35,7 +35,7 @@ def without_lists(tree: exp.Expr, layer: Layer) -> exp.Expr | None:
 
 
 def _may_hold_a_query(rule: str | None) -> bool:
-    """Whether a rule holds a query, or cannot be read."""
+    """Whether a rule holds a SELECT, or cannot be read."""
     if rule is None:
         return False
     try:
@@ -62,8 +62,8 @@ def _plain(query: object) -> bool:
 
 
 def _only(node: exp.Expr, *names: str) -> bool:
-    """Whether no part of a node is set but those of ``names``. The parser gives None for a part
-    that is not written, and an empty list for one with nothing in it, as in ``* EXCLUDE ()``."""
+    """Whether no part of a node is set but those of ``names``. A part that is not written is
+    None. An empty list is a part with nothing in it, as in ``* EXCLUDE ()``."""
     return all(name in names or value is None for name, value in node.args.items())
 
 
@@ -73,8 +73,13 @@ def _star(node: object) -> bool:
 
 
 def _column(item: exp.Expr) -> bool:
-    return isinstance(item, exp.Column) and (
-        isinstance(item.this, exp.Identifier) or _star(item.this)
+    """A column or a star, bare or after the names of its table. The parser also puts a star or an
+    expression that stands before the last point there, as in ``p.* EXCLUDE (sk).valid_to``."""
+    if not isinstance(item, exp.Column):
+        return False
+    before = [value for name, value in item.args.items() if name != "this" and value is not None]
+    return (isinstance(item.this, exp.Identifier) or _star(item.this)) and all(
+        isinstance(part, exp.Identifier) for part in before
     )
 
 
@@ -84,7 +89,8 @@ def _whole(bound: exp.Expr | None) -> bool:
         return True
     parts = ["expression"]
     if "this" not in bound.args and bound.args.get("expressions") == []:
-        # the parser makes this OFFSET itself, out of LIMIT 2, 1, and gives it an empty BY
+        # the parser makes this OFFSET itself, out of LIMIT 2, 1, and gives it an empty BY,
+        # also where LIMIT 2, 1 BY is written: the two are one tree
         parts.append("expressions")
     number = bound.args.get("expression")
     return (

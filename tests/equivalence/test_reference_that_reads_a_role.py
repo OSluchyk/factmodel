@@ -2092,6 +2092,7 @@ GIVEN_OUT = {
     "LIMIT 0": (f"{MOVED} LIMIT 0)", TO),
     "LIMIT with two numbers": (f"{MOVED} LIMIT 0, 1)", TO),
     "LIMIT with two numbers, from the second": (f"{MOVED} LIMIT 1, 1)", TO),
+    "two numbers and an unfinished BY, one tree": (f"{MOVED} LIMIT 0, 1 BY)", TO),
     "OFFSET alone": (f"{MOVED} OFFSET 1)", TO),
     "I9 quoted": (f"{MOVED})", '"current_person"."valid_to"'),
     "in full": (f"{MOVED})", "main.current_person.valid_to"),
@@ -2220,6 +2221,24 @@ NOT_PLAIN = {
         f"K22 an empty BY after {bound}": f"{H}{THERE} {bound} BY)".format(TO)
         for bound in ("LIMIT 1", "OFFSET 1", "LIMIT 1 OFFSET 2")
     },
+    **{
+        f"a part before the last point: {item}": f"{H}{THERE})".format(f"current_person.{item}")
+        for item in (
+            "* EXCLUDE (valid_to).sk",
+            "* REPLACE (valid_to AS valid_to).valid_to",
+            f"(MAX({TO})).x",
+            f"(SELECT {TO}).x",
+        )
+    },
+    **{
+        f"{clause} with no field of the rule": f"{H}{THERE} {clause})".format(TO)
+        for clause in (
+            *("GROUP BY 1", "QUALIFY 1 = 1", "WINDOW w AS (ORDER BY 1)"),
+            *("SORT BY 1", "CLUSTER BY 1", "DISTRIBUTE BY 1"),
+        )
+    },
+    "AS STRUCT": f"{H}{THERE})".format(f"AS STRUCT {TO}"),
+    "INTO": f"{H}{THERE})".format(f"{TO} INTO kept"),
     "K22 BY after two numbers": f"{H}{THERE} LIMIT 0, 1 BY current_person.sk)".format(TO),
     "K22 a LIMIT that is worked out": f"{H}{THERE} LIMIT 1 + 0)".format(TO),
     "K22 a LIMIT in brackets": f"{H}{THERE} LIMIT (1))".format(TO),
@@ -2297,6 +2316,15 @@ def test_a_plain_list_still_uses_its_fields(read: tuple[Layer, Model]) -> None:
     query, with_one = WITH_ONE["I3 the field"]
     assert "current_person.valid_to" in tracing.trace(query, *read).fields
     assert "current_person.valid_to" not in tracing.trace(with_one, *read).fields
+    may_drop = (
+        f"SELECT COUNT(*) FROM clinic WHERE EXISTS (SELECT {{}} FROM visit JOIN {CUR} "
+        f"ON {SAME_AS_VISIT} AND {OPEN} WHERE visit.clinic_id = clinic.clinic_id)"
+    )
+    listed, with_1 = (
+        tracing.trace(may_drop.format(x), *read) for x in ("current_person.state", "1")
+    )
+    assert (listed.concepts, listed.dropped) == (("state-now",), ())
+    assert (with_1.concepts, len(with_1.dropped)) == ((), 1)
     unknown = WITH_ONE["G1 a column that is not declared"]
     assert [tracing.trace(q, *read).unresolved for q in unknown] == [2, 0]
 

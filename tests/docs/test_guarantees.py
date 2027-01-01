@@ -541,7 +541,7 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         "reference reads an entity listed more than once under a name that is none of its roles, "
         "or a role, or an entity with no role, by a current-row rule and with no condition on a "
         "field of that rule, unless an `EXISTS` gives that field out and its query is not a "
-        "plain one, or a current-row rule of the layer holds a query or cannot be read (D-088).",
+        "plain one, or a current-row rule of the layer holds a `SELECT` or cannot be read (D-088).",
         "layers",
     ): (
         "unknown_role missing_current_rule",
@@ -996,9 +996,9 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "`EXISTS` gives out a field of the rule and its query is not a plain one (D-088), such as "
         "one with an alias, an expression or `DISTINCT` in its list, or with a `GROUP BY`, a "
         "`HAVING`, an `ORDER BY` or a set operation, and in any form where a current-row rule of "
-        "the layer holds a query or cannot be read. That counts as a condition on it. A condition "
-        "with the text of the rule can pass with no line where its subquery names a CTE written "
-        "later in the same `WITH`. No stage reads the consumer's own SQL.",
+        "the layer holds a `SELECT` or cannot be read. That counts as a condition on it. A "
+        "condition with the text of the rule can pass with no line where its subquery names a CTE "
+        "written later in the same `WITH`. No stage reads the consumer's own SQL.",
         "Write the rule in each reference as the layer writes it. Read `fact status`, which "
         "lists the unverified references of each layer. In the corpus, ask a question whose "
         "answer changes when a closed version is read.",

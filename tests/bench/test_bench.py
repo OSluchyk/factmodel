@@ -185,7 +185,7 @@ def test_a_comment_allows_no_second_statement_or_write(
     rows = fetch(url, "SELECT * FROM Invoice")
     assert rows
     calls = []
-    monkeypatch.setattr(harness, "_fetch", lambda url, sql: calls.append(sql))
+    monkeypatch.setattr(harness, "_fetch", lambda url, sql, **kwargs: calls.append(sql))
     for sql in (
         "SELECT 1; -- c\nDELETE FROM Invoice",
         "SELECT 1; /* c */ DELETE FROM Invoice",
@@ -257,30 +257,43 @@ def test_a_comment_after_fetch_with_an_alias_named_begin(tmp_path: Path) -> None
         assert bench.judge(sql + tail, [(1,)], url, "duckdb") == "pass"
 
 
-def test_a_comment_does_not_let_a_duckdb_call_change_state(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_duckdb_checks_writes_behind_a_name_when_a_comment_is_removed(tmp_path: Path) -> None:
     path = tmp_path / "sequence.duckdb"
+    conditional = "SELECT CASE WHEN FALSE THEN nextval('seq') ELSE 1 END"
     with duckdb.connect(str(path)) as conn:
         conn.execute("CREATE SEQUENCE seq")
+        conn.execute("CREATE VIEW line_numbers AS SELECT nextval('seq') AS n")
+        conn.execute("CREATE SCHEMA util")
+        conn.execute("CREATE MACRO util.nextval(i) AS i + 1")
+        # DuckDB requires write permission even for an unreachable sequence call.
+        conn.execute("BEGIN TRANSACTION READ ONLY")
+        with pytest.raises(duckdb.TransactionException, match="read-only"):
+            conn.execute(conditional)
+        conn.execute("ROLLBACK")
     url = f"duckdb:///{path}"
-    fetch = harness._fetch
-    calls = []
-    monkeypatch.setattr(harness, "_fetch", lambda url, sql: calls.append(sql))
-    for sql in (
-        "SELECT nextval('seq'); -- note",
-        """SELECT main."NeXtVaL"('seq'); /* note */""",
-        "WITH q AS (SELECT setval('seq', 9)) SELECT * FROM q; -- note",
-        "SELECT setseed(0.5); -- note",
-        "SELECT write_log('message'); -- note",
-    ):
-        assert not bench.reads_only(sql, "duckdb")
-        assert bench.judge(sql, [(1,)], url, "duckdb") == "error"
-    assert not calls
     state = "SELECT last_value FROM duckdb_sequences() WHERE sequence_name='seq'"
-    assert fetch(url, state) == [(None,)]
-    assert bench.reads_only("SELECT 1 AS nextval, 'setval()'; -- note", "duckdb")
-    assert bench.reads_only("SELECT currval('seq'); -- note", "duckdb")
+    # Keep the file open so a change to the sequence stays visible between queries.
+    engine = harness.engine_of(url)
+    try:
+        with engine.connect():
+            for sql in (
+                conditional + "; -- note",
+                "SELECT nextval('seq'); -- note",
+                """SELECT main."NeXtVaL"('seq'); /* note */""",
+                "WITH q AS (SELECT setval('seq', 9)) SELECT * FROM q; -- note",
+                "SELECT * FROM line_numbers; -- note",
+                "SELECT * FROM query('SELECT nextval(''seq'')'); -- note",
+            ):
+                assert bench.judge(sql, [(1,)], url, "duckdb") == "error"
+                assert harness._fetch(url, state) == [(None,)]
+            for sql in (
+                "SELECT util.nextval(0) -- note",
+                "SELECT CASE WHEN FALSE THEN util.nextval(2) ELSE 1 END; -- note",
+            ):
+                assert bench.reads_only(sql, "duckdb")
+                assert bench.judge(sql, [(1,)], url, "duckdb") == "pass"
+    finally:
+        engine.dispose()
 
 
 def test_the_bench_keeps_the_original_reading_on_other_engines() -> None:

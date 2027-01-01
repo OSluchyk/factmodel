@@ -456,7 +456,9 @@ def _compile(fn: Compile, item: CorpusItem, layer: Layer) -> str | None:
     return sql if isinstance(sql, str) and sql.strip() else None
 
 
-def _ask(url: str, sql: str) -> tuple[list[tuple[Any, ...]] | None, str | None]:
+def _ask(
+    url: str, sql: str, *, duckdb_read_only: bool = False
+) -> tuple[list[tuple[Any, ...]] | None, str | None]:
     """The rows of a query, or None and the cause of the failure (``causes.cause``)."""
     try:
         from sqlalchemy import text
@@ -466,6 +468,11 @@ def _ask(url: str, sql: str) -> tuple[list[tuple[Any, ...]] | None, str | None]:
         return None, causes.cause(error)
     try:
         with engine.connect() as conn:
+            if duckdb_read_only:
+                # The DuckDB driver starts a transaction on the first call. Replace
+                # that empty transaction before sending the answer to the engine.
+                conn.exec_driver_sql("ROLLBACK")
+                conn.exec_driver_sql("BEGIN TRANSACTION READ ONLY")
             return [tuple(row) for row in conn.execute(text(sql)).fetchall()], None
     except Exception as error:  # the error text may quote data; never keep it
         return None, causes.cause(error)
@@ -473,8 +480,8 @@ def _ask(url: str, sql: str) -> tuple[list[tuple[Any, ...]] | None, str | None]:
         engine.dispose()
 
 
-def _fetch(url: str, sql: str) -> list[tuple[Any, ...]] | None:
-    return _ask(url, sql)[0]
+def _fetch(url: str, sql: str, *, duckdb_read_only: bool = False) -> list[tuple[Any, ...]] | None:
+    return _ask(url, sql, duckdb_read_only=duckdb_read_only)[0]
 
 
 def run(

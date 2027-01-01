@@ -162,13 +162,12 @@ def prompt(context: str, question: str, reference: str, dialect: str) -> str:
 
 
 def reads_only(sql: str, dialect: str) -> bool:
-    """Whether the text is one query that changes nothing: the only SQL the bench runs."""
+    """Whether the text parses as one query with no statement that writes."""
     return _read_query(sql, dialect) is not None
 
 
 def _read_query(sql: str, dialect: str) -> str | None:
     """Check the text we run. SQLAlchemy can read a parameter name even in a comment."""
-    original = sql
     try:
         if dialect in ("sqlite", "duckdb"):
             sql = uncommented(sql, dialect=dialect)
@@ -178,15 +177,7 @@ def _read_query(sql: str, dialect: str) -> str | None:
     if len(trees) != 1 or not isinstance(trees[0], exp.Query):
         return None
     changes = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Drop, exp.Command)
-    if any(trees[0].find_all(*changes)):
-        return None
-    if dialect == "duckdb" and sql != original:
-        # Removing a comment must not admit a SELECT that advances a sequence, sets
-        # the random seed or writes to the log. A column or a string is no call.
-        writes = {"nextval", "setval", "setseed", "write_log"}
-        if any(call.name.lower() in writes for call in trees[0].find_all(exp.Anonymous)):
-            return None
-    return sql
+    return None if any(trees[0].find_all(*changes)) else sql
 
 
 def consumer_source(root: Path, s: harness.Setup, dialect: str) -> Source:
@@ -334,7 +325,9 @@ def judge(sql: str | None, reference: list[tuple[Any, ...]], url: str, dialect: 
     engine refuses)."""
     if sql is None or (query := _read_query(sql, dialect)) is None:
         return "error"
-    rows = harness._fetch(url, query)
+    # A DuckDB SELECT can advance a sequence through a view. The text alone cannot
+    # tell us that. Let the engine prevent writes when we remove comments.
+    rows = harness._fetch(url, query, duckdb_read_only=dialect == "duckdb" and query != sql)
     if rows is None:
         return "error"
     return "pass" if compare.same_rows(rows, reference) else "fail"

@@ -171,15 +171,15 @@ Other sources can be added with an adapter: see [adapter packaging](https://oslu
 
 Three example models are in the repository:
 
-- [Chinook](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/chinook): the music store of the demo, on SQLite and PostgreSQL.
-- [QCEW](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/qcew): jobs and wages in Delaware and Maryland, published by BLS, on DuckDB.
-- [TPC-H](https://github.com/OSluchyk/factmodel/tree/v0.9.0/examples/tpch): customers, orders and suppliers of the TPC-H benchmark, on DuckDB.
+- [Chinook](https://github.com/OSluchyk/factmodel/tree/v0.10.0/examples/chinook): the music store of the demo, on SQLite and PostgreSQL.
+- [QCEW](https://github.com/OSluchyk/factmodel/tree/v0.10.0/examples/qcew): jobs and wages in Delaware and Maryland, published by BLS, on DuckDB.
+- [TPC-H](https://github.com/OSluchyk/factmodel/tree/v0.10.0/examples/tpch): customers, orders and suppliers of the TPC-H benchmark, on DuckDB.
 
 ## Documentation
 
 - Site: <https://osluchyk.github.io/factmodel/>, with the [CLI reference](https://osluchyk.github.io/factmodel/reference/cli/), the [schema reference](https://osluchyk.github.io/factmodel/reference/schemas/) and one page per [agent skill](https://osluchyk.github.io/factmodel/skills/).
 - [Specification](https://osluchyk.github.io/factmodel/spec/SPEC/), [vocabulary](https://osluchyk.github.io/factmodel/spec/VOCABULARY/), [versioning](https://osluchyk.github.io/factmodel/spec/VERSIONING/), [roadmap](https://osluchyk.github.io/factmodel/spec/ROADMAP/) and [decision records](https://osluchyk.github.io/factmodel/decisions/).
-- What changed in each release: [CHANGELOG.md](https://github.com/OSluchyk/factmodel/blob/v0.9.0/CHANGELOG.md).
+- What changed in each release: [CHANGELOG.md](https://github.com/OSluchyk/factmodel/blob/v0.10.0/CHANGELOG.md).
 
 ## Development
 
@@ -194,8 +194,8 @@ docker compose up -d --wait
 FACT_PG_DSN=postgresql://postgres@localhost:55432/postgres uv run pytest -q
 ```
 
-Without `FACT_PG_DSN`, the PostgreSQL tests are skipped. See [CONTRIBUTING.md](https://github.com/OSluchyk/factmodel/blob/v0.9.0/CONTRIBUTING.md).
+Without `FACT_PG_DSN`, the PostgreSQL tests are skipped. See [CONTRIBUTING.md](https://github.com/OSluchyk/factmodel/blob/v0.10.0/CONTRIBUTING.md).
 
 ## License
 
-Apache License 2.0. See [LICENSE](https://github.com/OSluchyk/factmodel/blob/v0.9.0/LICENSE) and [NOTICE](https://github.com/OSluchyk/factmodel/blob/v0.9.0/NOTICE).
+Apache License 2.0. See [LICENSE](https://github.com/OSluchyk/factmodel/blob/v0.10.0/LICENSE) and [NOTICE](https://github.com/OSluchyk/factmodel/blob/v0.10.0/NOTICE).

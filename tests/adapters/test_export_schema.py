@@ -13,7 +13,8 @@ from factmodel.cli import app
 from factmodel.model.types import Source
 from tests.adapters.helpers import source
 
-GENERIC = ["databricks", "snowflake", "generic", "duckdb", "mssql"]
+# mssql, snowflake and trino, which have queries of their own, are in test_export_missing_views.py
+GENERIC = ["databricks", "generic", "duckdb"]
 PREFIX = {**dict.fromkeys(GENERIC, "INFORMATION_SCHEMA."), "postgres": "information_schema."}
 VIEWS = [
     "TABLES",

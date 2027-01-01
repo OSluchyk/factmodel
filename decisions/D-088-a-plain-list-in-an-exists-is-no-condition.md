@@ -28,7 +28,7 @@ Two ways were looked at:
    3. Beside the list it has only a `FROM`, joins, a `WHERE`, and a `LIMIT` or an `OFFSET` that is a whole number written in digits. Any other part makes it not plain: `DISTINCT`, `GROUP BY`, `HAVING`, `ORDER BY`, `WINDOW`, `QUALIFY`, a `WITH` of its own, `FETCH`, a hint, and every part that is not named here.
 
    What stands inside its `FROM` or its `WHERE` does not matter.
-2. **Judged as with 1.** What the trace says of a current-row rule, of a role or of an entity with no role, and of a join that picks rows is what it says of the same reference with `1` as the list of each plain query, at any depth. So a reference that is an `error` with `1` is one with the list too, one with the rule beside the list passes as before, and a table that may be another one stays unverified (D-075, item 5).
+2. **Judged as with 1.** What the trace says of a current-row rule, of a role or of an entity with no role, and of a join that picks rows is what it says of the same reference with `1` as the list of each plain query, at any depth. So a reference that with `1` is an `error` for a rule or a picking join it misses is one with the list too. One with the rule beside the list passes as before. For an entity with no role, a table that may be another one stays unverified (D-075, item 5).
 3. **Nothing else changes.** The list still uses its fields: the coverage of a layer, its concepts and measures, and the check of a join that may drop rows read the reference as written.
 4. **A layer one of whose current-row rules holds a query, or cannot be read, is judged as before.** The trace compares the query of such a rule with those of the reference, their lists included. With `1` the text would be another one.
 

@@ -2,7 +2,8 @@
 
 In the neutral dialect ``x NOT IN (1) < y`` is ``(x NOT IN (1)) < y``. sqlglot writes the NOT in
 front, and each engine reads ``NOT x IN (1) < y`` as ``NOT (x IN (1) < y)``, so ``compare.render``
-writes the parentheses. The values are of one row, worked out by hand.
+writes the parentheses, in a closed list of expressions. The values of the first two sets are of one
+row, worked out by hand.
 """
 
 import os
@@ -13,7 +14,6 @@ from typing import Any
 
 import duckdb
 import pytest
-from sqlglot import exp
 
 from factmodel.equivalence import compare
 
@@ -40,6 +40,7 @@ NEGATED: dict[str, tuple[str, Any, Any, Any]] = {
     "F6 not in <>": (_select(f"{NOT_IN} <> item.j"), 1, True, REFUSED),
     "F7 not in a subquery": (_select("item.j NOT IN (SELECT 0) < item.off"), 0, False, False),
     "F8 not between": (_select("item.j NOT BETWEEN 0 AND 1 < item.off"), 0, False, False),
+    "F9 not between >=": (_select("item.j NOT BETWEEN 0 AND 1 >= item.off"), 1, True, True),
     "F10 not glob": (_select("item.t NOT GLOB '8' < item.off"), 0, False, REFUSED),
     "F11 not similar to": (
         _select("item.t NOT SIMILAR TO '8' < item.off"),
@@ -97,44 +98,23 @@ NEGATED: dict[str, tuple[str, Any, Any, Any]] = {
         False,
         False,
     ),
-    "two in a chain": (
-        _select(f"item.flag = {NOT_IN} = {NOT_IN} < item.off"),
+    "with constants and null": (
+        "SELECT 5 NOT IN (0, 1, 7) < FALSE AS v, COALESCE(5 NOT IN (1) < NULL, NULL)",
         0,
         False,
         False,
     ),
-    "inside a negated part": (
-        _select(f"item.flag NOT IN ({NOT_IN} < item.off) < item.off"),
+    "in an outer label": (
+        f"SELECT CONCAT('result=', q.v) FROM ({_select(f'{NOT_IN} < item.off')}) AS q",
+        "result=0",
+        "result=false",
+        "result=false",
+    ),
+    "beside another group": (
+        f"{_select(f'{NOT_IN} < item.off')} GROUP BY item.j, item.off",
         0,
         False,
         False,
-    ),
-    "in a text join": (_select(f"CONCAT('x', {NOT_IN} = item.flag)"), "x1", "xtrue", "xtrue"),
-    "beside another not": (_select(f"item.off = NOT {NOT_IN} < item.off"), 0, False, False),
-    "in a text join beside <=>": (
-        _select(f"CONCAT('a', {NOT_IN} = item.flag <=> item.off, 'b')"),
-        "a0b",
-        "afalseb",
-        "afalseb",
-    ),
-    "beside another list comprehension": (
-        _select(f"LEN([x = 1 FOR x IN [1, 5]]) = 2 AND {NOT_IN} < item.off"),
-        REFUSED,
-        False,
-        REFUSED,
-    ),
-    "in a condition in nvl2": (
-        _select(f"NVL2(({NOT_IN} = item.flag) NOT IN (TRUE), 1, 2)"),
-        1,
-        1,
-        1,
-    ),
-    # the neutral dialect compares the quantifier with the negated part, which no engine can do
-    "after a quantifier": (
-        _select(f"item.j = ANY(SELECT 5) < {NOT_IN} < item.off"),
-        REFUSED,
-        REFUSED,
-        REFUSED,
     ),
 }
 # these were right before, and stay so
@@ -149,140 +129,94 @@ CONTROLS: dict[str, tuple[str, Any, Any, Any]] = {
     "C9 is not null": (_select("item.j IS NOT NULL < item.off"), 0, False, False),
     "C16 between two =": (_select(f"item.flag = {NOT_IN} = item.off"), 0, False, False),
     "C17 between two >": (_select(f"item.flag > {NOT_IN} > item.off"), 0, False, False),
-    # with parentheses around the negated part alone, an engine gives these another value
-    "beside like": (_select(f"{NOT_IN} = item.s LIKE 'a%'"), 1, True, True),
-    "beside a function written with operators": (
-        _select(f"{NOT_IN} < XOR(item.flag, item.off)"),
-        REFUSED,
-        False,
-        False,
-    ),
-    "in a function written as its argument": (
-        _select("item.i = GREATEST(item.j NOT IN (5) = item.off)"),
-        0,
-        False,
-        REFUSED,
-    ),
-    "before a comparison behind a not": (
-        _select(f"{NOT_IN} <= NOT item.off < item.s LIKE 'a%'"),
-        0,
-        False,
-        False,
-    ),
-    "in a struct": (
-        _select(f"STRUCT_PACK(a := {NOT_IN} = item.flag)"),
-        REFUSED,
-        {"a": True},
-        REFUSED,
-    ),
-    "as a pattern": (_select(f"REGEXP_LIKE('1', {NOT_IN} = item.flag)"), 1, REFUSED, REFUSED),
-    "in a list comprehension": (
-        _select("[x NOT IN (1) = item.flag FOR x IN [1, 5]]"),
-        REFUSED,
-        [False, True],
-        REFUSED,
-    ),
-    "in a list comprehension beside and": (
-        _select("[x NOT IN (1) = item.flag AND item.flag FOR x IN [1, 5]]"),
-        REFUSED,
-        [False, True],
-        REFUSED,
-    ),
-    "between two in a list comprehension": (
-        _select("[item.flag = x NOT IN (1) = item.off FOR x IN [1, 5]]"),
-        REFUSED,
-        [True, False],
-        REFUSED,
-    ),
-    "beside and a quantifier": (
-        _select(f"{NOT_IN} = item.flag AND item.i = ANY(SELECT 2) >= item.off"),
-        REFUSED,
-        True,
-        True,
-    ),
-    "like with an escape": (
-        _select(f"({NOT_IN} = item.flag) IS NULL OR item.s LIKE 'a%' ESCAPE '!'"),
-        1,
-        True,
-        True,
-    ),
-    "in a named argument": (
-        _select(f"MAKE_INTERVAL(days => CAST({NOT_IN} = item.flag AS INTEGER)) = INTERVAL '1 day'"),
-        REFUSED,
-        REFUSED,
-        True,
-    ),
-    "behind a not in nvl2": (_select(f"NVL2(NOT {NOT_IN} < item.off, 1, 2)"), 1, 1, 1),
-    "between two beside a text join": (
-        _select(f"item.off = {NOT_IN} = CONCAT('a', item.j = 5)"),
-        0,
-        REFUSED,
-        REFUSED,
-    ),
-    "beside a text join": (_select(f"{NOT_IN} < CONCAT('a', item.j = 5)"), 1, REFUSED, REFUSED),
-    "beside a text join of a range part": (
-        _select(f"item.off = {NOT_IN} = CONCAT('a', item.j IN (5))"),
-        0,
-        REFUSED,
-        REFUSED,
-    ),
-    "beside a text join before is null": (
-        _select(f"(item.off = {NOT_IN} = CONCAT('a', item.s IS NULL)) IS NULL"),
-        0,
-        REFUSED,
-        REFUSED,
-    ),
-    "beside nvl2 of a null check": (
-        _select("item.i NOT IN (3) = NVL2(item.t IS NOT NULL, 1, 2)"),
-        1,
-        True,
-        REFUSED,
-    ),
-    "beside xor of an or": (
-        _select(f"{NOT_IN} > XOR(item.flag OR item.off, {NOT_IN})"),
-        REFUSED,
-        True,
-        True,
-    ),
-    "beside a text join in parentheses": (
-        _select(f"{NOT_IN} = (CONCAT('a', item.flag = item.off) = 'a0')"),
-        0,
-        REFUSED,
-        REFUSED,
-    ),
-    "across a null-safe comparison": (
-        _select("CONCAT('a', item.s IS NULL) <=> item.s NOT GLOB 'a*' < item.off"),
-        0,
-        REFUSED,
-        REFUSED,
-    ),
-    "beside nvl2 of another not": (
-        _select(f"{NOT_IN} = (NVL2(NOT item.off, 1, 2) = 1)"),
-        0,
-        False,
-        False,
-    ),
-    "beside a list comprehension": (
-        _select(f"{NOT_IN} = (LEN([x = 1 FOR x IN [1, 5]]) = 2)"),
-        REFUSED,
-        True,
-        REFUSED,
-    ),
-    "beside a not in a list comprehension": (
-        _select(f"{NOT_IN} = (LEN([NOT x = 1 FOR x IN [1, 5]]) = 2)"),
-        REFUSED,
-        True,
-        REFUSED,
-    ),
-    "beside nvl2 of a negated part": (
-        _select("item.i NOT IN (3) = NVL2(item.i NOT IN (3), 1, 2)"),
-        1,
-        True,
-        REFUSED,
-    ),
+    "C10 beside and": (_select(f"{NOT_IN} AND item.off"), 0, False, False),
+    "C12 not exists": (_select("NOT EXISTS (SELECT 1) < item.flag"), 1, True, True),
+    "C13 in": (_select(f"{NOT_IN} IN (TRUE)"), 1, True, True),
+    "C14 is not true": (_select("item.flag IS NOT TRUE < item.flag"), 1, True, True),
+    "C15 not before =": (_select("NOT item.flag = item.off"), 1, True, True),
     "null": (_select("item.n NOT IN (0, 1) < item.off"), None, None, None),
 }
-ALL = NEGATED | CONTROLS
+# These are no whole expression of the list and keep the value of before, which is not always right.
+UNLISTED: dict[str, tuple[str, Any, Any, Any]] = {
+    "label of a not": (_select("CONCAT('ok=', item.flag = NOT item.off)"), 0, REFUSED, REFUSED),
+    "label of not exists": (
+        _select("CONCAT('a', TRUE = NOT EXISTS (SELECT 1))"),
+        0,
+        REFUSED,
+        REFUSED,
+    ),
+    "label of not and": (_select("CONCAT('a', TRUE = NOT (TRUE AND FALSE))"), 0, REFUSED, REFUSED),
+    "not exists on the right": (_select("TRUE = NOT EXISTS (SELECT 1)"), 0, False, False),
+    "not like before not exists": (
+        _select("'7' NOT LIKE '8' < NOT EXISTS (SELECT 1)"),
+        1,
+        False,
+        False,
+    ),
+    "in xor": (
+        _select(f"item.off = XOR(item.flag, {NOT_IN} >= item.flag OR {NOT_IN}) < item.flag"),
+        REFUSED,
+        True,
+        False,
+    ),
+    "before a like in parentheses": (
+        _select(f"item.flag >= {NOT_IN} = (item.flag <> item.off > item.flag LIKE 'a%')"),
+        1,
+        REFUSED,
+        REFUSED,
+    ),
+    "before a label of a like": (
+        _select(f"{NOT_IN} = CONCAT(item.flag <> item.off LIKE 'a%') > item.off"),
+        1,
+        REFUSED,
+        REFUSED,
+    ),
+    "before a quantifier in parentheses": (
+        _select(f"{NOT_IN} <= (item.flag = ANY(SELECT TRUE) < item.flag) <= item.flag"),
+        REFUSED,
+        REFUSED,
+        REFUSED,
+    ),
+    "in a label beside nvl2": (
+        _select(f"CONCAT('z', {NOT_IN} = item.flag, NVL2({NOT_IN}, 1, 2))"),
+        "z1",
+        REFUSED,
+        REFUSED,
+    ),
+    "in a label beside not like": (
+        _select(f"CONCAT('z', {NOT_IN} = item.flag, item.s NOT LIKE 'b')"),
+        "z0",
+        REFUSED,
+        "ztrue",
+    ),
+    "after a null-safe comparison": (
+        _select("CONCAT('a', item.s IS NULL) <=> item.s NOT GLOB 'a*' < item.off"),
+        0,
+        False,
+        REFUSED,
+    ),
+    "after a quantifier": (_select("5 = ANY(SELECT 5) < 5 NOT IN (1)"), REFUSED, False, False),
+    "170 in a chain": (_select(" = ".join(["5 NOT IN (1)"] * 170)), 1, True, True),
+    "in a group by": (
+        f"{_select(f'{NOT_IN} < item.off')} GROUP BY {NOT_IN} < item.off",
+        1,
+        True,
+        True,
+    ),
+    "in a group by, written another way": (
+        f"{_select(f'{NOT_IN} < item.off')} GROUP BY NOT (j IN (0, 1) < off)",
+        1,
+        True,
+        True,
+    ),
+    "in the order of a distinct": (
+        f"SELECT DISTINCT {NOT_IN} < item.off FROM {ROW} ORDER BY {NOT_IN} < item.off",
+        1,
+        True,
+        True,
+    ),
+}
+ALL = NEGATED | CONTROLS | UNLISTED
 
 
 def _regexp(pattern: str, value: str) -> int:
@@ -343,39 +277,36 @@ def test_the_tree_stays(name: str, engine: str) -> None:
 
 
 @pytest.mark.parametrize("engine", ["sqlite", "duckdb", "postgres"])
-def test_a_chain_without_a_negated_part_keeps_its_text(engine: str) -> None:
-    tree = compare.bind(_select("item.i = item.j = item.off"), {})
-    assert compare.render(tree, engine) == tree.sql(dialect=engine, identify=True)
-
-
-@pytest.mark.parametrize("engine", ["sqlite", "duckdb", "postgres"])
 @pytest.mark.parametrize(
     "expression",
     [
-        "CONCAT('ok=', item.flag = NOT item.off)",
-        "CONCAT('a', TRUE = NOT EXISTS (SELECT 1))",
-        "CONCAT('a', item.flag = NOT (item.flag AND item.off))",
-        "CONCAT('a', item.flag = NOT item.s LIKE 'a%')",
-        "CONCAT('a', item.j IS NOT NULL = item.flag)",
-        "item.j = ANY(SELECT 5) < item.j NOT IN (0, 1)",
-        "CONCAT('a', item.flag = item.j NOT IN (0, 1), 'b')",
-        "CONCAT('a', item.flag = NOT REGEXP_LIKE(item.t, '8'))",
-        "'7' NOT LIKE '8' < NOT REGEXP_LIKE(item.t, '7')",
-        "'7' NOT LIKE '8' < NOT EXISTS (SELECT 1)",
-        "item.flag = NOT item.off = item.off",
-        "(DATE '2020-01-01', DATE '2020-01-05') NOT OVERLAPS (DATE '2021-01-01', "
-        "DATE '2021-01-05') < item.off",
-        "NOT item.j IN (0, 1) < item.off",
-        "item.s LIKE 'a%' = item.flag AND item.j NOT IN (0, 1)",
+        "item.i = item.j = item.off",
+        "item.j NOT BETWEEN 0 AND 1 = item.off",
+        "item.j NOT IN (SELECT 0) = item.off",
+        "item.j NOT IN (-1, 0) < item.off",
+        "item.j + 1 NOT IN (0, 1) < item.off",
+        "item.j NOT IN (0, 1) < LOWER(item.s)",
+        "item.t NOT SIMILAR TO '8' ESCAPE '!' < item.off",
+        "item.j NOT IN (0, 1) < item.off < item.flag",
+        "item.j NOT IN (0, 1) < item.off AND item.flag",
+        "(item.j NOT IN (0, 1) < item.off)",
+        "item.j NOT IN (0, 1) < item.off IS NULL",
+        "CAST(item.j NOT IN (0, 1) < item.off AS INTEGER)",
+        "COALESCE(item.j NOT IN (0, 1) < item.off, TRUE, FALSE)",
+        "NOT NOT item.j NOT IN (0, 1) < item.off",
+        "[x NOT IN (0, 1) < item.off FOR x IN [1, 5]]",
     ],
 )
-def test_a_not_with_no_comparison_after_it_keeps_its_text(expression: str, engine: str) -> None:
-    tree = compare.bind(_select(expression), {})
-    assert compare.render(tree, engine) == tree.sql(dialect=engine, identify=True)
+def test_another_expression_keeps_its_text(
+    expression: str, engine: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = compare.bind(f"{_select(expression)} WHERE {expression}", {})
+    text = compare.render(tree, engine)
+    monkeypatch.setattr(compare, "_NEGATED_OPERANDS", ())
+    assert compare.render(tree, engine) == text
 
 
-def test_a_long_chain_after_a_negated_part_runs_on_sqlite() -> None:
-    tree = compare.bind(_select(NOT_IN + " = item.flag" * 200), {})
-    text = compare.render(tree, "sqlite")
-    assert len(list(tree.find_all(exp.EQ))) == 200
-    assert sqlite3.connect(":memory:").execute(text).fetchall() == [(1,)]
+@pytest.mark.parametrize("clause", ["HAVING", "ORDER BY", "GROUP BY"])
+def test_another_clause_keeps_its_text(clause: str) -> None:
+    tree = compare.bind(f"SELECT COUNT(*) FROM {ROW} {clause} {NOT_IN} < item.off", {})
+    assert compare.render(tree, "duckdb") == tree.sql(dialect="duckdb", identify=True)

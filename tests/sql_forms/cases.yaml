@@ -185,6 +185,40 @@
   result: {sqlite: "1", postgres: "1", duckdb: "1"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
 
+- name: negated-part-before-a-comparison
+  kind: query
+  about: >-
+    NOT IN to the left of a comparison; with the NOT in front and no parentheses each engine
+    negates the whole comparison.
+  sql: >-
+    SELECT CASE WHEN q.j NOT IN (0, 1) < q.off THEN 'y' ELSE 'n' END
+    FROM (SELECT 5 AS j, FALSE AS off) AS q
+  result: {sqlite: "'n'", postgres: "'n'", duckdb: "'n'"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: not-exists-after-a-comparison
+  kind: query
+  about: >-
+    A NOT to the right of a comparison that negates no part of it; a change that puts
+    parentheses around each negated part must leave it.
+  sql: "SELECT CASE WHEN TRUE = NOT EXISTS (SELECT 1) THEN 'y' ELSE 'n' END"
+  result: {sqlite: "'n'", postgres: "'n'", duckdb: "'n'"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+
+- name: not-like-before-not-exists
+  kind: query
+  about: "NOT LIKE to the left of a comparison, which SQLite reads from the left with it."
+  sql: "SELECT CASE WHEN '7' NOT LIKE '8' < NOT EXISTS (SELECT 1) THEN 'y' ELSE 'n' END"
+  result: {sqlite: "'n'", postgres: "'n'", duckdb: "'n'"}
+  outcome: {sqlite: pass, postgres: pass, duckdb: pass}
+  marks:
+    - path: render
+      engine: sqlite
+      gives: "'y'"
+      reason: >-
+        The text has no parentheses around the LIKE, and SQLite compares the pattern with what
+        follows before it runs the LIKE.
+
 # --- pair: a consumer and a reference, on the path script
 
 - name: nocase-in-union

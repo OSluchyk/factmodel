@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from factmodel import lookup, migrate, probes
+from factmodel.cli import app
 from factmodel.core import fan_out, roles
 from factmodel.core.derived import Unmatched, layer_join_rows, unmatched
 from factmodel.equivalence import harness
@@ -42,6 +43,7 @@ from tests.gate.test_rows_picked_by_a_join import (
     _model,
     _run,
     _write,
+    runner,
     url,
 )
 
@@ -797,6 +799,54 @@ def test_the_accepted_run_may_not_count_such_a_reference_as_passed(
     assert hints and all("D-063" in hint and "D-075" not in hint for hint in hints)
     assert migrate.report(root).without_rule == () and status(root).ruled == []
     assert [(c, m.split("'")[1]) for c, m in found if c != code] == rest
+
+
+# 4 visits of persons who live, or lived, in MA or CA; with the rule 1
+GIVEN_OUT = (
+    "SELECT COUNT(*) FROM visit WHERE EXISTS (SELECT {} FROM person AS current_person "
+    "WHERE current_person.person_id = visit.person_id AND current_person.state IN ('MA', 'CA'){})"
+)
+OF_THE_RULE = "current_person.valid_to"
+
+
+def _asked(root: Path, query: str) -> None:
+    """An item whose reference and consumer are ``query``."""
+    _item(root, "asked", query)
+    text = (
+        f"def compile(request, layer):\n    return {ASKS | {'asked': query}!r}[request['asks']]\n"
+    )
+    (root / "consumers" / "visits" / "compile.py").write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("items", [OF_THE_RULE, "*"])
+def test_a_field_an_exists_gives_out_is_no_rule_in_the_run_and_the_gate(
+    tmp_path: Path, url: str, monkeypatch: pytest.MonkeyPatch, items: str
+) -> None:
+    """The list of the query of an EXISTS is no condition, so the reference is an error as with 1,
+    and with the rule beside the list nothing is said (D-088)."""
+    root = _with_roles(tmp_path)
+    query = GIVEN_OUT.format(items, "")
+    assert _rows(url, query) == [(4,)]
+    _asked(root, query)
+    why = (
+        "the reference misses the rule that picks its rows: current_person: it is read, and no "
+        "condition is on a field of its current-row rule"
+    )
+    (asked,) = [i for i in _run(root, url).items if i.id == "asked"]
+    assert (asked.outcome, asked.detail) == ("error", why)
+    run = runner.invoke(app, ["equivalence", "run", "--root", str(root), "--layer", "visits"])
+    assert run.exit_code == 1 and "1 error of 6" in run.output
+    with monkeypatch.context() as patched:
+        patched.setattr(harness, "_unruled", lambda item, traced: None)
+        _accept(root)
+    counted = f"the accepted run counts 'asked' as passed, and its reference {why[14:]}"
+    assert _issues(root) == [("missing_current_rule", counted)]
+    ruled = GIVEN_OUT.format(items, f" AND {OF_THE_RULE} IS NULL")
+    assert _rows(url, ruled) == [(1,)]
+    _asked(root, ruled)
+    _accept(root)
+    assert _issues(root) == []
+    assert [n.what for n in run_gate(root).not_checked if "D-063" in n.what] == []
 
 
 def test_a_rule_in_another_form_is_a_line_and_no_finding(tmp_path: Path, url: str) -> None:

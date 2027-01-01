@@ -2,25 +2,151 @@
 
 import math
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal
+from string import ascii_lowercase, ascii_uppercase
 from typing import Any
 
 import sqlglot
 from sqlglot import exp
 
+from factmodel.equivalence.by_role import cte_of
 from factmodel.equivalence.comments import uncommented
+
+
+def _means_a_cte(table: exp.Table) -> bool | None:
+    """Whether the name of a table is a CTE of the query (``cte_of``), in a query with no second CTE
+    of that name (``_two_ctes``). In the body of the CTE itself it is that CTE in the right part of
+    a ``UNION`` that recurses. The answer is None where it is not decided: at another place of a
+    body that recurses, in a chain that engines read in another order (``_ends_a_union``), and in
+    the ``SEARCH`` or ``CYCLE`` words after a CTE, which are no part of a query."""
+    if table.find_ancestor(exp.RecursiveWithSearch):
+        return None
+    found = cte_of(table)
+    if found is None:
+        return False
+    if not _stands_in(table, found):
+        return True
+    body = found.this.unnest()
+    if _is_plain_union(body):
+        return True if _stands_in(table, body.expression) else None
+    return None if _ends_a_union(body) else False
+
+
+def _is_plain_union(body: exp.Expr) -> bool:
+    """A ``UNION``, with or without ``ALL``. DuckDB does not recurse through ``UNION BY NAME``."""
+    words = ("by_name", "side", "kind")
+    return isinstance(body, exp.Union) and not any(body.args.get(word) for word in words)
+
+
+def _ends_a_union(body: exp.Expr) -> bool:
+    """Whether an ``INTERSECT`` ends a chain with a ``UNION``, as in ``a UNION b INTERSECT c``.
+    SQLite reads a chain from left to right, as the tree has it. PostgreSQL and DuckDB read the
+    ``INTERSECT`` first, so there the last operator of the body is another one."""
+    if not isinstance(body, exp.Intersect):
+        return False
+    left = body.this
+    while isinstance(left, exp.SetOperation):
+        if isinstance(left, exp.Union):
+            return True
+        left = left.this
+    return False
+
+
+def _stands_in(node: exp.Expr, part: exp.Expr) -> bool:
+    above = node.parent
+    while above is not None and above is not part:
+        above = above.parent
+    return above is part
+
+
+def _two_ctes(tree: exp.Expr, tables: Mapping[str, str]) -> bool:
+    """Whether two CTEs of the query have the name of one entity. Engines do not agree in
+    every such query which of them a name means."""
+    named = [cte.alias for cte in tree.find_all(exp.CTE) if cte.alias in tables]
+    return len(set(named)) < len(named)
+
+
+def _near_ctes(tree: exp.Expr, tables: Mapping[str, str], read: set[str]) -> bool:
+    """Whether an engine can take a CTE for the table of an entity where ``cte_of`` does not: the
+    name of the CTE is not the entity id and differs only by case, or not at all, from a physical
+    name of one part. ``read`` holds the ids that the query names."""
+    ctes = {cte.alias for cte in tree.find_all(exp.CTE)}
+    return any(
+        name != entity and "." not in tables[entity] and name.lower() == tables[entity].lower()
+        for entity in read
+        for name in ctes
+    )
+
+
+_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
+
+
+def _is_a_name(node: exp.Identifier) -> bool:
+    """The tree also holds the quoted name of a function or a parameter as an identifier. Those
+    do not count."""
+    return not isinstance(node.parent, exp.Anonymous | exp.Parameter)
+
+
+def _two_cases(tree: exp.Expr) -> bool:
+    """Whether two names of the query differ only by the case of the letters A to Z. The run writes
+    each name in quotes, so PostgreSQL reads two names there, and SQLite and DuckDB one."""
+    names = {name.this for name in tree.find_all(exp.Identifier) if _is_a_name(name)}
+    return len({name.translate(_LOWER) for name in names}) < len(names)
+
+
+def _unnamed_column(cte: exp.CTE) -> bool:
+    """Whether a CTE has a column list, or its first select has an item with no alias that is no
+    column and no star. Engines give such an item different names."""
+    if cte.args["alias"].args.get("columns"):
+        return True
+    first = cte.this.unnest()
+    while isinstance(first, exp.SetOperation):
+        first = first.this.unnest()
+    return isinstance(first, exp.Select) and any(
+        not isinstance(item, exp.Alias | exp.Aliases | exp.Column | exp.Star)
+        for item in first.expressions
+    )
+
+
+def _columns_depend(tree: exp.Expr, tables: Mapping[str, str]) -> bool:
+    """Whether the text shows that engines can read another column by a name of the query: a name
+    in two cases, a ``NATURAL JOIN``, or a CTE named like an entity with ``_unnamed_column``."""
+    return (
+        _two_cases(tree)
+        or any(join.method == "NATURAL" for join in tree.find_all(exp.Join))
+        or any(cte.alias in tables and _unnamed_column(cte) for cte in tree.find_all(exp.CTE))
+    )
+
+
+_WRITES = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Into)
 
 
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     """Parse neutral SQL, without its comments, and replace each table named by an entity id with
-    its physical name."""
+    its physical name. A name that the query gives to a CTE stays as it is written where it means
+    that CTE. Each one is replaced in a statement that holds one of ``_WRITES``, and in a query with
+    a name that is not decided (``_means_a_cte``, ``_two_ctes``, ``_near_ctes``,
+    ``_columns_depend``)."""
     tree = sqlglot.parse_one(uncommented(sql))
-    for table in tree.find_all(exp.Table):
-        entity = table.name
-        physical = tables.get(entity)
-        if physical is None or table.args.get("db") is not None:
+    named = [
+        table
+        for table in tree.find_all(exp.Table)
+        if table.name in tables and table.args.get("db") is None
+    ]
+    of_ctes = [_means_a_cte(table) for table in named]
+    whole = (
+        None in of_ctes
+        or _two_ctes(tree, tables)
+        or _near_ctes(tree, tables, {table.name for table in named})
+        or _columns_depend(tree, tables)
+        or tree.find(*_WRITES) is not None
+    )
+    for table, of_a_cte in zip(named, of_ctes, strict=True):
+        if of_a_cte and not whole:
             continue
+        entity = table.name
+        physical = tables[entity]
         parts = physical.split(".")
         table.set("this", exp.to_identifier(parts[-1]))
         if len(parts) > 1:
@@ -116,157 +242,174 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
-COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
-NULL_SAFE = (exp.NullSafeEQ, exp.NullSafeNEQ)
-COMPARED = (*COMPARISONS, *NULL_SAFE)
-# What sqlglot writes with a NOT in front when it is negated. ``x NOT LIKE p`` keeps its NOT inside.
-NEGATED_IN_FRONT = (exp.In, exp.Between, exp.Glob, exp.SimilarTo, exp.RegexpLike)
-# An operand that no operator beside it can split, and a quantifier, which takes no parentheses.
-ONE_OPERAND = (
-    exp.Column,
-    exp.Literal,
-    exp.Boolean,
-    exp.Null,
-    exp.Paren,
-    exp.Subquery,
-    exp.Tuple,
-    exp.Any,
-    exp.All,
-)
-
-
-def _null_safe_paren(node: exp.Expr) -> bool:
-    """Whether a node is parentheses that sqlglot puts around ``<=>`` and each side of it."""
-    return isinstance(node, exp.Paren) and (
-        isinstance(node.this, NULL_SAFE) or isinstance(node.parent, NULL_SAFE)
-    )
-
-
-def _in_predicate(node: exp.Expr) -> bool:
-    """Whether a node is an operator that holds a comparison together: not AND or OR, which bind
-    looser than NOT, not parentheses of the query, and not a function such as ``REGEXP_LIKE``."""
-    if isinstance(node, exp.Not | exp.Escape) or _null_safe_paren(node):
-        return True
-    return isinstance(node, exp.Predicate) and not isinstance(node, exp.Func)
-
-
-def _in_condition(node: exp.Expr) -> bool:
-    return isinstance(node, exp.And | exp.Or | exp.Paren) or _in_predicate(node)
-
-
-def _negated_part(node: exp.Expr) -> bool:
-    if not isinstance(node, exp.Not):
-        return False
-    negated = node.this.this if isinstance(node.this, exp.Escape) else node.this
-    return isinstance(negated, NEGATED_IN_FRONT)
-
-
-def _before_a_comparison(part: exp.Expr) -> bool:
-    """Whether a comparison follows a node in the text, so that a NOT there would take it in."""
-    while isinstance(part.parent, COMPARISONS):
-        if part is part.parent.this:
-            return True
-        part = part.parent
-    return False
-
-
-def _operators(top: exp.Expr, inside: Callable[[exp.Expr], bool]) -> Iterator[exp.Expr]:
-    """The nodes from ``top`` down to the operands, as long as they are ``inside``."""
-    rest = [top]
-    while rest:
-        node = rest.pop()
-        yield node
-        rest += [child for child in node.iter_expressions() if inside(child)]
-
-
-def _arguments(chain: exp.Expr) -> Iterator[exp.Expr]:
-    """The conditions that are an argument of a function in a chain of comparisons, in functions of
-    functions too, but not inside parentheses of the query."""
-
-    def left_out(node: exp.Expr) -> bool:
-        return isinstance(node, exp.Paren | exp.Query) and not _null_safe_paren(node)
-
-    for node in chain.walk(prune=left_out):
-        condition = isinstance(node, exp.Predicate | exp.Connector | exp.Not | exp.Escape)
-        if condition and node is not chain and node.parent and not _in_condition(node.parent):
-            yield node
-
-
-def _looped(condition: exp.Expr) -> bool:
-    """Whether sqlglot hung the FOR of a list comprehension on an operand of a condition."""
-    return any(
-        isinstance(child, exp.Comprehension)
-        for operator in _operators(condition, _in_condition)
-        for child in operator.iter_expressions()
-    )
-
-
 def _parenthesise(node: exp.Expr) -> None:
-    """Put parentheses around a node inside a tree. The node itself moves and not a copy, so what
-    a caller has found inside it is still in the tree."""
+    """Put parentheses around a node inside a tree, unless it has them. The node itself moves and
+    not a copy, so what a caller has found inside it is still in the tree."""
+    if node.parent is None or isinstance(node, exp.Paren) or isinstance(node.parent, exp.Paren):
+        return
     paren = exp.Paren()
     node.replace(paren)
     paren.set("this", node)
 
 
-def _parenthesise_negated_operands(tree: exp.Expr, chains: bool) -> None:
+def _parenthesise_matches(tree: exp.Expr) -> None:
+    """For SQLite, keep a ``REGEXP_LIKE`` and each of its arguments one operand.
+
+    sqlglot writes the call as ``x REGEXP p``. SQLite gives REGEXP the rank of ``=``, read from the
+    left, and binds ``||``, arithmetic and ``<`` tighter. What sqlglot writes around the call or in
+    an argument is not looked at: some functions, such as ``CONCAT`` and ``GREATEST``, become an
+    operator or their one argument there. An ESCAPE belongs to its operator and stays with the call.
+    A NOT right before the call gets parentheses too: ``x NOT RLIKE p`` is one operand, and sqlglot
+    writes it as ``NOT x REGEXP p``. A call that is the first argument of another needs none: SQLite
+    reads such a chain as the tree is, and a long one with parentheses is too deep for sqlglot."""
+    for call in list(tree.find_all(exp.RegexpLike)):
+        for argument in (call.this, call.expression):
+            if not isinstance(argument, exp.Column | exp.Literal | exp.RegexpLike):
+                _parenthesise(argument)
+        if isinstance(call.parent, exp.RegexpLike) and call.arg_key == "this":
+            continue
+        operand = call.parent if isinstance(call.parent, exp.Escape) else call
+        _parenthesise(operand)
+        outer = operand.parent.parent if operand.parent else None
+        if isinstance(outer, exp.Not):
+            _parenthesise(outer)
+
+
+def _replace_every_match(tree: exp.Expr) -> None:
+    """For PostgreSQL, write the occurrence 0 in a ``REGEXP_REPLACE`` that has only a position.
+
+    In a layer such a call replaces every match from the position on. sqlglot writes that as the
+    flag ``g`` right after the position, where PostgreSQL reads the number of the match."""
+    for call in tree.find_all(exp.RegexpReplace):
+        if call.args.get("position") and not call.args.get("occurrence"):
+            call.set("occurrence", exp.Literal.number(0))
+
+
+def _parenthesise_search_values(tree: exp.Expr) -> None:
+    """Keep each search value of a ``DECODE`` one operand.
+
+    For most engines sqlglot writes ``DECODE(x, s, a, b)`` as a ``CASE`` with the condition ``x = s
+    OR (x IS NULL AND s IS NULL)``, shorter for a literal or NULL. Without parentheses SQLite reads
+    ``x = y IN (5)`` as ``(x = y) IN (5)``, and every engine reads ``NOT y IS NULL`` as ``NOT (y IS
+    NULL)``. Which call becomes an operator depends on the dialect, so every search value gets them
+    but a column, a literal, NULL, a truth value and one that is written with its own. The last of
+    an even number of arguments is the default and no search value."""
+    alone = exp.Column | exp.Literal | exp.Null | exp.Boolean | exp.Subquery | exp.Tuple
+    for call in list(tree.find_all(exp.DecodeCase)):
+        for search in call.expressions[1:-1:2]:
+            if not isinstance(search, alone):
+                _parenthesise(search)
+
+
+# The expressions, in the neutral dialect, in which a negated part loses its place as an operand. An
+# ``x`` stands for a column or a constant, ``(x)`` after IN for a list, ``(SELECT x)`` for a query.
+_NEGATED_OPERANDS = tuple(
+    sqlglot.parse_one(shape)
+    for shape in (
+        "x NOT IN (x) < x",
+        "x NOT IN (x) <= x",
+        "x NOT IN (x) > x",
+        "x NOT IN (x) >= x",
+        "x NOT IN (x) = x",
+        "x NOT IN (x) <> x",
+        "x NOT IN (SELECT x) < x",
+        "x NOT BETWEEN x AND x < x",
+        "x NOT BETWEEN x AND x >= x",
+        "x NOT GLOB x < x",
+        "x NOT SIMILAR TO x < x",
+        "x NOT RLIKE x < x",
+        "x NOT IN (x) < x NOT IN (x)",
+        "NOT x NOT IN (x) < x",
+        "x NOT IN (x) < x OR x = x",
+        "CASE WHEN x NOT IN (x) < x THEN x ELSE x END",
+        "COALESCE(x NOT IN (x) < x, x)",
+        "SUM(CASE WHEN x NOT IN (x) < x THEN x ELSE x END)",
+        "x = (x NOT IN (x) < x)",
+        "x = x NOT IN (x) < x",
+        "x <= x NOT IN (x) = x",
+        "x <> x NOT BETWEEN x AND x >= x",
+        "x NOT IN (x) >= x < x",
+    )
+)
+_COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)
+
+
+def _has_shape(node: Any, shape: Any) -> bool:
+    """Whether an expression is one of ``_NEGATED_OPERANDS``, with nothing more in it. It goes no
+    deeper than the shape, so a long chain is no problem."""
+    if isinstance(shape, exp.Column):
+        plain = isinstance(node, exp.Column) and isinstance(node.this, exp.Identifier)
+        return plain or isinstance(node, exp.Literal | exp.Boolean | exp.Null)
+    if isinstance(shape, exp.Subquery):
+        return isinstance(node, exp.Subquery)
+    if type(node) is not type(shape):
+        return False
+    if isinstance(shape, list):
+        return len(node) == len(shape) and all(map(_has_shape, node, shape))
+    if not isinstance(shape, exp.Expr):
+        return bool(node == shape)
+    parts = {name: part for name, part in node.args.items() if part}
+    wanted = {name: part for name, part in shape.args.items() if part}
+    if isinstance(shape, exp.In) and "expressions" in parts and "expressions" in wanted:
+        wanted["expressions"] = wanted["expressions"] * len(parts["expressions"])
+    return parts.keys() == wanted.keys() and all(
+        _has_shape(parts[name], part) for name, part in wanted.items()
+    )
+
+
+def _bare(node: exp.Expr) -> str:
+    """The text of an expression with no parentheses and no table names."""
+    node = node.copy()
+    for column in node.find_all(exp.Column):
+        column.set("table", None)
+    return node.sql().translate(str.maketrans("", "", "()")).lower()
+
+
+def _repeated(select: exp.Select, comparisons: Sequence[exp.Expr]) -> bool:
+    """Whether a comparison of a query also stands where an engine looks for the same expression: in
+    its GROUP BY, or in the ORDER BY of a ``SELECT DISTINCT``."""
+    places = [select.args.get("group"), select.args.get("distinct") and select.args.get("order")]
+    texts = [_bare(place) for place in places if place]
+    return bool(texts) and any(_bare(one) in text for one in comparisons for text in texts)
+
+
+def _parenthesise_negated_operands(tree: exp.Expr) -> None:
     """Keep a negated part, such as ``x NOT IN (1)``, one operand of a comparison.
 
     The tree of ``x NOT IN (1) < y`` says ``(NOT x IN (1)) < y`` and sqlglot writes
-    ``NOT x IN (1) < y``, which every engine reads as ``NOT (x IN (1) < y)``.
+    ``NOT x IN (1) < y``, which every engine reads as ``NOT (x IN (1) < y)``. A comparison that is
+    an operand gets parentheses too: DuckDB and PostgreSQL refuse ``a = b = c``.
 
-    After the last comparison the NOT takes in nothing else, and the text stays as it is.
-
-    The NOT in front also held together what follows it, so parentheses around the negated part
-    alone would give a third reading: SQLite reads ``(NOT x IN (1)) = y LIKE z`` as
-    ``((NOT x IN (1)) = y) LIKE z``, and in ``CONCAT('a', x NOT IN (1) = y)``, which is written with
-    ``||``, it would join the text to the negated part. So the operands of the comparisons
-    around such a part get parentheses, and so do each condition that is an argument of a function
-    there, and the condition as a whole. What stands beside the comparisons with AND or OR, and
-    what the query has in parentheses, was not held by the NOT and keeps its text.
-
-    With ``chains``, so does a comparison that is an operand of a comparison. DuckDB and PostgreSQL
-    refuse ``a = b = c``, and ``a = NOT x IN (1) = c`` runs there only because the NOT takes the
-    second comparison with it. SQLite reads such a chain as the tree is, and a long one with
-    parentheses is too deep for some versions of it.
-
-    In ``[x NOT IN (1) = y FOR x IN z]`` sqlglot hangs the FOR on ``y``, inside the condition, so
-    no parentheses are right there and the text stays as it is."""
-    whole_conditions: dict[int, tuple[exp.Expr, bool]] = {}  # by id, with _looped
-    for part in list(tree.find_all(exp.Not)):
-        if part.parent is None or not _negated_part(part) or not _before_a_comparison(part):
-            continue
-        chain = part.parent
-        while chain.parent is not None and _in_predicate(chain.parent):
-            chain = chain.parent
-        whole = chain
-        while whole.parent is not None and _in_condition(whole.parent):
-            whole = whole.parent
-        if id(whole) not in whole_conditions:
-            whole_conditions[id(whole)] = (whole, _looped(whole))
-        if whole_conditions[id(whole)][1]:
-            continue
-        operands = [
-            child
-            for node in _operators(chain, _in_predicate)
-            if isinstance(node, COMPARED)
-            for child in node.iter_expressions()
-            if chains or not isinstance(child, COMPARISONS)
-        ]
-        arguments = [node for node in _arguments(chain) if not _looped(node)]
-        for node in operands + arguments:
-            if not isinstance(node, ONE_OPERAND) and not isinstance(node.parent, exp.Paren):
-                _parenthesise(node)
-    for whole, looped in whole_conditions.values():
-        if not looped and whole.parent is not None and not isinstance(whole, exp.Paren):
-            _parenthesise(whole)
+    That NOT also holds together what follows it, such as a function that is written with an
+    operator, so parentheses at this one place can take a right value from another expression. That
+    is why only a whole item of a select list and a whole WHERE condition count, and only one of
+    ``_NEGATED_OPERANDS``. One that ``_repeated`` finds stays as it was: a GROUP BY is not changed,
+    and an engine refuses an item that no longer agrees with it."""
+    for select in list(tree.find_all(exp.Select)):
+        where = select.args.get("where")
+        wholes = [item.this if isinstance(item, exp.Alias) else item for item in select.expressions]
+        for whole in [*wholes, where.this] if where else wholes:
+            if not any(_has_shape(whole, shape) for shape in _NEGATED_OPERANDS):
+                continue
+            nodes = whole.walk(prune=lambda node: isinstance(node, exp.Query))
+            comparisons = [node for node in nodes if isinstance(node, _COMPARISONS)]
+            if _repeated(select, comparisons):
+                continue
+            for comparison in comparisons:
+                for operand in (comparison.this, comparison.expression):
+                    if isinstance(operand, (exp.Not, *_COMPARISONS)):
+                        _parenthesise(operand)
 
 
 def render(tree: exp.Expr, dialect: str) -> str:
     tree = tree.copy()
-    _parenthesise_negated_operands(tree, chains=dialect != "sqlite")
+    _parenthesise_negated_operands(tree)
+    _parenthesise_search_values(tree)
     if dialect == "sqlite":
         _cast_divided_to_real(tree)
+        _parenthesise_matches(tree)
+    elif dialect == "postgres":
+        _replace_every_match(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

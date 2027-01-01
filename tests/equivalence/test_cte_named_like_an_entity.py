@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -187,7 +188,7 @@ FORMS: dict[str, tuple[str, list[tuple[int, ...]]]] = {
         "WITH RECURSIVE a AS (SELECT * FROM e), e AS (SELECT 7 AS x) SELECT SUM(x) FROM a",
         [(6,)],
     ),
-    "C5-other-case": ("WITH E AS (SELECT 7 AS x) SELECT SUM(x) FROM e", [(6,)]),
+    "C5-other-case": ("WITH E AS (SELECT 7 AS x) SELECT SUM(x) FROM e", [(7,)]),
     "C6-schema-written": ("WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM {s}.t_e", [(6,)]),
 }
 # What a name of these means is not decided, so each e is the entity, as if it were no CTE.
@@ -269,12 +270,14 @@ SCHEMA = f"apart_{os.getpid()}"  # on PostgreSQL it is never committed
 ON_POSTGRES = pytest.param(
     POSTGRES, marks=pytest.mark.skipif(not PG_DSN, reason="FACT_PG_DSN is not set")
 )
-# SQLite refuses a CTE that reads a table of its own name with no schema
-CIRCULAR = {"F2-own-body", "F3-own-body-alias", "F8-set-operation"}
 
 
 def _rows(
-    engine: str, sql: str, tables: dict[str, str], schema: str = SCHEMA
+    engine: str,
+    sql: str,
+    tables: dict[str, str],
+    schema: str = SCHEMA,
+    seed: tuple[str, str] | None = None,
 ) -> list[tuple[Any, ...]]:
     conn: Any
     if engine == SQLITE:
@@ -288,7 +291,8 @@ def _rows(
             conn.execute(
                 f"ATTACH ':memory:' AS {schema}" if engine == SQLITE else f"CREATE SCHEMA {schema}"
             )
-        e, f = (f"{schema}.{tables[entity].split('.')[-1]}" for entity in ("e", "f"))
+        names = seed or (tables["e"].split(".")[-1], tables["f"].split(".")[-1])
+        e, f = (f'{schema}."{name}"' for name in names)
         conn.execute(f"CREATE TABLE {e} (x INTEGER)")
         conn.execute(f"INSERT INTO {e} VALUES (1), (2), (3)")
         conn.execute(f"CREATE TABLE {f} (y INTEGER)")
@@ -336,10 +340,6 @@ def test_every_name_is_the_entity_where_engines_differ(form: str) -> None:
 def test_a_physical_name_that_equals_the_entity_id(form: str, engine: str) -> None:
     sql, rows = FORMS[form]
     default = "pg_temp" if engine == POSTGRES else "main"
-    if engine == SQLITE and form in CIRCULAR:
-        with pytest.raises(sqlite3.OperationalError, match="circular reference"):
-            _rows(engine, sql, {"e": "e", "f": "f"}, default)
-        return
     assert _rows(engine, sql, {"e": "e", "f": "f"}, default) == rows
 
 
@@ -352,73 +352,212 @@ def test_one_undecided_name_decides_for_every_entity() -> None:
     assert [table.sql() for table in bound.find_all(exp.Table) if not table.db] == []
 
 
-def test_a_cte_near_one_entity_holds_back_every_entity() -> None:
-    sql = (
-        "WITH e AS (SELECT * FROM e WHERE x > 1), F AS (SELECT 9 AS y) "
-        "SELECT (SELECT SUM(x) FROM e) + (SELECT SUM(y) FROM f)"
-    )
-    bound = compare.bind(sql, {"e": "s.e", "f": "s.f"})
-    assert [table.sql() for table in bound.find_all(exp.Table) if not table.db] == []
-
-
-@pytest.mark.parametrize(
-    "sql",
-    [
-        "WITH e AS (WITH p AS (SELECT x - 1 AS x FROM e) SELECT * FROM e) SELECT SUM(x) FROM e",
-        "WITH e AS (SELECT 7 AS x), p AS (SELECT 1 AS x) SELECT SUM(x) FROM e",
-        "WITH e AS (WITH P AS (SELECT 5 AS x) SELECT e.x FROM e CROSS JOIN P) SELECT x FROM e",
-    ],
-)
-def test_a_query_with_a_cte_named_like_a_table_is_bound_whole(sql: str) -> None:
-    bound = compare.bind(sql, {"e": "p"})
-    assert "e" not in {table.name for table in bound.find_all(exp.Table)}
-
-
 BESIDE = "WITH ext AS (SELECT 7 AS x), e AS (SELECT x FROM e WHERE x > 1) SELECT SUM(x) FROM e"
 
 
-@pytest.mark.parametrize(
-    ("sql", "table", "bound"),
-    [
-        (
-            "WITH ext AS (SELECT 7 AS x) SELECT SUM(x) FROM e",
-            "ext",
-            "WITH ext AS (SELECT 7 AS x) SELECT SUM(x) FROM ext AS e",
-        ),
-        (
-            "WITH EXT AS (SELECT 7 AS x) SELECT SUM(x) FROM e",
-            "ext",
-            "WITH EXT AS (SELECT 7 AS x) SELECT SUM(x) FROM ext AS e",
-        ),
-        (
-            BESIDE,
-            "ext",
-            "WITH ext AS (SELECT 7 AS x), e AS (SELECT x FROM ext AS e WHERE x > 1) "
-            "SELECT SUM(x) FROM ext AS e",
-        ),
-        # a table with a schema is never taken for the CTE
-        (
-            BESIDE,
-            "s.ext",
-            "WITH ext AS (SELECT 7 AS x), e AS (SELECT x FROM s.ext AS e WHERE x > 1) "
-            "SELECT SUM(x) FROM e",
-        ),
-    ],
-)
-def test_the_text_of_a_query_with_a_cte_named_like_the_table(
-    sql: str, table: str, bound: str
-) -> None:
-    assert compare.bind(sql, {"e": table}).sql() == bound
+def test_a_table_with_a_schema_is_never_taken_for_the_cte() -> None:
+    assert compare.bind(BESIDE, {"e": "s.ext"}).sql() == (
+        "WITH ext AS (SELECT 7 AS x), e AS (SELECT x FROM s.ext AS e WHERE x > 1) "
+        "SELECT SUM(x) FROM e"
+    )
 
 
 FILTERED = "WITH e AS (SELECT * FROM e WHERE x > 1)"
 
 
+# Each query reads the same two tables, even when the entity ids are crossed.
+QUALIFIED = {"e": "{s}.e", "f": "{s}.f"}
+OTHER_IDS = {"jobs": "e", "pay": "f"}
+SAME = {"e": "e", "f": "f"}
+SOURCES = {
+    "K1-upper-definition": (QUALIFIED, *FORMS["C5-other-case"]),
+    "K2-upper-read": (QUALIFIED, "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM E", [(7,)]),
+    "K3-quoted": (QUALIFIED, 'WITH "E" AS (SELECT 7 AS x) SELECT SUM(x) FROM e', [(7,)]),
+    "K4-table-in-body": (
+        QUALIFIED,
+        "WITH E AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM e",
+        [(5,)],
+    ),
+    "K5-recursion": (
+        QUALIFIED,
+        "WITH RECURSIVE E AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE x < 5) "
+        "SELECT SUM(x) FROM e",
+        [(15,)],
+    ),
+    "K6-column": (QUALIFIED, "WITH E AS (SELECT 7 AS x) SELECT SUM(e.x) FROM e", [(7,)]),
+    "K7-without-entity": (
+        QUALIFIED,
+        "WITH Sel AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM sel",
+        [(5,)],
+    ),
+    "K8-one-part": (SAME, *FORMS["C5-other-case"]),
+    "K9-subquery": (
+        QUALIFIED,
+        "WITH E AS (SELECT 7 AS x) SELECT (SELECT SUM(x) FROM e) + (SELECT SUM(y) FROM f)",
+        [(17,)],
+    ),
+    "P1-table": (OTHER_IDS, "WITH e AS (SELECT 7 AS x) SELECT SUM(x) FROM jobs", [(6,)]),
+    "P2-upper": (OTHER_IDS, "WITH E AS (SELECT 7 AS x) SELECT SUM(x) FROM jobs", [(6,)]),
+    "P3-in-body": (
+        OTHER_IDS,
+        "WITH e AS (SELECT * FROM jobs WHERE x > 1) SELECT SUM(x) FROM e",
+        [(5,)],
+    ),
+    "P4-both": (
+        OTHER_IDS,
+        "WITH e AS (SELECT * FROM jobs WHERE x > 1) SELECT (SELECT SUM(x) FROM e) + "
+        "(SELECT SUM(x) FROM jobs)",
+        [(11,)],
+    ),
+    "P5-later": (
+        OTHER_IDS,
+        "WITH a AS (SELECT * FROM jobs), e AS (SELECT 7 AS x) SELECT (SELECT SUM(x) FROM "
+        "a) + (SELECT SUM(x) FROM e)",
+        [(13,)],
+    ),
+    "P6-nested": (
+        OTHER_IDS,
+        "SELECT SUM(x) FROM (WITH e AS (SELECT 7 AS x) SELECT j.x FROM jobs AS j) AS s",
+        [(6,)],
+    ),
+    "P7-join": (
+        OTHER_IDS,
+        "WITH f AS (SELECT 70 AS y) SELECT SUM(pay.y) + SUM(f.y) FROM pay JOIN f ON f.y > pay.y",
+        [(80,)],
+    ),
+    "P8-qualifiers": (
+        OTHER_IDS,
+        "WITH e AS (SELECT 7 AS x) SELECT SUM(e.x) + SUM(jobs.x) FROM e CROSS JOIN jobs",
+        [(27,)],
+    ),
+    "P9-recursion": (
+        OTHER_IDS,
+        "WITH RECURSIVE e AS (SELECT 1 AS x UNION ALL SELECT x + 1 FROM e WHERE x < 5) "
+        "SELECT (SELECT SUM(x) FROM e) + (SELECT SUM(x) FROM jobs)",
+        [(21,)],
+    ),
+    "P10-crossed": (
+        {"e": "f", "f": "e"},
+        "WITH e AS (SELECT x FROM f WHERE x > 1) SELECT SUM(x) FROM e",
+        [(5,)],
+    ),
+    "P11-taken": (
+        OTHER_IDS,
+        "WITH e AS (SELECT 7 AS x), e_1 AS (SELECT 100 AS x) SELECT (SELECT SUM(x) FROM "
+        "e) + (SELECT SUM(x) FROM e_1) + (SELECT SUM(x) FROM jobs)",
+        [(113,)],
+    ),
+    "P12-later": (
+        SAME,
+        "WITH a AS (SELECT * FROM e), e AS (SELECT 7 AS x) SELECT (SELECT SUM(x) FROM a) "
+        "+ (SELECT SUM(x) FROM e)",
+        [(13,)],
+    ),
+    "A1-ordinary-union": (
+        SAME,
+        "WITH e AS (SELECT 4 AS x UNION SELECT x FROM e) SELECT SUM(x) FROM e",
+        [(10,)],
+    ),
+    "A2-filter": (SAME, *FORMS["F2-own-body"]),
+    "A3-alias": (SAME, *FORMS["F3-own-body-alias"]),
+    "A4-duplicates": (SAME, *FORMS["F8-set-operation"]),
+    "A5-no-recursion": (SAME, *FORMS["R2-recursive-filter"]),
+    "A6-two-ctes": (
+        QUALIFIED,
+        f"{FILTERED}, F AS (SELECT 9 AS y) SELECT (SELECT SUM(x) FROM e) + (SELECT SUM(y) FROM f)",
+        [(14,)],
+    ),
+    "A7-unused": ({"e": "ext"}, "WITH ext AS (SELECT 7 AS x) SELECT SUM(x) FROM e", [(6,)]),
+    "A8-upper": ({"e": "ext"}, "WITH EXT AS (SELECT 7 AS x) SELECT SUM(x) FROM e", [(6,)]),
+    "A9-beside": ({"e": "ext"}, BESIDE, [(5,)]),
+    "A10-inner": (
+        {"e": "p"},
+        "WITH e AS (WITH p AS (SELECT x - 1 AS x FROM e) SELECT * FROM e) SELECT SUM(x) FROM e",
+        [(6,)],
+    ),
+    "A11-unused": (
+        {"e": "p"},
+        "WITH e AS (SELECT 7 AS x), p AS (SELECT 1 AS x) SELECT SUM(x) FROM e",
+        [(7,)],
+    ),
+    "A12-cross-join": (
+        {"e": "p"},
+        "WITH e AS (WITH P AS (SELECT 5 AS x) SELECT e.x FROM e CROSS JOIN P) SELECT x FROM e",
+        [(1,), (2,), (3,)],
+    ),
+    "A13-physical-case": ({"e": "E"}, f"{FILTERED} SELECT x FROM e", [(2,), (3,)]),
+    "A14-filter": (
+        OTHER_IDS,
+        "WITH E AS (SELECT * FROM jobs WHERE x > 1) SELECT SUM(e.x) FROM e",
+        [(5,)],
+    ),
+    "A15-aliases": (
+        OTHER_IDS,
+        "WITH e AS (SELECT 7 AS x) SELECT SUM(a.x) + SUM(b.x) FROM e AS a CROSS JOIN jobs AS b",
+        [(27,)],
+    ),
+    "earlier-sibling": (
+        QUALIFIED,
+        'WITH E AS (SELECT 7 AS x), a AS (SELECT "e".* FROM "e") SELECT x FROM a',
+        [(7,)],
+    ),
+    "correlated": (QUALIFIED, "WITH E AS (SELECT 7 AS x) SELECT (SELECT e.x) FROM e", [(7,)]),
+    "taken-in-another-case": (
+        OTHER_IDS,
+        "WITH e AS (SELECT 7 AS x), _CTE_1 AS (SELECT 9 AS x) SELECT x FROM jobs",
+        [(1,), (2,), (3,)],
+    ),
+    "two-case-changes": (
+        QUALIFIED,
+        "WITH E AS (SELECT 8 AS x), F AS (SELECT 9 AS y) SELECT (SELECT SUM(x) FROM e) + "
+        "(SELECT SUM(y) FROM f)",
+        [(17,)],
+    ),
+    "outer-column": (
+        QUALIFIED,
+        "WITH E AS (SELECT x AS X FROM e) SELECT (SELECT COUNT(*) FROM e WHERE x > 1) "
+        "FROM (SELECT 20 AS x) AS t",
+        [(2,)],
+    ),
+    "C1-no-cte": (OTHER_IDS, "SELECT SUM(x) FROM jobs", [(6,)]),
+    "C2-distinct": (
+        OTHER_IDS,
+        "WITH a AS (SELECT * FROM jobs WHERE x > 1) SELECT SUM(x) FROM a",
+        [(5,)],
+    ),
+    "C3-distinct": (
+        QUALIFIED,
+        "WITH a AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM a",
+        [(5,)],
+    ),
+    "C4-qualified": (QUALIFIED, "WITH E AS (SELECT 7 AS x) SELECT SUM(x) FROM {s}.e", [(6,)]),
+    "C5-same-spelling": (
+        QUALIFIED,
+        "WITH Sel AS (SELECT * FROM e WHERE x > 1) SELECT SUM(x) FROM Sel",
+        [(5,)],
+    ),
+    "C6-same-name": (SAME, *FORMS["F1-final-read"]),
+    "C7-both": (
+        QUALIFIED,
+        "WITH a AS (SELECT 7 AS x) SELECT SUM(e.x) + SUM(a.x) FROM e CROSS JOIN a",
+        [(27,)],
+    ),
+}
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB, ON_POSTGRES])
+@pytest.mark.parametrize("form", SOURCES)
+def test_visible_ctes_and_physical_tables(form: str, engine: str) -> None:
+    names, sql, rows = SOURCES[form]
+    schema = "pg_temp" if engine == POSTGRES else "main"
+    tables = {key: value.format(s=schema) for key, value in names.items()}
+    seed = (tables["e"] if len(tables) == 1 else "e", "f")
+    assert _rows(engine, sql, tables, schema, seed) == rows
+
+
 @pytest.mark.parametrize(
     ("sql", "tables", "read"),
     [
-        # the physical name differs from the entity id only by case
-        (f"{FILTERED} SELECT x FROM e", {"e": "E"}, ["e", "E AS e"]),
         # a CTE named like a table that has a schema, or like that of an entity that is not read
         (
             f"{FILTERED}, p AS (SELECT * FROM e) SELECT x FROM p",
@@ -909,6 +1048,48 @@ def test_what_does_not_hold_a_query_back_on_duckdb(sql: str, value: int) -> None
 @pytest.mark.parametrize(
     "sql",
     [
+        "WITH e AS (SELECT * FROM E WHERE x > 1) SELECT SUM(x) FROM e",
+        "WITH E AS (SELECT 7 AS x) SELECT E.x FROM e",
+        "WITH E AS (SELECT 7 AS x) SELECT e.x FROM e AS a",
+        "WITH E AS (SELECT 7 AS x) SELECT a.x FROM e AS a JOIN f AS a ON TRUE",
+        "WITH E AS (SELECT 7 AS e) SELECT e FROM e",
+        "WITH E AS (SELECT 7 AS x) SELECT x FROM e JOIN f AS e ON TRUE",
+        "WITH E AS (SELECT 7 AS x) SELECT x FROM e NATURAL JOIN f",
+        "WITH E AS (SELECT 7) SELECT COUNT(*) FROM e",
+        "WITH E(x) AS (SELECT * FROM e) SELECT x FROM e",
+        "WITH RECURSIVE E AS (SELECT x FROM e UNION SELECT 7) SELECT x FROM e",
+        "WITH E AS (SELECT 7 AS x) DELETE FROM e",
+        "WITH E AS (SELECT 7 AS x) SELECT x FROM e; SELECT 1",
+    ],
+)
+def test_a_case_change_does_not_lift_another_guard(sql: str) -> None:
+    tables = {"e": "s.e", "f": "s.f"}
+    assert compare.render(compare.bind(sql, tables), "duckdb") == _every_name_bound(sql, tables)
+
+
+def test_two_entity_ids_in_different_cases_leave_the_binding_alone() -> None:
+    sql = FORMS["C5-other-case"][0]
+    tables = {"e": "s.one", "E": "s.two"}
+    assert compare.render(compare.bind(sql, tables), "duckdb") == _every_name_bound(sql, tables)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "WITH p(x) AS (SELECT 7) SELECT x FROM e",
+        "WITH p AS (SELECT 7 AS x) SELECT E.x FROM e",
+        "WITH p AS (SELECT 7 AS x) SELECT x FROM e NATURAL JOIN f",
+        "WITH p AS (SELECT 7 AS x) SELECT x FROM e WHERE x IN (SELECT x FROM e AS E)",
+    ],
+)
+def test_a_physical_name_does_not_lift_another_guard(sql: str) -> None:
+    tables = {"e": "p", "f": "s.f"}
+    assert compare.render(compare.bind(sql, tables), "duckdb") == _every_name_bound(sql, tables)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
         f'{FILTERED} SELECT x + @"X" FROM e',
         f'{FILTERED} SELECT "MyFn"(x) + "MYFN"(x) FROM e',
         "WITH e AS (SELECT x AS (a, b) FROM e) SELECT a FROM e",
@@ -1039,3 +1220,35 @@ def test_the_script_asks_the_same_query_as_the_local_run(tmp_path: Path) -> None
         ran_on=DAY,
     )
     assert _outcomes(owner) == asked
+
+
+@pytest.mark.skipif(shutil.which("sqlite3") is None, reason="sqlite3 CLI not installed")
+def test_other_case_filter_in_chinook_and_its_script(tmp_path: Path) -> None:
+    root = tmp_path / "chinook"
+    shutil.copytree(Path(__file__).resolve().parents[2] / "examples/chinook", root)
+    db = tmp_path / "chinook.db"
+    subprocess.run([sys.executable, str(root / "seed/seed.py"), "sqlite", str(db)], check=True)
+    layer = "customer-purchases"
+    item = "tracks-by-country-2024q3"
+    path = root / "semantic" / layer / "corpus" / f"25-{item}.yaml"
+    prefix = "WITH Invoice_Line AS (SELECT * FROM invoice_line WHERE InvoiceLineId % 2 = 0) "
+    text = path.read_text(encoding="utf-8").replace(
+        "reference: SELECT", f"reference: {prefix}SELECT"
+    )
+    path.write_text(text, encoding="utf-8")
+    model = load_model(root)
+    run = {"source": "chinook-sqlite", "dialect": "sqlite", "ran_on": DAY}
+    local = harness.run(root, model, layer, url=f"sqlite:///{db}", **run)
+    script = harness.script(root, model, layer, "sqlite")
+    done = subprocess.run(
+        ["bash"],
+        input=script,
+        env={**os.environ, "SQLITE_DB": str(db)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    results = tmp_path / "results.jsonl"
+    results.write_text(done.stdout, encoding="utf-8")
+    owner = harness.from_results(root, model, layer, results, **run)
+    assert [_outcomes(result)[item] for result in (local, owner)] == ["fail", "fail"]

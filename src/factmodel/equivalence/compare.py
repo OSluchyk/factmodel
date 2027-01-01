@@ -9,8 +9,9 @@ from typing import Any
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.scope import traverse_scope
 
-from factmodel.equivalence.by_role import cte_of
+from factmodel.equivalence.by_role import cte_of, fresh_names
 from factmodel.equivalence.comments import uncommented
 
 
@@ -122,13 +123,122 @@ def _columns_depend(tree: exp.Expr, tables: Mapping[str, str]) -> bool:
 _WRITES = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Into)
 
 
+def _only_table_uses(tree: exp.Expr, changed: set[str]) -> bool:
+    """A difference in case may be between a CTE definition and its reads alone.
+    Count a qualifier with its table, but no other column, alias or schema name."""
+    for name in tree.find_all(exp.Identifier):
+        if not _is_a_name(name) or name.name.translate(_LOWER) not in changed:
+            continue
+        parent = name.parent
+        if isinstance(parent, exp.TableAlias) and parent.this is name:
+            if isinstance(parent.parent, exp.CTE):
+                continue
+            if isinstance(parent.parent, exp.Table) and parent.parent.name == name.name:
+                continue
+        if isinstance(parent, exp.Table) and parent.this is name and not parent.db:
+            continue
+        if isinstance(parent, exp.Column) and name.arg_key == "table" and not parent.db:
+            continue
+        return False
+    return True
+
+
+def _clear_qualifiers(tree: exp.Expr) -> bool:
+    """Check table qualifiers in their own SELECT, including correlated reads. No
+    knowledge of columns is needed. Keep the old binding if a scope is unclear."""
+    try:
+        for scope in traverse_scope(tree):
+            for column in scope.find_all(exp.Column):
+                if not column.table or column.db:
+                    continue
+                here = scope
+                while True:
+                    matches = sum(name == column.table for name, _ in here.references)
+                    if matches == 1:
+                        break
+                    if matches or not here.can_be_correlated or not here.parent:
+                        return False
+                    here = here.parent
+    except Exception:
+        return False
+    return True
+
+
+def _separate_ctes(tree: exp.Expr, tables: Mapping[str, str]) -> exp.Expr:
+    """Give a CTE a private name if a physical table could hide it or its reads
+    differ in case. Decide visibility before substituting any physical names.
+    Try the spelling of the reads on a copy so any ambiguity keeps the whole
+    original statement, including how its other entities are bound."""
+    if not isinstance(tree, exp.Query) or not tree.find(exp.CTE) or tree.find(*_WRITES):
+        return tree
+
+    trial = tree.copy()
+    definitions = list(trial.find_all(exp.CTE))
+    ctes = {cte.alias.translate(_LOWER): cte for cte in definitions}
+    entities = {entity.translate(_LOWER) for entity in tables}
+    if len(ctes) != len(definitions) or len(entities) != len(tables):
+        return tree
+
+    reads = [table for table in trial.find_all(exp.Table) if table.args.get("db") is None]
+    physical = {tables[t.name] for t in reads if t.name in tables and "." not in tables[t.name]}
+    collisions = ctes.keys() & {name.translate(_LOWER) for name in physical}
+    spellings = {t.name.translate(_LOWER): t.name for t in reads}
+    changed = {key for key in ctes.keys() & spellings.keys() if ctes[key].alias != spellings[key]}
+    affected = changed | collisions
+    if not affected or not _only_table_uses(trial, changed):
+        return tree
+    if any(_unnamed_column(ctes[key]) for key in affected):
+        return tree
+    # The old check also holds back names that differ in non-ASCII letters.
+    for cte in definitions:
+        if any(
+            cte.alias.lower() == name.lower()
+            and cte.alias.translate(_LOWER) != name.translate(_LOWER)
+            for name in physical
+        ):
+            return tree
+    for key in changed:
+        ctes[key].args["alias"].set("this", exp.to_identifier(spellings[key]))
+    # A second spelling among reads or their qualifiers still trips _two_cases.
+    if _columns_depend(trial, tables) or not _clear_qualifiers(trial):
+        return tree
+
+    visible: list[exp.Table] = []
+    for table in reads:
+        key = table.name.translate(_LOWER)
+        if key not in ctes and table.name not in tables:
+            continue
+        found = _means_a_cte(table)
+        if found is None:
+            return tree
+        if found:
+            visible.append(table)
+        elif key in entities and table.name not in tables:
+            return tree
+    if changed - collisions - {table.name.translate(_LOWER) for table in visible}:
+        return tree
+
+    used = {name.name.translate(_LOWER) for name in trial.find_all(exp.Identifier)}
+    fresh = fresh_names(used | entities | {name.translate(_LOWER) for name in physical})
+    renamed = {ctes[key].alias: fresh("_cte") for key in sorted(affected)}
+    for cte in definitions:
+        if cte.alias in renamed:
+            cte.args["alias"].set("this", exp.to_identifier(renamed[cte.alias]))
+    for table in visible:
+        if table.name in renamed:
+            if not table.alias:
+                table.set("alias", exp.TableAlias(this=table.this.copy()))
+            table.set("this", exp.to_identifier(renamed[table.name]))
+    return trial
+
+
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     """Parse neutral SQL, without its comments, and replace each table named by an entity id with
-    its physical name. A name that the query gives to a CTE stays as it is written where it means
-    that CTE. Each one is replaced in a statement that holds one of ``_WRITES``, and in a query with
-    a name that is not decided (``_means_a_cte``, ``_two_ctes``, ``_near_ctes``,
+    its physical name. Separate visible CTEs from tables first (``_separate_ctes``). Bind all
+    occurrences in a statement with one of ``_WRITES``, and in a query with an undecided name
+    (``_means_a_cte``, ``_two_ctes``, ``_near_ctes``,
     ``_columns_depend``)."""
-    tree = sqlglot.parse_one(uncommented(sql))
+    tree = _separate_ctes(sqlglot.parse_one(uncommented(sql)), tables)
     named = [
         table
         for table in tree.find_all(exp.Table)

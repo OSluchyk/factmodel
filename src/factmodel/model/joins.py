@@ -337,7 +337,7 @@ def nothing_compared(text: str, source: str, target: str) -> str | None:
     return f"{lacks}; write one that reads {write}, such as {source}.<field> = {target}.<field>"
 
 
-# no ASCII sign but ``_`` and ``$``, and no digit or ``$`` first. The parser takes some other names
+# no ASCII sign but ``_`` and ``$``, and no ASCII digit or ``$`` first. The parser takes some other names
 # for one too, such as ``card.::``
 _PLAIN_NAME = re.compile(r"(?![0-9$])(?:\w|\$|[^\x00-\x7F])+", re.ASCII)
 _COMPARISONS = (exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE)

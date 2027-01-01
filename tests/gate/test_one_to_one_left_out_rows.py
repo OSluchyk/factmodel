@@ -33,8 +33,8 @@ BLOCK = "relationships declared one_to_one that their counts contradict or do no
 RECORD = "ev-join-match-seat-to-card-2026-12-30"
 WHY = (
     "the join is not one text built only from plain comparisons joined by AND, so its form was "
-    "not read; such a join may give a partner to a source row without a value in a field it compares, and "
-    f"the counts of {RECORD} can leave such a row out, D-089"
+    "not read; such a join may give a partner to a source row without a value in a field "
+    f"it compares, and the counts of {RECORD} can leave such a row out, D-089"
 )
 LINE = (
     f"not checked: {LAYER}: that no target row of the join '{JOIN}', declared one_to_one, meets "

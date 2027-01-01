@@ -76,8 +76,8 @@ def _not_read(source: Entity, rel: Relationship, record: str) -> str | None:
     if not isinstance(rel.join, str) or not joins.plain_comparisons(rel.join, source.id, target):
         return (
             "the join is not one text built only from plain comparisons joined by AND, so its form "
-            "was not read; such a join may give a partner to a source row without a value in a field "
-            f"it compares, and the counts of {record} can leave such a row out, D-089"
+            "was not read; such a join may give a partner to a source row without a value in a "
+            f"field it compares, and the counts of {record} can leave such a row out, D-089"
         )
     if rel.first_period is not None and target == source.id:
         return (

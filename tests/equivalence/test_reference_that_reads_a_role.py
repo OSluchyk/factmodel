@@ -2251,6 +2251,47 @@ def test_the_rule_in_a_condition_beside_a_cte_that_hides_the_role(
     assert (found.no_rule, found.rule_unverified) == ((), ())
 
 
+@pytest.mark.parametrize(
+    "hiding",
+    [
+        f"EXISTS ({OUTER}SELECT 1 FROM visit_rows AS v WHERE {OPEN})",
+        f"current_person.sk IN ({OUTER}SELECT v.id FROM visit_rows AS v JOIN clinic ON {OPEN})",
+    ],
+)
+@BEFORE
+def test_a_rule_in_two_queries_beside_a_cte_that_hides_the_role(
+    tmp_path: Path, hiding: str, before: str
+) -> None:
+    """One condition of the rule stands in a subquery, with a CTE there that hides the role."""
+    part = (
+        "valid_from <= (WITH visit AS (SELECT 1 AS day) SELECT MAX(visit_rows.day) FROM visit_rows)"
+    )
+    rule = f"{RULE} AND {part}"
+    root = _with_roles(tmp_path, NOW | {"current_row_rule": rule}, joins=[])
+    _change(root, PERSON, lambda d: d["keys"].update(current_row_rule=rule))
+    _change(root, VISIT, lambda d: d.update(physical_name="visit_rows"))
+    model = load_model(root)
+    query = f"{ONLY} WHERE current_person.{part} AND {hiding}"
+    found = tracing.trace(before + query, model.layers["visits"], model)
+    twin = query.replace("WITH current_person", 'WITH "unused cte 1"')
+    assert found == tracing.trace(twin, model.layers["visits"], model)
+    assert "visit.day" not in found.fields and found.rule_unverified == ()
+
+
+@BEFORE
+def test_a_cte_in_the_rule_in_an_on_keeps_its_name(tmp_path: Path, before: str) -> None:
+    root, _ = _with_a_cte(tmp_path, "visit", EVERY)
+    model = load_model(root)
+    query = f"SELECT SUM(visit.amount) FROM visit JOIN {CUR} ON {SAME_PERSON} AND "
+    rule = f"current_person.{WITH_A_CTE['visit']}"
+    layer = model.layers["visits"]
+    found = tracing.trace(f"{before}{query}{rule}", layer, model)
+    assert found.entities == ("current_person", "visit")
+    assert (found.no_rule, found.rule_unverified) == ((), ())
+    other = rule.replace("WITH visit", "WITH x")
+    assert tracing.trace(f"{before}{query}{other}", layer, model).rule_unverified == (OTHERWISE,)
+
+
 def test_a_name_of_an_entity_outside_the_layer_stays_with_its_cte(tmp_path: Path) -> None:
     root = _with_roles(tmp_path)
     _copy_of_clinic(root, "archive", "current_person")

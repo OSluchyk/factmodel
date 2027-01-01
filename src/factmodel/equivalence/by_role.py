@@ -20,6 +20,7 @@ in some form (D-068).
 """
 
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, field
 from itertools import count
 from typing import Protocol
 
@@ -129,23 +130,6 @@ def renamed(tree: exp.Expr, names: dict[int, str]) -> exp.Expr:
         if at in names:
             cte.args["alias"].set("this", exp.to_identifier(names[at]))
     return copy
-
-
-def in_conditions(tree: exp.Expr, places: Iterable[int]) -> list[set[int]]:
-    """Those of ``places`` whose CTE stands in a WHERE or an ON: first all of them, then those in
-    the conditions of each SELECT. Only such a CTE can be one of a rule. One in a condition of a
-    query around the SELECT may hide the table that the rule is about."""
-    of: dict[int, set[int]] = {}
-    ctes = list(tree.find_all(exp.CTE))
-    for at in places:
-        node: exp.Expr = ctes[at]
-        while (parent := node.parent) is not None:
-            on = isinstance(parent, exp.Join) and node.arg_key == "on"
-            if on or isinstance(parent, exp.Where):
-                of.setdefault(id(parent.find_ancestor(exp.Select)), set()).add(at)
-            node = parent
-    every = set[int]().union(*of.values())
-    return [every, *(some for some in of.values() if some != every)] if every else []
 
 
 def in_marked(tree: exp.Expr) -> set[int]:
@@ -556,7 +540,7 @@ def _applied(
         return UNREAD_RULE
     fields = {f for c in tree.find_all(exp.Column) if not _inner(c, tree) for f in _path(c)}
     asked = _asked(tree, entity_of)
-    texts = {id(part): text for part, text in _texts(table, scopes, columns, entity_of)}
+    texts = {id(part): text for part, text in _texts(scopes, _of(table, columns), entity_of)}
     if asked <= set(texts.values()):
         try:
             kept = Walk(scopes, texts, [asked], {alias}).keeps(scope, alias)
@@ -573,14 +557,18 @@ def _asked(rule: exp.Expr, entity_of: EntityOf) -> frozenset[str]:
     return frozenset(_text(part, lambda _: True, entity_of) or "" for part in conjuncts(rule))
 
 
+def _of(table: exp.Table, columns: Columns) -> Callable[[Scope], Callable[[exp.Column], bool]]:
+    """Whether a column in a condition of a SELECT is one of a table."""
+    return lambda at: lambda column: columns.source(at, column.table) is table
+
+
 def _texts(
-    table: exp.Table, scopes: list[Scope], columns: Columns, entity_of: EntityOf
+    scopes: list[Scope],
+    own: Callable[[Scope], Callable[[exp.Column], bool]],
+    entity_of: EntityOf,
 ) -> Iterator[tuple[exp.Expr, str]]:
-    """The parts of the conditions of a query that are about a table alone, with their texts."""
-
-    def own(at: Scope) -> Callable[[exp.Column], bool]:
-        return lambda column: columns.source(at, column.table) is table
-
+    """The parts of the conditions of a query, with their texts, where all their columns are
+    those that ``own`` says yes to."""
     for at in scopes:
         where = at.expression.args.get("where")
         written = [j.args.get("on") for j in at.find_all(exp.Join)]
@@ -593,33 +581,46 @@ def _texts(
                     yield part, text
 
 
-def in_rules(
-    items: Iterable[LayerEntity],
-    scopes: list[Scope],
-    columns: Columns,
-    entity_of: EntityOf,
-    is_table_of: IsTableOf,
-) -> set[int]:
-    """The places (``PLACE``) of the CTEs that stand in a condition that is the current-row rule
-    of a table as the model has it."""
-    found: set[int] = set()
-    for item in items:
-        rule = _rule(item, is_table_of)
-        if rule is None or rule.find(exp.CTE) is None:
-            continue
-        asked = _asked(rule, entity_of)
-        for scope in scopes:
-            for table in joined(scope).values():
-                if not (
-                    isinstance(table, exp.Table) and table.name == item.name and _in_role(table)
-                ):
-                    continue
-                parts = list(_texts(table, scopes, columns, entity_of))
-                if not asked <= {text for _, text in parts}:
-                    continue
-                ctes = [c for part, text in parts if text in asked for c in part.find_all(exp.CTE)]
-                found |= {cte.meta[PLACE] for cte in ctes if PLACE in cte.meta}
-    return found
+def with_a_cte(items: Iterable[LayerEntity], is_table_of: IsTableOf) -> list[LayerEntity]:
+    """The items whose current-row rule holds a CTE."""
+    rules = ((item, _rule(item, is_table_of)) for item in items)
+    return [item for item, rule in rules if rule is not None and rule.find(exp.CTE) is not None]
+
+
+@dataclass
+class RuleCtes:
+    """Finds the CTEs of a query that stand in a current-row rule as the model has it, by their
+    places (``PLACE``). With ``of_any`` the text of one part of the rule is enough, and the table
+    it is about is not asked. That finds them also where another CTE hides the table."""
+
+    of_any: bool
+    places: set[int] = field(default_factory=set)
+
+    def find(
+        self,
+        items: Iterable[LayerEntity],
+        scopes: list[Scope],
+        columns: Columns,
+        entity_of: EntityOf,
+        is_table_of: IsTableOf,
+    ) -> None:
+        for item in items:
+            rule = _rule(item, is_table_of)
+            if rule is None:
+                continue
+            asked = _asked(rule, entity_of)
+            if self.of_any:
+                self._add(asked, _texts(scopes, lambda _: lambda _: True, entity_of))
+                continue
+            for table in (t for scope in scopes for t in joined(scope).values()):
+                if isinstance(table, exp.Table) and table.name == item.name and _in_role(table):
+                    parts = list(_texts(scopes, _of(table, columns), entity_of))
+                    if asked <= {text for _, text in parts}:
+                        self._add(asked, parts)
+
+    def _add(self, asked: frozenset[str], parts: Iterable[tuple[exp.Expr, str]]) -> None:
+        ctes = (cte for part, text in parts if text in asked for cte in part.find_all(exp.CTE))
+        self.places |= {cte.meta[PLACE] for cte in ctes if PLACE in cte.meta}
 
 
 def _decides(column: exp.Column) -> bool:

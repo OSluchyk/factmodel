@@ -540,7 +540,8 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         "For each `reviewed` layer an accepted run that counts as passed no item whose "
         "reference reads an entity listed more than once under a name that is none of its roles, "
         "or a role, or an entity with no role, by a current-row rule and with no condition on a "
-        "field of that rule, unless an `EXISTS` gives that field out.",
+        "field of that rule, unless an `EXISTS` gives that field out and its query is not a "
+        "plain one, or a current-row rule of the layer holds a `SELECT` or cannot be read (D-088).",
         "layers",
     ): (
         "unknown_role missing_current_rule",
@@ -989,11 +990,13 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         "lists for it (D-063, D-075). It does not stop one that has the rule in another form, or "
         "that keeps rows the rule leaves out: the item is unverified and a `not checked` line "
         "names it. So a condition that cancels the rule or reverses it passes with that line, "
-        "and a wrong number with it. The same holds with no condition on the rule at all where the "
-        "`SELECT` of an `EXISTS` gives out a field of the rule, as `*` or by its name: that counts "
-        "as a condition on it. A condition with the text of the rule can pass with no "
-        "line where its subquery names a CTE written later in the same `WITH`. No stage reads the "
-        "consumer's own SQL.",
+        "and a wrong number with it. The same holds with no condition on the rule at all where an "
+        "`EXISTS` gives out a field of the rule and its query is not a plain one (D-088), such as "
+        "one with an alias, an expression or `DISTINCT` in its list, or with a `GROUP BY`, a "
+        "`HAVING`, an `ORDER BY` or a set operation, and in any form where a current-row rule of "
+        "the layer holds a `SELECT` or cannot be read. That counts as a condition on it. A "
+        "condition with the text of the rule can pass with no line where its subquery names a CTE "
+        "written later in the same `WITH`. No stage reads the consumer's own SQL.",
         "Write the rule in each reference as the layer writes it. Read `fact status`, which "
         "lists the unverified references of each layer. In the corpus, ask a question whose "
         "answer changes when a closed version is read.",

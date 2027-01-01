@@ -496,6 +496,30 @@ SOURCES = {
         "WITH e AS (SELECT 7 AS x) SELECT SUM(a.x) + SUM(b.x) FROM e AS a CROSS JOIN jobs AS b",
         [(27,)],
     ),
+    "hidden-inner-alias": (
+        QUALIFIED,
+        "WITH E AS (SELECT 7 AS x) SELECT SUM(z.x) FROM ((e AS a JOIN f AS b ON a.x < b.y) "
+        "AS z JOIN f AS a ON z.x < a.y)",
+        [(7,)],
+    ),
+    "hidden-inner-alias-physical": (
+        OTHER_IDS,
+        "WITH e AS (SELECT 7 AS x) SELECT SUM(z.x) FROM ((jobs AS a JOIN pay AS b ON a.x < b.y) "
+        "AS z JOIN pay AS a ON z.x < a.y)",
+        [(6,)],
+    ),
+    "nested-joins": (
+        QUALIFIED,
+        "WITH E AS (SELECT 7 AS x) SELECT a.x FROM (e AS a JOIN f AS b ON a.x<b.y "
+        "JOIN f AS c ON a.x<c.y)",
+        [(7,)],
+    ),
+    "derived-join": (
+        QUALIFIED,
+        "WITH E AS (SELECT 7 AS x) SELECT t.x FROM "
+        "((SELECT x FROM e) AS c JOIN f AS b ON c.x < b.y) AS t",
+        [(7,)],
+    ),
     "earlier-join": (
         QUALIFIED,
         "WITH E AS (SELECT 7 AS x) SELECT a.x FROM e AS a LEFT JOIN f AS b ON a.x < b.y "
@@ -1081,6 +1105,7 @@ def test_what_does_not_hold_a_query_back_on_duckdb(sql: str, value: int) -> None
         "WITH E AS (SELECT 7 AS x) SELECT a.x FROM e AS a LEFT JOIN f AS b ON c.z>0 "
         "LEFT JOIN (SELECT 7 AS z) AS c ON a.x=c.z",
         "WITH E AS (SELECT 7 AS x) SELECT a.x FROM e AS a JOIN (SELECT b.x) AS b ON TRUE",
+        "WITH E AS (SELECT 7 AS x) SELECT a.x FROM (SELECT x FROM e AS a)",
         "WITH E AS (SELECT 7 AS x) SELECT missing.f.y FROM e CROSS JOIN f",
         "WITH E AS (SELECT 7 AS x) SELECT z.x FROM (s.f AS b JOIN e AS a ON q.x < b.y) AS z",
         "WITH E AS (SELECT 7 AS x) SELECT e.x FROM e AS b UNION ALL SELECT 1 ORDER BY e.x",
@@ -1140,6 +1165,63 @@ def test_repeated_reads_without_a_qualifier(engine: str) -> None:
 def test_an_implicit_lateral_join_on_duckdb(body: str, total: int) -> None:
     sql = f"WITH E AS (SELECT 7 AS x) SELECT SUM(e.x) FROM e CROSS JOIN ({body}) AS b"
     assert _rows(DUCKDB, sql, APART) == [(total,)]
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB])
+def test_matched_alias_after_parentheses(engine: str) -> None:
+    sql = "WITH E AS (SELECT 7 AS x) SELECT SUM(e.x) FROM (e) AS e"
+    assert _rows(engine, sql, APART) == [(7,)]
+
+
+@pytest.mark.parametrize("join", ["JOIN", "LEFT JOIN"])
+def test_a_later_join_is_still_later_inside_parentheses(join: str) -> None:
+    sql = (
+        f"WITH E AS (SELECT 7 AS x) SELECT a.x FROM (e AS a {join} f AS b ON c.y>0 "
+        f"{join} f AS c ON a.x<c.y)"
+    )
+    bound = compare.bind(sql, {"e": "s.e", "f": "s.f"})
+    original = sql.replace("(e AS a", "(s.e AS a").replace("JOIN f", "JOIN s.f")
+    assert bound.sql() == sqlglot.parse_one(original).sql()
+
+
+@pytest.mark.parametrize("qualifier", ["a", "missing"])
+def test_a_derived_table_hides_the_sources_of_its_body(qualifier: str) -> None:
+    sql = (
+        "WITH E AS (SELECT 7 AS x) SELECT t.x FROM "
+        f"((SELECT a.x FROM e AS a) AS c JOIN f AS b ON c.x < {qualifier}.y) AS t"
+    )
+    tables = {"e": "s.e", "f": "s.f"}
+    assert compare.render(compare.bind(sql, tables), "duckdb") == _every_name_bound(sql, tables)
+
+
+@pytest.mark.parametrize(
+    "expression", ["TRANSLATE('x', 'x', 'y')", "OVERLAY('ab' PLACING 'x' FROM 2)"]
+)
+def test_from_in_a_function_is_no_table(expression: str) -> None:
+    tree = compare.bind(f"WITH E AS (SELECT 7 AS x) SELECT {expression} FROM e", APART)
+    assert [table.db for table in tree.find_all(exp.Table)] == [""]
+
+
+def test_a_long_filter_does_not_need_another_scope_for_each_condition() -> None:
+    sql = "WITH E AS (SELECT 7 AS x) SELECT x FROM e WHERE " + " AND ".join(["e.x > 1"] * 1600)
+    tree = compare.bind(sql, APART)
+    assert [table.db for table in tree.find_all(exp.Table)] == [""]
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB])
+def test_an_unnamed_subquery_keeps_its_own_aliases(engine: str) -> None:
+    sql = "WITH E AS (SELECT 7 AS x) SELECT a.y FROM (SELECT x FROM e AS a) CROSS JOIN f AS a"
+    assert _rows(engine, sql, APART) == [(10,)]
+
+
+@pytest.mark.parametrize("engine", [SQLITE, DUCKDB])
+@pytest.mark.parametrize(("name", "expected"), [("missing", 6), ("b", 7)])
+def test_even_an_unused_join_needs_clear_names(engine: str, name: str, expected: int) -> None:
+    sql = (
+        "WITH E AS (SELECT 7 AS x), unused AS (SELECT t.x FROM "
+        f"((SELECT 1 AS x) AS c JOIN f AS b ON c.x < {name}.y) AS t) SELECT SUM(x) FROM e"
+    )
+    assert _rows(engine, sql, APART) == [(expected,)]
 
 
 def test_two_entity_ids_in_different_cases_leave_the_binding_alone() -> None:

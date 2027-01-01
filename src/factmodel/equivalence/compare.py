@@ -9,7 +9,6 @@ from typing import Any
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from factmodel.equivalence.by_role import cte_of, fresh_names
 from factmodel.equivalence.comments import uncommented
@@ -133,8 +132,10 @@ def _only_table_uses(tree: exp.Expr, changed: set[str]) -> bool:
         if isinstance(parent, exp.TableAlias) and parent.this is name:
             if isinstance(parent.parent, exp.CTE):
                 continue
-            if isinstance(parent.parent, exp.Table) and parent.parent.name == name.name:
-                continue
+            if isinstance(parent.parent, exp.Table | exp.Subquery):
+                source = parent.parent.unnest()
+                if isinstance(source, exp.Table) and source.name == name.name:
+                    continue
         if isinstance(parent, exp.Table) and parent.this is name and not parent.db:
             continue
         if isinstance(parent, exp.Column) and name.arg_key == "table" and not parent.db:
@@ -143,76 +144,84 @@ def _only_table_uses(tree: exp.Expr, changed: set[str]) -> bool:
     return True
 
 
-def _sources(scope: Scope) -> list[tuple[str, exp.Selectable]]:
-    """An aliased join has a scope of its own. Its first table is the root."""
-    sources = list(scope.references)
-    if isinstance(scope.expression, exp.Table):
-        sources.append((scope.expression.alias_or_name, scope.expression))
-    return sources
+_Sources = dict[str, list[exp.Expr]]
 
 
-def _matches(column: exp.Column, scope: Scope, name: str, source: exp.Selectable) -> bool:
-    """An ON sees its own and earlier sources. A derived table cannot use its own alias."""
-    if column.table != name:
-        return False
-    if source is not scope.expression:
-        if not isinstance(source, exp.Table) and _stands_in(column, source):
-            return False
-        parts = [scope.expression.args.get("from_"), *scope.expression.args.get("joins", [])]
-        for part in parts:
-            if part is None:
-                continue
-            if _stands_in(source, part):
-                break
-            if _stands_in(column, part):
-                return False
-    if not column.db:
+def _has_source(column: exp.Column, sources: _Sources) -> bool:
+    """Only match written qualifiers. An alias hides the original table name."""
+    if column.args.get("table") is None:
         return True
-    return (
-        isinstance(source, exp.Table)
-        and source.args.get("alias") is None
-        and column.db == source.db
-        and (not column.catalog or column.catalog == source.catalog)
-    )
+    choices = sources.get(column.table, [])
+    if column.db:
+        choices = [
+            t
+            for t in choices
+            if isinstance(t, exp.Table)
+            and t.args.get("alias") is None
+            and column.db == t.db
+            and (not column.catalog or column.catalog == t.catalog)
+        ]
+    return len(choices) == 1
 
 
-def _qualifier_found(column: exp.Column, scope: Scope) -> bool:
-    """Look outward for a correlated read, also in an implicit lateral join.
-    A WITH body cannot use the FROM of the SELECT that owns the WITH."""
-    while True:
-        matches = sum(_matches(column, scope, name, node) for name, node in _sources(scope))
-        if matches:
-            return matches == 1
-        # ORDER BY on a set operation can name an output from either arm.
-        if scope.set_operation_scopes:
-            return any(_qualifier_found(column, arm) for arm in scope.set_operation_scopes)
-        while (scope.is_cte or scope.is_set_operation) and scope.parent:
-            scope = scope.parent
-        if not scope.parent:
+def _clear_expression(node: exp.Expr, sources: _Sources) -> bool:
+    """Walk even a long chain of scalar expressions without recursing into each one."""
+    for part in node.walk(prune=lambda item: isinstance(item, exp.Query)):
+        if isinstance(part, exp.Column) and not _has_source(part, sources):
             return False
-        scope = scope.parent
-
-
-def _clear_qualifiers(tree: exp.Expr) -> bool:
-    """Only match written qualifiers to sources, never infer column names.
-    Keep the old binding if a scope is unclear."""
-    try:
-        for scope in traverse_scope(tree):
-            sources = _sources(scope)
-            names = Counter(name for name, _ in sources)
-            for name, node in sources:
-                if (
-                    name
-                    and names[name] > 1
-                    and (not isinstance(node, exp.Table) or node.args.get("alias") is not None)
-                ):
-                    return False
-            for column in scope.find_all(exp.Column):
-                if column.table and not _qualifier_found(column, scope):
-                    return False
-    except Exception:
-        return False
+        if isinstance(part, exp.Query) and _sources(part, sources) is None:
+            return False
     return True
+
+
+def _sources(node: exp.Expr, outer: _Sources) -> _Sources | None:
+    """Read sources in order. None means a conflicting alias or unclear qualifier.
+    Parentheses group joins. An alias on the group hides all the names inside it."""
+    local: _Sources = {}
+    if isinstance(node, exp.Subquery | exp.SetOperation):
+        # A set operation can order by the qualified output of either arm.
+        arms = [node.this] if isinstance(node, exp.Subquery) else [node.this, node.expression]
+        for arm in arms:
+            found = _sources(arm, outer)
+            if found is None:
+                return None
+            # A derived SELECT hides its inputs even when it has no alias.
+            if not isinstance(node, exp.Subquery) or not isinstance(
+                arm, exp.Select | exp.SetOperation
+            ):
+                local.update(found)
+    if isinstance(node, exp.Table) or isinstance(node.args.get("alias"), exp.TableAlias):
+        local = {node.alias_or_name: [node]}
+
+    for part in node.iter_expressions():
+        if not isinstance(part, exp.From | exp.Join):
+            continue
+        added = _sources(part.this, outer | local)
+        if added is None:
+            return None
+        for name, entries in added.items():
+            same = local.setdefault(name, [])
+            if same and any(t.args.get("alias") is not None for t in same + entries):
+                return None
+            same.extend(entries)
+        condition = part.args.get("on")
+        if condition is not None and not _clear_expression(condition, outer | local):
+            return None
+
+    for child in node.iter_expressions():
+        if isinstance(child, exp.From | exp.Join):
+            continue
+        if isinstance(node, exp.Subquery | exp.SetOperation) and child.arg_key in (
+            "this",
+            "expression",
+        ):
+            continue
+        # WITH bodies cannot see the FROM of their own SELECT. A table function
+        # or lateral subquery can see earlier sources but not its own alias.
+        before = child.arg_key == "with_" or not isinstance(node, exp.Query)
+        if not _clear_expression(child, outer if before else outer | local):
+            return None
+    return local
 
 
 def _separate_ctes(tree: exp.Expr, tables: Mapping[str, str]) -> exp.Expr:
@@ -251,7 +260,7 @@ def _separate_ctes(tree: exp.Expr, tables: Mapping[str, str]) -> exp.Expr:
     for key in changed:
         ctes[key].args["alias"].set("this", exp.to_identifier(spellings[key]))
     # A second spelling among reads or their qualifiers still trips _two_cases.
-    if _columns_depend(trial, tables) or not _clear_qualifiers(trial):
+    if _columns_depend(trial, tables) or _sources(trial, {}) is None:
         return tree
 
     visible: list[exp.Table] = []

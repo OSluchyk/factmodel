@@ -188,6 +188,11 @@ KEPT: dict[str, tuple[str, Any]] = {
         f"{_select('item.flag = item.j IN (5)')} GROUP BY item.flag = item.j IN (5)",
         0,
     ),
+    "in order by with columns of another table": (
+        f"SELECT item.flag = item.j IN (5) AS v FROM {ROW} CROSS JOIN (SELECT 1 AS flag, 2 AS j)"
+        " AS q ORDER BY q.flag = q.j IN (5)",
+        0,
+    ),
     "in order by of a union": (
         f"{_select('item.flag = item.j IN (5)')} UNION {_select('item.flag = item.j IN (5)')}"
         " ORDER BY item.flag = item.j IN (5)",
@@ -221,8 +226,13 @@ def test_another_expression_keeps_its_value_and_its_text(name: str) -> None:
 
 def test_like_ignores_case_on_sqlite_and_not_on_duckdb() -> None:
     sql = _select("item.flag = item.s LIKE 'ABC'")
-    assert _run("sqlite", sql) == 1
+    assert _run("sqlite", sql) == _run("sqlite", _select("item.flag = (item.s LIKE 'ABC')")) == 1
     assert _run("duckdb", sql) is False
+
+
+def test_null_in_a_list_gives_null_as_with_parentheses() -> None:
+    assert _run("sqlite", _select("2 = 5 IN (0, NULL)")) is None
+    assert _run("sqlite", _select("2 = (5 IN (0, NULL))")) is None
 
 
 RIGHT = [

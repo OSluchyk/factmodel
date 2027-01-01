@@ -550,8 +550,6 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             f"{HARD}[layer-role-without-its-rule]",
             f"{ROLES}::test_the_accepted_run_may_not_count_such_a_reference_as_passed",
             f"{BY_RULE}::test_the_gate_stops_an_accepted_run_until_the_reference_is_corrected",
-            f"{ROLES}::test_a_field_an_exists_gives_out_is_no_rule_in_the_run_and_the_gate",
-            f"{BY_RULE}::test_a_field_an_exists_gives_out_is_no_rule_for_the_gate",
         ],
     ),
     (
@@ -1008,8 +1006,6 @@ NOT_TOLD: dict[tuple[str, str, str], list[str]] = {
         f"{ROLES}::test_status_names_the_roles_and_the_references_that_do_not_say_which_rows",
         f"{BY_ROLE}::test_a_rule_that_keeps_the_rows_is_named",
         f"{BY_ROLE}::test_the_known_limit_a_cte_written_after_the_query_that_names_it",
-        f"{BY_ROLE}::test_a_list_that_is_not_plain_stays_unverified",
-        f"{BY_ROLE}::test_a_rule_that_holds_a_query_is_compared_with_its_list",
     ],
     (
         "That a layer means it when it says that every version is read.",

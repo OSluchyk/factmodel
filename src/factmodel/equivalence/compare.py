@@ -301,6 +301,111 @@ def _parenthesise_search_values(tree: exp.Expr) -> None:
                 _parenthesise(search)
 
 
+def _is_literal(node: exp.Expr) -> bool:
+    return isinstance(node, exp.Literal) and node.is_string
+
+
+def _is_plain_text(node: exp.Expr) -> bool:
+    return isinstance(node, exp.Column) or _is_literal(node)
+
+
+def _is_plain_match(node: exp.Expr, kind: type[exp.Expr] = exp.RegexpLike) -> bool:
+    """A match of two columns or literals, without a flag."""
+    return (
+        isinstance(node, kind)
+        and not node.args.get("flag")
+        and _is_plain_text(node.this)
+        and _is_plain_text(node.expression)
+    )
+
+
+def _joined(node: exp.Expr) -> list[exp.Expr]:
+    """The two or three operands of a chain of ``||``; for anything else none."""
+    operands: list[exp.Expr] = []
+    while isinstance(node, exp.DPipe) and len(operands) < 3:
+        operands.append(node.expression)
+        node = node.this
+    return [node, *reversed(operands)] if 0 < len(operands) < 3 else []
+
+
+def _is_text_join(node: exp.Expr) -> bool:
+    operands = _joined(node)
+    if type(node) is exp.Concat and len(node.expressions) == 2:
+        operands = node.expressions
+    return bool(operands) and all(
+        _is_plain_text(operand.this if isinstance(operand, exp.Lower) else operand)
+        for operand in operands
+    )
+
+
+def _is_match_after_a_literal(
+    operands: list[exp.Expr], kind: type[exp.Expr] = exp.RegexpLike
+) -> bool:
+    """A literal, a match and at most one more literal."""
+    return (
+        bool(operands)
+        and _is_literal(operands[0])
+        and _is_plain_match(operands[1], kind)
+        and all(_is_literal(operand) for operand in operands[2:])
+    )
+
+
+def _is_selected(node: exp.Expr) -> bool:
+    """Whether it is a whole item of a select list. An item that GROUP BY, ORDER BY or DISTINCT ON
+    writes again is none: PostgreSQL compares the two texts."""
+    item = node.parent if isinstance(node.parent, exp.Alias) else node
+    select = item.parent
+    if not isinstance(select, exp.Select) or item.arg_key != "expressions":
+        return False
+    again = [select.args.get(key) for key in ("group", "order", "distinct")]
+    return not any(node == other for part in again if part for other in part.find_all(type(node)))
+
+
+def _is_condition(node: exp.Expr) -> bool:
+    """Whether it stands right in a place that takes only a truth value."""
+    parent = node.parent
+    if isinstance(parent, exp.If) and isinstance(parent.parent, exp.Case):
+        return node.arg_key == "this" and parent.parent.this is None
+    if isinstance(parent, exp.EQ):
+        other = parent.expression
+        return node.arg_key == "this" and isinstance(other, exp.Boolean) and bool(other.this)
+    return isinstance(parent, exp.Where | exp.Not | exp.And)
+
+
+def _parenthesise_joined_matches(tree: exp.Expr) -> None:
+    """For PostgreSQL, keep a joined pattern, and a match joined to a text, one operand.
+
+    sqlglot writes ``REGEXP_LIKE(x, p)`` as ``x ~ p`` and ``REGEXP_I_LIKE(x, p)`` as ``x ~* p``.
+    PostgreSQL gives both the rank of ``||`` and reads from the left, so ``x ~ a || b`` is ``(x ~ a)
+    || b``. Parentheses are right only where each operand is known to be a text or a match: beside
+    an array or a number they can take away a value that the text has without them. So only these
+    forms get them, each as an item of a select list or as a condition, and the rest stays:
+
+    - a pattern of two or three columns, literals or ``LOWER`` of one;
+    - a pattern of a match and a literal, or of a ``REGEXP_I_LIKE`` between two literals;
+    - a match after a literal, also with a literal after it, as an item of a select list or as the
+      subject of a match."""
+    for call in list(tree.find_all(exp.RegexpLike)):
+        if call.args.get("flag") or not (_is_selected(call) or _is_condition(call)):
+            continue
+        subject, pattern = _joined(call.this), _joined(call.expression)
+        if _is_plain_text(call.expression) and _is_match_after_a_literal(subject):
+            _parenthesise(subject[1])
+        if not _is_plain_text(call.this):
+            continue
+        if _is_text_join(call.expression):
+            _parenthesise(call.expression)
+        elif len(pattern) == 2 and _is_plain_match(pattern[0]) and _is_literal(pattern[1]):
+            _parenthesise(call.expression)
+        elif len(pattern) == 3 and _is_match_after_a_literal(pattern, exp.RegexpILike):
+            _parenthesise(pattern[1])
+            _parenthesise(call.expression)
+    for join in list(tree.find_all(exp.DPipe)):
+        operands = _joined(join)
+        if _is_match_after_a_literal(operands) and _is_selected(join):
+            _parenthesise(operands[1])
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
     tree = tree.copy()
     _parenthesise_search_values(tree)
@@ -309,6 +414,7 @@ def render(tree: exp.Expr, dialect: str) -> str:
         _parenthesise_matches(tree)
     elif dialect == "postgres":
         _replace_every_match(tree)
+        _parenthesise_joined_matches(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

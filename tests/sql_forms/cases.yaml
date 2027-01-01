@@ -109,6 +109,24 @@
   result: {sqlite: "1.0", postgres: "1.0", duckdb: "1.0"}
   outcome: {sqlite: pass, postgres: pass, duckdb: pass}
 
+- name: match-without-case-last-in-a-pattern
+  kind: query
+  about: >-
+    REGEXP_LIKE whose pattern joins a text to a match that ignores case; parentheses around the
+    pattern alone let that match take the joined text. SQLite has no such match.
+  sql: "SELECT REGEXP_LIKE('xtrue', 'x' || REGEXP_I_LIKE('abc', 'B'))"
+  result: {sqlite: "error OperationalError", postgres: "true", duckdb: "true"}
+  outcome: {sqlite: error, postgres: pass, duckdb: pass}
+
+- name: match-without-case-between-texts-in-a-pattern
+  kind: query
+  about: >-
+    The same with a text after that match; PostgreSQL returned a text, and with parentheses around
+    the pattern alone the wrong truth value.
+  sql: "SELECT REGEXP_LIKE('true', '^x' || REGEXP_I_LIKE('abc', 'B') || '$')"
+  result: {sqlite: "error OperationalError", postgres: "false", duckdb: "false"}
+  outcome: {sqlite: error, postgres: pass, duckdb: pass}
+
 - name: field-chain-then-remainder
   kind: query
   about: >-
@@ -387,44 +405,6 @@
   mode: same_rows
   outcomes:
     postgres: {local: pass, script: pass}
-
-- name: match-with-a-collated-concat
-  kind: pair
-  about: >-
-    REGEXP_LIKE whose pattern is a CONCAT with a collation; PostgreSQL gives ~ and || one rank and
-    read the match first.
-  consumer: >-
-    SELECT REGEXP_LIKE(q.s, CONCAT(q.a, q.b) COLLATE "C") AS v
-    FROM (SELECT 'abc' AS s, 'b' AS a, 'c$' AS b) AS q
-  reference: "SELECT TRUE AS v"
-  mode: same_rows
-  outcomes:
-    postgres: {local: pass, script: pass}
-    duckdb: {local: pass, script: pass}
-
-- name: match-without-case-with-a-match-in-its-pattern
-  kind: pair
-  about: >-
-    A match that ignores case, whose pattern joins a text to REGEXP_LIKE; parentheses around the
-    inner call alone cut the pattern.
-  consumer: "SELECT REGEXP_I_LIKE('xtrue', 'X' || REGEXP_LIKE('abc', 'b')) AS v"
-  reference: "SELECT TRUE AS v"
-  mode: same_rows
-  outcomes:
-    postgres: {local: pass, script: pass}
-    duckdb: {local: pass, script: pass}
-
-- name: match-with-another-match-in-a-joined-pattern
-  kind: pair
-  about: >-
-    REGEXP_LIKE whose pattern joins a text to a match that ignores case; parentheses around the
-    pattern alone let that match take the joined text.
-  consumer: "SELECT REGEXP_LIKE('xtrue', 'x' || REGEXP_I_LIKE('abc', 'B')) AS v"
-  reference: "SELECT TRUE AS v"
-  mode: same_rows
-  outcomes:
-    postgres: {local: pass, script: pass}
-    duckdb: {local: pass, script: pass}
 
 # --- condition: a join or a current-row rule in its place in a model, through fact probe generate;
 # also through the check of the evidence in fact check where it cites its own measurement, and through

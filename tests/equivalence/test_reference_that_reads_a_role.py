@@ -2091,6 +2091,7 @@ GIVEN_OUT = {
     "I7 LIMIT and OFFSET": (f"{MOVED} LIMIT 1 OFFSET 0)", TO),
     "LIMIT 0": (f"{MOVED} LIMIT 0)", TO),
     "LIMIT with two numbers": (f"{MOVED} LIMIT 0, 1)", TO),
+    "LIMIT with two numbers, from the second": (f"{MOVED} LIMIT 1, 1)", TO),
     "OFFSET alone": (f"{MOVED} OFFSET 1)", TO),
     "I9 quoted": (f"{MOVED})", '"current_person"."valid_to"'),
     "in full": (f"{MOVED})", "main.current_person.valid_to"),
@@ -2210,6 +2211,16 @@ NOT_PLAIN = {
     "K19 QUALIFY": f"{H}{THERE} QUALIFY ROW_NUMBER() OVER (ORDER BY {TO}) = 1)".format(TO),
     "K21 EXCLUDE": f"{H}{THERE})".format("* EXCLUDE (sk)"),
     "K21 EXCLUDE of a table": f"{H}{THERE})".format("current_person.* EXCLUDE (sk)"),
+    **{
+        f"K21 an empty {word} of {star}": f"{H}{THERE})".format(f"{star} {word} ()")
+        for word in ("EXCLUDE", "EXCEPT", "REPLACE", "RENAME")
+        for star in ("*", "current_person.*", f"{TO}, *")
+    },
+    **{
+        f"K22 an empty BY after {bound}": f"{H}{THERE} {bound} BY)".format(TO)
+        for bound in ("LIMIT 1", "OFFSET 1", "LIMIT 1 OFFSET 2")
+    },
+    "K22 BY after two numbers": f"{H}{THERE} LIMIT 0, 1 BY current_person.sk)".format(TO),
     "K22 a LIMIT that is worked out": f"{H}{THERE} LIMIT 1 + 0)".format(TO),
     "K22 a LIMIT in brackets": f"{H}{THERE} LIMIT (1))".format(TO),
     "K22 a LIMIT with a fraction": f"{H}{THERE} LIMIT 1.5)".format(TO),

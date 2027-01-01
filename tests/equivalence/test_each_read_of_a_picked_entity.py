@@ -745,6 +745,14 @@ GIVEN_OUT = {
         "p.valid_from",
         AGAIN,
     ),
+    "P7 with the dates of the join in another order": (
+        "SELECT COUNT(*) FROM visit JOIN person ON visit.person_id = person.person_id "
+        "AND visit.day >= person.valid_from "
+        "AND (visit.day < person.valid_to OR person.valid_to IS NULL) WHERE EXISTS "
+        "(SELECT {} FROM person p WHERE p.person_id = visit.person_id)",
+        "p.valid_from",
+        AGAIN,
+    ),
 }
 
 
@@ -763,6 +771,8 @@ def test_a_plain_list_in_an_exists_picks_no_version(tmp_path: Path, name: str) -
         COMPARED.format("1"),
         f"{THERE} ORDER BY 1 LIMIT 1)".format(DATE),
         f"{THERE} ORDER BY localtime LIMIT 1)".format(f"{DATE} AS localtime"),
+        f"{THERE})".format("* EXCLUDE ()"),
+        f"{THERE} LIMIT 1 BY)".format(DATE),
         f"{THERE})".format(f"{DATE} AS d"),
         f"{THERE})".format(f"DISTINCT {DATE}"),
     ],
@@ -771,6 +781,8 @@ def test_a_plain_list_in_an_exists_picks_no_version(tmp_path: Path, name: str) -
         "PC1 with 1",
         "PK1 a place",
         "PK2 localtime",
+        "an empty EXCLUDE",
+        "an empty BY",
         "PK3 an alias",
         "PK3 DISTINCT",
     ],

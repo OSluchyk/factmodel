@@ -62,15 +62,13 @@ def _plain(query: object) -> bool:
 
 
 def _only(node: exp.Expr, *names: str) -> bool:
-    """Whether no part of a node is set but those of ``names``."""
-    return all(
-        name in names or value is None or value is False or value == []
-        for name, value in node.args.items()
-    )
+    """Whether no part of a node is set but those of ``names``. The parser gives None for a part
+    that is not written, and an empty list for one with nothing in it, as in ``* EXCLUDE ()``."""
+    return all(name in names or value is None for name, value in node.args.items())
 
 
 def _star(node: object) -> bool:
-    """A star with no EXCLUDE, REPLACE or RENAME."""
+    """A star with no EXCLUDE, EXCEPT, REPLACE or RENAME, not even an empty one."""
     return isinstance(node, exp.Star) and _only(node)
 
 
@@ -84,11 +82,15 @@ def _whole(bound: exp.Expr | None) -> bool:
     """Whether a LIMIT or an OFFSET is absent, or a number of digits only."""
     if bound is None:
         return True
+    parts = ["expression"]
+    if "this" not in bound.args and bound.args.get("expressions") == []:
+        # the parser makes this OFFSET itself, out of LIMIT 2, 1, and gives it an empty BY
+        parts.append("expressions")
     number = bound.args.get("expression")
     return (
         isinstance(number, exp.Literal)
         and not number.is_string
         and number.name.isascii()
         and number.name.isdigit()
-        and _only(bound, "expression")
+        and _only(bound, *parts)
     )

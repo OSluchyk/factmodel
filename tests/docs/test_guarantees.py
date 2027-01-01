@@ -273,7 +273,10 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
         "result of its own generated join probes that is not retracted while `fact probe "
         "generate` skips its join as not an equality between its two ends, no field without a "
         "list of `values` whose `evidence` cites a result of its own generated `value_set` probe "
-        "that is not retracted, and no measurement that is not a finite number.",
+        "that is not retracted, no relationship whose `evidence` cites a result, not retracted, of "
+        "the generated `rollup` probe of a measure over it while no measure of the model that "
+        "gives the probe its ID declares a rollup over it, and no measurement that is not a "
+        "finite number.",
         "evidence",
     ): (
         "retracted_only non_finite_measurement probe_changed probe_gone",
@@ -285,6 +288,7 @@ HAS: dict[tuple[str, str], tuple[str, list[str]]] = {
             f"{HARD}[probe-changed-values]",
             "probes/test_join_without_an_equality.py::test_such_a_join_does_not_keep_its_measurements",
             "probes/test_value_set_without_a_list.py::test_a_field_without_its_list_does_not_keep_the_measurement",
+            "probes/test_rollup_a_measure_lost.py::test_a_hierarchy_does_not_keep_the_measurement",
         ],
     ),
     (

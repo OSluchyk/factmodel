@@ -34,7 +34,6 @@ from factmodel.adapters.base import (
     warehouse_pin,
 )
 from factmodel.adapters.export import (
-    KEYS_NOT_READ,
     STANDARD_VIEWS,
     keys_not_held,
     one_schema_each,
@@ -297,9 +296,11 @@ def _one_catalog(rows: Mapping[str, list[dict[str, Any]]]) -> None:
         )
 
 
-def _standard_objects(engine: Any, enforced: bool) -> tuple[list[dict[str, Any]], list[str]]:
+def _standard_objects(
+    engine: Any, enforced: bool
+) -> tuple[list[dict[str, Any]], list[tuple[str, list[str]]]]:
     """Objects from the standard ``INFORMATION_SCHEMA`` views, read through a plain connection,
-    and the foreign keys the views list that the objects do not hold."""
+    and the keys the views list that the objects do not hold, each list with its name."""
     from sqlalchemy import text
 
     rows: dict[str, list[dict[str, Any]]] = {}
@@ -373,7 +374,7 @@ class SqlAdapter:
                     _object(insp, name, object_type, enforced)
                     for name, object_type in sorted(_listed(insp).items())
                 ]
-                lost: list[str] = []
+                lost: list[tuple[str, list[str]]] = []
             except (SQLAlchemyError, NotImplementedError):
                 try:
                     objects, lost = _standard_objects(engine, enforced)
@@ -400,9 +401,9 @@ class SqlAdapter:
             "pin": warehouse_pin(engine_name, target, day),
             "objects": sorted(objects, key=lambda o: o["name"]),
         }
-        extensions = {KEYS_NOT_READ: lost, IN_PART: partly}
-        if lost or partly:
-            document["extensions"] = {key: value for key, value in extensions.items() if value}
+        extensions = {key: value for key, value in {**dict(lost), IN_PART: partly}.items() if value}
+        if extensions:
+            document["extensions"] = extensions
         return Snapshot.model_validate(document)
 
 

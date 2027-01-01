@@ -7,6 +7,7 @@ For a self-reference the left operand of each top-level comparison is the source
 right operand the target row, as in the equality form.
 """
 
+import logging
 import re
 from dataclasses import dataclass
 
@@ -42,6 +43,54 @@ class Join:
         return {entity for entity, _ in self.columns}
 
 
+def without_ending(text: str) -> str:
+    """A join without its ending: the first semicolon after which no token but semicolons follows,
+    and the rest of the text (white space and comments). A text of several statements stays as it
+    is, and so does one with nothing before the semicolon, and one in the equality form, where a
+    semicolon with no space before it is a part of a field.
+
+    What is left may look like the equality form. ``parse`` takes the join for an expression all
+    the same, so its filters, its first period and its keys are read as those of one."""
+    return text if EQUALITY.match(text) else before_semicolons(text)
+
+
+def before_semicolons(text: str) -> str:
+    """The text before the first semicolon after which no token but semicolons follows. A text of
+    several statements stays as it is, and so does one with nothing before the semicolon and one
+    that does not tokenize."""
+    if ";" not in text:
+        return text
+    try:
+        tokens = sqlglot.tokenize(text)
+    except TokenError:
+        return text  # the parser says why
+    ends = [token.start for token in tokens if token.token_type == TokenType.SEMICOLON]
+    before = len(tokens) - len(ends)
+    if not ends or not before or tokens[before].start != ends[0]:
+        return text
+    return text[: ends[0]].rstrip()
+
+
+def comment_at_end(text: str) -> str:
+    """The ending of a join where it holds a comment, else an empty text."""
+    ending = text[len(without_ending(text)) :].strip()
+    return ending if ending.replace(";", "").strip() else ""
+
+
+def two_fields(conditions: list[exp.Expr]) -> tuple[tuple[str, str], ...] | None:
+    """The (entity, field) of both sides where the conditions are one equality of two fields, a
+    quoted name with its quotes. None for any other, and for one with a comment in it: the
+    equality form holds none."""
+    if len(conditions) != 1 or not isinstance(both := conditions[0], exp.EQ):
+        return None
+    if both.sql() != both.sql(comments=False):
+        return None
+    sides = (both.this, both.expression)
+    if not all(isinstance(side, exp.Column) and side.table for side in sides):
+        return None
+    return tuple((side.args["table"].sql(), side.this.sql()) for side in sides)
+
+
 def parse(text: str, what: str = "join") -> Join:
     """Read a join; raise JoinError when it is neither form. ``what`` names the text in the
     message: a join, a predicate or an expression, all read the same way, but for one thing: a side
@@ -54,6 +103,22 @@ def parse(text: str, what: str = "join") -> Join:
                 columns.append((entity, address))
         return Join(text, False, tuple(columns), tuple(columns))
     return _expression(text, what)
+
+
+def as_expression(text: str, what: str = "join") -> Join:
+    """Read a text as an expression, also one that ``parse`` reads in the equality form;
+    JoinError when it is none. The names in the equality form need not be SQL, and on some of them
+    sqlglot fails in another way (``describe.x = a.y``) or logs a warning (``comment.x = a.y``)."""
+    log = logging.getLogger("sqlglot")
+    was, log.disabled = log.disabled, True
+    try:
+        return _expression(text, what)
+    except JoinError:
+        raise
+    except Exception as error:
+        raise JoinError(f"cannot parse {what}") from error
+    finally:
+        log.disabled = was
 
 
 def _has_more(text: str, what: str) -> bool:
@@ -130,7 +195,10 @@ def _argument(col: exp.Column) -> bool:
 
 
 def _tree(text: str, what: str = "join") -> exp.Expr:
-    """The tree of a text; JoinError when it does not tokenize or does not parse."""
+    """The tree of a text, of a join without its ending; JoinError when it does not tokenize or
+    does not parse."""
+    if what == "join":
+        text = without_ending(text)
     try:
         tree = sqlglot.parse_one(text)
     except ParseError as error:

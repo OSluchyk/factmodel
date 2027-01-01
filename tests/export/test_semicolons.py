@@ -1,6 +1,6 @@
 """A semicolon of the layer text in the exports: a measure is written as the text before the
-semicolons at its end, and a default filter that is not one condition is left out of each dbt
-metric and named in a note."""
+semicolons at its end, where an aggregate of Ossie keeps the comments after them. A default filter
+that is not one condition is left out of each dbt metric and named in a note."""
 
 from collections.abc import Callable
 from pathlib import Path
@@ -13,6 +13,7 @@ from factmodel.cli import app
 from factmodel.export import Export, dbt, ossie
 from tests.export.test_dbt_joins import _copy
 from tests.export.test_export import LAYERS
+from tests.export.test_ossie_comments import _taken_out
 
 LAYER = LAYERS["chinook"]
 Q, P = "invoice_line.Quantity", "invoice_line.UnitPrice"
@@ -21,13 +22,19 @@ TWO = f"{Q} > 1; {P} > 2"
 Edit = Callable[[dict[str, Any]], None]
 
 
-def _export(root: Path, target: str, *edits: Edit) -> Export:
+def _export(root: Path, target: str, *edits: Edit, field: str | None = None) -> Export:
+    """The export of Chinook with the edits of the layer, and with a field of the invoice line."""
+
     def layer(data: dict[str, Any]) -> None:
         data["status"] = "draft"
         for edit in edits:
             edit(data)
 
-    model = _copy(root, "chinook", layer=layer)
+    def line(data: dict[str, Any]) -> None:
+        if field is not None:
+            data["fields"].append(data["fields"][-1] | {"name": field})
+
+    model = _copy(root, "chinook", layer=layer, invoice_line=line)
     return dbt.export(model, LAYER) if target == "dbt" else ossie.export(model, LAYER, target)
 
 
@@ -61,18 +68,27 @@ def _set(measure: int, **keys: str) -> Edit:
 APPLIES = _set(1, suppressed="exclude", companion="revenue", applies="dear")
 
 
-@pytest.mark.parametrize("target", ["dbt", *ossie.SPECS])
+AGGREGATES = [
+    ("sum", f"{Q}; -- c", Q),
+    ("sum", f"{Q}; /* a; b */", Q),
+    ("sum", f"{Q}; -- c\n;", Q),
+    ("sum", f"{Q} /* a */; -- c", f"{Q} /* a */"),
+    ("sum", f"{Q} * LENGTH('a; b'); -- c", f"{Q} * LENGTH('a; b')"),
+    ("max", f"{Q}; -- c", Q),
+    ("count", f"{Q} = {P};--c", f"{Q} = {P}"),
+]
+AS_WRITTEN = [
+    ("none", f"{FORMULA}; -- c", FORMULA),
+    ("none", f"SUM({Q}); -- c", f"SUM({Q})"),
+    ("none", f"{Q}; -- c", Q),
+    ("none", f"{Q} = {P};--c", f"{Q} = {P}"),
+]
+
+
 @pytest.mark.parametrize(
-    ("aggregation", "text", "before"),
-    [
-        ("sum", f"{Q}; -- c", Q),
-        ("sum", f"{Q}; /* a; b */", Q),
-        ("sum", f"{Q}; -- c\n;", Q),
-        ("sum", f"{Q} /* a */; -- c", f"{Q} /* a */"),
-        ("sum", f"{Q} * LENGTH('a; b'); -- c", f"{Q} * LENGTH('a; b')"),
-        ("none", f"{FORMULA}; -- c", FORMULA),
-        ("none", f"SUM({Q}); -- c", f"SUM({Q})"),
-    ],
+    ("target", "aggregation", "text", "before"),
+    [("dbt", *row) for row in AGGREGATES + AS_WRITTEN]
+    + [(version, *row) for version in ossie.SPECS for row in AS_WRITTEN],
 )
 def test_a_measure_is_exported_as_the_text_before_its_last_semicolons(
     tmp_path: Path, target: str, aggregation: str, text: str, before: str
@@ -80,6 +96,20 @@ def test_a_measure_is_exported_as_the_text_before_its_last_semicolons(
     result = _export(tmp_path / "text", target, _measure(text, aggregation))
     plain = _export(tmp_path / "before", target, _measure(before, aggregation))
     assert (result.files, result.warnings) == (plain.files, plain.warnings)
+
+
+@pytest.mark.parametrize("version", ossie.SPECS)
+@pytest.mark.parametrize(("aggregation", "text", "before"), AGGREGATES)
+def test_an_ossie_aggregate_keeps_the_comments_after_the_semicolons(
+    tmp_path: Path, version: str, aggregation: str, text: str, before: str
+) -> None:
+    result = _export(tmp_path / "text", version, _measure(text, aggregation))
+    plain = _export(tmp_path / "before", version, _measure(before, aggregation))
+    comment = "a; b" if "/* a; b */" in text else "c"
+    (written, rest), (cut, other) = map(_taken_out, (result, plain))
+    assert written == f"{cut[:-1]} /* {comment} */)"
+    assert rest == other
+    assert result.warnings == plain.warnings
 
 
 def _line(metric: str, concept: str = "dear") -> str:
@@ -99,9 +129,8 @@ def _line(metric: str, concept: str = "dear") -> str:
         (TWO, [_concept(f"{Q} < 9", "few")], ["revenue", "tracks_bought"]),
         (TWO, [_set(0, suppressed="include")], ["tracks_bought"]),
         (TWO, [_measure(FORMULA, "none")], ["revenue", "tracks_bought"]),
-        (TWO, [APPLIES, _measure(FORMULA, "none")], ["revenue", "tracks_bought"]),
     ],
-    ids=["two", "equalities", "named", "applies", "another", "include", "formula", "both"],
+    ids=["two", "equalities", "named", "applies", "another", "include", "formula"],
 )
 def test_a_default_filter_that_is_not_one_condition_is_left_out_and_named(
     tmp_path: Path, predicate: str, beside: list[Edit], metrics: list[str]
@@ -139,6 +168,23 @@ def test_a_formula_reads_no_metric_that_should_keep_other_rows(
     assert "label: ratio" not in result.files[f"{LAYER}.yml"]
 
 
+def test_a_formula_reads_no_metric_that_names_the_default_filter_alone(tmp_path: Path) -> None:
+    """``revenue`` does not name it under ``applies``, and ``ratio`` does."""
+    result = _export(tmp_path, "dbt", _concept(TWO), APPLIES, _measure(FORMULA, "none"))
+    (note,) = [w for w in result.warnings if w.startswith("measure ratio:")]
+    assert "keeps other rows, because its applies is another" in note
+
+
+def test_a_formula_has_the_note_where_it_names_the_concept_as_its_measures_do(
+    tmp_path: Path,
+) -> None:
+    both = _set(0, suppressed="exclude", companion="tracks_bought", applies="dear")
+    edits = [_concept(TWO), APPLIES, both, _measure(FORMULA, "none")]
+    result = _export(tmp_path, "dbt", *edits)
+    notes = {w for w in result.warnings if "is not applied" in w}
+    assert notes == {_line(name) for name in ("revenue", "tracks_bought", "ratio")}
+
+
 def test_a_formula_reads_the_metrics_that_have_its_note(tmp_path: Path) -> None:
     def every_row(data: dict[str, Any]) -> None:
         data["measures"] += [
@@ -157,22 +203,8 @@ def test_an_expression_that_does_not_tokenize_stops_no_export_that_leaves_it_out
         line["current_row_rule"] = "Quantity > 0; -- c"
 
     text = _measure(f"invoice_line.Quan'tity = {P}", "sum")
-    (note,) = _export(tmp_path, "dbt", text, rule).left_out
+    (note,) = _export(tmp_path, "dbt", text, rule, field="Quan'tity").left_out
     assert note.startswith("entity invoice_line: not exported")
-
-
-def test_a_default_filter_that_is_no_concept_stops_no_export_that_does_not_read_it(
-    tmp_path: Path,
-) -> None:
-    def only_a_formula(data: dict[str, Any]) -> None:
-        ratio = data["measures"][1] | {"id": "ratio", "expression": FORMULA, "aggregation": "none"}
-        others = [m for m in data["measures"] if m["grain"]["entity"] != "invoice_line"]
-        data["measures"] = [ratio | {"applies": "nope"}, *others]
-        (line,) = [e for e in data["entities"] if e["entity"] == "invoice_line"]
-        line["default_filters"] = ["nope"]
-
-    result = _export(tmp_path, "dbt", only_a_formula)
-    assert any(w.startswith("measure ratio: a formula, not exported") for w in result.warnings)
 
 
 def test_the_notes_file_names_each_metric_that_loses_the_filter(tmp_path: Path) -> None:

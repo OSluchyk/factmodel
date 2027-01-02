@@ -849,6 +849,7 @@ and dbt models that pick rows use the same map.
 
 ```yaml vocabulary-map:dialect_group_join_xor
 postgres: true
+duckdb: true
 ```
 
 ```yaml vocabulary-map:dialect_json_wrap

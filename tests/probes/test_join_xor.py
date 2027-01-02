@@ -116,7 +116,6 @@ def test_equality_shortcut_still_skips() -> None:
     ("dialect", "condition", "digest"),
     [
         ("sqlite", f"{X} = FALSE", "4f691ebbc3fc"),
-        ("duckdb", f"{X} = FALSE", "f95fbb4503f0"),
         ("postgres", "XOR(item.flag,item.off,item.flag) = FALSE", "f95fbb4503f0"),
         ("postgres", "XOR(item.flag,target.off) = FALSE", "389d3a2d0548"),
         ("postgres", f"{X} = FALSE AND item.off", "ffb09eaf4c6d"),

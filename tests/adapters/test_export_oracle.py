@@ -169,6 +169,7 @@ DICTIONARY: dict[str, tuple[str, list[tuple[Any, ...]]]] = {
             ("S", "P", "UQ_P", "U", "DISABLED", "VALIDATED", None, None),
             ("S", "P", "CK_P", "C", "ENABLED", "VALIDATED", None, None),
             ("S", "C", "FK_C", "R", "ENABLED", "NOT VALIDATED", "S", "PK_P"),
+            ("S", "C", "FK_S2", "R", "ENABLED", "VALIDATED", "S2", "PK_P"),
             ("S2", "P", "PK_P", "P", "ENABLED", "VALIDATED", None, None),
         ],
     ),
@@ -181,6 +182,7 @@ DICTIONARY: dict[str, tuple[str, list[tuple[Any, ...]]]] = {
             ("S", "CK_P", "P", "A", None),
             ("S", "FK_C", "C", "X", 1),
             ("S", "FK_C", "C", "Y", 2),
+            ("S", "FK_S2", "C", "X", 1),
             ("S2", "PK_P", "P", "OTHER", 1),
         ],
     ),
@@ -212,21 +214,27 @@ def test_the_queries_give_the_standard_columns(tmp_path: Path, location: str | N
     ]
     assert sorted(found["TABLE_CONSTRAINTS"]) == [
         ("S", "C", "FK_C", "FOREIGN KEY", "ENABLED", "NOT VALIDATED"),
+        ("S", "C", "FK_S2", "FOREIGN KEY", "ENABLED", "VALIDATED"),
         ("S", "P", "PK_P", "PRIMARY KEY", "ENABLED", "VALIDATED"),
         ("S", "P", "UQ_P", "UNIQUE", "DISABLED", "VALIDATED"),
     ]
     assert sorted(found["KEY_COLUMN_USAGE"]) == [
         ("S", "C", "FK_C", "X", 1, 1),
         ("S", "C", "FK_C", "Y", 2, 2),
+        ("S", "C", "FK_S2", "X", 1, 1),
         ("S", "P", "PK_P", "A", 1, None),
         ("S", "P", "PK_P", "B", 2, None),
         ("S", "P", "UQ_P", "B", 1, None),
     ]
-    assert found["REFERENTIAL_CONSTRAINTS"] == [("S", "FK_C", "S", "PK_P")]
+    assert sorted(found["REFERENTIAL_CONSTRAINTS"]) == [
+        ("S", "FK_C", "S", "PK_P"),
+        ("S", "FK_S2", "S2", "PK_P"),
+    ]
     snap = _read(tmp_path)
     (child,) = [o for o in snap.objects if o.name == "C"]
     (key,) = child.constraints or []
     assert key.references and (key.references.object, key.references.fields) == ("P", ["A", "B"])
+    assert snap.extensions == {"keys_not_read": ["C.FK_S2"]}
     assert _enforced(snap) == {"PK_P": True, "UQ_P": False, "FK_C": False}
     (parent,) = [o for o in snap.objects if o.name == "P"]
     assert [(f.name, f.nullable) for f in parent.fields] == [("A", False), ("B", True)]

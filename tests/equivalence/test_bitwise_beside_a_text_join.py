@@ -46,7 +46,19 @@ ARGUMENTS: dict[str, tuple[str, Any]] = {
     "in a function": ("LENGTH(CONCAT(item.s, item.i & 3))", 4),
     "in a case": ("CASE WHEN item.i = 2 THEN CONCAT(item.s, item.i & 3) END", "abc2"),
     "in an aggregate": ("SUM(LENGTH(CONCAT(item.s, item.i & 3)))", 4),
+    "before a join in the argument": ("CONCAT(item.s, item.i & 3 || item.t)", "abc27"),
+    "before a join in a call of one": ("item.s || CONCAT(item.i & 3 || item.t)", "abc27"),
+    "before a collation": ('CONCAT(item.s, item.i & 3) COLLATE "C"', "abc2"),
     "bit strings": ("CONCAT(item.s, CAST('11' AS BIT(2)) & CAST('01' AS BIT(2)))", "abc01"),
+}
+# the same beside an operator that binds tighter, or with an inner call that joins two numbers on
+# PostgreSQL: the value of each engine, refused where the text with every parenthesis is
+ARGUMENTS_BESIDE: dict[str, tuple[str, Any, Any]] = {
+    "last argument, added to": ("item.j + CONCAT('0', item.i & 3)", REFUSED, REFUSED),
+    "first argument, added to": ("item.j + CONCAT(item.i & 3, '0')", REFUSED, REFUSED),
+    "call in a call, multiplied": ("CONCAT(CONCAT('1', item.i & 3), item.i) * 2", REFUSED, REFUSED),
+    "right side of a bitwise operator": ("item.j & CONCAT(item.i & 3, '0')", REFUSED, REFUSED),
+    "two numbers": ("CONCAT(item.s, CONCAT(item.i, item.i & 3))", "abc22", REFUSED),
 }
 # a bitwise operator stands after a text join: DuckDB gave these a value
 AFTER_A_JOIN = {
@@ -131,7 +143,7 @@ def _outcome(engine: str, text: str) -> tuple[Any, str]:
             assert PG_DSN is not None
             with psycopg.connect(PG_DSN) as pg:
                 row = pg.execute(text).fetchone()  # type: ignore[call-overload]
-    except (duckdb.Error, psycopg.Error) as error:
+    except (duckdb.Error, psycopg.ProgrammingError) as error:
         return REFUSED, str(error).splitlines()[0]
     assert row is not None
     return row[0], ""
@@ -150,6 +162,13 @@ def _check(engine: str, query: str, value: Any) -> None:
 @pytest.mark.parametrize("name", ARGUMENTS_IN_QUERIES)
 def test_a_bitwise_argument_of_concat_is_one_operand(name: str, engine: str) -> None:
     _check(engine, *ARGUMENTS_IN_QUERIES[name])
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("name", ARGUMENTS_BESIDE)
+def test_the_call_keeps_its_reading_beside_another_operator(name: str, engine: str) -> None:
+    expression, on_duckdb, on_postgres = ARGUMENTS_BESIDE[name]
+    _check(engine, _select(expression), on_duckdb if engine == "duckdb" else on_postgres)
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -183,6 +202,17 @@ def test_a_blob_keeps_the_outcome_of_each_engine(engine: str) -> None:
 def test_a_form_left_alone_is_still_refused(expression: str, engine: str) -> None:
     text = compare.render(compare.bind(_select(expression), {}), engine)
     assert _outcome(engine, text)[0] == REFUSED
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize(
+    ("expression", "value"), [("CONCAT(item.i | 4) * 2", 10), ("-CONCAT(item.i | 4)", -2)]
+)
+def test_a_call_of_one_argument_that_joins_nothing_is_left_alone(
+    expression: str, value: int, engine: str
+) -> None:
+    text = compare.render(compare.bind(_select(expression), {}), engine)
+    assert _outcome(engine, text)[0] == value
 
 
 @pytest.mark.parametrize("expression", ["CONCAT(item.s, item.i & 3)", "item.s || item.i & 3"])

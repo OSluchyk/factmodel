@@ -301,38 +301,72 @@ def _parenthesise_search_values(tree: exp.Expr) -> None:
                 _parenthesise(search)
 
 
-# The operators that the neutral dialect gives the rank of ``||``.
-BITWISE = (
+BITWISE_ON_DUCKDB = (  # an exclusive or is written as a call there
     exp.BitwiseAnd,
     exp.BitwiseOr,
-    exp.BitwiseXor,
     exp.BitwiseLeftShift,
     exp.BitwiseRightShift,
 )
+BITWISE = (*BITWISE_ON_DUCKDB, exp.BitwiseXor)
+
+
+def _is_concat(node: exp.Expr | None) -> bool:
+    """A ``CONCAT``, which sqlglot writes as ``||``. A ``CONCAT_WS`` stays a call."""
+    return isinstance(node, exp.Concat) and not isinstance(node, exp.ConcatWs)
+
+
+def _joins_a_bitwise(node: exp.Expr) -> bool:
+    """Whether the node is written as a bitwise operation or as a ``||`` with one as an operand."""
+    parts = [node]
+    while parts:
+        part = parts.pop()
+        if isinstance(part, BITWISE):
+            return True
+        if _is_concat(part):
+            parts.extend(part.expressions)
+        elif isinstance(part, exp.DPipe):
+            parts.extend((part.this, part.expression))
+    return False
 
 
 def _parenthesise_bitwise_arguments(tree: exp.Expr) -> None:
-    """For PostgreSQL, keep a bitwise operation that is an argument of ``CONCAT`` one operand.
+    """Keep a ``CONCAT`` with a bitwise operation in an argument as the tree has it.
 
-    sqlglot writes ``CONCAT(a, b & c)`` as ``a || b & c``. PostgreSQL gives these operators one
-    rank, read from the left, so it would join ``a`` and ``b`` first. A call with one argument is
-    written as that argument, which can stand after a ``||`` too."""
-    for call in tree.find_all(exp.Concat):
-        for argument in list(call.expressions):
-            if isinstance(argument, BITWISE):
-                _parenthesise(argument)
+    sqlglot writes ``CONCAT(a, b & c)`` as ``a || b & c``, and PostgreSQL gives these operators one
+    rank, read from the left. So what stands after a ``||`` gets parentheses if it is such an
+    operation or joins one. The whole call gets them beside an operator that binds tighter, as in
+    ``a * CONCAT(b, c & d)``, and then on DuckDB too. A call with one argument is written as that
+    argument, so alone it joins nothing."""
+    for join in list(tree.find_all(exp.Concat, exp.DPipe)):
+        if isinstance(join, exp.DPipe):
+            after = [join.expression]
+        elif _is_concat(join):
+            after = join.expressions[1:]
+        else:
+            continue
+        if (
+            after
+            and _is_concat(join)
+            and isinstance(join.parent, exp.Binary | exp.Neg | exp.BitwiseNot)
+            and not isinstance(join.parent, exp.DPipe)
+            and _joins_a_bitwise(join)
+        ):
+            _parenthesise(join)
+        for operand in after:
+            if _joins_a_bitwise(operand):
+                _parenthesise(operand)
 
 
 def _parenthesise_joins_before_bitwise(tree: exp.Expr) -> None:
     """For DuckDB, keep a text join that is the left side of a bitwise operation one operand.
 
     In a layer ``a || b & c`` is ``(a || b) & c``. DuckDB binds ``&``, ``|``, ``<<`` and ``>>``
-    tighter than ``||``. An exclusive or is written as a call there and needs nothing."""
-    for operation in list(tree.find_all(*BITWISE)):
+    tighter than ``||``."""
+    for operation in list(tree.find_all(*BITWISE_ON_DUCKDB)):
         side = operation.this
-        while isinstance(side, exp.Concat) and len(side.expressions) == 1:
+        while _is_concat(side) and len(side.expressions) == 1:
             side = side.expressions[0]  # written as its argument
-        if isinstance(side, exp.DPipe | exp.Concat) and not isinstance(operation, exp.BitwiseXor):
+        if isinstance(side, exp.DPipe) or _is_concat(side):
             _parenthesise(operation.this)
 
 
@@ -346,6 +380,7 @@ def render(tree: exp.Expr, dialect: str) -> str:
         _replace_every_match(tree)
         _parenthesise_bitwise_arguments(tree)
     elif dialect == "duckdb":
+        _parenthesise_bitwise_arguments(tree)
         _parenthesise_joins_before_bitwise(tree)
     return tree.sql(dialect=dialect, identify=True)
 

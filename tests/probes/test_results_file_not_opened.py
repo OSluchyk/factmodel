@@ -64,7 +64,7 @@ def test_a_path_below_a_folder_that_the_user_may_not_enter(
 def test_a_path_without_read_permission_is_a_wrong_argument(
     model: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    """The path option refuses it before the command starts."""
+    """The command line refuses it before the command starts."""
     given = tmp_path / "r.jsonl"
     given.mkdir() if kind == "folder" else given.write_bytes(b"{}\n")
     deny(monkeypatch, given)

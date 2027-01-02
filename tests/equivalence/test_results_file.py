@@ -202,7 +202,7 @@ def test_a_name_with_a_line_break_is_named_whole(root: Path) -> None:
 def test_a_path_without_read_permission_is_a_wrong_argument(
     root: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    """The path option refuses it before the command starts."""
+    """The command line refuses it before the command starts."""
     given = root.parent / "r.jsonl"
     given.mkdir() if kind == "folder" else given.write_bytes(_stamp(root))
     deny(monkeypatch, given)

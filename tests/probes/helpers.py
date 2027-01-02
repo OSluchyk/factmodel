@@ -140,10 +140,10 @@ def build_model(tmp_path: Path) -> Path:
 
 
 def deny(monkeypatch: pytest.MonkeyPatch, denied: Path) -> None:
-    """Make a file or a folder answer as to a user without any permission for it: to
-    ``os.access``, which a path option asks before the command starts, and to the reads of
-    ``Path``, also for a path below it. ``chmod`` does not do it for root, who opens every
-    file."""
+    """Refuse two things for an absolute path, as for a user without permission: the question
+    of ``os.access`` whether the path itself can be read, which the command line asks before
+    the command starts, and the ``open``, ``read_text`` and ``read_bytes`` of ``Path`` for it
+    and for each path below it. ``chmod`` does not do it for root, who opens every file."""
     access = os.access
 
     def may(path: Any, mode: int, **kwargs: Any) -> bool:

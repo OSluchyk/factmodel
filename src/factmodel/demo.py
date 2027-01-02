@@ -25,7 +25,9 @@ from sqlglot import exp
 
 from factmodel import resources
 from factmodel.equivalence import compare
-from factmodel.model.loader import Model, load_model
+from factmodel.equivalence.unmet import conjuncts
+from factmodel.model import joins
+from factmodel.model.loader import Model, ModelLoadError, load_model
 
 LAYER = "customer-purchases"
 YEAR = 2024
@@ -63,11 +65,31 @@ def _join(model: Model, ref: str) -> str:
 
 
 def _column(model: Model, ref: str) -> str:
-    """The column of the source entity that a relationship's join reads."""
-    source = model.relationships[ref][0]
-    tree = sqlglot.parse_one(_condition(model, ref))
-    (column,) = [c for c in tree.find_all(exp.Column) if c.table == source.id]
-    return f"{column.table}.{column.name}"
+    """The column of the source entity that a relationship's join holds against the target.
+
+    A join may hold filters beside that comparison, so only the conditions that read both ends
+    count, if there is one. A column that sqlglot does not see, left of a JSON arrow before a
+    call, counts only where no other column is found."""
+    source, relationship = model.relationships[ref]
+    join = _condition(model, ref)
+    tree = sqlglot.parse_one(join)
+    seen = list(conjuncts(tree))
+    read = list(conjuncts(joins.with_columns(join, tree)))
+    both = [
+        i
+        for i, part in enumerate(read)
+        if {source.id, relationship.to} <= {c.table for c in part.find_all(exp.Column)}
+    ]
+    for parts in (seen, read):
+        found = {
+            column.name
+            for i in both or range(len(parts))
+            for column in parts[i].find_all(exp.Column)
+            if column.table == source.id
+        }
+        if len(found) == 1:
+            return f"{source.id}.{found.pop()}"
+    raise DemoError(f"the join of {ref} does not compare one column of {source.id}")
 
 
 def questions(model: Model) -> list[Question]:
@@ -147,7 +169,10 @@ def _wrap(text: str, first: str, rest: str) -> list[str]:
 
 def run(out: Path) -> list[str]:
     root, db = build(out)
-    model = load_model(root)
+    try:
+        model = load_model(root)
+    except ModelLoadError as error:
+        raise DemoError(f"the Chinook example does not load: {error}") from error
     tables = {
         e.entity: model.entities[e.entity].physical_name for e in model.layers[LAYER].entities
     }

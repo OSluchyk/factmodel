@@ -165,29 +165,63 @@ def test_the_layer_consumer_gives_the_number_from_the_layer(tmp_path: Path) -> N
     assert round(by_genre, 2) == kept[2][0]  # a line of a track with no genre is in no genre
 
 
+KEY = "track.GenreId = genre.GenreId"
+
+
+def _with_join(root: Path, join: str) -> None:
+    """The example under ``root`` with another join between the track and the genre."""
+    path = root / "physical" / "entities" / "track.yaml"
+    body, plain = path.read_text(encoding="utf-8"), f"  join: {KEY}\n"
+    assert plain in body
+    path.write_text(body.replace(plain, f"  join: {json.dumps(join)}\n"), encoding="utf-8")
+
+
 @pytest.mark.parametrize(
-    "more",
+    "join",
     [
-        "track.GenreId ->> LOWER('$') = 2",
-        "track.TrackId ->> LOWER('$') IS NOT NULL",
-        "CAST(track.TrackId AS TEXT) ->> LOWER('$') IS NOT NULL",
-        "JSON_OBJECT('a': track.TrackId) ->> LOWER('$.a') IS NOT NULL",
-        "genre.Name ->> LOWER('$') IS NOT NULL",
+        f"{KEY} AND track.GenreId ->> LOWER('$') = 2",
+        f"{KEY} AND track.TrackId ->> LOWER('$') IS NOT NULL",
+        f"{KEY} AND CAST(track.TrackId AS TEXT) ->> LOWER('$') IS NOT NULL",
+        f"{KEY} AND JSON_OBJECT('a': track.TrackId) ->> LOWER('$.a') IS NOT NULL",
+        f"{KEY} AND track.TrackId ->> LOWER('$') = genre.Name ->> LOWER('$')",
+        f"track.TrackId ->> LOWER('$') IS NOT NULL AND {KEY}",
+        f"{KEY} AND genre.Name ->> LOWER('$') IS NOT NULL",
+        # the key itself stands left of the arrow, alone and beside a filter on another column
+        "track.GenreId ->> LOWER('$') = genre.GenreId",
+        "track.GenreId ->> LOWER('$') = genre.GenreId AND track.TrackId > 0",
     ],
 )
-def test_a_filter_left_of_an_arrow_does_not_hide_the_key(more: str, tmp_path: Path) -> None:
-    """The question on the genre asks for the key of the track, also when its join has a second
-    condition on the track, left of an arrow with a call on its right."""
+def test_the_key_of_the_genre_is_found_beside_an_arrow(join: str, tmp_path: Path) -> None:
+    """The third question counts the tracks without a genre by the column that the join holds
+    against the genre, not by the column of a filter."""
     root, _ = demo.build(tmp_path / "out")
-    path = root / "physical" / "entities" / "track.yaml"
-    body = path.read_text(encoding="utf-8")
-    plain = "  join: track.GenreId = genre.GenreId\n"
-    assert plain in body
-    join = json.dumps(f"track.GenreId = genre.GenreId AND {more}")
-    path.write_text(body.replace(plain, f"  join: {join}\n"), encoding="utf-8")
+    _with_join(root, join)
     asked = [query for _, query in demo.questions(load_model(root))[2].rows]
     assert asked[0] == "SELECT COUNT(*) FROM track WHERE track.GenreId IS NULL"
     assert asked[1].endswith("AND track.GenreId IS NULL")
+
+
+@pytest.mark.parametrize(
+    ("join", "said"),
+    [
+        (f"{KEY} AND Milliseconds ->> LOWER('$') > 0", "column 'Milliseconds' must be"),
+        ("track.GenreId + track.TrackId = genre.GenreId", "does not compare one column of track"),
+    ],
+)
+def test_an_example_it_cannot_use_ends_in_a_message(
+    join: str, said: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build = demo.build
+
+    def changed(out: Path) -> tuple[Path, Path]:
+        root, db = build(out)
+        _with_join(root, join)
+        return root, db
+
+    monkeypatch.setattr(demo, "build", changed)
+    done = CliRunner().invoke(app, ["demo", "--out", str(tmp_path / "out")])
+    assert done.exit_code == 2
+    assert said in done.output
 
 
 def test_the_numbers_tell_the_two_apart(output: str) -> None:

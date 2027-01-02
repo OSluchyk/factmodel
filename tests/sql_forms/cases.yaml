@@ -433,6 +433,37 @@
         The gate compares a record with the probe file, which still holds the old join until the
         probes are generated again.
 
+- name: join-xor-comparison
+  kind: condition
+  about: >-
+    A comparison of XOR on one end keeps both probes. Only the form is tested here.
+    The execution tests use Boolean columns on PostgreSQL.
+  model: chinook
+  place: track.to-genre
+  condition: "track.GenreId = genre.GenreId AND XOR(track.Milliseconds, track.Bytes) = FALSE"
+  generate:
+    probes: [fan-out-track-to-genre, join-match-track-to-genre]
+    skips: []
+  citations:
+    before:
+      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_changed}
+    after:
+      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_changed}
+  export:
+    dbt: "not a single-field equality; not exported"
+    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
+  marks:
+    - step: export-dbt
+      gives: error
+      reason: >-
+        The dbt export cannot read the join again after the neutral writer turns the XOR call
+        into an infix operator.
+    - step: citations-before
+      gives: pass
+      reason: >-
+        The gate compares a record with the probe file, which still holds the old join until the
+        probes are generated again.
+
 - name: join-second-equality-in-one-table
   kind: condition
   about: >-

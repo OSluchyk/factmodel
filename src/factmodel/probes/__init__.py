@@ -23,7 +23,7 @@ from factmodel import vocabulary
 from factmodel.core.drafts import slug
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
-from factmodel.model.sql_text import sql_of
+from factmodel.model.sql_text import COMPARISONS, sql_of
 from factmodel.model.types import (
     Entity,
     EvidenceRecord,
@@ -138,6 +138,77 @@ def no_equality(join: str, source: str, target: str) -> bool:
     )
 
 
+def _xor_filter(parts: joins.Parts) -> bool:
+    """One Boolean XOR filter beside ordinary column equalities. Inspect a copy without
+    redundant parentheses. The original grouping still matters to the probe fingerprint."""
+    filters = parts.source_filters + parts.target_filters
+    if parts.other or not parts.pairs or len(filters) != 1:
+        return False
+    if any(not isinstance(key.unnest(), exp.Column) for pair in parts.pairs for key in pair):
+        return False
+    condition = filters[0]
+    if not condition.find(exp.Xor):
+        return False
+    condition = condition.copy()
+    for paren in list(condition.find_all(exp.Paren)):
+        paren.replace(paren.this)
+    xor = condition.find(exp.Xor)
+    if xor is None or "round_input" in xor.args or not isinstance(xor.this, exp.Column):
+        return False
+    if isinstance(xor.expression, exp.Column):
+        if condition is xor:
+            return True
+        if not isinstance(condition, COMPARISONS) or xor.parent is not condition:
+            return False
+        other = condition.expression if condition.this is xor else condition.this
+        return isinstance(other, exp.Column | exp.Boolean)
+
+    # b = (XOR(a, (N >= a) OR N) < a), where N is j NOT IN (0, 1).
+    less = xor.parent
+    either = xor.expression
+    if not (
+        isinstance(condition, exp.EQ)
+        and isinstance(condition.this, exp.Column)
+        and isinstance(less, exp.LT)
+        and condition.expression is less
+        and less.this is xor
+        and isinstance(less.expression, exp.Column)
+        and less.expression.name == xor.this.name
+        and isinstance(either, exp.Or)
+        and isinstance(either.this, exp.GTE)
+        and isinstance(either.this.expression, exp.Column)
+        and either.this.expression.name == xor.this.name
+    ):
+        return False
+    first, second = either.this.this, either.expression
+    return (
+        all(
+            isinstance(n, exp.Not)
+            and isinstance(n.this, exp.In)
+            and isinstance(n.this.this, exp.Column)
+            and n.this.expressions == [exp.Literal.number(0), exp.Literal.number(1)]
+            for n in (first, second)
+        )
+        and first.this.this.name == second.this.this.name
+    )
+
+
+def _group_xor(tree: exp.Expr) -> None:
+    """PostgreSQL expands XOR to OR. Keep that expansion together in the full join and
+    the separate filters. In the nested comparison its OR argument and the comparison
+    itself must each stay one operand too."""
+    xor = tree.find(exp.Xor)
+    if xor is None:
+        return
+    if isinstance(xor.expression, exp.Or):
+        xor.set("expression", exp.Paren(this=xor.expression))
+    less = xor.find_ancestor(exp.LT)
+    if isinstance(xor.parent, (exp.And, *COMPARISONS)):
+        xor.replace(exp.Paren(this=xor.copy()))
+    if less is not None and isinstance(less.parent, exp.EQ):
+        less.replace(exp.Paren(this=less.copy()))
+
+
 def _expression_queries(
     join: str,
     source: str,
@@ -145,6 +216,8 @@ def _expression_queries(
     physical: str,
     first_period: str | None = None,
     from_source: bool = False,
+    *,
+    dialect: str | None = None,
 ) -> tuple[exp.Select, exp.Select]:
     """``join_match`` and ``fan_out`` for an expression join (D-017) that compares its ends
     (``joins.nothing_compared``).
@@ -167,6 +240,9 @@ def _expression_queries(
             exp.NEQ(this=build.column("s", first_period), expression=first.subquery())
         )
     target_filters = joins.aliased(split.target_filters, "t")
+    if dialect == "postgres" and source != target.id and not from_source and _xor_filter(split):
+        for tree in (on, *source_filters, *target_filters):
+            _group_xor(tree)
     # source columns that take part in the comparison must not be null for a row to count
     sides = [left for left, _ in split.pairs]
     sides += [o.this if source == target.id else o for o in split.other]
@@ -428,7 +504,13 @@ def generate(
                     continue
                 try:
                     match, fan = _expression_queries(
-                        rel.join, entity_id, target, name, rel.first_period, repeated is not None
+                        rel.join,
+                        entity_id,
+                        target,
+                        name,
+                        rel.first_period,
+                        repeated is not None,
+                        dialect=dialect,
                     )
                 except joins.JoinError as error:
                     skipped.append(Skipped(ref, str(error)))

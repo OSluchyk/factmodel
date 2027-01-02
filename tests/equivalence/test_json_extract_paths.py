@@ -9,7 +9,9 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import duckdb
@@ -19,11 +21,13 @@ from typer.testing import CliRunner
 from factmodel import bench
 from factmodel.cli import app
 from factmodel.equivalence import compare, harness
+from factmodel.equivalence.corpus import CorpusItem
 from factmodel.equivalence.json_paths import NotWhole
 from factmodel.model.loader import load_model
 
 CASE = Path(__file__).resolve().parents[2] / "tests/fixtures/hard-cases/layer-minimal"
 DOC = """'{"a": 4, "b": 5, "c": 6, "v": [7,8]}'"""
+MEMORY = "duckdb:///:memory:"
 needs_duckdb_shell = pytest.mark.skipif(
     shutil.which("duckdb") is None, reason="duckdb CLI not installed"
 )
@@ -82,6 +86,18 @@ KEYS = {
         r"'$.a\\b', '$.a\\b', '$.a\b'",
         ["1", "1", "2"],
     ),
+    "a backslash in a quoted key": (
+        r'{"a\\\\b": 1, "a\\b": 2, "a\\": 3}',
+        r"""'$."a\\b"', '$."a\\b"', '$."a\\\\b"', '$."a\\"'""",
+        ["2", "2", "1", "3"],
+    ),
+    "a backslash at the end of a quoted key": (
+        r'{"a\\": 3, "c": 2}',
+        r"""'$."a\\"', '$.c'""",
+        ["3", "2"],
+    ),
+    "a star at the end of a bare key": ('{"a*": 5, "a": 1}', "'$.a*', '$.a'", ["5", "1"]),
+    "a colon between two keys": ('{"a": {"b": 1}, "a:b": 2}', "'$.a:b', '$.a:b'", ["1", "2"]),
     "a quote in a key": ('{"a\\"b": 1, "c": 2}', "'$[''a\"b'']', '$.c'", ["1", "2"]),
 }
 
@@ -108,6 +124,13 @@ DOCUMENTS = {
         "(SELECT TO_JSON(LIST(j) OVER ()) FROM (VALUES (7)) AS t(j) "
         "ORDER BY j FETCH FIRST 1 ROWS ONLY)"
     ),
+    "a slice": "TO_JSON([6, 7, 8][1:2])",
+    "a field": "CASE WHEN 1 BETWEEN STRUCT_PACK(a := 1).a AND 2 THEN '[7,8]' END",
+    "a pivot": (
+        "(SELECT TO_JSON(LIST(x)) FROM (SELECT 1 AS a, 'k' AS k) "
+        "PIVOT (SUM(a) FOR k IN ('k', 'l')) AS x)"
+    ),
+    "a path in quotes": """JSON_EXTRACT('{"a\\\\b": [7,8]}', '$."a\\\\b"')""",
     "a pattern": "CASE WHEN NOT ('a%c' LIKE 'a!%c' ESCAPE '!') THEN '1' ELSE '[7,8]' END",
 }
 
@@ -140,6 +163,10 @@ OPERANDS = {
     "CONCAT('a', 1 < 2)": '"atrue"',
     "MOD(7, 2) * 3": "3",
     "-MOD(7, 2 + 1)": "-1",
+    "SAFE_DIVIDE(STRPOS('hello', 'o', 2), 2)": "2.5",
+    "LIKE('a', 'b') IN (TRUE)": "false",
+    "1 BETWEEN XOR(TRUE, TRUE) AND 2": "true",
+    "CAST(TIMESTAMP '2024-01-01 00:00:00' AT TIME ZONE CONCAT('UT', 'C') AS DATE) IS NULL": "false",
 }
 
 
@@ -159,6 +186,23 @@ def test_columns_and_a_nested_call() -> None:
     inner = """JSON_EXTRACT('{"a": 3, "b": {"c": 4}}', '$.a', '$.b')[1]"""
     sql = f"SELECT (SELECT JSON_EXTRACT({inner}, '$.c', '$.d'))"
     assert ask(render(sql)) == (["JSON[]"], [(["4", None],)])
+
+
+def test_the_index_after_a_nested_path_counts_from_zero() -> None:
+    inner = f"JSON_EXTRACT({DOC}, '$.v[*]')[1]"
+    assert ask(render(call("'$', '$'", inner))) == (["JSON[]"], [(["8", "8"],)])
+
+
+def test_a_long_document_is_written_in_time() -> None:
+    """Each part is looked at, and not by writing the whole document again for each of them."""
+    rows = ", ".join(f"({i})" for i in range(2000))
+    document = f"(SELECT TO_JSON(LIST(x ORDER BY x)) FROM (VALUES {rows}) AS v(x))"
+    start = time.perf_counter()
+    sql = render(call("'$[0]', '$[1999]'", document))
+    assert time.perf_counter() - start < 10  # a fraction of a second; a minute by that way
+    assert ask(sql) == (["JSON[]"], [(["0", "1999"],)])
+    with pytest.raises(NotWhole, match="CHR"):
+        render(call("'$[0]', '$[1]'", f"CHR({', '.join(str(i) for i in range(65, 105))})"))
 
 
 # DuckDB itself refuses each of these in the list that stands in the text in full
@@ -202,6 +246,9 @@ NOT_WHOLE = {
     "COALESCE('$.b' RESPECT NULLS, 'foo')": "COALESCE",
     "LEFT('$.b', 3, 9)": "LEFT",
     "CHR(36, 46)": "CHR",
+    "SHA2('a', 511 + 1)": "SHA2",
+    "LAST_DAY(DATE '2024-01-02', LOWER('YEAR'))": "LAST_DAY",
+    "JSON_OBJECTAGG('a': 1 WITH UNIQUE KEYS)": "JSON_OBJECT_AGG",
     "(SELECT '$.b' FETCH FIRST 1 ROWS WITH TIES)": "SELECT",
     "UPPER(CONCAT('$.', LEFT('b', 1, 9)))": "LEFT",
 }
@@ -293,7 +340,7 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     source = root / "sources" / "stats-db.yaml"
     engine = "engine: duckdb\ndsn_env: TEST_PATHS_DB"
     source.write_text(source.read_text().replace("engine: postgres", engine))
-    monkeypatch.setenv("TEST_PATHS_DB", "duckdb:///:memory:")
+    monkeypatch.setenv("TEST_PATHS_DB", MEMORY)
     (root / "consumers").mkdir()
     echo = 'def compile(request, layer):\n    return request["sql"]\n'
     (root / "consumers" / "echo.py").write_text(echo)
@@ -332,6 +379,21 @@ def test_the_local_run(root: Path) -> None:
     assert "consumer query failed: BinderException" in report
 
 
+def test_the_side_that_is_named() -> None:
+    """The consumer, when both sides fail; no side, when one does not parse."""
+    lost = "query failed: JSON_EXTRACT with several paths cannot be written for DuckDB in full"
+    for sql, reference, detail in (
+        (LOST, LOST, f"consumer {lost}: REGEXP_REPLACE"),
+        ("SELECT x", LOST, "consumer query failed: BinderException"),
+        (LOST, "SELECT x", f"consumer {lost}: REGEXP_REPLACE"),
+        (LOST, "SELECT FROM WHERE (", "SQL does not parse"),
+    ):
+        item = CorpusItem(id="x", request={}, reference=reference, mode="same_rows")
+        setup = SimpleNamespace(layer=None, tables={})
+        found = harness._one(lambda _r, _l, sql=sql: sql, item, setup, MEMORY, "duckdb")
+        assert found.detail.startswith(detail)
+
+
 @needs_duckdb_shell
 def test_the_script(root: Path, tmp_path: Path) -> None:
     assert equivalence(root, "script", "--dialect", "duckdb") == 0
@@ -353,14 +415,14 @@ def test_the_script(root: Path, tmp_path: Path) -> None:
         if "reference" in line and "measurement" in line
     }
     assert values == {name: int(read) for name, (*_, read) in ITEMS.items() if read is not None}
-    assert "# lost-consumer: JSON_EXTRACT with several paths" in script.read_text()
+    assert "# lost-consumer: the consumer's SQL is not asked: JSON_EXTRACT" in script.read_text()
+    assert "# lost-reference: the reference is not asked: JSON_EXTRACT" in script.read_text()
 
 
 def test_the_bench(root: Path) -> None:
     """The bench writes the answer of a consumer and runs it against the rows of the reference."""
     setup = harness.setup(root, load_model(root), "employment", None)
     answer = bench.consumer_source(root, setup, "duckdb")
-    url = "duckdb:///:memory:"
     for item, verdict in (
         ("quantified", "pass"),
         ("different", "fail"),
@@ -368,4 +430,4 @@ def test_the_bench(root: Path) -> None:
     ):
         reference = ask(render(ITEMS[item][1]))[1]
         sql = answer(bench.Ask("", "", item, 1, "")).sql
-        assert bench.judge(sql, reference, url, "duckdb") == verdict
+        assert bench.judge(sql, reference, MEMORY, "duckdb") == verdict

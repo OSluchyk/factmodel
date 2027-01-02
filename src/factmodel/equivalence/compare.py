@@ -12,7 +12,7 @@ from sqlglot import exp
 
 from factmodel.equivalence.by_role import cte_of
 from factmodel.equivalence.comments import uncommented
-from factmodel.equivalence.json_paths import with_path_lists
+from factmodel.equivalence.json_paths import parse, with_path_lists
 
 
 def _means_a_cte(table: exp.Table) -> bool | None:
@@ -129,7 +129,7 @@ def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
     that CTE. Each one is replaced in a statement that holds one of ``_WRITES``, and in a query with
     a name that is not decided (``_means_a_cte``, ``_two_ctes``, ``_near_ctes``,
     ``_columns_depend``)."""
-    tree = sqlglot.parse_one(uncommented(sql))
+    tree = parse(uncommented(sql))
     named = [
         table
         for table in tree.find_all(exp.Table)

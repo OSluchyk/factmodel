@@ -1,9 +1,10 @@
 """Run the metrics of the draft Ossie export on the engine they are written for.
 
-SQLite keeps the fraction of every chain that ends in an exact cast. PostgreSQL keeps it in one
+SQLite keeps the fraction of a division that an exact divisor follows. PostgreSQL keeps it in one
 form, in which the text states each type; its other chains stay as they were, cut ones too.
 """
 
+import math
 import sqlite3
 from dataclasses import replace
 from fractions import Fraction
@@ -185,6 +186,37 @@ def test_sqlite_keeps_a_fraction_before_an_exact_divisor(expression: str, expect
     assert _same(expected, _value("sqlite", expression, ONE))
 
 
+GROUPS = _rows((4, 1, 3), (5, 1, 3), (7, 2, 4), ("NULL", 1, 3))
+M = f"CAST(MAX({P}) AS DOUBLE)"
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        (f"SUM(SUM({Q}) / COUNT({Q}) / 1 / 1 / 1 / {M}) OVER ()", [8, 8]),
+        (f"RANK() OVER (ORDER BY SUM({Q}) / COUNT({Q}) / 1 / 1 / 1 / {M})", [2, 1]),
+        (f"SUM({Q}) / COUNT({Q}) / 1 / 1 / 1 / {M} + SUM(SUM({Q})) OVER ()", [20.5, 19.5]),
+        (
+            f"SUM(SUM(CASE WHEN {Q} / 2 > 2 THEN 1 ELSE 0 END) / COUNT({Q}) / {M}) OVER ()",
+            [1, 1],
+        ),
+        (f"TOTAL(1) / COUNT({Q}) / {M}", [1.5, 0.5]),
+        (f"JSON_ARRAY_LENGTH(JSON_GROUP_ARRAY(1)) / MAX({T}) / {M}", [1, 0.125]),
+        (f"COALESCE(COUNT(*) / COUNT({Q}) / {M}, 0) / 2 / {M}", [0.75, 0.125]),
+        (f"CASE WHEN COUNT(*) / 2 / {M} > 1.2 THEN 3 ELSE 1 END / 2 / {M}", [1.5, 0.25]),
+        (f"SUM(SUM({Q} / 2 / {D})) OVER () / 2 / {M}", [3.125, 1.5625]),
+    ],
+)
+def test_sqlite_divides_aggregates_and_windows_of_a_group(
+    expression: str, expected: list[float]
+) -> None:
+    metric = _metrics("sqlite", {"added": ("none", expression)})["added"]
+    query = f"SELECT {P}, {metric} FROM {GROUPS} GROUP BY {P} ORDER BY {P}"
+    found = engines.run("sqlite", query)
+    assert isinstance(found, list), (found, metric)
+    assert compare.same_rows(list(zip((1, 2), expected, strict=True)), found), metric
+
+
 @pytest.mark.parametrize("value", ["'4'", "4.0", "'4.0'"])
 def test_sqlite_reads_the_type_of_each_row(value: str) -> None:
     for dividend in (Q, f"UNICODE(CHAR({Q}))"):
@@ -201,29 +233,58 @@ def test_sqlite_nests_chains_without_repeating_them() -> None:
     for _ in range(5):
         text = f"ABS({text}) / 2 / CAST(1 AS DOUBLE)"
     assert _value("sqlite", text, ONE) == 0.125
-    assert _metrics("sqlite", {"added": ("none", text)})["added"].count(Q) == 2
+    assert _metrics("sqlite", {"added": ("none", text)})["added"].count(Q) == 1
 
 
-@pytest.mark.parametrize("dividend", [Q, f"ABS({Q})", f"UNICODE('a') * 0 + {Q}", f"SUM({Q})"])
+@pytest.mark.parametrize(
+    "dividend",
+    [
+        Q,
+        f"ABS({Q})",
+        f"UNICODE('a') * 0 + {Q}",
+        f"SUM({Q})",
+        f"SUM({Q}) OVER ()",
+        f"SUM(CASE WHEN {Q} / 2 > 1 THEN {Q} ELSE 0 END) OVER ()",
+    ],
+)
 def test_sqlite_keeps_a_whole_quotient_exact(dividend: str) -> None:
     """A REAL holds 9007199254740993 as 9007199254740992, and its third is then another number."""
     rows, whole = _rows((9007199254740993, 1, 3)), 3002399751580331
-    start = f"({dividend})" if "+" in dividend else dividend
-    for more in ("", " / 1" * 4):
+    start = f"({dividend})" if "* 0 +" in dividend else dividend
+    for more in ("", " / 1" * 4, " / CAST(9 / 9 AS INTEGER)"):
         chain = f"{start} / {T}{more} / {D}"
         assert _value("sqlite", chain, rows) == whole
         assert _value("sqlite", f"{chain} = {whole}", rows) == 1
 
 
 @pytest.mark.parametrize(
-    ("dividend", "divisor"), [(Q, "5"), (Q, T), (f"SUM({Q})", "5"), (f"ABS({Q})", T)]
+    ("dividend", "divisor"),
+    [
+        (Q, "5"),
+        (Q, T),
+        (f"SUM({Q})", "5"),
+        (f"SUM({Q})", T),
+        (f"SUM({Q}) OVER ()", "5"),
+        (f"ABS({Q})", T),
+    ],
 )
 def test_sqlite_is_precise_at_any_length(dividend: str, divisor: str) -> None:
     rows, last = _rows((10001, 1, 5)), " / CAST(5 AS DOUBLE)"
     value = _value("sqlite", dividend + f" / {divisor}" * 142 + last, rows)
     assert value and _off(value, Fraction(10001, 5**143)) <= Fraction(1, 10**15)
+    if "OVER" in dividend:
+        return  # only whole divisors side by side become one
     value = _value("sqlite", dividend + f" / {divisor}{last} * 3" * 40, rows)
     assert value and _off(value, Fraction(10001 * 3**40, 25**40)) <= Fraction(1, 10**15)
+
+
+def test_sqlite_is_precise_when_the_first_quotient_is_whole() -> None:
+    divisors = [
+        9900, 9951, 9993, 9996, 9820, 9705, 9814, 9818, 9921, 9992, 9971, 9958, 9955, 9874
+    ]  # fmt: skip
+    chain = " / ".join([f"{Q} / 5 / CAST(5 AS DOUBLE)", *map(str, divisors), "CAST(1 AS DOUBLE)"])
+    value = _value("sqlite", chain, _rows((10000, 1, 1)))
+    assert _off(value, Fraction(400, prod(divisors))) <= Fraction(1, 10**15)
 
 
 def test_sqlite_divides_large_and_mixed_operands_precisely() -> None:
@@ -234,6 +295,8 @@ def test_sqlite_divides_large_and_mixed_operands_precisely() -> None:
     # too large for the halves of a product: the plain division of SQLite
     value = _value("sqlite", f"{Q} / 2 / 1 / 1 / 1 / CAST(1e301 AS DOUBLE)", _rows((3, 1, 1)))
     assert _off(value, Fraction(15, 10**302)) <= Fraction(1, 10**15)
+    rows = _rows((4, "1.45438769831842e+108", "9.27036067303076e+199"))
+    assert _value("sqlite", f"{Q} / 3 / 1 / 1 / CAST(1 AS DOUBLE) * {T} * {P}", rows) == math.inf
 
 
 @pytest.mark.parametrize("last", [P, f"({P})"])
@@ -252,20 +315,22 @@ def test_sqlite_evaluates_an_operand_once() -> None:
         {
             "both": ("sum", f"SEEN({Q}) / SEEN({T}) / CAST({P} AS DOUBLE)"),
             "total": ("none", f"SUM(SEEN({Q})) / COUNT(SEEN({T})) / 2 / CAST(MAX({P}) AS DOUBLE)"),
+            "known": ("sum", f"ABS({Q}) / 3 / CAST({P} AS DOUBLE)"),
             "window": ("none", f"SUM(SEEN({Q})) OVER () / 2 / CAST({P} AS DOUBLE)"),
             "alone": ("sum", f"{Q} + SEEN(3) / 2 / CAST(1 AS DOUBLE)"),
         },
     )
     seen: list[int] = []
     connection = sqlite3.connect(":memory:")
-    connection.create_function("SEEN", 1, lambda value: seen.append(value) or value)
+    for name in ("SEEN", "ABS"):
+        connection.create_function(name, 1, lambda value: seen.append(value) or value)
     counted = {}
     for name, metric in metrics.items():
         seen.clear()
         connection.execute(f"SELECT {metric} FROM {THREE}").fetchall()
         counted[name] = len(seen)
     connection.close()
-    assert counted == {"both": 6, "total": 6, "window": 3, "alone": 3}
+    assert counted == {"both": 6, "total": 6, "known": 3, "window": 3, "alone": 3}
 
 
 @pytest.mark.parametrize("flag", [f"{Q} / 3 / {D}", f"{Q} / {T} / {D}"])
@@ -286,7 +351,7 @@ def test_sqlite_leaves_a_real_division_as_it_was(flag: str) -> None:
         ("DECIMAL(10, 0)", "DECIMAL", "2", 1.2833333333333332),
         ("DOUBLE", "DOUBLE PRECISION", "2", 1.2833333333333332),
         ("DOUBLE PRECISION", "DOUBLE PRECISION", "2", 1.2833333333333332),
-        ("DECIMAL(10, 2)", "DECIMAL", "3", 0.8555555555555555),
+        ("DECIMAL(10, 2)", "DECIMAL", "0003", 0.8555555555555555),
         ("DECIMAL(10, 2)", "DECIMAL", "2147483647", 1.1951973046464212e-9),
     ],
 )
@@ -306,6 +371,12 @@ def test_a_stated_integer_of_one_row(engine: str, quantity: str, expected: objec
     for last in (D, f"CAST({P} AS DOUBLE)"):
         value = _value(engine, f"{INT} / 2 / {last}", _rows((quantity, 1, 1)), "sum")
         assert value == expected
+
+
+@needs_postgres
+def test_postgres_finds_a_field_in_any_case() -> None:
+    expression = f"CAST(INVOICE_LINE.QUANTITY AS INTEGER) / 2 / {D}"
+    assert _same(1.2833333333333332, _value("postgres", expression, THREE, "sum"))
 
 
 @needs_postgres
@@ -378,12 +449,46 @@ def test_postgres_keeps_the_text_of_every_other_form(aggregation: str, expressio
     assert metric == sql_of(sqlglot.parse_one(plain), "postgres")
 
 
+def test_the_default_version_keeps_its_text() -> None:
+    model = load_model(ROOT / "examples" / "chinook")
+    layer = model.layers[LAYER]
+    assert layer.measures
+    measure = layer.measures[0].model_copy(
+        update={"aggregation": "sum", "expression": f"{Q} / 2 / {D}"}
+    )
+    changed = replace(model, layers={LAYER: layer.model_copy(update={"measures": [measure]})})
+    (metric,) = yaml.safe_load(ossie.export(changed, LAYER).files[f"{LAYER}.ossie.yaml"])[
+        "semantic_model"
+    ][0]["metrics"]
+    (entry,) = metric["expression"]["dialects"]
+    assert entry == {"dialect": "ANSI_SQL", "expression": f"SUM({Q} / 2 / {D})"}
+
+
 @pytest.mark.parametrize("aggregation", ["sum", "none"])
 def test_duckdb_keeps_its_text(aggregation: str) -> None:
     expression = f"{INT} / 2 / {D}"
     metric = _metrics("duckdb", {"added": (aggregation, expression)})["added"]
     plain = ossie.AGGREGATE[aggregation].format(expression)
     assert metric == sql_of(sqlglot.parse_one(plain), "duckdb")
+
+
+def _nine_times() -> str:
+    text = f"{Q} / {T} / {D}"
+    for _ in range(9):
+        text = f"{Q} / ({text} + 1) / {D}"
+    return text
+
+
+def _halved_five_times() -> str:
+    text = Q
+    for _ in range(5):
+        text = f"ABS({text}) / 2 / CAST(1 AS DOUBLE)"
+    return text
+
+
+def _with_gcd(count: int) -> str:
+    divisors, last, kind, _ = LONG[count]
+    return " / ".join([f"GCD({Q}, {Q})", *map(str, divisors), f"CAST({last} AS {kind})"])
 
 
 REAL_ROW = ("1000::real", 1, "3::real")
@@ -410,6 +515,26 @@ E200, E180 = "CAST(1e200 AS DOUBLE)", "CAST(1e180 AS DOUBLE)"
         (f"LENGTH(CAST({Q} / 2 / {D} AS TEXT))", (4, 1, 3), 18),
         (f"LENGTH(CAST({Q} / 2 / {D} / {D} AS TEXT))", (4, 1, 3), 18),
         (f"LENGTH(CAST({Q} / {T} / 2 / {D} AS TEXT))", (4, 1, 2), 22),
+        (
+            f"LENGTH(CAST(SUM({Q}) / 2 / CAST(MAX({P}) AS DECIMAL(10, 2))"
+            " / CAST(1 AS DECIMAL(10, 2)) AS TEXT))",
+            (4, 1, 3),
+            18,
+        ),
+        (_with_gcd(21), ("10001::bigint", 1, 1), 0),
+        (_with_gcd(24), ("10001::bigint", 1, 1), 0),
+        (f"{Q} / {T} / CAST({P} AS DECIMAL) * 2 / {D}", (4, 1, 3), 2),
+        (f"{Q} / {T} / CAST({P} AS DECIMAL(10)) * 2 / CAST({P} AS DOUBLE)", (4, 1, 3), 2),
+        (f"{Q} / {T} / CAST({P} AS REAL) * 2 / {D}", (4, 1, 3), 2),
+        (f"{Q} / {T} / {D} * 2 / {D}", (4, 1, 3), 2),
+        (f"{Q} / {T} / CAST({P} AS NUMERIC(10, 2))", (4, 1, 3), 1),
+        (f"{Q} / {T} / CAST({P} AS DECIMAL(10, 0))", (4, 1, 3), 1),
+        (f"{Q} / {T} / CAST({P} AS DOUBLE PRECISION)", (4, 1, 3), 1),
+        (_nine_times(), (4, 1, 3), 1.569125549584758),
+        (_halved_five_times(), (4, 1, 3), 0.125),
+        (f"SUM({Q} / 2 / {E200} / {P})", (1, "1e100::float8", 1), 0),
+        (f"SUM({Q} / 2 / {E200} / {P})", (1, "1e120::float8", 1), 0),
+        (f"SUM({Q} / 2 / {E200} / {P})", (1, "1e180::float8", 1), 0),
         (f"SUM({Q} / NULL / CAST(GCD({Q}, {P}) AS DOUBLE))", (4, 1, 3), None),
         (f"{Q} / NULL / CAST(UNNEST(ARRAY[{P}]) AS DOUBLE)", (4, 1, 3), None),
         (f"{Q} / NULL / CAST(1 AS DOUBLE)", ("2::money", 1, 3), None),

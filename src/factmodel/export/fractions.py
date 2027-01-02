@@ -9,7 +9,7 @@ which the text states every type.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import sqlglot
 from sqlglot import exp
@@ -18,17 +18,36 @@ Type = exp.DataType.Type
 REAL = exp.DataType.REAL_TYPES  # beside one of these sqlglot writes a division as it stands
 MAX_INT = 2**31 - 1
 # Each operation on a double is off by 2**-53 at most. Four of them, on a first operand and four
-# others that are rounded too, stay within 1e-15 of the exact value; more need the chain below.
+# others that are rounded too, stay within 1e-15 of the exact value.
 SHORT = 4
-# sqlglot names that can give another value each time they are written
-_ONCE = (exp.Anonymous, exp.AnonymousAggFunc, exp.Rand, exp.Randn, exp.Randstr, exp.Uuid)
+# Eight of them do so as well, unless an operand has more digits than a double holds.
+IN_PLACE = 8
+# An expression of more parts than this is not written a second time.
+LARGE = 200
+# Functions that can give another value the second time, or that sqlglot does not know
+_UNKNOWN = (exp.Anonymous, exp.AnonymousAggFunc, exp.Rand, exp.Randn, exp.Randstr, exp.Uuid)
+# Functions that one row can read a second time: no function of a user hides behind them
+_REPEATED = (exp.Cast, exp.Case, exp.If, exp.Coalesce, exp.Nullif, exp.Connector)
+# Aggregates of SQLite that sqlglot reads as a function it does not know
+_AGGREGATES = {
+    "TOTAL",
+    "JSON_GROUP_ARRAY",
+    "JSON_GROUP_OBJECT",
+    "JSONB_GROUP_ARRAY",
+    "JSONB_GROUP_OBJECT",
+    "MEDIAN",
+    "PERCENTILE",
+    "PERCENTILE_CONT",
+    "PERCENTILE_DISC",
+    "GEOPOLY_GROUP_BBOX",
+}
 
-# One row per operation: n of them are done, h is the value and v the next operand. As long as no
-# fraction was lost, h is what SQLite gives, and l is null. From then on h + l is the value in twice
-# the precision of a double: l is the remainder of a division, divided too, or what a product lost.
-# Dekker's product gives both without an error, from halves that hold 26 bits. Where a half would be
-# too large for a double, l is null again and the rest is plain SQLite. The first row reads each
-# operand once. An aggregate in it belongs to the query around this one, because its columns do.
+# One row per operation: n of them are done, h is the value and v the next operand. As long as the
+# value is a whole number, or was a REAL from the start, h is what SQLite gives and l is null. Once
+# a whole number became a REAL, h + l is the value in twice the precision of a double: l is the
+# remainder of a division, divided too, or what a product lost. Dekker's product gives both without
+# an error, from halves that hold 26 bits. Where a half would be too large for a double, l is null
+# again and the rest is plain SQLite. The first row reads each operand once.
 _LOST = "TYPEOF(h) = 'integer' AND TYPEOF(v) = 'integer' AND h % v <> 0"
 _SPLIT = "(134217729.0 * {0} - (134217729.0 * {0} - {0}))"
 _HALF = _SPLIT.format("v")
@@ -41,12 +60,20 @@ def _left_by(product: str, factor: str) -> str:
     return f"{product} - {high} * {_HALF} - ({factor} - {high}) * {_HALF} - {factor} * {_REST}"
 
 
+# what h has lost already: a REAL does not hold every digit of a large whole number
+_LOW = (
+    "COALESCE(l, CASE TYPEOF(h) WHEN 'integer' THEN h - CAST(CAST(h AS REAL) AS INTEGER) "
+    "ELSE 0 END)"
+)
 _DIVIDED = f"CASE WHEN {_LOST} THEN CAST(h AS REAL) / v ELSE h / v END"
 _DIVIDED_LOW = (
-    f"CASE WHEN {_LOST} OR NOT l IS NULL THEN "
-    f"({_left_by('h', '(1.0 * h / v)')} + COALESCE(l, 0)) / v END"
+    f"CASE WHEN {_LOST} OR TYPEOF(h) = 'integer' AND TYPEOF(v) = 'real' OR NOT l IS NULL THEN "
+    f"({_left_by('h', '(1.0 * h / v)')} + {_LOW}) / v END"
 )
-_TIMES_LOW = f"CASE WHEN NOT l IS NULL THEN l * v - ({_left_by('h * v', 'h')}) END"
+_TIMES_LOW = (
+    "CASE WHEN TYPEOF(h) = 'integer' AND TYPEOF(h * v) = 'real' OR NOT l IS NULL THEN "
+    f"{_LOW} * v - ({_left_by('h * v', 'h')}) END"
+)
 
 
 def _exact(value: exp.Expr) -> bool:
@@ -117,6 +144,38 @@ def _bare(node: exp.Expr) -> exp.Expr:
     return copy
 
 
+def _is_aggregate(node: exp.Expr) -> bool:
+    if isinstance(node, exp.Max | exp.Min) and node.expressions:
+        return False  # MAX(a, b) reads one row
+    if isinstance(node, exp.Anonymous):
+        return node.name.upper() in _AGGREGATES
+    return isinstance(node, exp.AggFunc)
+
+
+def _reads_other_rows(node: exp.Expr) -> bool:
+    """Whether an aggregate, a window or a query is in the operand. Such an operand cannot move
+    into a query of its own, where it would read other rows."""
+    return any(_is_aggregate(n) or isinstance(n, exp.Window | exp.Query) for n in node.walk())
+
+
+def _repeatable(node: exp.Expr, own_query: bool) -> bool:
+    """Whether the operand can be written again. Where the chain can have a query of its own, only
+    if it calls no function. Else also with a function that SQLite itself has, and an aggregate:
+    SQLite computes one that is written twice once, whatever it reads."""
+    if sum(1 for _ in node.walk()) > LARGE:
+        return False
+    if own_query:
+        return not any(
+            isinstance(n, exp.Div) or (isinstance(n, exp.Func) and not isinstance(n, _REPEATED))
+            for n in node.walk()
+        )
+    windows = node.find(exp.Window) is not None
+    return not any(
+        isinstance(n, _UNKNOWN) and not _is_aggregate(n)
+        for n in node.walk(prune=lambda n: not windows and _is_aggregate(n))
+    )
+
+
 @dataclass(frozen=True)
 class _Run:
     """The operations from the first division of a product on. SQLite can cut the first ``cut``."""
@@ -125,21 +184,28 @@ class _Run:
     cut: int
     repeatable: bool
     own_query: bool
+    aggregates_move: bool
 
     def repair(self) -> None:
         if self.own_query and (len(self.steps) > SHORT or not self.repeatable):
             self._chain()
         elif self.repeatable:
-            self._in_place()
+            first, rest = self.steps[: self.cut], self.steps[self.cut :]
+            if len(self.steps) > SHORT:
+                first, rest = _merged(first), _merged(rest)
+            if len(first) + len(rest) > IN_PLACE and self.aggregates_move:
+                replace(self, steps=first + rest)._chain()
+            else:
+                self._in_place(first)
         else:
-            first = self.steps[0]
-            first.set("this", exp.cast(first.this, Type.DOUBLE))
+            start = self.steps[0]
+            start.set("this", exp.cast(start.this, Type.DOUBLE))
 
-    def _in_place(self) -> None:
+    def _in_place(self, steps: list[exp.Binary]) -> None:
         """Make a divisor REAL when the whole number before it is no multiple of it. Another
         value keeps its division: the divisor then is REAL beside a REAL, or NULL."""
-        before = _bare(self.steps[0].this)
-        for step in self.steps[: self.cut]:
+        before = _bare(steps[0].this)
+        for step in steps:
             operand = _bare(step.expression)
             if isinstance(step, exp.Div):
                 left = exp.NEQ(
@@ -176,7 +242,7 @@ class _Run:
             f"SELECT n + 1, {value}, {low}, "
             f"{f'CASE n + 2 {by_number} END' if by_number else 'NULL'}{names} "
             f"FROM _chain WHERE n < {count}) "
-            f"SELECT h + COALESCE(l, 0) FROM _chain WHERE n = {count}",
+            f"SELECT COALESCE(h + l, h) FROM _chain WHERE n = {count}",
             dialect="sqlite",
         )
         for mark in list(query.find_all(exp.Column)):
@@ -189,7 +255,27 @@ def _whole(node: exp.Expr) -> bool:
     return isinstance(node, exp.Literal) and node.is_int
 
 
-def _run(last: exp.Expr) -> _Run | None:
+def _merged(steps: list[exp.Binary]) -> list[exp.Binary]:
+    """Write successive divisions by whole numbers as one division by their product, which rounds
+    once. A whole number is cut by that as it is by all of them. Returns the steps that are left."""
+    kept: list[exp.Binary] = []
+    for step in steps:
+        before = kept[-1] if kept else None
+        if (
+            isinstance(step, exp.Div)
+            and isinstance(before, exp.Div)
+            and _whole(step.expression)
+            and _whole(before.expression)
+            and (product := int(before.expression.name) * int(step.expression.name)) < 10**300
+        ):
+            step.set("this", before.this)
+            step.set("expression", exp.Literal.number(product))
+            kept.pop()
+        kept.append(step)
+    return kept
+
+
+def _run(last: exp.Expr, aggregates_move: bool) -> _Run | None:
     """The product that ends with ``last``, if SQLite can cut a division before an exact divisor."""
     steps = _steps(last)
     while steps and isinstance(steps[0], exp.Mul):
@@ -200,14 +286,11 @@ def _run(last: exp.Expr) -> _Run | None:
     if not cut:
         return None
     operands = _operands(steps)
-    return _Run(
-        steps,
-        cut,
-        repeatable=not any(o.find(*_ONCE, exp.Div) for o in operands[: cut + 1]),
-        own_query=any(o.find(exp.Column) for o in operands)
-        and not any(o.find(exp.Window) for o in operands)
-        and all(a.find(exp.Column) for o in operands for a in o.find_all(exp.AggFunc)),
+    own_query = any(o.find(exp.Column) for o in operands) and not any(
+        _reads_other_rows(o) for o in operands
     )
+    repeatable = all(_repeatable(o, own_query) for o in operands[: cut + 1])
+    return _Run(steps, cut, repeatable, own_query, aggregates_move)
 
 
 def for_sqlite(tree: exp.Expr) -> exp.Expr:
@@ -220,7 +303,14 @@ def for_sqlite(tree: exp.Expr) -> exp.Expr:
         for node in root.find_all(exp.Mul, exp.Div)
         if not (isinstance(node.parent, exp.Mul | exp.Div) and node.arg_key == "this")
     ]
-    for run in [found for last in lasts if (found := _run(last))]:
+    # An aggregate in a query inside the expression belongs to the query around it when it reads a
+    # column of that one. SQLite refuses that beside a window over the same groups.
+    aggregates_move = not any(
+        isinstance(n, exp.Window | exp.Query) or (_is_aggregate(n) and not n.find(exp.Column))
+        for n in root.walk()
+    )
+    # the inner ones first, so that an operand that is copied is repaired already
+    for run in [found for last in reversed(lasts) if (found := _run(last, aggregates_move))]:
         run.repair()
     repaired: exp.Expr = root.this
     return repaired

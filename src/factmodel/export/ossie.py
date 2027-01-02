@@ -158,10 +158,15 @@ def _keeps_fractions(
     model: Model, members: list[str], aggregation: str
 ) -> Callable[[exp.Expr, str], exp.Expr]:
     """How a metric is written for SQLite and PostgreSQL, which divide whole numbers as such."""
-    fields = {(m, f.name) for m in members for f in model.entities[m].fields if f.path is None}
+    fields = {
+        (member.lower(), field.name.lower())  # a name without quotes reads in any case
+        for member in members
+        for field in model.entities[member].fields
+        if field.path is None
+    }
 
     def declared(column: exp.Column) -> bool:
-        return len(column.parts) == 2 and (column.table, column.name) in fields
+        return len(column.parts) == 2 and (column.table.lower(), column.name.lower()) in fields
 
     def write(tree: exp.Expr, dialect: str) -> exp.Expr:
         if dialect == "sqlite":

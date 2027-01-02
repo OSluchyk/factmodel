@@ -206,6 +206,7 @@ def test_a_join_whose_neutral_reading_has_no_value_fails(
     assert (on_postgres(probe), on_duckdb(probe)) == (FAILED, FAILED)
 
 
+ALL = (7, 0, 0, 7)
 PATTERN = "target.p || target.q"
 OTHER = "REGEXP_LIKE(item.s, target.q)"
 NESTED = "REGEXP_LIKE(item.s, CONCAT('^', target.id || item.id))"
@@ -274,6 +275,13 @@ GROUPED = [
         PAIR,
         True,
     ),
+    (
+        "call in a CONCAT of one",
+        f"CONCAT('x', CONCAT({CALL}), 'y', {CALL}) = 'xtrueytrue'",
+        "abc",
+        PAIR,
+        False,
+    ),
     ("null", JOINED, "seven", ALL_OF_SEVEN, False),
     ("null", JOINED, "abc", PAIR, False),
     ("null", JOINED, "split", PAIR, False),
@@ -310,11 +318,12 @@ def test_each_operand_stays_one(
 @pytest.mark.parametrize(
     ("join", "counts"),
     [
-        (f"CONCAT('x', {CALL}) COLLATE \"C\" IS NOT NULL", (7, 0, 0, 7)),
+        (f"CONCAT('x', {CALL}) COLLATE \"C\" IS NOT NULL", ALL),
         (f"CONCAT('x', {CALL}) COLLATE \"C\" = target.c", (7, 5, 5, 7)),
-        (f"REGEXP_LIKE(CONCAT('x', item.s) COLLATE \"C\", {PATTERN})", (7, 4, 4, 7)),
+        (f"CONCAT(CONCAT('x', {CALL})) COLLATE \"C\" IS NOT NULL", ALL),
+        (f'REGEXP_LIKE(CONCAT(item.s, target.id) COLLATE "C", {PATTERN}) IS NOT NULL', ALL),
     ],
-    ids=["null test", "compared", "subject"],
+    ids=["null test", "compared", "in a CONCAT of one", "subject"],
 )
 def test_a_concat_under_collate_stays_one_operand(
     on_postgres: Count, on_duckdb: Count, join: str, counts: Counts
@@ -354,6 +363,12 @@ def test_two_meanings_have_two_fingerprints(one: str, other: str) -> None:
     for kind in ("join_match", "fan_out"):
         found = {fingerprint(_probe(join, "postgres", kind)) for join in (one, other)}
         assert len(found) == 2
+
+
+def test_a_call_that_is_the_argument_of_a_concat_of_one_keeps_its_text() -> None:
+    """Such a join is none of the two forms by itself."""
+    probe = _probe(f"{ID}'x' || CONCAT({CALL}) = target.c", "postgres")
+    assert """'x' || "s"."s" ~ "t"."p" = "t"."c\"""" in probe.sql
 
 
 def test_a_probe_stored_for_sqlite_keeps_its_order(on_postgres: Count) -> None:

@@ -769,24 +769,18 @@ def _group_pattern_matches(query: exp.Expr, dialect: str) -> exp.Expr:
     which binds tighter than ``||``. Everything else is written as it was, so the fingerprint of its
     probe stays."""
     query = query.copy()
+    calls = [c for c in query.find_all(exp.RegexpLike) if c.args.get("flag") is None]
+    forms = [_whole_form(c) for c in calls if _has_joined_pattern(c) or _is_behind_a_join(c)]
     grouped: dict[int, exp.Expr] = {}
-    for call in query.find_all(exp.RegexpLike):
-        if call.args.get("flag") is not None:
-            continue
-        pattern = call.expression
-        while isinstance(pattern, exp.Collate | exp.Paren):
-            pattern = pattern.this
-        joined = _is_text_join(pattern)
-        if not (joined or _is_behind_a_join(call)):
-            continue
-        form = _whole_form(call)
+    for form in forms:
         texts = [n for n in form.find_all(exp.DPipe, exp.Concat) if _is_text_join(n)]
-        parts = [n for n in texts if _is_later_operand(n)]
+        parts: list[exp.Expr] = [n for n in texts if _is_operand(n) and not _is_first(_outer(n))]
         if _is(dialect, Postgres):
-            parts += [pattern] if joined else []
-            parts += [n for n in texts if isinstance(n.parent, exp.Collate)]
-            parts += [n for n in form.find_all(exp.RegexpLike) if _is_operand(n)]
-        grouped |= {id(n): n for n in parts if n.args.get("flag") is None}
+            held = [c for c in form.find_all(exp.RegexpLike) if c.args.get("flag") is None]
+            parts += [c for c in held if _is_operand(c)]
+            parts += [p for p in (_inner(c.expression) for c in held) if _is_text_join(p)]
+            parts += [n for n in texts if isinstance(_outer(n, collate=False).parent, exp.Collate)]
+        grouped |= {id(n): n for n in parts}
     for node in grouped.values():
         if not isinstance(node.parent, exp.Paren):
             paren = exp.Paren()
@@ -808,26 +802,42 @@ def _is_first(node: exp.Expr) -> bool:
     return node.parent is not None and next(node.parent.iter_expressions()) is node
 
 
-def _is_operand(call: exp.Expr) -> bool:
-    """Whether the call, also under ``COLLATE``, is an operand of a text join."""
-    while isinstance(call.parent, exp.Collate) and _is_first(call):
-        call = call.parent
-    return _is_text_join(call.parent)
+def _is_alone(node: exp.Expr | None) -> bool:
+    """Whether the node is a ``CONCAT`` of one argument, which is written as that argument."""
+    return type(node) is exp.Concat and len(node.expressions) == 1 and not node.args.get("coalesce")
 
 
-def _is_later_operand(join: exp.Expr) -> bool:
-    """Whether the text join is an operand of another one, but not the first. ``COLLATE`` and a
-    ``CONCAT`` of this argument alone can stand between the two."""
-    node = join
-    while isinstance(node.parent, exp.Collate | exp.Concat) and not _is_text_join(node.parent):
-        if type(node.parent) is exp.ConcatWs or node.parent.args.get("coalesce"):
-            return False
+def _outer(node: exp.Expr, collate: bool = True) -> exp.Expr:
+    """The node with the ``CONCAT`` of one argument and the ``COLLATE`` (if ``collate``) that are
+    written around it with no parentheses."""
+    while _is_alone(node.parent) or (
+        collate and isinstance(node.parent, exp.Collate) and _is_first(node)
+    ):
+        assert node.parent is not None
         node = node.parent
-    return _is_text_join(node.parent) and not _is_first(node)
+    return node
+
+
+def _inner(pattern: exp.Expr) -> exp.Expr:
+    """What the pattern is without ``COLLATE``, parentheses and a ``CONCAT`` of one argument."""
+    while isinstance(pattern, exp.Collate | exp.Paren) or _is_alone(pattern):
+        pattern = next(pattern.iter_expressions())
+    return pattern
+
+
+def _is_operand(node: exp.Expr) -> bool:
+    return _is_text_join(_outer(node).parent)
+
+
+def _has_joined_pattern(call: exp.Expr) -> bool:
+    pattern = call.expression
+    while isinstance(pattern, exp.Collate | exp.Paren):
+        pattern = pattern.this
+    return _is_text_join(pattern)
 
 
 def _is_behind_a_join(call: exp.Expr) -> bool:
-    """Whether the call is a later operand of a text join, or begins one, as in
+    """Whether the call is a later operand of a text join, or begins such an operand, as in
     ``'x' || CONCAT(REGEXP_LIKE(s, p), 'y')``. Parentheses do not change what it is."""
     node = call
     while isinstance(node.parent, exp.Collate | exp.Paren) or _is_text_join(node.parent):

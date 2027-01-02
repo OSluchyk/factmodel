@@ -152,3 +152,43 @@ def test_duckdb_settings(db: duckdb.DuckDBPyConnection, dialect: str) -> None:
 def test_backslashes_in_a_bound_key(db: duckdb.DuckDBPyConnection) -> None:
     sql = r"""SELECT JSON_EXTRACT('{"a\\\\b": 1, "a\\b": 2}', '$.a\\b', '$.a\\b', '$.a\b')"""
     assert db.execute(_render(sql)).fetchone() == (["1", "1", "2"],)
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "VALUES ('$.b')",
+        "('$.b' AS k)",
+        "ANY (SELECT 'b')",
+        "CONCAT('$.', 'b' ORDER BY 1)",
+        "CONCAT('$.', 'b' LIMIT 1)",
+        "CONCAT('$.', 'b' HAVING MAX 1)",
+        "CONCAT('$.', 'b' IGNORE NULLS)",
+        "COALESCE('$.b' RESPECT NULLS, 'foo')",
+        "REGEXP_REPLACE('$.aa', 'a', 'b', 1, 2)",
+    ],
+)
+def test_no_partial_expression(argument: str) -> None:
+    with pytest.raises(compare.UnsupportedJSONPath):
+        _render(f"SELECT JSON_EXTRACT({DOC}, '$.a', {argument})")
+
+
+def test_nested_keys(db: duckdb.DuckDBPyConnection) -> None:
+    sql = r"""SELECT JSON_EXTRACT(
+        JSON_EXTRACT('{"a\\\\b": {"x": 1}, "a\\b": {"x": 2}}', '$.a\\b'), '$.x', '$.z'),
+        JSON_EXTRACT('{"x": 1, "y": 2}', '$.z',
+            JSON_EXTRACT_SCALAR('{"a\\\\b": "$.x", "a\\b": "$.y"}', '$.a\\b'))"""
+    assert db.execute(_render(sql)).fetchone() == (["1", None], [None, "1"])
+
+
+def test_strict_rendering_is_local_to_the_call(db: duckdb.DuckDBPyConnection) -> None:
+    other = "REGEXP_REPLACE('aa', 'a', 'b', 1, 2)"
+    query = f"{AB}, {other}"
+    assert db.execute(_render(query)).fetchone() == (["4", "5"], "ba")
+
+
+def test_struct_and_aggregate_arguments(db: duckdb.DuckDBPyConnection) -> None:
+    sql = """SELECT JSON_EXTRACT(TO_JSON({'a': 1, 'b': 2}), '$.a', '$.b'),
+                    JSON_EXTRACT(TO_JSON(LIST(j ORDER BY j)), '$[0]', '$[1]')
+             FROM (VALUES (2), (1)) AS t(j)"""
+    assert db.execute(_render(sql)).fetchone() == (["1", "2"], ["1", "2"])

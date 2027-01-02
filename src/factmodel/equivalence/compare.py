@@ -306,58 +306,83 @@ class UnsupportedJSONPath(ValueError):
     """A path in a DuckDB list that the SQL writer cannot carry intact."""
 
 
-def _check_json_argument(arg: exp.Expr) -> None:
-    """Keep the whole argument or refuse it before writing SQL.
+def _multiple_paths(node: exp.Expr) -> bool:
+    return isinstance(node, exp.JSONExtract) and bool(node.expressions)
 
-    Function argument modifiers are not list elements. A parenthesised subquery is an
-    expression, but a bare SELECT cannot be moved into a list.
-    """
-    modifiers = (
-        exp.Order,
-        exp.Limit,
-        exp.Fetch,
-        exp.HavingMax,
-        exp.IgnoreNulls,
-        exp.RespectNulls,
-        exp.Distinct,
-        exp.Kwarg,
-        exp.PropertyEQ,
-    )
-    if isinstance(arg, exp.Select | exp.SetOperation) or isinstance(arg.unnest(), modifiers):
+
+def _check_scalar(arg: exp.Expr) -> None:
+    """A function argument can include a clause that is not a value in a list or an
+    operand when a scalar function such as CONCAT is written as an operator. A subquery
+    has its own parentheses and may have its own clauses."""
+    while isinstance(arg, exp.Paren):
+        arg = arg.this
+    if isinstance(
+        arg,
+        exp.Order
+        | exp.Limit
+        | exp.Fetch
+        | exp.HavingMax
+        | exp.Distinct
+        | exp.Alias
+        | exp.Select
+        | exp.SetOperation
+        | exp.Values
+        | exp.Any
+        | exp.All
+        | exp.Kwarg
+        | exp.PropertyEQ,
+    ):
         raise UnsupportedJSONPath("unsupported argument in DuckDB JSON_EXTRACT list")
 
-    for part in arg.find_all(exp.JSONPathPart):
-        # The writer can omit a slice, or append a bare wildcard to the preceding key.
-        bare = isinstance(part, exp.JSONPathWildcard) and isinstance(part.parent, exp.JSONPath)
-        if bare or type(part) not in DuckDB.Generator.SUPPORTED_JSON_PATH_PARTS:
-            raise UnsupportedJSONPath("unsupported JSON path in DuckDB JSON_EXTRACT list")
 
+def _duckdb_extract(call: exp.Expr, dialect: str) -> exp.Expr:
+    """Prepare a whole multi-path expression, including any calls in its arguments.
 
-def _duckdb_path_lists(tree: exp.Expr) -> exp.Expr:
-    """Keep each multi-path JSON_EXTRACT one call. The arrow writer uses only its first path.
-
-    The first argument after the document may be a parsed path. The others are ordinary SQL
-    expressions, even when their text looks like a path. Leave their types and constancy to
-    DuckDB. Work from the inside out so calls in arguments are converted too.
+    Only the first path is parsed as a JSON path. Leave the other expressions intact,
+    including literal text that looks like a path. DuckDB decides types and constancy.
     """
-    for call in reversed(list(tree.find_all(exp.JSONExtract))):
-        if not call.expressions:
-            continue
-        paths = [call.expression, *call.expressions]
-        for arg in (call.this, *paths):
-            _check_json_argument(arg)
-        if isinstance(call.expression, exp.JSONPath):
-            # DuckDB reads backslashes as escapes in a quoted key. The writer quotes
-            # such keys and escapes their double quotes but leaves backslashes alone.
-            for key in call.expression.find_all(exp.JSONPathKey):
-                if isinstance(key.this, str) and "\\" in key.this:
-                    key.set("this", key.this.replace("\\", "\\\\"))
-        extract = exp.Anonymous(
-            this="JSON_EXTRACT", expressions=[call.this, exp.Array(expressions=paths)]
-        )
-        if call is tree:
-            return extract
-        call.replace(extract)
+    for node in reversed(list(call.walk())):
+        if isinstance(node, exp.JSONPathKey) and isinstance(node.this, str):
+            # The writer quotes keys containing backslashes but escapes only double quotes.
+            node.set("this", node.this.replace("\\", "\\\\"))
+        elif isinstance(node, exp.JSONPathWildcard) and isinstance(node.parent, exp.JSONPath):
+            # A bare wildcard would become part of the preceding key.
+            raise UnsupportedJSONPath("unsupported JSON path in DuckDB JSON_EXTRACT list")
+        elif _multiple_paths(node):
+            paths = [node.expression, *node.expressions]
+            for arg in (node.this, *paths):
+                _check_scalar(arg)
+            extract = exp.Anonymous(
+                this="JSON_EXTRACT", expressions=[node.this, exp.Array(expressions=paths)]
+            )
+            if node is call:
+                call = extract
+            else:
+                node.replace(extract)
+        elif isinstance(node, exp.Func) and not isinstance(
+            node, exp.AggFunc | exp.Anonymous | exp.List | exp.Struct | exp.Array
+        ):
+            # Aggregates can order their inputs, and constructors can name their fields.
+            for child in node.iter_expressions():
+                _check_scalar(child)
+
+    # A warning can mean a lost slice or an omitted argument deep inside a path expression.
+    # Require the full translation here, without changing the handling of unrelated SQL.
+    try:
+        call.sql(dialect=dialect, identify=True, unsupported_level=sqlglot.ErrorLevel.IMMEDIATE)
+    except (sqlglot.errors.UnsupportedError, ValueError) as error:
+        raise UnsupportedJSONPath("unsupported JSON path in DuckDB JSON_EXTRACT list") from error
+    return call
+
+
+def _duckdb_path_lists(tree: exp.Expr, dialect: str) -> exp.Expr:
+    """The DuckDB arrow writer uses only the first path. Replace outermost calls once."""
+    for node in tree.walk(prune=_multiple_paths):
+        if _multiple_paths(node):
+            extract = _duckdb_extract(node, dialect)
+            if node is tree:
+                return extract
+            node.replace(extract)
     return tree
 
 
@@ -370,7 +395,7 @@ def render(tree: exp.Expr, dialect: str) -> str:
     elif dialect == "postgres":
         _replace_every_match(tree)
     elif type(sqlglot.Dialect.get_or_raise(dialect)) is DuckDB:
-        tree = _duckdb_path_lists(tree)
+        tree = _duckdb_path_lists(tree, dialect)
     return tree.sql(dialect=dialect, identify=True)
 
 

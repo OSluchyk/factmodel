@@ -12,6 +12,7 @@ from typing import Any
 import duckdb
 import pytest
 import yaml
+from sqlglot import exp
 
 from factmodel.export import Export, ExportError, dbt
 from factmodel.model.loader import Model, load_model
@@ -264,6 +265,12 @@ def test_only_a_name_with_quotes_needs_a_known_dialect(tmp_path: Path) -> None:
             """replace(cast("visit-id" as TEXT), '|', '||') || '|,' || """
             "replace(cast(day as TEXT), '|', '||')",
         ),
+        (
+            ['"id"', "day"],  # the quotes are a part of the name
+            """\"\"\"id\"\"\" || '|' || day""",
+            """replace(cast(\"\"\"id\"\"\" as TEXT), '|', '||') || '|,' || """
+            "replace(cast(day as TEXT), '|', '||')",
+        ),
     ],
 )
 def test_the_key_that_a_join_in_a_dbt_model_carries_is_quoted(
@@ -271,13 +278,13 @@ def test_the_key_that_a_join_in_a_dbt_model_carries_is_quoted(
 ) -> None:
     def visit(data: dict[str, Any]) -> None:
         for field in data["fields"]:
-            field["name"] = "visit-id" if field["name"] == "id" else field["name"]
+            field["name"] = keys[0] if field["name"] == "id" else field["name"]
         data["keys"]["primary"] = keys
 
     def layer(data: dict[str, Any]) -> None:
         for measure in data["measures"]:
             fields = measure["grain"]["fields"]
-            measure["grain"]["fields"] = ["visit-id" if f == "id" else f for f in fields]
+            measure["grain"]["fields"] = [keys[0] if f == "id" else f for f in fields]
 
     model = _measured(visits(tmp_path, joins=[TO_AT, TO_NOW], visit=visit, layer=layer))
     result = dbt.export(model, "visits")
@@ -289,8 +296,9 @@ def test_the_key_that_a_join_in_a_dbt_model_carries_is_quoted(
     (key,) = found["person_at_visit"]["entities"]
     assert (key["type"], key["expr"]) == ("primary", "key_of_visit")
     # the dbt model and the notes are as before: the model quotes each name, the notes none
-    assert '"visit"."visit-id"' in result.files["person_at_visit.sql"]
-    assert not [w for w in result.warnings if '"visit-id"' in w]
+    name = exp.to_identifier(keys[0], quoted=True).sql()
+    assert f'"visit".{name}' in result.files["person_at_visit.sql"]
+    assert not [w for w in result.warnings if name in w]
 
 
 @pytest.mark.parametrize(
@@ -301,6 +309,7 @@ def test_the_key_that_a_join_in_a_dbt_model_carries_is_quoted(
         ("person-id", "duckdb", '"person-id"'),
         ('a"b', "duckdb", '"a""b"'),
         ("person-id", "bigquery", "`person-id`"),
+        ("ctx.user-id", "duckdb", 'ctx."user-id"'),
     ],
 )
 def test_a_name_that_a_join_quotes_has_its_quotes_once(
@@ -310,7 +319,9 @@ def test_a_name_that_a_join_quotes_has_its_quotes_once(
     written = '"' + field.replace('"', '""') + '"'
 
     def visit(data: dict[str, Any]) -> None:
-        data["fields"] += [_field(field)] if field != "person_id" else []
+        if field != "person_id":
+            nested = {"path": field} if "." in field else {}
+            data["fields"].append({**_field(field.rpartition(".")[2]), **nested})
         join = f"visit.{written} = person.person_id AND person.valid_to IS NULL"
         _to_current(data)["join"] = join
 
@@ -321,6 +332,19 @@ def test_a_name_that_a_join_quotes_has_its_quotes_once(
     (sm,) = [s for s in _doc(result, "visits")["semantic_models"] if s["name"] == "visit"]
     ends = {e["name"]: (e["type"], e["expr"]) for e in sm["entities"]}
     assert ends["current_person_person_id"] == ("foreign", text)
+
+
+def test_the_quotes_of_a_join_are_no_part_of_the_name(tmp_path: Path) -> None:
+    """Beside a field whose own name holds quotes."""
+
+    def visit(data: dict[str, Any]) -> None:
+        data["fields"].append(_field('"person_id"'))
+        join = 'visit."person_id" = person.person_id AND person.valid_to IS NULL'
+        _to_current(data)["join"] = join
+
+    result = dbt.export(visits(tmp_path, visit=visit), "visits")
+    (sm,) = [s for s in _doc(result, "visits")["semantic_models"] if s["name"] == "visit"]
+    assert '"person_id"' in {e["expr"] for e in sm["entities"]}
 
 
 @pytest.mark.parametrize(("field", "text"), [("GenreId", '"GenreId"'), ("a-b", '"a-b"')])

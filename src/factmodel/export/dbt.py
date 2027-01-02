@@ -14,7 +14,8 @@ every aggregate in it is an exported measure of the same entity with the same fi
 divisions that ends in a cast to a decimal type is not exported, nor is a division rounded to a
 number of digits (``_no_text``). Evidence status, hazards and the layer status travel in
 ``config.meta``. The name of a field stands in the ``expr`` of a dimension and an entity as it
-is, and in the quotes of the dialect of its source where it is no plain name (``PLAIN``).
+is, and in the quotes of the dialect of its source where it is no plain name; a plain
+name that a join quotes keeps those quotes (``_column``).
 
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
 a layer). Round-trip notes (what MetricFlow cannot hold, reported as warnings): a time field
@@ -106,7 +107,6 @@ NO_END = (
 # A name that the export writes without quotes. A word that an engine reserves is one too: the
 # export does not know which words those are.
 PLAIN = re.compile(r"(?![0-9$])[A-Za-z0-9_$\u0080-\U0010ffff]+")
-SEGMENT = re.compile(r'"(?:[^"]|"")*"|[^.]+')
 JINJA = re.compile(r"\{[{%#]")
 BRACES = "dbt would read its braces as Jinja"
 NOT_ONE = "it is not one condition"
@@ -117,25 +117,24 @@ def _name(text: str) -> str:
     return re.sub(r"[^a-z0-9_]", "_", text.lower())
 
 
+class _Quoted(str):
+    """The name of a field with the quotes of SQL around it, as a join that is an expression gives
+    it. The type tells it from a field whose own name holds quotes; it compares as its text."""
+
+
 def _column(model: Model, entity_id: str, field: str) -> str:
     """The text that reads a field, each segment of a nested path by itself: a plain name as it is,
     another in the quotes of the dialect of the source, since ``unit-code`` reads as unit minus
-    code. Only such a name asks for the dialect, so an unknown one stops no other export.
-
-    A text that is no field of the entity comes from a join that is an expression, which gives a
-    name with the quotes of its SQL (``joins.two_fields``). There a plain name keeps its quotes."""
-    if field in {f.address for f in model.entities[entity_id].fields}:
-        segments = [(name, name) for name in field.split(".")]
-    else:
-        segments = [
-            (text, text[1:-1].replace('""', '"') if text.startswith('"') else text)
-            for text in SEGMENT.findall(field)
-        ]
+    code. Only such a name asks for the dialect, so an unknown one stops no other export. A plain
+    name that a join quotes keeps those quotes."""
+    if isinstance(field, _Quoted):
+        name = field[1:-1].replace('""', '"')
+        return str(field) if PLAIN.fullmatch(name) else _column(model, entity_id, name)
     return ".".join(
-        text
+        name
         if PLAIN.fullmatch(name)
         else exp.to_identifier(name, quoted=True).sql(source_dialect(model, entity_id))
-        for text, name in segments
+        for name in field.split(".")
     )
 
 
@@ -443,6 +442,13 @@ class _Picked:
     needs: tuple[tuple[str, str], ...]
 
 
+def _with_quotes(columns: tuple[Column, ...] | None) -> tuple[Column, ...] | None:
+    """The fields of an expression, each name that it quotes marked as such."""
+    if columns is None:
+        return None
+    return tuple((e, _Quoted(f) if f.startswith('"') else f) for e, f in columns)
+
+
 def _equality(model: Model, ref: str, read: dict[str, _Table]) -> tuple[Column, ...] | None:
     """The two fields a join compares where it is one equality, else None. A condition beside it
     that the dbt model of an end applies says nothing more, so it is left out. A join that a dbt
@@ -458,8 +464,11 @@ def _equality(model: Model, ref: str, read: dict[str, _Table]) -> tuple[Column, 
         parts = conjuncts(sqlglot.parse_one(joins.without_ending(rel.join)))
         if rest := [part for part in parts if part.sql(comments=False) not in held]:
             if joins.comment_at_end(rel.join):
-                return joins.two_fields(rest)  # their text could look like the equality form
+                # their text could look like the equality form
+                return _with_quotes(joins.two_fields(rest))
             parsed = joins.parse(exp.and_(*rest).sql())
+            if not parsed.expression and len(parsed.columns) == 2:
+                return _with_quotes(parsed.columns)
     return parsed.columns if not parsed.expression and len(parsed.columns) == 2 else None
 
 
@@ -1120,7 +1129,7 @@ def _made(
         f"join {{{{ ref('{entity.id}') }}}} {far}\n  on {on}\n"
     )
     fact, of = model.origin(ref), (source.id, _one_text(keys.primary, dialect))
-    written = _one_text([_column(whole, entity.id, field) for field in keys.primary], dialect)
+    written = _one_text([_column(model, source.id, field) for field in keys.primary], dialect)
     keeps = f"the row that {fact} finds for each row of {source.id}"
     before = carried.needs if carried else (("key_duplicates", model.origin(source.id)),)
     made = _Picked(fact, key, of, written, (*before, ("fan_out", fact)))
@@ -1188,7 +1197,11 @@ def _write_columns(
             keys[_key(entity.keys.primary)] = _key(names)
         for element in [*sm["entities"], *sm["dimensions"]]:
             text = element["expr"]
-            element["expr"] = keys[text] if text in keys else _column(model, entity.id, text)
+            element["expr"] = (
+                keys[text]
+                if text in keys and not isinstance(text, _Quoted)
+                else _column(model, entity.id, text)
+            )
 
 
 def export(model: Model, layer_id: str) -> Export:

@@ -119,6 +119,22 @@ KEYS = {
         r"""'$[''a\''b'']', '$.c'""",
         ["1", "2"],
     ),
+    "a doubled quote in a key": (
+        '{"a\\"b": 1, "c": 2}',
+        """'$."a""b"', '$.c'""",
+        ["1", "2"],
+    ),
+    "a backslash at the end of a key without a root": (
+        r'{"a\\": {".b": 1}, "c": 2}',
+        r"""'a\[".b"]', '$.c'""",
+        ["1", "2"],
+    ),
+    "white space around the parts": (
+        '{"a": {"b": [1, 2]}}',
+        """' $ ["a"] . "b" [ - 1 ]', '$.a.b[0]'""",
+        ["2", "1"],
+    ),
+    "a number": ("[7, 8]", "1, '$[0]'", ["8", "7"]),
     "a space in a key": ('{" a b": 1, "a": 2}', "'$. a b', '$.a'", ["1", "2"]),
     "a colon between two keys": ('{"a": {"b": 1}, "a:b": 2}', "'$.a:b', '$.a:b'", ["1", "2"]),
     "a quote in a key": ('{"a\\"b": 1, "c": 2}', "'$[''a\"b'']', '$.c'", ["1", "2"]),
@@ -178,6 +194,13 @@ def test_a_translation_that_keeps_the_meaning_is_no_loss() -> None:
     sql = call("'$', '$'", "TO_JSON(CONCAT(SHA2('a', 256), REGEXP_REPLACE('aab', 'a', 'x', 'g')))")
     expected = ask(call("['$', '$']", "TO_JSON(SHA256('a') || 'xxb')"))
     assert ask(render(sql)) == expected
+
+
+def test_the_side_of_a_semi_join_says_nothing() -> None:
+    rows = "FROM (VALUES (1), (2)) AS a(x) {} SEMI JOIN (VALUES (2)) AS b(x) ON a.x = b.x"
+    for side in ("", "LEFT"):
+        document = f"(SELECT TO_JSON(LIST(a.x)) {rows.format(side)})"
+        assert ask(render(call("'$', '$[0]'", document))) == (["JSON[]"], [(["[2]", "2"],)])
 
 
 def test_a_hint_asks_for_no_value() -> None:
@@ -242,11 +265,8 @@ def test_a_long_document_is_written_in_time() -> None:
 # DuckDB itself refuses each of these in the list that stands in the text in full
 REFUSED_BY_DUCKDB = {
     "'$.a', p": ', "p"]',
-    "'$.v[0:1]', '$.a'": "[0:1]",
-    "'$.v[0,1]', '$.a'": "[0,1]",
     "'$..a', '$.b'": "..",
     "'$.\"a\"*', '$.b'": '"*',
-    "'$.v[?(@.a)]', '$.b'": "[?(@.a)]",
     "'$.a', '$.v[*]'": "'$.v[*]'",
     "'$. *', '$.b'": "'$.*'",
     "'$.*a', '$.b'": "'$.*.\"a\"'",
@@ -288,6 +308,8 @@ NOT_WHOLE = {
     "(SELECT '$.b' FETCH FIRST 1 ROWS WITH TIES)": "SELECT",
     "(SELECT '$.b' FETCH FIRST 1 PERCENT ROWS ONLY)": "SELECT",
     "(SELECT '$.b' FROM t LATERAL VIEW OUTER EXPLODE(l) q AS x)": "SELECT",
+    "(SELECT '$.b' FROM t RIGHT SEMI JOIN u USING (x))": "SELECT",
+    "UPPER(FIRST(x RESPECT NULLS))": "FIRST",
     "UPPER(CONCAT('$.', LEFT('b', 1, 9)))": "LEFT",
 }
 
@@ -309,7 +331,40 @@ def test_what_stands_outside_the_call_is_written_as_before() -> None:
     assert alone in render(f"SELECT JSON_EXTRACT(d.v, '$.a', '$.b'), {other} FROM d")
 
 
-@pytest.mark.parametrize("path", ["$./*x*/*", "$.a--b[0]", "--]"])
+@pytest.mark.parametrize("space", ["", " ", "\n"])
+def test_a_part_that_duckdb_has_not_is_refused(space: str) -> None:
+    for path, kind in (
+        ("$.v[0:1]", "slice"),
+        ("$.v[0,1]", "union"),
+        ("$.v[?(@.a)]", "filter"),
+        ("$.v[(@.length-1)]", "script"),
+        ("v[0:1]", "slice"),
+    ):
+        with pytest.raises(NotWhole, match=f"a path with a {kind}"):
+            render(call(f"'{space}{path}', '$.b'"))
+
+
+def test_a_recursion_in_a_nested_path() -> None:
+    """DuckDB takes it in a path alone, and not in a list."""
+    document = """'{"a": {"b": 1}, "c": {"a": {"b": 2}}}'"""
+    for path, native in ((".a..b", "$.a..b"), (" $..b", "$..b"), ('$.."a".b', "$..a.b")):
+        nested = f"JSON_EXTRACT({document}, '{path}')"
+        expected = ask(f"SELECT json_extract(json_extract({document}, '{native}'), ['$', '$[0]'])")
+        assert ask(render(call("'$', '$[0]'", nested))) == expected
+        with pytest.raises(duckdb.BinderException):
+            ask(render(call(f"'{path}', '$.b'")))
+
+
+def test_a_path_of_another_tree() -> None:
+    """Without the text of the query a backslash can be read in two ways."""
+    assert "'$.\"a b\"[0]'" in compare.render(
+        sqlglot.parse_one("SELECT JSON_EXTRACT(d, '$.a b[0]', '$.c')"), "duckdb"
+    )
+    with pytest.raises(NotWhole, match="for certain"):
+        compare.render(sqlglot.parse_one(r"SELECT JSON_EXTRACT(d, '$.a\b', '$.c')"), "duckdb")
+
+
+@pytest.mark.parametrize("path", ["$./*x*/*", "$.a--b[0]", "--]", "$../*x*/[0]"])
 def test_a_path_with_a_comment_is_refused(path: str) -> None:
     """The parser skips what it takes for a comment in a path, and DuckDB reads it as a key."""
     with pytest.raises(NotWhole, match="a path that cannot be read for certain"):

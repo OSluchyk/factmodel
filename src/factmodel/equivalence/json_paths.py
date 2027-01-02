@@ -25,9 +25,9 @@ class NotWhole(ValueError):
 # One step of a path: a key in quotes or not, a number or a star. A key without quotes goes on up to
 # the next separator, also over a star that does not begin it, as DuckDB reads it.
 _STEP = re.compile(
-    r"""(?P<dot>[.:]?)(?:\s*"(?P<quoted>(?:[^"\\]|\\.)*)"|(?P<bare>\*|[^*.:"'\[\]][^.:"'\[\]]*))"""
-    r"""|\[\s*(?:"(?P<double>(?:[^"\\]|\\.)*)"|'(?P<single>(?:[^'\\]|\\.)*)'"""
-    r"""|(?P<number>-?\s*[0-9]+)|(?P<star>\*))\s*\]""",
+    r"""(?P<dot>\.\.|[.:]?)(?:\s*"(?P<quoted>(?:[^"\\]|\\.|"")*)"|(?P<bare>\*|[^*.:"'\[\]][^.:"'\[\]]*))"""
+    r"""|\[\s*(?:"(?P<double>(?:[^"\\]|\\.|"")*)"|'(?P<single>(?:[^'\\]|\\.)*)'"""
+    r"""|(?P<number>-?\s*[0-9]+)|(?P<star>\*))\s*\]|(?P<deep>\.\.)""",
     re.DOTALL,
 )
 _TEXT = "path_text"
@@ -55,61 +55,79 @@ def _several(node: exp.Expr) -> bool:
 
 
 def _in_quotes(key: str) -> str:
-    """A key in double quotes. What a backslash escapes stays as it is."""
-    return '"' + re.sub(r'(\\.)|"', lambda m: m[1] or '\\"', key, flags=re.DOTALL) + '"'
+    """A key in double quotes. What a backslash escapes stays as it is, and one at the end of the
+    key escapes nothing."""
+    escaped = re.sub(r'(\\.)|["\\]', lambda m: m[1] or f"\\{m[0]}", key, flags=re.DOTALL)
+    return f'"{escaped}"'
 
 
 def _unescaped(key: str, quote: str) -> str:
     """A key as the parser reads it: an escaped quote is a quote, each other escape stays."""
-    pairs = re.compile(r"\\(.)", re.DOTALL)
-    return pairs.sub(lambda m: quote if m[1] == quote else m[0], key)
+    pairs = r'\\.|""' if quote == '"' else r"\\."
+    return re.sub(pairs, lambda m: quote if m[0].endswith(quote) else m[0], key, flags=re.DOTALL)
 
 
-def _plain(part: Any) -> str | None:
-    """A part of a parsed path, to compare it with a step of the text. None for another kind."""
+_KINDS = {
+    exp.JSONPathSlice: "a slice",
+    exp.JSONPathUnion: "a union",
+    exp.JSONPathFilter: "a filter",
+    exp.JSONPathScript: "a script",
+}
+
+
+def _plain(part: Any) -> str:
+    """A part of a parsed path, to compare it with a step of the text."""
     if isinstance(part, exp.JSONPathRoot):
         return ""
     if isinstance(part, exp.JSONPathWildcard):
         return "*"
-    if isinstance(part, exp.JSONPathKey | exp.JSONPathSubscript):
-        return _plain(part.this)
-    return None if isinstance(part, exp.Expr) else str(part)
+    if isinstance(part, exp.JSONPathRecursive):
+        return ".." + _plain(part.this or "")
+    return _plain(part.this) if isinstance(part, exp.Expr) else str(part)
 
 
 def _path(path: exp.JSONPath) -> str:
     """The text of a path for DuckDB, from the text in the query: every key in quotes, so none runs
     into the part after it. DuckDB reads a path without a root as a key in quotes, so a backslash
-    escapes there. A path with any other part, such as a slice, is written as it stands, and DuckDB
-    refuses it."""
-    written = path.meta.get(_TEXT) or sqlglot.parse_one(path.sql()).name
+    escapes there. A slice, a union, a filter and a script are refused here: DuckDB has none of
+    them, and reads some of their texts as a key."""
+    for kind, name in _KINDS.items():
+        if path.find(kind):
+            raise NotWhole(f"{WHAT}: a path with {name}")
+    written = path.meta.get(_TEXT)
+    if written is None:  # a tree that parse() did not make
+        written = sqlglot.parse_one(path.sql()).name
+        if "\\" in written:
+            raise NotWhole(f"{WHAT}: a path that cannot be read for certain")
     start = re.match(r"\s*\$", written)
     at = start.end() if start else 0
     text, read = "$", ""
-    while at < len(written):
-        step = _STEP.match(written, at)
-        if step is None:
-            if all(isinstance(_plain(part), str) for part in path.expressions):
-                break
-            return written if start else f"$.{written}"
+    while at < len(written) and (step := _STEP.match(written, at)):
         at = step.end()
         bare = step["bare"]
         if step["number"]:
             number = int("".join(step["number"].split()))
             text, read = f"{text}[{number}]", f"{read}{number}"
-        elif step["star"]:
-            text, read = f"{text}[*]", f"{read}*"
-        elif bare and bare.strip() == "*":
-            text, read = text + (".*" if step["dot"] else "*"), f"{read}*"
-        elif bare and not step["dot"] and bare.isspace():
             continue
+        if step["star"]:
+            text, read = f"{text}[*]", f"{read}*"
+            continue
+        if bare and not step["dot"] and bare.isspace():
+            continue
+        down = ".." if step["deep"] or step["dot"] == ".." else ""
+        read += down
+        if bare and bare.strip() == "*":
+            text, read = text + (down or (step["dot"] and ".")) + "*", f"{read}*"
         elif bare:
             key = bare.replace("\\", "\\\\") if start else bare
-            text, read = f"{text}.{_in_quotes(key)}", read + bare
+            text, read = f"{text}{down or '.'}{_in_quotes(key)}", read + bare
+        elif step["deep"]:
+            text += down
         else:
             quote = "'" if step["single"] is not None else '"'
             key = _unescaped(step["single"] or step["double"] or step["quoted"] or "", quote)
-            text, read = f"{text}.{_in_quotes(key)}", read + key
-    if at < len(written) or read != "".join(str(_plain(part)) for part in path.expressions):
+            text, read = f"{text}{down or '.'}{_in_quotes(key)}", read + key
+    if at < len(written) or read != "".join(map(_plain, path.expressions)):
         raise NotWhole(f"{WHAT}: a path that cannot be read for certain")
     return text
 
@@ -209,17 +227,18 @@ def _as_it_is(function: exp.Expr, text: str, known: set[str], dialect: sqlglot.D
 def _name(node: exp.Expr) -> str:
     """The function by the name that sqlglot has for it, which can be another than in the query. A
     function that it does not know has none: its name is text of the query."""
+    listed = node.parent if isinstance(node, exp.Array) else node
+    if isinstance(listed, exp.Anonymous) and listed.name == "JSON_EXTRACT":
+        return "JSON_EXTRACT"  # made here, with the list of its paths
     if isinstance(node, exp.Anonymous | exp.AnonymousAggFunc):
         return "a function"
-    if isinstance(node, exp.Array) and isinstance(node.parent, exp.Anonymous):
-        return "JSON_EXTRACT"  # the list made here of its paths
     if isinstance(node, exp.Func):
         return node.sql_name().replace("J_S_O_N", "JSON")
     return type(node).__name__.upper()
 
 
 # Words of a clause that the tree holds as a plain value. The parser sets others by itself.
-_WORDS = ("unique_keys", "null_handling", "percent", "with_ties", "outer")
+_WORDS = ("unique_keys", "null_handling", "percent", "with_ties", "outer", "side", "nocycle")
 Place = tuple[exp.Expr, str, int | None]
 
 
@@ -230,7 +249,8 @@ def _places(node: exp.Expr) -> Iterator[Place]:
     while holders:  # a chain of AND can be longer than Python recurses
         holder = holders.pop()
         for key, value in holder.args.items():
-            if key in _WORDS and value and not isinstance(value, exp.Expr):
+            left = value == "LEFT" and holder.args.get("kind") in ("SEMI", "ANTI")  # the same
+            if key in _WORDS and value and not isinstance(value, exp.Expr) and not left:
                 yield holder, key, None
             if isinstance(holder, exp.Pivot) and key == "columns":
                 continue  # the parser adds the columns of a PIVOT
@@ -302,6 +322,16 @@ def _not_named(
     ]
 
 
+def _said_of(node: exp.Expr, known: set[str], dialect: sqlglot.Dialect) -> exp.Expr:
+    """The function of which sqlglot says that it cannot carry it over. It can stand in a clause
+    such as ``RESPECT NULLS``, which is no function, below the one looked at."""
+    for part in reversed(list(node.walk())):
+        if _write(part, dialect)[1] - known:
+            inner = part.this if isinstance(part, exp.RespectNulls | exp.IgnoreNulls) else part
+            return inner if isinstance(inner, exp.Func | exp.Query) else node
+    return node
+
+
 def _check(call: exp.Expr, dialect: sqlglot.Dialect) -> None:
     """Refuse a call of which the text leaves something out. Each part gives its place to a name
     that the query does not hold, and the text has to show that name, or at least to change. This
@@ -315,7 +345,7 @@ def _check(call: exp.Expr, dialect: sqlglot.Dialect) -> None:
         text, said = _write(node, dialect)
         in_place = _as_it_is(node, text, known, dialect)
         if said - known and not in_place:
-            raise NotWhole(f"{WHAT}: {_name(node)}")
+            raise NotWhole(f"{WHAT}: {_name(_said_of(node, known, dialect))}")
         known |= said
         # an argument in its place is there; a word of a clause is no argument
         places = [p for p in _places(node) if not in_place or p[0] is not node or p[1] in _WORDS]

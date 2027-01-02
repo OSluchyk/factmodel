@@ -277,16 +277,18 @@ def _rule(item: LayerEntity, is_table_of: IsTableOf) -> exp.Expr | None:
 def without_table(rule: str, table: list[str]) -> str:
     """A rule with no name of its table before its fields, where that name has the four parts
     ``table``, in lower case: ``srv.lake.dwh.person.valid_to`` is the field ``valid_to``. The
-    parser reads five names as a path below a column. A rule with a subquery, a path written with
-    points below a field, or a field under any other name stays as it is, and so does one that
-    does not parse. A field is put in quotes, so that one named like a word of SQL stays a field."""
+    parser reads five names as a path below a column. A rule with a subquery, a star, a path
+    written with points below a field, or a field under any other name stays as it is, and so does
+    one that does not parse. A field is put in quotes, so that one named like a word of SQL stays
+    a field."""
     try:
         tree, tokens = sqlglot.parse_one(rule), sqlglot.tokenize(rule)
     except Exception:  # as for a reference: whatever the parser fails with
         return rule
     named = {id(dot.this) for dot in tree.find_all(exp.Dot) if _is_field_of(dot, table)}
     if (
-        tree.find(exp.Query)
+        tree.find(exp.Star, exp.Columns)
+        or _reads_rows(tree, named)
         or any(column.table and id(column) not in named for column in tree.find_all(exp.Column))
         or any(id(dot.this) not in named and _is_path(dot) for dot in tree.find_all(exp.Dot))
     ):
@@ -307,6 +309,19 @@ def without_table(rule: str, table: list[str]) -> str:
         quoted = exp.to_identifier(name.text, quoted=True).sql()
         rule = rule[: tokens[at].start] + quoted + rule[name.end + 1 :]
     return rule
+
+
+def _reads_rows(rule: exp.Expr, named: set[int]) -> bool:
+    """Whether a rule holds a subquery, or what may be one: ``VALUES``, a name after ``IN`` with no
+    brackets, which is a table to SQLite, and ``TABLE visit`` in brackets, which the parser reads
+    as a name with an alias. ``named`` holds the fields that the rule names with their table."""
+    if rule.find(exp.Query, exp.Values):
+        return True
+    after_in = [found.args.get("field") for found in rule.find_all(exp.In)]
+    return any(
+        isinstance(name, exp.Column) or (isinstance(name, exp.Dot) and id(name.this) not in named)
+        for name in after_in
+    ) or any(isinstance(brackets.this, exp.Alias) for brackets in rule.find_all(exp.Paren))
 
 
 def _is_field_of(dot: exp.Dot, table: list[str]) -> bool:

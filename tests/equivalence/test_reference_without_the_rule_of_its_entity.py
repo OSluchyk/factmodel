@@ -297,6 +297,10 @@ IN_FOUR_PARTS = {
         f"{FOUR}.valid_to IS NULL AND valid_from IS NOT NULL",
         BOTH.format(t=""),
     ),
+    "beside a product, lists and a call": (
+        f"{FOUR}.valid_to IS NULL AND sk * 2 > 1 AND state IN ('MA', 'TX') AND sk IN ({FOUR}.sk)",
+        "valid_to IS NULL AND sk * 2 > 1 AND state IN ('MA', 'TX') AND sk IN (sk)",
+    ),
     "in a function": (
         f"dbo.f({FOUR}.valid_to, 'a.b') IS NULL OR CAST({FOUR}.valid_to AS DATE) > '2026-01-01'",
         "dbo.f(valid_to, 'a.b') IS NULL OR CAST(valid_to AS DATE) > '2026-01-01'",
@@ -367,6 +371,27 @@ def test_a_rule_with_four_parts_beside_another_form_stays_unverified(
     assert asked == ((), (_of(OTHERWISE),))
 
 
+@pytest.mark.parametrize(
+    "condition",
+    [
+        *("CHECKSUM(*) <> 0", "HASH(*) <> 0", "COUNT(*) OVER (PARTITION BY person_id) = 1"),
+        *("COUNT(* EXCLUDE (sk)) > 0", "COLUMNS(*) IS NULL", "COLUMNS('v.*') IS NULL"),
+        *("state IN (VALUES ('MA'), ('TX'))", "state NOT IN (VALUES ('CA'))"),
+        *("EXISTS (VALUES (1))", "EXISTS ((VALUES (1)))", "state = ANY (VALUES ('MA'))"),
+        *("state = (VALUES ('MA'))", "state IN (SELECT 'MA')", "EXISTS (FROM visit)"),
+        *("person_id IN visit", "state = ANY (TABLE visit)"),
+    ],
+)
+def test_a_rule_with_four_parts_and_a_star_or_a_subquery_stays_unverified(
+    tmp_path: Path, condition: str
+) -> None:
+    """Also where the reference leaves it out, and has a column named like a part of the table."""
+    layer, model = _four_parts(tmp_path / "m", f"{FOUR}.{RULE} AND {condition}")
+    for where in (f"{RULE} AND {condition}", "person.srv > 1"):
+        query = f"SELECT COUNT(*) FROM person WHERE {where}"
+        assert _asked(query, layer, model) == ((), (_of(OTHERWISE),)), query
+
+
 def test_a_rule_with_four_parts_that_may_mean_something_else_stays_unverified(
     tmp_path: Path,
 ) -> None:
@@ -396,6 +421,20 @@ def test_a_rule_with_four_parts_that_may_be_a_nested_field_stays_unverified(
     nested = person.fields[0].model_copy(update={"name": name, "path": path})
     person.fields.append(nested)
     assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
+
+
+@pytest.mark.parametrize(
+    ("name", "path"),
+    [("lake[ft]", None), ("srv[]", None), ("x", "lake[ft].x"), ("x", "visits.lake[].x")],
+)
+def test_a_bracket_in_the_name_of_a_field_makes_no_other_column(
+    tmp_path: Path, name: str, path: str | None
+) -> None:
+    layer, model = _four_parts(tmp_path / "m", f"{FOUR}.{RULE}")
+    other = model.entities["clinic"]
+    other.fields.append(other.fields[0].model_copy(update={"name": name, "path": path}))
+    query = "SELECT COUNT(*) FROM person WHERE valid_to IS NULL"
+    assert _asked(query, layer, model) == ((), ())
 
 
 def test_a_rule_the_parser_fails_on_stays_as_it_is(tmp_path: Path) -> None:

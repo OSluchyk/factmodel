@@ -220,6 +220,10 @@ SQLITE_DIGESTS = [
     "sha256:72e59745f6e8cfd736406e711c624aba018ba0a36d8c75d2ad9892d745953ba7",
     "sha256:14328cdb8e59234da93b4ef1be59a43152e302afa43c6683588496d3e7bca03f",
 ]
+WRITTEN_DIGESTS = [
+    "sha256:865e9ad34b5ed68719c5471ddd8ea8a09992cac70f3539da493c235e5c49b873",
+    "sha256:87c1a551e607a9a76647bbe9b9a5191498941cc96136059fb7760a2f51e5356c",
+]
 TWO_CALLS = f"{CALL} || CONCAT({OTHER}, 'y') = 'truetruey'"
 NO_PAIR, PAIR = ((1, 1, 1, 1), (0, 0, 0)), ((1, 0, 0, 1), (1, 1, 0))
 NONE_OF_SEVEN, ALL_OF_SEVEN = ((7, 7, 7, 7), (0, 0, 0)), ((7, 0, 0, 7), (1, 7, 0))

@@ -51,7 +51,14 @@ def without_ending(text: str) -> str:
 
     What is left may look like the equality form. ``parse`` takes the join for an expression all
     the same, so its filters, its first period and its keys are read as those of one."""
-    if ";" not in text or EQUALITY.match(text):
+    return text if EQUALITY.match(text) else before_semicolons(text)
+
+
+def before_semicolons(text: str) -> str:
+    """The text before the first semicolon after which no token but semicolons follows. A text of
+    several statements stays as it is, and so does one with nothing before the semicolon and one
+    that does not tokenize."""
+    if ";" not in text:
         return text
     try:
         tokens = sqlglot.tokenize(text)

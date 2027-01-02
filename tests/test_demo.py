@@ -4,6 +4,7 @@ with SQLAlchemy out of reach. The run from the wheel with no extra is in
 ``tests/install/test_clean_room.py``."""
 
 import importlib.util
+import json
 import os
 import re
 import sqlite3
@@ -162,6 +163,31 @@ def test_the_layer_consumer_gives_the_number_from_the_layer(tmp_path: Path) -> N
         conn.close()
     assert round(by_country, 2) == kept[0][1]
     assert round(by_genre, 2) == kept[2][0]  # a line of a track with no genre is in no genre
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        "track.GenreId ->> LOWER('$') = 2",
+        "track.TrackId ->> LOWER('$') IS NOT NULL",
+        "CAST(track.TrackId AS TEXT) ->> LOWER('$') IS NOT NULL",
+        "JSON_OBJECT('a': track.TrackId) ->> LOWER('$.a') IS NOT NULL",
+        "genre.Name ->> LOWER('$') IS NOT NULL",
+    ],
+)
+def test_a_filter_left_of_an_arrow_does_not_hide_the_key(more: str, tmp_path: Path) -> None:
+    """The question on the genre asks for the key of the track, also when its join has a second
+    condition on the track, left of an arrow with a call on its right."""
+    root, _ = demo.build(tmp_path / "out")
+    path = root / "physical" / "entities" / "track.yaml"
+    body = path.read_text(encoding="utf-8")
+    plain = "  join: track.GenreId = genre.GenreId\n"
+    assert plain in body
+    join = json.dumps(f"track.GenreId = genre.GenreId AND {more}")
+    path.write_text(body.replace(plain, f"  join: {join}\n"), encoding="utf-8")
+    asked = [query for _, query in demo.questions(load_model(root))[2].rows]
+    assert asked[0] == "SELECT COUNT(*) FROM track WHERE track.GenreId IS NULL"
+    assert asked[1].endswith("AND track.GenreId IS NULL")
 
 
 def test_the_numbers_tell_the_two_apart(output: str) -> None:

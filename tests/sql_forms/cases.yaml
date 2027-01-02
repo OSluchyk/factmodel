@@ -406,6 +406,22 @@
   citations: {before: pass, after: pass}
   export: {dbt: exported, ossie: exported}
 
+- name: join-quoted-name
+  kind: condition
+  about: >-
+    A join that quotes a name and has no spaces around its sign is an expression. It names the same
+    fields, so its probes stay. The Ossie export takes no join that is an expression.
+  model: chinook
+  place: track.to-genre
+  condition: 'track."GenreId"=genre.GenreId'
+  generate:
+    probes: [fan-out-track-to-genre, join-match-track-to-genre]
+    skips: []
+  citations: {before: pass, after: pass}
+  export:
+    dbt: exported
+    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
+
 - name: join-and-zero
   kind: condition
   about: >-

@@ -396,6 +396,29 @@ def test_the_end_of_a_join_reads_what_the_join_reads(
     assert duckdb.sql(f"SELECT {text} FROM (SELECT {table})").fetchall() == [(7,)]
 
 
+@pytest.mark.parametrize("role", [None, "person_at_visit"])
+def test_a_join_in_parentheses_keeps_its_note_and_its_model(
+    role: str | None, tmp_path: Path
+) -> None:
+    """Under the name of a role it looks like the equality form, with ``(visit`` for an entity."""
+
+    def visit(data: dict[str, Any]) -> None:
+        (link,) = [r for r in data["relationships"] if r["key"] == "to-version"]
+        link["join"] = "(visit.person_id=person.person_id)"
+
+    def genre(data: dict[str, Any]) -> None:
+        _link(data, "to-genre")["join"] = "LOWER(track.GenreId=genre.GenreId)"
+
+    if role is None:
+        result = _export(_copy(tmp_path, "chinook", track=genre, layer=_reads()))
+        note = "join track.to-genre: LOWER(track is not in the layer; not exported"
+    else:
+        result = dbt.export(visits(tmp_path, joins=[TO_AT, TO_NOW], visit=visit), "visits")
+        note = "join visit.to-version: (visit is not in the layer; not exported"
+        assert "join" not in result.files[f"{role}.sql"]
+    assert note in result.warnings
+
+
 @pytest.mark.parametrize("first", [0, 1])
 def test_two_joins_that_share_a_text_read_the_field_of_the_sql(first: int, tmp_path: Path) -> None:
     """One names a field whose own name holds quotes. They make one entity, in either order."""

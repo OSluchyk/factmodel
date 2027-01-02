@@ -20,8 +20,9 @@ and else in the quotes of the dialect of its source: ``unit-code`` is ``"unit-co
 plain when it does not start with a digit ``0`` to ``9`` or ``$``, and its ASCII characters are
 letters, digits, ``_`` and ``$`` only. So a plain name has no quotes also where the engine needs
 them: where it reserves the word (``order``), or does not take ``$`` or a character outside ASCII
-in a name without quotes. Quote such a column in the file by hand. A plain name that a join quotes
-keeps those quotes (``_column``).
+in a name without quotes. Quote such a column in the file by hand. A side of a join that is an
+expression is SQL already: a plain name keeps the quotes it has there, and what is more than a name,
+as ``info['genre']``, stays as it is (``_column``).
 
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
 a layer). Round-trip notes (what MetricFlow cannot hold, reported as warnings): a time field
@@ -452,12 +453,12 @@ class _Picked:
     needs: tuple[tuple[str, str], ...]
 
 
-def _as_sql(columns: tuple[Column, ...] | None, condition: exp.Expr) -> tuple[Column, ...] | None:
-    """The two fields of an equality that stands in the join as SQL, each with the name it has."""
-    if columns is None or len(columns) != 2 or not isinstance(condition, exp.EQ):
-        return None
+def _as_sql(columns: tuple[Column, ...], condition: exp.Expr) -> tuple[Column, ...]:
+    """The two sides of a condition that stands in the join as SQL, each with the name it has. It
+    only adds the names: whether the columns are fields of the layer is the caller's to say."""
+    sides = (condition.this, condition.expression) if isinstance(condition, exp.EQ) else (None,) * 2
     found = []
-    for (entity, text), side in zip(columns, (condition.this, condition.expression), strict=True):
+    for (entity, text), side in zip(columns, sides, strict=True):
         field = _Sql(text)
         field.name = side.name if isinstance(side, exp.Column) else None
         found.append((entity, field))
@@ -478,20 +479,23 @@ def _equality(
     if (table := read.get(rel.targets[0])) is not None and table.picked is not None:
         return table.picked.of, (rel.targets[0], table.picked.key)
     parsed = joins.parse(rel.join)
-    if not parsed.expression:
+    sql = None  # the condition that the two columns stand in, where it is SQL
+    if parsed.expression:
+        held = {condition for table in read.values() for condition in table.conditions}
+        parts = conjuncts(sqlglot.parse_one(joins.without_ending(rel.join)))
+        if rest := [part for part in parts if part.sql(comments=False) not in held]:
+            sql = rest[0]
+            if joins.comment_at_end(rel.join):  # the text could look like the equality form
+                columns = joins.two_fields(rest)
+                return None if columns is None else _as_sql(columns, sql)
+            parsed = joins.parse(exp.and_(*rest).sql())
+    else:
         written = whole.relationships[model.origin(ref)][1].join
         if isinstance(written, str) and joins.parse(written).expression:
-            return _as_sql(parsed.columns, sqlglot.parse_one(rel.join))
-        return parsed.columns if len(parsed.columns) == 2 else None
-    held = {condition for table in read.values() for condition in table.conditions}
-    parts = conjuncts(sqlglot.parse_one(joins.without_ending(rel.join)))
-    rest = [part for part in parts if part.sql(comments=False) not in held]
-    if len(rest) != 1:
+            sql = sqlglot.parse_one(rel.join)
+    if parsed.expression or len(parsed.columns) != 2:
         return None
-    if joins.comment_at_end(rel.join):  # the text could look like the equality form
-        return _as_sql(joins.two_fields(rest), rest[0])
-    parsed = joins.parse(rest[0].sql())
-    return None if parsed.expression else _as_sql(parsed.columns, rest[0])
+    return parsed.columns if sql is None else _as_sql(parsed.columns, sql)
 
 
 def _joins(

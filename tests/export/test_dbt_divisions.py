@@ -667,8 +667,15 @@ def test_the_concept_under_applies_keeps_the_fraction(tmp_path: Path, engine: st
 def test_a_semicolon_does_not_change_how_a_predicate_is_read(
     tmp_path: Path, predicate: str, filtered: str, applied: bool
 ) -> None:
-    """Without it the first ones would be equalities of two fields, one named ``Quantity+1``."""
-    metrics = _metrics(_file(_copy(tmp_path, "chinook", layer=_dear(predicate, applied))))
+    """Without it the first ones would be equalities of two fields, one named ``Quantity+1``. The
+    last one is such an equality, so the model declares the field that it names."""
+
+    def line(data: dict[str, Any]) -> None:
+        if predicate == f"{Q}/2 = {P}":
+            data["fields"].append(data["fields"][-1] | {"name": "Quantity/2"})
+
+    model = _copy(tmp_path, "chinook", layer=_dear(predicate, applied), invoice_line=line)
+    metrics = _metrics(_file(model))
     q, p = (f"{{{{ Dimension('invoice_line__{name}') }}}}" for name in ("quantity", "unitprice"))
     assert metrics["tracks_bought"]["filter"] == filtered.format(q=q, p=p)
 

@@ -14,7 +14,7 @@ from typing import Any
 from ruamel.yaml import YAML
 
 from factmodel.core.drafts import to_facts
-from factmodel.io.yaml_write import TextEmitter
+from factmodel.io.yaml_write import TextEmitter, in_place
 from factmodel.model.loader import inspect_model
 from factmodel.model.types import Finding, Snapshot, Trigger
 from factmodel.repo import check_snapshot_name, read_snapshot, snapshot_files
@@ -131,8 +131,7 @@ def _fire(
         if any(firing.detail == detail for firing in f.obj.fired or []):
             continue
         path = root / f.path
-        yaml = YAML(typ="rt")
-        yaml.width = 4096  # keep the author's line breaks; never re-wrap text
+        yaml = in_place()
         doc = yaml.load(path.read_text(encoding="utf-8"))
         doc.setdefault("fired", []).append({"on": day, "detail": detail})
         buf = io.StringIO()

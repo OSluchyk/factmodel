@@ -98,5 +98,10 @@ The records were curated once, for the first public release; the development his
 | [D-074](D-074-one-to-one-against-its-own-counts.md) | A one_to_one relationship is held against its own counts | accepted | 2026-12-28 |
 | [D-075](D-075-a-reference-applies-the-rule-of-an-entity-with-no-role.md) | A reference applies the current-row rule of an entity with no role too | accepted | 2026-12-28 |
 | [D-076](D-076-a-join-without-an-equality-keeps-no-measurement.md) | A join skipped as not an equality between its two ends keeps no measurement of its probes | accepted | 2026-12-30 |
+| [D-083](D-083-an-export-refuses-a-field-that-is-not-declared.md) | An export refuses a layer that names a field its entity does not declare | accepted | 2026-12-31 |
+| [D-084](D-084-a-field-without-a-list-of-values-keeps-no-measurement.md) | A field without a list of values keeps no measurement of its generated `value_set` probe | accepted | 2026-12-31 |
+| [D-087](D-087-a-hierarchy-keeps-no-measurement-of-a-rollup-taken-off.md) | A hierarchy keeps no measurement of a rollup taken off its measure | accepted | 2027-01-01 |
+| [D-088](D-088-a-plain-list-in-an-exists-is-no-condition.md) | A plain list in an `EXISTS` is no condition | accepted | 2027-01-01 |
+| [D-090](D-090-rollups-that-differ-share-no-probe.md) | Rollups that differ share no probe | accepted | 2027-01-01 |
 
 D-003 and D-008 were withdrawn before the first release.

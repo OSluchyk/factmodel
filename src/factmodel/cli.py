@@ -1,6 +1,8 @@
 """The `fact` command line."""
 
+import errno
 import json
+import stat
 import time
 import warnings
 from pathlib import Path
@@ -25,14 +27,14 @@ from factmodel.adapters.base import (
     warehouse_pin,
     with_date,
 )
-from factmodel.adapters.export import KEYS_NOT_READ, ExportAdapter
+from factmodel.adapters.export import DECLARED_KEYS_NOT_READ, KEYS_NOT_READ, ExportAdapter
 from factmodel.adapters.git import NOT_KNOWN, NOT_READ, PARSER_TYPES, SCHEMAS, GitAdapter
 from factmodel.bench.agents import command_source
 from factmodel.core import derived
 from factmodel.core.drafts import to_facts
 from factmodel.equivalence import harness
 from factmodel.equivalence.corpus import CorpusError
-from factmodel.export import ExportError
+from factmodel.export import ExportError, warnings_held
 from factmodel.export import dbt as export_dbt
 from factmodel.export import ossie as export_ossie
 from factmodel.gate.runner import BLOCKING_STAGES, run_gate
@@ -429,6 +431,13 @@ def snapshot_command(
             f"{len(lost)} foreign {'key' if len(lost) == 1 else 'keys'} the snapshot does not "
             f"hold (extensions.{KEYS_NOT_READ})"
         )
+    declared = extensions.get(DECLARED_KEYS_NOT_READ) or []
+    if declared:
+        # a key the views list without its columns
+        typer.echo(
+            f"{len(declared)} primary or unique {'key' if len(declared) == 1 else 'keys'} the "
+            f"snapshot does not hold (extensions.{DECLARED_KEYS_NOT_READ})"
+        )
     partly = extensions.get(IN_PART) or []
     if partly:
         # a column cut to what sqlglot reads, or a table that lost an item or was read by items
@@ -615,6 +624,8 @@ def probe_generate(
     entities = {
         k: e for k, e in model.entities.items() if source_id is None or e.source == source_id
     }
+    if source_id is not None and source_id not in model.sources and not entities:
+        _source(root, source_id)  # ends the command with the line of an unknown source
     layers = {
         k: layer
         for k, layer in model.layers.items()
@@ -630,6 +641,7 @@ def probe_generate(
         by_hand=probes_module.written_by_hand(root / "probes"),
         existing=model.probes,
         kept=kept,
+        known_layers=model.layers,
     )
     if probe_set == "volatile":
         docs = [d for d in docs if d.get("volatile")]
@@ -1266,12 +1278,14 @@ def export_command(
     if spec_version is not None and target != "ossie":
         typer.echo("--spec-version applies to --target ossie only", err=True)
         raise typer.Exit(2)
-    model = whole_model(root).model
     try:
-        if target == "ossie":
-            result = export_ossie.export(model, layer, spec_version or export_ossie.DEFAULT_VERSION)
-        else:
-            result = exporters[target].export(model, layer)
+        with warnings_held():
+            model = whole_model(root).model
+            if target == "ossie":
+                version = spec_version or export_ossie.DEFAULT_VERSION
+                result = export_ossie.export(model, layer, version)
+            else:
+                result = exporters[target].export(model, layer)
     except ExportError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error
@@ -1315,12 +1329,22 @@ def _propose_setup(
     return snap, session, pin, day
 
 
+def _has_keys_draft(path: Path) -> bool:
+    """Path.is_file() can hide a lookup error even when the draft is there."""
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            return False
+        raise
+
+
 def _keys_draft(path: Path) -> dict[str, list[list[Any]]]:
     """The candidate keys of a keys draft, none when no file is found there. A file that is
     found and cannot be used raises KeysDraftError: a run that took it for absent would write a
     joins draft without its pairs."""
     try:
-        doc = load(path).data if path.is_file() else None
+        doc = load(path).data if _has_keys_draft(path) else None
     except YamlLoadError as error:
         # of a file that is not UTF-8 text the reader does not know the place
         text = not isinstance(error.__cause__, UnicodeDecodeError)

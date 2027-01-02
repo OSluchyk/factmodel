@@ -10,6 +10,7 @@ line that names the environment variable. The error of the driver is dropped.
 import importlib.util
 import os
 import shutil
+import traceback
 import uuid
 import warnings
 from collections.abc import Iterator
@@ -24,6 +25,7 @@ from factmodel import repo
 from factmodel.adapters.base import AdapterError
 from factmodel.adapters.sql import SqlAdapter, connection, engine_of
 from factmodel.cli import app
+from tests.adapters.test_unheld_columns import _column, _Engine
 
 runner = CliRunner()
 CHINOOK = Path(__file__).resolve().parents[2] / "examples" / "chinook"
@@ -111,18 +113,59 @@ def test_no_part_of_the_value_is_kept_in_the_error(tmp_path: Path, password: str
         assert "127.0.0.1" not in text and "shop" not in text
 
 
+# the part of the URL, and the parameter of the query that the driver takes before it
+IN_THE_QUERY = {"username": "user", "database": "dbname"}
+
+
+def _refused(dsn: str, part: str) -> str:
+    """The address ``dsn`` with a role, or a database, the server does not have: it answers and
+    refuses. The other parameters of the query stay."""
+    from sqlalchemy.engine import make_url
+
+    given = make_url(dsn).difference_update_query([IN_THE_QUERY[part]])
+    refused = given.set(password=SECRET, **{part: "nobody_of_this_name"})
+    return refused.render_as_string(hide_password=False)
+
+
+def _ask(url: str, sql: str) -> Any:
+    engine = engine_of(url)
+    with engine.connect() as conn:
+        answer = conn.exec_driver_sql(sql).scalar()
+    engine.dispose()
+    return answer
+
+
 @pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
 @pytest.mark.parametrize("part", ["username", "database"])
 def test_a_refused_login_is_said_in_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, part: str
 ) -> None:
+    url = _refused(str(PG_DSN), part)
+    output = _stops_in_one_line(_model(tmp_path, "postgres"), monkeypatch, url)
+    assert "nobody_of_this_name" not in output
+
+
+@pytest.mark.skipif(PG_DSN is None, reason="FACT_PG_DSN is not set")
+@pytest.mark.parametrize(
+    ("part", "current"),
+    [("username", "session_user"), ("database", "current_database()")],
+    ids=["user", "dbname"],
+)
+def test_a_login_named_in_the_query_is_refused_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, part: str, current: str
+) -> None:
+    """The driver takes ``user`` and ``dbname`` of the query before the user and the database of
+    the URL. So an address that keeps them opens the real database, on a server that asks for no
+    password, as in CI."""
     from sqlalchemy.engine import make_url
 
-    # a role, or a database, the server does not have: it answers and refuses
-    refused = make_url(str(PG_DSN)).set(password=SECRET, **{part: "nobody_of_this_name"})
-    output = _stops_in_one_line(
-        _model(tmp_path, "postgres"), monkeypatch, refused.render_as_string(hide_password=False)
-    )
+    real = _ask(str(PG_DSN), f"SELECT {current}")
+    query = {IN_THE_QUERY[part]: real, "application_name": "CI"}
+    given = make_url(str(PG_DSN)).update_query_dict(query).render_as_string(hide_password=False)
+    assert _ask(given, f"SELECT {current}") == real
+    url = _refused(given, part)
+    assert make_url(url).query["application_name"] == "CI"
+    output = _stops_in_one_line(_model(tmp_path, "postgres"), monkeypatch, url)
     assert "nobody_of_this_name" not in output
 
 
@@ -139,6 +182,72 @@ def test_a_source_without_a_variable_is_named_by_its_id(tmp_path: Path) -> None:
     with pytest.raises(AdapterError) as raised:
         SqlAdapter().reflect(source, f"sqlite:///{tmp_path}/no-folder/shop.db")
     assert str(raised.value).startswith("the connection string of source 'chinook-sqlite' ")
+
+
+@pytest.mark.parametrize("unsupported", [False, True], ids=["driver", "not-implemented"])
+@pytest.mark.parametrize("case", ["schemas", "catalogs", "missing-type", "one-table"])
+def test_standard_views_do_not_keep_the_dialect_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, unsupported: bool
+) -> None:
+    import sqlalchemy
+
+    url = f"postgresql://test_role:{SECRET}@host.invalid/shop"
+    monkeypatch.setenv(VARIABLE, url)
+    kind = NotImplementedError if unsupported else sqlalchemy.exc.SQLAlchemyError
+
+    def cannot_reflect(engine: Any) -> None:
+        raise kind(f"cannot inspect {url}")
+
+    table = dict(table_catalog="a", table_schema="s", table_name="t", table_type="BASE TABLE")
+    tables = [table]
+    if case == "schemas":
+        tables.append(dict(table, table_schema="other"))
+        message = (
+            "'t' is in two schemas (s, other); a snapshot names an object without its schema, "
+            "so a source reads one schema: connect as a user that sees one of them"
+        )
+    elif case == "catalogs":
+        tables.append(dict(table, table_catalog="b"))
+        message = (
+            "the standard views list 2 catalogs ('a', 'b'); a snapshot names an object without "
+            "its catalog, so a source reads one catalog: connect with a session that lists "
+            "one of them"
+        )
+    elif case == "missing-type":
+        del table["table_type"]
+        message = "'table_type'"
+
+    rows = {
+        "TABLES": tables,
+        "COLUMNS": [_column("t", "id", 1)],
+        "TABLE_CONSTRAINTS": [],
+        "KEY_COLUMN_USAGE": [],
+        "REFERENTIAL_CONSTRAINTS": [],
+    }
+    monkeypatch.setattr(sqlalchemy, "create_engine", lambda url: _Engine(rows))
+    monkeypatch.setattr(sqlalchemy, "inspect", cannot_reflect)
+    root = _model(tmp_path, "postgres")
+    source = repo.source_of(root, "chinook-sqlite")
+    if case == "one-table":
+        snap = SqlAdapter().snapshot(source, root)
+        assert [(obj.name, obj.object_type) for obj in snap.objects] == [("t", "table")]
+        return
+
+    with pytest.raises(KeyError if case == "missing-type" else AdapterError) as raised:
+        SqlAdapter().snapshot(source, root)
+    assert _chain(raised.value) == [message]
+    shown = "".join(traceback.format_exception(raised.value))
+    result = runner.invoke(app, [*SNAPSHOT, "--root", str(root)])
+    assert result.exit_code == 1
+    if case == "missing-type":
+        assert isinstance(result.exception, KeyError)
+        assert _chain(result.exception) == [message]
+        shown += "".join(traceback.format_exception(result.exception))
+    else:
+        assert isinstance(result.exception, SystemExit)
+        assert result.output.splitlines() == [message]
+    for part in ("test_role", SECRET, "host.invalid"):
+        assert part not in shown and part not in result.output
 
 
 def test_a_catalog_neither_way_reads_is_said_in_one_line(
@@ -214,21 +323,14 @@ def test_a_database_named_in_the_query_is_not_the_one_a_test_makes(path: str) ->
     parameters of the query stay."""
     from sqlalchemy.engine import make_url
 
-    def ask(url: str, sql: str) -> Any:
-        engine = engine_of(url)
-        with engine.connect() as conn:
-            answer = conn.exec_driver_sql(sql).scalar()
-        engine.dispose()
-        return answer
-
-    shared = ask(str(PG_DSN), "SELECT current_database()")
+    shared = _ask(str(PG_DSN), "SELECT current_database()")
     query = {"dbname": shared, "application_name": "CI"}
     dsn = make_url(str(PG_DSN)).set(database=path).update_query_dict(query)
     given = dsn.render_as_string(hide_password=False)
-    assert ask(given, "SELECT current_database()") == shared
+    assert _ask(given, "SELECT current_database()") == shared
     with _database_of_its_own(given) as url:
-        assert ask(url, "SELECT current_database()") != shared
-        assert ask(url, "SHOW application_name") == "CI"
+        assert _ask(url, "SELECT current_database()") != shared
+        assert _ask(url, "SHOW application_name") == "CI"
 
 
 # -- a warning of the driver about the value -----------------------------------------------

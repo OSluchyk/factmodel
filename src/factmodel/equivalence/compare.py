@@ -8,7 +8,7 @@ from string import ascii_lowercase, ascii_uppercase
 from typing import Any
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
 
 from factmodel.equivalence.by_role import cte_of
 from factmodel.equivalence.comments import uncommented
@@ -326,6 +326,41 @@ def _follows_a_lambda_arrow(call: exp.Expr) -> bool:
     return isinstance(call.parent, exp.Lambda) and call.arg_key == "this"
 
 
+def _is_written_as_one_operand(node: exp.Expr, dialect: str) -> bool:
+    """Whether the text of a node holds no operator outside brackets: a name, a literal, a call, a
+    CASE. The tree does not say it: ``MOD(i, 3)`` is written ``i % 3``, and ``GREATEST(i + 1)`` can
+    be written ``i + 1``."""
+    opening = (TokenType.L_PAREN, TokenType.L_BRACKET)
+    depth = 0
+    previous = None
+    for token in sqlglot.tokenize(node.sql(dialect=dialect, identify=True), dialect=dialect):
+        kind = token.token_type
+        if depth == 0:
+            if previous is None and kind in (TokenType.DASH, TokenType.TILDE, TokenType.NOT):
+                return False
+            # a name goes on with a dot, or with the bracket of a call or an index
+            goes_on = kind in opening or TokenType.DOT in (kind, previous)
+            if previous is not None and not goes_on:
+                return False
+        if kind in opening or kind == TokenType.CASE:
+            depth += 1
+        elif kind in (TokenType.R_PAREN, TokenType.R_BRACKET, TokenType.END):
+            depth -= 1
+        previous = kind
+    return True
+
+
+def _parenthesise_arguments(join: exp.Expr, dialect: str) -> None:
+    """Keep each argument of a ``CONCAT`` one operand of the text join that it becomes. A ``CONCAT``
+    or a ``||`` in an argument is a part of the same chain, so its own operands are looked at."""
+    parts = join.expressions if isinstance(join, exp.Concat) else [join.this, join.expression]
+    for part in parts:
+        if type(part) is exp.Concat or isinstance(part, exp.DPipe):
+            _parenthesise_arguments(part, dialect)
+        elif not _is_written_as_one_operand(part, dialect):
+            _parenthesise(part)
+
+
 def _parenthesise_concats(tree: exp.Expr, dialect: str) -> None:
     """Keep a ``CONCAT`` of two or more arguments one operand of the operator around it.
 
@@ -335,10 +370,9 @@ def _parenthesise_concats(tree: exp.Expr, dialect: str) -> None:
     for two whole numbers and would refuse ``s || (i || j)``. The path of a JSON extraction on
     PostgreSQL gets none either: sqlglot writes an operator there that reads a key and not a path.
 
-    On SQLite a call with ``+``, ``-``, ``*`` or ``/`` right in an argument gets none. SQLite takes
-    that argument apart too, and with parentheses around the call alone the path ``'$[' || i + 1 ||
-    ']'`` would be a number that reads another element, where it is an error now. Only these four
-    are left out: ``%`` in the tree can be a written ``MOD``, which is one operand."""
+    The arguments of a call that gets parentheses get their own where they need them. With
+    parentheses around the call alone, SQLite reads the path ``('$[' || i % 3 || ']')`` as a number
+    and takes another element, where the text without any is an error."""
     for call in list(tree.find_all(exp.Concat)):
         parent = call.parent
         # CONCAT_WS is a subclass and is written as a CASE: it is one operand already. Two string
@@ -347,15 +381,11 @@ def _parenthesise_concats(tree: exp.Expr, dialect: str) -> None:
             continue
         if len(call.expressions) < 2:
             continue
-        if dialect == "sqlite" and any(
-            isinstance(argument, exp.Add | exp.Sub | exp.Mul | exp.Div)
-            for argument in call.expressions
-        ):
-            continue
         places = _TIGHTER_THAN_A_TEXT_JOIN.get(type(parent), ())
         if isinstance(parent, _JSON_PATHS) and dialect != "postgres":
             places = ("expression",)
         if call.arg_key in places or (dialect == "sqlite" and _follows_a_lambda_arrow(call)):
+            _parenthesise_arguments(call, dialect)
             _parenthesise(call)
 
 

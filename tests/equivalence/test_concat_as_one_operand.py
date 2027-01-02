@@ -132,12 +132,6 @@ VALUES = [
         id="arrow-then-between",
     ),
     _on(
-        "duckdb",
-        "JSON_EXTRACT_SCALAR('[1,2,3,4,5,6]', CONCAT('$[', item.i + 1, ']'))",
-        ["4", "6"],
-        id="path-with-a-sum",
-    ),
-    _on(
         "sqlite",
         "item.s || -CONCAT(item.i, item.s)",
         ["a-2", "B-4"],
@@ -151,6 +145,51 @@ VALUES = [
         id="order-of-a-window",
     ),
 ]
+
+
+# a path with an operation in an argument: the elements it names, with that argument read first
+LIST = "JSON_EXTRACT_SCALAR('[1,2,3,4,5,6]', {})"
+OPERATIONS: dict[str, tuple[str, list[int]]] = {
+    "sum": ("CONCAT('$[', item.i + 1, ']')", [4, 6]),
+    "mod": ("CONCAT('$[', MOD(item.i, 3), ']')", [3, 2]),
+    "remainder": ("CONCAT('$[', item.i % 3, ']')", [3, 2]),
+    "bitwise": ("CONCAT('$[', item.i & 3, ']')", [3, 1]),
+    "call-in-the-call": ("CONCAT('$[', CONCAT(item.i + 1, ']'))", [4, 6]),
+    "join-in-the-call": ("CONCAT('$[', (item.i) || ']')", [3, 5]),
+    "join-with-a-mod": ("CONCAT('$[', MOD(item.i, 3) || ']')", [3, 2]),
+    "one-argument-call": ("CONCAT('$[', CONCAT(item.i + 1), ']')", [4, 6]),
+    "greatest-of-one": ("CONCAT('$[', GREATEST(item.i + 1), ']')", [4, 6]),
+    "two-cases": (
+        "CONCAT('$[', CASE WHEN item.i = 2 THEN 1 ELSE 2 END"
+        " + CASE WHEN item.i = 2 THEN 1 ELSE 2 END, ']')",
+        [3, 5],
+    ),
+    "bracket-in-a-literal": ("CONCAT('$[', LENGTH('((') % item.i, ']')", [1, 3]),
+}
+VALUES += [
+    _on("sqlite", LIST.format(path), values, id=f"path-{name}")
+    for name, (path, values) in OPERATIONS.items()
+]
+VALUES += [
+    _on("duckdb", LIST.format(path), [str(value) for value in values], id=f"path-{name}")
+    for name, (path, values) in OPERATIONS.items()
+]
+VALUES += [
+    _on("sqlite", "-CONCAT(item.i - 1, item.j)", [-15, -31], id="difference-in-the-call"),
+    _on("sqlite", "-CONCAT(item.i * 2, item.j)", [-45, -81], id="product-in-the-call"),
+    _on("sqlite", "-CONCAT(item.i / 2.0, item.j)", [-1.05, -2.01], id="quotient-in-the-call"),
+    _on("sqlite", "-CONCAT('-', item.i & 3)", [2, 0], id="bitwise-in-the-call"),
+    _on("sqlite", "100 / CONCAT(item.s, item.i > 2)", [None, None], id="comparison-in-the-call"),
+]
+for _engine in ("duckdb", "postgres"):
+    VALUES += [
+        _on(
+            _engine,
+            'CONCAT(item.s, MOD(item.i, 3), item.i > 2) COLLATE "C"',
+            ["a2false", "B1true"],
+            id="comparison-in-the-call",
+        )
+    ]
 
 
 @pytest.mark.parametrize(("engine", "sql", "expected"), VALUES)
@@ -228,27 +267,6 @@ KEPT: dict[str, tuple[str, str, dict[str, list[Any] | None]]] = {
         '"item"."s" || NULLIF("item"."t", \'b\') = \'Bc\'',
         {"sqlite": [None, 1], "duckdb": [None, True], "postgres": [None, True]},
     ),
-    # SQLite would read the element 1 of the array with parentheses around the call alone
-    "sum-in-the-call": (
-        "JSON_EXTRACT_SCALAR('[1,2,3,4,5,6]', CONCAT('$[', item.i + 1, ']'))",
-        "'[1,2,3,4,5,6]' ->> '$[' || \"item\".\"i\" + 1 || ']'",
-        {"sqlite": None},
-    ),
-    "difference-in-the-call": (
-        "-CONCAT(item.i - 1, item.j)",
-        '-"item"."i" - 1 || "item"."j"',
-        {"sqlite": [-17, -15]},
-    ),
-    "product-in-the-call": (
-        "-CONCAT(item.i * 2, item.j)",
-        '-"item"."i" * 2 || "item"."j"',
-        {"sqlite": [-50, -84]},
-    ),
-    "quotient-in-the-call": (
-        "-CONCAT(item.i / 2.0, item.j)",
-        '-CAST("item"."i" AS REAL) / 2.0 || "item"."j"',
-        {"sqlite": [-2 / 2.05, -4 / 2.01]},
-    ),
     "second-in-the-body-of-an-arrow": (
         "UPPER(js -> '$' || CONCAT(item.i, item.j))",
         f"UPPER(\"js\" -> '$' || {I_J})",
@@ -306,6 +324,8 @@ def test_every_other_form_keeps_its_text(run: Run, engine: str, name: str) -> No
 )
 def test_a_null_argument_still_makes_the_call_null(run: Run, engine: str) -> None:
     text = _written("CONCAT(item.s, NULLIF(item.t, 'b')) COLLATE \"C\"", engine)
+    join = '"item"."s" || NULLIF("item"."t", \'b\')'
+    assert text.startswith(f'SELECT ({join}) COLLATE "C" AS "v" FROM "item"')
     assert run(engine, text) == [None, "Bc"]
 
 
@@ -331,9 +351,3 @@ def test_a_call_in_another_place_keeps_its_text_beside_a_covered_one(engine: str
 )
 def test_what_is_left_out_keeps_its_text(sql: str, dialect: str, item: str) -> None:
     assert _written(sql, dialect).startswith(f'SELECT {item} AS "v"')
-
-
-def test_a_mod_in_the_call_is_no_arithmetic_that_leaves_it_as_it_was() -> None:
-    """``%`` in the tree can be a written ``MOD``, which is one operand of the text join."""
-    text = _written("-CONCAT(item.j, MOD(item.i, 3))", "sqlite")
-    assert text == _written("-(item.j || MOD(item.i, 3))", "sqlite")

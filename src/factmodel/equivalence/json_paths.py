@@ -13,6 +13,7 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects import DuckDB
+from sqlglot.optimizer.annotate_types import annotate_types
 
 WHAT = "JSON_EXTRACT with several paths cannot be written for DuckDB in full"
 
@@ -31,6 +32,8 @@ _STEP = re.compile(
     re.DOTALL,
 )
 _TEXT = "path_text"
+_MATCHES = "gives a list of matches"
+_CALL = "was a call with several paths"
 
 
 def parse(sql: str) -> exp.Expr:
@@ -145,6 +148,8 @@ def _listed(call: exp.Expr) -> exp.Expr:
         if isinstance(node, exp.Hint):
             node.pop()  # it asks for a way to run the query and changes no row
         elif isinstance(node, exp.JSONPath):
+            if node.parent and node.find(exp.JSONPathWildcard, exp.JSONPathRecursive):
+                node.parent.meta[_MATCHES] = True
             # still a path in the tree: the writer takes the call for JSON by it
             node.set("expressions", [_path(node)])
         elif isinstance(node, exp.Array) and [type(e) for e in node.expressions] == [exp.Values]:
@@ -153,6 +158,7 @@ def _listed(call: exp.Expr) -> exp.Expr:
         elif _several(node):
             paths = exp.Array(expressions=[node.expression, *node.expressions])
             new = _replace(node, exp.Anonymous(this="JSON_EXTRACT", expressions=[node.this, paths]))
+            new.meta[_CALL] = True
             if node is call:
                 call = new
     return call
@@ -333,19 +339,23 @@ def _said_of(node: exp.Expr, known: set[str], dialect: sqlglot.Dialect) -> exp.E
     return node
 
 
-def _check(call: exp.Expr, dialect: sqlglot.Dialect) -> None:
-    """Refuse a call of which the text leaves something out. Each part gives its place to a name
+def _check(call: exp.Expr, dialect: sqlglot.Dialect, around: list[exp.Expr] | None = None) -> None:
+    """Refuse a call of which the text leaves something out, or one of the functions ``around`` it:
+    those only when a part is lost, since they are not the call. Each part gives its place to a name
     that the query does not hold, and the text has to show that name, or at least to change. This
     asks the writer, so it needs no list of functions, only one of the words in ``_WORDS``."""
     whole = _write(call, dialect)[0]
     name, number = _new("other", "_", whole), _new("97", "7", whole)
     known: set[str] = set()
-    for node in reversed(list(call.find_all(exp.Func, exp.Query))):
+    for node in around or reversed(list(call.find_all(exp.Func, exp.Query))):
         if isinstance(node, exp.And | exp.Or):
             continue
         text, said = _write(node, dialect)
         in_place = _as_it_is(node, text, known, dialect)
-        if said - known and not in_place:
+        if around:
+            known = {one for part in node.iter_expressions() for one in _write(part, dialect)[1]}
+        unsure = bool(said - known)
+        if unsure and not in_place and not around:
             raise NotWhole(f"{WHAT}: {_name(_said_of(node, known, dialect))}")
         known |= said
         # an argument in its place is there; a word of a clause is no argument
@@ -355,7 +365,9 @@ def _check(call: exp.Expr, dialect: sqlglot.Dialect) -> None:
             for other in _stand_ins(part, name, number):
                 _put(place, other)
                 try:
-                    same = _write(node, dialect) == (text, said)
+                    now = _write(node, dialect)
+                    # a complaint can quote the part that it leaves out
+                    same = now[0] == text and (now[1] == said or unsure)
                 except Exception:  # the writer reads the part
                     same = False
                 if not same:
@@ -386,24 +398,159 @@ def _check_calls(call: exp.Expr, dialect: sqlglot.Dialect) -> None:
             raise NotWhole(f"{WHAT}: {_name(after.this)} is no call there")
 
 
+_LIST = (exp.DType.UNKNOWN, exp.DType.ARRAY)  # sqlglot counts the index of both from one
+
+
+def _type(node: exp.Expr) -> exp.DType:
+    found = annotate_types(node.copy(), dialect="duckdb").type
+    return found.this if isinstance(found, exp.DataType) else exp.DType.UNKNOWN
+
+
+def _above(node: exp.Expr) -> Iterator[exp.Expr]:
+    while node.parent is not None:
+        node = node.parent
+        yield node
+
+
+def _same(node: exp.Expr | None, cells: set[int]) -> bool:
+    """Whether the value is that of a call as it stands, also in a branch or a query of its own."""
+    if node is None:
+        return False
+    if isinstance(node, exp.Subquery) and isinstance(node.this, exp.Select):
+        found = node.this.expressions
+        return len(found) == 1 and _same(found[0].unalias(), cells)
+    if isinstance(node, exp.Paren):
+        return _same(node.this, cells)
+    if isinstance(node, exp.Coalesce):
+        return any(_same(part, cells) for part in node.iter_expressions())
+    if isinstance(node, exp.Case):
+        branches = [one.args["true"] for one in node.args["ifs"]] + [node.args.get("default")]
+        return any(_same(part, cells) for part in branches)
+    return id(node) in cells
+
+
+def _readers(tree: exp.Expr, calls: list[exp.Expr]) -> tuple[list[exp.Expr], set[int], set[int]]:
+    """The calls with the columns that hold the value of one, found by their names: a query can
+    give the value a name and read it elsewhere. Then which of these can be a list, and which are
+    the list of a call itself."""
+    readers, lists, cells = list(calls), {id(call) for call in calls}, {id(call) for call in calls}
+    columns: dict[str, list[exp.Expr]] = {}
+    for column in tree.find_all(exp.Column):
+        columns.setdefault(column.name.lower(), []).append(column)
+    for reader in readers:  # grows while it is read
+        below, value, at = reader, None, None
+        for holder in _above(reader):
+            alias = holder.args.get("alias")
+            if isinstance(holder, exp.Select):
+                at = next((i for i, one in enumerate(holder.expressions) if one is below), None)
+                if at is None and not holder.is_star:
+                    break  # the value chooses rows, or goes on by the name of a column
+                value = None if at is None else below.unalias()
+                names = [] if at is None else [below.alias_or_name]
+            elif isinstance(holder, exp.SetOperation):
+                names = holder.named_selects
+            elif isinstance(alias, exp.TableAlias):
+                names = [column.name for column in alias.columns]
+            else:
+                names = []
+            below = holder
+            if at is not None and len(names) > at and not isinstance(holder, exp.Select):
+                names = [names[at]]
+            for name in names:
+                found = columns.pop(name.lower(), [])
+                readers += found
+                if value is None or _type(value) in _LIST:
+                    lists.update(map(id, found))
+                if _same(value, cells):
+                    cells.update(map(id, found))
+    return readers, lists, cells
+
+
+def _count_from_one(
+    tree: exp.Expr, calls: list[exp.Expr], lists: set[int], cells: set[int]
+) -> None:
+    """An index counts from zero in the neutral SQL. In DuckDB it does in a JSON value, and from
+    one in a list. sqlglot adds one only where it knows a whole number, so not for a column, and
+    also for a JSON value taken from a list: done here for the list of a call, and for each list
+    inside a call."""
+    inside = {id(node) for call in calls for node in call.find_all(exp.Bracket)}
+    for node in reversed(list(tree.find_all(exp.Bracket))):
+        base, index = node.this, node.expressions[0]
+        while isinstance(base, exp.Paren):
+            base = base.this
+        if len(node.expressions) != 1 or isinstance(index, exp.Slice | exp.Null):
+            continue
+        if isinstance(base, exp.Bracket) and id(base) in cells:
+            cells.add(id(node))
+            node.set("offset", 1)
+            continue
+        if _same(base, cells):
+            cells.add(id(node))  # a JSON value: what is taken from it counts from zero
+        of_a_call = any(id(part) in lists for part in base.walk())
+        known = _type(base)
+        if not (of_a_call and known in _LIST) and not (
+            id(node) in inside and (known is exp.DType.ARRAY or _MATCHES in base.meta)
+        ):
+            continue
+        kind = _type(index)
+        if kind in exp.DataType.INTEGER_TYPES or kind in exp.DataType.TEXT_TYPES:
+            continue
+        number = index if isinstance(index, exp.Column) else exp.paren(index)
+        node.set("expressions", [exp.Add(this=number, expression=exp.Literal.number(1))])
+        node.set("offset", 1)
+
+
+def _around(readers: list[exp.Expr], dialect: sqlglot.Dialect) -> None:
+    """Keep the grouping of each expression in which the value of a call stands, and refuse a
+    function around it that loses a part."""
+    whole: dict[int, exp.Expr] = {}
+    functions: dict[int, exp.Expr] = {}
+    for reader in readers:
+        top = None
+        for node in (reader, *_above(reader)):
+            if isinstance(node, exp.Condition) and not isinstance(node, exp.Query):
+                top = node
+                plain = isinstance(node, exp.And | exp.Or)
+                if node is not reader and isinstance(node, exp.Func) and not plain:
+                    functions[id(node)] = node
+            elif top is not None:
+                whole[id(top)], top = top, None
+        if top is not None:
+            whole[id(top)] = top
+    for expression in whole.values():
+        _grouped(expression, dialect)
+    for node in functions.values():
+        _check(node, dialect, [node])
+
+
+def _written_with_lists(tree: exp.Expr, dialect: sqlglot.Dialect) -> exp.Expr:
+    calls = []
+    for call in [node for node in tree.walk(prune=_several) if _several(node)]:
+        whole = _listed(call)
+        _grouped(whole, dialect)
+        _check(whole, dialect)
+        _check_calls(whole, dialect)
+        tree = whole if call is tree else tree
+        calls.append(whole)
+    if calls:
+        inner = [node for call in calls for node in call.walk() if _CALL in node.meta]
+        nested = {id(node) for node in inner}
+        readers, lists, cells = _readers(tree, inner)
+        _count_from_one(tree, calls, lists, cells)
+        _around([one for one in readers if id(one) not in nested] + calls, dialect)
+    return tree
+
+
 def with_path_lists(tree: exp.Expr, name: str) -> exp.Expr:
     """The tree for the DuckDB dialect ``name``, with a list of paths in each ``JSON_EXTRACT`` that
-    has several. Nothing else in the tree changes. Raises ``NotWhole``."""
+    has several. In an expression that reads the value of one, the operands keep their grouping and
+    an index of the list its meaning. Nothing else in the tree changes. Raises ``NotWhole``."""
     dialect = sqlglot.Dialect.get_or_raise(name)
     if type(dialect) is not DuckDB:
         return tree
-    for call in list(tree.walk(prune=_several)):
-        if not _several(call):
-            continue
-        try:
-            whole = _listed(call)
-            _grouped(whole, dialect)
-            _check(whole, dialect)
-            _check_calls(whole, dialect)
-        except NotWhole:
-            raise
-        except Exception as error:  # the writer has no text for a part
-            raise NotWhole(WHAT) from error
-        if call is tree:
-            return whole
-    return tree
+    try:
+        return _written_with_lists(tree, dialect)
+    except NotWhole:
+        raise
+    except Exception as error:  # the writer has no text for a part
+        raise NotWhole(WHAT) from error

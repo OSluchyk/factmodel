@@ -6,6 +6,7 @@ script is still written and run, and the reference of the item is still read."""
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -262,6 +263,80 @@ def test_a_long_document_is_written_in_time() -> None:
         render(call("'$[0]', '$[1]'", f"CHR({', '.join(str(i) for i in range(65, 105))})"))
 
 
+ROW = "(SELECT 1 AS i, 0 AS z, 'k' AS s) AS t"
+VALUE = call("'$.a', '$.v'", """'{"a": 2, "v": [7, 8]}'""").removeprefix("SELECT ")
+NATIVE = """json_extract('{"a": 2, "v": [7, 8]}', ['$.a', '$.v'])"""
+
+# an expression around a call, V, and the same one written for DuckDB by hand around the list, N
+AROUND = {
+    "CONCAT('x', V[0] = '2')": "'x' || (N[1] = '2')",
+    "CONCAT('x', (SELECT V[0]) = '2')": "'x' || ((SELECT N[1]) = '2')",
+    "CONCAT('y', CONCAT('x', V[0] = '2')) = 'yxtrue'": "('y' || ('x' || (N[1] = '2'))) = 'yxtrue'",
+    "V[0] = MOD(7, 5)": "N[1] = (7 % 5)",
+    "MOD(CAST(V[0] AS INT), 3) * 2": "(N[1]::INT % 3) * 2",
+    "SHA2(CAST(V[0] AS VARCHAR), 256)": "SHA256(N[1]::VARCHAR)",
+    "V[i]": "N[2]",
+    "(V)[i - 1]": "N[1]",
+    "V[i + z]": "N[2]",
+    "V[COALESCE(i, 0)]": "N[2]",
+    "(SELECT V)[i]": "N[2]",
+    "COALESCE(V, NULL)[i]": "N[2]",
+    "CASE WHEN i = 1 THEN V END[i]": "N[2]",
+    "V[1]": "N[2]",
+    "V[i][z]": "N[2][0]",
+    "V[1][0]": "N[2][0]",
+    "CASE WHEN i = 1 THEN V END[1][i]": "N[2][1]",
+    "[V, V][z][i]": "N[2]",
+    "V[NULL]": "N[NULL]",
+    "JSON_EXTRACT(V[i], '$[0]', '$[1]')": "json_extract(N[2], ['$[0]', '$[1]'])",
+    "JSON_EXTRACT(TO_JSON([5, 6][i]), '$', '$')": "json_extract(to_json(6), ['$', '$'])",
+    "JSON_EXTRACT(JSON_EXTRACT('[5, 6]', '$[*]')[i], '$', '$')": "json_extract('6', ['$', '$'])",
+    "JSON_EXTRACT(JSON_EXTRACT('{\"k\": 5}', '$')[s], '$', '$')": "json_extract('5', ['$', '$'])",
+}
+
+
+@pytest.mark.parametrize("text", AROUND)
+def test_the_expression_around_a_call(text: str) -> None:
+    native = re.sub(r"\bN\b", lambda _: NATIVE, AROUND[text])
+    neutral = re.sub(r"\bV\b", lambda _: VALUE, text)
+    assert ask(render(f"SELECT {neutral} FROM {ROW}")) == ask(f"SELECT {native} FROM {ROW}")
+
+
+@pytest.mark.parametrize(
+    ("source", "text", "native"),
+    [
+        (f"(SELECT {VALUE} AS x, 1 AS i) AS q", "x[i]", "N[2]"),
+        (f"(SELECT {VALUE} AS x, 1 AS i) AS q", "x[1][i]", "N[2][1]"),
+        (f"(SELECT {VALUE} AS x) AS q", "CONCAT('x', x[0] = '2')", "'x' || (N[1] = '2')"),
+        (f"(SELECT {VALUE}, 1) AS q(x, i)", "x[i]", "N[2]"),
+        (f"(SELECT NULL AS x, 1 AS i UNION SELECT {VALUE}, 1) AS q", "MAX(x[i])", "N[2]"),
+        (f"(SELECT y AS x, 1 AS i FROM (SELECT {VALUE} AS y) AS p) AS q", "x[i]", "N[2]"),
+        (f"(SELECT MAP(['k'], [{VALUE}]) AS x, 'k' AS i) AS q", "x[i]", "N"),
+    ],
+)
+def test_a_call_that_is_read_by_a_name(source: str, text: str, native: str) -> None:
+    expected = ask(f"SELECT {native.replace('N', NATIVE)}")
+    assert ask(render(f"SELECT {text} FROM {source}")) == expected
+
+
+def test_an_expression_beside_the_call_is_written_as_before() -> None:
+    other = "CONCAT('x', 1 = 1), [7, 8][i]"
+    alone = render(f"SELECT {other} FROM {ROW}").split(" FROM ")[0].removeprefix("SELECT ")
+    assert alone in render(f"SELECT {VALUE}, {other} FROM {ROW}")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "REGEXP_REPLACE(CAST(V[0] AS VARCHAR), 'a', 'b', 1, 2)",
+        "LEFT(CAST(V[0] AS VARCHAR), 1, 9)",
+    ],
+)
+def test_a_function_around_a_call_that_loses_a_part_is_refused(text: str) -> None:
+    with pytest.raises(NotWhole, match="loses a part"):
+        render(f"SELECT {text.replace('V[', VALUE + '[')}")
+
+
 # DuckDB itself refuses each of these in the list that stands in the text in full
 REFUSED_BY_DUCKDB = {
     "'$.a', p": ', "p"]',
@@ -415,6 +490,14 @@ BY_COLUMN = call("'$[0]', p", "'[7,8]'") + " FROM (SELECT '$[1]' AS p) t"
 SLICE, UNION = call("'$.v[0:1]', '$.b'"), call("'$.v[0,1]', '$.a'")
 LOST = call("'$.a', REGEXP_REPLACE('$.aa', 'a', 'b', 1, 2)")
 NO_ROW = "SELECT 1 WHERE FALSE"
+GROUPED = f"SELECT CONCAT('ok=', JSON_EXTRACT({DOC}, '$.a', '$.{{}}')[1] = '5')".replace(
+    DOC, DOC.replace("{", "{{").replace("}", "}}")
+)
+GROUPED_NATIVE = "SELECT 'ok=true'"
+INDEXED = f"{AB}[i] FROM (SELECT 1 AS i) AS t"
+INDEXED_NATIVE = f"{call("['$.a', '$.b']")}[1]"
+KEPT_BY_TEXT = f"SELECT 1 WHERE ({GROUPED.format('b')}) = 'ok=true'"
+KEPT_BY_INDEX = f"SELECT 1 FROM (SELECT 1 AS i) AS t WHERE {AB.removeprefix('SELECT ')}[i] = '5'"
 
 
 def one_if(condition: str, sql: str) -> str:
@@ -423,6 +506,12 @@ def one_if(condition: str, sql: str) -> str:
 
 # item: consumer, reference, mode, outcome, reference_read
 ITEMS: dict[str, tuple[str, str, str, str, bool | None]] = {
+    "grouped": (GROUPED.format("b"), GROUPED.format("c"), "same_rows", "fail", True),
+    "grouped-native": (GROUPED.format("b"), GROUPED_NATIVE, "same_rows", "pass", True),
+    "grouped-filter": ("SELECT 1", KEPT_BY_TEXT, "same_count", "pass", True),
+    "index": (INDEXED, f"{AB}[0]", "same_rows", "fail", True),
+    "index-native": (INDEXED, INDEXED_NATIVE, "same_rows", "pass", True),
+    "index-filter": ("SELECT 1", KEPT_BY_INDEX, "same_count", "pass", True),
     "different": (AB, AC, "same_rows", "fail", True),
     "equal": (AB, AB, "same_rows", "pass", True),
     "order": (call("'$.b', '$.a'"), AB, "same_rows", "fail", True),

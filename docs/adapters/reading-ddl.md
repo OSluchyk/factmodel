@@ -120,7 +120,7 @@ The files are read as a description of the tables, not run as a history. Only ke
 | A statement that replaces an earlier one, such as `CREATE OR REPLACE VIEW` twice for one view | The snapshot stops: two objects of one name. Point `include` at the final schema, not at migrations. |
 | A key dropped by a name the engine made, such as `t_pkey` | It is not seen: the reader does not know the names an engine gives. The key stays in the snapshot. |
 | A MySQL key on the first characters of a column that sqlglot does not read, `PRIMARY KEY (i, n(10) DESC)` | The key is lost and its table is listed under `read_in_part`. |
-| `enforced` in a snapshot of the `sql` or the `export` adapter | It is the engine's value: these adapters do not read from the catalog whether a key was switched off. |
+| `enforced` in a snapshot of the `sql` or the `export` adapter | It is the engine's value: these adapters do not read from the catalog whether a key was switched off. Oracle is the exception for `export`: where the file `TABLE_CONSTRAINTS` has a column `status` or `validated`, a key is `true` only when its row says `ENABLED` and `VALIDATED`. |
 | Oracle: a routine that declares something between `IS` or `AS` and `BEGIN` | It ends at its first semicolon, and the rest is read as statements of the file. PL/SQL holds no plain `CREATE TABLE`, so a valid routine adds nothing. |
 | Oracle: a division sign alone on its line, outside parentheses | It ends the statement, as in SQL*Plus. A view loses what follows it. |
 | A routine whose last statement has no semicolon before `END` | Its body is not recognised, so a table after the first semicolon of the body is an object. If a later statement is `END` alone, all between the routine and that `END` is not read. |

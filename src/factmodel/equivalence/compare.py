@@ -311,7 +311,7 @@ BITWISE = (*BITWISE_ON_DUCKDB, exp.BitwiseXor)
 # The operators of text, bits and numbers. A ``CONCAT`` is written as one.
 ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod, exp.Neg, exp.BitwiseNot)
 TIGHT = (*BITWISE, *ARITHMETIC, exp.DPipe)
-# Written beside ``||`` as operators too, and no ``CONCAT`` in them is between commas.
+# Other operators that can stand beside ``||``.
 OTHER_OPERATORS = (exp.Collate, exp.AtTimeZone, exp.JSONExtract, exp.JSONExtractScalar)
 # Operands that no operator beside them can split.
 ALONE = (
@@ -385,8 +385,8 @@ def _outermost(operation: exp.Expr) -> exp.Expr:
 
 
 def _operands(top: exp.Expr) -> list[exp.Expr] | None:
-    """Every operand in an expression, operations among them, that needs parentheses to be read as
-    in the tree. None when a comparison or a logical operation is joined or computed with."""
+    """Every operand in an expression, operations among them, that gets parentheses so that it is
+    read as in the tree. None when a comparison or a logical operation is joined or computed with."""
     found = [top]
     parts = [top]
     while parts:
@@ -403,7 +403,11 @@ def _operands(top: exp.Expr) -> list[exp.Expr] | None:
                 and type(operand) is type(part)
                 and operand.arg_key == "this"
             )
-            splits = _is_tight(operand) or (_is_tight(part) and not isinstance(operand, ALONE))
+            if _is_tight(part):
+                splits = not isinstance(operand, ALONE)
+            else:  # sqlglot can write a number in a text, as in INTERVAL '-1 year'
+                number = isinstance(operand, exp.Neg) and isinstance(operand.this, exp.Literal)
+                splits = _is_tight(operand) and not number
             if splits and not in_chain:
                 found.append(operand)
     return found

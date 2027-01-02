@@ -148,6 +148,11 @@ ARGUMENTS_BESIDE: dict[str, tuple[str, Any, Any]] = {
         "abc2true",
         "abc2true",
     ),
+    "first operation in a JSON key": (
+        "CAST('{\"2a\": 1}' AS JSON) ->> CONCAT(item.i & 3, 'a')",
+        "1",
+        "1",
+    ),
     "compared in a call of one": ("CONCAT(CONCAT(item.s, item.i & 3) = 'abc2')", True, True),
     "collation in a function, multiplied": (
         'CONCAT(item.t, item.j) * LENGTH(CONCAT(item.t, item.i & 3) COLLATE "C")',
@@ -336,6 +341,14 @@ LEFT_ALONE = [
 def test_another_form_keeps_its_text(expression: str, engine: str) -> None:
     tree = compare.bind(_select(expression), {})
     assert compare.render(tree, engine) == tree.sql(dialect=engine, identify=True)
+
+
+def test_a_negative_number_in_a_function_gets_no_parentheses() -> None:
+    """sqlglot writes it in the text of the interval, where DuckDB reads none."""
+    text = compare.render(
+        compare.bind(_select("CONCAT(item.s, item.i & 3, MAKE_INTERVAL(-1))"), {}), "duckdb"
+    )
+    assert _outcome("duckdb", text) == ("abc2-1 year", "")
 
 
 @pytest.mark.parametrize(

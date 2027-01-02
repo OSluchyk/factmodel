@@ -335,6 +335,7 @@ ID = "visit.person_id = person.person_id"
         (RULE, ID, True),
         (RULE, f"{ID} AND person.valid_to IS NULL", True),
         (RULE, f"person.valid_to IS NULL AND {ID}", True),
+        (RULE, f"{ID} AND person.valid_to IS NULL; -- now", True),
         ("person.valid_to IS NULL", f"{ID} AND person.valid_to IS NULL", True),
         (f"{RULE} /* open */", f"{ID} AND person.valid_to IS NULL /* now */", True),
         (f"{RULE} AND state <> 'XX'", f"{ID} AND person.valid_to IS NULL", True),
@@ -346,6 +347,12 @@ ID = "visit.person_id = person.person_id"
         (
             f"{RULE} OR state = 'XX'",
             f"{ID} AND (person.valid_to IS NULL OR person.state = 'XX')",
+            True,
+        ),
+        # a negated part before a comparison keeps its text under the name of the role
+        (
+            f"{RULE} AND state NOT IN ('XX') >= (1 = 1)",
+            f"{ID} AND person.valid_to IS NULL AND person.state NOT IN ('XX') >= (1 = 1)",
             True,
         ),
         # a condition that the rows of the dbt model do not hold already
@@ -374,6 +381,19 @@ def test_a_join_may_repeat_the_conditions_of_the_rule(
         assert _ask(result, url, "amount", "current_person.state") == AMOUNTS_NOW
     else:
         assert _ends(result)["visit"] == {"visit": ("primary", "id")}
+
+
+@pytest.mark.parametrize("before", ["AND", "AND person.state = 'TX' OR", "AND CASE WHEN"])
+def test_a_quoted_entity_right_after_a_word_exports(before: str, tmp_path: Path) -> None:
+    """The join of a negated part keeps its own text, and the name of the role has no quotes."""
+    end = " THEN TRUE END" if before.endswith("WHEN") else ""
+
+    def visit(data: dict[str, Any]) -> None:
+        _to_current(data)["join"] = f"{ID} {before}\"person\".state NOT IN ('XX') = (1 = 1){end}"
+
+    model = visits(tmp_path, NOW, joins=[TO_NOW], visit=visit)
+    assert dbt.export(model, "visits").files
+    assert ossie.export(model, "visits").files
 
 
 @pytest.mark.parametrize(

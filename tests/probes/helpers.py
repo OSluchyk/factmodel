@@ -1,9 +1,13 @@
 """A small model and database for probe tests: counts are known by construction."""
 
+import errno
+import os
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
 from typer.testing import CliRunner
 
 from factmodel.cli import app
@@ -133,3 +137,27 @@ def build_model(tmp_path: Path) -> Path:
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_text(dump(doc), encoding="utf-8")
     return root
+
+
+def deny(monkeypatch: pytest.MonkeyPatch, denied: Path) -> None:
+    """Refuse two things for an absolute path, as for a user without permission: the question
+    of ``os.access`` whether the path itself can be read, which the command line asks before
+    the command starts, and the ``open``, ``read_text`` and ``read_bytes`` of ``Path`` for it
+    and for each path below it. ``chmod`` does not do it for root, who opens every file."""
+    access = os.access
+
+    def may(path: Any, mode: int, **kwargs: Any) -> bool:
+        asked = isinstance(path, str | bytes | os.PathLike) and os.fsdecode(path) == str(denied)
+        return not (asked and mode & os.R_OK) and access(path, mode, **kwargs)
+
+    def refusing(read: Callable[..., Any]) -> Callable[..., Any]:
+        def reads(path: Path, *args: Any, **kwargs: Any) -> Any:
+            if path.is_relative_to(denied):
+                raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+            return read(path, *args, **kwargs)
+
+        return reads
+
+    monkeypatch.setattr(os, "access", may)
+    for name in ("open", "read_text", "read_bytes"):
+        monkeypatch.setattr(Path, name, refusing(getattr(Path, name)))

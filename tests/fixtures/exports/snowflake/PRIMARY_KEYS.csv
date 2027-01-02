@@ -1,0 +1,7 @@
+created_on,database_name,schema_name,table_name,column_name,key_sequence,comment,constraint_name
+,DB,S,P,ID,1,,PK_P
+,DB,S,O,ID,1,,PK_O
+,DB,S,PP,B,2,,PK_PP
+,DB,S,PP,A,1,,PK_PP
+,DB,S2,Z,ID,1,,PK_Z
+,DB,S,GONE,ID,1,,PK_GONE

@@ -1,0 +1,9 @@
+table_schema,table_name,column_name,ordinal_position,is_nullable,data_type
+S,P,ID,1,NO,NUMBER
+S,O,ID,1,NO,NUMBER
+S,O,P_ID,2,YES,NUMBER
+S,PP,A,1,NO,NUMBER
+S,PP,B,2,NO,NUMBER
+S,OO,X,1,YES,NUMBER
+S,OO,Y,2,YES,NUMBER
+S,OO,U,3,YES,NUMBER

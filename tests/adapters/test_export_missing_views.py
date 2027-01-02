@@ -19,6 +19,7 @@ from factmodel.adapters.export import (
     ExportAdapter,
     build,
 )
+from factmodel.adapters.export.flavours.snowflake import EXTRA_VIEWS
 from factmodel.cli import app
 from tests.adapters.helpers import source
 from tests.model.helpers import dump
@@ -42,7 +43,8 @@ def _queries(text: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for view, block in zip(blocks[::2], blocks[1::2], strict=True):
         (query,) = [line for line in block.splitlines() if line]
-        assert query.startswith("SELECT ") and query.endswith(";") and "--" not in query
+        assert query.startswith("SHOW " if view in EXTRA_VIEWS else "SELECT ")
+        assert query.endswith(";") and "--" not in query
         assert query.count(";") == 1 and view not in out
         out[view] = query
     return out
@@ -110,14 +112,14 @@ def test_snowflake_gets_no_query_for_the_view_it_does_not_have(location: str | N
         _queries(_text("snowflake", location)),
     )
     del generic["KEY_COLUMN_USAGE"]
-    assert snowflake == generic
-    assert list(snowflake) == list(generic)
+    assert list(snowflake) == [*generic, *EXTRA_VIEWS]
+    assert {view: snowflake[view] for view in generic} == generic
     assert not any("KEY_COLUMN_USAGE" in query for query in snowflake.values())
     notes = _notes("snowflake", location)
     assert "Snowflake has no view KEY_COLUMN_USAGE" in notes
-    assert "holds no primary, unique or foreign key" in notes
-    assert f"extensions.{KEYS_NOT_READ} " in notes
-    assert f"extensions.{DECLARED_KEYS_NOT_READ} " in notes
+    assert "snapshot holds no" not in notes
+    assert f"extensions.{KEYS_NOT_READ} (foreign keys)" in notes
+    assert f"extensions.{DECLARED_KEYS_NOT_READ} (primary and unique keys)" in notes
 
 
 @pytest.mark.parametrize("location", LOCATIONS)
@@ -199,7 +201,7 @@ RUNS: list[tuple[str, str | None, dict[str, list[str]], list[str], list[str]]] =
 def _export(folder: Path, ddl: str, engine: str, location: str | None) -> dict[str, list[Any]]:
     """Run the printed queries on DuckDB, which has every view, and save each result as the
     owner does. Returns the rows by view. The query of SQL Server that reads its ``sys`` views is
-    the one of generic here."""
+    the one of generic here, and the SHOW commands of Snowflake are not run."""
     duckdb = pytest.importorskip("duckdb")
     folder.mkdir()
     saved = {}
@@ -210,6 +212,8 @@ def _export(folder: Path, ddl: str, engine: str, location: str | None) -> dict[s
             generic = _queries(_text("generic", location))
             queries["REFERENTIAL_CONSTRAINTS"] = generic["REFERENTIAL_CONSTRAINTS"]
         for view, query in queries.items():
+            if view in EXTRA_VIEWS:
+                continue
             result = conn.execute(query)
             names, rows = [c[0] for c in result.description], result.fetchall()
             with (folder / f"{view}.csv").open("w", newline="", encoding="utf-8") as handle:

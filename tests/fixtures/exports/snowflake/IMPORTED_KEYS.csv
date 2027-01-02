@@ -1,0 +1,7 @@
+created_on,pk_database_name,pk_schema_name,pk_table_name,pk_column_name,fk_database_name,fk_schema_name,fk_table_name,fk_column_name,key_sequence,update_rule,delete_rule,fk_name,pk_name,deferrability,rely,comment
+,DB,S,P,ID,DB,S,O,P_ID,1,NO ACTION,NO ACTION,FK_O,PK_P,NOT DEFERRABLE,false,
+,DB,S,PP,B,DB,S,OO,Y,2,NO ACTION,NO ACTION,FK_OO,PK_PP,NOT DEFERRABLE,false,
+,DB,S,PP,A,DB,S,OO,X,1,NO ACTION,NO ACTION,FK_OO,PK_PP,NOT DEFERRABLE,false,
+,DB,S2,Z,ID,DB,S,OO,U,1,NO ACTION,NO ACTION,FK_OUT,PK_Z,NOT DEFERRABLE,false,
+,DB,S,GONE,ID,DB,S,O,ID,1,NO ACTION,NO ACTION,FK_GONE,PK_GONE,NOT DEFERRABLE,false,
+,DB,S2,Z,ID,DB,S2,ZZ,Z_ID,1,NO ACTION,NO ACTION,FK_ZZ,PK_Z,NOT DEFERRABLE,false,

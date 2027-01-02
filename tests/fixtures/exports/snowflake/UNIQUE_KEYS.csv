@@ -1,0 +1,3 @@
+created_on,database_name,schema_name,table_name,column_name,key_sequence,comment,constraint_name
+,DB,S,OO,U,1,,UQ_OO
+,DB,S2,Z,W,1,,UQ_Z

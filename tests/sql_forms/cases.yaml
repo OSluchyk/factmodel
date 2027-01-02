@@ -562,34 +562,6 @@
         The gate compares a record with the probe file, which still holds the old rule until the
         probes are generated again.
 
-- name: join-arrow-before-a-call
-  kind: condition
-  about: >-
-    A JSON arrow with a call on its right on both sides of a join: the columns left of the arrow
-    are columns of the join, so it has both ends and gets its probes.
-  model: chinook
-  place: track.to-genre
-  condition: "track.GenreId -> ABS(0) = genre.GenreId -> ABS(0)"
-  generate:
-    probes: [fan-out-track-to-genre, join-match-track-to-genre]
-    skips: []
-  citations:
-    before:
-      - {record: ev-fan-out-track-to-genre-2026-10-23, code: probe_changed}
-      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_changed}
-    after:
-      - {record: ev-fan-out-track-to-genre-2026-10-23, code: probe_changed}
-      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_changed}
-  export:
-    dbt: "not a single-field equality; not exported"
-    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
-  marks:
-    - step: citations-before
-      gives: pass
-      reason: >-
-        The gate compares a record with the probe file, which still holds the old join until the
-        probes are generated again.
-
 - name: hierarchy-parent-computed-from-the-code
   kind: condition
   about: >-

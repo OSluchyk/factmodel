@@ -209,9 +209,8 @@ def _argument(col: exp.Column) -> bool:
 
 def _tree(text: str, what: str = "join") -> exp.Expr:
     """The tree of a text, of a join without its ending; JoinError when it does not tokenize or
-    does not parse. A join and a predicate keep the columns left of an arrow (``with_columns``).
-    A measure expression does not yet: its export reads the text by itself, and would write such
-    a column with its entity id."""
+    does not parse. A predicate keeps the columns left of an arrow (``with_columns``). A join and a
+    measure expression do not yet: other code reads their text by itself, and would not see them."""
     if what == "join":
         text = without_ending(text)
     try:
@@ -223,7 +222,7 @@ def _tree(text: str, what: str = "join") -> exp.Expr:
     if isinstance(tree, exp.Select | exp.Subquery) or tree.find(exp.Select):
         what_it_is = "a condition" if what in ("join", "predicate") else "an expression"
         raise JoinError(f"a {what} is {what_it_is}, not a query")
-    return with_columns(text, tree) if what in ("join", "predicate") else tree
+    return with_columns(text, tree) if what == "predicate" else tree
 
 
 def with_columns(text: str, tree: exp.Expr, always: bool = False) -> exp.Expr:

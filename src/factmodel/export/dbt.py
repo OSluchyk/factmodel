@@ -427,8 +427,7 @@ def _equality(model: Model, ref: str, read: dict[str, _Table]) -> tuple[Column, 
     parsed = joins.parse(rel.join)
     if parsed.expression:
         held = {condition for table in read.values() for condition in table.conditions}
-        body = joins.without_ending(rel.join)
-        parts = conjuncts(joins.with_columns(body, sqlglot.parse_one(body)))
+        parts = conjuncts(sqlglot.parse_one(joins.without_ending(rel.join)))
         if rest := [part for part in parts if part.sql(comments=False) not in held]:
             if joins.comment_at_end(rel.join):
                 return joins.two_fields(rest)  # their text could look like the equality form
@@ -916,7 +915,7 @@ def _conditions(entity: Entity, name: str, rule: str) -> frozenset[str]:
     """The conditions of a current-row rule as a join writes them, over the name the layer reads
     the entity by. One that a join cannot repeat, such as a nested field, is left out."""
     try:
-        parts = list(conjuncts(joins.with_columns(rule, sqlglot.parse_one(rule))))
+        parts = list(conjuncts(sqlglot.parse_one(rule)))
     except sqlglot.errors.SqlglotError:
         return frozenset()
     own = {"", entity.id, entity.physical_name.rpartition(".")[2]}

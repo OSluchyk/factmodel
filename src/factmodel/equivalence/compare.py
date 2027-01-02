@@ -9,6 +9,7 @@ from typing import Any
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects import DuckDB
 
 from factmodel.equivalence.by_role import cte_of
 from factmodel.equivalence.comments import uncommented
@@ -301,6 +302,35 @@ def _parenthesise_search_values(tree: exp.Expr) -> None:
                 _parenthesise(search)
 
 
+class UnsupportedJSONPath(ValueError):
+    """A path in a DuckDB list that the SQL writer cannot carry intact."""
+
+
+def _duckdb_path_lists(tree: exp.Expr) -> exp.Expr:
+    """Keep each multi-path JSON_EXTRACT one call. The arrow writer uses only its first path.
+
+    The first argument after the document may be a parsed path. The others are ordinary SQL
+    expressions, even when their text looks like a path. Leave their types and constancy to
+    DuckDB. Work from the inside out so calls in arguments are converted too.
+    """
+    for call in reversed(list(tree.find_all(exp.JSONExtract))):
+        if not call.expressions:
+            continue
+        paths = [call.expression, *call.expressions]
+        for path in paths:
+            for part in path.find_all(exp.JSONPathPart):
+                if type(part) not in DuckDB.Generator.SUPPORTED_JSON_PATH_PARTS:
+                    # sqlglot can drop a slice with only a warning, leaving a different path.
+                    raise UnsupportedJSONPath("unsupported JSON path in DuckDB JSON_EXTRACT list")
+        extract = exp.Anonymous(
+            this="JSON_EXTRACT", expressions=[call.this, exp.Array(expressions=paths)]
+        )
+        if call is tree:
+            return extract
+        call.replace(extract)
+    return tree
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
     tree = tree.copy()
     _parenthesise_search_values(tree)
@@ -309,6 +339,8 @@ def render(tree: exp.Expr, dialect: str) -> str:
         _parenthesise_matches(tree)
     elif dialect == "postgres":
         _replace_every_match(tree)
+    elif dialect == "duckdb":
+        tree = _duckdb_path_lists(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 

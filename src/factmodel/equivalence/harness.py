@@ -761,6 +761,8 @@ def _one(fn: Compile, item: CorpusItem, s: Setup, url: str, dialect: str) -> Ite
         mine = compare.render(compare.bind(sql, s.tables), dialect)
         tree = compare.bind(item.reference, s.tables)
         theirs = compare.render(tree, dialect)
+    except compare.UnsupportedJSONPath as error:
+        return ItemResult(item.id, item.mode, "error", str(error))
     except Exception:  # SQL sqlglot cannot parse
         return ItemResult(item.id, item.mode, "error", "SQL does not parse")
     (left, why_left), (right, why_right) = _ask(url, mine), _ask(url, theirs)
@@ -1222,7 +1224,11 @@ def script(
             parsed = False
             lines.append(f"# {item.id}: the reference does not parse")
         else:
-            counted = quote(compare.render(values, dialect), ["reference_values"])
+            try:
+                counted = quote(compare.render(values, dialect), ["reference_values"])
+            except compare.UnsupportedJSONPath as error:
+                lines.append(f"# {item.id}: {error}")
+                continue
             lines.append(f"run_reference {item.id} {counted}")
         if item.mode == "same_predicate":
             continue
@@ -1239,6 +1245,9 @@ def script(
                 ),
                 dialect,
             )
+        except compare.UnsupportedJSONPath as error:
+            lines.append(f"# {item.id}: {error}")
+            continue
         except Exception:  # SQL sqlglot cannot parse
             lines.append(f"# {item.id}: the consumer's SQL does not parse")
             continue

@@ -187,6 +187,48 @@
 
 # --- pair: a consumer and a reference, on the path script
 
+- name: different-second-json-path
+  kind: pair
+  about: "Two DuckDB lists with the same first JSON value differ in the second value."
+  consumer: >-
+    SELECT JSON_EXTRACT('{"a": 4, "b": 5, "c": 6}', '$.a', '$.b')
+  reference: >-
+    SELECT JSON_EXTRACT('{"a": 4, "b": 5, "c": 6}', '$.a', '$.c')
+  mode: same_rows
+  outcomes:
+    duckdb: {local: fail, script: fail}
+
+- name: missing-first-json-path
+  kind: pair
+  about: "A missing first path leaves a list, so the reference reads a value."
+  consumer: >-
+    SELECT JSON_EXTRACT('{"b": 5}', '$.a', '$.b')
+  reference: >-
+    SELECT JSON_EXTRACT('{"b": 5}', ['$.a', '$.b'])
+  mode: same_rows
+  outcomes:
+    duckdb: {local: pass, script: pass}
+
+- name: json-slice-in-reference
+  kind: pair
+  about: "A slice that cannot be written must not silently become the whole array."
+  consumer: "SELECT 1"
+  reference: >-
+    SELECT JSON_EXTRACT('{"v": [7,8]}', '$.v[0:1]', '$.v')
+  mode: same_count
+  outcomes:
+    duckdb: {local: error, script: error}
+
+- name: json-slice-in-consumer
+  kind: pair
+  about: "A refused consumer path does not stop the other items in a DuckDB script."
+  consumer: >-
+    SELECT JSON_EXTRACT('{"v": [7,8]}', '$.v[0:1]', '$.v')
+  reference: "SELECT 1"
+  mode: same_rows
+  outcomes:
+    duckdb: {local: error, script: error}
+
 - name: nocase-in-union
   kind: pair
   about: >-

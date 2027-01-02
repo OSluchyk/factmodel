@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from factmodel import vocabulary
+from factmodel.adapters.base import check_dialect_option
 from factmodel.adapters.sql import engine_of
 from factmodel.core import fan_out
 from factmodel.equivalence import causes, compare
@@ -1168,6 +1169,7 @@ def script(
     counts only: rows on each side and rows only one side has (EXCEPT, so duplicates collapse)."""
     s = setup(root, model, layer_id, corpus)
     fn = load_compile(root, s.consumer)
+    check_dialect_option(dialect)  # after the import: the consumer may register the dialect
     strategy = vocabulary.text_map("dialect_json_wrap").get(dialect)
     stamp = json.dumps({"fingerprint": prints.fingerprint(root, model, layer_id, s.corpus)})
     lines = [

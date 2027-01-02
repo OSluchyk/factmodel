@@ -412,12 +412,27 @@ def test_a_long_text_join_in_a_call_is_written(engine: str) -> None:
         ),
         ("item.i > 2 AND item.j < 5", '("item"."i" > 2 AND "item"."j" < 5)'),
         ("item.i - 1 + 2 - 3", '("item"."i" - 1 + 2 - 3)'),
-        ("COALESCE(2 * MOD(item.i, 3), 0)", 'COALESCE(2 * ("item"."i" % 3), 0)'),
+        ("COALESCE(MOD(item.i, 3) + 2, 0)", 'COALESCE(("item"."i" % 3) + 2, 0)'),
+        ("COALESCE(-MOD(item.i, 3), 0)", 'COALESCE(-("item"."i" % 3), 0)'),
+        ("COALESCE(CONCAT(item.i, item.s) & 7, 0)", f"COALESCE(({I_S}) & 7, 0)"),
     ],
-    ids=["conditions", "sum-in-a-function", "and", "sum", "mod-in-a-product"],
+    ids=[
+        "conditions",
+        "sum-in-a-function",
+        "and",
+        "sum",
+        "mod-in-a-sum",
+        "sign-of-a-mod",
+        "left-of-and",
+    ],
 )
 def test_only_what_loses_its_grouping_gets_parentheses(
     argument: str, item: str, engine: str
 ) -> None:
     text = _written(f'CONCAT(item.s, {argument}) COLLATE "C"', engine)
     assert text.startswith(f'SELECT ("item"."s" || {item}) COLLATE "C" AS "v"')
+
+
+def test_a_json_path_on_postgres_keeps_its_text_inside_a_call() -> None:
+    text = _written(f'CONCAT(item.s, LENGTH({PATH})) COLLATE "C"', "postgres")
+    assert '\'$.\' || "item"."k"' in text and '(\'$.\' || "item"."k")' not in text

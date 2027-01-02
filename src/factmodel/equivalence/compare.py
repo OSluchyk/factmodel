@@ -360,9 +360,10 @@ def _is_a_text_join(node: exp.Expr) -> bool:
 
 def _loses_its_grouping(part: exp.Expr, dialect: str) -> bool:
     """Whether a node inside a ``CONCAT`` is one operand in the tree and can be taken apart in the
-    text. An operator written by the author is none, since the tree has the parentheses it needs.
-    What is left is an operand of a text join, which engines bind tighter or looser than the neutral
-    dialect, and a function that is written as an operation. ``%`` can be a written ``MOD``."""
+    text: an operand of a text join, which engines bind tighter or looser than the neutral dialect,
+    and a function that is written as an operation, as an operand of one of the operators below.
+    ``%`` can be a written ``MOD``. Any other operator of the author is left as it is, as outside a
+    ``CONCAT``, also where SQLite reads it in another order, as in ``a = b IN (c)``."""
     node = part.parent
     if node is None:
         return False
@@ -378,7 +379,7 @@ def _loses_its_grouping(part: exp.Expr, dialect: str) -> bool:
             type(part) is type(node)
             or (isinstance(part, _JSON_PATHS) and isinstance(node, _JSON_PATHS))
         )
-        # AND, OR and the JSON of IS JSON are functions for sqlglot
+        # AND and OR are functions for sqlglot, and the JSON of IS JSON is no operand
         function = isinstance(part, exp.Func) and not isinstance(part, exp.Connector | exp.JSON)
         lost = (function or isinstance(part, exp.Mod)) and not chain
         if isinstance(node, _JSON_PATHS) and dialect == "postgres" and part.arg_key != "this":

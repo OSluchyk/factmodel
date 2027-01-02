@@ -9,7 +9,7 @@ which the text states every type.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import sqlglot
 from sqlglot import exp
@@ -20,10 +20,6 @@ MAX_INT = 2**31 - 1
 # Each operation on a double is off by 2**-53 at most. Four of them, on a first operand and four
 # others that are rounded too, stay within 1e-15 of the exact value.
 SHORT = 4
-# Eight of them do so as well, unless an operand has more digits than a double holds.
-IN_PLACE = 8
-# An expression of more parts than this is not written a second time.
-LARGE = 200
 # Functions that can give another value the second time, or that sqlglot does not know
 _UNKNOWN = (exp.Anonymous, exp.AnonymousAggFunc, exp.Rand, exp.Randn, exp.Randstr, exp.Uuid)
 # Functions that one row can read a second time: no function of a user hides behind them
@@ -47,7 +43,8 @@ _AGGREGATES = {
 # a whole number became a REAL, h + l is the value in twice the precision of a double: l is the
 # remainder of a division, divided too, or what a product lost. Dekker's product gives both without
 # an error, from halves that hold 26 bits. Where a half would be too large for a double, l is null
-# again and the rest is plain SQLite. The first row reads each operand once.
+# again and the rest is plain SQLite. The first row reads each operand once. An aggregate there
+# belongs to the query around this one, because it reads a column of that query.
 _LOST = "TYPEOF(h) = 'integer' AND TYPEOF(v) = 'integer' AND h % v <> 0"
 _SPLIT = "(134217729.0 * {0} - (134217729.0 * {0} - {0}))"
 _HALF = _SPLIT.format("v")
@@ -152,59 +149,63 @@ def _is_aggregate(node: exp.Expr) -> bool:
     return isinstance(node, exp.AggFunc)
 
 
-def _reads_other_rows(node: exp.Expr) -> bool:
-    """Whether an aggregate, a window or a query is in the operand. Such an operand cannot move
-    into a query of its own, where it would read other rows."""
-    return any(_is_aggregate(n) or isinstance(n, exp.Window | exp.Query) for n in node.walk())
-
-
-def _repeatable(node: exp.Expr, own_query: bool) -> bool:
-    """Whether the operand can be written again. Where the chain can have a query of its own, only
-    if it calls no function. Else also with a function that SQLite itself has, and an aggregate:
-    SQLite computes one that is written twice once, whatever it reads."""
-    if sum(1 for _ in node.walk()) > LARGE:
-        return False
-    if own_query:
-        return not any(
-            isinstance(n, exp.Div) or (isinstance(n, exp.Func) and not isinstance(n, _REPEATED))
-            for n in node.walk()
-        )
-    windows = node.find(exp.Window) is not None
+def _repeatable(node: exp.Expr) -> bool:
+    """Whether the operand can be written again and is still evaluated once, or is too simple for
+    that to matter. SQLite computes an aggregate that is written twice once, whatever it reads."""
     return not any(
-        isinstance(n, _UNKNOWN) and not _is_aggregate(n)
-        for n in node.walk(prune=lambda n: not windows and _is_aggregate(n))
+        isinstance(n, exp.Div | exp.Window | exp.Query)
+        or (isinstance(n, exp.Func) and not isinstance(n, _REPEATED) and not _is_aggregate(n))
+        for n in node.walk(prune=_is_aggregate)
     )
+
+
+def _own_columns(node: exp.Expr) -> list[exp.Column]:
+    """The columns in the operand that are no column of a query inside it."""
+    return [
+        n for n in node.walk(prune=lambda n: isinstance(n, exp.Query)) if isinstance(n, exp.Column)
+    ]
 
 
 @dataclass(frozen=True)
 class _Run:
-    """The operations from the first division of a product on. SQLite can cut the first ``cut``."""
+    """The operations of a product. SQLite can cut a division among the first ``cut``."""
 
     steps: list[exp.Binary]
     cut: int
-    repeatable: bool
-    own_query: bool
-    aggregates_move: bool
+    beside_window: bool  # an aggregate or a window of a metric that has a window is among them
 
     def repair(self) -> None:
-        if self.own_query and (len(self.steps) > SHORT or not self.repeatable):
-            self._chain()
-        elif self.repeatable:
-            first, rest = self.steps[: self.cut], self.steps[self.cut :]
-            if len(self.steps) > SHORT:
-                first, rest = _merged(first), _merged(rest)
-            if len(first) + len(rest) > IN_PLACE and self.aggregates_move:
-                replace(self, steps=first + rest)._chain()
-            else:
-                self._in_place(first)
+        operands = _operands(self.steps)
+        columns = [column for operand in operands for column in _own_columns(operand)]
+        simple = all(_repeatable(o) for o in operands[: self.cut + 1])
+        if self.beside_window or not columns:
+            self._where_it_stands(operands[: self.cut + 1])
+        elif simple and len(self.steps) <= SHORT:
+            self._in_place(self.steps[: self.cut])
         else:
+            self._chain(columns[0])
+
+    def _where_it_stands(self, operands: list[exp.Expr]) -> None:
+        """Without a query of its own: a window cannot move into one, nor can an aggregate beside
+        a window. Such an operand is written again. If a function in one can give another value
+        then, the first dividend is made REAL, which holds no more than 53 bits."""
+        if any(
+            isinstance(n, _UNKNOWN) and not _is_aggregate(n) for o in operands for n in o.walk()
+        ):
             start = self.steps[0]
             start.set("this", exp.cast(start.this, Type.DOUBLE))
+            return
+        steps = self.steps[: self.cut]
+        if len(self.steps) > SHORT:
+            steps = _merged(steps)
+            _merged(self.steps[self.cut :])
+        self._in_place(steps)
 
-    def _in_place(self, steps: list[exp.Binary]) -> None:
+    @staticmethod
+    def _in_place(steps: list[exp.Binary]) -> None:
         """Make a divisor REAL when the whole number before it is no multiple of it. Another
         value keeps its division: the divisor then is REAL beside a REAL, or NULL."""
-        before = _bare(steps[0].this)
+        before = _bare(steps[0].this) if steps else exp.Null()
         for step in steps:
             operand = _bare(step.expression)
             if isinstance(step, exp.Div):
@@ -219,15 +220,16 @@ class _Run:
             else:
                 before = exp.Mul(this=before, expression=operand)
 
-    def _chain(self) -> None:
+    def _chain(self, column: exp.Column) -> None:
         operands = _operands(self.steps)
+        for operand in operands:
+            _tie_aggregates(operand, column)
         count = len(self.steps)
         kept = [i for i, operand in enumerate(operands) if i > 1 and not _whole(operand)]
         names = "".join(f", d{i}" for i in kept)
         by_number = " ".join(
-            f"WHEN {i} THEN {f'd{i}' if i in kept else operand.name}"
-            for i, operand in enumerate(operands)
-            if i > 1
+            f"WHEN {i} THEN {f'd{i}' if i in kept else f'_operand.o{i}'}"
+            for i in range(2, len(operands))
         )
         value, low = _DIVIDED, _DIVIDED_LOW
         times = [str(i) for i, step in enumerate(self.steps) if isinstance(step, exp.Mul)]
@@ -251,6 +253,27 @@ class _Run:
         self.steps[-1].replace(exp.Subquery(this=query))
 
 
+def _tie_aggregates(operand: exp.Expr, column: exp.Column) -> None:
+    """Let each aggregate read a column: ``COUNT(*)`` would count the rows of the inner query. The
+    condition that does so is true in every row."""
+    for node in list(operand.walk(prune=lambda n: isinstance(n, exp.Query))):
+        if not _is_aggregate(node):
+            continue
+        whole = node.parent if isinstance(node.parent, exp.Filter) else node
+        if _own_columns(whole):
+            continue
+        true = exp.NEQ(
+            this=exp.Typeof(this=_bare(column)),
+            expression=exp.Literal.string(""),
+        )
+        if isinstance(whole, exp.Filter):
+            whole.expression.set("this", exp.and_(whole.expression.this, true))
+        else:
+            tied = exp.Filter(expression=exp.Where(this=true))
+            whole.replace(tied)
+            tied.set("this", whole)
+
+
 def _whole(node: exp.Expr) -> bool:
     return isinstance(node, exp.Literal) and node.is_int
 
@@ -269,48 +292,47 @@ def _merged(steps: list[exp.Binary]) -> list[exp.Binary]:
             and (product := int(before.expression.name) * int(step.expression.name)) < 10**300
         ):
             step.set("this", before.this)
+            comments = [*(before.expression.comments or []), *(step.expression.comments or [])]
             step.set("expression", exp.Literal.number(product))
+            step.expression.comments = comments
             kept.pop()
         kept.append(step)
     return kept
 
 
-def _run(last: exp.Expr, aggregates_move: bool) -> _Run | None:
-    """The product that ends with ``last``, if SQLite can cut a division before an exact divisor."""
+def _run(last: exp.Expr, has_window: bool) -> _Run | None:
+    """The product that ends with ``last``, if SQLite can cut a division before an exact divisor,
+    or if it has so many operations that the rounding of each adds up."""
     steps = _steps(last)
-    while steps and isinstance(steps[0], exp.Mul):
-        steps.pop(0)
-    if not any(isinstance(step, exp.Div) and _exact(step.expression) for step in steps[1:]):
+    divided = [i for i, step in enumerate(steps) if isinstance(step, exp.Div)]
+    if not any(_exact(steps[i].expression) for i in divided[1:]):
         return None
     cut = _whole_until(steps)
-    if not cut:
-        return None
-    operands = _operands(steps)
-    own_query = any(o.find(exp.Column) for o in operands) and not any(
-        _reads_other_rows(o) for o in operands
+    if cut <= divided[0]:
+        cut = 0
+        if len(steps) <= 2 * SHORT or any(
+            _fractional(o) for o in _operands(steps)[: divided[0] + 1]
+        ):
+            return None
+    beside_window = has_window and any(
+        _is_aggregate(n) or isinstance(n, exp.Window) for o in _operands(steps) for n in o.walk()
     )
-    repeatable = all(_repeatable(o, own_query) for o in operands[: cut + 1])
-    return _Run(steps, cut, repeatable, own_query, aggregates_move)
+    return _Run(steps, cut, beside_window)
 
 
 def for_sqlite(tree: exp.Expr) -> exp.Expr:
     """The expression for SQLite, where a chain such as ``a / b / CAST(c AS DOUBLE)`` keeps the
-    fraction of ``a / b``. A quotient that is whole stays a whole number, which a REAL could round.
-    The tree is not changed."""
+    fraction of ``a / b``. A quotient that is whole stays a whole number, which a REAL could round,
+    but for a window beside a function that is not known. The tree is not changed."""
     root = exp.Paren(this=tree.copy())
     lasts = [
         node
         for node in root.find_all(exp.Mul, exp.Div)
         if not (isinstance(node.parent, exp.Mul | exp.Div) and node.arg_key == "this")
     ]
-    # An aggregate in a query inside the expression belongs to the query around it when it reads a
-    # column of that one. SQLite refuses that beside a window over the same groups.
-    aggregates_move = not any(
-        isinstance(n, exp.Window | exp.Query) or (_is_aggregate(n) and not n.find(exp.Column))
-        for n in root.walk()
-    )
+    has_window = root.find(exp.Window) is not None
     # the inner ones first, so that an operand that is copied is repaired already
-    for run in [found for last in reversed(lasts) if (found := _run(last, aggregates_move))]:
+    for run in [found for last in reversed(lasts) if (found := _run(last, has_window))]:
         run.repair()
     repaired: exp.Expr = root.this
     return repaired

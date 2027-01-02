@@ -205,6 +205,9 @@ M = f"CAST(MAX({P}) AS DOUBLE)"
         (f"COALESCE(COUNT(*) / COUNT({Q}) / {M}, 0) / 2 / {M}", [0.75, 0.125]),
         (f"CASE WHEN COUNT(*) / 2 / {M} > 1.2 THEN 3 ELSE 1 END / 2 / {M}", [1.5, 0.25]),
         (f"SUM(SUM({Q} / 2 / {D})) OVER () / 2 / {M}", [3.125, 1.5625]),
+        (f"ABS(COUNT(*)) / 2 / {M}", [1.5, 0.25]),
+        (f"ABS(COUNT(*) FILTER (WHERE 1 = 1)) / MAX({T}) / {M}", [1, 0.125]),
+        (f"ABS(TOTAL(1)) / MAX({T}) / {M}", [1, 0.125]),
     ],
 )
 def test_sqlite_divides_aggregates_and_windows_of_a_group(
@@ -244,6 +247,8 @@ def test_sqlite_nests_chains_without_repeating_them() -> None:
         f"UNICODE('a') * 0 + {Q}",
         f"SUM({Q})",
         f"SUM({Q}) OVER ()",
+        f"SUM({Q}) FILTER (WHERE TOTAL_CHANGES() = 0)",
+        f"SUM(CASE WHEN {' OR '.join(f'{Q} = {n}' for n in range(60))} THEN 0 ELSE {Q} END)",
         f"SUM(CASE WHEN {Q} / 2 > 1 THEN {Q} ELSE 0 END) OVER ()",
     ],
 )
@@ -287,6 +292,30 @@ def test_sqlite_is_precise_when_the_first_quotient_is_whole() -> None:
     assert _off(value, Fraction(400, prod(divisors))) <= Fraction(1, 10**15)
 
 
+@pytest.mark.parametrize("start", [Q, f"SUM({Q})", f"SUM({Q}) * COUNT(*)", f"COUNT(*) * SUM({Q})"])
+def test_sqlite_is_precise_in_a_long_product(start: str) -> None:
+    """Each operation alone rounds, so that together they pass the limit."""
+    numbers = [147, 241, 123, 133, 67, 251, 259, 3, 343, 235, 235, 297]
+    chain, exact = start, Fraction(10001)
+    for i, number in enumerate(numbers):
+        chain += f" {'*' if i % 2 else '/'} {number}"
+        exact = exact * number if i % 2 else exact / number
+    value = _value("sqlite", f"{chain} / CAST(1 AS DOUBLE)", _rows((10001, 1, 1)))
+    assert _off(value, exact) <= Fraction(1, 10**15)
+    large = [9465452791437651, 10045214606561975, 9932832399021099, 15570244141468387,
+             9637520038058719, 9039242104866631, 9643032293308587]  # fmt: skip
+    chain = " / ".join([start, *(f"CAST({n} AS INTEGER)" for n in large), f"CAST({P} AS DOUBLE)"])
+    value = _value("sqlite", chain, _rows((11744757097724041, 1, 1)))
+    assert _off(value, Fraction(11744757097724041, prod(large))) <= Fraction(1, 10**15)
+
+
+def test_sqlite_keeps_the_comments_of_a_chain() -> None:
+    for start in (Q, f"SUM({Q}) OVER ()"):
+        expression = f"{start} / 2 /* b */ / 3 /* c */ / {T} / 4 / 5 /* d */ / {D}"
+        metric = _metrics("sqlite", {"added": ("none", expression)})["added"]
+        assert all(f"/* {letter} */" in metric for letter in "bcd")
+
+
 def test_sqlite_divides_large_and_mixed_operands_precisely() -> None:
     rows = _rows((9223372036854775807, 2.5, 4611686018427387905))
     chain = f"{Q} / {T} / {T} / {T} / {T} / {T} / CAST({P} AS DOUBLE)"
@@ -315,6 +344,7 @@ def test_sqlite_evaluates_an_operand_once() -> None:
         {
             "both": ("sum", f"SEEN({Q}) / SEEN({T}) / CAST({P} AS DOUBLE)"),
             "total": ("none", f"SUM(SEEN({Q})) / COUNT(SEEN({T})) / 2 / CAST(MAX({P}) AS DOUBLE)"),
+            "function": ("none", f"ABS(SUM({Q})) / ABS(MAX({T})) / CAST(1 AS DOUBLE)"),
             "known": ("sum", f"ABS({Q}) / 3 / CAST({P} AS DOUBLE)"),
             "window": ("none", f"SUM(SEEN({Q})) OVER () / 2 / CAST({P} AS DOUBLE)"),
             "alone": ("sum", f"{Q} + SEEN(3) / 2 / CAST(1 AS DOUBLE)"),
@@ -330,7 +360,7 @@ def test_sqlite_evaluates_an_operand_once() -> None:
         connection.execute(f"SELECT {metric} FROM {THREE}").fetchall()
         counted[name] = len(seen)
     connection.close()
-    assert counted == {"both": 6, "total": 6, "known": 3, "window": 3, "alone": 3}
+    assert counted == {"both": 6, "total": 6, "function": 2, "known": 3, "window": 3, "alone": 3}
 
 
 @pytest.mark.parametrize("flag", [f"{Q} / 3 / {D}", f"{Q} / {T} / {D}"])

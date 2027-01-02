@@ -302,21 +302,53 @@ def test_the_expression_around_a_call(text: str) -> None:
     assert ask(render(f"SELECT {neutral} FROM {ROW}")) == ask(f"SELECT {native} FROM {ROW}")
 
 
-@pytest.mark.parametrize(
-    ("source", "text", "native"),
-    [
-        (f"(SELECT {VALUE} AS x, 1 AS i) AS q", "x[i]", "N[2]"),
-        (f"(SELECT {VALUE} AS x, 1 AS i) AS q", "x[1][i]", "N[2][1]"),
-        (f"(SELECT {VALUE} AS x) AS q", "CONCAT('x', x[0] = '2')", "'x' || (N[1] = '2')"),
-        (f"(SELECT {VALUE}, 1) AS q(x, i)", "x[i]", "N[2]"),
-        (f"(SELECT NULL AS x, 1 AS i UNION SELECT {VALUE}, 1) AS q", "MAX(x[i])", "N[2]"),
-        (f"(SELECT y AS x, 1 AS i FROM (SELECT {VALUE} AS y) AS p) AS q", "x[i]", "N[2]"),
-        (f"(SELECT MAP(['k'], [{VALUE}]) AS x, 'k' AS i) AS q", "x[i]", "N"),
-    ],
-)
-def test_a_call_that_is_read_by_a_name(source: str, text: str, native: str) -> None:
-    expected = ask(f"SELECT {native.replace('N', NATIVE)}")
-    assert ask(render(f"SELECT {text} FROM {source}")) == expected
+# a query that reads the value of a call, V, by a name or through a function, and its one cell
+READ = {
+    # a column
+    "SELECT x[i] FROM (SELECT V AS x, 1 AS i) AS q": "[7,8]",
+    "SELECT x[1][i] FROM (SELECT V AS x, 1 AS i) AS q": "8",
+    "SELECT CONCAT('x', x[0] = '2') FROM (SELECT V AS x) AS q": "xtrue",
+    "SELECT x[i] FROM (SELECT V, 1) AS q(x, i)": "[7,8]",
+    "SELECT MAX(x[i]) FROM (SELECT NULL AS x, 1 AS i UNION SELECT V, 1) AS q": "[7,8]",
+    "SELECT x[i] FROM (SELECT y AS x, 1 AS i FROM (SELECT V AS y) AS p) AS q": "[7,8]",
+    "SELECT x[i] FROM (SELECT * EXCLUDE (z) FROM (SELECT V AS x, 1 AS i, 3 AS z))": "[7,8]",
+    "WITH q AS (SELECT V AS x) SELECT CONCAT('x', r.y[0] = '2') FROM q AS r(y)": "xtrue",
+    "WITH q AS (SELECT V AS x), r(y) AS (SELECT * FROM q) "
+    "SELECT y[i - 1] FROM r, (SELECT 1 AS i)": "2",
+    "SELECT x[i] FROM (VALUES (V, 1)) AS q(x, i)": "[7,8]",
+    "SELECT t.x.y[i] FROM (SELECT {'y': V} AS x, 1 AS i) AS t": "[7,8]",
+    "SELECT MAX(u[i]) FROM UNNEST([V]) AS s(u), (SELECT 1 AS i) AS t": "[7,8]",
+    "SELECT CONCAT('n', COUNT(*) = 1) FROM (SELECT V AS x) AS q WHERE x[0] = '2'": "ntrue",
+    # what is taken from the list is JSON, where DuckDB counts from zero too
+    "SELECT x[z] FROM (SELECT V[1] AS x, 0 AS z) AS q": "7",
+    "SELECT x[0] FROM (SELECT V[1] AS x) AS q": "7",
+    "SELECT (SELECT V[1])[0]": "7",
+    "SELECT MAX(V)[1][0]": "7",
+    "SELECT IF(TRUE, V, NULL)[1][0]": "7",
+    "SELECT TO_JSON(V)[i] FROM (SELECT 0 AS i) AS t": "2",
+    "SELECT JSON_EXTRACT(V[1], '$')[i] FROM (SELECT 0 AS i) AS t": "7",
+    "SELECT LIST_LAST(V)[i] FROM (SELECT 0 AS i) AS t": "7",
+    # another value beside it, also of the same name
+    "SELECT b.v[b.k] FROM (SELECT V AS v) AS a, (SELECT MAP([1], [9]) AS v, 1 AS k) AS b": 9,
+    "SELECT b.v[b.k] FROM (SELECT V AS v) AS a, (SELECT '[5,6]'::JSON AS v, 0 AS k) AS b": "5",
+    "SELECT m[k] FROM (VALUES (V, MAP(['p'], [9]), 'p')) AS q(x, m, k)": 9,
+    "SELECT (SELECT m FROM (SELECT MAP([1], [9]) AS m) WHERE V IS NOT NULL)[i] "
+    "FROM (SELECT 1 AS i)": 9,
+    "SELECT x[i] FROM (SELECT MAP(['k'], [V[0]]) AS x, 'k' AS i) AS q": "2",
+    "SELECT MAX(w) FROM (SELECT JSON_EXTRACT(v, '$[0]', '$[1]') AS v, v[i] AS w "
+    "FROM (SELECT '[5,6]'::JSON AS v, 1 AS i) AS t) AS q": "6",
+}
+
+
+@pytest.mark.parametrize("text", READ)
+def test_what_reads_the_value_of_a_call(text: str) -> None:
+    sql = re.sub(r"\bV\b", lambda _: VALUE, text)
+    assert ask(render(f"SELECT CAST(({sql}) AS VARCHAR)"))[1] == [(str(READ[text]),)]
+
+
+def test_a_function_of_another_column_of_the_name_stays() -> None:
+    sql = f"SELECT SHA2(b.v, 512) AS h FROM (SELECT {VALUE} AS v) AS a, (SELECT 'k' AS v) AS b"
+    assert 'SHA256("b"."v")' in render(sql)
 
 
 def test_an_expression_beside_the_call_is_written_as_before() -> None:
@@ -494,6 +526,9 @@ GROUPED = f"SELECT CONCAT('ok=', JSON_EXTRACT({DOC}, '$.a', '$.{{}}')[1] = '5')"
     DOC, DOC.replace("{", "{{").replace("}", "}}")
 )
 GROUPED_NATIVE = "SELECT 'ok=true'"
+AB_ALONE = AB.removeprefix("SELECT ")
+FIVE_SIX = call("'$[0]', '$[1]'", "'[5, 6]'").removeprefix("SELECT ")
+SAME_NAME = "SELECT x[i] AS w FROM (SELECT CAST('[5, 6, 7]' AS JSON) AS x, {} AS i) AS q"
 INDEXED = f"{AB}[i] FROM (SELECT 1 AS i) AS t"
 INDEXED_NATIVE = f"{call("['$.a', '$.b']")}[1]"
 KEPT_BY_TEXT = f"SELECT 1 WHERE ({GROUPED.format('b')}) = 'ok=true'"
@@ -511,6 +546,21 @@ ITEMS: dict[str, tuple[str, str, str, str, bool | None]] = {
     "grouped-filter": ("SELECT 1", KEPT_BY_TEXT, "same_count", "pass", True),
     "index": (INDEXED, f"{AB}[0]", "same_rows", "fail", True),
     "index-native": (INDEXED, INDEXED_NATIVE, "same_rows", "pass", True),
+    # the script puts both sides into one query, and a name of one side is none of the other
+    "same-name": (
+        SAME_NAME.format(0),
+        f"SELECT x[1] AS w FROM (SELECT {FIVE_SIX} AS x) AS q",
+        "same_rows",
+        "fail",
+        True,
+    ),
+    "same-output": (
+        f"SELECT CAST({AB_ALONE}[1] AS INT) AS x",
+        f"SELECT CAST(x[i] AS INT) AS x FROM (SELECT {AB_ALONE} AS x, 1 AS i) AS q",
+        "same_rows",
+        "pass",
+        True,
+    ),
     "index-filter": ("SELECT 1", KEPT_BY_INDEX, "same_count", "pass", True),
     "different": (AB, AC, "same_rows", "fail", True),
     "equal": (AB, AB, "same_rows", "pass", True),

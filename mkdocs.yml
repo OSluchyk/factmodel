@@ -48,3 +48,7 @@ nav:
       - Reading DDL: docs/adapters/reading-ddl.md
       - Adapter packaging: docs/adapters/packaging.md
       - Exporters: docs/exporters/round-trip-notes.md
+      - How the engines differ: docs/engines/README.md
+      - How SQLite computes: docs/engines/sqlite.md
+      - How PostgreSQL computes: docs/engines/postgres.md
+      - How DuckDB computes: docs/engines/duckdb.md

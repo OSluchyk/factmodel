@@ -85,7 +85,7 @@ def root(tmp_path: Path) -> Iterator[Path]:
 
 def _invoke(root: Path, command: list[str], value: str) -> Result:
     """Run the command; ``_written`` then holds each change it made under ``root``, also of a
-    file it removed again."""
+    file it removed again. The caches of the interpreter are left out."""
     global _watched
     _written.clear()
     _watched = root
@@ -155,6 +155,20 @@ def test_equivalence_script_checks_the_dialect_when_the_corpus_is_empty(
     empty = tmp_path / "empty"
     empty.mkdir()
     _assert_refused(root, [*SCRIPT, "--corpus", str(empty)], "nosuch")
+
+
+def test_equivalence_script_checks_the_dialect_when_no_reference_parses(
+    root: Path, tmp_path: Path
+) -> None:
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "one.yaml").write_text(
+        "id: one\nrequest: {ask: value}\nreference: SELECT FROM WHERE ((\nmode: same_rows\n",
+        encoding="utf-8",
+    )
+    command = [*SCRIPT, "--corpus", str(corpus)]
+    assert _invoke(root, command, "sqlite").exit_code == 0
+    _assert_refused(root, command, "nosuch")
 
 
 @pytest.mark.parametrize("case", ["layer", "corpus", "model"])

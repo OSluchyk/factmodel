@@ -10,6 +10,7 @@ from typing import Annotated, Any, NoReturn, cast
 
 import typer
 from pydantic import ValidationError
+from sqlglot import Dialect
 
 from factmodel import __version__, bench, lookup, migrate, repo, vocabulary
 from factmodel import probes as probes_module
@@ -22,8 +23,6 @@ from factmodel.adapters.base import (
     IN_PART,
     AdapterError,
     UnknownDialect,
-    UnknownDialectOption,
-    check_dialect_option,
     dialect_for,
     today,
     warehouse_pin,
@@ -132,6 +131,16 @@ def project(root: RootOption = Path(".")) -> None:
 def _wrong_call(line: str) -> NoReturn:
     typer.echo(line, err=True)
     raise typer.Exit(2)
+
+
+def _stop_on_unknown_dialect(dialect: str) -> None:
+    """For the commands that write a script in ``--dialect``. The dialect of a source is checked
+    by ``dialect_for``. sqlglot refuses some settings after a comma with an ``AttributeError`` or
+    a ``TypeError``."""
+    try:
+        Dialect.get_or_raise(dialect)
+    except (ValueError, AttributeError, TypeError):
+        _wrong_call(f"dialect {dialect!r} is not one sqlglot knows; give --dialect one it does")
 
 
 @app.command()
@@ -727,10 +736,7 @@ def probe_render(
     root: RootOption = Path("."),
 ) -> None:
     """Write probes/scripts/<source>.<dialect>.sh, plain shell the owner reads, then runs."""
-    try:
-        check_dialect_option(dialect)
-    except UnknownDialectOption as error:
-        _wrong_call(str(error))
+    _stop_on_unknown_dialect(dialect)
     model = whole_model(root).model
     for owner, probes in sorted(_probes_by_source(model, source_id).items()):
         text, skipped = probe_script.script(owner, dialect, probes)
@@ -1072,9 +1078,14 @@ def equivalence_script(
     """Write equivalence/scripts/<layer>.<dialect>.sh for an owner-run live comparison."""
     model = whole_model(root).model
     try:
-        text = harness.script(root.resolve(), model, layer_id, dialect, corpus)
-    except UnknownDialectOption as error:
-        _wrong_call(str(error))
+        text = harness.script(
+            root.resolve(),
+            model,
+            layer_id,
+            dialect,
+            corpus,
+            on_import=lambda: _stop_on_unknown_dialect(dialect),
+        )
     except (harness.EquivalenceError, CorpusError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from error

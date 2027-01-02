@@ -32,10 +32,6 @@ class UnknownDialect(AdapterError):
     dialect at all may be skipped, one with a wrong dialect is a mistake to say."""
 
 
-class UnknownDialectOption(ValueError):
-    """The ``--dialect`` of a command that writes a script is not one sqlglot knows."""
-
-
 class Adapter(Protocol):
     name: str
 
@@ -62,17 +58,6 @@ def dialect_for(engine: str | None, explicit: str | None = None) -> str:
     if engine is None or engine not in known:
         raise AdapterError(f"engine {engine!r} has no default dialect; set dialect on the source")
     return known[engine]
-
-
-def check_dialect_option(dialect: str) -> None:
-    """For a command that writes a script in ``--dialect``. sqlglot refuses some settings after a
-    comma with an ``AttributeError`` or a ``TypeError``."""
-    try:
-        Dialect.get_or_raise(dialect)
-    except (ValueError, AttributeError, TypeError) as error:
-        raise UnknownDialectOption(
-            f"dialect {dialect!r} is not one sqlglot knows; give --dialect one it does"
-        ) from error
 
 
 def enforces_foreign_keys(engine: str | None) -> bool:

@@ -1508,7 +1508,7 @@ def _without_four_parts(layer: Layer, model: Model) -> Layer:
         name.lower()
         for e in model.entities.values()
         for f in e.fields
-        for name in (f.name, re.sub(r"(\[\])+$", "", f.path.split(".")[0]) if f.path else f.name)
+        for name in (f.name, re.sub(r"(\[\d*\])+$", "", f.path.split(".")[0]) if f.path else f.name)
     }
 
     known = fields | set(last) | {name.lower() for name in model.entities}

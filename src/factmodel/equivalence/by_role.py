@@ -20,11 +20,11 @@ in some form (D-068).
 """
 
 from collections.abc import Callable, Iterable, Iterator
-from itertools import count
+from itertools import count, pairwise
 from typing import Protocol
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import Token, TokenType, exp
 from sqlglot.optimizer.scope import Scope
 
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
@@ -32,6 +32,8 @@ from factmodel.model.types import Layer, LayerEntity
 
 SAID = "factmodel_said"  # on a table that ``bind`` renamed: what the query names it
 FOUR_PARTS = 4  # the most names the parser keeps in a column
+# what may stand after a point and is no name
+NO_NAMES = (TokenType.STAR, TokenType.STRING, TokenType.NUMBER)
 IN_A_RULE = "factmodel_rule"  # on a table that stands in the current-row rule of an entity
 ROW = "row_of_the_role"  # stands for the table a rule is about, in the text of a condition
 # a column under one of these can decide which rows a query reads or what it makes of them
@@ -277,63 +279,52 @@ def _rule(item: LayerEntity, is_table_of: IsTableOf) -> exp.Expr | None:
 def without_table(rule: str, table: list[str], known: set[str]) -> str:
     """A rule with no name of its table before its fields, where that name has the four parts
     ``table``, in lower case: ``srv.lake.dwh.person.valid_to`` is the field ``valid_to``. The
-    parser reads five names as a path below a column. A rule with a subquery, a star, a path
-    written with points below a field, or a field under any other name stays as it is, and so does
-    one that does not parse. ``known`` holds the names of the fields and tables of the model. A
-    field is put in quotes, so that one named like a word of SQL stays a field."""
+    parser reads five names as a path below a column, so the name is taken out of the text. The
+    rule stays as it is where what is left is more than fields of one table: it may hold a
+    subquery, a star, a path, or a field under another name. ``known`` holds the names of the
+    fields and tables of the model. A field is put in quotes, so that one named like a word of SQL
+    stays a field."""
     try:
-        tree, tokens = sqlglot.parse_one(rule), sqlglot.tokenize(rule)
+        tokens = sqlglot.tokenize(rule)
+        bare = _without_name(rule, tokens, table)
+        tree = sqlglot.parse_one(bare)
     except Exception:  # as for a reference: whatever the parser fails with
         return rule
-    named = {id(dot.this) for dot in tree.find_all(exp.Dot) if _is_field_of(dot, table)}
+    lists = sum(
+        token.token_type == TokenType.IN and after.token_type == TokenType.L_PAREN
+        for token, after in pairwise(tokens)
+    )
     if (
-        tree.find(exp.Star, exp.Columns)
-        or _reads_rows(tree, named)
-        or any(column.table and id(column) not in named for column in tree.find_all(exp.Column))
-        or any(id(dot.this) not in named and _is_path(dot, known) for dot in tree.find_all(exp.Dot))
+        tree.find(exp.Star, exp.Columns, exp.Query, exp.Values, exp.Table)
+        # without brackets SQLite reads a table after IN
+        or lists != len(list(tree.find_all(exp.In)))
+        # TABLE visit in brackets is a query, and the parser reads a name with an alias
+        or any(isinstance(brackets.this, exp.Alias) for brackets in tree.find_all(exp.Paren))
+        or any(column.table for column in tree.find_all(exp.Column))
+        or any(_is_path(dot, known) for dot in tree.find_all(exp.Dot))
     ):
         return rule
-    # the same fields in the text: nine tokens, each name and the points between them
+    return bare
+
+
+def _without_name(rule: str, tokens: list[Token], table: list[str]) -> str:
+    """The text with ``valid_to`` for each ``srv.lake.dwh.person.valid_to``: nine tokens, which
+    are names and the points between them, with no other point before or after, and no bracket after."""
+    kinds = [None, *(token.token_type for token in tokens), None]  # with what stands around them
     size = 2 * FOUR_PARTS + 1
-    points = [token.token_type == sqlglot.TokenType.DOT for token in tokens]
-    starts = [
-        at
-        for at in range(len(tokens) - size + 1)
-        if [token.text.lower() for token in tokens[at : at + size - 1 : 2]] == table
-        and all(points[at + 1 : at + size : 2])
-    ]
-    if len(starts) != len(named):
-        return rule
-    for at in reversed(starts):
-        name = tokens[at + size - 1]
-        quoted = exp.to_identifier(name.text, quoted=True).sql()
-        rule = rule[: tokens[at].start] + quoted + rule[name.end + 1 :]
+    for at in reversed(range(len(tokens) - size + 1)):
+        *name, field = tokens[at : at + size]
+        before, after = kinds[at], kinds[at + size + 1]
+        if (
+            [token.text.lower() for token in name[::2]] == table
+            and all(token.token_type == TokenType.DOT for token in name[1::2])
+            and before != TokenType.DOT
+            and after not in (TokenType.DOT, TokenType.L_PAREN)  # a path, a function
+            and field.token_type not in NO_NAMES
+        ):
+            quoted = exp.to_identifier(field.text, quoted=True).sql()
+            rule = rule[: name[0].start] + quoted + rule[field.end + 1 :]
     return rule
-
-
-def _reads_rows(rule: exp.Expr, named: set[int]) -> bool:
-    """Whether a rule holds a subquery, or what may be one: ``VALUES``, a name or a function after
-    ``IN`` with no brackets, which is a table to SQLite, and ``TABLE visit`` in brackets, which the
-    parser reads as a name with an alias. ``named`` holds the fields that the rule names with
-    their table."""
-    if rule.find(exp.Query, exp.Values, exp.Table):
-        return True
-    after_in = [found.args.get("field") for found in rule.find_all(exp.In)]
-    lists = (exp.Array, exp.Parameter, exp.Placeholder)
-    return any(
-        name is not None and not isinstance(name, lists) and id(name.this) not in named
-        for name in after_in
-    ) or any(isinstance(brackets.this, exp.Alias) for brackets in rule.find_all(exp.Paren))
-
-
-def _is_field_of(dot: exp.Dot, table: list[str]) -> bool:
-    """Whether a path is one field after the whole name of a table, and nothing below it."""
-    return (
-        isinstance(dot.this, exp.Column)
-        and [part.name.lower() for part in dot.this.parts] == table
-        and isinstance(dot.expression, exp.Identifier)
-        and not isinstance(dot.parent, exp.Dot)
-    )
 
 
 def _is_path(dot: exp.Dot, known: set[str]) -> bool:

@@ -27,7 +27,7 @@ runner = CliRunner()
 Views = dict[str, list[dict[str, Any]]]
 
 LOCATIONS = ["s", "db.s", "a.db.s", "db.Sales_1", None, ".s", "a..s", "db.", "a.db.", ".", ".."]
-OTHERS = ["databricks", "mysql", "duckdb", "redshift", "oracle", "sqlserver"]
+OTHERS = ["databricks", "mysql", "duckdb", "redshift", "sqlserver"]
 
 
 def _text(engine: str, location: str | None = "s") -> str:

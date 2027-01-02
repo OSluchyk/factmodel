@@ -23,13 +23,14 @@ from factmodel import vocabulary
 from factmodel.core.drafts import slug
 from factmodel.model import joins
 from factmodel.model import uses as layer_uses
-from factmodel.model.sql_text import sql_of
+from factmodel.model.sql_text import group_join_xor, sql_of
 from factmodel.model.types import (
     Entity,
     EvidenceRecord,
     Layer,
     Measure,
     Probe,
+    Relationship,
     Rollup,
     Source,
 )
@@ -138,6 +139,27 @@ def no_equality(join: str, source: str, target: str) -> bool:
     )
 
 
+def _nested_period(rel: Relationship) -> bool:
+    return rel.first_period is not None and "." in rel.first_period
+
+
+def _skip_period(rel: Relationship, dialect: str | None) -> bool:
+    return _nested_period(rel) and dialect not in nested_dialects()
+
+
+def groups_join_xor(rel: Relationship, source: str, target: str, dialect: str | None) -> bool:
+    """Whether to group XOR in an expression join between these entities. A dbt model can
+    still pick rows when generation skips the link. Keep its SQL in that case."""
+    return (
+        dialect in vocabulary.flag_map("dialect_group_join_xor")
+        and source != target
+        and rel.status is None
+        and not rel.is_target_set
+        and (rel.expected is None or rel.expected.repeated_rows is None)
+        and not _skip_period(rel, dialect)
+    )
+
+
 def _expression_queries(
     join: str,
     source: str,
@@ -145,6 +167,8 @@ def _expression_queries(
     physical: str,
     first_period: str | None = None,
     from_source: bool = False,
+    *,
+    group_xor: bool = False,
 ) -> tuple[exp.Select, exp.Select]:
     """``join_match`` and ``fan_out`` for an expression join (D-017) that compares its ends
     (``joins.nothing_compared``).
@@ -167,6 +191,8 @@ def _expression_queries(
             exp.NEQ(this=build.column("s", first_period), expression=first.subquery())
         )
     target_filters = joins.aliased(split.target_filters, "t")
+    if group_xor:
+        group_join_xor(split, on, *source_filters, *target_filters)
     # source columns that take part in the comparison must not be null for a row to count
     sides = [left for left, _ in split.pairs]
     sides += [o.this if source == target.id else o for o in split.other]
@@ -422,13 +448,19 @@ def generate(
                 skipped.append(Skipped(f"{ref} expected.repeated_rows", NESTED_BOUND))
                 repeated = None
             if parsed.expression or (repeated is not None and ends):
-                nested = rel.first_period is not None and "." in rel.first_period
-                if nested and dialect not in nested_dialects():
+                nested = _nested_period(rel)
+                if _skip_period(rel, dialect):
                     skipped.append(Skipped(ref, "nested field on this dialect"))
                     continue
                 try:
                     match, fan = _expression_queries(
-                        rel.join, entity_id, target, name, rel.first_period, repeated is not None
+                        rel.join,
+                        entity_id,
+                        target,
+                        name,
+                        rel.first_period,
+                        repeated is not None,
+                        group_xor=groups_join_xor(rel, entity_id, target.id, dialect),
                     )
                 except joins.JoinError as error:
                     skipped.append(Skipped(ref, str(error)))

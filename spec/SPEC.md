@@ -110,7 +110,7 @@ flowchart TD
 | Component | Job | Ships as |
 | --- | --- | --- |
 | Core schemas | JSON Schema for every file kind: entity, relationship, source, evidence, register entry, profile, layer | `schemas/` |
-| Adapters | Read a source's metadata (`INFORMATION_SCHEMA` exports, live reflection, DDL in git) into an engine-neutral snapshot | Python plugins in the entry-point group `factmodel.adapters` |
+| Adapters | Read a source's metadata (`INFORMATION_SCHEMA` exports, for Oracle exports of its data dictionary, live reflection, DDL in git) into an engine-neutral snapshot | Python plugins in the entry-point group `factmodel.adapters` |
 | Projection library | Computes labels, subject scope, current-row reads, residue | Python package, no I/O |
 | Profiles | Subject role, vocabularies, rule tables; the model binds the anchor entity (D-012) | YAML |
 | Gate | Runs every check; one command, one verdict | `fact check` |
@@ -119,7 +119,7 @@ flowchart TD
 | Exporters | OSI / Apache Ossie, dbt semantic models, Cube | `fact export` |
 | Agent layer | `AGENTS.md`, skills, prompt templates | Markdown |
 
-Built-in adapters (D-011): `export` (owner-exported standard `INFORMATION_SCHEMA` views, any engine that has them), `sql` (live reflection through SQLAlchemy, any engine with a SQLAlchemy dialect) and `git` (DDL and text in a repository, any dialect sqlglot parses). The reference engines are SQLite, PostgreSQL and DuckDB (DuckDB through `sql`; when a SQLAlchemy dialect cannot reflect, `sql` reads the standard `INFORMATION_SCHEMA` views instead); cloud engines are reached through `export` or `sql` by adopters with their own credentials.
+Built-in adapters (D-011): `export` (owner-exported standard `INFORMATION_SCHEMA` views, any engine that has them; for Oracle, which has none, the queries read its data dictionary, D-091), `sql` (live reflection through SQLAlchemy, any engine with a SQLAlchemy dialect) and `git` (DDL and text in a repository, any dialect sqlglot parses). The reference engines are SQLite, PostgreSQL and DuckDB (DuckDB through `sql`; when a SQLAlchemy dialect cannot reflect, `sql` reads the standard `INFORMATION_SCHEMA` views instead); cloud engines are reached through `export` or `sql` by adopters with their own credentials.
 
 ## Validation
 

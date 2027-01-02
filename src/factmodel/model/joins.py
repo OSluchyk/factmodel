@@ -210,7 +210,7 @@ def _argument(col: exp.Column) -> bool:
 def _tree(text: str, what: str = "join") -> exp.Expr:
     """The tree of a text, of a join without its ending; JoinError when it does not tokenize or
     does not parse. A predicate keeps the columns left of an arrow (``with_columns``). A join and a
-    measure expression do not yet: other code reads their text by itself, and would not see them."""
+    measure expression are read as sqlglot reads them, without these columns."""
     if what == "join":
         text = without_ending(text)
     try:

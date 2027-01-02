@@ -4,7 +4,7 @@ sqlglot takes the columns left of such an arrow for the name of a schema, as in 
 ``a.f.ABS(0)``. So a predicate lost them: no field was held against its entity, a name without its
 entity passed, and the dbt export wrote the column where its dimension belongs. Such a predicate is
 read as its twin, the same text with the right operand in parentheses. A join and a measure
-expression are read as before: other code reads their text by itself.
+expression are read as before.
 """
 
 import json
@@ -130,7 +130,6 @@ def test_any_other_text_is_read_as_sqlglot_reads_it(text: str) -> None:
 
 @pytest.mark.parametrize("what", ["join", "expression"])
 def test_a_join_and_a_measure_expression_are_read_as_before(what: str) -> None:
-    """Other code reads their text by itself: what the gate would accept it would write wrong."""
     text = "seat.until = CAST(card.issued ->> LOWER('a') AS INT)"
     assert joins._tree(text, what) == sqlglot.parse_one(text)
     assert joins.parse(text, what).columns == (("seat", "until"),)

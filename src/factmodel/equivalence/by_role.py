@@ -309,7 +309,8 @@ def without_table(rule: str, table: list[str], known: set[str]) -> str:
 
 def _without_name(rule: str, tokens: list[Token], table: list[str]) -> str:
     """The text with ``valid_to`` for each ``srv.lake.dwh.person.valid_to``: nine tokens, which
-    are names and the points between them, with no other point before or after, and no bracket after."""
+    are names and the points between them. A point before or after makes it another name, and a
+    bracket after it a function."""
     kinds = [None, *(token.token_type for token in tokens), None]  # with what stands around them
     size = 2 * FOUR_PARTS + 1
     for at in reversed(range(len(tokens) - size + 1)):

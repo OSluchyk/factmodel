@@ -354,11 +354,11 @@ def standard_constraints(table: str, rows: Rows, enforced: bool) -> list[dict[st
 
 def keys_not_held(rows: Rows, objects: list[dict[str, Any]]) -> list[tuple[str, list[str]]]:
     """The keys that ``TABLE_CONSTRAINTS`` of ``rows`` lists for a table, with those a flavour adds
-    to it from a file of its engine, that the table does not hold, as
-    ``<table>.<constraint>``, each list with its name under ``extensions``. A foreign key: a
-    name used twice in one schema with two targets, or a key whose own columns or target columns
-    are not found, or whose target the flavour does not take. A primary or unique key: one whose columns the views do not give. Sorted, each
-    once."""
+    to it from a file of its engine, that the table does not hold, as ``<table>.<constraint>``,
+    each list with its name under ``extensions``. A foreign key: a name used twice in one schema
+    with two targets, or a key whose own columns or target columns are not found, or whose target
+    the flavour does not take. A primary or unique key: one whose columns the views do not give.
+    Sorted, each once."""
     held = {
         (o["name"], k["name"], k["constraint_type"])
         for o in objects

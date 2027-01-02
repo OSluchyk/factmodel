@@ -20,13 +20,12 @@ and 10,000 rows or more. A ``SHOW`` command returns at most 10,000 rows, so such
 be cut in the middle of a key. Without the file the keys that only it gives are not held, and
 those that ``TABLE_CONSTRAINTS`` names are listed.
 
-A row of another schema or database than the location names is not read, and two databases in
-the rows read stop it when the location names none. A foreign key is held when its target is one object of the
-snapshot and the file does not name another schema or database for it than for its table. One that
-is not held is listed under ``extensions.keys_not_read`` when its table is in the snapshot and is
-no view. A key that
-the standard views give with its columns is held as they give it. Snowflake does not enforce keys
-on standard tables: every key is ``enforced: false``.
+A row of another schema or database than the location names is not read, and two databases in the
+rows read stop it when the location names none. A foreign key is held when its target is one object
+of the snapshot and the file does not name another schema or database for it than for its table.
+One that is not held is listed under ``extensions.keys_not_read`` when its table is in the snapshot
+and is no view. A key that the standard views give with its columns is held as they give it.
+Snowflake does not enforce keys on standard tables: every key is ``enforced: false``.
 """
 
 from typing import Any

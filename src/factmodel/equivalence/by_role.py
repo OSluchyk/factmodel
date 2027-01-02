@@ -282,7 +282,7 @@ def without_table(rule: str, table: list[str]) -> str:
     does not parse. A field is put in quotes, so that one named like a word of SQL stays a field."""
     try:
         tree, tokens = sqlglot.parse_one(rule), sqlglot.tokenize(rule)
-    except Exception:  # whatever the parser fails with: what asks for the rule says so
+    except Exception:  # as for a reference: whatever the parser fails with
         return rule
     named = {id(dot.this) for dot in tree.find_all(exp.Dot) if _is_field_of(dot, table)}
     if (

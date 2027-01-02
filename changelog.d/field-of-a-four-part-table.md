@@ -2,11 +2,8 @@
 
   A rule is read as before where it holds a subquery, a path written with points below a field, or a field under any other name of the table, where another entity has a table with the same last part, and where a field of the model, or the column of a nested one, is named like one of the four parts.
 
-  Not changed: a field that a reference itself writes with all four parts is still given to no table, so such a reference is not seen to apply the rule. Write the field there with no name of the table, or with at most three parts. The rule of a role that is written with four parts stays unverified too.
+  Not changed: the trace still does not read a field that a reference itself writes with all four parts, such as `srv.lake.dwh.dim_person.valid_to`. A reference that writes the rule so is not seen to apply it. Write the field there bare, or as `lake.dwh.dim_person.valid_to`. The rule of a role that is written with four parts stays unverified too.
 
-  What changes for a model that exists: such a rule now gives each reference the result of the bare rule. One that applies it, and writes its fields in a way the trace reads, is no longer reported. One that was unverified can become an `error`, because the trace took a name that is also a part of the table for a field of the rule:
-
-  - it leaves the rule out, and has a condition on, a join by, or a `LIMIT` in the order of something with such a name, as in `person.srv > 1`;
-  - it applies the rule in a field with all four parts, and the name or the alias of a table in it is also the part before the last, as in `srv.lake.person.person.valid_to IS NULL`. Write the field shorter here.
+  What changes for a model that exists: each reference now gets the result it would get with the bare rule. One that applies the rule, and keeps no row that the rule leaves out, is no longer reported. An unverified one can get another reason, or become an `error`. Before, the trace took each name in `srv.lake.dwh.dim_person` for a field of the rule. So a reference that does not test `valid_to`, but uses a column of such a name where it can decide the result, was unverified and is now an error, as with `person.srv > 1`. So can be a reference that writes a field of its own with all four parts, also where that is the rule: for example where the schema has the name of the table, as in `srv.lake.person.person.valid_to IS NULL`, or where the alias of the table is one of its four parts.
 
   A `reviewed` layer whose accepted run counts such an item as passed then fails `fact check` with `missing_current_rule`. Write the rule into the reference, with its fields as said above, or answer the item with a finding, then run and accept again. No schema change.

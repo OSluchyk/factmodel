@@ -301,10 +301,6 @@ IN_FOUR_PARTS = {
         f"dbo.f({FOUR}.valid_to, 'a.b') IS NULL OR CAST({FOUR}.valid_to AS DATE) > '2026-01-01'",
         "dbo.f(valid_to, 'a.b') IS NULL OR CAST(valid_to AS DATE) > '2026-01-01'",
     ),
-    "beside the same names as fields": (
-        f"{FOUR}.valid_to IS NULL AND f(srv, lake, dwh, dim_person, sk) = 1",
-        f"{RULE} AND f(srv, lake, dwh, dim_person, sk) = 1",
-    ),
     "the field alone": (f"{FOUR}.valid_to", "valid_to"),
     "named like a word of SQL": (f"{FOUR}.current_date IS NULL", '"current_date" IS NULL'),
 }
@@ -317,7 +313,7 @@ def test_a_rule_with_all_four_parts_of_its_table_is_read_as_with_none(
     """Each reference is read as it is written, and gives what it gives with the bare rule."""
     full, bare = IN_FOUR_PARTS[label]
     written, expected = _four_parts(tmp_path / "full", full), _four_parts(tmp_path / "bare", bare)
-    if "current_date" not in bare and "srv" not in bare:  # no fields of person
+    if "current_date" not in bare:  # no field of person
         assert _asked(f"SELECT COUNT(*) FROM person WHERE {bare}", *written) == ((), ())
     conditions = [
         *("valid_to IS NULL", "valid_to IS NOT NULL", "sk > 1", "srv > 1", "dim_person > 1"),
@@ -383,14 +379,21 @@ def test_a_rule_with_four_parts_that_may_mean_something_else_stays_unverified(
     assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
 
 
+def test_only_the_name_before_a_field_is_taken_out() -> None:
+    rest = "IS NULL AND f(srv, lake, dwh, dim_person, sk) = 'srv.lake.dwh.dim_person.sk'"
+    bare = by_role.without_table(f"{FOUR}.valid_to {rest}", FOUR.split("."))
+    assert bare == f'"valid_to" {rest}'
+
+
+@pytest.mark.parametrize(("name", "path"), [("x", "srv.x"), ("x", "SRV[].x"), ("srv", "a.srv")])
 def test_a_rule_with_four_parts_that_may_be_a_nested_field_stays_unverified(
-    tmp_path: Path,
+    tmp_path: Path, name: str, path: str
 ) -> None:
     layer, model = _four_parts(tmp_path / "m", f"{FOUR}.{RULE}")
     query = "SELECT COUNT(*) FROM person WHERE person.valid_to IS NULL"
     assert _asked(query, layer, model) == ((), ())
     person = model.entities["person"]
-    nested = person.fields[0].model_copy(update={"name": "x", "path": "srv.x"})
+    nested = person.fields[0].model_copy(update={"name": name, "path": path})
     person.fields.append(nested)
     assert _asked(query, layer, model) == ((), (_of(OTHERWISE),))
 

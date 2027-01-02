@@ -1502,12 +1502,12 @@ def _without_four_parts(layer: Layer, model: Model) -> Layer:
     if not any(len(table) == by_role.FOUR_PARTS for table in named.values()):
         return layer
     last = Counter(e.physical_name.lower().split(".")[-1] for e in model.entities.values())
-    # the column of a nested field is the first name of its path
+    # the column of a nested field is the first name of its path: ``srv`` of ``srv[].x``
     fields = {
         name.lower()
         for e in model.entities.values()
         for f in e.fields
-        for name in (f.name, (f.path or f.name).split(".")[0])
+        for name in (f.name, re.split(r"[.\[]", f.path or f.name)[0])
     }
 
     def bare(item: LayerEntity) -> LayerEntity:

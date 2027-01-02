@@ -327,9 +327,9 @@ def _follows_a_lambda_arrow(call: exp.Expr) -> bool:
 
 
 def _is_written_as_one_operand(node: exp.Expr, dialect: str) -> bool:
-    """Whether the text of a node holds no operator outside brackets: a name, a literal, a call, a
-    CASE. The tree does not say it: ``MOD(i, 3)`` is written ``i % 3``, and ``GREATEST(i + 1)`` can
-    be written ``i + 1``."""
+    """Whether the text of a node is a name, a literal, a call, a CASE or something in brackets. Any
+    other text counts as an operation, also one that is none, such as an INTERVAL. The tree does not
+    say it: ``MOD(i, 3)`` is written ``i % 3``, and ``GREATEST(i + 1)`` can be written ``i + 1``."""
     opening = (TokenType.L_PAREN, TokenType.L_BRACKET)
     depth = 0
     previous = None
@@ -350,15 +350,48 @@ def _is_written_as_one_operand(node: exp.Expr, dialect: str) -> bool:
     return True
 
 
-def _parenthesise_arguments(join: exp.Expr, dialect: str) -> None:
-    """Keep each argument of a ``CONCAT`` one operand of the text join that it becomes. A ``CONCAT``
-    or a ``||`` in an argument is a part of the same chain, so its own operands are looked at."""
-    parts = join.expressions if isinstance(join, exp.Concat) else [join.this, join.expression]
-    for part in parts:
-        if type(part) is exp.Concat or isinstance(part, exp.DPipe):
-            _parenthesise_arguments(part, dialect)
-        elif not _is_written_as_one_operand(part, dialect):
-            _parenthesise(part)
+_SIGNS = (exp.Neg, exp.BitwiseNot)
+# nodes that sqlglot has as operators and whose parts are no operands
+_NO_OPERANDS = (exp.Dot, exp.Escape, exp.Kwarg, exp.Operator, exp.PropertyEQ)
+
+
+def _is_a_text_join(node: exp.Expr) -> bool:
+    """Whether the text of a node is ``a || b``. A ``CONCAT`` of one argument is that argument."""
+    while type(node) is exp.Concat and len(node.expressions) == 1:
+        node = node.expressions[0]
+    return type(node) is exp.Concat or isinstance(node, exp.DPipe)
+
+
+def _operands(node: exp.Expr, dialect: str) -> list[exp.Expr]:
+    """The operands of an operator whose text an engine could take apart. The first operand of the
+    same operator is none: every engine reads such a chain from the left, as the tree is."""
+    if type(node) is exp.Concat:
+        found = node.expressions if len(node.expressions) > 1 else []
+    elif isinstance(node, _NO_OPERANDS):
+        found = []
+    elif isinstance(node, _JSON_PATHS) and dialect == "postgres":
+        found = [node.this]  # the path stays as it is there
+    elif isinstance(node, (exp.Binary, exp.In, exp.Between, exp.AtTimeZone, exp.Not, *_SIGNS)):
+        found = [node.args.get(key) for key in ("this", "expression", "low", "high", "zone")]
+    else:
+        found = []
+    return [
+        part
+        for part in found
+        if isinstance(part, exp.Expr)
+        and not (part.arg_key == "this" and type(part) is type(node))
+        and not (_is_a_text_join(node) and _is_a_text_join(part))
+    ]
+
+
+def _parenthesise_operands(call: exp.Expr, dialect: str) -> None:
+    """Keep each operand of each operator inside a ``CONCAT`` one operand in its text, also deeper,
+    as in ``CONCAT(a, LOWER(CONCAT(b, i % 3)))``. A text join in a text join is one chain and keeps
+    its text."""
+    for node in list(call.walk()):
+        for part in _operands(node, dialect):
+            if not _is_written_as_one_operand(part, dialect):
+                _parenthesise(part)
 
 
 def _parenthesise_concats(tree: exp.Expr, dialect: str) -> None:
@@ -370,9 +403,10 @@ def _parenthesise_concats(tree: exp.Expr, dialect: str) -> None:
     for two whole numbers and would refuse ``s || (i || j)``. The path of a JSON extraction on
     PostgreSQL gets none either: sqlglot writes an operator there that reads a key and not a path.
 
-    The arguments of a call that gets parentheses get their own where they need them. With
+    Inside a call that gets parentheses, what an engine could take apart gets its own. With
     parentheses around the call alone, SQLite reads the path ``('$[' || i % 3 || ']')`` as a number
-    and takes another element, where the text without any is an error."""
+    and takes another element, where the text without any is an error. So does the sign before an
+    extraction on SQLite, which would fall on the document: ``-js ->> ('$.' || k)`` is NULL."""
     for call in list(tree.find_all(exp.Concat)):
         parent = call.parent
         # CONCAT_WS is a subclass and is written as a CASE: it is one operand already. Two string
@@ -385,8 +419,10 @@ def _parenthesise_concats(tree: exp.Expr, dialect: str) -> None:
         if isinstance(parent, _JSON_PATHS) and dialect != "postgres":
             places = ("expression",)
         if call.arg_key in places or (dialect == "sqlite" and _follows_a_lambda_arrow(call)):
-            _parenthesise_arguments(call, dialect)
+            _parenthesise_operands(call, dialect)
             _parenthesise(call)
+            if isinstance(parent, _JSON_PATHS) and isinstance(parent.parent, _SIGNS):
+                _parenthesise(parent)
 
 
 def _replace_every_match(tree: exp.Expr) -> None:

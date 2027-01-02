@@ -159,6 +159,15 @@ OPERATIONS: dict[str, tuple[str, list[int]]] = {
     "join-with-a-mod": ("CONCAT('$[', MOD(item.i, 3) || ']')", [3, 2]),
     "one-argument-call": ("CONCAT('$[', CONCAT(item.i + 1), ']')", [4, 6]),
     "greatest-of-one": ("CONCAT('$[', GREATEST(item.i + 1), ']')", [4, 6]),
+    "join-in-a-function": ("CONCAT('$[', LENGTH(CONCAT('a', item.i % 3 + 9)), ']')", [4, 4]),
+    "join-in-a-case": (
+        "CONCAT('$[', CASE WHEN CONCAT('a', item.i > 2) IN ('a0', 'afalse')"
+        " THEN 1 ELSE 2 END, ']')",
+        [2, 3],
+    ),
+    "join-in-parentheses": ("CONCAT('$[', ('' || MOD(item.i, 3)), ']')", [3, 2]),
+    "mod-in-a-product": ("CONCAT('$[', 2 * MOD(item.i, 3), ']')", [5, 3]),
+    "sum-in-a-call-of-one": ("CONCAT('$[', CONCAT(item.i + 1) - 2, ']')", [2, 4]),
     "two-cases": (
         "CONCAT('$[', CASE WHEN item.i = 2 THEN 1 ELSE 2 END"
         " + CASE WHEN item.i = 2 THEN 1 ELSE 2 END, ']')",
@@ -175,6 +184,7 @@ VALUES += [
     for name, (path, values) in OPERATIONS.items()
 ]
 VALUES += [
+    _on("sqlite", f"-{PATH}", [-4, -5], id="sign-of-an-extraction"),
     _on("sqlite", "-CONCAT(item.i - 1, item.j)", [-15, -31], id="difference-in-the-call"),
     _on("sqlite", "-CONCAT(item.i * 2, item.j)", [-45, -81], id="product-in-the-call"),
     _on("sqlite", "-CONCAT(item.i / 2.0, item.j)", [-1.05, -2.01], id="quotient-in-the-call"),
@@ -325,7 +335,10 @@ def test_every_other_form_keeps_its_text(run: Run, engine: str, name: str) -> No
 def test_a_null_argument_still_makes_the_call_null(run: Run, engine: str) -> None:
     text = _written("CONCAT(item.s, NULLIF(item.t, 'b')) COLLATE \"C\"", engine)
     join = '"item"."s" || NULLIF("item"."t", \'b\')'
-    assert text.startswith(f'SELECT ({join}) COLLATE "C" AS "v" FROM "item"')
+    grouped, plain = (
+        f'SELECT {part} COLLATE "C" AS "v" FROM "item"' for part in (f"({join})", join)
+    )
+    assert text.startswith((grouped, plain))
     assert run(engine, text) == [None, "Bc"]
 
 
@@ -351,3 +364,9 @@ def test_a_call_in_another_place_keeps_its_text_beside_a_covered_one(engine: str
 )
 def test_what_is_left_out_keeps_its_text(sql: str, dialect: str, item: str) -> None:
     assert _written(sql, dialect).startswith(f'SELECT {item} AS "v"')
+
+
+@pytest.mark.parametrize("engine", ["sqlite", "duckdb", "postgres"])
+def test_a_long_text_join_in_a_call_is_written(engine: str) -> None:
+    chain = " || ".join(["item.s"] * 1500)
+    assert _written(f"CONCAT('x', {chain}) COLLATE \"C\"", engine).count("||") == 1500

@@ -3,17 +3,17 @@
   - an operand of `+`, `-`, `*`, `/`, `%`, `DIV` or `MOD`, and the right operand of `&`, `|`, `<<`, `>>` or `^`. DuckDB and PostgreSQL gave a wrong value, but not each of them for each operator: on PostgreSQL `DIV` was right, and so was the left side of `/` where sqlglot writes a cast around it, as in `CONCAT(a, b) / 2`; on DuckDB `^` was right. SQLite binds `||` tighter than these;
   - under the sign `-` or `~`: wrong on all three;
   - before an index, a slice or `COLLATE`, and as the zone of `AT TIME ZONE`: DuckDB and PostgreSQL took only the argument next to it. That gave a wrong value or an error, or by luck the right value;
-  - the path of a JSON extraction with one path. SQLite refused the query, or read the first part of the path only and joined the rest to the result, for `JSON_EXTRACT`, `JSON_EXTRACT_SCALAR`, `JSON_EXTRACT_PATH_TEXT`, `->` and `->>`. DuckDB did so for `JSON_EXTRACT_SCALAR`, `JSON_EXTRACT_PATH_TEXT` and `->>`. Inside a function sqlglot reads `js -> CONCAT(...)` with a bare column name as a lambda. There the call has parentheses on SQLite only, and DuckDB was right without them. SQLite is as before where something else than the call is written right after that arrow, such as the `NOT` of `NOT IN` or `IS NOT NULL`, a `CAST` for `/` or a `LOWER` for `ILIKE`.
+  - the path of a JSON extraction, or the first one where there are several. SQLite refused the query, or read the first part of the path only and joined the rest to the result, for `JSON_EXTRACT`, `JSON_EXTRACT_SCALAR`, `JSON_EXTRACT_PATH_TEXT`, `->` and `->>`. DuckDB did so for `JSON_EXTRACT_SCALAR`, `JSON_EXTRACT_PATH_TEXT` and `->>`. Inside a function sqlglot reads `js -> CONCAT(...)` with a bare column name as a lambda. There the call as a path has parentheses on SQLite only, and DuckDB was right without them. SQLite is as before where something else than the call is written right after that arrow, such as the `NOT` of `NOT IN` or `IS NOT NULL`, a `CAST` for `/` or a `LOWER` for `ILIKE`.
 
-  In a call that gets parentheses, an argument that the engine could take apart gets its own, such as `i + 1`, `i > 2` or `MOD(i, 3)`, which is written `i % 3`. So the path `CONCAT('$[', MOD(i, 3), ']')` names the element that it says.
+  Inside a call that gets parentheses, each operand that the engine could take apart gets its own, such as `i + 1`, `i > 2` or `MOD(i, 3)`, which is written `i % 3`. So SQLite takes the element that the path `CONCAT('$[', MOD(i, 3), ']')` names, and no other. On SQLite a JSON extraction with such a path has parentheses after a sign too, as in `-JSON_EXTRACT_SCALAR(js, CONCAT('$.', k))`.
 
   What changes for a model that exists: nothing, unless an expression of a layer, a reference or the SQL of a consumer holds such a call. With one, each engine now has the value of the call as one operand, except as said below, so an item of an accepted run can change its outcome. That can be an error too: DuckDB and PostgreSQL have no `*` for a text and a number. Write the reading that is meant, for example `item.s || (item.i * 2)`. A script that `fact equivalence script` wrote before, and the answers that `factmodel.bench` kept, hold the old text until they are written again.
 
   What stays as it was:
 
-  - a `CONCAT` that is an operand of `||` or an argument of another `CONCAT` (but not right after the arrow of such a lambda on SQLite), since PostgreSQL refuses `s || (i || j)` for two whole numbers;
-  - the arguments of a `CONCAT` that gets no parentheses;
-  - a `CONCAT` as the left operand of `&`, `|`, `<<`, `>>` or `^`, or before a `.field` (with the same exception), and one before `AT TIME ZONE`;
+  - a `CONCAT` that is an operand of `||` or an argument of another `CONCAT` (but an operand of `||` right after the arrow of such a lambda on SQLite has parentheses), since PostgreSQL refuses `s || (i || j)` for two whole numbers;
+  - the arguments of a `CONCAT` that gets no parentheses and stands in no call that does;
+  - a `CONCAT` as the left operand of `&`, `|`, `<<`, `>>` or `^`, before a `.field` or before `AT TIME ZONE`, except the first two right after such an arrow on SQLite;
   - a `CONCAT` as the path of a JSON extraction on PostgreSQL, as a second or later path of `JSON_EXTRACT`, or in `GET_EXTRACT` or a JSONB function;
   - a `CONCAT` as an argument of another function that an engine writes as an operator, such as `DATE_ADD` or `SAFE_DIVIDE`;
   - a `CONCAT` of one argument, two string literals side by side (`'a' 'b'`), and every dialect but these three.

@@ -301,6 +301,10 @@ IN_FOUR_PARTS = {
         f"{FOUR}.valid_to IS NULL AND sk * 2 > 1 AND state IN ('MA', 'TX') AND sk IN ({FOUR}.sk)",
         "valid_to IS NULL AND sk * 2 > 1 AND state IN ('MA', 'TX') AND sk IN (sk)",
     ),
+    "a list after IN in a function": (
+        f"{FOUR}.valid_to IS NULL AND POSITION('a' IN ({FOUR}.state)) > 0",
+        f"{RULE} AND POSITION('a' IN (state)) > 0",
+    ),
     "after the type of a CONVERT": (
         f"{FOUR}.valid_to IS NULL AND CONVERT(INT, {FOUR}.sk) = 1",
         f"{RULE} AND CONVERT(INT, sk) = 1",
@@ -390,11 +394,13 @@ def test_a_rule_with_four_parts_beside_another_form_stays_unverified(
         *("EXISTS (VALUES (1))", "EXISTS ((VALUES (1)))", "state = ANY (VALUES ('MA'))"),
         *("state.value('/x') = 1", "person.meta.value('/x') = 1", "visit.meta.exist('/x') = 1"),
         *("oth.lake.dwh.dim_person.meta.value('/x') = 1", f"{FOUR}.state.value('/x') = 1"),
+        *(f"{FOUR}.meta.value('/x') = 1", f"@{FOUR}.sk = 1", f"{FOUR}.$x = 1"),
         *("(state).value('/x') = 1", "state.x.value('/x') = 1"),
         *("state = (VALUES ('MA'))", "state IN (SELECT 'MA')", "EXISTS (FROM visit)"),
         *("person_id IN visit", "person_id IN main.visit", "person_id IN 'visit'"),
         *("sk IN pragma_user_version()", "state IN dbo.f(1)", "state = ANY (TABLE visit)"),
         *("person_id IN [visit]", "sk NOT IN @visit", "(DESCRIBE visit) = 1"),
+        "POSITION('a' IN (state)) > 0 AND person_id IN 'visit'",
         f"dbo.f({FOUR}.state).value('/x') = 1",
     ],
 )

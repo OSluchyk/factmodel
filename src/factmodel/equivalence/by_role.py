@@ -19,12 +19,13 @@ may be on a field of its rule, and for one whose rows a join picks whether the q
 in some form (D-068).
 """
 
+import re
 from collections.abc import Callable, Iterable, Iterator
 from itertools import count, pairwise
 from typing import Protocol
 
 import sqlglot
-from sqlglot import Token, TokenType, exp
+from sqlglot import TokenType, exp
 from sqlglot.optimizer.scope import Scope
 
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
@@ -32,8 +33,9 @@ from factmodel.model.types import Layer, LayerEntity
 
 SAID = "factmodel_said"  # on a table that ``bind`` renamed: what the query names it
 FOUR_PARTS = 4  # the most names the parser keeps in a column
-# what may stand after a point and is no name
-NO_NAMES = (TokenType.STAR, TokenType.STRING, TokenType.NUMBER)
+A_NAME = re.compile(r'"(?:[^"]|"")+"|[^\W\d][\w$#@]*')  # in the text of a rule
+# before a name these make it another one: the end of a path, or a variable
+NOT_BEFORE = (TokenType.DOT, TokenType.PARAMETER, TokenType.COLON)
 IN_A_RULE = "factmodel_rule"  # on a table that stands in the current-row rule of an entity
 ROW = "row_of_the_role"  # stands for the table a rule is about, in the text of a condition
 # a column under one of these can decide which rows a query reads or what it makes of them
@@ -285,19 +287,17 @@ def without_table(rule: str, table: list[str], known: set[str]) -> str:
     fields and tables of the model. A field is put in quotes, so that one named like a word of SQL
     stays a field."""
     try:
-        tokens = sqlglot.tokenize(rule)
-        bare = _without_name(rule, tokens, table)
-        tree = sqlglot.parse_one(bare)
+        bare = _without_name(rule, table)
+        tree, tokens = sqlglot.parse_one(bare), sqlglot.tokenize(bare)
     except Exception:  # as for a reference: whatever the parser fails with
         return rule
-    lists = sum(
-        token.token_type == TokenType.IN and after.token_type == TokenType.L_PAREN
-        for token, after in pairwise(tokens)
-    )
     if (
         tree.find(exp.Star, exp.Columns, exp.Query, exp.Values, exp.Table)
         # without brackets SQLite reads a table after IN
-        or lists != len(list(tree.find_all(exp.In)))
+        or any(
+            word.token_type == TokenType.IN and after.token_type != TokenType.L_PAREN
+            for word, after in pairwise(tokens)
+        )
         # TABLE visit in brackets is a query, and the parser reads a name with an alias
         or any(isinstance(brackets.this, exp.Alias) for brackets in tree.find_all(exp.Paren))
         or any(column.table for column in tree.find_all(exp.Column))
@@ -307,10 +307,11 @@ def without_table(rule: str, table: list[str], known: set[str]) -> str:
     return bare
 
 
-def _without_name(rule: str, tokens: list[Token], table: list[str]) -> str:
+def _without_name(rule: str, table: list[str]) -> str:
     """The text with ``valid_to`` for each ``srv.lake.dwh.person.valid_to``: nine tokens, which
-    are names and the points between them. A point before or after makes it another name, and a
-    bracket after it a function."""
+    are names and the points between them. A point after them makes it a path, and a bracket a
+    function."""
+    tokens = sqlglot.tokenize(rule)
     kinds = [None, *(token.token_type for token in tokens), None]  # with what stands around them
     size = 2 * FOUR_PARTS + 1
     for at in reversed(range(len(tokens) - size + 1)):
@@ -319,9 +320,9 @@ def _without_name(rule: str, tokens: list[Token], table: list[str]) -> str:
         if (
             [token.text.lower() for token in name[::2]] == table
             and all(token.token_type == TokenType.DOT for token in name[1::2])
-            and before != TokenType.DOT
+            and before not in NOT_BEFORE
             and after not in (TokenType.DOT, TokenType.L_PAREN)  # a path, a function
-            and field.token_type not in NO_NAMES
+            and A_NAME.fullmatch(rule[field.start : field.end + 1])
         ):
             quoted = exp.to_identifier(field.text, quoted=True).sql()
             rule = rule[: name[0].start] + quoted + rule[field.end + 1 :]

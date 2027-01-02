@@ -18,6 +18,9 @@ from typing import Any
 
 import sqlglot
 from sqlglot import TokenType, exp
+from sqlglot.dialects.dialect import Dialect
+from sqlglot.dialects.duckdb import DuckDB
+from sqlglot.dialects.postgres import Postgres
 
 from factmodel import vocabulary
 from factmodel.core.drafts import slug
@@ -216,6 +219,9 @@ def _doc(
     if kind in vocabulary.load()["volatile_probe_kind"]:
         doc["volatile"] = True  # re-run by a maintenance pack (fact probe generate --set volatile)
     doc["dialect"] = dialect
+    # the neutral text of a join; a current-row rule is in the dialect of its source
+    if kind in ("join_match", "fan_out") and (_is(dialect, Postgres) or _is(dialect, DuckDB)):
+        query = _group_pattern_matches(query, dialect)
     doc["sql"] = sql_of(query, dialect, identify=True)
     if nested:
         others = [d for d in known_dialects() if d not in nested_dialects()]
@@ -735,7 +741,127 @@ def render(probe: Probe, dialect: str) -> str | None:
     if dialect in (probe.unsupported_on_dialect or []):
         return None
     tree = sqlglot.parse_one(probe.sql, read=probe.dialect)
+    # the tree of a DuckDB text has the order in which DuckDB reads it; that of PostgreSQL has not:
+    # sqlglot reads ``x ~ a || b`` as the function with a joined pattern, and PostgreSQL does not
+    if _is(dialect, Postgres) and _is(probe.dialect, DuckDB):
+        tree = _group_pattern_matches(tree, dialect)
     return sql_of(tree, dialect, identify=True)
+
+
+def _is(dialect: str, kind: type[Dialect]) -> bool:
+    """Whether the dialect is this one, not one that sqlglot makes from it (Redshift)."""
+    return type(Dialect.get_or_raise(dialect)) is kind
+
+
+def _group_pattern_matches(query: exp.Expr, dialect: str) -> exp.Expr:
+    """A copy of the query with the parentheses that keep its reading where a two-argument
+    ``REGEXP_LIKE`` has a text join as its pattern, or is a later operand of one.
+
+    PostgreSQL gets the call as ``x ~ p``, and it gives ``~`` and ``||`` one rank and reads them
+    from the left: ``x ~ a || b`` is ``(x ~ a) || b``, and ``a || x ~ p`` is ``(a || x) ~ p``. So
+    its text gets parentheses around each text join and each such call in these forms, needed or
+    not: then the order of the operators decides nothing, and sqlglot reads the text back right.
+
+    The text for DuckDB, which gets a function, has them only around a text join that is a later
+    operand of another one: ``'x' || CONCAT(a, b)`` would be ``'x' || a || b``, and PostgreSQL joins
+    two numbers only there. A query with none of these forms, or with the parentheses they need, is
+    written as it was, so the fingerprint of its probe stays."""
+    query = query.copy()
+    calls = [c for c in query.find_all(exp.RegexpLike) if c.args.get("flag") is None]
+    grouped: dict[int, exp.Expr] = {}
+    for call in calls:
+        if not (_has_joined_pattern(call) or _is_behind_a_join(call)):
+            continue
+        form = list(_whole_form(call).walk())
+        texts = [n for n in form if _is_text_join(n)]
+        parts = [n for n in texts if _is_later_operand(n)]
+        if _is(dialect, Postgres):
+            held = [n for n in form if any(n is c for c in calls)]
+            if any(_needs_parentheses(n) for n in texts + held):
+                parts = texts + held
+        grouped |= {id(n): n for n in parts if not isinstance(n.parent, exp.Paren)}
+    for node in grouped.values():
+        paren = exp.Paren()
+        node.replace(paren)
+        paren.set("this", node)
+    return query
+
+
+def _is_text_join(node: exp.Expr | None) -> bool:
+    """Whether the node is written as ``a || b``. A ``CONCAT`` that takes a NULL as an empty text
+    (``coalesce``) stays a function, as ``CONCAT_WS`` does (a subclass of ``Concat``), and one of a
+    single argument is no join."""
+    if type(node) is exp.Concat:
+        return len(node.expressions) > 1 and not node.args.get("coalesce")
+    return isinstance(node, exp.DPipe)
+
+
+def _is_first(node: exp.Expr) -> bool:
+    return node.parent is not None and next(node.parent.iter_expressions()) is node
+
+
+def _is_alone(node: exp.Expr | None) -> bool:
+    """Whether the node is a ``CONCAT`` of one argument, which is written as that argument."""
+    return type(node) is exp.Concat and len(node.expressions) == 1 and not node.args.get("coalesce")
+
+
+def _outer(node: exp.Expr, collate: bool = True) -> exp.Expr:
+    """The node with the ``CONCAT`` of one argument and the ``COLLATE`` (if ``collate``) that are
+    written around it with no parentheses."""
+    while _is_alone(node.parent) or (
+        collate and isinstance(node.parent, exp.Collate) and _is_first(node)
+    ):
+        assert node.parent is not None
+        node = node.parent
+    return node
+
+
+def _is_later_operand(join: exp.Expr) -> bool:
+    """Whether the text join is an operand of another one, but not the first."""
+    outer = _outer(join)
+    return _is_text_join(outer.parent) and not _is_first(outer)
+
+
+def _needs_parentheses(node: exp.Expr) -> bool:
+    """Whether PostgreSQL, or sqlglot when it reads the text back, takes the text join or the call
+    apart: a later operand of ``||`` or ``~``, the first operand of ``||`` if it is a call, and a
+    text join under ``COLLATE``, which binds tighter."""
+    outer = _outer(node)
+    if _is_text_join(outer.parent) and isinstance(node, exp.RegexpLike):
+        return True
+    if _is_text_join(node) and isinstance(_outer(node, collate=False).parent, exp.Collate):
+        return True
+    beside = _is_text_join(outer.parent) or isinstance(outer.parent, exp.RegexpLike)
+    return beside and not _is_first(outer)
+
+
+def _has_joined_pattern(call: exp.Expr) -> bool:
+    pattern = call.expression
+    while isinstance(pattern, exp.Collate | exp.Paren):
+        pattern = pattern.this
+    return _is_text_join(pattern)
+
+
+def _is_behind_a_join(call: exp.Expr) -> bool:
+    """Whether the call is a later operand of a text join, or begins such an operand, as in
+    ``'x' || CONCAT(REGEXP_LIKE(s, p), 'y')``. Parentheses do not change what it is."""
+    node = call
+    while isinstance(node.parent, exp.Collate | exp.Paren) or _is_text_join(node.parent):
+        if not _is_first(node):
+            return _is_text_join(node.parent)
+        assert node.parent is not None
+        node = node.parent
+    return False
+
+
+def _whole_form(call: exp.Expr) -> exp.Expr:
+    """The call, or the outermost text join or call of its query that holds it."""
+    form = node = call
+    while node.parent is not None and not isinstance(node.parent, exp.Query):
+        node = node.parent
+        if _is_text_join(node) or isinstance(node, exp.RegexpLike):
+            form = node
+    return form
 
 
 FINGERPRINT_PREFIX = "sha256:"

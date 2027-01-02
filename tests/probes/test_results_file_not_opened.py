@@ -53,13 +53,27 @@ def test_a_path_below_a_file(model: Path, tmp_path: Path) -> None:
     _refused(model, str(file / "x.jsonl"), "Not a directory")
 
 
-def test_a_file_that_the_user_may_not_read(
+def test_a_path_below_a_folder_that_the_user_may_not_enter(
     model: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    file = tmp_path / "r.jsonl"
-    file.write_bytes(b"{}\n")
-    deny(monkeypatch, file)
-    _refused(model, str(file), "Permission denied")
+    deny(monkeypatch, tmp_path / "closed")
+    _refused(model, str(tmp_path / "closed" / "x.jsonl"), "Permission denied")
+
+
+@pytest.mark.parametrize("kind", ["file", "folder"])
+def test_a_path_without_read_permission_is_a_wrong_argument(
+    model: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The path option refuses it before the command starts."""
+    given = tmp_path / "r.jsonl"
+    given.mkdir() if kind == "folder" else given.write_bytes(b"{}\n")
+    deny(monkeypatch, given)
+    before = _files(model)
+    done = runner.invoke(app, ["probe", "intake", "--root", str(model), str(given)])
+    assert (done.exit_code, done.stdout) == (2, "")
+    assert "Usage: " in done.stderr
+    assert "cannot be opened" not in done.stderr
+    assert _files(model) == before
 
 
 def test_the_file_is_named_by_the_path_as_given(
@@ -68,3 +82,4 @@ def test_the_file_is_named_by_the_path_as_given(
     monkeypatch.chdir(tmp_path)
     _refused(model, "none.jsonl", "No such file or directory")
     _refused(model, ".", "Is a directory")
+    _refused(model, "Traceback\nx.jsonl", "No such file or directory")

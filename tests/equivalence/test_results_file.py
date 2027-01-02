@@ -186,8 +186,30 @@ def test_a_path_below_a_file(root: Path) -> None:
     _not_opened(root, file / "x.jsonl", "x.jsonl", "Not a directory")
 
 
-def test_a_file_that_the_user_may_not_read(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    file = root.parent / "r.jsonl"
-    file.write_bytes(_stamp(root))
-    deny(monkeypatch, file)
-    _not_opened(root, file, "r.jsonl", "Permission denied")
+def test_a_path_below_a_folder_that_the_user_may_not_enter(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deny(monkeypatch, root.parent / "closed")
+    _not_opened(root, root.parent / "closed" / "x.jsonl", "x.jsonl", "Permission denied")
+
+
+def test_a_name_with_a_line_break_is_named_whole(root: Path) -> None:
+    name = "Traceback\nx.jsonl"
+    _not_opened(root, root.parent / name, name, "No such file or directory")
+
+
+@pytest.mark.parametrize("kind", ["file", "folder"])
+def test_a_path_without_read_permission_is_a_wrong_argument(
+    root: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The path option refuses it before the command starts."""
+    given = root.parent / "r.jsonl"
+    given.mkdir() if kind == "folder" else given.write_bytes(_stamp(root))
+    deny(monkeypatch, given)
+    before = _files(root)
+    args = ["equivalence", "run", "--layer", LAYER, "--results", str(given)]
+    done = runner.invoke(app, [*args, "--root", str(root), "--date", DAY])
+    assert (done.exit_code, done.stdout) == (2, "")
+    assert "Usage: " in done.stderr
+    assert "cannot be opened" not in done.stderr
+    assert _files(root) == before

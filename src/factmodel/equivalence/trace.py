@@ -33,12 +33,13 @@ from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from factmodel.core import derived, fan_out, roles
-from factmodel.equivalence import by_role, in_full
+from factmodel.equivalence import by_role, exists_list, in_full
 from factmodel.equivalence.by_role import spelled
+from factmodel.equivalence.comments import uncommented
 from factmodel.equivalence.unmet import Unfollowed, Walk, conjuncts, joined
 from factmodel.model import joins as join_text
 from factmodel.model.loader import Model
-from factmodel.model.types import Concept, Layer, LayerEntity, Measure
+from factmodel.model.types import Concept, Layer, LayerEntity, Measure, Relationship
 
 EVALUATED_FORMS = ("field", "predicate")
 CONCEPT_FORMS = ("field", "predicate", "distinct", "values_table")
@@ -1447,25 +1448,88 @@ def _roles_of(layer: Layer, entity: str) -> str:
     return f"{entity}: it is read under a name that is none of its roles: {named}"
 
 
+def _without_comments(layer: Layer, model: Model) -> tuple[Layer, Model]:
+    """The layer and the model with no comment in what the trace reads of them as SQL: the rules,
+    predicates and expressions of the layer, and the joins to one target. They are taken out
+    before anything reads these texts: the parser keeps a comment on a node, where it would count
+    in a comparison, reads one after the last ``;`` as a second statement, and does not read one
+    inside ``GROUP BY``."""
+
+    def link(rel: Relationship) -> Relationship:
+        join = rel.join
+        # the equality form is no SQL: it takes a name as it stands, also one with ``--`` in it
+        if not isinstance(join, str) or join_text.EQUALITY.match(join):
+            return rel
+        bare = uncommented(join)
+        if bare == join:
+            return rel
+        # SQL with the comment, so SQL without it: the space keeps the text out of the equality
+        # form, which would take a quoted name or a call such as ``pct(90)`` for a field. The
+        # ``;`` at its end goes: beside another one it would be a second statement
+        return rel.model_copy(update={"join": " " + re.sub(r"\s*;$", "", bare)})
+
+    entities = {
+        name: entity.model_copy(update={"relationships": [link(r) for r in entity.relationships]})
+        for name, entity in model.entities.items()
+    }
+    items = [
+        e.model_copy(update={"current_row_rule": uncommented(e.current_row_rule)})
+        if e.current_row_rule
+        else e
+        for e in layer.entities
+    ]
+    concepts = [
+        c.model_copy(update={"predicate": uncommented(c.predicate)}) if c.predicate else c
+        for c in layer.concepts or []
+    ]
+    measures = [
+        m.model_copy(update={"expression": uncommented(m.expression)}) for m in layer.measures or []
+    ]
+    update = {"entities": items, "concepts": concepts, "measures": measures}
+    return layer.model_copy(update=update), replace(model, entities=entities)
+
+
 def trace(sql: str, layer: Layer, model: Model) -> Trace:
     """What ``sql`` uses of ``layer``, each entity by the name the layer reads it by. SQL that
-    does not parse gives ``parsed=False``."""
-    found = _trace(sql, layer, model, ruled_roles(layer))
+    does not parse gives ``parsed=False``. A comment is no part of any text it reads. What it says
+    of a current-row rule or of a join that picks rows is said of the query without the plain
+    lists under its ``EXISTS``, which are no condition (``exists_list``)."""
+    layer, model = _without_comments(layer, model)
+    try:
+        tree = sqlglot.parse_one(uncommented(sql))
+    except Exception:  # SQL sqlglot cannot read; the error text may quote literals
+        tree = None
+    without = None if tree is None else exists_list.without_lists(tree, layer)
+    found = _trace(tree, layer, model, ruled_roles(layer))
+    if without is not None and (ruled_roles(layer) or picked_entities(layer)):
+        judged = _trace(without, layer, model, ruled_roles(layer))
+        found = replace(
+            found,
+            unpicked=judged.unpicked,
+            unverified=judged.unverified,
+            no_rule=judged.no_rule,
+            rule_unverified=judged.rule_unverified,
+        )
     if not (items := ruled_entities(layer)):
         return found
     # read apart, so that what the trace says of the use of the layer stays as it is
     named = by_role.named_by_id(layer, items)
     ruled = [e for e in named.entities if e.entity in {item.entity for item in items}]
-    seen = _trace(sql, named, model, ruled, by_id=True)
+    seen = _trace(without or tree, named, model, ruled, by_id=True)
     return replace(found, entity_no_rule=seen.no_rule, entity_rule_unverified=seen.rule_unverified)
 
 
 def _trace(
-    sql: str, layer: Layer, model: Model, ruled: list[LayerEntity], by_id: bool = False
+    parsed: exp.Expr | None,
+    layer: Layer,
+    model: Model,
+    ruled: list[LayerEntity],
+    by_id: bool = False,
 ) -> Trace:
-    """``trace`` with the items of the layer whose current-row rule is asked about. ``by_id`` says
-    that these have the id of their entity as a role, which the query does not know: a table that
-    may be another one is then not taken for theirs."""
+    """``trace`` of a parsed query, which is None when it does not parse, with the items of the
+    layer whose current-row rule is asked about. ``by_id`` says that these have the id of their
+    entity as a role, which the query does not know: a table that may be another one is then not
+    taken for theirs."""
     written, files = layer, model
     model, layer = roles.view(files, written)
     said = names = _Names.of(files, in_full=by_id)
@@ -1474,10 +1538,9 @@ def _trace(
         nothing, no_rule = _nothing_read(layer, model), _role_not_read(ruled)
         return Trace(parsed=False, unverified=nothing, rule_unverified=no_rule)
 
-    try:
-        tree = sqlglot.parse_one(sql)
-    except Exception:  # SQL sqlglot cannot read; the error text may quote literals
+    if parsed is None:
         return unread()
+    tree = parsed.copy()  # it is changed below, and the caller may ask about it again
     # the model is read case-insensitively, so quoting and case carry no meaning here
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())

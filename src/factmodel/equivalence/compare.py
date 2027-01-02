@@ -4,20 +4,149 @@ import math
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, ROUND_HALF_EVEN, Context, Decimal
+from string import ascii_lowercase, ascii_uppercase
 from typing import Any
 
 import sqlglot
 from sqlglot import exp
 
+from factmodel.equivalence.by_role import cte_of
+from factmodel.equivalence.comments import uncommented
+
+
+def _means_a_cte(table: exp.Table) -> bool | None:
+    """Whether the name of a table is a CTE of the query (``cte_of``), in a query with no second CTE
+    of that name (``_two_ctes``). In the body of the CTE itself it is that CTE in the right part of
+    a ``UNION`` that recurses. The answer is None where it is not decided: at another place of a
+    body that recurses, in a chain that engines read in another order (``_ends_a_union``), and in
+    the ``SEARCH`` or ``CYCLE`` words after a CTE, which are no part of a query."""
+    if table.find_ancestor(exp.RecursiveWithSearch):
+        return None
+    found = cte_of(table)
+    if found is None:
+        return False
+    if not _stands_in(table, found):
+        return True
+    body = found.this.unnest()
+    if _is_plain_union(body):
+        return True if _stands_in(table, body.expression) else None
+    return None if _ends_a_union(body) else False
+
+
+def _is_plain_union(body: exp.Expr) -> bool:
+    """A ``UNION``, with or without ``ALL``. DuckDB does not recurse through ``UNION BY NAME``."""
+    words = ("by_name", "side", "kind")
+    return isinstance(body, exp.Union) and not any(body.args.get(word) for word in words)
+
+
+def _ends_a_union(body: exp.Expr) -> bool:
+    """Whether an ``INTERSECT`` ends a chain with a ``UNION``, as in ``a UNION b INTERSECT c``.
+    SQLite reads a chain from left to right, as the tree has it. PostgreSQL and DuckDB read the
+    ``INTERSECT`` first, so there the last operator of the body is another one."""
+    if not isinstance(body, exp.Intersect):
+        return False
+    left = body.this
+    while isinstance(left, exp.SetOperation):
+        if isinstance(left, exp.Union):
+            return True
+        left = left.this
+    return False
+
+
+def _stands_in(node: exp.Expr, part: exp.Expr) -> bool:
+    above = node.parent
+    while above is not None and above is not part:
+        above = above.parent
+    return above is part
+
+
+def _two_ctes(tree: exp.Expr, tables: Mapping[str, str]) -> bool:
+    """Whether two CTEs of the query have the name of one entity. Engines do not agree in
+    every such query which of them a name means."""
+    named = [cte.alias for cte in tree.find_all(exp.CTE) if cte.alias in tables]
+    return len(set(named)) < len(named)
+
+
+def _near_ctes(tree: exp.Expr, tables: Mapping[str, str], read: set[str]) -> bool:
+    """Whether an engine can take a CTE for the table of an entity where ``cte_of`` does not: the
+    name of the CTE is not the entity id and differs only by case, or not at all, from a physical
+    name of one part. ``read`` holds the ids that the query names."""
+    ctes = {cte.alias for cte in tree.find_all(exp.CTE)}
+    return any(
+        name != entity and "." not in tables[entity] and name.lower() == tables[entity].lower()
+        for entity in read
+        for name in ctes
+    )
+
+
+_LOWER = str.maketrans(ascii_uppercase, ascii_lowercase)
+
+
+def _is_a_name(node: exp.Identifier) -> bool:
+    """The tree also holds the quoted name of a function or a parameter as an identifier. Those
+    do not count."""
+    return not isinstance(node.parent, exp.Anonymous | exp.Parameter)
+
+
+def _two_cases(tree: exp.Expr) -> bool:
+    """Whether two names of the query differ only by the case of the letters A to Z. The run writes
+    each name in quotes, so PostgreSQL reads two names there, and SQLite and DuckDB one."""
+    names = {name.this for name in tree.find_all(exp.Identifier) if _is_a_name(name)}
+    return len({name.translate(_LOWER) for name in names}) < len(names)
+
+
+def _unnamed_column(cte: exp.CTE) -> bool:
+    """Whether a CTE has a column list, or its first select has an item with no alias that is no
+    column and no star. Engines give such an item different names."""
+    if cte.args["alias"].args.get("columns"):
+        return True
+    first = cte.this.unnest()
+    while isinstance(first, exp.SetOperation):
+        first = first.this.unnest()
+    return isinstance(first, exp.Select) and any(
+        not isinstance(item, exp.Alias | exp.Aliases | exp.Column | exp.Star)
+        for item in first.expressions
+    )
+
+
+def _columns_depend(tree: exp.Expr, tables: Mapping[str, str]) -> bool:
+    """Whether the text shows that engines can read another column by a name of the query: a name
+    in two cases, a ``NATURAL JOIN``, or a CTE named like an entity with ``_unnamed_column``."""
+    return (
+        _two_cases(tree)
+        or any(join.method == "NATURAL" for join in tree.find_all(exp.Join))
+        or any(cte.alias in tables and _unnamed_column(cte) for cte in tree.find_all(exp.CTE))
+    )
+
+
+_WRITES = (exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Into)
+
 
 def bind(sql: str, tables: Mapping[str, str]) -> exp.Expr:
-    """Parse neutral SQL and replace each table named by an entity id with its physical name."""
-    tree = sqlglot.parse_one(sql)
-    for table in tree.find_all(exp.Table):
-        entity = table.name
-        physical = tables.get(entity)
-        if physical is None or table.args.get("db") is not None:
+    """Parse neutral SQL, without its comments, and replace each table named by an entity id with
+    its physical name. A name that the query gives to a CTE stays as it is written where it means
+    that CTE. Each one is replaced in a statement that holds one of ``_WRITES``, and in a query with
+    a name that is not decided (``_means_a_cte``, ``_two_ctes``, ``_near_ctes``,
+    ``_columns_depend``)."""
+    tree = sqlglot.parse_one(uncommented(sql))
+    named = [
+        table
+        for table in tree.find_all(exp.Table)
+        if table.name in tables and table.args.get("db") is None
+    ]
+    of_ctes = [_means_a_cte(table) for table in named]
+    whole = (
+        None in of_ctes
+        or _two_ctes(tree, tables)
+        or _near_ctes(tree, tables, {table.name for table in named})
+        or _columns_depend(tree, tables)
+        or tree.find(*_WRITES) is not None
+    )
+    for table, of_a_cte in zip(named, of_ctes, strict=True):
+        if of_a_cte and not whole:
             continue
+        entity = table.name
+        physical = tables[entity]
         parts = physical.split(".")
         table.set("this", exp.to_identifier(parts[-1]))
         if len(parts) > 1:
@@ -113,10 +242,73 @@ def _cast_divided_to_real(tree: exp.Expr) -> None:
                 side.set("to", exp.DataType.build("double"))
 
 
+def _parenthesise(node: exp.Expr) -> None:
+    """Put parentheses around a node inside a tree, unless it has them. The node itself moves and
+    not a copy, so what a caller has found inside it is still in the tree."""
+    if node.parent is None or isinstance(node, exp.Paren) or isinstance(node.parent, exp.Paren):
+        return
+    paren = exp.Paren()
+    node.replace(paren)
+    paren.set("this", node)
+
+
+def _parenthesise_matches(tree: exp.Expr) -> None:
+    """For SQLite, keep a ``REGEXP_LIKE`` and each of its arguments one operand.
+
+    sqlglot writes the call as ``x REGEXP p``. SQLite gives REGEXP the rank of ``=``, read from the
+    left, and binds ``||``, arithmetic and ``<`` tighter. What sqlglot writes around the call or in
+    an argument is not looked at: some functions, such as ``CONCAT`` and ``GREATEST``, become an
+    operator or their one argument there. An ESCAPE belongs to its operator and stays with the call.
+    A NOT right before the call gets parentheses too: ``x NOT RLIKE p`` is one operand, and sqlglot
+    writes it as ``NOT x REGEXP p``. A call that is the first argument of another needs none: SQLite
+    reads such a chain as the tree is, and a long one with parentheses is too deep for sqlglot."""
+    for call in list(tree.find_all(exp.RegexpLike)):
+        for argument in (call.this, call.expression):
+            if not isinstance(argument, exp.Column | exp.Literal | exp.RegexpLike):
+                _parenthesise(argument)
+        if isinstance(call.parent, exp.RegexpLike) and call.arg_key == "this":
+            continue
+        operand = call.parent if isinstance(call.parent, exp.Escape) else call
+        _parenthesise(operand)
+        outer = operand.parent.parent if operand.parent else None
+        if isinstance(outer, exp.Not):
+            _parenthesise(outer)
+
+
+def _replace_every_match(tree: exp.Expr) -> None:
+    """For PostgreSQL, write the occurrence 0 in a ``REGEXP_REPLACE`` that has only a position.
+
+    In a layer such a call replaces every match from the position on. sqlglot writes that as the
+    flag ``g`` right after the position, where PostgreSQL reads the number of the match."""
+    for call in tree.find_all(exp.RegexpReplace):
+        if call.args.get("position") and not call.args.get("occurrence"):
+            call.set("occurrence", exp.Literal.number(0))
+
+
+def _parenthesise_search_values(tree: exp.Expr) -> None:
+    """Keep each search value of a ``DECODE`` one operand.
+
+    For most engines sqlglot writes ``DECODE(x, s, a, b)`` as a ``CASE`` with the condition ``x = s
+    OR (x IS NULL AND s IS NULL)``, shorter for a literal or NULL. Without parentheses SQLite reads
+    ``x = y IN (5)`` as ``(x = y) IN (5)``, and every engine reads ``NOT y IS NULL`` as ``NOT (y IS
+    NULL)``. Which call becomes an operator depends on the dialect, so every search value gets them
+    but a column, a literal, NULL, a truth value and one that is written with its own. The last of
+    an even number of arguments is the default and no search value."""
+    alone = exp.Column | exp.Literal | exp.Null | exp.Boolean | exp.Subquery | exp.Tuple
+    for call in list(tree.find_all(exp.DecodeCase)):
+        for search in call.expressions[1:-1:2]:
+            if not isinstance(search, alone):
+                _parenthesise(search)
+
+
 def render(tree: exp.Expr, dialect: str) -> str:
+    tree = tree.copy()
+    _parenthesise_search_values(tree)
     if dialect == "sqlite":
-        tree = tree.copy()
         _cast_divided_to_real(tree)
+        _parenthesise_matches(tree)
+    elif dialect == "postgres":
+        _replace_every_match(tree)
     return tree.sql(dialect=dialect, identify=True)
 
 
@@ -129,8 +321,8 @@ def _sorted_conjuncts(node: exp.Expr) -> exp.Expr:
 
 def normalise(sql: str) -> str:
     """The predicate-level form of a query: lower-case identifiers, no quoting, conjunctions
-    sorted, literals kept. Two queries with the same form ask the same thing."""
-    tree = sqlglot.parse_one(sql)
+    sorted, literals kept, no comment. Two queries with the same form ask the same thing."""
+    tree = sqlglot.parse_one(uncommented(sql))
     for ident in tree.find_all(exp.Identifier):
         ident.set("this", ident.name.lower())
         ident.set("quoted", False)

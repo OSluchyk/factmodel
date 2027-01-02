@@ -140,9 +140,10 @@ def build_model(tmp_path: Path) -> Path:
 
 
 def deny(monkeypatch: pytest.MonkeyPatch, denied: Path) -> None:
-    """Make one file answer as to a user who may not read it: to ``os.access``, which a path
-    option asks before the command starts, and to the reads of ``Path``. ``chmod`` does not do
-    it for root, who opens every file."""
+    """Make a file or a folder answer as to a user without any permission for it: to
+    ``os.access``, which a path option asks before the command starts, and to the reads of
+    ``Path``, also for a path below it. ``chmod`` does not do it for root, who opens every
+    file."""
     access = os.access
 
     def may(path: Any, mode: int, **kwargs: Any) -> bool:
@@ -151,7 +152,7 @@ def deny(monkeypatch: pytest.MonkeyPatch, denied: Path) -> None:
 
     def refusing(read: Callable[..., Any]) -> Callable[..., Any]:
         def reads(path: Path, *args: Any, **kwargs: Any) -> Any:
-            if path == denied:
+            if path.is_relative_to(denied):
                 raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
             return read(path, *args, **kwargs)
 

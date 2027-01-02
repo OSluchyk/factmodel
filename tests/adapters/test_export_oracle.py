@@ -5,6 +5,7 @@ queries gave on one."""
 import csv
 import json
 import re
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -123,8 +124,112 @@ def test_the_header_says_what_the_queries_read(location: str | None) -> None:
     assert "a name written without quotes in upper case, and location must name" in header
     assert "has the columns status and validated: a key that is not both enabled and" in header
     assert "is enforced: false in the snapshot" in header
-    assert ("schema of the session" in header) is (location is None)
+    session = "the queries read the schema of the session, and location names another one."
+    assert (session in header) is ("schema of the session" in header) is (location is None)
     assert "catalog" not in header
+
+
+# --- the printed queries, run on a dictionary made by hand ---------------------------------
+
+# the views of the dictionary with the columns the queries name, and rows of the schema S
+DICTIONARY: dict[str, tuple[str, list[tuple[Any, ...]]]] = {
+    "all_tables": (
+        "owner, table_name, dropped, nested, secondary, iot_type",
+        [
+            ("S", "P", "NO", "NO", "N", None),
+            ("S", "C", "NO", "NO", "N", "IOT"),
+            ("S", "PARTITIONED", None, "NO", "N", None),
+            ("S", "EXT", "NO", "NO", "N", None),
+            ("S", "MV", "NO", "NO", "N", None),
+            ("S", "GONE", "YES", "NO", "N", None),
+            ("S", "STORAGE", "NO", "YES", "N", None),
+            ("S", "OF_AN_INDEX", "NO", "NO", "Y", None),
+            ("S", "OVERFLOW", "NO", "NO", "N", "IOT_OVERFLOW"),
+            ("S2", "P", "NO", "NO", "N", None),
+        ],
+    ),
+    "all_external_tables": ("owner, table_name", [("S", "EXT"), ("S2", "P")]),
+    "all_views": ("owner, view_name", [("S", "V"), ("S2", "V2")]),
+    "all_mviews": ("owner, mview_name", [("S", "MV"), ("S2", "C")]),
+    "all_tab_columns": (
+        "owner, table_name, column_name, column_id, nullable, data_type",
+        [
+            ("S", "P", "B", 2, "Y", "VARCHAR2"),
+            ("S", "P", "A", 1, "N", "NUMBER"),
+            ("S", "C", "X", 1, "Y", "NUMBER"),
+            ("S", "C", "Y", 2, "Y", "VARCHAR2"),
+            ("S2", "P", "OTHER", 1, "Y", "NUMBER"),
+        ],
+    ),
+    "all_constraints": (
+        "owner, table_name, constraint_name, constraint_type, status, validated, r_owner, "
+        "r_constraint_name",
+        [
+            ("S", "P", "PK_P", "P", "ENABLED", "VALIDATED", None, None),
+            ("S", "P", "UQ_P", "U", "DISABLED", "VALIDATED", None, None),
+            ("S", "P", "CK_P", "C", "ENABLED", "VALIDATED", None, None),
+            ("S", "C", "FK_C", "R", "ENABLED", "NOT VALIDATED", "S", "PK_P"),
+            ("S2", "P", "PK_P", "P", "ENABLED", "VALIDATED", None, None),
+        ],
+    ),
+    "all_cons_columns": (
+        "owner, constraint_name, table_name, column_name, position",
+        [
+            ("S", "PK_P", "P", "B", 2),
+            ("S", "PK_P", "P", "A", 1),
+            ("S", "UQ_P", "P", "B", 1),
+            ("S", "CK_P", "P", "A", None),
+            ("S", "FK_C", "C", "X", 1),
+            ("S", "FK_C", "C", "Y", 2),
+            ("S2", "PK_P", "P", "OTHER", 1),
+        ],
+    ),
+}
+
+
+@pytest.mark.parametrize("location", ["S", None])
+def test_the_queries_give_the_standard_columns(tmp_path: Path, location: str | None) -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.create_function("SYS_CONTEXT", 2, lambda *_: "S")
+    for name, (columns, values) in DICTIONARY.items():
+        conn.execute(f"CREATE TABLE {name} ({columns})")
+        marks = ", ".join("?" * len(values[0]))
+        conn.executemany(f"INSERT INTO {name} VALUES ({marks})", values)
+    found: dict[str, list[tuple[Any, ...]]] = {}
+    for view, query in _parts(_text(location))[1].items():
+        cursor = conn.execute(query)
+        assert [d[0] for d in cursor.description] == COLUMNS[view]
+        found[view] = cursor.fetchall()
+        _csv(tmp_path, view, COLUMNS[view], [list(row) for row in found[view]])
+    conn.close()
+    assert sorted(found["TABLES"]) == [
+        ("S", "C", "BASE TABLE"),
+        ("S", "EXT", "EXTERNAL"),
+        ("S", "MV", "MATERIALIZED VIEW"),
+        ("S", "P", "BASE TABLE"),
+        ("S", "PARTITIONED", "BASE TABLE"),
+        ("S", "V", "VIEW"),
+    ]
+    assert sorted(found["TABLE_CONSTRAINTS"]) == [
+        ("S", "C", "FK_C", "FOREIGN KEY", "ENABLED", "NOT VALIDATED"),
+        ("S", "P", "PK_P", "PRIMARY KEY", "ENABLED", "VALIDATED"),
+        ("S", "P", "UQ_P", "UNIQUE", "DISABLED", "VALIDATED"),
+    ]
+    assert sorted(found["KEY_COLUMN_USAGE"]) == [
+        ("S", "C", "FK_C", "X", 1, 1),
+        ("S", "C", "FK_C", "Y", 2, 2),
+        ("S", "P", "PK_P", "A", 1, None),
+        ("S", "P", "PK_P", "B", 2, None),
+        ("S", "P", "UQ_P", "B", 1, None),
+    ]
+    assert found["REFERENTIAL_CONSTRAINTS"] == [("S", "FK_C", "S", "PK_P")]
+    snap = _read(tmp_path)
+    (child,) = [o for o in snap.objects if o.name == "C"]
+    (key,) = child.constraints or []
+    assert key.references and (key.references.object, key.references.fields) == ("P", ["A", "B"])
+    assert _enforced(snap) == {"PK_P": True, "UQ_P": False, "FK_C": False}
+    (parent,) = [o for o in snap.objects if o.name == "P"]
+    assert [(f.name, f.nullable) for f in parent.fields] == [("A", False), ("B", True)]
 
 
 # --- the files the queries gave ----------------------------------------------------------
@@ -215,6 +320,7 @@ STATES: list[tuple[str, str, list[str], bool]] = [
     ("U_EMPTY", "UNIQUE", ["", ""], False),
     ("U_HALF", "UNIQUE", ["ENABLED", ""], False),
     ("U_OTHER", "UNIQUE", ["ENABLED", "MAYBE"], False),
+    ("U_DOTLESS", "UNIQUE", ["ENABLED", "val\u0131dated"], False),
     ("U_SHORT", "UNIQUE", ["ENABLED"], False),
     ("FK_T", "FOREIGN KEY", ["ENABLED", "NOT VALIDATED"], False),
 ]

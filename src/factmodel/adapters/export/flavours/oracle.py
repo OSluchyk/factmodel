@@ -3,7 +3,8 @@
 Oracle has no ``INFORMATION_SCHEMA``. The queries read its dictionary, the ``ALL_`` views, and give
 the files and the columns of the five standard views, so tables, columns and keys are read as for
 any engine. The dictionary names no catalog: only the last part of a location is asked for, and a
-source without a location gets the schema of the session.
+source without a location gets the schema of the session. A table that ``ALL_EXTERNAL_TABLES``
+lists is ``EXTERNAL``.
 
 ``TABLE_CONSTRAINTS`` also has ``status`` and ``validated``, as the dictionary has them. In a file
 with either column a key is ``enforced`` only when its row says ``ENABLED`` and ``VALIDATED``; a
@@ -39,11 +40,10 @@ EXPORT_NOTES = (
     "validated is enforced: false in the snapshot.",
 )
 SESSION_NOTES = (
-    "The source has no location: the queries read the schema of the session. Set location to read",
-    "another one.",
+    "No location: the queries read the schema of the session, and location names another one.",
 )
 # the columns of TABLE_CONSTRAINTS that hold the state of a key, and what a checked key has there
-CHECKED = {"status": "ENABLED", "validated": "VALIDATED"}
+CHECKED = {"status": "enabled", "validated": "validated"}
 
 
 def export_notes(source: Source) -> tuple[str, ...]:
@@ -65,7 +65,7 @@ def prepare(rows: Rows) -> Rows:
 
 def _unchecked(row: dict[str, Any]) -> bool:
     return any(
-        column in row and str(row[column]).strip().upper() != value
+        column in row and str(row[column]).strip().lower() != value
         for column, value in CHECKED.items()
     )
 
@@ -94,7 +94,7 @@ def export_queries(source: Source) -> dict[str, str]:
             "CASE WHEN EXISTS (SELECT 1 FROM all_external_tables e WHERE e.owner = t.owner "
             "AND e.table_name = t.table_name) THEN 'EXTERNAL' ELSE 'BASE TABLE' END AS table_type "
             f"FROM all_tables t WHERE t.owner = {owner} "
-            "AND t.dropped = 'NO' AND t.nested = 'NO' AND t.secondary = 'N' "
+            "AND (t.dropped IS NULL OR t.dropped = 'NO') AND t.nested = 'NO' AND t.secondary = 'N' "
             "AND (t.iot_type IS NULL OR t.iot_type = 'IOT') "
             "AND NOT EXISTS (SELECT 1 FROM all_mviews m WHERE m.owner = t.owner "
             "AND m.mview_name = t.table_name) "

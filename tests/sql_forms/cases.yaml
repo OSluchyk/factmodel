@@ -410,7 +410,7 @@
   kind: condition
   about: >-
     A join that quotes a name and has no spaces around its sign is an expression. It names the same
-    fields, so its probes stay. The Ossie export takes no join that is an expression.
+    fields, so its probes stay. The Ossie export keeps this one as text.
   model: chinook
   place: track.to-genre
   condition: 'track."GenreId"=genre.GenreId'

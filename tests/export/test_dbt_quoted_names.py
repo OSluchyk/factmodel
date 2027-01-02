@@ -59,6 +59,17 @@ def _reads(*fields: str) -> Edit:
     return edit
 
 
+def _in_role(data: dict[str, Any], role: str) -> None:
+    """The layer with the genre under the name of a role."""
+    (genre,) = [e for e in data["entities"] if e["entity"] == "genre"]
+    genre["role"] = role
+    data["joins"].remove("track.to-genre")
+    data["joins"].append({"join": "track.to-genre", "to": role})
+    for concept in data["concepts"]:
+        if concept.get("field") == "genre.Name":
+            concept["field"] = f"{role}.Name"
+
+
 def _export(model: Model) -> Export:
     return dbt.export(model, LAYERS["chinook"])
 
@@ -373,15 +384,8 @@ def test_the_end_of_a_join_reads_what_the_join_reads(
 
     def layer(data: dict[str, Any]) -> None:
         data["status"] = "draft"
-        if role is None:
-            return
-        (genre,) = [e for e in data["entities"] if e["entity"] == "genre"]
-        genre["role"] = role
-        data["joins"].remove("track.to-genre")
-        data["joins"].append({"join": "track.to-genre", "to": role})
-        for concept in data["concepts"]:
-            if concept.get("field") == "genre.Name":
-                concept["field"] = f"{role}.Name"
+        if role is not None:
+            _in_role(data, role)
 
     _copy(tmp_path, "chinook", track=track, layer=layer)
     result = _export(_engine(tmp_path / "chinook", "duckdb"))
@@ -394,6 +398,35 @@ def test_the_end_of_a_join_reads_what_the_join_reads(
             if exp.to_identifier(name, quoted=True).sql() not in table
         )
     assert duckdb.sql(f"SELECT {text} FROM (SELECT {table})").fetchall() == [(7,)]
+
+
+@pytest.mark.parametrize("role", ["use", "in", "describe", "set"])
+@pytest.mark.parametrize(
+    ("join", "text"),
+    [
+        ("genre.GenreId=track.GenreId", "GenreId"),
+        ('track."GenreId"=genre.GenreId', '"GenreId"'),
+        ('genre.GenreId=track."genre-id" ;', "`genre-id`"),
+    ],
+)
+def test_a_role_can_have_the_name_of_an_sql_word(
+    join: str, text: str, role: str, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The text of the join under that name is no SQL, so only the join of the model is read."""
+
+    def track(data: dict[str, Any]) -> None:
+        data["fields"].append(_field("genre-id"))
+        _link(data, "to-genre")["join"] = join
+
+    def layer(data: dict[str, Any]) -> None:
+        _reads()(data)
+        _in_role(data, role)
+
+    _copy(tmp_path, "chinook", track=track, layer=layer)
+    result = _export(_engine(tmp_path / "chinook", "bigquery"))
+    ends = _ends(result, "chinook")["track"]
+    assert [t for n, (_, t) in ends.items() if n != "track"] == [text]
+    assert not caplog.records
 
 
 @pytest.mark.parametrize("role", [None, "person_at_visit"])

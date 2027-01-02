@@ -306,6 +306,33 @@ class UnsupportedJSONPath(ValueError):
     """A path in a DuckDB list that the SQL writer cannot carry intact."""
 
 
+def _check_json_argument(arg: exp.Expr) -> None:
+    """Keep the whole argument or refuse it before writing SQL.
+
+    Function argument modifiers are not list elements. A parenthesised subquery is an
+    expression, but a bare SELECT cannot be moved into a list.
+    """
+    modifiers = (
+        exp.Order,
+        exp.Limit,
+        exp.Fetch,
+        exp.HavingMax,
+        exp.IgnoreNulls,
+        exp.RespectNulls,
+        exp.Distinct,
+        exp.Kwarg,
+        exp.PropertyEQ,
+    )
+    if isinstance(arg, exp.Select | exp.SetOperation) or isinstance(arg.unnest(), modifiers):
+        raise UnsupportedJSONPath("unsupported argument in DuckDB JSON_EXTRACT list")
+
+    for part in arg.find_all(exp.JSONPathPart):
+        # The writer can omit a slice, or append a bare wildcard to the preceding key.
+        bare = isinstance(part, exp.JSONPathWildcard) and isinstance(part.parent, exp.JSONPath)
+        if bare or type(part) not in DuckDB.Generator.SUPPORTED_JSON_PATH_PARTS:
+            raise UnsupportedJSONPath("unsupported JSON path in DuckDB JSON_EXTRACT list")
+
+
 def _duckdb_path_lists(tree: exp.Expr) -> exp.Expr:
     """Keep each multi-path JSON_EXTRACT one call. The arrow writer uses only its first path.
 
@@ -317,11 +344,14 @@ def _duckdb_path_lists(tree: exp.Expr) -> exp.Expr:
         if not call.expressions:
             continue
         paths = [call.expression, *call.expressions]
-        for path in paths:
-            for part in path.find_all(exp.JSONPathPart):
-                if type(part) not in DuckDB.Generator.SUPPORTED_JSON_PATH_PARTS:
-                    # sqlglot can drop a slice with only a warning, leaving a different path.
-                    raise UnsupportedJSONPath("unsupported JSON path in DuckDB JSON_EXTRACT list")
+        for arg in (call.this, *paths):
+            _check_json_argument(arg)
+        if isinstance(call.expression, exp.JSONPath):
+            # DuckDB reads backslashes as escapes in a quoted key. The writer quotes
+            # such keys and escapes their double quotes but leaves backslashes alone.
+            for key in call.expression.find_all(exp.JSONPathKey):
+                if isinstance(key.this, str) and "\\" in key.this:
+                    key.set("this", key.this.replace("\\", "\\\\"))
         extract = exp.Anonymous(
             this="JSON_EXTRACT", expressions=[call.this, exp.Array(expressions=paths)]
         )
@@ -339,7 +369,7 @@ def render(tree: exp.Expr, dialect: str) -> str:
         _parenthesise_matches(tree)
     elif dialect == "postgres":
         _replace_every_match(tree)
-    elif dialect == "duckdb":
+    elif type(sqlglot.Dialect.get_or_raise(dialect)) is DuckDB:
         tree = _duckdb_path_lists(tree)
     return tree.sql(dialect=dialect, identify=True)
 

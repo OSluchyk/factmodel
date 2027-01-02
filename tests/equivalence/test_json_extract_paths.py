@@ -101,3 +101,54 @@ def test_controls(db: duckdb.DuckDBPyConnection) -> None:
             compare.render(tree, "duckdb")
             assert tree.sql() == before
             assert lite.execute(compare.render(tree, "sqlite")).fetchone() == (expected,)
+
+
+def test_wildcard_after_a_key(db: duckdb.DuckDBPyConnection) -> None:
+    doc = """'{"a": 1, "a*": 9, "b": 2}'"""
+    sql = f"""SELECT JSON_EXTRACT({doc}, '$."a*"', '$.b')"""
+    assert db.execute(_render(sql)).fetchone() == (["9", "2"],)
+    with pytest.raises(compare.UnsupportedJSONPath):
+        _render(f"""SELECT JSON_EXTRACT({doc}, '$."a"*', '$.b')""")
+
+
+def test_slice_inside_the_document() -> None:
+    sql = f"SELECT JSON_EXTRACT(JSON_EXTRACT({DOC}, '$.v[0:1]'), '$[0]', '$[1]')"
+    with pytest.raises(compare.UnsupportedJSONPath):
+        _render(sql)
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "'$.b' ORDER BY 1",
+        "'$.b' LIMIT 1",
+        "'$.b' FETCH FIRST 1 ROWS ONLY",
+        "'$.b' HAVING MAX 1",
+        "'$.b' IGNORE NULLS",
+        "'$.b' RESPECT NULLS",
+        "DISTINCT '$.b'",
+        "p := '$.b'",
+        "p => '$.b'",
+        "SELECT '$.b'",
+    ],
+)
+def test_not_a_list_element(argument: str) -> None:
+    with pytest.raises(compare.UnsupportedJSONPath):
+        _render(f"SELECT JSON_EXTRACT({DOC}, '$.a', {argument})")
+
+
+def test_subquery_is_left_to_duckdb(db: duckdb.DuckDBPyConnection) -> None:
+    sql = f"SELECT JSON_EXTRACT({DOC}, '$.a', (SELECT '$.b' LIMIT 1))"
+    with pytest.raises(duckdb.BinderException, match="constant"):
+        db.execute(_render(sql))
+
+
+@pytest.mark.parametrize("dialect", [" duckdb", "duckdb,version=2.0.0"])
+def test_duckdb_settings(db: duckdb.DuckDBPyConnection, dialect: str) -> None:
+    sql = compare.render(compare.bind(AB, {}), dialect)
+    assert db.execute(sql).fetchone() == (["4", "5"],)
+
+
+def test_backslashes_in_a_bound_key(db: duckdb.DuckDBPyConnection) -> None:
+    sql = r"""SELECT JSON_EXTRACT('{"a\\\\b": 1, "a\\b": 2}', '$.a\\b', '$.a\\b', '$.a\b')"""
+    assert db.execute(_render(sql)).fetchone() == (["1", "1", "2"],)

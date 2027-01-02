@@ -433,6 +433,78 @@
         The gate compares a record with the probe file, which still holds the old join until the
         probes are generated again.
 
+- name: join-xor-comparison
+  kind: condition
+  about: >-
+    A comparison of XOR on one end keeps both probes. Only the form is tested here.
+    The execution tests use Boolean columns on PostgreSQL.
+  model: chinook
+  place: track.to-genre
+  condition: "track.GenreId = genre.GenreId AND XOR(track.Milliseconds, track.Bytes) = FALSE"
+  generate: &xor-probes
+    probes: [fan-out-track-to-genre, join-match-track-to-genre]
+    skips: []
+  citations: &xor-citations
+    before:
+      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_changed}
+    after:
+      - {record: ev-join-match-track-to-genre-2026-10-23, code: probe_changed}
+  export: &xor-exports
+    dbt: "not a single-field equality; not exported"
+    ossie: "not an equality join to the one side between two layer entities; kept as text in ai_context"
+  marks: &xor-marks
+    - step: export-dbt
+      gives: error
+      reason: >-
+        The dbt export cannot read the join again after the neutral writer turns the XOR call
+        into an infix operator.
+    - step: citations-before
+      gives: pass
+      reason: >-
+        The gate compares a record with the probe file, which still holds the old join until the
+        probes are generated again.
+
+- name: join-xor-bare
+  kind: condition
+  about: >-
+    A whole XOR conjunct must still require the key match in both existence checks.
+  model: chinook
+  place: track.to-genre
+  condition: >-
+    track.GenreId = genre.GenreId AND XOR(track.Milliseconds, track.Bytes)
+  generate: *xor-probes
+  citations: *xor-citations
+  export: *xor-exports
+  marks: *xor-marks
+
+- name: join-xor-right
+  kind: condition
+  about: >-
+    A column can stand on the left of a comparison with an XOR call.
+  model: chinook
+  place: track.to-genre
+  condition: >-
+    track.GenreId = genre.GenreId AND track.Bytes <> XOR(track.Milliseconds, track.Bytes)
+  generate: *xor-probes
+  citations: *xor-citations
+  export: *xor-exports
+  marks: *xor-marks
+
+- name: join-xor-mixed
+  kind: condition
+  about: >-
+    A comparison inside XOR and a comparison around it must both keep their operands.
+  model: chinook
+  place: track.to-genre
+  condition: >-
+    track.GenreId = genre.GenreId AND track.Bytes = XOR(track.Milliseconds,
+    track.GenreId NOT IN (0, 1) >= track.Milliseconds OR track.GenreId NOT IN (0, 1))
+    < track.Milliseconds
+  generate: *xor-probes
+  citations: *xor-citations
+  export: *xor-exports
+  marks: *xor-marks
+
 - name: join-second-equality-in-one-table
   kind: condition
   about: >-

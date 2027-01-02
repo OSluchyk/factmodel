@@ -61,3 +61,44 @@ def test_the_condition_of_a_predicate(text: str, condition: str, one: bool) -> N
 
 def test_a_join_keeps_the_equality_form() -> None:
     assert joins.parse("a.x = 'b.y'").columns == (("a", "x"), ("'b", "y'"))
+
+
+FORMS = [
+    "a.x = a.y",
+    "a.x-y = a.s.z AND a.p = a.q",
+    "a.b.c = a.x.y;",
+    "invoice_line.Quantity = invoice_line.UnitPrice",
+    "invoice_line.Quantity = invoice_line.UnitPrice AND a.x = a.y",
+    "invoice_line.UnitPrice = invoice_line.unit-1",
+    "invoice_line.unit-1 = invoice_line.UnitPrice",
+    "invoice_line.UnitPrice = invoice_line.s.x",
+]
+
+
+@pytest.mark.parametrize("what", ["predicate", "expression"])
+@pytest.mark.parametrize("text", FORMS)
+def test_the_line_end_of_a_yaml_block_is_no_part_of_a_field(text: str, what: str) -> None:
+    one_line, block = joins.parse(text, what), joins.parse(f"{text}\n", what)
+    assert not one_line.expression
+    assert not block.expression
+    assert block.columns == one_line.columns
+    assert block.values == one_line.values
+    assert joins.EQUALITY.match(f"{text}\n")  # what its other readers ask
+
+
+@pytest.mark.parametrize(
+    ("text", "columns"),
+    [
+        *((f"a.x = a.y{end}", ["x", "y"]) for end in (" ", "\n\n", "\r\n", " \n", ";\n")),
+        ("\na.x = a.y", ["x", "y"]),
+        ("a.x = a.y\nAND a.z = a.x\n", ["x", "y", "z", "x"]),
+        ("a.x = 'a.y'\n", ["x"]),
+        ("a.x > 1\n", ["x"]),
+    ],
+)
+def test_other_white_space_and_other_texts_stay_an_expression(
+    text: str, columns: list[str]
+) -> None:
+    read = joins.parse(text, "predicate")
+    assert read.expression
+    assert sorted(read.columns) == sorted(("a", name) for name in columns)

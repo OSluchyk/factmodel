@@ -1162,12 +1162,22 @@ def accept(root: Path, layer_id: str, model: Model | None = None) -> bool:
 
 
 def script(
-    root: Path, model: Model, layer_id: str, dialect: str, corpus: Path | None = None
+    root: Path,
+    model: Model,
+    layer_id: str,
+    dialect: str,
+    corpus: Path | None = None,
+    *,
+    on_import: Callable[[], None] | None = None,
 ) -> str:
     """A shell script that runs both sides of every executable item on a live engine and prints
-    counts only: rows on each side and rows only one side has (EXCEPT, so duplicates collapse)."""
+    counts only: rows on each side and rows only one side has (EXCEPT, so duplicates collapse).
+    ``on_import`` is called when the consumer is imported and nothing is rendered yet: only then
+    is a dialect known that the consumer registers."""
     s = setup(root, model, layer_id, corpus)
     fn = load_compile(root, s.consumer)
+    if on_import is not None:
+        on_import()
     strategy = vocabulary.text_map("dialect_json_wrap").get(dialect)
     stamp = json.dumps({"fingerprint": prints.fingerprint(root, model, layer_id, s.corpus)})
     lines = [
@@ -1237,13 +1247,20 @@ def script(
 
 
 def _result_lines(results: Path) -> list[Any]:
-    """The JSON value of each line of the output of the script, blank lines left out. A line
-    that cannot be read, or that names its item or reference by anything but a text, stops the
-    run with the file and the number of the line in it."""
+    """The JSON value of each line of the output of the script, blank lines left out. A file
+    that cannot be opened stops the run with the file. A line that cannot be read, or that
+    names its item or reference by anything but a text, stops it with the file and the number
+    of the line in it."""
+    try:
+        content = results.read_bytes()
+    except OSError as error:
+        why = f" ({error.strerror})" if error.strerror else ""
+        said = results.name or results  # a folder such as "." has no name
+        raise EquivalenceError(f"{said}: the results file cannot be opened{why}") from error
     rows = []
     # split as bytes: a line that is not UTF-8 keeps its number, and a line separator of
     # Unicode inside a text ends no line
-    for number, line in enumerate(results.read_bytes().splitlines(), start=1):
+    for number, line in enumerate(content.splitlines(), start=1):
         if not line.strip():
             continue
         where = f"{results.name}: line {number}"

@@ -61,7 +61,14 @@ def without_ending(text: str) -> str:
 
     What is left may look like the equality form. ``parse`` takes the join for an expression all
     the same, so its filters, its first period and its keys are read as those of one."""
-    if ";" not in text or EQUALITY.match(text):
+    return text if EQUALITY.match(text) else before_semicolons(text)
+
+
+def before_semicolons(text: str) -> str:
+    """The text before the first semicolon after which no token but semicolons follows. A text of
+    several statements stays as it is, and so does one with nothing before the semicolon and one
+    that does not tokenize."""
+    if ";" not in text:
         return text
     try:
         tokens = sqlglot.tokenize(text)
@@ -97,10 +104,13 @@ def two_fields(conditions: list[exp.Expr]) -> tuple[tuple[str, str], ...] | None
 def parse(text: str, what: str = "join") -> Join:
     """Read a join; raise JoinError when it is neither form. ``what`` names the text in the
     message: a join, a predicate or an expression, all read the same way, but for one thing: a side
-    of a predicate or an expression may be a value or a call, as in ``<entity>.<field> = 'a.b'``."""
-    if EQUALITY.match(text) and (what == "join" or not _has_more(text, what)):
+    of a predicate or an expression may be a value or a call, as in ``<entity>.<field> = 'a.b'``.
+    One line end after the equality form, which a YAML block (``predicate: |``) leaves there, is
+    no part of its last field."""
+    form = text.removesuffix("\n")
+    if EQUALITY.fullmatch(form) and (what == "join" or not _has_more(form, what)):
         columns = []
-        for condition in text.split(" AND "):
+        for condition in form.split(" AND "):
             for side in condition.split(" = "):
                 entity, _, address = side.partition(".")
                 columns.append((entity, address))

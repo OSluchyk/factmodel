@@ -213,7 +213,7 @@ redshift: redshift
 oracle: oracle
 ```
 
-**Engines that enforce foreign keys.** A declared foreign key read from one of these engines is `enforced: true` and its draft evidence is `confirmed`, unless the DDL read by the `git` adapter says that a row may have escaped the check (`NOT VALID`, `NOT ENFORCED`, `WITH NOCHECK`, `DISABLE`, `NOVALIDATE`), or it is MySQL `REFERENCES` on a column, which MySQL before 9.0 ignores: then it is `enforced: false` and `inferred` (D-028). From any other engine (SQLite by default, BigQuery, Snowflake, Databricks) it is `enforced: false` and `inferred` until a probe confirms it.
+**Engines that enforce foreign keys.** A declared foreign key read from one of these engines is `enforced: true` and its draft evidence is `confirmed`, unless the DDL read by the `git` adapter says that a row may have escaped the check (`NOT VALID`, `NOT ENFORCED`, `WITH NOCHECK`, `DISABLE`, `NOVALIDATE`), or an export of Oracle that holds the state of its keys does not say that the key is both enabled and validated (D-091), or it is MySQL `REFERENCES` on a column, which MySQL before 9.0 ignores: then it is `enforced: false` and `inferred` (D-028). From any other engine (SQLite by default, BigQuery, Snowflake, Databricks) it is `enforced: false` and `inferred` until a probe confirms it.
 
 ```yaml vocabulary:engine_enforces_foreign_keys
 - postgres
@@ -843,6 +843,14 @@ bigquery: true
 duckdb: true
 ```
 
+The following map selects dialects for extra parentheses around XOR in join filters.
+The SQL writer can expand XOR to an OR that bypasses the key match. Generated join probes
+and dbt models that pick rows use the same map.
+
+```yaml vocabulary-map:dialect_group_join_xor
+postgres: true
+```
+
 ```yaml vocabulary-map:dialect_json_wrap
 sqlite: json_object_pairs
 postgres: row_to_json
@@ -1017,7 +1025,7 @@ A snapshot may carry a `pin` (the version read) and each object may carry its ow
 - external
 ```
 
-**Constraint type.** Constraints the engine or DDL declares. `enforced: false` marks a constraint the engine does not check, or one the DDL declares unchecked (D-028). The `sql` and `export` adapters give the engine's value only.
+**Constraint type.** Constraints the engine or DDL declares. `enforced: false` marks a constraint the engine does not check, or one the DDL declares unchecked (D-028). The `sql` adapter gives the engine's value only, and so does the `export` adapter, except for an export of Oracle that holds the state of its keys: there a key that is not both enabled and validated is `enforced: false` (D-091).
 
 ```yaml vocabulary:constraint_type
 - primary_key

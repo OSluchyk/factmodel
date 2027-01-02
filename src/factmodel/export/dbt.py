@@ -6,13 +6,14 @@ ends of each equality join the layer lists (``_Ends``), categorical dimensions f
 its concepts use, a time dimension from a measure's ``time``, and the layer's measures. Every
 measure becomes a simple metric; a required predicate concept that the measure must apply
 becomes the metric's filter, and so does the concept the measure names under ``applies``
-(D-071). An entity with a current-row rule is read through a dbt model that
-keeps the rows of the rule (D-061), and one whose rows a join picks through a dbt model that makes
-the join, where MetricFlow cannot make it (D-069), see ``_tables``. A formula measure
-(aggregation ``none``) becomes a derived metric when every aggregate in it is an exported measure
-of the same entity with the same filters. A chain of divisions that ends in a cast to a decimal type
-is not exported, nor is a division rounded to a number of digits (``_no_text``). Evidence status,
-hazards and the layer status travel in ``config.meta``.
+(D-071), but for one with Jinja braces or of several statements, which a note names. An entity with
+a current-row rule is read through a dbt model that keeps the rows of the rule (D-061), and one
+whose rows a join picks through a dbt model that makes the join, where MetricFlow cannot make it
+(D-069), see ``_tables``. A formula measure (aggregation ``none``) becomes a derived metric when
+every aggregate in it is an exported measure of the same entity with the same filters. A chain of
+divisions that ends in a cast to a decimal type is not exported, nor is a division rounded to a
+number of digits (``_no_text``). Evidence status, hazards and the layer status travel in
+``config.meta``.
 
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
 a layer). Round-trip notes (what MetricFlow cannot hold, reported as warnings): a time field
@@ -56,7 +57,7 @@ from factmodel.export import (
 )
 from factmodel.model import joins
 from factmodel.model.loader import Model
-from factmodel.model.sql_text import sql_of
+from factmodel.model.sql_text import group_join_xor, sql_of
 from factmodel.model.types import Concept, Entity, Keys, Layer, Measure, Relationship
 from factmodel.probes import build, intake
 from factmodel.repo import dump_export_yaml
@@ -103,6 +104,7 @@ NO_END = (
 )
 JINJA = re.compile(r"\{[{%#]")
 BRACES = "dbt would read its braces as Jinja"
+NOT_ONE = "it is not one condition"
 REF = re.compile(r"\{\{ ref\('(\w+)'\) \}\}")
 
 
@@ -1070,6 +1072,10 @@ def _made(
         value = _one_text([column.sql(dialect, identify=True) for column in columns], dialect)
     if parsed.expression:
         condition = joins.condition(rel.join, source.id, name, source.id, name)
+        if condition.find(exp.Xor) and probes.groups_join_xor(
+            rel, model.origin(source.id), entity.id, dialect
+        ):
+            group_join_xor(joins.parts(rel.join, source.id, name), condition)
     else:
         sides = [build.column(end, field) for end, field in parsed.columns]
         equal = zip(sides[::2], sides[1::2], strict=True)
@@ -1142,15 +1148,26 @@ def export(model: Model, layer_id: str) -> Export:
     return export_of(model, layer_id, lambda asked: _export(model, asked))
 
 
+def _without_semicolons(layer: Layer) -> Layer:
+    """The layer with each measure expression as the text before the semicolons at its end, which
+    would end the statement that it becomes a part of. One of several statements stays as it is."""
+    measures = [
+        m.model_copy(update={"expression": joins.before_semicolons(m.expression)})
+        for m in layer.measures or []
+    ]
+    return layer.model_copy(update={"measures": measures})
+
+
 def _export(whole: Model, asked: Layer) -> Export:
     model, layer = roles.view(whole, asked)  # below, a role is an entity of its own (D-063)
+    layer = _without_semicolons(layer)
     out = Export()
     vocabulary.load()
     concepts = {c.id: c for c in layer.concepts or []}
     models: list[dict[str, Any]] = []
     metrics: list[dict[str, Any]] = []
     filters: dict[str, tuple[str, list[str]]] = {}  # measure ID -> its entity and predicates
-    unwritten: dict[str, list[str]] = {}  # measure ID -> default filters dbt reads as Jinja
+    unwritten: dict[str, dict[str, str]] = {}  # measure ID -> default filters not held, and why
     written: dict[str, dict[str, Any]] = {}  # measure ID -> the measure in the file
     stated = layer.measures or []
     out.warnings += [
@@ -1310,8 +1327,8 @@ def _export(whole: Model, asked: Layer) -> Export:
     for measure in layer.measures or []:
         if measure.id in written:
             _note_not_applied(layer, measure, out)
-            for cid in unwritten[measure.id]:
-                out.warnings.append(_without(measure, cid, BRACES))
+            for cid, why in unwritten[measure.id].items():
+                out.warnings.append(_without(measure, cid, why))
     for metric in metrics:
         metric["type_params"]["measure"] = written[metric["label"]]["name"]
         entity_id, predicates = filters[metric["label"]]
@@ -1391,16 +1408,24 @@ def _predicates(layer: Layer, measure: Measure) -> list[str]:
     return [predicate for _, predicate in _applied(layer, measure)]
 
 
-def _held(layer: Layer, measure: Measure) -> tuple[list[str], list[str]]:
+def _held(layer: Layer, measure: Measure) -> tuple[list[str], dict[str, str]]:
     """The conditions of ``_applied`` that the filter of the metric holds, and the concepts whose
-    condition it does not hold, because dbt would read a part of it as Jinja."""
-    held, lost = [], []
+    condition it does not hold, each with the reason."""
+    held: list[str] = []
+    lost: dict[str, str] = {}
     for cid, predicate in _applied(layer, measure):
         if _is_template(predicate):
-            lost.append(cid)
+            lost[cid] = BRACES
+        elif not joins.predicate(predicate).one:
+            lost[cid] = NOT_ONE
         else:
             held.append(predicate)
     return held, lost
+
+
+def _no_template(layer: Layer, measure: Measure) -> list[str]:
+    """The conditions of ``_applied`` but for those that dbt would read as Jinja."""
+    return [p for p in _predicates(layer, measure) if not _is_template(p)]
 
 
 def _lost_filter(layer: Layer, measure: Measure, out: Export) -> str | None:
@@ -1438,7 +1463,7 @@ def _not_applied(layer: Layer, measure: Measure) -> str | None:
     if JINJA.search(concept.predicate):
         return BRACES
     if not joins.predicate(concept.predicate).one:
-        return "it is not one condition"
+        return NOT_ONE
     return None
 
 
@@ -1530,9 +1555,10 @@ def _over_metrics(
             raise _Refused(_no_measure(node, entity))
         by_filter = [other for other in same if _predicates(layer, other) == filters]
         if not by_filter:
-            # a condition that dbt reads as Jinja is in no filter, so it parts no rows here
-            held = _held(layer, measure)[0]
-            alike = [other for other in same if _held(layer, other)[0] == held]
+            # a condition that dbt reads as Jinja is in no filter, so it parts no rows here; one
+            # that is not one condition counts, as the metrics that should have it count other rows
+            held = _no_template(layer, measure)
+            alike = [other for other in same if _no_template(layer, other) == held]
             near = (alike or same)[-1]
             differs = "does not match the formula" if alike else "keeps other rows"
             included = (near.suppressed == "include", measure.suppressed == "include")

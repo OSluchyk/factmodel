@@ -103,5 +103,6 @@ The records were curated once, for the first public release; the development his
 | [D-087](D-087-a-hierarchy-keeps-no-measurement-of-a-rollup-taken-off.md) | A hierarchy keeps no measurement of a rollup taken off its measure | accepted | 2027-01-01 |
 | [D-088](D-088-a-plain-list-in-an-exists-is-no-condition.md) | A plain list in an `EXISTS` is no condition | accepted | 2027-01-01 |
 | [D-090](D-090-rollups-that-differ-share-no-probe.md) | Rollups that differ share no probe | accepted | 2027-01-01 |
+| [D-091](D-091-an-oracle-export-says-which-key-is-checked.md) | An export of Oracle says which key is checked | accepted | 2027-01-02 |
 
 D-003 and D-008 were withdrawn before the first release.

@@ -9,7 +9,12 @@ or without a byte order mark. The default folder is ``sources/exports/<source-id
 Standard views read by every flavour: ``TABLES``, ``COLUMNS`` (required), ``TABLE_CONSTRAINTS``,
 ``KEY_COLUMN_USAGE``, ``REFERENTIAL_CONSTRAINTS``. A flavour (``flavours/<engine>.py``) reads
 extra files its engine has; engines without a flavour use ``generic``. Whether a key is enforced
-is the engine's value: the views do not say whether it was switched off (D-028).
+is the engine's value: the views do not say whether it was switched off (D-028). Oracle is the
+exception: its ``TABLE_CONSTRAINTS`` file says whether a key is enabled and validated, and a key
+that is not both is ``enforced: false`` (D-091).
+
+Oracle has no ``INFORMATION_SCHEMA``. The queries of ``oracle`` read its data dictionary, and their
+results have the names and the columns of the five standard views, without a catalog.
 
 Two engines get fewer queries, as they do not have every view, and a comment above the queries
 says which view is missing and what the snapshot lacks: ``snowflake`` has no
@@ -20,9 +25,9 @@ index, which is then not held: the views do not hold the columns of an index. ``
 set of queries of its own.
 
 The files may carry a catalog column (``table_catalog``, ``constraint_catalog``), and the
-printed queries of every flavour but BigQuery select it. A snapshot names an object without its
-catalog, so the read keeps one. The catalogs of an export are those that ``TABLES`` and
-``COLUMNS`` name in the schema that is read; the key views are not asked, as an engine may
+printed queries of every flavour but BigQuery and Oracle select it. A snapshot names an object
+without its catalog, so the read keeps one. The catalogs of an export are those that ``TABLES``
+and ``COLUMNS`` name in the schema that is read; the key views are not asked, as an engine may
 write another name there. A location such as ``db.s`` names the catalog ``db``: rows of the
 other catalogs are left out, and an export that holds other catalogs only stops the read. When
 the location names no catalog, two catalogs stop the read. Files without the column are read as
@@ -361,6 +366,8 @@ def build(
     """A snapshot from standard rows, after the flavour adds what its engine has."""
     engine = source.engine or "generic"
     module = flavour_module or flavour(source.engine)
+    if hasattr(module, "prepare"):  # on whole files, before rows are left out
+        rows = module.prepare(rows)
     rows = _schema_filter(rows, schema_of(source))
     if module.READS_CATALOG:
         rows = _one_catalog(rows, source)
@@ -424,7 +431,11 @@ class ExportAdapter:
         """The SQL the owner runs to produce the export, one query per view."""
         module = flavour(source.engine)
         queries: Mapping[str, str] = module.export_queries(source)
-        catalog = catalog_of(source) if module.READS_CATALOG else None
+        # a flavour whose comment depends on the source has a function for it, and its queries
+        # do not depend on the catalog
+        own = hasattr(module, "export_notes")
+        notes = module.export_notes(source) if own else module.EXPORT_NOTES
+        catalog = catalog_of(source) if module.READS_CATALOG and not own else None
         lines = [
             f"-- Export for source {source.id} (engine {source.engine or 'generic'}).",
             "-- Run each query and save its result in one folder as <VIEW>.csv (with a header",
@@ -435,7 +446,7 @@ class ExportAdapter:
         if catalog:
             # quoted as Python does, so a name with a line break stays on the comment line
             lines.insert(1, f"-- Run the queries in a session that reads the catalog {catalog!r}.")
-        lines[-1:-1] = [f"-- {note}" for note in module.EXPORT_NOTES]
+        lines[-1:-1] = [f"-- {note}" for note in notes]
         for view, sql in queries.items():
             lines += [f"-- {view}", sql.rstrip(";") + ";", ""]
         return "\n".join(lines)

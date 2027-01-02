@@ -293,6 +293,13 @@ GROUPED = [
         PAIR,
         False,
     ),
+    (
+        "first call alone",
+        f"'x' || ({CALL}) || LOWER({CALL} || 'y') = 'xtruetruey'",
+        "abc",
+        PAIR,
+        False,
+    ),
     ("null", JOINED, "seven", ALL_OF_SEVEN, False),
     ("null", JOINED, "abc", PAIR, False),
     ("null", JOINED, "split", PAIR, False),
@@ -333,8 +340,9 @@ def test_each_operand_stays_one(
         (f"CONCAT('x', {CALL}) COLLATE \"C\" = target.c", (7, 5, 5, 7)),
         (f"CONCAT(CONCAT('x', {CALL})) COLLATE \"C\" IS NOT NULL", ALL),
         (f'REGEXP_LIKE(CONCAT(item.s, target.id) COLLATE "C", {PATTERN}) IS NOT NULL', ALL),
+        (f'REGEXP_LIKE(CONCAT(item.s, target.id) COLLATE "C", ({PATTERN})) IS NOT NULL', ALL),
     ],
-    ids=["null test", "compared", "in a CONCAT of one", "subject"],
+    ids=["null test", "compared", "in a CONCAT of one", "subject", "subject alone"],
 )
 def test_a_concat_under_collate_stays_one_operand(
     on_postgres: Count, on_duckdb: Count, join: str, counts: Counts
@@ -381,6 +389,12 @@ def test_two_meanings_have_two_fingerprints(one: str, other: str) -> None:
     for kind in ("join_match", "fan_out"):
         found = {fingerprint(_probe(join, "postgres", kind)) for join in (one, other)}
         assert len(found) == 2
+
+
+def test_a_join_with_its_parentheses_written_keeps_its_fingerprints() -> None:
+    join = f"{ID}REGEXP_LIKE(item.s, ({PATTERN}))"
+    probes = [_probe(join, "postgres", kind) for kind in ("join_match", "fan_out")]
+    assert [fingerprint(probe) for probe in probes] == WRITTEN_DIGESTS
 
 
 def test_a_call_that_is_the_argument_of_a_concat_of_one_keeps_its_text() -> None:

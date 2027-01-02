@@ -843,6 +843,14 @@ bigquery: true
 duckdb: true
 ```
 
+The following map selects the extra grouping for a Boolean XOR filter on one end of a join
+of column equalities. The SQL writer can expand XOR to an OR that bypasses the key match.
+Generated join probes and dbt models that pick rows use the same map.
+
+```yaml vocabulary-map:dialect_group_join_xor
+postgres: true
+```
+
 ```yaml vocabulary-map:dialect_json_wrap
 sqlite: json_object_pairs
 postgres: row_to_json

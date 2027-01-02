@@ -5,7 +5,8 @@ from collections.abc import Iterator
 import psycopg
 import pytest
 
-from factmodel.model.types import Probe
+from factmodel import vocabulary
+from factmodel.model.types import Entity, Probe
 from factmodel.probes import fingerprint, generate, render
 from tests.adapters.helpers import PG_DSN
 from tests.probes.test_negated_part_before_a_comparison import FIELDS, _entity
@@ -126,3 +127,28 @@ def test_equality_shortcut_still_skips() -> None:
 def test_other_joins_keep_their_sql(dialect: str, condition: str, digest: str) -> None:
     probe = _probes(f"{KEY} AND {condition}", dialect)["join_match"]
     assert fingerprint(probe).startswith("sha256:" + digest)
+
+
+def test_the_dialect_map_selects_the_grouping(monkeypatch: pytest.MonkeyPatch) -> None:
+    join = f"{KEY} AND {X} = FALSE"
+    before = _probes(join)["join_match"]
+    monkeypatch.setitem(vocabulary.load_maps()["dialect_group_join_xor"], "postgres", False)
+    neutral = _probes(join)["join_match"]
+    assert neutral.sql != before.sql
+    assert fingerprint(neutral) != fingerprint(before)
+
+
+@pytest.mark.parametrize("cardinality", ["many_to_one", "one_to_many"])
+def test_a_declared_repeat_bound_keeps_the_original_query(cardinality: str) -> None:
+    item = _entity("item", FIELDS, f"{KEY} AND {X} = FALSE", None).model_dump(by_alias=True)
+    item["relationships"][0].update(
+        cardinality=cardinality, expected={"repeated_rows": 1, "reason": "known repeat"}
+    )
+    entities = {
+        "item": Entity.model_validate(item),
+        "target": _entity("target", FIELDS, None, None),
+    }
+    docs, skipped = generate(entities, {}, {"db": "postgres"})
+    match = next(d for d in docs if d["probe_kind"] == "join_match")
+    assert fingerprint(Probe.model_validate(match)).startswith("sha256:f95fbb4503f0")
+    assert bool(skipped) == (cardinality == "one_to_many")

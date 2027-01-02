@@ -57,7 +57,7 @@ from factmodel.export import (
 )
 from factmodel.model import joins
 from factmodel.model.loader import Model
-from factmodel.model.sql_text import sql_of
+from factmodel.model.sql_text import group_join_xor, sql_of
 from factmodel.model.types import Concept, Entity, Keys, Layer, Measure, Relationship
 from factmodel.probes import build, intake
 from factmodel.repo import dump_export_yaml
@@ -1069,6 +1069,13 @@ def _made(
         value = _one_text([column.sql(dialect, identify=True) for column in columns], dialect)
     if parsed.expression:
         condition = joins.condition(rel.join, source.id, name, source.id, name)
+        if (
+            condition.find(exp.Xor)
+            and model.origin(source.id) != entity.id
+            and rel.rows_with_more_than_one is None
+            and rel.status is None
+        ):
+            group_join_xor(dialect, joins.parts(rel.join, source.id, name), condition)
     else:
         sides = [build.column(end, field) for end, field in parsed.columns]
         equal = zip(sides[::2], sides[1::2], strict=True)

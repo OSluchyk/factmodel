@@ -225,3 +225,42 @@ def test_keys_from_document_keeps_the_pairs() -> None:
     doc = {"objects": [{"object": "t", "candidates": [{"fields": ["a", "b"]}, {"fields": ["c"]}]}]}
     assert propose.keys_from_document(doc) == {"t": [["a", "b"], ["c"]]}
     assert propose.keys_from_document(None) == {}
+
+
+@pytest.mark.parametrize("case", ["denied", "long"])
+def test_joins_keep_the_draft_when_the_keys_lookup_fails(
+    tmp_path: Path, monkeypatch: Any, case: str
+) -> None:
+    root = _model(tmp_path, monkeypatch)
+    keys = root / "drafts" / "shop" / "keys.yaml"
+    keys.parent.mkdir(parents=True, exist_ok=True)
+    joins = keys.with_name("joins.yaml")
+    joins.write_bytes(b"earlier draft\n")
+    if case == "long":
+        keys.symlink_to("x" * 300)
+        reason = "File name too long"
+    else:
+        reason = "Permission denied"
+        keys.write_text("objects: []\n", encoding="utf-8")
+        original = Path.stat
+
+        def lookup(path: Path, **kwargs: Any) -> os.stat_result:
+            if path == keys:
+                raise PermissionError(13, reason, str(path))
+            return original(path, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", lookup)
+
+    _stopped(_propose(root, "joins"), f"the file cannot be opened ({reason})")
+    assert joins.read_bytes() == b"earlier draft\n"
+
+
+def test_joins_ignore_a_long_link_beside_the_keys_draft(tmp_path: Path, monkeypatch: Any) -> None:
+    root = _model(tmp_path, monkeypatch)
+    notes = root / "drafts" / "shop" / "notes.yaml"
+    notes.parent.mkdir(parents=True, exist_ok=True)
+    notes.symlink_to("x" * 300)
+    assert _propose(root, "joins").exit_code == 0
+    keys = notes.with_name("keys.yaml")
+    keys.symlink_to(keys.name)
+    assert _propose(root, "joins").exit_code == 0

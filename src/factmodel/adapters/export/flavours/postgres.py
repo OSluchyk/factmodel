@@ -20,6 +20,7 @@ from factmodel.model.types import Source
 
 EXTRA_VIEWS: tuple[str, ...] = ()
 READS_CATALOG = True
+EXPORT_NOTES: tuple[str, ...] = ()
 
 
 def enforced(engine: str) -> bool:

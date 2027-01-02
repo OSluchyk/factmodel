@@ -53,7 +53,7 @@ from sqlglot.errors import SqlglotError
 
 from factmodel import vocabulary
 from factmodel.io.yaml_strict import loads
-from factmodel.io.yaml_write import TextEmitter
+from factmodel.io.yaml_write import TextEmitter, in_place
 from factmodel.model.loader import Model, inspect_model, whole_model
 from factmodel.model.types import EvidenceRecord, Probe
 from factmodel.probes import fingerprint, metrics, on_counted_data, results_of
@@ -144,9 +144,13 @@ def refused(key: str, value: Any) -> str | None:
 
 
 def read_results(path: Path) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise IntakeError(f"{path}: not UTF-8 text, so not a results file") from error
     # read_text turns CR LF and CR into a line feed. str.splitlines would also end a line at
     # U+0085, U+2028 and others, which JSON takes inside a text or nowhere
-    lines = [line for line in path.read_text(encoding="utf-8").split("\n") if line.strip()]
+    lines = [line for line in text.split("\n") if line.strip()]
     try:
         rows = [json.loads(line, parse_int=_whole_number) for line in lines]
     except json.JSONDecodeError as error:
@@ -337,10 +341,7 @@ def in_range(probe: Probe, measurement: dict[str, float | int]) -> bool | None:
 
 
 def yaml_rt() -> YAML:
-    yaml = YAML(typ="rt")
-    yaml.preserve_quotes = True
-    yaml.width = 4096  # keep the author's line breaks; never re-wrap text
-    return yaml
+    return in_place(preserve_quotes=True)
 
 
 def _dump(doc: Any, yaml: YAML | None = None, wide: bool = False) -> str:

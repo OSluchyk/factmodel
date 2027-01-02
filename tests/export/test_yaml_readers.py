@@ -129,6 +129,9 @@ def test_both_readers_get_the_text_of_the_model(text: str, edits: Edits, tmp_pat
         # the dbt export puts the quotes of SQL around the name of a field that is no plain name
         sql = target == "dbt" and "genre" in edits and text == "1:30"
         assert ("str", f'"{text}"' if sql else text) in new.values(), target
+        if sql:
+            held = [path for path, leaf in new.items() if text in str(leaf[1])]
+            assert held and all(path.endswith(".'expr'") for path in held)
 
 
 @pytest.mark.parametrize("text", WORDS + CLOCKS + MORE_CLOCKS)

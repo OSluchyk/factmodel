@@ -5,6 +5,7 @@
 
 import sqlite3
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,7 @@ from factmodel.model.loader import Model, load_model
 from tests.export.test_dbt_joins import _copy, _ends, _field, _link
 from tests.export.test_export import LAYERS, dbt_parse
 from tests.export.test_joined_versions import _measured
-from tests.export.test_roles import visits
+from tests.export.test_roles import _to_current, visits
 from tests.gate.test_roles_of_an_entity import TO_AT, TO_NOW
 
 Edit = Callable[[dict[str, Any]], None]
@@ -279,13 +280,59 @@ def test_the_key_that_a_join_in_a_dbt_model_carries_is_quoted(
             measure["grain"]["fields"] = ["visit-id" if f == "id" else f for f in fields]
 
     model = _measured(visits(tmp_path, joins=[TO_AT, TO_NOW], visit=visit, layer=layer))
-    doc = _doc(dbt.export(model, "visits"), "visits")
+    result = dbt.export(model, "visits")
+    doc = _doc(result, "visits")
     found = {sm["name"]: sm for sm in doc["semantic_models"]}
     ends = {e["name"]: (e["type"], e["expr"]) for e in found["visit"]["entities"]}
     assert ends["visit"] == ("primary", own)
     assert ends["person_at_visit"] == ("foreign", carried)
     (key,) = found["person_at_visit"]["entities"]
     assert (key["type"], key["expr"]) == ("primary", "key_of_visit")
+    # the dbt model and the notes are as before: the model quotes each name, the notes none
+    assert '"visit"."visit-id"' in result.files["person_at_visit.sql"]
+    assert not [w for w in result.warnings if '"visit-id"' in w]
+
+
+@pytest.mark.parametrize(
+    ("field", "engine", "text"),
+    [
+        ("person_id", "duckdb", '"person_id"'),
+        ("order", "duckdb", '"order"'),
+        ("person-id", "duckdb", '"person-id"'),
+        ('a"b', "duckdb", '"a""b"'),
+        ("person-id", "bigquery", "`person-id`"),
+    ],
+)
+def test_a_name_that_a_join_quotes_has_its_quotes_once(
+    field: str, engine: str, text: str, tmp_path: Path
+) -> None:
+    """A join beside the current-row rule is an expression, which writes the quotes itself."""
+    written = '"' + field.replace('"', '""') + '"'
+
+    def visit(data: dict[str, Any]) -> None:
+        data["fields"] += [_field(field)] if field != "person_id" else []
+        join = f"visit.{written} = person.person_id AND person.valid_to IS NULL"
+        _to_current(data)["join"] = join
+
+    model = visits(tmp_path, visit=visit)
+    source = model.sources[str(model.entities["visit"].source)]
+    sources = {source.id: source.model_copy(update={"engine": engine, "dialect": None})}
+    result = dbt.export(replace(model, sources={**model.sources, **sources}), "visits")
+    (sm,) = [s for s in _doc(result, "visits")["semantic_models"] if s["name"] == "visit"]
+    ends = {e["name"]: (e["type"], e["expr"]) for e in sm["entities"]}
+    assert ends["current_person_person_id"] == ("foreign", text)
+
+
+@pytest.mark.parametrize(("field", "text"), [("GenreId", '"GenreId"'), ("a-b", '"a-b"')])
+def test_a_join_with_an_ending_has_its_quotes_once(field: str, text: str, tmp_path: Path) -> None:
+    def track(data: dict[str, Any]) -> None:
+        if field != "GenreId":
+            data["fields"].append(_field(field))
+        _link(data, "to-genre")["join"] = f'track."{field}" = genre."GenreId" ; -- as loaded'
+
+    ends = _ends(_export(_copy(tmp_path, "chinook", track=track, layer=_reads())), "chinook")
+    assert ("foreign", text) in ends["track"].values()
+    assert '"GenreId"' in {column for _, column in ends["genre"].values()}
 
 
 def test_dbt_takes_the_quoted_names(tmp_path: Path) -> None:

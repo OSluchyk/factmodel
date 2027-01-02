@@ -13,8 +13,8 @@ whose rows a join picks through a dbt model that makes the join, where MetricFlo
 every aggregate in it is an exported measure of the same entity with the same filters. A chain of
 divisions that ends in a cast to a decimal type is not exported, nor is a division rounded to a
 number of digits (``_no_text``). Evidence status, hazards and the layer status travel in
-``config.meta``. The name of a field stands in an ``expr`` as it is, and in the quotes of the
-dialect of its source where it is no plain name (``PLAIN``).
+``config.meta``. The name of a field stands in the ``expr`` of a dimension and an entity as it
+is, and in the quotes of the dialect of its source where it is no plain name (``PLAIN``).
 
 The project must hold a MetricFlow time spine model (dbt project infrastructure, not part of
 a layer). Round-trip notes (what MetricFlow cannot hold, reported as warnings): a time field
@@ -106,6 +106,7 @@ NO_END = (
 # A name that the export writes without quotes. A word that an engine reserves is one too: the
 # export does not know which words those are.
 PLAIN = re.compile(r"(?![0-9$])[A-Za-z0-9_$\u0080-\U0010ffff]+")
+SEGMENT = re.compile(r'"(?:[^"]|"")*"|[^.]+')
 JINJA = re.compile(r"\{[{%#]")
 BRACES = "dbt would read its braces as Jinja"
 NOT_ONE = "it is not one condition"
@@ -119,12 +120,22 @@ def _name(text: str) -> str:
 def _column(model: Model, entity_id: str, field: str) -> str:
     """The text that reads a field, each segment of a nested path by itself: a plain name as it is,
     another in the quotes of the dialect of the source, since ``unit-code`` reads as unit minus
-    code. Only such a name asks for the dialect, so an unknown one stops no other export."""
+    code. Only such a name asks for the dialect, so an unknown one stops no other export.
+
+    A text that is no field of the entity comes from a join that is an expression, which gives a
+    name with the quotes of its SQL (``joins.two_fields``). There a plain name keeps its quotes."""
+    if field in {f.address for f in model.entities[entity_id].fields}:
+        segments = [(name, name) for name in field.split(".")]
+    else:
+        segments = [
+            (text, text[1:-1].replace('""', '"') if text.startswith('"') else text)
+            for text in SEGMENT.findall(field)
+        ]
     return ".".join(
-        name
+        text
         if PLAIN.fullmatch(name)
         else exp.to_identifier(name, quoted=True).sql(source_dialect(model, entity_id))
-        for name in field.split(".")
+        for text, name in segments
     )
 
 

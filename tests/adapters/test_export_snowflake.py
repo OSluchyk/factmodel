@@ -122,6 +122,12 @@ def _text(location: str | None, engine: str = "snowflake") -> str:
         ("DB.S", 'SCHEMA "DB"."S"'),
         ("a.DB.S", 'SCHEMA "DB"."S"'),
         ("my_db.s", 'SCHEMA "my_db"."s"'),
+        # a double quote in a name is written twice; no other character needs that
+        ('Sales"East', 'SCHEMA "Sales""East"'),
+        ('DB.Sales"East"', 'SCHEMA "DB"."Sales""East"""'),
+        ('a.D"B.S', 'SCHEMA "D""B"."S"'),
+        ('a"b.D"B.S""T', 'SCHEMA "D""B"."S""""T"'),
+        ("my db.it's", 'SCHEMA "my db"."it\'s"'),
         (None, "DATABASE"),
     ],
 )

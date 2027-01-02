@@ -165,8 +165,10 @@ def export_queries(source: Source) -> dict[str, str]:
     queries = generic.export_queries(source)
     del queries["KEY_COLUMN_USAGE"]
     schema, database = schema_of(source), catalog_of(source)
-    # quoted as location writes them: the filters of the other queries compare the same names
-    place = ".".join(f'"{part}"' for part in (database, schema) if part is not None)
+    # the names as location writes them, as the filters of the other queries compare them; a double
+    # quote in a name is written twice, or it would end the name
+    names = [part.replace('"', '""') for part in (database, schema) if part is not None]
+    place = ".".join(f'"{name}"' for name in names)
     where = f"SCHEMA {place}" if place else "DATABASE"
     for view in EXTRA_VIEWS:
         queries[view] = f"SHOW {view.replace('_', ' ')} IN {where}"

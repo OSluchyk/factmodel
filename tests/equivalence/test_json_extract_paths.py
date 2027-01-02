@@ -16,6 +16,7 @@ from typing import Any
 
 import duckdb
 import pytest
+import sqlglot
 from typer.testing import CliRunner
 
 from factmodel import bench
@@ -97,6 +98,28 @@ KEYS = {
         ["3", "2"],
     ),
     "a star at the end of a bare key": ('{"a*": 5, "a": 1}', "'$.a*', '$.a'", ["5", "1"]),
+    "a star at the end of a key without a root": ('{"a*": 5, "a": 1}', "'a*', 'a*'", ["5", "5"]),
+    "a star at the end of a key after another": (
+        '{"x": {"a*": 5}, "a": 1}',
+        "'$[''x''].a*', '$.a'",
+        ["5", "1"],
+    ),
+    "a backslash in a key without a root": (
+        r'{"a\\\\b": 1, "a\\b": 2}',
+        r"'a\\b', 'a\\b', '$.a\\b'",
+        ["2", "2", "1"],
+    ),
+    "a backslash in a bare key after a quoted one": (
+        r'{"d": {"a\\\\b": 1, "a\\b": 2}}',
+        r"""'$["d"].a\\b', '$.d.a\\b', '$.d."a\\b"'""",
+        ["1", "1", "2"],
+    ),
+    "a key in brackets with the other quote": (
+        """{"a''b": 1, "c": 2}""",
+        r"""'$[''a\''b'']', '$.c'""",
+        ["1", "2"],
+    ),
+    "a space in a key": ('{" a b": 1, "a": 2}', "'$. a b', '$.a'", ["1", "2"]),
     "a colon between two keys": ('{"a": {"b": 1}, "a:b": 2}', "'$.a:b', '$.a:b'", ["1", "2"]),
     "a quote in a key": ('{"a\\"b": 1, "c": 2}', "'$[''a\"b'']', '$.c'", ["1", "2"]),
 }
@@ -131,6 +154,14 @@ DOCUMENTS = {
         "PIVOT (SUM(a) FOR k IN ('k', 'l')) AS x)"
     ),
     "a path in quotes": """JSON_EXTRACT('{"a\\\\b": [7,8]}', '$."a\\\\b"')""",
+    "a name that is taken": (
+        "(WITH other AS (SELECT '[7,8]' AS other) "
+        "SELECT CASE WHEN TRUE THEN other || '' END FROM other)"
+    ),
+    "a function of a name that is taken": (
+        "(SELECT TO_JSON(SUM(x) OVER (PARTITION BY other)) FROM (SELECT 1 AS x, 2 AS other) AS o)"
+    ),
+    "a long condition": f"TO_JSON({' OR '.join(['x = 2'] * 1500)})",
     "a pattern": "CASE WHEN NOT ('a%c' LIKE 'a!%c' ESCAPE '!') THEN '1' ELSE '[7,8]' END",
 }
 
@@ -138,8 +169,9 @@ DOCUMENTS = {
 @pytest.mark.parametrize("name", DOCUMENTS)
 def test_the_document_stays_as_it_is(name: str) -> None:
     document = DOCUMENTS[name]
-    expected = ask(call("['$[0]', '$[1]']", document))
-    assert ask(render(call("'$[0]', '$[1]'", document))) == expected
+    table = " FROM (SELECT 1 AS x) AS t"
+    expected = ask(call("['$[0]', '$[1]']", document) + table)
+    assert ask(render(call("'$[0]', '$[1]'", document) + table)) == expected
 
 
 def test_a_translation_that_keeps_the_meaning_is_no_loss() -> None:
@@ -160,6 +192,8 @@ OPERANDS = {
     "2 * STRPOS('hello', 'l', 2)": "6",
     "NOT XOR(TRUE, FALSE)": "false",
     "XOR(TRUE, FALSE OR TRUE)": "false",
+    "XOR(TRUE, FALSE) AND TRUE": "true",
+    "FALSE OR XOR(TRUE, TRUE)": "false",
     "CONCAT('a', 1 < 2)": '"atrue"',
     "MOD(7, 2) * 3": "3",
     "-MOD(7, 2 + 1)": "-1",
@@ -214,6 +248,8 @@ REFUSED_BY_DUCKDB = {
     "'$.\"a\"*', '$.b'": '"*',
     "'$.v[?(@.a)]', '$.b'": "[?(@.a)]",
     "'$.a', '$.v[*]'": "'$.v[*]'",
+    "'$. *', '$.b'": "'$.*'",
+    "'$.*a', '$.b'": "'$.*.\"a\"'",
     "'$.a', NULL": ", NULL]",
     "'$.a', '$.v['": "'$.v['",
     "'$.a', (SELECT '$.b')": "(SELECT '$.b')",
@@ -250,6 +286,8 @@ NOT_WHOLE = {
     "LAST_DAY(DATE '2024-01-02', LOWER('YEAR'))": "LAST_DAY",
     "JSON_OBJECTAGG('a': 1 WITH UNIQUE KEYS)": "JSON_OBJECT_AGG",
     "(SELECT '$.b' FETCH FIRST 1 ROWS WITH TIES)": "SELECT",
+    "(SELECT '$.b' FETCH FIRST 1 PERCENT ROWS ONLY)": "SELECT",
+    "(SELECT '$.b' FROM t LATERAL VIEW OUTER EXPLODE(l) q AS x)": "SELECT",
     "UPPER(CONCAT('$.', LEFT('b', 1, 9)))": "LEFT",
 }
 
@@ -269,6 +307,25 @@ def test_what_stands_outside_the_call_is_written_as_before() -> None:
     sql = f"SELECT {other} FROM d"
     alone = render(sql).removeprefix("SELECT ").removesuffix(' FROM "d"')
     assert alone in render(f"SELECT JSON_EXTRACT(d.v, '$.a', '$.b'), {other} FROM d")
+
+
+@pytest.mark.parametrize("path", ["$./*x*/*", "$.a--b[0]", "--]"])
+def test_a_path_with_a_comment_is_refused(path: str) -> None:
+    """The parser skips what it takes for a comment in a path, and DuckDB reads it as a key."""
+    with pytest.raises(NotWhole, match="a path that cannot be read for certain"):
+        render(call(f"'{path}', '$.b'"))
+
+
+def test_a_list_made_here_has_the_name_of_the_call() -> None:
+    with pytest.raises(NotWhole, match="in full: JSON_EXTRACT"):
+        render(call("'$', '$' IGNORE NULLS"))
+
+
+@pytest.mark.parametrize("dialect", ["snowflake", "postgres", "bigquery"])
+def test_another_engine_is_written_as_before(dialect: str) -> None:
+    sql = call("'$.a', '$.b'", "MOD(7, 2)")
+    tree = sqlglot.parse_one(sql)
+    assert render(sql, dialect) == tree.sql(dialect=dialect, identify=True)
 
 
 def test_controls() -> None:
